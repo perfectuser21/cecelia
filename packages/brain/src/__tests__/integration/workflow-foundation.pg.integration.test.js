@@ -322,6 +322,14 @@ it.each([
  expect(started.body.task_run_id).toBeTruthy();
 },30000);
 
+function outreachFixtureAuthorization({taskId,tenantId,order}) {
+ const scope={schema_version:1,record_id:order,comment_id:randomUUID(),company_id:randomUUID(),source_run:'source-102',
+  mark_run:'source-103',target_douyin_id:'fixture-recipient',line_key:'yuesheng',profile:'registered-phone',serial:'registered-serial'};
+ const approval={protocol:'standalone-outreach-approval/v1',task_id:taskId,record_id:order,sender_douyin_id:'fixture-sender',
+  target_douyin_id:scope.target_douyin_id,message_sha256:'d'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()};
+ return {standalone_outreach_order:{tenant_id:tenantId,scope},standalone_outreach_approval:approval};
+}
+
 it('104 原订单只能由同租户的受信 M4 发布领取',async()=>{
  const workflowKey='douyin_lead_outreach', stage='104', order='recFixtureOrder';
  fixture=await foundationHttpFixture({workflowKey,releaseTarget:'xian-m4',directInput:true});
@@ -337,10 +345,32 @@ it('104 原订单只能由同租户的受信 M4 发布领取',async()=>{
  expect((await dispatchNotionLeadgen(fixture.pool,request)).taskId).toBe(taskId);
  const claim=machine_id=>fixture.request('/workflow-foundation/standalone/claim',{machine_id,sources:['notion_leadgen_104']});
  expect((await claim('us-mac-m4')).body).toEqual({job:null});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ const {standalone_outreach_order:{scope},standalone_outreach_approval:approval}=outreachFixtureAuthorization({taskId,tenantId,order});
+ const qualify=(tenant,approved)=>fixture.pool.query('UPDATE tasks SET result=$2 WHERE id=$1',[taskId,{
+  standalone_outreach_order:{tenant_id:tenant,scope},standalone_outreach_approval:approved,
+ }]);
+ await qualify(randomUUID(),approval);
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ await qualify(tenantId,{...approval,target_douyin_id:'wrong-recipient'});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ await qualify(tenantId,{...approval,expires_at:new Date(0).toISOString()});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ const route='/workflow-foundation/standalone/outreach/authorize';
+ const intent={task_id:taskId,tenant_id:tenantId,scope,approval};
+ expect((await fixture.request(route,intent,{auth:false})).status).toBe(401);
+ expect((await fixture.request(route,{...intent,tenant_id:randomUUID()})).status).toBe(409);
+ expect((await fixture.request(route,{...intent,approval:{...approval,target_douyin_id:'wrong-recipient'}})).status).toBe(409);
+ await fixture.pool.query('UPDATE tasks SET result=NULL WHERE id=$1',[taskId]);
+ const authorized=await fixture.request(route,intent);
+ expect(authorized.status,JSON.stringify(authorized.body)).toBe(201);
+ expect((await fixture.request(route,intent)).status).toBe(200);
+ expect((await fixture.request(route,{...intent,approval:{...approval,message_sha256:'e'.repeat(64)}})).status).toBe(409);
  const claimed=await claim('xian-mac-m4');
  expect(claimed.status,JSON.stringify(claimed.body)).toBe(200);
  expect(claimed.body.job).toMatchObject({task_id:taskId,tenant_id:tenantId,machine_id:'xian-mac-m4',release_id:release.id,
-  workflow_key:workflowKey,input:{binding_key:'registered-outreach',business:{order_id:order}}});
+  workflow_key:workflowKey,input:{binding_key:'registered-outreach',business:{order_id:order}},
+  outreach_scope:{...scope,run_tag:claimed.body.job.run_id},outreach_approval:approval});
  expect((await claim('xian-mac-m4')).body).toEqual({job:null});
  expect((await fixture.pool.query('SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1',[taskId])).rows[0].n).toBe(0);
 },30000);
@@ -379,6 +409,8 @@ it.each([
  expect((await fixture.request('/workflow-foundation/standalone/claim',{machine_id:'other'})).body).toEqual({job:null});
  if(stage!=='101')expect((await fixture.request('/workflow-foundation/standalone/claim',{machine_id:'us-mac-m4'})).body).toEqual({job:null});
  const take=()=>fixture.request('/workflow-foundation/standalone/claim',{machine_id:'us-mac-m4',sources:[`notion_leadgen_${stage}`]});
+ if(stage==='104')await fixture.pool.query('UPDATE tasks SET result=$2 WHERE id=$1',
+  [task.id,outreachFixtureAuthorization({taskId:task.id,tenantId:'tenant-fixture',order:business.order_id})]);
  const pair=await Promise.all([take(),take()]);
  const jobs=pair.map(value=>value.body.job).filter(Boolean);
  expect(jobs,JSON.stringify(pair)).toHaveLength(1);
@@ -392,11 +424,24 @@ it.each([
   task_id:task.id,claimer:job.claimer,claimed_at:job.claimed_at,
   definition:{...job.definition,attempt_key:task.id+':1',actor:job.claimer},
   standalone:{
-   scope:{workflow_key:workflowKey,source_commit:sourceCommit,approved_keywords:approvedKeywords,limit:1,...(stage==='101'?{}:business),company:{company_id:randomUUID(),tenant_id:randomUUID(),version:1,policy_id:'fixture'}},
+   scope:{workflow_key:workflowKey,source_commit:sourceCommit,approved_keywords:approvedKeywords,
+    limit:1,...(stage==='101'?{}:business),company:{company_id:job.outreach_scope?.company_id??randomUUID(),tenant_id:randomUUID(),version:1,policy_id:'fixture'},
+    ...(stage==='104'?{task_id:task.id,run_tag:job.run_id,profile:job.outreach_scope.profile,
+     serial:job.outreach_scope.serial,line:job.outreach_scope.line_key,expected_account:job.outreach_approval.sender_douyin_id,
+     outreach_scope:job.outreach_scope,outreach_approval:job.outreach_approval}:{})},
    skill:{name:'douyin-leadgen-direct',version:'1.0.0',source_commit:sourceCommit,path:'skill/SKILL.md',sha256:'b'.repeat(64)},
   }
  };
  const start=body=>fixture.request('/runs/'+job.run_id+'/start-skill',body);
+ if(stage==='104'){
+  const scope=startBody.standalone.scope;
+  for(const change of [
+   {outreach_approval:undefined},
+   {outreach_approval:{...scope.outreach_approval,message_sha256:'e'.repeat(64)}},
+   {outreach_scope:{...scope.outreach_scope,target_douyin_id:'different-target'}},
+   {expected_account:'different-sender'},
+  ])expect((await start({...startBody,standalone:{...startBody.standalone,scope:{...scope,...change}}})).status).toBe(409);
+ }
  expect((await start({...startBody,standalone:{...startBody.standalone,scope:{...startBody.standalone.scope,limit:2}}})).status).toBe(409);
  if(stage!=='101')expect((await start({...startBody,standalone:{...startBody.standalone,scope:{...startBody.standalone.scope,[Object.keys(business)[0]]:'drift'}}})).status).toBe(409);
  let localReceipt, modelCalls=0;

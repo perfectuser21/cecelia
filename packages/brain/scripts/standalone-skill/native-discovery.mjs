@@ -72,8 +72,11 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
   const outreach = key === outreachKey;
   const hasSource = scoring || collection;
   const stage = scoring ? '103' : collection ? '102' : outreach ? '104' : '101';
+  const order = input?.business?.order_id;
   const businessRange = hasSource ? { source_run: input?.business?.source_run }
-    : outreach ? { order_id:input?.business?.order_id } : {};
+    : outreach ? { order_id:order } : {};
+  const outreachScope = job.outreach_scope;
+  const outreachApproval = job.outreach_approval;
   const keyword = input?.business?.keyword;
   const approvedKeywords = hasSource || outreach ? [] : [keyword];
   const validSource = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(businessRange.source_run ?? '')
@@ -81,8 +84,18 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
   const validResource = scoring
     ? resource?.profile === 'mmv-scoring' && resource.serial === 'none' && resource.account === 'none'
     : [resource?.profile,resource?.serial,resource?.account].every(value => typeof value === 'string' && value !== '' && value !== 'none');
-  const order=businessRange.order_id;
-  const validOrder=typeof order==='string'&&(uuid.test(order)||/^rec[A-Za-z0-9]{6,40}$/.test(order));
+  const validOrder = typeof order === 'string' && /^rec[A-Za-z0-9]{6,40}$/.test(order)
+    && outreachScope?.schema_version === 1 && outreachScope.record_id === order
+    && outreachScope.run_tag === job.run_id && outreachScope.company_id === cfg?.company?.company_id
+    && outreachScope.line_key === resource?.line && outreachScope.profile === resource?.profile && outreachScope.serial === resource?.serial
+    && ['comment_id','source_run','mark_run','target_douyin_id'].every(key =>
+      typeof outreachScope[key] === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(outreachScope[key]))
+    && outreachApproval?.protocol === 'standalone-outreach-approval/v1'
+    && outreachApproval.task_id === job.task_id && outreachApproval.record_id === order
+    && outreachApproval.target_douyin_id === outreachScope.target_douyin_id
+    && outreachApproval.sender_douyin_id === resource?.account
+    && typeof outreachApproval.message_sha256 === 'string' && /^[a-f0-9]{64}$/.test(outreachApproval.message_sha256)
+    && Date.parse(outreachApproval.expires_at) > Date.now();
   const validBusiness = validResource && (hasSource ? validSource : outreach ? validOrder
     : key === discoveryKey && typeof keyword === 'string' && input?.business?.max_candidates === 1);
   if (cfg?.primary_host !== 'codex-exec-v1' || cfg.workflow_key !== key || resource?.machine !== job.machine_id
@@ -107,7 +120,11 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
   const start = Math.floor(Date.now()/1000);
   const deadline = (start+work)*1000, cleanupDeadline = (start+work+grace)*1000;
   const company = cfg.company;
-  const selectedInput = { task_id:job.task_id, run_tag:job.run_id, profile:resource.profile, serial:resource.serial, line:resource.line, limit:1, ...businessRange };
+  const outreachAuthorization = outreach
+    ? {outreach_scope:structuredClone(outreachScope),outreach_approval:structuredClone(outreachApproval)}
+    : {};
+  const selectedInput = { task_id:job.task_id, run_tag:job.run_id, profile:resource.profile, serial:resource.serial,
+    line:resource.line, limit:1, ...businessRange, ...outreachAuthorization };
   const scope = {
     ...agentInput({
       ...cfg.env, LEADGEN_EXECUTION_MODE:'agent', WF_BRAIN_WORKFLOW:key, WF_BRAIN_TASK_ID:job.task_id, WFR_TAG:job.run_id,
@@ -117,7 +134,7 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
     }),
     source_commit:source.deployment.source_commit, expected_account:resource.account, company,
     machine_id:job.machine_id, approved_keywords:approvedKeywords,
-    ...(outreach ? {order_id:order} : {}),
+    ...(outreach ? {order_id:order,...outreachAuthorization} : {}),
   };
   const references = Object.fromEntries(source.activities.map(({reference})=>[reference.slot_key,{
     reference_id:reference.reference_id, activity_id:reference.activity_id, activity_definition_version_id:reference.activity_version_id,

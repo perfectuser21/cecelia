@@ -65,7 +65,14 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['104','bound'],['101
     const sourceRun=scoring?'completed-102':'completed-101', orderId='recFixture123';
     const outreachProof={requested_order_id:orderId,order_id:orderId,status:'sent',original_order_verified:true,
       business_record_verified:true,delivery_sha256:'d'.repeat(64)};
+    const outreachScope={schema_version:1,record_id:orderId,comment_id:commentId,company_id:company.company_id,
+      source_run:'original-102',mark_run:'original-103',target_douyin_id:'verified-recipient',line_key:'test',
+      run_tag:runId,profile:'bound',serial:'fixture'};
+    const outreachApproval={protocol:'standalone-outreach-approval/v1',task_id:taskId,record_id:orderId,
+      sender_douyin_id:'bound-account',target_douyin_id:outreachScope.target_douyin_id,message_sha256:'f'.repeat(64),
+      expires_at:new Date(Date.now()+120_000).toISOString()};
     const job={task_id:taskId,run_id:runId,machine_id:machine,release_id:release,claimer:'standalone:'+machine,claimed_at:new Date().toISOString(),
+      ...(outreach?{outreach_scope:outreachScope,outreach_approval:outreachApproval}:{}),
       definition:{workflow_definition_version_id:version,observation_id:observation},
       ...(hasSource||outreach?{workflow_key:key}:{}),input:{binding_key:'company',
         business:hasSource?{source_run:sourceRun}:outreach?{order_id:orderId}:{keyword:'AI办公',max_candidates:1}}};
@@ -98,6 +105,10 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['104','bound'],['101
       ...await import(pathToFileURL(join(installed,ipcEntry)).href),
       hash,agentInput:env=>({task_id:env.WF_BRAIN_TASK_ID,limit:Number(env.LEADGEN_LIMIT),...(hasSource?{source_run:env.LEADGEN_SOURCE_RUN}:{})}),
       preparePublicDomainSnapshot:({identity})=>{
+        if(outreach){
+          assert.deepEqual(identity.input.outreach_scope,outreachScope);
+          assert.deepEqual(identity.input.outreach_approval,outreachApproval);
+        }
         mkdirSync(runRuntime,{mode:0o700});
         for(const [name,bytes] of Object.entries(runtimeFiles)) writeFileSync(join(runRuntime,name),bytes,{mode:0o600});
         const files=Object.fromEntries(Object.entries(profile.files).map(([name,digest])=>['runtime/'+name,digest]));
@@ -126,14 +137,35 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['104','bound'],['101
       codex={command,model:'fixture',auth:{mode:'api-only',home}};
     }
     const brainUrl='http://127.0.0.1:41234';
-    const services=await createDiscoveryServices(job,{profile,skillPath,stateRoot:root,toolkit,codex,brainUrl},{
+    const options={profile,skillPath,stateRoot:root,toolkit,codex,brainUrl};
+    if(outreach){
+      for(const changed of [
+        {outreach_scope:undefined},
+        {outreach_scope:{...outreachScope,company_id:randomUUID()}},
+        {outreach_scope:{...outreachScope,run_tag:randomUUID()}},
+        {outreach_approval:undefined},
+        {outreach_approval:{...outreachApproval,target_douyin_id:'different-recipient'}},
+        {outreach_approval:{...outreachApproval,sender_douyin_id:'different-sender'}},
+        {outreach_approval:{...outreachApproval,expires_at:new Date(0).toISOString()}},
+      ]){
+        await assert.rejects(createDiscoveryServices({...job,...changed},options,{
+          post:async()=>assert.fail('invalid outreach authorization must not register a run'),
+          runModel:async()=>assert.fail('invalid outreach authorization must not launch Codex'),
+        }),/standalone_profile_mismatch/);
+      }
+    }
+    const services=await createDiscoveryServices(job,options,{
       post:async(path,body)=>{
         if (path.endsWith('/start-skill')) {
           calls.push('start');
           scope=body.standalone.scope;
           assert.equal(scope.task_id,taskId);
           if(hasSource){assert.equal(scope.source_run,sourceRun);assert.deepEqual(scope.approved_keywords,[]);}
-          if(outreach){assert.equal(scope.order_id,orderId);assert.deepEqual(scope.approved_keywords,[]);}
+          if(outreach){
+            assert.equal(scope.order_id,orderId);assert.deepEqual(scope.approved_keywords,[]);
+            assert.deepEqual(scope.outreach_scope,outreachScope);
+            assert.deepEqual(scope.outreach_approval,outreachApproval);
+          }
           return {task_run_id:randomUUID(),binding:{id:randomUUID(),workflow_id:randomUUID(),workflow_definition_version_id:version,attempt_key:taskId+':1'}};
         }
         calls.push('attest');

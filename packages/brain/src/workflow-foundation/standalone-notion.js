@@ -13,6 +13,59 @@ import { bilibiliVerificationSource, standaloneSourceList, standaloneSources, st
 const boundSource = `payload->>'source' IN (${standaloneSourceList}) AND task_type='workflow_dispatch'`;
 const boundWorkerSource = `payload->>'source' IN (${standaloneWorkerSourceList}) AND task_type='workflow_dispatch'`;
 
+const outreachFields = ['record_id','comment_id','company_id','source_run','mark_run','target_douyin_id','line_key','profile','serial'];
+const outreachValue = /^[A-Za-z0-9_.:-]{1,80}$/;
+const outreachApprovalFields = ['protocol','task_id','record_id','sender_douyin_id','target_douyin_id','message_sha256','expires_at'];
+
+function bindOutreachOrder(task, runId) {
+  const order = task.result?.standalone_outreach_order;
+  const scope = order?.scope;
+  const approval = task.result?.standalone_outreach_approval;
+  const recordId = task.payload.workflow_input?.business?.order_id;
+  if (!task.tenant_id || order?.tenant_id !== task.tenant_id || !scope || Array.isArray(scope)
+      || scope.schema_version !== 1 || Object.keys(scope).length !== outreachFields.length + 1
+      || !outreachFields.every(field => typeof scope[field] === 'string' && outreachValue.test(scope[field]))
+      || scope.record_id !== recordId || !/^rec[A-Za-z0-9]{6,40}$/.test(recordId)
+      || scope.source_run === scope.mark_run || !approval || Array.isArray(approval)
+      || Object.keys(approval).length !== outreachApprovalFields.length
+      || approval.protocol !== 'standalone-outreach-approval/v1'
+      || approval.task_id !== task.id || approval.record_id !== recordId
+      || approval.target_douyin_id !== scope.target_douyin_id
+      || typeof approval.sender_douyin_id !== 'string' || !outreachValue.test(approval.sender_douyin_id)
+      || typeof approval.message_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(approval.message_sha256)
+      || typeof approval.expires_at !== 'string' || !(Date.parse(approval.expires_at) > Date.now())) return null;
+  return {outreach_scope:{...scope,run_tag:runId},outreach_approval:approval};
+}
+
+
+export async function authorizeStandaloneOutreach(pool, input) {
+  onlyKeys(input, ['task_id','tenant_id','scope','approval']);
+  requireFoundation(UUID.test(input.task_id ?? '') && typeof input.tenant_id === 'string' && input.tenant_id.length > 0,
+    'standalone_outreach_input_invalid',400);
+  return foundationTransaction(pool, 'standalone-outreach:' + input.task_id, async db => {
+    const task = (await db.query(`SELECT id,tenant_id,status,claimed_by,payload,result FROM tasks
+      WHERE id=$1 AND task_type='workflow_dispatch' AND payload->>'source'='notion_leadgen_104' FOR UPDATE`,
+    [input.task_id])).rows[0];
+    requireFoundation(task && task.tenant_id === input.tenant_id, 'standalone_outreach_task_scope_conflict');
+    const intent = {
+      standalone_outreach_order:{tenant_id:input.tenant_id,scope:input.scope},
+      standalone_outreach_approval:input.approval,
+    };
+    requireFoundation(bindOutreachOrder({...task,result:intent},null), 'standalone_outreach_order_authority_invalid');
+    const previous = task.result ?? {};
+    if (previous.standalone_outreach_order !== undefined || previous.standalone_outreach_approval !== undefined) {
+      requireFoundation(previous.standalone_outreach_order && previous.standalone_outreach_approval
+        && Object.entries(intent).every(([key,value])=>digest(previous[key])===digest(value)),
+      'standalone_outreach_authorization_conflict');
+      return {task_id:task.id,created:false};
+    }
+    requireFoundation(task.status==='queued' && task.claimed_by===null, 'standalone_outreach_already_claimed');
+    await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||$2::jsonb,updated_at=NOW() WHERE id=$1",
+      [task.id,JSON.stringify(intent)]);
+    return {task_id:task.id,created:true};
+  });
+}
+
 export async function claimStandaloneNotionTask(pool, input) {
   validateMachineRequest(input, ['machine_id','sources','task_id']);
   const sources = input.sources ?? [standaloneSources[0]];
@@ -27,13 +80,22 @@ export async function claimStandaloneNotionTask(pool, input) {
     const row = (await db.query(`SELECT candidate.* FROM tasks candidate WHERE ${boundWorkerSource} AND status='queued' AND claimed_by IS NULL
       AND payload#>>'{foundation_request,machine_id}'=$1 AND payload->>'source'=ANY($2::text[])
       AND ($4::uuid IS NULL OR candidate.id=$4::uuid)
+      AND (candidate.payload->>'source'<>'notion_leadgen_104' OR (
+        candidate.result#>>'{standalone_outreach_order,tenant_id}'=candidate.tenant_id
+        AND candidate.result#>>'{standalone_outreach_order,scope,record_id}'=candidate.payload#>>'{workflow_input,business,order_id}'
+        AND candidate.result#>>'{standalone_outreach_approval,record_id}'=candidate.result#>>'{standalone_outreach_order,scope,record_id}'
+        AND candidate.result#>>'{standalone_outreach_approval,target_douyin_id}'=candidate.result#>>'{standalone_outreach_order,scope,target_douyin_id}'
+        AND candidate.result#>>'{standalone_outreach_approval,expires_at}'>$5))
       AND NOT EXISTS (SELECT 1 FROM tasks active WHERE ${boundWorkerSource}
         AND active.result#>>'{standalone_claim,machine_id}'=$1 AND active.status IN ('in_progress','blocked')
         AND (active.payload->>'source'=$3)=(candidate.payload->>'source'=$3))
-      ORDER BY created_at,id LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED`, [machine,sources,'notion_leadgen_103',input.task_id??null])).rows[0];
+      ORDER BY created_at,id LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED`, [machine,sources,'notion_leadgen_103',input.task_id??null,new Date().toISOString()])).rows[0];
     if (!row) return { job: null };
 
     const stage = row.payload.source.slice(-3);
+    const runId = randomUUID();
+    const outreach = stage === '104' ? bindOutreachOrder(row,runId) : undefined;
+    if (outreach === null) return { job:null };
     const verification = row.payload.source === bilibiliVerificationSource;
     const fixed = verification ? await resolveBilibiliVerification(db, row.payload.workflow_definition)
       : await resolveStandaloneRelease(db, row.payload.workflow_definition, standaloneWorkflows[stage]);
@@ -45,7 +107,8 @@ export async function claimStandaloneNotionTask(pool, input) {
     const claimedAt = new Date().toISOString();
     const job = {
       claimer: 'standalone:' + machine, claimed_at: claimedAt,
-      task_id: row.id, run_id: randomUUID(), machine_id: machine, tenant_id: row.tenant_id,
+      task_id: row.id, run_id: runId, machine_id: machine, tenant_id: row.tenant_id,
+      ...outreach,
       release_id: fixed.definition.release_id, definition: fixed.definition, input: row.payload.workflow_input,
       ...(stage === '101' ? {} : { workflow_key: fixed.row.key }),
     };
