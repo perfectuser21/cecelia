@@ -322,10 +322,32 @@ it.each([
  expect(started.body.task_run_id).toBeTruthy();
 },30000);
 
+it('104 原订单只能由同租户的受信 M4 发布领取',async()=>{
+ const workflowKey='douyin_lead_outreach', stage='104', order='recFixtureOrder';
+ fixture=await foundationHttpFixture({workflowKey,releaseTarget:'xian-m4',directInput:true});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID();
+ const binding={tenant_id:tenantId,workflow_id:registration.workflow_id,release_id:release.id,binding_key:'registered-outreach'};
+ const request={stage,pageId,title:'实体设备 104 原订单验收',body:'公司：悦升\n原订单：'+order,tenantId,
+  sourceDatabaseId:ENGLISH_TASKS_DB,bindings:{悦升:binding}};
+ await expect(dispatchNotionLeadgen(fixture.pool,{...request,tenantId:'default',
+  bindings:{悦升:{...binding,source_tenant_id:'default',source_tenant_stage:stage}}}))
+  .rejects.toMatchObject({code:'notion_leadgen_binding_unavailable'});
+ const {taskId}=await dispatchNotionLeadgen(fixture.pool,request);
+ expect((await dispatchNotionLeadgen(fixture.pool,request)).taskId).toBe(taskId);
+ const claim=machine_id=>fixture.request('/workflow-foundation/standalone/claim',{machine_id,sources:['notion_leadgen_104']});
+ expect((await claim('us-mac-m4')).body).toEqual({job:null});
+ const claimed=await claim('xian-mac-m4');
+ expect(claimed.status,JSON.stringify(claimed.body)).toBe(200);
+ expect(claimed.body.job).toMatchObject({task_id:taskId,tenant_id:tenantId,machine_id:'xian-mac-m4',release_id:release.id,
+  workflow_key:workflowKey,input:{binding_key:'registered-outreach',business:{order_id:order}}});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ expect((await fixture.pool.query('SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1',[taskId])).rows[0].n).toBe(0);
+},30000);
+
 it.each([
  ['103','douyin_comment_scoring',{source_run:'collection-source'}],
- ['104','douyin_lead_outreach',{order_id:'recFixtureOrder'}],
-])('Notion %s 不会因手机路由修复而承接未批准的实体发布',async(stage,workflowKey,business)=>{
+])('Notion %s 保持在 Mac Studio 的评分执行范围',async(stage,workflowKey,business)=>{
  fixture=await foundationHttpFixture({workflowKey,releaseTarget:'xian-m4',directInput:true});
  const {registration,release}=await fixture.publish();
  const notionPageId=randomUUID();
