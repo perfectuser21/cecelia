@@ -43,7 +43,7 @@ test('只有原版本和原业务范围就绪才允许接触手机', async () =>
   await assert.rejects(createDiscoveryServices(job,{profile:{domain_adapter:{config:{snapshot:{release:{id:'other'}}}}}}),/standalone_profile_mismatch/);
 });
 
-test.each([['101','bound'],['102','bound'],['103','bound'],['101','changed'],['101','unregistered'],['101','codex-stdin-eof']])('%s %s 经派单和 attestation 只加载本次冻结副本', async (stage,variant) => {
+test.each([['101','bound'],['102','bound'],['103','bound'],['104','bound'],['101','changed'],['101','unregistered'],['101','codex-stdin-eof']])('%s %s 经派单和 attestation 只加载本次冻结副本', async (stage,variant) => {
   const {existsSync,mkdirSync,writeFileSync,readFileSync,mkdtempSync,realpathSync,rmSync}=await import('node:fs');
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
@@ -60,12 +60,22 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['101','changed'],['1
     const company={company_id:randomUUID(),tenant_id:randomUUID(),version:1,policy_id:'fixture'};
     const machine='us-mac-m4', version=randomUUID(), observation=randomUUID(), release=randomUUID(), taskId=randomUUID(), runId=randomUUID();
     const commentId=randomUUID(),leadId=randomUUID(),outboxId=randomUUID();
-    const scoring=stage==='103', collection=stage==='102', hasSource=scoring||collection;
-    const key=scoring?'douyin_comment_scoring':collection?'douyin_video_processing':'douyin_video_discovery';
-    const sourceRun=scoring?'completed-102':'completed-101';
+    const scoring=stage==='103', collection=stage==='102', outreach=stage==='104', hasSource=scoring||collection;
+    const key=scoring?'douyin_comment_scoring':collection?'douyin_video_processing':outreach?'douyin_lead_outreach':'douyin_video_discovery';
+    const sourceRun=scoring?'completed-102':'completed-101', orderId='recFixture123';
+    const outreachProof={requested_order_id:orderId,order_id:orderId,status:'sent',original_order_verified:true,
+      business_record_verified:true,delivery_sha256:'d'.repeat(64)};
+    const outreachScope={schema_version:1,record_id:orderId,comment_id:commentId,company_id:company.company_id,
+      source_run:'original-102',mark_run:'original-103',target_douyin_id:'verified-recipient',line_key:'test',
+      run_tag:runId,profile:'bound',serial:'fixture'};
+    const outreachApproval={protocol:'standalone-outreach-approval/v1',task_id:taskId,record_id:orderId,
+      sender_douyin_id:'bound-account',target_douyin_id:outreachScope.target_douyin_id,message_sha256:'f'.repeat(64),
+      expires_at:new Date(Date.now()+120_000).toISOString()};
     const job={task_id:taskId,run_id:runId,machine_id:machine,release_id:release,claimer:'standalone:'+machine,claimed_at:new Date().toISOString(),
+      ...(outreach?{outreach_scope:outreachScope,outreach_approval:outreachApproval}:{}),
       definition:{workflow_definition_version_id:version,observation_id:observation},
-      ...(hasSource?{workflow_key:key}:{}),input:{binding_key:'company',business:hasSource?{source_run:sourceRun}:{keyword:'AI办公',max_candidates:1}}};
+      ...(hasSource||outreach?{workflow_key:key}:{}),input:{binding_key:'company',
+        business:hasSource?{source_run:sourceRun}:outreach?{order_id:orderId}:{keyword:'AI办公',max_candidates:1}}};
     const installed=join(root,'installed'), runDir=join(root,runId), runRuntime=join(runDir,'runtime');
     mkdirSync(installed,{mode:0o700});
     const nativeEntry='standalone-skill-runtime.mjs', ipcEntry='standalone-skill-ipc.mjs';
@@ -95,6 +105,10 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['101','changed'],['1
       ...await import(pathToFileURL(join(installed,ipcEntry)).href),
       hash,agentInput:env=>({task_id:env.WF_BRAIN_TASK_ID,limit:Number(env.LEADGEN_LIMIT),...(hasSource?{source_run:env.LEADGEN_SOURCE_RUN}:{})}),
       preparePublicDomainSnapshot:({identity})=>{
+        if(outreach){
+          assert.deepEqual(identity.input.outreach_scope,outreachScope);
+          assert.deepEqual(identity.input.outreach_approval,outreachApproval);
+        }
         mkdirSync(runRuntime,{mode:0o700});
         for(const [name,bytes] of Object.entries(runtimeFiles)) writeFileSync(join(runRuntime,name),bytes,{mode:0o600});
         const files=Object.fromEntries(Object.entries(profile.files).map(([name,digest])=>['runtime/'+name,digest]));
@@ -123,26 +137,48 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['101','changed'],['1
       codex={command,model:'fixture',auth:{mode:'api-only',home}};
     }
     const brainUrl='http://127.0.0.1:41234';
-    const services=await createDiscoveryServices(job,{profile,skillPath,stateRoot:root,toolkit,codex,brainUrl},{
+    const options={profile,skillPath,stateRoot:root,toolkit,codex,brainUrl};
+    if(outreach){
+      for(const changed of [
+        {outreach_scope:undefined},
+        {outreach_scope:{...outreachScope,company_id:randomUUID()}},
+        {outreach_scope:{...outreachScope,run_tag:randomUUID()}},
+        {outreach_approval:undefined},
+        {outreach_approval:{...outreachApproval,target_douyin_id:'different-recipient'}},
+        {outreach_approval:{...outreachApproval,sender_douyin_id:'different-sender'}},
+        {outreach_approval:{...outreachApproval,expires_at:new Date(0).toISOString()}},
+      ]){
+        await assert.rejects(createDiscoveryServices({...job,...changed},options,{
+          post:async()=>assert.fail('invalid outreach authorization must not register a run'),
+          runModel:async()=>assert.fail('invalid outreach authorization must not launch Codex'),
+        }),/standalone_profile_mismatch/);
+      }
+    }
+    const services=await createDiscoveryServices(job,options,{
       post:async(path,body)=>{
         if (path.endsWith('/start-skill')) {
           calls.push('start');
           scope=body.standalone.scope;
           assert.equal(scope.task_id,taskId);
           if(hasSource){assert.equal(scope.source_run,sourceRun);assert.deepEqual(scope.approved_keywords,[]);}
+          if(outreach){
+            assert.equal(scope.order_id,orderId);assert.deepEqual(scope.approved_keywords,[]);
+            assert.deepEqual(scope.outreach_scope,outreachScope);
+            assert.deepEqual(scope.outreach_approval,outreachApproval);
+          }
           return {task_run_id:randomUUID(),binding:{id:randomUUID(),workflow_id:randomUUID(),workflow_definition_version_id:version,attempt_key:taskId+':1'}};
         }
         calls.push('attest');
         assert.equal(body.identity.run_id,runId);
         writeFileSync(join(runDir,'attested'),runId,{mode:0o600});
-        saveProof(scoring?{comment_ids:[commentId],lead_ids:[leadId],delivery_states:{[outboxId]:'confirmed'}}:collectionProof);
+        saveProof(scoring?{comment_ids:[commentId],lead_ids:[leadId],delivery_states:{[outboxId]:'confirmed'}}:outreach?outreachProof:collectionProof);
         if(variant==='changed') writeFileSync(join(runRuntime,nativeEntry),"throw Error('unexpected import')");
         return {attested:true};
       },
       runModel:realChild?undefined:async({modelOutput,prompt})=>{
         calls.push('agent');
         if(scoring){assert.match(prompt,/score_input/);assert.match(prompt,/score_submit/);}
-        if(!hasSource)writeFileSync(modelOutput,JSON.stringify({video}),{mode:0o600});
+        if(!hasSource&&!outreach)writeFileSync(modelOutput,JSON.stringify({video}),{mode:0o600});
       },
     });
     if(variant!=='bound'&&!realChild){
@@ -162,6 +198,12 @@ test.each([['101','bound'],['102','bound'],['103','bound'],['101','changed'],['1
       assert.deepEqual(evidence,[video.videoUrl,`leadgen:comment:${commentId}`]);
       for(const change of [{coverage:'partial'},{sample_target:2},{source_run:'other-source'},{qualification:'rejected'}]) {
         saveProof({...collectionProof,...change});
+        assert.equal(await services.verifyBusiness(host),null);
+      }
+    } else if(outreach) {
+      assert.deepEqual(evidence,[`leadgen:outreach:${orderId}`]);
+      for(const change of [{requested_order_id:'recDifferent123'},{status:'unknown'},{business_record_verified:false},{original_order_verified:false}]) {
+        saveProof({...outreachProof,...change});
         assert.equal(await services.verifyBusiness(host),null);
       }
     } else assert.deepEqual(evidence,[video.videoUrl]);

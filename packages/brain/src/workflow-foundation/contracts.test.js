@@ -12,6 +12,9 @@ it('新底座定义不强制伪造OpenClaw skill_id，仍通过真实登记校�
 it('普通任务PATCH不可把foundation任务写为成功或改运行绑定',()=>{
  expect(authoringMutationError({payload:{commander_protocol:'commander-foundation-v1'}},{status:'completed'})).toMatchObject({code:'FOUNDATION_CONTROL_OWNED'});
  expect(authoringMutationError({}, {result:{foundation_runner:{status:'completed'}}})).toMatchObject({code:'FOUNDATION_CONTROL_RESERVED'});
+ for(const key of ['standalone_outreach_order','standalone_outreach_approval']){
+  expect(authoringMutationError({}, {result:{[key]:{}}})).toMatchObject({code:'STANDALONE_OUTREACH_AUTHORITY_RESERVED'});
+ }
 });
 
 import {validateFoundationRuntime,validateFoundationInput,byteHash,parseFoundationProfile,preparedFoundationRun} from './contracts.js';

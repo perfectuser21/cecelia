@@ -1,5 +1,8 @@
 /** 六活动的服务端状态只能由 authoring store 写入，通用任务接口不能代写。 */
 export function authoringMutationError(task, { status, result } = {}) {
+  if (result && ['standalone_outreach_order','standalone_outreach_approval'].some(key=>Object.hasOwn(result,key))) {
+    return {success:false,code:'STANDALONE_OUTREACH_AUTHORITY_RESERVED',error:'104 原订单与发送批准只能由内部授权接口登记'};
+  }
   if (result && ['foundation_runner','foundation_reconciliation','foundation_result'].some(k=>Object.hasOwn(result,k))) return {success:false,code:'FOUNDATION_CONTROL_RESERVED',error:'foundation运行与验收记录只能由底座服务写入'};
   if ((task?.payload?.commander_protocol==='commander-foundation-v1'||task?.result?.foundation_runner) && status!==undefined) return {success:false,code:'FOUNDATION_CONTROL_OWNED',error:'foundation任务状态由DBOS读回控制，请使用底座核验入口'};
   if (result && Object.hasOwn(result, 'workflow_control')) return { success: false, code: 'COMMANDER_CONTROL_RESERVED', error: 'workflow_control只能由通用Commander控制器写入' };

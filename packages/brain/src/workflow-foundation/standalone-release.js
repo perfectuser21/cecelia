@@ -2,7 +2,7 @@ import { getRelease, getReleaseGate } from '../lib/release-index.js';
 import { digest } from '../orchestrator/commander-decision.js';
 import { UUID, onlyKeys, requireFoundation } from './contracts.js';
 
-const physicalPhoneWorkflows = new Set(['douyin_video_discovery', 'douyin_video_processing']);
+const physicalPhoneWorkflows = new Set(['douyin_video_discovery', 'douyin_video_processing', 'douyin_lead_outreach']);
 
 export async function resolveStandaloneRelease(db, { workflow_id, release_id }, workflowKey, route) {
   requireFoundation(UUID.test(workflow_id ?? '') && UUID.test(release_id ?? ''), 'foundation_identity_invalid', 400);
@@ -11,7 +11,7 @@ export async function resolveStandaloneRelease(db, { workflow_id, release_id }, 
   requireFoundation(row.status === 'active', 'foundation_workflow_not_active');
   const release = await getRelease(db, release_id);
   // Notion intake and claims consume the same registered release and machine.
-  // Keep the existing Mac Studio default for workflows outside physical phone collection.
+  // Compute-only scoring keeps the Mac Studio default.
   const physicalPhone = release.target === 'xian-m4' && physicalPhoneWorkflows.has(workflowKey);
   const { target, machineId } = route ?? (physicalPhone
     ? { target: 'xian-m4', machineId: 'xian-mac-m4' }

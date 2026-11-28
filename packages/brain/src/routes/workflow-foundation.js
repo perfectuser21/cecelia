@@ -7,7 +7,7 @@ import defaultPool from '../db.js';
 import {internalAuth,internalAuthOrLoopback} from '../middleware/internal-auth.js';
 import {listFoundationCatalog,createFoundationTask} from '../workflow-foundation/registry.js';
 import {claimFoundationTask,prepareFoundationTask} from '../workflow-foundation/claim.js';
-import {attestStandaloneNotionTask,claimStandaloneNotionTask,finishStandaloneNotionTask} from '../workflow-foundation/standalone-notion.js';
+import {attestStandaloneNotionTask,authorizeStandaloneOutreach,claimStandaloneNotionTask,finishStandaloneNotionTask} from '../workflow-foundation/standalone-notion.js';
 import {attestBilibiliVerification,createBilibiliVerificationTask} from '../workflow-foundation/standalone-bilibili.js';
 import {reconcileFoundationTask} from '../workflow-foundation/reconcile.js';
 export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}){
@@ -19,6 +19,9 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
  router.get('/catalog',handle(()=>listFoundationCatalog(pool)));
  router.post('/tasks',handle(req=>createFoundationTask(pool,req.body,services)));
  router.post('/standalone/claim',handle(req=>claimStandaloneNotionTask(pool,req.body)));
+ router.post('/standalone/outreach/authorize',
+  (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'standalone_outreach_auth_unconfigured'}),
+  handle(req=>authorizeStandaloneOutreach(pool,req.body)));
  router.post('/standalone/attest',handle(req=>attestStandaloneNotionTask(pool,req.body)));
  router.post('/standalone/finish',handle(req=>finishStandaloneNotionTask(pool,req.body)));
  router.post('/standalone/bilibili-verify-existing',operator,handle(req=>createBilibiliVerificationTask(pool,req.body)));
