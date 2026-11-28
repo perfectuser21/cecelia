@@ -15,6 +15,7 @@ const maxProfileBytes = 8 * 1024 * 1024;
 const discoveryKey = 'douyin_video_discovery';
 const collectionKey = 'douyin_video_processing';
 const scoringKey = 'douyin_comment_scoring';
+const outreachKey = 'douyin_lead_outreach';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const same = (left, right, hash) => hash(left) === hash(right);
 
@@ -68,17 +69,21 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
   const key = job.workflow_key ?? discoveryKey;
   const scoring = key === scoringKey;
   const collection = key === collectionKey;
+  const outreach = key === outreachKey;
   const hasSource = scoring || collection;
-  const stage = scoring ? '103' : collection ? '102' : '101';
-  const businessRange = hasSource ? { source_run: input?.business?.source_run } : {};
+  const stage = scoring ? '103' : collection ? '102' : outreach ? '104' : '101';
+  const businessRange = hasSource ? { source_run: input?.business?.source_run }
+    : outreach ? { order_id:input?.business?.order_id } : {};
   const keyword = input?.business?.keyword;
-  const approvedKeywords = hasSource ? [] : [keyword];
+  const approvedKeywords = hasSource || outreach ? [] : [keyword];
   const validSource = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(businessRange.source_run ?? '')
     && businessRange.source_run !== job.run_id;
   const validResource = scoring
     ? resource?.profile === 'mmv-scoring' && resource.serial === 'none' && resource.account === 'none'
     : [resource?.profile,resource?.serial,resource?.account].every(value => typeof value === 'string' && value !== '' && value !== 'none');
-  const validBusiness = validResource && (hasSource ? validSource
+  const order=businessRange.order_id;
+  const validOrder=typeof order==='string'&&(uuid.test(order)||/^rec[A-Za-z0-9]{6,40}$/.test(order));
+  const validBusiness = validResource && (hasSource ? validSource : outreach ? validOrder
     : key === discoveryKey && typeof keyword === 'string' && input?.business?.max_candidates === 1);
   if (cfg?.primary_host !== 'codex-exec-v1' || cfg.workflow_key !== key || resource?.machine !== job.machine_id
     || source?.release?.id !== job.release_id || source.workflow_version?.id !== job.definition?.workflow_definition_version_id
@@ -112,6 +117,7 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
     }),
     source_commit:source.deployment.source_commit, expected_account:resource.account, company,
     machine_id:job.machine_id, approved_keywords:approvedKeywords,
+    ...(outreach ? {order_id:order} : {}),
   };
   const references = Object.fromEntries(source.activities.map(({reference})=>[reference.slot_key,{
     reference_id:reference.reference_id, activity_id:reference.activity_id, activity_definition_version_id:reference.activity_version_id,
@@ -158,9 +164,10 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
         '通过以下本轮工具连接执行，不直接读取宿主凭据或访问业务数据库。',
         JSON.stringify({tool_command:[process.execPath,join(dir,'runtime','standalone-skill-runtime.mjs'),'call',connectionPath],
           tool_protocol:`在命令尾追加 ${scoring ? 'inspect 或 business' : 'inspect、phone 或 business'}，并将参数对象通过 stdin 传入。`,
-          ...(hasSource ? businessRange : {metrics_command:[process.execPath,join(dir,'runtime','standalone-skill-runtime.mjs'),'metrics',dir],keyword})}),
+          ...(hasSource || outreach ? businessRange : {metrics_command:[process.execPath,join(dir,'runtime','standalone-skill-runtime.mjs'),'metrics',dir],keyword})}),
         scoring ? '按 Skill 调用 score_input 取得冻结评论和政策。由当前 Agent 评分，用 score_submit 提交结论。随后核验原评分、标记及配送。提交回执不明时只读回原操作。'
           : collection ? '按 Skill 从本轮固定的 101 来源领取视频，完成资格与评论采样、持久化并做真实范围读回。部分提交保留已有结果。'
+          : outreach ? '只处理原订单。宿主核准后执行一次发送并读回，补写原订单和实际业务记录。回复丢失后只读回原动作。'
           : '最终只返回 JSON 对象 {"video": <提交给 discover 的同一个 video 对象>}。没有入库候选时返回 {"video":null}。',
       ].join('\n');
       if (runModel) return runModel({connectionPath,modelOutput,prompt});
@@ -197,6 +204,14 @@ export async function createDiscoveryServices(job, {profile, skillPath, stateRoo
           || proof.coverage === 'sampled' && comments.length !== proof.sample_target) return null;
         return { summary:'已按指定视频完成资格判断及评论采集，评论已持久化读回',
           evidence:[proof.video_url,...comments.map(id=>`leadgen:comment:${id}`)] };
+      }
+      if(outreach){
+        const proof=await nativeHost?.readEvidence?.();
+        if(proof?.requested_order_id!==order||!/^rec[A-Za-z0-9]{6,40}$/.test(proof.order_id??'')
+          ||proof.status!=='sent'||proof.original_order_verified!==true||proof.business_record_verified!==true
+          ||!/^[a-f0-9]{64}$/.test(proof.delivery_sha256??''))return null;
+        return {summary:'已发送一条批准私信，原订单和实际业务记录已读回',
+          evidence:[`leadgen:outreach:${proof.order_id}`]};
       }
       const result = JSON.parse(readOwnedFile(modelOutput));
       return confirmDiscovery(result.video, keyword, (operation,payload)=>callStandaloneSkillTool(connectionPath,operation,payload));
