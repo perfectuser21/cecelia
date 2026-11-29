@@ -17,6 +17,8 @@ import { TERMINAL_STATUSES, RELAY_TERMINAL_STATUSES } from './task-status-transi
 import { bilibiliVerificationSource, standaloneSourceList } from '../workflow-foundation/standalone-source.js';
 
 /** 守卫用：唯一允许出现字面量终态 UPDATE 的模块（相对 src/）。 */
+import { CODING_PATHWAY_COMPLETION_SQL } from './coding-pathway-completion.js';
+
 export const TERMINAL_WRITE_HUB_MODULE = 'lib/task-terminal.js';
 
 /**
@@ -254,6 +256,7 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
         AND result#>>'{foundation_reconciliation,dbos_status}'='SUCCESS'`);
     }
   }else where.push("payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1' AND NOT COALESCE(result ? 'foundation_runner',false)");
+  if (isRelayTerminalStatus(status)) where.push(`(tasks.status = '${status}' OR ${CODING_PATHWAY_COMPLETION_SQL})`);
   const returning = ['id', 'status', ...toList(opts.returning).filter((c) => c !== 'id' && c !== 'status')];
   const sql = `UPDATE tasks SET ${sets.join(', ')} WHERE ${where.join(' AND ')} RETURNING ${returning.join(', ')}`;
   return { sql, params };

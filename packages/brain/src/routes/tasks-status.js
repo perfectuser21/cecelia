@@ -1,4 +1,5 @@
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
+import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -178,6 +179,11 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
 
     }
     if (status === 'completed' && !isStatusNoop) await verifyTaskCompletionPr(task,req.body);
+
+    if (isRelayTerminalStatus(status) && !isStatusNoop) {
+      const codingError = codingPathwayCompletionError(task);
+      if (codingError) return res.status(422).json({ success: false, ...codingError });
+    }
 
     // Build dynamic UPDATE query
     const setClauses = ['updated_at = NOW()'];

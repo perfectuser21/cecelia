@@ -356,6 +356,7 @@ describe('handlePrMerged', () => {
       query: vi.fn()
         .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // BEGIN
         .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // UPDATE（rowCount=0 表示任务已不是 in_progress）
+        .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // 只记合并的条件 UPDATE 未命中
         .mockResolvedValueOnce({ rows: [], rowCount: 0 }), // ROLLBACK
       release: vi.fn()
     };
@@ -372,7 +373,9 @@ describe('handlePrMerged', () => {
 
     // 验证使用了 ROLLBACK（不是 COMMIT）
     const clientCalls = mockClient.query.mock.calls.map(c => c[0]);
-    expect(clientCalls[2]).toBe('ROLLBACK');
+    expect(clientCalls[2]).toContain("status = 'in_progress'");
+    expect(clientCalls[3]).toBe('ROLLBACK');
+    expect(clientCalls).not.toContain('COMMIT');
   });
 
   it('应该在 SQL UPDATE 中直接写入 pr_url 和 pr_merged_at 列', async () => {
