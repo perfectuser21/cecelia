@@ -1,0 +1,104 @@
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
+import { directory, endpointValid } from './directory.js';
+import { authorize } from './store.js';
+import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
+
+const { FLEET_REPOSITORIES } = workspacePolicy;
+const MAX_RECEIPT_BYTES = 4096;
+const REJECTED = Object.freeze({
+  400: 'coding_identity_invalid',
+  401: 'unauthorized',
+  405: 'method_not_allowed',
+  429: 'worker_draining',
+  503: 'coding_runner_unavailable',
+});
+
+const fail = (code, dispatchUncertain = false) => Object.assign(new Error(code), { dispatchUncertain });
+
+async function readEnvelope(response) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_RECEIPT_BYTES) throw fail('coding_worker_receipt_unconfirmed', true);
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+export async function submitCodingLaunch({ endpoint, identity, token, fetchFn = globalThis.fetch }) {
+  if (!endpointValid(endpoint) || typeof token !== 'string' || token.length < 32) {
+    throw fail('coding_worker_unavailable');
+  }
+  const url = new URL('/coding/runs/start', endpoint).href;
+  let response, envelope;
+  try {
+    response = await fetchFn(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(identity),
+      signal: AbortSignal.timeout(15000),
+      redirect: 'error',
+    });
+    envelope = await readEnvelope(response);
+  } catch {
+    throw fail('coding_worker_receipt_unconfirmed', true);
+  }
+  if (response.status !== 202) {
+    if (REJECTED[response.status] && envelope?.error === REJECTED[response.status]) {
+      throw fail(response.status === 503 ? 'coding_worker_unavailable' : envelope.error);
+    }
+    throw fail('coding_worker_receipt_unconfirmed', true);
+  }
+
+  const { receipt, signature } = envelope ?? {};
+  const expected = createHmac('sha256', token).update(JSON.stringify(receipt ?? null)).digest('hex');
+  if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)
+    || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+    || receipt?.schema_version !== 'fleet-coding-start/v1'
+    || !['accepted', 'already_accepted'].includes(receipt?.status)
+    || Object.keys(receipt).length !== Object.keys(identity).length + 2
+    || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
+    throw fail('coding_worker_receipt_unconfirmed', true);
+  }
+  return receipt;
+}
+
+function codingRepository(value) {
+  const slug = String(value ?? 'perfectuser21/cecelia')
+    .replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
+  const repo = slug.includes('/') ? slug : `perfectuser21/${slug}`;
+  if (!Object.hasOwn(FLEET_REPOSITORIES, repo)) throw fail('coding_repository_unavailable');
+  return repo;
+}
+
+export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart,
+  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN, fetchFn = globalThis.fetch }) {
+  const machineId = resolvePrimaryWorkerId();
+  const payload = task.payload ?? {};
+  if ((payload.machine && resolveMachineId(payload.machine) !== machineId)
+    || (payload.executor && payload.executor !== 'codex')) {
+    throw fail('execution_coding_worker_unavailable');
+  }
+  if (typeof token !== 'string' || token.length < 32) throw fail('coding_worker_unavailable');
+  const repo = codingRepository(payload.base_repo ?? payload.repo);
+  const snapshotVersion = directory.current()?.version;
+  const target = directory.targets().find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, repo }));
+  if (!target) throw fail('execution_coding_worker_unavailable');
+
+  return authorize(pool, {
+    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, repo,
+  }, async ({ node }) => {
+    await beforeStart();
+    return submitCodingLaunch({
+      endpoint: node.endpoints.worker,
+      identity: {
+        task_id: task.id, run_id: runId, request_nonce: randomUUID(),
+        machine_id: machineId, repo, account_id: target.account, branch,
+      },
+      token, fetchFn,
+    });
+  });
+}

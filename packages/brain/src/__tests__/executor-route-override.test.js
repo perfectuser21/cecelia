@@ -1,5 +1,8 @@
 // 旧路由/payload合同使用注入执行动作；目录真实DB权限由execution-directory.pg覆盖。
 vi.mock('../execution-directory/legacy-executor.js',async original=>({...await original(),withLegacyExecution:async(_input,operation)=>operation()}));
+vi.mock('../execution-directory/store.js', async original => ({
+  ...await original(), authorize: (...args) => authorizeCodingFixture(...args),
+}));
 // 此执行器测试注入模拟传输；真实隔离入口由 runtime-isolation.test.js 验证。
 vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {} }));
 /**
@@ -17,7 +20,7 @@ vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
+import { authorizeCodingFixture, codingFixtureToken, codingWorkerAccepted, seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
 
 // ── 注入 resolveExecutor（单元 1 的核心依赖，可控返回 / 抛错）─────────
 const resolveExecutorMock = vi.fn();
@@ -85,11 +88,14 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    await seedExecutionDirectoryFixture({ primaryCodexBridge: 'http://mac.fixture' });
+    await seedExecutionDirectoryFixture();
+    vi.stubEnv('KERNEL_FLEET_BRIDGE_TOKEN', codingFixtureToken);
     getTaskLocationMock.mockReturnValue('us');
 
     // fetch：codex bridge /run 命中此 mock；US claude 不走 fetch
-    fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team3'}) }));
+    fetchMock = vi.fn(async (url, options) => String(url).endsWith('/coding/runs/start')
+      ? codingWorkerAccepted(options.body)
+      : ({ ok: true, json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team3'}) }));
     vi.stubGlobal('fetch', fetchMock);
 
     const executor = await import('../executor.js');
@@ -159,7 +165,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     const task = { id: 'coding-1', task_type: 'codex_dev', title: '修复回归', payload: { machine: 'xian-m4', executor: 'codex' } };
     const result = await triggerCeceliaRun(task);
     expect(result).toMatchObject({ success: false, error: 'execution_coding_worker_unavailable' });
-    expect(resolveExecutorMock).toHaveBeenCalledWith(task);
+    expect(resolveExecutorMock).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -235,7 +241,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
     const res = await triggerCeceliaRun(task);
 
-    expect(resolveExecutorMock).toHaveBeenCalledWith(task);
+    expect(resolveExecutorMock).not.toHaveBeenCalled();
     // 关键断言：codex bridge 完全没被调（没被西安劫持）
     expect(codexFetchCalls().length).toBe(0);
     // 原断言「落到 US claude 默认派发（traceStep 被调）」→ 已退役：返回 claude_channel_retired
@@ -272,8 +278,20 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     expect(resolveExecutorMock).not.toHaveBeenCalled();
     // 主工作机在执行前确认授权；手机宿主不参与。
     expect(res.executor).toBe('codex-bridge');
-    expect(codexFetchCalls().map(([url])=>url)).toEqual(['http://mac.fixture/run']);
+    expect(res.codingLaunch).toMatchObject({ task_id: task.id, machine_id: 'us-mac-m4', status:'accepted' });
+    expect(codexFetchCalls()).toHaveLength(0);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['http://100.71.151.105:5231/coding/runs/start']);
     expect(traceStepMock).not.toHaveBeenCalled();
+  });
+
+  it('没有收到可验证的启动回执时保留同次运行待核对', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 202 }));
+    const task = { id: 'dddddddd-eeee-ffff-0000-111111111112', task_type:'codex_dev', payload:{} };
+    const result = await triggerCeceliaRun(task);
+    const request = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(result).toMatchObject({ success:true, dispatchUncertain:true, runId:request.run_id });
+    expect(result.codingLaunch).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('无 payload → 默认 location=us 落 US Claude 收口 → claude_channel_retired，不调 resolveExecutor（回归保护）', async () => {
