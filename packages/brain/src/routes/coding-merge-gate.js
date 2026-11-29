@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { codingPathwayMutationError } from '../lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
@@ -31,8 +33,7 @@ function verifyCandidate(task, identity) {
 
 export function createCodingMergeGateRouter({ pool }) {
   const router = Router();
-  router.use(internalAuthOrLoopback);
-  router.get('/candidate', async (req, res) => {
+  router.get('/candidate', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), internalAuthOrLoopback, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query);
     if (!identity) return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });

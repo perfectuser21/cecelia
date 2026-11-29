@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
+import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from '../task-mutation-rate-limit.js';
 import { codingReceipt } from './helpers/coding-pathway-receipt.js';
 
 const repo = 'perfectuser21/cecelia', number = 41, head = 'a'.repeat(40);
@@ -61,6 +62,16 @@ describe('合并前原单校验入口', () => {
     pool.query.mockResolvedValue({ rows:reason==='missing'?[]:reason==='duplicate'?[row,accepted()]:[row] });
     const response = await request(app).get(path).query(match).set('Authorization', `Bearer ${token}`).expect(409);
     expect(response.body.verdict).toBe('blocked');
+  });
+
+  it('在认证和查库前限制同一来源的请求，失败认证也消耗额度', async () => {
+    const first = await request(app).get(path).query(match).expect(401);
+    expect(first.headers.ratelimit).toBeDefined();
+    for (let used = 1; used < TASK_MUTATION_RATE_LIMIT_OPTIONS.limit; used++) {
+      await request(app).get(path).query(match).expect(401);
+    }
+    await request(app).get(path).query(match).set('X-Internal-Token', token).expect(429);
+    expect(pool.query).not.toHaveBeenCalled();
   });
 
   it('拒绝格式错误或未登记的仓库和提交', async () => {
