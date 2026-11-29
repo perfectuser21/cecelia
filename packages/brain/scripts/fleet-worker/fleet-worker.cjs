@@ -33,6 +33,7 @@ const {createAppServerDocker}=require('./app-server-docker.cjs');
 const {loadAppServerProfiles}=require('./app-server-profile.cjs');
 const { createScriptRunner, loadProtectedScriptProfiles } = require('./script-runner.cjs');
 const { createScriptDockerAdapter } = require('./script-docker.cjs');
+const { handleCodingStart } = require('./coding-http.cjs');
 
 const MAX_STRING_LENGTH = 1_024;
 const MAX_RESPONSE_BYTES = 65_536;
@@ -654,6 +655,16 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
+    if (request.url === '/coding/runs/start') {
+      if (!validBearer(request, attemptToken)) {
+        writeJson(response, 401, { error: 'unauthorized' });
+        return;
+      }
+      await handleCodingStart(request, response, {
+        readJson, writeJson, token: attemptToken, machineId: options.machineId, runner: options.codingRunner,
+      });
+      return;
+    }
     if(request.url==='/workflows/profile-catalog'){
       if(!validBearer(request,attemptToken)){writeJson(response,401,{error:'unauthorized'});return;}
       try{
