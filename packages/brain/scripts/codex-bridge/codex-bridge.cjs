@@ -84,6 +84,16 @@ function resolveLegacyWorkDir({ baseRepo, workDir, defaultWorkDir = WORK_DIR } =
   throw new Error(`legacy_workspace_repo_not_supported:${baseRepo}`);
 }
 
+// Runner 本地文件名包含分支，因此编码分支使用无目录的 cp-* 名称。
+function resolveCodingBranch(bodyBranch, headerBranch) {
+  const branch = bodyBranch ?? headerBranch;
+  if (typeof branch !== 'string' || !/^cp-[A-Za-z0-9_-]{1,120}$/.test(branch)
+    || (bodyBranch != null && headerBranch != null && bodyBranch !== headerBranch)) {
+    throw Object.assign(new Error('coding_branch_invalid'), { statusCode: 400 });
+  }
+  return branch;
+}
+
 function buildCodexExecArgs(prompt, sandbox) {
   return ['exec', '--skip-git-repo-check', prompt, '-s', sandbox];
 }
@@ -605,13 +615,14 @@ async function handleBridgeRequest(
 
     // POST /run — 通用执行端点（Brain executor 路由入口）
     } else if (req.method === 'POST' && req.url === '/run') {
-      const { task_id, run_id, checkpoint_id, prompt, work_dir, base_repo, sandbox, timeout_ms, task_type, accounts } = await parseBody(req);
+      const { task_id, run_id, checkpoint_id, prompt, work_dir, base_repo, sandbox, timeout_ms, task_type, accounts, branch } = await parseBody(req);
 
       if (!task_id || !prompt) {
         sendJSON(res, 400, { ok: false, error: 'Missing task_id or prompt' });
         return;
       }
 
+      const codingBranch = task_type === 'codex_dev' ? resolveCodingBranch(branch, req.headers['x-branch']) : null;
       const resolvedWorkDir = resolveLegacyWorkDir({ baseRepo: base_repo, workDir: work_dir });
 
       // 账号选择：优先使用 US Brain 注入的 accounts，否则降级到本地选账号
@@ -647,12 +658,8 @@ async function handleBridgeRequest(
       const startTime = Date.now();
 
       if (task_type === 'codex_dev') {
-        // codex_dev 保留 Brain 自有的 legacy runner 入口。
-        const branch = req.headers['x-branch']
-          || `cp-${new Date().toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}).replace(/[/:\s]/g,'').slice(0,8)}-${task_id.slice(0,8)}-cx`;
-
         try {
-          const result = await executeRunner(primaryHome, task_id, branch, resolvedWorkDir, {
+          const result = await executeRunner(primaryHome, task_id, codingBranch, resolvedWorkDir, {
             timeoutMs: timeout_ms || RUNNER_TIMEOUT_MS,
             codexHomes,
           });
@@ -856,6 +863,7 @@ module.exports = {
   loadRawAuth,
   normalizeExecutionTimeoutMs,
   normalizeRepoSlug,
+  resolveCodingBranch,
   resolveLegacyWorkDir,
   setupInjectedAccounts,
 };

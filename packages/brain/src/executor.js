@@ -2200,8 +2200,7 @@ async function buildCodexPromptContent(task, runId) {
 function buildCodexTaskBranch(task, isCodexDev) {
   if (task.payload?.branch) return task.payload.branch;
   if (!isCodexDev) return undefined;
-  const dateStr = new Date().toISOString().replace(/[-T:]/g, '').slice(2, 12);
-  return `cp-${dateStr}-${task.id.slice(0, 8)}-cx`;
+  return `cp-${task.id}-cx`;
 }
 
 /** Assemble the full request body for the Codex Bridge /run endpoint. */

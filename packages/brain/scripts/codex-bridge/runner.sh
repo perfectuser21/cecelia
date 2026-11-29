@@ -81,6 +81,31 @@ CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
 export CECELIA_HEADLESS=true
 
+# ===== 当前仓库与显式执行目录 =====
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
+
+DEV_SKILL_PATH="$REPO_ROOT/.claude/skills/dev/SKILL.md"
+
+prepare_coding_skill() (
+    local source_root="$REPO_ROOT/.skills-source"
+    [[ -f "$REPO_ROOT/.skills-source.json" && -f "$REPO_ROOT/scripts/ensure-skills-source.sh" ]] || exit 1
+    mkdir -p "$source_root" || exit 1
+    {
+        flock -x 200 || exit 1
+        bash "$REPO_ROOT/scripts/ensure-skills-source.sh" "$REPO_ROOT" || exit 1
+        [[ -s "$DEV_SKILL_PATH" ]]
+    } 200>"$source_root/.runner-install.lock"
+)
+
+if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
+    if ! prepare_coding_skill; then
+        echo "coding_skill_source_unavailable: 固定版本的开发 Skill 未通过安装与校验" >&2
+        exit 1
+    fi
+fi
+
 # ===== 账号列表初始化（v2.3.0）=====
 # CODEX_HOMES 优先：冒号分隔的多账号路径
 # 未设置时降级到单一 CODEX_HOME（向后兼容）
@@ -145,11 +170,6 @@ if [[ -n "$TASK_ID" ]]; then
     fetch_task_prd "$TASK_ID" "$BRAIN_API_URL" || true
 fi
 
-# ===== 当前仓库与显式执行目录 =====
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
-PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
-
 # ===== devloop-check.sh 已废弃（v2.6.0）=====
 # goal-based stop hook 架构下，完成条件由 Claude Code --settings 注入的 Haiku 评估。
 # devloop-check.sh 已从 engine/lib/ 删除，此处不再 source。
@@ -192,7 +212,7 @@ fi
 
 coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
-        printf '先读取本发布版的统一开发 Skill：%s\n' "$REPO_ROOT/.claude/skills/dev/SKILL.md"
+        printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
     fi
 }

@@ -157,6 +157,22 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
     expect(dbQueryMock.mock.invocationCallOrder[runInfoWriteIndex]).toBeLessThan(fetchMock.mock.invocationCallOrder[runFetchIndex]);
   });
 
+  it('编码单重新派发时保留原任务分支且使用不同运行编号', async () => {
+    await seedExecutionDirectoryFixture({ primaryCodexBridge: 'http://mac.fixture' });
+    fetchMock = vi.fn(async () => ({
+      ok: true, json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team1'}),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { triggerCeceliaRun } = await import('../executor.js');
+    const task = { id: '22222222-2222-4222-8222-222222222222', task_type: 'codex_dev', title: '恢复原单', payload: {} };
+    await triggerCeceliaRun(task);
+    await triggerCeceliaRun(task);
+    const payloads = getRunPayloads(fetchMock);
+    expect(payloads).toHaveLength(2);
+    expect(payloads.map(payload => payload.branch)).toEqual(Array(2).fill(`cp-${task.id}-cx`));
+    expect(payloads[0].run_id).not.toBe(payloads[1].run_id);
+  });
+
   it('bridge 请求携带 canonical base_repo，且不发送源机器绝对 work_dir', async () => {
     fetchMock = vi.fn(async () => ({
       ok: true,

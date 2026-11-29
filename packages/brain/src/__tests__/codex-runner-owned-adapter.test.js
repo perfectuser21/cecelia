@@ -20,6 +20,20 @@ function environment(root, extra = {}) {
   return env;
 }
 
+function releaseRunner(root) {
+  const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(runner, target);
+  mkdirSync(join(root, 'scripts'));
+  writeFileSync(join(root, '.skills-source.json'), '{}');
+  writeFileSync(join(root, 'scripts/ensure-skills-source.sh'), [
+    'set -eu',
+    'mkdir -p "$1/.claude/skills/dev"',
+    'printf "%s\\n" "fixed skill" > "$1/.claude/skills/dev/SKILL.md"',
+  ].join('\n'));
+  return target;
+}
+
 describe('Brain 自有 legacy Codex adapter', () => {
   it('默认workspace由bridge所在仓库派生，不依赖机器用户名或~/repos', async () => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-default-'));
@@ -67,6 +81,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', BRAIN_URL: `http://127.0.0.1:${server.address().port}`,
         PATH: `${bin}:${process.env.PATH}`,
       });
+      env.RUNNER_SH = releaseRunner(root);
       const script = `require(process.argv[1]).executeRunner(process.argv[2],'task-fixture','cp-owned',process.argv[3],{timeoutMs:10000,codexHomes:process.argv[2]}).then(()=>process.exit(90),e=>{process.stdout.write(JSON.stringify({error:e.error}));});`;
       const result = await execute(process.execPath, ['-e', script, bridge, join(root, 'account'), workspace], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -76,7 +91,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       for (const launch of launches) {
         expect(launch.args.at(-1)).toContain('/dev --task-id task-fixture');
         expect(launch.args.at(-1)).toContain('coding_pathway_selection');
-        expect(launch.args.at(-1)).toContain(join(repo, '.claude/skills/dev/SKILL.md'));
+        expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
       expect(launches[1].args.at(-1)).toContain('恢复时沿用已登记的 PLAY 和版本');
       const [actual] = launches;
@@ -113,7 +128,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '1', CODEX_HOME: join(root, 'account'),
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
-      const result = await execute('bash', [runner, '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
+      const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
       expect(result.status, result.stderr).toBe(0);
       expect(requests).toEqual([['GET', '/api/brain/tasks/'+id], ['GET', '/api/brain/tasks/'+id]]);
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
@@ -125,6 +140,24 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const result = await execute('bash', [runner, ...args], { env: environment(root) });
       expect(result.status).toBe(1);
       expect(result.stderr).toMatch(/用法|未知参数/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('固定版本 Skill 校验失败时不会启动编码会话或建立任务锁', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-skill-missing-'));
+    try {
+      const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
+      mkdirSync(dirname(target), { recursive: true }); copyFileSync(runner, target);
+      const provider = join(root, 'codex-fixture'), marker = join(root, 'provider-invoked');
+      writeFileSync(provider, '#!/bin/sh\ntouch "$PROVIDER_MARKER"\n', { mode: 0o755 });
+      const env = environment(root, {
+        CODEX_BIN: provider, PROVIDER_MARKER: marker, CODEX_MAX_RETRIES: '1', BRAIN_API_URL: 'http://127.0.0.1:1',
+      });
+      const result = await execute('bash', [target, '--branch', 'cp-missing-skill', '--task-id', 'task-fixture'], { cwd: root, env });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('coding_skill_source_unavailable');
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(root, '.dev-lock.cp-missing-skill'))).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
