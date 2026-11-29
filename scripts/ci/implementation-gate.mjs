@@ -5,7 +5,7 @@ export { collectAuxiliarySourceEvidence, applyAuxiliarySourceEvidence, assertAux
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { CANVAS_SOURCE } from '../../packages/brain/src/lib/canvas-batch-source-policy.js';
-import { scenarioEvidenceFromOutput } from '../../packages/brain/src/lib/gp-assertion-output.js';
+import { runCanvasBunAssertion } from './canvas-bun-assertion.mjs';
 import { assertImplementationReport as assertReport } from '../../packages/brain/src/lib/implementation-report.js';
 import { execFileSync,spawnSync } from 'node:child_process';
 import { access,readFile,realpath,stat,writeFile } from 'node:fs/promises';
@@ -83,18 +83,24 @@ export async function runRegisteredAssertions({repoRoot,source,required_assertio
   const assertions=[];
   for(const item of prepared){
     if(!sourceUnchanged(root,source.head_revision)||(sha(await readFile(join(root,item.path)))!==item.test_sha256))fail('IMPACT_SOURCE_CHANGED_BEFORE_TEST');
-    const result=spawnSync(item.command.executable,item.command.argv,{
-      cwd:item.command.options.cwd,shell:false,encoding:'utf8',timeout:timeoutMs,maxBuffer:16*1024*1024,
-      env:testEnvironment(),
+    const { executable, argv, options } = item.command;
+    const spawnOptions = {
+      cwd: options.cwd, shell: false, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024,
+      env: testEnvironment(),
+    };
+    const bun = options.evidenceKind === 'bun'
+      ? await runCanvasBunAssertion(executable, argv, spawnOptions) : null;
+    const result = bun?.execution ?? spawnSync(executable, argv, spawnOptions);
+    const drift = !sourceUnchanged(root, source.head_revision);
+    const scenarioEvidence = bun?.report && !bun.report.error ? bun.report : null;
+    assertions.push({
+      assertion_ref: item.assertion.assertion_ref, source_repo: repo, source_revision: source.head_revision,
+      source_bindings: item.assertion.source_bindings, test_sha256: item.test_sha256,
+      command_argv: [executable, ...(bun?.argv ?? argv)], exit_code: result.status, signal: result.signal || null,
+      error: drift ? 'IMPACT_SOURCE_CHANGED_DURING_TEST' : result.error?.code || bun?.report?.error || null,
+      stdout_sha256: sha(result.stdout || ''), stderr_sha256: sha(result.stderr || ''),
+      ...(scenarioEvidence && { scenario_evidence: scenarioEvidence }),
     });
-    const drift=!sourceUnchanged(root,source.head_revision);
-    const bunEvidence=item.command.options.evidenceKind==='bun'
-      ? scenarioEvidenceFromOutput('bun',result.stdout,result.stderr) : null;
-    const emptyBunRun=bunEvidence&&(bunEvidence.scenarioEvidence.passed<1||bunEvidence.scenarioEvidence.failed>0);
-    assertions.push({assertion_ref:item.assertion.assertion_ref,source_repo:repo,source_revision:source.head_revision,
-      source_bindings:item.assertion.source_bindings,test_sha256:item.test_sha256,command_argv:[item.command.executable,...item.command.argv],
-      exit_code:result.status,signal:result.signal||null,error:drift?'IMPACT_SOURCE_CHANGED_DURING_TEST':result.error?.code||(emptyBunRun?'IMPACT_BUN_ASSERTION_NO_PASS':null),
-      stdout_sha256:sha(result.stdout||''),stderr_sha256:sha(result.stderr||'')});
     if(drift)break;
   }
   return assertions;

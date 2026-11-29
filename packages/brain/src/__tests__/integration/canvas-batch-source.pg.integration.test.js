@@ -120,17 +120,19 @@ beforeAll(async () => {
   app.use(express.json());
   const [
     { createImplementationCiRouter }, { createMapRouter }, { default: projects },
-    { default: tasks }, { default: contracts },
+    { default: tasks }, { default: contracts }, { default: engineTasks }, { default: actions },
   ] = await Promise.all([
     import('../../routes/implementation-ci.js'), import('../../routes/map.js'),
     import('../../routes/project-locate-routes.js'), import('../../routes/task-tasks.js'),
-    import('../../routes/impact-contracts.js'),
+    import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/actions.js'),
   ]);
   app.use('/api/brain/implementation-ci', createImplementationCiRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
   app.use('/api/brain/tasks', tasks);
   app.use('/api/brain', contracts);
+  app.use('/api/brain/engine-status', engineTasks);
+  app.use('/api/brain', actions);
   server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   http = request(server);
@@ -304,6 +306,15 @@ it('正式合同写入和 diff 复算均使用任务持久路由和固定仓库�
     { affected_capabilities: [{ capability_id: 'video_editing' }] },
   ]) expect((await post(submissionPath(), contractBody(change), 409)).reason).toBe('canvas_source_route_mismatch');
   await post(submissionPath(), contractBody({ affected_capabilities: [] }), 400);
+  expect((await post(radiusPath, radiusBody({ head_revision: comparisons.in_scope.head }), 200)).changed_files).toEqual([implPath]);
+  for (const [head, status, code] of [
+    [comparisons.mixed.head, 409, 'impact_anchor_missing'],
+    [comparisons.renamed.head, 409, 'impact_anchor_missing'],
+    [comparisons.two_allowed.head, 409, 'canvas_diff_files_mismatch'],
+    ['c'.repeat(40), 503, 'canvas_diff_git_unavailable'],
+  ]) expect((await post(radiusPath, radiusBody({
+    head_revision: head, ...(head === comparisons.renamed.head ? { changed_files: [] } : {}),
+  }), status)).code).toBe(code);
   const diffPath = submissionPath() + '/diff-evaluate';
   expect((await post(diffPath, {
     head_revision: comparisons.in_scope.head, changed_files: [implPath], repo: registry,
@@ -324,6 +335,7 @@ it('正式合同写入和 diff 复算均使用任务持久路由和固定仓库�
   }), 201);
   expect(existing.payload.repo).toBe('cecelia');
   expect((await post(`/tasks/${existing.id}/impact-contract`, contractBody(), 409)).reason).toBe('canvas_source_route_mismatch');
+  await http.patch(`/api/brain/engine-status/tasks/${existing.id}`).send({ status: 'in_progress' }).expect(200);
 });
 
 it('既有 video_editing 查询不会把 Canvas 布置的断言变成旧范围的必跑回归', async () => {
@@ -339,6 +351,85 @@ it('既有 video_editing 查询不会把 Canvas 布置的断言变成旧范围�
   expect(legacy.required_assertions).not.toEqual(expect.arrayContaining([
     expect.objectContaining({ journey_step_link_id: slice.assertion_cell_id }),
   ]));
+});
+
+it('两个 PATCH 入口只在固定来源有效时自动认领并启动，撤销后保持 queued', async () => {
+  const endpoint = (id, engine) => `/${engine ? 'engine-status/' : ''}tasks/${id}`;
+  async function patchStatus(path) {
+    const result = await http.patch('/api/brain' + path).set('X-Internal-Token', token)
+      .set('X-Session-Id', 'canvas-start-regression').send({ status: 'in_progress' });
+    observations.push({ method: 'PATCH', path, status: result.status, body: result.body });
+    return result;
+  }
+  const readback = async id => (await holder.pool.query(
+    'SELECT status, executor_kind, claimed_by, claimed_at, started_at FROM tasks WHERE id=$1', [id],
+  )).rows[0];
+  for (const engine of [false, true]) {
+    const task = await post(taskPath(), projectTaskBody(), 201);
+    expect((await patchStatus(endpoint(task.id, engine))).status).toBe(200);
+    expect(await readback(task.id)).toMatchObject({
+      status: 'in_progress', executor_kind: 'headed-session', claimed_by: 'session:canvas-start-regression',
+      claimed_at: expect.any(Date), started_at: expect.any(Date),
+    });
+  }
+
+  const queued = await Promise.all([false, true].map(() => post(taskPath(), projectTaskBody(), 201)));
+  const activity = (await holder.pool.query(
+    "UPDATE activities SET status='deprecated' WHERE id=(SELECT activity_id FROM workflow_activity_refs WHERE id=$1) RETURNING id",
+    [slice.activity_ref_id],
+  )).rows[0].id;
+  try {
+    const responses = await Promise.all(queued.map(({ id }, index) => patchStatus(endpoint(id, index === 1))));
+    expect(responses.map(response => response.status)).toEqual([409, 409]);
+    for (const response of responses) expect(response.body.error).toBe('canvas_source_slice_unavailable');
+    for (const { id } of queued) expect(await readback(id)).toMatchObject({
+      status: 'queued', claimed_by: null, claimed_at: null, started_at: null,
+    });
+  } finally {
+    await holder.pool.query("UPDATE activities SET status='planned' WHERE id=$1", [activity]);
+  }
+});
+
+it('无头派发和通用状态动作不能启动 Canvas，legacy bridge 接管也须读固定证据', async () => {
+  const task = await post(taskPath(), projectTaskBody({ priority: 'P0' }), 201);
+  const { rows: [state] } = await holder.pool.query('SELECT row_version FROM tasks WHERE id=$1', [task.id]);
+  const readback = async () => (await holder.pool.query(
+    'SELECT status, claimed_by, claimed_at, started_at FROM tasks WHERE id=$1', [task.id],
+  )).rows[0];
+  const queued = { status: 'queued', claimed_by: null, claimed_at: null, started_at: null };
+  const attempts = [
+    [`/engine-status/tasks/${task.id}/dispatch`, {}, 409],
+    ['/action/update-task', { task_id: task.id, status: 'in_progress' }, 400],
+    ['/action/update-task', { task_id: task.id, status: 'in_progress' }, 400],
+    ['/action/batch-update-tasks', {
+      filter: { project_id: projectId, status: 'queued', priority: 'P0' },
+      update: { status: 'in_progress' },
+    }, 400],
+  ];
+  for (const [path, body, status] of attempts) {
+    expect((await post(path, body, status)).error).toBe('agent_repo_unsupported');
+    expect(await readback()).toEqual(queued);
+  }
+
+  await holder.pool.query("UPDATE tasks SET executor_kind='bridge' WHERE id=$1", [task.id]);
+  const activity = (await holder.pool.query(
+    "UPDATE activities SET status='deprecated' WHERE id=(SELECT activity_id FROM workflow_activity_refs WHERE id=$1) RETURNING id",
+    [slice.activity_ref_id],
+  )).rows[0].id;
+  try {
+    const sessionId = 'canvas-takeover-regression';
+    const response = await http.post(`/api/brain/engine-status/tasks/${task.id}/headed-takeover`)
+      .set('X-Internal-Token', token).set('X-Session-Id', sessionId).send({
+        sessionId, requestId: randomUUID(), expectedRowVersion: state.row_version,
+        expectedExecutorKind: 'bridge', expectedCurrentRunId: null,
+      });
+    observations.push({ path: '/headed-takeover', status: response.status, body: response.body });
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe('canvas_source_slice_unavailable');
+    expect(await readback()).toEqual(queued);
+  } finally {
+    await holder.pool.query("UPDATE activities SET status='planned' WHERE id=$1", [activity]);
+  }
 });
 
 it('持久化证据残缺后拒绝新建、影响合同和登记重放', async () => {
