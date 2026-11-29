@@ -11,7 +11,7 @@ const manualPreviewFiles = [
 
 // 下列真实PG合同由workflow-common-terminal静态导入；只排除独立发现，汇总仍承接PR与deep。
 const aggregatedPgContracts = ['acceptance-classification', 'project-progress-no-pr',
-  'metrics-pr-merged-no-pr', 'postdeploy-snapshot', 'retired-auto-qiumi-lock', 'retired-auto-sweeper-race']
+  'metrics-pr-merged-no-pr', 'postdeploy-snapshot', 'coding-pathway-completion', 'retired-auto-qiumi-lock', 'retired-auto-sweeper-race']
   .map(name => `src/__tests__/integration/${name}.pg.integration.test.js`);
 
 // 与单测配置共享数据库测试清单，新增集成测试由目录约定自动发现。

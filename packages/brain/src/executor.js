@@ -7,6 +7,7 @@ import { isPhoneDispatchTask } from './phone-dispatch/task-ownership.js';
 import { isRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import { withLegacyRelayExecution } from './execution-directory/legacy-relay.js';
 import { withLegacyExecution,legacyExecutorEntries } from './execution-directory/legacy-executor.js';
+import { resolvePrimaryWorkerId } from './machine-registry.js';
 /**
  * Cecelia Executor - Trigger headless Claude Code execution
  *
@@ -216,9 +217,13 @@ const XIAN_M1_BRIDGE_URL = process.env.XIAN_M1_BRIDGE_URL || 'http://100.88.166.
 /**
  * 从多个 Codex Bridge 中选择最空闲的
  */
-export async function selectBestBridge() {
+export async function selectBestBridge({ machineId = null, endpoint = null } = {}) {
+  const entries = legacyExecutorEntries().filter(entry => entry.executor === 'codex'
+    && (machineId === null || entry.machineId === machineId)
+    && (endpoint === null || entry.url === endpoint));
+  const resultUnavailable = machineId === null ? 'execution_legacy_grant_unavailable:codex' : 'execution_coding_worker_unavailable';
   const results = await Promise.allSettled(
-    legacyExecutorEntries().filter(e=>e.executor==='codex').map(e=>e.url).map(async (url) => {
+    entries.map(async ({ url }) => {
       const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -237,8 +242,7 @@ export async function selectBestBridge() {
     .sort((a, b) => a.avgPct - b.avgPct);
 
   if (healthy.length === 0) {
-    console.warn('[executor] 所有 Codex Bridge 不可用，降级到 XIAN_CODEX_BRIDGE_URL');
-    throw new Error('execution_legacy_grant_unavailable:codex');
+    throw new Error(resultUnavailable);
   }
 
   const selected = healthy[0];
@@ -2250,18 +2254,22 @@ async function triggerCodexBridge(task, forceBridgeUrl = null) {
   const runId = generateRunId(task.id);
   try {
     const isCodexDev = task.task_type === 'codex_dev';
+    const codingMachineId = isCodexDev ? resolvePrimaryWorkerId() : null;
+    // 编码必须先确认主工作机的授权与健康，避免写入 run 后才发现账号无法到达。
+    const codingBridgeUrl = isCodexDev
+      ? await selectBestBridge({ machineId: codingMachineId, endpoint: forceBridgeUrl }) : null;
 
-    console.log(`[executor] Calling Xian Codex Bridge for task=${task.id} type=${task.task_type}${forceBridgeUrl ? ` (pinned: ${forceBridgeUrl})` : ''}`);
+    console.log(`[executor] Calling Codex Bridge for task=${task.id} type=${task.task_type}${forceBridgeUrl ? ` (pinned: ${forceBridgeUrl})` : ''}`);
 
     const invocationDispatch = await prepareInvocationDispatch(pool, task, runId);
     if (invocationDispatch?.already) return { success: true, taskId: task.id, runId: invocationDispatch.runId, executor: 'codex-bridge', dispatchUncertain: true };
     if (invocationDispatch) {
       const runInfo=await updateTaskRunInfo(task.id,runId,'triggered');
       if(!runInfo.success)return {success:false,taskId:task.id,runId,error:runInfo.error,executor:'shared-activity-runner'};
-      const bridgeUrl=forceBridgeUrl??await selectBestBridge();
+      const bridgeUrl=codingBridgeUrl??forceBridgeUrl??await selectBestBridge();
       const accounts=await selectCodexAccounts();
       const executeSkill=createInvocationActivityExecutor(pool,{task,runId,submitActivity:async child=>{
-        const response=await withLegacyExecution({pool,provider:'codex',endpoint:bridgeUrl},()=>fetch(`${bridgeUrl}/run`,{
+        const response=await withLegacyExecution({pool,provider:'codex',endpoint:bridgeUrl,machineId:codingMachineId},()=>fetch(`${bridgeUrl}/run`,{
           method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...buildCodexBridgePayload({id:child.task_id,task_type:'research',payload:{}},child.run_id,child.prompt,undefined,accounts),timeout_ms:child.timeout_ms}),signal:AbortSignal.timeout(15000)}));
         const value=await response.json();if(!response.ok||!value.ok)throw Error('invocation_activity_dispatch_unconfirmed');return value;
       }});
@@ -2300,9 +2308,9 @@ async function triggerCodexBridge(task, forceBridgeUrl = null) {
       return { success: false, taskId: task.id, runId, error: runInfo.error, executor: 'codex-bridge' };
     }
 
-    const bridgeUrl = forceBridgeUrl ?? await selectBestBridge();
+    const bridgeUrl = codingBridgeUrl ?? forceBridgeUrl ?? await selectBestBridge();
     const payload = buildCodexBridgePayload(task, runId, promptContent, taskBranch, injectedAccounts);
-    const response = await withLegacyExecution({pool,provider:'codex',endpoint:bridgeUrl},()=>fetch(`${bridgeUrl}/run`, {
+    const response = await withLegacyExecution({pool,provider:'codex',endpoint:bridgeUrl,machineId:codingMachineId},()=>fetch(`${bridgeUrl}/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

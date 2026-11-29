@@ -42,7 +42,7 @@ export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = n
 }
 
 export const CODING_PATHWAY_COMPLETION_SQL = `(
-  (task_type NOT IN (${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')})
+  (task_type <> ALL (ARRAY[${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')}]::text[])
     AND payload->>'work_kind' IS DISTINCT FROM 'coding_mutation')
   OR EXISTS (
     SELECT 1 FROM (SELECT tasks.result->'coding_pathway_selection' AS code,

@@ -17,6 +17,7 @@ vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
 
 // ── 注入 resolveExecutor（单元 1 的核心依赖，可控返回 / 抛错）─────────
 const resolveExecutorMock = vi.fn();
@@ -84,6 +85,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    await seedExecutionDirectoryFixture({ primaryCodexBridge: 'http://mac.fixture' });
     getTaskLocationMock.mockReturnValue('us');
 
     // fetch：codex bridge /run 命中此 mock；US claude 不走 fetch
@@ -125,7 +127,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     return fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/run'));
   }
 
-  it('codex override（machine=xian-m4, executor=codex）→ triggerCodexBridge(task, route.url)', async () => {
+  it('research 的显式 Codex override（machine=xian-m4）→ triggerCodexBridge(task, route.url)', async () => {
     resolveExecutorMock.mockResolvedValue({
       machineId: 'xian-m4',
       executor: 'codex',
@@ -133,7 +135,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     });
     const task = {
       id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      task_type: 'codex_dev',
+      task_type: 'research',
       title: 't',
       payload: { machine: 'xian-m4', executor: 'codex' },
     };
@@ -150,6 +152,15 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     expect(String(calls[0][0])).toBe('http://100.86.57.69:13458/run');
     // 没进 US claude 路径
     expect(traceStepMock).not.toHaveBeenCalled();
+  });
+
+  it('编码任务的显式 override 不能送到手机宿主', async () => {
+    resolveExecutorMock.mockResolvedValue({ machineId: 'xian-m4', executor: 'codex', url: 'http://100.86.57.69:13458' });
+    const task = { id: 'coding-1', task_type: 'codex_dev', title: '修复回归', payload: { machine: 'xian-m4', executor: 'codex' } };
+    const result = await triggerCeceliaRun(task);
+    expect(result).toMatchObject({ success: false, error: 'execution_coding_worker_unavailable' });
+    expect(resolveExecutorMock).toHaveBeenCalledWith(task);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('claude override（executor=claude）→ 不调 codex bridge，落 US Claude 收口 → claude_channel_retired', async () => {
@@ -246,7 +257,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     },
   );
 
-  it('无 payload.machine/executor → location=xian 仍 triggerCodexBridge（默认 xian bridge），不调 resolveExecutor（回归保护）', async () => {
+  it('无显式 override 的编码任务只派往授权主工作机', async () => {
     getTaskLocationMock.mockReturnValue('xian');
     const task = {
       id: 'dddddddd-eeee-ffff-0000-111111111111',
@@ -259,9 +270,9 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
     // override 分支被跳过
     expect(resolveExecutorMock).not.toHaveBeenCalled();
-    // location-map 路由：走 codex bridge（默认 xian bridge url，未带 route.url）
+    // 主工作机在执行前确认授权；手机宿主不参与。
     expect(res.executor).toBe('codex-bridge');
-    expect(codexFetchCalls().length).toBe(1);
+    expect(codexFetchCalls().map(([url])=>url)).toEqual(['http://mac.fixture/run']);
     expect(traceStepMock).not.toHaveBeenCalled();
   });
 

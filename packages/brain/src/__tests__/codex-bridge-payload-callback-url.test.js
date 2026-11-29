@@ -15,6 +15,7 @@ vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
 
 // ── 路由 mock：让 research/codex_dev 等落到 xian location ─────────────────
 const getTaskLocationMock = vi.fn((taskType) => {
@@ -231,7 +232,8 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
     expect(payloads[0].callback_url).toBe('http://localhost:5221/api/brain/execution-callback');
   });
 
-  it('codex_dev 等其他 xian task_type 同样携带 callback_url', async () => {
+  it('主工作机编码单和其他 Codex 类型同样携带 callback_url', async () => {
+    await seedExecutionDirectoryFixture({ primaryCodexBridge: 'http://mac.fixture' });
     fetchMock = vi.fn(async () => ({
       ok: true,
       json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team1'}),

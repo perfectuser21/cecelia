@@ -197,6 +197,21 @@ coding_pathway_context() {
     fi
 }
 
+confirm_coding_terminal() {
+    [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
+    local task
+    task=$(curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}" 2>/dev/null) || return 1
+    jq -e --arg id "$TASK_ID" '
+      .id == $id and (.status == "completed" or .status == "completed_no_pr")
+      and (.result.coding_pathway_selection as $play
+        | .result.coding_pathway_verification as $proof
+        | $proof.task_id == $id and $proof.verdict == "pass"
+          and ($play.playbook | type == "string" and length > 0)
+          and ($play.source_revision | type == "string" and test("^[a-f0-9]{40}$"))
+          and $proof.playbook == $play.playbook and $proof.source_revision == $play.source_revision)
+    ' >/dev/null <<< "$task"
+}
+
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
 build_comprehensive_prompt() {
     local branch="$1"
@@ -399,6 +414,12 @@ while true; do
 
     # 输出到 stdout（让日志可见）
     echo "$CODEX_OUTPUT"
+
+    if confirm_coding_terminal; then
+        echo 'Poteto 验收凭证和原任务成功状态已读回'
+        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+        exit 0
+    fi
 
     # ===== Quota 检测与账号切换（v2.3.0 / v2.5.0 退避优化）=====
     if echo "$CODEX_OUTPUT" | grep -qi "Quota exceeded"; then

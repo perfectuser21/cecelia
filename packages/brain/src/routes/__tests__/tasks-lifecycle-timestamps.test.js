@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { codingReceipt } from './helpers/coding-pathway-receipt.js';
 
 const mockQuery = vi.fn();
 
@@ -63,7 +64,7 @@ describe('PATCH /api/brain/tasks/:task_id 生命周期时间戳 [BEHAVIOR]', () 
 
   it('in_progress → completed 必须持久化 completed_at', async () => {
     mockQuery
-      .mockResolvedValueOnce({ rows: [currentTask('in_progress')] })
+      .mockResolvedValueOnce({ rows: [{ ...currentTask('in_progress'), result: codingReceipt('task-lifecycle-time') }] })
       .mockResolvedValueOnce({
         rows: [{
           status: 'completed',

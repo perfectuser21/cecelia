@@ -31,7 +31,7 @@ const database=process.env.TEST_DATABASE_URL?new URL(process.env.TEST_DATABASE_U
 if(!/_(scratch|test)$/.test(database))throw Error('scratch/test database required');
 const schema=`linux_script_${process.pid}_${randomUUID().replaceAll('-','')}`,admin=new pg.Client(options),pool=new pg.Pool({...options,max:8,options:`-c search_path=${schema},public`});
 let f,machine,service,created=[];
-const createTask=async (args,internal)=>{expect(assertLinuxPoolAuthority({...args,requested_task_type:args.task_type,task:args},internal)).toBe(true);routeWork({...args,requested_task_type:args.task_type,task:args},[],internal);created.push(args);const task=(await args.db.query("INSERT INTO tasks(id,status,parent_task_id,payload) VALUES($1,$2,$3,$4) RETURNING *",[randomUUID(),args.status,args.parent_task_id,args.payload])).rows[0];return {success:true,task};};
+const createTask=async (args,internal)=>{expect(assertLinuxPoolAuthority({...args,requested_task_type:args.task_type,task:args},internal)).toBe(true);routeWork({...args,requested_task_type:args.task_type,task:args},[],internal);created.push(args);const task=(await args.db.query("INSERT INTO tasks(id,status,parent_task_id,payload,task_type) VALUES($1,$2,$3,$4,$5) RETURNING *",[randomUUID(),args.status,args.parent_task_id,args.payload,args.task_type])).rows[0];return {success:true,task};};
 function signed(prepared,mutate=()=>{}){
  const r=structuredClone(f.receipt);r.nonce=prepared.nonce;r.execution_version_id=prepared.execution_version_id;
  const i=r.cases[0].identity;i.execution_version_id=prepared.execution_version_id;i.execution_grant_id=prepared.grant_ids.safe;
@@ -46,7 +46,7 @@ function signed(prepared,mutate=()=>{}){
 beforeAll(async()=>{await admin.connect();await admin.query(`CREATE SCHEMA ${schema}`);await pool.query(`CREATE TABLE system_registry(id UUID PRIMARY KEY,type TEXT,name TEXT,status TEXT,metadata JSONB DEFAULT '{}');
  -- 与现役终态SQL一致：公共Runner中央确认子查询需解析这些账本列。
  CREATE TABLE task_runs(task_id UUID,run_id TEXT,status TEXT,ended_at TIMESTAMPTZ,context JSONB DEFAULT '{}');
- CREATE TABLE tasks(id UUID PRIMARY KEY,status TEXT,parent_task_id UUID,payload JSONB,result JSONB,claimed_by TEXT,claimed_at TIMESTAMPTZ,started_at TIMESTAMPTZ,updated_at TIMESTAMPTZ,completed_at TIMESTAMPTZ);
+ CREATE TABLE tasks(id UUID PRIMARY KEY,status TEXT,task_type TEXT NOT NULL DEFAULT 'data',parent_task_id UUID,payload JSONB,result JSONB,claimed_by TEXT,claimed_at TIMESTAMPTZ,started_at TIMESTAMPTZ,updated_at TIMESTAMPTZ,completed_at TIMESTAMPTZ);
  CREATE TABLE harness_attempts(id UUID PRIMARY KEY,status TEXT,actual_machine_id TEXT,requested_machine_id TEXT,machine_id TEXT);
  CREATE TABLE harness_attempt_cleanup_outbox(attempt_id UUID,status TEXT,target_machine_id TEXT);
  CREATE TABLE schema_version(version TEXT PRIMARY KEY,description TEXT,applied_at TIMESTAMPTZ);`);
@@ -167,7 +167,7 @@ it('受信配置换代使旧nonce失效；新版本CAS冲突不完成旧子任�
  expect((await pool.query('SELECT status FROM tasks WHERE id=$1',[p.evidence_task_id])).rows[0].status).toBe('in_progress');
 });
 async function activePool(){const p=await service.prepare(machine,{expected_version_id:null});await service.activate(machine,{runtime_id:p.id,expected_version_id:null,envelope:await signed(p)});return p;}
-async function scriptInput(){const taskId=randomUUID();await pool.query("INSERT INTO tasks(id,status) VALUES($1,'queued')",[taskId]);return {taskId,machineId:f.deployment.machine_id,ownerKey:`script-${taskId}-a1`,configDigest:'a'.repeat(64),profileId:'safe'};}
+async function scriptInput(){const taskId=randomUUID();await pool.query("INSERT INTO tasks(id,status,task_type) VALUES($1,'queued','script_run')",[taskId]);return {taskId,machineId:f.deployment.machine_id,ownerKey:`script-${taskId}-a1`,configDigest:'a'.repeat(64),profileId:'safe'};}
 async function snapshot(){return createLinuxRuntimeAdmission({pool,readDeployment:async()=>f.deployment,readIdentity:async()=>({worker_boot_id:f.deployment.expected.worker_boot_id})})(f.deployment.machine_id,'safe');}
 it('新Linux目录节点无需环境白名单，明确走managed且无profile不能回退宿主SSH',async()=>{
  await activePool();const host=f.deployment.machine_id,task={payload:{}},deps={env:{}};

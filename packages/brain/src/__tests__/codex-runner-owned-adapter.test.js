@@ -87,8 +87,35 @@ describe('Brain 自有 legacy Codex adapter', () => {
       expect(actual.args.at(-1)).toContain('本地PRD内容');
       expect(actual.args.at(-1)).toContain('cp-owned');
       expect(actual.home).toBe(join(root, 'account')); expect(actual.homes).toBe(actual.home);
-      expect(requests.map(r => r.url)).toEqual(['/api/brain/tasks/task-fixture', '/api/brain/tasks/task-fixture']);
-      expect(requests[1].method).toBe('PATCH');
+      expect(requests.map(r => r.url)).toEqual(Array(4).fill('/api/brain/tasks/task-fixture'));
+      expect(requests.map(r => r.method)).toEqual(['GET', 'GET', 'GET', 'PATCH']);
+    } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('编码单从 Brain 读回同一 PLAY 的完成凭证后成功退出', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
+    const requests = [];
+    const id = 'original-coding-order';
+    const revision = 'a'.repeat(40);
+    const server = createServer((req, res) => {
+      requests.push([req.method, req.url]);
+      res.setHeader('Content-Type', 'application/json');
+      const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed',
+        result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision },
+          coding_pathway_verification: { task_id: id, playbook: 'bug-fix', source_revision: revision, verdict: 'pass' } } };
+      res.end(JSON.stringify(task));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const provider = join(root, 'codex-fixture'), bin = join(root, 'bin');
+      mkdirSync(bin);
+      writeFileSync(provider, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '1', CODEX_HOME: join(root, 'account'),
+        BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
+      const result = await execute('bash', [runner, '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
+      expect(result.status, result.stderr).toBe(0);
+      expect(requests).toEqual([['GET', '/api/brain/tasks/'+id], ['GET', '/api/brain/tasks/'+id]]);
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
