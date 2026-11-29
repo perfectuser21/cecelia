@@ -29,7 +29,7 @@ describe('完成任务的PR事实核验',()=>{
       coding_pathway_verification: { pr_url: url, head_sha: head },
     } };
     const readPr = vi.fn().mockResolvedValue({ url, state: 'MERGED', mergedAt, headRefOid: head });
-    await expect(verifyTaskCompletionPr(task, {}, { readPr })).resolves.toEqual({ url, mergedAt });
+    await expect(verifyTaskCompletionPr(task, {}, { readPr })).resolves.toEqual({ url, mergedAt, headSha: head });
     expect(readPr).toHaveBeenCalledWith(url);
   });
 

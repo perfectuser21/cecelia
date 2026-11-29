@@ -19,7 +19,7 @@ describe('部署验证与真实数据库快照', () => {
     await admin.query(`CREATE SCHEMA ${schema}`);
     pool = new pg.Pool({ ...DB_DEFAULTS, options: `-c search_path=${schema},public` });
     await pool.query(`CREATE TABLE tasks (id text PRIMARY KEY, title text, task_type text, status text,
-      payload jsonb DEFAULT '{}', result jsonb, claimed_by text, claimed_at timestamptz, pr_url text, completed_at timestamptz,
+      payload jsonb DEFAULT '{}', result jsonb, claimed_by text, claimed_at timestamptz, pr_url text, pr_merged_at timestamptz, pr_status text, completed_at timestamptz,
       error_message text, updated_at timestamptz DEFAULT now());
       CREATE TABLE task_runs(task_id text,run_id text,status text,ended_at timestamptz,context jsonb)`);
   });
@@ -71,6 +71,26 @@ describe('部署验证与真实数据库快照', () => {
     await pool.query("INSERT INTO tasks(id,title,task_type,status,payload) VALUES ('pending-proof','缺证','dev','pending_postdeploy','{}')");
     await (await import('../../postdeploy-verifier.js')).runPostdeployVerifier(pool);
     expect((await pool.query("SELECT status FROM tasks WHERE id='pending-proof'")).rows[0].status).toBe('pending_postdeploy');
+  });
+
+  it.each([true, false])('部署验证仅允许实际合并 HEAD 与候选相符时结单（匹配=%s）', async matches => {
+    const taskId = 'coding-deploy';
+    const url = 'https://github.com/owner/repo/pull/1';
+    const head = 'a'.repeat(40);
+    const result = codingReceipt(taskId);
+    Object.assign(result.coding_pathway_verification, { pr_url: url, head_sha: head });
+    await pool.query('INSERT INTO tasks(id,title,task_type,status,payload,result,pr_url) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [taskId, '编码部署', 'dev', 'pending_postdeploy', { postdeploy_check: { command: 'node -v' } }, result, null]);
+    const readPr = vi.fn(async () => ({
+      url, state: 'MERGED', mergedAt: '2026-11-29T00:00:00Z', headRefOid: matches ? head : 'b'.repeat(40),
+    }));
+    const { runPostdeployVerifier } = await import('../../postdeploy-verifier.js');
+    expect(await runPostdeployVerifier(pool, { readPr })).toMatchObject({ verified: matches ? 1 : 0 });
+    expect(readPr.mock.calls).toEqual([[url]]);
+    const row = (await pool.query('SELECT status,payload,pr_url FROM tasks WHERE id=$1', [taskId])).rows[0];
+    expect(row.status).toBe(matches ? 'completed' : 'pending_postdeploy');
+    expect(row.payload.postdeploy_verified).toBe(matches ? true : undefined);
+    expect(row.pr_url).toBe(matches ? url : null);
   });
 
   it('验证要求变化时，旧命令不能完成新要求', async () => {

@@ -31,5 +31,5 @@ export async function verifyTaskCompletionPr(task, request={}, {readPr=async url
   if(pr?.url!==url)refuse('PR_MERGE_UNVERIFIED');
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
-  return {url,mergedAt:pr.mergedAt};
+  return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid})};
 }
