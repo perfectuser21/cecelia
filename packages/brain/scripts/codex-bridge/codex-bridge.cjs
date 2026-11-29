@@ -26,7 +26,23 @@ const PORT = process.env.CODEX_BRIDGE_PORT || 3458;
 // 必须显式绑定到 Tailscale IP 才能正常接受来自 Tailscale 的连接
 const BRIDGE_HOST = process.env.BRIDGE_HOST || '100.86.57.69';
 const BRAIN_URL = process.env.BRAIN_URL || 'http://100.71.151.105:5221';
-const CODEX_BIN = process.env.CODEX_BIN || '/opt/homebrew/bin/codex-bin';
+function resolveCodexBin(env = process.env, legacyPath = '/opt/homebrew/bin/codex-bin') {
+  if (env.CODEX_BIN) return env.CODEX_BIN;
+  const candidates = [
+    legacyPath,
+    ...(env.PATH ?? '').split(path.delimiter).filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, 'codex')),
+  ];
+  return candidates.find(candidate => {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return fs.statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  }) ?? legacyPath;
+}
+
+const CODEX_BIN = resolveCodexBin();
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const RUNNER_TIMEOUT_MS = 25 * 60 * 1000; // 25 minutes for full /dev loop
 const MAX_EXECUTION_TIMEOUT_MS = RUNNER_TIMEOUT_MS;
@@ -384,6 +400,7 @@ function executeRunner(codexHome, taskId, branch, workDir, options = {}) {
     const args = [RUNNER_SH, '--task-id', taskId, '--branch', branch];
     const env = Object.assign({}, process.env, {
       CODEX_HOME: codexHome,
+      CODEX_BIN,
       BRAIN_API_URL: BRAIN_URL,  // US Brain 地址
       CODEX_PROJECT_ROOT: cwd,
     });
@@ -864,6 +881,7 @@ module.exports = {
   normalizeExecutionTimeoutMs,
   normalizeRepoSlug,
   resolveCodingBranch,
+  resolveCodexBin,
   resolveLegacyWorkDir,
   setupInjectedAccounts,
 };

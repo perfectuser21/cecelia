@@ -34,7 +34,7 @@
 #   bash runner.sh --branch cp-03131205-xxx --task-id abc-123 [--dry-run]
 #
 # 环境变量:
-#   CODEX_BIN          — codex-bin 路径（默认 /opt/homebrew/bin/codex-bin）
+#   CODEX_BIN          — 显式指定 Codex CLI（优先已有 codex-bin，否则使用 PATH 中的 codex）
 #   CODEX_HOMES        — 冒号分隔的多账号路径（v2.3.0，优先于 CODEX_HOME）
 #                        例: /home/user/.codex-team1:/home/user/.codex-team2
 #   CODEX_HOME         — 单账号配置目录（CODEX_HOMES 未设置时使用，默认 ~/.codex）
@@ -75,7 +75,13 @@ if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
 fi
 
 # ===== 配置 =====
-CODEX_BIN="${CODEX_BIN:-/opt/homebrew/bin/codex-bin}"
+if [[ -z "${CODEX_BIN:-}" ]]; then
+    if [[ -x /opt/homebrew/bin/codex-bin ]]; then
+        CODEX_BIN=/opt/homebrew/bin/codex-bin
+    else
+        CODEX_BIN="$(command -v codex || true)"
+    fi
+fi
 CODEX_MODEL="${CODEX_MODEL:-gpt-5.4}"
 CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
@@ -176,7 +182,7 @@ fi
 
 # ===== 检查 codex-bin =====
 if [[ ! -x "$CODEX_BIN" && "$DRY_RUN" == "false" ]]; then
-    echo "❌ codex-bin 不存在或不可执行: $CODEX_BIN" >&2
+    echo "❌ Codex CLI 不存在或不可执行: ${CODEX_BIN:-codex}" >&2
     echo "  请安装 Codex CLI: brew install codex" >&2
     exit 1
 fi

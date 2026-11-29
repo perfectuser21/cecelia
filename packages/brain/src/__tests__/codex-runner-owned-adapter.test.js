@@ -143,6 +143,18 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('机器仅安装官方 codex 命令时也能解析执行二进制', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-official-cli-'));
+    try {
+      const cli = join(root, 'codex');
+      writeFileSync(cli, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const code = `process.stdout.write(require(process.argv[1]).resolveCodexBin({PATH:process.argv[2]},process.argv[3]));`;
+      const result = await execute(process.execPath, ['-e', code, bridge, root, join(root, 'old-codex-bin')], { env: environment(root) });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(cli);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('固定版本 Skill 校验失败时不会启动编码会话或建立任务锁', async () => {
     const root = realpathSync(mkdtempSync('/tmp/codex-skill-missing-'));
     try {
