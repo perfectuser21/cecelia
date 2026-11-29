@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 
 function freeze(value) {
   if (value && typeof value === 'object') {
@@ -9,9 +11,7 @@ function freeze(value) {
   return value;
 }
 
-export const CANVAS_SOURCE = freeze(JSON.parse(readFileSync(
-  new URL('./canvas-batch-source-policy.json', import.meta.url), 'utf8',
-)));
+export const CANVAS_SOURCE = freeze(require('./canvas-batch-source-policy.json'));
 if (CANVAS_SOURCE.schema_version !== 1) throw new Error('Unsupported Canvas source policy version');
 
 export const CANVAS_SOURCE_PROTOCOL = 'canvas-batch-source-v1';

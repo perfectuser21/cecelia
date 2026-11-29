@@ -1,9 +1,11 @@
-import { resolveGitHubToken } from '../github-credentials.js';
 import { CANVAS_SOURCE as source, canvasSourceFailure } from './canvas-batch-source-policy.js';
 
 const SHA = /^[a-f0-9]{40}$/;
 
-export async function readCanvasDiffPaths(head, { fetchFn = globalThis.fetch, resolveToken = resolveGitHubToken } = {}) {
+export async function readCanvasDiffPaths(head, {
+  fetchFn = globalThis.fetch,
+  resolveToken = async () => (await import('../github-credentials.js')).resolveGitHubToken(),
+} = {}) {
   if (!SHA.test(head ?? '') || head === source.source_revision) {
     throw canvasSourceFailure('canvas_diff_head_invalid', 400);
   }

@@ -24,6 +24,7 @@ function mockTaskMutation(pool, rows) {
   const query = vi.fn(async (sql, params) => {
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
     if (sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE') return { rows: [{ id: params[0] }] };
+    if (sql === 'SELECT id, payload FROM tasks WHERE id=$1') return { rows: [{ id: params[0], payload: {} }] };
     if (/ AS native_owned$/.test(sql)) return { rows: [{ native_owned: false }] };
     return pool.query(sql, params);
   });
