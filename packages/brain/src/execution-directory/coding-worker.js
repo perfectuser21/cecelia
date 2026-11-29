@@ -27,25 +27,25 @@ async function readEnvelope(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export async function submitCodingLaunch({ endpoint, identity, token, fetchFn = globalThis.fetch }) {
+async function callCodingWorker(action, { endpoint, identity, token, fetchFn = globalThis.fetch }) {
   if (!endpointValid(endpoint) || typeof token !== 'string' || token.length < 32) {
     throw fail('coding_worker_unavailable');
   }
-  const url = new URL('/coding/runs/start', endpoint).href;
+  const url = new URL(`/coding/runs/${action}`, endpoint).href;
   let response, envelope;
   try {
     response = await fetchFn(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify(identity),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(action === 'start' ? 15000 : 5000),
       redirect: 'error',
     });
     envelope = await readEnvelope(response);
   } catch {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
-  if (response.status !== 202) {
+  if (response.status !== (action === 'start' ? 202 : 200)) {
     if (REJECTED[response.status] && envelope?.error === REJECTED[response.status]) {
       throw fail(response.status === 503 ? 'coding_worker_unavailable' : envelope.error);
     }
@@ -53,17 +53,26 @@ export async function submitCodingLaunch({ endpoint, identity, token, fetchFn = 
   }
 
   const { receipt, signature } = envelope ?? {};
+  const isExit = action === 'inspect' && receipt?.status === 'exited';
+  const validStatus = action === 'start'
+    ? ['accepted', 'already_accepted'].includes(receipt?.status)
+    : ['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(receipt?.status);
   const expected = createHmac('sha256', token).update(JSON.stringify(receipt ?? null)).digest('hex');
   if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)
     || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
-    || receipt?.schema_version !== 'fleet-coding-start/v1'
-    || !['accepted', 'already_accepted'].includes(receipt?.status)
-    || Object.keys(receipt).length !== Object.keys(identity).length + 2
+    || receipt?.schema_version !== `fleet-coding-${action}/v1`
+    || !validStatus
+    || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
+    || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2)
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
   return receipt;
 }
+
+export const submitCodingLaunch = options => callCodingWorker('start', options);
+export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
 function codingRepository(value) {
   const slug = String(value ?? 'perfectuser21/cecelia')
@@ -92,13 +101,27 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, repo,
   }, async ({ node }) => {
     await beforeStart();
-    return submitCodingLaunch({
+    const options = {
       endpoint: node.endpoints.worker,
       identity: {
         task_id: task.id, run_id: runId, request_nonce: randomUUID(),
         machine_id: machineId, repo, account_id: target.account, branch,
       },
       token, fetchFn,
-    });
+    };
+    try {
+      return await submitCodingLaunch(options);
+    } catch (error) {
+      if (!error.dispatchUncertain) throw error;
+      try {
+        const observed = await inspectCodingLaunch({
+          ...options, identity: { ...options.identity, request_nonce: randomUUID() },
+        });
+        if (['submitted', 'running', 'exited'].includes(observed.status)) return observed;
+      } catch {
+        // A lost inspect reply has no authority to create a new run.
+      }
+      throw error;
+    }
   });
 }

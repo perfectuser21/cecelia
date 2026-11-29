@@ -18,12 +18,12 @@ function validCodingStart(input) {
 }
 
 // The Fleet server authenticates the caller before this handler reads a body.
-async function handleCodingStart(request, response, { readJson, writeJson, token, machineId, runner }) {
+async function handleCodingRequest(request, response, { readJson, writeJson, token, machineId, runner, action }) {
   if (request.method !== 'POST') {
     writeJson(response, 405, { error: 'method_not_allowed' });
     return;
   }
-  if (machineId !== PRIMARY_CODING_WORKER || typeof runner?.start !== 'function') {
+  if (machineId !== PRIMARY_CODING_WORKER || typeof runner?.[action] !== 'function') {
     writeJson(response, 503, { error: 'coding_runner_unavailable' });
     return;
   }
@@ -33,7 +33,20 @@ async function handleCodingStart(request, response, { readJson, writeJson, token
       writeJson(response, 400, { error: 'coding_identity_invalid' });
       return;
     }
-    const result = await runner.start(Object.freeze(identity));
+    const result = await runner[action](Object.freeze(identity));
+    if (action === 'inspect') {
+      const { status, exit_code, signal } = result ?? {};
+      if (!['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(status)) {
+        writeJson(response, 409, { error: 'coding_inspect_unconfirmed' });
+        return;
+      }
+      const receipt = { schema_version: 'fleet-coding-inspect/v1', ...identity, status,
+        ...(status === 'exited' ? { exit_code: Number.isInteger(exit_code) ? exit_code : null,
+          signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}) };
+      const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
+      writeJson(response, 200, { receipt, signature });
+      return;
+    }
     if (!['accepted', 'already_accepted'].includes(result?.status)) {
       writeJson(response, 409, { error: 'coding_start_unconfirmed' });
       return;
@@ -47,4 +60,4 @@ async function handleCodingStart(request, response, { readJson, writeJson, token
   }
 }
 
-module.exports = { handleCodingStart };
+module.exports = { handleCodingRequest, PRIMARY_CODING_WORKER };

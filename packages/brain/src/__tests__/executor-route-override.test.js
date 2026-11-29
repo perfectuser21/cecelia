@@ -291,7 +291,10 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     const request = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(result).toMatchObject({ success:true, dispatchUncertain:true, runId:request.run_id });
     expect(result.codingLaunch).toBeUndefined();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/coding/runs/start','/coding/runs/inspect']);
+    const observed = JSON.parse(fetchMock.mock.calls[1][1].body);
+    expect(observed.run_id).toBe(request.run_id);
+    expect(observed.request_nonce).not.toBe(request.request_nonce);
   });
 
   it('无 payload → 默认 location=us 落 US Claude 收口 → claude_channel_retired，不调 resolveExecutor（回归保护）', async () => {

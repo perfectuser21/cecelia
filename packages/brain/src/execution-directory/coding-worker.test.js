@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { submitCodingLaunch } from './coding-worker.js';
+import { inspectCodingLaunch, submitCodingLaunch } from './coding-worker.js';
 
 const require = createRequire(import.meta.url);
 const { createFleetWorkerServer } = require('../../scripts/fleet-worker/fleet-worker.cjs');
@@ -14,7 +14,10 @@ const payload = () => ({
 
 describe('Brain 校验编码启动回执', () => {
   it('通过真实 HTTP 复用 Fleet 认证，读回精确的签名身份', async () => {
-    const codingRunner = { start: vi.fn(async () => ({ status: 'accepted' })) };
+    const codingRunner = {
+      start: vi.fn(async () => ({ status: 'accepted' })),
+      inspect: vi.fn(async () => ({ status: 'exited', exit_code:0, signal:null })),
+    };
     const server = createFleetWorkerServer({ machineId: machine, attemptToken: token, codingRunner });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
@@ -23,6 +26,10 @@ describe('Brain 校验编码启动回执', () => {
       const result = await submitCodingLaunch({ endpoint, identity, token });
       expect(result).toMatchObject({ ...identity, status: 'accepted' });
       expect(codingRunner.start.mock.calls).toEqual([[identity]]);
+      const lookup = {...identity, request_nonce:randomUUID()};
+      const observed = await inspectCodingLaunch({ endpoint, identity:lookup, token });
+      expect(observed).toMatchObject({...lookup, schema_version:'fleet-coding-inspect/v1', status:'exited', exit_code:0});
+      expect(codingRunner.inspect.mock.calls).toEqual([[lookup]]);
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
