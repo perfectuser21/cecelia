@@ -22,33 +22,23 @@ describe('Codex Bridge legacy /run 执行合同', () => {
     expect(bridge.buildCodexExecArgs('test prompt', 'read-only')).toContain('--skip-git-repo-check');
   });
 
-  it('编码端点在申请账号前拒绝缺少、矛盾或不可用于状态文件的分支', async () => {
+  it('旧 /run 和 /execute 拒绝直接启动编码，要求走认证 Worker', async () => {
     const server = bridge.createBridgeServer();
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const url = `http://127.0.0.1:${server.address().port}/run`;
+    const origin = `http://127.0.0.1:${server.address().port}`;
     try {
-      for (const [branch, header] of [
-        [undefined, undefined],
-        ['cp-current', 'cp-other'],
-        ['cp-../../outside', undefined],
-      ]) {
-        const headers = {'content-type':'application/json', ...(header ? {'x-branch': header} : {})};
-        const response = await fetch(url, {
-          method: 'POST', headers,
-          body: JSON.stringify({ task_id: '22222222-2222-4222-8222-222222222222', task_type: 'codex_dev',
-            prompt: '固定分支', base_repo: 'not-allowlisted-fixture', branch }),
+      for (const endpoint of ['/run', '/execute']) {
+        const response = await fetch(origin + endpoint, {
+          method: 'POST', headers: {'content-type':'application/json'},
+          body: JSON.stringify({ task_id:'22222222-2222-4222-8222-222222222222', task_type:'codex_dev' }),
         });
-        expect(response.status).toBe(400);
-        expect(await response.json()).toMatchObject({ ok: false, error: 'coding_branch_invalid' });
+        expect(response.status).toBe(410);
+        expect(await response.json()).toEqual({ ok:false, error:'coding_worker_required' });
       }
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
     }
-  });
-  it('编码端点采用 Brain 请求正文的分支，同时兼容合法的旧请求头', () => {
-    expect(bridge.resolveCodingBranch('cp-original', undefined)).toBe('cp-original');
-    expect(bridge.resolveCodingBranch(undefined, 'cp-original')).toBe('cp-original');
   });
 
   it('callback 必须回传原 attempt 的 run_id', () => {
