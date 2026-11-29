@@ -35,8 +35,8 @@ SCRIPT_DOCKER_SOURCE="$SCRIPT_DIR/script-docker.cjs"
 RESOURCE_POLICY_SOURCE="$SCRIPT_DIR/attempt-resource-policy.cjs"
 CONTAINER_IDENTITY_SOURCE="$SCRIPT_DIR/attempt-container-identity.cjs"
 # 专用 runner 仅打包，不增加服务入口或默认可执行 profile。
-AUXILIARY_FILES=(workflow-only-runtime.cjs gpu-observation.cjs drain-owner.cjs runtime-config.cjs baseline-probe.cjs app-server-profile.cjs app-server-docker.cjs app-server-attach.cjs app-server-stream.cjs app-server-runner.cjs app-server-rpc.cjs app-server-stream-hub.cjs app-server-contract.json app-server-shim.cjs linux-cgroup.cjs linux-resource-probe.cjs coding-http.cjs coding-runner.cjs)
-STAGED_AUXILIARY_FILES=('' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '')
+AUXILIARY_FILES=(workflow-only-runtime.cjs gpu-observation.cjs drain-owner.cjs runtime-config.cjs baseline-probe.cjs app-server-profile.cjs app-server-docker.cjs app-server-attach.cjs app-server-stream.cjs app-server-runner.cjs app-server-rpc.cjs app-server-stream-hub.cjs app-server-contract.json app-server-shim.cjs linux-cgroup.cjs linux-resource-probe.cjs coding-http.cjs coding-runner.cjs coding-poteto.cjs)
+STAGED_AUXILIARY_FILES=('' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '')
 PRIOR_AUXILIARY_MODES=('' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '')
 WORKSPACE_MANAGER_SOURCE="$SCRIPT_DIR/workspace-manager.cjs"
 ATTEMPT_RUNNER_SOURCE="$SCRIPT_DIR/attempt-runner.cjs"
@@ -769,7 +769,9 @@ stage_generation() {
   local index
   for index in "${!AUXILIARY_FILES[@]}"; do
     cp "$SCRIPT_DIR/${AUXILIARY_FILES[$index]}" "${STAGED_AUXILIARY_FILES[$index]}"
-    chmod 0644 "${STAGED_AUXILIARY_FILES[$index]}"
+    mode=0644
+    [[ "${AUXILIARY_FILES[$index]}" != coding-poteto.cjs ]] || mode=0755
+    chmod "$mode" "${STAGED_AUXILIARY_FILES[$index]}"
   done
   cp "$WORKER_SOURCE" "$STAGED_WORKER"
   cp "$PROBE_SOURCE" "$STAGED_PROBE"

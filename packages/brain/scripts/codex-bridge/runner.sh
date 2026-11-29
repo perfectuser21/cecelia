@@ -83,6 +83,24 @@ if [[ -z "${CODEX_BIN:-}" ]]; then
     fi
 fi
 CODEX_MODEL="${CODEX_MODEL:-gpt-5.4}"
+CODEX_PERMISSION_ARGS=(--sandbox danger-full-access)
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+    if ! managed_args=$(jq -er '
+      if type == "array" and length >= 4 and length <= 16 and length % 2 == 0 and
+         all(.[]; type == "string" and length > 0 and (test("[[:cntrl:]]") | not))
+      then
+        [range(0; length; 2) as $i | select(.[$i] == "-c") | .[$i+1] | split("=")[0]] as $keys |
+        if ($keys | length) == (length / 2) and ($keys | unique | length) == ($keys | length)
+           and all($keys[]; IN("forced_login_method","cli_auth_credentials_store","model_provider","default_permissions","permissions","shell_environment_policy"))
+           and ($keys | index("default_permissions") != null) and ($keys | index("permissions") != null)
+        then .[] else error("invalid permission file") end
+      else error("invalid permission file") end' "$CODEX_MANAGED_ARGS_FILE" 2>/dev/null); then
+        echo "coding_managed_permission_unavailable" >&2
+        exit 1
+    fi
+    CODEX_PERMISSION_ARGS=()
+    while IFS= read -r argument; do CODEX_PERMISSION_ARGS+=("$argument"); done <<< "$managed_args"
+fi
 CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
 export CECELIA_HEADLESS=true
@@ -425,7 +443,7 @@ while true; do
         break
     fi
 
-    echo "  执行 codex-bin exec (sandbox: danger-full-access, CODEX_HOME: $CODEX_HOME, 当前模型: $CODEX_MODEL)..."
+    echo "  执行 Codex（模型: ${CODEX_MODEL}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     # 修复: 不用 --cwd（codex-bin 不支持此参数）
     # 修复: --sandbox danger-full-access（full-access 是无效值）
     # 修复: cd 到项目目录后执行，确保工作目录正确
@@ -435,7 +453,7 @@ while true; do
     CODEX_EXIT_CODE=0
     CODEX_OUTPUT=$(cd "$PROJECT_ROOT" && CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec \
         --model "$CODEX_MODEL" \
-        --sandbox danger-full-access \
+        "${CODEX_PERMISSION_ARGS[@]}" \
         "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
 
     # 输出到 stdout（让日志可见）
@@ -447,8 +465,17 @@ while true; do
         exit 0
     fi
 
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
+        echo "coding_managed_model_or_account_unavailable" >&2
+        exit 1
+    fi
+
     # ===== Quota 检测与账号切换（v2.3.0 / v2.5.0 退避优化）=====
     if echo "$CODEX_OUTPUT" | grep -qi "Quota exceeded"; then
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+            echo "coding_managed_account_quota_exhausted" >&2
+            exit 1
+        fi
         echo ""
         echo "  ⚠️  检测到 Quota exceeded（账号 $((CURRENT_ACCOUNT_IDX+1)): ${CODEX_HOME}）"
         if switch_to_next_account; then

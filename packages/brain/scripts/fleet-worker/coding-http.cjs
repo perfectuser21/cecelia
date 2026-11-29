@@ -60,4 +60,4 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
 }
 
-module.exports = { handleCodingRequest, PRIMARY_CODING_WORKER };
+module.exports = { handleCodingRequest, PRIMARY_CODING_WORKER, validCodingStart };

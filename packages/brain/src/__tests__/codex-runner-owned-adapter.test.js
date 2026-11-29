@@ -173,6 +173,27 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('受管启动使用已准备的权限参数，配置缺损时不调用模型', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-managed-args-'));
+    try {
+      const provider = join(root, 'codex-fixture'), bin = join(root,'bin'), call = join(root,'argv.json');
+      mkdirSync(bin);
+      writeFileSync(join(bin,'sleep'), '#!/bin/sh\nexit 0\n', {mode:0o755});
+      writeFileSync(provider, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(call)},JSON.stringify(process.argv.slice(2)));\n`, {mode:0o755});
+      const managed = join(root,'managed.json');
+      const env = environment(root,{CODEX_BIN:provider, CODEX_MAX_RETRIES:'1', CODEX_MANAGED_ARGS_FILE:managed,
+        PATH:`${bin}:${process.env.PATH}`});
+      const cli = await execute('bash',[runner,'--branch','cp-managed-fixture','--skill','fixture'],{cwd:root,env});
+      expect(cli.status).toBe(1);
+      expect(cli.stderr).toContain('coding_managed_permission_unavailable');
+      expect(existsSync(call)).toBe(false);
+      writeFileSync(managed, JSON.stringify(['-c','default_permissions="commander_activity"','-c','permissions={fixture="policy with spaces"}']));
+      await execute('bash',[runner,'--branch','cp-managed-fixture','--skill','fixture'],{cwd:root,env});
+      expect(JSON.parse(readFileSync(call,'utf8')).slice(3,7)).toEqual(['-c','default_permissions="commander_activity"','-c','permissions={fixture="policy with spaces"}']);
+      expect(readFileSync(call,'utf8')).not.toContain('danger-full-access');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('OAuth账号执行不读取openai.env或注入API key；quota换号与恢复prompt仍有效', async () => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-oauth-'));
     try {

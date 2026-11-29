@@ -212,4 +212,4 @@ if (require.main === module) {
   supervise(root, launcher, digest, Number(uid)).catch(() => { process.exitCode = 1; });
 }
 
-module.exports = { createCodingRunner, loadCodingLauncher };
+module.exports = { createCodingRunner, loadCodingLauncher, requireProtectedParents };
