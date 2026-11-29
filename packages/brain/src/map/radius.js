@@ -1,3 +1,5 @@
+import { resolveCanvasImpactRadius } from '../lib/canvas-batch-source.js';
+import { CANVAS_SOURCE, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import pool from '../db.js';
 import { getManifestById } from './manifest-store.js';
 import { getProjectionForRevision } from './projector.js';
@@ -181,6 +183,7 @@ function requiredAssertions(rows, capabilityIds) {
  */
 export async function resolveImpactRadius(input = {}, {
   db = pool,
+  canvasGitOptions,
   projectionForRevision = getProjectionForRevision,
   manifestForProjection = getManifestById,
   factHealth = getFactHealthSummary,
@@ -194,7 +197,21 @@ export async function resolveImpactRadius(input = {}, {
 } = {}) {
   const repo = normalizeRepoIdentity(input.repo);
   const requestedScope = String(input.scope ?? input.scope_key ?? '').trim() || null;
+  if (isCanvasRepository(input.repo) || isCanvasRepository(repo)) {
+    if (!isCanvasRepository(input.repo)) {
+      throw new MapRadiusError('map_repo_scope_unbound', 'Canvas repo identity is invalid', 409);
+    }
+    try {
+      return await resolveCanvasImpactRadius(db, input, canvasGitOptions);
+    } catch (error) {
+      if (!error.status) throw error;
+      throw new MapRadiusError(error.code, error.message, error.status);
+    }
+  }
   const scopeKey = repoScope(repo);
+  if (requestedScope === CANVAS_SOURCE.scope_key || scopeKey === CANVAS_SOURCE.scope_key) {
+    throw new MapRadiusError('map_repo_scope_unbound', 'Canvas scope requires the fixed source repository', 409);
+  }
   const expectedRevision = input.base_revision;
   const rawChangedFiles = input.changed_files;
   const rawCapabilityIds = input.capability_ids;
@@ -392,8 +409,9 @@ export async function resolveImpactRadius(input = {}, {
          JOIN ${TREE_NODES_SQL} AS journey ON journey.id = link.journey_id
         WHERE journey.capability_code = ANY($1::text[])
           AND link.assertion_ref IS NOT NULL
+          AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $2 AND link.cell_key IS NOT DISTINCT FROM $3)
         ORDER BY journey.capability_code, link.id`,
-      [[...capabilityIds]],
+      [[...capabilityIds], CANVAS_SOURCE.source_repo, CANVAS_SOURCE.activity_key],
     );
     ({
       assertions,

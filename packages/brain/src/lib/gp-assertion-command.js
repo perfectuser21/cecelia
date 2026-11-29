@@ -1,18 +1,20 @@
 import { promisify } from 'node:util';
 import { access, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { CANVAS_ASSERTION_REF, CANVAS_SOURCE } from './canvas-batch-source-policy.js';
 import { EXECUTOR_KIND, PROBE_REF_PREFIX, parseProbeRef } from './step-probe-spec.js';
 const SHA256 = /^sha256:[0-9a-f]{64}$/;
 const SHELL_META = /[;&|`$<>()"'\\]/;
 const VITEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const PYTEST = /(^|\/)test_[^/]+\.py$/;
 const SMOKE = /\/smoke\/[^/]+\.sh$/;
-const TOOL_NAMES = new Set(['node', 'vitest', 'python', 'bash']);
+const TOOL_NAMES = new Set(['node', 'vitest', 'python', 'bash', 'bun']);
 const TOOL_BASENAME = {
   node: /^node(?:[-.].*)?$/,
   vitest: /^vitest(?:\.mjs)?$/,
   python: /^python3(?:\.\d+)*$/,
   bash: /^bash$/,
+  bun: /^bun$/,
 };
 const trustedCommands = new WeakSet();
 export const assertionRunnerError = (code, message = code) => Object.assign(new Error(message), { code });
@@ -52,6 +54,9 @@ function classify(ref) {
     const parsed = parseProbeRef(ref);
     if (!parsed) fail('ASSERTION_PROBE_KEY_INVALID', `Probe assertion key invalid: ${ref}`);
     return { kind: 'probe', key: parsed.keys.join(','), keys: parsed.keys, executor_kind: EXECUTOR_KIND };
+  }
+  if (ref === CANVAS_ASSERTION_REF) {
+    return { kind: 'bun', path: CANVAS_SOURCE.assertion_path };
   }
   if (ref.startsWith('manual:')) {
     const command = ref.slice(7).trim();
@@ -93,6 +98,7 @@ export function canonicalAssertionCommandText(assertionRef) {
   const pathRef = assertCanonicalLedgerPath(shape.path);
   if (shape.kind === 'vitest') return `npx vitest run ${pathRef}`;
   if (shape.kind === 'node') return `node --test ${pathRef}`;
+  if (shape.kind === 'bun') return CANVAS_ASSERTION_REF.slice(7);
   if (shape.kind === 'pytest') return `python3 -m pytest ${pathRef}`;
   if (shape.kind === 'bash') return `bash ${pathRef}`;
   fail('ASSERTION_NOT_RUNNABLE');
@@ -102,12 +108,13 @@ export function canonicalAssertionArgv(assertionRef) {
   const pathRef = assertCanonicalLedgerPath(shape.path);
   if (shape.kind === 'vitest') return ['npx', 'vitest', 'run', pathRef];
   if (shape.kind === 'node') return ['node', '--test', pathRef];
+  if (shape.kind === 'bun') return CANVAS_ASSERTION_REF.slice(7).split(' ');
   if (shape.kind === 'pytest') return ['python3', '-m', 'pytest', pathRef];
   if (shape.kind === 'bash') return ['bash', pathRef];
   fail('ASSERTION_NOT_RUNNABLE');
 }
 const matchesKind = (kind, path) => (
-  { vitest: VITEST, node: VITEST, pytest: PYTEST, bash: SMOKE }[kind].test(path));
+  { vitest: VITEST, node: VITEST, bun: VITEST, pytest: PYTEST, bash: SMOKE }[kind].test(path));
 async function pinnedTools(toolchains, names, realpathFn) {
   if (!toolchains || typeof toolchains !== 'object' || Array.isArray(toolchains))
     fail('ASSERTION_TOOLCHAIN_REQUIRED');
@@ -179,6 +186,11 @@ export async function assertionCommand(assertionRef, repoRoot, {
   if (!matchesKind(shape.kind, target)) fail('ASSERTION_PATH_TYPE_MISMATCH');
   if (!(await fileStatFn(target)).isFile()) fail('ASSERTION_PATH_NOT_FILE');
   if (!await isTrackedPathFn(root, target)) fail('ASSERTION_PATH_UNTRACKED');
+  if (shape.kind === 'bun') {
+    const tools = await pinnedTools(toolchains, ['bun'], realpathFn);
+    if (relative(root, target) !== shape.path) fail('ASSERTION_PATH_TYPE_MISMATCH');
+    return command(tools[0].path, canonicalAssertionArgv(assertionRef).slice(1), root, 'bun', tools);
+  }
   if (shape.kind === 'node') {
     const tools = await pinnedTools(toolchains, ['node'], realpathFn);
     return command(tools[0].path, ['--test', relative(root, target)], root, 'node', tools);

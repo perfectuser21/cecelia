@@ -1,3 +1,5 @@
+import { registerCanvasBatchSource, reservesCanvasRegistryIdentity } from './canvas-batch-source-registration.js';
+import { CANVAS_SOURCE_PROTOCOL, canvasSourceFailure } from './canvas-batch-source-policy.js';
 import {INFRA_CONSUMER_SCOPE} from './infra-consumer-source.js';
 import {readInfraSnapshot,validateInfraSnapshot,refreshInfraSnapshot} from './infra-consumer-snapshot.js';
 import {isNativeMaintenanceObservationDefinition} from './native-maintenance-snapshot.js';
@@ -439,7 +441,9 @@ export async function refreshImplementationSnapshot(pool,input,{fetchFn=globalTh
 }
 
 /** 唯一登记键的窄入口；不接收路径、扫描命令或任意adapter参数。 */
-export async function registerImplementationRepository(pool,input){
+export async function registerImplementationRepository(pool,input,{canvasGitOptions}={}){
+  if(input?.adapter_key===CANVAS_SOURCE_PROTOCOL)return registerCanvasBatchSource(pool,input,canvasGitOptions);
+  if(reservesCanvasRegistryIdentity(input))throw canvasSourceFailure('canvas_source_policy_mismatch');
   const validText=(value,pattern)=>typeof value==='string'&&pattern.test(value);
   if(!input||Array.isArray(input)||Object.keys(input).some(k=>!['scope_key','repo','adapter_key','adapter_config'].includes(k))
     ||!validText(input.scope_key,/^[a-z][a-z0-9-]{0,127}$/)||!validText(input.repo,/^[\w.-]+(?:\/[\w.-]+)?$/)

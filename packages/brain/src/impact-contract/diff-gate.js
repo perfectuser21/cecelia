@@ -155,6 +155,7 @@ export async function evaluateDiffGate({
   changedFiles = [],
   repo,
   persistContract = persistImpactContract,
+  validateRoute,
 } = {}) {
   // --- 步骤 1：读取 active contract ---
   let contract = null;
@@ -179,6 +180,19 @@ export async function evaluateDiffGate({
   }
 
   // --- 步骤 2：调用 Mapper 复算影响半径 ---
+  if (validateRoute) {
+    try {
+      const canvas = await validateRoute(db, taskId, contract, repo ?? contract?.repo);
+      if (canvas) {
+        if (headRevision === contract.base_revision) {
+          return { gate: 'impact_unknown', reason: 'canvas_diff_empty', retryable: false };
+        }
+        repo = contract.repo;
+      }
+    } catch (error) {
+      return { gate: 'impact_unknown', reason: error.status ? error.code : 'db_unavailable', retryable: !error.status };
+    }
+  }
   const mapperFn = mapClient || queryImpactRadius;
 
   let mapperResult;

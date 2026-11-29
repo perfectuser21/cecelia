@@ -1,3 +1,4 @@
+import { assertCanvasImpactRoute } from '../lib/canvas-batch-source.js';
 /**
  * routes/impact-contracts.js — Impact Contract API 路由（FR-2）
  *
@@ -106,6 +107,13 @@ export async function evaluateImpactContractSubmission({
         retryable: false,
       },
     };
+  }
+
+  try {
+    await assertCanvasImpactRoute(db, taskId, parsed);
+  } catch (error) {
+    if (!error.status) throw error;
+    return { httpStatus: error.status, body: { gate: 'blocked', reason: error.code, retryable: false } };
   }
 
   const result = await structureGate({
@@ -260,6 +268,7 @@ router.post('/tasks/:taskId/impact-contract/diff-evaluate', internalAuthOrLoopba
       headRevision: head_revision,
       changedFiles: Array.isArray(changed_files) ? changed_files : [],
       repo: repo ?? undefined,
+      validateRoute: assertCanvasImpactRoute,
     });
 
     // 根据 gate 裁决确定 HTTP 状态码

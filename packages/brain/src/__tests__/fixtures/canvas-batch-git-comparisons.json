@@ -1,0 +1,115 @@
+{
+  "in_scope": {
+    "head": "66067214380b7b285910e3635308f332eea85742",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "merge_base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "commits": [
+        {
+          "sha": "66067214380b7b285910e3635308f332eea85742"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/mashupBatch.ts",
+          "status": "modified"
+        }
+      ]
+    }
+  },
+  "mixed": {
+    "head": "48ed4e0a4d22fa03e78cef6001dba4514122de75",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "merge_base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "commits": [
+        {
+          "sha": "48ed4e0a4d22fa03e78cef6001dba4514122de75"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/mashupBatch.ts",
+          "status": "modified"
+        },
+        {
+          "filename": "packages/nodes/otherNode/src/outOfScope.ts",
+          "status": "added"
+        }
+      ]
+    }
+  },
+  "renamed": {
+    "head": "9a72657f14f77d695bf9e1a7815978154db34bf8",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "merge_base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "commits": [
+        {
+          "sha": "9a72657f14f77d695bf9e1a7815978154db34bf8"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/otherNode/src/stolenFromMashup.ts",
+          "status": "renamed",
+          "previous_filename": "packages/nodes/mashupNode/src/mashupBatch.ts"
+        }
+      ]
+    }
+  },
+  "two_allowed": {
+    "head": "a474d82c527c9e9a6d0f108eb8219be249667212",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "merge_base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "commits": [
+        {
+          "sha": "a474d82c527c9e9a6d0f108eb8219be249667212"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/mashupBatch.ts",
+          "status": "modified"
+        },
+        {
+          "filename": "packages/nodes/mashupNode/src/mashupDownload.ts",
+          "status": "modified"
+        }
+      ]
+    }
+  }
+}

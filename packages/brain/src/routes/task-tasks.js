@@ -581,6 +581,9 @@ router.post('/:id/claim', async (req, res) => {
     const r = await claimTaskWithLease(pool, { taskId: req.params.id, claimer, executorKind, leaseSeconds, onExpire, start });
     res.status(r.status).json(r.body);
   } catch (err) {
+    if (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported')) {
+      return res.status(err.status).json({ error: err.code });
+    }
     res.status(500).json({ error: 'Failed to claim task', details: err.message });
   }
 });

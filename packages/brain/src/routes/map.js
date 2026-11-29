@@ -48,7 +48,8 @@ function protectImpactContractRadius(req, res, next) {
 export function createMapRouter({
   pool: databasePool = pool,
   services = mapReadServices,
-  impactRadius = resolveImpactRadius,
+  canvasGitOptions,
+  impactRadius = input => resolveImpactRadius(input, { db: databasePool, canvasGitOptions }),
   now = () => new Date(),
 } = {}) {
   const router = Router();
