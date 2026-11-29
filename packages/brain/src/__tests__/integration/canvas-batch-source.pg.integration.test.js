@@ -9,8 +9,13 @@ import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
+import { verifyCanvasDispatchNow, verifyCanvasExecutionCallbacks } from '../fixtures/canvas-task-entrypoint-cases.js';
 
-const holder = vi.hoisted(() => ({ pool: null }));
+const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn() }));
+vi.mock('../../executor.js', async original => ({
+  ...await original(),
+  triggerCeceliaRun: holder.launch,
+}));
 vi.mock('../../db.js', () => ({ default: {
   query: (...args) => holder.pool.query(...args),
   connect: (...args) => holder.pool.connect(...args),
@@ -121,10 +126,12 @@ beforeAll(async () => {
   const [
     { createImplementationCiRouter }, { createMapRouter }, { default: projects },
     { default: tasks }, { default: contracts }, { default: engineTasks }, { default: actions },
+    { default: execution },
   ] = await Promise.all([
     import('../../routes/implementation-ci.js'), import('../../routes/map.js'),
     import('../../routes/project-locate-routes.js'), import('../../routes/task-tasks.js'),
     import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/actions.js'),
+    import('../../routes/execution.js'),
   ]);
   app.use('/api/brain/implementation-ci', createImplementationCiRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
@@ -133,6 +140,7 @@ beforeAll(async () => {
   app.use('/api/brain', contracts);
   app.use('/api/brain/engine-status', engineTasks);
   app.use('/api/brain', actions);
+  app.use('/api/brain', execution);
   server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   http = request(server);
@@ -430,6 +438,30 @@ it('无头派发和通用状态动作不能启动 Canvas，legacy bridge 接管�
   } finally {
     await holder.pool.query("UPDATE activities SET status='planned' WHERE id=$1", [activity]);
   }
+});
+
+function taskEntrypointFixtures() {
+  return {
+    http, db: holder.pool, token, launch: holder.launch,
+    anchor: { journey_id: capabilityId, gp_id: workflowId, step_id: slice.step_id },
+    record: (...items) => observations.push(...items),
+    makeCanvasTask: extra => post(taskPath(), projectTaskBody({ payload: { ...projectTaskBody().payload, ...extra } }), 201),
+    makeOrdinaryTask: extra => post(taskPath(), projectTaskBody({
+      repo_hint: 'perfectuser21/cecelia', map_scope_hint: ['F1'],
+      payload: { ...projectTaskBody().payload, base_sha: 'a'.repeat(40), ...extra },
+    }), 201),
+    claimCanvasTask: (id, claimer) => post(`/tasks/${id}/claim`, { claimer }, 200),
+  };
+}
+
+it('dispatch-now 在锚合规时仍拒绝 Canvas，普通任务继续派发', async () => {
+  await seedActiveF1(holder.pool);
+  await verifyCanvasDispatchNow(taskEntrypointFixtures());
+});
+
+it('自动 HTTP 和队列回执拒绝 Canvas 有头任务并保持现有认领', async () => {
+  await seedActiveF1(holder.pool);
+  await verifyCanvasExecutionCallbacks(taskEntrypointFixtures());
 });
 
 it('持久化证据残缺后拒绝新建、影响合同和登记重放', async () => {

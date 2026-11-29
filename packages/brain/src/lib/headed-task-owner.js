@@ -1,4 +1,5 @@
 import { assertCanvasClaim } from './canvas-batch-source.js';
+import { isCanvasRepository } from './canvas-batch-source-policy.js';
 import {randomUUID} from 'node:crypto';
 import {assertNoNativeAgentOwner} from './native-agent-task-control.js';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -7,7 +8,8 @@ export async function headedOwner(pool,taskId){
  return (await pool.query('SELECT * FROM headed_task_takeovers WHERE task_id=$1',[taskId])).rows[0]??null;
 }
 export async function assertAutomaticTaskOwner(pool,taskId){
- const task=(await pool.query("SELECT payload->'headed_takeover' AS headed_takeover, payload->>'commander_protocol' AS commander_protocol FROM tasks WHERE id=$1",[taskId])).rows[0];
+ const task=(await pool.query("SELECT payload->'headed_takeover' AS headed_takeover, payload->>'commander_protocol' AS commander_protocol, payload->>'repo' AS repo FROM tasks WHERE id=$1",[taskId])).rows[0];
+ if(isCanvasRepository(task?.repo))throw conflict('agent_repo_unsupported');
  if(task?.headed_takeover)throw conflict('headed_task_owned');
  if(task?.commander_protocol==='commander-v2')throw conflict('commander_control_owned');
  await assertNoNativeAgentOwner(pool,taskId);

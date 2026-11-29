@@ -93,7 +93,7 @@ export function scenarioEvidenceFromOutput(kind, stdout = '', stderr = '') {
   }
   if (kind === 'bun') {
     const summary = [...text.matchAll(
-      /^[ 	]*(\d+) pass\r?\n(?:[ 	]*\d+ (?:skip|todo|filtered out)\r?\n)*[ 	]*(\d+) fail[ 	]*$/gm,
+      /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo|filtered out)\r?\n)*[ \t]*(\d+) fail[ \t]*$/gm,
     )].at(-1);
     const passed = Number(summary?.[1] ?? 0);
     const failed = Number(summary?.[2] ?? 0);
