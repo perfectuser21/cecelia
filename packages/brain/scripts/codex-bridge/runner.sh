@@ -190,6 +190,13 @@ EOF
     rm -f "$DEV_MODE_FILE.init.lock" 2>/dev/null || true
 fi
 
+coding_pathway_context() {
+    if [[ "$1" == dev && -n "$2" ]]; then
+        printf '先读取本发布版的统一开发 Skill：%s\n' "$REPO_ROOT/.claude/skills/dev/SKILL.md"
+        echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
+    fi
+}
+
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
 build_comprehensive_prompt() {
     local branch="$1"
@@ -199,13 +206,15 @@ build_comprehensive_prompt() {
     local prd_title="${5:-}"
     local prd_content="${6:-}"
 
-    # 若已预拉 PRD 内容，直接嵌入 prompt（不再传 --task-id，避免 Codex 调 localhost:5221）
-    # 若无 PRD 内容，降级到 --task-id 模式（要求 Codex 侧能访问 Brain）
+    # 嵌入 PRD 时也保留正式任务标识，用于读取同一份 PLAY 和交接。
     local task_arg=""
     local prd_section=""
+    if [[ -n "$task_id" ]]; then
+        task_arg=" --task-id $task_id"
+    fi
     if [[ -n "$prd_content" ]]; then
         prd_section="
-任务 PRD（已从 Brain 预拉，直接使用，不要再调用 localhost:5221）:
+任务 PRD（已从 Brain 预拉）:
 标题: ${prd_title:-（无标题）}
 
 ---PRD 开始---
@@ -213,7 +222,6 @@ ${prd_content}
 ---PRD 结束---
 "
     elif [[ -n "$task_id" ]]; then
-        task_arg=" --task-id $task_id"
         prd_section="
 注意: PRD 内容无法预拉，Codex 需从 Brain 读取（task_id: ${task_id}）。
 "
@@ -231,13 +239,14 @@ ${prd_section}
 执行完整 /$skill 工作流（必须完成所有步骤才能停止）:
 
 /$skill${task_arg}
+$(coding_pathway_context "$skill" "$task_id")
 
 重要规则:
 1. 必须从头执行到 PR 合并才能停止，不允许中途退出
-2. 遇到任何问题自动修复，不要询问用户
+2. 在任务授权范围内处理可恢复错误
 3. 所有命令在 $project_root 目录下执行
 4. git 操作使用 origin 远端，分支名为 $branch
-5. 若上方已提供 PRD 内容，直接使用，不要尝试访问 localhost:5221
+5. 已提供的 PRD 直接使用，任务状态和验收证据以原任务读回为准
 PROMPT
 }
 
@@ -255,6 +264,9 @@ build_resume_prompt() {
 
     local task_arg=""
     local prd_section=""
+    if [[ -n "$task_id" ]]; then
+        task_arg=" --task-id $task_id"
+    fi
     if [[ -n "$prd_content" ]]; then
         prd_section="
 任务 PRD（已预拉，直接使用）:
@@ -264,8 +276,6 @@ build_resume_prompt() {
 ${prd_content}
 ---PRD 结束---
 "
-    elif [[ -n "$task_id" ]]; then
-        task_arg=" --task-id $task_id"
     fi
 
     cat << PROMPT
@@ -282,14 +292,15 @@ ${prd_section}
 请从当前状态继续，直到 PR 合并为止:
 
 /$skill${task_arg}
+$(coding_pathway_context "$skill" "$task_id")
 
 重要规则:
 1. 不要重复已完成的步骤，直接从当前状态继续
 2. 必须完成到 PR 合并才能停止
-3. 遇到问题自动修复，不要询问用户
+3. 在任务授权范围内处理可恢复错误
 4. 所有命令在 $project_root 目录下执行
 5. 当前未完成原因: $current_reason
-6. 若上方已提供 PRD 内容，直接使用，不要尝试访问 localhost:5221
+6. 已提供的 PRD 直接使用，任务状态和验收证据以原任务读回为准
 PROMPT
 }
 

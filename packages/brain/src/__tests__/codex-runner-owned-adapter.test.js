@@ -60,18 +60,26 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const bin = join(root, 'bin'), workspace = join(root, 'workspace'), resultFile = join(root, 'provider.json');
       mkdirSync(bin); mkdirSync(workspace);
       const provider = join(bin, 'codex-fixture');
-      writeFileSync(provider, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(resultFile)},JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),home:process.env.CODEX_HOME,homes:process.env.CODEX_HOMES}));\n`);
+      writeFileSync(provider, `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(resultFile)},JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),home:process.env.CODEX_HOME,homes:process.env.CODEX_HOMES})+'\\n');\n`);
       chmodSync(provider, 0o755);
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, 'sleep'), 0o755);
       const env = environment(root, {
-        CODEX_BIN: provider, CODEX_MAX_RETRIES: '1', BRAIN_URL: `http://127.0.0.1:${server.address().port}`,
+        CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', BRAIN_URL: `http://127.0.0.1:${server.address().port}`,
         PATH: `${bin}:${process.env.PATH}`,
       });
       const script = `require(process.argv[1]).executeRunner(process.argv[2],'task-fixture','cp-owned',process.argv[3],{timeoutMs:10000,codexHomes:process.argv[2]}).then(()=>process.exit(90),e=>{process.stdout.write(JSON.stringify({error:e.error}));});`;
       const result = await execute(process.execPath, ['-e', script, bridge, join(root, 'account'), workspace], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain('exit_code_1');
-      const actual = JSON.parse(readFileSync(resultFile, 'utf8'));
+      const launches = readFileSync(resultFile, 'utf8').trim().split('\n').map(JSON.parse);
+      expect(launches).toHaveLength(2);
+      for (const launch of launches) {
+        expect(launch.args.at(-1)).toContain('/dev --task-id task-fixture');
+        expect(launch.args.at(-1)).toContain('coding_pathway_selection');
+        expect(launch.args.at(-1)).toContain(join(repo, '.claude/skills/dev/SKILL.md'));
+      }
+      expect(launches[1].args.at(-1)).toContain('恢复时沿用已登记的 PLAY 和版本');
+      const [actual] = launches;
       expect(actual.cwd).toBe(workspace);
       expect(actual.args[0]).toBe('exec');
       expect(actual.args).toContain('danger-full-access');
