@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 
 const revision = /^[a-f0-9]{40}$/;
@@ -30,6 +31,16 @@ const verificationSql = `verification->>'task_id' = tasks.id::text
       AND jsonb_typeof(item.value->'sha256') = 'string'
       AND (item.value->>'sha256') ~ '${digest.source}'`)}`;
 
+export const CODING_PATHWAY_PR_HEAD_SQL = "result#>>'{coding_pathway_verification,head_sha}'";
+export const CODING_PATHWAY_PR_URL_SQL = "result#>>'{coding_pathway_verification,pr_url}'";
+
+export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = null) {
+  const noPr = `(${CODING_PATHWAY_PR_HEAD_SQL} IS NULL AND ${CODING_PATHWAY_PR_URL_SQL} IS NULL)`;
+  if (urlParameter === null || headParameter === null) return noPr;
+  return `(${noPr} OR COALESCE(${CODING_PATHWAY_PR_URL_SQL} = ${urlParameter}
+    AND ${CODING_PATHWAY_PR_HEAD_SQL} = ${headParameter}, FALSE))`;
+}
+
 export const CODING_PATHWAY_COMPLETION_SQL = `(
   (task_type NOT IN (${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')})
     AND payload->>'work_kind' IS DISTINCT FROM 'coding_mutation')
@@ -53,7 +64,7 @@ function validEvidence(evidence) {
     && typeof evidence.sha256 === 'string' && digest.test(evidence.sha256);
 }
 
-export function codingPathwayCompletionError(task) {
+export function codingPathwayCompletionError(task, status) {
   if (!CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
@@ -67,5 +78,44 @@ export function codingPathwayCompletionError(task) {
     || !verification.evidence.every(validEvidence)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }
+  if (status === 'completed_no_pr' && (verification.pr_url != null || verification.head_sha != null)) {
+    return { code: 'CODING_PATHWAY_COMPLETION_STATUS_REQUIRED', error: '验收凭证已绑定 PR，须确认该 PR 合并后按 completed 结单' };
+  }
   return null;
+}
+
+export function codingPathwayMutationError(task, patch) {
+  if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)
+    && task.payload?.work_kind !== 'coding_mutation') return null;
+
+  const old = task.result ?? {};
+  const selectionKey = 'coding_pathway_selection';
+  const verificationKey = 'coding_pathway_verification';
+  const selection = old[selectionKey];
+  if (Object.hasOwn(patch, selectionKey) && !isDeepStrictEqual(patch[selectionKey], selection)) {
+    if (selection != null || task.status !== 'in_progress') {
+      return { code: 'CODING_PATHWAY_SELECTION_IMMUTABLE', error: '原任务的 Poteto PLAY 和 DoD 已冻结' };
+    }
+    if (!validSelection(patch[selectionKey])) {
+      return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '须登记有效的 Poteto PLAY、版本和 DoD' };
+    }
+  }
+
+  const touchesVerification = Object.hasOwn(patch, verificationKey);
+  if (!touchesVerification && !(old[verificationKey] && Object.hasOwn(patch, 'ship_candidate'))) return null;
+  const next = { ...old, ...patch };
+  const proof = next[verificationKey];
+  const candidate = next.ship_candidate;
+  const criterion = selection?.acceptance;
+  const invalid = { code: 'CODING_PATHWAY_VERIFICATION_INVALID', error: '验收须绑定已冻结的 DoD 与同一次交付候选' };
+  if (!selection || !proof || !candidate || codingPathwayCompletionError({ ...task, result: next })) return invalid;
+  if (task.status !== 'in_progress' && !isDeepStrictEqual(old[verificationKey], proof)) return invalid;
+  if (candidate.task_id !== task.id || candidate.stage !== 'candidate'
+    || typeof proof.head_sha !== 'string' || !revision.test(proof.head_sha) || proof.head_sha !== candidate.head_sha
+    || !hasText(proof.pr_url) || proof.pr_url !== candidate.pr_url
+    || !hasText(proof.actor) || proof.actor !== candidate.actor
+    || !Array.isArray(candidate.evidence) || proof.evidence.length !== criterion.length) return invalid;
+  const matchesCandidate = (item, index) => item.criterion === criterion[index]
+    && candidate.evidence.some(artifact => artifact?.path === item.ref && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
+  return proof.evidence.every(matchesCandidate) ? null : invalid;
 }

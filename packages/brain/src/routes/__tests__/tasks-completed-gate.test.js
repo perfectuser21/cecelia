@@ -258,6 +258,52 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     expect(res.body.code).toBe('CODING_PATHWAY_SELECTION_REQUIRED');
   });
 
+  it.each([
+    ['改写原 PLAY', id => ({ coding_pathway_selection: {
+      ...codingReceipt(id).coding_pathway_selection, playbook: 'feature'
+    } }), 'CODING_PATHWAY_SELECTION_IMMUTABLE'],
+    ['移除验收', () => ({ coding_pathway_verification: null }), 'CODING_PATHWAY_VERIFICATION_INVALID'],
+    ['脱离交付候选写验收', id => ({
+      coding_pathway_verification: codingReceipt(id).coding_pathway_verification
+    }), 'CODING_PATHWAY_VERIFICATION_INVALID'],
+  ])('拒绝%s', async (_description, resultFor, code) => {
+    const id = 'task-coding-proof';
+    mockQuery.mockResolvedValueOnce({ rows: [{
+      id, status: 'in_progress', task_type: 'dev', result: {
+        coding_pathway_selection: codingReceipt(id).coding_pathway_selection
+      },
+    }] });
+    const res = await request(app).patch('/api/brain/tasks/'+id).send({ result: resultFor(id) });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe(code);
+  });
+
+  it('同一候选和已冻结 DoD 的验收可以通过正式 PATCH 写回', async () => {
+    const id = 'task-save-proof';
+    const result = codingReceipt(id);
+    const actor = result.coding_pathway_selection.actor;
+    const artifact = { path: '/artifacts/result.json', sha256: 'b'.repeat(64) };
+    const candidate = {
+      task_id: id, stage: 'candidate', actor, head_sha: 'c'.repeat(40),
+      pr_url: 'https://github.com/org/repo/pull/1', evidence: [artifact],
+    };
+    const verification = {
+      ...result.coding_pathway_verification,
+      actor, pr_url: candidate.pr_url, head_sha: candidate.head_sha,
+      evidence: [{ criterion: result.coding_pathway_selection.acceptance[0], ref: artifact.path, sha256: artifact.sha256 }],
+    };
+    const patch = { ship_candidate: candidate, coding_pathway_verification: verification };
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result: {
+        coding_pathway_selection: result.coding_pathway_selection,
+      } }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'in_progress' }] });
+    const res = await request(app).patch('/api/brain/tasks/'+id).send({ result: patch });
+    expect(res.status).toBe(200);
+    const [, update] = mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET'));
+    expect(update).toContain(JSON.stringify(patch));
+  });
+
   it('回归哨兵: completed→completed 幂等补写 result → 200（不触发硬闸）', async () => {
     mockQuery
       .mockResolvedValueOnce({

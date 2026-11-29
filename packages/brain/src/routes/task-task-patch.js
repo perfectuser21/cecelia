@@ -83,7 +83,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           await verifyTaskCompletionPr(currentTask,req.body);
         }
         if (isRelayTerminalStatus(status) && currentTask.status !== status) {
-          const codingError = codingPathwayCompletionError(currentTask);
+          const codingError = codingPathwayCompletionError(currentTask, status);
           if (codingError) return res.status(422).json(codingError);
         }
       }

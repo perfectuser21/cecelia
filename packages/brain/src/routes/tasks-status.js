@@ -1,5 +1,5 @@
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
+import {codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -85,6 +85,11 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     const task = taskResult.rows[0];
     const authoringError = authoringMutationError(task, { status });
     if (authoringError) return res.status(409).json(authoringError);
+    // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
+    const proofMutationError = codingPathwayMutationError(task, result);
+    if (proofMutationError && !isRelayTerminalStatus(status)) {
+      return res.status(422).json({ success: false, ...proofMutationError });
+    }
     const currentStatus = task.status;
     // 看门狗误阻断后的有头恢复必须先走原子 claim。否则 PATCH 会把空 owner
     // 自动填成 session:engine-patch，真正执行者随后 claim 得到 409。
@@ -181,9 +186,11 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (status === 'completed' && !isStatusNoop) await verifyTaskCompletionPr(task,req.body);
 
     if (isRelayTerminalStatus(status) && !isStatusNoop) {
-      const codingError = codingPathwayCompletionError(task);
+      const codingError = codingPathwayCompletionError(task, status);
       if (codingError) return res.status(422).json({ success: false, ...codingError });
     }
+
+    if (proofMutationError) return res.status(422).json({ success: false, ...proofMutationError });
 
     // Build dynamic UPDATE query
     const setClauses = ['updated_at = NOW()'];

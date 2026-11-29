@@ -93,7 +93,7 @@ describe('extractPrInfo', () => {
         html_url: 'https://github.com/owner/repo/pull/123',
         title: 'feat: add webhook support',
         merged_at: '2026-03-05T01:00:00Z',
-        head: { ref: 'cp-03050939-task-name' }
+        head: { ref: 'cp-03050939-task-name', sha: 'a'.repeat(40) }
       },
       repository: {
         full_name: 'owner/repo'
@@ -108,7 +108,8 @@ describe('extractPrInfo', () => {
       branchName: 'cp-03050939-task-name',
       prUrl: 'https://github.com/owner/repo/pull/123',
       mergedAt: '2026-03-05T01:00:00Z',
-      title: 'feat: add webhook support'
+      title: 'feat: add webhook support',
+      headSha: 'a'.repeat(40)
     });
   });
 

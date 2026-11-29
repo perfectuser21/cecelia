@@ -74,3 +74,20 @@ it('允许既有终态回填合并事实，无凭证开发任务仍不可晋升�
   const promote = buildTerminalUpdate(id, 'completed_no_pr', { onlyIfStatus: 'completed' });
   expect((await db.query(promote.sql, promote.params)).rowCount).toBe(0);
 });
+
+it('自动回调只在原 PR 的真实合并 HEAD 到达后结单', async () => {
+  const id = randomUUID();
+  const result = codingReceipt(id);
+  const prUrl = 'https://github.com/org/repo/pull/1';
+  const headSha = 'a'.repeat(40);
+  Object.assign(result.coding_pathway_verification, { pr_url: prUrl, head_sha: headSha });
+  expect(codingPathwayCompletionError({ id, task_type: 'codex_dev', result }, 'completed_no_pr')?.code)
+    .toBe('CODING_PATHWAY_COMPLETION_STATUS_REQUIRED');
+  await db.query("INSERT INTO tasks (id, task_type, status, payload, result) VALUES ($1,'codex_dev','in_progress','{}',$2)", [id, result]);
+  for (const [codingMergeProof, rowCount] of [
+    [undefined, 0], [{ prUrl, headSha: 'b'.repeat(40) }, 0], [{ prUrl, headSha }, 1],
+  ]) {
+    const { sql, params } = buildTerminalUpdate(id, 'completed', { onlyIfStatus: 'in_progress', codingMergeProof });
+    expect((await db.query(sql, params)).rowCount).toBe(rowCount);
+  }
+});

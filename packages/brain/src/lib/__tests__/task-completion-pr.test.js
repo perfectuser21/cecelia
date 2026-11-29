@@ -14,6 +14,25 @@ describe('完成任务的PR事实核验',()=>{
   it.each([{url:'https://github.com/other/repo/pull/1',state:'MERGED',mergedAt},{url,state:'MERGED'},{url,state:'MERGED',mergedAt:'unknown'}])('身份/事实不完整%s保持未核验',async response=>{
     await expect(verifyTaskCompletionPr({task_type:'dev'},{pr_url:url},{readPr:async()=>response})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   });
+  it('已合并但实际 HEAD 与 Poteto 验收不同，不得结单', async () => {
+    const task = { task_type: 'dev', pr_url: url, pr_merged_at: mergedAt, result: {
+      coding_pathway_verification: { pr_url: url, head_sha: 'a'.repeat(40) },
+    } };
+    const readPr = vi.fn().mockResolvedValue({ url, state: 'MERGED', mergedAt, headRefOid: 'b'.repeat(40) });
+    await expect(verifyTaskCompletionPr(task, {}, { readPr })).rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
+    expect(readPr).toHaveBeenCalledWith(url);
+  });
+
+  it('原单 Poteto 凭证含 PR 时必须检查实际合并 HEAD，即使调用者未传 PR', async () => {
+    const head = 'a'.repeat(40);
+    const task = { task_type: 'codex_dev', result: {
+      coding_pathway_verification: { pr_url: url, head_sha: head },
+    } };
+    const readPr = vi.fn().mockResolvedValue({ url, state: 'MERGED', mergedAt, headRefOid: head });
+    await expect(verifyTaskCompletionPr(task, {}, { readPr })).resolves.toEqual({ url, mergedAt });
+    expect(readPr).toHaveBeenCalledWith(url);
+  });
+
   it('读取失败不伪装成功',async()=>{
     await expect(verifyTaskCompletionPr({task_type:'dev'},{pr_url:url},{readPr:async()=>{throw Error('network')}})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   });

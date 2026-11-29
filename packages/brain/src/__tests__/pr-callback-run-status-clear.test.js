@@ -59,10 +59,13 @@ describe('handlePrMerged — 清除活跃 run 标记', () => {
     const prUrl = 'https://github.com/owner/repo/pull/1';
     const result = await handlePrMerged(pool, {
       repo: 'owner/repo', prNumber: 1, branchName: 'cp-fixture', prUrl,
-      mergedAt: '2026-08-01T00:00:00Z', title: 'fix: regression',
+      mergedAt: '2026-08-01T00:00:00Z', title: 'fix: regression', headSha: 'd'.repeat(40),
     });
 
     expect(result).toMatchObject({ matched: true, completionDeferred: true, krProgressUpdated: false });
+    const completion = calls.find(call => call.sql.includes("status = 'completed'") && call.target === 'client');
+    expect(completion.sql).toContain("{coding_pathway_verification,head_sha}");
+    expect(completion.params).toContain('d'.repeat(40));
     const mergeFact = calls.find(call => /UPDATE tasks SET pr_url/.test(call.sql));
     expect(mergeFact.params.slice(0, 2)).toEqual([task.id, prUrl]);
     expect(mergeFact.sql).toContain('NOT');
