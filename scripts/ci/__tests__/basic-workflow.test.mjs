@@ -190,14 +190,40 @@ function assertSecurityContracts(job){
   assert.ok(audit.if===undefined&&!audit['continue-on-error']);
 }
 
+test('通用 PR 检查与 Poteto 合并凭证分别使用对应的触发器和权限', () => {
+  const directory = new URL('../../../.github/workflows/', import.meta.url);
+  const workflows = readdirSync(directory).filter(file => /\.ya?ml$/.test(file)).sort()
+    .map(file => ({ file, config: yaml.load(readFileSync(new URL(file, directory), 'utf8')) }));
+  function triggeredBy(event) {
+    return workflows.filter(({ config: { on } }) => {
+      if (typeof on === 'string') return on === event;
+      return Array.isArray(on) ? on.includes(event) : Object.hasOwn(on, event);
+    }).map(({ file }) => file);
+  }
+  assert.deepEqual(triggeredBy('pull_request'), ['ci.yml']);
+  assert.deepEqual(triggeredBy('pull_request_target'), ['poteto-merge-gate.yml']);
+
+  const gate = workflows.find(({ file }) => file === 'poteto-merge-gate.yml').config;
+  assert.deepEqual(gate.on.pull_request_target, {
+    branches: ['main'],
+    types: ['opened', 'synchronize', 'reopened', 'ready_for_review'],
+  });
+  assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read', statuses: 'write' });
+  assert.deepEqual(Object.keys(gate.jobs), ['verify']);
+  const verify = gate.jobs.verify;
+  assert.match(verify.if, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+  assert.match(verify.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(verify.steps.filter(step => step.uses === 'actions/checkout@v4').map(step => step.with), [{
+    ref: '${{ github.event.pull_request.base.sha || github.sha }}',
+    'persist-credentials': false,
+  }]);
+  const commands = verify.steps.filter(step => step.run);
+  assert.deepEqual(commands.map(step => step.run), ['node scripts/ci/poteto-merge-gate.mjs']);
+  assert.equal(commands[0].env.CECELIA_INTERNAL_TOKEN, '${{ secrets.CECELIA_INTERNAL_TOKEN }}');
+  assert.equal(JSON.stringify(gate).match(/secrets\.CECELIA_INTERNAL_TOKEN/g).length, 1);
+});
+
 test('统一CI真实合并runner，保持独有命令和产物并隔离安全权限', () => {
-  const files=readdirSync(new URL('../../../.github/workflows/',import.meta.url)).filter(file=>/\.ya?ml$/.test(file));
-  assert.deepEqual(files.filter(file=>{
-    const events=yaml.load(readFileSync(new URL('../../../.github/workflows/'+file,import.meta.url),'utf8')).on;
-    return typeof events==='string' ? ['pull_request','pull_request_target'].includes(events) :
-      Array.isArray(events) ? events.some(event=>['pull_request','pull_request_target'].includes(event)) :
-      Object.hasOwn(events,'pull_request')||Object.hasOwn(events,'pull_request_target');
-  }),['ci.yml']);
   for(const [id,job]of Object.entries(workflow.jobs))assert.equal(job.uses,undefined,id+'不得复用另一个workflow');
   assert.ok(readFileSync(new URL('../../../.github/workflows/ci.yml',import.meta.url),'utf8').trimEnd().split('\n').length<=500);
   assert.equal(Object.keys(workflow.jobs).length, 7);

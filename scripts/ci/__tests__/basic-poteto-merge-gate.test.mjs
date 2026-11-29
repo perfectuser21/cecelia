@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { checkPotetoMergeCandidate } from '../poteto-merge-gate.mjs';
 
@@ -59,15 +58,4 @@ test('非同仓 PR 不访问 Brain、不写提交状态', async () => {
   await assert.rejects(f.run(),/POTETO_MERGE_PR_INVALID/);
   assert.equal(f.requests.length,1);
   assert.deepEqual(f.statuses,[]);
-});
-
-test('可信 Workflow 从 base 检出，仅给验收步骤提供 Brain token', () => {
-  const workflow = readFileSync(new URL('../../../.github/workflows/poteto-merge-gate.yml',import.meta.url),'utf8');
-  const expressions = workflow.split('\n').filter(line=>line.includes('ref: $'));
-  assert.deepEqual(expressions.map(line=>line.trim()), ['ref: ${{ github.event.pull_request.base.sha || github.sha }}']);
-  assert.match(workflow,/pull_request_target:/);
-  assert.match(workflow,/workflow_dispatch.*github\.ref == 'refs\/heads\/main'/);
-  assert.match(workflow,/persist-credentials: false/);
-  assert.match(workflow,/statuses: write/);
-  assert.equal(workflow.match(/secrets\.CECELIA_INTERNAL_TOKEN/g).length,1);
 });
