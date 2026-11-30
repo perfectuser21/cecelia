@@ -160,4 +160,4 @@ fi
 if [ "$FAIL" -eq 1 ]; then
   echo "❌ bluegreen-env-file.test.sh 失败"; exit 1
 fi
-echo "✅ bluegreen-env-file.test.sh 通过：含空格 env 经 --env-file 原样到达，起容器失败可见 stderr"
+echo "✅ bluegreen-env-file.test.sh 通过：fingerprint=$(cat "$TMP/fingerprint") verify=true；含空格 env 原样到达，失败保留 blue"
