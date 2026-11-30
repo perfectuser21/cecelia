@@ -11,12 +11,28 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BLUEGREEN_SH="$REPO_ROOT/scripts/lib/bluegreen.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/bluegreen-env.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 FAIL=0
 
 # ── fake docker：inspect 回放一个含空格 env 的 blue；run -d 把 argv 逐行记录；其余全成功 ──
 mkdir -p "$TMP/bin"
+node - "$TMP" <<'NODE'
+const { generateKeyPairSync, sign, createHash } = require('node:crypto');
+const { writeFileSync } = require('node:fs');
+const dir = process.argv[2];
+const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const pem = publicKey.export({ type: 'spki', format: 'pem' }).trimEnd();
+const message = Buffer.from('poteto-bluegreen-public-key');
+writeFileSync(`${dir}/public.pem`, pem);
+writeFileSync(`${dir}/message`, message);
+writeFileSync(`${dir}/signature`, sign(null, message, privateKey));
+writeFileSync(`${dir}/fingerprint`, createHash('sha256').update(pem).digest('hex'));
+NODE
+export POTETO_TEST_PUBLIC_KEY_FILE="$TMP/public.pem"
+export POTETO_TEST_MESSAGE_FILE="$TMP/message"
+export POTETO_TEST_SIGNATURE_FILE="$TMP/signature"
+export POTETO_TEST_GREEN_RESULT="$TMP/green-result"
 cat > "$TMP/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -28,7 +44,7 @@ case "$1 $2" in
       if [[ "$fmt" == *"-e "* ]]; then
         printf -- '-e PLAIN=1 -e QIUMI_MODEL_MAP=chat:haiku default:sonnet -e DB_PASSWORD=p ';
       else
-        printf 'PLAIN=1\nQIUMI_MODEL_MAP=chat:haiku default:sonnet\nDB_PASSWORD=p\n'
+        printf 'PLAIN=1\nQIUMI_MODEL_MAP=chat:haiku default:sonnet\nPOTETO_INDEPENDENT_E2E_PUBLIC_KEY=%s\nDB_PASSWORD=p\n' "$(cat "$POTETO_TEST_PUBLIC_KEY_FILE")"
       fi
     elif [[ "$fmt" == *"Mounts"* ]]; then
       printf -- '-v /srv/data:/app/data '
@@ -43,6 +59,15 @@ case "$1 $2" in
     if [[ -n "${FAKE_DOCKER_RUN_FAIL:-}" ]]; then
       echo "docker: invalid reference format" >&2; exit 125
     fi
+    node - <<'NODE'
+const { createHash, verify } = require('node:crypto');
+const { readFileSync, writeFileSync } = require('node:fs');
+const pem = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY;
+const fingerprint = createHash('sha256').update(pem || '').digest('hex');
+const valid = Boolean(pem) && verify(null, readFileSync(process.env.POTETO_TEST_MESSAGE_FILE), pem,
+  readFileSync(process.env.POTETO_TEST_SIGNATURE_FILE));
+writeFileSync(process.env.POTETO_TEST_GREEN_RESULT, `${fingerprint} ${valid}\n`);
+NODE
     echo "deadbeef"; exit 0;;
   *) exit 0;;
 esac
@@ -73,6 +98,15 @@ else
   if ! grep -qx 'QIUMI_MODEL_MAP=chat:haiku default:sonnet' "$ENV_FILE"; then
     echo "FAIL: env-file 未原样保留含空格的值："; cat "$ENV_FILE"; FAIL=1
   fi
+  if grep -q -- '-----BEGIN PUBLIC KEY-----' "$ENV_FILE"; then
+    echo "FAIL: 多行公钥值被写进逐行 env-file，会被 Docker 拆坏"; FAIL=1
+  fi
+  if ! grep -qx 'POTETO_INDEPENDENT_E2E_PUBLIC_KEY' "$ENV_FILE"; then
+    echo "FAIL: env-file 未通过变量名从受控进程环境传递公钥"; FAIL=1
+  fi
+  if [[ "${POTETO_INDEPENDENT_E2E_PUBLIC_KEY:-}" != "$(cat "$TMP/public.pem")" ]]; then
+    echo "FAIL: blue 的多行公钥未无损装载到 green 启动进程环境"; FAIL=1
+  fi
   if [[ "$ARGS" != *"-v /srv/data:/app/data"* || "$ARGS" != *"-e CECELIA_INTERNAL_TOKEN"* ]]; then
     echo "FAIL: run args 丢了卷或 CECELIA_INTERNAL_TOKEN 透传：$ARGS"; FAIL=1
   fi
@@ -92,6 +126,13 @@ else
     fi
     if ! grep -qx 'cecelia-brain:9.9.9' "$FAKE_DOCKER_ARGV"; then
       echo "FAIL: docker run argv 镜像引用不完整"; cat "$FAKE_DOCKER_ARGV"; FAIL=1
+    fi
+    if grep -q -- '-----BEGIN PUBLIC KEY-----' "$FAKE_DOCKER_ARGV"; then
+      echo "FAIL: 公钥值进入 docker run 命令参数"; FAIL=1
+    fi
+    EXPECTED_FINGERPRINT=$(cat "$TMP/fingerprint")
+    if [[ "$(cat "$POTETO_TEST_GREEN_RESULT" 2>/dev/null)" != "$EXPECTED_FINGERPRINT true" ]]; then
+      echo "FAIL: green 子进程公钥指纹或验签结果与 blue 不一致"; FAIL=1
     fi
   fi
 
