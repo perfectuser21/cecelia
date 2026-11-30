@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {codingPathwayMutationError,codingPathwayCandidateVerification,codingPathwayCompletionError} from '../../lib/coding-pathway-completion.js';
 import {legacyTask} from './helpers/legacy-executor-task.js';
-import { withLegacySelectionFields } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, withLegacySelectionFields } from './helpers/coding-pathway-receipt.js';
 describe('真实冻结executor.actor兼容',()=>{
  it('只读解析原schema，阶段子集有效但完整结单缺项拒绝',()=>{
   const t=legacyTask(),before=structuredClone(t);expect(codingPathwayCandidateVerification(t)).not.toBeNull();expect(codingPathwayCompletionError(t,'completed')).not.toBeNull();expect(t).toEqual(before);
@@ -42,8 +42,8 @@ describe('冻结历史 PLAY 字段', () => {
 
   it('保持现代新登记，拒绝历史字段新登记和等值改写', () => {
     const task = legacyTask();
-    const modern = task.result.coding_pathway_selection;
-    const legacy = withLegacySelectionFields({ coding_pathway_selection: modern }).coding_pathway_selection;
+    const { coding_pathway_selection: modern } = codingReceipt(task.id);
+    const { coding_pathway_selection: legacy } = withLegacySelectionFields(codingReceipt(task.id));
     expect(codingPathwayMutationError(task, { coding_pathway_selection: legacy })?.code)
       .toBe('CODING_PATHWAY_SELECTION_IMMUTABLE');
     task.result = {};

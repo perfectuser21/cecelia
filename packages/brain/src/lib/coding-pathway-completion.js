@@ -8,7 +8,9 @@ const digest = /^[a-f0-9]{64}$/;
 const play = /^[a-z][a-z0-9-]{0,63}$/;
 const hasText = value => typeof value === 'string' && Boolean(value.trim());
 
-const nonblank = value => `jsonb_typeof(${value}) = 'string' AND (${value} #>> '{}') ~ '[^[:space:]]'`;
+// Match String.prototype.trim() across PostgreSQL locales.
+const trimWhitespaceSql = String.raw`U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'`;
+const nonblank = value => `jsonb_typeof(${value}) = 'string' AND length(btrim(${value} #>> '{}', ${trimWhitespaceSql})) > 0`;
 
 function arrayElements(column) {
   return `jsonb_array_elements(CASE WHEN jsonb_typeof(${column}) = 'array' THEN ${column} ELSE '[]'::jsonb END)`;
@@ -23,15 +25,33 @@ function arrayEvery(column, test) {
 const selectionKey = 'coding_pathway_selection';
 const verificationKey = 'coding_pathway_verification';
 const stageKey = 'coding_pathway_stage_verification';
-const acceptance = "selection.code->'acceptance'";
+const selectionFields = [['playbook', 'play'], ['source_revision', 'upstream_sha'], ['acceptance', 'dod']];
+const modernFields = selectionFields.map(([modern]) => modern);
+const legacyFields = selectionFields.map(([, legacy]) => legacy);
+const sqlFields = fields => `ARRAY[${fields.map(field => `'${field}'`).join(', ')}]`;
+const [playbookSql, revisionSql, acceptance] = selectionFields.map(([modern, legacy]) =>
+  `coalesce(selection.code->'${modern}', selection.code->'${legacy}')`);
+const hasModernSql = `selection.code ?& ${sqlFields(modernFields)}`;
+const hasLegacySql = `selection.code ?& ${sqlFields(legacyFields)}`;
+const aliasesAgreeSql = selectionFields.map(([modern, legacy]) =>
+  `selection.code->'${modern}' = selection.code->'${legacy}'`).join(' AND ');
+const historicalBugFixTitle = 'Bug fix';
+const historicalTitleSql = `selection.code ?& ARRAY['DoD', 'executor', 'play']
+  AND NOT (selection.code ?| ARRAY['upstream_sha', 'dod'])
+  AND selection.code->>'play' = '${historicalBugFixTitle}' AND selection.code->>'playbook' = 'bug-fix'`;
 const evidence = "verification->'evidence'";
 const artifacts = "selection.candidate->'evidence'";
 const actorSql = `(CASE WHEN selection.code ? 'actor' THEN selection.code->'actor' ELSE selection.code#>'{executor,actor}' END)`;
 const actorTextSql = `(${actorSql} #>> '{}')`;
-const selectionSql = `jsonb_typeof(selection.code->'playbook') = 'string'
-  AND (selection.code->>'playbook') ~ '${play.source}'
-  AND jsonb_typeof(selection.code->'source_revision') = 'string'
-  AND (selection.code->>'source_revision') ~ '${revision.source}'
+const selectionSql = `jsonb_typeof(selection.code) = 'object'
+  AND ((${hasModernSql} AND NOT (selection.code ?| ${sqlFields(legacyFields)}))
+    OR (${hasLegacySql} AND NOT (selection.code ?| ${sqlFields(modernFields)}))
+    OR (${hasModernSql} AND ${hasLegacySql} AND ${aliasesAgreeSql})
+    OR (${hasModernSql} AND ${historicalTitleSql}))
+  AND jsonb_typeof(${playbookSql}) = 'string'
+  AND (${playbookSql} #>> '{}') ~ '${play.source}'
+  AND jsonb_typeof(${revisionSql}) = 'string'
+  AND (${revisionSql} #>> '{}') ~ '${revision.source}'
   AND ${nonblank("selection.code->'intent'")}
   AND ${nonblank(actorSql)}
   AND (NOT (selection.code ? 'executor') OR (jsonb_typeof(selection.code->'executor') = 'object' AND selection.code#>'{executor,actor}' = ${actorSql}))
@@ -59,8 +79,8 @@ const candidateSql = `candidate->>'task_id' = tasks.id::text
 const verificationSql = `verification->>'task_id' = tasks.id::text
   AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor' THEN verification->'actor' = ${actorSql} ELSE TRUE END)
   AND verification->>'verdict' = 'pass'
-  AND verification->'playbook' = selection.code->'playbook'
-  AND verification->'source_revision' = selection.code->'source_revision'
+  AND verification->'playbook' = ${playbookSql}
+  AND verification->'source_revision' = ${revisionSql}
   AND ${arrayEvery(evidence, verifiedEvidenceSql)}
   AND ${acceptance} = (SELECT jsonb_agg(item.value->'criterion' ORDER BY item.ordinal)
     FROM ${arrayElements(evidence)} WITH ORDINALITY AS item(value, ordinal))
@@ -96,20 +116,35 @@ export function codingPathwayTerminalGateSql(statusExpression, urlParameter = nu
 }
 
 function selectionActor(selection) {
-  if (!selection || typeof selection !== 'object') return null;
-  const actor = Object.hasOwn(selection,'actor') ? selection.actor : selection.executor?.actor;
-  if (!hasText(actor) || (Object.hasOwn(selection,'executor') && selection.executor?.actor !== actor)) return null;
+  const actor = Object.hasOwn(selection, 'actor') ? selection.actor : selection.executor?.actor;
+  if (!hasText(actor) || (Object.hasOwn(selection, 'executor')
+    && (Array.isArray(selection.executor) || selection.executor?.actor !== actor))) return null;
   return actor;
 }
 
-function validSelection(selection) {
-  return typeof selection?.playbook === 'string' && play.test(selection.playbook)
-    && typeof selection.source_revision === 'string' && revision.test(selection.source_revision)
-    && hasText(selection.intent) && Boolean(selectionActor(selection))
-    && Array.isArray(selection.acceptance) && selection.acceptance.length > 0
-    && selection.acceptance.every(hasText)
-    && new Set(selection.acceptance).size === selection.acceptance.length
-    && (!Object.hasOwn(selection,'DoD') || isDeepStrictEqual(selection.DoD,selection.acceptance));
+export function readCodingSelection(selection, { allowLegacy = true } = {}) {
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return null;
+  const modern = modernFields.filter(field => Object.hasOwn(selection, field)).length;
+  const legacy = legacyFields.filter(field => Object.hasOwn(selection, field)).length;
+  const completeModern = modern === modernFields.length;
+  const completeLegacy = legacy === legacyFields.length;
+  const matchingAliases = completeModern && completeLegacy
+    && selectionFields.every(([key, alias]) => isDeepStrictEqual(selection[key], selection[alias]));
+  const historicalTitle = completeModern && legacy === 1 && selection.play === historicalBugFixTitle
+    && selection.playbook === 'bug-fix' && Object.hasOwn(selection, 'DoD') && Object.hasOwn(selection, 'executor');
+  if ((!allowLegacy && legacy)
+    || !(completeModern && (!legacy || matchingAliases || historicalTitle)
+      || completeLegacy && !modern)) return null;
+  const [playbook, source_revision, acceptance] = selectionFields.map(([key, alias]) => selection[modern ? key : alias]);
+  const { intent } = selection;
+  const actor = selectionActor(selection);
+  if (typeof playbook !== 'string' || !play.test(playbook)
+    || typeof source_revision !== 'string' || !revision.test(source_revision)
+    || !hasText(intent) || !actor
+    || !Array.isArray(acceptance) || !acceptance.length || !acceptance.every(hasText)
+    || new Set(acceptance).size !== acceptance.length
+    || (Object.hasOwn(selection, 'DoD') && !isDeepStrictEqual(selection.DoD, acceptance))) return null;
+  return { playbook, source_revision, acceptance: [...acceptance], intent, actor };
 }
 
 function validEvidence(evidence) {
@@ -117,21 +152,20 @@ function validEvidence(evidence) {
     && typeof evidence.sha256 === 'string' && digest.test(evidence.sha256);
 }
 
-function matchesSelection(task, proof) {
-  const selection = task.result?.[selectionKey];
-  return validSelection(selection)
-    && (task.claimed_by == null || task.claimed_by === selectionActor(selection))
-    && (!Object.hasOwn(selection,'executor') || task.claimed_by === selectionActor(selection))
+function matchesSelection(task, proof, selection, readback = false) {
+  return selection
+    && (task.claimed_by == null || task.claimed_by === selection.actor)
+    && (readback || !Object.hasOwn(task.result[selectionKey], 'executor') || task.claimed_by === selection.actor)
     && Boolean(task.id) && proof?.task_id === task.id
     && proof.playbook === selection.playbook && proof.source_revision === selection.source_revision;
 }
 
-function matchesCandidate(task, proof) {
+function matchesCandidate(task, proof, actor) {
   const candidate = task.result?.ship_candidate;
   return candidate?.task_id === task.id && candidate?.stage === 'candidate'
     && typeof proof.head_sha === 'string' && revision.test(proof.head_sha) && proof.head_sha === candidate.head_sha
     && hasText(proof.pr_url) && proof.pr_url === candidate.pr_url
-    && hasText(proof.actor) && proof.actor === selectionActor(task.result?.[selectionKey]) && proof.actor === candidate.actor && Array.isArray(candidate.evidence);
+    && hasText(proof.actor) && proof.actor === actor && proof.actor === candidate.actor && Array.isArray(candidate.evidence);
 }
 
 function matchesArtifact(item, candidate) {
@@ -139,18 +173,21 @@ function matchesArtifact(item, candidate) {
     && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
 }
 
-function validFullVerification(task) {
-  const { [verificationKey]: proof, [selectionKey]: selection, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
-  if (!matchesSelection(task, proof) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
+function validFullVerification(task, selection = readCodingSelection(task.result?.[selectionKey]), readback = false) {
+  const { [verificationKey]: proof, [selectionKey]: frozen, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
+  if (!matchesSelection(task, proof, selection, readback) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
     || proof.evidence.length !== selection.acceptance.length
     || !proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index])) return false;
-  if (candidate == null) return stage == null && (!Object.hasOwn(selection,'executor') || proof.actor === selectionActor(selection));
-  return matchesCandidate(task, proof) && proof.evidence.every(item => matchesArtifact(item, candidate));
+  if (candidate == null) {
+    const verifyActor = Object.hasOwn(frozen, 'executor') || (readback && Object.hasOwn(proof, 'actor'));
+    return stage == null && (!verifyActor || proof.actor === selection.actor);
+  }
+  return matchesCandidate(task, proof, selection.actor) && proof.evidence.every(item => matchesArtifact(item, candidate));
 }
 
-function validStageVerification(task) {
-  const { [stageKey]: proof, [selectionKey]: selection, ship_candidate: candidate } = task.result ?? {};
-  if (!matchesSelection(task, proof) || !matchesCandidate(task, proof)
+function validStageVerification(task, selection = readCodingSelection(task.result?.[selectionKey])) {
+  const { [stageKey]: proof, ship_candidate: candidate } = task.result ?? {};
+  if (!matchesSelection(task, proof, selection) || !matchesCandidate(task, proof, selection.actor)
     || proof.stage !== 'candidate' || proof.verdict !== 'recorded'
     || (task.claimed_by != null && proof.actor !== task.claimed_by)
     || !Array.isArray(proof.evidence)) return false;
@@ -172,20 +209,33 @@ function preservesStageEvidence(previous, next) {
 }
 
 export function codingPathwayCandidateVerification(task) {
-  if (validFullVerification(task)) return task.result[verificationKey];
+  const selection = readCodingSelection(task.result?.[selectionKey]);
+  if (validFullVerification(task, selection)) return task.result[verificationKey];
   const stage = task.result?.[stageKey];
-  return validStageVerification(task) && stage.evidence.length > 0 ? stage : null;
+  return validStageVerification(task, selection) && stage.evidence.length > 0 ? stage : null;
 }
 
 export function codingPathwayCompletionError(task, status) {
   if (!CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
+  return completionError(task, status);
+}
 
-  const { [selectionKey]: selection, [verificationKey]: proof } = task.result ?? {};
-  if (!validSelection(selection)) {
+export function codingPathwayReadbackTerminalStatus(task, taskId) {
+  if (!taskId || task?.id !== taskId) return null;
+  const { status } = task;
+  if (status === 'blocked' || status === 'cancelled') return status;
+  if (!RELAY_TERMINAL_STATUSES.includes(status)) return null;
+  return completionError(task, status, true) ? null : status;
+}
+
+function completionError(task, status, readback = false) {
+  const selection = readCodingSelection(task.result?.[selectionKey]);
+  const proof = task.result?.[verificationKey];
+  if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
   }
-  if (!validFullVerification(task)) {
+  if (!validFullVerification(task, selection, readback)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }
   if (status === 'completed_no_pr' && (proof.pr_url != null || proof.head_sha != null)) {
@@ -204,7 +254,7 @@ export function codingPathwayMutationError(task, patch, status) {
     if (selection != null || task.status !== 'in_progress') {
       return { code: 'CODING_PATHWAY_SELECTION_IMMUTABLE', error: '原任务的 Poteto PLAY 和 DoD 已冻结' };
     }
-    if (!validSelection(patch[selectionKey])) {
+    if (!readCodingSelection(patch[selectionKey], { allowLegacy: false })) {
       return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '须登记有效的 Poteto PLAY、版本和 DoD' };
     }
   }

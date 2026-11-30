@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codingReceipt, withLegacySelectionFields } from '../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { legacyTask } from '../routes/__tests__/helpers/legacy-executor-task.js';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const bridge = join(repo, 'packages/brain/scripts/codex-bridge/codex-bridge.cjs');
@@ -24,6 +26,11 @@ function releaseRunner(root) {
   const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(runner, target);
+  for (const file of ['package.json', 'src/lib/coding-pathway-completion.js', 'src/lib/task-type-registry.js', 'src/lib/task-status-transitions.js']) {
+    const path = join(root, 'packages/brain', file);
+    mkdirSync(dirname(path), { recursive: true });
+    copyFileSync(join(repo, 'packages/brain', file), path);
+  }
   mkdirSync(join(root, 'scripts'));
   writeFileSync(join(root, '.skills-source.json'), '{}');
   writeFileSync(join(root, 'scripts/ensure-skills-source.sh'), [
@@ -32,6 +39,13 @@ function releaseRunner(root) {
     'printf "%s\\n" "fixed skill" > "$1/.claude/skills/dev/SKILL.md"',
   ].join('\n'));
   return target;
+}
+
+function withLegacyExecutor(change) {
+  return task => {
+    task.result = legacyTask(true).result;
+    change?.(task, task.result.coding_pathway_verification, task.result.ship_candidate);
+  };
 }
 
 describe('Brain 自有 legacy Codex adapter', () => {
@@ -108,43 +122,49 @@ describe('Brain 自有 legacy Codex adapter', () => {
   });
 
   it.each([
-    ['blocked', { status: 'blocked', blocked_reason: 'skill_pin_regression' }, 1],
-    ['cancelled', { status: 'cancelled', error_message: 'cancelled by operator' }, 1],
-    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 2],
-    ['Brain 读回失败', null, 2],
-    ['缺少凭证的 completed', { status: 'completed', result: {} }, 2],
-    ['PLAY 版本不匹配的 completed', { status: 'completed' }, 2],
-    ['已验证的 completed', {}, 1],
-    ['历史字段已验证的 completed', {}, 1],
-    ['历史字段与现代冲突的 completed', {}, 2],
-    ['已验证的 completed_no_pr', { status: 'completed_no_pr' }, 1],
-  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls) => {
+    ['blocked', 1, task => { task.status = 'blocked'; }],
+    ['cancelled', 1, task => { task.status = 'cancelled'; }],
+    ['错任务的 blocked', 2, task => { Object.assign(task, { id: 'other-order', status: 'blocked' }); }],
+    ['Brain 读回失败', 2, (_task, res) => { res.statusCode = 503; }],
+    ['缺少凭证的 completed', 2, task => { task.result = {}; }],
+    ['PLAY 版本不匹配的 completed', 2, task => { task.result.coding_pathway_verification.source_revision = 'b'.repeat(40); }],
+    ['已验证的 completed', 1],
+    ['历史字段已验证的 completed', 1, task => {
+      withLegacySelectionFields(task.result);
+      task.result.coding_pathway_verification.actor = task.result.coding_pathway_selection.actor;
+    }],
+    ['历史字段的凭证执行者不符', 2, task => {
+      withLegacySelectionFields(task.result);
+      task.result.coding_pathway_verification.actor = 'other:actor';
+    }],
+    ['历史字段与现代冲突的 completed', 2, task => {
+      withLegacySelectionFields(task.result, true).coding_pathway_selection.play = 'feature';
+    }],
+    ['已清认领的历史执行者 completed', 1, withLegacyExecutor()],
+    ['历史候选阶段 DoD 仍待验收', 2, withLegacyExecutor(task => {
+      task.status = 'in_progress';
+      delete task.result.coding_pathway_verification;
+    })],
+    ['历史凭证无证据的 completed', 2, withLegacyExecutor((_task, proof) => { delete proof.evidence; })],
+    ['历史凭证执行者不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.actor = 'other:actor'; })],
+    ['历史认领者不符的 completed', 2, withLegacyExecutor(task => { task.claimed_by = 'other:actor'; })],
+    ['历史候选 HEAD 不符的 completed', 2, withLegacyExecutor((_task, _proof, candidate) => { candidate.head_sha = 'c'.repeat(40); })],
+    ['历史候选 PR 不符的 completed', 2, withLegacyExecutor((_task, _proof, candidate) => {
+      candidate.pr_url = 'https://github.com/perfectuser21/cecelia/pull/42';
+    })],
+    ['带 PR 的 completed_no_pr', 2, withLegacyExecutor(task => { task.status = 'completed_no_pr'; })],
+    ['已验证的 completed_no_pr', 1, task => { task.status = 'completed_no_pr'; }],
+  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (_label, expectedCalls, change) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
     const requests = [];
-    const id = 'original-coding-order';
-    const revision = 'a'.repeat(40);
+    const id = legacyTask().id;
     const server = createServer((req, res) => {
       requests.push([req.method, req.url]);
       res.setHeader('Content-Type', 'application/json');
-      const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed',
-        result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision, acceptance: ['原验收'] },
-          coding_pathway_verification: { task_id: id, playbook: 'bug-fix', source_revision: revision, verdict: 'pass' } } };
+      const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed', claimed_by: null,
+        result: codingReceipt(id) };
       if (requests.length === 1) task.status = 'in_progress';
-      if (requests.length === 2) {
-        if (readback === null) {
-          res.statusCode = 503;
-          res.end('{}');
-          return;
-        }
-        if (label === 'PLAY 版本不匹配的 completed') task.result.coding_pathway_verification.source_revision = 'b'.repeat(40);
-        if (label === '历史字段已验证的 completed') {
-          task.result.coding_pathway_selection = { play: 'bug-fix', upstream_sha: revision, dod: ['原验收'] };
-        }
-        if (label === '历史字段与现代冲突的 completed') {
-          Object.assign(task.result.coding_pathway_selection, { play: 'feature', upstream_sha: revision, dod: ['原验收'] });
-        }
-        Object.assign(task, readback);
-      }
+      if (requests.length === 2) change?.(task, res);
       res.end(JSON.stringify(task));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

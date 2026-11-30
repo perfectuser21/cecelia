@@ -83,6 +83,14 @@ describe('受保护 Poteto QA 签发', () => {
     });
     expect(task.result.coding_pathway_selection).toEqual(original);
   });
+
+  it('原单二次读回即使字段值等义改写也不签发', async () => {
+    const { task, host, issue } = fixture();
+    host.readTask.mockResolvedValueOnce(structuredClone(task));
+    withLegacySelectionFields(task.result);
+    await expect(issue()).rejects.toThrow('poteto_qa_task_changed');
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
   it.each([true, false])('只接受已知启动元数据提示（known=%s）', async known => {
     const { host, run, issue } = fixture();
     host.runRevision.mockImplementation(async request => {

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { codingReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 
 const require = createRequire(import.meta.url);
 const { launchPoteto } = require('./coding-poteto.cjs');
@@ -23,13 +24,12 @@ async function fixture(run) {
   const runDir = join(root,'state',job.task_id,job.run_id), requestFile = join(runDir,'request.json');
   const modelOutput=join(repo,'model.json');
   const done = () => existsSync(modelOutput);
-  const select = {playbook:'bug-fix', source_revision:'a'.repeat(40)};
   let currentRunId=job.run_id;
   const brain = createServer((_req,res)=>{
     res.setHeader('content-type','application/json');
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress',
       payload:{current_run_id:currentRunId}, description:'保留原任务执行',
-      result:{coding_pathway_selection:select,coding_pathway_verification:{...select,task_id:job.task_id,verdict:'pass'}}}));
+      result:codingReceipt(job.task_id)}));
   });
   try {
     for (const folder of [release,repo,worktrees,account,skills,home,config,runDir]) mkdirSync(folder,{mode:0o700,recursive:true});
@@ -39,6 +39,10 @@ async function fixture(run) {
       'scripts/skills-source.py':'# launcher fixture\n',
       'scripts/ensure-skills-source.sh':'set -e\nmkdir -p "$1/.claude/skills/dev"\necho "固定开发方法" > "$1/.claude/skills/dev/SKILL.md"\n',
     };
+    for (const file of ['packages/brain/package.json', 'packages/brain/src/lib/coding-pathway-completion.js',
+      'packages/brain/src/lib/task-type-registry.js', 'packages/brain/src/lib/task-status-transitions.js']) {
+      files[file] = readFileSync(join(source, file));
+    }
     for (const [file,bytes] of Object.entries(files)) {
       const target=join(release,file);
       mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes);

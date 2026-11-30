@@ -1,6 +1,6 @@
 import { createHash, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
+import { codingPathwayCandidateVerification, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
 
 const sha = /^[a-f0-9]{40}$/;
@@ -25,7 +25,7 @@ function checkPull(actual, pin) {
 }
 
 function taskBinding(task, pin) {
-  const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
+  const { ship_candidate: candidate, coding_pathway_selection: frozen } = task?.result ?? {};
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
     && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
@@ -33,6 +33,7 @@ function taskBinding(task, pin) {
     && candidate.pr_url === `https://github.com/${pin.repo}/pull/${pin.pr}`, 'candidate_changed');
   const verification = codingPathwayCandidateVerification(task);
   assert(verification?.actor === candidate.actor && text(candidate.actor), 'candidate_unverified');
+  const selection = readCodingSelection(frozen);
   const run = task.payload?.current_run_id ?? null;
   assert(run === null ? task.payload?.mode !== 'headless'
     : matches(uuid, run) && task.payload?.mode !== 'headed', 'development_run_invalid');
@@ -112,9 +113,13 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
   const pending = new Set(afterMerge);
   const readPull = async () => checkPull(await readPullRequest(identity.repo, identity.pr), identity);
-  const readBinding = async () => taskBinding(await readTask(identity.task_id), identity);
+  const readBinding = async () => {
+    const task = await readTask(identity.task_id);
+    return { binding: taskBinding(task, identity), frozen: structuredClone(task.result.coding_pathway_selection) };
+  };
   await readPull();
-  const binding = await readBinding();
+  const original = await readBinding();
+  const { binding } = original;
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const criteria = Object.freeze(binding.acceptance.filter(criterion => !pending.has(criterion)));
@@ -130,7 +135,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const head = await execute(identity.head, true);
   assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
   await readPull();
-  assert(isDeepStrictEqual(await readBinding(), binding), 'task_changed');
+  assert(isDeepStrictEqual(await readBinding(), original), 'task_changed');
 
   const { acceptance, stage_pending, ...development } = binding;
   let index = 0;

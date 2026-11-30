@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { codingPathwayCompletionError } from '../../lib/coding-pathway-completion.js';
 import { buildTerminalUpdate } from '../../lib/task-terminal.js';
 import { codingReceipt, codingStageReceipt, withLegacySelectionFields } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { legacyTask } from '../../routes/__tests__/helpers/legacy-executor-task.js';
 
 let db;
 
@@ -64,6 +65,42 @@ describe('历史冻结字段的 JS 与 PostgreSQL 同一判定', () => {
     expect(result.coding_pathway_selection).toEqual(frozen);
     const { rows } = await db.query("SELECT status, result->'coding_pathway_selection' AS selection FROM tasks WHERE id=$1", [id]);
     expect(rows).toEqual([{ status: allowed ? 'completed' : 'in_progress', selection: frozen }]);
+  });
+});
+
+describe.each([['现代', false], ['历史', true]])('%s选项的 JS 和 PostgreSQL 空白字符判断', (_schema, legacy) => {
+  it.each([
+    ['DoD BOM', 'criterion', '\uFEFF', false],
+    ['DoD 不换行空格', 'criterion', '\u00A0', false],
+    ['混合空白 DoD', 'criterion', '\uFEFF\t\u00A0\u3000\u2028\u2029', false],
+    ['空白意图', 'intent', '\uFEFF', false],
+    ['空白执行者', 'actor', '\u00A0', false],
+    ['空白证据', 'ref', '\uFEFF', false],
+    ['中文 DoD', 'criterion', '真实验收', true],
+    ['空白包围的中文 DoD', 'criterion', '\uFEFF\u00A0真实验收\u3000\uFEFF', true],
+    ['非 ES 空白 U+0085', 'criterion', '\u0085', true],
+  ])('%s', async (_label, field, value, allowed) => {
+    const id = randomUUID();
+    const result = codingReceipt(id);
+    const selection = result.coding_pathway_selection;
+    const evidence = result.coding_pathway_verification.evidence[0];
+    if (field === 'criterion') {
+      selection.acceptance = [value];
+      evidence.criterion = value;
+    } else if (field === 'ref') {
+      evidence.ref = value;
+    } else {
+      selection[field] = value;
+    }
+    if (legacy) withLegacySelectionFields(result);
+    const task = { id, task_type: 'dev', status: 'in_progress', claimed_by: selection.actor, result };
+    expect(codingPathwayCompletionError(task, 'completed') === null).toBe(allowed);
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
+      [id, task.claimed_by, result]);
+    const { sql, params } = buildTerminalUpdate(id, 'completed', { onlyIfStatus: 'in_progress' });
+    expect((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
+    const { rows } = await db.query('SELECT status FROM tasks WHERE id=$1', [id]);
+    expect(rows).toEqual([{ status: allowed ? 'completed' : 'in_progress' }]);
   });
 });
 
@@ -174,8 +211,7 @@ it('自动回调只在原 PR 的真实合并 HEAD 到达后结单', async () => 
   }
 });
 
-import {legacyTask} from '../../routes/__tests__/helpers/legacy-executor-task.js';
-it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missing-claim','changed-dod','missing-full'])(
+it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missing-claim','changed-dod','changed-title','missing-full'])(
   '真实冻结executor.actor在SQL与JS均核对%s', async mode => {
     const task=legacyTask(mode!=='missing-full');
     const id=randomUUID();task.id=id;
@@ -185,6 +221,7 @@ it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missi
     if(mode==='top-empty')r.coding_pathway_selection.actor='';
     if(mode==='missing-claim')task.claimed_by=null;
     if(mode==='changed-dod')r.coding_pathway_selection.acceptance.pop();
+    if(mode==='changed-title')r.coding_pathway_selection.play='Feature';
     if(mode==='claim')task.claimed_by='wrong';
     if(mode==='candidate')r.ship_candidate.actor='wrong';
     if(mode==='receipt')r.coding_pathway_verification.actor='wrong';
