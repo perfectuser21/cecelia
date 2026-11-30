@@ -352,6 +352,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     const staleStage = await request(app).patch(endpoint).send({ result: changedHead }).expect(422);
     expect(staleStage.body.code).toBe('CODING_PATHWAY_STAGE_VERIFICATION_INVALID');
     mockQuery.mockReset();
+    mockQuery.mockResolvedValue({ rows: [] });
 
     const {
       stage, pending_criteria, evidence: candidateEvidence, ...identity
@@ -369,8 +370,10 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     await request(app).patch(endpoint).send({ result: verifiedPatch }).expect(200);
     expect(mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET'))[1]).toContain(JSON.stringify(verifiedPatch));
 
-    mockSaved(row({ ...savedStage, ...verifiedPatch }));
-    await request(app).patch(endpoint).send({ status: 'completed' }).expect(200);
+    mockQuery.mockResolvedValueOnce({ rows: [row({ ...savedStage, ...verifiedPatch })] })
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] });
+    const terminal = await request(app).patch(endpoint).send({ status: 'completed' }).expect(200);
+    expect(terminal.body.status).toBe('completed');
   });
 
   it('允许换头后登记新的阶段快照，旧完整凭证不能用于新候选结单', async () => {

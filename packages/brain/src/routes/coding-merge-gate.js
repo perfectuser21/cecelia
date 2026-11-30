@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
-import { codingPathwayMutationError } from '../lib/coding-pathway-completion.js';
+import { codingPathwayCandidateVerification } from '../lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -20,15 +20,16 @@ function mergeIdentity(query) {
 function verifyCandidate(task, identity) {
   if (task?.status !== 'in_progress'
     || (!CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation')) return null;
-  const { ship_candidate: candidate, coding_pathway_verification: proof } = task.result ?? {};
+  const { ship_candidate: candidate } = task.result ?? {};
   if (candidate?.schema_version !== 1 || candidate.pr_state !== 'OPEN' || candidate.merged !== false
     || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
-    || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head
-    || proof?.pr_url !== identity.url || proof.head_sha !== identity.head
-    || proof.source_revision !== POTETO_UPSTREAM_REVISION
-    || codingPathwayMutationError(task, { coding_pathway_verification: proof })) return null;
+    || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head) return null;
+  const proof = codingPathwayCandidateVerification(task);
+  if (proof?.source_revision !== POTETO_UPSTREAM_REVISION) return null;
   return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
-    playbook: proof.playbook, source_revision: proof.source_revision };
+    playbook: proof.playbook, source_revision: proof.source_revision,
+    ...(proof.verdict === 'recorded' ? { stage: proof.stage, pending_criteria: proof.pending_criteria } : {}),
+  };
 }
 
 export function createCodingMergeGateRouter({ pool }) {
@@ -39,7 +40,7 @@ export function createCodingMergeGateRouter({ pool }) {
     if (!identity) return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
     try {
       const { rows } = await pool.query(
-        `SELECT id, status, task_type, payload, result
+        `SELECT id, status, claimed_by, task_type, payload, result
          FROM tasks
          WHERE status = 'in_progress' AND (
            result #>> '{ship_candidate,pr_url}' = $1
