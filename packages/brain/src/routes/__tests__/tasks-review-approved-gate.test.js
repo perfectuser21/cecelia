@@ -12,6 +12,7 @@ let app, task, updates;
 beforeEach(() => {
   task={id,status:'in_progress',claimed_by:'synthetic-owner',executor_kind:'headed-session',task_type:'dev',
     orchestrator:null,review_required_raw:'true',review_status:'approved',pr_url:null,pr_merged_at:null,payload:{},result:codingReceipt(id)};
+  task.claimed_by=task.result.coding_pathway_selection.actor;
   updates=[];
   effects.query.mockImplementation(async (sql,params) => {
     if (/^SELECT/i.test(sql.trim()) && /FROM tasks WHERE id = \$1/.test(sql)) {
@@ -47,6 +48,10 @@ describe('真实PATCH完成审查门只允许明确approved', () => {
     const res=await patch({status:'completed'});
     expect(res.status).toBe(500);expect(updates).toEqual([]);
     expect(effects.emit).not.toHaveBeenCalled();expect(effects.terminal).not.toHaveBeenCalled();
+  });
+  it('审核通过也不得用其他claim的编码凭证结单',async()=>{
+    task.claimed_by='different-owner';const res=await patch({status:'completed'});
+    expect(res.status).toBe(422);expect(res.body.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');expect(updates).toEqual([]);expect(effects.terminal).not.toHaveBeenCalled();
   });
   it('approved从in_progress完成，保真实写入/事件/终态钩子',async () => {
     const res=await patch({status:'completed'});
