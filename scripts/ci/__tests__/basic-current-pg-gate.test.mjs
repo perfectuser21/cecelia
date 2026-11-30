@@ -23,6 +23,7 @@ const required = [
   'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
   'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
   'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
+  'src/__tests__/integration/audio-source-plans.pg.integration.test.js',
 ];
 function selected() {
   const steps = commandsFor('brain-integration');
