@@ -63,7 +63,6 @@ const plan = {
   },
 };
 
-// 来自真实 Toonflow 基线的 git cat-file 和完整 git ls-tree -rt。只替换传输。
 const objects = JSON.parse(gunzipSync(readFileSync(new URL('../fixtures/toonflow-audio-baseline-git.json.gz', import.meta.url))));
 let mutateObject;
 let reads = 0;
@@ -193,6 +192,32 @@ it('通过固定 Git 读取器拒绝错误基线树、非完整树、符号链�
     mutateObject = undefined;
   }
   expect((await auth(http.get(endpoint + '/' + requestId))).status).toBe(404);
+});
+
+it('逐层摘要拒绝缺失深层文件、假子树、缺父目录和重复路径，且没有计划写入', async () => {
+  const directory = 'apps/server/src/routes/ffmpeg';
+  const deepFile = directory + '/cancel.ts';
+  const mutations = [
+    entries => entries.splice(entries.findIndex(entry => entry.path === deepFile && entry.mode === '100644'), 1),
+    entries => { entries.find(entry => entry.path === directory).sha = 'a'.repeat(40); },
+    entries => entries.splice(entries.findIndex(entry => entry.path === directory), 1),
+    entries => entries.push({ ...entries.find(entry => entry.path === deepFile) }),
+    entries => { entries.find(entry => entry.path === deepFile).type = 'commit'; },
+    entries => { entries.find(entry => entry.path === deepFile).path = directory + '/./cancel.ts'; },
+  ];
+  try {
+    for (const changeEntries of mutations) {
+      mutateObject = (key, data) => {
+        if (key.startsWith('trees/')) changeEntries(data.tree);
+      };
+      const result = await post(plan);
+      expect(result.status).toBe(422);
+      expect(result.body.error.code).toBe('audio_source_git_mismatch');
+    }
+  } finally {
+    mutateObject = undefined;
+  }
+  expect(await count('audio_source_plans')).toBe(0);
 });
 
 it('拒绝失效 claim、非执行任务、错任务项目、失效产品和错父链', async () => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { CANVAS_INITIAL_VERSION, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
 import { AUDIO_PLANNED_SOURCE } from '../lib/audio-source-plan-policy.js';
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
+import { isValidRecursiveGitTree } from './fixed-git-tree.js';
 
 const SKILL_PROFILES = Object.freeze({'perfectuser21/cecelia':'cecelia','perfectuser21/zenithjoy-workspace':'zenithjoy'});
 const REPOS = new Set(Object.keys(SKILL_PROFILES));
@@ -86,7 +87,9 @@ async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=asyn
     return Object.freeze({sha:value.sha,tree:Object.freeze({sha:value.tree.sha})});
   });
   const tree=await readObject('trees',commit.tree.sha,value=>{
-    if(value.sha!==commit.tree.sha||value.truncated||(fixedPin?.completeTree&&value.truncated!==false)||!Array.isArray(value.tree)||value.tree.some(entry=>!entry||typeof entry!=='object'||Array.isArray(entry)))fail('tree不完整');
+    if(value.sha!==commit.tree.sha||value.truncated||!Array.isArray(value.tree)||value.tree.some(entry=>!entry||typeof entry!=='object'||Array.isArray(entry)))fail('tree不完整');
+    if (fixedPin?.completeTree && (value.truncated !== false ||
+        !isValidRecursiveGitTree(commit.tree.sha, value.tree))) fail('tree摘要不完整');
     const scalar=value=>typeof value==='string'||typeof value==='number'?value:undefined;
     return Object.freeze({sha:value.sha,tree:Object.freeze(value.tree.map(entry=>Object.freeze(Object.fromEntries(['path','sha','type','mode','size'].map(key=>[key,scalar(entry?.[key])])))))});
   });
