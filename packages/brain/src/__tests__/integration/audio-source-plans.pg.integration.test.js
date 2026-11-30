@@ -10,11 +10,11 @@ import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
 import { assertAudioPlanControllerFieldsRejected } from '../fixtures/audio-source-plan-controller-cases.js';
+import { assertAudioPlanLeaseLifecycle, assertAudioPlanStatusWritesRejected } from '../fixtures/audio-source-plan-lease-cases.js';
 vi.mock('../../db.js', () => ({ default: {
   query: (...args) => pool.query(...args),
   connect: (...args) => pool.connect(...args),
 } }));
-
 const root = '/api/brain/implementation-ci';
 const endpoint = root + '/audio-source/plans';
 const token = 'isolated-audio-plan-http';
@@ -67,7 +67,6 @@ const plan = {
     execute_status: 403,
   },
 };
-
 const objects = JSON.parse(gunzipSync(readFileSync(new URL('../fixtures/toonflow-audio-baseline-git.json.gz', import.meta.url))));
 let mutateObject;
 let reads = 0;
@@ -403,7 +402,6 @@ it('登记的固定五路径计划通过并发建单、同源重放、原子领�
   expect((await auth(http.get(url))).body.payload).not.toHaveProperty('recurrence_requests');
   await expect(pool.query("UPDATE tasks SET payload=payload-'audio_source_plan' WHERE id=$1", [taskId])).rejects.toMatchObject({ code: '23514' });
   await expect(pool.query("UPDATE tasks SET project_id=NULL WHERE id=$1", [taskId])).rejects.toMatchObject({ code: '23514' });
-
   const claimBody = { claimer: productActor, start: true, lease_seconds: 300 };
   await expectedError(http.post(url + '/claim').set('X-Session-Id', productActor).send(claimBody), 401, 'audio_source_auth_required');
   await expectedError(auth(http.post(url + '/claim'), actor).send(claimBody), 403, 'audio_source_actor_mismatch');
@@ -419,7 +417,6 @@ it('登记的固定五路径计划通过并发建单、同源重放、原子领�
   expect(contenders.map(item => item.status).sort()).toEqual([200, 409]);
   const claim = contenders.find(item => item.status === 200);
   expect(claim.body).toMatchObject({ status: 'in_progress', claimed_by: productActor, executor_kind: 'headed-session' });
-
   const evaluation = { audio_source_plan: sourcePointer, base_revision: revision, planned_paths: path, claim_epoch: claim.body.claim_epoch };
   const evaluated = await productPost(url + '/plan-evaluate', evaluation);
   expect(evaluated.status, evaluated.text).toBe(200);
@@ -441,7 +438,6 @@ it('登记的固定五路径计划通过并发建单、同源重放、原子领�
   const otherTask = await productPost(tasksEndpoint, { title: '非计划任务', task_type: 'research', domain: 'research' });
   expect(otherTask.status, otherTask.text).toBe(201);
   await expectedError(productPost(tasksEndpoint + '/' + otherTask.body.id + '/plan-evaluate', evaluation), 409, 'audio_source_plan_route_mismatch');
-
   for (const repository of [repo, 'perfectuser21/cecelia']) {
     const active = await productPost(url + '/impact-contract/evaluate', {
       repo: repository, change_kind: 'capability_change', base_revision: revision,
@@ -482,9 +478,9 @@ it('登记的固定五路径计划通过并发建单、同源重放、原子领�
   await expectedError(productPost(url + '/lease/release', { claimer: productActor }), 409, 'audio_source_plan_claim_mismatch');
   expect((await productPost(url + '/heartbeat', leaseBody)).body).toMatchObject({ ok: true, heartbeat_count: 1 });
   await expectedError(productPost(url + '/lease/finish', { ...leaseBody, status: 'completed', result: {} }), 409, 'lease_finish_not_allowed');
-  await pool.query("UPDATE task_leases SET lease_until=clock_timestamp()-interval '1 second' WHERE task_id=$1", [taskId]);
-  await expectedError(productPost(url + '/heartbeat', leaseBody), 409, 'lease_lost');
-  await expectedError(productPost(url + '/plan-evaluate', evaluation), 409, 'audio_source_plan_claim_mismatch');
+  await assertAudioPlanLeaseLifecycle({ db: pool, post: productPost, get: path => auth(http.get(path), productActor),
+    url, task: created.body, claim: claim.body, evaluation,
+    replay: () => productPost(tasksEndpoint, { ...taskBody, source_id: 'audio-source-normal' }) });
 });
 it('空库的项目入口可首写，普通入口用相同来源读回同一任务', async () => {
   await closeDatabase();
@@ -497,4 +493,8 @@ it('空库的项目入口可首写，普通入口用相同来源读回同一任�
   const replay = await productPost(tasksEndpoint, body);
   expect(replay.status, replay.text).toBe(200);
   expect(replay.body).toMatchObject({ id: created.body.id, deduplicated: true });
+  await assertAudioPlanStatusWritesRejected({
+    patch: (path, body) => auth(http.patch(path), productActor).send(body), remove: path => auth(http.delete(path), productActor),
+    taskId: created.body.id, get: path => auth(http.get(path), productActor),
+  });
 }, 120_000);

@@ -75,6 +75,13 @@ export function hasAudioPlanMarker(payload) {
   return Object.hasOwn(payload ?? {}, 'audio_source_plan');
 }
 
+export function assertAudioPlanStatusChange(task, status) {
+  if (hasAudioPlanMarker(task?.payload)) {
+    throw audioPlanFailure(status === 'in_progress'
+      ? 'audio_source_atomic_claim_required' : 'audio_source_plan_status_unsupported');
+  }
+}
+
 function hasReservedFields(input, allowPointer = false) {
   return reservedFields.some(key => !(allowPointer && key === 'audio_source_plan') && Object.hasOwn(input ?? {}, key));
 }

@@ -76,6 +76,9 @@ BEGIN
     IF NEW.payload ? 'audio_source_plan' THEN
       RAISE EXCEPTION 'audio_source_plan_route_required' USING ERRCODE='23514';
     END IF;
+  ELSIF NEW.status NOT IN ('queued','in_progress')
+     OR (NEW.status = 'queued' AND (NEW.claimed_by IS NOT NULL OR NEW.claimed_at IS NOT NULL)) THEN
+    RAISE EXCEPTION 'audio_source_plan_status_unsupported' USING ERRCODE='23514';
   ELSIF NEW.payload ?| ARRAY['commander_protocol', 'foundation_request', 'headed_takeover']
      OR NEW.payload->'audio_source_plan' IS DISTINCT FROM planned_evidence->'audio_source_plan'
      OR NEW.payload->>'base_sha' IS DISTINCT FROM planned_evidence->>'base_sha'

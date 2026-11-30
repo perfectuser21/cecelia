@@ -1,4 +1,4 @@
-import { isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
+import { assertAudioPlanStatusChange, isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
@@ -50,6 +50,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           return res.status(404).json({ error: 'Task not found', id: req.params.id });
         }
         const currentTask = current.rows[0];
+        assertAudioPlanStatusChange(currentTask, status);
         const authoringError = authoringMutationError(currentTask, { status });
         if (authoringError) return res.status(409).json(authoringError);
         if (status === 'in_progress' && currentTask.status === 'blocked'

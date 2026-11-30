@@ -1,4 +1,4 @@
-import { isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
+import { assertAudioPlanStatusChange, isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
@@ -85,6 +85,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     const task = taskResult.rows[0];
+    if (status) assertAudioPlanStatusChange(task, status);
     const authoringError = authoringMutationError(task, { status });
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。

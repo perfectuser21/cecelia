@@ -1,4 +1,4 @@
-import { assertAudioPlanCaller, audioPlanFailure, isAudioPlanOwner } from './audio-source-plan-authority.js';
+import { assertAudioPlanCaller, audioPlanFailure, hasAudioPlanMarker, isAudioPlanOwner } from './audio-source-plan-authority.js';
 /**
  * task-lease.js — 统一领单租约（派发总闸 G，任务 c5f6e683；迁移 553 task_leases）。
  *
@@ -89,6 +89,8 @@ async function claimAndStart(pool, { taskId, claimer, kind, forceKind, seconds, 
     await assertCanvasClaim(db, current.rows[0], kind, {
       lock: true, audioClaim: { caller: audioPlanCaller, claimer, start: true },
     });
+    const plannedAudio = hasAudioPlanMarker(current.rows[0]?.payload);
+    if (plannedAudio && expire === 'fail') throw audioPlanFailure('audio_source_plan_expiry_invalid');
     const { rows } = await db.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW(),
               executor_kind = CASE WHEN $4 THEN $3 ELSE COALESCE(executor_kind, $3) END,
@@ -109,7 +111,7 @@ async function claimAndStart(pool, { taskId, claimer, kind, forceKind, seconds, 
         ? { status: 409, body: { error: 'Task cannot be claimed and started', ...existing.rows[0] } }
         : { status: 404, body: { error: 'Task not found', id: taskId } };
     }
-    const lease = await upsertLease(db, { taskId, claimer, source: 'claim', onExpire: expire, seconds });
+    const lease = await upsertLease(db, { taskId, claimer, source: 'claim', onExpire: plannedAudio ? 'requeue' : expire, seconds });
     if (!lease?.lease_until) throw Error('Task start lease receipt missing');
     await db.query('COMMIT');
     return { status: 200, body: { ...rows[0], lease_until: lease.lease_until, lease_seconds: lease.lease_seconds, on_lease_expire: lease.on_expire } };
@@ -232,7 +234,7 @@ function assertAudioPlanLeaseOwner(caller, claimer) {
   if (!isAudioPlanOwner(caller, claimer)) throw audioPlanFailure('audio_source_actor_mismatch', 403);
 }
 
-/** 领单方主动关租约（正常收尾可选调用；不关也会在过期时按终态收掉）。 */
+/** 关闭领单租约。计划任务同时交还原单，以便同一 owner 获得新的认领世代。 */
 export async function releaseTaskLease(pool, { taskId, claimer, reason, claimEpoch, audioPlanCaller } = {}) {
   if (claimEpoch !== undefined && !validClaimEpoch(claimEpoch)) return { released: false };
   return transaction(pool, async db => {
@@ -258,6 +260,17 @@ export async function releaseTaskLease(pool, { taskId, claimer, reason, claimEpo
       RETURNING l.task_id`,
     [taskId, claimer ?? null, String(reason || 'released_by_claimer').slice(0, 200), claimEpoch ?? null, externalWorkerTypes, plannedAudio],
   );
+  if (plannedAudio && rows?.length) {
+    const requeued = await db.query(
+      `UPDATE tasks SET status='queued', claimed_by=NULL, claimed_at=NULL, updated_at=NOW(),
+         status_history=COALESCE(status_history, '[]'::jsonb) || jsonb_build_array(
+           jsonb_build_object('from', 'in_progress', 'to', 'queued', 'source', 'lease_release', 'changed_at', NOW()))
+        WHERE id=$1 AND status='in_progress' AND claimed_by=$2 AND claimed_at=$3::timestamptz
+        RETURNING id`,
+      [taskId, claimer, claimEpoch],
+    );
+    if (!requeued.rowCount) throw audioPlanFailure('audio_source_plan_claim_mismatch');
+  }
   return { released: Boolean(rows?.length) };
   });
 }
@@ -373,9 +386,10 @@ export async function reapExpiredLeases(pool, deps = {}) {
       reason = `lease_expired: brain lease 过期 ${row.expired_sec}s，probe=${verdict}`;
       action = 'fail';
     } else {
-      action = resolveExpiryAction(row, row);
+      const plannedAudio = hasAudioPlanMarker(row.payload);
+      action = plannedAudio ? 'requeue' : resolveExpiryAction(row, row);
       const requeues = Number(row.requeue_count ?? 0) + 1;
-      if (action === 'requeue' && requeues >= LEASE_MAX_REQUEUES) {
+      if (!plannedAudio && action === 'requeue' && requeues >= LEASE_MAX_REQUEUES) {
         action = 'fail';
         reason = `${reason}；retries_exhausted ${requeues}/${LEASE_MAX_REQUEUES}`;
       }

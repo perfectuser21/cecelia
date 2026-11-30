@@ -1,4 +1,4 @@
-import { isAudioPlanFailure, readAudioPlanCreation } from '../lib/audio-source-plan-authority.js';
+import { assertAudioPlanStatusChange, isAudioPlanFailure, readAudioPlanCreation } from '../lib/audio-source-plan-authority.js';
 import { registerAudioPlanEvaluationRoute } from './task-audio-source-plan.js';
 import {authoringMutationError} from '../workflow-authoring/task-guard.js';
 import {assertActiveDevelopmentTask} from '../lib/task-type-registry.js';
@@ -526,6 +526,7 @@ router.delete('/:id', headedTaskMutation(pool,async (req, res, pool) => {
     if (!current.rows.length) {
       return res.status(404).json({ error: 'Task not found', id: req.params.id });
     }
+    assertAudioPlanStatusChange(current.rows[0], 'cancelled');
     const owned=authoringMutationError(current.rows[0],{status:'cancelled'});
     if(owned)return res.status(409).json(owned);
     const currentStatus = current.rows[0].status;
@@ -548,6 +549,7 @@ router.delete('/:id', headedTaskMutation(pool,async (req, res, pool) => {
     }
     res.json(result.rows[0]);
   } catch (err) {
+    if (isAudioPlanFailure(err)) return res.status(err.status).json({ error: err.code });
     res.status(500).json({ error: 'Failed to delete task', details: err.message });
   }
 }));
