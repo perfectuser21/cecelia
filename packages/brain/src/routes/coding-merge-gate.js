@@ -4,6 +4,7 @@ import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js'
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { codingPathwayCandidateVerification } from '../lib/coding-pathway-completion.js';
 import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
+import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -33,9 +34,10 @@ function verifyCandidate(task, identity) {
   };
 }
 
-export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY }) {
+export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
+  dispatchQa = dispatchCodingQa }) {
   const router = Router();
-  const candidate = independent => async (req, res) => {
+  const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query);
     const { base } = req.query;
@@ -58,6 +60,11 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       });
       const receipt = verifyCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+      if (action) {
+        const worker = await dispatchQa({ pool, task: rows[0], candidate: { ...identity, base }, action });
+        return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
+          status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });
+      }
       if (independent) {
         const task = rows[0];
         const writing = req.method === 'POST';
@@ -89,5 +96,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.get('/candidate', limiter, internalAuthOrLoopback, candidate(false));
   router.get('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
   router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
+  router.post('/candidate/independent/start', limiter, internalAuthOrLoopback, candidate(true, 'start'));
+  router.get('/candidate/independent/inspect', limiter, internalAuthOrLoopback, candidate(true, 'inspect'));
   return router;
 }

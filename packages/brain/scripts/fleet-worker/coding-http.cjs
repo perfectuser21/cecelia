@@ -18,32 +18,16 @@ function validCodingStart(input) {
 }
 
 function validCodingQa(input) {
-  return input && Object.keys(input).sort().join(',') === 'base,head,pr,repo,task_id'
+  return input && Object.keys(input).sort().join(',') === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id'
     && Object.hasOwn(FLEET_REPOSITORIES, input.repo) && Number.isSafeInteger(input.pr) && input.pr > 0
-    && typeof input.task_id === 'string' && CODING_UUID.test(input.task_id)
+    && input.machine_id === PRIMARY_CODING_WORKER
+    && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
     && input.base !== input.head;
 }
 
-async function handleCodingQa(request, response, { readJson, writeJson, machineId, runner }) {
-  if (request.method !== 'POST') return writeJson(response, 405, { error: 'method_not_allowed' });
-  if (machineId !== PRIMARY_CODING_WORKER || typeof runner !== 'function') {
-    return writeJson(response, 503, { error: 'coding_qa_unavailable' });
-  }
-  try {
-    const pin = await readJson(request, 4096);
-    if (!validCodingQa(pin)) return writeJson(response, 400, { error: 'coding_qa_identity_invalid' });
-    const saved = await runner(Object.freeze(pin));
-    if (!saved) return writeJson(response, 409, { error: 'coding_qa_unconfirmed' });
-    return writeJson(response, 200, { status: 'recorded', ...pin });
-  } catch (error) {
-    const status = [400, 413, 429, 503].includes(error.statusCode) ? error.statusCode : 409;
-    return writeJson(response, status, { error: 'coding_qa_unconfirmed' });
-  }
-}
-
 // The Fleet server authenticates the caller before this handler reads a body.
-async function handleCodingRequest(request, response, { readJson, writeJson, token, machineId, runner, action }) {
+async function handleCodingRequest(request, response, { readJson, writeJson, token, machineId, runner, action, qa = false }) {
   if (request.method !== 'POST') {
     writeJson(response, 405, { error: 'method_not_allowed' });
     return;
@@ -54,7 +38,7 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
   try {
     const identity = await readJson(request, 4096);
-    if (!validCodingStart(identity)) {
+    if (!(qa ? validCodingQa : validCodingStart)(identity)) {
       writeJson(response, 400, { error: 'coding_identity_invalid' });
       return;
     }
@@ -65,7 +49,7 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
         writeJson(response, 409, { error: 'coding_inspect_unconfirmed' });
         return;
       }
-      const receipt = { schema_version: 'fleet-coding-inspect/v1', ...identity, status,
+      const receipt = { schema_version: qa ? 'fleet-coding-qa-inspect/v1' : 'fleet-coding-inspect/v1', ...identity, status,
         ...(status === 'exited' ? { exit_code: Number.isInteger(exit_code) ? exit_code : null,
           signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}) };
       const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
@@ -76,7 +60,7 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
       writeJson(response, 409, { error: 'coding_start_unconfirmed' });
       return;
     }
-    const receipt = { schema_version: 'fleet-coding-start/v1', ...identity, status: result.status };
+    const receipt = { schema_version: qa ? 'fleet-coding-qa-start/v1' : 'fleet-coding-start/v1', ...identity, status: result.status };
     const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
     writeJson(response, 202, { receipt, signature });
   } catch (error) {
@@ -85,4 +69,4 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
 }
 
-module.exports = { handleCodingRequest, handleCodingQa, PRIMARY_CODING_WORKER, validCodingStart };
+module.exports = { handleCodingRequest, PRIMARY_CODING_WORKER, validCodingStart };

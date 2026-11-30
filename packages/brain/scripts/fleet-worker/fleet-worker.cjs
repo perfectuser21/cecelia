@@ -33,9 +33,8 @@ const {createAppServerDocker}=require('./app-server-docker.cjs');
 const {loadAppServerProfiles}=require('./app-server-profile.cjs');
 const { createScriptRunner, loadProtectedScriptProfiles } = require('./script-runner.cjs');
 const { createScriptDockerAdapter } = require('./script-docker.cjs');
-const { handleCodingRequest, handleCodingQa, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
+const { handleCodingRequest, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
 const { createCodingRunner, loadCodingLauncher } = require('./coding-runner.cjs');
-const { createPotetoQaWorker } = require('./poteto-qa-worker.cjs');
 
 const MAX_STRING_LENGTH = 1_024;
 const MAX_RESPONSE_BYTES = 65_536;
@@ -523,8 +522,11 @@ function createFleetWorkerRuntime({
       ...codingLauncher, stateRoot: path.join(dataRoot, 'coding-runs'), assertCanLaunch,
     }), launchAdmission)
     : null;
-  const potetoQaRunner = workerId === PRIMARY_CODING_WORKER
-    ? createPotetoQaWorker({ profile: env.CECELIA_POTETO_QA_LAUNCHER_PROFILE, admission: launchAdmission }) : null;
+  const qaProfile = env.CECELIA_POTETO_QA_LAUNCHER_PROFILE;
+  const qaLauncher = workerId === PRIMARY_CODING_WORKER && qaProfile ? loadCodingLauncher(qaProfile) : null;
+  const potetoQaRunner = qaLauncher ? wrapLaunchRunner(createCodingRunner({
+    ...qaLauncher, stateRoot: path.join(dataRoot, 'poteto-qa-runs'), assertCanLaunch,
+  }), launchAdmission) : null;
   const config={workerId,runnerImageDigest,postgresImageDigest,roots,healthDiskPaths,
     repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',repoAllowlist:createFleetRepoAllowlist(env),
     orchestratorMaxConcurrent:Number(env.CECELIA_ORCHESTRATOR_MAX_CONCURRENT??2),
@@ -676,17 +678,15 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
-    if (request.url === '/coding/qa') {
-      if (!validBearer(request, attemptToken)) return writeJson(response, 401, { error: 'unauthorized' });
-      return handleCodingQa(request, response, { readJson, writeJson, machineId: options.machineId, runner: options.potetoQaRunner });
-    }
-    if (['/coding/runs/start', '/coding/runs/inspect'].includes(request.url)) {
+    if (['/coding/runs/start', '/coding/runs/inspect', '/coding/qa/start', '/coding/qa/inspect'].includes(request.url)) {
       if (!validBearer(request, attemptToken)) {
         writeJson(response, 401, { error: 'unauthorized' });
         return;
       }
+      const qa = request.url.startsWith('/coding/qa/');
       await handleCodingRequest(request, response, {
-        readJson, writeJson, token: attemptToken, machineId: options.machineId, runner: options.codingRunner,
+        readJson, writeJson, token: attemptToken, machineId: options.machineId,
+        qa, runner: qa ? options.potetoQaRunner : options.codingRunner,
         action: request.url.endsWith('/inspect') ? 'inspect' : 'start',
       });
       return;
@@ -774,7 +774,7 @@ function createFleetWorkerServer(options = {}) {
         const attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
         if([attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending].some(n=>n!==0))throw Error('worker_baseline_unconfirmed');
         if(options.workflowRunner&&(await options.workflowRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
-        if(options.codingRunner&&options.codingRunner.maintenance().pending!==0)throw Error('worker_baseline_unconfirmed');
+        if([options.codingRunner,options.potetoQaRunner].some(runner=>runner&&runner.maintenance().pending!==0))throw Error('worker_baseline_unconfirmed');
         const receipt=await options.baselineProbe[request.url.endsWith('cleanup')?'cleanup':'run'](body);writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_baseline_unconfirmed'});}
       return;
@@ -791,7 +791,7 @@ function createFleetWorkerServer(options = {}) {
         const configBefore=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
         const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0},after=gate.snapshot();
         const configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
-        const coding=options.codingRunner?options.codingRunner.maintenance():{pending:0};
+        const coding={pending:(options.codingRunner?.maintenance().pending??0)+(options.potetoQaRunner?.maintenance().pending??0)};
         const workflows=options.workflowRunner?await options.workflowRunner.maintenance():{pending:0};
         const stable=before.activity_revision===after.activity_revision&&configBefore===configAfter;
         const counts=[after.maintenance_pending??0,attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending,workflows.pending,coding.pending];

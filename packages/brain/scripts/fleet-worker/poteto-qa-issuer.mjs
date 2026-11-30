@@ -114,8 +114,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const criteria = Object.freeze(binding.acceptance.filter(criterion => !pending.has(criterion)));
   assert(criteria.length > 0, 'no_actual_criterion');
-  const qaRun = randomUUID();
-  assert(qaRun !== binding.development_run_id, 'run_not_independent');
+  const qaRun = pin.run_id ?? randomUUID();
+  assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
   const inputHash = hash(stdin);
   const execute = async (revision, isHead) => {
     const request = Object.freeze({ repo: identity.repo, revision, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });

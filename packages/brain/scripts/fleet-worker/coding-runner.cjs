@@ -76,7 +76,7 @@ function processGroupGone(pid) {
 }
 
 function sameRun(left, right) {
-  return ['machine_id', 'repo', 'account_id', 'branch', 'task_id', 'run_id'].every(key => left[key] === right[key]);
+  return ['machine_id', 'repo', 'account_id', 'branch', 'task_id', 'run_id', 'base', 'head', 'pr'].every(key => left[key] === right[key]);
 }
 
 function createCodingRunner({

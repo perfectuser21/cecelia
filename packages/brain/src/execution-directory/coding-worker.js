@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { directory, endpointValid, MANAGED_CODING_PROFILE } from './directory.js';
 import { authorize } from './store.js';
@@ -27,11 +27,11 @@ async function readEnvelope(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function callCodingWorker(action, { endpoint, identity, token, fetchFn = globalThis.fetch }) {
+async function callCodingWorker(action, { endpoint, identity, token, fetchFn = globalThis.fetch, qa = false }) {
   if (!endpointValid(endpoint) || typeof token !== 'string' || token.length < 32) {
     throw fail('coding_worker_unavailable');
   }
-  const url = new URL(`/coding/runs/${action}`, endpoint).href;
+  const url = new URL(`/coding/${qa ? 'qa' : 'runs'}/${action}`, endpoint).href;
   let response, envelope;
   try {
     response = await fetchFn(url, {
@@ -60,7 +60,7 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
   const expected = createHmac('sha256', token).update(JSON.stringify(receipt ?? null)).digest('hex');
   if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)
     || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
-    || receipt?.schema_version !== `fleet-coding-${action}/v1`
+    || receipt?.schema_version !== `fleet-coding-${qa ? 'qa-' : ''}${action}/v1`
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
@@ -73,6 +73,23 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 
 export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
+
+export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
+  const machineId = resolvePrimaryWorkerId();
+  const repo = codingRepository(candidate.repo);
+  const snapshotVersion = directory.current()?.version;
+  const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
+  if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
+  const { pr, base, head } = candidate;
+  const hash = createHash('sha256').update(JSON.stringify([task.id, task.payload?.current_run_id ?? null,
+    task.result.ship_candidate.actor, repo, pr, base, head])).digest('hex');
+  const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
+  return authorize(pool, {
+    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
+  }, ({ node }) => callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
+    identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } }));
+}
 
 function codingRepository(value) {
   const slug = String(value ?? 'perfectuser21/cecelia')

@@ -57,11 +57,8 @@ export async function launchPotetoQa(pin, profileFile) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    let input = '';
-    for await (const chunk of process.stdin) {
-      input += chunk;
-      if (input.length > 4096) throw new Error('poteto_qa_pin_oversized');
-    }
+    const input = fs.readFileSync(process.argv[3], 'utf8');
+    if (input.length > 4096) throw new Error('poteto_qa_pin_oversized');
     const result = await launchPotetoQa(JSON.parse(input), process.argv[2]);
     process.stdout.write(JSON.stringify(result));
   } catch {

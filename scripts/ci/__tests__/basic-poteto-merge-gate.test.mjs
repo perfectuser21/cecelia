@@ -77,3 +77,31 @@ test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async 
     assert.deepEqual(f.statuses,['pending',last]);
   }
 });
+
+test('影子检查启动一次、轮询同一持久运行、读回签名凭证后才通过', async () => {
+  const f = fixture({ independent: true });
+  const seen = [];
+  let signed = false;
+  const fetchFn = async (raw, options) => {
+    const url = new URL(raw);
+    if (url.hostname === 'api.github.com') {
+      if (url.pathname.includes('/pulls/')) return Response.json({ number, state: 'open',
+        base: { ref: 'main', sha: base, repo: { full_name: repo } }, head: { sha: head, repo: { full_name: repo } } });
+      f.statuses.push(JSON.parse(options.body).state);
+      return new Response(null, { status: 201 });
+    }
+    const suffix = url.pathname.split('/').at(-1);
+    seen.push(suffix);
+    if (suffix === 'start') return Response.json({ status: 'already_accepted', run_id: id }, { status: 202 });
+    if (suffix === 'inspect') {
+      const wasRunning = !signed;
+      signed = true;
+      return Response.json({ status: wasRunning ? 'running' : 'exited', exit_code: 0, run_id: id });
+    }
+    return signed ? Response.json({ verdict: 'pass', repo, pr: number, head, task_id: id, playbook: 'feature',
+      source_revision: 'c'.repeat(40), independent: { base, head, qa_run_id: id, verdict: 'PASS' } }) : new Response(null, { status: 409 });
+  };
+  await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, wait: async () => {} });
+  assert.deepEqual(seen, ['independent', 'start', 'inspect', 'inspect', 'independent']);
+  assert.deepEqual(f.statuses, ['pending', 'success']);
+});
