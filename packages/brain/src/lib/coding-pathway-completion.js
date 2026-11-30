@@ -83,6 +83,11 @@ export const CODING_PATHWAY_COMPLETION_SQL = `(
   )
 )`;
 
+export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null) {
+  return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
+    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)}))`;
+}
+
 function validSelection(selection) {
   return typeof selection?.playbook === 'string' && play.test(selection.playbook)
     && typeof selection.source_revision === 'string' && revision.test(selection.source_revision)
@@ -143,15 +148,16 @@ function validStageVerification(task) {
 
 function preservesStageEvidence(previous, next) {
   const identity = ['task_id', 'actor', 'playbook', 'source_revision', 'pr_url'];
-  if (!identity.every(key => previous[key] === next[key]) || !Array.isArray(previous.evidence)) return false;
+  if (!identity.every(key => previous[key] === next[key]) || !Array.isArray(previous.evidence)
+    || next.evidence.length <= previous.evidence.length) return false;
   const evidence = new Map(next.evidence.map(item => [item.criterion, item]));
   return previous.evidence.every(item => isDeepStrictEqual(item, evidence.get(item?.criterion)));
 }
 
 export function codingPathwayCandidateVerification(task) {
+  if (validFullVerification(task)) return task.result[verificationKey];
   const stage = task.result?.[stageKey];
-  if (validStageVerification(task) && stage.evidence.length > 0) return stage;
-  return validFullVerification(task) ? task.result[verificationKey] : null;
+  return validStageVerification(task) && stage.evidence.length > 0 ? stage : null;
 }
 
 export function codingPathwayCompletionError(task, status) {

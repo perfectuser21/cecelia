@@ -25,6 +25,8 @@ import { normalizeCallbackStatus, extractPrNumber, maybeMarkCompletedNoPr, resol
 import { suggestionPlanFailure, recordSuggestionPlanFailure, hasCommittedSuggestionPlanFailure, reconcileSuggestionPlanRun } from './lib/suggestion-plan-callback.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import { serialUnlockNext, writeReviewResult } from './lib/callback-postprocess.js';
+import { codingPathwayTerminalGateSql } from './lib/coding-pathway-completion.js';
+import { RELAY_TERMINAL_STATUSES } from './lib/task-status-transitions.js';
 import { afterTerminalTransition } from './lib/task-terminal.js';
 
 const TERMINAL_CALLBACK_STATUSES = new Set(['completed', 'completed_no_pr', 'failed', 'cancelled']);
@@ -152,6 +154,7 @@ export async function processExecutionCallback(data, pool) {
         AND status IN ('in_progress', 'queued', 'dispatched')
         AND NOT (COALESCE(payload,'{}'::jsonb) ? 'headed_takeover')
         AND ($14::text IS NULL OR payload->>'current_run_id' = $14::text)
+        ${RELAY_TERMINAL_STATUSES.includes(newStatus) ? `AND ${codingPathwayTerminalGateSql('$2')}` : ''}
       RETURNING task_type, payload
     `, [
       task_id, newStatus, JSON.stringify(lastRunResult), status, resolvedPrUrl || null,

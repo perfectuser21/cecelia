@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import pool from './db.js';
 import { broadcastTaskState } from './task-updater.js';
 import { afterTerminalTransition, isTerminalStatus } from './lib/task-terminal.js';
+import { codingPathwayTerminalGateSql } from './lib/coding-pathway-completion.js';
+import { RELAY_TERMINAL_STATUSES } from './lib/task-status-transitions.js';
 import { assertAuthoringCompletion } from './workflow-authoring/task-guard.js';
 import { detectDomain } from './domain-detector.js';
 import { getDomainRole } from './role-registry.js';
@@ -340,6 +342,8 @@ async function updateTask({ task_id, status, priority }) {
     whereClause += ` AND status = 'queued'`;
   } else if (status === 'queued') {
     whereClause += ` AND status NOT IN ('completed', 'cancelled')`;
+  } else if (RELAY_TERMINAL_STATUSES.includes(status)) {
+    whereClause += ` AND ${codingPathwayTerminalGateSql('$1')}`;
   }
   const write=async db=>{
     if (status === 'in_progress') {
@@ -580,6 +584,8 @@ async function batchUpdateTasks({ filter, update }) {
   await assertAuthoringCompletion(pool, update.status, whereClause, values);
 
   const filterValues=[...values];
+  const completionGate = RELAY_TERMINAL_STATUSES.includes(update.status)
+    ? ` AND ${codingPathwayTerminalGateSql(`$${idx}`)}` : '';
 
   // Build update
   const updates = [];
@@ -605,7 +611,7 @@ async function batchUpdateTasks({ filter, update }) {
     }
     await assertAuthoringCompletion(db,update.status,whereClause,filterValues);
     return db.query(`UPDATE tasks SET ${updates.join(', ')}
-      WHERE ${whereClause} AND id=ANY($${values.length+1}::uuid[]) RETURNING id`,[...values,locked.rows.map(row=>row.id)]);
+      WHERE ${whereClause} AND id=ANY($${values.length+1}::uuid[])${completionGate} RETURNING id`,[...values,locked.rows.map(row=>row.id)]);
   });
 
   // 终态收口（lib/task-terminal.js）：批量写成终态的每一行都必经钩子

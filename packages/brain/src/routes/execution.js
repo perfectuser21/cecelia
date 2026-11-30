@@ -42,6 +42,8 @@ import { isTransientClass } from '../lib/retry-policy.js';
 import { checkAnchor } from '../anchor-check.js';
 import { checkDeviceLockForManualDispatch, releaseDeviceLockNonFatal } from '../lib/manual-dispatch-device-gate.js';
 import { dispatchManualQiumi } from '../lib/manual-qiumi-dispatch.js';
+import { codingPathwayTerminalGateSql } from '../lib/coding-pathway-completion.js';
+import { RELAY_TERMINAL_STATUSES } from '../lib/task-status-transitions.js';
 import { afterTerminalTransition } from '../lib/task-terminal.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { rateLimit } from 'express-rate-limit';
@@ -396,6 +398,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
           AND status IN ('in_progress', 'queued', 'dispatched')
           AND NOT (COALESCE(payload,'{}'::jsonb) ? 'headed_takeover')
           AND ($14::text IS NULL OR payload->>'current_run_id' = $14::text)
+          ${RELAY_TERMINAL_STATUSES.includes(newStatus) ? `AND ${codingPathwayTerminalGateSql('$2')}` : ''}
         RETURNING task_type, payload
       `, [task_id, newStatus, JSON.stringify(lastRunResult), status, resolvedPrUrl || null, isCompleted, findingsValue, prNumber, errorMessage, blockedDetail, isQuotaExhausted, execMetaJson, isTerminal, run_id || null]);
 
