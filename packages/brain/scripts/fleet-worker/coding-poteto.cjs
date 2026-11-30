@@ -106,6 +106,26 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   };
   const policy = { commander_activity: { extends: ':workspace', filesystem, network: { enabled: true } } };
   const args = prepared.args.map(arg => arg.startsWith('permissions=') ? `permissions=${toml(policy)}` : arg);
+  const githubEnvironment = process.env.GH_TOKEN ? {
+    GH_TOKEN: process.env.GH_TOKEN, GH_PROMPT_DISABLED: '1',
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: '',
+    GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '!gh auth git-credential',
+  } : {};
+  if (githubEnvironment.GH_TOKEN) {
+    // Pass only the explicitly managed GitHub authorization to GitHub CLI and Git.
+    const shellPolicy = {
+      ignore_default_excludes: true,
+      include_only: [
+        'PATH', 'HOME', 'LANG', 'LC_*', 'TERM', 'TMPDIR',
+        'BRAIN_URL', 'BRAIN_API_URL', 'CODEX_HOME', 'CODEX_PROJECT_ROOT',
+        'WORKTREE_BASE', 'CECELIA_HEADLESS',
+        'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
+        'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1',
+      ],
+    };
+    args.push('-c', `shell_environment_policy=${toml(shellPolicy)}`);
+  }
   fs.writeFileSync(argsFile, JSON.stringify(args), { flag: 'wx', mode: 0o600 });
 
   const log = fs.openSync(path.join(root, 'runner.log'), 'wx', 0o600);
@@ -118,6 +138,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         WORKTREE_BASE: worktrees,
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
+        ...githubEnvironment,
       },
     });
     const [exitCode] = await once(child, 'exit');

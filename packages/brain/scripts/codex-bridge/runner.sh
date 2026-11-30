@@ -456,7 +456,10 @@ while true; do
         "${CODEX_PERMISSION_ARGS[@]}" \
         "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
 
-    # 输出到 stdout（让日志可见）
+    # 受管 GitHub 授权不出现在日志中，即使子进程意外打印了值。
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${GH_TOKEN:-}" ]]; then
+        CODEX_OUTPUT="${CODEX_OUTPUT//"${GH_TOKEN}"/[redacted]}"
+    fi
     echo "$CODEX_OUTPUT"
 
     if confirm_coding_terminal; then

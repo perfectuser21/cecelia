@@ -51,7 +51,7 @@ async function fixture(run) {
     git(repo,['init','-q']);
     git(repo,['remote','add','origin','https://github.com/perfectuser21/cecelia.git']);
     const cli=join(config,'codex-fixture');
-    writeFileSync(cli,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(modelOutput)},JSON.stringify({args:process.argv.slice(2),credentialsForwarded:!!process.env.OPENAI_API_KEY}));\n`,{mode:0o500});
+    writeFileSync(cli,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(modelOutput)},JSON.stringify({args:process.argv.slice(2),credentialsForwarded:!!process.env.OPENAI_API_KEY,githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential',gitHelper:process.env.GIT_CONFIG_VALUE_1}));if(process.env.GH_TOKEN)console.log(process.env.GH_TOKEN);\n`,{mode:0o500});
     writeFileSync(join(account,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'synthetic-fixture-key'}),{mode:0o600});
     writeFileSync(requestFile,JSON.stringify(job),{mode:0o600});
     await new Promise(r=>brain.listen(0,'127.0.0.1',r));
@@ -81,6 +81,25 @@ describe('正式 Poteto Launcher',()=>{
       expect(result.args.some(value=>value.includes(job.task_id))).toBe(true);
       expect(existsSync(join(worktrees,'.poteto-adapters',job.run_id,'.claude/skills/dev/SKILL.md'))).toBe(true);
     });
+  });
+
+  it('托管编码调用拿到既有 GitHub 授权，验收记录和模型参数中没有凭据正文', async () => {
+    const prior = process.env.GH_TOKEN;
+    try {
+      process.env.GH_TOKEN = 'fixture-github-credential';
+      await fixture(async ({requestFile,options,modelOutput})=>{
+        expect(await launchPoteto(requestFile,options)).toBe(0);
+        const result=JSON.parse(readFileSync(modelOutput,'utf8'));
+        expect(result.githubAuthorized).toBe(true);
+        expect(result.gitHelper).toBe('!gh auth git-credential');
+        const log = readFileSync(join(dirname(requestFile),'runner.log'),'utf8');
+        expect(log).toContain('[redacted]');
+        expect(log).not.toContain('fixture-github-credential');
+        expect(JSON.stringify(result)).not.toContain('fixture-github-credential');
+      });
+    } finally {
+      if (prior === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = prior;
+    }
   });
 
   it('Brain 上运行编号变更时拒绝过期派单',async()=>{

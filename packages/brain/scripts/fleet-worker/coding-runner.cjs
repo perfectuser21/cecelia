@@ -164,7 +164,10 @@ function createCodingRunner({
         detached: true,
         cwd: run.root,
         stdio: 'ignore',
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C.UTF-8' },
+        env: {
+          PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C.UTF-8',
+          ...(process.env.GH_TOKEN ? { GH_TOKEN: process.env.GH_TOKEN } : {}),
+        },
       });
       await once(child, 'spawn');
       spawned = true;

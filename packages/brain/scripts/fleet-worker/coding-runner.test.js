@@ -71,6 +71,26 @@ describe('Mac Studio 受管编码 Launcher', () => {
     } finally { rmSync(root,{recursive:true,force:true}); }
   });
 
+  it('经受管启动器交接 GitHub 授权，保留其余环境隔离', async () => {
+    const {root, options, result} = fixture(output => `require('node:fs').writeFileSync(${JSON.stringify(output)},JSON.stringify({authorized:process.env.GH_TOKEN==='fixture-github-credential',unrelated:!!process.env.UNRELATED_SECRET}));`);
+    const previousToken = process.env.GH_TOKEN;
+    const previousUnrelated = process.env.UNRELATED_SECRET;
+    try {
+      process.env.GH_TOKEN = 'fixture-github-credential';
+      process.env.UNRELATED_SECRET = 'non-forwarded-fixture-value';
+      const runner = createCodingRunner(options), identity = request();
+      await runner.start(identity);
+      expect(await waitForExit(runner,identity)).toMatchObject({status:'exited',exit_code:0});
+      expect(JSON.parse(readFileSync(result,'utf8'))).toEqual({authorized:true,unrelated:false});
+      const requestRecord = readFileSync(join(options.stateRoot,identity.task_id,identity.run_id,'request.json'),'utf8');
+      expect(requestRecord).not.toContain('fixture-github-credential');
+    } finally {
+      if (previousToken === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = previousToken;
+      if (previousUnrelated === undefined) delete process.env.UNRELATED_SECRET; else process.env.UNRELATED_SECRET = previousUnrelated;
+      rmSync(root,{recursive:true,force:true});
+    }
+  });
+
   it('Launcher 摘要漂移时启动前拒绝', async () => {
     const {root, options, result} = fixture(output => `require('node:fs').writeFileSync(${JSON.stringify(output)},'unexpected');`);
     try {
