@@ -6,6 +6,10 @@ import { rateLimit } from 'express-rate-limit';
 import defaultPool from '../db.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { exportImplementationSnapshot,refreshImplementationSnapshot,registerImplementationRepository } from '../lib/implementation-ci-snapshot.js';
+import { advanceCanvasBatchSource, readCanvasSourceTransition } from '../lib/canvas-batch-source-registration.js';
+import { migrateClaimedCanvasTask, readCanvasTaskMigrationContext } from '../lib/canvas-batch-source-task-migration.js';
+import { canvasSourceFailure } from '../lib/canvas-batch-source-policy.js';
+
 export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bootstrapOptions,canvasGitOptions}={}){
   const router=Router();
   router.use(rateLimit({windowMs:60000,limit:120,standardHeaders:'draft-7',legacyHeaders:false}));
@@ -15,6 +19,29 @@ export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bo
     const status=Number.isInteger(error.status)?error.status:500;
     res.status(status).json({error:{code:error.code||'IMPLEMENTATION_CI_INTERNAL_ERROR',message:status===500?'CI快照处理失败':error.message}});
   }};
+  const canvas = (status, handler) => async (req, res) => {
+    if (req.headers['x-tenant-id']) {
+      return res.status(400).json({ error: { code: 'canvas_source_global_scope_required' } });
+    }
+    try {
+      const result = await handler(req);
+      return res.status(result.replayed ? 200 : status).json(result);
+    } catch (error) {
+      return res.status(error.status ?? 500).json({
+        error: { code: error.status ? error.code : 'IMPLEMENTATION_CI_INTERNAL_ERROR' },
+      });
+    }
+  };
+  router.post('/canvas-source/advance', canvas(201, req => advanceCanvasBatchSource(pool, req.body, canvasGitOptions)));
+  router.get('/canvas-source/transition', canvas(200, async () => {
+    const transition = await readCanvasSourceTransition(pool);
+    if (!transition) throw canvasSourceFailure('canvas_source_transition_not_found', 404);
+    return transition;
+  }));
+  router.get('/canvas-source/tasks/:taskId/migration-context', canvas(200,
+    req => readCanvasTaskMigrationContext(pool, req.params.taskId)));
+  router.post('/canvas-source/tasks/:taskId/migrate', canvas(201,
+    req => migrateClaimedCanvasTask(pool, req.params.taskId, req.body)));
   router.post('/infra/bootstrap',async(req,res)=>{try{
     if(req.headers['x-tenant-id'])return res.status(400).json({error:{code:'INFRA_BOOTSTRAP_GLOBAL_SCOPE_REQUIRED'}});
     const result=await bootstrapInfraRegistry(pool,req.body,bootstrapOptions);

@@ -1,5 +1,5 @@
-import { canvasRoutingEvidence } from './lib/canvas-batch-source.js';
-import { isCanvasRepository } from './lib/canvas-batch-source-policy.js';
+import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
+import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertGpuExecutionSupported} from './lib/gpu-execution-contract.js';
@@ -7,7 +7,6 @@ import {assertAppServerAuthority} from './app-server/task-authority.js';
 import { assertJanitorAuthority } from './janitor-authority.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-
 import { routeWork } from './work-router.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
 import {
@@ -194,7 +193,7 @@ export async function resolveParentTaskId(client, raw) {
 // 与接班收据实际写入的字段保持单一来源，不在此处重复硬编码键名。
 export function stripReanchorEvidence(evidence) {
   return Object.fromEntries(
-    Object.entries(evidence ?? {}).filter(([key]) => !REANCHOR_EVIDENCE_KEYS.includes(key)),
+    Object.entries(evidence ?? {}).filter(([key]) => key !== CANVAS_MIGRATION_EVIDENCE && !REANCHOR_EVIDENCE_KEYS.includes(key)),
   );
 }
 
@@ -271,7 +270,8 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
       throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
     }
-    if (isCanvasRepository(decision.repo)) {
+    const canvasRepo = isCanvasRepository(decision.repo);
+    if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
     }
     const task = request.task ?? {};
@@ -367,6 +367,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         direct_contract_seed: persisted.direct_contract_seed ?? null,
         decided_at: persisted.created_at,
       };
+      if (canvasRepo) await assertCanvasRoutingSourceCurrent(client, decision.evidence);
       if (ownsTransaction) await client.query('COMMIT');
       return {
         task_id: existing.rows[0].task_id,
@@ -466,6 +467,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (Array.isArray(payload.depends_on) && payload.depends_on.length > 0) {
       await addTaskDependencies(client, taskId, payload.depends_on, { strict: false });
     }
+    if (canvasRepo) await assertCanvasRoutingSourceCurrent(client, decision.evidence);
     if (ownsTransaction) await client.query('COMMIT');
     return {
       task_id: taskId,

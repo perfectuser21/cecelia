@@ -77,7 +77,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           });
         }
         if (status === 'in_progress') {
-          await assertCanvasClaim(pool, { ...currentTask, id: req.params.id }, currentTask.executor_kind ?? 'headed-session');
+          await assertCanvasClaim(pool, { ...currentTask, id: req.params.id }, currentTask.executor_kind ?? 'headed-session', { lock: true });
         }
         if (status === 'completed' && currentTask.status !== 'completed') {
           if (currentTask.review_required_raw === 'true' && currentTask.review_status !== 'approved') {
