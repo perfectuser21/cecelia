@@ -245,15 +245,17 @@ confirm_coding_terminal() {
     [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
     local task
     task=$(curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}" 2>/dev/null) || return 1
-    jq -e --arg id "$TASK_ID" '
-      .id == $id and (.status == "completed" or .status == "completed_no_pr")
-      and (.result.coding_pathway_selection as $play
+    jq -er --arg id "$TASK_ID" '
+      select(.id == $id and ((.status | IN("blocked", "cancelled")) or (
+        (.status | IN("completed", "completed_no_pr"))
+        and (.result.coding_pathway_selection as $play
         | .result.coding_pathway_verification as $proof
         | $proof.task_id == $id and $proof.verdict == "pass"
           and ($play.playbook | type == "string" and length > 0)
           and ($play.source_revision | type == "string" and test("^[a-f0-9]{40}$"))
           and $proof.playbook == $play.playbook and $proof.source_revision == $play.source_revision)
-    ' >/dev/null <<< "$task"
+      ))) | .status
+    ' <<< "$task"
 }
 
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
@@ -462,8 +464,8 @@ while true; do
     fi
     echo "$CODEX_OUTPUT"
 
-    if confirm_coding_terminal; then
-        echo 'Poteto 验收凭证和原任务成功状态已读回'
+    if terminal_status=$(confirm_coding_terminal); then
+        echo "Poteto 原任务终态已读回：$terminal_status"
         rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
         exit 0
     fi
