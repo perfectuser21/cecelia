@@ -80,7 +80,7 @@ if(e.FULL_SCENARIO.startsWith('handoff-')){
  if(original[0]==='inspect'&&original.includes('cecelia-node-brain')){
   if(format.includes('NetworkSettings.Networks')){console.log('host');process.exit(0);}
   if(format.includes('.Mounts'))process.exit(0);
-  if(format.includes('.Config.Env')){console.log('DB_NAME=cecelia');process.exit(0);}
+  if(format.includes('.Config.Env')){console.log(format.includes('json .Config.Env')?JSON.stringify(['DB_NAME=cecelia']):'DB_NAME=cecelia');process.exit(0);}
  }
 }
 
