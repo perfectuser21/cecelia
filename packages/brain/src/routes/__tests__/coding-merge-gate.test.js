@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from '../task-mutation-rate-limit.js';
-import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt, withLegacySelectionFields } from './helpers/coding-pathway-receipt.js';
 
 const repo = 'perfectuser21/cecelia', number = 41, head = 'a'.repeat(40);
 const url = `https://github.com/${repo}/pull/${number}`, id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
@@ -80,6 +80,24 @@ describe('合并前原单校验入口', () => {
       verdict: 'pass', task_id: id, repo, pr: number, head, playbook: 'bug-fix', source_revision: poteto,
       stage: 'candidate', pending_criteria: ['合并后镜像验收', '合并后站点验收'],
     });
+  });
+
+  it('历史冻结字段在认证入口只读核验同仓原候选，错仓和冲突字段拒绝', async () => {
+    const row = stagedCandidate();
+    row.claimed_by = row.result.ship_candidate.actor;
+    withLegacySelectionFields(row.result);
+    const frozen = structuredClone(row);
+    pool.query.mockResolvedValue({ rows: [row] });
+    const verify = identity => request(app).get(path).query(identity).set('Authorization', `Bearer ${token}`);
+    const response = await verify(match).expect(200);
+    expect(response.body).toMatchObject({
+      stage: 'candidate', playbook: 'bug-fix', source_revision: poteto,
+      pending_criteria: ['合并后镜像验收', '合并后站点验收'],
+    });
+    expect(row).toEqual(frozen);
+    await verify({ ...match, repo: 'perfectuser21/zenithjoy-workspace' }).expect(409);
+    row.result.coding_pathway_selection.playbook = 'feature';
+    await verify(match).expect(409);
   });
 
   it('同候选保存完整凭证后，合并校验使用已更新的验收结果', async () => {

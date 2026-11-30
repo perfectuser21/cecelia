@@ -3,7 +3,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { codingPathwayCompletionError } from '../../lib/coding-pathway-completion.js';
 import { buildTerminalUpdate } from '../../lib/task-terminal.js';
-import { codingReceipt, codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt, withLegacySelectionFields } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 let db;
 
@@ -23,6 +23,48 @@ beforeAll(async () => {
     updated_at timestamptz, completed_at timestamptz, claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb)`);
   await db.query(`CREATE TEMP TABLE task_runs
     (task_id uuid, run_id uuid, status text, result jsonb, context jsonb, ended_at timestamptz)`);
+});
+
+describe('历史冻结字段的 JS 与 PostgreSQL 同一判定', () => {
+  it.each([
+    ['现代', () => {}, true],
+    ['历史', result => withLegacySelectionFields(result), true],
+    ['匹配双套', result => withLegacySelectionFields(result, true), true],
+    ['部分双套', result => { result.coding_pathway_selection.play = 'bug-fix'; }, false],
+    ['混用字段', result => {
+      withLegacySelectionFields(result);
+      result.coding_pathway_selection.source_revision = result.coding_pathway_selection.upstream_sha;
+      delete result.coding_pathway_selection.upstream_sha;
+    }, false],
+    ['冲突 PLAY', result => { withLegacySelectionFields(result, true).coding_pathway_selection.play = 'feature'; }, false],
+    ['冲突版本', result => { withLegacySelectionFields(result, true).coding_pathway_selection.upstream_sha = '0'.repeat(40); }, false],
+    ['冲突 DoD', result => { withLegacySelectionFields(result, true).coding_pathway_selection.dod.reverse(); }, false],
+    ['无效 DoD', result => { withLegacySelectionFields(result).coding_pathway_selection.dod[0] = null; }, false],
+    ['重复 DoD', result => { withLegacySelectionFields(result).coding_pathway_selection.dod.push('原用例通过'); }, false],
+    ['变更 DoD', result => { withLegacySelectionFields(result).coding_pathway_selection.dod[0] = '变化的验收'; }, false],
+    ['错误候选执行者', result => { withLegacySelectionFields(result).ship_candidate.actor = 'other:owner'; }, false],
+    ['错误原单认领者', (result, task) => { withLegacySelectionFields(result); task.claimed_by = 'other:owner'; }, false],
+  ])('%s 保持冻结记录', async (_label, change, allowed) => {
+    const id = randomUUID();
+    const result = codingStageReceipt(id);
+    const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+    proof.verdict = 'pass';
+    proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
+    result.coding_pathway_verification = proof;
+    const task = { id, task_type: 'dev', status: 'in_progress', claimed_by: proof.actor, result };
+    change(result, task);
+    const frozen = structuredClone(result.coding_pathway_selection);
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
+      [id, task.claimed_by, result]);
+    const { sql, params } = buildTerminalUpdate(id, 'completed', {
+      onlyIfStatus: 'in_progress', codingMergeProof: { prUrl: proof.pr_url, headSha: proof.head_sha },
+    });
+    expect((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
+    expect(codingPathwayCompletionError(task, 'completed') === null).toBe(allowed);
+    expect(result.coding_pathway_selection).toEqual(frozen);
+    const { rows } = await db.query("SELECT status, result->'coding_pathway_selection' AS selection FROM tasks WHERE id=$1", [id]);
+    expect(rows).toEqual([{ status: allowed ? 'completed' : 'in_progress', selection: frozen }]);
+  });
 });
 
 afterAll(async () => {

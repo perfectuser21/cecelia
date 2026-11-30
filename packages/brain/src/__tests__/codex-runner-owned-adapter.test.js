@@ -115,6 +115,8 @@ describe('Brain 自有 legacy Codex adapter', () => {
     ['缺少凭证的 completed', { status: 'completed', result: {} }, 2],
     ['PLAY 版本不匹配的 completed', { status: 'completed' }, 2],
     ['已验证的 completed', {}, 1],
+    ['历史字段已验证的 completed', {}, 1],
+    ['历史字段与现代冲突的 completed', {}, 2],
     ['已验证的 completed_no_pr', { status: 'completed_no_pr' }, 1],
   ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
@@ -125,7 +127,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       requests.push([req.method, req.url]);
       res.setHeader('Content-Type', 'application/json');
       const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed',
-        result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision },
+        result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision, acceptance: ['原验收'] },
           coding_pathway_verification: { task_id: id, playbook: 'bug-fix', source_revision: revision, verdict: 'pass' } } };
       if (requests.length === 1) task.status = 'in_progress';
       if (requests.length === 2) {
@@ -135,6 +137,12 @@ describe('Brain 自有 legacy Codex adapter', () => {
           return;
         }
         if (label === 'PLAY 版本不匹配的 completed') task.result.coding_pathway_verification.source_revision = 'b'.repeat(40);
+        if (label === '历史字段已验证的 completed') {
+          task.result.coding_pathway_selection = { play: 'bug-fix', upstream_sha: revision, dod: ['原验收'] };
+        }
+        if (label === '历史字段与现代冲突的 completed') {
+          Object.assign(task.result.coding_pathway_selection, { play: 'feature', upstream_sha: revision, dod: ['原验收'] });
+        }
         Object.assign(task, readback);
       }
       res.end(JSON.stringify(task));
