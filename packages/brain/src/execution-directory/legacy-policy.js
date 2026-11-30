@@ -1,7 +1,7 @@
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { hashConfig,endpointValid } from './directory.js';
+import { hashConfig,endpointValid,MANAGED_CODING_PROFILE } from './directory.js';
 // 只导入当前已部署策略；UUID绑定设备真身，角色和名称都不能生成执行许可。
 export const LEGACY_BINDINGS=Object.freeze([
  ['us-mac-m4','ed3555dc-4777-446c-bdf0-d928d6a08ef1','mac-mini-m4-us','claude'],
@@ -17,7 +17,11 @@ export function legacyRecords({env=process.env}={}) {
   const profile=profiles.find(p=>p.machine_id===canonical_id);const id=randomUUID();
   const grant=(surface,provider,account_id='',profile_id='')=>({id:randomUUID(),node_version_id:id,surface,provider,account_id,repo_scope:[...LEGACY_REPOS],profile_id,provenance:'legacy_policy',evidence_task_id:null,state:'active',expires_at:null});
   const grants=['team1','team2','team3','team4','team5'].map(account=>grant('harness','codex',account));
-  if(canonical_id==='us-mac-m4')grants.push(grant('harness','claude','account1'),grant('harness','claude','account2'),grant('harness','grok','grok'));
+  if(canonical_id==='us-mac-m4'){
+   grants.push(grant('harness','claude','account1'),grant('harness','claude','account2'),grant('harness','grok','grok'));
+   // 现役 Worker 已安装并核验的受管编码身份，仅准入实际配置过的仓库。
+   grants.push({...grant('harness','codex','team6',MANAGED_CODING_PROFILE),repo_scope:['perfectuser21/cecelia']});
+  }
   if(legacy)grants.push(grant('legacy_executor',legacy));
   // 受管脚本 profile 来自部署侧显式登记，绝不由18个Harness账号扩展。
   const scriptProfiles=JSON.parse(env.EXECUTION_LEGACY_SCRIPT_PROFILES??'{}');
