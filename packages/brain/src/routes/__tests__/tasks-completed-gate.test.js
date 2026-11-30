@@ -444,6 +444,44 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
       .expect(changed || wrongClaim ? 422 : 200);
   });
 
+  it.each([0, 1])('同候选从 %i 条阶段证据增记一条，保持已有证据和顺序', async existingCount => {
+    const id = 'task-extend-stage';
+    const result = codingStageReceipt(id);
+    const { ship_candidate, coding_pathway_stage_verification: proof, coding_pathway_selection: selection } = result;
+    const [previousEvidence] = proof.evidence;
+    const newEvidence = {
+      criterion: selection.acceptance[1], ref: '/fixture/image.json', sha256: 'c'.repeat(64),
+    };
+    const evidence = existingCount ? [previousEvidence, newEvidence] : [previousEvidence];
+    const recorded = {
+      ...result, coding_pathway_stage_verification: {
+        ...proof, evidence: proof.evidence.slice(0, existingCount), pending_criteria: selection.acceptance.slice(existingCount),
+      },
+    };
+    const patch = {
+      ship_candidate: { ...ship_candidate, evidence: evidence.map(({ ref, sha256 }) => ({ path: ref, sha256 })) },
+      coding_pathway_stage_verification: { ...proof, evidence, pending_criteria: selection.acceptance.slice(evidence.length) },
+    };
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result: recorded }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'in_progress' }] });
+    await request(app).patch('/api/brain/tasks/' + id).send({ result: patch }).expect(200);
+    expect(mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET'))[1]).toContain(JSON.stringify(patch));
+  });
+
+  it('同候选阶段拒绝更换已经登记的产物散列', async () => {
+    const id = 'task-rewrite-stage-artifact';
+    const result = codingStageReceipt(id);
+    const { ship_candidate, coding_pathway_stage_verification: proof } = result;
+    const sha256 = 'c'.repeat(64);
+    const patch = {
+      ship_candidate: { ...ship_candidate, evidence: [{ ...ship_candidate.evidence[0], sha256 }] },
+      coding_pathway_stage_verification: { ...proof, evidence: [{ ...proof.evidence[0], sha256 }] },
+    };
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result }] });
+    const response = await request(app).patch('/api/brain/tasks/' + id).send({ result: patch }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_STAGE_VERIFICATION_INVALID');
+  });
+
   it.each(['缺项', '重复', '逆序', '未知项'])('PATCH 拒绝已保存但不完整的 DoD（%s）', async reason => {
     const id = 'task-invalid-full';
     const result = codingReceipt(id);
