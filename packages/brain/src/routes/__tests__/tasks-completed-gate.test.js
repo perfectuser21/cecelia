@@ -304,6 +304,26 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     expect(update).toContain(JSON.stringify(patch));
   });
 
+  it('可信只读路由允许无交付候选的完整验收通过正式 PATCH 写回', async () => {
+    const id = 'task-readonly-proof';
+    const result = codingReceipt(id);
+    result.coding_pathway_selection.playbook = 'investigation';
+    result.coding_pathway_selection.intent = '只读核对运行结果，不修改代码';
+    result.coding_pathway_verification.playbook = 'investigation';
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{
+        id, status: 'in_progress', task_type: 'dev', payload: {
+          work_kind: 'coding_review', routing_receipt_id: 'trusted-readonly-route',
+        }, result: { coding_pathway_selection: result.coding_pathway_selection },
+      }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'in_progress' }] });
+
+    const response = await request(app).patch('/api/brain/tasks/' + id)
+      .send({ result: { coding_pathway_verification: result.coding_pathway_verification } });
+
+    expect(response.status).toBe(200);
+  });
+
   it.each([
     ['缺少待验收项', proof => { proof.pending_criteria.pop(); }],
     ['待验收项重复', proof => { proof.pending_criteria[1] = proof.pending_criteria[0]; }],
