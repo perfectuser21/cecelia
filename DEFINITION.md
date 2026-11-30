@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.358
+**Brain 版本**: 1.445.359
 
 开发候选的 Poteto 阶段凭证按候选 HEAD 和冻结 DoD 核对，记录已覆盖项及待验收项。合并门可使用有证据的阶段凭证。结单要求覆盖全部 DoD 的完整凭证，并核对当前候选和合并记录。
 
@@ -145,3 +145,5 @@ Canvas 批量混剪使用独立地图范围 `zenithjoy-toonflow`。有头编码�
 开发边界见 [AGENTS.md](AGENTS.md) 与 [.agent-knowledge/engine.md](.agent-knowledge/engine.md)。Brain 代码变更前依次通过 facts、version-sync 与 [check-dod-mapping.cjs](scripts/devgate/check-dod-mapping.cjs)。测试须执行真实入口与业务断言，关键缺陷保留能触发失败的回归；删去退役专属测试时先核消费者，不删仍活跃的共享保护。
 
 DEFINITION 是受治理的文档；走实现验证入口时，变更后的来源 SHA、完整字节摘要及独立检查记录由 [implementation-ci-governance.js](packages/brain/src/lib/implementation-ci-governance.js) 和 [registry-lint.mjs](scripts/ci/registry-lint.mjs) 处理；历史证据仍绑定原 Git SHA，不改写历史摘要。实际生效的规则保留在执行现场，本文提供事实与源码导航。
+
+冻结的 executor.actor 选择只读兼容；已有顶层 actor 时必须同值，原 claim、候选与凭证身份保持一致，原 DoD 不归一化或改写。

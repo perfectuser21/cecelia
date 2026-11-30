@@ -131,3 +131,24 @@ it('自动回调只在原 PR 的真实合并 HEAD 到达后结单', async () => 
     expect((await db.query(sql, params)).rowCount).toBe(rowCount);
   }
 });
+
+import {legacyTask} from '../../routes/__tests__/helpers/legacy-executor-task.js';
+it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missing-claim','changed-dod','missing-full'])(
+  '真实冻结executor.actor在SQL与JS均核对%s', async mode => {
+    const task=legacyTask(mode!=='missing-full');
+    const id=randomUUID();task.id=id;
+    for(const key of ['ship_candidate','coding_pathway_stage_verification','coding_pathway_verification'])if(task.result[key])task.result[key].task_id=id;
+    const r=task.result;
+    if(mode==='top-conflict')r.coding_pathway_selection.actor='wrong';
+    if(mode==='top-empty')r.coding_pathway_selection.actor='';
+    if(mode==='missing-claim')task.claimed_by=null;
+    if(mode==='changed-dod')r.coding_pathway_selection.acceptance.pop();
+    if(mode==='claim')task.claimed_by='wrong';
+    if(mode==='candidate')r.ship_candidate.actor='wrong';
+    if(mode==='receipt')r.coding_pathway_verification.actor='wrong';
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",[id,task.claimed_by,r]);
+    const proof=r.ship_candidate;
+    const {sql,params}=buildTerminalUpdate(id,'completed',{onlyIfStatus:'in_progress',codingMergeProof:{prUrl:proof.pr_url,headSha:proof.head_sha}});
+    expect((await db.query(sql,params)).rowCount).toBe(mode==='valid'?1:0);
+    expect(codingPathwayCompletionError(task,'completed')===null).toBe(mode==='valid');
+  });
