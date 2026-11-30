@@ -901,10 +901,14 @@ printf '{"launcher":"%s","sha256":"%s"}\n' "$qa_launcher" "$qa_sha" > "$qa_profi
 chmod 0600 "$qa_profile"
 node - "$runtime_dir/coding-runner.cjs" "$qa_profile" <<'NODE'
 const assert = require('node:assert/strict');
-const { loadCodingLauncher, verifiedLauncher } = require(process.argv[2]);
-const launcher = loadCodingLauncher(process.argv[3]);
-assert.equal(launcher.launcherUid, 0);
-verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { verifiedLauncher } = require(process.argv[2]);
+const launcher = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+verifiedLauncher(launcher.launcher, launcher.sha256, process.getuid());
+const request = `${process.argv[3]}.request.json`;
+fs.writeFileSync(request, '{}\n');
+assert.equal(spawnSync(launcher.launcher, [request]).status, 0);
 NODE
 node - "$runtime_dir/app-server-runner.cjs" <<'NODE'
 const assert = require('node:assert/strict');
