@@ -107,7 +107,16 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('编码单从 Brain 读回同一 PLAY 的完成凭证后成功退出', async () => {
+  it.each([
+    ['blocked', { status: 'blocked', blocked_reason: 'skill_pin_regression' }, 1],
+    ['cancelled', { status: 'cancelled', error_message: 'cancelled by operator' }, 1],
+    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 2],
+    ['Brain 读回失败', null, 2],
+    ['缺少凭证的 completed', { status: 'completed', result: {} }, 2],
+    ['PLAY 版本不匹配的 completed', { status: 'completed' }, 2],
+    ['已验证的 completed', {}, 1],
+    ['已验证的 completed_no_pr', { status: 'completed_no_pr' }, 1],
+  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
     const requests = [];
     const id = 'original-coding-order';
@@ -118,19 +127,33 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed',
         result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision },
           coding_pathway_verification: { task_id: id, playbook: 'bug-fix', source_revision: revision, verdict: 'pass' } } };
+      if (requests.length === 1) task.status = 'in_progress';
+      if (requests.length === 2) {
+        if (readback === null) {
+          res.statusCode = 503;
+          res.end('{}');
+          return;
+        }
+        if (label === 'PLAY 版本不匹配的 completed') task.result.coding_pathway_verification.source_revision = 'b'.repeat(40);
+        Object.assign(task, readback);
+      }
       res.end(JSON.stringify(task));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
-      const provider = join(root, 'codex-fixture'), bin = join(root, 'bin');
+      const provider = join(root, 'codex-fixture'), bin = join(root, 'bin'), calls = join(root, 'calls');
+      const managedArgs = join(root, 'managed.json');
       mkdirSync(bin);
-      writeFileSync(provider, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
+      writeFileSync(provider, '#!/bin/sh\nprintf "launch\\n" >> "$CALLS"\n', { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '1', CODEX_HOME: join(root, 'account'),
+      const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_HOME: join(root, 'account'),
+        CODEX_MANAGED_ARGS_FILE: managedArgs, CALLS: calls,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
-      expect(result.status, result.stderr).toBe(0);
-      expect(requests).toEqual([['GET', '/api/brain/tasks/'+id], ['GET', '/api/brain/tasks/'+id]]);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(expectedCalls);
+      expect(requests).toEqual(Array.from({ length: expectedCalls + 1 }, () => ['GET', `/api/brain/tasks/${id}`]));
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
