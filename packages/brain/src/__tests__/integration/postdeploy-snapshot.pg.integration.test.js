@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { DB_DEFAULTS } from '../../db-config.js';
-import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingCandidateReceipt, codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 vi.mock('../../lib/relay-baton.js', () => ({ relayOnComplete: vi.fn().mockResolvedValue(null) }));
 vi.mock('../../alerting.js', () => ({ raise: vi.fn() }));
@@ -38,7 +38,7 @@ describe('部署验证与真实数据库快照', () => {
       ['no-pr','无 PR','dev','pending_postdeploy', withCommand ? { postdeploy_check: { command: 'node -v' } } : {}]);
     await pool.query('UPDATE tasks SET result=$2 WHERE id=$1', ['no-pr', codingReceipt('no-pr')]);
     await (await import('../../postdeploy-verifier.js')).runPostdeployVerifier(pool);
-    expect((await pool.query("SELECT status FROM tasks WHERE id='no-pr'")).rows[0].status).toBe('completed_no_pr');
+    expect((await pool.query("SELECT status FROM tasks WHERE id='no-pr'")).rows[0].status).toBe('pending_postdeploy');
     expect((await import('../../lib/relay-baton.js')).relayOnComplete).not.toHaveBeenCalled();
   });
 
@@ -52,7 +52,7 @@ describe('部署验证与真实数据库快照', () => {
       ['exempt','豁免',type,'pending_postdeploy',payload]);
     if (type === 'dev') await pool.query('UPDATE tasks SET result=$2 WHERE id=$1', ['exempt', codingReceipt('exempt')]);
     await (await import('../../postdeploy-verifier.js')).runPostdeployVerifier(pool);
-    expect((await pool.query("SELECT status FROM tasks WHERE id='exempt'")).rows[0].status).toBe('completed');
+    expect((await pool.query("SELECT status FROM tasks WHERE id='exempt'")).rows[0].status).toBe(type === 'dev' ? 'pending_postdeploy' : 'completed');
   });
 
   it.each([
@@ -64,7 +64,7 @@ describe('部署验证与真实数据库快照', () => {
       ['invalid-pr','未交付','dev','pending_postdeploy',payload]);
     await pool.query('UPDATE tasks SET result=$2 WHERE id=$1', ['invalid-pr', codingReceipt('invalid-pr')]);
     await (await import('../../postdeploy-verifier.js')).runPostdeployVerifier(pool);
-    expect((await pool.query("SELECT status FROM tasks WHERE id='invalid-pr'")).rows[0].status).toBe('completed_no_pr');
+    expect((await pool.query("SELECT status FROM tasks WHERE id='invalid-pr'")).rows[0].status).toBe('pending_postdeploy');
   });
 
   it('开发单缺 Poteto 凭证时即使通过部署检查也保留原状态', async () => {
@@ -77,7 +77,8 @@ describe('部署验证与真实数据库快照', () => {
     const taskId = 'coding-deploy';
     const url = 'https://github.com/owner/repo/pull/1';
     const head = 'a'.repeat(40);
-    const result = codingReceipt(taskId);
+    const result = codingCandidateReceipt(taskId);
+    Object.assign(result.ship_candidate, { pr_url: url, head_sha: head });
     Object.assign(result.coding_pathway_verification, { pr_url: url, head_sha: head });
     await pool.query('INSERT INTO tasks(id,title,task_type,status,payload,result,pr_url) VALUES ($1,$2,$3,$4,$5,$6,$7)',
       [taskId, '编码部署', 'dev', 'pending_postdeploy', { postdeploy_check: { command: 'node -v' } }, result, null]);

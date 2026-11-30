@@ -227,7 +227,7 @@ describe('编码任务动作、执行回调与真实 PostgreSQL 结单门', () =
     return (await pool.query('SELECT status FROM tasks WHERE id=$1', [taskId])).rows[0].status;
   }
 
-  it.each(['单条动作', '批量动作'])('%s拒绝仅有阶段验收的 Canvas 任务，并允许已验证的无 PR 结单', async entry => {
+  it.each(['单条动作', '批量动作'])('%s拒绝仅有阶段验收及自报无候选验收的编码任务', async entry => {
     const { updateTask, batchUpdateTasks } = await import('../../actions.js');
     const execute = status => entry === '单条动作'
       ? updateTask({ task_id: taskId, status })
@@ -251,7 +251,7 @@ describe('编码任务动作、执行回调与真实 PostgreSQL 结单门', () =
 
     await prepare(codingReceipt(taskId), 'perfectuser21/cecelia');
     await execute('completed_no_pr');
-    expect(await readStatus()).toBe('completed_no_pr');
+    expect(await readStatus()).toBe('in_progress');
   });
 
   it.each(['HTTP 回调', '队列回调'])('%s拒绝用阶段凭证结单，并保留原候选', async entry => {

@@ -60,7 +60,7 @@ const candidateSql = `candidate->>'task_id' = tasks.id::text
     WHERE artifact.value->'path' = item.value->'ref' AND jsonb_typeof(artifact.value->'sha256') = 'string'
       AND lower(artifact.value->>'sha256') = item.value->>'sha256')`)}`;
 const verificationSql = `verification->>'task_id' = tasks.id::text
-  AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor' OR ${trustedReadOnlySql}
+  AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor'
     THEN verification->'actor' = ${actorSql} ELSE TRUE END)
   AND verification->>'verdict' = 'pass'
   AND verification->'playbook' = selection.code->'playbook'
@@ -69,7 +69,8 @@ const verificationSql = `verification->>'task_id' = tasks.id::text
   AND ${acceptance} = (SELECT jsonb_agg(item.value->'criterion' ORDER BY item.ordinal)
     FROM ${arrayElements(evidence)} WITH ORDINALITY AS item(value, ordinal))
   AND CASE WHEN NULLIF(candidate, 'null'::jsonb) IS NULL
-    THEN ${trustedReadOnlySql} AND NULLIF(stage_verification, 'null'::jsonb) IS NULL
+    THEN ${trustedReadOnlySql} AND verification->'actor' = ${actorSql}
+      AND NULLIF(stage_verification, 'null'::jsonb) IS NULL
     ELSE (${candidateSql}) END`;
 
 export const CODING_PATHWAY_PR_HEAD_SQL = "result#>>'{coding_pathway_verification,head_sha}'";
