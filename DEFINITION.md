@@ -1,8 +1,10 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.356
+**Brain 版本**: 1.445.357
 
 开发候选的 Poteto 阶段凭证按候选 HEAD 和冻结 DoD 核对，记录已覆盖项及待验收项。合并门可使用有证据的阶段凭证。结单要求覆盖全部 DoD 的完整凭证，并核对当前候选和合并记录。
+
+
 
 Nightly 的三处真实 PG 合同按现役 Codex Agent 路由核对。退役 coding_workflow 领单返回 410 且不创建租约；现役受保护类型继续禁止外部 worker 完成。普通开发任务与不可变回执按 codex_dev / agent_development / codex-bridge 原子登记，生产路由实现不变。
 
@@ -47,7 +49,7 @@ Cecelia 负责登记、调度和核对工作；具体执行交给有授权的外
 | qa | `us` |
 | audit | `us` |
 | codex_qa | `xian` |
-| codex_dev | `xian` |
+| codex_dev | `us` |
 | crystallize | `xian` |
 | crystallize_scope | `xian` |
 | crystallize_forge | `xian` |
@@ -86,7 +88,7 @@ Cecelia 负责登记、调度和核对工作；具体执行交给有授权的外
 | pipeline_rescue | `us` |
 | staging_e2e | `us` |
 
-普通任务派发依次受任务注册、资格检查和执行目录约束，入口见 [tick.js](packages/brain/src/tick.js)、[dispatcher.js](packages/brain/src/dispatcher.js) 与 [executor.js](packages/brain/src/executor.js)。`qiumi_task` 使用原生执行入口；`codex_dev` 保留普通 Bridge 派发能力；`script_run`、`app_server_run` 各有独立执行面。它们的来源身份、租约、账号和可用节点须查执行目录，不从旧固定主机表恢复。
+普通任务派发依次受任务注册、资格检查和执行目录约束，入口见 [tick.js](packages/brain/src/tick.js)、[dispatcher.js](packages/brain/src/dispatcher.js) 与 [executor.js](packages/brain/src/executor.js)。`qiumi_task` 使用原生执行入口；`codex_dev` 使用主工作机的受管编码入口，并从执行目录读取该入口的专用账号与仓库授权；`script_run`、`app_server_run` 各有独立执行面。它们的来源身份、租约、账号和可用节点须查执行目录，不从旧固定主机表恢复。
 
 旧自主开发与内容任务在注册表的 RETIRED_DEVELOPMENT_TASK_TYPES、RETIRED_CONTENT_TASK_TYPES 及 payload 守卫中拒绝。兼容类型名或历史行仍然存在不代表允许重启旧编排；`dev` 的有头会话开发与正常任务账本不因此退役。层级规划是否允许还受 [retired-decomposition.js](packages/brain/src/lib/retired-decomposition.js) 约束。
 
