@@ -351,7 +351,7 @@ if [[ "$DEPLOY_MODE" == "docker" ]]; then
         # 文件 600 权限、swap 结束即删（docker run 读完就不再需要）。
         GREEN_ENV_FILE=$(mktemp "${TMPDIR:-/tmp}/cecelia-green-env.XXXXXX")
         chmod 600 "$GREEN_ENV_FILE"
-        if ! GREEN_RUN_ARGS=$(bluegreen_green_run_args cecelia-node-brain "$GREEN_ENV_FILE"); then
+        if ! bluegreen_green_run_args cecelia-node-brain "$GREEN_ENV_FILE"; then
             rm -f "$GREEN_ENV_FILE"
             echo "[FAIL] 读取旧 Brain 容器 env/卷失败，终止部署"
             if [[ -n "$BRAIN_DEPLOY_DRAIN_ID" ]]; then
@@ -359,7 +359,6 @@ if [[ "$DEPLOY_MODE" == "docker" ]]; then
             fi
             exit 1
         fi
-        export GREEN_RUN_ARGS
         # sidecar 需要知道部署根和 region（bluegreen.sh 通过 env 读取）
         export DEPLOY_ROOT_DIR="$ROOT_DIR"
         # 守卫块内必须直接 exit 1（tests/packages/brain/bluegreen-deploy-contract.test.js 结构化匹配 if ! …bluegreen_swap; then … exit 1 … fi）
