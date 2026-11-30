@@ -40,7 +40,9 @@ case "$1 $2" in
     fmt=""
     for a in "$@"; do case "$a" in --format=*) fmt="${a#--format=}";; esac; done
     for ((i=1;i<=$#;i++)); do [[ "${!i}" == "--format" ]] && { j=$((i+1)); fmt="${!j}"; }; done
-    if [[ "$fmt" == *"Config.Env"* ]]; then
+    if [[ "$fmt" == *"json .Config.Env"* ]]; then
+      node -e 'const fs=require("node:fs"); const pem=fs.readFileSync(process.env.POTETO_TEST_PUBLIC_KEY_FILE,"utf8"); process.stdout.write(JSON.stringify(["PLAIN=1","QIUMI_MODEL_MAP=chat:haiku default:sonnet",`POTETO_INDEPENDENT_E2E_PUBLIC_KEY=${pem}`,"DB_PASSWORD=p"]))'
+    elif [[ "$fmt" == *"Config.Env"* ]]; then
       if [[ "$fmt" == *"-e "* ]]; then
         printf -- '-e PLAIN=1 -e QIUMI_MODEL_MAP=chat:haiku default:sonnet -e DB_PASSWORD=p ';
       else
@@ -88,7 +90,10 @@ if ! declare -F bluegreen_green_run_args >/dev/null; then
   FAIL=1
 else
   ENV_FILE="$TMP/green.env"
-  ARGS=$(bluegreen_green_run_args blue-test "$ENV_FILE")
+  if ! bluegreen_green_run_args blue-test "$ENV_FILE"; then
+    echo "FAIL: bluegreen_green_run_args 读取 blue env 失败"; FAIL=1
+  fi
+  ARGS="${GREEN_RUN_ARGS:-}"
   if [[ "$ARGS" != *"--env-file ${ENV_FILE}"* ]]; then
     echo "FAIL: run args 未含 --env-file：$ARGS"; FAIL=1
   fi

@@ -130,14 +130,63 @@ bluegreen_wait_for_stable_http() {
 }
 
 # bluegreen_green_run_args <blue> <env_file>：把 blue 的 env 写成 env-file、卷拼成 -v，
-# 输出可直接放进 GREEN_RUN_ARGS 的参数串。blue 的 env 值可能含空格（QIUMI_MODEL_MAP 等），
+# 并在当前 shell 设置 GREEN_RUN_ARGS。blue 的 env 值可能含空格（QIUMI_MODEL_MAP 等），
 # 拼成 `-e K=V` 字符串再不加引号展开会把 docker run 参数打散（2026-09-23 Gate3 全红根因），
-# 所以值只经 env-file 传递；`-e CECELIA_INTERNAL_TOKEN` 从当前进程透传刚校验的 token。
+# 所以值只经 env-file 传递。Docker env-file 不能承载多行 PEM：该值从
+# inspect JSON 单独解析到当前 shell，env-file 只写变量名，避免值进入 argv/日志。
+# 调用者不得用命令替换，否则 export 会困在子 shell 中。
 bluegreen_green_run_args() {
   local blue="$1" env_file="$2" vols=""
-  docker inspect "$blue" --format '{{range .Config.Env}}{{println .}}{{end}}' > "$env_file" || return 1
+  local inspect_file="${2}.inspect.json" key_file="${2}.poteto-public-key"
+
+  unset POTETO_INDEPENDENT_E2E_PUBLIC_KEY
+  rm -f "$key_file"
+  : > "$inspect_file" && : > "$env_file" || return 1
+  chmod 600 "$inspect_file" "$env_file" || { rm -f "$inspect_file"; return 1; }
+  if ! docker inspect "$blue" --format '{{json .Config.Env}}' > "$inspect_file"; then
+    rm -f "$inspect_file"
+    return 1
+  fi
+  if ! node - "$inspect_file" "$env_file" "$key_file" <<'NODE'
+const fs = require('node:fs');
+const [input, envFile, keyFile] = process.argv.slice(2);
+const env = JSON.parse(fs.readFileSync(input, 'utf8'));
+if (!Array.isArray(env)) throw new Error('blue Config.Env is not an array');
+
+const keyName = 'POTETO_INDEPENDENT_E2E_PUBLIC_KEY';
+let publicKey;
+const output = [];
+for (const entry of env) {
+  if (typeof entry !== 'string') throw new Error('blue Config.Env contains a non-string value');
+  const separator = entry.indexOf('=');
+  const name = separator === -1 ? entry : entry.slice(0, separator);
+  const value = separator === -1 ? '' : entry.slice(separator + 1);
+  if (name === keyName) {
+    if (publicKey !== undefined || value.length === 0) throw new Error('invalid Poteto public key env');
+    publicKey = value;
+    output.push(keyName);
+  } else {
+    if (entry.includes('\n') || entry.includes('\r')) throw new Error(`multiline env is unsupported: ${name}`);
+    output.push(entry);
+  }
+}
+fs.writeFileSync(envFile, `${output.join('\n')}\n`, { mode: 0o600 });
+if (publicKey !== undefined) fs.writeFileSync(keyFile, publicKey, { mode: 0o600 });
+NODE
+  then
+    rm -f "$inspect_file" "$key_file"
+    return 1
+  fi
+  rm -f "$inspect_file"
+  if [[ -f "$key_file" ]]; then
+    IFS= read -r -d '' POTETO_INDEPENDENT_E2E_PUBLIC_KEY < "$key_file" || \
+      [[ -n "${POTETO_INDEPENDENT_E2E_PUBLIC_KEY:-}" ]] || { rm -f "$key_file"; return 1; }
+    export POTETO_INDEPENDENT_E2E_PUBLIC_KEY
+    rm -f "$key_file"
+  fi
   vols=$(docker inspect "$blue" --format '{{range .Mounts}}-v {{.Source}}:{{.Destination}}{{if not .RW}}:ro{{end}} {{end}}' 2>/dev/null || echo "")
-  echo "--env-file ${env_file} ${vols} -e CECELIA_INTERNAL_TOKEN"
+  GREEN_RUN_ARGS="--env-file ${env_file} ${vols} -e CECELIA_INTERNAL_TOKEN"
+  export GREEN_RUN_ARGS
 }
 
 # bluegreen_swap：green canary 验证后原子切。入参走 env：
