@@ -50,7 +50,7 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(create.some(value => value.startsWith('--mount'))).toBe(false);
     expect(create.some(value => /TOKEN|KEY|DOCKER_HOST/.test(value))).toBe(false);
     expect(command).toHaveBeenCalledWith('/usr/bin/git',
-      ['--git-dir', manifest.repository, 'archive', '--format=tar', request([]).revision], expect.any(Object));
+      ['-C', manifest.repository, 'archive', '--format=tar', request([]).revision], expect.any(Object));
   });
 
   it.each([
