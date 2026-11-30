@@ -3,7 +3,7 @@ vi.mock('../../lib/task-completion-pr.js',()=>({verifyTaskCompletionPr:async tas
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingCandidateReceipt, codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
 const mockQuery = vi.fn();
 const mockBlockTask = vi.fn().mockResolvedValue({ success: true });
@@ -101,7 +101,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     mockQuery
       .mockResolvedValueOnce({
         rows: [{
-          id: 'task-rr-3', status: 'in_progress', result: codingReceipt('task-rr-3'),
+          id: 'task-rr-3', status: 'in_progress', result: codingCandidateReceipt('task-rr-3'),
           task_type: 'dev', review_required_raw: 'true', review_status: 'approved',
           pr_url: null, pr_merged_at: null,
         }],
@@ -119,7 +119,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     mockQuery
       .mockResolvedValueOnce({
         rows: [{
-          id: 'task-rr-4', status: 'in_progress', result: codingReceipt('task-rr-4'),
+          id: 'task-rr-4', status: 'in_progress', result: codingCandidateReceipt('task-rr-4'),
           task_type: 'dev', review_required_raw: 'false', review_status: 'pending',
           pr_url: null, pr_merged_at: null,
         }],
@@ -176,7 +176,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     mockQuery
       .mockResolvedValueOnce({
         rows: [{
-          id: 'task-pr-2', status: 'in_progress', result: codingReceipt('task-pr-2'),
+          id: 'task-pr-2', status: 'in_progress', result: codingCandidateReceipt('task-pr-2'),
           task_type: 'dev', review_required_raw: null, review_status: null,
           pr_url: 'https://github.com/org/repo/pull/43', pr_merged_at: '2026-07-18T10:00:00Z',
         }],
@@ -195,7 +195,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     mockQuery
       .mockResolvedValueOnce({
         rows: [{
-          id: 'task-pr-2', status: 'in_progress', result: codingReceipt('task-pr-2'),
+          id: 'task-pr-2', status: 'in_progress', result: codingCandidateReceipt('task-pr-2'),
           task_type: 'dev', review_required_raw: null, review_status: null,
           pr_url: 'https://github.com/org/repo/pull/43', pr_merged_at: '2026-07-18T10:00:00Z',
         }],
@@ -213,7 +213,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     mockQuery
       .mockResolvedValueOnce({
         rows: [{
-          id: 'task-pr-3', status: 'in_progress', result: codingReceipt('task-pr-3'),
+          id: 'task-pr-3', status: 'in_progress', result: codingCandidateReceipt('task-pr-3'),
           task_type: 'dev', review_required_raw: null, review_status: null,
           pr_url: null, pr_merged_at: null,
         }],
@@ -229,22 +229,19 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
 
   // ── 回归哨兵: 普通 dev 任务的 Poteto 证据齐全时可完成 ──────────
 
-  it('回归哨兵: 普通 dev 任务有 Poteto 回执且无 PR → 200 completed', async () => {
-    mockQuery
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'task-dev-1', status: 'in_progress', result: codingReceipt('task-dev-1'),
-          task_type: 'dev', review_required_raw: null, review_status: null,
-          pr_url: null, pr_merged_at: null,
-        }],
-      })
-      .mockResolvedValueOnce({ rows: [{ status: 'completed', updated_at: 'x' }] });
+  it('回归哨兵: 普通 dev 任务不能用无候选回执冒充完成', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{
+      id: 'task-dev-1', status: 'in_progress', result: codingReceipt('task-dev-1'),
+      task_type: 'dev', review_required_raw: null, review_status: null,
+      pr_url: null, pr_merged_at: null,
+    }] });
 
     const res = await request(app)
       .patch('/api/brain/tasks/task-dev-1')
       .send({ status: 'completed' });
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
   });
 
   it.each(['dev', 'codex_dev'])('HTTP 拒绝缺少已保存 PLAY 的 %s', async taskType => {
@@ -312,7 +309,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     result.coding_pathway_verification.playbook = 'investigation';
     mockQuery
       .mockResolvedValueOnce({ rows: [{
-        id, status: 'in_progress', task_type: 'dev', payload: {
+        id, status: 'in_progress', task_type: 'dev', routing_receipt_work_kind: 'coding_review', payload: {
           work_kind: 'coding_review', routing_receipt_id: 'trusted-readonly-route',
         }, result: { coding_pathway_selection: result.coding_pathway_selection },
       }] })

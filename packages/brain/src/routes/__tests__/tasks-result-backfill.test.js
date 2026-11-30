@@ -66,7 +66,8 @@ describe('PATCH /api/brain/tasks/:task_id — result 补写 [BEHAVIOR]', () => {
 
   it('in_progress→completed 带 result → 200 且 status 与 result 同时进 UPDATE', async () => {
     mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 't3', status: 'in_progress', task_type: 'dev', result: codingReceipt('t3'),
+      .mockResolvedValueOnce({ rows: [{ id: 't3', status: 'in_progress', task_type: 'dev', routing_receipt_work_kind: 'coding_review',
+        payload: { work_kind: 'coding_review', routing_receipt_id: 'trusted-readonly-route' }, result: codingReceipt('t3'),
         pr_url: 'https://github.com/owned/repo/pull/2', pr_merged_at: '2026-11-14T00:00:00Z' }] })
       .mockResolvedValueOnce({ rows: [{ status: 'completed', updated_at: 'x' }] });
 

@@ -6,10 +6,26 @@ export function codingReceipt(taskId) {
       source_revision, playbook, intent: '修复回归', actor: 'headed:developer', acceptance: ['原用例通过'],
     },
     coding_pathway_verification: {
-      source_revision, playbook, task_id: taskId, verdict: 'pass',
+      source_revision, playbook, task_id: taskId, actor: 'headed:developer', verdict: 'pass',
       evidence: [{ criterion: '原用例通过', ref: 'https://github.com/org/repo/actions/runs/5', sha256: 'b'.repeat(64) }],
     },
   };
+}
+
+export function codingCandidateReceipt(taskId) {
+  const result = codingReceipt(taskId);
+  const actor = result.coding_pathway_selection.actor;
+  const pr_url = 'https://github.com/org/repo/pull/1';
+  const head_sha = 'c'.repeat(40);
+  const artifact = { path: '/artifacts/result.json', sha256: 'b'.repeat(64) };
+  result.ship_candidate = {
+    task_id: taskId, stage: 'candidate', actor, pr_url, head_sha, evidence: [artifact],
+  };
+  Object.assign(result.coding_pathway_verification, {
+    actor, pr_url, head_sha,
+    evidence: [{ criterion: result.coding_pathway_selection.acceptance[0], ref: artifact.path, sha256: artifact.sha256 }],
+  });
+  return result;
 }
 
 export function codingStageReceipt(taskId) {

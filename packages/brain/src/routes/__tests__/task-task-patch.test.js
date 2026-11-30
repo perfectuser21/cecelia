@@ -95,7 +95,7 @@ describe('dev字段更新入口的完成门', () => {
     [{ coding_pathway_selection: selection,
        coding_pathway_verification: { ...verification, task_id: 'another-task' } },
     'CODING_PATHWAY_VERIFICATION_REQUIRED'],
-    [{ coding_pathway_selection: selection, coding_pathway_verification: verification }, null]
+    [{ coding_pathway_selection: selection, coding_pathway_verification: verification }, 'CODING_PATHWAY_VERIFICATION_REQUIRED']
   ])('只接受已保存且绑定原单的验收凭证，预期 %j %s', async (result, expectedCode) => {
     const pool = { query: vi.fn().mockResolvedValue({
       rows: [{ id: 'coding-task', status: 'in_progress', task_type: 'dev', result }]
