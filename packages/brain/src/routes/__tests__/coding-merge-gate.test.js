@@ -67,6 +67,20 @@ describe('合并前原单校验入口', () => {
     });
   });
 
+  it('同候选保存完整凭证后，合并校验使用已更新的验收结果', async () => {
+    const row = stagedCandidate();
+    const result = row.result;
+    const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+    proof.verdict = 'pass';
+    proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
+    result.coding_pathway_verification = proof;
+    pool.query.mockResolvedValue({ rows: [row] });
+    const response = await request(app).get(path).query(match).set('Authorization', `Bearer ${token}`).expect(200);
+    expect(response.body).toEqual({
+      verdict: 'pass', task_id: id, repo, pr: number, head, playbook: 'bug-fix', source_revision: poteto,
+    });
+  });
+
   it.each([
     ['空凭证', proof => { proof.evidence = []; proof.pending_criteria.unshift('原用例通过'); }],
     ['未知验收项', proof => { proof.evidence[0].criterion = '伪造验收项'; }],
