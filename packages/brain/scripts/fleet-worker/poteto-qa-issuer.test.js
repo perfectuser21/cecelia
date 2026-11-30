@@ -166,7 +166,7 @@ describe('受保护 Poteto QA 签发', () => {
       fs.mkdirSync(authHome, { mode: 0o700 });
       fs.mkdirSync(scratchRoot, { mode: 0o700 });
       fs.writeFileSync(path.join(authHome, 'auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-only"}', { mode: 0o600 });
-      fs.writeFileSync(codexBin, `#!${process.execPath}
+      fs.writeFileSync(codexBin, `#!/usr/bin/env node
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 assert.equal(process.env.POTETO_ISSUER_TEST_SECRET, undefined);

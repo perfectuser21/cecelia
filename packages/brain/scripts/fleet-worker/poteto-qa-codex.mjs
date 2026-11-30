@@ -63,7 +63,8 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
       const cwd = path.join(sessionRoot, 'work'), home = path.join(sessionRoot, 'home');
       fs.mkdirSync(cwd, { mode: 0o700 });
       fs.mkdirSync(home, { mode: 0o700 });
-      const env = { HOME: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', TMPDIR: home };
+      const nodeBin = path.dirname(fs.realpathSync(process.execPath));
+      const env = { HOME: home, PATH: `${nodeBin}:/usr/bin:/bin`, LANG: 'C.UTF-8', TMPDIR: home };
       const session = prepareCodexSession({ cwd,
         env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
         args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
