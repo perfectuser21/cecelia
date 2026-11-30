@@ -473,6 +473,7 @@ worker_host = plist.get('EnvironmentVariables', {}).get('CECELIA_FLEET_WORKER_HO
 docker_host = plist.get('EnvironmentVariables', {}).get('DOCKER_HOST')
 callback_url = plist.get('EnvironmentVariables', {}).get('CECELIA_CALLBACK_URL')
 orbstack_home = plist.get('EnvironmentVariables', {}).get('CECELIA_ORBSTACK_HOME')
+poteto_qa_profile = plist.get('EnvironmentVariables', {}).get('CECELIA_POTETO_QA_LAUNCHER_PROFILE')
 service_home = plist.get('EnvironmentVariables', {}).get('HOME')
 print(
     ('true' if run_at_load is True else repr(run_at_load))
@@ -491,11 +492,13 @@ print(
     + '|'
     + str(orbstack_home)
     + '|'
+    + str(poteto_qa_profile)
+    + '|'
     + str(service_home)
 )
 PY
 )" || fail "rendered file is not a valid plist"
-[[ "$plist_contract" == 'true|true|_cecelia|/usr/local/libexec/cecelia/toolchain/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin|100.86.57.69|unix:///var/run/docker.sock|http://100.71.151.105:5221/api/brain/health|/Users/orbstack-owner|None' ]] \
+[[ "$plist_contract" == 'true|true|_cecelia|/usr/local/libexec/cecelia/toolchain/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin|100.86.57.69|unix:///var/run/docker.sock|http://100.71.151.105:5221/api/brain/health|/Users/orbstack-owner|/usr/local/etc/cecelia/poteto-qa-launcher.json|None' ]] \
   || fail "plist contract drifted: $plist_contract"
 validated_plist="$test_root/validated-fleet-worker.plist"
 cp "$plist" "$validated_plist"
@@ -875,7 +878,7 @@ node - "$runtime_dir/attempt-resource-policy.cjs" <<'NODE'
 const assert = require('node:assert/strict');
 assert.equal(require(process.argv[2]).resolveAttemptResourcePlan({workerId:'us-mac-m4',role:'generator'}).runner.memoryBytes, 4*1024**3);
 NODE
-auxiliary_files=(workflow-only-runtime.cjs gpu-observation.cjs drain-owner.cjs runtime-config.cjs baseline-probe.cjs app-server-profile.cjs app-server-docker.cjs app-server-attach.cjs app-server-stream.cjs app-server-runner.cjs app-server-rpc.cjs app-server-stream-hub.cjs app-server-contract.json app-server-shim.cjs linux-cgroup.cjs linux-resource-probe.cjs coding-http.cjs coding-runner.cjs coding-poteto.cjs)
+auxiliary_files=(workflow-only-runtime.cjs gpu-observation.cjs drain-owner.cjs runtime-config.cjs baseline-probe.cjs app-server-profile.cjs app-server-docker.cjs app-server-attach.cjs app-server-stream.cjs app-server-runner.cjs app-server-rpc.cjs app-server-stream-hub.cjs app-server-contract.json app-server-shim.cjs linux-cgroup.cjs linux-resource-probe.cjs coding-http.cjs coding-runner.cjs coding-poteto.cjs poteto-qa-launch.mjs poteto-qa-ledger.mjs poteto-qa-issuer.mjs poteto-qa-codex.mjs)
 for module in "${auxiliary_files[@]}"; do
   cmp -s "$SCRIPT_DIR/$module" "$runtime_dir/$module" \
     || fail "--apply did not install exact $module bytes"
