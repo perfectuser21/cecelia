@@ -141,6 +141,13 @@ function validStageVerification(task) {
     && proof.evidence.every(item => validEvidence(item) && posix.isAbsolute(item.ref) && matchesArtifact(item, candidate));
 }
 
+function preservesStageEvidence(previous, next) {
+  const identity = ['task_id', 'actor', 'playbook', 'source_revision', 'pr_url'];
+  if (!identity.every(key => previous[key] === next[key]) || !Array.isArray(previous.evidence)) return false;
+  const evidence = new Map(next.evidence.map(item => [item.criterion, item]));
+  return previous.evidence.every(item => isDeepStrictEqual(item, evidence.get(item?.criterion)));
+}
+
 export function codingPathwayCandidateVerification(task) {
   const stage = task.result?.[stageKey];
   if (validStageVerification(task) && stage.evidence.length > 0) return stage;
@@ -197,7 +204,8 @@ export function codingPathwayMutationError(task, patch, status) {
   if (touchesStage || (touchesCandidate && previousStage != null)) {
     const changedStage = !isDeepStrictEqual(previousStage, stage);
     if (!selection || !validStageVerification(updatedTask)
-      || (changedStage && (task.status !== 'in_progress' || previousStage?.head_sha === stage.head_sha))) {
+      || (changedStage && task.status !== 'in_progress')
+      || (changedStage && previousStage?.head_sha === stage.head_sha && !preservesStageEvidence(previousStage, stage))) {
       return { code: 'CODING_PATHWAY_STAGE_VERIFICATION_INVALID', error: '候选阶段验收须绑定已冻结的 DoD、当前交付候选与其证据' };
     }
   }
