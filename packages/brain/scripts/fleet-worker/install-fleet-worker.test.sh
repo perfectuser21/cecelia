@@ -878,7 +878,7 @@ node - "$runtime_dir/attempt-resource-policy.cjs" <<'NODE'
 const assert = require('node:assert/strict');
 assert.equal(require(process.argv[2]).resolveAttemptResourcePlan({workerId:'us-mac-m4',role:'generator'}).runner.memoryBytes, 4*1024**3);
 NODE
-auxiliary_files=(workflow-only-runtime.cjs gpu-observation.cjs drain-owner.cjs runtime-config.cjs baseline-probe.cjs app-server-profile.cjs app-server-docker.cjs app-server-attach.cjs app-server-stream.cjs app-server-runner.cjs app-server-rpc.cjs app-server-stream-hub.cjs app-server-contract.json app-server-shim.cjs linux-cgroup.cjs linux-resource-probe.cjs coding-http.cjs coding-runner.cjs coding-poteto.cjs poteto-qa-launch.mjs poteto-qa-ledger.mjs poteto-qa-issuer.mjs poteto-qa-codex.mjs)
+auxiliary_files=(workflow-only-runtime.cjs gpu-observation.cjs drain-owner.cjs runtime-config.cjs baseline-probe.cjs app-server-profile.cjs app-server-docker.cjs app-server-attach.cjs app-server-stream.cjs app-server-runner.cjs app-server-rpc.cjs app-server-stream-hub.cjs app-server-contract.json app-server-shim.cjs linux-cgroup.cjs linux-resource-probe.cjs coding-http.cjs coding-runner.cjs coding-poteto.cjs)
 for module in "${auxiliary_files[@]}"; do
   cmp -s "$SCRIPT_DIR/$module" "$runtime_dir/$module" \
     || fail "--apply did not install exact $module bytes"
@@ -886,6 +886,26 @@ for module in "${auxiliary_files[@]}"; do
   [[ "$module" != coding-poteto.cjs ]] || mode=755
   [[ "$(mode_of "$runtime_dir/$module")" == "$mode" ]] || fail "$module mode is not $mode"
 done
+for incomplete_qa_module in poteto-qa-launch.mjs poteto-qa-ledger.mjs poteto-qa-issuer.mjs poteto-qa-codex.mjs; do
+  [[ ! -e "$runtime_dir/$incomplete_qa_module" ]] \
+    || fail "--apply installed incomplete flat QA module $incomplete_qa_module"
+done
+qa_release="$test_root/usr/local/libexec/cecelia/poteto-qa-releases/test-release"
+qa_profile="$test_root/usr/local/etc/cecelia/poteto-qa-launcher.json"
+mkdir -p "$qa_release" "$(dirname "$qa_profile")"
+qa_launcher="$qa_release/run-poteto-qa"
+printf '%s\n' '#!/usr/bin/env bash' '[[ -f "$1" ]]' > "$qa_launcher"
+chmod 0755 "$qa_launcher"
+qa_sha="$(shasum -a 256 "$qa_launcher" | awk '{print $1}')"
+printf '{"launcher":"%s","sha256":"%s"}\n' "$qa_launcher" "$qa_sha" > "$qa_profile"
+chmod 0600 "$qa_profile"
+node - "$runtime_dir/coding-runner.cjs" "$qa_profile" <<'NODE'
+const assert = require('node:assert/strict');
+const { loadCodingLauncher, verifiedLauncher } = require(process.argv[2]);
+const launcher = loadCodingLauncher(process.argv[3]);
+assert.equal(launcher.launcherUid, 0);
+verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
+NODE
 node - "$runtime_dir/app-server-runner.cjs" <<'NODE'
 const assert = require('node:assert/strict');
 assert.equal(typeof require(process.argv[2]).createAppServerRunner, 'function');
