@@ -1,0 +1,68 @@
+import { execFile } from 'node:child_process';
+import { createPrivateKey } from 'node:crypto';
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import launcherPolicy from './coding-runner.cjs';
+import { createPotetoQaLedger, runManagedPotetoQa } from './poteto-qa-ledger.mjs';
+
+function protectedFile(file, limit = 65536) {
+  launcherPolicy.requireProtectedParents(file);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || ![0, process.getuid()].includes(stat.uid) || stat.mode & 0o077 || stat.size > limit) {
+      throw new Error('poteto_qa_profile_unprotected');
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
+
+function isolatedProbe(profile) {
+  const launcher = launcherPolicy.loadCodingLauncher(profile);
+  if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
+  return async request => {
+    launcherPolicy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
+    return new Promise((resolve, reject) => {
+      const child = execFile(launcher.launcher, [], {
+        env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
+        timeout: 90000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
+      }, (error, stdout) => {
+        try {
+          if (error) throw new Error('poteto_qa_probe_failed');
+          const report = JSON.parse(stdout);
+          report.observations = report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') }));
+          resolve(report);
+        } catch { reject(new Error('poteto_qa_probe_unconfirmed')); }
+      });
+      child.stdin.once('error', () => reject(new Error('poteto_qa_probe_input_failed')));
+      child.stdin.end(JSON.stringify(request));
+    });
+  };
+}
+
+export async function launchPotetoQa(pin, profileFile) {
+  const profile = JSON.parse(protectedFile(profileFile));
+  const ledger = { brainUrl: profile.brain_url, brainToken: protectedFile(profile.brain_token_file).trim(),
+    githubToken: protectedFile(profile.github_token_file).trim() };
+  const task = await createPotetoQaLedger(ledger).readTask(pin.task_id);
+  const { acceptance, intent } = task.result.coding_pathway_selection;
+  const afterMerge = (profile.after_merge ?? []).filter(criterion => acceptance.includes(criterion));
+  const stdin = JSON.stringify({ intent, acceptance, after_merge: afterMerge });
+  const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
+  await runManagedPotetoQa({ pin, stdin, afterMerge }, { ledger, signingKey,
+    codex: { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
+      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: isolatedProbe(profile.probe_profile) } });
+  return { status: 'recorded', ...pin };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const input = fs.readFileSync(process.argv[3], 'utf8');
+    if (input.length > 4096) throw new Error('poteto_qa_pin_oversized');
+    const result = await launchPotetoQa(JSON.parse(input), process.argv[2]);
+    process.stdout.write(JSON.stringify(result));
+  } catch {
+    process.stderr.write('poteto_qa_not_verified\n');
+    process.exitCode = 1;
+  }
+}

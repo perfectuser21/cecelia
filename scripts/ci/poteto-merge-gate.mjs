@@ -1,11 +1,14 @@
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const CONTEXT = 'poteto/candidate';
+const INDEPENDENT_CONTEXT = 'poteto/independent-e2e-v1';
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export async function checkPotetoMergeCandidate({
-  repo, number, githubToken, brainToken, fetchFn = globalThis.fetch,
+  repo, number, githubToken, brainToken, fetchFn = globalThis.fetch, independent = false, launchQa = false,
+  wait = delay,
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? '')
     || !/^[1-9][0-9]{0,8}$/.test(String(number ?? '')) || !githubToken || !brainToken) {
@@ -30,34 +33,75 @@ export async function checkPotetoMergeCandidate({
   }
   const pr = await github(url);
   if (pr?.number !== prNumber || pr.state !== 'open' || pr.base?.ref !== 'main'
-    || pr.base?.repo?.full_name !== repo || pr.head?.repo?.full_name !== repo || !SHA.test(pr.head?.sha ?? '')) {
+    || pr.base?.repo?.full_name !== repo || pr.head?.repo?.full_name !== repo || !SHA.test(pr.head?.sha ?? '')
+    || (independent && !SHA.test(pr.base.sha ?? ''))) {
     throw Error('POTETO_MERGE_PR_INVALID');
   }
   const head = pr.head.sha;
+  const base = pr.base.sha;
+  const context = independent ? INDEPENDENT_CONTEXT : CONTEXT;
   const statusUrl = `https://api.github.com/repos/${repo}/statuses/${head}`;
-  const status = (state, description) => github(statusUrl, { context: CONTEXT, state, description });
+  const status = (state, description) => github(statusUrl, { context, state, description });
   await status('pending', '核验原任务与当前候选提交');
   const brain = new URL('http://100.79.41.61:5221/api/brain/internal/coding-merge/candidate');
-  brain.search = new URLSearchParams({ repo, pr: String(prNumber), head }).toString();
+  if (independent) brain.pathname += '/independent';
+  brain.search = new URLSearchParams({ repo, pr: String(prNumber), head, ...(independent ? { base } : {}) }).toString();
+  const requestBrain = (path = '', method = 'GET') => {
+    const endpoint = new URL(brain);
+    endpoint.pathname += path;
+    return fetchFn(endpoint.href, {
+      method, redirect: 'error', signal: AbortSignal.timeout(18000), headers: { 'X-Internal-Token': brainToken },
+    });
+  };
   let verdict;
   try {
-    const response = await fetchFn(brain.href, {
-      redirect: 'error', signal: AbortSignal.timeout(12000), headers: { 'X-Internal-Token': brainToken },
-    });
+    let response = await requestBrain();
+    let expectedQaRun;
+    if (response.status === 409 && independent && launchQa) {
+      await response.body?.cancel();
+      const start = await requestBrain('/start', 'POST');
+      if (start.status !== 202) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+      const started = await start.json();
+      if (!UUID.test(started.run_id ?? '') || !['accepted', 'already_accepted'].includes(started.status)) {
+        throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+      }
+      expectedQaRun = started.run_id;
+      let exited = false;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await wait(15000);
+        const read = await requestBrain('/inspect');
+        if (!read.ok) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+        const observed = await read.json();
+        if (observed.run_id !== started.run_id || !['reserved', 'submitted', 'running', 'exited'].includes(observed.status)) {
+          throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+        }
+        if (observed.status === 'exited') {
+          if (observed.exit_code !== 0) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+          response = await requestBrain();
+          exited = true;
+          break;
+        }
+      }
+      if (!exited) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+    }
     if (response.status === 409) {
       await response.body?.cancel();
       verdict = 'blocked';
     } else if (response.ok) {
       const proof = await response.json();
+      const qa = proof?.independent;
       verdict = proof?.verdict === 'pass' && proof.repo === repo && proof.pr === prNumber && proof.head === head
         && UUID.test(proof.task_id ?? '') && SHA.test(proof.source_revision ?? '')
+        && (!independent || (qa?.base === base && qa.head === head && UUID.test(qa.qa_run_id ?? '')
+          && (!expectedQaRun || qa.qa_run_id === expectedQaRun)
+          && ['PASS', 'PASS+NOTES'].includes(qa.verdict)))
         && /^[a-z][a-z0-9-]{0,63}$/.test(proof.playbook ?? '') ? 'pass' : 'unverified';
     }
     if (verdict === 'pass') {
       const confirmed = await github(url);
       if (confirmed?.head?.sha !== head || confirmed.state !== 'open' || confirmed.number !== prNumber
         || confirmed.base?.ref !== 'main' || confirmed.base.repo?.full_name !== repo
-        || confirmed.head.repo?.full_name !== repo) verdict = 'superseded';
+        || confirmed.head.repo?.full_name !== repo || (independent && confirmed.base.sha !== base)) verdict = 'superseded';
     }
   } catch {
     verdict = 'unverified';
@@ -68,7 +112,7 @@ export async function checkPotetoMergeCandidate({
     throw Error('POTETO_MERGE_CANDIDATE_UNVERIFIED');
   }
   await status('success', '已核对原单、Poteto 方法、验收证据与当前提交');
-  return { repo, pr: prNumber, head, context: CONTEXT };
+  return { repo, pr: prNumber, head, ...(independent ? { base } : {}), context };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -78,6 +122,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       number: process.env.POTETO_PR_NUMBER,
       githubToken: process.env.GH_TOKEN,
       brainToken: process.env.CECELIA_INTERNAL_TOKEN,
+      independent: process.env.POTETO_INDEPENDENT_SHADOW === '1',
+      launchQa: process.env.POTETO_INDEPENDENT_SHADOW === '1',
     });
     console.log(JSON.stringify(checked));
   } catch (error) {

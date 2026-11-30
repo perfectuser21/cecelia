@@ -1,0 +1,53 @@
+import { createPublicKey, verify } from 'node:crypto';
+
+const digest = /^[a-f0-9]{64}$/;
+const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const encoding = /^[A-Za-z0-9_-]+$/;
+const text = value => typeof value === 'string' && value.trim().length > 0;
+const hash = value => typeof value === 'string' && digest.test(value);
+const run = value => typeof value === 'string' && runId.test(value);
+const output = value => text(value?.observation) && hash(value.sha256);
+const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
+  && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
+
+export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
+  const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;
+  if (!publicKey || identity.base === identity.head
+    || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
+    || typeof envelope.signature !== 'string' || envelope.signature.length !== 86 || !encoding.test(envelope.signature)) return null;
+
+  let proof;
+  try {
+    const key = publicKey.type === 'public' ? publicKey : createPublicKey(publicKey);
+    const body = Buffer.from(envelope.body, 'base64url');
+    if (key.asymmetricKeyType !== 'ed25519' || !verify(null, body, key, Buffer.from(envelope.signature, 'base64url'))) return null;
+    proof = JSON.parse(body.toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  const developmentRun = task.payload?.current_run_id ?? null;
+  const developmentActor = task.result.ship_candidate.actor;
+  if (proof?.schema_version !== 'poteto-independent-e2e/v1' || proof.task_id !== task.id
+    || proof.repo !== identity.repo || proof.pr !== identity.pr || proof.base !== identity.base || proof.head !== identity.head
+    || proof.development_run_id !== developmentRun || (developmentRun !== null && !run(developmentRun))
+    || (developmentRun === null && task.payload?.mode === 'headless') || proof.development_actor !== developmentActor
+    || !run(proof.qa_run_id) || proof.qa_run_id === proof.development_run_id
+    || !text(proof.qa_actor) || proof.qa_actor.trim() !== proof.qa_actor || proof.qa_actor === developmentActor.trim()
+    || proof.playbook !== selection.playbook || proof.source_revision !== selection.source_revision
+    || !['PASS', 'PASS+NOTES'].includes(proof.verdict) || (proof.verdict === 'PASS+NOTES' && !text(proof.notes))
+    || !nativeRun(proof.codex?.base) || !nativeRun(proof.codex?.head)
+    || proof.codex.base.thread_id === proof.codex.head.thread_id || proof.codex.head.verdict !== proof.verdict
+    || !Array.isArray(proof.evidence) || proof.evidence.length !== selection.acceptance.length) return null;
+
+  const pending = [];
+  for (const [index, item] of proof.evidence.entries()) {
+    if (item?.criterion !== selection.acceptance[index]) return null;
+    if (item.pending === 'after_merge' && stagePending.includes(item.criterion)) pending.push(item.criterion);
+    else if (item.pending !== undefined || !hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
+  }
+  if (pending.length === proof.evidence.length) return null;
+
+  return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
+    base: proof.base, head: proof.head, pending_criteria: pending };
+}

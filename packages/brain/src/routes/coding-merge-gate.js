@@ -3,6 +3,8 @@ import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { codingPathwayCandidateVerification } from '../lib/coding-pathway-completion.js';
+import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
+import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -32,12 +34,16 @@ function verifyCandidate(task, identity) {
   };
 }
 
-export function createCodingMergeGateRouter({ pool }) {
+export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
+  dispatchQa = dispatchCodingQa }) {
   const router = Router();
-  router.get('/candidate', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), internalAuthOrLoopback, async (req, res) => {
+  const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query);
-    if (!identity) return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    const { base } = req.query;
+    if (!identity || (independent && (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)))) {
+      return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    }
     try {
       const { rows } = await pool.query(
         `SELECT id, status, claimed_by, task_type, payload, result
@@ -54,10 +60,43 @@ export function createCodingMergeGateRouter({ pool }) {
       });
       const receipt = verifyCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+      if (action) {
+        const worker = await dispatchQa({ pool, task: rows[0], candidate: { ...identity, base }, action });
+        return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
+          status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });
+      }
+      if (independent) {
+        const task = rows[0];
+        const writing = req.method === 'POST';
+        const independent_e2e = req.body?.independent_e2e;
+        const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
+        const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
+        if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        if (writing) {
+          const { rows: updated } = await pool.query(
+            `UPDATE tasks SET result = jsonb_set(result, '{independent_e2e}', $4::jsonb), updated_at = NOW()
+             WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
+               AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
+             RETURNING result->'independent_e2e' AS independent_e2e`,
+            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null],
+          );
+          const saved = updated[0]?.independent_e2e;
+          if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {
+            return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_WRITE_UNCONFIRMED' });
+          }
+        }
+        return res.json({ ...receipt, independent: proof });
+      }
       return res.json(receipt);
     } catch {
       return res.status(503).json({ verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
     }
-  });
+  };
+  const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
+  router.get('/candidate', limiter, internalAuthOrLoopback, candidate(false));
+  router.get('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
+  router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
+  router.post('/candidate/independent/start', limiter, internalAuthOrLoopback, candidate(true, 'start'));
+  router.get('/candidate/independent/inspect', limiter, internalAuthOrLoopback, candidate(true, 'inspect'));
   return router;
 }

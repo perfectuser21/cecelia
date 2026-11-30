@@ -13,7 +13,7 @@ async function withServer(options, exercise) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
-    await exercise((body, bearer = token) => fetch(`${base}/coding/runs/start`, {
+    await exercise((body, bearer = token, route = '/coding/runs/start') => fetch(`${base}${route}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
       body: JSON.stringify(body),
@@ -27,6 +27,32 @@ async function withServer(options, exercise) {
 const request = () => ({
   task_id: randomUUID(), run_id: randomUUID(), request_nonce: randomUUID(),
   machine_id: primary, repo: 'perfectuser21/cecelia', branch: 'cp-coding-fixture', account_id: 'team1',
+});
+
+describe('独立验收经受管主工作机入口', () => {
+  const pin = () => ({ task_id: randomUUID(), repo: 'perfectuser21/cecelia', pr: 7081,
+    base: 'a'.repeat(40), head: 'b'.repeat(40), machine_id: primary, run_id: randomUUID(), request_nonce: randomUUID() });
+  it('未认证、自填指令和非主工作机均不能请求 QA', async () => {
+    const potetoQaRunner = { start: vi.fn(async () => ({ status: 'accepted' })),
+      inspect: vi.fn(async () => ({ status: 'exited', exit_code: 0, signal: null })) };
+    const identity = pin();
+    await withServer({ potetoQaRunner }, async call => {
+      expect((await call(identity, null, '/coding/qa/start')).status).toBe(401);
+      expect((await call({ ...identity, command: 'developer supplied' }, token, '/coding/qa/start')).status).toBe(400);
+      expect(potetoQaRunner.start).not.toHaveBeenCalled();
+      const response = await call(identity, token, '/coding/qa/start');
+      expect(response.status).toBe(202);
+      const { receipt, signature } = await response.json();
+      expect(receipt).toEqual({ schema_version: 'fleet-coding-qa-start/v1', status: 'accepted', ...identity });
+      expect(signature).toBe(createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex'));
+      const inspect = await call(identity, token, '/coding/qa/inspect');
+      expect((await inspect.json()).receipt).toMatchObject({ run_id: identity.run_id, status: 'exited', exit_code: 0 });
+    });
+    for (const options of [{}, { potetoQaRunner, machineId: 'xian-mac-m4' }]) {
+      await withServer(options, async call => expect((await call(identity, token, '/coding/qa/start')).status).toBe(503));
+    }
+    expect(potetoQaRunner.start.mock.calls).toEqual([[identity]]);
+  });
 });
 
 describe('编码派单经现有 Fleet Worker 认证入口', () => {
