@@ -8,7 +8,7 @@
       "criterion": "蓝绿公钥经受保护 fixture 无损传入隔离 green",
       "argv": ["bash", "/poteto-qa-case"],
       "fixture": "/usr/local/libexec/cecelia/poteto-qa-fixtures/bluegreen-public-key.sh",
-      "fixture_sha256": "06f5fab70e738eea10a5e6cc4b321b7e09f170e6ad455526082a7eec89913548"
+      "fixture_sha256": "cb9711bc96897c4110367a9dbe5221f40ef4581d852a47c2577ad59c96267350"
     }
   ]
 }

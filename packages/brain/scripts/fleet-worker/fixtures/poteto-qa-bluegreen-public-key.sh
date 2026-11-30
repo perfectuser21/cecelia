@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT=${POTETO_QA_WORKSPACE:-/workspace}
 TMP=/tmp/poteto-bluegreen
-mkdir -p "$TMP/bin"
+mkdir -p "$TMP"
 node - "$TMP" <<'NODE'
 const { generateKeyPairSync, sign } = require('node:crypto');
 const { writeFileSync } = require('node:fs');
@@ -18,9 +18,7 @@ NODE
 PUBLIC_KEY=$(cat "$TMP/public.pem")
 export POTETO_FIXTURE_PUBLIC_KEY_FILE="$TMP/public.pem"
 
-cat > "$TMP/bin/docker" <<'DOCKER'
-#!/bin/bash
-set -euo pipefail
+docker() {
 [[ "$1" == inspect ]]
 format=''
 for ((index=1; index<=$#; index+=1)); do
@@ -37,19 +35,17 @@ elif [[ "$format" == *'Mounts'* ]]; then
 elif [[ "$format" == *'Networks'* ]]; then
   printf 'none \n'
 else
-  exit 64
+  return 64
 fi
-DOCKER
-chmod 0700 "$TMP/bin/docker"
-PATH="$TMP/bin:$PATH"
+}
 source "$ROOT/scripts/lib/bluegreen.sh"
 
 ENV_FILE="$TMP/green.env"
 bluegreen_green_run_args blue-fixture "$ENV_FILE"
 ARGS=${GREEN_RUN_ARGS:?}
 [[ "$ARGS" == *"--env-file $ENV_FILE"* ]]
-[[ $(grep -c '^POTETO_INDEPENDENT_E2E_PUBLIC_KEY=' "$ENV_FILE") -eq 1 ]]
-[[ $(sed -n 's/^POTETO_INDEPENDENT_E2E_PUBLIC_KEY=//p' "$ENV_FILE") == '' ]]
+grep -Fxq 'POTETO_INDEPENDENT_E2E_PUBLIC_KEY' "$ENV_FILE"
+! grep -q 'BEGIN PUBLIC KEY' "$ENV_FILE"
 [[ ${POTETO_INDEPENDENT_E2E_PUBLIC_KEY:?} == "$PUBLIC_KEY" ]]
 node - "$TMP" <<'NODE'
 const { verify } = require('node:crypto');

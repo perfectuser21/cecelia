@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const REQUEST_FIELDS = 'criteria,qa_actor,qa_run_id,repo,revision,stdin,stdin_sha256';
+const REQUEST_FIELDS = 'criteria,qa_run_id,repo,revision,stdin,stdin_sha256';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
@@ -20,6 +20,49 @@ async function systemCommand(bin, args, options = {}) {
       stdout: Buffer.from(stdout ?? ''), stderr: Buffer.from(stderr ?? '') }));
     child.stdin.on('error', () => {});
     child.stdin.end(input);
+  });
+}
+
+function collect(stream, limit, abort) {
+  const chunks = [];
+  let length = 0;
+  stream.on('data', chunk => {
+    length += chunk.length;
+    if (length > limit) abort();
+    else chunks.push(chunk);
+  });
+  return () => Buffer.concat(chunks);
+}
+
+async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArgs }) {
+  return new Promise(resolve => {
+    const source = spawn(sourceBin, sourceArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const target = spawn(targetBin, targetArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let sourceCode = null;
+    let targetCode = null;
+    let finished = false;
+    const abort = () => { source.kill('SIGKILL'); target.kill('SIGKILL'); };
+    const sourceStderr = collect(source.stderr, 1024 * 1024, abort);
+    const stdout = collect(target.stdout, 4 * 1024 * 1024, abort);
+    const stderr = collect(target.stderr, 4 * 1024 * 1024, abort);
+    const timer = setTimeout(abort, 90000);
+    target.stdin.on('error', () => { if (!source.stdout.readableEnded) source.kill('SIGKILL'); });
+    source.stdout.pipe(target.stdin);
+    const done = () => {
+      if (finished || sourceCode === null || targetCode === null) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({ sourceCode, code: targetCode, stdout: stdout(),
+        stderr: Buffer.concat([sourceStderr(), stderr()]) });
+    };
+    source.on('error', () => { sourceCode = -1; target.stdin.destroy(); done(); });
+    target.on('error', () => { targetCode = -1; source.kill('SIGKILL'); done(); });
+    source.on('close', code => { sourceCode = Number.isInteger(code) ? code : -1; done(); });
+    target.on('close', code => {
+      targetCode = Number.isInteger(code) ? code : -1;
+      if (!source.stdout.readableEnded) source.kill('SIGKILL');
+      done();
+    });
   });
 }
 
@@ -69,7 +112,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 function validateRequest(input, manifest) {
   if (!input || Object.keys(input).sort().join(',') !== REQUEST_FIELDS || input.repo !== manifest.repo
     || !SHA.test(input.revision ?? '') || !UUID.test(input.qa_run_id ?? '')
-    || typeof input.qa_actor !== 'string' || !input.qa_actor.trim() || input.qa_actor !== input.qa_actor.trim()
     || typeof input.stdin !== 'string' || Buffer.byteLength(input.stdin) > 1024 * 1024
     || !DIGEST.test(input.stdin_sha256 ?? '') || hash(input.stdin) !== input.stdin_sha256) fail('request_invalid');
   if (!Array.isArray(input.criteria) || input.criteria.length === 0
@@ -79,50 +121,55 @@ function validateRequest(input, manifest) {
   return input.criteria.map(criterion => cases.get(criterion));
 }
 
-export function createPotetoQaProbe({ manifest, command = systemCommand, readFile = fs.readFileSync,
+export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
+  readFile = fs.readFileSync,
   git = '/usr/bin/git', docker = '/opt/homebrew/bin/docker' }) {
   validateManifest(manifest);
   return async input => {
     const cases = validateRequest(input, manifest);
     const fixtures = cases.map(item => {
       const bytes = readFile(item.fixture);
-      if (!Buffer.isBuffer(bytes) || hash(bytes) !== item.fixture_sha256) fail('fixture_changed');
+      if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 65536
+        || hash(bytes) !== item.fixture_sha256) fail('fixture_changed');
       return bytes;
     });
-    const archive = await command(git,
-      ['-C', manifest.repository, 'archive', '--format=tar', input.revision], { timeout: 30000 });
-    if (archive.code !== 0 || !Buffer.isBuffer(archive.stdout) || archive.stdout.length === 0) fail('revision_unavailable');
 
     const observations = [];
     for (let index = 0; index < cases.length; index += 1) {
       const testCase = cases[index];
       const name = `poteto-qa-${input.qa_run_id}-${input.revision.slice(0, 12)}-${index}`;
-      const create = await command(docker, ['create', '--name', name, '--pull=never', '--network=none', '--read-only',
+      const create = await command(docker, ['create', '--name', name, '--interactive', '--pull=never', '--network=none', '--read-only',
         '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534', '--memory=512m',
         '--memory-swap=512m', '--pids-limit=128', '--cpus=1', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
-        '--workdir=/workspace', '--env=HOME=/tmp', '--env=LANG=C.UTF-8', '--entrypoint', testCase.argv[0],
-        manifest.image, ...testCase.argv.slice(1)]);
+        '--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=65534,gid=65534,mode=0700', '--workdir=/workspace', '--env=HOME=/tmp',
+        '--env=LANG=C.UTF-8', `--env=POTETO_QA_FIXTURE=${fixtures[index].toString('base64')}`,
+        '--entrypoint=/bin/sh', manifest.image, '-ceu',
+        'umask 077; printf %s "$POTETO_QA_FIXTURE" | base64 -d > /tmp/poteto-qa-case || exit 125; tar -xf - -C /workspace || exit 125; exec "$@"',
+        'poteto-qa', ...testCase.argv.map(value => value === '/poteto-qa-case' ? '/tmp/poteto-qa-case' : value)]);
       if (create.code !== 0) fail('container_create_failed');
       try {
-        const source = await command(docker, ['cp', '-', `${name}:/workspace`], { input: archive.stdout });
-        if (source.code !== 0) fail('source_copy_failed');
-        const fixture = await command(docker, ['cp', testCase.fixture, `${name}:/poteto-qa-case`]);
-        if (fixture.code !== 0) fail('fixture_copy_failed');
-        const run = await command(docker, ['start', '--attach', name], { timeout: 60000 });
-        const inspected = await command(docker, ['inspect', '--format={{.State.ExitCode}}', name]);
-        const exitCode = Number.parseInt(Buffer.from(inspected.stdout ?? '').toString('utf8').trim(), 10);
-        if (inspected.code !== 0 || run.code !== exitCode || !Number.isSafeInteger(exitCode)
-          || exitCode < 0 || exitCode > 255) fail('exit_unconfirmed');
+        const run = await streamArchive({ sourceBin: git,
+          sourceArgs: ['-C', manifest.repository, 'archive', '--format=tar', input.revision],
+          targetBin: docker, targetArgs: ['start', '--attach', '--interactive', name] });
+        if (run.sourceCode !== 0) fail('revision_unavailable');
+        const inspected = await command(docker, ['inspect', '--format={{json .State}}', name]);
+        let state;
+        try { state = JSON.parse(Buffer.from(inspected.stdout ?? '').toString('utf8')); } catch {}
+        if (inspected.code !== 0 || state?.Status !== 'exited') fail('exit_unconfirmed');
+        const exitCode = state?.ExitCode;
+        if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
+          || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
         const evidence = Buffer.from(JSON.stringify({ task_input_sha256: input.stdin_sha256, repo: input.repo,
           revision: input.revision, criterion: testCase.criterion, fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
           stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)) }));
         observations.push({ criterion: testCase.criterion, passed: exitCode === 0,
           observation: `exit=${exitCode}`, bytes: evidence });
       } finally {
-        await command(docker, ['rm', '--force', name]);
+        const removed = await command(docker, ['rm', '--force', name]);
+        if (removed.code !== 0) fail('cleanup_unconfirmed');
       }
     }
     return { repo: input.repo, revision: input.revision, qa_run_id: input.qa_run_id,
-      actor: input.qa_actor, stdin_sha256: input.stdin_sha256, observations };
+      stdin_sha256: input.stdin_sha256, observations };
   };
 }

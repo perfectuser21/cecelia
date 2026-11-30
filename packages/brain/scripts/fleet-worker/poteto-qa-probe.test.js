@@ -5,20 +5,22 @@ import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const request = criteria => ({
   repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40), qa_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f',
-  qa_actor: 'codex:team6-independent-qa', stdin_sha256: sha256('{"fixed":true}'), stdin: '{"fixed":true}', criteria,
+  stdin_sha256: sha256('{"fixed":true}'), stdin: '{"fixed":true}', criteria,
 });
 
 function fixture() {
   const calls = [];
   const command = vi.fn(async (bin, args, options = {}) => {
     calls.push([bin, args, options]);
-    if (bin === '/usr/bin/git') return { code: 0, stdout: Buffer.from('git archive') };
     if (args[0] === 'create') return { code: 0, stdout: Buffer.from('container-id\n') };
-    if (args[0] === 'cp') return { code: 0, stdout: Buffer.alloc(0) };
-    if (args[0] === 'start') return { code: 0, stdout: Buffer.from('ok\n') };
-    if (args[0] === 'inspect') return { code: 0, stdout: Buffer.from('0\n') };
+    if (args[0] === 'inspect') return { code: 0,
+      stdout: Buffer.from('{"Status":"exited","ExitCode":0}\n') };
     if (args[0] === 'rm') return { code: 0, stdout: Buffer.alloc(0) };
     throw new Error('unexpected command');
+  });
+  const streamArchive = vi.fn(async options => {
+    calls.push(['streamArchive', options]);
+    return { sourceCode: 0, code: 0, stdout: Buffer.from('ok\n'), stderr: Buffer.alloc(0) };
   });
   const criterion = '蓝绿公钥经环境文件逐字节传入 green';
   const manifest = {
@@ -29,13 +31,14 @@ function fixture() {
       fixture: '/usr/local/libexec/cecelia/poteto-qa-fixtures/bluegreen-public-key.test.sh',
       fixture_sha256: sha256('fixture') }],
   };
-  return { calls, command, criterion, manifest };
+  return { calls, command, streamArchive, criterion, manifest };
 }
 
 describe('Poteto 受保护隔离证据探针', () => {
   it('从固定用例运行同一 revision，返回真实退出、观察、摘要和请求绑定', async () => {
-    const { calls, command, criterion, manifest } = fixture();
-    const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('fixture') });
+    const { calls, command, streamArchive, criterion, manifest } = fixture();
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive,
+      readFile: () => Buffer.from('fixture') });
     const result = await probe(request([criterion]));
 
     expect(result).toMatchObject({
@@ -46,11 +49,48 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(result.observations[0].bytes).toEqual(expect.any(Buffer));
     const create = calls.find(([, args]) => args[0] === 'create')[1];
     for (const flag of ['--network=none', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-      '--user=65534:65534', '--pull=never']) expect(create).toContain(flag);
+      '--user=65534:65534', '--pull=never', '--interactive']) expect(create).toContain(flag);
     expect(create.some(value => value.startsWith('--mount'))).toBe(false);
     expect(create.some(value => /TOKEN|KEY|DOCKER_HOST/.test(value))).toBe(false);
-    expect(command).toHaveBeenCalledWith('/usr/bin/git',
-      ['-C', manifest.repository, 'archive', '--format=tar', request([]).revision], expect.any(Object));
+    expect(create).toContain('--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=65534,gid=65534,mode=0700');
+    expect(create).toContain('--entrypoint=/bin/sh');
+    expect(create).toContain('/tmp/poteto-qa-case');
+    expect(calls.some(([, args]) => args?.[0] === 'cp')).toBe(false);
+    expect(command).toHaveBeenCalledWith('/opt/homebrew/bin/docker',
+      ['inspect', '--format={{json .State}}', expect.stringMatching(/^poteto-qa-/)]);
+    expect(streamArchive).toHaveBeenCalledWith(expect.objectContaining({
+      sourceBin: '/usr/bin/git',
+      sourceArgs: ['-C', manifest.repository, 'archive', '--format=tar', request([]).revision],
+      targetBin: '/opt/homebrew/bin/docker',
+      targetArgs: ['start', '--attach', '--interactive', expect.stringMatching(/^poteto-qa-/)],
+    }));
+  });
+
+  it('80,097,280 字节归档不进入 4 MiB command 缓冲并通过 stdin 送入只读容器', async () => {
+    const { calls, command, streamArchive, criterion, manifest } = fixture();
+    streamArchive.mockResolvedValue({ sourceCode: 0, code: 0, stdout: Buffer.from('ok\n'),
+      stderr: Buffer.alloc(0), sourceBytes: 80_097_280 });
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive,
+      readFile: () => Buffer.from('fixture') });
+
+    await expect(probe(request([criterion]))).resolves.toMatchObject({
+      observations: [{ passed: true }],
+    });
+    expect(command.mock.calls.some(([bin]) => bin === '/usr/bin/git')).toBe(false);
+    expect(calls.some(([, args]) => args?.[0] === 'cp')).toBe(false);
+  });
+
+  it.each(['created', 'running', 'dead'])('容器状态为 %s 时不采信退出码', async status => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    command.mockImplementation(async (_bin, args) => {
+      if (args[0] === 'create' || args[0] === 'rm') return { code: 0, stdout: Buffer.alloc(0) };
+      if (args[0] === 'inspect') return { code: 0,
+        stdout: Buffer.from(JSON.stringify({ Status: status, ExitCode: 0 })) };
+      throw new Error('unexpected command');
+    });
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive,
+      readFile: () => Buffer.from('fixture') });
+    await expect(probe(request([criterion]))).rejects.toThrow('poteto_qa_probe_exit_unconfirmed');
   });
 
   it.each([
