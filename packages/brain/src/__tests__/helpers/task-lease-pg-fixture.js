@@ -27,6 +27,7 @@ export async function taskLeaseFixture() {
         summary TEXT, assigned_to TEXT, priority TEXT, pr_url TEXT, pr_status TEXT, pr_merged_at TIMESTAMPTZ, blocked_detail JSONB);
       CREATE TABLE schema_version(version TEXT PRIMARY KEY, description TEXT, applied_at TIMESTAMPTZ DEFAULT now());
       CREATE TABLE task_events(id UUID PRIMARY KEY DEFAULT gen_random_uuid(), task_id UUID, event_type TEXT, payload JSONB, created_at TIMESTAMPTZ DEFAULT now());`);
+    await pool.query('CREATE TABLE work_routing_receipts(id TEXT, task_id UUID, work_kind TEXT)');
     for (const name of ['059_task_runs.sql', '065_device_locks.sql', '448_device_locks_phones.sql', '490_phone_registry.sql', '553_task_leases_device_pools.sql']) {
       await pool.query(readFileSync(new URL('../../../migrations/' + name, import.meta.url), 'utf8'));
     }

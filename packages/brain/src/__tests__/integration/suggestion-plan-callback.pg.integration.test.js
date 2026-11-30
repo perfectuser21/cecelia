@@ -88,6 +88,7 @@ beforeAll(async () => {
     CREATE TABLE decision_log (id bigserial PRIMARY KEY, trigger text, input_summary text, llm_output_json jsonb,
       action_result_json jsonb, status text);
     CREATE TABLE workflows (id uuid PRIMARY KEY);
+    CREATE TABLE work_routing_receipts (id text, task_id uuid, work_kind text);
     CREATE TABLE task_events (
       id bigserial PRIMARY KEY, task_id uuid, event_type text NOT NULL, payload jsonb,
       created_at timestamptz NOT NULL DEFAULT now()

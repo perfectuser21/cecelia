@@ -38,7 +38,7 @@ export async function verifyStagingBusiness(env=process.env,{progress=()=>{},pro
   mark('create-schema',{schema});
   await admin.query(`CREATE SCHEMA ${schema}`);owned=true;
   pool=tracked(new pg.Pool({...connectionConfig,options:`-c search_path=${schema} -c statement_timeout=5000 -c lock_timeout=3000`,max:3}));
-  for(const name of ['tasks','task_runs','workflows','task_events','device_locks','task_leases','working_memory','ops_agents','phone_registry','pending_actions','cecelia_events','initiative_runs']){
+  for(const name of ['tasks','task_runs','workflows','task_events','device_locks','task_leases','working_memory','ops_agents','phone_registry','pending_actions','cecelia_events','initiative_runs','work_routing_receipts']){
    mark('clone-table',{table:name});
    await admin.query(`CREATE TABLE ${schema}.${name} (LIKE public.${name} INCLUDING ALL)`);
   }

@@ -60,7 +60,8 @@ const candidateSql = `candidate->>'task_id' = tasks.id::text
     WHERE artifact.value->'path' = item.value->'ref' AND jsonb_typeof(artifact.value->'sha256') = 'string'
       AND lower(artifact.value->>'sha256') = item.value->>'sha256')`)}`;
 const verificationSql = `verification->>'task_id' = tasks.id::text
-  AND verification->'actor' = ${actorSql}
+  AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor' OR ${trustedReadOnlySql}
+    THEN verification->'actor' = ${actorSql} ELSE TRUE END)
   AND verification->>'verdict' = 'pass'
   AND verification->'playbook' = selection.code->'playbook'
   AND verification->'source_revision' = selection.code->'source_revision'
