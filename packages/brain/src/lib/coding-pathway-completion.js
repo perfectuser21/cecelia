@@ -30,7 +30,7 @@ const actorSql = `(CASE WHEN selection.code ? 'actor' THEN selection.code->'acto
 const actorTextSql = `(${actorSql} #>> '{}')`;
 const trustedReadOnlySql = `EXISTS (SELECT 1 FROM work_routing_receipts AS receipt
   WHERE receipt.id::text = tasks.payload->>'routing_receipt_id'
-    AND receipt.task_id = tasks.id AND receipt.work_kind = 'coding_review')`;
+    AND receipt.task_id::text = tasks.id::text AND receipt.work_kind = 'coding_review')`;
 const selectionSql = `jsonb_typeof(selection.code->'playbook') = 'string'
   AND (selection.code->>'playbook') ~ '${play.source}'
   AND jsonb_typeof(selection.code->'source_revision') = 'string'
@@ -60,7 +60,7 @@ const candidateSql = `candidate->>'task_id' = tasks.id::text
     WHERE artifact.value->'path' = item.value->'ref' AND jsonb_typeof(artifact.value->'sha256') = 'string'
       AND lower(artifact.value->>'sha256') = item.value->>'sha256')`)}`;
 const verificationSql = `verification->>'task_id' = tasks.id::text
-  AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor' THEN verification->'actor' = ${actorSql} ELSE TRUE END)
+  AND verification->'actor' = ${actorSql}
   AND verification->>'verdict' = 'pass'
   AND verification->'playbook' = selection.code->'playbook'
   AND verification->'source_revision' = selection.code->'source_revision'

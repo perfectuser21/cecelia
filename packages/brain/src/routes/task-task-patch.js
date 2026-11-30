@@ -28,7 +28,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           `SELECT id, status, claimed_by, executor_kind, payload, result,
                   (SELECT receipt.work_kind FROM work_routing_receipts AS receipt
                    WHERE receipt.id::text = tasks.payload->>'routing_receipt_id'
-                     AND receipt.task_id = tasks.id) AS routing_receipt_work_kind,
+                     AND receipt.task_id::text = tasks.id::text) AS routing_receipt_work_kind,
                   task_type,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
