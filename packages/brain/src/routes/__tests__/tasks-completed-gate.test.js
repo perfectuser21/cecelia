@@ -421,18 +421,20 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     expect(mockQuery.mock.calls.some(([sql]) => sql.includes('UPDATE tasks SET'))).toBe(false);
   });
 
-  it.each(['空子集首次登记', '原阶段可幂等重写', '同候选阶段不可改写', '凭证执行者须等于认领者'])('%s', async scenario => {
+  it.each(['空子集首次登记', '原阶段可幂等重写', '同候选阶段不可改写', '同候选阶段拒绝无增量改变', '凭证执行者须等于认领者'])('%s', async scenario => {
     const id = 'task-stage-lifecycle';
     const result = codingStageReceipt(id);
     const { coding_pathway_selection, coding_pathway_stage_verification: proof, ship_candidate } = result;
     const stage = { ...proof };
     const isEmpty = scenario === '空子集首次登记';
     const changed = scenario === '同候选阶段不可改写';
+    const noNewEvidence = scenario === '同候选阶段拒绝无增量改变';
     const wrongClaim = scenario === '凭证执行者须等于认领者';
     if (isEmpty || changed) {
       stage.evidence = [];
       stage.pending_criteria = coding_pathway_selection.acceptance;
     }
+    if (noNewEvidence) stage.unverified_field = '无验收增量';
     const row = {
       id, status: 'in_progress', task_type: 'dev',
       result: isEmpty || wrongClaim ? { coding_pathway_selection } : result,
@@ -441,7 +443,7 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     mockQuery.mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce({ rows: [row] });
     await request(app).patch('/api/brain/tasks/' + id)
       .send({ result: { coding_pathway_stage_verification: stage, ship_candidate } })
-      .expect(changed || wrongClaim ? 422 : 200);
+      .expect(changed || noNewEvidence || wrongClaim ? 422 : 200);
   });
 
   it.each([0, 1])('同候选从 %i 条阶段证据增记一条，保持已有证据和顺序', async existingCount => {
