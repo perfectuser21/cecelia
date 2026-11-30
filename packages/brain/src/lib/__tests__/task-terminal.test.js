@@ -12,6 +12,21 @@ import { buildTerminalUpdate, finalizeTask, afterTerminalTransition, isRelayTerm
 const ID = '44444444-4444-4444-8444-444444444444';
 
 describe('buildTerminalUpdate', () => {
+  it.each(['completed', 'completed_no_pr'])('自动结单 %s 在同一次 UPDATE 绑定原有 Poteto 验收凭证', status => {
+    const { sql } = buildTerminalUpdate(ID, status);
+    const where = sql.slice(sql.indexOf(' WHERE '));
+    expect(where).toContain("payload->>'work_kind' IS DISTINCT FROM 'coding_mutation'");
+    expect(where).toContain("result->'coding_pathway_selection'");
+    expect(where).toContain("result->'coding_pathway_verification'");
+    expect(where).toContain("verification->>'task_id' = tasks.id::text");
+  });
+
+  it('失败和归档可收口并保留失败证据', () => {
+    for (const status of ['failed', 'archived']) {
+      expect(buildTerminalUpdate(ID, status).sql).not.toContain('coding_pathway_selection');
+    }
+  });
+
   it('completed：status 字面量领头、清 claimed、completed_at COALESCE、updated_at NOW、RETURNING id', () => {
     const { sql, params } = buildTerminalUpdate(ID, 'completed');
     expect(sql).toMatch(/^UPDATE tasks SET status = 'completed'/);

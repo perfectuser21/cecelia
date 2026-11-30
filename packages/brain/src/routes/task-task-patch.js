@@ -1,9 +1,10 @@
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
+import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
 import {headedTaskMutation} from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
-import { afterTerminalTransition, isTerminalStatus } from '../lib/task-terminal.js';
+import { afterTerminalTransition, isRelayTerminalStatus, isTerminalStatus } from '../lib/task-terminal.js';
 import { authoringMutationError } from '../workflow-authoring/task-guard.js';
 
 /** 注册 tasks/:id 的字段更新与状态保护路由。 */
@@ -24,7 +25,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
 
       if (status !== undefined) {
         const current = await pool.query(
-          `SELECT status, claimed_by, executor_kind, payload, result,
+          `SELECT id, status, claimed_by, executor_kind, payload, result,
                   task_type,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
@@ -84,6 +85,10 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
             return res.status(422).json({code:'REVIEW_NOT_APPROVED',error:'完成前必须通过审核'});
           }
           await verifyTaskCompletionPr(currentTask,req.body);
+        }
+        if (isRelayTerminalStatus(status) && currentTask.status !== status) {
+          const codingError = codingPathwayCompletionError(currentTask, status);
+          if (codingError) return res.status(422).json(codingError);
         }
       }
 

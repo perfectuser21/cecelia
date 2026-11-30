@@ -2,6 +2,7 @@ import './helpers/tasks-review-effects.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { codingReceipt } from './helpers/coding-pathway-receipt.js';
 import router from '../tasks.js';
 import { getReviewEffects } from './helpers/tasks-review-effects.js';
 
@@ -10,7 +11,7 @@ const id='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 let app, task, updates;
 beforeEach(() => {
   task={id,status:'in_progress',claimed_by:'synthetic-owner',executor_kind:'headed-session',task_type:'dev',
-    orchestrator:null,review_required_raw:'true',review_status:'approved',pr_url:null,pr_merged_at:null,payload:{},result:{}};
+    orchestrator:null,review_required_raw:'true',review_status:'approved',pr_url:null,pr_merged_at:null,payload:{},result:codingReceipt(id)};
   updates=[];
   effects.query.mockImplementation(async (sql,params) => {
     if (/^SELECT/i.test(sql.trim()) && /FROM tasks WHERE id = \$1/.test(sql)) {

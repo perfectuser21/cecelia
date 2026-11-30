@@ -79,6 +79,53 @@ describe('registerTaskPatchRoute', () => {
 
 
 describe('dev字段更新入口的完成门', () => {
+  const selection = {
+    playbook: 'bug-fix', source_revision: 'a'.repeat(40), intent: '修复回归',
+    acceptance: ['原用例通过'], actor: 'headed:developer'
+  };
+  const verification = {
+    task_id: 'coding-task', playbook: selection.playbook,
+    source_revision: selection.source_revision, verdict: 'pass',
+    evidence: [{ ref: 'https://github.com/example/project/actions/runs/1', sha256: 'b'.repeat(64) }]
+  };
+
+  it.each([
+    [{}, 'CODING_PATHWAY_SELECTION_REQUIRED'],
+    [{ coding_pathway_selection: selection }, 'CODING_PATHWAY_VERIFICATION_REQUIRED'],
+    [{ coding_pathway_selection: selection,
+       coding_pathway_verification: { ...verification, task_id: 'another-task' } },
+    'CODING_PATHWAY_VERIFICATION_REQUIRED'],
+    [{ coding_pathway_selection: selection, coding_pathway_verification: verification }, null]
+  ])('只接受已保存且绑定原单的验收凭证，预期 %j %s', async (result, expectedCode) => {
+    const pool = { query: vi.fn().mockResolvedValue({
+      rows: [{ id: 'coding-task', status: 'in_progress', task_type: 'dev', result }]
+    }) };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'coding-task' },
+      body: { status: 'completed', result: { coding_pathway_verification: verification } },
+      headers: {},
+    }, response);
+    expect(response.statusCode).toBe(expectedCode ? 422 : 200);
+    if (expectedCode) expect(response.body.code).toBe(expectedCode);
+  });
+
+  it.each(['dev', 'codex_dev'])('缺少 Poteto PLAY 记录的 %s 任务不能完成', async task_type => {
+    const pool = {
+      query: vi.fn().mockResolvedValue({
+        rows: [{ id: 'coding-task', status: 'in_progress', task_type, result: {} }],
+      }),
+    };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'coding-task' },
+      body: { status: 'completed' },
+      headers: {},
+    }, response);
+    expect(response.statusCode).toBe(422);
+    expect(pool.query).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [{review_required_raw:'true',review_status:'rejected'},'REVIEW_NOT_APPROVED'],
     [{review_required_raw:'true',review_status:'pending'},'REVIEW_NOT_APPROVED'],

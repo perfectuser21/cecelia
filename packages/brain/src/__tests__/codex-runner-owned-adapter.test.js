@@ -20,6 +20,20 @@ function environment(root, extra = {}) {
   return env;
 }
 
+function releaseRunner(root) {
+  const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(runner, target);
+  mkdirSync(join(root, 'scripts'));
+  writeFileSync(join(root, '.skills-source.json'), '{}');
+  writeFileSync(join(root, 'scripts/ensure-skills-source.sh'), [
+    'set -eu',
+    'mkdir -p "$1/.claude/skills/dev"',
+    'printf "%s\\n" "fixed skill" > "$1/.claude/skills/dev/SKILL.md"',
+  ].join('\n'));
+  return target;
+}
+
 describe('Brain 自有 legacy Codex adapter', () => {
   it('默认workspace由bridge所在仓库派生，不依赖机器用户名或~/repos', async () => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-default-'));
@@ -67,6 +81,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', BRAIN_URL: `http://127.0.0.1:${server.address().port}`,
         PATH: `${bin}:${process.env.PATH}`,
       });
+      env.RUNNER_SH = releaseRunner(root);
       const script = `require(process.argv[1]).executeRunner(process.argv[2],'task-fixture','cp-owned',process.argv[3],{timeoutMs:10000,codexHomes:process.argv[2]}).then(()=>process.exit(90),e=>{process.stdout.write(JSON.stringify({error:e.error}));});`;
       const result = await execute(process.execPath, ['-e', script, bridge, join(root, 'account'), workspace], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -76,7 +91,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       for (const launch of launches) {
         expect(launch.args.at(-1)).toContain('/dev --task-id task-fixture');
         expect(launch.args.at(-1)).toContain('coding_pathway_selection');
-        expect(launch.args.at(-1)).toContain(join(repo, '.claude/skills/dev/SKILL.md'));
+        expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
       expect(launches[1].args.at(-1)).toContain('恢复时沿用已登记的 PLAY 和版本');
       const [actual] = launches;
@@ -87,8 +102,35 @@ describe('Brain 自有 legacy Codex adapter', () => {
       expect(actual.args.at(-1)).toContain('本地PRD内容');
       expect(actual.args.at(-1)).toContain('cp-owned');
       expect(actual.home).toBe(join(root, 'account')); expect(actual.homes).toBe(actual.home);
-      expect(requests.map(r => r.url)).toEqual(['/api/brain/tasks/task-fixture', '/api/brain/tasks/task-fixture']);
-      expect(requests[1].method).toBe('PATCH');
+      expect(requests.map(r => r.url)).toEqual(Array(4).fill('/api/brain/tasks/task-fixture'));
+      expect(requests.map(r => r.method)).toEqual(['GET', 'GET', 'GET', 'PATCH']);
+    } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('编码单从 Brain 读回同一 PLAY 的完成凭证后成功退出', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
+    const requests = [];
+    const id = 'original-coding-order';
+    const revision = 'a'.repeat(40);
+    const server = createServer((req, res) => {
+      requests.push([req.method, req.url]);
+      res.setHeader('Content-Type', 'application/json');
+      const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed',
+        result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision },
+          coding_pathway_verification: { task_id: id, playbook: 'bug-fix', source_revision: revision, verdict: 'pass' } } };
+      res.end(JSON.stringify(task));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const provider = join(root, 'codex-fixture'), bin = join(root, 'bin');
+      mkdirSync(bin);
+      writeFileSync(provider, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '1', CODEX_HOME: join(root, 'account'),
+        BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
+      const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
+      expect(result.status, result.stderr).toBe(0);
+      expect(requests).toEqual([['GET', '/api/brain/tasks/'+id], ['GET', '/api/brain/tasks/'+id]]);
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -98,6 +140,57 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const result = await execute('bash', [runner, ...args], { env: environment(root) });
       expect(result.status).toBe(1);
       expect(result.stderr).toMatch(/用法|未知参数/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('机器仅安装官方 codex 命令时也能解析执行二进制', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-official-cli-'));
+    try {
+      const cli = join(root, 'codex');
+      writeFileSync(cli, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const code = `process.stdout.write(require(process.argv[1]).resolveCodexBin({PATH:process.argv[2]},process.argv[3]));`;
+      const result = await execute(process.execPath, ['-e', code, bridge, root, join(root, 'old-codex-bin')], { env: environment(root) });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe(cli);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('固定版本 Skill 校验失败时不会启动编码会话或建立任务锁', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-skill-missing-'));
+    try {
+      const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
+      mkdirSync(dirname(target), { recursive: true }); copyFileSync(runner, target);
+      const provider = join(root, 'codex-fixture'), marker = join(root, 'provider-invoked');
+      writeFileSync(provider, '#!/bin/sh\ntouch "$PROVIDER_MARKER"\n', { mode: 0o755 });
+      const env = environment(root, {
+        CODEX_BIN: provider, PROVIDER_MARKER: marker, CODEX_MAX_RETRIES: '1', BRAIN_API_URL: 'http://127.0.0.1:1',
+      });
+      const result = await execute('bash', [target, '--branch', 'cp-missing-skill', '--task-id', 'task-fixture'], { cwd: root, env });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('coding_skill_source_unavailable');
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(root, '.dev-lock.cp-missing-skill'))).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('受管启动使用已准备的权限参数，配置缺损时不调用模型', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-managed-args-'));
+    try {
+      const provider = join(root, 'codex-fixture'), bin = join(root,'bin'), call = join(root,'argv.json');
+      mkdirSync(bin);
+      writeFileSync(join(bin,'sleep'), '#!/bin/sh\nexit 0\n', {mode:0o755});
+      writeFileSync(provider, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(call)},JSON.stringify(process.argv.slice(2)));\n`, {mode:0o755});
+      const managed = join(root,'managed.json');
+      const env = environment(root,{CODEX_BIN:provider, CODEX_MAX_RETRIES:'1', CODEX_MANAGED_ARGS_FILE:managed,
+        PATH:`${bin}:${process.env.PATH}`});
+      const cli = await execute('bash',[runner,'--branch','cp-managed-fixture','--skill','fixture'],{cwd:root,env});
+      expect(cli.status).toBe(1);
+      expect(cli.stderr).toContain('coding_managed_permission_unavailable');
+      expect(existsSync(call)).toBe(false);
+      writeFileSync(managed, JSON.stringify(['-c','default_permissions="commander_activity"','-c','permissions={fixture="policy with spaces"}']));
+      await execute('bash',[runner,'--branch','cp-managed-fixture','--skill','fixture'],{cwd:root,env});
+      expect(JSON.parse(readFileSync(call,'utf8')).slice(3,7)).toEqual(['-c','default_permissions="commander_activity"','-c','permissions={fixture="policy with spaces"}']);
+      expect(readFileSync(call,'utf8')).not.toContain('danger-full-access');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

@@ -15,7 +15,9 @@
 import crypto from 'crypto';
 import { updateKrProgress } from './kr-progress.js';
 import { finalizeTask, afterTerminalTransition } from './lib/task-terminal.js';
+import { CODING_PATHWAY_COMPLETION_SQL, codingPathwayPrMatchesSql } from './lib/coding-pathway-completion.js';
 
+const mergeRevision = /^[a-f0-9]{40}$/;
 /**
  * 验证 GitHub Webhook 签名（HMAC SHA-256）。
  *
@@ -157,6 +159,7 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
  */
 export async function handlePrMerged(pool, prInfo) {
   const { repo, prNumber, branchName, prUrl, mergedAt, title: prTitle } = prInfo;
+  const headSha = mergeRevision.test(prInfo.headSha ?? '') ? prInfo.headSha : null;
 
   console.log(`[pr-callback] PR 合并事件: repo=${repo} pr=#${prNumber} branch=${branchName}`);
 
@@ -287,14 +290,25 @@ export async function handlePrMerged(pool, prInfo) {
       mergePayload: payloadUpdate,
       dropPayloadKeys: ['current_run_id'],
       onlyIfStatus: 'in_progress',
+      codingMergeProof: { prUrl, headSha },
       returning: ['goal_id', 'project_id', 'pr_url', 'pr_merged_at'],
       relay: false,
     });
 
     if (updateResult.rowCount === 0) {
-      // 幂等：任务不再是 in_progress（可能已 completed 或被其他事件更新）
+      // PR 合并与业务验收可以先后到达。证据未齐时只保留来自 webhook 的合并事实。
+      const pendingProof = await client.query(
+        `UPDATE tasks SET pr_url = COALESCE(pr_url, $2), pr_merged_at = COALESCE(pr_merged_at, $3),
+          pr_status = 'merged', updated_at = NOW()
+        WHERE id = $1 AND status = 'in_progress' AND (pr_url IS NULL OR pr_url = $2)
+          AND NOT (${CODING_PATHWAY_COMPLETION_SQL} AND ${codingPathwayPrMatchesSql('$2', '$4')}) RETURNING id`,
+        [taskId, prUrl, mergedAt || new Date(), headSha],
+      );
+      if (pendingProof.rowCount > 0) {
+        await client.query('COMMIT');
+        return { matched: true, taskId, taskTitle, krProgressUpdated: false, completionDeferred: true };
+      }
       await client.query('ROLLBACK');
-      console.warn(`[pr-callback] 任务 ${taskId} 状态已变更，跳过更新（幂等）`);
       return { matched: true, taskId, taskTitle, krProgressUpdated: false };
     }
 
@@ -405,6 +419,7 @@ export function extractPrInfo(githubPayload) {
     branchName: pull_request.head?.ref || '',
     prUrl: pull_request.html_url,
     mergedAt: pull_request.merged_at,
-    title: pull_request.title || ''
+    title: pull_request.title || '',
+    ...(mergeRevision.test(pull_request.head?.sha ?? '') ? { headSha: pull_request.head.sha } : {})
   };
 }

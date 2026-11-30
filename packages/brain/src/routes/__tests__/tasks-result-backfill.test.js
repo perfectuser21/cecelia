@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { codingReceipt } from './helpers/coding-pathway-receipt.js';
 
 const mockQuery = vi.fn();
 
@@ -65,7 +66,7 @@ describe('PATCH /api/brain/tasks/:task_id — result 补写 [BEHAVIOR]', () => {
 
   it('in_progress→completed 带 result → 200 且 status 与 result 同时进 UPDATE', async () => {
     mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 't3', status: 'in_progress', task_type: 'dev',
+      .mockResolvedValueOnce({ rows: [{ id: 't3', status: 'in_progress', task_type: 'dev', result: codingReceipt('t3'),
         pr_url: 'https://github.com/owned/repo/pull/2', pr_merged_at: '2026-11-14T00:00:00Z' }] })
       .mockResolvedValueOnce({ rows: [{ status: 'completed', updated_at: 'x' }] });
 

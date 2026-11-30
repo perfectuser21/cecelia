@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFileSync } = require('node:child_process');
+const { once } = require('node:events');
+const { pathToFileURL } = require('node:url');
+
+const { validCodingStart } = require('./coding-http.cjs');
+const { requireProtectedParents } = require('./coding-runner.cjs');
+const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
+const RUNNER = 'packages/brain/scripts/codex-bridge/runner.sh';
+const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
+const SOURCES = [RUNNER, AUTH, '.skills-source.json', 'scripts/ensure-skills-source.sh', 'scripts/skills-source.py'];
+
+function protectedJson(file, uid, privateFile = false) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1 || (stat.mode & (privateFile ? 0o077 : 0o022))
+      || stat.size > 16384) throw Error('poteto_configuration_unprotected');
+    return JSON.parse(fs.readFileSync(fd, 'utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function directory(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error('poteto_directory_invalid');
+  const resolved = fs.realpathSync(value);
+  if (!fs.statSync(resolved).isDirectory() || resolved === path.parse(resolved).root) throw Error('poteto_directory_invalid');
+  return resolved;
+}
+
+function gitSource(repo, commit, file) {
+  return execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', repo, 'show', `${commit}:${file}`], {
+    timeout: 10000, maxBuffer: 1048576, env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+const toml = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+  ? `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`
+  : JSON.stringify(value);
+
+async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0 } = {}) {
+  if (path.basename(requestFile ?? '') !== 'request.json' || !path.isAbsolute(requestFile)) throw Error('poteto_request_invalid');
+  const job = protectedJson(requestFile, process.getuid(), true);
+  if (!validCodingStart(job)) throw Error('poteto_request_invalid');
+  const root = directory(path.dirname(requestFile));
+  if (path.basename(root) !== job.run_id || path.basename(path.dirname(root)) !== job.task_id) throw Error('poteto_request_binding_invalid');
+  if (profileUid === 0) requireProtectedParents(profileFile);
+  const cfg = protectedJson(profileFile, profileUid);
+  const repo = directory(cfg.repositories?.[job.repo]);
+  const account = cfg.accounts?.[job.account_id];
+  const accountHome = directory(account?.home);
+  const release = directory(cfg.release_repo);
+  const skills = directory(cfg.skills_repo);
+  const home = directory(cfg.home);
+  const worktrees = directory(cfg.worktree_root);
+  if (!/^[a-f0-9]{40}$/.test(cfg.release_commit ?? '')
+    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cfg.model ?? '')
+    || !/^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]{1,5}$/.test(cfg.brain_url ?? '')
+    || !path.isAbsolute(cfg.codex ?? '') || !fs.statSync(cfg.codex).isFile()) throw Error('poteto_configuration_invalid');
+  fs.accessSync(cfg.codex, fs.constants.X_OK);
+
+  // The model can change the implementation workspace, not the host's authorities.
+  const stateRoot = path.dirname(path.dirname(root));
+  const privateRoots = [path.dirname(profileFile), stateRoot, path.join(home, '.credentials'), '/var/run', '/private/var/run',
+    ...Object.values(cfg.accounts).map(entry => directory(entry.home)), release, skills];
+  const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
+  if ([repo, worktrees].some(workspace => [...privateRoots].some(authority => overlaps(workspace, authority)))) {
+    throw Error('poteto_workspace_overlaps_authority');
+  }
+  const remote = execFileSync('/usr/bin/git', ['-C', repo, 'config', '--get', 'remote.origin.url'], {
+    timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  if (![`https://github.com/${job.repo}`,`https://github.com/${job.repo}.git`,`git@github.com:${job.repo}.git`].includes(remote)) {
+    throw Error('poteto_repository_binding_invalid');
+  }
+  const response = await fetch(`${cfg.brain_url}/api/brain/tasks/${job.task_id}`, {
+    redirect: 'error', signal: AbortSignal.timeout(5000),
+  });
+  const task = response.ok ? await response.json() : null;
+  if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id
+    || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
+
+  const adapterRoot = path.join(worktrees, '.poteto-adapters');
+  fs.mkdirSync(adapterRoot, { mode: 0o700, recursive: true });
+  const adapter = path.join(adapterRoot, job.run_id);
+  fs.mkdirSync(adapter, { mode: 0o700 });
+  for (const file of SOURCES) {
+    const target = path.join(adapter, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(target, gitSource(release, cfg.release_commit, file), { flag: 'wx', mode: 0o600 });
+  }
+  const { prepareCodexAuth } = await import(pathToFileURL(path.join(adapter, AUTH)));
+  const prepared = prepareCodexAuth({ mode: account.mode, home: accountHome }, { codex: { args: [], env_keys: [] } });
+  const argsFile = path.join(root, 'model-permissions.json');
+  const filesystem = {
+    [repo]: 'write',
+    [worktrees]: 'write',
+    [adapter]: 'read',
+    ...Object.fromEntries(privateRoots.map(item => [item, 'deny'])),
+  };
+  const policy = { commander_activity: { extends: ':workspace', filesystem, network: { enabled: true } } };
+  const args = prepared.args.map(arg => arg.startsWith('permissions=') ? `permissions=${toml(policy)}` : arg);
+  const githubEnvironment = process.env.GH_TOKEN ? {
+    GH_TOKEN: process.env.GH_TOKEN, GH_PROMPT_DISABLED: '1',
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: '',
+    GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '!gh auth git-credential',
+  } : {};
+  if (githubEnvironment.GH_TOKEN) {
+    // Pass only the explicitly managed GitHub authorization to GitHub CLI and Git.
+    const shellPolicy = {
+      ignore_default_excludes: true,
+      include_only: [
+        'PATH', 'HOME', 'LANG', 'LC_*', 'TERM', 'TMPDIR',
+        'BRAIN_URL', 'BRAIN_API_URL', 'CODEX_HOME', 'CODEX_PROJECT_ROOT',
+        'WORKTREE_BASE', 'CECELIA_HEADLESS',
+        'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
+        'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1',
+      ],
+    };
+    args.push('-c', `shell_environment_policy=${toml(shellPolicy)}`);
+  }
+  fs.writeFileSync(argsFile, JSON.stringify(args), { flag: 'wx', mode: 0o600 });
+
+  const log = fs.openSync(path.join(root, 'runner.log'), 'wx', 0o600);
+  try {
+    const child = spawn('/bin/bash', [path.join(adapter, RUNNER), '--task-id', job.task_id, '--branch', job.branch], {
+      cwd: repo, stdio: ['ignore', log, log],
+      env: {
+        PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: home, LANG: 'C.UTF-8',
+        CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: cfg.model,
+        CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
+        WORKTREE_BASE: worktrees,
+        CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
+        ...githubEnvironment,
+      },
+    });
+    const [exitCode] = await once(child, 'exit');
+    return Number.isInteger(exitCode) ? exitCode : 1;
+  } finally {
+    fs.closeSync(log);
+  }
+}
+
+if (require.main === module) {
+  launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
+}
+
+module.exports = { launchPoteto };

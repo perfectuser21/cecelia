@@ -355,6 +355,7 @@ export async function startRunForExecResult({ task, execResult, source }, deps =
     if (!task?.id || execResult?.success !== true) return null;
     const context = { task_type: task.task_type };
     if (execResult.executor) context.executor = execResult.executor;
+    if (execResult.codingLaunch) context.coding_launch = execResult.codingLaunch;
     const hasRunId = typeof execResult.runId === 'string' && execResult.runId.trim() !== '';
     if (hasRunId) {
       await startRun({ taskId: task.id, runId: execResult.runId, source, context }, deps);

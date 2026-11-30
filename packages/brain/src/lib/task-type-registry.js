@@ -292,7 +292,7 @@ export const LOCATION_MAP = Object.freeze({
   'qa': 'us',         // QA → US (Sonnet)
   'audit': 'us',      // 审计 → US (Sonnet)
   'codex_qa': 'xian',  // Codex 免疫检查 → 西安 Mac mini (Codex CLI via codex-bridge)
-  'codex_dev': 'xian', // Codex /dev → 西安 Mac mini（Brain 自有 legacy runner）
+  'codex_dev': 'us', // Codex /dev → 主工作机上经 Fleet Worker 认证的 Runner
   'crystallize': 'xian',
   'crystallize_scope': 'xian',
   'crystallize_forge': 'xian',

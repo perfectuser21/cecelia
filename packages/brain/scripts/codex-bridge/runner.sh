@@ -34,7 +34,7 @@
 #   bash runner.sh --branch cp-03131205-xxx --task-id abc-123 [--dry-run]
 #
 # 环境变量:
-#   CODEX_BIN          — codex-bin 路径（默认 /opt/homebrew/bin/codex-bin）
+#   CODEX_BIN          — 显式指定 Codex CLI（优先已有 codex-bin，否则使用 PATH 中的 codex）
 #   CODEX_HOMES        — 冒号分隔的多账号路径（v2.3.0，优先于 CODEX_HOME）
 #                        例: /home/user/.codex-team1:/home/user/.codex-team2
 #   CODEX_HOME         — 单账号配置目录（CODEX_HOMES 未设置时使用，默认 ~/.codex）
@@ -75,11 +75,60 @@ if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
 fi
 
 # ===== 配置 =====
-CODEX_BIN="${CODEX_BIN:-/opt/homebrew/bin/codex-bin}"
+if [[ -z "${CODEX_BIN:-}" ]]; then
+    if [[ -x /opt/homebrew/bin/codex-bin ]]; then
+        CODEX_BIN=/opt/homebrew/bin/codex-bin
+    else
+        CODEX_BIN="$(command -v codex || true)"
+    fi
+fi
 CODEX_MODEL="${CODEX_MODEL:-gpt-5.4}"
+CODEX_PERMISSION_ARGS=(--sandbox danger-full-access)
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+    if ! managed_args=$(jq -er '
+      if type == "array" and length >= 4 and length <= 16 and length % 2 == 0 and
+         all(.[]; type == "string" and length > 0 and (test("[[:cntrl:]]") | not))
+      then
+        [range(0; length; 2) as $i | select(.[$i] == "-c") | .[$i+1] | split("=")[0]] as $keys |
+        if ($keys | length) == (length / 2) and ($keys | unique | length) == ($keys | length)
+           and all($keys[]; IN("forced_login_method","cli_auth_credentials_store","model_provider","default_permissions","permissions","shell_environment_policy"))
+           and ($keys | index("default_permissions") != null) and ($keys | index("permissions") != null)
+        then .[] else error("invalid permission file") end
+      else error("invalid permission file") end' "$CODEX_MANAGED_ARGS_FILE" 2>/dev/null); then
+        echo "coding_managed_permission_unavailable" >&2
+        exit 1
+    fi
+    CODEX_PERMISSION_ARGS=()
+    while IFS= read -r argument; do CODEX_PERMISSION_ARGS+=("$argument"); done <<< "$managed_args"
+fi
 CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
 export CECELIA_HEADLESS=true
+
+# ===== 当前仓库与显式执行目录 =====
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
+
+DEV_SKILL_PATH="$REPO_ROOT/.claude/skills/dev/SKILL.md"
+
+prepare_coding_skill() (
+    local source_root="$REPO_ROOT/.skills-source"
+    [[ -f "$REPO_ROOT/.skills-source.json" && -f "$REPO_ROOT/scripts/ensure-skills-source.sh" ]] || exit 1
+    mkdir -p "$source_root" || exit 1
+    {
+        flock -x 200 || exit 1
+        bash "$REPO_ROOT/scripts/ensure-skills-source.sh" "$REPO_ROOT" || exit 1
+        [[ -s "$DEV_SKILL_PATH" ]]
+    } 200>"$source_root/.runner-install.lock"
+)
+
+if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
+    if ! prepare_coding_skill; then
+        echo "coding_skill_source_unavailable: 固定版本的开发 Skill 未通过安装与校验" >&2
+        exit 1
+    fi
+fi
 
 # ===== 账号列表初始化（v2.3.0）=====
 # CODEX_HOMES 优先：冒号分隔的多账号路径
@@ -145,18 +194,13 @@ if [[ -n "$TASK_ID" ]]; then
     fetch_task_prd "$TASK_ID" "$BRAIN_API_URL" || true
 fi
 
-# ===== 当前仓库与显式执行目录 =====
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
-PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
-
 # ===== devloop-check.sh 已废弃（v2.6.0）=====
 # goal-based stop hook 架构下，完成条件由 Claude Code --settings 注入的 Haiku 评估。
 # devloop-check.sh 已从 engine/lib/ 删除，此处不再 source。
 
 # ===== 检查 codex-bin =====
 if [[ ! -x "$CODEX_BIN" && "$DRY_RUN" == "false" ]]; then
-    echo "❌ codex-bin 不存在或不可执行: $CODEX_BIN" >&2
+    echo "❌ Codex CLI 不存在或不可执行: ${CODEX_BIN:-codex}" >&2
     echo "  请安装 Codex CLI: brew install codex" >&2
     exit 1
 fi
@@ -192,9 +236,24 @@ fi
 
 coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
-        printf '先读取本发布版的统一开发 Skill：%s\n' "$REPO_ROOT/.claude/skills/dev/SKILL.md"
+        printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
     fi
+}
+
+confirm_coding_terminal() {
+    [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
+    local task
+    task=$(curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}" 2>/dev/null) || return 1
+    jq -e --arg id "$TASK_ID" '
+      .id == $id and (.status == "completed" or .status == "completed_no_pr")
+      and (.result.coding_pathway_selection as $play
+        | .result.coding_pathway_verification as $proof
+        | $proof.task_id == $id and $proof.verdict == "pass"
+          and ($play.playbook | type == "string" and length > 0)
+          and ($play.source_revision | type == "string" and test("^[a-f0-9]{40}$"))
+          and $proof.playbook == $play.playbook and $proof.source_revision == $play.source_revision)
+    ' >/dev/null <<< "$task"
 }
 
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
@@ -384,7 +443,7 @@ while true; do
         break
     fi
 
-    echo "  执行 codex-bin exec (sandbox: danger-full-access, CODEX_HOME: $CODEX_HOME, 当前模型: $CODEX_MODEL)..."
+    echo "  执行 Codex（模型: ${CODEX_MODEL}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
     # 修复: 不用 --cwd（codex-bin 不支持此参数）
     # 修复: --sandbox danger-full-access（full-access 是无效值）
     # 修复: cd 到项目目录后执行，确保工作目录正确
@@ -394,14 +453,32 @@ while true; do
     CODEX_EXIT_CODE=0
     CODEX_OUTPUT=$(cd "$PROJECT_ROOT" && CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec \
         --model "$CODEX_MODEL" \
-        --sandbox danger-full-access \
+        "${CODEX_PERMISSION_ARGS[@]}" \
         "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
 
-    # 输出到 stdout（让日志可见）
+    # 受管 GitHub 授权不出现在日志中，即使子进程意外打印了值。
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${GH_TOKEN:-}" ]]; then
+        CODEX_OUTPUT="${CODEX_OUTPUT//"${GH_TOKEN}"/[redacted]}"
+    fi
     echo "$CODEX_OUTPUT"
+
+    if confirm_coding_terminal; then
+        echo 'Poteto 验收凭证和原任务成功状态已读回'
+        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+        exit 0
+    fi
+
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
+        echo "coding_managed_model_or_account_unavailable" >&2
+        exit 1
+    fi
 
     # ===== Quota 检测与账号切换（v2.3.0 / v2.5.0 退避优化）=====
     if echo "$CODEX_OUTPUT" | grep -qi "Quota exceeded"; then
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+            echo "coding_managed_account_quota_exhausted" >&2
+            exit 1
+        fi
         echo ""
         echo "  ⚠️  检测到 Quota exceeded（账号 $((CURRENT_ACCOUNT_IDX+1)): ${CODEX_HOME}）"
         if switch_to_next_account; then

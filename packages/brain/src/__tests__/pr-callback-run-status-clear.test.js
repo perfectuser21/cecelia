@@ -48,6 +48,31 @@ function makeClientPool(inProgressRows, overrideQuery) {
 }
 
 describe('handlePrMerged — 清除活跃 run 标记', () => {
+  it('合并先到时保留 PR 真相，凭证补齐前不结单、不清活跃运行', async () => {
+    const task = { id: 'pending-proof', title: '修复回归', status: 'in_progress', task_type: 'codex_dev' };
+    const { pool, calls } = makeClientPool([task], async (sql, _params, target) => {
+      if (target === 'pool') return { rows: [task], rowCount: 1 };
+      if (sql.includes("status = 'completed'")) return { rows: [], rowCount: 0 };
+      if (/UPDATE tasks SET pr_url/.test(sql)) return { rows: [{ id: task.id }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const prUrl = 'https://github.com/owner/repo/pull/1';
+    const result = await handlePrMerged(pool, {
+      repo: 'owner/repo', prNumber: 1, branchName: 'cp-fixture', prUrl,
+      mergedAt: '2026-08-01T00:00:00Z', title: 'fix: regression', headSha: 'd'.repeat(40),
+    });
+
+    expect(result).toMatchObject({ matched: true, completionDeferred: true, krProgressUpdated: false });
+    const completion = calls.find(call => call.sql.includes("status = 'completed'") && call.target === 'client');
+    expect(completion.sql).toContain("{coding_pathway_verification,head_sha}");
+    expect(completion.params).toContain('d'.repeat(40));
+    const mergeFact = calls.find(call => /UPDATE tasks SET pr_url/.test(call.sql));
+    expect(mergeFact.params.slice(0, 2)).toEqual([task.id, prUrl]);
+    expect(mergeFact.sql).toContain('NOT');
+    expect(mergeFact.sql).not.toContain('current_run_id');
+    expect(calls.some(call => call.sql === 'COMMIT')).toBe(true);
+  });
+
   it('in_progress 任务合并时 UPDATE SQL 应清除 current_run_id', async () => {
     const inProgressTask = {
       id: 'task-abc',

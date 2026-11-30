@@ -15,7 +15,11 @@ vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { authorizeCodingFixture, codingFixtureToken, codingWorkerAccepted, seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
 
+vi.mock('../execution-directory/store.js', async original => ({
+  ...await original(), authorize: (...args) => authorizeCodingFixture(...args),
+}));
 // ── 路由 mock：让 research/codex_dev 等落到 xian location ─────────────────
 const getTaskLocationMock = vi.fn((taskType) => {
   if (['research', 'codex_dev', 'codex_qa', 'crystallize_forge'].includes(taskType)) return 'xian';
@@ -94,6 +98,7 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (origBrainUrl !== undefined) {
       process.env.BRAIN_URL = origBrainUrl;
     } else {
@@ -154,6 +159,29 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
     expect(runInfoWriteIndex, 'Bridge POST 前必须持久化 current_run_id').toBeGreaterThanOrEqual(0);
     const runFetchIndex = fetchMock.mock.calls.findIndex(([url]) => String(url).endsWith('/run'));
     expect(dbQueryMock.mock.invocationCallOrder[runInfoWriteIndex]).toBeLessThan(fetchMock.mock.invocationCallOrder[runFetchIndex]);
+  });
+
+  it('编码单重新派发时保留原任务分支且使用不同运行编号', async () => {
+    await seedExecutionDirectoryFixture();
+    vi.stubEnv('KERNEL_FLEET_BRIDGE_TOKEN', codingFixtureToken);
+    fetchMock = vi.fn(async (_url, options) => codingWorkerAccepted(options.body));
+    vi.stubGlobal('fetch', fetchMock);
+    const { triggerCeceliaRun } = await import('../executor.js');
+    const task = { id: '22222222-2222-4222-8222-222222222222', task_type: 'codex_dev', title: '恢复原单', payload: {} };
+    await triggerCeceliaRun(task);
+    await triggerCeceliaRun(task);
+    expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/coding/runs/start'))).toBe(true);
+    const payloads = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body));
+    expect(payloads).toHaveLength(2);
+    expect(payloads.map(payload => payload.branch)).toEqual(Array(2).fill(`cp-${task.id}-cx`));
+    expect(payloads[0].run_id).not.toBe(payloads[1].run_id);
+    for (const [index, identity] of payloads.entries()) {
+      const writeIndex = dbQueryMock.mock.calls.findIndex(
+        ([sql, params]) => sql.includes("'current_run_id'") && params?.[1] === identity.run_id,
+      );
+      expect(writeIndex).toBeGreaterThanOrEqual(0);
+      expect(dbQueryMock.mock.invocationCallOrder[writeIndex]).toBeLessThan(fetchMock.mock.invocationCallOrder[index]);
+    }
   });
 
   it('bridge 请求携带 canonical base_repo，且不发送源机器绝对 work_dir', async () => {
@@ -231,7 +259,7 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
     expect(payloads[0].callback_url).toBe('http://localhost:5221/api/brain/execution-callback');
   });
 
-  it('codex_dev 等其他 xian task_type 同样携带 callback_url', async () => {
+  it('旧桥读任务继续携带 callback_url', async () => {
     fetchMock = vi.fn(async () => ({
       ok: true,
       json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team1'}),
@@ -241,7 +269,7 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
     const executor = await import('../executor.js');
     triggerCeceliaRun = executor.triggerCeceliaRun;
 
-    for (const taskType of ['codex_dev', 'codex_qa', 'crystallize_forge']) {
+    for (const taskType of ['codex_qa', 'crystallize_forge']) {
       fetchMock.mockClear();
       const task = {
         id: `${taskType}-task-id-0001`,

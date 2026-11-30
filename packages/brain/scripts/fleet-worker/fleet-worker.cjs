@@ -33,6 +33,8 @@ const {createAppServerDocker}=require('./app-server-docker.cjs');
 const {loadAppServerProfiles}=require('./app-server-profile.cjs');
 const { createScriptRunner, loadProtectedScriptProfiles } = require('./script-runner.cjs');
 const { createScriptDockerAdapter } = require('./script-docker.cjs');
+const { handleCodingRequest, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
+const { createCodingRunner, loadCodingLauncher } = require('./coding-runner.cjs');
 
 const MAX_STRING_LENGTH = 1_024;
 const MAX_RESPONSE_BYTES = 65_536;
@@ -505,14 +507,30 @@ function createFleetWorkerRuntime({
     headers:env.CECELIA_WORKFLOW_BRAIN_TOKEN_FILE?{authorization:`Bearer ${protectedTokenFromFile(env.CECELIA_WORKFLOW_BRAIN_TOKEN_FILE)}`}:{},
   }),launchAdmission):null;
   }
+  let codingLauncher = null;
+  if (workerId === PRIMARY_CODING_WORKER) {
+    try {
+      codingLauncher = loadCodingLauncher(
+        env.CECELIA_CODING_LAUNCHER_PROFILE ?? '/usr/local/etc/cecelia/coding-launcher.json',
+      );
+    } catch {
+      console.warn('[fleet-worker] coding_launcher_config_invalid');
+    }
+  }
+  const codingRunner = codingLauncher
+    ? wrapLaunchRunner(createCodingRunner({
+      ...codingLauncher, stateRoot: path.join(dataRoot, 'coding-runs'), assertCanLaunch,
+    }), launchAdmission)
+    : null;
   const config={workerId,runnerImageDigest,postgresImageDigest,roots,healthDiskPaths,
     repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',repoAllowlist:createFleetRepoAllowlist(env),
     orchestratorMaxConcurrent:Number(env.CECELIA_ORCHESTRATOR_MAX_CONCURRENT??2),
     markerPath:env.CECELIA_DRAIN_MARKER??'/var/run/cecelia/fleet-worker.drain',
-    orbstackHome:env.CECELIA_ORBSTACK_HOME??null,scriptProfiles,appServerProfiles,workflowProfiles,workflowRoot};
+    orbstackHome:env.CECELIA_ORBSTACK_HOME??null,scriptProfiles,appServerProfiles,workflowProfiles,workflowRoot,...(codingLauncher?{codingLauncher}:{})};
   const baselineProbe=createBaselineProbe({root:path.join(dataRoot,'baseline-maintenance'),gate:launchAdmission,machineId:workerId,repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',workspaceBase:roots.runtime,getConfigDigest:()=>runtimeConfigDigest(config),...(runCommand?{runCommand}:{}),assertLocalResources:createLocalResourceAdmission({workerId,diskPaths:healthDiskPaths,...(runCommand?{runCommand}:{})})});
   return Object.freeze({
     baselineProbe,
+    codingRunner,
     workflowRunner,
     workflowProfileCatalog:profileId=>{
       const profile=workflowProfiles[profileId];if(!profile)throw Error('workflow_profile_unavailable');
@@ -654,6 +672,17 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
+    if (['/coding/runs/start', '/coding/runs/inspect'].includes(request.url)) {
+      if (!validBearer(request, attemptToken)) {
+        writeJson(response, 401, { error: 'unauthorized' });
+        return;
+      }
+      await handleCodingRequest(request, response, {
+        readJson, writeJson, token: attemptToken, machineId: options.machineId, runner: options.codingRunner,
+        action: request.url.endsWith('/inspect') ? 'inspect' : 'start',
+      });
+      return;
+    }
     if(request.url==='/workflows/profile-catalog'){
       if(!validBearer(request,attemptToken)){writeJson(response,401,{error:'unauthorized'});return;}
       try{
@@ -737,6 +766,7 @@ function createFleetWorkerServer(options = {}) {
         const attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
         if([attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending].some(n=>n!==0))throw Error('worker_baseline_unconfirmed');
         if(options.workflowRunner&&(await options.workflowRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
+        if(options.codingRunner&&options.codingRunner.maintenance().pending!==0)throw Error('worker_baseline_unconfirmed');
         const receipt=await options.baselineProbe[request.url.endsWith('cleanup')?'cleanup':'run'](body);writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_baseline_unconfirmed'});}
       return;
@@ -753,12 +783,13 @@ function createFleetWorkerServer(options = {}) {
         const configBefore=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
         const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0},after=gate.snapshot();
         const configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
+        const coding=options.codingRunner?options.codingRunner.maintenance():{pending:0};
         const workflows=options.workflowRunner?await options.workflowRunner.maintenance():{pending:0};
         const stable=before.activity_revision===after.activity_revision&&configBefore===configAfter;
-        const counts=[after.maintenance_pending??0,attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending,workflows.pending];
+        const counts=[after.maintenance_pending??0,attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending,workflows.pending,coding.pending];
         if(!counts.every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('maintenance_unknown');
         const receipt={schema_version:'fleet-maintenance/v1',machine_id:machineId,...after,observed_at:new Date().toISOString(),request_nonce:body.request_nonce,config_digest:configAfter,
-          in_flight_launches:Math.max(before.in_flight_launches,after.in_flight_launches),observation_stable:stable,attempts,scripts,orchestrators,app_servers:appServers,workflows,
+          in_flight_launches:Math.max(before.in_flight_launches,after.in_flight_launches),observation_stable:stable,attempts,scripts,orchestrators,app_servers:appServers,workflows,...(options.codingRunner?{coding}:{}),
           quiescent:stable&&before.draining&&after.draining&&before.in_flight_launches===0&&after.in_flight_launches===0&&counts.every(n=>n===0)};
         writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_maintenance_unconfirmed'});}
@@ -987,6 +1018,7 @@ function main(env = process.env) {
     appServerRunner: runtime.appServerRunner,
     launchAdmission: runtime.launchAdmission,
     scriptRunner: runtime.scriptRunner,
+    codingRunner: runtime.codingRunner,
     workflowRunner: runtime.workflowRunner,
     workflowProfileCatalog:runtime.workflowProfileCatalog,
     attemptRunner: runtime.attemptRunner,

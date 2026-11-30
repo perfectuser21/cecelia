@@ -7,6 +7,7 @@ import { isPhoneDispatchTask } from './phone-dispatch/task-ownership.js';
 import { isRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import { withLegacyRelayExecution } from './execution-directory/legacy-relay.js';
 import { withLegacyExecution,legacyExecutorEntries } from './execution-directory/legacy-executor.js';
+import { dispatchCodingLaunch } from './execution-directory/coding-worker.js';
 /**
  * Cecelia Executor - Trigger headless Claude Code execution
  *
@@ -217,8 +218,9 @@ const XIAN_M1_BRIDGE_URL = process.env.XIAN_M1_BRIDGE_URL || 'http://100.88.166.
  * 从多个 Codex Bridge 中选择最空闲的
  */
 export async function selectBestBridge() {
+  const entries = legacyExecutorEntries().filter(entry => entry.executor === 'codex');
   const results = await Promise.allSettled(
-    legacyExecutorEntries().filter(e=>e.executor==='codex').map(e=>e.url).map(async (url) => {
+    entries.map(async ({ url }) => {
       const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -237,7 +239,6 @@ export async function selectBestBridge() {
     .sort((a, b) => a.avgPct - b.avgPct);
 
   if (healthy.length === 0) {
-    console.warn('[executor] 所有 Codex Bridge 不可用，降级到 XIAN_CODEX_BRIDGE_URL');
     throw new Error('execution_legacy_grant_unavailable:codex');
   }
 
@@ -2196,8 +2197,7 @@ async function buildCodexPromptContent(task, runId) {
 function buildCodexTaskBranch(task, isCodexDev) {
   if (task.payload?.branch) return task.payload.branch;
   if (!isCodexDev) return undefined;
-  const dateStr = new Date().toISOString().replace(/[-T:]/g, '').slice(2, 12);
-  return `cp-${dateStr}-${task.id.slice(0, 8)}-cx`;
+  return `cp-${task.id}-cx`;
 }
 
 /** Assemble the full request body for the Codex Bridge /run endpoint. */
@@ -2233,25 +2233,39 @@ async function selectCodexAccounts() {
   }
 }
 
-/**
- * Trigger 西安 Mac mini Codex Bridge for a task.
- * Routes codex_qa / codex_dev (and any task with provider=codex) to the Xian Codex CLI.
- *
- * codex_qa  → prompt 模式：将 task description 作为 prompt 直接传给 codex-bin exec
- * codex_dev → Bridge 根据 task_type 启动 Brain 自有 legacy Codex runner。
- *
- * @param {Object} task - The task object from database
- * @returns {Object} - { success, taskId, runId, error? }
- */
+async function triggerManagedCodingWorker(task) {
+  const runId = generateRunId(task.id);
+  const executor = 'codex-bridge';
+  if (task.payload?.executor === 'claude') {
+    return { success: false, taskId: task.id, reason: 'claude_channel_retired', error: 'claude_channel_retired' };
+  }
+  try {
+    const receipt = await dispatchCodingLaunch({
+      pool, task, runId, branch: buildCodexTaskBranch(task, true),
+      beforeStart: async () => {
+        const saved = await updateTaskRunInfo(task.id, runId, 'triggered');
+        if (!saved.success) throw Error('coding_run_persistence_failed');
+        await setExecutorKind(task.id, EXECUTOR_KIND_FOR[task.task_type]);
+      },
+    });
+    return { success: true, taskId: task.id, runId, executor, account: receipt.account_id, codingLaunch: receipt };
+  } catch (error) {
+    const uncertain = error.dispatchUncertain === true;
+    return {
+      success: uncertain, taskId: task.id, runId, executor, error: error.message,
+      ...(uncertain ? { reason: 'coding_worker_receipt_unconfirmed', dispatchUncertain: true } : {}),
+    };
+  }
+}
+
+/** 调用通用 Codex 桥的只读与 Skill 任务入口。编码单走主工作机认证入口。 */
 async function triggerCodexBridge(task, forceBridgeUrl = null) {
   assertExternalExecutionAllowed();
   if (isRetiredDecomposition(task)) return { success: false, taskId: task?.id, reason: RETIRED_DECOMPOSITION, retiredBeforeStart: true };
   if(task.payload?.invocation_activity)return {success:true,taskId:task.id,runId:task.payload.invocation_activity.child_run_id,executor:'shared-activity-runner',dispatchUncertain:true};
   const runId = generateRunId(task.id);
   try {
-    const isCodexDev = task.task_type === 'codex_dev';
-
-    console.log(`[executor] Calling Xian Codex Bridge for task=${task.id} type=${task.task_type}${forceBridgeUrl ? ` (pinned: ${forceBridgeUrl})` : ''}`);
+    console.log(`[executor] Calling Codex Bridge for task=${task.id} type=${task.task_type}${forceBridgeUrl ? ` (pinned: ${forceBridgeUrl})` : ''}`);
 
     const invocationDispatch = await prepareInvocationDispatch(pool, task, runId);
     if (invocationDispatch?.already) return { success: true, taskId: task.id, runId: invocationDispatch.runId, executor: 'codex-bridge', dispatchUncertain: true };
@@ -2292,7 +2306,7 @@ async function triggerCodexBridge(task, forceBridgeUrl = null) {
       return {success:true,taskId:task.id,runId,executor:'shared-activity-runner'};
     }
     const promptContent = await buildCodexPromptContent(task, runId);
-    const taskBranch = buildCodexTaskBranch(task, isCodexDev);
+    const taskBranch = buildCodexTaskBranch(task, false);
     const injectedAccounts = await selectCodexAccounts();
 
     const runInfo = await updateTaskRunInfo(task.id, runId, 'triggered');
@@ -2571,6 +2585,7 @@ async function triggerAdmittedCeceliaRun(task) {
 }
 
 async function _triggerCeceliaRunInner(task) {
+  if (task.task_type === 'codex_dev') return triggerManagedCodingWorker(task);
   // 固定调用仍经原run漏斗，动态research配置与普通handler不得改派。
   if (invocationBridgeRequired(task)) {
     await setExecutorKind(task.id, EXECUTOR_KIND_FOR.__bridge_path);

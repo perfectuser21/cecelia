@@ -1,0 +1,62 @@
+import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
+import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
+import { codingPathwayMutationError } from '../lib/coding-pathway-completion.js';
+import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
+import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
+
+// 与当前统一开发 Skill 的已核验上游锁定版本一起更新。
+const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+
+function mergeIdentity(query) {
+  const { repo, pr, head } = query;
+  if (typeof repo !== 'string' || !Object.hasOwn(workspacePolicy.FLEET_REPOSITORIES, repo)
+    || typeof pr !== 'string' || !/^[1-9][0-9]{0,8}$/.test(pr)
+    || typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) return null;
+  return { repo, pr: Number(pr), head, url: `https://github.com/${repo}/pull/${pr}` };
+}
+
+function verifyCandidate(task, identity) {
+  if (task?.status !== 'in_progress'
+    || (!CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation')) return null;
+  const { ship_candidate: candidate, coding_pathway_verification: proof } = task.result ?? {};
+  if (candidate?.schema_version !== 1 || candidate.pr_state !== 'OPEN' || candidate.merged !== false
+    || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
+    || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head
+    || proof?.pr_url !== identity.url || proof.head_sha !== identity.head
+    || proof.source_revision !== POTETO_UPSTREAM_REVISION
+    || codingPathwayMutationError(task, { coding_pathway_verification: proof })) return null;
+  return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
+    playbook: proof.playbook, source_revision: proof.source_revision };
+}
+
+export function createCodingMergeGateRouter({ pool }) {
+  const router = Router();
+  router.get('/candidate', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), internalAuthOrLoopback, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const identity = mergeIdentity(req.query);
+    if (!identity) return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    try {
+      const { rows } = await pool.query(
+        `SELECT id, status, task_type, payload, result
+         FROM tasks
+         WHERE status = 'in_progress' AND (
+           result #>> '{ship_candidate,pr_url}' = $1
+           OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,head_sha}' = $3)
+         )
+         LIMIT 2`,
+        [identity.url, identity.repo, identity.head],
+      );
+      if (rows.length !== 1) return res.status(409).json({
+        verdict: 'blocked', code: rows.length ? 'CODING_MERGE_TASK_AMBIGUOUS' : 'CODING_MERGE_CANDIDATE_MISSING',
+      });
+      const receipt = verifyCandidate(rows[0], identity);
+      if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+      return res.json(receipt);
+    } catch {
+      return res.status(503).json({ verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
+    }
+  });
+  return router;
+}
