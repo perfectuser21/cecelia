@@ -278,10 +278,23 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     expect(resolveExecutorMock).not.toHaveBeenCalled();
     // 主工作机在执行前确认授权；手机宿主不参与。
     expect(res.executor).toBe('codex-bridge');
-    expect(res.codingLaunch).toMatchObject({ task_id: task.id, machine_id: 'us-mac-m4', status:'accepted' });
+    expect(res.codingLaunch).toMatchObject({
+      task_id: task.id, machine_id: 'us-mac-m4', account_id: 'team6', status: 'accepted',
+    });
     expect(codexFetchCalls()).toHaveLength(0);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['http://100.71.151.105:5231/coding/runs/start']);
     expect(traceStepMock).not.toHaveBeenCalled();
+  });
+
+  it('受管账号没有目标仓库授权时停止，并且不回退到通用账号', async () => {
+    const task = {
+      id: 'dddddddd-eeee-ffff-0000-111111111113',
+      task_type: 'codex_dev',
+      payload: { repo: 'perfectuser21/zenithjoy-workspace' },
+    };
+    const result = await triggerCeceliaRun(task);
+    expect(result).toMatchObject({ success: false, error: 'execution_coding_worker_unavailable' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('没有收到可验证的启动回执时保留同次运行待核对', async () => {

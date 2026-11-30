@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
-import { directory, endpointValid } from './directory.js';
+import { directory, endpointValid, MANAGED_CODING_PROFILE } from './directory.js';
 import { authorize } from './store.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -93,12 +93,12 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
   if (typeof token !== 'string' || token.length < 32) throw fail('coding_worker_unavailable');
   const repo = codingRepository(payload.base_repo ?? payload.repo);
   const snapshotVersion = directory.current()?.version;
-  const target = directory.targets().find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, repo }));
+  const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
 
   return authorize(pool, {
-    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, repo,
+    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
   }, async ({ node }) => {
     await beforeStart();
     const options = {

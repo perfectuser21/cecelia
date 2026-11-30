@@ -5,7 +5,7 @@ import pg from 'pg';
 import { beforeAll,beforeEach,afterAll,it,expect } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
 import { withLegacyExecution } from '../../execution-directory/legacy-executor.js';
-import { directory } from '../../execution-directory/directory.js';
+import { directory, MANAGED_CODING_PROFILE } from '../../execution-directory/directory.js';
 import { importLegacyPolicy,authorize,resolveCleanup,revokeGrant } from '../../execution-directory/store.js';
 import { createAttemptStore } from '../../orchestrator/attempt-store.js';
 import { createScriptReservationStore } from '../../orchestrator/script-reservation-store.js';
@@ -28,11 +28,43 @@ beforeAll(async()=>{await admin.connect();await admin.query(`CREATE SCHEMA ${sch
 });
 beforeEach(async()=>directory.refresh({pool}));
 afterAll(async()=>{await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();});
-it('真实迁移与导入精确18+2，重复启动不会复活撤销授权',async()=>{
- expect(directory.targets()).toHaveLength(18);expect(Number((await pool.query('SELECT count(*) FROM execution_grants')).rows[0].count)).toBe(20);
+it('真实迁移与导入保留18个通用派发目标，重复启动不会复活撤销授权',async()=>{
+ expect(directory.targets()).toHaveLength(18);expect(Number((await pool.query('SELECT count(*) FROM execution_grants')).rows[0].count)).toBe(21);
  const auth=await authorize(pool,request());await revokeGrant({pool,grantId:auth.grantId});await importLegacyPolicy({pool,env});
  await expect(authorize(pool,request())).rejects.toThrow('execution_grant_denied');
  expect((await pool.query('SELECT state FROM execution_grants WHERE id=$1',[auth.grantId])).rows[0].state).toBe('revoked');
+});
+it('升级已有目录时，实际迁移只添加已配置的受管编码授权',async()=>{
+ const client=await pool.connect();
+ try{
+  await client.query(`CREATE TEMP TABLE execution_grants (LIKE ${schema}.execution_grants INCLUDING ALL);
+   INSERT INTO execution_grants SELECT * FROM ${schema}.execution_grants WHERE profile_id='';
+   CREATE TEMP TABLE schema_version (LIKE ${schema}.schema_version INCLUDING ALL);`);
+  const migrate=readFileSync(new URL('../../../migrations/563_managed_coding_account.sql',import.meta.url),'utf8');
+  await client.query(migrate);
+  await client.query(migrate);
+  const {rows}=await client.query(`SELECT n.canonical_id,g.account_id,g.repo_scope,g.state
+   FROM execution_grants g JOIN execution_nodes n ON n.current_version_id=g.node_version_id
+   WHERE g.profile_id=$1`,[MANAGED_CODING_PROFILE]);
+  expect(rows).toEqual([{canonical_id:'us-mac-m4',account_id:'team6',repo_scope:['perfectuser21/cecelia'],state:'active'}]);
+ }finally{
+  await client.query('ROLLBACK');
+  await client.query('DROP TABLE IF EXISTS pg_temp.execution_grants,pg_temp.schema_version');
+  client.release();
+ }
+});
+it('真实数据库的受管编码授权与通用 Harness 隔离，重复迁移不复活撤销授权',async()=>{
+ const managed={...request(),profileId:MANAGED_CODING_PROFILE,account:'team6'};
+ expect(directory.targets(MANAGED_CODING_PROFILE)).toEqual([{provider:'codex',account:'team6',machine:'us-mac-m4'}]);
+ const grant=await authorize(pool,managed);
+ await expect(authorize(pool,{...managed,profileId:''})).rejects.toThrow('execution_grant_denied');
+ await expect(authorize(pool,{...managed,repo:'perfectuser21/zenithjoy-workspace'})).rejects.toThrow('execution_grant_denied');
+ await revokeGrant({pool,grantId:grant.grantId});
+ const migrate=readFileSync(new URL('../../../migrations/563_managed_coding_account.sql',import.meta.url),'utf8');
+ await pool.query(migrate);
+ await directory.refresh({pool});
+ await expect(authorize(pool,{...managed,snapshotVersion:directory.current().version})).rejects.toThrow('execution_grant_denied');
+ expect(directory.targets(MANAGED_CODING_PROFILE)).toEqual([]);
 });
 it('metadata声明executor及未知机器均不能取得目录授权',async()=>{
  await pool.query("UPDATE system_registry SET metadata='{\"executors\":[\"codex\"]}' WHERE id=$1",[LEGACY_BINDINGS[1][1]]);
