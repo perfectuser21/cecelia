@@ -204,13 +204,35 @@ test('通用 PR 检查与 Poteto 合并凭证分别使用对应的触发器和�
   assert.deepEqual(triggeredBy('pull_request_target'), ['poteto-merge-gate.yml']);
 
   const gate = workflows.find(({ file }) => file === 'poteto-merge-gate.yml').config;
-  assert.deepEqual(gate.on.pull_request_target, {
-    branches: ['main'],
-    types: ['opened', 'synchronize', 'reopened', 'ready_for_review'],
-  });
+  const trigger = gate.on.pull_request_target;
+  assert.deepEqual(trigger.branches, ['main']);
   assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read', statuses: 'write' });
   assert.deepEqual(Object.keys(gate.jobs), ['verify']);
   const verify = gate.jobs.verify;
+  const repository = 'perfectuser21/cecelia';
+  const condition = verify.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
+  function verifies({ action, changes, base = 'main', head = repository, name = 'pull_request_target' }) {
+    if (name === 'pull_request_target' && (!trigger.types.includes(action) || !trigger.branches.includes(base))) return false;
+    const event = name === 'pull_request_target'
+      ? { action, changes, pull_request: { base: { ref: base }, head: { repo: { full_name: head } } } }
+      : {};
+    const github = { event_name: name, repository, ref: `refs/heads/${base}`, event };
+    return Boolean(runInNewContext(condition, { github }));
+  }
+  const retarget = { action: 'edited', changes: { base: { ref: { from: 'release' }, sha: { from: 'old-sha' } } } };
+  assert.equal(verifies(retarget), true, '同仓 PR 改投 main 必须运行验收');
+  assert.equal(verifies({ ...retarget, base: 'release' }), false, '改投非 main 不验收');
+  assert.equal(verifies({ ...retarget, head: 'fork/cecelia' }), false, 'fork 改投 main 不验收');
+  assert.equal(verifies({ action: 'edited', changes: { title: { from: '原标题' } } }), false, '标题编辑不验收');
+  assert.equal(verifies({ action: 'edited', changes: { body: { from: '原正文' } } }), false, '正文编辑不验收');
+  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review']) {
+    assert.equal(verifies({ action }), true, action);
+  }
+  assert.equal(verifies({ name: 'workflow_dispatch' }), true);
+  assert.equal(verifies({ name: 'workflow_dispatch', base: 'release' }), false);
+  assert.deepEqual(trigger.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited']);
+  assert.equal(gate.concurrency, undefined, '不验收的编辑不能取消进行中的验收');
+  assert.equal(verify.concurrency?.['cancel-in-progress'], true);
   assert.match(verify.if, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
   assert.match(verify.if, /github\.ref == 'refs\/heads\/main'/);
   assert.deepEqual(verify.steps.filter(step => step.uses === 'actions/checkout@v4').map(step => step.with), [{
