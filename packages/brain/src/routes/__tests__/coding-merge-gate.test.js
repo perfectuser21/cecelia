@@ -1,4 +1,5 @@
 import express from 'express';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import {legacyTask} from './helpers/legacy-executor-task.js';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,9 @@ const path = '/candidate';
 const match = { repo, pr: number, head };
 const poteto = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 const artifact = { path: '/fixture/output.json', sha256: 'b'.repeat(64) };
+const base = 'd'.repeat(40);
+const developmentRun = '7ef5a4a6-55b4-4fa2-bc8d-eec909e5bd50';
+const qaRun = '339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24';
 
 function accepted() {
   const result = codingReceipt(id);
@@ -148,5 +152,70 @@ describe('合并前原单校验入口', () => {
       await request(app).get(path).query(invalid).set('Authorization', `Bearer ${token}`).expect(400);
     }
     expect(pool.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('独立合并验收入口', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const check = async (change = receipt => receipt, options = {}) => {
+    const row = accepted();
+    row.payload = { base_sha: base, current_run_id: developmentRun };
+    const selection = row.result.coding_pathway_selection;
+    const receipt = change({
+      schema_version: 'poteto-independent-e2e/v1', task_id: id, repo, pr: number, base, head,
+      development_run_id: developmentRun, qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
+      source_revision: selection.source_revision, verdict: 'PASS',
+      evidence: [{ criterion: selection.acceptance[0], input_sha256: '1'.repeat(64),
+        base: { observation: '未实现', sha256: '2'.repeat(64) },
+        head: { observation: '通过', sha256: '3'.repeat(64) } }],
+    });
+    if (receipt) {
+      const body = Buffer.from(JSON.stringify(receipt));
+      row.result.independent_e2e = { body: body.toString('base64url'),
+        signature: sign(null, body, options.privateKey ?? privateKey).toString('base64url') };
+    } else {
+      row.result.ship_candidate.reviewer = { actor: 'codex:qa', verdict: 'PASS' };
+    }
+    const app = express();
+    app.use(createCodingMergeGateRouter({ pool: { query: async () => ({ rows: [row] }) }, independentPublicKey: publicKey }));
+    return request(app).get('/candidate/independent').query({ ...match, base: options.base ?? base }).set('Authorization', `Bearer ${token}`);
+  };
+
+  beforeEach(() => vi.stubEnv('CECELIA_INTERNAL_TOKEN', token));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('只接受绑定当前候选、原单和冻结 DoD 的独立运行证明', async () => {
+    const response = await check();
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ verdict: 'pass', independent: { qa_run_id: qaRun, verdict: 'PASS', base, head } });
+  });
+
+  it('接受附带说明的通过判决', async () => {
+    const response = await check(receipt => ({ ...receipt, verdict: 'PASS+NOTES', notes: '未切换强制规则' }));
+    expect(response.status).toBe(200);
+    expect(response.body.independent.verdict).toBe('PASS+NOTES');
+  });
+
+  it('即使证据仍匹配原单，也拒绝已改变的 PR 基线', async () => {
+    expect((await check(undefined, { base: 'e'.repeat(40) })).status).toBe(409);
+  });
+
+  it('拒绝提交格式正确但用非信任密钥签发的证明', async () => {
+    expect((await check(undefined, { privateKey: generateKeyPairSync('ed25519').privateKey })).status).toBe(409);
+  });
+
+  it.each([
+    ['无凭证', () => null],
+    ['同一运行', receipt => ({ ...receipt, qa_run_id: developmentRun })],
+    ['同一执行者', receipt => ({ ...receipt, qa_actor: 'headed:developer' })],
+    ['错 base', receipt => ({ ...receipt, base: 'f'.repeat(40) })],
+    ['旧 HEAD', receipt => ({ ...receipt, head: 'f'.repeat(40) })],
+    ['错 PLAY 版本', receipt => ({ ...receipt, source_revision: 'f'.repeat(40) })],
+    ['错冻结 DoD', receipt => ({ ...receipt, evidence: [{ ...receipt.evidence[0], criterion: '改写 DoD' }] })],
+    ['FAIL', receipt => ({ ...receipt, verdict: 'FAIL' })],
+  ])('阻断 %s', async (_label, change) => {
+    const response = await check(change);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
   });
 });

@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { codingPathwayCandidateVerification } from '../lib/coding-pathway-completion.js';
+import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -32,12 +33,15 @@ function verifyCandidate(task, identity) {
   };
 }
 
-export function createCodingMergeGateRouter({ pool }) {
+export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY }) {
   const router = Router();
-  router.get('/candidate', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), internalAuthOrLoopback, async (req, res) => {
+  const candidate = independent => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query);
-    if (!identity) return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    const { base } = req.query;
+    if (!identity || (independent && (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)))) {
+      return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    }
     try {
       const { rows } = await pool.query(
         `SELECT id, status, claimed_by, task_type, payload, result
@@ -54,10 +58,18 @@ export function createCodingMergeGateRouter({ pool }) {
       });
       const receipt = verifyCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+      if (independent) {
+        const proof = readIndependentE2E(rows[0], { ...identity, base }, independentPublicKey);
+        if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        return res.json({ ...receipt, independent: proof });
+      }
       return res.json(receipt);
     } catch {
       return res.status(503).json({ verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
     }
-  });
+  };
+  const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
+  router.get('/candidate', limiter, internalAuthOrLoopback, candidate(false));
+  router.get('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
   return router;
 }
