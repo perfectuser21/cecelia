@@ -31,6 +31,7 @@ import { normalizeDependsOn, assertDependsOnExist } from '../lib/task-dependenci
 import { assertProjectRootForMultiTask } from '../lib/project-root-gate.js';
 import { governanceErrorResponse } from '../lib/governance-errors.js';
 import { registerTaskDependencyRoutes } from './task-dependencies.js';
+import { ACTIVE_DEDUP_STATUSES, findTaskTitleMatch, readTaskTitleWinner } from './task-title-dedup.js';
 import { parseTaskListQuery } from '../lib/task-list-query.js';
 
 const router = Router();
@@ -39,7 +40,6 @@ registerHeadedTakeoverRoute(router,{pool,path:'/:id/headed-takeover'});
 // 状态机保护：已终止的任务不能回退到非终止状态（PATCH /:id 与 DELETE /:id 共用同一常量，
 // 避免两套终态定义产生语义分裂）
 const TERMINAL_STATUSES = ['completed', 'cancelled'];
-const ACTIVE_DEDUP_STATUSES = ['queued', 'in_progress', 'blocked', 'paused'];
 // 名单见 lib/task-type-registry.js（CODING_MUTATION_TASK_TYPES）。
 const CODING_MUTATION_TASK_TYPES = new Set(_CM);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -267,33 +267,17 @@ router.post('/', async (req, res) => {
     // C3: 服务端去重护栏（issue 655691d2）——title 精确匹配 + goal_id/project_id 一致
     // + 仍是活跃状态，命中则直接返回已有任务，不重新 INSERT。
     // 防止外部 agent/人工反复对同一意图重新注册 task（2026-07-09 实测 5 个重复 PR 的根因）。
-    const dedupResult = await pool.query(
-      `WITH candidate AS (
-         SELECT * FROM tasks
-         WHERE title = $1
-           AND (goal_id IS NOT DISTINCT FROM $2)
-           AND (project_id IS NOT DISTINCT FROM $3)
-         ORDER BY CASE WHEN status IN ('queued','in_progress','blocked','paused') THEN 0 ELSE 1 END, created_at DESC
-         LIMIT 1
-       ), touched AS (
-         UPDATE tasks t
-         SET payload = COALESCE(t.payload, '{}'::jsonb) || jsonb_build_object(
-               'recurrence_requests', COALESCE((t.payload->>'recurrence_requests')::int, 0) + 1,
-               'last_duplicate_request_at', NOW()
-             ),
-             updated_at = NOW()
-         FROM candidate c
-         WHERE t.id=c.id AND c.status IN ('queued','in_progress','blocked','paused')
-         RETURNING t.*
-       )
-       SELECT * FROM touched
-       UNION ALL
-       SELECT * FROM candidate WHERE status NOT IN ('queued','in_progress','blocked','paused')`,
-      [title.trim(), goal_id, project_id]
-    );
-    const identityMatch = dedupResult.rows[0] ?? null;
+    const dedupIdentity = [title.trim(), goal_id, project_id];
+    const canvasReplay = {
+      repo: repoHintInput ?? payload?.base_repo ?? payload?.repo ?? null,
+      base: baseShaInput ?? payload?.base_sha ?? payload?.implementation_baseline?.base_sha ?? null,
+      branch: branchInput ?? payload?.branch ?? payload?.pr_branch ?? null,
+      scope: mapScopeHintInput ?? payload?.map_scope ?? [],
+      headed: [true, 'true'].includes(payload?.headed_manual),
+    };
+    const identityMatch = await findTaskTitleMatch(pool, dedupIdentity, canvasReplay);
     if (identityMatch && ACTIVE_DEDUP_STATUSES.includes(identityMatch.status)) {
-      return res.status(200).json({ ...dedupResult.rows[0], deduplicated: true });
+      return res.status(200).json({ ...identityMatch, deduplicated: true });
     }
 
     const recurrenceOfTaskId = identityMatch?.id ?? null;
@@ -343,17 +327,9 @@ router.post('/', async (req, res) => {
       result = { rows: [routed.task] };
     } catch (insertError) {
       if (insertError.code !== '23505' || insertError.constraint !== 'idx_tasks_dedup_active') throw insertError;
-      const winner = await pool.query(
-        `SELECT * FROM tasks
-         WHERE title=$1
-           AND goal_id IS NOT DISTINCT FROM $2
-           AND project_id IS NOT DISTINCT FROM $3
-           AND status IN ('queued','in_progress')
-         ORDER BY created_at DESC LIMIT 1`,
-        [title.trim(), goal_id, project_id]
-      );
-      if (!winner.rows[0]) throw insertError;
-      return res.status(200).json({ ...winner.rows[0], deduplicated: true });
+      const winner = await readTaskTitleWinner(pool, dedupIdentity, canvasReplay);
+      if (!winner) throw insertError;
+      return res.status(200).json({ ...winner, deduplicated: true });
     }
 
     const responseBody = result.rows[0];
@@ -363,6 +339,7 @@ router.post('/', async (req, res) => {
     if (resolvedChangeKind !== null) responseBody.change_kind = resolvedChangeKind;
     res.status(201).json(responseBody);
   } catch (err) {
+    if (err.status && err.code?.startsWith('canvas_')) return res.status(err.status).json({ error: err.code, reason_code: err.code });
     if (err.code === 'task_type_retired') return res.status(410).json({error:err.code,task_type:err.task_type});
     const governance = governanceErrorResponse(err);
     if (governance) return res.status(governance.status).json(governance.body);

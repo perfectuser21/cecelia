@@ -3,14 +3,16 @@ import { createFixedGitReadSession, readCanvasBatchGitFile } from '../workflow-a
 import { replaceRepoEdges } from './graph-store.js';
 import { activateMapManifest, submitMapManifest } from './map-manifest-store.js';
 import { projectMapManifest } from './map-projection-store.js';
-import { canvasGraphEdges, canvasManifest, readCanvasSourceSlice } from './canvas-batch-source.js';
+import { canvasGraphEdges, canvasManifestFor, lockCanvasSource, readCanvasSourceSlice } from './canvas-batch-source.js';
 import {
-  CANVAS_ASSERTION_REF, CANVAS_REGISTRY_CONFIG, CANVAS_SOURCE as source,
-  CANVAS_SOURCE_PROTOCOL, canvasPolicyDigest, canvasSourceFailure, isCanvasRepository,
+  CANVAS_ASSERTION_REF, CANVAS_INITIAL_VERSION, CANVAS_REGISTRY_CONFIG, CANVAS_REQUEST_UUID,
+  CANVAS_SOURCE as source,
+  CANVAS_SOURCE_PROTOCOL, CANVAS_SUCCESSOR_VERSION, canvasSourceFailure, isCanvasRepository,
 } from './canvas-batch-source-policy.js';
+import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
+import { transaction } from '../execution-directory/store.js';
 
 const registryLock = "SELECT pg_advisory_xact_lock(hashtext('implementation-ci-repositories'))";
-const scanner = { sourceRevision: source.source_revision, scannerVersion: CANVAS_SOURCE_PROTOCOL };
 
 const reservedRepo = value => typeof value === 'string'
   && (isCanvasRepository(value) || value.trim().toLowerCase().split('/').at(-1).replace(/\.git$/, '') === source.scope_key);
@@ -25,30 +27,16 @@ export async function registerCanvasBatchSource(pool, input, gitOptions = {}) {
   if (!isDeepStrictEqual(input, {
     scope_key: source.scope_key, repo: source.scope_key, adapter_key: CANVAS_SOURCE_PROTOCOL, adapter_config: CANVAS_REGISTRY_CONFIG,
   })) throw canvasSourceFailure('canvas_source_policy_mismatch');
-  const gitSession = createFixedGitReadSession({ reuseBlobs: true });
-  const deadline = Date.now() + 60_000;
-  const files = new Map();
-  for (const path of Object.keys(source.blobs)) {
-    files.set(path, (await readCanvasBatchGitFile(path, { ...gitOptions, gitSession, deadline })).toString('utf8'));
-  }
-  const assertion = files.get(source.assertion_path);
-  if (!assertion.includes('from "bun:test"')
-    || !files.get(source.assertion_ci_path).includes(`bun test ${source.assertion_path}`)
-    || canvasGraphEdges.some(edge => !files.get(edge.src_path).includes(`from "${edge.detail.specifier}"`))) {
-    throw canvasSourceFailure('canvas_source_content_mismatch', 422);
-  }
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(registryLock);
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`map-manifest:${source.scope_key}`]);
-    const { rows: [existing] } = await client.query(
-      'SELECT scope_key FROM canvas_batch_source_slices WHERE scope_key=$1', [source.scope_key],
+  await verifyCanvasSource(CANVAS_INITIAL_VERSION, gitOptions);
+  return withCanvasRegistry(pool, async client => {
+    const { rowCount } = await client.query(
+      'SELECT 1 FROM canvas_batch_source_slices WHERE scope_key=$1', [source.scope_key],
     );
-    if (existing) {
+    if (rowCount) {
       const slice = await readCanvasSourceSlice(client);
-      await client.query('COMMIT');
+      if (slice.source_version !== CANVAS_INITIAL_VERSION.version) {
+        throw canvasSourceFailure('canvas_source_revision_mismatch');
+      }
       return { created: false, slice };
     }
     await assertUnclaimedScope(client);
@@ -58,36 +46,129 @@ export async function registerCanvasBatchSource(pool, input, gitOptions = {}) {
       [source.scope_key, CANVAS_SOURCE_PROTOCOL, CANVAS_REGISTRY_CONFIG],
     );
     const { referenceId, stepId, cellId } = await createAssertionCell(client);
-    const transactionClient = client;
-    await replaceRepoEdges(pool, source.scope_key, canvasGraphEdges, { ...scanner, transactionClient });
-    const { manifest_version: manifest } = await submitMapManifest(pool, canvasManifest, { transactionClient });
-    let projection;
-    await activateMapManifest(pool, manifest.id, {
-      transactionClient,
-      projector: async options => {
-        ({ projection_run: projection } = await projectMapManifest(options));
-      },
-    });
+    const { manifestId, projectionDigest } = await publishCanvasMap(pool, client, CANVAS_INITIAL_VERSION);
     await client.query(
       `INSERT INTO canvas_batch_source_slices
          (scope_key,repo,source_repo,source_revision,policy_sha256,manifest_version_id,
           projection_digest,activity_ref_id,step_id,assertion_cell_id)
        VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [source.scope_key, source.source_repo, source.source_revision, canvasPolicyDigest,
-        manifest.id, projection.projection_digest, referenceId, stepId, cellId],
+      [source.scope_key, source.source_repo, source.source_revision, CANVAS_INITIAL_VERSION.digest,
+        manifestId, projectionDigest, referenceId, stepId, cellId],
+    );
+    return { created: true, slice: await readCanvasSourceSlice(client) };
+  });
+}
+
+export async function readCanvasSourceTransition(db) {
+  const { rows: [transition] } = await db.query(
+    'SELECT * FROM canvas_batch_source_transitions WHERE scope_key=$1', [source.scope_key],
+  );
+  return transition ?? null;
+}
+
+export async function advanceCanvasBatchSource(pool, input, gitOptions = {}) {
+  const initial = CANVAS_INITIAL_VERSION;
+  const successor = CANVAS_SUCCESSOR_VERSION;
+  const requestId = input?.request_id;
+  if (typeof requestId !== 'string' || !CANVAS_REQUEST_UUID.test(requestId)) {
+    throw canvasSourceFailure('canvas_source_request_invalid', 400);
+  }
+  if (!isDeepStrictEqual(input, { request_id: requestId, expected: initial.identity, target: successor.identity })) {
+    throw canvasSourceFailure('canvas_source_policy_mismatch');
+  }
+  if (!await readCanvasSourceTransition(pool)) {
+    await verifyCanvasSource(successor, gitOptions);
+    const changedPaths = await readCanvasDiffPaths(successor.identity.revision, gitOptions, initial);
+    if (!isDeepStrictEqual(changedPaths, successor.policy.baseline_changes)) {
+      throw canvasSourceFailure('canvas_source_baseline_diff_mismatch', 422);
+    }
+  }
+  return withCanvasRegistry(pool, async client => {
+    await lockCanvasSource(client, true);
+    const previous = await readCanvasSourceSlice(client);
+    const existing = await readCanvasSourceTransition(client);
+    if (existing) {
+      if (existing.request_id !== requestId || previous.source_version !== successor.version) {
+        throw canvasSourceFailure('canvas_source_transition_conflict');
+      }
+      return { replayed: true, transition: existing, slice: previous };
+    }
+    if (previous.source_version !== initial.version) throw canvasSourceFailure('canvas_source_transition_conflict');
+
+    await client.query(
+      'UPDATE map_scope_repositories SET adapter_config=$2 WHERE scope_key=$1 AND repo=$1',
+      [source.scope_key, successor.registryConfig],
+    );
+    await client.query(
+      'UPDATE workflow_activity_refs SET source_commit=$2 WHERE id=$1',
+      [previous.activity_ref_id, successor.identity.revision],
+    );
+    await client.query(
+      'UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
+      [previous.assertion_cell_id, successor.identity.revision],
+    );
+    const { manifestId, projectionDigest } = await publishCanvasMap(pool, client, successor, {
+      id: previous.manifest_version_id, digest: previous.manifest_digest,
+    });
+    await client.query(
+      `UPDATE canvas_batch_source_slices
+          SET source_version=$2, source_revision=$3, policy_sha256=$4, manifest_version_id=$5, projection_digest=$6
+        WHERE scope_key=$1`,
+      [source.scope_key, successor.version, successor.identity.revision, successor.digest, manifestId, projectionDigest],
     );
     const slice = await readCanvasSourceSlice(client);
-    await client.query('COMMIT');
-    return { created: true, slice };
+    const { rows: [transition] } = await client.query(
+      `INSERT INTO canvas_batch_source_transitions(request_id,scope_key,previous_binding,current_binding)
+       VALUES ($1,$2,$3,$4) RETURNING *`,
+      [requestId, source.scope_key, previous, slice],
+    );
+    return { replayed: false, transition, slice };
+  });
+}
+
+async function verifyCanvasSource(version, gitOptions) {
+  const gitSession = createFixedGitReadSession({ reuseBlobs: true });
+  const deadline = Date.now() + 60_000;
+  const files = new Map();
+  for (const path of Object.keys(version.policy.blobs)) {
+    files.set(path, (await readCanvasBatchGitFile(path, { ...gitOptions, gitSession, deadline }, version)).toString('utf8'));
+  }
+  const assertion = files.get(source.assertion_path);
+  if (!assertion.includes('from "bun:test"')
+    || !files.get(source.assertion_ci_path).includes(`bun test ${source.assertion_path}`)
+    || canvasGraphEdges.some(edge => !files.get(edge.src_path).includes(`from "${edge.detail.specifier}"`))) {
+    throw canvasSourceFailure('canvas_source_content_mismatch', 422);
+  }
+}
+
+async function withCanvasRegistry(pool, operation) {
+  try {
+    return await transaction(pool, async client => {
+      await client.query(registryLock);
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`map-manifest:${source.scope_key}`]);
+      return operation(client);
+    });
   } catch (error) {
-    await client.query('ROLLBACK');
     if (['23505', 'GRAPH_SNAPSHOT_IMMUTABILITY_VIOLATION'].includes(error.code)) {
       throw canvasSourceFailure('canvas_source_registration_conflict');
     }
     throw error;
-  } finally {
-    client.release();
   }
+}
+
+async function publishCanvasMap(pool, transactionClient, version, expectedActive) {
+  await replaceRepoEdges(pool, source.scope_key, canvasGraphEdges, {
+    sourceRevision: version.identity.revision, scannerVersion: CANVAS_SOURCE_PROTOCOL, transactionClient,
+  });
+  const { manifest_version: manifest } = await submitMapManifest(pool, canvasManifestFor(version), { transactionClient });
+  let projection;
+  await activateMapManifest(pool, manifest.id, {
+    transactionClient, expectedActive,
+    projector: async options => {
+      ({ projection_run: projection } = await projectMapManifest(options));
+    },
+  });
+  return { manifestId: manifest.id, projectionDigest: projection.projection_digest };
 }
 
 async function assertUnclaimedScope(client) {
@@ -141,9 +222,10 @@ async function createAssertionCell(client) {
   );
   const { rows: [{ id: cellId }] } = await client.query(
     `INSERT INTO activity_cells(journey_id,step_id,step_order,cell_kind,cell_key,
-                                 assertion_ref,assertion_revision,assertion_source_repo,cell_level,step_id_ref)
-     VALUES ($1,$2,1,'scenario',$3,$4,1,$5,'step',$6) RETURNING id`,
-    [source.capability_id, activityId, source.activity_key, CANVAS_ASSERTION_REF, source.source_repo, stepId],
+                                 assertion_ref,assertion_revision,assertion_source_repo,cell_level,step_id_ref,assertion_source_commit)
+     VALUES ($1,$2,1,'scenario',$3,$4,1,$5,'step',$6,$7) RETURNING id`,
+    [source.capability_id, activityId, source.activity_key, CANVAS_ASSERTION_REF, source.source_repo, stepId,
+      source.source_revision],
   );
   return { referenceId, stepId, cellId };
 }

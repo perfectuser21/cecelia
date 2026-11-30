@@ -57,7 +57,7 @@ export async function takeOverHeadedTask(pool,input){
   const receipt=(await db.query('SELECT * FROM work_routing_receipts WHERE id=$1 AND task_id=$2',[task.payload?.routing_receipt_id,taskId])).rows[0];
   if(!receipt||receipt.canonical_task_type!==task.task_type||!['coding_mutation','coding_review'].includes(receipt.work_kind)
    ||receipt.work_kind!==task.payload?.work_kind)throw conflict('headed_takeover_route_ineligible');
-  await assertCanvasClaim(db,task,'headed-session');
+  await assertCanvasClaim(db,task,'headed-session',{lock:true});
   const active=(await db.query(`SELECT
    EXISTS(SELECT 1 FROM task_runs WHERE (task_id=$1 OR run_id=$2) AND (ended_at IS NULL OR status NOT IN ('success','failed','timeout','cancelled')))
    OR EXISTS(SELECT 1 FROM initiative_runs WHERE (current_task_id=$1 OR id::text=$2) AND phase NOT IN ('done','failed'))

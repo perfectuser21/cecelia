@@ -85,7 +85,7 @@ async function claimAndStart(pool, { taskId, claimer, kind, forceKind, seconds, 
       await db.query('ROLLBACK');
       return { status: 410, body: { error: 'task_type_retired' } };
     }
-    await assertCanvasClaim(db, current.rows[0], kind);
+    await assertCanvasClaim(db, current.rows[0], kind, { lock: true });
     const { rows } = await db.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW(),
               executor_kind = CASE WHEN $4 THEN $3 ELSE COALESCE(executor_kind, $3) END,
@@ -136,7 +136,7 @@ export async function claimTaskWithLease(pool, { taskId, claimer, executorKind, 
   return transaction(pool, async db => {
   const current = await db.query('SELECT id, task_type, payload FROM tasks WHERE id=$1 FOR UPDATE', [taskId]);
   if (isRetiredDevelopmentTask(current.rows?.[0])) return { status: 410, body: { error: 'task_type_retired' } };
-  await assertCanvasClaim(db, current.rows?.[0], kind);
+  await assertCanvasClaim(db, current.rows?.[0], kind, { lock: true });
   const result = await db.query(
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW(),
             executor_kind = CASE WHEN $4 THEN $3 ELSE COALESCE(executor_kind, $3) END
