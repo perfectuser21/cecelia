@@ -41,3 +41,21 @@ describe('compareImpactContract', () => {
     });
   });
 });
+
+it('PostgreSQL JSONB 重排 source binding 对象键后仍是同一断言', () => {
+  const common = {
+    assertion_id: 'regression.test.js', command: 'npx vitest run regression.test.js',
+    covers_capability_ids: ['capability'], journey_step_link_id: 'cell', assertion_revision: 1,
+    assertion_digest: 'a'.repeat(64),
+  };
+  const actualBinding = {
+    journey_step_link_id: 'cell', assertion_revision: 1, assertion_digest: common.assertion_digest,
+  };
+  const databaseBinding = {
+    assertion_digest: common.assertion_digest, assertion_revision: 1, journey_step_link_id: 'cell',
+  };
+  expect(compareImpactContract(['capability'], ['capability'],
+    [{ ...common, source_bindings: [databaseBinding] }],
+    [{ ...common, source_bindings: [actualBinding] }],
+  ).verdict).toBe('pass');
+});

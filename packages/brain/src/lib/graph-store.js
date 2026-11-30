@@ -29,13 +29,13 @@ function immutableSnapshotError(repo, revision) {
   );
 }
 
-export async function replaceRepoEdges(pool, repo, edges, { sourceRevision, scannerVersion } = {}) {
+export async function replaceRepoEdges(pool, repo, edges, { sourceRevision, scannerVersion, transactionClient } = {}) {
   const rev = sourceRevision || 'legacy-unknown';
   const ver = scannerVersion || 'legacy';
   const lockKey = `fact-snapshot:graph_edges:${repo}`;
-  const client = await pool.connect();
+  const client = transactionClient ?? await pool.connect();
   try {
-    await client.query('BEGIN');
+    if (!transactionClient) await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lockKey]);
     const existingVersion = await client.query(
       `SELECT row_count FROM graph_snapshot_versions
@@ -105,12 +105,12 @@ export async function replaceRepoEdges(pool, repo, edges, { sourceRevision, scan
              row_count = EXCLUDED.row_count`,
       ['graph', repo, rev, ver, inserted]
     );
-    await client.query('COMMIT');
+    if (!transactionClient) await client.query('COMMIT');
     return { inserted };
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (!transactionClient) await client.query('ROLLBACK');
     throw err;
   } finally {
-    client.release();
+    if (!transactionClient) client.release();
   }
 }

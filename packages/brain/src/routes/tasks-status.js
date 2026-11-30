@@ -1,3 +1,4 @@
+import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
@@ -148,6 +149,10 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
           allowed,
         });
       }
+    }
+
+    if (status === 'in_progress') {
+      await assertCanvasClaim(pool, task, task.executor_kind ?? 'headed-session');
     }
 
     // 非产 PR 的执行面（native-agent）不许写 completed：完成闸按 PR 语义设计，
@@ -344,6 +349,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       completed_at: updatedTask.completed_at
     });
   } catch (err) {
+    if (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported')) {
+      return res.status(err.status).json({ success: false, code: err.code, error: err.code });
+    }
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
       await blockTask(req.params.task_id,{reason:'pr_not_merged',detail:err.message});
       return res.status(422).json({success:false,code:err.code,error:err.message,...(err.pr_url?{pr_url:err.pr_url}:{})});

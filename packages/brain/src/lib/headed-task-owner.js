@@ -1,3 +1,5 @@
+import { assertCanvasClaim } from './canvas-batch-source.js';
+import { isCanvasRepository } from './canvas-batch-source-policy.js';
 import {randomUUID} from 'node:crypto';
 import {assertNoNativeAgentOwner} from './native-agent-task-control.js';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -6,7 +8,8 @@ export async function headedOwner(pool,taskId){
  return (await pool.query('SELECT * FROM headed_task_takeovers WHERE task_id=$1',[taskId])).rows[0]??null;
 }
 export async function assertAutomaticTaskOwner(pool,taskId){
- const task=(await pool.query("SELECT payload->'headed_takeover' AS headed_takeover, payload->>'commander_protocol' AS commander_protocol FROM tasks WHERE id=$1",[taskId])).rows[0];
+ const task=(await pool.query("SELECT payload->'headed_takeover' AS headed_takeover, payload->>'commander_protocol' AS commander_protocol, payload->>'repo' AS repo FROM tasks WHERE id=$1",[taskId])).rows[0];
+ if(isCanvasRepository(task?.repo))throw conflict('agent_repo_unsupported');
  if(task?.headed_takeover)throw conflict('headed_task_owned');
  if(task?.commander_protocol==='commander-v2')throw conflict('commander_control_owned');
  await assertNoNativeAgentOwner(pool,taskId);
@@ -54,6 +57,7 @@ export async function takeOverHeadedTask(pool,input){
   const receipt=(await db.query('SELECT * FROM work_routing_receipts WHERE id=$1 AND task_id=$2',[task.payload?.routing_receipt_id,taskId])).rows[0];
   if(!receipt||receipt.canonical_task_type!==task.task_type||!['coding_mutation','coding_review'].includes(receipt.work_kind)
    ||receipt.work_kind!==task.payload?.work_kind)throw conflict('headed_takeover_route_ineligible');
+  await assertCanvasClaim(db,task,'headed-session');
   const active=(await db.query(`SELECT
    EXISTS(SELECT 1 FROM task_runs WHERE (task_id=$1 OR run_id=$2) AND (ended_at IS NULL OR status NOT IN ('success','failed','timeout','cancelled')))
    OR EXISTS(SELECT 1 FROM initiative_runs WHERE (current_task_id=$1 OR id::text=$2) AND phase NOT IN ('done','failed'))
@@ -85,5 +89,5 @@ export async function takeOverHeadedTask(pool,input){
   await db.query(`INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'headed_task_takeover',$2)`,[taskId,
    {fact:'真实有头会话一次性接管未认领legacy bridge任务',evidence:{generation,request_id:requestId,previous_owner:prior},actor:`session:${sessionId}`}]);
   await db.query('COMMIT');return owner;
- }catch(error){await db.query('ROLLBACK');if(['55P03','40P01'].includes(error.code))error.statusCode=409;throw error;}finally{db.release();}
+ }catch(error){await db.query('ROLLBACK');if(['55P03','40P01'].includes(error.code))error.statusCode=409;if(error.status&&error.code?.startsWith('canvas_'))error.statusCode=error.status;throw error;}finally{db.release();}
 }

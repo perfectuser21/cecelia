@@ -91,6 +91,14 @@ export function scenarioEvidenceFromOutput(kind, stdout = '', stderr = '') {
     const passed = valid ? summary.pass : 0, failed = valid ? summary.fail : 0;
     return {scenarioCount: passed + failed, scenarioEvidence: {kind, passed, failed}};
   }
+  if (kind === 'bun') {
+    const summary = [...text.matchAll(
+      /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo|filtered out)\r?\n)*[ \t]*(\d+) fail[ \t]*$/gm,
+    )].at(-1);
+    const passed = Number(summary?.[1] ?? 0);
+    const failed = Number(summary?.[2] ?? 0);
+    return { scenarioCount: passed + failed, scenarioEvidence: { kind, passed, failed } };
+  }
   if (kind === 'bash') {
     const matches = [...text.matchAll(/GP_ASSERTION_SCENARIO_COUNT=(\d+)/g)];
     const count = matches.reduce((highest, match) => (

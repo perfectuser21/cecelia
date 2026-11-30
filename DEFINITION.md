@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.353
+**Brain 版本**: 1.445.354
 
 Nightly 的三处真实 PG 合同按现役 Codex Agent 路由核对。退役 coding_workflow 领单返回 410 且不创建租约；现役受保护类型继续禁止外部 worker 完成。普通开发任务与不可变回执按 codex_dev / agent_development / codex-bridge 原子登记，生产路由实现不变。
 
@@ -133,6 +133,8 @@ canonical runner 的配置真身见 [node-profile.js](packages/brain/src/orchest
 候选快照与发布资源身份核对见 [brain-snapshot.sh](scripts/lib/brain-snapshot.sh)、[brain-staging.sh](scripts/lib/brain-staging.sh)。镜像回收实现见 [brain-image-retention](scripts/brain-image-retention)，私有 PostgreSQL 回归资源见 [private-pg-backend.mjs](scripts/ci/private-pg-backend.mjs) 与 [private-pg-contract.mjs](scripts/ci/private-pg-contract.mjs)。清理只处理可核对归属的本轮资源，错误或未知身份不能当作成功；不为测试操作生产容器或生产数据库。
 
 ## 变更与验收
+
+Canvas 批量混剪使用独立地图范围 `zenithjoy-toonflow`。有头编码路由和影响合同共同读取现役 `video_batch_remix` 的固定 Git 源码切片、不可变图和回归断言绑定。登记协议只接受固定来源，基线后的候选改动以同仓 Git 比较核验。
 
 版本真身为 [packages/brain/package.json](packages/brain/package.json)。[check-version-sync.sh](scripts/check-version-sync.sh) 核 Brain lock、版本清单与本文首条版本；版本变动还需同步根 workspace lock 对应项。本文只保留一个当前 Brain 版本。
 

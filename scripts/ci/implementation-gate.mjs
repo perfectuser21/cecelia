@@ -3,9 +3,12 @@ import { collectGovernanceEvidence } from './registry-lint.mjs';
 import { collectAuxiliarySourceEvidence, assertAuxiliarySourceEvidence } from './implementation-auxiliary-evidence.mjs';
 export { collectAuxiliarySourceEvidence, applyAuxiliarySourceEvidence, assertAuxiliarySourceEvidence } from './implementation-auxiliary-evidence.mjs';
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { CANVAS_SOURCE } from '../../packages/brain/src/lib/canvas-batch-source-policy.js';
+import { runCanvasBunAssertion } from './canvas-bun-assertion.mjs';
 import { assertImplementationReport as assertReport } from '../../packages/brain/src/lib/implementation-report.js';
 import { execFileSync,spawnSync } from 'node:child_process';
-import { readFile,realpath,writeFile } from 'node:fs/promises';
+import { access,readFile,realpath,stat,writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname,join,relative,resolve,isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +42,17 @@ function changedPaths(items) {
   return [...paths].sort();
 }
 async function toolchains(root,kind) {
+  if(kind==='bun'){
+    const configuredPath=process.env.CECELIA_ASSERTION_BUN_PATH;
+    const digest=process.env.CECELIA_ASSERTION_BUN_SHA256;
+    if(!configuredPath||!isAbsolute(configuredPath)||!/^sha256:[0-9a-f]{64}$/.test(digest??'')){
+      fail('IMPACT_BUN_TOOLCHAIN_REQUIRED');
+    }
+    const path=await realpath(configuredPath);
+    await access(path,constants.X_OK);
+    if(!(await stat(path)).isFile()||`sha256:${sha(await readFile(path))}`!==digest)fail('IMPACT_BUN_TOOLCHAIN_MISMATCH');
+    return {bun:{path,sha256:digest}};
+  }
   if(kind==='bash')return {bash:{path:'/bin/bash'}};
   if(kind==='pytest')return {python:{path:'/usr/bin/python3'}};
   const require=createRequire(join(root,'package.json'));
@@ -53,6 +67,9 @@ async function prepareAssertion(root,assertion,repo,head) {
   const committed=execFileSync('git',['show',`${head}:${path}`],{cwd:root,maxBuffer:16*1024*1024});
   const bytes=await readFile(join(root,path));
   if(!bytes.equals(committed))fail('IMPACT_ASSERTION_BYTES_CHANGED');
+  if(shape.kind==='bun'&&(repo!==CANVAS_SOURCE.source_repo||sha(bytes)!==CANVAS_SOURCE.blobs[shape.path]?.sha256)){
+    fail('IMPACT_ASSERTION_FIXED_SOURCE_MISMATCH');
+  }
   return {assertion,command,path,test_sha256:sha(bytes)};
 }
 
@@ -66,15 +83,24 @@ export async function runRegisteredAssertions({repoRoot,source,required_assertio
   const assertions=[];
   for(const item of prepared){
     if(!sourceUnchanged(root,source.head_revision)||(sha(await readFile(join(root,item.path)))!==item.test_sha256))fail('IMPACT_SOURCE_CHANGED_BEFORE_TEST');
-    const result=spawnSync(item.command.executable,item.command.argv,{
-      cwd:item.command.options.cwd,shell:false,encoding:'utf8',timeout:timeoutMs,maxBuffer:16*1024*1024,
-      env:testEnvironment(),
+    const { executable, argv, options } = item.command;
+    const spawnOptions = {
+      cwd: options.cwd, shell: false, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024,
+      env: testEnvironment(),
+    };
+    const bun = options.evidenceKind === 'bun'
+      ? await runCanvasBunAssertion(executable, argv, spawnOptions) : null;
+    const result = bun?.execution ?? spawnSync(executable, argv, spawnOptions);
+    const drift = !sourceUnchanged(root, source.head_revision);
+    const scenarioEvidence = bun?.report && !bun.report.error ? bun.report : null;
+    assertions.push({
+      assertion_ref: item.assertion.assertion_ref, source_repo: repo, source_revision: source.head_revision,
+      source_bindings: item.assertion.source_bindings, test_sha256: item.test_sha256,
+      command_argv: [executable, ...(bun?.argv ?? argv)], exit_code: result.status, signal: result.signal || null,
+      error: drift ? 'IMPACT_SOURCE_CHANGED_DURING_TEST' : result.error?.code || bun?.report?.error || null,
+      stdout_sha256: sha(result.stdout || ''), stderr_sha256: sha(result.stderr || ''),
+      ...(scenarioEvidence && { scenario_evidence: scenarioEvidence }),
     });
-    const drift=!sourceUnchanged(root,source.head_revision);
-    assertions.push({assertion_ref:item.assertion.assertion_ref,source_repo:repo,source_revision:source.head_revision,
-      source_bindings:item.assertion.source_bindings,test_sha256:item.test_sha256,command_argv:[item.command.executable,...item.command.argv],
-      exit_code:result.status,signal:result.signal||null,error:drift?'IMPACT_SOURCE_CHANGED_DURING_TEST':result.error?.code||null,
-      stdout_sha256:sha(result.stdout||''),stderr_sha256:sha(result.stderr||'')});
     if(drift)break;
   }
   return assertions;

@@ -16,6 +16,7 @@
  *   - 回队 / 判 lost 都释放该任务持有的设备锁（锁跟租约走）。
  * 心跳与落租约时同步把任务持有的设备锁 expires_at 拉到 lease_until。
  */
+import { assertCanvasClaim } from './canvas-batch-source.js';
 import { EXECUTOR_CONTRACTS, resolveLivenessKind } from '../executor-contracts.js';
 import { releaseDeviceLocksHeldBy, unresolvedNativeAgentSql } from '../device-lock-helpers.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
@@ -84,6 +85,7 @@ async function claimAndStart(pool, { taskId, claimer, kind, forceKind, seconds, 
       await db.query('ROLLBACK');
       return { status: 410, body: { error: 'task_type_retired' } };
     }
+    await assertCanvasClaim(db, current.rows[0], kind);
     const { rows } = await db.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW(),
               executor_kind = CASE WHEN $4 THEN $3 ELSE COALESCE(executor_kind, $3) END,
@@ -134,6 +136,7 @@ export async function claimTaskWithLease(pool, { taskId, claimer, executorKind, 
   return transaction(pool, async db => {
   const current = await db.query('SELECT id, task_type, payload FROM tasks WHERE id=$1 FOR UPDATE', [taskId]);
   if (isRetiredDevelopmentTask(current.rows?.[0])) return { status: 410, body: { error: 'task_type_retired' } };
+  await assertCanvasClaim(db, current.rows?.[0], kind);
   const result = await db.query(
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW(),
             executor_kind = CASE WHEN $4 THEN $3 ELSE COALESCE(executor_kind, $3) END

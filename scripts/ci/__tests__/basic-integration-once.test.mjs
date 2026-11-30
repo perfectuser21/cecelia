@@ -48,7 +48,8 @@ function inspect(mode){
 test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,23);
+ assert.equal(pr.length,24);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/canvas-batch-source.pg.integration.test.js').length,1,'Canvas 真实路由、启动与影响合同回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/auto-pool-ownership.pg.integration.test.js').length,1,'真实独立记账/自动池PG回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/staging-snapshot.pg.integration.test.js').length,1,'完整快照真实PG回归必须由必需CI实际选择且只执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/directory-projection.pg.integration.test.js').length,1,'目录临时空间回归必须由必需CI执行一次');

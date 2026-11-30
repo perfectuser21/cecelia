@@ -27,9 +27,11 @@ function assertionIdentity(assertion) {
     journey_step_link_id: assertion.journey_step_link_id ?? null,
     assertion_revision: assertion.assertion_revision ?? null,
     assertion_digest: assertion.assertion_digest ?? null,
-    source_bindings: [...(assertion.source_bindings ?? [])].sort(
-      (a, b) => String(a?.journey_step_link_id).localeCompare(String(b?.journey_step_link_id)),
-    ),
+    source_bindings: (assertion.source_bindings ?? []).map(binding => ({
+      journey_step_link_id: binding?.journey_step_link_id ?? null,
+      assertion_revision: binding?.assertion_revision ?? null,
+      assertion_digest: binding?.assertion_digest ?? null,
+    })).sort((a, b) => String(a.journey_step_link_id).localeCompare(String(b.journey_step_link_id))),
   });
 }
 

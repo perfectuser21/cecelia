@@ -1,3 +1,5 @@
+import { canvasRoutingEvidence } from './lib/canvas-batch-source.js';
+import { isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertGpuExecutionSupported} from './lib/gpu-execution-contract.js';
@@ -132,7 +134,7 @@ export async function loadRepositoryFacts(client) {
 }
 
 async function assertMutationMapScopeResolvable(client, decision) {
-  if (decision.work_kind !== 'coding_mutation') return;
+  if (decision.work_kind !== 'coding_mutation' || isCanvasRepository(decision.repo)) return;
   if (!Array.isArray(decision.map_scope) || decision.map_scope.length === 0) {
     const error = new Error('routing_map_scope_unresolved');
     error.code = 'routing_map_scope_unresolved';
@@ -265,6 +267,12 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       const error = new Error('routing_evidence_invalid');
       error.code = 'routing_evidence_invalid';
       throw error;
+    }
+    if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
+      throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
+    }
+    if (isCanvasRepository(decision.repo)) {
+      decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），

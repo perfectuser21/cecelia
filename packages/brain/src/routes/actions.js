@@ -448,7 +448,8 @@ async function handleAction(actionName, params, idempotencyKey, trigger = 'api')
   }
 
   // 5. 保存幂等键
-  saveIdempotency(idempotencyKey, result);
+  const start = params.status === 'in_progress' || params.update?.status === 'in_progress';
+  if (!(start && result.error === 'agent_repo_unsupported')) saveIdempotency(idempotencyKey, result);
 
   // 6. 记录决策日志（内部自动记录）
   await internalLogDecision(trigger, `Action: ${actionName}`, { action: actionName, params }, result);
