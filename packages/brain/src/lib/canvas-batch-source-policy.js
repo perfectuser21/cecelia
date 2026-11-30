@@ -15,14 +15,39 @@ export const CANVAS_SOURCE = freeze(require('./canvas-batch-source-policy.json')
 if (CANVAS_SOURCE.schema_version !== 1) throw new Error('Unsupported Canvas source policy version');
 
 export const CANVAS_SOURCE_PROTOCOL = 'canvas-batch-source-v1';
+export const CANVAS_MIGRATION_EVIDENCE = 'canvas_source_migration';
+export const CANVAS_REQUEST_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const CANVAS_ASSERTION_REF = `manual:bun test ${CANVAS_SOURCE.assertion_path} --test-name-pattern=groups`;
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export const canvasPolicyDigest = sha256(JSON.stringify(CANVAS_SOURCE));
-
-export const CANVAS_REGISTRY_CONFIG = Object.freeze({
-  source_repo: CANVAS_SOURCE.source_repo,
-  source_revision: CANVAS_SOURCE.source_revision,
+const successorPolicy = freeze({
+  ...CANVAS_SOURCE,
+  schema_version: 2,
+  source_revision: '3d78ec80b2810be4bf32fb23e9279b3944066828',
+  source_tree: 'c40bcdc05083636501001ff0012d9b87285e7c9d',
+  predecessor: CANVAS_SOURCE.source_revision,
+  baseline_changes: [
+    'deploy/delivery/backupVolume.py',
+    'deploy/delivery/canvasUnavailable.conf',
+    'deploy/delivery/readme.md',
+    'deploy/delivery/volumeSnapshot.py',
+  ],
 });
+
+function sourceVersion(policy) {
+  const { schema_version: version, source_repo: repo, source_revision: revision, source_tree: tree } = policy;
+  return freeze({
+    version, policy, identity: { repo, revision, tree },
+    registryConfig: { source_repo: repo, source_revision: revision },
+    digest: sha256(JSON.stringify(policy)),
+  });
+}
+
+export const CANVAS_INITIAL_VERSION = sourceVersion(CANVAS_SOURCE);
+export const CANVAS_SUCCESSOR_VERSION = sourceVersion(successorPolicy);
+export const CANVAS_SOURCE_VERSIONS = Object.freeze([CANVAS_INITIAL_VERSION, CANVAS_SUCCESSOR_VERSION]);
+
+export const canvasPolicyDigest = CANVAS_INITIAL_VERSION.digest;
+export const CANVAS_REGISTRY_CONFIG = CANVAS_INITIAL_VERSION.registryConfig;
 
 export function isCanvasRepository(repo) {
   if (typeof repo !== 'string') return false;

@@ -111,5 +111,102 @@
         }
       ]
     }
+  },
+  "baseline_advance": {
+    "head": "3d78ec80b2810be4bf32fb23e9279b3944066828",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "merge_base_commit": {
+        "sha": "4c6075e767188fd7f3031ec3a5f253ce7849127c"
+      },
+      "commits": [
+        {
+          "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+        }
+      ],
+      "files": [
+        {
+          "filename": "deploy/delivery/backupVolume.py",
+          "status": "modified"
+        },
+        {
+          "filename": "deploy/delivery/canvasUnavailable.conf",
+          "status": "added"
+        },
+        {
+          "filename": "deploy/delivery/readme.md",
+          "status": "modified"
+        },
+        {
+          "filename": "deploy/delivery/volumeSnapshot.py",
+          "status": "modified"
+        }
+      ]
+    }
+  },
+  "v2_in_scope": {
+    "head": "4269e9e9a665c7564ba001947f9b5065157d7f67",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 2,
+      "behind_by": 0,
+      "total_commits": 2,
+      "base_commit": {
+        "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+      },
+      "merge_base_commit": {
+        "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+      },
+      "commits": [
+        {
+          "sha": "d1548ffca867345f7f06f5cd44187ad20facefbe"
+        },
+        {
+          "sha": "4269e9e9a665c7564ba001947f9b5065157d7f67"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/index.vue",
+          "status": "modified"
+        }
+      ]
+    }
+  },
+  "v2_mixed": {
+    "head": "437e7f9d2b4479dffa8c2b25f824d292ddafea3f",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+      },
+      "merge_base_commit": {
+        "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+      },
+      "commits": [
+        {
+          "sha": "437e7f9d2b4479dffa8c2b25f824d292ddafea3f"
+        }
+      ],
+      "files": [
+        {
+          "filename": ".github/workflows/serverBuild.yml",
+          "status": "modified"
+        },
+        {
+          "filename": "packages/nodes/mashupNode/src/index.vue",
+          "status": "modified"
+        }
+      ]
+    }
   }
 }

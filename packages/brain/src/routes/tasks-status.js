@@ -152,7 +152,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     if (status === 'in_progress') {
-      await assertCanvasClaim(pool, task, task.executor_kind ?? 'headed-session');
+      await assertCanvasClaim(pool, task, task.executor_kind ?? 'headed-session', { lock: true });
     }
 
     // 非产 PR 的执行面（native-agent）不许写 completed：完成闸按 PR 语义设计，

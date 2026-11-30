@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CANVAS_SOURCE, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
+import { CANVAS_INITIAL_VERSION, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
 
 const SKILL_PROFILES = Object.freeze({'perfectuser21/cecelia':'cecelia','perfectuser21/zenithjoy-workspace':'zenithjoy'});
@@ -80,7 +80,8 @@ async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=asyn
     try{return await result;}finally{pending.delete(key);}
   }
   const commit=await readObject('commits',revision,value=>{
-    if(value.sha!==revision||!SHA.test(value.tree?.sha||'')||(canvasPin&&value.tree.sha!==CANVAS_SOURCE.source_tree))fail('commit不匹配');
+    if(value.sha!==revision||!SHA.test(value.tree?.sha||'')||(canvasPin&&value.tree.sha!==canvasPin.tree))fail('commit不匹配');
+    if(canvasPin?.predecessor&&(value.parents?.length!==1||value.parents[0]?.sha!==canvasPin.predecessor))fail('Canvas前驱不匹配');
     return Object.freeze({sha:value.sha,tree:Object.freeze({sha:value.tree.sha})});
   });
   const tree=await readObject('trees',commit.tree.sha,value=>{
@@ -104,12 +105,13 @@ async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=asyn
   return memo?.blobs?Buffer.from(bytes):bytes;
 }
 
-export async function readCanvasBatchGitFile(path, options={}) {
-  const pin = Object.hasOwn(CANVAS_SOURCE.blobs, path) && CANVAS_SOURCE.blobs[path];
+export async function readCanvasBatchGitFile(path, options={}, version=CANVAS_INITIAL_VERSION) {
+  const { policy, identity } = version;
+  const pin = Object.hasOwn(policy.blobs, path) && policy.blobs[path];
   if (!pin) throw canvasSourceFailure('canvas_source_path_unregistered', 422);
   const bytes = await readGitFile({
-    repo: CANVAS_SOURCE.source_repo, revision: CANVAS_SOURCE.source_revision, path,
-  }, options, false, pin);
+    repo: identity.repo, revision: identity.revision, path,
+  }, options, false, { ...pin, tree: identity.tree, predecessor: policy.predecessor });
   if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_source_digest_mismatch', 422);
   return bytes;
 }

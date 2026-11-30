@@ -8,6 +8,7 @@ import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
 import { verifyCanvasDispatchNow, verifyCanvasExecutionCallbacks } from '../fixtures/canvas-task-entrypoint-cases.js';
 
@@ -65,7 +66,7 @@ function fixtureFetch(url, options) {
   if (url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
   if (url.startsWith(realCompare)) {
     const entry = Object.values(comparisons).find(item => (
-      url === `${realCompare}${base}...${item.head}?per_page=100`
+      url === `${realCompare}${item.response.base_commit.sha}...${item.head}?per_page=100`
     ));
     body = entry?.response;
   }
@@ -479,10 +480,19 @@ it('持久化证据残缺后拒绝新建、影响合同和登记重放', async (
     "UPDATE activities SET status='planned' WHERE id=(SELECT activity_id FROM workflow_activity_refs WHERE id=$1)",
     [slice.activity_ref_id],
   );
-  await holder.pool.query('DELETE FROM graph_edge_snapshots WHERE repo=$1 AND src_path=$2', [registry, assertionPath]);
-  expect((await post(radiusPath, radiusBody(), 409)).code).toBe('canvas_source_slice_unavailable');
-  expect((await post(submissionPath(), contractBody(), 409)).reason).toBe('canvas_source_slice_unavailable');
-  expect((await post(taskPath(), projectTaskBody(), 500)).details).toBe('canvas_source_slice_unavailable');
-  expect((await post(regPath, registration, 409)).error.code).toBe('canvas_source_slice_unavailable');
-  expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
+  await withoutCanvasGraphEdge(holder.pool, registry, assertionPath, async () => {
+    expect((await post(radiusPath, radiusBody(), 409)).code).toBe('canvas_source_slice_unavailable');
+    expect((await post(submissionPath(), contractBody(), 409)).reason).toBe('canvas_source_slice_unavailable');
+    expect((await post(taskPath(), projectTaskBody(), 500)).details).toBe('canvas_source_slice_unavailable');
+    expect((await post(regPath, registration, 409)).error.code).toBe('canvas_source_slice_unavailable');
+    expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
+  });
+});
+
+canvasSourceForwardCases({
+  registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,
+  db: () => holder.pool, http: () => http, projectTaskBody, taskPath, contractBody, post,
+  initialSlice: async () => slice ?? (await post(regPath, registration, 201)).slice,
+  mutateGit: fn => { mutateResponse = fn; },
+  record: (...items) => observations.push(...items),
 });
