@@ -523,7 +523,14 @@ function createFleetWorkerRuntime({
     }), launchAdmission)
     : null;
   const qaProfile = env.CECELIA_POTETO_QA_LAUNCHER_PROFILE;
-  const qaLauncher = workerId === PRIMARY_CODING_WORKER && qaProfile ? loadCodingLauncher(qaProfile) : null;
+  let qaLauncher = null;
+  if (workerId === PRIMARY_CODING_WORKER && qaProfile) {
+    try {
+      qaLauncher = loadCodingLauncher(qaProfile);
+    } catch {
+      console.warn('[fleet-worker] poteto_qa_launcher_config_invalid');
+    }
+  }
   const potetoQaRunner = qaLauncher ? wrapLaunchRunner(createCodingRunner({
     ...qaLauncher, stateRoot: path.join(dataRoot, 'poteto-qa-runs'), assertCanLaunch,
   }), launchAdmission) : null;
