@@ -268,3 +268,37 @@ describe('trusted GP assertion command policy', () => {
     expect(canonicalRepoIdentity(origin)).toBe(expected);
   });
 });
+
+const CANVAS_TEST_PATH = 'apps/server/src/utils/plugins/trustedNodeInitialization.test.ts';
+const CANVAS_REF = `manual:bun test ${CANVAS_TEST_PATH} --test-name-pattern=groups`;
+
+it('固定 Canvas Bun 断言使用可信绝对可执行路径和无 shell 参数', async () => {
+  const toolchains = { bun: { path: '/tools/bun', sha256: SHA } };
+  expect(classifyAssertionRef(CANVAS_REF)).toEqual({ kind: 'bun', path: CANVAS_TEST_PATH });
+  expect(canonicalAssertionCommandText(CANVAS_REF)).toBe(CANVAS_REF.slice(7));
+  expect(canonicalAssertionArgv(CANVAS_REF)).toEqual([
+    'bun', 'test', CANVAS_TEST_PATH, '--test-name-pattern=groups',
+  ]);
+  const command = await assertionCommand(CANVAS_REF, ROOT, { ...deps, toolchains });
+  expect(command).toMatchObject({
+    executable: '/tools/bun', argv: ['test', CANVAS_TEST_PATH, '--test-name-pattern=groups'],
+    options: { cwd: ROOT, shell: false, evidenceKind: 'bun', toolchain: [{ name: 'bun', ...toolchains.bun }] },
+  });
+  await expect(assertionCommand(CANVAS_REF, ROOT, deps)).rejects.toMatchObject({ code: 'ASSERTION_TOOLCHAIN_REQUIRED' });
+  await expect(assertionCommand(CANVAS_REF, ROOT, {
+    ...deps, toolchains: { bun: { path: 'bun', sha256: SHA } },
+  })).rejects.toMatchObject({ code: 'ASSERTION_TOOLCHAIN_PATH_INVALID' });
+  await expect(assertionCommand(CANVAS_REF, ROOT, {
+    ...deps, toolchains, isTrackedPathFn: async () => false,
+  })).rejects.toMatchObject({ code: 'ASSERTION_PATH_UNTRACKED' });
+});
+
+it.each([
+  `manual:bun test ${CANVAS_TEST_PATH}`,
+  CANVAS_REF.replace('groups', '.*'),
+  CANVAS_REF.replace(CANVAS_TEST_PATH, 'other.test.ts'),
+  CANVAS_REF + ' --preload ./arbitrary.js',
+  CANVAS_REF + ' && true',
+])('普通回归调用不能扩大 Canvas Bun 断言命令 %s', ref => {
+  expect(() => canonicalAssertionArgv(ref)).toThrow();
+});

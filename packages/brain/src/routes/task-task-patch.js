@@ -1,3 +1,4 @@
+import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {headedTaskMutation} from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
@@ -23,7 +24,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
 
       if (status !== undefined) {
         const current = await pool.query(
-          `SELECT status, claimed_by, payload, result,
+          `SELECT status, claimed_by, executor_kind, payload, result,
                   task_type,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
@@ -74,6 +75,9 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
             error: 'State machine violation',
             details: `Cannot transition from terminal status '${currentTask.status}' to '${status}'`,
           });
+        }
+        if (status === 'in_progress') {
+          await assertCanvasClaim(pool, { ...currentTask, id: req.params.id }, currentTask.executor_kind ?? 'headed-session');
         }
         if (status === 'completed' && currentTask.status !== 'completed') {
           if (currentTask.review_required_raw === 'true' && currentTask.review_status !== 'approved') {
@@ -152,6 +156,9 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       }
       return res.json(result.rows[0]);
     } catch (error) {
+      if (error.status && (error.code?.startsWith('canvas_') || error.code === 'agent_repo_unsupported')) {
+        return res.status(error.status).json({ error: error.code });
+      }
       if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(error.code)) return res.status(422).json({code:error.code,error:error.message});
       return res.status(500).json({ error: 'Failed to update task', details: error.message });
     }

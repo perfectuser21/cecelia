@@ -1,3 +1,4 @@
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { isExternalWorkerTask } from '../lib/task-type-registry.js';
 import {isFoundationTask,NON_FOUNDATION_TASK_SQL} from '../lib/foundation-task-guard.js';
@@ -33,6 +34,9 @@ router.post('/tasks/:id/dispatch', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), 
     }
 
     let task = taskResult.rows[0];
+    if (isCanvasRepository(task.payload?.repo)) {
+      return res.status(409).json({ error: 'agent_repo_unsupported' });
+    }
 
     if (isFoundationTask(task)) {
       return res.status(409).json({code:'FOUNDATION_CONTROL_OWNED',error:'foundation任务只能由底座worker认领'});

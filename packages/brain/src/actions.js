@@ -1,3 +1,4 @@
+import { assertCanvasClaim } from './lib/canvas-batch-source.js';
 import {withNativeAgentMutationGuard,assertNoNativeAgentOwner} from './lib/native-agent-task-control.js';
 import {transaction} from './execution-directory/store.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -340,11 +341,17 @@ async function updateTask({ task_id, status, priority }) {
   } else if (status === 'queued') {
     whereClause += ` AND status NOT IN ('completed', 'cancelled')`;
   }
-  const write=db=>db.query(`
-    UPDATE tasks SET ${updates.join(', ')}
-    WHERE ${whereClause}
-    RETURNING *
-  `, values);
+  const write=async db=>{
+    if (status === 'in_progress') {
+      const { rows: [task] } = await db.query('SELECT id, payload FROM tasks WHERE id=$1', [task_id]);
+      await assertCanvasClaim(db, task, 'action');
+    }
+    return db.query(`
+      UPDATE tasks SET ${updates.join(', ')}
+      WHERE ${whereClause}
+      RETURNING *
+    `, values);
+  };
   const result = status?await withNativeAgentMutationGuard(pool,task_id,write):await write(pool);
 
   if (result.rows.length === 0) {
@@ -590,8 +597,12 @@ async function batchUpdateTasks({ filter, update }) {
   }
 
   const result = await transaction(pool,async db=>{
-    const locked=await db.query(`SELECT id FROM tasks WHERE ${whereClause} ORDER BY id FOR UPDATE`,filterValues);
-    if(update.status)for(const row of locked.rows)await assertNoNativeAgentOwner(db,row.id);
+    const fields = update.status === 'in_progress' ? 'id, payload' : 'id';
+    const locked=await db.query(`SELECT ${fields} FROM tasks WHERE ${whereClause} ORDER BY id FOR UPDATE`,filterValues);
+    if(update.status)for(const row of locked.rows){
+      await assertNoNativeAgentOwner(db,row.id);
+      if (update.status === 'in_progress') await assertCanvasClaim(db, row, 'action');
+    }
     await assertAuthoringCompletion(db,update.status,whereClause,filterValues);
     return db.query(`UPDATE tasks SET ${updates.join(', ')}
       WHERE ${whereClause} AND id=ANY($${values.length+1}::uuid[]) RETURNING id`,[...values,locked.rows.map(row=>row.id)]);

@@ -1,3 +1,4 @@
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import {assertNativeAgentResultWritable} from '../lib/native-agent-task-control.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { CALLBACK_COOLDOWN_MS, waitForCallbackCooldown } from '../lib/callback-cooldown.js';
@@ -2549,6 +2550,9 @@ router.post('/dispatch-now', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), brainL
     }
 
     let task = result.rows[0];
+    if (isCanvasRepository(task.payload?.repo)) {
+      return res.status(409).json({ error: 'agent_repo_unsupported' });
+    }
 
     if (isExternalWorkerTask(task)) {
       return res.status(409).json({ error: 'external_consumer_required', id: task_id, status: task.status });

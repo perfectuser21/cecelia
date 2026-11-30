@@ -4,18 +4,28 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-// Mock crypto module
-vi.mock('crypto', () => ({
-  default: {
-    createHash: vi.fn(() => ({
-      update: vi.fn(() => ({
-        digest: vi.fn(() => ({
-          slice: vi.fn(() => 'mock-hash-1234')
+vi.mock('crypto', async importOriginal => {
+  const crypto = await importOriginal();
+  return {
+    ...crypto,
+    default: {
+      ...crypto.default,
+      createHash: vi.fn(() => ({
+        update: vi.fn(() => ({
+          digest: vi.fn(() => ({
+            slice: vi.fn(() => 'mock-hash-1234')
+          }))
         }))
       }))
-    }))
-  }
-}));
+    }
+  };
+});
+
+it('uses native SHA-256 for Canvas source policy', async () => {
+  const { sha256 } = await import('../lib/canvas-batch-source-policy.js');
+
+  expect(sha256('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+});
 
 describe('extractTaskSummary', () => {
   it('should return default message for null/undefined result', async () => {
@@ -193,6 +203,11 @@ describe('Auto Learning Module', () => {
       );
 
       expect(result).toBeNull();
+      expect(mockPool.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('WHERE content_hash = $1'),
+        ['mock-hash-1234']
+      );
       expect(mockPool.query).toHaveBeenCalledTimes(2); // Task query + duplicate check only
     });
 
