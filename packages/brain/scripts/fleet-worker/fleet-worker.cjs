@@ -33,8 +33,9 @@ const {createAppServerDocker}=require('./app-server-docker.cjs');
 const {loadAppServerProfiles}=require('./app-server-profile.cjs');
 const { createScriptRunner, loadProtectedScriptProfiles } = require('./script-runner.cjs');
 const { createScriptDockerAdapter } = require('./script-docker.cjs');
-const { handleCodingRequest, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
+const { handleCodingRequest, handleCodingQa, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
 const { createCodingRunner, loadCodingLauncher } = require('./coding-runner.cjs');
+const { createPotetoQaWorker } = require('./poteto-qa-worker.cjs');
 
 const MAX_STRING_LENGTH = 1_024;
 const MAX_RESPONSE_BYTES = 65_536;
@@ -522,6 +523,8 @@ function createFleetWorkerRuntime({
       ...codingLauncher, stateRoot: path.join(dataRoot, 'coding-runs'), assertCanLaunch,
     }), launchAdmission)
     : null;
+  const potetoQaRunner = workerId === PRIMARY_CODING_WORKER
+    ? createPotetoQaWorker({ profile: env.CECELIA_POTETO_QA_LAUNCHER_PROFILE, admission: launchAdmission }) : null;
   const config={workerId,runnerImageDigest,postgresImageDigest,roots,healthDiskPaths,
     repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',repoAllowlist:createFleetRepoAllowlist(env),
     orchestratorMaxConcurrent:Number(env.CECELIA_ORCHESTRATOR_MAX_CONCURRENT??2),
@@ -531,6 +534,7 @@ function createFleetWorkerRuntime({
   return Object.freeze({
     baselineProbe,
     codingRunner,
+    potetoQaRunner,
     workflowRunner,
     workflowProfileCatalog:profileId=>{
       const profile=workflowProfiles[profileId];if(!profile)throw Error('workflow_profile_unavailable');
@@ -672,6 +676,10 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
+    if (request.url === '/coding/qa') {
+      if (!validBearer(request, attemptToken)) return writeJson(response, 401, { error: 'unauthorized' });
+      return handleCodingQa(request, response, { readJson, writeJson, machineId: options.machineId, runner: options.potetoQaRunner });
+    }
     if (['/coding/runs/start', '/coding/runs/inspect'].includes(request.url)) {
       if (!validBearer(request, attemptToken)) {
         writeJson(response, 401, { error: 'unauthorized' });
@@ -1019,6 +1027,7 @@ function main(env = process.env) {
     launchAdmission: runtime.launchAdmission,
     scriptRunner: runtime.scriptRunner,
     codingRunner: runtime.codingRunner,
+    potetoQaRunner: runtime.potetoQaRunner,
     workflowRunner: runtime.workflowRunner,
     workflowProfileCatalog:runtime.workflowProfileCatalog,
     attemptRunner: runtime.attemptRunner,

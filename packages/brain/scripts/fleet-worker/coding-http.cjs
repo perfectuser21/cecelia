@@ -17,6 +17,31 @@ function validCodingStart(input) {
     && [input.task_id, input.run_id, input.request_nonce].every(value => CODING_UUID.test(value));
 }
 
+function validCodingQa(input) {
+  return input && Object.keys(input).sort().join(',') === 'base,head,pr,repo,task_id'
+    && Object.hasOwn(FLEET_REPOSITORIES, input.repo) && Number.isSafeInteger(input.pr) && input.pr > 0
+    && typeof input.task_id === 'string' && CODING_UUID.test(input.task_id)
+    && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
+    && input.base !== input.head;
+}
+
+async function handleCodingQa(request, response, { readJson, writeJson, machineId, runner }) {
+  if (request.method !== 'POST') return writeJson(response, 405, { error: 'method_not_allowed' });
+  if (machineId !== PRIMARY_CODING_WORKER || typeof runner !== 'function') {
+    return writeJson(response, 503, { error: 'coding_qa_unavailable' });
+  }
+  try {
+    const pin = await readJson(request, 4096);
+    if (!validCodingQa(pin)) return writeJson(response, 400, { error: 'coding_qa_identity_invalid' });
+    const saved = await runner(Object.freeze(pin));
+    if (!saved) return writeJson(response, 409, { error: 'coding_qa_unconfirmed' });
+    return writeJson(response, 200, { status: 'recorded', ...pin });
+  } catch (error) {
+    const status = [400, 413, 429, 503].includes(error.statusCode) ? error.statusCode : 409;
+    return writeJson(response, status, { error: 'coding_qa_unconfirmed' });
+  }
+}
+
 // The Fleet server authenticates the caller before this handler reads a body.
 async function handleCodingRequest(request, response, { readJson, writeJson, token, machineId, runner, action }) {
   if (request.method !== 'POST') {
@@ -60,4 +85,4 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
 }
 
-module.exports = { handleCodingRequest, PRIMARY_CODING_WORKER, validCodingStart };
+module.exports = { handleCodingRequest, handleCodingQa, PRIMARY_CODING_WORKER, validCodingStart };
