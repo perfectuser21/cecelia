@@ -1,5 +1,7 @@
+import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
+import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -8,28 +10,56 @@ const hasText = value => typeof value === 'string' && Boolean(value.trim());
 
 const nonblank = value => `jsonb_typeof(${value}) = 'string' AND (${value} #>> '{}') ~ '[^[:space:]]'`;
 
+function arrayElements(column) {
+  return `jsonb_array_elements(CASE WHEN jsonb_typeof(${column}) = 'array' THEN ${column} ELSE '[]'::jsonb END)`;
+}
+
 function arrayEvery(column, test) {
   return `CASE WHEN jsonb_typeof(${column}) = 'array' THEN jsonb_array_length(${column}) > 0
-    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${column}) AS item(value)
+    AND NOT EXISTS (SELECT 1 FROM ${arrayElements(column)} AS item(value)
       WHERE (${test}) IS DISTINCT FROM TRUE) ELSE FALSE END`;
 }
 
+const selectionKey = 'coding_pathway_selection';
+const verificationKey = 'coding_pathway_verification';
+const stageKey = 'coding_pathway_stage_verification';
 const acceptance = "selection.code->'acceptance'";
 const evidence = "verification->'evidence'";
+const artifacts = "selection.candidate->'evidence'";
 const selectionSql = `jsonb_typeof(selection.code->'playbook') = 'string'
   AND (selection.code->>'playbook') ~ '${play.source}'
   AND jsonb_typeof(selection.code->'source_revision') = 'string'
   AND (selection.code->>'source_revision') ~ '${revision.source}'
   AND ${nonblank("selection.code->'intent'")}
   AND ${nonblank("selection.code->'actor'")}
-  AND ${arrayEvery(acceptance, nonblank('item.value'))}`;
+  AND ${arrayEvery(acceptance, nonblank('item.value'))}
+  AND NOT EXISTS (SELECT 1 FROM ${arrayElements(acceptance)} AS item(value)
+    GROUP BY item.value HAVING count(*) > 1)`;
+const verifiedEvidenceSql = `${nonblank("item.value->'ref'")}
+  AND jsonb_typeof(item.value->'sha256') = 'string'
+  AND (item.value->>'sha256') ~ '${digest.source}'`;
+const candidateSql = `candidate->>'task_id' = tasks.id::text
+  AND candidate->>'stage' = 'candidate'
+  AND jsonb_typeof(verification->'head_sha') = 'string'
+  AND (verification->>'head_sha') ~ '${revision.source}'
+  AND verification->'head_sha' = candidate->'head_sha'
+  AND ${nonblank("verification->'pr_url'")}
+  AND verification->'pr_url' = candidate->'pr_url'
+  AND ${nonblank("verification->'actor'")}
+  AND verification->'actor' = candidate->'actor'
+  AND ${arrayEvery(evidence, `EXISTS (SELECT 1 FROM ${arrayElements(artifacts)} AS artifact(value)
+    WHERE artifact.value->'path' = item.value->'ref' AND jsonb_typeof(artifact.value->'sha256') = 'string'
+      AND lower(artifact.value->>'sha256') = item.value->>'sha256')`)}`;
 const verificationSql = `verification->>'task_id' = tasks.id::text
   AND verification->>'verdict' = 'pass'
   AND verification->'playbook' = selection.code->'playbook'
   AND verification->'source_revision' = selection.code->'source_revision'
-  AND ${arrayEvery(evidence, `${nonblank("item.value->'ref'")}
-      AND jsonb_typeof(item.value->'sha256') = 'string'
-      AND (item.value->>'sha256') ~ '${digest.source}'`)}`;
+  AND ${arrayEvery(evidence, verifiedEvidenceSql)}
+  AND ${acceptance} = (SELECT jsonb_agg(item.value->'criterion' ORDER BY item.ordinal)
+    FROM ${arrayElements(evidence)} WITH ORDINALITY AS item(value, ordinal))
+  AND CASE WHEN NULLIF(candidate, 'null'::jsonb) IS NULL
+    THEN NULLIF(stage_verification, 'null'::jsonb) IS NULL
+    ELSE (${candidateSql}) END`;
 
 export const CODING_PATHWAY_PR_HEAD_SQL = "result#>>'{coding_pathway_verification,head_sha}'";
 export const CODING_PATHWAY_PR_URL_SQL = "result#>>'{coding_pathway_verification,pr_url}'";
@@ -45,18 +75,26 @@ export const CODING_PATHWAY_COMPLETION_SQL = `(
   (task_type <> ALL (ARRAY[${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')}]::text[])
     AND payload->>'work_kind' IS DISTINCT FROM 'coding_mutation')
   OR EXISTS (
-    SELECT 1 FROM (SELECT tasks.result->'coding_pathway_selection' AS code,
-                          tasks.result->'coding_pathway_verification' AS verification) AS selection
+    SELECT 1 FROM (SELECT tasks.result->'${selectionKey}' AS code,
+                          tasks.result->'${verificationKey}' AS verification,
+                          tasks.result->'${stageKey}' AS stage_verification,
+                          tasks.result->'ship_candidate' AS candidate) AS selection
     WHERE ${selectionSql} AND ${verificationSql}
   )
 )`;
+
+export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null) {
+  return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
+    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)}))`;
+}
 
 function validSelection(selection) {
   return typeof selection?.playbook === 'string' && play.test(selection.playbook)
     && typeof selection.source_revision === 'string' && revision.test(selection.source_revision)
     && hasText(selection.intent) && hasText(selection.actor)
     && Array.isArray(selection.acceptance) && selection.acceptance.length > 0
-    && selection.acceptance.every(hasText);
+    && selection.acceptance.every(hasText)
+    && new Set(selection.acceptance).size === selection.acceptance.length;
 }
 
 function validEvidence(evidence) {
@@ -64,33 +102,86 @@ function validEvidence(evidence) {
     && typeof evidence.sha256 === 'string' && digest.test(evidence.sha256);
 }
 
+function matchesSelection(task, proof) {
+  const selection = task.result?.[selectionKey];
+  return validSelection(selection)
+    && Boolean(task.id) && proof?.task_id === task.id
+    && proof.playbook === selection.playbook && proof.source_revision === selection.source_revision;
+}
+
+function matchesCandidate(task, proof) {
+  const candidate = task.result?.ship_candidate;
+  return candidate?.task_id === task.id && candidate?.stage === 'candidate'
+    && typeof proof.head_sha === 'string' && revision.test(proof.head_sha) && proof.head_sha === candidate.head_sha
+    && hasText(proof.pr_url) && proof.pr_url === candidate.pr_url
+    && hasText(proof.actor) && proof.actor === candidate.actor && Array.isArray(candidate.evidence);
+}
+
+function matchesArtifact(item, candidate) {
+  return candidate.evidence.some(artifact => artifact?.path === item.ref
+    && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
+}
+
+function validFullVerification(task) {
+  const { [verificationKey]: proof, [selectionKey]: selection, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
+  if (!matchesSelection(task, proof) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
+    || proof.evidence.length !== selection.acceptance.length
+    || !proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index])) return false;
+  if (candidate == null) return stage == null;
+  return matchesCandidate(task, proof) && proof.evidence.every(item => matchesArtifact(item, candidate));
+}
+
+function validStageVerification(task) {
+  const { [stageKey]: proof, [selectionKey]: selection, ship_candidate: candidate } = task.result ?? {};
+  if (!matchesSelection(task, proof) || !matchesCandidate(task, proof)
+    || proof.stage !== 'candidate' || proof.verdict !== 'recorded'
+    || (task.claimed_by != null && proof.actor !== task.claimed_by)
+    || !Array.isArray(proof.evidence)) return false;
+
+  const criteria = proof.evidence.map(item => item?.criterion);
+  const recorded = new Set(criteria);
+  const accepted = selection.acceptance.filter(criterion => recorded.has(criterion));
+  const pending = selection.acceptance.filter(criterion => !recorded.has(criterion));
+  return isDeepStrictEqual(criteria, accepted) && isDeepStrictEqual(proof.pending_criteria, pending)
+    && proof.evidence.every(item => validEvidence(item) && posix.isAbsolute(item.ref) && matchesArtifact(item, candidate));
+}
+
+function preservesStageEvidence(previous, next) {
+  const identity = ['task_id', 'actor', 'playbook', 'source_revision', 'pr_url'];
+  if (!identity.every(key => previous[key] === next[key]) || !Array.isArray(previous.evidence)
+    || next.evidence.length <= previous.evidence.length) return false;
+  const evidence = new Map(next.evidence.map(item => [item.criterion, item]));
+  return previous.evidence.every(item => isDeepStrictEqual(item, evidence.get(item?.criterion)));
+}
+
+export function codingPathwayCandidateVerification(task) {
+  if (validFullVerification(task)) return task.result[verificationKey];
+  const stage = task.result?.[stageKey];
+  return validStageVerification(task) && stage.evidence.length > 0 ? stage : null;
+}
+
 export function codingPathwayCompletionError(task, status) {
   if (!CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
-  const { coding_pathway_selection: selection, coding_pathway_verification: verification } = task.result ?? {};
+  const { [selectionKey]: selection, [verificationKey]: proof } = task.result ?? {};
   if (!validSelection(selection)) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
   }
-  if (!task.id || verification?.task_id !== task.id || verification.verdict !== 'pass'
-    || verification.playbook !== selection.playbook || verification.source_revision !== selection.source_revision
-    || !Array.isArray(verification.evidence) || verification.evidence.length === 0
-    || !verification.evidence.every(validEvidence)) {
+  if (!validFullVerification(task)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }
-  if (status === 'completed_no_pr' && (verification.pr_url != null || verification.head_sha != null)) {
+  if (status === 'completed_no_pr' && (proof.pr_url != null || proof.head_sha != null)) {
     return { code: 'CODING_PATHWAY_COMPLETION_STATUS_REQUIRED', error: '验收凭证已绑定 PR，须确认该 PR 合并后按 completed 结单' };
   }
   return null;
 }
 
-export function codingPathwayMutationError(task, patch) {
+export function codingPathwayMutationError(task, patch, status) {
   if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
   const old = task.result ?? {};
-  const selectionKey = 'coding_pathway_selection';
-  const verificationKey = 'coding_pathway_verification';
   const selection = old[selectionKey];
   if (Object.hasOwn(patch, selectionKey) && !isDeepStrictEqual(patch[selectionKey], selection)) {
     if (selection != null || task.status !== 'in_progress') {
@@ -101,21 +192,42 @@ export function codingPathwayMutationError(task, patch) {
     }
   }
 
-  const touchesVerification = Object.hasOwn(patch, verificationKey);
-  if (!touchesVerification && !(old[verificationKey] && Object.hasOwn(patch, 'ship_candidate'))) return null;
+  const touchesCandidate = Object.hasOwn(patch, 'ship_candidate');
+  const touchesStage = Object.hasOwn(patch, stageKey);
+  const touchesFull = Object.hasOwn(patch, verificationKey);
+  if (!touchesStage && !touchesFull && !touchesCandidate) return null;
+
+  if (status !== task.status && RELAY_TERMINAL_STATUSES.includes(status)
+    && ['ship_candidate', stageKey, verificationKey].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(old[key], patch[key]))) {
+    return { code: 'CODING_PATHWAY_COMPLETION_RESULT_IMMUTABLE', error: '结单前须先独立写入并核对当前候选和验收凭证' };
+  }
+
   const next = { ...old, ...patch };
-  const proof = next[verificationKey];
+  const updatedTask = { ...task, result: next };
   const candidate = next.ship_candidate;
-  const criterion = selection?.acceptance;
-  const invalid = { code: 'CODING_PATHWAY_VERIFICATION_INVALID', error: '验收须绑定已冻结的 DoD 与同一次交付候选' };
-  if (!selection || !proof || !candidate || codingPathwayCompletionError({ ...task, result: next })) return invalid;
-  if (task.status !== 'in_progress' && !isDeepStrictEqual(old[verificationKey], proof)) return invalid;
-  if (candidate.task_id !== task.id || candidate.stage !== 'candidate'
-    || typeof proof.head_sha !== 'string' || !revision.test(proof.head_sha) || proof.head_sha !== candidate.head_sha
-    || !hasText(proof.pr_url) || proof.pr_url !== candidate.pr_url
-    || !hasText(proof.actor) || proof.actor !== candidate.actor
-    || !Array.isArray(candidate.evidence) || proof.evidence.length !== criterion.length) return invalid;
-  const matchesCandidate = (item, index) => item.criterion === criterion[index]
-    && candidate.evidence.some(artifact => artifact?.path === item.ref && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
-  return proof.evidence.every(matchesCandidate) ? null : invalid;
+  const stage = next[stageKey];
+  const previousStage = old[stageKey];
+  if (touchesStage || (touchesCandidate && previousStage != null)) {
+    const changedStage = !isDeepStrictEqual(previousStage, stage);
+    if (!selection || !validStageVerification(updatedTask)
+      || (changedStage && task.status !== 'in_progress')
+      || (changedStage && previousStage?.head_sha === stage.head_sha && !preservesStageEvidence(previousStage, stage))) {
+      return { code: 'CODING_PATHWAY_STAGE_VERIFICATION_INVALID', error: '候选阶段验收须绑定已冻结的 DoD、当前交付候选与其证据' };
+    }
+  }
+
+  const previousFull = old[verificationKey];
+  if (!touchesFull && !(touchesCandidate && previousFull != null)) return null;
+  // 换头后保留原完整凭证供追溯。结单和合并校验仍按当前候选核对。
+  if (!touchesFull && validStageVerification(updatedTask)
+    && previousFull.task_id === task.id && previousFull.pr_url === candidate.pr_url && previousFull.actor === candidate.actor
+    && typeof previousFull.head_sha === 'string' && revision.test(previousFull.head_sha) && previousFull.head_sha !== candidate.head_sha) {
+    return null;
+  }
+
+  if (!selection || !candidate || !validFullVerification(updatedTask)
+    || (task.status !== 'in_progress' && !isDeepStrictEqual(previousFull, next[verificationKey]))) {
+    return { code: 'CODING_PATHWAY_VERIFICATION_INVALID', error: '验收须绑定已冻结的 DoD 与同一次交付候选' };
+  }
+  return null;
 }

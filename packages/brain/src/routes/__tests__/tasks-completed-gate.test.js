@@ -3,7 +3,7 @@ vi.mock('../../lib/task-completion-pr.js',()=>({verifyTaskCompletionPr:async tas
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { codingReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
 const mockQuery = vi.fn();
 const mockBlockTask = vi.fn().mockResolvedValue({ success: true });
@@ -302,6 +302,200 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     expect(res.status).toBe(200);
     const [, update] = mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET'));
     expect(update).toContain(JSON.stringify(patch));
+  });
+
+  it.each([
+    ['缺少待验收项', proof => { proof.pending_criteria.pop(); }],
+    ['待验收项重复', proof => { proof.pending_criteria[1] = proof.pending_criteria[0]; }],
+    ['候选证据顺序调换', (proof, candidate) => {
+      proof.pending_criteria = ['合并后站点验收'];
+      const later = { criterion: '合并后镜像验收', ref: '/fixture/image.json', sha256: 'c'.repeat(64) };
+      proof.evidence.unshift(later);
+      candidate.evidence.push({ path: later.ref, sha256: later.sha256 });
+    }],
+    ['身份不一致', proof => { proof.pr_url = 'https://github.com/perfectuser21/cecelia/pull/42'; }],
+    ['散列不匹配', proof => { proof.evidence[0].sha256 = 'c'.repeat(64); }],
+    ['假候选阶段', proof => { proof.stage = 'merged'; }],
+  ])('PATCH 拒绝非法阶段凭证（%s）', async (_label, mutate) => {
+    const id = 'task-save-stage';
+    const { coding_pathway_selection, coding_pathway_stage_verification, ship_candidate } = codingStageReceipt(id);
+    mutate(coding_pathway_stage_verification, ship_candidate);
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result: { coding_pathway_selection } }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'in_progress' }] });
+    const response = await request(app).patch('/api/brain/tasks/' + id)
+      .send({ result: { coding_pathway_stage_verification, ship_candidate } }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_STAGE_VERIFICATION_INVALID');
+    expect(mockQuery.mock.calls.some(([sql]) => sql.includes('UPDATE tasks SET'))).toBe(false);
+  });
+
+  it('PATCH 保存阶段事实，允许同候选追加完整证据，并且仅在完整凭证已保存后结单', async () => {
+    const id = 'task-save-stage-full';
+    const { coding_pathway_selection, coding_pathway_stage_verification, ship_candidate } = codingStageReceipt(id);
+    const stagePatch = { coding_pathway_stage_verification, ship_candidate };
+    const savedStage = { coding_pathway_selection, ...stagePatch };
+    const row = result => ({ id, status: 'in_progress', task_type: 'dev', result });
+    const endpoint = '/api/brain/tasks/' + id;
+    const mockSaved = task => {
+      mockQuery.mockResolvedValueOnce({ rows: [task] }).mockResolvedValueOnce({ rows: [task] });
+    };
+
+    mockSaved(row({ coding_pathway_selection }));
+    await request(app).patch(endpoint).send({ result: stagePatch }).expect(200);
+
+    mockQuery.mockResolvedValueOnce({ rows: [row(savedStage)] });
+    const premature = await request(app).patch(endpoint).send({ status: 'completed' }).expect(422);
+    expect(premature.body.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
+
+    mockSaved(row(savedStage));
+    const changedHead = { ship_candidate: { ...ship_candidate, head_sha: 'c'.repeat(40) } };
+    const staleStage = await request(app).patch(endpoint).send({ result: changedHead }).expect(422);
+    expect(staleStage.body.code).toBe('CODING_PATHWAY_STAGE_VERIFICATION_INVALID');
+    mockQuery.mockReset();
+    mockQuery.mockResolvedValue({ rows: [] });
+
+    const {
+      stage, pending_criteria, evidence: candidateEvidence, ...identity
+    } = coding_pathway_stage_verification;
+    const postMergeEvidence = pending_criteria.map((criterion, index) => ({
+      criterion, ref: `/fixture/after-merge-${index}.json`, sha256: 'c'.repeat(64),
+    }));
+    const coding_pathway_verification = { ...identity, verdict: 'pass', evidence: [...candidateEvidence, ...postMergeEvidence] };
+    const verifiedCandidate = {
+      ...ship_candidate,
+      evidence: [...ship_candidate.evidence, ...postMergeEvidence.map(({ ref, sha256 }) => ({ path: ref, sha256 }))],
+    };
+    const verifiedPatch = { ship_candidate: verifiedCandidate, coding_pathway_verification };
+    mockSaved(row(savedStage));
+    await request(app).patch(endpoint).send({ result: verifiedPatch }).expect(200);
+    expect(mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET'))[1]).toContain(JSON.stringify(verifiedPatch));
+
+    mockQuery.mockResolvedValueOnce({ rows: [row({ ...savedStage, ...verifiedPatch })] })
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] });
+    const terminal = await request(app).patch(endpoint).send({ status: 'completed' }).expect(200);
+    expect(terminal.body.status).toBe('completed');
+  });
+
+  it('允许换头后登记新的阶段快照，旧完整凭证不能用于新候选结单', async () => {
+    const id = 'task-rebased-stage';
+    const original = codingStageReceipt(id);
+    const { stage, pending_criteria, ...verification } = original.coding_pathway_stage_verification;
+    verification.verdict = 'pass';
+    verification.evidence = original.coding_pathway_selection.acceptance.map(criterion => ({
+      ...verification.evidence[0], criterion,
+    }));
+    const result = { ...original, coding_pathway_verification: verification };
+    const head_sha = 'c'.repeat(40);
+    const patch = {
+      ship_candidate: { ...original.ship_candidate, head_sha },
+      coding_pathway_stage_verification: { ...original.coding_pathway_stage_verification, head_sha },
+    };
+    const row = { id, status: 'in_progress', task_type: 'dev', result, claimed_by: original.ship_candidate.actor };
+    const endpoint = '/api/brain/tasks/' + id;
+
+    mockQuery.mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce({ rows: [row] });
+    await request(app).patch(endpoint).send({ result: patch }).expect(200);
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...row, result: { ...result, ...patch } }] });
+    const response = await request(app).patch(endpoint).send({ status: 'completed' }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
+  });
+
+  it.each(['新阶段', '新阶段与新完整凭证'])('PATCH 成功结单不能同时更换已验收候选（%s）', async scenario => {
+    const id = 'task-terminal-candidate-swap';
+    const result = codingStageReceipt(id);
+    const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+    proof.verdict = 'pass';
+    proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
+    result.coding_pathway_verification = proof;
+    const head_sha = 'c'.repeat(40);
+    const patch = {
+      ship_candidate: { ...result.ship_candidate, head_sha },
+      coding_pathway_stage_verification: { ...result.coding_pathway_stage_verification, head_sha },
+    };
+    if (scenario === '新阶段与新完整凭证') patch.coding_pathway_verification = { ...proof, head_sha };
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] });
+    const response = await request(app).patch('/api/brain/tasks/' + id)
+      .send({ status: 'completed', result: patch }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_COMPLETION_RESULT_IMMUTABLE');
+    expect(mockQuery.mock.calls.some(([sql]) => sql.includes('UPDATE tasks SET'))).toBe(false);
+  });
+
+  it.each(['空子集首次登记', '原阶段可幂等重写', '同候选阶段不可改写', '同候选阶段拒绝无增量改变', '凭证执行者须等于认领者'])('%s', async scenario => {
+    const id = 'task-stage-lifecycle';
+    const result = codingStageReceipt(id);
+    const { coding_pathway_selection, coding_pathway_stage_verification: proof, ship_candidate } = result;
+    const stage = { ...proof };
+    const isEmpty = scenario === '空子集首次登记';
+    const changed = scenario === '同候选阶段不可改写';
+    const noNewEvidence = scenario === '同候选阶段拒绝无增量改变';
+    const wrongClaim = scenario === '凭证执行者须等于认领者';
+    if (isEmpty || changed) {
+      stage.evidence = [];
+      stage.pending_criteria = coding_pathway_selection.acceptance;
+    }
+    if (noNewEvidence) stage.unverified_field = '无验收增量';
+    const row = {
+      id, status: 'in_progress', task_type: 'dev',
+      result: isEmpty || wrongClaim ? { coding_pathway_selection } : result,
+      claimed_by: wrongClaim ? 'another:actor' : ship_candidate.actor,
+    };
+    mockQuery.mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce({ rows: [row] });
+    await request(app).patch('/api/brain/tasks/' + id)
+      .send({ result: { coding_pathway_stage_verification: stage, ship_candidate } })
+      .expect(changed || noNewEvidence || wrongClaim ? 422 : 200);
+  });
+
+  it.each([0, 1])('同候选从 %i 条阶段证据增记一条，保持已有证据和顺序', async existingCount => {
+    const id = 'task-extend-stage';
+    const result = codingStageReceipt(id);
+    const { ship_candidate, coding_pathway_stage_verification: proof, coding_pathway_selection: selection } = result;
+    const [previousEvidence] = proof.evidence;
+    const newEvidence = {
+      criterion: selection.acceptance[1], ref: '/fixture/image.json', sha256: 'c'.repeat(64),
+    };
+    const evidence = existingCount ? [previousEvidence, newEvidence] : [previousEvidence];
+    const recorded = {
+      ...result, coding_pathway_stage_verification: {
+        ...proof, evidence: proof.evidence.slice(0, existingCount), pending_criteria: selection.acceptance.slice(existingCount),
+      },
+    };
+    const patch = {
+      ship_candidate: { ...ship_candidate, evidence: evidence.map(({ ref, sha256 }) => ({ path: ref, sha256 })) },
+      coding_pathway_stage_verification: { ...proof, evidence, pending_criteria: selection.acceptance.slice(evidence.length) },
+    };
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result: recorded }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'in_progress' }] });
+    await request(app).patch('/api/brain/tasks/' + id).send({ result: patch }).expect(200);
+    expect(mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET'))[1]).toContain(JSON.stringify(patch));
+  });
+
+  it('同候选阶段拒绝更换已经登记的产物散列', async () => {
+    const id = 'task-rewrite-stage-artifact';
+    const result = codingStageReceipt(id);
+    const { ship_candidate, coding_pathway_stage_verification: proof } = result;
+    const sha256 = 'c'.repeat(64);
+    const patch = {
+      ship_candidate: { ...ship_candidate, evidence: [{ ...ship_candidate.evidence[0], sha256 }] },
+      coding_pathway_stage_verification: { ...proof, evidence: [{ ...proof.evidence[0], sha256 }] },
+    };
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result }] });
+    const response = await request(app).patch('/api/brain/tasks/' + id).send({ result: patch }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_STAGE_VERIFICATION_INVALID');
+  });
+
+  it.each(['缺项', '重复', '逆序', '未知项'])('PATCH 拒绝已保存但不完整的 DoD（%s）', async reason => {
+    const id = 'task-invalid-full';
+    const result = codingReceipt(id);
+    result.coding_pathway_selection.acceptance.push('第二验收项');
+    const { evidence } = result.coding_pathway_verification;
+    if (reason === '重复') evidence.push(evidence[0]);
+    if (reason === '逆序') evidence.unshift({ ...evidence[0], criterion: '第二验收项' });
+    if (reason === '未知项') evidence.push({ ...evidence[0], criterion: '未知项' });
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] });
+    const response = await request(app).patch('/api/brain/tasks/' + id).send({ status: 'completed' }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
   });
 
   it('回归哨兵: completed→completed 幂等补写 result → 200（不触发硬闸）', async () => {

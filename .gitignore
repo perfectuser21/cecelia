@@ -183,3 +183,7 @@ apps/dashboard/.dev-preview.log
 
 # 中心技能仓固定版本生成，正文不在业务仓维护
 /packages/brain/skills/runner-commander/
+/.claude/skills/engine-ship/
+/.claude/skills/engine-pr-watchdog/
+/.claude/skills/scripts/ci-poll.sh
+/.claude/skills/dev/scripts/read-poteto-play.sh
