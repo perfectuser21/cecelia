@@ -68,10 +68,10 @@ const verificationSql = `verification->>'task_id' = tasks.id::text
   AND ${arrayEvery(evidence, verifiedEvidenceSql)}
   AND ${acceptance} = (SELECT jsonb_agg(item.value->'criterion' ORDER BY item.ordinal)
     FROM ${arrayElements(evidence)} WITH ORDINALITY AS item(value, ordinal))
-  AND CASE WHEN NULLIF(candidate, 'null'::jsonb) IS NULL
-    THEN ${trustedReadOnlySql} AND verification->'actor' = ${actorSql}
-      AND NULLIF(stage_verification, 'null'::jsonb) IS NULL
-    ELSE (${candidateSql}) END`;
+  AND ((NULLIF(candidate, 'null'::jsonb) IS NULL
+      AND ${trustedReadOnlySql} AND verification->'actor' = ${actorSql}
+      AND NULLIF(stage_verification, 'null'::jsonb) IS NULL)
+    OR (NULLIF(candidate, 'null'::jsonb) IS NOT NULL AND ${candidateSql}))`;
 
 export const CODING_PATHWAY_PR_HEAD_SQL = "result#>>'{coding_pathway_verification,head_sha}'";
 export const CODING_PATHWAY_PR_URL_SQL = "result#>>'{coding_pathway_verification,pr_url}'";
