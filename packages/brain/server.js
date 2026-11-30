@@ -1,6 +1,7 @@
 import { createWorkflowCommanderRouter } from './src/routes/workflow-commander.js';
 import { createCrmRouter } from './src/crm/router.js';
 import {createExecutionBaselineRouter} from './src/routes/execution-baseline.js';
+import { createAttemptCleanupReconciliationRouter } from './src/routes/attempt-cleanup-reconciliation.js';
 import {createExecutionScriptProfilesRouter} from './src/routes/execution-script-profiles.js';
 import {createAppServerRouter} from './src/routes/app-server.js';
 import { startExecutionDirectory } from './src/execution-directory/store.js';
@@ -129,7 +130,7 @@ import { handleChat } from './src/orchestrator-chat.js';
 import { waitForPortFree, listenWithRetry } from './src/startup-port-guard.js';
 import { setupGitCredentials } from './src/lib/git-credentials-setup.js';
 import { bootDurable } from './src/durable/dbos-runtime.js';
-import { createProductionExecutionTransport, describeFleetTransportReadiness } from './src/orchestrator/production-transport.js';
+import { createHistoricalCleanupTransport, createProductionExecutionTransport, describeFleetTransportReadiness } from './src/orchestrator/production-transport.js';
 import { createAttemptCleanupWorker } from './src/orchestrator/attempt-cleanup-worker.js';
 import {
   createAttemptCleanupLoop,
@@ -151,6 +152,10 @@ app.locals.pool = pool;
 app.set('kernelFleetBridgeToken', process.env.KERNEL_FLEET_BRIDGE_TOKEN);
 const kernelFleetTerminalTransport = createProductionExecutionTransport({
   pool,
+  env: process.env,
+  fetchFn: globalThis.fetch,
+});
+const historicalCleanupTransport = createHistoricalCleanupTransport({
   env: process.env,
   fetchFn: globalThis.fetch,
 });
@@ -322,6 +327,14 @@ app.use('/api/brain/internal/app-server', createAppServerRouter({pool}));
 app.use('/api/brain/internal/crm', createCrmRouter({ pool }));
 app.use('/api/brain/internal/coding-merge', createCodingMergeGateRouter({pool}));
 app.use('/api/brain/internal/execution-directory',createExecutionBaselineRouter({pool}));
+app.use('/api/brain/internal/attempt-cleanup', createAttemptCleanupReconciliationRouter({
+  pool,
+  transport: historicalCleanupTransport,
+  authorizedAttemptIds: new Set(
+    (process.env.HISTORICAL_CLEANUP_RECONCILIATION_ATTEMPT_IDS ?? '')
+      .split(',').map((value) => value.trim()).filter(Boolean),
+  ),
+}));
 app.use('/api/brain/execution',createExecutionScriptProfilesRouter({pool}));
 app.use('/api/brain/profile/facts', profileFactsRoutes);
 
