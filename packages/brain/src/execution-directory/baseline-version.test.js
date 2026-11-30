@@ -6,7 +6,14 @@ it.each(Object.keys(body))('维护CAS字段%s非字符串必须在事务/HTTP前
  await expect(store.publish('xian-mac-m4',{...body,[field]:[body[field]]})).rejects.toThrow('execution_baseline_request_invalid');expect(connect).not.toHaveBeenCalled();expect(query).not.toHaveBeenCalled();expect(client.maintenance).not.toHaveBeenCalled();
 });
 
-it.each(['us-mac-m4','xian-mac-m1'])('4378窄维护不得登记其它既有Mac %s，正规请求zeroSQL',async machine=>{
+it.each(['xian-mac-m1','unregistered-mac'])('4378窄维护不得登记其它既有Mac %s，正规请求zeroSQL',async machine=>{
  const connect=vi.fn(),query=vi.fn();const store=createBaselineVersionStore({pool:{connect,query}});
  await expect(store.publish(machine,body)).rejects.toThrow('execution_baseline_existing_mac_required');expect(connect).not.toHaveBeenCalled();expect(query).not.toHaveBeenCalled();
+});
+
+it('现役us-mac-m4进入受控基线事务而不是被机器白名单提前拒绝',async()=>{
+ const connect=vi.fn(async()=>{throw Error('baseline_transaction_entered');});
+ const store=createBaselineVersionStore({pool:{connect,query:vi.fn()}});
+ await expect(store.publish('us-mac-m4',{...body,supported_os_floor:'27.0.1'})).rejects.toThrow('baseline_transaction_entered');
+ expect(connect).toHaveBeenCalledOnce();
 });
