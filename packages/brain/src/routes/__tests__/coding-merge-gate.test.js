@@ -1,4 +1,5 @@
 import express from 'express';
+import {legacyTask} from './helpers/legacy-executor-task.js';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
@@ -47,6 +48,16 @@ describe('合并前原单校验入口', () => {
       playbook:'bug-fix', source_revision:poteto,
     });
     expect(response.headers['cache-control']).toBe('no-store');
+  });
+
+  it('真实冻结executor.actor原schema经认证HTTP子集核验保留原两项待验', async () => {
+    const row=legacyTask();
+    Object.assign(row.result.ship_candidate,{schema_version:1,repo,pr_number:number,pr_state:'OPEN',merged:false});
+    const before=structuredClone(row);
+    pool.query.mockResolvedValue({rows:[row]});
+    const response=await request(app).get(path).query(match).set('Authorization',`Bearer ${token}`).expect(200);
+    expect(response.body.pending_criteria).toEqual(row.result.coding_pathway_selection.acceptance.slice(3));
+    expect(row).toEqual(before);
   });
 
   function stagedCandidate() {
