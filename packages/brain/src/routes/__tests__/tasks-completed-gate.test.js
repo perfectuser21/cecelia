@@ -397,6 +397,27 @@ describe('PATCH /api/brain/tasks/:task_id — completed 状态硬闸 [BEHAVIOR]'
     expect(response.body.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
   });
 
+  it.each(['新阶段', '新阶段与新完整凭证'])('PATCH 成功结单不能同时更换已验收候选（%s）', async scenario => {
+    const id = 'task-terminal-candidate-swap';
+    const result = codingStageReceipt(id);
+    const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+    proof.verdict = 'pass';
+    proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
+    result.coding_pathway_verification = proof;
+    const head_sha = 'c'.repeat(40);
+    const patch = {
+      ship_candidate: { ...result.ship_candidate, head_sha },
+      coding_pathway_stage_verification: { ...result.coding_pathway_stage_verification, head_sha },
+    };
+    if (scenario === '新阶段与新完整凭证') patch.coding_pathway_verification = { ...proof, head_sha };
+    mockQuery.mockResolvedValueOnce({ rows: [{ id, status: 'in_progress', task_type: 'dev', result }] })
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] });
+    const response = await request(app).patch('/api/brain/tasks/' + id)
+      .send({ status: 'completed', result: patch }).expect(422);
+    expect(response.body.code).toBe('CODING_PATHWAY_COMPLETION_RESULT_IMMUTABLE');
+    expect(mockQuery.mock.calls.some(([sql]) => sql.includes('UPDATE tasks SET'))).toBe(false);
+  });
+
   it.each(['空子集首次登记', '原阶段可幂等重写', '同候选阶段不可改写', '凭证执行者须等于认领者'])('%s', async scenario => {
     const id = 'task-stage-lifecycle';
     const result = codingStageReceipt(id);
