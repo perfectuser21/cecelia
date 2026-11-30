@@ -473,6 +473,7 @@ worker_host = plist.get('EnvironmentVariables', {}).get('CECELIA_FLEET_WORKER_HO
 docker_host = plist.get('EnvironmentVariables', {}).get('DOCKER_HOST')
 callback_url = plist.get('EnvironmentVariables', {}).get('CECELIA_CALLBACK_URL')
 orbstack_home = plist.get('EnvironmentVariables', {}).get('CECELIA_ORBSTACK_HOME')
+poteto_qa_profile = plist.get('EnvironmentVariables', {}).get('CECELIA_POTETO_QA_LAUNCHER_PROFILE')
 service_home = plist.get('EnvironmentVariables', {}).get('HOME')
 print(
     ('true' if run_at_load is True else repr(run_at_load))
@@ -491,11 +492,13 @@ print(
     + '|'
     + str(orbstack_home)
     + '|'
+    + str(poteto_qa_profile)
+    + '|'
     + str(service_home)
 )
 PY
 )" || fail "rendered file is not a valid plist"
-[[ "$plist_contract" == 'true|true|_cecelia|/usr/local/libexec/cecelia/toolchain/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin|100.86.57.69|unix:///var/run/docker.sock|http://100.71.151.105:5221/api/brain/health|/Users/orbstack-owner|None' ]] \
+[[ "$plist_contract" == 'true|true|_cecelia|/usr/local/libexec/cecelia/toolchain/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin|100.86.57.69|unix:///var/run/docker.sock|http://100.71.151.105:5221/api/brain/health|/Users/orbstack-owner|/usr/local/etc/cecelia/poteto-qa-launcher.json|None' ]] \
   || fail "plist contract drifted: $plist_contract"
 validated_plist="$test_root/validated-fleet-worker.plist"
 cp "$plist" "$validated_plist"
@@ -883,6 +886,30 @@ for module in "${auxiliary_files[@]}"; do
   [[ "$module" != coding-poteto.cjs ]] || mode=755
   [[ "$(mode_of "$runtime_dir/$module")" == "$mode" ]] || fail "$module mode is not $mode"
 done
+for incomplete_qa_module in poteto-qa-launch.mjs poteto-qa-ledger.mjs poteto-qa-issuer.mjs poteto-qa-codex.mjs; do
+  [[ ! -e "$runtime_dir/$incomplete_qa_module" ]] \
+    || fail "--apply installed incomplete flat QA module $incomplete_qa_module"
+done
+qa_release="$test_root/usr/local/libexec/cecelia/poteto-qa-releases/test-release"
+qa_profile="$test_root/usr/local/etc/cecelia/poteto-qa-launcher.json"
+mkdir -p "$qa_release" "$(dirname "$qa_profile")"
+qa_launcher="$qa_release/run-poteto-qa"
+printf '%s\n' '#!/usr/bin/env bash' '[[ -f "$1" ]]' > "$qa_launcher"
+chmod 0755 "$qa_launcher"
+qa_sha="$(shasum -a 256 "$qa_launcher" | awk '{print $1}')"
+printf '{"launcher":"%s","sha256":"%s"}\n' "$qa_launcher" "$qa_sha" > "$qa_profile"
+chmod 0600 "$qa_profile"
+node - "$runtime_dir/coding-runner.cjs" "$qa_profile" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { verifiedLauncher } = require(process.argv[2]);
+const launcher = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+verifiedLauncher(launcher.launcher, launcher.sha256, process.getuid());
+const request = `${process.argv[3]}.request.json`;
+fs.writeFileSync(request, '{}\n');
+assert.equal(spawnSync(launcher.launcher, [request]).status, 0);
+NODE
 node - "$runtime_dir/app-server-runner.cjs" <<'NODE'
 const assert = require('node:assert/strict');
 assert.equal(typeof require(process.argv[2]).createAppServerRunner, 'function');
