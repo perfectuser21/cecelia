@@ -1,0 +1,200 @@
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
+import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
+import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
+
+const sha256 = input => createHash('sha256').update(input).digest('hex');
+const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+
+function nativeEvents(thread, verdict, extraEvents = []) {
+  return [
+    { type: 'thread.started', thread_id: thread }, { type: 'turn.started' },
+    ...extraEvents,
+    { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(verdict) } },
+    { type: 'turn.completed' },
+  ].map(event => JSON.stringify(event)).join('\n');
+}
+
+function fixture(headless = false) {
+  const taskId = randomUUID();
+  const result = codingStageReceipt(taskId);
+  const candidate = result.ship_candidate;
+  const pin = { task_id: taskId, repo: candidate.repo, pr: candidate.pr_number, base: 'e'.repeat(40), head: candidate.head_sha };
+  const payload = { base_sha: 'd'.repeat(40), ...(headless ? { mode: 'headless', current_run_id: randomUUID() } : {}) };
+  const task = { id: taskId, task_type: 'dev', status: 'in_progress', payload, result };
+  const pull = { repo: pin.repo, pr: pin.pr, base: pin.base, head: pin.head, state: 'OPEN', merged: false };
+  const criteria = result.coding_pathway_selection.acceptance;
+  const input = { pin, qaActor: 'codex:protected-qa', stdin: '冻结输入：同样的断言和样本\n', afterMerge: criteria.slice(1) };
+  const baseBytes = Buffer.from('fixture: business output differs');
+  const headBytes = Buffer.from('fixture: business output matches');
+  const baseThread = randomUUID(), headThread = randomUUID();
+  const run = (request) => {
+    const isHead = request.revision === pin.head;
+    const observations = request.criteria.map(criterion => ({ criterion, observation: isHead ? '输出符合' : '输出有差异',
+      bytes: isHead ? headBytes : baseBytes, passed: isHead }));
+    const execution = {
+      provider: 'codex', code: 0, repo: request.repo, revision: request.revision, actor: input.qaActor,
+      qa_run_id: request.qa_run_id, stdin_sha256: sha256(request.stdin),
+      observations,
+    };
+    return { ...execution, stdout: nativeEvents(isHead ? headThread : baseThread, { evidence_sha256: potetoQaObservationDigest(execution),
+      ...(isHead ? { verdict: 'PASS+NOTES', notes: '后置项未纳入本次运行' } : { verdict: 'FAIL' }) }) };
+  };
+  const host = {
+    signingKey: privateKey,
+    readPullRequest: vi.fn(async () => ({ ...pull })),
+    readTask: vi.fn(async () => structuredClone(task)),
+    runRevision: vi.fn(async request => run(request)),
+    writeProof: vi.fn(async ({ independent_e2e }) => { task.result.independent_e2e = independent_e2e; return true; }),
+  };
+  return { input, host, pin, pull, task, criteria, run, baseBytes, headBytes, baseThread, headThread, issue: () => issuePotetoQa(input, host) };
+}
+
+describe('受保护 Poteto QA 签发', () => {
+  it.each([false, true])('签发可由 Brain 验签的原单凭证（headless=%s）', async headless => {
+    const fixtureData = fixture(headless);
+    const { input, host, pin, task, criteria, baseBytes, headBytes, baseThread, headThread } = fixtureData;
+    const envelope = await fixtureData.issue();
+    const proof = JSON.parse(Buffer.from(envelope.body, 'base64url').toString('utf8'));
+    const [baseRequest, headRequest] = host.runRevision.mock.calls.map(([request]) => request);
+    expect(baseRequest).toEqual({ repo: pin.repo, revision: pin.base, qa_actor: input.qaActor, qa_run_id: proof.qa_run_id,
+      stdin: input.stdin, criteria: [criteria[0]] });
+    expect(headRequest).toEqual({ ...baseRequest, revision: pin.head });
+    expect(host.readPullRequest.mock.calls).toEqual([[pin.repo, pin.pr], [pin.repo, pin.pr]]);
+    expect(host.readTask.mock.calls).toEqual([[task.id], [task.id]]);
+    expect(host.writeProof).toHaveBeenCalledTimes(1);
+    expect(host.writeProof).toHaveBeenCalledWith({ task_id: task.id, independent_e2e: envelope,
+      expected: expect.objectContaining({ ...pin, acceptance: criteria, development_run_id: task.payload.current_run_id ?? null }) });
+    expect(proof).toMatchObject({ ...pin, development_actor: task.result.ship_candidate.actor,
+      development_run_id: task.payload.current_run_id ?? null,
+      codex: { base: { thread_id: baseThread, events_sha256: sha256(fixtureData.run(baseRequest).stdout) },
+        head: { thread_id: headThread, events_sha256: sha256(fixtureData.run(headRequest).stdout) } } });
+    expect(proof.evidence).toEqual([
+      { criterion: criteria[0], input_sha256: sha256(input.stdin), base: { observation: '输出有差异', sha256: sha256(baseBytes) },
+        head: { observation: '输出符合', sha256: sha256(headBytes) } },
+      ...criteria.slice(1).map(criterion => ({ criterion, pending: 'after_merge' })),
+    ]);
+    expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))).toMatchObject({
+      qa_run_id: proof.qa_run_id, qa_actor: input.qaActor, verdict: 'PASS+NOTES', pending_criteria: criteria.slice(1),
+    });
+    expect(readIndependentE2E(task, pin, publicKey, [])).toBeNull();
+    expect(readIndependentE2E(task, { ...pin, base: 'f'.repeat(40) }, publicKey, criteria.slice(1))).toBeNull();
+  });
+
+  it.each(['repo', 'base', 'head', 'state'])('GitHub 第二次读回的 %s 改变时不回写', async field => {
+    const { pin, pull, host, issue } = fixture();
+    host.readPullRequest.mockResolvedValueOnce(pull).mockResolvedValueOnce({ ...pull, [field]: 'changed' });
+    await expect(issue()).rejects.toThrow('poteto_qa_pull_changed');
+    expect(host.runRevision).toHaveBeenCalledTimes(2);
+    expect(host.writeProof).not.toHaveBeenCalled();
+    expect(host.readPullRequest).toHaveBeenLastCalledWith(pin.repo, pin.pr);
+  });
+
+  it('GitHub 首次读回或独立身份不匹配时不启动执行', async () => {
+    const { input, task, host, issue } = fixture();
+    input.qaActor = task.result.ship_candidate.actor;
+    await expect(issue()).rejects.toThrow('poteto_qa_actor_not_independent');
+    host.readPullRequest.mockResolvedValueOnce(null);
+    await expect(issue()).rejects.toThrow('poteto_qa_pull_changed');
+    expect(host.runRevision).not.toHaveBeenCalled();
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('原单重派、缺少派单 ID 或变更候选时拒签', async () => {
+    const { task, host, issue } = fixture(true);
+    host.readTask.mockResolvedValueOnce(structuredClone(task));
+    task.payload.current_run_id = randomUUID();
+    await expect(issue()).rejects.toThrow('poteto_qa_task_changed');
+    delete task.payload.current_run_id;
+    await expect(issue()).rejects.toThrow('poteto_qa_development_run_invalid');
+    task.result.ship_candidate.head_sha = 'b'.repeat(40);
+    await expect(issue()).rejects.toThrow('poteto_qa_candidate_changed');
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('将未批准条目标记为后置时不执行也不签发', async () => {
+    const { input, criteria, host, issue } = fixture();
+    input.afterMerge = criteria;
+    await expect(issue()).rejects.toThrow('poteto_qa_pending_not_approved');
+    expect(host.runRevision).not.toHaveBeenCalled();
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['错 SHA', result => ({ ...result, revision: 'f'.repeat(40) }), 'execution_binding_invalid'],
+    ['错运行', result => ({ ...result, qa_run_id: randomUUID() }), 'execution_binding_invalid'],
+    ['错输入', result => ({ ...result, stdin_sha256: 'f'.repeat(64) }), 'execution_binding_invalid'],
+    ['错账户', result => ({ ...result, actor: 'different:account' }), 'execution_binding_invalid'],
+    ['非 Codex', result => ({ ...result, provider: 'fake' }), 'execution_binding_invalid'],
+    ['未完成', result => ({ ...result, stdout: result.stdout.split('\n').slice(0, -1).join('\n') }), 'native_turn_invalid'],
+    ['使用工具', (result, fixtureData) => ({ ...result, stdout: nativeEvents(fixtureData.headThread, { verdict: 'PASS' },
+      [{ type: 'item.completed', item: { type: 'command_execution', aggregated_output: '{"verdict":"PASS"}' } }]) }), 'native_turn_invalid'],
+    ['证据错绑', (result, fixtureData) => ({ ...result, stdout: nativeEvents(fixtureData.headThread, { verdict: 'PASS' }) }), 'native_evidence_mismatch'],
+    ['重复线程', (result, fixtureData) => ({ ...result, stdout: nativeEvents(fixtureData.baseThread,
+      { verdict: 'PASS', evidence_sha256: potetoQaObservationDigest(result) }) }), 'reused_native_thread'],
+    ['未通过', (result, fixtureData) => ({ ...result, stdout: nativeEvents(fixtureData.headThread, { verdict: 'FAIL' }) }), 'head_verdict_failed'],
+    ['无业务证据', result => ({ ...result, observations: [] }), 'observations_invalid'],
+    ['业务失败', result => ({ ...result, observations: result.observations.map(item => ({ ...item, passed: false })) }), 'observation_invalid'],
+  ])('%s 时拒绝回写', async (_label, mutate, error) => {
+    const fixtureData = fixture();
+    const { host, run, issue } = fixtureData;
+    host.runRevision.mockImplementationOnce(async request => run(request))
+      .mockImplementationOnce(async request => mutate(run(request), fixtureData));
+    await expect(issue()).rejects.toThrow(`poteto_qa_${error}`);
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('写回竞争导致宿主拒绝时不返回成功', async () => {
+    const { host, task, issue } = fixture();
+    host.writeProof.mockResolvedValueOnce(false);
+    await expect(issue()).rejects.toThrow('poteto_qa_write_not_confirmed');
+    expect(task.result.independent_e2e).toBeUndefined();
+  });
+
+  it('走真实子进程边界，传相同 stdin、逐版探针摘要，不继承宿主环境', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-process-test-'));
+    const authHome = path.join(root, 'auth'), scratchRoot = path.join(root, 'scratch'), codexBin = path.join(root, 'codex-fixture');
+    const fixtureData = fixture();
+    const { input, task, pin, criteria, host, run, issue } = fixtureData;
+    vi.stubEnv('POTETO_ISSUER_TEST_SECRET', 'must-not-cross');
+    try {
+      fs.mkdirSync(authHome, { mode: 0o700 });
+      fs.mkdirSync(scratchRoot, { mode: 0o700 });
+      fs.writeFileSync(path.join(authHome, 'auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-only"}', { mode: 0o600 });
+      fs.writeFileSync(codexBin, `#!${process.execPath}
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+assert.equal(process.env.POTETO_ISSUER_TEST_SECRET, undefined);
+assert.equal(process.env.CODEX_HOME, ${JSON.stringify(authHome)});
+assert.deepEqual(fs.readdirSync(process.cwd()), []);
+assert.equal(fs.readFileSync(0, 'utf8'), ${JSON.stringify(input.stdin)});
+const args = process.argv.slice(2);
+for (const flag of ['--json', '--ephemeral', '--ignore-user-config', 'shell_tool', 'unified_exec']) assert(args.includes(flag));
+const instructions = JSON.parse(args.find(arg => arg.startsWith('developer_instructions=')).split('=').slice(1).join('='));
+const probe = JSON.parse(instructions.split('Probe: ')[1]);
+const verdict = { verdict: probe.checks.every(Boolean) ? 'PASS' : 'FAIL', evidence_sha256: probe.evidence_sha256 };
+process.stdout.write((${nativeEvents.toString()})(require('node:crypto').randomUUID(), verdict));
+`, { mode: 0o700 });
+      const readIsolatedEvidence = vi.fn(async request => ({ ...request, observations: run(request).observations }));
+      host.runRevision = createPotetoQaRunRevision({ actor: input.qaActor, codexBin, scratchRoot, model: 'fixture',
+        codexAuth: { mode: 'api-only', home: authHome }, readIsolatedEvidence });
+      await issue();
+      expect(readIsolatedEvidence.mock.calls.map(([request]) => [request.revision, request.stdin])).toEqual([
+        [pin.base, input.stdin], [pin.head, input.stdin],
+      ]);
+      expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))?.verdict).toBe('PASS');
+      expect(fs.readdirSync(scratchRoot)).toEqual([]);
+      readIsolatedEvidence.mockImplementationOnce(async request => ({ ...request, revision: pin.head }));
+      await expect(issue()).rejects.toThrow('poteto_qa_probe_binding_invalid');
+      expect(host.writeProof).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

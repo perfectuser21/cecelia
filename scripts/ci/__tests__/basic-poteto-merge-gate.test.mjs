@@ -3,10 +3,12 @@ import test from 'node:test';
 import { checkPotetoMergeCandidate } from '../poteto-merge-gate.mjs';
 
 const repo = 'perfectuser21/cecelia', number = 41, head = 'a'.repeat(40), newHead = 'b'.repeat(40);
+const base = 'd'.repeat(40), newBase = 'e'.repeat(40);
 const id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const githubToken = 'example-github-fixture', brainToken = 'example-brain-fixture';
 
-function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo } = {}) {
+function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo,
+  independent = false, nextBase = base, proofBase = base } = {}) {
   const requests = [], statuses = [];
   let reads = 0;
   const fetchFn = async (raw, options) => {
@@ -18,24 +20,26 @@ function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo } 
       assert.equal(options.headers['X-Internal-Token'], undefined);
       if (url.pathname.includes('/pulls/')) {
         assert.equal(url.pathname, `/repos/${repo}/pulls/${number}`);
-        return Response.json({ state:'open',number,base:{ref:'main',repo:{full_name:repo}},
-          head:{sha:reads++?next:head,repo:{full_name:headRepo}} });
+        const firstRead = reads++ === 0;
+        return Response.json({ state:'open',number,base:{sha:firstRead?base:nextBase,ref:'main',repo:{full_name:repo}},
+          head:{sha:firstRead?head:next,repo:{full_name:headRepo}} });
       }
       assert.equal(url.pathname, `/repos/${repo}/statuses/${head}`);
       const status = JSON.parse(options.body);
-      assert.equal(status.context,'poteto/candidate');
+      assert.equal(status.context,independent?'poteto/independent-e2e-v1':'poteto/candidate');
       statuses.push(status.state);
       return new Response(null,{status:201});
     }
     assert.equal(url.origin,'http://100.79.41.61:5221');
-    assert.equal(url.pathname,'/api/brain/internal/coding-merge/candidate');
+    assert.equal(url.pathname,`/api/brain/internal/coding-merge/candidate${independent?'/independent':''}`);
     assert.equal(options.headers['X-Internal-Token'],brainToken);
     assert.equal(options.headers.authorization,undefined);
-    assert.deepEqual(Object.fromEntries(url.searchParams),{repo,pr:String(number),head});
+    assert.deepEqual(Object.fromEntries(url.searchParams),{repo,pr:String(number),head,...(independent?{base}:{})});
     return Response.json({verdict:'pass',repo,pr:number,head:proofHead,
-      task_id:id,playbook:'bug-fix',source_revision:'c'.repeat(40)},{status:gate});
+      task_id:id,playbook:'bug-fix',source_revision:'c'.repeat(40),
+      ...(independent?{independent:{qa_run_id:id,verdict:'PASS',base:proofBase,head:proofHead}}:{})},{status:gate});
   };
-  return {requests,statuses,run:()=>checkPotetoMergeCandidate({repo,number,githubToken,brainToken,fetchFn})};
+  return {requests,statuses,run:()=>checkPotetoMergeCandidate({repo,number,githubToken,brainToken,fetchFn,independent})};
 }
 
 test('用现役 Brain 读回准入凭证，再读 GitHub 后才签当前提交', async () => {
@@ -58,4 +62,18 @@ test('非同仓 PR 不访问 Brain、不写提交状态', async () => {
   await assert.rejects(f.run(),/POTETO_MERGE_PR_INVALID/);
   assert.equal(f.requests.length,1);
   assert.deepEqual(f.statuses,[]);
+});
+
+test('独立核验使用新状态名称，绑定当前真实 base/head', async () => {
+  const f = fixture({independent:true});
+  assert.deepEqual(await f.run(), {repo,pr:number,head,base,context:'poteto/independent-e2e-v1'});
+  assert.deepEqual(f.statuses,['pending','success']);
+});
+
+test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async () => {
+  for (const [options, last] of [[{proofBase:newBase},'error'],[{nextBase:newBase},'failure']]) {
+    const f = fixture({independent:true,...options});
+    await assert.rejects(f.run(),/POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+    assert.deepEqual(f.statuses,['pending',last]);
+  }
 });

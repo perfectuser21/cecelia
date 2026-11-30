@@ -158,13 +158,18 @@ describe('合并前原单校验入口', () => {
 describe('独立合并验收入口', () => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const check = async (change = receipt => receipt, options = {}) => {
-    const row = accepted();
-    row.payload = { base_sha: base, current_run_id: developmentRun };
+    const row = options.row ?? accepted();
+    row.payload = { base_sha: base, ...(options.headed ? {} : { mode: 'headless', current_run_id: developmentRun }) };
     const selection = row.result.coding_pathway_selection;
     const receipt = change({
       schema_version: 'poteto-independent-e2e/v1', task_id: id, repo, pr: number, base, head,
-      development_run_id: developmentRun, qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
+      development_run_id: options.headed ? null : developmentRun, development_actor: selection.actor,
+      qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
       source_revision: selection.source_revision, verdict: 'PASS',
+      codex: {
+        base: { thread_id: '375ca88b-7d28-4897-ac7d-0bb743f33167', events_sha256: '4'.repeat(64), verdict: 'FAIL' },
+        head: { thread_id: '0d3a4f59-2921-4ac3-a7ff-4657c542589f', events_sha256: '5'.repeat(64), verdict: 'PASS' },
+      },
       evidence: [{ criterion: selection.acceptance[0], input_sha256: '1'.repeat(64),
         base: { observation: '未实现', sha256: '2'.repeat(64) },
         head: { observation: '通过', sha256: '3'.repeat(64) } }],
@@ -177,7 +182,15 @@ describe('独立合并验收入口', () => {
       row.result.ship_candidate.reviewer = { actor: 'codex:qa', verdict: 'PASS' };
     }
     const app = express();
-    app.use(createCodingMergeGateRouter({ pool: { query: async () => ({ rows: [row] }) }, independentPublicKey: publicKey }));
+    const query = options.query ?? (async () => ({ rows: [row] }));
+    app.use(express.json());
+    app.use(createCodingMergeGateRouter({ pool: { query: (...args) => query(row, ...args) }, independentPublicKey: publicKey }));
+    if (options.write) {
+      const { independent_e2e, ...existing } = row.result;
+      row.result = existing;
+      return request(app).post('/candidate/independent').query({ ...match, base })
+        .set('Authorization', `Bearer ${token}`).send({ independent_e2e });
+    }
     return request(app).get('/candidate/independent').query({ ...match, base: options.base ?? base }).set('Authorization', `Bearer ${token}`);
   };
 
@@ -191,7 +204,8 @@ describe('独立合并验收入口', () => {
   });
 
   it('接受附带说明的通过判决', async () => {
-    const response = await check(receipt => ({ ...receipt, verdict: 'PASS+NOTES', notes: '未切换强制规则' }));
+    const response = await check(receipt => ({ ...receipt, verdict: 'PASS+NOTES', notes: '未切换强制规则',
+      codex: { ...receipt.codex, head: { ...receipt.codex.head, verdict: 'PASS+NOTES' } } }));
     expect(response.status).toBe(200);
     expect(response.body.independent.verdict).toBe('PASS+NOTES');
   });
@@ -200,18 +214,61 @@ describe('独立合并验收入口', () => {
     expect((await check(undefined, { base: 'e'.repeat(40) })).status).toBe(409);
   });
 
+  it('接受有头开发当前基线的新签名，不要求虚构派发编号', async () => {
+    const currentBase = 'e'.repeat(40);
+    const response = await check(receipt => ({ ...receipt, base: currentBase }), { base: currentBase, headed: true });
+    expect(response.status).toBe(200);
+    expect(response.body.independent.base).toBe(currentBase);
+  });
+
+  it('只接受独立签发且候选明确登记的后置项', async () => {
+    const row = accepted();
+    row.result = codingStageReceipt(id);
+    row.result.coding_pathway_selection.source_revision = poteto;
+    row.result.coding_pathway_stage_verification.source_revision = poteto;
+    const acceptance = row.result.coding_pathway_selection.acceptance;
+    const response = await check(receipt => ({ ...receipt, evidence: [receipt.evidence[0],
+      ...acceptance.slice(1).map(criterion => ({ criterion, pending: 'after_merge' }))] }), { row });
+    expect(response.status).toBe(200);
+    expect(response.body.independent.pending_criteria).toEqual(acceptance.slice(1));
+    expect((await check(receipt => ({ ...receipt, evidence: acceptance.map(criterion => ({ criterion, pending: 'after_merge' })) }), { row })).status).toBe(409);
+  });
+
   it('拒绝提交格式正确但用非信任密钥签发的证明', async () => {
     expect((await check(undefined, { privateKey: generateKeyPairSync('ed25519').privateKey })).status).toBe(409);
+  });
+
+  it.each([true, false])('写入时仅允许原候选未改变（%s）', async written => {
+    const query = vi.fn(async (row, sql, args) => {
+      if (!sql.includes('UPDATE')) return { rows: [row] };
+      expect(args[0]).toBe(id);
+      expect(args[1]).toEqual(row.payload);
+      expect(args[2]).toEqual(row.result);
+      return { rows: written ? [{ independent_e2e: args[3] }] : [] };
+    });
+    const response = await check(undefined, { write: true, query });
+    expect(response.status).toBe(written ? 200 : 409);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it('无独立签名不能写入原单', async () => {
+    const query = vi.fn(async row => ({ rows: [row] }));
+    expect((await check(() => null, { write: true, query })).status).toBe(409);
+    expect(query).toHaveBeenCalledTimes(1);
   });
 
   it.each([
     ['无凭证', () => null],
     ['同一运行', receipt => ({ ...receipt, qa_run_id: developmentRun })],
     ['同一执行者', receipt => ({ ...receipt, qa_actor: 'headed:developer' })],
+    ['开发身份不吻合', receipt => ({ ...receipt, development_actor: 'headed:other' })],
     ['错 base', receipt => ({ ...receipt, base: 'f'.repeat(40) })],
     ['旧 HEAD', receipt => ({ ...receipt, head: 'f'.repeat(40) })],
     ['错 PLAY 版本', receipt => ({ ...receipt, source_revision: 'f'.repeat(40) })],
     ['错冻结 DoD', receipt => ({ ...receipt, evidence: [{ ...receipt.evidence[0], criterion: '改写 DoD' }] })],
+    ['缺 Codex 运行记录', receipt => ({ ...receipt, codex: null })],
+    ['同一 Codex 会话', receipt => ({ ...receipt, codex: { ...receipt.codex,
+      head: { ...receipt.codex.head, thread_id: receipt.codex.base.thread_id } } })],
     ['FAIL', receipt => ({ ...receipt, verdict: 'FAIL' })],
   ])('阻断 %s', async (_label, change) => {
     const response = await check(change);

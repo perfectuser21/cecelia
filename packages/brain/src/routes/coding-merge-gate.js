@@ -59,8 +59,25 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       const receipt = verifyCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       if (independent) {
-        const proof = readIndependentE2E(rows[0], { ...identity, base }, independentPublicKey);
+        const task = rows[0];
+        const writing = req.method === 'POST';
+        const independent_e2e = req.body?.independent_e2e;
+        const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
+        const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
         if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        if (writing) {
+          const { rows: updated } = await pool.query(
+            `UPDATE tasks SET result = jsonb_set(result, '{independent_e2e}', $4::jsonb), updated_at = NOW()
+             WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
+               AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
+             RETURNING result->'independent_e2e' AS independent_e2e`,
+            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null],
+          );
+          const saved = updated[0]?.independent_e2e;
+          if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {
+            return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_WRITE_UNCONFIRMED' });
+          }
+        }
         return res.json({ ...receipt, independent: proof });
       }
       return res.json(receipt);
@@ -71,5 +88,6 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
   router.get('/candidate', limiter, internalAuthOrLoopback, candidate(false));
   router.get('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
+  router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
   return router;
 }
