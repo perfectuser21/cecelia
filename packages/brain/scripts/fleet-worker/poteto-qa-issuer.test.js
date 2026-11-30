@@ -56,6 +56,19 @@ function fixture(headless = false) {
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it.each([true, false])('只接受已知启动元数据提示（known=%s）', async known => {
+    const { host, run, issue } = fixture();
+    host.runRevision.mockImplementation(async request => {
+      const result = run(request);
+      const rows = result.stdout.split('\n');
+      const message = known ? "Model metadata for `gpt-6.2-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+        : 'Authentication failed';
+      rows.splice(1, 0, JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'error', message } }));
+      return { ...result, stdout: rows.join('\n') };
+    });
+    if (known) await expect(issue()).resolves.toHaveProperty('signature');
+    else await expect(issue()).rejects.toThrow('poteto_qa_native_turn_invalid');
+  });
   it.each([false, true])('签发可由 Brain 验签的原单凭证（headless=%s）', async headless => {
     const fixtureData = fixture(headless);
     const { input, host, pin, task, criteria, baseBytes, headBytes, baseThread, headThread } = fixtureData;

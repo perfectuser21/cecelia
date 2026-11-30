@@ -51,9 +51,14 @@ function codexVerdict(stdout) {
   let rows;
   try { rows = stdout.trim().split('\n').map(line => JSON.parse(line)); }
   catch { throw new Error('poteto_qa_native_stream_invalid'); }
-  const [thread, start, ...turn] = rows;
+  const [thread, ...events] = rows;
+  const startIndex = events.findIndex(event => event?.type === 'turn.started');
+  const knownStartupNotice = event => event?.type === 'item.completed' && event.item?.type === 'error'
+    && /^Model metadata for (?:`[a-z0-9._-]+`|'[a-z0-9._-]+') not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/.test(event.item.message ?? '');
+  const turn = events.slice(startIndex + 1);
   const end = turn.pop();
-  assert(thread?.type === 'thread.started' && matches(uuid, thread.thread_id) && start?.type === 'turn.started'
+  assert(thread?.type === 'thread.started' && matches(uuid, thread.thread_id) && startIndex >= 0
+    && events.slice(0, startIndex).every(knownStartupNotice)
     && end?.type === 'turn.completed' && turn.every(event => /^item\.(started|updated|completed)$/.test(event?.type)
       && ['reasoning', 'agent_message'].includes(event.item?.type)), 'native_turn_invalid');
   const final = turn.findLast(event => event.type === 'item.completed' && event.item.type === 'agent_message');
