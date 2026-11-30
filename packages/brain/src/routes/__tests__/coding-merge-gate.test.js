@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from '../task-mutation-rate-limit.js';
-import { codingReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
 const repo = 'perfectuser21/cecelia', number = 41, head = 'a'.repeat(40);
 const url = `https://github.com/${repo}/pull/${number}`, id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
@@ -47,6 +47,50 @@ describe('合并前原单校验入口', () => {
       playbook:'bug-fix', source_revision:poteto,
     });
     expect(response.headers['cache-control']).toBe('no-store');
+  });
+
+  function stagedCandidate() {
+    const row = accepted();
+    row.result = codingStageReceipt(id);
+    row.result.coding_pathway_selection.source_revision = poteto;
+    row.result.coding_pathway_stage_verification.source_revision = poteto;
+    return row;
+  }
+
+  it('接受已核实的候选阶段子集，并精确回显待验收项', async () => {
+    const row = stagedCandidate();
+    pool.query.mockResolvedValue({ rows: [row] });
+    const response = await request(app).get(path).query(match).set('Authorization', `Bearer ${token}`).expect(200);
+    expect(response.body).toEqual({
+      verdict: 'pass', task_id: id, repo, pr: number, head, playbook: 'bug-fix', source_revision: poteto,
+      stage: 'candidate', pending_criteria: ['合并后镜像验收', '合并后站点验收'],
+    });
+  });
+
+  it.each([
+    ['空凭证', proof => { proof.evidence = []; proof.pending_criteria.unshift('原用例通过'); }],
+    ['未知验收项', proof => { proof.evidence[0].criterion = '伪造验收项'; }],
+    ['重复验收项', proof => { proof.evidence.push(proof.evidence[0]); }],
+    ['缺少待验收项', proof => { proof.pending_criteria.pop(); }],
+    ['待验收项逆序', proof => { proof.pending_criteria.reverse(); }],
+    ['相对路径', (proof, candidate) => { proof.evidence[0].ref = candidate.evidence[0].path = 'fixture/output.json'; }],
+    ['散列与候选不一致', proof => { proof.evidence[0].sha256 = 'c'.repeat(64); }],
+    ['其他执行者', proof => { proof.actor = 'another:actor'; }],
+    ['其他提交', proof => { proof.head_sha = 'c'.repeat(40); }],
+    ['其他来源版本', proof => { proof.source_revision = 'c'.repeat(40); }],
+    ['伪造完整通过', proof => { proof.verdict = 'pass'; }],
+  ])('阶段凭证异常时拒绝合并（%s）', async (_label, mutate) => {
+    const row = stagedCandidate();
+    mutate(row.result.coding_pathway_stage_verification, row.result.ship_candidate);
+    pool.query.mockResolvedValue({ rows: [row] });
+    const response = await request(app).get(path).query(match).set('Authorization', `Bearer ${token}`).expect(409);
+    expect(response.body.code).toBe('CODING_MERGE_CANDIDATE_UNVERIFIED');
+  });
+
+  it('要求阶段凭证与当前任务认领者匹配', async () => {
+    const row = { ...stagedCandidate(), claimed_by: 'different:owner' };
+    pool.query.mockResolvedValue({ rows: [row] });
+    await request(app).get(path).query(match).set('Authorization', `Bearer ${token}`).expect(409);
   });
 
   it.each(['missing', 'duplicate', 'old head', 'wrong criterion', 'other upstream', 'completed', 'research'])('拒绝无法用于当前 PR 的凭证（%s）', async reason => {

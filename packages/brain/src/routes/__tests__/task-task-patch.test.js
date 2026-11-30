@@ -86,7 +86,7 @@ describe('dev字段更新入口的完成门', () => {
   const verification = {
     task_id: 'coding-task', playbook: selection.playbook,
     source_revision: selection.source_revision, verdict: 'pass',
-    evidence: [{ ref: 'https://github.com/example/project/actions/runs/1', sha256: 'b'.repeat(64) }]
+    evidence: [{ criterion: '原用例通过', ref: 'https://github.com/example/project/actions/runs/1', sha256: 'b'.repeat(64) }]
   };
 
   it.each([

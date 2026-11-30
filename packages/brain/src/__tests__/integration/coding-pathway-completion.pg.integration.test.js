@@ -3,7 +3,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { codingPathwayCompletionError } from '../../lib/coding-pathway-completion.js';
 import { buildTerminalUpdate } from '../../lib/task-terminal.js';
-import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 let db;
 
@@ -41,10 +41,25 @@ function wrongEvidenceType(id) {
   receipt.coding_pathway_verification.evidence = { sha256: 'b'.repeat(64) };
   return receipt;
 }
+function multipleCriteria(id, evidenceFor) {
+  const receipt = codingReceipt(id);
+  receipt.coding_pathway_selection.acceptance.push('合并后验收');
+  const [first] = receipt.coding_pathway_verification.evidence;
+  const second = { ...first, criterion: '合并后验收' };
+  receipt.coding_pathway_verification.evidence = evidenceFor(first, second);
+  return receipt;
+}
+
 const cases = [
   ['无凭证', 'dev', {}, () => ({}), false],
   ['同单同版本', 'dev', {}, codingReceipt, true],
   ['同单自动派发', 'codex_dev', {}, codingReceipt, true],
+  ['候选阶段事实', 'dev', {}, codingStageReceipt, false],
+  ['完整凭证缺项', 'dev', {}, id => multipleCriteria(id, first => [first]), false],
+  ['完整凭证有重复项', 'dev', {}, id => multipleCriteria(id, first => [first, first]), false],
+  ['完整凭证有未知项', 'dev', {}, id => multipleCriteria(id, (first, second) => [first, { ...second, criterion: '陌生验收' }]), false],
+  ['完整凭证逆序', 'dev', {}, id => multipleCriteria(id, (first, second) => [second, first]), false],
+  ['完整凭证全部覆盖', 'dev', {}, id => multipleCriteria(id, (first, second) => [first, second]), true],
   ['其他任务凭证', 'codex_dev', {}, receiptForAnotherTask, false],
   ['错版', 'dev', {}, wrongRevision, false],
   ['错误证据类型', 'dev', {}, wrongEvidenceType, false],
@@ -56,15 +71,40 @@ describe.each(['completed', 'completed_no_pr'])('真实 PostgreSQL 原子结单 
   it.each(cases)('%s', async (_label, task_type, payload, receipt, allowed) => {
     const id = randomUUID();
     const result = receipt(id);
-    expect(codingPathwayCompletionError({ id, task_type, payload, result }) === null).toBe(allowed);
     await db.query('INSERT INTO tasks (id, task_type, status, payload, result) VALUES ($1,$2,$3,$4,$5)',
       [id, task_type, 'in_progress', payload, result]);
     const { sql, params } = buildTerminalUpdate(id, status, { onlyIfStatus: 'in_progress' });
     expect((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
     const stored = await db.query('SELECT status FROM tasks WHERE id=$1', [id]);
     expect(stored.rows[0].status).toBe(allowed ? status : 'in_progress');
+    expect(codingPathwayCompletionError({ id, task_type, payload, result }, status) === null).toBe(allowed);
   });
 });
+
+it.each(['新候选 HEAD', '其他执行者', '候选产物已更换', '当前完整候选'])(
+  '带 PR 的完整验证必须匹配%s', async scenario => {
+    const id = randomUUID();
+    const result = codingStageReceipt(id);
+    const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+    proof.verdict = 'pass';
+    proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
+    result.coding_pathway_verification = proof;
+    const candidate = result.ship_candidate;
+    if (scenario === '新候选 HEAD') {
+      candidate.head_sha = 'c'.repeat(40);
+      result.coding_pathway_stage_verification.head_sha = candidate.head_sha;
+    }
+    if (scenario === '其他执行者') candidate.actor = 'other:actor';
+    if (scenario === '候选产物已更换') candidate.evidence = [];
+    const allowed = scenario === '当前完整候选';
+    await db.query("INSERT INTO tasks (id, task_type, status, payload, result) VALUES ($1,'codex_dev','in_progress','{}',$2)", [id, result]);
+    const { sql, params } = buildTerminalUpdate(id, 'completed', {
+      onlyIfStatus: 'in_progress', codingMergeProof: { prUrl: proof.pr_url, headSha: proof.head_sha },
+    });
+    expect((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
+    expect(codingPathwayCompletionError({ id, task_type: 'codex_dev', result }, 'completed') === null).toBe(allowed);
+  }
+);
 
 it('允许既有终态回填合并事实，无凭证开发任务仍不可晋升至新的终态', async () => {
   const id = randomUUID();
