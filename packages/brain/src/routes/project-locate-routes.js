@@ -1,3 +1,4 @@
+import { hasAudioPlanMarker, isAudioPlanFailure, readAudioPlanCreation } from '../lib/audio-source-plan-authority.js';
 /**
  * Project locate + 一步建单（链 2afa6d69 棒3，任务 8a40825a）
  *
@@ -90,6 +91,10 @@ router.post('/locate', async (req, res) => {
 router.post('/:id/tasks', async (req, res) => {
   const { id: projectId } = req.params;
   try {
+    const audioPlan = readAudioPlanCreation(req);
+    if (audioPlan.pointer && req.body.project_id != null && req.body.project_id !== projectId) {
+      return res.status(409).json({ error: 'audio_source_plan_route_mismatch' });
+    }
     const {
       title,
       description = null,
@@ -169,7 +174,10 @@ router.post('/:id/tasks', async (req, res) => {
 
     const routed = await createRoutedTask(pool, {
       source: 'api',
-      source_id: `project-task:${randomUUID()}`,
+      source_id: audioPlan.pointer
+        ? String(req.body.source_id ?? req.get('idempotency-key') ?? `project-task:${randomUUID()}`)
+        : `project-task:${randomUUID()}`,
+      ...(audioPlan.pointer ? { audio_source_plan: audioPlan.pointer } : {}),
       title: title.trim(),
       description,
       requested_task_type: task_type,
@@ -178,8 +186,8 @@ router.post('/:id/tasks', async (req, res) => {
       mutation_intent: resolvedChangeKind !== null ? 'write' : 'read_only',
       repo_hint: repoHintInput ?? payloadInput?.base_repo ?? payloadInput?.repo ?? null,
       map_scope_hint: mapScopeHintInput ?? payloadInput?.map_scope ?? [],
-      branch: payloadInput?.branch ?? null,
-      base_sha: payloadInput?.base_sha ?? null,
+      branch: (audioPlan.pointer ? req.body.branch : null) ?? payloadInput?.branch ?? null,
+      base_sha: (audioPlan.pointer ? req.body.base_sha : null) ?? payloadInput?.base_sha ?? null,
       metadata: finalPayload,
       task: {
         priority,
@@ -187,10 +195,21 @@ router.post('/:id/tasks', async (req, res) => {
         project_id: projectId,
         sequence_no: sequenceNo,
       },
-    });
+    }, null, { audioPlanCaller: audioPlan.caller });
 
+    if (audioPlan.pointer && routed.deduplicated) return res.status(200).json({ ...routed.task, deduplicated: true });
     res.status(201).json(routed.task);
   } catch (err) {
+    if (isAudioPlanFailure(err)) return res.status(err.status).json({ error: err.code, reason_code: err.code });
+    if (err.code === '23505' && err.constraint === 'idx_tasks_dedup_active') {
+      const plannedCollision = hasAudioPlanMarker(req.body) || (await pool.query(
+        `SELECT 1 FROM tasks t JOIN work_routing_receipts r ON r.task_id=t.id
+          WHERE t.title=$1 AND t.project_id=$2 AND t.goal_id IS NULL
+            AND t.status IN ('queued','in_progress') AND r.audio_source_plan_id IS NOT NULL`,
+        [req.body.title.trim(), projectId],
+      )).rowCount;
+      if (plannedCollision) return res.status(409).json({ error: 'audio_source_plan_task_conflict' });
+    }
     const governance = governanceErrorResponse(err);
     if (governance) return res.status(governance.status).json(governance.body);
     if ([

@@ -12,10 +12,18 @@ function validateRequestId(id) {
   if (typeof id !== 'string' || !UUID.test(id)) throw failure('audio_source_request_invalid', 400);
 }
 
-export async function readAudioSourcePlan(db, requestId) {
+function canonicalPlan(requestId) {
+  return { request_id: requestId, ...source };
+}
+
+function planDigest(plan) {
+  return createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+}
+
+export async function readAudioSourcePlan(db, requestId, { lock = false } = {}) {
   validateRequestId(requestId);
   const { rows: [receipt] } = await db.query(
-    `SELECT ${columns} FROM audio_source_plans WHERE request_id=$1`, [requestId],
+    `SELECT ${columns} FROM audio_source_plans WHERE request_id=$1${lock ? ' FOR UPDATE' : ''}`, [requestId],
   );
   if (!receipt) throw failure('audio_source_plan_not_found', 404);
   return receipt;
@@ -32,7 +40,7 @@ async function registeredPlan(db, input) {
 }
 
 async function assertRegistrationContext(db) {
-  const { maintainer, product, binding } = source;
+  const { maintainer } = source;
   const ownership = await db.query(
     `SELECT 1 FROM tasks t
      JOIN projects p ON p.id=t.project_id
@@ -42,7 +50,11 @@ async function assertRegistrationContext(db) {
     [maintainer.task_id, maintainer.project_id, maintainer.actor],
   );
   if (!ownership.rowCount) throw failure('audio_source_maintainer_claim_invalid', 409);
+  await assertProductContext(db);
+}
 
+async function assertProductContext(db) {
+  const { product, binding } = source;
   const project = await db.query(
     "SELECT 1 FROM projects WHERE id=$1 AND status IN ('planning','active') FOR SHARE",
     [product.project_id],
@@ -69,11 +81,11 @@ export async function registerAudioSourcePlan(pool, input, gitOptions) {
   }
   const replay = await registeredPlan(pool, input);
   if (replay) return replay;
-  const plan = { request_id: input.request_id, ...source };
+  const plan = canonicalPlan(input.request_id);
   if (!isDeepStrictEqual(input, plan)) throw failure('audio_source_plan_policy_mismatch', 409);
   await verifyAudioPlannedGitBaseline(gitOptions);
   const serialized = JSON.stringify(plan);
-  const digest = createHash('sha256').update(serialized).digest('hex');
+  const digest = planDigest(plan);
 
   return transaction(pool, async db => {
     const concurrentReplay = await registeredPlan(db, plan);
@@ -86,4 +98,17 @@ export async function registerAudioSourcePlan(pool, input, gitOptions) {
     );
     return receipt ? { replayed: false, receipt } : registeredPlan(db, plan);
   });
+}
+
+
+export async function readTrustedAudioSourcePlan(db, pointer, options) {
+  const receipt = await readAudioSourcePlan(db, pointer.request_id, options);
+  const plan = canonicalPlan(receipt.request_id);
+  if (receipt.state !== 'planned' || receipt.scope_key !== source.scope_key
+    || receipt.plan_sha256 !== pointer.plan_sha256 || receipt.plan_sha256 !== planDigest(plan)
+    || !isDeepStrictEqual(receipt.plan, plan)) {
+    throw failure('audio_source_plan_digest_mismatch', 409);
+  }
+  await assertProductContext(db);
+  return receipt;
 }

@@ -1,3 +1,4 @@
+export const AUDIO_PLAN_ROUTING_VERSION = 'audio-source-planned-v1';
 export const AUDIO_SOURCE_ACTOR = 'openmausbot-cecelia-infra-audio-source-6c38502a';
 
 export const AUDIO_PLANNED_SOURCE = Object.freeze({

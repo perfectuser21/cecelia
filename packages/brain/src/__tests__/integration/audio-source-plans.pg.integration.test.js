@@ -9,6 +9,11 @@ import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { assertAudioPlanControllerFieldsRejected } from '../fixtures/audio-source-plan-controller-cases.js';
+vi.mock('../../db.js', () => ({ default: {
+  query: (...args) => pool.query(...args),
+  connect: (...args) => pool.connect(...args),
+} }));
 
 const root = '/api/brain/implementation-ci';
 const endpoint = root + '/audio-source/plans';
@@ -84,14 +89,22 @@ async function readObject(url, options) {
 }
 
 async function startHttp() {
-  const [{ createImplementationCiRouter }, { createMapRouter }] = await Promise.all([
+  const [{ createImplementationCiRouter }, { createMapRouter }, { default: tasks }, { default: projects },
+    { default: contracts }, { default: engineTasks }, { default: execution }] = await Promise.all([
     import('../../routes/implementation-ci.js'), import('../../routes/map.js'),
+    import('../../routes/task-tasks.js'), import('../../routes/project-locate-routes.js'),
+    import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/execution.js'),
   ]);
   const app = express();
   app.use(express.json());
   const audioGitOptions = { fetchFn: readObject, resolveToken: async () => 'isolated-object-transport' };
   app.use(root, createImplementationCiRouter({ pool, audioGitOptions }));
   app.use('/api/brain/map', createMapRouter({ pool }));
+  app.use('/api/brain/tasks', tasks);
+  app.use('/api/brain/projects', projects);
+  app.use('/api/brain', contracts);
+  app.use('/api/brain/engine-status', engineTasks);
+  app.use('/api/brain', execution);
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   http = request(server);
@@ -112,10 +125,8 @@ function auth(call, requestActor = actor) {
 const post = body => auth(http.post(endpoint)).send(body);
 const count = async table => (await pool.query('SELECT count(*)::int AS count FROM ' + table)).rows[0].count;
 
-beforeAll(async () => {
-  expect(['cecelia_test', 'cecelia_scratch']).toContain(DB_DEFAULTS.database);
+async function initDatabase() {
   database = 'toonflow_audio_test_' + randomUUID().replaceAll('-', '');
-  admin = new pg.Pool({ ...DB_DEFAULTS, database: 'postgres', max: 1 });
   await admin.query("CREATE DATABASE " + database + " TEMPLATE template0 ENCODING 'UTF8'");
   const env = { ...process.env, NODE_ENV: 'test', DB_NAME: database };
   delete env.DATABASE_URL;
@@ -132,16 +143,26 @@ beforeAll(async () => {
   await pool.query("INSERT INTO capabilities (id,name,status,capability_code,area_id,parent_journey_id) VALUES ($1,'视频剪辑','active',$2,$3,$4)",
     [binding.capability_id, binding.capability_code, binding.area_id, binding.value_stream_id]);
   await startHttp();
+}
+
+async function closeDatabase() {
+  await stopHttp();
+  if (pool) await pool.end();
+  pool = undefined;
+  if (database) await admin.query('DROP DATABASE IF EXISTS ' + database);
+  database = undefined;
+}
+
+beforeAll(async () => {
+  expect(['cecelia_test', 'cecelia_scratch']).toContain(DB_DEFAULTS.database);
+  admin = new pg.Pool({ ...DB_DEFAULTS, database: 'postgres', max: 1 });
+  await initDatabase();
 }, 120_000);
 
 afterAll(async () => {
   vi.unstubAllEnvs();
-  await stopHttp();
-  if (pool) await pool.end();
-  if (admin) {
-    await admin.query('DROP DATABASE IF EXISTS ' + database);
-    await admin.end();
-  }
+  await closeDatabase();
+  await admin?.end();
 });
 
 it('要求维护 actor 和已配置服务 token，拒绝租户、跨项目、额外路径、假摘要和越界状态', async () => {
@@ -265,7 +286,8 @@ it('并发只登记一次，保留最初收据，重启读回仍是计划', asyn
   expect((await post({ ...plan, state: 'implemented' })).body.error.code).toBe('audio_source_request_conflict');
   await expect(pool.query("UPDATE audio_source_plans SET state='implemented'")).rejects.toMatchObject({ code: '55000' });
   await expect(pool.query('DELETE FROM audio_source_plans')).rejects.toMatchObject({ code: '55000' });
-  await expect(pool.query('TRUNCATE audio_source_plans')).rejects.toMatchObject({ code: '55000' });
+  await expect(pool.query('TRUNCATE audio_source_plans')).rejects.toMatchObject({ code: '0A000' });
+  await expect(pool.query('TRUNCATE audio_source_plans CASCADE')).rejects.toMatchObject({ code: '55000' });
 
   await stopHttp();
   await pool.end();
@@ -291,3 +313,188 @@ it('并发只登记一次，保留最初收据，重启读回仍是计划', asyn
   })).body.code).toBe('canvas_source_slice_unavailable');
   expect(await Promise.all(evidenceTables.map(count))).toEqual(before);
 });
+const sourcePointer = {
+  request_id: requestId,
+  plan_sha256: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
+};
+const productActor = plan.product.proposed_actor;
+const taskBody = {
+  title: '音轨计划正式建单',
+  task_type: 'dev',
+  change_kind: 'capability_change',
+  mutation_intent: 'write',
+  project_id: plan.product.project_id,
+  repo_hint: repo,
+  map_scope_hint: ['video_editing'],
+  branch: 'cp-audio-planned-http',
+  base_sha: revision,
+  audio_source_plan: sourcePointer,
+  payload: { headed_manual: true },
+};
+const tasksEndpoint = '/api/brain/tasks';
+const productPost = (url, body) => auth(http.post(url), productActor).send(body);
+const projectTasksEndpoint = '/api/brain/projects/' + plan.product.project_id + '/tasks';
+const expectedError = async (call, status, code) => {
+  const response = await call;
+  expect(response.status, response.text).toBe(status);
+  expect(response.body.error).toBe(code);
+};
+
+it('身份、工作流控制字段、固定计划范围与标题冲突都在正常建单入口拒绝', async () => {
+  await assertAudioPlanControllerFieldsRejected({ post: productPost, route: tasksEndpoint, body: taskBody, count });
+  await expectedError(http.post(tasksEndpoint).set('X-Session-Id', productActor).send(taskBody), 401, 'audio_source_auth_required');
+  await expectedError(auth(http.post(tasksEndpoint), actor).send({ ...taskBody, actor: productActor }), 403, 'audio_source_actor_mismatch');
+  await expectedError(auth(http.post(projectTasksEndpoint), productActor).set('X-Tenant-Id', 'sample').send(taskBody), 400, 'audio_source_global_scope_required');
+  for (const body of [
+    { repo_hint: 'outside/repo' }, { repo_hint: 'zenithjoy-toonflow' }, { project_id: plan.maintainer.project_id },
+    { map_scope_hint: ['batch_mashup'] }, { base_sha: 'a'.repeat(40) }, { branch: 'main' },
+    { task_type: 'codex_dev' }, { payload: { headed_manual: false } }, { payload: { headed_manual: true, base_repo: 'outside/repo' } },
+  ]) await expectedError(productPost(tasksEndpoint, { ...taskBody, ...body }), 409, 'audio_source_plan_route_mismatch');
+  for (const body of [
+    { status: 'in_progress' }, { status: 'completed' }, { executor_kind: 'external-worker' },
+    { head_revision: revision }, { payload: { headed_manual: true, dedup_by_notion_page: true } },
+  ]) await expectedError(productPost(tasksEndpoint, { ...taskBody, ...body }), 400, 'audio_source_plan_request_invalid');
+  for (const pointer of [null, { ...sourcePointer, paths: path }]) {
+    await expectedError(productPost(tasksEndpoint, { ...taskBody, audio_source_plan: pointer }), 400, 'audio_source_plan_pointer_invalid');
+  }
+  await expectedError(productPost(tasksEndpoint, { ...taskBody, audio_source_plan: { ...sourcePointer, plan_sha256: 'a'.repeat(64) } }), 409, 'audio_source_plan_digest_mismatch');
+  await expectedError(productPost(tasksEndpoint, { ...taskBody, audio_source_plan: { ...sourcePointer, request_id: otherId } }), 404, 'audio_source_plan_not_found');
+  await expectedError(productPost(projectTasksEndpoint, { ...taskBody, project_id: plan.maintainer.project_id }), 409, 'audio_source_plan_route_mismatch');
+  const title = '另一来源的同名活跃任务';
+  const ordinary = await productPost(tasksEndpoint, { title, project_id: plan.product.project_id, task_type: 'research', domain: 'research' });
+  expect(ordinary.status, ordinary.text).toBe(201);
+  await expectedError(productPost(projectTasksEndpoint, { ...taskBody, title, depends_on: [] }), 409, 'audio_source_plan_task_conflict');
+  expect((await auth(http.get(tasksEndpoint + '/' + ordinary.body.id), productActor)).body.payload).not.toHaveProperty('recurrence_requests');
+});
+
+it('登记的固定五路径计划通过并发建单、同源重放、原子领取和计划评估', async () => {
+  const concurrent = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+    productPost(index % 2 ? tasksEndpoint : projectTasksEndpoint, {
+      ...taskBody, source_id: index < 2 ? 'audio-source-normal' : 'audio-replay-' + index, depends_on: [],
+    })));
+  expect(concurrent.map(result => result.status).sort(), concurrent.map(result => result.body.error ?? result.status).join(', ')).toEqual([200, 200, 200, 200, 200, 201]);
+  const created = concurrent.find(result => result.status === 201);
+  const taskId = created.body.id;
+  for (const result of concurrent.filter(result => result.status === 200)) {
+    expect(result.body).toMatchObject({ id: taskId, deduplicated: true });
+  }
+  expect((await productPost(tasksEndpoint, { ...taskBody, source_id: 'audio-source-normal' })).body).toMatchObject({ id: taskId, deduplicated: true });
+  expect(created.body).toMatchObject({ status: 'queued', task_type: 'dev', project_id: plan.product.project_id });
+  expect(created.body.payload).toMatchObject({ repo, map_scope: ['video_editing'], base_sha: revision });
+  const url = tasksEndpoint + '/' + created.body.id;
+  const read = await auth(http.get(url), productActor);
+  expect(read.status, read.text).toBe(200);
+  expect(read.body.payload).toMatchObject({
+    routing_receipt_id: created.body.payload.routing_receipt_id, audio_source_plan: sourcePointer,
+  });
+  const receipts = await pool.query('SELECT * FROM work_routing_receipts WHERE audio_source_plan_id=$1', [requestId]);
+  expect(receipts.rows).toHaveLength(1);
+  expect(receipts.rows[0]).toMatchObject({
+    id: read.body.payload.routing_receipt_id, task_id: taskId, map_scope_validation_version: 'audio-source-planned-v1',
+    evidence: { audio_source_plan: sourcePointer, branch: taskBody.branch, base_sha: revision },
+  });
+  for (const body of [{ branch: 'cp-another-branch' }, { title: '另建相同计划' }]) {
+    await expectedError(productPost(tasksEndpoint, { ...taskBody, ...body, source_id: 'audio-source-normal' }), 409, 'audio_source_plan_task_conflict');
+    await expectedError(productPost(projectTasksEndpoint, { ...taskBody, ...body, depends_on: [] }), 409, 'audio_source_plan_task_conflict');
+  }
+  const batchBody = { ...taskBody };
+  delete batchBody.audio_source_plan;
+  await expectedError(productPost(tasksEndpoint, batchBody), 409, 'audio_source_plan_task_conflict');
+  expect((await auth(http.get(url))).body.payload).not.toHaveProperty('recurrence_requests');
+  await expect(pool.query("UPDATE tasks SET payload=payload-'audio_source_plan' WHERE id=$1", [taskId])).rejects.toMatchObject({ code: '23514' });
+  await expect(pool.query("UPDATE tasks SET project_id=NULL WHERE id=$1", [taskId])).rejects.toMatchObject({ code: '23514' });
+
+  const claimBody = { claimer: productActor, start: true, lease_seconds: 300 };
+  await expectedError(http.post(url + '/claim').set('X-Session-Id', productActor).send(claimBody), 401, 'audio_source_auth_required');
+  await expectedError(auth(http.post(url + '/claim'), actor).send(claimBody), 403, 'audio_source_actor_mismatch');
+  await expectedError(productPost(url + '/claim', { ...claimBody, claimer: actor }), 403, 'audio_source_actor_mismatch');
+  await expectedError(productPost(url + '/claim', { ...claimBody, executor_kind: 'external-worker' }), 403, 'audio_source_executor_mismatch');
+  await expectedError(productPost(url + '/claim', { claimer: productActor }), 409, 'audio_source_atomic_claim_required');
+  for (const patchUrl of [url, '/api/brain/engine-status/tasks/' + taskId]) {
+    await expectedError(auth(http.patch(patchUrl), productActor).send({ status: 'in_progress' }), 409, 'audio_source_atomic_claim_required');
+  }
+  await expectedError(productPost('/api/brain/dispatch-now', { task_id: taskId }), 409, 'agent_repo_unsupported');
+  await expectedError(productPost('/api/brain/execution-callback', { task_id: taskId, status: 'running' }), 409, 'agent_repo_unsupported');
+  const contenders = await Promise.all([productPost(url + '/claim', claimBody), productPost(url + '/claim', claimBody)]);
+  expect(contenders.map(item => item.status).sort()).toEqual([200, 409]);
+  const claim = contenders.find(item => item.status === 200);
+  expect(claim.body).toMatchObject({ status: 'in_progress', claimed_by: productActor, executor_kind: 'headed-session' });
+
+  const evaluation = { audio_source_plan: sourcePointer, base_revision: revision, planned_paths: path, claim_epoch: claim.body.claim_epoch };
+  const evaluated = await productPost(url + '/plan-evaluate', evaluation);
+  expect(evaluated.status, evaluated.text).toBe(200);
+  expect(evaluated.body).toMatchObject({
+    phase: 'planned', task_id: created.body.id, audio_source_plan: sourcePointer,
+    base_revision: revision, repo, planned_paths: path, implementation_admitted: false, business_verified: false,
+  });
+  for (const key of ['freshness', 'projection', 'required_assertions', 'head_revision']) {
+    expect(evaluated.body).not.toHaveProperty(key);
+  }
+  await expectedError(http.post(url + '/plan-evaluate').set('X-Session-Id', productActor).send(evaluation), 401, 'audio_source_auth_required');
+  for (const fields of [{ head_revision: revision }, { projection_digest: 'a'.repeat(64) }, { affected_capabilities: [] }]) {
+    await expectedError(productPost(url + '/plan-evaluate', { ...evaluation, ...fields }), 400, 'audio_source_plan_evaluation_invalid');
+  }
+  for (const fields of [{ planned_paths: path.slice(1) }, { planned_paths: [...path.slice(1), path[1]] }, { base_revision: 'a'.repeat(40) }]) {
+    await expectedError(productPost(url + '/plan-evaluate', { ...evaluation, ...fields }), 409, 'audio_source_plan_scope_mismatch');
+  }
+  await expectedError(productPost(url + '/plan-evaluate', { ...evaluation, claim_epoch: '2000-01-01 00:00:00+00' }), 409, 'audio_source_plan_claim_mismatch');
+  const otherTask = await productPost(tasksEndpoint, { title: '非计划任务', task_type: 'research', domain: 'research' });
+  expect(otherTask.status, otherTask.text).toBe(201);
+  await expectedError(productPost(tasksEndpoint + '/' + otherTask.body.id + '/plan-evaluate', evaluation), 409, 'audio_source_plan_route_mismatch');
+
+  for (const repository of [repo, 'perfectuser21/cecelia']) {
+    const active = await productPost(url + '/impact-contract/evaluate', {
+      repo: repository, change_kind: 'capability_change', base_revision: revision,
+      affected_capabilities: [{ capability_id: 'video_editing' }], required_assertions: [],
+    });
+    expect(active.status, active.text).toBe(409);
+    expect(active.body.reason).toBe('audio_source_implementation_required');
+  }
+  await expectedError(auth(http.get(url + '/impact-contract'), productActor), 409, 'audio_source_implementation_required');
+  const diff = await productPost(url + '/impact-contract/diff-evaluate', { head_revision: 'a'.repeat(40), changed_files: path, repo });
+  expect(diff.status, diff.text).toBe(409);
+  expect(diff.body).toMatchObject({ gate: 'impact_unknown', reason: 'audio_source_implementation_required', retryable: false });
+  const { persistImpactContract } = await import('../../impact-contract/contract-store.js');
+  const assertionId = 'packages/brain/src/impact-contract/__tests__/contract-store.test.js';
+  const active = {
+    task_id: taskId, repo: 'perfectuser21/cecelia', base_revision: revision, change_kind: 'capability_change',
+    manifest_digest: 'a'.repeat(64), projection_digest: 'b'.repeat(64),
+  };
+  await expect(persistImpactContract(pool, { ...active, contract_body: {
+    ...active, affected_capabilities: [{ capability_id: 'video_editing' }],
+    required_assertions: [{
+      assertion_id: assertionId, command: `npx vitest run ${assertionId}`, covers_capability_ids: ['video_editing'],
+      journey_step_link_id: randomUUID(), assertion_revision: 1,
+      assertion_digest: createHash('sha256').update(assertionId).digest('hex'),
+    }],
+  } })).rejects.toMatchObject({ code: 'audio_source_implementation_required' });
+  expect(await count('harness_impact_contracts')).toBe(0);
+  const snapshot = await auth(http.get(root + '/snapshot').query({ scope: plan.scope_key, repo, revision }));
+  expect(snapshot.status, snapshot.text).toBe(200);
+  expect(snapshot.body.snapshot).toMatchObject({ status: 'unknown', definitions: { workflows: [], activities: [] }, assertions: [] });
+  expect(snapshot.body.snapshot.gaps).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'scope_repository_missing' })]));
+  const leaseBody = { claimer: productActor, claim_epoch: claim.body.claim_epoch };
+  for (const suffix of ['/heartbeat', '/lease/release']) {
+    await expectedError(http.post(url + suffix).set('X-Session-Id', productActor).send(leaseBody), 401, 'audio_source_auth_required');
+    await expectedError(auth(http.post(url + suffix), actor).send(leaseBody), 403, 'audio_source_actor_mismatch');
+  }
+  await expectedError(productPost(url + '/heartbeat', { claimer: productActor }), 409, 'lease_lost');
+  await expectedError(productPost(url + '/lease/release', { claimer: productActor }), 409, 'audio_source_plan_claim_mismatch');
+  expect((await productPost(url + '/heartbeat', leaseBody)).body).toMatchObject({ ok: true, heartbeat_count: 1 });
+  await expectedError(productPost(url + '/lease/finish', { ...leaseBody, status: 'completed', result: {} }), 409, 'lease_finish_not_allowed');
+  await pool.query("UPDATE task_leases SET lease_until=clock_timestamp()-interval '1 second' WHERE task_id=$1", [taskId]);
+  await expectedError(productPost(url + '/heartbeat', leaseBody), 409, 'lease_lost');
+  await expectedError(productPost(url + '/plan-evaluate', evaluation), 409, 'audio_source_plan_claim_mismatch');
+});
+it('空库的项目入口可首写，普通入口用相同来源读回同一任务', async () => {
+  await closeDatabase();
+  await initDatabase();
+  expect((await post(plan)).status).toBe(201);
+  const body = { ...taskBody, source_id: 'audio-project-first', depends_on: [] };
+  await assertAudioPlanControllerFieldsRejected({ post: productPost, route: projectTasksEndpoint, body, count });
+  const created = await productPost(projectTasksEndpoint, body);
+  expect(created.status, created.text).toBe(201);
+  const replay = await productPost(tasksEndpoint, body);
+  expect(replay.status, replay.text).toBe(200);
+  expect(replay.body).toMatchObject({ id: created.body.id, deduplicated: true });
+}, 120_000);

@@ -1,3 +1,4 @@
+import { isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
@@ -349,7 +350,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       completed_at: updatedTask.completed_at
     });
   } catch (err) {
-    if (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported')) {
+    if (isAudioPlanFailure(err) || (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported'))) {
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {

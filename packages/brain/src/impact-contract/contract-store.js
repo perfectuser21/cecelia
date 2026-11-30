@@ -1,3 +1,4 @@
+import { assertNoAudioPlanImplementationRoute } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasImpactRoute } from '../lib/canvas-batch-source.js';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 /**
@@ -134,6 +135,7 @@ export async function persistImpactContract(db, input) {
       throw err;
     }
 
+    await assertNoAudioPlanImplementationRoute(client, task_id);
     if (isCanvasRepository(repo)) {
       await assertCanvasImpactRoute(client, task_id, {
         repo, base_revision, manifest_digest, projection_digest, contract_body: canonicalContractBody,

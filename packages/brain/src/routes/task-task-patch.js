@@ -1,3 +1,4 @@
+import { isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
@@ -161,7 +162,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       }
       return res.json(result.rows[0]);
     } catch (error) {
-      if (error.status && (error.code?.startsWith('canvas_') || error.code === 'agent_repo_unsupported')) {
+      if (isAudioPlanFailure(error) || (error.status && (error.code?.startsWith('canvas_') || error.code === 'agent_repo_unsupported'))) {
         return res.status(error.status).json({ error: error.code });
       }
       if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(error.code)) return res.status(422).json({code:error.code,error:error.message});
