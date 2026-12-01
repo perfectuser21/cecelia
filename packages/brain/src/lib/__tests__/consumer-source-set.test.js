@@ -46,3 +46,23 @@ it('历史append冻结入口拒绝未认证、复制或static verified证明，�
  expect(()=>sourceProtocol.freezeFactoryWorkspaceConsumerPayload(payload,structuredClone(fake),anchor)).toThrow('CONSUMER_MAIN_SOURCE_UNKNOWN');
  expect(payload).not.toHaveProperty('source_set');
 });
+
+it('认证collector固定GitHub origin并禁止API自动重定向，拒绝不可信artifact跳转',async()=>{
+ const anchor={repo:'perfectuser21/cecelia',revision:'b'.repeat(40)};
+ const calls=[];
+ const fetchFn=async(url,options)=>{
+  calls.push({url,options});
+  if(url.endsWith('/artifacts?per_page=100'))return {ok:true,json:async()=>({total_count:1,artifacts:[{id:7,name:`implementation-snapshot-${anchor.revision}`,expired:false}]})};
+  if(url.endsWith('/jobs?per_page=100'))return {ok:true,json:async()=>({total_count:0,jobs:[]})};
+  if(url.endsWith('/7/zip'))return {status:302,headers:new Headers({location:'https://attacker.invalid/steal'})};
+  return {ok:true,json:async()=>({})};
+ };
+ const result=await sourceProtocol.readConsumerSourceMainWitness({anchor,source_set:[anchor],run_id:19},{fetchFn,resolveToken:async()=>'test-secret'});
+ expect(result.status).toBe('unknown');
+ expect(calls).toHaveLength(4);
+ for(const {url,options} of calls){
+  expect(new URL(url).origin).toBe('https://api.github.com');
+  expect(options.headers.Authorization).toBe('Bearer test-secret');
+  expect(options.redirect).toBe(url.endsWith('/zip')?'manual':'error');
+ }
+});

@@ -334,6 +334,10 @@ app.use('/api/brain/internal/attempt-cleanup', createAttemptCleanupReconciliatio
     (process.env.HISTORICAL_CLEANUP_RECONCILIATION_ATTEMPT_IDS ?? '')
       .split(',').map((value) => value.trim()).filter(Boolean),
   ),
+  authorizedAbsenceAttemptIds: new Set(
+    (process.env.HISTORICAL_CLEANUP_ABSENCE_PROOF_ATTEMPT_IDS ?? '')
+      .split(',').map((value) => value.trim()).filter(Boolean),
+  ),
 }));
 app.use('/api/brain/execution',createExecutionScriptProfilesRouter({pool}));
 app.use('/api/brain/profile/facts', profileFactsRoutes);

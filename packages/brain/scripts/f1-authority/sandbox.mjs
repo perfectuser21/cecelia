@@ -66,7 +66,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
   await admin.query(`CREATE SCHEMA ${schema}`);
   pool=new pg.Pool({connectionString:db.connectionString,max:3,options:`-c search_path=${schema},public`});
   await pool.query(`
-   CREATE TABLE journey_steps(id uuid PRIMARY KEY,promise text);
+   CREATE TABLE activities(id uuid PRIMARY KEY,promise text);
    CREATE TABLE workflows(id uuid PRIMARY KEY,key text,capability_id uuid,status text);
    CREATE TABLE workflow_activity_refs(id uuid PRIMARY KEY,workflow_id uuid,activity_id uuid,slot_key text,sequence_no integer,active boolean);
    CREATE TABLE activity_cells(id uuid PRIMARY KEY,step_id uuid,journey_id uuid,assertion_ref text,assertion_revision integer);
@@ -77,6 +77,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
   `);
   const migration=await fs.readFile(path.join(repository,'packages/brain/migrations/513_definition_versions.sql'));
   if(hash(migration)!=='06bf9056a9887d93e58d9e8518208dde96a053529057f0dd3a5d3a743c7fc740')throw Error('F1_PROTECTED_MIGRATION_CHANGED');
+  await pool.query('ALTER TABLE activities RENAME TO journey_steps');
   await pool.query(migration.toString('utf8'));
   await pool.query('ALTER TABLE journey_steps RENAME TO activities');
   await pool.query('INSERT INTO workflows(id,key,capability_id,status) VALUES($1,$2,$3,$4)',[I.workflow_id,'fixture_f1_development',I.capability_id,'active']);

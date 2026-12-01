@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
 const sandboxPath=new URL('./sandbox.mjs',import.meta.url);
-const expectedSandbox='93c58ae129e552c82fd85cf5e325bf36d3d0339e59f1854f65a38f3638503b68';
+const expectedSandbox='c29aa5dbdef6621b77b4c78a725790a177cbc9ab2e5e441320ae89d024125ed9';
 if(createHash('sha256').update(await fs.readFile(sandboxPath)).digest('hex')!==expectedSandbox)throw Error('F1_PROTECTED_SANDBOX_CHANGED');
 const {createF1Sandbox}=await import(sandboxPath);
 

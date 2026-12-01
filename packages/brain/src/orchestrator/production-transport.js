@@ -84,6 +84,10 @@ function guardWorkerConfiguration(worker, {
       assertAvailable(input);
       return worker.terminal(input);
     },
+    async proveAbsence(input) {
+      assertAvailable(input);
+      return worker.proveAbsence(input);
+    },
   });
 }
 

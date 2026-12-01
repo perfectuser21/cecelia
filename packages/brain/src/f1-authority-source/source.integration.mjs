@@ -35,10 +35,11 @@ async function sourceDocument(change=value=>value){
 before(async()=>{
   const identity=(await admin.query('SELECT current_database() name')).rows[0];assert.equal(identity.name,'cecelia_scratch');
   await admin.query(`CREATE SCHEMA ${schema}`);
-  await pool.query(`CREATE TABLE journey_steps(id uuid PRIMARY KEY,promise text);
+  await pool.query(`CREATE TABLE activities(id uuid PRIMARY KEY,promise text);
     CREATE TABLE workflows(id uuid PRIMARY KEY,key text,capability_id uuid,status text);
     CREATE TABLE workflow_activity_refs(id uuid PRIMARY KEY,workflow_id uuid,activity_id uuid,slot_key text,sequence_no int,active boolean);
     CREATE TABLE schema_version(version text PRIMARY KEY,description text,applied_at timestamptz);`);
+  await pool.query('ALTER TABLE activities RENAME TO journey_steps');
   await pool.query(await fs.readFile(path.join(root,'packages/brain/migrations/513_definition_versions.sql'),'utf8'));
   await pool.query(`ALTER TABLE journey_steps RENAME TO activities;
     CREATE TABLE activity_cells(id uuid PRIMARY KEY,step_id uuid,journey_id uuid,assertion_ref text,assertion_revision int);
