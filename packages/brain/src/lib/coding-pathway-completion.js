@@ -39,6 +39,11 @@ const historicalBugFixTitle = 'Bug fix';
 const historicalTitleSql = `selection.code ?& ARRAY['DoD', 'executor', 'play']
   AND NOT (selection.code ?| ARRAY['upstream_sha', 'dod'])
   AND selection.code->>'play' = '${historicalBugFixTitle}' AND selection.code->>'playbook' = 'bug-fix'`;
+const historicalFeatureSql = `selection.code ?& ARRAY['DoD', 'actor', 'executor', 'play', 'upstream_sha']
+  AND NOT (selection.code ? 'dod')
+  AND selection.code->>'play' = 'feature' AND selection.code->>'playbook' = 'feature'
+  AND jsonb_typeof(selection.code->'upstream_sha') = 'string'
+  AND (selection.code->>'upstream_sha') ~ '${revision.source}'`;
 const evidence = "verification->'evidence'";
 const artifacts = "selection.candidate->'evidence'";
 const actorSql = `(CASE WHEN selection.code ? 'actor' THEN selection.code->'actor' ELSE selection.code#>'{executor,actor}' END)`;
@@ -47,7 +52,7 @@ const selectionSql = `jsonb_typeof(selection.code) = 'object'
   AND ((${hasModernSql} AND NOT (selection.code ?| ${sqlFields(legacyFields)}))
     OR (${hasLegacySql} AND NOT (selection.code ?| ${sqlFields(modernFields)}))
     OR (${hasModernSql} AND ${hasLegacySql} AND ${aliasesAgreeSql})
-    OR (${hasModernSql} AND ${historicalTitleSql}))
+    OR (${hasModernSql} AND (${historicalTitleSql} OR ${historicalFeatureSql})))
   AND jsonb_typeof(${playbookSql}) = 'string'
   AND (${playbookSql} #>> '{}') ~ '${play.source}'
   AND jsonb_typeof(${revisionSql}) = 'string'
@@ -132,8 +137,13 @@ export function readCodingSelection(selection, { allowLegacy = true } = {}) {
     && selectionFields.every(([key, alias]) => isDeepStrictEqual(selection[key], selection[alias]));
   const historicalTitle = completeModern && legacy === 1 && selection.play === historicalBugFixTitle
     && selection.playbook === 'bug-fix' && Object.hasOwn(selection, 'DoD') && Object.hasOwn(selection, 'executor');
+  const historicalFeature = completeModern && legacy === 2
+    && Object.hasOwn(selection, 'play') && Object.hasOwn(selection, 'upstream_sha')
+    && Object.hasOwn(selection, 'actor') && Object.hasOwn(selection, 'executor') && Object.hasOwn(selection, 'DoD')
+    && selection.play === 'feature' && selection.playbook === 'feature'
+    && typeof selection.upstream_sha === 'string' && revision.test(selection.upstream_sha);
   if ((!allowLegacy && legacy)
-    || !(completeModern && (!legacy || matchingAliases || historicalTitle)
+    || !(completeModern && (!legacy || matchingAliases || historicalTitle || historicalFeature)
       || completeLegacy && !modern)) return null;
   const [playbook, source_revision, acceptance] = selectionFields.map(([key, alias]) => selection[modern ? key : alias]);
   const { intent } = selection;

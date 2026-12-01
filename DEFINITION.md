@@ -151,3 +151,5 @@ Canvas 批量混剪使用独立地图范围 `zenithjoy-toonflow`。有头编码�
 DEFINITION 是受治理的文档；走实现验证入口时，变更后的来源 SHA、完整字节摘要及独立检查记录由 [implementation-ci-governance.js](packages/brain/src/lib/implementation-ci-governance.js) 和 [registry-lint.mjs](scripts/ci/registry-lint.mjs) 处理；历史证据仍绑定原 Git SHA，不改写历史摘要。实际生效的规则保留在执行现场，本文提供事实与源码导航。
 
 冻结的 executor.actor 选择只读兼容；已有顶层 actor 时必须同值，原 claim、候选与凭证身份保持一致，原 DoD 不归一化或改写。
+
+历史 Feature 冻结记录通过只读兼容解析。凭证继续绑定 `source_revision`，额外的 `upstream_sha` 只校验为独立开发基线 SHA。
