@@ -115,3 +115,27 @@ test('影子检查启动一次、轮询同一持久运行、读回签名凭证�
   assert.deepEqual(seen, ['independent', 'independent', 'independent', 'start', 'inspect', 'inspect', 'independent']);
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });
+
+test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', async () => {
+  const f = fixture({ independent: true });
+  const waits = [];
+  let clock = 1_000;
+  const fetchFn = async (raw, options) => {
+    const url = new URL(raw);
+    if (url.hostname === 'api.github.com') {
+      if (url.pathname.includes('/pulls/')) return Response.json({ number, state: 'open', draft: false,
+        base: { ref: 'main', sha: base, repo: { full_name: repo } }, head: { sha: head, repo: { full_name: repo } } });
+      assert.equal(url.pathname, `/repos/${repo}/statuses/${head}`);
+      f.statuses.push(JSON.parse(options.body).state);
+      return new Response(null, { status: 201 });
+    }
+    return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_MISSING' }, { status: 409 });
+  };
+  await assert.rejects(checkPotetoMergeCandidate({
+    repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true,
+    now: () => clock, deadlineMs: 20_000,
+    wait: async ms => { waits.push(ms); clock += ms; },
+  }), /POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+  assert.deepEqual(waits, [15_000]);
+  assert.deepEqual(f.statuses, ['pending', 'error']);
+});
