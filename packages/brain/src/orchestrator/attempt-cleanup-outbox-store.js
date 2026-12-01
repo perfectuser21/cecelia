@@ -118,6 +118,8 @@ function requireTimestamp(value, name) {
   }
   return value;
 }
+function requireNullableString(value,name,maxLength){return value===null?null:requireNonblankString(value,name,maxLength);}
+function requireNullableInteger(value,name){return value===null?null:requireIntegerInRange(value,name,0,2_147_483_647);}
 
 function requireBlockedSnapshot(attemptId, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -128,13 +130,14 @@ function requireBlockedSnapshot(attemptId, input) {
     throw new TypeError('snapshot must be an object');
   }
   const receipt = requireReceipt(input.receipt);
+  const absenceProof = receipt.contract_version === 'attempt-cleanup-absence-proof/v1';
   const identity = {
     attemptId: requireId(attemptId),
     outboxId: requireId(snapshot.outboxId),
     runId: requireId(snapshot.runId),
     targetMachineId: requireNonblankString(snapshot.targetMachineId, 'targetMachineId', 200),
-    executionTransport: requireNonblankString(snapshot.executionTransport, 'executionTransport', 200),
-    remoteJobId: requireNonblankString(snapshot.remoteJobId, 'remoteJobId', 1_000),
+    executionTransport: absenceProof?requireNullableString(snapshot.executionTransport,'executionTransport',200):requireNonblankString(snapshot.executionTransport,'executionTransport',200),
+    remoteJobId: absenceProof?requireNullableString(snapshot.remoteJobId,'remoteJobId',1_000):requireNonblankString(snapshot.remoteJobId,'remoteJobId',1_000),
     leaseOwner: requireNonblankString(snapshot.leaseOwner, 'leaseOwner', MAX_CLAIM_OWNER_LENGTH),
     leaseGeneration: requireIntegerInRange(snapshot.leaseGeneration, 'leaseGeneration', 0, 2_147_483_647),
     claimGeneration: requireClaimGeneration(snapshot.claimGeneration),
@@ -142,6 +145,19 @@ function requireBlockedSnapshot(attemptId, input) {
     lastErrorMessage: requireNonblankString(snapshot.lastErrorMessage, 'lastErrorMessage', MAX_ERROR_MESSAGE_LENGTH),
     lastErrorAt: requireTimestamp(snapshot.lastErrorAt, 'lastErrorAt'),
     blockedAt: requireTimestamp(snapshot.blockedAt, 'blockedAt'),
+    actualMachineId: absenceProof?requireNullableString(snapshot.actualMachineId,'actualMachineId',200):null,
+    requestedMachineId: absenceProof?requireNonblankString(snapshot.requestedMachineId,'requestedMachineId',200):null,
+    machineId: absenceProof?requireNonblankString(snapshot.machineId,'machineId',200):null,
+    attemptTransport: absenceProof?requireNullableString(snapshot.attemptTransport,'attemptTransport',200):null,
+    attemptRemoteJobId: absenceProof?requireNullableString(snapshot.attemptRemoteJobId,'attemptRemoteJobId',1_000):null,
+    attemptLeaseOwner: absenceProof?requireNullableString(snapshot.attemptLeaseOwner,'attemptLeaseOwner',MAX_CLAIM_OWNER_LENGTH):null,
+    attemptLeaseGeneration: absenceProof?requireNullableInteger(snapshot.attemptLeaseGeneration,'attemptLeaseGeneration'):null,
+    attemptStatus: absenceProof?requireNonblankString(snapshot.attemptStatus,'attemptStatus',100):null,
+    attemptErrorCode: absenceProof?requireNonblankString(snapshot.attemptErrorCode,'attemptErrorCode',200):null,
+    parentRunTerminal: absenceProof?snapshot.parentRunTerminal:null,
+    localContainerNaming: absenceProof?requireNonblankString(snapshot.localContainerNaming,'localContainerNaming',100):null,
+    runPhase: absenceProof?requireNonblankString(snapshot.runPhase,'runPhase',100):null,
+    absenceProof,
     reconciliationOwner: requireNonblankString(
       input.reconciliationOwner,
       'reconciliationOwner',
@@ -159,10 +175,22 @@ function requireBlockedSnapshot(attemptId, input) {
     lease_generation: identity.leaseGeneration,
   };
   if (!['cleaned', 'already_clean'].includes(receipt.status)
-      || receipt.contract_version !== 'attempt-cleanup-confirmation/v1'
+      || !['attempt-cleanup-confirmation/v1','attempt-cleanup-absence-proof/v1'].includes(receipt.contract_version)
       || Object.entries(receiptIdentity).some(([key, value]) => receipt[key] !== value)) {
     throw new TypeError('receipt identity must exactly match the blocked snapshot');
   }
+  if(absenceProof&&(identity.actualMachineId!==null||identity.executionTransport!==null||identity.remoteJobId!==null
+    ||identity.attemptTransport!==null||identity.attemptRemoteJobId!==null||identity.attemptLeaseOwner!==null
+    ||identity.requestedMachineId!==identity.targetMachineId||identity.machineId!==identity.targetMachineId
+    ||identity.attemptStatus!=='cancelled'||identity.attemptErrorCode!=='parent_run_terminal'||identity.parentRunTerminal!==true
+    ||identity.localContainerNaming!=='generation-v1'||!['done','failed'].includes(identity.runPhase)))throw new TypeError('absence proof snapshot identity invalid');
+  if(absenceProof&&(receipt.requested_machine_id!==identity.requestedMachineId||receipt.machine_id!==identity.machineId
+    ||receipt.actual_machine_id!==null||receipt.attempt_lease_owner!==null||receipt.attempt_lease_generation!==identity.attemptLeaseGeneration
+    ||receipt.local_container_naming!==identity.localContainerNaming||receipt.attempt_status!==identity.attemptStatus
+    ||receipt.attempt_error_code!==identity.attemptErrorCode||receipt.parent_run_terminal!==identity.parentRunTerminal
+    ||receipt.run_phase!==identity.runPhase||receipt.prior_error_code!==identity.lastErrorCode
+    ||receipt.prior_error_message!==identity.lastErrorMessage||receipt.prior_error_at!==identity.lastErrorAt
+    ||receipt.blocked_at!==identity.blockedAt))throw new TypeError('absence proof receipt audit mismatch');
   return identity;
 }
 
@@ -329,8 +357,8 @@ export function createAttemptCleanupOutboxStore(pool) {
               AND attempt_id = $2::uuid
               AND run_id = $3::uuid
               AND target_machine_id = $4
-              AND execution_transport = $5
-              AND remote_job_id = $6
+              AND execution_transport IS NOT DISTINCT FROM $5
+              AND remote_job_id IS NOT DISTINCT FROM $6
               AND lease_owner = $7
               AND lease_generation = $8
               AND claim_generation = $9::bigint
@@ -338,6 +366,20 @@ export function createAttemptCleanupOutboxStore(pool) {
               AND last_error_message IS NOT DISTINCT FROM $11
               AND last_error_at IS NOT DISTINCT FROM $12::timestamptz
               AND blocked_at IS NOT DISTINCT FROM $13::timestamptz
+              AND ($15::boolean = false OR EXISTS (SELECT 1 FROM harness_attempts attempt
+                WHERE attempt.id=outbox.attempt_id
+                  AND attempt.actual_machine_id IS NOT DISTINCT FROM $16
+                  AND attempt.requested_machine_id IS NOT DISTINCT FROM $17
+                  AND attempt.machine_id IS NOT DISTINCT FROM $18
+                  AND attempt.execution_transport IS NOT DISTINCT FROM $19
+                  AND attempt.remote_job_id IS NOT DISTINCT FROM $20
+                  AND attempt.lease_owner IS NOT DISTINCT FROM $21
+                  AND attempt.lease_generation IS NOT DISTINCT FROM $22
+                  AND attempt.status IS NOT DISTINCT FROM $23
+                  AND attempt.error_code IS NOT DISTINCT FROM $24
+                  AND attempt.parent_run_terminal IS NOT DISTINCT FROM $25
+                  AND attempt.local_container_naming IS NOT DISTINCT FROM $26
+                  AND EXISTS (SELECT 1 FROM initiative_runs run WHERE run.id=outbox.run_id AND run.phase IS NOT DISTINCT FROM $27)))
               AND status = 'blocked'
            RETURNING outbox.*
           ), exact_replay AS (
@@ -352,7 +394,9 @@ export function createAttemptCleanupOutboxStore(pool) {
           SELECT * FROM transitioned
           UNION ALL
           SELECT * FROM exact_replay`,
-          [...values, identity.receipt],
+          [...values, identity.receipt,identity.absenceProof,identity.actualMachineId,identity.requestedMachineId,identity.machineId,
+            identity.attemptTransport,identity.attemptRemoteJobId,identity.attemptLeaseOwner,identity.attemptLeaseGeneration,
+            identity.attemptStatus,identity.attemptErrorCode,identity.parentRunTerminal,identity.localContainerNaming,identity.runPhase],
         );
         if (pendingResult.rows.length === 0) {
           throw new Error('blocked_cleanup_snapshot_cas_miss');

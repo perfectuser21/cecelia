@@ -1,6 +1,6 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.163
+**Brain 版本**: 1.445.367
 
 开发任务无 PR 的终态不触发项目接棒，也不计入项目完成数；非开发任务的无 PR 完成仍保持原语义。
 未经 GitHub 验真的 metrics 合并声明不得改变 dev 任务；可信合并回调提升无 PR 任务时刷新对应 KR 进度。
@@ -1626,3 +1626,14 @@ open → assigned → fixing → verifying → resolved
 - 节点回退：
   `CECELIA_MACHINE_ID=<machine-id> sudo -E packages/brain/scripts/fleet-worker/fleet-nodectl.sh drain <machine-id> --apply`。
   Brain 回退：`bash scripts/brain-rollback.sh 1.267.95`。
+
+## Identityless historical cleanup absence proof
+
+- 普通 Attempt cleanup v1 回执规则保持不变。仅部署双 allowlist 中的单条
+  parent-terminal 历史记录可走 absence-proof v1；要求 requested/machine 与目标节点
+  一致、actual/transport/remote identity 保持原始空值，并冻结 outbox 与 Attempt 租约。
+- Worker 以 challenge 绑定 Attempt 与原租约，对 runner（含历史
+  `cecelia-harness-<short-id>`）、Postgres、network、state/runtime/worktree/admin/
+  ownership/quarantine/credential 以及 label/prefix 发现目标做穷尽检查并 HMAC 签名。
+  Brain 只接受新鲜、完整、全部 missing 且 discovered_targets 为空的证明；任何检查错误、
+  资源存在、字段变化或 CAS 竞态均拒绝，并保留历史空字段、旧错误与观察摘要。

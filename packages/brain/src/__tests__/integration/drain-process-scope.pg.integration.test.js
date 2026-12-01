@@ -32,6 +32,20 @@ async function addTask(kind, payload = {}, title = '排空归属实测') {
 async function rows() { return (await state.pool.query('SELECT * FROM tasks ORDER BY id')).rows; }
 
 describe('真实 PG 发布排空归属与持久暂停', () => {
+  it('已关联运行的受管外部编码任务不阻塞排空', async () => {
+    const id = randomUUID();
+    const runId = randomUUID();
+    await state.pool.query(`INSERT INTO tasks(id,title,task_type,status,executor_kind,claimed_by,claimed_at,started_at,payload)
+      VALUES($1,'受管编码实测','codex_dev','in_progress','external-worker','fleet-worker@us-mac-m4',NOW(),NOW(),$2)`,
+    [id, { current_run_id: runId, run_status: 'running' }]);
+
+    await drainTick();
+
+    expect(await getDrainStatus()).toMatchObject({ safe_to_swap: true, remaining: 0, independent_task_count: 1 });
+    expect((await state.pool.query('SELECT executor_kind,payload FROM tasks WHERE id=$1', [id])).rows[0])
+      .toMatchObject({ executor_kind: 'external-worker', payload: { current_run_id: runId } });
+  });
+
   it('105条外部任务不阻塞，但其状态/认领/原始数据全部保留', async () => {
     for (let i = 0; i < 105; i++) await addTask(i < 98 ? 'headed-session' : i < 104 ? 'openclaw-agent' : 'script');
     const before = await rows();
