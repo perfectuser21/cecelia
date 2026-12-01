@@ -61,7 +61,7 @@ describe('verified merge reconciliation', () => {
       terminalHook: vi.fn(),
     }))
       .resolves.toMatchObject({ status: 'completed', merge_sha: MERGE, replay: false });
-    expect(readPr).toHaveBeenCalledBefore(client.query);
+    expect(readPr.mock.invocationCallOrder[0]).toBeLessThan(client.query.mock.invocationCallOrder[0]);
     expect(client.query.mock.calls.some(([sql]) => sql.startsWith('INSERT INTO task_events'))).toBe(true);
   });
 
