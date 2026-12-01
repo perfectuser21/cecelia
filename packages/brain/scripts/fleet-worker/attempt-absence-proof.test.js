@@ -19,7 +19,7 @@ describe('attempt absence scanner',()=>{
 });
 
 describe('attempt absence proof HTTP boundary',()=>{
- it('returns a nonce-bound signed proof for a valid frozen lease and rejects invalid identity without probing',async()=>{
+ it('returns a nonce-bound signed proof for valid lease fields and rejects an invalid attempt UUID without probing',async()=>{
   const token='attempt-absence-proof-http-token-at-least-32-bytes',nonce=randomUUID();
   const lease=Object.freeze({lease_owner:'cleanup-reconciler',lease_generation:7});
   const attemptRunner=Object.fromEntries(['prepare','start','inspect','cancel','terminal','reconcile'].map(method=>[method,vi.fn(async()=>({}))]));
