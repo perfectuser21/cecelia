@@ -27,7 +27,7 @@ function fixture() {
     schema_version: 'poteto-qa-cases/v1', repo: 'perfectuser21/cecelia',
     repository: '/var/lib/cecelia/repository/cecelia.git',
     image: `sha256:${'c'.repeat(64)}`,
-    cases: [{ criterion, argv: ['bash', '/poteto-qa-case'],
+    cases: [{ id: 'bluegreen-public-key', argv: ['bash', '/poteto-qa-case'],
       fixture: '/usr/local/libexec/cecelia/poteto-qa-fixtures/bluegreen-public-key.test.sh',
       fixture_sha256: sha256('fixture') }],
   };
@@ -39,7 +39,7 @@ describe('Poteto 受保护隔离证据探针', () => {
     const { calls, command, streamArchive, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
       readFile: () => Buffer.from('fixture') });
-    const result = await probe(request([criterion]));
+    const result = await probe(request([{ criterion, case_id: 'bluegreen-public-key' }]));
 
     expect(result).toMatchObject({
       repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40),
@@ -101,6 +101,16 @@ describe('Poteto 受保护隔离证据探针', () => {
     const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('fixture') });
     await expect(probe(request(criteria))).rejects.toThrow('poteto_qa_probe_criteria_untrusted');
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it('常规任务通过受保护 case_id 复用验收入口，缺覆盖返回具体 criterion', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
+    await expect(probe(request([{ criterion, case_id: 'bluegreen-public-key' }]))).resolves.toMatchObject({
+      observations: [{ criterion, passed: true }],
+    });
+    await expect(probe(request([{ criterion: '常规任务缺失的验收项', case_id: 'not-registered' }])))
+      .rejects.toThrow('poteto_qa_probe_coverage_missing:常规任务缺失的验收项');
   });
 
   it('fixture 被替换时在创建容器前拒绝', async () => {

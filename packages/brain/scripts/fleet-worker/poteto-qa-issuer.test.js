@@ -29,6 +29,7 @@ function fixture(headless = false) {
   const task = { id: taskId, task_type: 'dev', status: 'in_progress', payload, result };
   const pull = { repo: pin.repo, pr: pin.pr, base: pin.base, head: pin.head, state: 'OPEN', merged: false };
   const criteria = result.coding_pathway_selection.acceptance;
+  result.coding_pathway_stage_verification.evidence[0].protected_case = 'repository-ci';
   const input = { pin, qaActor: 'codex:protected-qa', stdin: '冻结输入：同样的断言和样本\n', afterMerge: criteria.slice(1) };
   const baseBytes = Buffer.from('fixture: business output differs');
   const headBytes = Buffer.from('fixture: business output matches');
@@ -76,7 +77,7 @@ describe('受保护 Poteto QA 签发', () => {
     const proof = JSON.parse(Buffer.from(envelope.body, 'base64url').toString('utf8'));
     const [baseRequest, headRequest] = host.runRevision.mock.calls.map(([request]) => request);
     expect(baseRequest).toEqual({ repo: pin.repo, revision: pin.base, qa_actor: input.qaActor, qa_run_id: proof.qa_run_id,
-      stdin: input.stdin, criteria: [criteria[0]] });
+      stdin: input.stdin, criteria: [{ criterion: criteria[0], case_id: 'repository-ci' }] });
     expect(headRequest).toEqual({ ...baseRequest, revision: pin.head });
     expect(host.readPullRequest.mock.calls).toEqual([[pin.repo, pin.pr], [pin.repo, pin.pr]]);
     expect(host.readTask.mock.calls).toEqual([[task.id], [task.id]]);
@@ -136,6 +137,13 @@ describe('受保护 Poteto QA 签发', () => {
     await expect(issue()).rejects.toThrow('poteto_qa_pending_not_approved');
     expect(host.runRevision).not.toHaveBeenCalled();
     expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('阶段证据未配置受保护 case 时给出具体缺覆盖原因', async () => {
+    const { task, host, issue, criteria } = fixture();
+    delete task.result.coding_pathway_stage_verification.evidence[0].protected_case;
+    await expect(issue()).rejects.toThrow(`poteto_qa_coverage_missing:${criteria[0]}`);
+    expect(host.runRevision).not.toHaveBeenCalled();
   });
 
   it.each([
