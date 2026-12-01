@@ -41,9 +41,9 @@ export async function checkPotetoMergeCandidate({
   const base = pr.base.sha;
   const deadline = independent ? now() + deadlineMs : Infinity;
   const waitForQa = async ms => {
-    if (now() + ms > deadline) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+    if (now() + ms > deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
     await wait(ms);
-    if (now() >= deadline) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+    if (now() >= deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
   };
   const context = independent ? INDEPENDENT_CONTEXT : CONTEXT;
   const statusUrl = `https://api.github.com/repos/${repo}/statuses/${head}`;
@@ -118,12 +118,13 @@ export async function checkPotetoMergeCandidate({
         || confirmed.base?.ref !== 'main' || confirmed.base.repo?.full_name !== repo
         || confirmed.head.repo?.full_name !== repo || (independent && confirmed.base.sha !== base)) verdict = 'superseded';
     }
-  } catch {
-    verdict = 'unverified';
+  } catch (error) {
+    verdict = error.message === 'POTETO_MERGE_QA_DEADLINE_EXCEEDED' ? 'deadline' : 'unverified';
   }
   if (verdict !== 'pass') {
     await status(verdict === 'blocked' || verdict === 'superseded' ? 'failure' : 'error',
-      verdict === 'superseded' ? 'PR 提交已变化' : '原单或验收凭证未通过');
+      verdict === 'superseded' ? 'PR 提交已变化'
+        : verdict === 'deadline' ? '独立验收等待超出总预算' : '原单或验收凭证未通过');
     throw Error('POTETO_MERGE_CANDIDATE_UNVERIFIED');
   }
   await status('success', '已核对原单、Poteto 方法、验收证据与当前提交');
