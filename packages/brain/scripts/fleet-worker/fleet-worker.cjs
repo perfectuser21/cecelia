@@ -46,6 +46,7 @@ const DEFAULT_MAX_REQUEST_BYTES = 1_048_576;
 const DEFAULT_HEALTH_CACHE_TTL_MS = 30_000;
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5_231;
+const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const ATTEMPT_ACTION_PATH = /^\/harness\/attempts\/([a-f0-9-]+)\/(inspect|start|cancel|terminal)$/;
 const ATTEMPT_ABSENCE_PATH = /^\/harness\/attempts\/([a-f0-9-]+)\/absence-proof$/;
 const ORCHESTRATOR_ACTION_PATH = /^\/harness\/orchestrators\/([a-f0-9-]+)\/(start|inspect|terminal)$/;
