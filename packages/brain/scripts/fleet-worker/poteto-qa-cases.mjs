@@ -86,7 +86,8 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
     digests.set(name, hash(fs.readFileSync(file)));
   }
   const parent = assertProtected(path.dirname(profile), ownerUid);
-  const active = { launcher: path.join(resolved, 'run-poteto-qa'), sha256: digests.get('run-poteto-qa') };
+  const active = { release: resolved, launcher: path.join(resolved, 'run-poteto-qa'),
+    sha256: digests.get('run-poteto-qa'), artifacts: Object.fromEntries(digests) };
   const temporary = path.join(parent, `.poteto-qa-active-${randomUUID()}`);
   fs.writeFileSync(temporary, `${JSON.stringify(active)}\n`, { mode: 0o600, flag: 'wx' });
   fsyncFile(temporary);
@@ -96,7 +97,8 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
 }
 
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
-  onReadGeneration = () => {}, readRetries = 4 }) {
+  onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
+  wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds) }) {
   if (!path.isAbsolute(root) || !Number.isInteger(readRetries) || readRetries < 1) fail('configuration_invalid');
 
   function authorize() {
@@ -151,6 +153,16 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     fs.chmodSync(directory, 0o700);
     assertProtected(directory, ownerUid);
+    const lock = path.join(directory, '.write-lock');
+    let locked = false;
+    for (let attempt = 0; attempt < writeRetries; attempt += 1) {
+      try { fs.mkdirSync(lock, { mode: 0o700 }); locked = true; break; } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        wait(5);
+      }
+    }
+    if (!locked) fail('write_retry_exhausted');
+    try {
     const generation = randomUUID();
     const caseItem = { id: value.case_id, criterion: value.criterion, argv: value.argv,
       fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture) };
@@ -183,6 +195,9 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     fsyncDirectory(directory);
     return read({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
       candidate_revision: value.candidate_revision });
+    } finally {
+      fs.rmdirSync(lock);
+    }
   }
 
   return { root, read, register };

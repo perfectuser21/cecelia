@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { activatePotetoQaRelease, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+
+const require = createRequire(import.meta.url);
+const { loadCodingLauncher } = require('./coding-runner.cjs');
 
 const roots = [];
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -11,8 +16,8 @@ const taskId = '5aca0f07-86ee-41f8-9737-e291591612b1';
 const criterion = '独立登记入口真实执行固定 fixture';
 const candidateRevision = '9'.repeat(40);
 
-function setup(getuid = process.getuid) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-cases-'));
+function setup(getuid = process.getuid, base = os.tmpdir()) {
+  const root = fs.mkdtempSync(path.join(base, '.poteto-qa-cases-'));
   roots.push(root);
   fs.chmodSync(root, 0o700);
   const fixture = path.join(root, 'case.sh');
@@ -97,7 +102,7 @@ describe('Poteto 独立用例登记', () => {
   });
 
   it('只把同一 release 的 launcher、probe、manifest 和管理命令原子切换为 active', () => {
-    const { root } = setup();
+    const { root } = setup(process.getuid, process.cwd());
     const release = path.join(root, 'release-v1');
     fs.mkdirSync(release, { mode: 0o700 });
     for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
@@ -106,11 +111,41 @@ describe('Poteto 独立用例登记', () => {
     const profile = path.join(root, 'active.json');
     const active = activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(), getuid: process.getuid });
     expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
-    expect(active).toEqual({ launcher: path.join(fs.realpathSync(release), 'run-poteto-qa'),
-      sha256: sha256(fs.readFileSync(path.join(release, 'run-poteto-qa'))) });
+    expect(active).toMatchObject({ release: fs.realpathSync(release),
+      launcher: path.join(fs.realpathSync(release), 'run-poteto-qa'),
+      sha256: sha256(fs.readFileSync(path.join(release, 'run-poteto-qa'))),
+      artifacts: { 'poteto-qa-probe.mjs': sha256(fs.readFileSync(path.join(release, 'poteto-qa-probe.mjs'))) } });
+    expect(loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() }))
+      .toMatchObject({ launcher: active.launcher, launcherSha256: active.sha256 });
     fs.unlinkSync(path.join(release, 'poteto-qa-probe.mjs'));
     expect(() => activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(),
       getuid: process.getuid })).toThrow('poteto_qa_case_release_invalid');
     expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
+    expect(() => loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() }))
+      .toThrow('coding_launcher_config_invalid');
+  });
+
+  it('同键并发首次登记只有一个写入者成功', async () => {
+    const { registry, request, root } = setup();
+    const start = path.join(root, 'start');
+    const module = new URL('./poteto-qa-cases.mjs', import.meta.url).pathname;
+    const run = content => new Promise(resolve => {
+      const fixture = path.join(root, `${content}.sh`);
+      fs.writeFileSync(fixture, content, { mode: 0o600 });
+      const child = spawn(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs'; import { createPotetoQaCaseRegistry } from ${JSON.stringify(module)};
+        while (!fs.existsSync(process.env.START)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2);
+        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid()}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
+        catch (error) { console.log(error.message); }
+      `], { env: { ...process.env, START: start, ROOT: registry.root,
+        REQUEST: JSON.stringify({ ...request, fixture, case_id: `case-${content}` }) } });
+      let output = '';
+      child.stdout.on('data', chunk => { output += chunk; });
+      child.on('close', () => resolve(output.trim()));
+    });
+    const first = run('first');
+    const second = run('second');
+    fs.writeFileSync(start, 'go');
+    expect((await Promise.all([first, second])).sort()).toEqual(['poteto_qa_case_conflict', 'written']);
   });
 });

@@ -18,7 +18,7 @@ function protectedFile(file, limit = 65536) {
 }
 
 export function createIsolatedProbe(profile, policy = launcherPolicy) {
-  const launcher = policy.loadCodingLauncher(profile);
+  const launcher = policy.loadCodingLauncher(profile, { requireRelease: true });
   if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
   return async request => {
     policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);

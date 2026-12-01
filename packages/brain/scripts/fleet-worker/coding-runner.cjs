@@ -26,32 +26,53 @@ function writeJson(file, value) {
   fs.renameSync(temporary, file);
 }
 
-function requireProtectedParents(file) {
+function requireProtectedParents(file, ownerUid = 0) {
   let directory = path.dirname(fs.realpathSync(file));
   for (;;) {
     const stat = fs.statSync(directory);
-    if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022)) throw failure('coding_launcher_unverified');
+    if (!stat.isDirectory() || ![0, ownerUid].includes(stat.uid) || (stat.mode & 0o022)) {
+      throw failure('coding_launcher_unverified');
+    }
     const parent = path.dirname(directory);
     if (parent === directory) return;
     directory = parent;
   }
 }
 
-function loadCodingLauncher(profile) {
+function loadCodingLauncher(profile, options = {}) {
+  if (!fs.existsSync(profile)) return null;
   try {
+    const ownerUid = options.ownerUid ?? 0;
     const stat = fs.lstatSync(profile);
-    if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o022) || stat.size > 4096) {
+    if (!stat.isFile() || stat.uid !== ownerUid || (stat.mode & 0o022) || stat.size > 4096) {
       throw failure('coding_launcher_config_invalid', 503);
     }
-    requireProtectedParents(profile);
+    requireProtectedParents(profile, ownerUid);
     const cfg = readJson(profile);
-    if (!cfg || Object.keys(cfg).sort().join(',') !== 'launcher,sha256'
+    const expectedFields = options.requireRelease ? 'artifacts,launcher,release,sha256' : 'launcher,sha256';
+    if (!cfg || Object.keys(cfg).sort().join(',') !== expectedFields
       || !path.isAbsolute(cfg.launcher ?? '') || !SHA.test(cfg.sha256 ?? '')) {
       throw failure('coding_launcher_config_invalid', 503);
     }
-    return Object.freeze({ launcher: cfg.launcher, launcherSha256: cfg.sha256, launcherUid: 0 });
+    if (options.requireRelease) {
+      const names = ['poteto-qa-cases.json', 'poteto-qa-cases.mjs', 'poteto-qa-probe.mjs', 'run-poteto-qa'];
+      if (!path.isAbsolute(cfg.release ?? '') || path.dirname(cfg.launcher) !== cfg.release
+        || Object.keys(cfg.artifacts ?? {}).sort().join(',') !== names.join(',')) {
+        throw failure('coding_launcher_config_invalid', 503);
+      }
+      requireProtectedParents(cfg.launcher, ownerUid);
+      for (const name of names) {
+        const file = path.join(cfg.release, name);
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || stat.uid !== ownerUid || stat.mode & 0o022 || !SHA.test(cfg.artifacts[name] ?? '')
+          || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== cfg.artifacts[name]) {
+          throw failure('coding_launcher_config_invalid', 503);
+        }
+      }
+    }
+    return Object.freeze({ launcher: cfg.launcher, launcherSha256: cfg.sha256, launcherUid: ownerUid });
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
+    if (error.code === 'ENOENT') throw failure('coding_launcher_config_invalid', 503);
     throw error;
   }
 }
