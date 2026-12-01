@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const WORKER_GID = 450;
 const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,task_id';
 const READ_FIELDS = 'candidate_revision,criterion,repo,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -55,8 +56,13 @@ function assertProtected(directory, ownerUid) {
   if (direct.isSymbolicLink()) fail('root_unprotected');
   const resolved = fs.realpathSync(directory);
   const stat = fs.lstatSync(resolved);
-  if (!stat.isDirectory() || stat.uid !== ownerUid || stat.mode & 0o077) fail('root_unprotected');
+  if (!stat.isDirectory() || stat.uid !== ownerUid || stat.mode & 0o027) fail('root_unprotected');
   return resolved;
+}
+
+function makeWorkerReadable(target, ownerUid, readerGid, mode) {
+  fs.chownSync(target, ownerUid, readerGid);
+  fs.chmodSync(target, mode);
 }
 
 function assertProtectedParents(directory, ownerUid) {
@@ -84,7 +90,8 @@ function parseEntry(bytes) {
   try { return JSON.parse(bytes); } catch { fail('entry_invalid'); }
 }
 
-export function activatePotetoQaRelease({ release, profile, getuid = process.getuid, ownerUid = 0 }) {
+export function activatePotetoQaRelease({ release, profile, getuid = process.getuid, ownerUid = 0,
+  readerGid = WORKER_GID }) {
   if (getuid() !== ownerUid) fail('unauthorized');
   if (!path.isAbsolute(release) || !path.isAbsolute(profile)) fail('request_invalid');
   const resolved = assertProtected(release, ownerUid);
@@ -99,10 +106,15 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
     digests.set(name, hash(fs.readFileSync(file)));
   }
   const parent = assertProtected(path.dirname(profile), ownerUid);
+  makeWorkerReadable(resolved, ownerUid, readerGid, 0o750);
+  for (const name of files) makeWorkerReadable(path.join(resolved, name), ownerUid, readerGid,
+    name === 'run-poteto-qa' ? 0o750 : 0o640);
+  makeWorkerReadable(parent, ownerUid, readerGid, 0o750);
   const active = { release: resolved, launcher: path.join(resolved, 'run-poteto-qa'),
     sha256: digests.get('run-poteto-qa'), artifacts: Object.fromEntries(digests) };
   const temporary = path.join(parent, `.poteto-qa-active-${randomUUID()}`);
   fs.writeFileSync(temporary, `${JSON.stringify(active)}\n`, { mode: 0o600, flag: 'wx' });
+  makeWorkerReadable(temporary, ownerUid, readerGid, 0o640);
   fsyncFile(temporary);
   fs.renameSync(temporary, profile);
   fsyncDirectory(parent);
@@ -110,6 +122,7 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
 }
 
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
+  readerGid = WORKER_GID,
   onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
   wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
   protectParents = true }) {
@@ -122,8 +135,8 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
   function ensureRoot() {
     authorize();
     if (protectParents) assertProtectedParents(path.dirname(root), ownerUid);
-    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    fs.chmodSync(root, 0o700);
+    fs.mkdirSync(root, { recursive: true, mode: 0o750 });
+    makeWorkerReadable(root, ownerUid, readerGid, 0o750);
     if (protectParents) assertProtectedParents(root, ownerUid);
     return assertProtected(root, ownerUid);
   }
@@ -149,7 +162,9 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
       if (before !== after) continue;
       const expectedKey = { repo: entry.registration?.repo, task_id: entry.registration?.task_id,
         criterion: entry.registration?.criterion, candidate_revision: entry.registration?.candidate_revision };
-      if (JSON.stringify(expectedKey) !== JSON.stringify(key) || entry.key !== name
+      if (expectedKey.repo !== key.repo || expectedKey.task_id !== key.task_id
+        || expectedKey.criterion !== key.criterion
+        || expectedKey.candidate_revision !== key.candidate_revision || entry.key !== name
         || entry.generation !== generation || entry.registration?.case_id !== entry.case?.id
         || entry.registration?.case_pin?.kind !== 'sha256'
         || entry.registration.case_pin.value !== casePin(entry.case)) fail('entry_invalid');
@@ -167,8 +182,8 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     const resolvedRoot = ensureRoot();
     const key = keyFor(value);
     const directory = path.join(resolvedRoot, key);
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    fs.chmodSync(directory, 0o700);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o750 });
+    makeWorkerReadable(directory, ownerUid, readerGid, 0o750);
     assertProtected(directory, ownerUid);
     const lock = path.join(directory, '.write-lock');
     let locked = false;
@@ -201,12 +216,16 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     fs.writeFileSync(fixtureFile, fixture, { mode: 0o600, flag: 'wx' });
     const publishedEntry = { ...entry, case: { ...entry.case, fixture: path.join(published, 'fixture') } };
     fs.writeFileSync(path.join(temporary, 'entry.json'), `${JSON.stringify(publishedEntry)}\n`, { mode: 0o600, flag: 'wx' });
+    makeWorkerReadable(temporary, ownerUid, readerGid, 0o750);
+    makeWorkerReadable(fixtureFile, ownerUid, readerGid, 0o640);
+    makeWorkerReadable(path.join(temporary, 'entry.json'), ownerUid, readerGid, 0o640);
     fsyncFile(fixtureFile);
     fsyncFile(path.join(temporary, 'entry.json'));
     fsyncDirectory(temporary);
     fs.renameSync(temporary, published);
     const pointer = path.join(directory, `.current-${generation}`);
     fs.writeFileSync(pointer, `${generation}\n`, { mode: 0o600, flag: 'wx' });
+    makeWorkerReadable(pointer, ownerUid, readerGid, 0o640);
     fsyncFile(pointer);
     fs.renameSync(pointer, path.join(directory, 'current'));
     fsyncDirectory(directory);
