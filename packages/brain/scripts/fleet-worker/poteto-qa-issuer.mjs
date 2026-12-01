@@ -83,8 +83,11 @@ function checkExecution(result, request, inputHash, isHead) {
   const outputs = criteria.map(({ criterion }, index) => {
     const item = result.observations[index];
     assert(item?.criterion === criterion && text(item.observation) && Buffer.isBuffer(item.bytes) && item.bytes.length > 0
+      && (item.case_id === null || matches(/^[a-z][a-z0-9-]{0,63}$/, item.case_id))
+      && item.case_pin && ['sha256', 'git_revision'].includes(item.case_pin.kind)
+      && matches(item.case_pin.kind === 'sha256' ? /^[a-f0-9]{64}$/ : sha, item.case_pin.value)
       && typeof item.passed === 'boolean' && (!isHead || item.passed), 'observation_invalid');
-    return { observation: item.observation, sha256: hash(item.bytes) };
+    return { observation: item.observation, sha256: hash(item.bytes), case_id: item.case_id, case_pin: item.case_pin };
   });
   assert(native.evidence_sha256 === potetoQaObservationDigest(result), 'native_evidence_mismatch');
   return { native, outputs };
@@ -124,7 +127,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
   const inputHash = hash(stdin);
   const execute = async (revision, isHead) => {
-    const request = Object.freeze({ repo: identity.repo, revision, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
+    const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
+      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
     return checkExecution(await runRevision(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);

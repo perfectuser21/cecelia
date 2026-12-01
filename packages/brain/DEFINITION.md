@@ -1,6 +1,8 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.371
+**Brain 版本**: 1.445.372
+
+Poteto QA 受保护清单 v3 以 `repo + task_id + frozen criterion + candidate_revision` 唯一登记 `case_id` 与固定 SHA-256 或 Git revision。issuer 只从 Brain 原单和 GitHub pin 注入身份，隔离 probe 精确读回并把 case pin 纳入签名证据；v1/v2 清单继续只读兼容，当前变更不启用强制门禁。
 
 开发任务无 PR 的终态不触发项目接棒，也不计入项目完成数；非开发任务的无 PR 完成仍保持原语义。
 未经 GitHub 验真的 metrics 合并声明不得改变 dev 任务；可信合并回调提升无 PR 任务时刷新对应 KR 进度。

@@ -43,11 +43,13 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
   const bin = fs.realpathSync(codexBin);
   if (!fs.statSync(bin).isFile()) throw new Error('poteto_qa_codex_config_invalid');
   fs.accessSync(bin, fs.constants.X_OK);
-  return async ({ repo, revision, qa_run_id, qa_actor, stdin, criteria }) => {
+  return async ({ repo, task_id, revision, candidate_revision, qa_run_id, qa_actor, stdin, criteria }) => {
     if (qa_actor !== actor) throw new Error('poteto_qa_codex_actor_mismatch');
     const stdin_sha256 = sha256(stdin);
-    const report = await readIsolatedEvidence(Object.freeze({ repo, revision, qa_run_id, stdin_sha256, stdin, criteria }));
-    if (report?.repo !== repo || report.revision !== revision || report.qa_run_id !== qa_run_id
+    const report = await readIsolatedEvidence(Object.freeze({ repo, task_id, revision, candidate_revision,
+      qa_run_id, stdin_sha256, stdin, criteria }));
+    if (report?.repo !== repo || report.task_id !== task_id || report.revision !== revision
+      || report.candidate_revision !== candidate_revision || report.qa_run_id !== qa_run_id
       || report.stdin_sha256 !== stdin_sha256 || !Array.isArray(report.observations)
       || report.observations.length !== criteria.length) throw new Error('poteto_qa_probe_binding_invalid');
     const observations = criteria.map(({ criterion }, index) => {
@@ -56,7 +58,13 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
         || !item.bytes.length || typeof item.observation !== 'string' || !item.observation.trim()) {
         throw new Error('poteto_qa_probe_binding_invalid');
       }
-      return { criterion, passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation };
+      if (!(item.case_id === null || /^[a-z][a-z0-9-]{0,63}$/.test(item.case_id ?? ''))
+        || !item.case_pin || !['sha256', 'git_revision'].includes(item.case_pin.kind)
+        || !new RegExp(item.case_pin.kind === 'sha256' ? '^[a-f0-9]{64}$' : '^[a-f0-9]{40}$').test(item.case_pin.value ?? '')) {
+        throw new Error('poteto_qa_probe_binding_invalid');
+      }
+      return { criterion, case_id: item.case_id, case_pin: item.case_pin,
+        passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation };
     });
     const sessionRoot = fs.mkdtempSync(path.join(root, 'poteto-qa-'));
     try {

@@ -8,8 +8,9 @@ const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
-const REQUEST_FIELDS = 'criteria,qa_run_id,repo,revision,stdin,stdin_sha256';
+const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const caseDigest = item => hash(JSON.stringify([item.id ?? null, item.argv, item.fixture_sha256]));
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
 async function systemCommand(bin, args, options = {}) {
@@ -68,19 +69,33 @@ async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArg
 }
 
 function validateManifest(manifest) {
-  const legacy = manifest?.schema_version === 'poteto-qa-cases/v1';
-  const validCase = item => item && (legacy ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
+  const v1 = manifest?.schema_version === 'poteto-qa-cases/v1';
+  const v3 = manifest?.schema_version === 'poteto-qa-cases/v3';
+  const validCase = item => item && (v1 ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
     && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
     && Array.isArray(item.argv) && item.argv.length > 0
     && item.argv.every(value => typeof value === 'string' && value.length > 0 && !value.includes('\0'))
     && typeof item.fixture === 'string' && item.fixture.startsWith('/') && DIGEST.test(item.fixture_sha256 ?? '');
-  if (!['poteto-qa-cases/v1', 'poteto-qa-cases/v2'].includes(manifest?.schema_version)
+  const validPin = pin => pin && Object.keys(pin).sort().join(',') === 'kind,value'
+    && ((pin.kind === 'sha256' && DIGEST.test(pin.value ?? ''))
+      || (pin.kind === 'git_revision' && SHA.test(pin.value ?? '')));
+  const validRegistration = item => item && Object.keys(item).sort().join(',')
+      === 'candidate_revision,case_id,case_pin,criterion,repo,task_id'
+    && item.repo === manifest.repo && UUID.test(item.task_id ?? '') && SHA.test(item.candidate_revision ?? '')
+    && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
+    && CASE_ID.test(item.case_id ?? '') && validPin(item.case_pin);
+  const registrations = manifest?.registrations;
+  const registrationKeys = v3 && Array.isArray(registrations)
+    ? registrations.map(item => [item.repo, item.task_id, item.criterion, item.candidate_revision].join('\0')) : [];
+  if (!['poteto-qa-cases/v1', 'poteto-qa-cases/v2', 'poteto-qa-cases/v3'].includes(manifest?.schema_version)
     || manifest.repo !== 'perfectuser21/cecelia'
     || typeof manifest.repository !== 'string' || !manifest.repository.startsWith('/')
     || !/^sha256:[a-f0-9]{64}$/.test(manifest.image ?? '')
     || !Array.isArray(manifest.cases) || manifest.cases.length === 0 || !manifest.cases.every(validCase)
     || new Set(manifest.cases.map(item => item.criterion)).size !== manifest.cases.length
-    || (!legacy && new Set(manifest.cases.map(item => item.id)).size !== manifest.cases.length)) fail('manifest_invalid');
+    || (!v1 && new Set(manifest.cases.map(item => item.id)).size !== manifest.cases.length)
+    || (v3 && (!Array.isArray(registrations) || !registrations.every(validRegistration)
+      || new Set(registrationKeys).size !== registrationKeys.length))) fail('manifest_invalid');
 }
 
 function requireRootProtected(file) {
@@ -121,18 +136,32 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 
 function validateRequest(input, manifest) {
   if (!input || Object.keys(input).sort().join(',') !== REQUEST_FIELDS || input.repo !== manifest.repo
-    || !SHA.test(input.revision ?? '') || !UUID.test(input.qa_run_id ?? '')
+    || !SHA.test(input.revision ?? '') || !SHA.test(input.candidate_revision ?? '')
+    || !UUID.test(input.qa_run_id ?? '') || !UUID.test(input.task_id ?? '')
     || typeof input.stdin !== 'string' || Buffer.byteLength(input.stdin) > 1024 * 1024
     || !DIGEST.test(input.stdin_sha256 ?? '') || hash(input.stdin) !== input.stdin_sha256) fail('request_invalid');
   if (!Array.isArray(input.criteria) || input.criteria.length === 0
     || input.criteria.some(item => !item || Object.keys(item).sort().join(',') !== 'criterion'
       || typeof item.criterion !== 'string' || !item.criterion.trim())
     || new Set(input.criteria.map(item => item.criterion)).size !== input.criteria.length) fail('criteria_untrusted');
-  const cases = new Map(manifest.cases.map(item => [item.criterion, item]));
+  const cases = new Map(manifest.cases.map(item => [item.id, item]));
+  const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
   return input.criteria.map(({ criterion }) => {
-    const selected = cases.get(criterion);
+    if (manifest.schema_version !== 'poteto-qa-cases/v3') {
+      const selected = legacyCases.get(criterion);
+      if (!selected) fail(`coverage_missing:${criterion}`);
+      return { ...selected, registration: { case_pin: { kind: 'sha256', value: caseDigest(selected) } } };
+    }
+    const registration = manifest.registrations.find(item => item.repo === input.repo
+      && item.task_id === input.task_id && item.criterion === criterion
+      && item.candidate_revision === input.candidate_revision);
+    const selected = registration && cases.get(registration.case_id);
     if (!selected) fail(`coverage_missing:${criterion}`);
-    return selected;
+    const validPin = registration.case_pin.kind === 'sha256'
+      ? registration.case_pin.value === caseDigest(selected)
+      : registration.case_pin.value === input.candidate_revision;
+    if (!validPin) fail('registration_mismatch');
+    return { ...selected, criterion, registration };
   });
 }
 
@@ -189,7 +218,8 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
           revision: input.revision, criterion: testCase.criterion, case_id: testCase.id ?? null,
           fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
           stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)) }));
-        observations.push({ criterion: testCase.criterion, passed: exitCode === 0,
+        observations.push({ criterion: testCase.criterion, case_id: testCase.id ?? null,
+          case_pin: testCase.registration.case_pin, passed: exitCode === 0,
           observation: `exit=${exitCode}`, bytes: evidence });
       } finally {
         const removed = await command(docker, ['rm', '--force', name]);
