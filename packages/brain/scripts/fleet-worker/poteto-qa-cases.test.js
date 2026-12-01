@@ -11,13 +11,14 @@ const taskId = '5aca0f07-86ee-41f8-9737-e291591612b1';
 const criterion = '独立登记入口真实执行固定 fixture';
 const candidateRevision = '9'.repeat(40);
 
-function setup(getuid = () => 0) {
+function setup(getuid = process.getuid) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-cases-'));
   roots.push(root);
   fs.chmodSync(root, 0o700);
   const fixture = path.join(root, 'case.sh');
   fs.writeFileSync(fixture, 'printf registered-case\\n', { mode: 0o600 });
-  const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'), getuid });
+  const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'), getuid,
+    ownerUid: process.getuid() });
   const request = { repo: 'perfectuser21/cecelia', task_id: taskId, criterion,
     candidate_revision: candidateRevision, case_id: 'registered-case',
     argv: ['bash', '/poteto-qa-case'], fixture };
@@ -63,11 +64,12 @@ describe('Poteto 独立用例登记', () => {
 
   it('fixture 变化后拒绝读回，同键不同内容拒绝覆盖', () => {
     const { fixture, registry, request } = setup();
-    registry.register(request);
+    const written = registry.register(request);
     fs.writeFileSync(fixture, 'printf changed\\n');
+    expect(() => registry.register(request)).toThrow('poteto_qa_case_conflict');
+    fs.writeFileSync(written.case.fixture, 'printf tampered\\n');
     expect(() => registry.read({ repo: request.repo, task_id: taskId, criterion,
       candidate_revision: candidateRevision })).toThrow('poteto_qa_case_fixture_changed');
-    expect(() => registry.register(request)).toThrow('poteto_qa_case_conflict');
   });
 
   it('未知字段和调用者提供的摘要均拒绝', () => {
@@ -83,10 +85,11 @@ describe('Poteto 独立用例登记', () => {
     const { registry, request } = setup();
     const first = registry.register(request);
     let reads = 0;
-    const retrying = createPotetoQaCaseRegistry({ root: registry.root, getuid: () => 0,
+    const retrying = createPotetoQaCaseRegistry({ root: registry.root, getuid: process.getuid,
+      ownerUid: process.getuid(),
       onReadGeneration: () => {
         reads += 1;
-        if (reads === 1) fs.writeFileSync(path.join(registry.root, first.key, 'current'), `${first.generation}\\n`);
+        if (reads === 1) fs.writeFileSync(path.join(registry.root, first.key, 'current'), `${first.generation}\n\n`);
       } });
     expect(retrying.read({ repo: request.repo, task_id: taskId, criterion,
       candidate_revision: candidateRevision })).toEqual(first);

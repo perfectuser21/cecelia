@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -118,7 +119,10 @@ async function main() {
   if (Buffer.byteLength(input) > 1024 * 1024) fail('request_invalid');
   const manifest = protectedManifest(process.env.CECELIA_POTETO_QA_CASES ?? '/usr/local/etc/cecelia/poteto-qa-cases.json');
   manifest.cases?.forEach(item => requireRootProtected(item.fixture));
-  const report = await createPotetoQaProbe({ manifest })(JSON.parse(input));
+  const registrationRoot = process.env.CECELIA_POTETO_QA_REGISTRATIONS;
+  const loadRegistration = registrationRoot
+    ? createPotetoQaCaseRegistry({ root: registrationRoot }).read : undefined;
+  const report = await createPotetoQaProbe({ manifest, loadRegistration })(JSON.parse(input));
   process.stdout.write(JSON.stringify({ ...report,
     observations: report.observations.map(item => ({ ...item, bytes: item.bytes.toString('base64') })) }));
 }
@@ -126,14 +130,14 @@ async function main() {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch(error => {
     const code = String(error?.message ?? '').split(':', 1)[0];
-    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
+    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
       ? code : 'poteto_qa_probe_unconfirmed';
     process.stderr.write(`${safe}\n`);
     process.exitCode = 1;
   });
 }
 
-function validateRequest(input, manifest) {
+function validateRequest(input, manifest, loadRegistration) {
   if (!input || Object.keys(input).sort().join(',') !== REQUEST_FIELDS || input.repo !== manifest.repo
     || !SHA.test(input.revision ?? '') || !SHA.test(input.candidate_revision ?? '')
     || !UUID.test(input.qa_run_id ?? '') || !UUID.test(input.task_id ?? '')
@@ -146,6 +150,15 @@ function validateRequest(input, manifest) {
   const cases = new Map(manifest.cases.map(item => [item.id, item]));
   const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
   return input.criteria.map(({ criterion }) => {
+    if (loadRegistration) {
+      let entry;
+      try { entry = loadRegistration({ repo: input.repo, task_id: input.task_id, criterion,
+        candidate_revision: input.candidate_revision }); } catch (error) {
+        if (error?.message === 'poteto_qa_case_fixture_changed') fail('fixture_changed');
+        if (error?.message !== 'poteto_qa_case_unknown') fail('registration_unavailable');
+      }
+      if (entry) return { ...entry.case, criterion, registration: entry.registration };
+    }
     if (manifest.schema_version !== 'poteto-qa-cases/v3') {
       const selected = legacyCases.get(criterion);
       if (!selected) fail(`coverage_missing:${criterion}`);
@@ -163,11 +176,11 @@ function validateRequest(input, manifest) {
 }
 
 export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
-  readFile = fs.readFileSync,
+  readFile = fs.readFileSync, loadRegistration,
   git = '/usr/bin/git', docker = '/opt/homebrew/bin/docker' }) {
   validateManifest(manifest);
   return async input => {
-    const cases = validateRequest(input, manifest);
+    const cases = validateRequest(input, manifest, loadRegistration);
     const gitEnv = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', GIT_TERMINAL_PROMPT: '0',
       GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
     const canonicalOrigin = `https://github.com/${manifest.repo}.git`;

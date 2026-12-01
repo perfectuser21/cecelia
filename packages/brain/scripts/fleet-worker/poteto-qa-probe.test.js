@@ -203,6 +203,42 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(command.mock.calls.some(([, args]) => args?.[0] === 'create')).toBe(false);
   });
 
+  it('从独立登记目录加载新 Task，用例不写回旧 manifest', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    const registration = manifest.registrations[0];
+    const registeredCase = manifest.cases[0];
+    manifest.schema_version = 'poteto-qa-cases/v2';
+    manifest.cases = [{ ...registeredCase, id: 'legacy-case', criterion: '历史用例' }];
+    delete manifest.registrations;
+    const loadRegistration = vi.fn(() => ({ case: registeredCase, registration }));
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, loadRegistration,
+      readFile: () => Buffer.from('fixture') });
+
+    await expect(probe(request(mapped(criterion)))).resolves.toMatchObject({
+      observations: [{ criterion, case_id: 'bluegreen-public-key', passed: true }],
+    });
+    expect(loadRegistration).toHaveBeenCalledWith({ repo: 'perfectuser21/cecelia', task_id: TASK_ID,
+      criterion, candidate_revision: 'a'.repeat(40) });
+    expect(manifest.cases).toHaveLength(1);
+  });
+
+  it('现役 9 条 v1 用例仍按 criterion 读取', async () => {
+    const { command, streamArchive, manifest } = fixture();
+    manifest.schema_version = 'poteto-qa-cases/v1';
+    delete manifest.registrations;
+    manifest.cases = Array.from({ length: 9 }, (_, index) => ({
+      criterion: `历史标准 ${index + 1}`, argv: ['bash', '/poteto-qa-case'],
+      fixture: `/protected/legacy-${index + 1}.sh`, fixture_sha256: sha256('fixture'),
+    }));
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive,
+      readFile: () => Buffer.from('fixture') });
+    await expect(probe(request(manifest.cases.map(({ criterion }) => ({ criterion })))))
+      .resolves.toMatchObject({ observations: expect.arrayContaining([
+        expect.objectContaining({ criterion: '历史标准 1', passed: true }),
+        expect.objectContaining({ criterion: '历史标准 9', passed: true }),
+      ]) });
+  });
+
   it.each([
     ['错 SHA', value => ({ ...value, revision: 'not-a-sha' })],
     ['错输入', value => ({ ...value, stdin_sha256: '0'.repeat(64) })],
