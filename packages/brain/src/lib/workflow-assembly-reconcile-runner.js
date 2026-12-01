@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {collectTaskResourceRefs,checkResourcesHealth} from './resource-health.js';
 import {ensureAssemblyGapTask} from './workflow-assembly-reconcile-tasks.js';
 import {auditAssemblyDerivations,isAssemblyReconcileEnvironment} from './workflow-assembly-reconcile-derived.js';
@@ -10,6 +11,33 @@ const supported=row=>row.payload?.workflow_authoring===true
   && row.result?.workflow_authoring?.request?.execution_protocol==='workflow-authoring-execution-v1';
 const tenant=row=>row.tenant_id ?? row.payload?.tenant_id ?? 'default';
 const deadlineError=()=>Object.assign(Error('assembly_reconcile_budget'),{code:'assembly_reconcile_budget'});
+
+const READINESS_REASON_CODES = new Set([
+  'candidate_environment_unsupported',
+  'execution_protocol_required',
+  'readiness_identity_mismatch',
+  'compose_definition_missing',
+  'candidate_owner_missing',
+  'authoring_authority_revoked',
+  'readiness_deadline_exceeded',
+  'readiness_authorization_required',
+  'readiness_unavailable',
+  'resource_unavailable',
+  'resource_unknown',
+]);
+
+function readinessReasonCodes(gaps, identityMismatch) {
+  const codes = new Set();
+  if (Array.isArray(gaps)) {
+    for (const gap of gaps) {
+      const code = gap?.code;
+      codes.add(READINESS_REASON_CODES.has(code) ? code : 'readiness_rejection_unclassified');
+      if (codes.size === 8) break;
+    }
+  }
+  if (identityMismatch && codes.size === 0) codes.add('readiness_identity_mismatch');
+  return [...codes];
+}
 
 async function defaultAdvance(pool,id,options){
   const service=await import('../workflow-authoring/assembly-driver.js');
@@ -61,6 +89,9 @@ export async function runWorkflowAssemblyReconcile(pool,options={}){
     if(!locked)return {skipped:'locked'};
     // 仅服务端原生观测入口使用：持同一会话锁，先确保持久owner头；失败禁止任何业务写。
     if(options.onLocked && await options.onLocked(connection,{deadline,check})===false)return {skipped:'replayed'};
+    const nativeRunId = options.nativeRunId;
+    const observationRunId = typeof nativeRunId === 'string' && /^native:assembly:[a-f0-9]{64}$/.test(nativeRunId)
+      ? nativeRunId : `reconcile:assembly:${randomUUID()}`;
     const executeRound=async()=>{
     check();const last=(await client.query('SELECT value_json FROM working_memory WHERE key=$1',[CURSOR])).rows[0]?.value_json?.last_id ?? null;
     const scan=async after=>(await client.query(`SELECT * FROM tasks WHERE payload->>'workflow_authoring'='true'
@@ -105,8 +136,11 @@ export async function runWorkflowAssemblyReconcile(pool,options={}){
         check();readiness={protocol:'workflow-authoring-execution-v1',tenant_id:tenantId,definition_sha256:digest,target_version:target,status:'blocked',resource_condition:'unknown',gaps:[{code:error.status===403 || error.status===401?'readiness_authorization_required':'readiness_unavailable'}]};
       }
       check();
-      if(readiness.protocol!=='workflow-authoring-execution-v1' || readiness.tenant_id!==tenantId
-        || readiness.definition_sha256!==digest || readiness.target_version!==target){
+      const identityMismatch = readiness.protocol!=='workflow-authoring-execution-v1' || readiness.tenant_id!==tenantId
+        || readiness.definition_sha256!==digest || readiness.target_version!==target;
+      // 先截取拒绝码，再按原规则替换不完整的 readiness 身份。
+      const readinessReasons = readinessReasonCodes(readiness.gaps, identityMismatch);
+      if(identityMismatch){
         readiness={protocol:'workflow-authoring-execution-v1',status:'blocked',resource_condition:'unknown',gaps:[{code:'readiness_identity_mismatch'}]};
       }
       if(driverError)readiness={...readiness,status:'blocked',gaps:[...readiness.gaps??[],{code:'driver_unavailable'}]};
@@ -136,6 +170,13 @@ export async function runWorkflowAssemblyReconcile(pool,options={}){
         }
         const finalObservation={...observation,awaiting_execution:pending || audit.repaired.length>0 && resourceCondition==='ready' && observation.resource_condition!=='safe_stop',gaps:[...observation.gaps??[],...audit.gaps]};
         const state=reconcileGapState(previous,finalObservation,{now:now()});
+        state.readiness_observation = {
+          schema_version: 1,
+          run_id: observationRunId,
+          reason_codes: readinessReasons,
+          identity_status: identityMismatch ? 'mismatch' : 'matched',
+          checked_at: state.checked_at,
+        };
         state.repair_sequence=sameVersion?before.repair_sequence??0:0;
         if(sameVersion && before.revalidation_request)state.revalidation_request=before.revalidation_request;
         if(audit.repaired.length){
