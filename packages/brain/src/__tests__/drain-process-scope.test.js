@@ -46,6 +46,18 @@ describe('发布排空只等待受 Brain 进程切换影响的执行', () => {
     expect(boundary.tasks).toEqual(before);
   });
 
+  it('已关联真实运行的外部编码任务不阻塞排空', async () => {
+    boundary.tasks = [{
+      id: '7ff4e02a-0e69-4a16-ae94-5ce81a70689f', task_type: 'codex_dev', status: 'in_progress',
+      executor_kind: 'external-worker', claimed_by: 'fleet-worker@us-mac-m4', claimed_at: '2026-11-30T00:00:00Z',
+      started_at: '2026-11-30T00:00:00Z', payload: { current_run_id: 'managed-coding-run' },
+    }];
+
+    await drain.drainTick();
+
+    expect(await drain.getDrainStatus()).toMatchObject({ safe_to_swap: true, remaining: 0, independent_task_count: 1 });
+  });
+
   it('本机旧执行和未知归属不会因为记录陈旧而放行', async () => {
     boundary.tasks = [
       { id: 'local-old', executor_kind: 'brain-local', status: 'in_progress', started_at: '2000-01-01', payload: {} },

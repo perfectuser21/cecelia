@@ -286,6 +286,31 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     expect(traceStepMock).not.toHaveBeenCalled();
   });
 
+  it('受管编码派单在调用远端前持久化外部执行归属', async () => {
+    const db = (await import('../db.js')).default;
+    const task = { id: 'dddddddd-eeee-ffff-0000-111111111114', task_type: 'codex_dev', payload: {} };
+
+    const result = await triggerCeceliaRun(task);
+
+    expect(result.success).toBe(true);
+    const ownerWrite = db.query.mock.calls.find(([sql]) => sql.includes('SET executor_kind'));
+    expect(ownerWrite?.[1]).toEqual(['external-worker', task.id]);
+    expect(db.query.mock.invocationCallOrder.find((_, index) => db.query.mock.calls[index][0].includes('SET executor_kind')))
+      .toBeLessThan(fetchMock.mock.invocationCallOrder[0]);
+  });
+
+  it('外部执行归属持久化失败时拒绝调用受管 Worker', async () => {
+    const db = (await import('../db.js')).default;
+    db.query.mockImplementationOnce(async () => ({ rows: [] }))
+      .mockRejectedValueOnce(new Error('owner write rejected'));
+    const task = { id: 'dddddddd-eeee-ffff-0000-111111111115', task_type: 'codex_dev', payload: {} };
+
+    const result = await triggerCeceliaRun(task);
+
+    expect(result).toMatchObject({ success: false, error: 'owner write rejected' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('受管账号没有目标仓库授权时停止，并且不回退到通用账号', async () => {
     const task = {
       id: 'dddddddd-eeee-ffff-0000-111111111113',
