@@ -1,3 +1,4 @@
+import { audioPlanFailure, hasAudioPlanMarker } from '../lib/audio-source-plan-authority.js';
 import { transaction } from '../execution-directory/store.js';
 import { assertCanvasRouteEvidence, lockCanvasSource, readCanvasRoute, readCanvasSourceSlice } from '../lib/canvas-batch-source.js';
 import { CANVAS_SOURCE, canvasSourceFailure, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
@@ -19,12 +20,13 @@ export async function findTaskTitleMatch(pool, identity, request) {
          FROM candidate c
         WHERE t.id=c.id AND c.status IN ('queued','in_progress','blocked','paused')
           AND NOT $4::boolean AND c.payload->>'repo' IS DISTINCT FROM $5
+          AND NOT COALESCE(c.payload ? 'audio_source_plan', false)
         RETURNING t.*
      )
      SELECT * FROM touched
      UNION ALL
      SELECT * FROM candidate WHERE status NOT IN ('queued','in_progress','blocked','paused')
-       OR $4::boolean OR payload->>'repo'=$5`,
+       OR $4::boolean OR payload->>'repo'=$5 OR payload ? 'audio_source_plan'`,
     [...identity, isCanvasRepository(request.repo), CANVAS_SOURCE.scope_key],
   );
   return validateCanvasMatch(pool, task, request, true);
@@ -39,6 +41,9 @@ export async function readTaskTitleWinner(pool, identity, request) {
 }
 
 async function validateCanvasMatch(pool, task, request, touch) {
+  if (hasAudioPlanMarker(task?.payload) && ACTIVE_DEDUP_STATUSES.includes(task.status)) {
+    throw audioPlanFailure('audio_source_plan_task_conflict');
+  }
   if (!task || !ACTIVE_DEDUP_STATUSES.includes(task.status)
     || ![request.repo, task.payload?.repo].some(isCanvasRepository)) return task;
   if (!isCanvasRepository(request.repo) || !request.headed || !Array.isArray(request.scope)

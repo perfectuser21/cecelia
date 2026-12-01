@@ -1,3 +1,4 @@
+import { assertAudioPlanClaim, audioPlanFailure, hasAudioPlanMarker, isAudioPlanRoute } from './audio-source-plan-authority.js';
 import { isDeepStrictEqual } from 'node:util';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { canonicalAssertionCommandText } from './gp-assertion-command.js';
@@ -199,9 +200,13 @@ export async function readCanvasRoute(db, taskId) {
     `SELECT t.payload ->> 'repo' AS payload_repo, t.payload ->> 'base_sha' AS payload_base_sha,
             t.payload ->> 'routing_receipt_id' AS payload_receipt_id,
             t.payload ->> 'branch' AS payload_branch, t.claimed_by, t.claimed_at::text AS claim_epoch,
-            t.executor_kind, t.status,
-            r.id AS receipt_id, r.repo, r.pipeline, r.map_scope,
-            r.impact_contract_required, r.evidence,
+            t.executor_kind, t.status, t.task_type, t.project_id AS task_project_id,
+            t.payload->'audio_source_plan' AS payload_audio_source_plan,
+            t.payload ? 'audio_source_plan' AS payload_has_audio_plan,
+            r.id AS receipt_id, r.repo, r.pipeline, r.map_scope, r.audio_source_plan_id,
+            r.map_scope_validation_version, r.impact_contract_required, r.evidence,
+            EXISTS (SELECT 1 FROM work_routing_receipts history WHERE history.task_id=t.id
+                      AND history.audio_source_plan_id IS NOT NULL) AS audio_plan_history,
             EXISTS (SELECT 1 FROM work_routing_receipts history WHERE history.task_id=t.id
                       AND (history.repo=ANY($2::text[]) OR history.evidence ? 'canvas_source_slice')) AS canvas_history
        FROM tasks t LEFT JOIN LATERAL (
@@ -216,6 +221,7 @@ export async function readCanvasRoute(db, taskId) {
 export async function assertCanvasImpactRoute(db, taskId, contract, requestedRepo = contract?.repo, { lock = false } = {}) {
   if (lock) await lockCanvasSource(db);
   const route = await readCanvasRoute(db, taskId);
+  if (isAudioPlanRoute(route)) throw audioPlanFailure('audio_source_implementation_required');
   if (!route?.canvas_history && ![route?.repo, route?.payload_repo, contract?.repo, requestedRepo].some(isCanvasRepository)) {
     return false;
   }
@@ -251,10 +257,14 @@ export function assertCanvasRouteEvidence(route, { source_revision, policy_sha25
   }
 }
 
-export async function assertCanvasClaim(db, task, executorKind, { lock = false } = {}) {
-  if (!isCanvasRepository(task?.payload?.repo)) return;
-  if (executorKind !== 'headed-session') throw canvasSourceFailure('agent_repo_unsupported');
-  if (lock) await lockCanvasSource(db);
+export async function assertCanvasClaim(db, task, executorKind, { lock = false, audioClaim } = {}) {
+  if (!isCanvasRepository(task?.payload?.repo) && !hasAudioPlanMarker(task?.payload)) return;
+  if (lock && executorKind === 'headed-session' && !hasAudioPlanMarker(task.payload)) await lockCanvasSource(db);
   const route = await readCanvasRoute(db, task.id);
+  if (isAudioPlanRoute(route)) {
+    await assertAudioPlanClaim(db, route, executorKind, audioClaim);
+    return;
+  }
+  if (executorKind !== 'headed-session') throw canvasSourceFailure('agent_repo_unsupported');
   assertCanvasRouteEvidence(route, await readCanvasSourceSlice(db));
 }

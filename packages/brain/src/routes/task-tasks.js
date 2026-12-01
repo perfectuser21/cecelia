@@ -1,3 +1,5 @@
+import { assertAudioPlanStatusChange, isAudioPlanFailure, readAudioPlanCreation } from '../lib/audio-source-plan-authority.js';
+import { registerAudioPlanEvaluationRoute } from './task-audio-source-plan.js';
 import {authoringMutationError} from '../workflow-authoring/task-guard.js';
 import {assertActiveDevelopmentTask} from '../lib/task-type-registry.js';
 import {registerHeadedTakeoverRoute,headedTaskMutation} from './task-headed-takeover.js';
@@ -18,7 +20,6 @@ import pool from '../db.js';
 import { detectDomain } from '../domain-detector.js';
 import taskErrorReportRoutes from './task-error-report.js';
 import taskLeaseRoutes from './task-lease.js';
-import { claimTaskWithLease } from '../lib/task-lease.js';
 import { queueLaneSql } from '../task-queue-lanes.js';
 import { normalizeChangeKind, CHANGE_KINDS } from '../impact-contract/change-kind.js';
 import { registerTaskPatchRoute } from './task-task-patch.js';
@@ -48,6 +49,7 @@ const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 // POST /tasks — 创建新任务（供外部 agent 如 /architect 注册任务到 Brain 队列）
 router.post('/', async (req, res) => {
   try {
+    const audioPlan = readAudioPlanCreation(req);
     if([req.body?.payload,req.body?.metadata].some(value=>value&&typeof value==='object'&&(value.commander_protocol==='commander-foundation-v1'||Object.hasOwn(value,'foundation_request')))){
       return res.status(400).json({code:'FOUNDATION_CONTROL_RESERVED',error:'底座派单请使用已发布Workflow专用入口'});
     }
@@ -275,7 +277,7 @@ router.post('/', async (req, res) => {
       scope: mapScopeHintInput ?? payload?.map_scope ?? [],
       headed: [true, 'true'].includes(payload?.headed_manual),
     };
-    const identityMatch = await findTaskTitleMatch(pool, dedupIdentity, canvasReplay);
+    const identityMatch = audioPlan.pointer ? null : await findTaskTitleMatch(pool, dedupIdentity, canvasReplay);
     if (identityMatch && ACTIVE_DEDUP_STATUSES.includes(identityMatch.status)) {
       return res.status(200).json({ ...identityMatch, deduplicated: true });
     }
@@ -292,6 +294,7 @@ router.post('/', async (req, res) => {
       const routed = await createRoutedTask(pool, {
         source: 'api',
         source_id: String(sourceIdInput ?? req.get('idempotency-key') ?? randomUUID()),
+        ...(audioPlan.pointer ? { audio_source_plan: audioPlan.pointer } : {}),
         title: title.trim(),
         description,
         requested_task_type: task_type,
@@ -323,10 +326,12 @@ router.post('/', async (req, res) => {
           sequence_no: sequenceNoInput,
           ...(kindInput != null ? { kind: kindInput } : {}),
         },
-      });
+      }, null, { audioPlanCaller: audioPlan.caller });
+      if (audioPlan.pointer && routed.deduplicated) return res.status(200).json({ ...routed.task, deduplicated: true });
       result = { rows: [routed.task] };
     } catch (insertError) {
       if (insertError.code !== '23505' || insertError.constraint !== 'idx_tasks_dedup_active') throw insertError;
+      if (audioPlan.pointer) return res.status(409).json({ error: 'audio_source_plan_task_conflict' });
       const winner = await readTaskTitleWinner(pool, dedupIdentity, canvasReplay);
       if (!winner) throw insertError;
       return res.status(200).json({ ...winner, deduplicated: true });
@@ -339,7 +344,7 @@ router.post('/', async (req, res) => {
     if (resolvedChangeKind !== null) responseBody.change_kind = resolvedChangeKind;
     res.status(201).json(responseBody);
   } catch (err) {
-    if (err.status && err.code?.startsWith('canvas_')) return res.status(err.status).json({ error: err.code, reason_code: err.code });
+    if (isAudioPlanFailure(err) || (err.status && err.code?.startsWith('canvas_'))) return res.status(err.status).json({ error: err.code, reason_code: err.code });
     if (err.code === 'task_type_retired') return res.status(410).json({error:err.code,task_type:err.task_type});
     const governance = governanceErrorResponse(err);
     if (governance) return res.status(governance.status).json(governance.body);
@@ -521,6 +526,7 @@ router.delete('/:id', headedTaskMutation(pool,async (req, res, pool) => {
     if (!current.rows.length) {
       return res.status(404).json({ error: 'Task not found', id: req.params.id });
     }
+    assertAudioPlanStatusChange(current.rows[0], 'cancelled');
     const owned=authoringMutationError(current.rows[0],{status:'cancelled'});
     if(owned)return res.status(409).json(owned);
     const currentStatus = current.rows[0].status;
@@ -543,28 +549,12 @@ router.delete('/:id', headedTaskMutation(pool,async (req, res, pool) => {
     }
     res.json(result.rows[0]);
   } catch (err) {
+    if (isAudioPlanFailure(err)) return res.status(err.status).json({ error: err.code });
     res.status(500).json({ error: 'Failed to delete task', details: err.message });
   }
 }));
 
-// POST /tasks/:id/claim — C1 atomic claim，防止并行 dispatch 重复派发。
-// 统一领单（派发总闸 G，任务 c5f6e683）：外部执行者带 lease_seconds（30~14400）即落租约，
-// 之后 POST /tasks/:id/heartbeat 续约；on_lease_expire=auto|requeue|fail 指定过期处置（默认按任务类型语义）。
-// start:true 要求 lease_seconds，同事务领取并进入 in_progress；默认保持旧状态。
-// 返回 200 表示 claim 成功（带租约时含 lease_until）；返回 409 表示无法领取。
-router.post('/:id/claim', async (req, res) => {
-  try {
-    const { claimer, executor_kind: executorKind, lease_seconds: leaseSeconds, on_lease_expire: onExpire, start } = req.body || {};
-    const r = await claimTaskWithLease(pool, { taskId: req.params.id, claimer, executorKind, leaseSeconds, onExpire, start });
-    res.status(r.status).json(r.body);
-  } catch (err) {
-    if (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported')) {
-      return res.status(err.status).json({ error: err.code });
-    }
-    res.status(500).json({ error: 'Failed to claim task', details: err.message });
-  }
-});
-
+registerAudioPlanEvaluationRoute(router, pool);
 router.use('/', taskLeaseRoutes);
 router.use('/', taskErrorReportRoutes);
 
