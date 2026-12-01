@@ -6,10 +6,8 @@ const encoding = /^[A-Za-z0-9_-]+$/;
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const hash = value => typeof value === 'string' && digest.test(value);
 const caseId = /^[a-z][a-z0-9-]{0,63}$/;
-const sha = /^[a-f0-9]{40}$/;
 const caseBinding = value => (value?.case_id === null || caseId.test(value?.case_id ?? ''))
-  && ((value?.case_pin?.kind === 'sha256' && hash(value.case_pin.value))
-    || (value?.case_pin?.kind === 'git_revision' && sha.test(value.case_pin.value ?? '')));
+  && value?.case_pin?.kind === 'sha256' && hash(value.case_pin.value);
 const run = value => typeof value === 'string' && runId.test(value);
 const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)

@@ -59,8 +59,7 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
         throw new Error('poteto_qa_probe_binding_invalid');
       }
       if (!(item.case_id === null || /^[a-z][a-z0-9-]{0,63}$/.test(item.case_id ?? ''))
-        || !item.case_pin || !['sha256', 'git_revision'].includes(item.case_pin.kind)
-        || !new RegExp(item.case_pin.kind === 'sha256' ? '^[a-f0-9]{64}$' : '^[a-f0-9]{40}$').test(item.case_pin.value ?? '')) {
+        || item.case_pin?.kind !== 'sha256' || !/^[a-f0-9]{64}$/.test(item.case_pin.value ?? '')) {
         throw new Error('poteto_qa_probe_binding_invalid');
       }
       return { criterion, case_id: item.case_id, case_pin: item.case_pin,

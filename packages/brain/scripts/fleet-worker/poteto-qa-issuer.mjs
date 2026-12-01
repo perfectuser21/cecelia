@@ -84,8 +84,7 @@ function checkExecution(result, request, inputHash, isHead) {
     const item = result.observations[index];
     assert(item?.criterion === criterion && text(item.observation) && Buffer.isBuffer(item.bytes) && item.bytes.length > 0
       && (item.case_id === null || matches(/^[a-z][a-z0-9-]{0,63}$/, item.case_id))
-      && item.case_pin && ['sha256', 'git_revision'].includes(item.case_pin.kind)
-      && matches(item.case_pin.kind === 'sha256' ? /^[a-f0-9]{64}$/ : sha, item.case_pin.value)
+      && item.case_pin?.kind === 'sha256' && matches(/^[a-f0-9]{64}$/, item.case_pin.value)
       && typeof item.passed === 'boolean' && (!isHead || item.passed), 'observation_invalid');
     return { observation: item.observation, sha256: hash(item.bytes), case_id: item.case_id, case_pin: item.case_pin };
   });

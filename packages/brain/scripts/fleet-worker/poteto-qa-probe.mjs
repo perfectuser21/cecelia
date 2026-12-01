@@ -77,8 +77,7 @@ function validateManifest(manifest) {
     && item.argv.every(value => typeof value === 'string' && value.length > 0 && !value.includes('\0'))
     && typeof item.fixture === 'string' && item.fixture.startsWith('/') && DIGEST.test(item.fixture_sha256 ?? '');
   const validPin = pin => pin && Object.keys(pin).sort().join(',') === 'kind,value'
-    && ((pin.kind === 'sha256' && DIGEST.test(pin.value ?? ''))
-      || (pin.kind === 'git_revision' && SHA.test(pin.value ?? '')));
+    && pin.kind === 'sha256' && DIGEST.test(pin.value ?? '');
   const validRegistration = item => item && Object.keys(item).sort().join(',')
       === 'candidate_revision,case_id,case_pin,criterion,repo,task_id'
     && item.repo === manifest.repo && UUID.test(item.task_id ?? '') && SHA.test(item.candidate_revision ?? '')
@@ -157,9 +156,7 @@ function validateRequest(input, manifest) {
       && item.candidate_revision === input.candidate_revision);
     const selected = registration && cases.get(registration.case_id);
     if (!selected) fail(`coverage_missing:${criterion}`);
-    const validPin = registration.case_pin.kind === 'sha256'
-      ? registration.case_pin.value === caseDigest(selected)
-      : registration.case_pin.value === input.candidate_revision;
+    const validPin = registration.case_pin.value === caseDigest(selected);
     if (!validPin) fail('registration_mismatch');
     return { ...selected, criterion, registration };
   });
@@ -226,7 +223,8 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         if (removed.code !== 0) fail('cleanup_unconfirmed');
       }
     }
-    return { repo: input.repo, revision: input.revision, qa_run_id: input.qa_run_id,
+    return { repo: input.repo, task_id: input.task_id, revision: input.revision,
+      candidate_revision: input.candidate_revision, qa_run_id: input.qa_run_id,
       stdin_sha256: input.stdin_sha256, observations };
   };
 }

@@ -16,7 +16,7 @@ issuer 从 Brain 原单读取冻结验收标准后丢弃 Task 维度，只向隔
 
 ## 修法
 
-扩展受保护 manifest v3，用 `repo + task_id + frozen criterion + candidate_revision` 唯一登记 `case_id` 与固定 `sha256` 或 Git revision。issuer 只从 Brain 原单和 GitHub pin 注入身份；probe 精确读回登记并复核受保护 case。v1/v2 继续只读兼容，不提前启用强制门禁。
+扩展受保护 manifest v3，用 `repo + task_id + frozen criterion + candidate_revision` 唯一登记 `case_id` 与 case 定义的 canonical SHA-256。issuer 只从 Brain 原单和 GitHub pin 注入身份；probe 精确读回登记并复核受保护 case。v1/v2 继续只读兼容，不提前启用强制门禁。
 
 ## Regression Test 计划
 

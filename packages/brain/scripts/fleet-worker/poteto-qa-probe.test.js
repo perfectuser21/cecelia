@@ -60,7 +60,8 @@ describe('Poteto 受保护隔离证据探针', () => {
     const result = await probe(request([{ criterion }]));
 
     expect(result).toMatchObject({
-      repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40),
+      repo: 'perfectuser21/cecelia', task_id: TASK_ID, revision: 'a'.repeat(40),
+      candidate_revision: 'a'.repeat(40),
       qa_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f', stdin_sha256: sha256('{"fixed":true}'),
       observations: [{ criterion, passed: true, observation: 'exit=0' }],
     });
@@ -176,6 +177,12 @@ describe('Poteto 受保护隔离证据探针', () => {
       case_pin: { kind: 'sha256', value: caseDigest(manifest.cases[0]) } };
     await expect(probe({ ...request([{ criterion }]), candidate_revision: 'b'.repeat(40) }))
       .rejects.toThrow(`poteto_qa_probe_coverage_missing:${criterion}`);
+  });
+
+  it('拒绝没有实际装载机制的 Git revision case pin', () => {
+    const { manifest } = fixture();
+    manifest.registrations[0].case_pin = { kind: 'git_revision', value: 'a'.repeat(40) };
+    expect(() => createPotetoQaProbe({ manifest })).toThrow('poteto_qa_probe_manifest_invalid');
   });
 
   it('持续读取已验签的 v1 清单，其中记录只有 criterion 而没有 id', async () => {
