@@ -50,7 +50,7 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
     if (report?.repo !== repo || report.revision !== revision || report.qa_run_id !== qa_run_id
       || report.stdin_sha256 !== stdin_sha256 || !Array.isArray(report.observations)
       || report.observations.length !== criteria.length) throw new Error('poteto_qa_probe_binding_invalid');
-    const observations = criteria.map((criterion, index) => {
+    const observations = criteria.map(({ criterion }, index) => {
       const item = report.observations[index];
       if (item?.criterion !== criterion || typeof item.passed !== 'boolean' || !Buffer.isBuffer(item.bytes)
         || !item.bytes.length || typeof item.observation !== 'string' || !item.observation.trim()) {
