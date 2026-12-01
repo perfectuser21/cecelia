@@ -1,0 +1,95 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+
+const roots = [];
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const taskId = '5aca0f07-86ee-41f8-9737-e291591612b1';
+const criterion = '独立登记入口真实执行固定 fixture';
+const candidateRevision = '9'.repeat(40);
+
+function setup(getuid = () => 0) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-cases-'));
+  roots.push(root);
+  fs.chmodSync(root, 0o700);
+  const fixture = path.join(root, 'case.sh');
+  fs.writeFileSync(fixture, 'printf registered-case\\n', { mode: 0o600 });
+  const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'), getuid });
+  const request = { repo: 'perfectuser21/cecelia', task_id: taskId, criterion,
+    candidate_revision: candidateRevision, case_id: 'registered-case',
+    argv: ['bash', '/poteto-qa-case'], fixture };
+  return { fixture, registry, request, root };
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('Poteto 独立用例登记', () => {
+  it('拒绝非 root 写入且不创建登记目录', () => {
+    const { registry, request } = setup(() => 501);
+    expect(() => registry.register(request)).toThrow('poteto_qa_case_unauthorized');
+    expect(fs.existsSync(registry.root)).toBe(false);
+  });
+
+  it('从实际 fixture 登记并按四元组读回，重复登记幂等', () => {
+    const { fixture, registry, request } = setup();
+    const written = registry.register(request);
+    const read = registry.read({ repo: request.repo, task_id: taskId, criterion,
+      candidate_revision: candidateRevision });
+
+    expect(read).toEqual(written);
+    expect(read.case.fixture_sha256).toBe(sha256(fs.readFileSync(fixture)));
+    expect(read.registration).toMatchObject({ repo: request.repo, task_id: taskId, criterion,
+      candidate_revision: candidateRevision, case_id: request.case_id,
+      case_pin: { kind: 'sha256' } });
+    expect(registry.register(request)).toEqual(written);
+  });
+
+  it.each([
+    ['task', value => ({ ...value, task_id: '330ba393-1947-434b-9d8d-06b2d55630d1' })],
+    ['criterion', value => ({ ...value, criterion: '未知冻结标准' })],
+    ['head', value => ({ ...value, candidate_revision: '8'.repeat(40) })],
+  ])('错 %s 不读回登记', (_label, mutate) => {
+    const { registry, request } = setup();
+    registry.register(request);
+    const key = { repo: request.repo, task_id: taskId, criterion,
+      candidate_revision: candidateRevision };
+    expect(() => registry.read(mutate(key))).toThrow('poteto_qa_case_unknown');
+  });
+
+  it('fixture 变化后拒绝读回，同键不同内容拒绝覆盖', () => {
+    const { fixture, registry, request } = setup();
+    registry.register(request);
+    fs.writeFileSync(fixture, 'printf changed\\n');
+    expect(() => registry.read({ repo: request.repo, task_id: taskId, criterion,
+      candidate_revision: candidateRevision })).toThrow('poteto_qa_case_fixture_changed');
+    expect(() => registry.register(request)).toThrow('poteto_qa_case_conflict');
+  });
+
+  it('未知字段和调用者提供的摘要均拒绝', () => {
+    const { registry, request } = setup();
+    expect(() => registry.register({ ...request, fixture_sha256: '0'.repeat(64) }))
+      .toThrow('poteto_qa_case_request_invalid');
+    expect(() => registry.read({ repo: request.repo, task_id: taskId, criterion,
+      candidate_revision: candidateRevision, case_id: request.case_id }))
+      .toThrow('poteto_qa_case_request_invalid');
+  });
+
+  it('指针在读取中变化时重试并只返回完整 generation', () => {
+    const { registry, request } = setup();
+    const first = registry.register(request);
+    let reads = 0;
+    const retrying = createPotetoQaCaseRegistry({ root: registry.root, getuid: () => 0,
+      onReadGeneration: () => {
+        reads += 1;
+        if (reads === 1) fs.writeFileSync(path.join(registry.root, first.key, 'current'), `${first.generation}\\n`);
+      } });
+    expect(retrying.read({ repo: request.repo, task_id: taskId, criterion,
+      candidate_revision: candidateRevision })).toEqual(first);
+    expect(reads).toBeGreaterThan(1);
+  });
+});
