@@ -23,7 +23,7 @@ function setup(getuid = process.getuid, base = os.tmpdir()) {
   const fixture = path.join(root, 'case.sh');
   fs.writeFileSync(fixture, 'printf registered-case\\n', { mode: 0o600 });
   const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'), getuid,
-    ownerUid: process.getuid(), protectParents: false });
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
   const request = { repo: 'perfectuser21/cecelia', task_id: taskId, criterion,
     candidate_revision: candidateRevision, case_id: 'registered-case',
     argv: ['bash', '/poteto-qa-case'], fixture };
@@ -149,7 +149,8 @@ describe('Poteto 独立用例登记', () => {
       fs.writeFileSync(path.join(release, file), `${file}\n`, { mode: file === 'run-poteto-qa' ? 0o700 : 0o600 });
     }
     const profile = path.join(root, 'active.json');
-    const active = activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(), getuid: process.getuid });
+    const active = activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(),
+      readerGid: process.getgid(), getuid: process.getuid });
     expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
     expect(active).toMatchObject({ release: fs.realpathSync(release),
       launcher: path.join(fs.realpathSync(release), 'run-poteto-qa'),
@@ -171,7 +172,7 @@ describe('Poteto 独立用例登记', () => {
       fs.writeFileSync(target, original, { mode: file === 'run-poteto-qa' ? 0o700 : 0o600 });
     }
     fs.unlinkSync(path.join(release, 'poteto-qa-probe.mjs'));
-    expect(() => activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(),
+    expect(() => activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(), readerGid: process.getgid(),
       getuid: process.getuid })).toThrow('poteto_qa_case_release_invalid');
     expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
     expect(() => loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() }))
@@ -190,7 +191,7 @@ describe('Poteto 独立用例登记', () => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', `
         import fs from 'node:fs'; import { createPotetoQaCaseRegistry } from ${JSON.stringify(module)};
         while (!fs.existsSync(process.env.START)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2);
-        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),protectParents:false}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
+        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),readerGid:process.getgid(),protectParents:false}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
         catch (error) { console.log(error.message); }
       `], { env: { ...process.env, START: start, ROOT: registry.root,
         REQUEST: JSON.stringify({ ...request, fixture, case_id: `case-${content}` }) } });
