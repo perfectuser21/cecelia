@@ -115,3 +115,36 @@ test('影子检查启动一次、轮询同一持久运行、读回签名凭证�
   assert.deepEqual(seen, ['independent', 'independent', 'independent', 'start', 'inspect', 'inspect', 'independent']);
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });
+
+test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', async () => {
+  const f = fixture({ independent: true });
+  const waits = [];
+  const descriptions = [];
+  let clock = 1_000;
+  let candidateReads = 0;
+  const fetchFn = async (raw, options) => {
+    const url = new URL(raw);
+    if (url.hostname === 'api.github.com') {
+      if (url.pathname.includes('/pulls/')) return Response.json({ number, state: 'open', draft: false,
+        base: { ref: 'main', sha: base, repo: { full_name: repo } }, head: { sha: head, repo: { full_name: repo } } });
+      assert.equal(url.pathname, `/repos/${repo}/statuses/${head}`);
+      const status = JSON.parse(options.body);
+      f.statuses.push(status.state);
+      descriptions.push(status.description);
+      return new Response(null, { status: 201 });
+    }
+    if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
+    if (url.pathname.endsWith('/inspect')) assert.fail('总预算耗尽后不应继续轮询独立验收');
+    candidateReads += 1;
+    return Response.json({ verdict: 'blocked', code: candidateReads === 1
+      ? 'CODING_MERGE_CANDIDATE_MISSING' : 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
+  };
+  await assert.rejects(checkPotetoMergeCandidate({
+    repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true,
+    now: () => clock, deadlineMs: 20_000,
+    wait: async ms => { waits.push(ms); clock += ms; },
+  }), /POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+  assert.deepEqual(waits, [15_000]);
+  assert.deepEqual(f.statuses, ['pending', 'error']);
+  assert.deepEqual(descriptions, ['核验原任务与当前候选提交', '独立验收等待超出总预算']);
+});
