@@ -77,6 +77,23 @@ describe('Poteto 独立用例登记', () => {
     expect(fs.statSync(path.join(keyRoot, 'current')).mode & 0o777).toBe(0o640);
   });
 
+  it('重复登记会把旧版 root-only generation 收敛为 Worker 只读', () => {
+    const { registry, request } = setup();
+    const written = registry.register(request);
+    const keyRoot = path.join(registry.root, written.key);
+    const generation = path.join(keyRoot, written.generation);
+    fs.chmodSync(generation, 0o700);
+    fs.chmodSync(written.case.fixture, 0o600);
+    fs.chmodSync(path.join(generation, 'entry.json'), 0o600);
+    fs.chmodSync(path.join(keyRoot, 'current'), 0o600);
+
+    expect(registry.register(request)).toEqual(written);
+    expect(fs.statSync(generation).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(written.case.fixture).mode & 0o777).toBe(0o640);
+    expect(fs.statSync(path.join(generation, 'entry.json')).mode & 0o777).toBe(0o640);
+    expect(fs.statSync(path.join(keyRoot, 'current')).mode & 0o777).toBe(0o640);
+  });
+
   it.each([
     ['task', value => ({ ...value, task_id: '330ba393-1947-434b-9d8d-06b2d55630d1' })],
     ['criterion', value => ({ ...value, criterion: '未知冻结标准' })],
