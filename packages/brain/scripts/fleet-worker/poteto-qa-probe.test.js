@@ -7,6 +7,7 @@ const request = criteria => ({
   repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40), qa_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f',
   stdin_sha256: sha256('{"fixed":true}'), stdin: '{"fixed":true}', criteria,
 });
+const mapped = criterion => [{ criterion, case_id: 'bluegreen-public-key' }];
 
 function fixture() {
   const calls = [];
@@ -73,7 +74,7 @@ describe('Poteto 受保护隔离证据探针', () => {
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
       readFile: () => Buffer.from('fixture') });
 
-    await expect(probe(request([criterion]))).resolves.toMatchObject({
+    await expect(probe(request(mapped(criterion)))).resolves.toMatchObject({
       observations: [{ passed: true }],
     });
     expect(command.mock.calls.some(([bin]) => bin === '/usr/bin/git')).toBe(false);
@@ -90,7 +91,7 @@ describe('Poteto 受保护隔离证据探针', () => {
     });
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
       readFile: () => Buffer.from('fixture') });
-    await expect(probe(request([criterion]))).rejects.toThrow('poteto_qa_probe_exit_unconfirmed');
+    await expect(probe(request(mapped(criterion)))).rejects.toThrow('poteto_qa_probe_exit_unconfirmed');
   });
 
   it.each([
@@ -116,7 +117,7 @@ describe('Poteto 受保护隔离证据探针', () => {
   it('fixture 被替换时在创建容器前拒绝', async () => {
     const { command, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('changed') });
-    await expect(probe(request([criterion]))).rejects.toThrow('poteto_qa_probe_fixture_changed');
+    await expect(probe(request(mapped(criterion)))).rejects.toThrow('poteto_qa_probe_fixture_changed');
     expect(command).not.toHaveBeenCalled();
   });
 
@@ -127,7 +128,7 @@ describe('Poteto 受保护隔离证据探针', () => {
   ])('%s 时拒绝', async (_label, change) => {
     const { command, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('fixture') });
-    await expect(probe(change(request([criterion])))).rejects.toThrow(/poteto_qa_probe_/);
+    await expect(probe(change(request(mapped(criterion))))).rejects.toThrow(/poteto_qa_probe_/);
     expect(command).not.toHaveBeenCalled();
   });
 });

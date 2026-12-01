@@ -36,13 +36,22 @@ function taskBinding(task, pin) {
   const run = task.payload?.current_run_id ?? null;
   assert(run === null ? task.payload?.mode !== 'headless'
     : matches(uuid, run) && task.payload?.mode !== 'headed', 'development_run_invalid');
+  const stagePending = [...(verification.verdict === 'recorded' ? verification.pending_criteria : [])];
+  const evidence = new Map(verification.evidence.map(item => [item.criterion, item]));
+  const protectedCases = selection.acceptance.map(criterion => {
+    if (stagePending.includes(criterion)) return null;
+    const caseId = evidence.get(criterion)?.protected_case;
+    assert(matches(/^[a-z][a-z0-9-]{0,63}$/, caseId), `coverage_missing:${criterion}`);
+    return caseId;
+  });
   return {
     development_actor: candidate.actor,
     development_run_id: run,
     playbook: selection.playbook,
     source_revision: selection.source_revision,
     acceptance: [...selection.acceptance],
-    stage_pending: [...(verification.verdict === 'recorded' ? verification.pending_criteria : [])],
+    stage_pending: stagePending,
+    protected_cases: protectedCases,
   };
 }
 
@@ -79,7 +88,7 @@ function checkExecution(result, request, inputHash, isHead) {
   const native = codexVerdict(result.stdout);
   assert(!isHead || native.verdict !== 'FAIL', 'head_verdict_failed');
   assert(Array.isArray(result.observations) && result.observations.length === criteria.length, 'observations_invalid');
-  const outputs = criteria.map((criterion, index) => {
+  const outputs = criteria.map(({ criterion }, index) => {
     const item = result.observations[index];
     assert(item?.criterion === criterion && text(item.observation) && Buffer.isBuffer(item.bytes) && item.bytes.length > 0
       && typeof item.passed === 'boolean' && (!isHead || item.passed), 'observation_invalid');
@@ -117,7 +126,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  const criteria = Object.freeze(binding.acceptance.filter(criterion => !pending.has(criterion)));
+  const criteria = Object.freeze(binding.acceptance.flatMap((criterion, index) => pending.has(criterion) ? []
+    : [{ criterion, case_id: binding.protected_cases[index] }]));
   assert(criteria.length > 0, 'no_actual_criterion');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
@@ -132,7 +142,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   await readPull();
   assert(isDeepStrictEqual(await readBinding(), binding), 'task_changed');
 
-  const { acceptance, stage_pending, ...development } = binding;
+  const { acceptance, stage_pending, protected_cases: _protectedCases, ...development } = binding;
   let index = 0;
   const evidence = acceptance.map(criterion => {
     if (pending.has(criterion)) return { criterion, pending: 'after_merge' };

@@ -32,7 +32,7 @@ export async function checkPotetoMergeCandidate({
     return response.json();
   }
   const pr = await github(url);
-  if (pr?.number !== prNumber || pr.state !== 'open' || pr.base?.ref !== 'main'
+  if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.base?.ref !== 'main'
     || pr.base?.repo?.full_name !== repo || pr.head?.repo?.full_name !== repo || !SHA.test(pr.head?.sha ?? '')
     || (independent && !SHA.test(pr.base.sha ?? ''))) {
     throw Error('POTETO_MERGE_PR_INVALID');
@@ -57,8 +57,17 @@ export async function checkPotetoMergeCandidate({
   try {
     let response = await requestBrain();
     let expectedQaRun;
+    if (independent && launchQa) {
+      for (let attempt = 0; response.status === 409 && attempt < 20; attempt += 1) {
+        const blocked = await response.json().catch(() => null);
+        if (blocked?.code === 'CODING_MERGE_INDEPENDENT_UNVERIFIED') break;
+        if (!['CODING_MERGE_CANDIDATE_MISSING', 'CODING_MERGE_CANDIDATE_UNVERIFIED'].includes(blocked?.code)
+          || attempt === 19) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+        await wait(15000);
+        response = await requestBrain();
+      }
+    }
     if (response.status === 409 && independent && launchQa) {
-      await response.body?.cancel();
       const start = await requestBrain('/start', 'POST');
       if (start.status !== 202) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
       const started = await start.json();

@@ -36,7 +36,7 @@ function fixture(headless = false) {
   const baseThread = randomUUID(), headThread = randomUUID();
   const run = (request) => {
     const isHead = request.revision === pin.head;
-    const observations = request.criteria.map(criterion => ({ criterion, observation: isHead ? '输出符合' : '输出有差异',
+    const observations = request.criteria.map(({ criterion }) => ({ criterion, observation: isHead ? '输出符合' : '输出有差异',
       bytes: isHead ? headBytes : baseBytes, passed: isHead }));
     const execution = {
       provider: 'codex', code: 0, repo: request.repo, revision: request.revision, actor: input.qaActor,

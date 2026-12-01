@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const REQUEST_FIELDS = 'criteria,qa_run_id,repo,revision,stdin,stdin_sha256';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
@@ -67,7 +68,7 @@ async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArg
 }
 
 function validateManifest(manifest) {
-  const validCase = item => item && typeof item.criterion === 'string' && item.criterion.trim()
+  const validCase = item => item && CASE_ID.test(item.id ?? '')
     && Array.isArray(item.argv) && item.argv.length > 0
     && item.argv.every(value => typeof value === 'string' && value.length > 0 && !value.includes('\0'))
     && typeof item.fixture === 'string' && item.fixture.startsWith('/') && DIGEST.test(item.fixture_sha256 ?? '');
@@ -76,7 +77,7 @@ function validateManifest(manifest) {
     || typeof manifest.repository !== 'string' || !manifest.repository.startsWith('/')
     || !/^sha256:[a-f0-9]{64}$/.test(manifest.image ?? '')
     || !Array.isArray(manifest.cases) || manifest.cases.length === 0 || !manifest.cases.every(validCase)
-    || new Set(manifest.cases.map(item => item.criterion)).size !== manifest.cases.length) fail('manifest_invalid');
+    || new Set(manifest.cases.map(item => item.id)).size !== manifest.cases.length) fail('manifest_invalid');
 }
 
 function requireRootProtected(file) {
@@ -115,10 +116,15 @@ function validateRequest(input, manifest) {
     || typeof input.stdin !== 'string' || Buffer.byteLength(input.stdin) > 1024 * 1024
     || !DIGEST.test(input.stdin_sha256 ?? '') || hash(input.stdin) !== input.stdin_sha256) fail('request_invalid');
   if (!Array.isArray(input.criteria) || input.criteria.length === 0
-    || new Set(input.criteria).size !== input.criteria.length) fail('criteria_untrusted');
-  const cases = new Map(manifest.cases.map(item => [item.criterion, item]));
-  if (!input.criteria.every(criterion => cases.has(criterion))) fail('criteria_untrusted');
-  return input.criteria.map(criterion => cases.get(criterion));
+    || input.criteria.some(item => !item || Object.keys(item).sort().join(',') !== 'case_id,criterion'
+      || typeof item.criterion !== 'string' || !item.criterion.trim() || !CASE_ID.test(item.case_id ?? ''))
+    || new Set(input.criteria.map(item => item.criterion)).size !== input.criteria.length) fail('criteria_untrusted');
+  const cases = new Map(manifest.cases.map(item => [item.id, item]));
+  return input.criteria.map(({ criterion, case_id }) => {
+    const selected = cases.get(case_id);
+    if (!selected) fail(`coverage_missing:${criterion}`);
+    return { ...selected, criterion };
+  });
 }
 
 export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
