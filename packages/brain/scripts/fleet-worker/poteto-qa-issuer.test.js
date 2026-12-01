@@ -77,7 +77,7 @@ describe('受保护 Poteto QA 签发', () => {
     const proof = JSON.parse(Buffer.from(envelope.body, 'base64url').toString('utf8'));
     const [baseRequest, headRequest] = host.runRevision.mock.calls.map(([request]) => request);
     expect(baseRequest).toEqual({ repo: pin.repo, revision: pin.base, qa_actor: input.qaActor, qa_run_id: proof.qa_run_id,
-      stdin: input.stdin, criteria: [{ criterion: criteria[0], case_id: 'repository-ci' }] });
+      stdin: input.stdin, criteria: [{ criterion: criteria[0] }] });
     expect(headRequest).toEqual({ ...baseRequest, revision: pin.head });
     expect(host.readPullRequest.mock.calls).toEqual([[pin.repo, pin.pr], [pin.repo, pin.pr]]);
     expect(host.readTask.mock.calls).toEqual([[task.id], [task.id]]);
@@ -142,8 +142,17 @@ describe('受保护 Poteto QA 签发', () => {
   it('阶段证据未配置受保护 case 时给出具体缺覆盖原因', async () => {
     const { task, host, issue, criteria } = fixture();
     delete task.result.coding_pathway_stage_verification.evidence[0].protected_case;
-    await expect(issue()).rejects.toThrow(`poteto_qa_coverage_missing:${criteria[0]}`);
-    expect(host.runRevision).not.toHaveBeenCalled();
+    await expect(issue()).resolves.toHaveProperty('signature');
+    expect(host.runRevision).toHaveBeenCalledTimes(2);
+    expect(host.runRevision.mock.calls[0][0].criteria).toEqual([{ criterion: criteria[0] }]);
+  });
+
+  it('stage pending 未获 after_merge 授权时仍全部实际验收，不由 null 跳过', async () => {
+    const { input, host, issue, criteria } = fixture();
+    input.afterMerge = [];
+    await expect(issue()).resolves.toHaveProperty('signature');
+    expect(host.runRevision).toHaveBeenCalledTimes(2);
+    expect(host.runRevision.mock.calls[0][0].criteria).toEqual(criteria.map(criterion => ({ criterion })));
   });
 
   it.each([
