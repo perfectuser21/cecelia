@@ -51,10 +51,23 @@ function fsyncDirectory(directory) {
 }
 
 function assertProtected(directory, ownerUid) {
+  const direct = fs.lstatSync(directory);
+  if (direct.isSymbolicLink()) fail('root_unprotected');
   const resolved = fs.realpathSync(directory);
   const stat = fs.lstatSync(resolved);
   if (!stat.isDirectory() || stat.uid !== ownerUid || stat.mode & 0o077) fail('root_unprotected');
   return resolved;
+}
+
+function assertProtectedParents(directory, ownerUid) {
+  let current = fs.realpathSync(directory);
+  for (;;) {
+    const stat = fs.statSync(current);
+    if (!stat.isDirectory() || ![0, ownerUid].includes(stat.uid) || stat.mode & 0o022) fail('root_unprotected');
+    const parent = path.dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
 }
 
 function readFixture(file) {
@@ -98,7 +111,8 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
 
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
   onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
-  wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds) }) {
+  wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
+  protectParents = true }) {
   if (!path.isAbsolute(root) || !Number.isInteger(readRetries) || readRetries < 1) fail('configuration_invalid');
 
   function authorize() {
@@ -107,14 +121,17 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
 
   function ensureRoot() {
     authorize();
+    if (protectParents) assertProtectedParents(path.dirname(root), ownerUid);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     fs.chmodSync(root, 0o700);
+    if (protectParents) assertProtectedParents(root, ownerUid);
     return assertProtected(root, ownerUid);
   }
 
   function read(keyInput) {
     const key = validateKey(keyInput);
     const resolvedRoot = assertProtected(root, ownerUid);
+    if (protectParents) assertProtectedParents(resolvedRoot, ownerUid);
     const name = keyFor(key);
     const directory = path.join(resolvedRoot, name);
     if (!fs.existsSync(directory)) fail('unknown');

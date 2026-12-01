@@ -23,7 +23,7 @@ function setup(getuid = process.getuid, base = os.tmpdir()) {
   const fixture = path.join(root, 'case.sh');
   fs.writeFileSync(fixture, 'printf registered-case\\n', { mode: 0o600 });
   const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'), getuid,
-    ownerUid: process.getuid() });
+    ownerUid: process.getuid(), protectParents: false });
   const request = { repo: 'perfectuser21/cecelia', task_id: taskId, criterion,
     candidate_revision: candidateRevision, case_id: 'registered-case',
     argv: ['bash', '/poteto-qa-case'], fixture };
@@ -92,6 +92,7 @@ describe('Poteto 独立用例登记', () => {
     let reads = 0;
     const retrying = createPotetoQaCaseRegistry({ root: registry.root, getuid: process.getuid,
       ownerUid: process.getuid(),
+      protectParents: false,
       onReadGeneration: () => {
         reads += 1;
         if (reads === 1) fs.writeFileSync(path.join(registry.root, first.key, 'current'), `${first.generation}\n\n`);
@@ -135,7 +136,7 @@ describe('Poteto 独立用例登记', () => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', `
         import fs from 'node:fs'; import { createPotetoQaCaseRegistry } from ${JSON.stringify(module)};
         while (!fs.existsSync(process.env.START)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2);
-        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid()}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
+        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),protectParents:false}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
         catch (error) { console.log(error.message); }
       `], { env: { ...process.env, START: start, ROOT: registry.root,
         REQUEST: JSON.stringify({ ...request, fixture, case_id: `case-${content}` }) } });
