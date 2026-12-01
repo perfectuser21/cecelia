@@ -21,13 +21,14 @@ describe('attempt absence scanner',()=>{
 describe('attempt absence proof HTTP boundary',()=>{
  it('returns a nonce-bound signed proof for a valid frozen lease and rejects invalid identity without probing',async()=>{
   const token='attempt-absence-proof-http-token-at-least-32-bytes',nonce=randomUUID();
+  const lease=Object.freeze({lease_owner:'cleanup-reconciler',lease_generation:7});
   const attemptRunner=Object.fromEntries(['prepare','start','inspect','cancel','terminal','reconcile'].map(method=>[method,vi.fn(async()=>({}))]));
   const attemptAbsenceProbe=vi.fn(async()=>({checks:[{kind:'workspace',status:'absent',targets:[]}],discovered_targets:[]}));
   const server=createFleetWorkerServer({attemptToken:token,machineId:'us-mac-m4',attemptRunner,attemptAbsenceProbe,now:()=>0});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const call=attemptId=>fetch(`http://127.0.0.1:${server.address().port}/harness/attempts/${attemptId}/absence-proof`,{
    method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},
-   body:JSON.stringify({lease_owner:'cleanup-reconciler',lease_generation:7,request_nonce:nonce}),
+   body:JSON.stringify({...lease,request_nonce:nonce}),
   });
   try{
    const response=await call(id);expect(response.status).toBe(200);
@@ -37,7 +38,7 @@ describe('attempt absence proof HTTP boundary',()=>{
    expect(envelope.signature).toBe(createHmac('sha256',token).update(JSON.stringify(envelope.receipt)).digest('hex'));
    expect(attemptAbsenceProbe).toHaveBeenCalledOnce();
    expect(attemptAbsenceProbe).toHaveBeenCalledWith({attemptId:id,machineId:'us-mac-m4',leaseOwner:'cleanup-reconciler',leaseGeneration:7});
-   const invalid=await call('not-a-uuid');expect(invalid.status).toBe(400);
+   const invalid=await call('22222222-2222-6222-8222-222222222222');expect(invalid.status).toBe(400);
    expect(attemptAbsenceProbe).toHaveBeenCalledOnce();
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  });
