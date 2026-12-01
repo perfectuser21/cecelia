@@ -3,7 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { reconcileAttemptCleanup } from '../orchestrator/attempt-cleanup-reconciliation.js';
 
-export function createAttemptCleanupReconciliationRouter({ pool, transport, authorizedAttemptIds }) {
+export function createAttemptCleanupReconciliationRouter({ pool, transport, authorizedAttemptIds, authorizedAbsenceAttemptIds }) {
   const router = Router();
   const limiter = rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false });
   router.post('/reconcile', limiter, internalAuthOrLoopback, async (req, res) => {
@@ -15,6 +15,7 @@ export function createAttemptCleanupReconciliationRouter({ pool, transport, auth
         machineId: req.body?.machine_id,
         apply: req.body?.apply === true,
         authorizedAttemptIds,
+        authorizedAbsenceAttemptIds,
       });
       return res.json({ success: true, ...result });
     } catch (error) {

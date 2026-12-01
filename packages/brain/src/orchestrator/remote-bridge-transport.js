@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { verifyMachineAttestation } from './machine-attestation.js';
 
 const JSON_HEADERS = Object.freeze({
@@ -675,6 +675,19 @@ export function createRemoteBridgeTransport({
           });
         },
       );
+    },
+    async proveAbsence({attempt,target,requestNonce}={}) {
+      const {machine,bridgeUrl}=resolveBridge(target);
+      requireNonempty(attempt?.id,'attempt_id');requireNonempty(attempt?.lease_owner,'lease_owner');requireNonempty(requestNonce,'request_nonce');
+      if(!Number.isInteger(attempt?.lease_generation)||attempt.lease_generation<0)throw new Error('remote_bridge_invalid_lease_generation');
+      return request('absence-proof',`${bridgeUrl}/harness/attempts/${encodeURIComponent(attempt.id)}/absence-proof`,{
+        method:'POST',headers:authHeaders(true),body:JSON.stringify({lease_owner:attempt.lease_owner,lease_generation:attempt.lease_generation,request_nonce:requestNonce})},
+      async(response,signal)=>{if(!response?.ok)throw new Error(`remote_bridge_absence_proof_http_${String(response?.status)}`);
+        const envelope=await parseJson(response,'absence-proof',signal),receipt=envelope?.receipt,signature=envelope?.signature;
+        const expected=createHmac('sha256',configuredSecret).update(JSON.stringify(receipt)).digest();
+        let actual;try{actual=Buffer.from(signature??'','hex');}catch{actual=Buffer.alloc(0);}
+        if(receipt?.attempt_id!==attempt.id||receipt?.actual_machine_id!==machine||actual.length!==expected.length||!timingSafeEqual(actual,expected))throw new Error('remote_bridge_absence_proof_invalid');
+        return Object.freeze({...receipt,attestation_status:'verified',attestation_sha256:createHash('sha256').update(signature).digest('hex')});});
     },
   });
 }
