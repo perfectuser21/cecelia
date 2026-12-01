@@ -27,16 +27,38 @@ test('所有启用工作流都能解析，新增文件也自动检查', () => {
   }
 });
 
-test('Poteto 独立试验只运行受信任 main，不改变现役合并校验触发', () => {
+test('Poteto 独立验收自动覆盖同仓非草稿 main PR，并只运行受信任 base 代码', () => {
   const shadow = yaml.load(readFileSync(new URL('../../../.github/workflows/poteto-independent-shadow.yml', import.meta.url), 'utf8'));
   const current = yaml.load(readFileSync(new URL('../../../.github/workflows/poteto-merge-gate.yml', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(shadow.on), ['workflow_dispatch']);
-  const job = shadow.jobs['independent-shadow'];
-  assert.equal(job.if, "github.ref == 'refs/heads/main'");
-  assert.deepEqual(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with, {
-    ref: '${{ github.sha }}', 'persist-credentials': false,
+  assert.deepEqual(Object.keys(shadow.on), ['pull_request_target', 'workflow_dispatch']);
+  assert.deepEqual(shadow.on.pull_request_target, {
+    branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
   });
+  const job = shadow.jobs['independent-shadow'];
+  const repository = 'perfectuser21/cecelia';
+  const condition = job.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
+  function runs({ action = 'opened', changes, draft = false, actor = 'human', head = repository,
+    base = 'main', name = 'pull_request_target' } = {}) {
+    const event = name === 'pull_request_target'
+      ? { action, changes, pull_request: { draft, base: { ref: base }, head: { repo: { full_name: head } } } }
+      : {};
+    return Boolean(runInNewContext(condition, { github: {
+      actor, event_name: name, repository, ref: `refs/heads/${base}`, event,
+    } }));
+  }
+  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review']) assert.equal(runs({ action }), true, action);
+  assert.equal(runs({ action: 'edited', changes: { base: { ref: { from: 'release' } } } }), true);
+  assert.equal(runs({ action: 'edited', changes: { title: { from: 'old' } } }), false);
+  assert.equal(runs({ draft: true }), false);
+  assert.equal(runs({ head: 'external/fork' }), false);
+  assert.equal(runs({ actor: 'dependabot[bot]' }), true, 'Dependabot 不得靠豁免冒充验收');
+  assert.equal(runs({ name: 'workflow_dispatch' }), true);
+  assert.deepEqual(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with, {
+    ref: '${{ github.event.pull_request.base.sha || github.sha }}', 'persist-credentials': false,
+  });
+  assert.equal(job.concurrency.group, 'poteto-independent-shadow-${{ github.event.pull_request.number || inputs.pr_number }}');
   assert.equal(job.steps.at(-1).env.POTETO_INDEPENDENT_SHADOW, '1');
+  assert.equal(job.steps.at(-1).env.POTETO_PR_NUMBER, '${{ github.event.pull_request.number || inputs.pr_number }}');
   assert.equal(JSON.stringify(current).includes('POTETO_INDEPENDENT_SHADOW'), false);
 });
 
@@ -214,7 +236,7 @@ test('通用 PR 检查与 Poteto 合并凭证分别使用对应的触发器和�
     }).map(({ file }) => file);
   }
   assert.deepEqual(triggeredBy('pull_request'), ['ci.yml']);
-  assert.deepEqual(triggeredBy('pull_request_target'), ['poteto-merge-gate.yml']);
+  assert.deepEqual(triggeredBy('pull_request_target'), ['poteto-independent-shadow.yml', 'poteto-merge-gate.yml']);
 
   const gate = workflows.find(({ file }) => file === 'poteto-merge-gate.yml').config;
   const trigger = gate.on.pull_request_target;

@@ -7,7 +7,7 @@ const base = 'd'.repeat(40), newBase = 'e'.repeat(40);
 const id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const githubToken = 'example-github-fixture', brainToken = 'example-brain-fixture';
 
-function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo,
+function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, draft = false,
   independent = false, nextBase = base, proofBase = base } = {}) {
   const requests = [], statuses = [];
   let reads = 0;
@@ -21,7 +21,7 @@ function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo,
       if (url.pathname.includes('/pulls/')) {
         assert.equal(url.pathname, `/repos/${repo}/pulls/${number}`);
         const firstRead = reads++ === 0;
-        return Response.json({ state:'open',number,base:{sha:firstRead?base:nextBase,ref:'main',repo:{full_name:repo}},
+        return Response.json({ state:'open',number,draft,base:{sha:firstRead?base:nextBase,ref:'main',repo:{full_name:repo}},
           head:{sha:firstRead?head:next,repo:{full_name:headRepo}} });
       }
       assert.equal(url.pathname, `/repos/${repo}/statuses/${head}`);
@@ -64,6 +64,13 @@ test('非同仓 PR 不访问 Brain、不写提交状态', async () => {
   assert.deepEqual(f.statuses,[]);
 });
 
+test('草稿 PR 不访问 Brain、不写提交状态', async () => {
+  const f = fixture({draft:true, independent:true});
+  await assert.rejects(f.run(),/POTETO_MERGE_PR_INVALID/);
+  assert.equal(f.requests.length,1);
+  assert.deepEqual(f.statuses,[]);
+});
+
 test('独立核验使用新状态名称，绑定当前真实 base/head', async () => {
   const f = fixture({independent:true});
   assert.deepEqual(await f.run(), {repo,pr:number,head,base,context:'poteto/independent-e2e-v1'});
@@ -81,11 +88,11 @@ test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async 
 test('影子检查启动一次、轮询同一持久运行、读回签名凭证后才通过', async () => {
   const f = fixture({ independent: true });
   const seen = [];
-  let signed = false;
+  let signed = false, candidateReads = 0;
   const fetchFn = async (raw, options) => {
     const url = new URL(raw);
     if (url.hostname === 'api.github.com') {
-      if (url.pathname.includes('/pulls/')) return Response.json({ number, state: 'open',
+      if (url.pathname.includes('/pulls/')) return Response.json({ number, state: 'open', draft: false,
         base: { ref: 'main', sha: base, repo: { full_name: repo } }, head: { sha: head, repo: { full_name: repo } } });
       f.statuses.push(JSON.parse(options.body).state);
       return new Response(null, { status: 201 });
@@ -98,10 +105,13 @@ test('影子检查启动一次、轮询同一持久运行、读回签名凭证�
       signed = true;
       return Response.json({ status: wasRunning ? 'running' : 'exited', exit_code: 0, run_id: id });
     }
+    candidateReads += 1;
+    if (!signed && candidateReads < 3) return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_MISSING' }, { status: 409 });
     return signed ? Response.json({ verdict: 'pass', repo, pr: number, head, task_id: id, playbook: 'feature',
-      source_revision: 'c'.repeat(40), independent: { base, head, qa_run_id: id, verdict: 'PASS' } }) : new Response(null, { status: 409 });
+      source_revision: 'c'.repeat(40), independent: { base, head, qa_run_id: id, verdict: 'PASS' } })
+      : Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
   };
   await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, wait: async () => {} });
-  assert.deepEqual(seen, ['independent', 'start', 'inspect', 'inspect', 'independent']);
+  assert.deepEqual(seen, ['independent', 'independent', 'independent', 'start', 'inspect', 'inspect', 'independent']);
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });

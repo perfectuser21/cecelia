@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
 
@@ -7,11 +8,15 @@ const request = criteria => ({
   repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40), qa_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f',
   stdin_sha256: sha256('{"fixed":true}'), stdin: '{"fixed":true}', criteria,
 });
+const mapped = criterion => [{ criterion }];
 
 function fixture() {
   const calls = [];
   const command = vi.fn(async (bin, args, options = {}) => {
     calls.push([bin, args, options]);
+    if (bin === '/usr/bin/git' && args[2] === 'remote') return { code: 0,
+      stdout: Buffer.from('https://github.com/perfectuser21/cecelia.git\n') };
+    if (bin === '/usr/bin/git' && args[2] === 'fetch') return { code: 0, stdout: Buffer.alloc(0) };
     if (args[0] === 'create') return { code: 0, stdout: Buffer.from('container-id\n') };
     if (args[0] === 'inspect') return { code: 0,
       stdout: Buffer.from('{"Status":"exited","ExitCode":0}\n') };
@@ -24,10 +29,10 @@ function fixture() {
   });
   const criterion = '蓝绿公钥经环境文件逐字节传入 green';
   const manifest = {
-    schema_version: 'poteto-qa-cases/v1', repo: 'perfectuser21/cecelia',
+    schema_version: 'poteto-qa-cases/v2', repo: 'perfectuser21/cecelia',
     repository: '/var/lib/cecelia/repository/cecelia.git',
     image: `sha256:${'c'.repeat(64)}`,
-    cases: [{ criterion, argv: ['bash', '/poteto-qa-case'],
+    cases: [{ id: 'bluegreen-public-key', criterion, argv: ['bash', '/poteto-qa-case'],
       fixture: '/usr/local/libexec/cecelia/poteto-qa-fixtures/bluegreen-public-key.test.sh',
       fixture_sha256: sha256('fixture') }],
   };
@@ -35,11 +40,17 @@ function fixture() {
 }
 
 describe('Poteto 受保护隔离证据探针', () => {
+  it('生产清单显式使用 Worker 独立源缓存，不复用旧源码镜像', () => {
+    const production = JSON.parse(fs.readFileSync(
+      new URL('./fixtures/poteto-qa-cases.json', import.meta.url), 'utf8'));
+    expect(production.repository).toBe('/usr/local/var/cecelia/poteto-qa-source/cecelia');
+    expect(production.repository).not.toBe('/var/lib/cecelia/repository/cecelia');
+  });
   it('从固定用例运行同一 revision，返回真实退出、观察、摘要和请求绑定', async () => {
     const { calls, command, streamArchive, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
       readFile: () => Buffer.from('fixture') });
-    const result = await probe(request([criterion]));
+    const result = await probe(request([{ criterion }]));
 
     expect(result).toMatchObject({
       repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40),
@@ -58,6 +69,15 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(calls.some(([, args]) => args?.[0] === 'cp')).toBe(false);
     expect(command).toHaveBeenCalledWith('/opt/homebrew/bin/docker',
       ['inspect', '--format={{json .State}}', expect.stringMatching(/^poteto-qa-/)]);
+    expect(command).toHaveBeenCalledWith('/usr/bin/git',
+      ['-C', manifest.repository, 'remote', 'get-url', 'origin'], expect.objectContaining({
+        env: expect.objectContaining({ GIT_TERMINAL_PROMPT: '0' }),
+      }));
+    expect(command).toHaveBeenCalledWith('/usr/bin/git',
+      ['-C', manifest.repository, 'fetch', '--no-tags', '--force',
+        'https://github.com/perfectuser21/cecelia.git', request([]).revision], expect.objectContaining({
+        env: expect.not.objectContaining({ GH_TOKEN: expect.anything(), GITHUB_TOKEN: expect.anything() }),
+      }));
     expect(streamArchive).toHaveBeenCalledWith(expect.objectContaining({
       sourceBin: '/usr/bin/git',
       sourceArgs: ['-C', manifest.repository, 'archive', '--format=tar', request([]).revision],
@@ -73,16 +93,18 @@ describe('Poteto 受保护隔离证据探针', () => {
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
       readFile: () => Buffer.from('fixture') });
 
-    await expect(probe(request([criterion]))).resolves.toMatchObject({
+    await expect(probe(request(mapped(criterion)))).resolves.toMatchObject({
       observations: [{ passed: true }],
     });
-    expect(command.mock.calls.some(([bin]) => bin === '/usr/bin/git')).toBe(false);
+    expect(command.mock.calls.some(([bin, args]) => bin === '/usr/bin/git' && args.includes('archive'))).toBe(false);
     expect(calls.some(([, args]) => args?.[0] === 'cp')).toBe(false);
   });
 
   it.each(['created', 'running', 'dead'])('容器状态为 %s 时不采信退出码', async status => {
     const { command, streamArchive, criterion, manifest } = fixture();
     command.mockImplementation(async (_bin, args) => {
+      if (args[2] === 'remote') return { code: 0, stdout: Buffer.from('https://github.com/perfectuser21/cecelia.git\n') };
+      if (args[2] === 'fetch') return { code: 0, stdout: Buffer.alloc(0) };
       if (args[0] === 'create' || args[0] === 'rm') return { code: 0, stdout: Buffer.alloc(0) };
       if (args[0] === 'inspect') return { code: 0,
         stdout: Buffer.from(JSON.stringify({ Status: status, ExitCode: 0 })) };
@@ -90,7 +112,16 @@ describe('Poteto 受保护隔离证据探针', () => {
     });
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
       readFile: () => Buffer.from('fixture') });
-    await expect(probe(request([criterion]))).rejects.toThrow('poteto_qa_probe_exit_unconfirmed');
+    await expect(probe(request(mapped(criterion)))).rejects.toThrow('poteto_qa_probe_exit_unconfirmed');
+  });
+
+  it('来源不是已验证的同仓 GitHub origin 时，在归档或容器启动前失败', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    command.mockImplementationOnce(async () => ({ code: 0, stdout: Buffer.from('git@github.com:attacker/fork.git\n') }));
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
+    await expect(probe(request(mapped(criterion)))).rejects.toThrow('poteto_qa_probe_repository_origin_untrusted');
+    expect(streamArchive).not.toHaveBeenCalled();
+    expect(command.mock.calls.some(([, args]) => args?.[0] === 'create')).toBe(false);
   });
 
   it.each([
@@ -100,14 +131,36 @@ describe('Poteto 受保护隔离证据探针', () => {
     const { command, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('fixture') });
     await expect(probe(request(criteria))).rejects.toThrow('poteto_qa_probe_criteria_untrusted');
-    expect(command).not.toHaveBeenCalled();
+    expect(command.mock.calls.some(([, args]) => args?.[0] === 'create')).toBe(false);
+  });
+
+  it('只按受保护 repo + criterion + case 映射选择用例，合法但无关的 case 不能借用', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
+    await expect(probe(request([{ criterion }]))).resolves.toMatchObject({
+      observations: [{ criterion, passed: true }],
+    });
+    await expect(probe(request([{ criterion: '常规任务缺失的验收项' }])))
+      .rejects.toThrow('poteto_qa_probe_coverage_missing:常规任务缺失的验收项');
+    await expect(probe(request([{ criterion, case_id: 'bluegreen-public-key' }])))
+      .rejects.toThrow('poteto_qa_probe_criteria_untrusted');
+  });
+
+  it('持续读取已验签的 v1 清单，其中记录只有 criterion 而没有 id', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    manifest.schema_version = 'poteto-qa-cases/v1';
+    delete manifest.cases[0].id;
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
+    await expect(probe(request([{ criterion }]))).resolves.toMatchObject({
+      observations: [{ criterion, passed: true }],
+    });
   });
 
   it('fixture 被替换时在创建容器前拒绝', async () => {
     const { command, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('changed') });
-    await expect(probe(request([criterion]))).rejects.toThrow('poteto_qa_probe_fixture_changed');
-    expect(command).not.toHaveBeenCalled();
+    await expect(probe(request(mapped(criterion)))).rejects.toThrow('poteto_qa_probe_fixture_changed');
+    expect(command.mock.calls.some(([, args]) => args?.[0] === 'create')).toBe(false);
   });
 
   it.each([
@@ -117,7 +170,7 @@ describe('Poteto 受保护隔离证据探针', () => {
   ])('%s 时拒绝', async (_label, change) => {
     const { command, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, readFile: () => Buffer.from('fixture') });
-    await expect(probe(change(request([criterion])))).rejects.toThrow(/poteto_qa_probe_/);
+    await expect(probe(change(request(mapped(criterion))))).rejects.toThrow(/poteto_qa_probe_/);
     expect(command).not.toHaveBeenCalled();
   });
 });

@@ -17,18 +17,23 @@ function protectedFile(file, limit = 65536) {
   } finally { fs.closeSync(fd); }
 }
 
-function isolatedProbe(profile) {
-  const launcher = launcherPolicy.loadCodingLauncher(profile);
+export function createIsolatedProbe(profile, policy = launcherPolicy) {
+  const launcher = policy.loadCodingLauncher(profile);
   if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
   return async request => {
-    launcherPolicy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
+    policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
     return new Promise((resolve, reject) => {
       const child = execFile(launcher.launcher, [], {
         env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
         timeout: 90000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
-      }, (error, stdout) => {
+      }, (error, stdout, stderr) => {
+        if (error) {
+          const reason = String(stderr ?? '').trim();
+          reject(new Error(/^poteto_qa_probe_[a-z_]+$/.test(reason)
+            ? reason : 'poteto_qa_probe_failed'));
+          return;
+        }
         try {
-          if (error) throw new Error('poteto_qa_probe_failed');
           const report = JSON.parse(stdout);
           report.observations = report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') }));
           resolve(report);
@@ -51,7 +56,7 @@ export async function launchPotetoQa(pin, profileFile) {
   const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
   await runManagedPotetoQa({ pin, stdin, afterMerge }, { ledger, signingKey,
     codex: { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
-      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: isolatedProbe(profile.probe_profile) } });
+      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: createIsolatedProbe(profile.probe_profile) } });
   return { status: 'recorded', ...pin };
 }
 
@@ -61,8 +66,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (input.length > 4096) throw new Error('poteto_qa_pin_oversized');
     const result = await launchPotetoQa(JSON.parse(input), process.argv[2]);
     process.stdout.write(JSON.stringify(result));
-  } catch {
-    process.stderr.write('poteto_qa_not_verified\n');
+  } catch (error) {
+    const reason = String(error?.message ?? '');
+    process.stderr.write(`${/^poteto_qa_(?:probe_[a-z_]+|coverage_missing|pending_not_approved)$/.test(reason)
+      ? reason : 'poteto_qa_not_verified'}\n`);
     process.exitCode = 1;
   }
 }
