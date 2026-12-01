@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const SHA = /^[a-f0-9]{40}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const WORKER_GID = 450;
+const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,task_id';
+const READ_FIELDS = 'candidate_revision,criterion,repo,task_id';
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const fail = reason => { throw new Error(`poteto_qa_case_${reason}`); };
+const exactFields = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).sort().join(',') === fields;
+
+function validateKey(value) {
+  if (!exactFields(value, READ_FIELDS) || value.repo !== 'perfectuser21/cecelia'
+    || !UUID.test(value.task_id ?? '') || !SHA.test(value.candidate_revision ?? '')
+    || typeof value.criterion !== 'string' || value.criterion.length === 0
+    || value.criterion.trim() !== value.criterion) fail('request_invalid');
+  return value;
+}
+
+function validateRegistration(value) {
+  if (!exactFields(value, REGISTER_FIELDS)) fail('request_invalid');
+  validateKey({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
+    candidate_revision: value.candidate_revision });
+  if (!CASE_ID.test(value.case_id ?? '') || !Array.isArray(value.argv) || value.argv.length === 0
+    || value.argv.some(item => typeof item !== 'string' || item.length === 0 || item.includes('\0'))
+    || typeof value.fixture !== 'string' || !path.isAbsolute(value.fixture)) fail('request_invalid');
+  return value;
+}
+
+function keyFor(value) {
+  return hash(JSON.stringify([value.repo, value.task_id, value.criterion, value.candidate_revision]));
+}
+
+function casePin(item) {
+  return hash(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
+}
+
+function fsyncFile(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function fsyncDirectory(directory) {
+  const fd = fs.openSync(directory, fs.constants.O_RDONLY);
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function assertProtected(directory, ownerUid) {
+  const direct = fs.lstatSync(directory);
+  if (direct.isSymbolicLink()) fail('root_unprotected');
+  const resolved = fs.realpathSync(directory);
+  const stat = fs.lstatSync(resolved);
+  if (!stat.isDirectory() || stat.uid !== ownerUid || stat.mode & 0o027) fail('root_unprotected');
+  return resolved;
+}
+
+function makeWorkerReadable(target, ownerUid, readerGid, mode) {
+  fs.chownSync(target, ownerUid, readerGid);
+  fs.chmodSync(target, mode);
+}
+
+function assertProtectedParents(directory, ownerUid) {
+  let current = fs.realpathSync(directory);
+  for (;;) {
+    const stat = fs.statSync(current);
+    if (!stat.isDirectory() || ![0, ownerUid].includes(stat.uid) || stat.mode & 0o022) fail('root_unprotected');
+    const parent = path.dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function readFixture(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size < 1 || stat.size > 65536) fail('fixture_invalid');
+    return fs.readFileSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+function parseEntry(bytes) {
+  if (bytes.length > 65536) fail('entry_invalid');
+  try { return JSON.parse(bytes); } catch { fail('entry_invalid'); }
+}
+
+export function activatePotetoQaRelease({ release, profile, getuid = process.getuid, ownerUid = 0,
+  readerGid = WORKER_GID }) {
+  if (getuid() !== ownerUid) fail('unauthorized');
+  if (!path.isAbsolute(release) || !path.isAbsolute(profile)) fail('request_invalid');
+  const resolved = assertProtected(release, ownerUid);
+  const files = ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json'];
+  const digests = new Map();
+  for (const name of files) {
+    const file = path.join(resolved, name);
+    let stat;
+    try { stat = fs.lstatSync(file); } catch { fail('release_invalid'); }
+    if (!stat.isFile() || stat.uid !== ownerUid || stat.mode & 0o022
+      || (name === 'run-poteto-qa' && !(stat.mode & 0o100))) fail('release_invalid');
+    digests.set(name, hash(fs.readFileSync(file)));
+  }
+  const parent = assertProtected(path.dirname(profile), ownerUid);
+  makeWorkerReadable(resolved, ownerUid, readerGid, 0o750);
+  for (const name of files) makeWorkerReadable(path.join(resolved, name), ownerUid, readerGid,
+    name === 'run-poteto-qa' ? 0o750 : 0o640);
+  makeWorkerReadable(parent, ownerUid, readerGid, 0o750);
+  const active = { release: resolved, launcher: path.join(resolved, 'run-poteto-qa'),
+    sha256: digests.get('run-poteto-qa'), artifacts: Object.fromEntries(digests) };
+  const temporary = path.join(parent, `.poteto-qa-active-${randomUUID()}`);
+  fs.writeFileSync(temporary, `${JSON.stringify(active)}\n`, { mode: 0o600, flag: 'wx' });
+  makeWorkerReadable(temporary, ownerUid, readerGid, 0o640);
+  fsyncFile(temporary);
+  fs.renameSync(temporary, profile);
+  fsyncDirectory(parent);
+  return active;
+}
+
+export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
+  readerGid = WORKER_GID,
+  onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
+  wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
+  protectParents = true }) {
+  if (!path.isAbsolute(root) || !Number.isInteger(readRetries) || readRetries < 1) fail('configuration_invalid');
+
+  function authorize() {
+    if (getuid() !== ownerUid) fail('unauthorized');
+  }
+
+  function ensureRoot() {
+    authorize();
+    if (protectParents) assertProtectedParents(path.dirname(root), ownerUid);
+    fs.mkdirSync(root, { recursive: true, mode: 0o750 });
+    makeWorkerReadable(root, ownerUid, readerGid, 0o750);
+    if (protectParents) assertProtectedParents(root, ownerUid);
+    return assertProtected(root, ownerUid);
+  }
+
+  function read(keyInput) {
+    const key = validateKey(keyInput);
+    const resolvedRoot = assertProtected(root, ownerUid);
+    if (protectParents) assertProtectedParents(resolvedRoot, ownerUid);
+    const name = keyFor(key);
+    const directory = path.join(resolvedRoot, name);
+    if (!fs.existsSync(directory)) fail('unknown');
+    assertProtected(directory, ownerUid);
+    for (let attempt = 0; attempt < readRetries; attempt += 1) {
+      let before;
+      try { before = fs.readFileSync(path.join(directory, 'current'), 'utf8'); } catch { continue; }
+      const generation = before.trim();
+      if (!UUID.test(generation)) continue;
+      onReadGeneration({ attempt, generation });
+      let entry;
+      try { entry = parseEntry(fs.readFileSync(path.join(directory, generation, 'entry.json'), 'utf8')); } catch { continue; }
+      let after;
+      try { after = fs.readFileSync(path.join(directory, 'current'), 'utf8'); } catch { continue; }
+      if (before !== after) continue;
+      const expectedKey = { repo: entry.registration?.repo, task_id: entry.registration?.task_id,
+        criterion: entry.registration?.criterion, candidate_revision: entry.registration?.candidate_revision };
+      if (expectedKey.repo !== key.repo || expectedKey.task_id !== key.task_id
+        || expectedKey.criterion !== key.criterion
+        || expectedKey.candidate_revision !== key.candidate_revision || entry.key !== name
+        || entry.generation !== generation || entry.registration?.case_id !== entry.case?.id
+        || entry.registration?.case_pin?.kind !== 'sha256'
+        || entry.registration.case_pin.value !== casePin(entry.case)) fail('entry_invalid');
+      const fixture = readFixture(path.join(directory, generation, 'fixture'));
+      if (hash(fixture) !== entry.case.fixture_sha256) fail('fixture_changed');
+      return entry;
+    }
+    fail('read_retry_exhausted');
+  }
+
+  function makeExistingGenerationReadable(directory) {
+    const current = path.join(directory, 'current');
+    const generation = fs.readFileSync(current, 'utf8').trim();
+    if (!UUID.test(generation)) fail('entry_invalid');
+    const published = assertProtected(path.join(directory, generation), ownerUid);
+    for (const name of ['fixture', 'entry.json']) {
+      const file = path.join(published, name);
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.uid !== ownerUid || stat.mode & 0o022) fail('entry_invalid');
+      makeWorkerReadable(file, ownerUid, readerGid, 0o640);
+    }
+    makeWorkerReadable(published, ownerUid, readerGid, 0o750);
+    makeWorkerReadable(current, ownerUid, readerGid, 0o640);
+    fsyncDirectory(directory);
+  }
+
+  function register(input) {
+    authorize();
+    const value = validateRegistration(input);
+    const fixture = readFixture(value.fixture);
+    const resolvedRoot = ensureRoot();
+    const key = keyFor(value);
+    const directory = path.join(resolvedRoot, key);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o750 });
+    makeWorkerReadable(directory, ownerUid, readerGid, 0o750);
+    assertProtected(directory, ownerUid);
+    const lock = path.join(directory, '.write-lock');
+    let locked = false;
+    for (let attempt = 0; attempt < writeRetries; attempt += 1) {
+      try { fs.mkdirSync(lock, { mode: 0o700 }); locked = true; break; } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        wait(5);
+      }
+    }
+    if (!locked) fail('write_retry_exhausted');
+    try {
+    const generation = randomUUID();
+    const caseItem = { id: value.case_id, criterion: value.criterion, argv: value.argv,
+      fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture) };
+    const entry = { schema_version: 'poteto-qa-registration/v1', key, generation,
+      case: caseItem, registration: { repo: value.repo, task_id: value.task_id,
+        criterion: value.criterion, candidate_revision: value.candidate_revision,
+        case_id: value.case_id, case_pin: { kind: 'sha256', value: casePin(caseItem) } } };
+    if (fs.existsSync(path.join(directory, 'current'))) {
+      makeExistingGenerationReadable(directory);
+      const existing = read({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
+        candidate_revision: value.candidate_revision });
+      const comparable = current => ({ case: { ...current.case, fixture: null }, registration: current.registration });
+      if (JSON.stringify(comparable(existing)) === JSON.stringify(comparable(entry))) return existing;
+      fail('conflict');
+    }
+    const temporary = path.join(directory, `.new-${generation}`);
+    const published = path.join(directory, generation);
+    fs.mkdirSync(temporary, { mode: 0o700 });
+    const fixtureFile = path.join(temporary, 'fixture');
+    fs.writeFileSync(fixtureFile, fixture, { mode: 0o600, flag: 'wx' });
+    const publishedEntry = { ...entry, case: { ...entry.case, fixture: path.join(published, 'fixture') } };
+    fs.writeFileSync(path.join(temporary, 'entry.json'), `${JSON.stringify(publishedEntry)}\n`, { mode: 0o600, flag: 'wx' });
+    makeWorkerReadable(temporary, ownerUid, readerGid, 0o750);
+    makeWorkerReadable(fixtureFile, ownerUid, readerGid, 0o640);
+    makeWorkerReadable(path.join(temporary, 'entry.json'), ownerUid, readerGid, 0o640);
+    fsyncFile(fixtureFile);
+    fsyncFile(path.join(temporary, 'entry.json'));
+    fsyncDirectory(temporary);
+    fs.renameSync(temporary, published);
+    const pointer = path.join(directory, `.current-${generation}`);
+    fs.writeFileSync(pointer, `${generation}\n`, { mode: 0o600, flag: 'wx' });
+    makeWorkerReadable(pointer, ownerUid, readerGid, 0o640);
+    fsyncFile(pointer);
+    fs.renameSync(pointer, path.join(directory, 'current'));
+    fsyncDirectory(directory);
+    return read({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
+      candidate_revision: value.candidate_revision });
+    } finally {
+      fs.rmdirSync(lock);
+    }
+  }
+
+  return { root, read, register };
+}
+
+function cliInput(file) {
+  const bytes = fs.readFileSync(file, 'utf8');
+  if (Buffer.byteLength(bytes) > 65536) fail('request_invalid');
+  try { return JSON.parse(bytes); } catch { fail('request_invalid'); }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    if (process.argv.length !== 5 || !['activate', 'register', 'read'].includes(process.argv[2])) fail('request_invalid');
+    const input = cliInput(process.argv[4]);
+    const result = process.argv[2] === 'activate'
+      ? (exactFields(input, 'release') && typeof input.release === 'string'
+        ? activatePotetoQaRelease({ release: input.release, profile: process.argv[3] })
+        : fail('request_invalid'))
+      : createPotetoQaCaseRegistry({ root: process.argv[3] })[process.argv[2]](input);
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } catch (error) {
+    const reason = String(error?.message ?? '');
+    process.stderr.write(`${/^poteto_qa_case_[a-z_]+$/.test(reason) ? reason : 'poteto_qa_case_unconfirmed'}\n`);
+    process.exitCode = 1;
+  }
+}

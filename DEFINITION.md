@@ -1,8 +1,10 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.371
+**Brain 版本**: 1.445.374
 
-Poteto 独立验收由同仓非草稿 main PR 事件自动触发，只检出 base SHA；候选回执晚到时有界重试。常规编码验收由阶段证据显式绑定受保护 manifest 的 `case_id`，缺覆盖报告具体 criterion，候选不能提供命令或以空回执通过。
+Poteto 独立验收由同仓非草稿 main PR 事件自动触发，只检出 base SHA；候选回执晚到时有界重试。常规编码验收由受保护 manifest v3 按 repo、Task、冻结 criterion 与候选 HEAD 登记固定 `case_id` 和 canonical SHA-256 case pin；issuer 从 Brain/GitHub 可信身份读回，候选不能授权命令、跨任务借用或以空回执通过。v1/v2 清单保持历史只读兼容，缺覆盖报告具体 criterion。
+
+独立验收方通过 root 专用 `poteto-qa-cases.mjs` 登记和读回用例。命令从实际 fixture 字节计算 SHA-256，并用独立 generation 目录和原子指针发布；登记树、release 与 active profile 由 root 独占写入，并向固定 Worker 组提供只读权限。probe 读取该目录加载新 Task，旧 v1/v2 manifest 不改写。相同命令只在 launcher、probe、manifest 和管理命令来自同一受保护 release 时原子切换 active profile。
 
 受保护探针使用 Worker 独立可写的同仓源码缓存按固定 SHA 无凭据同步，不复用旧生产源码镜像；独立 launcher 保留允许列表内具体且可操作的探针失败原因。
 
@@ -10,7 +12,7 @@ Poteto 生产 E2E 的受控 Mac 基线入口精确允许现役 US/Xian M4，继�
 
 开发候选的 Poteto 阶段凭证按候选 HEAD 和冻结 DoD 核对，记录已覆盖项及待验收项。合并门可使用有证据的阶段凭证。结单要求覆盖全部 DoD 的完整凭证，并核对当前候选和合并记录。
 
-Poteto 独立验收的受保护探针只从固定 manifest 选择验收用例。它把指定 Git 提交导入无网络、只读且无宿主挂载的固定镜像，返回与任务输入及提交绑定的真实退出和观察摘要。
+Poteto 独立验收的受保护探针只从固定 manifest 选择验收用例。v3 选择键包含 repo、Task、冻结 criterion 与候选 HEAD，并复核 case 定义的 canonical SHA-256。它把指定 Git 提交导入无网络、只读且无宿主挂载的固定镜像，返回与任务输入、提交和 case pin 绑定的真实退出及观察摘要。
 
 
 
