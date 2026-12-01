@@ -1,0 +1,13 @@
+{
+  "red": "2 failed, 15 passed: us-mac-m4 was rejected before transaction and valid fixed-image tools were rejected as a host-version mismatch",
+  "green": "3 files passed, 19 tests passed",
+  "postgres_integration": "1 file passed, 9 tests passed",
+  "devgate": "facts, version sync, and DoD mapping passed at Brain 1.445.364",
+  "real_worker_readback": "us-mac-m4; macOS 27.0.1; runner digest sha256:aeaf290525a623a2182fdce5376ca914e9de2d0b1bab0ba18d7d07b9ea379033; drain inactive",
+  "pending": [
+    "Candidate fixed-image canary rerun on the real Mac is not claimed because this session cannot access the Docker socket.",
+    "Required CI and PR merge are pending."
+  ],
+  "production_publish": "POST /api/brain/internal/execution-directory/nodes/us-mac-m4/baseline-version",
+  "rollback": "POST /api/brain/internal/execution-directory/nodes/us-mac-m4/baseline-version/compensate with restore_version_id creates a forward compensation revision and preserves grant lineage"
+}
