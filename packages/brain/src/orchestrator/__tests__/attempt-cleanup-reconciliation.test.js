@@ -52,6 +52,50 @@ function fixture(overrides = {}) {
   return { pool, transport, storeFactory, reconcileBlocked };
 }
 
+const ABSENCE_CHECKS = [
+  'attempt_state',
+  'runner_container',
+  'runtime_directory',
+  'workspace',
+  'workspace_admin',
+  'workspace_ownership',
+  'quarantine',
+  'credential_consumption',
+  'postgres_container',
+  'postgres_network',
+].map((kind) => ({ kind, status: 'missing', targets: [`fixture:${kind}`] }));
+
+function identityGapFixture(overrides = {}) {
+  const proveAbsence = vi.fn(async () => ({
+    contract_version: 'attempt-cleanup-absence-proof/v1',
+    status: 'absent',
+    attempt_id: ATTEMPT_ID,
+    actual_machine_id: 'us-mac-m4',
+    lease_owner: 'attempt-dispatcher',
+    lease_generation: 7,
+    observed_at: '2026-12-01T01:02:00.000Z',
+    request_nonce: '44444444-4444-4444-8444-444444444444',
+    checks: ABSENCE_CHECKS,
+    discovered_targets: [],
+    attestation_status: 'verified',
+    attestation_sha256: 'b'.repeat(64),
+    ...overrides.proof,
+  }));
+  return fixture({
+    row: {
+      execution_transport: null,
+      remote_job_id: null,
+      actual_machine_id: null,
+      requested_machine_id: null,
+      machine_id: null,
+      attempt_transport: null,
+      attempt_remote_job_id: null,
+      ...overrides.row,
+    },
+    transport: { proveAbsence, ...overrides.transport },
+  });
+}
+
 describe('historical attempt cleanup reconciliation', () => {
   const authorizedAttemptIds = new Set([ATTEMPT_ID]);
 
@@ -131,5 +175,110 @@ describe('historical attempt cleanup reconciliation', () => {
       ...f, attemptIds: [ATTEMPT_ID], machineId: 'us-mac-m4',
     })).rejects.toThrow('deployed reconciliation allowlist');
     expect(f.pool.query).not.toHaveBeenCalled();
+  });
+
+  it('reconciles the allowlisted identity gap only from a fresh Worker-signed exhaustive absence proof', async () => {
+    const f = identityGapFixture();
+    const result = await reconcileAttemptCleanup({
+      ...f,
+      attemptIds: [ATTEMPT_ID],
+      machineId: 'us-mac-m4',
+      apply: true,
+      authorizedAttemptIds,
+      authorizedAbsenceAttemptIds: new Set([ATTEMPT_ID]),
+      now: () => Date.parse('2026-12-01T01:02:20.000Z'),
+      nonce: () => '44444444-4444-4444-8444-444444444444',
+    });
+
+    expect(result).toMatchObject({
+      mode: 'apply',
+      results: [{ attempt_id: ATTEMPT_ID, outcome: 'confirmed' }],
+    });
+    expect(f.transport.inspect).not.toHaveBeenCalled();
+    expect(f.transport.terminal).not.toHaveBeenCalled();
+    expect(f.transport.proveAbsence).toHaveBeenCalledWith({
+      attempt: {
+        id: ATTEMPT_ID,
+        lease_owner: 'attempt-dispatcher',
+        lease_generation: 7,
+      },
+      target: { machine: 'us-mac-m4' },
+      requestNonce: '44444444-4444-4444-8444-444444444444',
+    });
+    expect(f.reconcileBlocked).toHaveBeenCalledWith(ATTEMPT_ID, expect.objectContaining({
+      snapshot: expect.objectContaining({
+        executionTransport: null,
+        remoteJobId: null,
+        actualMachineId: null,
+        requestedMachineId: null,
+        machineId: null,
+        attemptTransport: null,
+        attemptRemoteJobId: null,
+      }),
+      receipt: expect.objectContaining({
+        contract_version: 'attempt-cleanup-absence-proof/v1',
+        execution_transport: null,
+        remote_job_id: null,
+        prior_error_code: 'cleanup_cancel_unsupported',
+        observed_status: 'absent',
+        observation: expect.objectContaining({
+          checks: ABSENCE_CHECKS,
+          discovered_targets: [],
+        }),
+      }),
+    }));
+  });
+
+  it.each([
+    ['stale proof', { observed_at: '2026-12-01T01:00:00.000Z' }],
+    ['wrong nonce', { request_nonce: '55555555-5555-4555-8555-555555555555' }],
+    ['wrong lease', { lease_generation: 8 }],
+    ['unverified proof', { attestation_status: 'unverified' }],
+    ['resource present', { checks: ABSENCE_CHECKS.map((item, index) => index === 0 ? { ...item, status: 'present' } : item) }],
+    ['incomplete checks', { checks: ABSENCE_CHECKS.slice(1) }],
+    ['discovered target', { discovered_targets: ['docker:unexpected-owned-target'] }],
+  ])('rejects identity-gap reconciliation with %s', async (_name, proof) => {
+    const f = identityGapFixture({ proof });
+    await expect(reconcileAttemptCleanup({
+      ...f,
+      attemptIds: [ATTEMPT_ID],
+      machineId: 'us-mac-m4',
+      apply: true,
+      authorizedAttemptIds,
+      authorizedAbsenceAttemptIds: new Set([ATTEMPT_ID]),
+      now: () => Date.parse('2026-12-01T01:02:20.000Z'),
+      nonce: () => '44444444-4444-4444-8444-444444444444',
+    })).rejects.toThrow(/cleanup_reconciliation/);
+    expect(f.storeFactory).not.toHaveBeenCalled();
+  });
+
+  it('does not turn a failed Worker absence check into a cleanup confirmation', async () => {
+    const f = identityGapFixture({
+      transport: { proveAbsence: vi.fn(async () => { throw new Error('worker_check_failed'); }) },
+    });
+    await expect(reconcileAttemptCleanup({
+      ...f,
+      attemptIds: [ATTEMPT_ID],
+      machineId: 'us-mac-m4',
+      apply: true,
+      authorizedAttemptIds,
+      authorizedAbsenceAttemptIds: new Set([ATTEMPT_ID]),
+    })).rejects.toThrow('worker_check_failed');
+    expect(f.storeFactory).not.toHaveBeenCalled();
+  });
+
+  it('rejects an identity or lease race at the blocked-row CAS boundary', async () => {
+    const f = identityGapFixture();
+    f.reconcileBlocked.mockRejectedValueOnce(new Error('blocked_cleanup_snapshot_cas_miss'));
+    await expect(reconcileAttemptCleanup({
+      ...f,
+      attemptIds: [ATTEMPT_ID],
+      machineId: 'us-mac-m4',
+      apply: true,
+      authorizedAttemptIds,
+      authorizedAbsenceAttemptIds: new Set([ATTEMPT_ID]),
+      now: () => Date.parse('2026-12-01T01:02:20.000Z'),
+      nonce: () => '44444444-4444-4444-8444-444444444444',
+    })).rejects.toThrow('blocked_cleanup_snapshot_cas_miss');
   });
 });
