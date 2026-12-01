@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from '../task-mutation-rate-limit.js';
-import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt, withLegacySelectionFields } from './helpers/coding-pathway-receipt.js';
 
 const repo = 'perfectuser21/cecelia', number = 41, head = 'a'.repeat(40);
 const url = `https://github.com/${repo}/pull/${number}`, id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
@@ -80,6 +80,50 @@ describe('合并前原单校验入口', () => {
       verdict: 'pass', task_id: id, repo, pr: number, head, playbook: 'bug-fix', source_revision: poteto,
       stage: 'candidate', pending_criteria: ['合并后镜像验收', '合并后站点验收'],
     });
+  });
+
+  it('历史冻结字段在认证入口只读核验同仓原候选，错仓和冲突字段拒绝', async () => {
+    const row = stagedCandidate();
+    row.claimed_by = row.result.ship_candidate.actor;
+    withLegacySelectionFields(row.result);
+    const frozen = structuredClone(row);
+    pool.query.mockResolvedValue({ rows: [row] });
+    const verify = identity => request(app).get(path).query(identity).set('Authorization', `Bearer ${token}`);
+    const response = await verify(match).expect(200);
+    expect(response.body).toMatchObject({
+      stage: 'candidate', playbook: 'bug-fix', source_revision: poteto,
+      pending_criteria: ['合并后镜像验收', '合并后站点验收'],
+    });
+    expect(row).toEqual(frozen);
+    await verify({ ...match, repo: 'perfectuser21/zenithjoy-workspace' }).expect(409);
+    row.result.coding_pathway_selection.playbook = 'feature';
+    await verify(match).expect(409);
+  });
+
+  it('认证候选入口核验冻结 original_executor 和当前认领者', async () => {
+    const row = stagedCandidate();
+    const selection = row.result.coding_pathway_selection;
+    row.claimed_by = selection.actor;
+    Object.assign(selection, {
+      original_executor: selection.actor, playbook: 'feature', play: 'feature',
+      upstream_sha: 'e'.repeat(40), playbook_sha256: 'f'.repeat(64),
+    });
+    delete selection.actor;
+    row.result.coding_pathway_stage_verification.playbook = 'feature';
+    const frozen = structuredClone(row);
+    pool.query.mockResolvedValue({ rows: [row] });
+    const verify = () => request(app).get(path).query(match).set('Authorization', `Bearer ${token}`);
+    const response = await verify().expect(200);
+    expect(response.body).toMatchObject({
+      stage: 'candidate', playbook: 'feature', source_revision: poteto,
+      pending_criteria: ['合并后镜像验收', '合并后站点验收'],
+    });
+    expect(row).toEqual(frozen);
+    row.claimed_by = null;
+    await verify().expect(409);
+    row.claimed_by = selection.original_executor;
+    selection.actor = selection.original_executor;
+    await verify().expect(409);
   });
 
   it('同候选保存完整凭证后，合并校验使用已更新的验收结果', async () => {
@@ -163,7 +207,7 @@ describe('独立合并验收入口', () => {
     const selection = row.result.coding_pathway_selection;
     const receipt = change({
       schema_version: 'poteto-independent-e2e/v1', task_id: id, repo, pr: number, base, head,
-      development_run_id: options.headed ? null : developmentRun, development_actor: selection.actor,
+      development_run_id: options.headed ? null : developmentRun, development_actor: row.result.ship_candidate.actor,
       qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
       source_revision: selection.source_revision, verdict: 'PASS',
       codex: {
@@ -201,6 +245,23 @@ describe('独立合并验收入口', () => {
     const response = await check();
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ verdict: 'pass', independent: { qa_run_id: qaRun, verdict: 'PASS', base, head } });
+  });
+
+  it('独立签名沿用历史执行者认领与固定 pstack 版本', async () => {
+    const row = accepted();
+    const selection = row.result.coding_pathway_selection;
+    row.claimed_by = selection.actor;
+    Object.assign(selection, {
+      original_executor: selection.actor, playbook: 'feature', play: 'feature',
+      upstream_sha: 'e'.repeat(40), playbook_sha256: 'f'.repeat(64),
+    });
+    delete selection.actor;
+    row.result.coding_pathway_verification.playbook = 'feature';
+    const options = { row, headed: true };
+    expect((await check(undefined, options)).status).toBe(200);
+    expect((await check(receipt => ({ ...receipt, source_revision: selection.upstream_sha }), options)).status).toBe(409);
+    row.claimed_by = null;
+    expect((await check(undefined, options)).status).toBe(409);
   });
 
   it('接受附带说明的通过判决', async () => {

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
-import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingStageReceipt, withLegacySelectionFields } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
@@ -56,6 +56,41 @@ function fixture(headless = false) {
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it('根据历史冻结字段签发并验签，同套冲突不得签发也不得复用凭证', async () => {
+    const { task, host, pin, criteria, issue } = fixture();
+    task.claimed_by = task.result.ship_candidate.actor;
+    withLegacySelectionFields(task.result, true);
+    const original = structuredClone(task.result.coding_pathway_selection);
+    await expect(issue()).resolves.toHaveProperty('signature');
+    expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))).toMatchObject({
+      verdict: 'PASS+NOTES', pending_criteria: criteria.slice(1),
+    });
+    expect(task.result.coding_pathway_selection).toEqual(original);
+
+    task.result.coding_pathway_selection.play = 'feature';
+    await expect(issue()).rejects.toThrow('poteto_qa_candidate_unverified');
+    expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))).toBeNull();
+    expect(host.writeProof).toHaveBeenCalledTimes(1);
+  });
+
+  it('只有历史字段的原单也保持签发和验签一致', async () => {
+    const { task, pin, criteria, issue } = fixture();
+    withLegacySelectionFields(task.result);
+    const original = structuredClone(task.result.coding_pathway_selection);
+    await expect(issue()).resolves.toHaveProperty('signature');
+    expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))).toMatchObject({
+      verdict: 'PASS+NOTES', pending_criteria: criteria.slice(1),
+    });
+    expect(task.result.coding_pathway_selection).toEqual(original);
+  });
+
+  it('原单二次读回即使字段值等义改写也不签发', async () => {
+    const { task, host, issue } = fixture();
+    host.readTask.mockResolvedValueOnce(structuredClone(task));
+    withLegacySelectionFields(task.result);
+    await expect(issue()).rejects.toThrow('poteto_qa_task_changed');
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
   it.each([true, false])('只接受已知启动元数据提示（known=%s）', async known => {
     const { host, run, issue } = fixture();
     host.runRevision.mockImplementation(async request => {

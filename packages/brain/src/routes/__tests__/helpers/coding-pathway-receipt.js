@@ -32,3 +32,12 @@ export function codingStageReceipt(taskId) {
     },
   };
 }
+
+export function withLegacySelectionFields(result, keepModern = false) {
+  const { playbook, source_revision, acceptance, ...identity } = result.coding_pathway_selection;
+  result.coding_pathway_selection = {
+    ...(keepModern ? result.coding_pathway_selection : identity),
+    play: playbook, upstream_sha: source_revision, dod: [...acceptance],
+  };
+  return result;
+}

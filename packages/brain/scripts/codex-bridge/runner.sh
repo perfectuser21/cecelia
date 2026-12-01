@@ -245,17 +245,15 @@ confirm_coding_terminal() {
     [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
     local task
     task=$(curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}" 2>/dev/null) || return 1
-    jq -er --arg id "$TASK_ID" '
-      select(.id == $id and ((.status | IN("blocked", "cancelled")) or (
-        (.status | IN("completed", "completed_no_pr"))
-        and (.result.coding_pathway_selection as $play
-        | .result.coding_pathway_verification as $proof
-        | $proof.task_id == $id and $proof.verdict == "pass"
-          and ($play.playbook | type == "string" and length > 0)
-          and ($play.source_revision | type == "string" and test("^[a-f0-9]{40}$"))
-          and $proof.playbook == $play.playbook and $proof.source_revision == $play.source_revision)
-      ))) | .status
-    ' <<< "$task"
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const [, source, taskId] = process.argv;
+      const { codingPathwayReadbackTerminalStatus } = await import(pathToFileURL(source));
+      const status = codingPathwayReadbackTerminalStatus(JSON.parse(readFileSync(0, "utf8")), taskId);
+      if (status) console.log(status);
+      else process.exitCode = 1;
+    ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" "$TASK_ID" <<< "$task"
 }
 
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====

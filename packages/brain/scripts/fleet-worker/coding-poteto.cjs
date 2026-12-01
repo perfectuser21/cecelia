@@ -12,7 +12,9 @@ const { requireProtectedParents } = require('./coding-runner.cjs');
 const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
 const RUNNER = 'packages/brain/scripts/codex-bridge/runner.sh';
 const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
-const SOURCES = [RUNNER, AUTH, '.skills-source.json', 'scripts/ensure-skills-source.sh', 'scripts/skills-source.py'];
+const SOURCES = [RUNNER, AUTH, '.skills-source.json', 'scripts/ensure-skills-source.sh', 'scripts/skills-source.py',
+  'packages/brain/package.json', 'packages/brain/src/lib/coding-pathway-completion.js',
+  'packages/brain/src/lib/task-type-registry.js', 'packages/brain/src/lib/task-status-transitions.js'];
 
 function protectedJson(file, uid, privateFile = false) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
