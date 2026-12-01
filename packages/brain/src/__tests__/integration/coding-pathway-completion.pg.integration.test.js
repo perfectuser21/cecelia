@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { codingPathwayCompletionError } from '../../lib/coding-pathway-completion.js';
+import {
+  codingPathwayCandidateVerification, codingPathwayCompletionError, codingPathwayMutationError,
+  codingPathwayReadbackTerminalStatus, readCodingSelection,
+} from '../../lib/coding-pathway-completion.js';
 import { buildTerminalUpdate } from '../../lib/task-terminal.js';
 import { codingReceipt, codingStageReceipt, withLegacySelectionFields } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import { legacyTask } from '../../routes/__tests__/helpers/legacy-executor-task.js';
@@ -65,6 +68,95 @@ describe('历史冻结字段的 JS 与 PostgreSQL 同一判定', () => {
     expect(result.coding_pathway_selection).toEqual(frozen);
     const { rows } = await db.query("SELECT status, result->'coding_pathway_selection' AS selection FROM tasks WHERE id=$1", [id]);
     expect(rows).toEqual([{ status: allowed ? 'completed' : 'in_progress', selection: frozen }]);
+  });
+});
+
+function historicalFeatureTask(id) {
+  const result = codingStageReceipt(id);
+  const selection = result.coding_pathway_selection;
+  Object.assign(selection, {
+    playbook: 'feature',
+    play: 'feature',
+    upstream_sha: 'c'.repeat(40),
+    DoD: [...selection.acceptance],
+    executor: { actor: selection.actor },
+  });
+  const stageProof = result.coding_pathway_stage_verification;
+  stageProof.playbook = selection.playbook;
+  const { stage, pending_criteria, ...proof } = stageProof;
+  proof.verdict = 'pass';
+  proof.evidence = selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
+  result.coding_pathway_verification = proof;
+  return { id, task_type: 'dev', status: 'in_progress', claimed_by: proof.actor, result };
+}
+
+describe('历史 Feature 记录的 JS 与 PostgreSQL 同一判定', () => {
+  it.each([
+    ['有效的历史 Feature', () => {}, true],
+    ['顶层执行者冲突', ({ selection }) => { selection.actor = 'wrong:actor'; }, false],
+    ['缺少顶层执行者', ({ selection }) => { delete selection.actor; }, false],
+    ['认领者冲突', ({ task }) => { task.claimed_by = 'wrong:actor'; }, false],
+    ['无认领者', ({ task }) => { task.claimed_by = null; }, false],
+    ['凭证执行者冲突', ({ proof }) => { proof.actor = 'wrong:actor'; }, false],
+    ['候选执行者冲突', ({ candidate }) => { candidate.actor = 'wrong:actor'; }, false],
+    ['其他任务的候选', ({ candidate }) => { candidate.task_id = randomUUID(); }, false],
+    ['其他任务的凭证', ({ proof }) => { proof.task_id = randomUUID(); }, false],
+    ['候选 HEAD 不符', ({ candidate }) => { candidate.head_sha = 'd'.repeat(40); }, false],
+    ['候选 PR 不符', ({ candidate }) => { candidate.pr_url += '0'; }, false],
+    ['开发基线格式无效', ({ selection }) => { selection.upstream_sha = 'invalid'; }, false],
+    ['开发基线须为字符串', ({ selection }) => { selection.upstream_sha = 1e39; }, false],
+    ['缺少开发基线', ({ selection }) => { delete selection.upstream_sha; }, false],
+    ['缺少历史 PLAY', ({ selection }) => { delete selection.play; }, false],
+    ['pstack 版本格式无效', ({ selection, proof }) => {
+      selection.source_revision = proof.source_revision = 'invalid';
+    }, false],
+    ['凭证误用开发基线', ({ selection, proof }) => { proof.source_revision = selection.upstream_sha; }, false],
+    ['PLAY 冲突', ({ selection }) => { selection.play = 'bug-fix'; }, false],
+    ['混用小写 dod', ({ selection }) => { selection.dod = [...selection.acceptance]; }, false],
+    ['DoD 篡改', ({ selection }) => { selection.DoD[0] = '不同的验收'; }, false],
+    ['缺少 DoD', ({ selection }) => { delete selection.DoD; }, false],
+    ['缺少 executor', ({ selection }) => { delete selection.executor; }, false],
+    ['重复验收项', ({ selection, proof }) => {
+      selection.acceptance.push(selection.acceptance[0]);
+      selection.DoD.push(selection.DoD[0]);
+      proof.evidence.push(proof.evidence[0]);
+    }, false],
+    ['完整凭证没有证据', ({ proof }) => { proof.evidence = []; }, false],
+    ['证据摘要与候选不符', ({ proof }) => { proof.evidence[0].sha256 = 'd'.repeat(64); }, false],
+  ])('%s', async (_label, change, allowed) => {
+    const id = randomUUID();
+    const task = historicalFeatureTask(id);
+    const {
+      coding_pathway_selection: selection, ship_candidate: candidate, coding_pathway_verification: proof,
+    } = task.result;
+    const codingMergeProof = { prUrl: candidate.pr_url, headSha: candidate.head_sha };
+    change({ task, selection, candidate, proof });
+    const frozen = structuredClone(selection);
+
+    expect.soft(codingPathwayCompletionError(task, 'completed') === null).toBe(allowed);
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
+      [id, task.claimed_by, task.result]);
+    const { sql, params } = buildTerminalUpdate(id, 'completed', { onlyIfStatus: 'in_progress', codingMergeProof });
+    expect.soft((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
+    const { rows: [stored] } = await db.query('SELECT id, status, claimed_by, result FROM tasks WHERE id=$1', [id]);
+    expect.soft(stored.status).toBe(allowed ? 'completed' : 'in_progress');
+    expect(stored.result.coding_pathway_selection).toEqual(frozen);
+    expect(codingPathwayReadbackTerminalStatus(stored, id)).toBe(allowed ? 'completed' : null);
+    expect(selection).toEqual(frozen);
+  });
+
+  it('只读使用历史候选及终态，拒绝新登记或改写', () => {
+    const task = historicalFeatureTask(randomUUID());
+    const selection = task.result.coding_pathway_selection;
+    delete task.result.coding_pathway_verification;
+    expect.soft(codingPathwayCandidateVerification(task)).toEqual(task.result.coding_pathway_stage_verification);
+
+    expect(readCodingSelection(selection, { allowLegacy: false })).toBeNull();
+    expect(codingPathwayMutationError({ ...task, result: {} }, { coding_pathway_selection: selection })?.code)
+      .toBe('CODING_PATHWAY_SELECTION_REQUIRED');
+    const changed = { ...selection, upstream_sha: 'd'.repeat(40) };
+    expect(codingPathwayMutationError(task, { coding_pathway_selection: changed })?.code)
+      .toBe('CODING_PATHWAY_SELECTION_IMMUTABLE');
   });
 });
 
