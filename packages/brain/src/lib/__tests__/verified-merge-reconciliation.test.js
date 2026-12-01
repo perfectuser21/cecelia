@@ -68,7 +68,7 @@ describe('verified merge reconciliation', () => {
   it('returns the stored receipt on replay without reading GitHub or opening a transaction', async () => {
     const receipt = { contract_version: 'verified-merge-reconciliation/v1', task_id: TASK_ID, merge_sha: MERGE };
     const pool = {
-      query: vi.fn(async () => ({ rows: [{ status: 'completed', result: { verified_merge_reconciliation: receipt } }] })),
+      query: vi.fn(async () => ({ rows: [{ id: TASK_ID, status: 'completed', result: { verified_merge_reconciliation: receipt } }] })),
       connect: vi.fn(),
     };
     const readPr = vi.fn();
