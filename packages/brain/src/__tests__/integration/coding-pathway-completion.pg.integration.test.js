@@ -32,6 +32,13 @@ beforeAll(async () => {
 describe('历史冻结字段的 JS 与 PostgreSQL 同一判定', () => {
   it.each([
     ['现代', () => {}, true],
+    ['现代混用相同历史身份', result => {
+      const frozen = result.coding_pathway_selection;
+      frozen.original_executor = frozen.actor;
+    }, false],
+    ['现代混用冲突历史身份', result => {
+      result.coding_pathway_selection.original_executor = 'wrong:owner';
+    }, false],
     ['历史', result => withLegacySelectionFields(result), true],
     ['匹配双套', result => withLegacySelectionFields(result, true), true],
     ['部分双套', result => { result.coding_pathway_selection.play = 'bug-fix'; }, false],
@@ -157,6 +164,128 @@ describe('历史 Feature 记录的 JS 与 PostgreSQL 同一判定', () => {
     const changed = { ...selection, upstream_sha: 'd'.repeat(40) };
     expect(codingPathwayMutationError(task, { coding_pathway_selection: changed })?.code)
       .toBe('CODING_PATHWAY_SELECTION_IMMUTABLE');
+  });
+});
+
+function historicalOriginalExecutorTask(id) {
+  const task = historicalFeatureTask(id);
+  const selection = task.result.coding_pathway_selection;
+  const { actor } = selection;
+  delete selection.actor;
+  delete selection.executor;
+  delete selection.DoD;
+  selection.original_executor = actor;
+  selection.playbook_sha256 = 'e'.repeat(64);
+  return task;
+}
+
+describe('original_executor 冻结身份在 JS 和 PostgreSQL 的读取', () => {
+  it.each([
+    ['同一个认领者', () => {}, true],
+    ['缺少历史执行者', ({ selection }) => { delete selection.original_executor; }, false],
+    ['空白历史执行者', ({ selection, task }) => {
+      selection.original_executor = task.claimed_by = '\uFEFF \t';
+    }, false],
+    ['缺少认领者', ({ task }) => { task.claimed_by = null; }, false],
+    ['错误认领者', ({ task }) => { task.claimed_by = 'wrong:claim'; }, false],
+    ['混用相同顶层身份', ({ selection }) => { selection.actor = selection.original_executor; }, false],
+    ['混用冲突嵌套身份', ({ selection }) => { selection.executor = { actor: 'wrong:owner' }; }, false],
+    ['混用空身份字段', ({ selection }) => { selection.executor = null; }, false],
+    ['混用大写 DoD', ({ selection }) => { selection.DoD = [...selection.acceptance]; }, false],
+    ['混用旧版 DoD', ({ selection }) => { selection.dod = [...selection.acceptance]; }, false],
+    ['验收被改动', ({ selection }) => { selection.acceptance[0] = '其他验收'; }, false],
+    ['缺少历史 PLAY', ({ selection }) => { delete selection.play; }, false],
+    ['冲突历史 PLAY', ({ selection }) => { selection.play = 'bug-fix'; }, false],
+    ['缺少独立开发基线', ({ selection }) => { delete selection.upstream_sha; }, false],
+    ['独立开发基线格式无效', ({ selection }) => { selection.upstream_sha = 'bad'; }, false],
+    ['缺少固定 PLAY 摘要', ({ selection }) => { delete selection.playbook_sha256; }, false],
+    ['固定 PLAY 摘要无效', ({ selection }) => { selection.playbook_sha256 = 1e63; }, false],
+    ['固定来源版本无效', ({ selection, proof }) => { selection.source_revision = proof.source_revision = 'bad'; }, false],
+    ['凭证误用开发基线', ({ selection, proof }) => { proof.source_revision = selection.upstream_sha; }, false],
+    ['凭证执行者冲突', ({ proof }) => { proof.actor = 'wrong:proof'; }, false],
+    ['候选执行者冲突', ({ candidate }) => { candidate.actor = 'wrong:candidate'; }, false],
+  ])('%s', async (_label, change, allowed) => {
+    const task = historicalOriginalExecutorTask(randomUUID());
+    const { id, result } = task;
+    const {
+      coding_pathway_selection: selection, ship_candidate: candidate, coding_pathway_verification: proof,
+    } = result;
+    change({ task, selection, candidate, proof });
+    const frozen = structuredClone(selection);
+    const codingMergeProof = { prUrl: candidate.pr_url, headSha: candidate.head_sha };
+
+    expect.soft(codingPathwayCompletionError(task, 'completed') === null).toBe(allowed);
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
+      [id, task.claimed_by, task.result]);
+    const { sql, params } = buildTerminalUpdate(id, 'completed', { onlyIfStatus: 'in_progress', codingMergeProof });
+    expect.soft((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
+    const { rows: [stored] } = await db.query('SELECT id, status, claimed_by, result FROM tasks WHERE id=$1', [id]);
+    expect.soft(stored.status).toBe(allowed ? 'completed' : 'in_progress');
+    expect.soft(codingPathwayReadbackTerminalStatus(stored, id)).toBe(allowed ? 'completed' : null);
+    expect(stored.result.coding_pathway_selection).toEqual(frozen);
+    expect(selection).toEqual(frozen);
+    if (allowed) {
+      expect(stored.claimed_by).toBeNull();
+      stored.result.coding_pathway_verification.actor = 'wrong:proof';
+      expect(codingPathwayReadbackTerminalStatus(stored, id)).toBeNull();
+    }
+  });
+
+  it('禁止以历史身份或混入历史字段登记现代选择', () => {
+    const task = historicalOriginalExecutorTask(randomUUID());
+    const selection = task.result.coding_pathway_selection;
+    expect(codingPathwayMutationError({ ...task, result: {} }, { coding_pathway_selection: selection })?.code)
+      .toBe('CODING_PATHWAY_SELECTION_REQUIRED');
+    const { play, upstream_sha, playbook_sha256, ...modern } = selection;
+    modern.actor = task.claimed_by;
+    for (const original_executor of [task.claimed_by, 'wrong:owner']) {
+      expect.soft(codingPathwayMutationError({ ...task, result: {} }, {
+        coding_pathway_selection: { ...modern, original_executor },
+      })?.code).toBe('CODING_PATHWAY_SELECTION_REQUIRED');
+    }
+    delete modern.original_executor;
+    expect(codingPathwayMutationError({ ...task, result: {} }, { coding_pathway_selection: modern })).toBeNull();
+    const changed = { ...selection, original_executor: 'wrong:owner' };
+    expect(codingPathwayMutationError(task, { coding_pathway_selection: changed })?.code)
+      .toBe('CODING_PATHWAY_SELECTION_IMMUTABLE');
+  });
+
+  it.each([
+    ['保留原单同仓有效旧凭证', () => {}, true],
+    ['拒绝原候选仓库冲突', ({ candidate }) => { candidate.repo = 'another/repo'; }, false],
+    ['拒绝不匹配前一候选的旧凭证', ({ full }) => { full.head_sha = 'f'.repeat(40); }, false],
+    ['拒绝旧凭证证据冲突', ({ full }) => { full.evidence[0].sha256 = 'f'.repeat(64); }, false],
+    ['拒绝新候选身份冲突', ({ next }) => { next.ship_candidate.actor = 'wrong:actor'; }, false],
+    ['拒绝原任务认领者冲突', ({ task }) => { task.claimed_by = 'wrong:claim'; }, false],
+  ])('跨 PR 候选更新时%s', async (_label, change, allowed) => {
+    const task = historicalOriginalExecutorTask(randomUUID());
+    const { result } = task;
+    const { ship_candidate: candidate, coding_pathway_stage_verification: stage, coding_pathway_verification: full } = result;
+    const pr_url = 'https://github.com/perfectuser21/cecelia/pull/42';
+    const head_sha = 'd'.repeat(40);
+    const next = {
+      ship_candidate: { ...candidate, pr_number: 42, pr_url, head_sha },
+      coding_pathway_stage_verification: { ...stage, pr_url, head_sha },
+    };
+    delete result.coding_pathway_stage_verification;
+    change({ task, candidate, full, next });
+    const before = structuredClone(result);
+
+    expect.soft(codingPathwayMutationError(task, next) === null).toBe(allowed);
+    expect.soft(result).toEqual(before);
+    if (allowed) {
+      const updated = { ...task, result: { ...result, ...next } };
+      expect(codingPathwayCandidateVerification(updated)).toEqual(next.coding_pathway_stage_verification);
+      expect(codingPathwayCompletionError(updated, 'completed')?.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
+      const codingMergeProof = { prUrl: pr_url, headSha: head_sha };
+      await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
+        [task.id, task.claimed_by, updated.result]);
+      const { sql, params } = buildTerminalUpdate(task.id, 'completed', { onlyIfStatus: 'in_progress', codingMergeProof });
+      expect((await db.query(sql, params)).rowCount).toBe(0);
+      const { rows: [stored] } = await db.query('SELECT result FROM tasks WHERE id=$1', [task.id]);
+      expect(stored.result.coding_pathway_verification).toEqual(before.coding_pathway_verification);
+      expect(stored.result.coding_pathway_selection).toEqual(before.coding_pathway_selection);
+    }
   });
 });
 

@@ -100,6 +100,32 @@ describe('合并前原单校验入口', () => {
     await verify(match).expect(409);
   });
 
+  it('认证候选入口核验冻结 original_executor 和当前认领者', async () => {
+    const row = stagedCandidate();
+    const selection = row.result.coding_pathway_selection;
+    row.claimed_by = selection.actor;
+    Object.assign(selection, {
+      original_executor: selection.actor, playbook: 'feature', play: 'feature',
+      upstream_sha: 'e'.repeat(40), playbook_sha256: 'f'.repeat(64),
+    });
+    delete selection.actor;
+    row.result.coding_pathway_stage_verification.playbook = 'feature';
+    const frozen = structuredClone(row);
+    pool.query.mockResolvedValue({ rows: [row] });
+    const verify = () => request(app).get(path).query(match).set('Authorization', `Bearer ${token}`);
+    const response = await verify().expect(200);
+    expect(response.body).toMatchObject({
+      stage: 'candidate', playbook: 'feature', source_revision: poteto,
+      pending_criteria: ['合并后镜像验收', '合并后站点验收'],
+    });
+    expect(row).toEqual(frozen);
+    row.claimed_by = null;
+    await verify().expect(409);
+    row.claimed_by = selection.original_executor;
+    selection.actor = selection.original_executor;
+    await verify().expect(409);
+  });
+
   it('同候选保存完整凭证后，合并校验使用已更新的验收结果', async () => {
     const row = stagedCandidate();
     const result = row.result;
