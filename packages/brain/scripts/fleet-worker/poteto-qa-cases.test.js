@@ -55,6 +55,28 @@ describe('Poteto 独立用例登记', () => {
     expect(registry.register(request)).toEqual(written);
   });
 
+  it('按字段值读回，不依赖合法 JSON 的字段顺序', () => {
+    const { registry, request } = setup();
+    registry.register(request);
+    const reordered = { candidate_revision: candidateRevision, criterion,
+      task_id: taskId, repo: request.repo };
+
+    expect(registry.read(reordered).registration).toMatchObject(reordered);
+  });
+
+  it('发布的登记树允许独立 Worker 组只读但不允许组写', () => {
+    const { registry, request } = setup();
+    const written = registry.register(request);
+    const keyRoot = path.join(registry.root, written.key);
+
+    expect(fs.statSync(registry.root).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(keyRoot).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(path.join(keyRoot, written.generation)).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(written.case.fixture).mode & 0o777).toBe(0o640);
+    expect(fs.statSync(path.join(keyRoot, written.generation, 'entry.json')).mode & 0o777).toBe(0o640);
+    expect(fs.statSync(path.join(keyRoot, 'current')).mode & 0o777).toBe(0o640);
+  });
+
   it.each([
     ['task', value => ({ ...value, task_id: '330ba393-1947-434b-9d8d-06b2d55630d1' })],
     ['criterion', value => ({ ...value, criterion: '未知冻结标准' })],
@@ -119,6 +141,10 @@ describe('Poteto 独立用例登记', () => {
     const loaded = loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() });
     expect(loaded).toMatchObject({ launcher: active.launcher, launcherSha256: active.sha256,
       releaseArtifacts: expect.any(Array) });
+    expect(fs.statSync(release).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(profile).mode & 0o777).toBe(0o640);
+    expect(fs.statSync(path.join(release, 'run-poteto-qa')).mode & 0o777).toBe(0o750);
+    expect(fs.statSync(path.join(release, 'poteto-qa-probe.mjs')).mode & 0o777).toBe(0o640);
     for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
       const target = path.join(release, file);
       const original = fs.readFileSync(target);
