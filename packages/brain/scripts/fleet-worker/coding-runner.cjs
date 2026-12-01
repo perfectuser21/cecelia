@@ -54,6 +54,7 @@ function loadCodingLauncher(profile, options = {}) {
       || !path.isAbsolute(cfg.launcher ?? '') || !SHA.test(cfg.sha256 ?? '')) {
       throw failure('coding_launcher_config_invalid', 503);
     }
+    let releaseArtifacts;
     if (options.requireRelease) {
       const names = ['poteto-qa-cases.json', 'poteto-qa-cases.mjs', 'poteto-qa-probe.mjs', 'run-poteto-qa'];
       if (!path.isAbsolute(cfg.release ?? '') || path.dirname(cfg.launcher) !== cfg.release
@@ -69,21 +70,33 @@ function loadCodingLauncher(profile, options = {}) {
           throw failure('coding_launcher_config_invalid', 503);
         }
       }
+      releaseArtifacts = Object.freeze(names.map(name => Object.freeze({
+        file: path.join(cfg.release, name), sha256: cfg.artifacts[name],
+      })));
     }
-    return Object.freeze({ launcher: cfg.launcher, launcherSha256: cfg.sha256, launcherUid: ownerUid });
+    return Object.freeze({ launcher: cfg.launcher, launcherSha256: cfg.sha256, launcherUid: ownerUid,
+      ...(releaseArtifacts ? { releaseArtifacts } : {}) });
   } catch (error) {
     if (error.code === 'ENOENT') throw failure('coding_launcher_config_invalid', 503);
     throw error;
   }
 }
 
-function verifiedLauncher(launcher, digest, uid) {
+function verifiedLauncher(launcher, digest, uid, releaseArtifacts) {
   if (uid === 0) requireProtectedParents(launcher);
   const stat = fs.lstatSync(launcher);
   if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o022) || !(stat.mode & 0o111)
     || createHash('sha256').update(fs.readFileSync(launcher)).digest('hex') !== digest) {
     throw failure('coding_launcher_unverified');
   }
+  if (releaseArtifacts && (!Array.isArray(releaseArtifacts) || releaseArtifacts.length !== 4
+    || releaseArtifacts.some(item => {
+      try {
+        const stat = fs.lstatSync(item.file);
+        return !stat.isFile() || stat.uid !== uid || stat.mode & 0o022 || !SHA.test(item.sha256 ?? '')
+          || createHash('sha256').update(fs.readFileSync(item.file)).digest('hex') !== item.sha256;
+      } catch { return true; }
+    }))) throw failure('coding_launcher_unverified');
 }
 
 function processGroupGone(pid) {
@@ -101,7 +114,8 @@ function sameRun(left, right) {
 }
 
 function createCodingRunner({
-  stateRoot, launcher, launcherSha256, launcherUid = process.getuid(), assertCanLaunch = () => {},
+  stateRoot, launcher, launcherSha256, launcherUid = process.getuid(), releaseArtifacts,
+  assertCanLaunch = () => {},
 } = {}) {
   if (!path.isAbsolute(stateRoot ?? '') || stateRoot === path.parse(stateRoot).root
     || !path.isAbsolute(launcher ?? '') || !SHA.test(launcherSha256 ?? '')) {
@@ -168,7 +182,7 @@ function createCodingRunner({
         const previous = previousRequest ? inspect(previousRequest) : { status: 'unknown' };
         if (!['exited', 'rejected'].includes(previous.status)) throw failure('coding_task_already_running');
       }
-      verifiedLauncher(launcher, launcherSha256, launcherUid);
+      verifiedLauncher(launcher, launcherSha256, launcherUid, releaseArtifacts);
       fs.mkdirSync(run.root, { mode: 0o700 });
       writeJson(run.request, identity);
       // Reserve before spawn. An ambiguous reservation occupies the task after restart.

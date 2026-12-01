@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { activatePotetoQaRelease, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 
 const require = createRequire(import.meta.url);
-const { loadCodingLauncher } = require('./coding-runner.cjs');
+const { loadCodingLauncher, verifiedLauncher } = require('./coding-runner.cjs');
 
 const roots = [];
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -116,14 +116,25 @@ describe('Poteto 独立用例登记', () => {
       launcher: path.join(fs.realpathSync(release), 'run-poteto-qa'),
       sha256: sha256(fs.readFileSync(path.join(release, 'run-poteto-qa'))),
       artifacts: { 'poteto-qa-probe.mjs': sha256(fs.readFileSync(path.join(release, 'poteto-qa-probe.mjs'))) } });
-    expect(loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() }))
-      .toMatchObject({ launcher: active.launcher, launcherSha256: active.sha256 });
+    const loaded = loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() });
+    expect(loaded).toMatchObject({ launcher: active.launcher, launcherSha256: active.sha256,
+      releaseArtifacts: expect.any(Array) });
+    for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
+      const target = path.join(release, file);
+      const original = fs.readFileSync(target);
+      fs.appendFileSync(target, 'tampered');
+      expect(() => verifiedLauncher(loaded.launcher, loaded.launcherSha256, loaded.launcherUid,
+        loaded.releaseArtifacts), file).toThrow('coding_launcher_unverified');
+      fs.writeFileSync(target, original, { mode: file === 'run-poteto-qa' ? 0o700 : 0o600 });
+    }
     fs.unlinkSync(path.join(release, 'poteto-qa-probe.mjs'));
     expect(() => activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(),
       getuid: process.getuid })).toThrow('poteto_qa_case_release_invalid');
     expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
     expect(() => loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() }))
       .toThrow('coding_launcher_config_invalid');
+    expect(() => verifiedLauncher(loaded.launcher, loaded.launcherSha256, loaded.launcherUid,
+      loaded.releaseArtifacts)).toThrow('coding_launcher_unverified');
   });
 
   it('同键并发首次登记只有一个写入者成功', async () => {
