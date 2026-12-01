@@ -178,8 +178,7 @@ export function readTaskCodingSelection(task, { allowReleasedClaim = false } = {
   const frozen = task.result?.[selectionKey];
   const selection = readCodingSelection(frozen);
   if (!selection || !Object.hasOwn(frozen, originalExecutorKey) || task.claimed_by === selection.actor) return selection;
-  return allowReleasedClaim && task.claimed_by == null && task.status === 'completed'
-    && task.result.ship_candidate?.actor === selection.actor ? selection : null;
+  return allowReleasedClaim && task.claimed_by == null && RELAY_TERMINAL_STATUSES.includes(task.status) ? selection : null;
 }
 
 function validEvidence(evidence) {
