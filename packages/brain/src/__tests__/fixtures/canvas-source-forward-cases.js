@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { canvasSourceV3Cases } from './canvas-source-v3-cases.js';
 
 const newBase = '3d78ec80b2810be4bf32fb23e9279b3944066828';
 const oldTree = 'f55557123a662f6bbc7f881a74ee388f77ecb07d';
@@ -47,7 +48,7 @@ export function canvasSourceForwardCases(fixture) {
     };
     const sourceId = 'canvas-claim-migration-' + randomUUID();
     const originalBranch = 'cp-canvas-original-work';
-    let db, oldSlice, newSlice, task, idle, claim, oldContract;
+    let db, oldSlice, newSlice, task, idle, v1Only, claim, oldContract;
     const intake = base_sha => ({
       source_id: sourceId, title: 'Canvas 迁移重入 ' + randomUUID(), task_type: 'dev', change_kind: 'capability_change',
       repo_hint: physicalRepo, map_scope_hint: [node], branch: originalBranch, base_sha,
@@ -80,6 +81,8 @@ export function canvasSourceForwardCases(fixture) {
       task = await post('/tasks', intake(base), 201);
       claim = await post(claimPath(task.id), { claimer: runner, start: true, lease_seconds: 3600 }, 200);
       idle = await post(fixture.taskPath(), taskRequest(base), 201);
+      v1Only = await post(fixture.taskPath(), taskRequest(base), 201);
+      await post(claimPath(v1Only.id), { claimer: runner, start: true, lease_seconds: 3600 }, 200);
       oldContract = await post(contracts(task.id), contract(base), 201);
     });
 
@@ -89,6 +92,8 @@ export function canvasSourceForwardCases(fixture) {
       await fixture.http().post('/api/brain' + advancePath).set('X-Internal-Token', fixture.token)
         .set('X-Tenant-Id', 'wrong-tenant').send(advance).expect(400);
       await fixture.http().get('/api/brain' + historyPath).set('X-Internal-Token', fixture.token).expect(404);
+      const empty = await fixture.http().get('/api/brain' + historyPath + 's').set('X-Internal-Token', fixture.token).expect(200);
+      expect(empty.body).toEqual({ transitions: [] });
       for (const [side, field, value] of [
         ['expected', 'repo', 'other/zenithjoy-toonflow'],
         ['expected', 'revision', newBase],
@@ -350,6 +355,13 @@ export function canvasSourceForwardCases(fixture) {
         head_revision: comparisons.v2_in_scope.head, changed_files: [changedPath], repo: registry,
       }, 200)).gate).toBe('pass');
       await post(diffGate, { head_revision: comparisons.v2_mixed.head, changed_files: [changedPath] }, 503);
+    });
+
+    canvasSourceV3Cases(fixture, {
+      firstAdvance: advance,
+      v2Slice: () => newSlice,
+      migratedTaskId: () => task.id,
+      v1OnlyTaskId: () => v1Only.id,
     });
   });
 }
