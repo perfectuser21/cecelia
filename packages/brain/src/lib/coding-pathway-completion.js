@@ -36,23 +36,33 @@ const hasLegacySql = `selection.code ?& ${sqlFields(legacyFields)}`;
 const aliasesAgreeSql = selectionFields.map(([modern, legacy]) =>
   `selection.code->'${modern}' = selection.code->'${legacy}'`).join(' AND ');
 const historicalBugFixTitle = 'Bug fix';
+const originalExecutorKey = 'original_executor';
+const originalExecutorConflicts = ['actor', 'executor', 'DoD', 'dod'];
+const hasOriginalExecutorSql = `selection.code ? '${originalExecutorKey}'`;
 const historicalTitleSql = `selection.code ?& ARRAY['DoD', 'executor', 'play']
   AND NOT (selection.code ?| ARRAY['upstream_sha', 'dod'])
   AND selection.code->>'play' = '${historicalBugFixTitle}' AND selection.code->>'playbook' = 'bug-fix'`;
-const historicalFeatureSql = `selection.code ?& ARRAY['DoD', 'actor', 'executor', 'play', 'upstream_sha']
-  AND NOT (selection.code ? 'dod')
-  AND selection.code->>'play' = 'feature' AND selection.code->>'playbook' = 'feature'
+const featureBaselineSql = `selection.code->>'play' = 'feature' AND selection.code->>'playbook' = 'feature'
   AND jsonb_typeof(selection.code->'upstream_sha') = 'string'
   AND (selection.code->>'upstream_sha') ~ '${revision.source}'`;
+const historicalFeatureSql = `selection.code ?& ARRAY['DoD', 'actor', 'executor', 'play', 'upstream_sha']
+  AND NOT (selection.code ? 'dod') AND ${featureBaselineSql}`;
+const historicalOriginalExecutorSql = `${hasModernSql}
+  AND NOT (selection.code ?| ${sqlFields(originalExecutorConflicts)})
+  AND ${featureBaselineSql}
+  AND jsonb_typeof(selection.code->'playbook_sha256') = 'string'
+  AND (selection.code->>'playbook_sha256') ~ '${digest.source}'`;
 const evidence = "verification->'evidence'";
 const artifacts = "selection.candidate->'evidence'";
-const actorSql = `(CASE WHEN selection.code ? 'actor' THEN selection.code->'actor' ELSE selection.code#>'{executor,actor}' END)`;
+const actorSql = `(CASE WHEN ${hasOriginalExecutorSql} THEN selection.code->'${originalExecutorKey}'
+  WHEN selection.code ? 'actor' THEN selection.code->'actor' ELSE selection.code#>'{executor,actor}' END)`;
 const actorTextSql = `(${actorSql} #>> '{}')`;
 const selectionSql = `jsonb_typeof(selection.code) = 'object'
-  AND ((${hasModernSql} AND NOT (selection.code ?| ${sqlFields(legacyFields)}))
-    OR (${hasLegacySql} AND NOT (selection.code ?| ${sqlFields(modernFields)}))
-    OR (${hasModernSql} AND ${hasLegacySql} AND ${aliasesAgreeSql})
-    OR (${hasModernSql} AND (${historicalTitleSql} OR ${historicalFeatureSql})))
+  AND (CASE WHEN ${hasOriginalExecutorSql} THEN (${historicalOriginalExecutorSql})
+    ELSE ((${hasModernSql} AND NOT (selection.code ?| ${sqlFields(legacyFields)}))
+      OR (${hasLegacySql} AND NOT (selection.code ?| ${sqlFields(modernFields)}))
+      OR (${hasModernSql} AND ${hasLegacySql} AND ${aliasesAgreeSql})
+      OR (${hasModernSql} AND (${historicalTitleSql} OR ${historicalFeatureSql}))) END)
   AND jsonb_typeof(${playbookSql}) = 'string'
   AND (${playbookSql} #>> '{}') ~ '${play.source}'
   AND jsonb_typeof(${revisionSql}) = 'string'
@@ -60,8 +70,8 @@ const selectionSql = `jsonb_typeof(selection.code) = 'object'
   AND ${nonblank("selection.code->'intent'")}
   AND ${nonblank(actorSql)}
   AND (NOT (selection.code ? 'executor') OR (jsonb_typeof(selection.code->'executor') = 'object' AND selection.code#>'{executor,actor}' = ${actorSql}))
-  AND (tasks.claimed_by IS NULL OR tasks.claimed_by = ${actorTextSql})
-  AND (NOT (selection.code ? 'executor') OR tasks.claimed_by = ${actorTextSql})
+  AND (tasks.claimed_by = ${actorTextSql}
+    OR (tasks.claimed_by IS NULL AND NOT (selection.code ? 'executor' OR ${hasOriginalExecutorSql})))
   AND ${arrayEvery(acceptance, nonblank('item.value'))}
   AND (NOT (selection.code ? 'DoD') OR selection.code->'DoD' = ${acceptance})
   AND NOT EXISTS (SELECT 1 FROM ${arrayElements(acceptance)} AS item(value)
@@ -82,7 +92,8 @@ const candidateSql = `candidate->>'task_id' = tasks.id::text
     WHERE artifact.value->'path' = item.value->'ref' AND jsonb_typeof(artifact.value->'sha256') = 'string'
       AND lower(artifact.value->>'sha256') = item.value->>'sha256')`)}`;
 const verificationSql = `verification->>'task_id' = tasks.id::text
-  AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor' THEN verification->'actor' = ${actorSql} ELSE TRUE END)
+  AND (CASE WHEN candidate IS NOT NULL AND candidate <> 'null'::jsonb OR selection.code ? 'executor' OR ${hasOriginalExecutorSql}
+    THEN verification->'actor' = ${actorSql} ELSE TRUE END)
   AND verification->>'verdict' = 'pass'
   AND verification->'playbook' = ${playbookSql}
   AND verification->'source_revision' = ${revisionSql}
@@ -129,6 +140,7 @@ function selectionActor(selection) {
 
 export function readCodingSelection(selection, { allowLegacy = true } = {}) {
   if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return null;
+  const usesOriginalExecutor = Object.hasOwn(selection, originalExecutorKey);
   const modern = modernFields.filter(field => Object.hasOwn(selection, field)).length;
   const legacy = legacyFields.filter(field => Object.hasOwn(selection, field)).length;
   const completeModern = modern === modernFields.length;
@@ -137,24 +149,37 @@ export function readCodingSelection(selection, { allowLegacy = true } = {}) {
     && selectionFields.every(([key, alias]) => isDeepStrictEqual(selection[key], selection[alias]));
   const historicalTitle = completeModern && legacy === 1 && selection.play === historicalBugFixTitle
     && selection.playbook === 'bug-fix' && Object.hasOwn(selection, 'DoD') && Object.hasOwn(selection, 'executor');
-  const historicalFeature = completeModern && legacy === 2
+  const featureBaseline = completeModern && legacy === 2
     && Object.hasOwn(selection, 'play') && Object.hasOwn(selection, 'upstream_sha')
-    && Object.hasOwn(selection, 'actor') && Object.hasOwn(selection, 'executor') && Object.hasOwn(selection, 'DoD')
     && selection.play === 'feature' && selection.playbook === 'feature'
     && typeof selection.upstream_sha === 'string' && revision.test(selection.upstream_sha);
-  if ((!allowLegacy && legacy)
-    || !(completeModern && (!legacy || matchingAliases || historicalTitle || historicalFeature)
+  const historicalFeature = featureBaseline
+    && Object.hasOwn(selection, 'actor') && Object.hasOwn(selection, 'executor') && Object.hasOwn(selection, 'DoD');
+  const historicalOriginalExecutor = featureBaseline
+    && !originalExecutorConflicts.some(field => Object.hasOwn(selection, field))
+    && typeof selection.playbook_sha256 === 'string' && digest.test(selection.playbook_sha256);
+  if (!allowLegacy && (legacy || usesOriginalExecutor)) return null;
+  if (usesOriginalExecutor ? !historicalOriginalExecutor
+    : !(completeModern && (!legacy || matchingAliases || historicalTitle || historicalFeature)
       || completeLegacy && !modern)) return null;
   const [playbook, source_revision, acceptance] = selectionFields.map(([key, alias]) => selection[modern ? key : alias]);
   const { intent } = selection;
-  const actor = selectionActor(selection);
+  const actor = usesOriginalExecutor ? selection[originalExecutorKey] : selectionActor(selection);
   if (typeof playbook !== 'string' || !play.test(playbook)
     || typeof source_revision !== 'string' || !revision.test(source_revision)
-    || !hasText(intent) || !actor
+    || !hasText(intent) || !hasText(actor)
     || !Array.isArray(acceptance) || !acceptance.length || !acceptance.every(hasText)
     || new Set(acceptance).size !== acceptance.length
     || (Object.hasOwn(selection, 'DoD') && !isDeepStrictEqual(selection.DoD, acceptance))) return null;
   return { playbook, source_revision, acceptance: [...acceptance], intent, actor };
+}
+
+export function readTaskCodingSelection(task, { allowReleasedClaim = false } = {}) {
+  const frozen = task.result?.[selectionKey];
+  const selection = readCodingSelection(frozen);
+  if (!selection || !Object.hasOwn(frozen, originalExecutorKey) || task.claimed_by === selection.actor) return selection;
+  return allowReleasedClaim && task.claimed_by == null && task.status === 'completed'
+    && task.result.ship_candidate?.actor === selection.actor ? selection : null;
 }
 
 function validEvidence(evidence) {
@@ -183,19 +208,20 @@ function matchesArtifact(item, candidate) {
     && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
 }
 
-function validFullVerification(task, selection = readCodingSelection(task.result?.[selectionKey]), readback = false) {
+function validFullVerification(task, selection = readTaskCodingSelection(task), readback = false) {
   const { [verificationKey]: proof, [selectionKey]: frozen, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
   if (!matchesSelection(task, proof, selection, readback) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
     || proof.evidence.length !== selection.acceptance.length
     || !proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index])) return false;
   if (candidate == null) {
-    const verifyActor = Object.hasOwn(frozen, 'executor') || (readback && Object.hasOwn(proof, 'actor'));
+    const verifyActor = Object.hasOwn(frozen, 'executor') || Object.hasOwn(frozen, originalExecutorKey)
+      || (readback && Object.hasOwn(proof, 'actor'));
     return stage == null && (!verifyActor || proof.actor === selection.actor);
   }
   return matchesCandidate(task, proof, selection.actor) && proof.evidence.every(item => matchesArtifact(item, candidate));
 }
 
-function validStageVerification(task, selection = readCodingSelection(task.result?.[selectionKey])) {
+function validStageVerification(task, selection = readTaskCodingSelection(task)) {
   const { [stageKey]: proof, ship_candidate: candidate } = task.result ?? {};
   if (!matchesSelection(task, proof, selection) || !matchesCandidate(task, proof, selection.actor)
     || proof.stage !== 'candidate' || proof.verdict !== 'recorded'
@@ -219,7 +245,7 @@ function preservesStageEvidence(previous, next) {
 }
 
 export function codingPathwayCandidateVerification(task) {
-  const selection = readCodingSelection(task.result?.[selectionKey]);
+  const selection = readTaskCodingSelection(task);
   if (validFullVerification(task, selection)) return task.result[verificationKey];
   const stage = task.result?.[stageKey];
   return validStageVerification(task, selection) && stage.evidence.length > 0 ? stage : null;
@@ -240,7 +266,7 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
 }
 
 function completionError(task, status, readback = false) {
-  const selection = readCodingSelection(task.result?.[selectionKey]);
+  const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
   const proof = task.result?.[verificationKey];
   if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };

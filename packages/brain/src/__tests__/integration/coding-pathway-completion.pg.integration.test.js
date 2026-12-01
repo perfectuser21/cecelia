@@ -250,14 +250,7 @@ describe('original_executor 冻结身份在 JS 和 PostgreSQL 的读取', () => 
       .toBe('CODING_PATHWAY_SELECTION_IMMUTABLE');
   });
 
-  it.each([
-    ['保留原单同仓有效旧凭证', () => {}, true],
-    ['拒绝原候选仓库冲突', ({ candidate }) => { candidate.repo = 'another/repo'; }, false],
-    ['拒绝不匹配前一候选的旧凭证', ({ full }) => { full.head_sha = 'f'.repeat(40); }, false],
-    ['拒绝旧凭证证据冲突', ({ full }) => { full.evidence[0].sha256 = 'f'.repeat(64); }, false],
-    ['拒绝新候选身份冲突', ({ next }) => { next.ship_candidate.actor = 'wrong:actor'; }, false],
-    ['拒绝原任务认领者冲突', ({ task }) => { task.claimed_by = 'wrong:claim'; }, false],
-  ])('跨 PR 候选更新时%s', async (_label, change, allowed) => {
+  it('沿用跨 PR 更换阶段要求，完整验收须与新候选同 PR 同 HEAD', () => {
     const task = historicalOriginalExecutorTask(randomUUID());
     const { result } = task;
     const { ship_candidate: candidate, coding_pathway_stage_verification: stage, coding_pathway_verification: full } = result;
@@ -268,24 +261,14 @@ describe('original_executor 冻结身份在 JS 和 PostgreSQL 的读取', () => 
       coding_pathway_stage_verification: { ...stage, pr_url, head_sha },
     };
     delete result.coding_pathway_stage_verification;
-    change({ task, candidate, full, next });
     const before = structuredClone(result);
 
-    expect.soft(codingPathwayMutationError(task, next) === null).toBe(allowed);
-    expect.soft(result).toEqual(before);
-    if (allowed) {
-      const updated = { ...task, result: { ...result, ...next } };
-      expect(codingPathwayCandidateVerification(updated)).toEqual(next.coding_pathway_stage_verification);
-      expect(codingPathwayCompletionError(updated, 'completed')?.code).toBe('CODING_PATHWAY_VERIFICATION_REQUIRED');
-      const codingMergeProof = { prUrl: pr_url, headSha: head_sha };
-      await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
-        [task.id, task.claimed_by, updated.result]);
-      const { sql, params } = buildTerminalUpdate(task.id, 'completed', { onlyIfStatus: 'in_progress', codingMergeProof });
-      expect((await db.query(sql, params)).rowCount).toBe(0);
-      const { rows: [stored] } = await db.query('SELECT result FROM tasks WHERE id=$1', [task.id]);
-      expect(stored.result.coding_pathway_verification).toEqual(before.coding_pathway_verification);
-      expect(stored.result.coding_pathway_selection).toEqual(before.coding_pathway_selection);
-    }
+    expect(codingPathwayMutationError(task, next)?.code).toBe('CODING_PATHWAY_VERIFICATION_INVALID');
+    next.coding_pathway_verification = { ...full, pr_url, head_sha };
+    expect(codingPathwayMutationError(task, next)).toBeNull();
+    expect(result).toEqual(before);
+    const updated = { ...task, result: { ...result, ...next } };
+    expect(codingPathwayCandidateVerification(updated)).toEqual(next.coding_pathway_verification);
   });
 });
 

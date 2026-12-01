@@ -153,3 +153,5 @@ DEFINITION 是受治理的文档；走实现验证入口时，变更后的来源
 冻结的 executor.actor 选择只读兼容；已有顶层 actor 时必须同值，原 claim、候选与凭证身份保持一致，原 DoD 不归一化或改写。
 
 历史 Feature 冻结记录通过只读兼容解析。凭证继续绑定 `source_revision`，额外的 `upstream_sha` 只校验为独立开发基线 SHA。
+
+冻结 Feature 的独立 `original_executor` 布局须匹配原任务当前 claim，拒绝混入现代身份或 DoD 别名。凭证须与候选的 PR、HEAD 和冻结 DoD 一致。

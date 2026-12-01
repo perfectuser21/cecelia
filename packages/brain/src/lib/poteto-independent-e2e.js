@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto';
-import { readCodingSelection } from './coding-pathway-completion.js';
+import { readTaskCodingSelection } from './coding-pathway-completion.js';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -12,8 +12,8 @@ const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
 
 export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
-  const { coding_pathway_selection: frozen, independent_e2e: envelope } = task.result;
-  const selection = readCodingSelection(frozen);
+  const envelope = task.result.independent_e2e;
+  const selection = readTaskCodingSelection(task);
   if (!selection || !publicKey || identity.base === identity.head
     || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
     || typeof envelope.signature !== 'string' || envelope.signature.length !== 86 || !encoding.test(envelope.signature)) return null;

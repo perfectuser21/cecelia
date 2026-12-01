@@ -207,7 +207,7 @@ describe('独立合并验收入口', () => {
     const selection = row.result.coding_pathway_selection;
     const receipt = change({
       schema_version: 'poteto-independent-e2e/v1', task_id: id, repo, pr: number, base, head,
-      development_run_id: options.headed ? null : developmentRun, development_actor: selection.actor,
+      development_run_id: options.headed ? null : developmentRun, development_actor: row.result.ship_candidate.actor,
       qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
       source_revision: selection.source_revision, verdict: 'PASS',
       codex: {
@@ -245,6 +245,23 @@ describe('独立合并验收入口', () => {
     const response = await check();
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ verdict: 'pass', independent: { qa_run_id: qaRun, verdict: 'PASS', base, head } });
+  });
+
+  it('独立签名沿用历史执行者认领与固定 pstack 版本', async () => {
+    const row = accepted();
+    const selection = row.result.coding_pathway_selection;
+    row.claimed_by = selection.actor;
+    Object.assign(selection, {
+      original_executor: selection.actor, playbook: 'feature', play: 'feature',
+      upstream_sha: 'e'.repeat(40), playbook_sha256: 'f'.repeat(64),
+    });
+    delete selection.actor;
+    row.result.coding_pathway_verification.playbook = 'feature';
+    const options = { row, headed: true };
+    expect((await check(undefined, options)).status).toBe(200);
+    expect((await check(receipt => ({ ...receipt, source_revision: selection.upstream_sha }), options)).status).toBe(409);
+    row.claimed_by = null;
+    expect((await check(undefined, options)).status).toBe(409);
   });
 
   it('接受附带说明的通过判决', async () => {
