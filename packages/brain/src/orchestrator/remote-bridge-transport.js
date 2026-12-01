@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { verifyMachineAttestation } from './machine-attestation.js';
 
 const JSON_HEADERS = Object.freeze({
@@ -670,6 +671,7 @@ export function createRemoteBridgeTransport({
             attempt_id: receipt.attempt_id,
             actual_machine_id: receipt.actual_machine_id,
             attestation_status: 'verified',
+            attestation_sha256: createHash('sha256').update(receipt.attestation).digest('hex'),
           });
         },
       );
