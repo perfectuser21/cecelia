@@ -78,6 +78,49 @@ describe('verified merge reconciliation', () => {
     expect(pool.connect).not.toHaveBeenCalled();
   });
 
+  it('rolls back a changed snapshot without auditing or running the terminal hook', async () => {
+    const task = {
+      id: TASK_ID,
+      status: 'failed',
+      payload: {
+        base_repo: 'perfectuser21/cecelia', base_sha: 'c'.repeat(40),
+        error_details: { type: 'orphan_detected' },
+      },
+      result: { coding_pathway_verification: {
+        pr_url: 'https://github.com/perfectuser21/cecelia/pull/7106', head_sha: HEAD,
+      } },
+    };
+    const client = {
+      query: vi.fn(async sql => {
+        if (sql === 'BEGIN' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
+        if (sql.startsWith('UPDATE tasks')) return { rows: [], rowCount: 0 };
+        throw new Error(`unexpected SQL: ${sql}`);
+      }),
+      release: vi.fn(),
+    };
+    const pool = {
+      query: vi.fn(async () => ({ rows: [task] })),
+      connect: vi.fn(async () => client),
+    };
+    const terminalHook = vi.fn();
+    await expect(reconcileVerifiedMerge({
+      pool,
+      taskId: TASK_ID,
+      verifyCodingEvidence: () => true,
+      readIndependent: () => ({ verdict: 'PASS' }),
+      readPr: async () => ({
+        url: 'https://github.com/perfectuser21/cecelia/pull/7106', state: 'MERGED', headRefOid: HEAD,
+        mergedAt: '2026-12-01T10:40:49Z', mergeCommit: { oid: MERGE },
+      }),
+      terminalHook,
+    })).rejects.toMatchObject({ code: 'VERIFIED_MERGE_SNAPSHOT_CHANGED' });
+    expect(client.query.mock.calls.map(([sql]) => sql)).toEqual([
+      'BEGIN', expect.stringMatching(/^UPDATE tasks/), 'ROLLBACK',
+    ]);
+    expect(terminalHook).not.toHaveBeenCalled();
+    expect(client.release).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['non-orphan failure', { type: 'execution_failed' }, 'VERIFIED_MERGE_TASK_INELIGIBLE'],
     ['missing signed proof', { type: 'orphan_detected' }, 'VERIFIED_MERGE_SIGNATURE_INVALID'],
