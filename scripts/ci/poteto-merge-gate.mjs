@@ -8,7 +8,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export async function checkPotetoMergeCandidate({
   repo, number, githubToken, brainToken, fetchFn = globalThis.fetch, independent = false, launchQa = false,
-  wait = delay,
+  wait = delay, now = Date.now, deadlineMs = 10 * 60 * 1000,
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? '')
     || !/^[1-9][0-9]{0,8}$/.test(String(number ?? '')) || !githubToken || !brainToken) {
@@ -39,6 +39,12 @@ export async function checkPotetoMergeCandidate({
   }
   const head = pr.head.sha;
   const base = pr.base.sha;
+  const deadline = independent ? now() + deadlineMs : Infinity;
+  const waitForQa = async ms => {
+    if (now() + ms > deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
+    await wait(ms);
+    if (now() >= deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
+  };
   const context = independent ? INDEPENDENT_CONTEXT : CONTEXT;
   const statusUrl = `https://api.github.com/repos/${repo}/statuses/${head}`;
   const status = (state, description) => github(statusUrl, { context, state, description });
@@ -63,7 +69,7 @@ export async function checkPotetoMergeCandidate({
         if (blocked?.code === 'CODING_MERGE_INDEPENDENT_UNVERIFIED') break;
         if (!['CODING_MERGE_CANDIDATE_MISSING', 'CODING_MERGE_CANDIDATE_UNVERIFIED'].includes(blocked?.code)
           || attempt === 19) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
-        await wait(15000);
+        await waitForQa(15000);
         response = await requestBrain();
       }
     }
@@ -77,7 +83,7 @@ export async function checkPotetoMergeCandidate({
       expectedQaRun = started.run_id;
       let exited = false;
       for (let attempt = 0; attempt < 40; attempt++) {
-        await wait(15000);
+        await waitForQa(15000);
         const read = await requestBrain('/inspect');
         if (!read.ok) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
         const observed = await read.json();
@@ -112,12 +118,13 @@ export async function checkPotetoMergeCandidate({
         || confirmed.base?.ref !== 'main' || confirmed.base.repo?.full_name !== repo
         || confirmed.head.repo?.full_name !== repo || (independent && confirmed.base.sha !== base)) verdict = 'superseded';
     }
-  } catch {
-    verdict = 'unverified';
+  } catch (error) {
+    verdict = error.message === 'POTETO_MERGE_QA_DEADLINE_EXCEEDED' ? 'deadline' : 'unverified';
   }
   if (verdict !== 'pass') {
     await status(verdict === 'blocked' || verdict === 'superseded' ? 'failure' : 'error',
-      verdict === 'superseded' ? 'PR 提交已变化' : '原单或验收凭证未通过');
+      verdict === 'superseded' ? 'PR 提交已变化'
+        : verdict === 'deadline' ? '独立验收等待超出总预算' : '原单或验收凭证未通过');
     throw Error('POTETO_MERGE_CANDIDATE_UNVERIFIED');
   }
   await status('success', '已核对原单、Poteto 方法、验收证据与当前提交');

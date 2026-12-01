@@ -1,6 +1,8 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.375
+**Brain 版本**: 1.445.376
+
+`POST /api/brain/internal/coding-merge/reconcile` 是 orphan 误报后的窄恢复边界。它先在无锁阶段重验完整 coding pathway、独立 Ed25519 PASS 及 GitHub 原生 PR URL、HEAD、MERGED、merge SHA，再以 failed orphan 快照 CAS 在短事务内保留原证据、写 completed/合并事实和单次 task event；replay 不重复写入。
 
 Poteto QA 受保护清单 v3 以 `repo + task_id + frozen criterion + candidate_revision` 唯一登记 `case_id` 与 case 定义的 canonical SHA-256。issuer 只从 Brain 原单和 GitHub pin 注入身份，隔离 probe 精确读回并把 case pin 纳入签名证据；v1/v2 清单继续只读兼容，当前变更不启用强制门禁。
 

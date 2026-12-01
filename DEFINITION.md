@@ -1,6 +1,8 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.375
+**Brain 版本**: 1.445.376
+
+已独立验签且精确候选 HEAD 已由 GitHub 原生确认合并的编码任务，如果仅被启动期 orphan 检测误记为 failed，可经内部 coding-merge 恢复入口重验冻结 DoD、签名与合并身份后原子结单。普通 failed、错签名、错 HEAD、未合并和快照漂移继续拒绝；重复调用只读返回既有审计回执。
 
 Poteto 独立验收由同仓非草稿 main PR 事件自动触发，只检出 base SHA；候选回执晚到时有界重试。常规编码验收由受保护 manifest v3 按 repo、Task、冻结 criterion 与候选 HEAD 登记固定 `case_id` 和 canonical SHA-256 case pin；issuer 从 Brain/GitHub 可信身份读回，候选不能授权命令、跨任务借用或以空回执通过。v1/v2 清单保持历史只读兼容，缺覆盖报告具体 criterion。
 
