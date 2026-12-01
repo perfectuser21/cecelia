@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.366
+**Brain 版本**: 1.445.367
 
 Poteto 生产 E2E 的受控 Mac 基线入口精确允许现役 US/Xian M4，继续校验既有机器 UUID。固定 Runner 镜像的 proof 使用受信容器工具版本，宿主健康准入策略不变，未登记镜像仍拒绝。
 
