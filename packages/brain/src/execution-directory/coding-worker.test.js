@@ -13,6 +13,23 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
+  it.each([undefined,'1'.repeat(64)])('真实 QA HTTP 保留可选 authority pin（%s）',async authorityDigest=>{
+    const potetoQaRunner={start:vi.fn(async()=>({status:'accepted'}))};
+    const server=createFleetWorkerServer({machineId:machine,attemptToken:token,potetoQaRunner});
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    try{
+      const identity={task_id:randomUUID(),run_id:randomUUID(),request_nonce:randomUUID(),machine_id:machine,repo:'perfectuser21/cecelia',pr:41,base:'d'.repeat(40),head:'a'.repeat(40),...(authorityDigest===undefined?{}:{authority_digest:authorityDigest})};
+      const endpoint=`http://127.0.0.1:${server.address().port}/coding/qa/start`;
+      const response=await fetch(endpoint,{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify(identity)});
+      expect(response.status).toBe(202);const envelope=await response.json();
+      expect(potetoQaRunner.start).toHaveBeenCalledWith(identity);
+      expect(envelope.receipt).toEqual({schema_version:'fleet-coding-qa-start/v1',...identity,status:'accepted'});
+      expect(envelope.signature).toBe(createHmac('sha256',token).update(JSON.stringify(envelope.receipt)).digest('hex'));
+      const bad=await fetch(endpoint,{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:JSON.stringify({...identity,authority_digest:'malformed'})});
+      expect(bad.status).toBe(400);expect(potetoQaRunner.start).toHaveBeenCalledTimes(1);
+    }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+  });
+
   it('通过真实 HTTP 复用 Fleet 认证，读回精确的签名身份', async () => {
     const codingRunner = {
       start: vi.fn(async () => ({ status: 'accepted' })),

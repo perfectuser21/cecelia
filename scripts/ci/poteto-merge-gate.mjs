@@ -34,7 +34,7 @@ export async function checkPotetoMergeCandidate({
   const pr = await github(url);
   if (pr?.number !== prNumber || pr.state !== 'open' || pr.base?.ref !== 'main'
     || pr.base?.repo?.full_name !== repo || pr.head?.repo?.full_name !== repo || !SHA.test(pr.head?.sha ?? '')
-    || (independent && !SHA.test(pr.base.sha ?? ''))) {
+    || !SHA.test(pr.base.sha ?? '')) {
     throw Error('POTETO_MERGE_PR_INVALID');
   }
   const head = pr.head.sha;
@@ -45,7 +45,7 @@ export async function checkPotetoMergeCandidate({
   await status('pending', '核验原任务与当前候选提交');
   const brain = new URL('http://100.79.41.61:5221/api/brain/internal/coding-merge/candidate');
   if (independent) brain.pathname += '/independent';
-  brain.search = new URLSearchParams({ repo, pr: String(prNumber), head, ...(independent ? { base } : {}) }).toString();
+  brain.search = new URLSearchParams({ repo, pr: String(prNumber), head, base }).toString();
   const requestBrain = (path = '', method = 'GET') => {
     const endpoint = new URL(brain);
     endpoint.pathname += path;
@@ -53,13 +53,15 @@ export async function checkPotetoMergeCandidate({
       method, redirect: 'error', signal: AbortSignal.timeout(18000), headers: { 'X-Internal-Token': brainToken },
     });
   };
-  let verdict;
+  let verdict,requiresBase=independent;
   try {
     let response = await requestBrain();
     let expectedQaRun;
-    if (response.status === 409 && independent && launchQa) {
+    const f1Missing=response.status===409&&!independent&&(await response.clone().json().catch(()=>null))?.f1_required===true;
+    if (response.status === 409 && ((independent && launchQa)||f1Missing)) {
       await response.body?.cancel();
-      const start = await requestBrain('/start', 'POST');
+      const qaPrefix=independent?'':'/independent';
+      const start = await requestBrain(qaPrefix+'/start', 'POST');
       if (start.status !== 202) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
       const started = await start.json();
       if (!UUID.test(started.run_id ?? '') || !['accepted', 'already_accepted'].includes(started.status)) {
@@ -69,7 +71,7 @@ export async function checkPotetoMergeCandidate({
       let exited = false;
       for (let attempt = 0; attempt < 40; attempt++) {
         await wait(15000);
-        const read = await requestBrain('/inspect');
+        const read = await requestBrain(qaPrefix+'/inspect');
         if (!read.ok) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
         const observed = await read.json();
         if (observed.run_id !== started.run_id || !['reserved', 'submitted', 'running', 'exited'].includes(observed.status)) {
@@ -90,9 +92,10 @@ export async function checkPotetoMergeCandidate({
     } else if (response.ok) {
       const proof = await response.json();
       const qa = proof?.independent;
+      requiresBase=independent||proof?.f1_required===true;
       verdict = proof?.verdict === 'pass' && proof.repo === repo && proof.pr === prNumber && proof.head === head
         && UUID.test(proof.task_id ?? '') && SHA.test(proof.source_revision ?? '')
-        && (!independent || (qa?.base === base && qa.head === head && UUID.test(qa.qa_run_id ?? '')
+        && (!requiresBase || (qa?.base === base && qa.head === head && UUID.test(qa.qa_run_id ?? '')
           && (!expectedQaRun || qa.qa_run_id === expectedQaRun)
           && ['PASS', 'PASS+NOTES'].includes(qa.verdict)))
         && /^[a-z][a-z0-9-]{0,63}$/.test(proof.playbook ?? '') ? 'pass' : 'unverified';
@@ -101,7 +104,7 @@ export async function checkPotetoMergeCandidate({
       const confirmed = await github(url);
       if (confirmed?.head?.sha !== head || confirmed.state !== 'open' || confirmed.number !== prNumber
         || confirmed.base?.ref !== 'main' || confirmed.base.repo?.full_name !== repo
-        || confirmed.head.repo?.full_name !== repo || (independent && confirmed.base.sha !== base)) verdict = 'superseded';
+        || confirmed.head.repo?.full_name !== repo || (requiresBase && confirmed.base.sha !== base)) verdict = 'superseded';
     }
   } catch {
     verdict = 'unverified';

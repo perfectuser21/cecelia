@@ -2,6 +2,7 @@ import { createHash, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
+import {validF1Authority,readF1LayerObservations,buildF1Evidence} from '../../src/f1-authority-evidence/evidence.js';
 
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -86,7 +87,8 @@ function checkExecution(result, request, inputHash, isHead) {
     return { observation: item.observation, sha256: hash(item.bytes) };
   });
   assert(native.evidence_sha256 === potetoQaObservationDigest(result), 'native_evidence_mismatch');
-  return { native, outputs };
+  if(request.f1_authority)readF1LayerObservations(request.f1_authority,{head:revision,input_sha256:inputHash,qa_run_id},result.observations,isHead);
+  return { native, outputs, observations:result.observations };
 }
 
 /**
@@ -101,11 +103,13 @@ function checkExecution(result, request, inputHash, isHead) {
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readAuthority=async()=>null,
 }) {
-  const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
+  const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head,
+    ...(pin?.authority_digest===undefined?{}:{authority_digest:pin.authority_digest}) });
   assert(matches(uuid, identity.task_id) && matches(repoName, identity.repo) && Number.isSafeInteger(identity.pr)
     && identity.pr > 0 && matches(sha, identity.base) && matches(sha, identity.head) && identity.base !== identity.head, 'pin_invalid');
+  assert(identity.authority_digest===undefined||typeof identity.authority_digest==='string'&&/^[a-f0-9]{64}$/.test(identity.authority_digest),'pin_invalid');
   assert(text(qaActor) && qaActor === qaActor.trim() && text(stdin) && Buffer.byteLength(stdin) <= 1024 * 1024
     && Array.isArray(afterMerge), 'input_invalid');
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
@@ -115,15 +119,19 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const readBinding = async () => taskBinding(await readTask(identity.task_id), identity);
   await readPull();
   const binding = await readBinding();
+  const authority=await readAuthority(identity);
+  assert(authority===null||validF1Authority(authority),'f1_authority_invalid');
+  assert(authority?identity.authority_digest===authority.digest:identity.authority_digest===undefined,'f1_authority_pin_mismatch');
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  const criteria = Object.freeze(binding.acceptance.filter(criterion => !pending.has(criterion)));
+  assert(!authority||authority.layers.every(layer=>!pending.has(layer.criterion)),'f1_layer_pending');
+  const criteria = Object.freeze([...new Set([...binding.acceptance.filter(criterion => !pending.has(criterion)),...(authority?.layers.map(layer=>layer.criterion)||[])])]);
   assert(criteria.length > 0, 'no_actual_criterion');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
   const inputHash = hash(stdin);
   const execute = async (revision, isHead) => {
-    const request = Object.freeze({ repo: identity.repo, revision, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
+    const request = Object.freeze({ repo: identity.repo, revision, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria,...(authority?{f1_authority:authority}:{}) });
     return checkExecution(await runRevision(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);
@@ -131,8 +139,9 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
   await readPull();
   assert(isDeepStrictEqual(await readBinding(), binding), 'task_changed');
+  assert(isDeepStrictEqual(await readAuthority(identity),authority),'f1_authority_changed');
 
-  const { acceptance, stage_pending, ...development } = binding;
+  const { acceptance, stage_pending:_stagePending, ...development } = binding;
   let index = 0;
   const evidence = acceptance.map(criterion => {
     if (pending.has(criterion)) return { criterion, pending: 'after_merge' };
@@ -144,6 +153,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
     qa_run_id: qaRun, qa_actor: qaActor, verdict: head.native.verdict,
     ...(head.native.notes ? { notes: head.native.notes } : {}), evidence,
     codex: { base: base.native, head: head.native },
+    ...(authority?{f1_authority:buildF1Evidence(authority,{head:identity.head,input_sha256:inputHash,qa_run_id:qaRun},head.observations)}:{}),
   };
   const bytes = Buffer.from(JSON.stringify(proof));
   const body = bytes.toString('base64url');

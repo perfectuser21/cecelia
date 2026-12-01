@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from '../task-mutation-rate-limit.js';
 import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
+import * as f1Source from '../../f1-authority-source/source.js';
 
 const repo = 'perfectuser21/cecelia', number = 41, head = 'a'.repeat(40);
 const url = `https://github.com/${repo}/pull/${number}`, id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
@@ -17,6 +18,7 @@ const artifact = { path: '/fixture/output.json', sha256: 'b'.repeat(64) };
 const base = 'd'.repeat(40);
 const developmentRun = '7ef5a4a6-55b4-4fa2-bc8d-eec909e5bd50';
 const qaRun = '339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24';
+const unitTransaction=async(db,_id,action)=>action(db);
 
 function accepted() {
   const result = codingReceipt(id);
@@ -38,7 +40,7 @@ describe('合并前原单校验入口', () => {
     pool.query.mockReset();
     pool.query.mockResolvedValue({ rows:[accepted()] });
     app = express();
-    app.use(createCodingMergeGateRouter({ pool }));
+    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}), pool,transaction:unitTransaction }));
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -85,7 +87,7 @@ describe('合并前原单校验入口', () => {
   it('同候选保存完整凭证后，合并校验使用已更新的验收结果', async () => {
     const row = stagedCandidate();
     const result = row.result;
-    const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+    const { stage:_stage, pending_criteria:_pendingCriteria, ...proof } = result.coding_pathway_stage_verification;
     proof.verdict = 'pass';
     proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion }));
     result.coding_pathway_verification = proof;
@@ -184,7 +186,7 @@ describe('独立合并验收入口', () => {
     const app = express();
     const query = options.query ?? (async () => ({ rows: [row] }));
     app.use(express.json());
-    app.use(createCodingMergeGateRouter({ pool: { query: (...args) => query(row, ...args) }, independentPublicKey: publicKey }));
+    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}), pool: { query: (...args) => query(row, ...args) }, independentPublicKey: publicKey,transaction:unitTransaction }));
     if (options.write) {
       const { independent_e2e, ...existing } = row.result;
       row.result = existing;
@@ -248,13 +250,13 @@ describe('独立合并验收入口', () => {
     });
     const response = await check(undefined, { write: true, query });
     expect(response.status).toBe(written ? 200 : 409);
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
   });
 
   it('无独立签名不能写入原单', async () => {
     const query = vi.fn(async row => ({ rows: [row] }));
     expect((await check(() => null, { write: true, query })).status).toBe(409);
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -274,5 +276,94 @@ describe('独立合并验收入口', () => {
     const response = await check(change);
     expect(response.status).toBe(409);
     expect(response.body).toMatchObject({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+  });
+});
+
+describe('F1 路由与事务单元边界',()=>{
+  beforeEach(()=>vi.stubEnv('CECELIA_INTERNAL_TOKEN',token));
+  afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();});
+  const fixture=(options={})=>{
+    const row={...accepted(),canonical_f1_required:true,canonical_f1_route_valid:true};
+    const pool={query:vi.fn(async()=>({rows:[row]}))};
+    const transaction=vi.fn(unitTransaction);
+    const dispatchQa=vi.fn(async()=>({run_id:qaRun,status:'accepted'}));
+    const authority={schema_version:'f1-authority/v1',digest:'9'.repeat(64)};
+    const source=vi.spyOn(f1Source,'readF1AuthorityForTask').mockResolvedValue(authority);
+    const registry=vi.spyOn(f1Source,'readF1Registry').mockResolvedValue({registry_sha256:'8'.repeat(64)});
+    const app=express();app.use(express.json());
+    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),pool,transaction,dispatchQa,...options}));
+    return {app,row,pool,transaction,dispatchQa,authority,source,registry};
+  };
+
+  it.each([undefined,'not-a-sha'])('F1 的普通 candidate 入口也要求有效 base（%s）',async baseValue=>{
+    const f=fixture();
+    const response=await request(f.app).get('/candidate').query({...match,...(baseValue===undefined?{}:{base:baseValue})}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('CODING_MERGE_IDENTITY_INVALID');
+    expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('authority 查询缺 base 时不查库也不进入事务',async()=>{
+    const f=fixture();
+    const response=await request(f.app).get('/candidate/authority').query(match).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(400);expect(f.pool.query).not.toHaveBeenCalled();expect(f.transaction).not.toHaveBeenCalled();
+  });
+
+  it('失效的 canonical route 不得借非 F1 alias 放行',async()=>{
+    const f=fixture();f.row.canonical_f1_required=false;f.row.canonical_f1_route_valid=false;
+    const response=await request(f.app).get('/candidate').query(match).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(409);expect(response.body.code).toBe('F1_AUTHORITY_UNAVAILABLE');
+    expect(f.source).not.toHaveBeenCalled();expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('事务内重新读回失效路由，拒绝首次查询留下的旧合法候选',async()=>{
+    const f=fixture();
+    f.pool.query.mockResolvedValueOnce({rows:[{...f.row}]}).mockResolvedValueOnce({rows:[{...f.row,canonical_f1_route_valid:false}]});
+    const response=await request(f.app).get('/candidate').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(409);expect(response.body.code).toBe('F1_AUTHORITY_UNAVAILABLE');
+    expect(f.transaction).toHaveBeenCalledWith(f.pool,id,expect.any(Function));expect(f.pool.query).toHaveBeenCalledTimes(2);
+    expect(f.source).not.toHaveBeenCalled();
+  });
+
+  it('只向 QA dispatch 传递服务端读回的 authority digest',async()=>{
+    const f=fixture();
+    const response=await request(f.app).post('/candidate/independent/start').query({...match,base,authority_digest:'caller-controlled'}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(202);
+    expect(f.dispatchQa).toHaveBeenCalledWith({pool:f.pool,task:f.row,candidate:{repo,pr:number,head,url,base,authority_digest:f.authority.digest},action:'start'});
+    expect(f.pool.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'),['existing-factory-consumer-evidence']);
+    expect(f.registry).toHaveBeenCalledWith(f.pool,{lock:true});
+  });
+
+  it('事务提交后才使用 pool 派发，不携带已释放的事务 client',async()=>{
+    let committed=false;
+    const client={query:vi.fn(async()=>({rows:[acceptedRow]}))};
+    const f=fixture({transaction:async(_pool,_id,action)=>{const result=await action(client);committed=true;return result;}});
+    const acceptedRow=f.row;
+    f.dispatchQa.mockImplementation(async args=>{expect(committed).toBe(true);expect(args.pool).toBe(f.pool);expect(args.pool).not.toBe(client);return {run_id:qaRun,status:'accepted'};});
+    const response=await request(f.app).post('/candidate/independent/start').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(202);expect(f.dispatchQa).toHaveBeenCalledTimes(1);
+    expect(f.registry).toHaveBeenCalledWith(client,{lock:true});
+  });
+
+  it('实际 diff 要求 F1 时忽略 declared false 并拒绝缺失权威来源',async()=>{
+    const f=fixture({readCandidateImpact:async()=>({required:true,provenance:{base_revision:base}})});
+    f.row.canonical_f1_required=false;f.row.payload.map_scope={capability_ids:[]};
+    f.source.mockRestore();
+    const response=await request(f.app).post('/candidate/independent/start').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(409);expect(response.body.code).toBe('F1_AUTHORITY_UNAVAILABLE');
+    expect(f.registry).toHaveBeenCalledWith(f.pool,{lock:true});expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('非 F1 dispatch 不引入 authority digest',async()=>{
+    const f=fixture();f.row.canonical_f1_required=false;f.source.mockResolvedValue(null);
+    const response=await request(f.app).post('/candidate/independent/start').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(202);expect(f.dispatchQa.mock.calls[0][0].candidate).not.toHaveProperty('authority_digest');
+  });
+
+  it('生产默认事务没有 connect 时失败，不回退到非事务 action',async()=>{
+    const f=fixture({transaction:undefined});
+    const response=await request(f.app).get('/candidate').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(503);expect(response.body.code).toBe('CODING_MERGE_AUTHORITY_UNAVAILABLE');
+    expect(f.pool.query).toHaveBeenCalledTimes(1);expect(f.source).not.toHaveBeenCalled();expect(f.dispatchQa).not.toHaveBeenCalled();
   });
 });

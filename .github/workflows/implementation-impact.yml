@@ -1,0 +1,27 @@
+name: Implementation impact
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  snapshot-main:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node packages/brain/src/f1-authority-source/main-snapshot.js .f1-main-source/head.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: implementation-snapshot-${{ github.sha }}
+          path: .f1-main-source/head.json
+          if-no-files-found: error

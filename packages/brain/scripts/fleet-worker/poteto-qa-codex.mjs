@@ -43,10 +43,10 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
   const bin = fs.realpathSync(codexBin);
   if (!fs.statSync(bin).isFile()) throw new Error('poteto_qa_codex_config_invalid');
   fs.accessSync(bin, fs.constants.X_OK);
-  return async ({ repo, revision, qa_run_id, qa_actor, stdin, criteria }) => {
+  return async ({ repo, revision, qa_run_id, qa_actor, stdin, criteria, f1_authority }) => {
     if (qa_actor !== actor) throw new Error('poteto_qa_codex_actor_mismatch');
     const stdin_sha256 = sha256(stdin);
-    const report = await readIsolatedEvidence(Object.freeze({ repo, revision, qa_run_id, stdin_sha256, stdin, criteria }));
+    const report = await readIsolatedEvidence(Object.freeze({ repo, revision, qa_run_id, stdin_sha256, stdin, criteria,...(f1_authority?{f1_authority}:{}) }));
     if (report?.repo !== repo || report.revision !== revision || report.qa_run_id !== qa_run_id
       || report.stdin_sha256 !== stdin_sha256 || !Array.isArray(report.observations)
       || report.observations.length !== criteria.length) throw new Error('poteto_qa_probe_binding_invalid');
@@ -56,7 +56,7 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
         || !item.bytes.length || typeof item.observation !== 'string' || !item.observation.trim()) {
         throw new Error('poteto_qa_probe_binding_invalid');
       }
-      return { criterion, passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation };
+      return { criterion, passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation,...(item.f1_layer?{f1_layer:structuredClone(item.f1_layer)}:{}) };
     });
     const sessionRoot = fs.mkdtempSync(path.join(root, 'poteto-qa-'));
     try {

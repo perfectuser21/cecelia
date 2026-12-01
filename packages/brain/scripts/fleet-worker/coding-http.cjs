@@ -18,7 +18,10 @@ function validCodingStart(input) {
 }
 
 function validCodingQa(input) {
-  return input && Object.keys(input).sort().join(',') === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+  const hasAuthority=input&&Object.hasOwn(input,'authority_digest');
+  const fields=hasAuthority?'authority_digest,base,head,machine_id,pr,repo,request_nonce,run_id,task_id':'base,head,machine_id,pr,repo,request_nonce,run_id,task_id';
+  return input && Object.keys(input).sort().join(',') === fields
+    &&(!hasAuthority||typeof input.authority_digest==='string'&&/^[a-f0-9]{64}$/.test(input.authority_digest))
     && Object.hasOwn(FLEET_REPOSITORIES, input.repo) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))

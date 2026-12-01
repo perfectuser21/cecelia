@@ -1,0 +1,30 @@
+{
+  "schema_version": "f1-authority/v1",
+  "workflow_id": "3c55862e-8507-4e8f-a249-a2db302a0c69",
+  "activity_id": "aad25bdb-bdd6-47f4-9a99-e1176e23ac8b",
+  "capability_id": "e6f803f2-8c48-4cce-a7a1-5b1bda5e9c29",
+  "promise": "没过真环境人形三层验收（剧本/意外观察/探索）的代码合不进 main",
+  "layers": [
+    {
+      "layer": "scripted",
+      "case_id": "f1.scripted",
+      "criterion": "F1 剧本真实流程与持久化读回",
+      "driver_path": "packages/brain/scripts/f1-authority/scripted.mjs",
+      "content_sha256": "21e5ae443416a27b6f15ee91a48afe6e2ec41c59ee50c8dd4bea40f93e9986a7"
+    },
+    {
+      "layer": "unexpected_observation",
+      "case_id": "f1.unexpected_observation",
+      "criterion": "F1 意外扰动观察与拒绝效果",
+      "driver_path": "packages/brain/scripts/f1-authority/unexpected_observation.mjs",
+      "content_sha256": "6487317b8022245757d8ee14a380775c056d156d354381a61778d341de1219af"
+    },
+    {
+      "layer": "exploration",
+      "case_id": "f1.exploration",
+      "criterion": "F1 有界探索及负向状态空间",
+      "driver_path": "packages/brain/scripts/f1-authority/exploration.mjs",
+      "content_sha256": "eb0cc374bb64c269371c40ad192ca692712d77c436265ece0d7810ec9aed2c2f"
+    }
+  ]
+}

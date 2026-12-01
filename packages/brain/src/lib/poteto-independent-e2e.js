@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto';
+import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -10,7 +11,7 @@ const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
 
-export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
+export function readIndependentE2E(task, identity, publicKey, stagePending = [], authority = null) {
   const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;
   if (!publicKey || identity.base === identity.head
     || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
@@ -47,6 +48,7 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
     else if (item.pending !== undefined || !hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
   }
   if (pending.length === proof.evidence.length) return null;
+  if(authority&&!validateF1Evidence(proof,authority,identity))return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
     base: proof.base, head: proof.head, pending_criteria: pending };
