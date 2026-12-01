@@ -22,6 +22,8 @@ vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { authorizeCodingFixture, codingFixtureToken, codingWorkerAccepted, seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
 
+const managedDb = vi.hoisted(() => ({ task: null, failOwnerWrite: false, events: [] }));
+
 // ── 注入 resolveExecutor（单元 1 的核心依赖，可控返回 / 抛错）─────────
 const resolveExecutorMock = vi.fn();
 const ExecutorRouteErrorMock = class ExecutorRouteError extends Error {
@@ -72,7 +74,15 @@ vi.mock('../trace.js', () => ({
 
 // ── codex bridge 旁路依赖（让 triggerCodexBridge 能直达 fetch）──────
 vi.mock('../decisions-context.js', () => ({ getDecisionsSummary: vi.fn(async () => '') }));
-vi.mock('../db.js', () => ({ default: { query: vi.fn(async () => ({ rows: [] })) } }));
+vi.mock('../db.js', () => ({ default: { query: vi.fn(async (sql, params) => {
+  if (sql.includes("executor_kind = 'external-worker'")) {
+    if (managedDb.failOwnerWrite) throw new Error('owner write rejected');
+    managedDb.task = { ...managedDb.task, id: params[0], executor_kind: 'external-worker',
+      payload: { ...managedDb.task?.payload, current_run_id: params[1], run_status: 'triggered' } };
+    managedDb.events.push('owner-persisted');
+  }
+  return { rows: [], rowCount: 1 };
+}) } }));
 
 // 其余 executor.js 顶层副作用依赖最小化 mock
 vi.mock('child_process', () => ({
@@ -88,14 +98,19 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    managedDb.task = null; managedDb.failOwnerWrite = false; managedDb.events = [];
     await seedExecutionDirectoryFixture();
     vi.stubEnv('KERNEL_FLEET_BRIDGE_TOKEN', codingFixtureToken);
     getTaskLocationMock.mockReturnValue('us');
 
     // fetch：codex bridge /run 命中此 mock；US claude 不走 fetch
-    fetchMock = vi.fn(async (url, options) => String(url).endsWith('/coding/runs/start')
-      ? codingWorkerAccepted(options.body)
-      : ({ ok: true, json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team3'}) }));
+    fetchMock = vi.fn(async (url, options) => {
+      if (String(url).endsWith('/coding/runs/start')) {
+        managedDb.events.push('worker-called');
+        return codingWorkerAccepted(options.body);
+      }
+      return { ok: true, json: async () => ({ok:true,status:'healthy',accounts:[{primaryUsedPct:10,tokenExpired:false}],account:'team3'}) };
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     const executor = await import('../executor.js');
@@ -284,6 +299,27 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     expect(codexFetchCalls()).toHaveLength(0);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['http://100.71.151.105:5231/coding/runs/start']);
     expect(traceStepMock).not.toHaveBeenCalled();
+  });
+
+  it('受管编码派单在调用远端前持久化外部执行归属', async () => {
+    const task = { id: 'dddddddd-eeee-ffff-0000-111111111114', task_type: 'codex_dev', payload: {} };
+
+    const result = await triggerCeceliaRun(task);
+
+    expect(result.success).toBe(true);
+    expect(managedDb.task).toMatchObject({ id: task.id, executor_kind: 'external-worker',
+      payload: { current_run_id: result.runId, run_status: 'triggered' } });
+    expect(managedDb.events).toEqual(['owner-persisted', 'worker-called']);
+  });
+
+  it('外部执行归属持久化失败时拒绝调用受管 Worker', async () => {
+    managedDb.failOwnerWrite = true;
+    const task = { id: 'dddddddd-eeee-ffff-0000-111111111115', task_type: 'codex_dev', payload: {} };
+
+    const result = await triggerCeceliaRun(task);
+
+    expect(result).toMatchObject({ success: false, error: 'owner write rejected' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('受管账号没有目标仓库授权时停止，并且不回退到通用账号', async () => {

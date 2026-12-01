@@ -5,6 +5,7 @@ vi.mock('../runtime-safety.js', () => ({ assertExternalExecutionAllowed: () => {
 import { resolvePrimaryWorkerId } from '../machine-registry.js';
 import { signMachineAttestation } from './machine-attestation.js';
 import {
+  createHistoricalCleanupTransport,
   createProductionExecutionTransport as createActualProductionTransport,
   DEFAULT_LOCAL_MACHINE_ID,
   DEFAULT_REMOTE_BRIDGE_PREPARE_TIMEOUT_MS,
@@ -132,6 +133,11 @@ describe('production execution transport', () => {
   // 的全仓 grep 守卫执法（禁 'us-mac-m4' 出现在判断逻辑）。
   it('DEFAULT_LOCAL_MACHINE_ID 由 primary 角色派生（禁字面量）', () => {
     expect(DEFAULT_LOCAL_MACHINE_ID).toBe(resolvePrimaryWorkerId());
+  });
+
+  it('exposes absence proof through the historical cleanup transport used by the server', () => {
+    const transport = createHistoricalCleanupTransport({ env: configuredEnv() });
+    expect(transport.proveAbsence).toBeTypeOf('function');
   });
 
   it('forwards the exact attempt lease when cancelling through the production transport', async () => {
