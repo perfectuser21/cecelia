@@ -7,6 +7,7 @@ import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
+import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 
 // 与当前统一开发 Skill 的已核验上游锁定版本一起更新。
 const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
@@ -35,7 +36,7 @@ function verifyCandidate(task, identity) {
 }
 
 export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
-  dispatchQa = dispatchCodingQa }) {
+  dispatchQa = dispatchCodingQa, reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -98,5 +99,19 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
   router.post('/candidate/independent/start', limiter, internalAuthOrLoopback, candidate(true, 'start'));
   router.get('/candidate/independent/inspect', limiter, internalAuthOrLoopback, candidate(true, 'inspect'));
+  router.post('/reconcile', limiter, internalAuthOrLoopback, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const result = await reconcileMerge({ pool, taskId: req.body?.task_id, publicKey: independentPublicKey });
+      return res.json({ success: true, ...result });
+    } catch (error) {
+      const input = error instanceof TypeError;
+      const unavailable = ['VERIFIED_MERGE_GITHUB_UNAVAILABLE'].includes(error.code);
+      return res.status(input ? 400 : unavailable ? 503 : 409).json({
+        success: false,
+        code: input ? 'VERIFIED_MERGE_INPUT_INVALID' : error.code ?? 'VERIFIED_MERGE_REJECTED',
+      });
+    }
+  });
   return router;
 }

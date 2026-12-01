@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,14 +29,16 @@ function fixture(headless = false) {
   const task = { id: taskId, task_type: 'dev', status: 'in_progress', payload, result };
   const pull = { repo: pin.repo, pr: pin.pr, base: pin.base, head: pin.head, state: 'OPEN', merged: false };
   const criteria = result.coding_pathway_selection.acceptance;
+  result.coding_pathway_stage_verification.evidence[0].protected_case = 'repository-ci';
   const input = { pin, qaActor: 'codex:protected-qa', stdin: '冻结输入：同样的断言和样本\n', afterMerge: criteria.slice(1) };
   const baseBytes = Buffer.from('fixture: business output differs');
   const headBytes = Buffer.from('fixture: business output matches');
   const baseThread = randomUUID(), headThread = randomUUID();
   const run = (request) => {
     const isHead = request.revision === pin.head;
-    const observations = request.criteria.map(criterion => ({ criterion, observation: isHead ? '输出符合' : '输出有差异',
-      bytes: isHead ? headBytes : baseBytes, passed: isHead }));
+    const observations = request.criteria.map(({ criterion }) => ({ criterion, case_id: 'repository-ci',
+      case_pin: { kind: 'sha256', value: sha256('protected repository case') },
+      observation: isHead ? '输出符合' : '输出有差异', bytes: isHead ? headBytes : baseBytes, passed: isHead }));
     const execution = {
       provider: 'codex', code: 0, repo: request.repo, revision: request.revision, actor: input.qaActor,
       qa_run_id: request.qa_run_id, stdin_sha256: sha256(request.stdin),
@@ -75,8 +77,9 @@ describe('受保护 Poteto QA 签发', () => {
     const envelope = await fixtureData.issue();
     const proof = JSON.parse(Buffer.from(envelope.body, 'base64url').toString('utf8'));
     const [baseRequest, headRequest] = host.runRevision.mock.calls.map(([request]) => request);
-    expect(baseRequest).toEqual({ repo: pin.repo, revision: pin.base, qa_actor: input.qaActor, qa_run_id: proof.qa_run_id,
-      stdin: input.stdin, criteria: [criteria[0]] });
+    expect(baseRequest).toEqual({ repo: pin.repo, task_id: task.id, revision: pin.base, candidate_revision: pin.head,
+      qa_actor: input.qaActor, qa_run_id: proof.qa_run_id,
+      stdin: input.stdin, criteria: [{ criterion: criteria[0] }] });
     expect(headRequest).toEqual({ ...baseRequest, revision: pin.head });
     expect(host.readPullRequest.mock.calls).toEqual([[pin.repo, pin.pr], [pin.repo, pin.pr]]);
     expect(host.readTask.mock.calls).toEqual([[task.id], [task.id]]);
@@ -88,13 +91,24 @@ describe('受保护 Poteto QA 签发', () => {
       codex: { base: { thread_id: baseThread, events_sha256: sha256(fixtureData.run(baseRequest).stdout) },
         head: { thread_id: headThread, events_sha256: sha256(fixtureData.run(headRequest).stdout) } } });
     expect(proof.evidence).toEqual([
-      { criterion: criteria[0], input_sha256: sha256(input.stdin), base: { observation: '输出有差异', sha256: sha256(baseBytes) },
-        head: { observation: '输出符合', sha256: sha256(headBytes) } },
+      { criterion: criteria[0], input_sha256: sha256(input.stdin),
+        base: { observation: '输出有差异', sha256: sha256(baseBytes), case_id: 'repository-ci',
+          case_pin: { kind: 'sha256', value: sha256('protected repository case') } },
+        head: { observation: '输出符合', sha256: sha256(headBytes), case_id: 'repository-ci',
+          case_pin: { kind: 'sha256', value: sha256('protected repository case') } } },
       ...criteria.slice(1).map(criterion => ({ criterion, pending: 'after_merge' })),
     ]);
     expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))).toMatchObject({
       qa_run_id: proof.qa_run_id, qa_actor: input.qaActor, verdict: 'PASS+NOTES', pending_criteria: criteria.slice(1),
     });
+    const originalEnvelope = task.result.independent_e2e;
+    const swapped = structuredClone(proof);
+    swapped.evidence[0].head.case_pin.value = 'f'.repeat(64);
+    const swappedBytes = Buffer.from(JSON.stringify(swapped));
+    task.result.independent_e2e = { body: swappedBytes.toString('base64url'),
+      signature: sign(null, swappedBytes, privateKey).toString('base64url') };
+    expect(readIndependentE2E(task, pin, publicKey, criteria.slice(1))).toBeNull();
+    task.result.independent_e2e = originalEnvelope;
     expect(readIndependentE2E(task, pin, publicKey, [])).toBeNull();
     expect(readIndependentE2E(task, { ...pin, base: 'f'.repeat(40) }, publicKey, criteria.slice(1))).toBeNull();
   });
@@ -136,6 +150,22 @@ describe('受保护 Poteto QA 签发', () => {
     await expect(issue()).rejects.toThrow('poteto_qa_pending_not_approved');
     expect(host.runRevision).not.toHaveBeenCalled();
     expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('阶段证据未配置受保护 case 时给出具体缺覆盖原因', async () => {
+    const { task, host, issue, criteria } = fixture();
+    delete task.result.coding_pathway_stage_verification.evidence[0].protected_case;
+    await expect(issue()).resolves.toHaveProperty('signature');
+    expect(host.runRevision).toHaveBeenCalledTimes(2);
+    expect(host.runRevision.mock.calls[0][0].criteria).toEqual([{ criterion: criteria[0] }]);
+  });
+
+  it('stage pending 未获 after_merge 授权时仍全部实际验收，不由 null 跳过', async () => {
+    const { input, host, issue, criteria } = fixture();
+    input.afterMerge = [];
+    await expect(issue()).resolves.toHaveProperty('signature');
+    expect(host.runRevision).toHaveBeenCalledTimes(2);
+    expect(host.runRevision.mock.calls[0][0].criteria).toEqual(criteria.map(criterion => ({ criterion })));
   });
 
   it.each([

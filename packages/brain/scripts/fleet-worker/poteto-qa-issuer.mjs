@@ -36,13 +36,14 @@ function taskBinding(task, pin) {
   const run = task.payload?.current_run_id ?? null;
   assert(run === null ? task.payload?.mode !== 'headless'
     : matches(uuid, run) && task.payload?.mode !== 'headed', 'development_run_invalid');
+  const stagePending = [...(verification.verdict === 'recorded' ? verification.pending_criteria : [])];
   return {
     development_actor: candidate.actor,
     development_run_id: run,
     playbook: selection.playbook,
     source_revision: selection.source_revision,
     acceptance: [...selection.acceptance],
-    stage_pending: [...(verification.verdict === 'recorded' ? verification.pending_criteria : [])],
+    stage_pending: stagePending,
   };
 }
 
@@ -79,11 +80,13 @@ function checkExecution(result, request, inputHash, isHead) {
   const native = codexVerdict(result.stdout);
   assert(!isHead || native.verdict !== 'FAIL', 'head_verdict_failed');
   assert(Array.isArray(result.observations) && result.observations.length === criteria.length, 'observations_invalid');
-  const outputs = criteria.map((criterion, index) => {
+  const outputs = criteria.map(({ criterion }, index) => {
     const item = result.observations[index];
     assert(item?.criterion === criterion && text(item.observation) && Buffer.isBuffer(item.bytes) && item.bytes.length > 0
+      && (item.case_id === null || matches(/^[a-z][a-z0-9-]{0,63}$/, item.case_id))
+      && item.case_pin?.kind === 'sha256' && matches(/^[a-f0-9]{64}$/, item.case_pin.value)
       && typeof item.passed === 'boolean' && (!isHead || item.passed), 'observation_invalid');
-    return { observation: item.observation, sha256: hash(item.bytes) };
+    return { observation: item.observation, sha256: hash(item.bytes), case_id: item.case_id, case_pin: item.case_pin };
   });
   assert(native.evidence_sha256 === potetoQaObservationDigest(result), 'native_evidence_mismatch');
   return { native, outputs };
@@ -117,13 +120,14 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  const criteria = Object.freeze(binding.acceptance.filter(criterion => !pending.has(criterion)));
+  const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
   assert(criteria.length > 0, 'no_actual_criterion');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
   const inputHash = hash(stdin);
   const execute = async (revision, isHead) => {
-    const request = Object.freeze({ repo: identity.repo, revision, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
+    const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
+      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
     return checkExecution(await runRevision(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);

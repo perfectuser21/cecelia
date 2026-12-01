@@ -1,6 +1,9 @@
 name: Poteto 独立验收试验
 
 on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -15,16 +18,16 @@ permissions:
 
 jobs:
   independent-shadow:
-    if: github.ref == 'refs/heads/main'
+    if: (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false && (github.event.action != 'edited' || github.event.changes.base.ref.from)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     concurrency:
-      group: poteto-independent-shadow-${{ inputs.pr_number }}
+      group: poteto-independent-shadow-${{ github.event.pull_request.number || inputs.pr_number }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -35,7 +38,7 @@ jobs:
       - name: 核对独立验收试验凭证
         env:
           GH_TOKEN: ${{ github.token }}
-          POTETO_PR_NUMBER: ${{ inputs.pr_number }}
+          POTETO_PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           POTETO_INDEPENDENT_SHADOW: '1'
           CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
         run: node scripts/ci/poteto-merge-gate.mjs

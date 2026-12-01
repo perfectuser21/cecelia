@@ -561,7 +561,7 @@ function createFleetWorkerRuntime({
   let qaLauncher = null;
   if (workerId === PRIMARY_CODING_WORKER && qaProfile) {
     try {
-      qaLauncher = loadCodingLauncher(qaProfile);
+      qaLauncher = loadCodingLauncher(qaProfile, { requireRelease: true });
     } catch {
       console.warn('[fleet-worker] poteto_qa_launcher_config_invalid');
     }

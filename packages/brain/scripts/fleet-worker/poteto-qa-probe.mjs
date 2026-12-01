@@ -4,11 +4,14 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const REQUEST_FIELDS = 'criteria,qa_run_id,repo,revision,stdin,stdin_sha256';
+const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const caseDigest = item => hash(JSON.stringify([item.id ?? null, item.argv, item.fixture_sha256]));
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
 async function systemCommand(bin, args, options = {}) {
@@ -67,16 +70,32 @@ async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArg
 }
 
 function validateManifest(manifest) {
-  const validCase = item => item && typeof item.criterion === 'string' && item.criterion.trim()
+  const v1 = manifest?.schema_version === 'poteto-qa-cases/v1';
+  const v3 = manifest?.schema_version === 'poteto-qa-cases/v3';
+  const validCase = item => item && (v1 ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
+    && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
     && Array.isArray(item.argv) && item.argv.length > 0
     && item.argv.every(value => typeof value === 'string' && value.length > 0 && !value.includes('\0'))
     && typeof item.fixture === 'string' && item.fixture.startsWith('/') && DIGEST.test(item.fixture_sha256 ?? '');
-  if (manifest?.schema_version !== 'poteto-qa-cases/v1'
+  const validPin = pin => pin && Object.keys(pin).sort().join(',') === 'kind,value'
+    && pin.kind === 'sha256' && DIGEST.test(pin.value ?? '');
+  const validRegistration = item => item && Object.keys(item).sort().join(',')
+      === 'candidate_revision,case_id,case_pin,criterion,repo,task_id'
+    && item.repo === manifest.repo && UUID.test(item.task_id ?? '') && SHA.test(item.candidate_revision ?? '')
+    && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
+    && CASE_ID.test(item.case_id ?? '') && validPin(item.case_pin);
+  const registrations = manifest?.registrations;
+  const registrationKeys = v3 && Array.isArray(registrations)
+    ? registrations.map(item => [item.repo, item.task_id, item.criterion, item.candidate_revision].join('\0')) : [];
+  if (!['poteto-qa-cases/v1', 'poteto-qa-cases/v2', 'poteto-qa-cases/v3'].includes(manifest?.schema_version)
     || manifest.repo !== 'perfectuser21/cecelia'
     || typeof manifest.repository !== 'string' || !manifest.repository.startsWith('/')
     || !/^sha256:[a-f0-9]{64}$/.test(manifest.image ?? '')
     || !Array.isArray(manifest.cases) || manifest.cases.length === 0 || !manifest.cases.every(validCase)
-    || new Set(manifest.cases.map(item => item.criterion)).size !== manifest.cases.length) fail('manifest_invalid');
+    || new Set(manifest.cases.map(item => item.criterion)).size !== manifest.cases.length
+    || (!v1 && new Set(manifest.cases.map(item => item.id)).size !== manifest.cases.length)
+    || (v3 && (!Array.isArray(registrations) || !registrations.every(validRegistration)
+      || new Set(registrationKeys).size !== registrationKeys.length))) fail('manifest_invalid');
 }
 
 function requireRootProtected(file) {
@@ -100,33 +119,79 @@ async function main() {
   if (Buffer.byteLength(input) > 1024 * 1024) fail('request_invalid');
   const manifest = protectedManifest(process.env.CECELIA_POTETO_QA_CASES ?? '/usr/local/etc/cecelia/poteto-qa-cases.json');
   manifest.cases?.forEach(item => requireRootProtected(item.fixture));
-  const report = await createPotetoQaProbe({ manifest })(JSON.parse(input));
+  const registrationRoot = process.env.CECELIA_POTETO_QA_REGISTRATIONS;
+  const loadRegistration = registrationRoot
+    ? createPotetoQaCaseRegistry({ root: registrationRoot }).read : undefined;
+  const report = await createPotetoQaProbe({ manifest, loadRegistration })(JSON.parse(input));
   process.stdout.write(JSON.stringify({ ...report,
     observations: report.observations.map(item => ({ ...item, bytes: item.bytes.toString('base64') })) }));
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  main().catch(() => { process.stderr.write('poteto_qa_probe_unconfirmed\n'); process.exitCode = 1; });
+  main().catch(error => {
+    const code = String(error?.message ?? '').split(':', 1)[0];
+    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
+      ? code : 'poteto_qa_probe_unconfirmed';
+    process.stderr.write(`${safe}\n`);
+    process.exitCode = 1;
+  });
 }
 
-function validateRequest(input, manifest) {
+function validateRequest(input, manifest, loadRegistration) {
   if (!input || Object.keys(input).sort().join(',') !== REQUEST_FIELDS || input.repo !== manifest.repo
-    || !SHA.test(input.revision ?? '') || !UUID.test(input.qa_run_id ?? '')
+    || !SHA.test(input.revision ?? '') || !SHA.test(input.candidate_revision ?? '')
+    || !UUID.test(input.qa_run_id ?? '') || !UUID.test(input.task_id ?? '')
     || typeof input.stdin !== 'string' || Buffer.byteLength(input.stdin) > 1024 * 1024
     || !DIGEST.test(input.stdin_sha256 ?? '') || hash(input.stdin) !== input.stdin_sha256) fail('request_invalid');
   if (!Array.isArray(input.criteria) || input.criteria.length === 0
-    || new Set(input.criteria).size !== input.criteria.length) fail('criteria_untrusted');
-  const cases = new Map(manifest.cases.map(item => [item.criterion, item]));
-  if (!input.criteria.every(criterion => cases.has(criterion))) fail('criteria_untrusted');
-  return input.criteria.map(criterion => cases.get(criterion));
+    || input.criteria.some(item => !item || Object.keys(item).sort().join(',') !== 'criterion'
+      || typeof item.criterion !== 'string' || !item.criterion.trim())
+    || new Set(input.criteria.map(item => item.criterion)).size !== input.criteria.length) fail('criteria_untrusted');
+  const cases = new Map(manifest.cases.map(item => [item.id, item]));
+  const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
+  return input.criteria.map(({ criterion }) => {
+    if (loadRegistration) {
+      let entry;
+      try { entry = loadRegistration({ repo: input.repo, task_id: input.task_id, criterion,
+        candidate_revision: input.candidate_revision }); } catch (error) {
+        if (error?.message === 'poteto_qa_case_fixture_changed') fail('fixture_changed');
+        if (error?.message !== 'poteto_qa_case_unknown') fail('registration_unavailable');
+      }
+      if (entry) return { ...entry.case, criterion, registration: entry.registration };
+    }
+    if (manifest.schema_version !== 'poteto-qa-cases/v3') {
+      const selected = legacyCases.get(criterion);
+      if (!selected) fail(`coverage_missing:${criterion}`);
+      return { ...selected, registration: { case_pin: { kind: 'sha256', value: caseDigest(selected) } } };
+    }
+    const registration = manifest.registrations.find(item => item.repo === input.repo
+      && item.task_id === input.task_id && item.criterion === criterion
+      && item.candidate_revision === input.candidate_revision);
+    const selected = registration && cases.get(registration.case_id);
+    if (!selected) fail(`coverage_missing:${criterion}`);
+    const validPin = registration.case_pin.value === caseDigest(selected);
+    if (!validPin) fail('registration_mismatch');
+    return { ...selected, criterion, registration };
+  });
 }
 
 export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
-  readFile = fs.readFileSync,
+  readFile = fs.readFileSync, loadRegistration,
   git = '/usr/bin/git', docker = '/opt/homebrew/bin/docker' }) {
   validateManifest(manifest);
   return async input => {
-    const cases = validateRequest(input, manifest);
+    const cases = validateRequest(input, manifest, loadRegistration);
+    const gitEnv = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', GIT_TERMINAL_PROMPT: '0',
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' };
+    const canonicalOrigin = `https://github.com/${manifest.repo}.git`;
+    const origin = await command(git, ['-C', manifest.repository, 'remote', 'get-url', 'origin'], { env: gitEnv });
+    const originText = Buffer.from(origin.stdout ?? '').toString('utf8').trim();
+    const trustedOrigins = new Set([canonicalOrigin, canonicalOrigin.slice(0, -4),
+      `git@github.com:${manifest.repo}.git`, `git@github.com:${manifest.repo}`]);
+    if (origin.code !== 0 || !trustedOrigins.has(originText)) fail('repository_origin_untrusted');
+    const fetched = await command(git, ['-C', manifest.repository, 'fetch', '--no-tags', '--force',
+      canonicalOrigin, input.revision], { env: gitEnv });
+    if (fetched.code !== 0) fail('revision_sync_failed');
     const fixtures = cases.map(item => {
       const bytes = readFile(item.fixture);
       if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 65536
@@ -160,16 +225,19 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
           || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
         const evidence = Buffer.from(JSON.stringify({ task_input_sha256: input.stdin_sha256, repo: input.repo,
-          revision: input.revision, criterion: testCase.criterion, fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
+          revision: input.revision, criterion: testCase.criterion, case_id: testCase.id ?? null,
+          fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
           stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)) }));
-        observations.push({ criterion: testCase.criterion, passed: exitCode === 0,
+        observations.push({ criterion: testCase.criterion, case_id: testCase.id ?? null,
+          case_pin: testCase.registration.case_pin, passed: exitCode === 0,
           observation: `exit=${exitCode}`, bytes: evidence });
       } finally {
         const removed = await command(docker, ['rm', '--force', name]);
         if (removed.code !== 0) fail('cleanup_unconfirmed');
       }
     }
-    return { repo: input.repo, revision: input.revision, qa_run_id: input.qa_run_id,
+    return { repo: input.repo, task_id: input.task_id, revision: input.revision,
+      candidate_revision: input.candidate_revision, qa_run_id: input.qa_run_id,
       stdin_sha256: input.stdin_sha256, observations };
   };
 }

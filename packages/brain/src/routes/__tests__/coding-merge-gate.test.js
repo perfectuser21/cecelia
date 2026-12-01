@@ -155,6 +155,24 @@ describe('合并前原单校验入口', () => {
   });
 });
 
+describe('已验签合并孤儿恢复入口', () => {
+  it('只接受内部认证和显式 task id，并返回幂等恢复回执', async () => {
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
+    const reconcileMerge = vi.fn(async ({ taskId }) => ({
+      status: 'completed', merge_sha: 'f'.repeat(40), replay: false, receipt: { task_id: taskId },
+    }));
+    const app = express();
+    app.use(express.json());
+    app.use(createCodingMergeGateRouter({ pool: {}, reconcileMerge }));
+    await request(app).post('/reconcile').send({ task_id: id }).expect(401);
+    const response = await request(app).post('/reconcile').set('Authorization', `Bearer ${token}`)
+      .send({ task_id: id }).expect(200);
+    expect(response.body).toMatchObject({ success: true, status: 'completed', replay: false });
+    expect(reconcileMerge).toHaveBeenCalledWith(expect.objectContaining({ taskId: id }));
+    vi.unstubAllEnvs();
+  });
+});
+
 describe('独立合并验收入口', () => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const check = async (change = receipt => receipt, options = {}) => {
