@@ -120,6 +120,7 @@ test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', a
   const f = fixture({ independent: true });
   const waits = [];
   let clock = 1_000;
+  let candidateReads = 0;
   const fetchFn = async (raw, options) => {
     const url = new URL(raw);
     if (url.hostname === 'api.github.com') {
@@ -129,7 +130,11 @@ test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', a
       f.statuses.push(JSON.parse(options.body).state);
       return new Response(null, { status: 201 });
     }
-    return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_MISSING' }, { status: 409 });
+    if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
+    if (url.pathname.endsWith('/inspect')) assert.fail('总预算耗尽后不应继续轮询独立验收');
+    candidateReads += 1;
+    return Response.json({ verdict: 'blocked', code: candidateReads === 1
+      ? 'CODING_MERGE_CANDIDATE_MISSING' : 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
   };
   await assert.rejects(checkPotetoMergeCandidate({
     repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true,
