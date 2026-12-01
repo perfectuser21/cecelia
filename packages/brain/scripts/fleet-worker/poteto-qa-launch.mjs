@@ -17,22 +17,23 @@ function protectedFile(file, limit = 65536) {
   } finally { fs.closeSync(fd); }
 }
 
-function isolatedProbe(profile) {
-  const launcher = launcherPolicy.loadCodingLauncher(profile);
+export function createIsolatedProbe(profile, policy = launcherPolicy) {
+  const launcher = policy.loadCodingLauncher(profile);
   if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
   return async request => {
-    launcherPolicy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
+    policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
     return new Promise((resolve, reject) => {
       const child = execFile(launcher.launcher, [], {
         env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
         timeout: 90000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
       }, (error, stdout, stderr) => {
+        if (error) {
+          const reason = String(stderr ?? '').trim();
+          reject(new Error(/^poteto_qa_probe_[a-z_]+$/.test(reason)
+            ? reason : 'poteto_qa_probe_failed'));
+          return;
+        }
         try {
-          if (error) {
-            const reason = String(stderr ?? '').trim();
-            if (/^poteto_qa_probe_[a-z_]+$/.test(reason)) throw new Error(reason);
-            throw new Error('poteto_qa_probe_failed');
-          }
           const report = JSON.parse(stdout);
           report.observations = report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') }));
           resolve(report);
@@ -55,7 +56,7 @@ export async function launchPotetoQa(pin, profileFile) {
   const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
   await runManagedPotetoQa({ pin, stdin, afterMerge }, { ledger, signingKey,
     codex: { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
-      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: isolatedProbe(profile.probe_profile) } });
+      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: createIsolatedProbe(profile.probe_profile) } });
   return { status: 'recorded', ...pin };
 }
 

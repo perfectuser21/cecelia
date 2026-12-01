@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
 
@@ -39,6 +40,12 @@ function fixture() {
 }
 
 describe('Poteto 受保护隔离证据探针', () => {
+  it('生产清单显式使用 Worker 独立源缓存，不复用旧源码镜像', () => {
+    const production = JSON.parse(fs.readFileSync(
+      new URL('./fixtures/poteto-qa-cases.json', import.meta.url), 'utf8'));
+    expect(production.repository).toBe('/usr/local/var/cecelia/poteto-qa-source/cecelia');
+    expect(production.repository).not.toBe('/var/lib/cecelia/repository/cecelia');
+  });
   it('从固定用例运行同一 revision，返回真实退出、观察、摘要和请求绑定', async () => {
     const { calls, command, streamArchive, criterion, manifest } = fixture();
     const probe = createPotetoQaProbe({ manifest, command, streamArchive,
