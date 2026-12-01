@@ -1927,6 +1927,21 @@ async function updateTaskRunInfo(taskId, runId, status = 'triggered') {
   }
 }
 
+async function persistManagedCodingRun(taskId, runId) {
+  const result = await pool.query(`
+    UPDATE tasks
+    SET executor_kind = 'external-worker',
+        payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object(
+          'current_run_id', $2::text,
+          'run_status', 'triggered',
+          'run_triggered_at', NOW()
+        ),
+        updated_at = NOW()
+    WHERE id = $1
+  `, [taskId, runId]);
+  if (result.rowCount !== 1) throw Error('coding_run_persistence_failed');
+}
+
 /**
  * 触发本机 Codex CLI 执行审查任务（spec_review / code_review_gate / prd_review / initiative_review）。
  * 使用独立锁池 /tmp/codex-review-locks/（MAX=2），不占动态派发槽位。
@@ -2242,11 +2257,7 @@ async function triggerManagedCodingWorker(task) {
   try {
     const receipt = await dispatchCodingLaunch({
       pool, task, runId, branch: buildCodexTaskBranch(task, true),
-      beforeStart: async () => {
-        const saved = await updateTaskRunInfo(task.id, runId, 'triggered');
-        if (!saved.success) throw Error('coding_run_persistence_failed');
-        await setExecutorKind(task.id, EXECUTOR_KIND_FOR[task.task_type]);
-      },
+      beforeStart: () => persistManagedCodingRun(task.id, runId),
     });
     return { success: true, taskId: task.id, runId, executor, account: receipt.account_id, codingLaunch: receipt };
   } catch (error) {
