@@ -3,6 +3,34 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAttemptCleanupOutboxStore } from '../attempt-cleanup-outbox-store.js';
 
 const OUTBOX_ID = '11111111-1111-4111-8111-111111111111';
+const ATTEMPT_ID = '22222222-2222-4222-8222-222222222222';
+
+const BLOCKED_SNAPSHOT = Object.freeze({
+  outboxId: OUTBOX_ID,
+  runId: '33333333-3333-4333-8333-333333333333',
+  targetMachineId: 'us-mac-m4',
+  executionTransport: 'fleet-worker',
+  remoteJobId: 'historical-container-exact',
+  leaseOwner: 'attempt-dispatcher',
+  leaseGeneration: 7,
+  claimGeneration: '11',
+  lastErrorCode: 'cleanup_remote_missing',
+  lastErrorMessage: 'historical cleanup could not be confirmed',
+  lastErrorAt: '2026-12-01T01:02:03.000Z',
+  blockedAt: '2026-12-01T01:02:04.000Z',
+});
+
+const CANONICAL_RECEIPT = Object.freeze({
+  contract_version: 'attempt-cleanup-confirmation/v1',
+  status: 'already_clean',
+  attempt_id: ATTEMPT_ID,
+  run_id: '33333333-3333-4333-8333-333333333333',
+  target_machine_id: 'us-mac-m4',
+  execution_transport: 'fleet-worker',
+  remote_job_id: 'historical-container-exact',
+  lease_owner: 'attempt-dispatcher',
+  lease_generation: 7,
+});
 
 function fakePool(rows = []) {
   return {
@@ -204,5 +232,84 @@ describe('attempt cleanup outbox store', () => {
       receipt: { evidence: { removedCount: 1n } },
     })).rejects.toThrow(/receipt.*JSON/i);
     expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('reconciles an exact blocked snapshot through legal transitions and appends its decision in one transaction', async () => {
+    const confirmed = leasedRow({ attempt_id: ATTEMPT_ID, status: 'confirmed', receipt: CANONICAL_RECEIPT });
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [] }) // BEGIN
+      .mockResolvedValueOnce({ rows: [{ ...confirmed, status: 'pending' }] })
+      .mockResolvedValueOnce({ rows: [{ ...confirmed, status: 'leased', claim_generation: '12' }] })
+      .mockResolvedValueOnce({ rows: [confirmed] })
+      .mockResolvedValueOnce({ rows: [{ id: 'decision-id' }] })
+      .mockResolvedValueOnce({ rows: [] }); // COMMIT
+    const client = { query, release: vi.fn() };
+    const pool = { query: vi.fn(), connect: vi.fn().mockResolvedValue(client) };
+
+    await expect(createAttemptCleanupOutboxStore(pool).reconcileBlocked(ATTEMPT_ID, {
+      snapshot: BLOCKED_SNAPSHOT,
+      receipt: CANONICAL_RECEIPT,
+      reconciliationOwner: 'cleanup-reconciler',
+    })).resolves.toEqual(confirmed);
+
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'BEGIN',
+      expect.stringMatching(/SET status = 'pending'/),
+      expect.stringMatching(/SET status = 'leased'/),
+      expect.stringMatching(/SET status = 'confirmed'/),
+      expect.stringMatching(/INSERT INTO orchestrator_decision_log/),
+      'COMMIT',
+    ]);
+    const blockedCas = query.mock.calls[1][0];
+    for (const identity of [
+      'attempt_id', 'run_id', 'id', 'target_machine_id', 'execution_transport',
+      'remote_job_id', 'lease_owner', 'lease_generation', 'claim_generation',
+      'last_error_code', 'last_error_at', 'blocked_at',
+    ]) expect(blockedCas).toContain(identity);
+    expect(query.mock.calls[2][0]).toContain('claim_generation = outbox.claim_generation + 1');
+    expect(query.mock.calls.slice(1, 5).map((call) => call[0]).join('\n'))
+      .not.toMatch(/last_error_(?:code|message|at)\s*=/);
+    expect(client.release).toHaveBeenCalledOnce();
+  });
+
+  it('rejects identity-insufficient historical cleanup without remote_job_id before SQL', async () => {
+    const pool = fakePool();
+
+    await expect(createAttemptCleanupOutboxStore(pool).reconcileBlocked(ATTEMPT_ID, {
+      snapshot: { ...BLOCKED_SNAPSHOT, remoteJobId: null },
+      receipt: { ...CANONICAL_RECEIPT, remote_job_id: null },
+      reconciliationOwner: 'cleanup-reconciler',
+    })).rejects.toThrow(/remoteJobId|remote_job_id/);
+
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('keeps non-blocked rows unchanged and makes replay of the identical confirmed receipt idempotent', async () => {
+    const confirmed = leasedRow({
+      attempt_id: ATTEMPT_ID,
+      status: 'confirmed',
+      receipt: CANONICAL_RECEIPT,
+    });
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [confirmed] })
+      .mockResolvedValueOnce({ rows: [] });
+    const client = { query, release: vi.fn() };
+    const pool = { query: vi.fn(), connect: vi.fn().mockResolvedValue(client) };
+    const store = createAttemptCleanupOutboxStore(pool);
+
+    await expect(store.reconcileBlocked(ATTEMPT_ID, {
+      snapshot: BLOCKED_SNAPSHOT,
+      receipt: CANONICAL_RECEIPT,
+      reconciliationOwner: 'cleanup-reconciler',
+    })).resolves.toEqual(confirmed);
+
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual([
+      'BEGIN',
+      expect.stringMatching(/status = 'confirmed'/),
+      'COMMIT',
+    ]);
+    expect(query.mock.calls[1][0]).toMatch(/receipt\s*=\s*\$\d+::jsonb/);
+    expect(query.mock.calls.some(([sql]) => /orchestrator_decision_log/.test(sql))).toBe(false);
   });
 });
