@@ -231,6 +231,30 @@ describe('original_executor 冻结身份在 JS 和 PostgreSQL 的读取', () => 
     }
   });
 
+  it.each(['completed', 'completed_no_pr'])('无 PR 的合法完整验收释放 claim 后读回 %s', async status => {
+    const task = historicalOriginalExecutorTask(randomUUID());
+    const { id, result } = task;
+    const proof = result.coding_pathway_verification;
+    delete result.ship_candidate;
+    delete result.coding_pathway_stage_verification;
+    delete proof.pr_url;
+    delete proof.head_sha;
+    expect(codingPathwayCompletionError(task, status)).toBeNull();
+    expect(codingPathwayCompletionError({ ...task, claimed_by: null }, status)).not.toBeNull();
+
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,'{}',$3)",
+      [id, task.claimed_by, result]);
+    const { sql, params } = buildTerminalUpdate(id, status, { onlyIfStatus: 'in_progress' });
+    expect((await db.query(sql, params)).rowCount).toBe(1);
+    const { rows: [stored] } = await db.query('SELECT id, status, claimed_by, result FROM tasks WHERE id=$1', [id]);
+    expect(stored.claimed_by).toBeNull();
+    expect.soft(codingPathwayReadbackTerminalStatus(stored, id)).toBe(status);
+    expect(codingPathwayReadbackTerminalStatus({ ...stored, status: 'failed' }, id)).toBeNull();
+    expect(codingPathwayReadbackTerminalStatus({ ...stored, claimed_by: 'wrong:owner' }, id)).toBeNull();
+    stored.result.coding_pathway_verification.actor = 'wrong:owner';
+    expect(codingPathwayReadbackTerminalStatus(stored, id)).toBeNull();
+  });
+
   it('禁止以历史身份或混入历史字段登记现代选择', () => {
     const task = historicalOriginalExecutorTask(randomUUID());
     const selection = task.result.coding_pathway_selection;
