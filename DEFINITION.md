@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.369
+**Brain 版本**: 1.445.370
 
 Poteto 生产 E2E 的受控 Mac 基线入口精确允许现役 US/Xian M4，继续校验既有机器 UUID。固定 Runner 镜像的 proof 使用受信容器工具版本，宿主健康准入策略不变，未登记镜像仍拒绝。
 
@@ -143,6 +143,8 @@ canonical runner 的配置真身见 [node-profile.js](packages/brain/src/orchest
 ## 变更与验收
 
 Canvas 批量混剪使用独立地图范围 `zenithjoy-toonflow`。有头编码路由和影响合同共同读取现役 `video_batch_remix` 的固定 Git 源码切片、不可变图和回归断言绑定。登记协议只接受固定来源，基线后的候选改动以同仓 Git 比较核验。
+
+固定源码前滚按 v1→v2→v3 追加历史。`GET /api/brain/implementation-ci/canvas-source/transition` 保留 v1→v2 的原收据。`GET /api/brain/implementation-ci/canvas-source/transitions` 按代返回历史，当前绑定由 Canvas Map 与任务入口读取。
 
 版本真身为 [packages/brain/package.json](packages/brain/package.json)。[check-version-sync.sh](scripts/check-version-sync.sh) 核 Brain lock、版本清单与本文首条版本；版本变动还需同步根 workspace lock 对应项。本文只保留一个当前 Brain 版本。
 

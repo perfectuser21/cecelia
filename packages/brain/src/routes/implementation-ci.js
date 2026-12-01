@@ -6,7 +6,7 @@ import { rateLimit } from 'express-rate-limit';
 import defaultPool from '../db.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { exportImplementationSnapshot,refreshImplementationSnapshot,registerImplementationRepository } from '../lib/implementation-ci-snapshot.js';
-import { advanceCanvasBatchSource, readCanvasSourceTransition } from '../lib/canvas-batch-source-registration.js';
+import { advanceCanvasBatchSource, readCanvasSourceTransitions } from '../lib/canvas-batch-source-registration.js';
 import { migrateClaimedCanvasTask, readCanvasTaskMigrationContext } from '../lib/canvas-batch-source-task-migration.js';
 import { canvasSourceFailure } from '../lib/canvas-batch-source-policy.js';
 
@@ -34,10 +34,13 @@ export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bo
   };
   router.post('/canvas-source/advance', canvas(201, req => advanceCanvasBatchSource(pool, req.body, canvasGitOptions)));
   router.get('/canvas-source/transition', canvas(200, async () => {
-    const transition = await readCanvasSourceTransition(pool);
+    const [transition] = await readCanvasSourceTransitions(pool);
     if (!transition) throw canvasSourceFailure('canvas_source_transition_not_found', 404);
     return transition;
   }));
+  router.get('/canvas-source/transitions', canvas(200, async () => ({
+    transitions: await readCanvasSourceTransitions(pool),
+  })));
   router.get('/canvas-source/tasks/:taskId/migration-context', canvas(200,
     req => readCanvasTaskMigrationContext(pool, req.params.taskId)));
   router.post('/canvas-source/tasks/:taskId/migrate', canvas(201,

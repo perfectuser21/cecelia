@@ -3,8 +3,7 @@ import { transaction } from '../execution-directory/store.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { assertCanvasRouteEvidence, lockCanvasSource, readCanvasRoute, readCanvasSourceSlice } from './canvas-batch-source.js';
 import {
-  CANVAS_INITIAL_VERSION, CANVAS_MIGRATION_EVIDENCE, CANVAS_REQUEST_UUID, CANVAS_SOURCE_VERSIONS,
-  CANVAS_SUCCESSOR_VERSION, canvasSourceFailure,
+  CANVAS_MIGRATION_EVIDENCE, CANVAS_REQUEST_UUID, CANVAS_SOURCE_EDGES, CANVAS_SOURCE_VERSIONS, canvasSourceFailure,
 } from './canvas-batch-source-policy.js';
 import { validClaimEpoch } from './task-lease-finish.js';
 
@@ -45,21 +44,22 @@ export async function migrateClaimedCanvasTask(pool, taskId, input) {
       }
       await lockCanvasSource(db);
       const slice = await readCanvasSourceSlice(db);
-      if (slice.source_version !== CANVAS_SUCCESSOR_VERSION.version) {
-        throw canvasSourceFailure('canvas_task_migration_source_not_advanced');
-      }
+      const edge = CANVAS_SOURCE_EDGES.find(({ to }) => to.version === slice.source_version);
+      if (!edge) throw canvasSourceFailure('canvas_task_migration_source_not_advanced');
       const route = await readCanvasRoute(db, taskId);
       const replay = route?.evidence?.[CANVAS_MIGRATION_EVIDENCE];
-      if (replay) {
-        if (!isDeepStrictEqual(replay, input)) throw canvasSourceFailure('canvas_task_migration_receipt_conflict');
+      if (replay?.request_id === request_id) {
+        if (!isDeepStrictEqual(replay, input) || route.payload_base_sha !== slice.source_revision) {
+          throw canvasSourceFailure('canvas_task_migration_receipt_conflict');
+        }
         assertCanvasRouteEvidence(route, slice);
         return { replayed: true, task_id: taskId, routing_receipt_id: route.receipt_id };
       }
-      if (route?.receipt_id !== expected_receipt_id) {
+      if (route?.receipt_id !== expected_receipt_id || route.payload_base_sha === slice.source_revision) {
         throw canvasSourceFailure('canvas_task_migration_receipt_conflict');
       }
       assertCanvasRouteEvidence(route, {
-        source_revision: CANVAS_INITIAL_VERSION.identity.revision, policy_sha256: CANVAS_INITIAL_VERSION.digest,
+        source_revision: edge.from.identity.revision, policy_sha256: edge.from.digest,
       });
 
       const evidence = {

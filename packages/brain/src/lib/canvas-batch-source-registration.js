@@ -7,7 +7,7 @@ import { canvasGraphEdges, canvasManifestFor, lockCanvasSource, readCanvasSource
 import {
   CANVAS_ASSERTION_REF, CANVAS_INITIAL_VERSION, CANVAS_REGISTRY_CONFIG, CANVAS_REQUEST_UUID,
   CANVAS_SOURCE as source,
-  CANVAS_SOURCE_PROTOCOL, CANVAS_SUCCESSOR_VERSION, canvasSourceFailure, isCanvasRepository,
+  CANVAS_SOURCE_EDGES, CANVAS_SOURCE_PROTOCOL, canvasSourceFailure, isCanvasRepository,
 } from './canvas-batch-source-policy.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { transaction } from '../execution-directory/store.js';
@@ -59,62 +59,69 @@ export async function registerCanvasBatchSource(pool, input, gitOptions = {}) {
   });
 }
 
-export async function readCanvasSourceTransition(db) {
-  const { rows: [transition] } = await db.query(
-    'SELECT * FROM canvas_batch_source_transitions WHERE scope_key=$1', [source.scope_key],
+export async function readCanvasSourceTransitions(db) {
+  const { rows } = await db.query(
+    `SELECT request_id, scope_key, previous_binding, current_binding, created_at
+       FROM canvas_batch_source_transitions
+      WHERE scope_key=$1 ORDER BY (current_binding->>'source_version')::smallint`,
+    [source.scope_key],
   );
-  return transition ?? null;
+  return rows;
+}
+
+function matchingTransition(history, version, requestId) {
+  const edge = history.find(transition => transition.current_binding.source_version === version);
+  const request = history.find(transition => transition.request_id === requestId);
+  if (edge !== request) throw canvasSourceFailure('canvas_source_transition_conflict');
+  return edge;
 }
 
 export async function advanceCanvasBatchSource(pool, input, gitOptions = {}) {
-  const initial = CANVAS_INITIAL_VERSION;
-  const successor = CANVAS_SUCCESSOR_VERSION;
   const requestId = input?.request_id;
   if (typeof requestId !== 'string' || !CANVAS_REQUEST_UUID.test(requestId)) {
     throw canvasSourceFailure('canvas_source_request_invalid', 400);
   }
-  if (!isDeepStrictEqual(input, { request_id: requestId, expected: initial.identity, target: successor.identity })) {
-    throw canvasSourceFailure('canvas_source_policy_mismatch');
-  }
-  if (!await readCanvasSourceTransition(pool)) {
-    await verifyCanvasSource(successor, gitOptions);
-    const changedPaths = await readCanvasDiffPaths(successor.identity.revision, gitOptions, initial);
-    if (!isDeepStrictEqual(changedPaths, successor.policy.baseline_changes)) {
+  const edge = CANVAS_SOURCE_EDGES.find(({ from, to }) =>
+    isDeepStrictEqual(input, { request_id: requestId, expected: from.identity, target: to.identity }));
+  if (!edge) throw canvasSourceFailure('canvas_source_policy_mismatch');
+  const { from, to } = edge;
+  if (!matchingTransition(await readCanvasSourceTransitions(pool), to.version, requestId)) {
+    await verifyCanvasSource(to, gitOptions);
+    const changedPaths = await readCanvasDiffPaths(to.identity.revision, gitOptions, from);
+    if (!isDeepStrictEqual(changedPaths, to.policy.baseline_changes)) {
       throw canvasSourceFailure('canvas_source_baseline_diff_mismatch', 422);
     }
   }
   return withCanvasRegistry(pool, async client => {
     await lockCanvasSource(client, true);
     const previous = await readCanvasSourceSlice(client);
-    const existing = await readCanvasSourceTransition(client);
+    const existing = matchingTransition(await readCanvasSourceTransitions(client), to.version, requestId);
     if (existing) {
-      if (existing.request_id !== requestId || previous.source_version !== successor.version) {
-        throw canvasSourceFailure('canvas_source_transition_conflict');
-      }
+      if (previous.source_version !== to.version) throw canvasSourceFailure('canvas_source_transition_conflict');
       return { replayed: true, transition: existing, slice: previous };
     }
-    if (previous.source_version !== initial.version) throw canvasSourceFailure('canvas_source_transition_conflict');
+    if (previous.source_version !== from.version) throw canvasSourceFailure('canvas_source_transition_conflict');
 
     await client.query(
       'UPDATE map_scope_repositories SET adapter_config=$2 WHERE scope_key=$1 AND repo=$1',
-      [source.scope_key, successor.registryConfig],
+      [source.scope_key, to.registryConfig],
     );
     await client.query(
       'UPDATE workflow_activity_refs SET source_commit=$2 WHERE id=$1',
-      [previous.activity_ref_id, successor.identity.revision],
+      [previous.activity_ref_id, to.identity.revision],
     );
     await client.query(
       'UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
-      [previous.assertion_cell_id, successor.identity.revision],
+      [previous.assertion_cell_id, to.identity.revision],
     );
-    const { manifestId, projectionDigest } = await publishCanvasMap(pool, client, successor, {
+    const { manifestId, projectionDigest } = await publishCanvasMap(pool, client, to, {
       id: previous.manifest_version_id, digest: previous.manifest_digest,
     });
     await client.query(
       `UPDATE canvas_batch_source_slices
           SET source_version=$2, source_revision=$3, policy_sha256=$4, manifest_version_id=$5, projection_digest=$6
         WHERE scope_key=$1`,
-      [source.scope_key, successor.version, successor.identity.revision, successor.digest, manifestId, projectionDigest],
+      [source.scope_key, to.version, to.identity.revision, to.digest, manifestId, projectionDigest],
     );
     const slice = await readCanvasSourceSlice(client);
     const { rows: [transition] } = await client.query(

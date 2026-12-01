@@ -58,8 +58,8 @@ let projectId;
 let taskId;
 let slice;
 let contract;
+let resetImplementationCi;
 const prior = {};
-
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
   let body;
@@ -87,6 +87,7 @@ async function post(path, body, status) {
   expect(result.status, JSON.stringify(result.body)).toBe(status);
   return result.body;
 }
+
 const regPath = '/implementation-ci/repositories';
 const radiusPath = '/map/radius';
 const taskPath = () => `/projects/${projectId}/tasks`;
@@ -104,7 +105,6 @@ const contractBody = overrides => ({
   change_kind: 'capability_change', repo: physicalRepo, base_revision: base,
   affected_capabilities: [{ capability_id: node }], required_assertions: [], ...overrides,
 });
-
 beforeAll(async () => {
   expect(['cecelia_test', 'cecelia_scratch']).toContain(DB_DEFAULTS.database);
   databaseName = 'canvas_test_' + randomUUID().replaceAll('-', '');
@@ -134,7 +134,10 @@ beforeAll(async () => {
     import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/actions.js'),
     import('../../routes/execution.js'),
   ]);
-  app.use('/api/brain/implementation-ci', createImplementationCiRouter({ canvasGitOptions: gitOptions }));
+  const makeImplementationCi = () => createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  let implementationCi = makeImplementationCi();
+  resetImplementationCi = () => { implementationCi = makeImplementationCi(); };
+  app.use('/api/brain/implementation-ci', (req, res, next) => implementationCi(req, res, next));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
   app.use('/api/brain/tasks', tasks);
@@ -488,11 +491,10 @@ it('持久化证据残缺后拒绝新建、影响合同和登记重放', async (
     expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
   });
 });
-
 canvasSourceForwardCases({
   registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,
   db: () => holder.pool, http: () => http, projectTaskBody, taskPath, contractBody, post,
   initialSlice: async () => slice ?? (await post(regPath, registration, 201)).slice,
-  mutateGit: fn => { mutateResponse = fn; },
+  mutateGit: fn => { mutateResponse = fn; }, resetImplementationCi: () => resetImplementationCi(),
   record: (...items) => observations.push(...items),
 });

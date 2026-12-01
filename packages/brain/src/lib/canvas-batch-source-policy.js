@@ -32,6 +32,21 @@ const successorPolicy = freeze({
     'deploy/delivery/volumeSnapshot.py',
   ],
 });
+const v3Policy = freeze({
+  ...successorPolicy,
+  schema_version: 3,
+  source_revision: 'd099d780ad5c0fe76b54cc63a5ddf0034090d7a8',
+  source_tree: 'd8c1c71fb5b94ec228b13dea92426d0973c149b2',
+  predecessor: successorPolicy.source_revision,
+  baseline_changes: ['packages/nodes/mashupNode/src/index.vue'],
+  blobs: {
+    ...successorPolicy.blobs,
+    'packages/nodes/mashupNode/src/index.vue': {
+      blob_sha: '3a05866fa5d3de01986be0162e909973a33e468b',
+      sha256: '2e04e1e602812e4df0b70d8e96b346319d0b6908479191e85f9285794206277a',
+    },
+  },
+});
 
 function sourceVersion(policy) {
   const { schema_version: version, source_repo: repo, source_revision: revision, source_tree: tree } = policy;
@@ -43,8 +58,13 @@ function sourceVersion(policy) {
 }
 
 export const CANVAS_INITIAL_VERSION = sourceVersion(CANVAS_SOURCE);
-export const CANVAS_SUCCESSOR_VERSION = sourceVersion(successorPolicy);
-export const CANVAS_SOURCE_VERSIONS = Object.freeze([CANVAS_INITIAL_VERSION, CANVAS_SUCCESSOR_VERSION]);
+const v2 = sourceVersion(successorPolicy);
+const v3 = sourceVersion(v3Policy);
+export const CANVAS_SOURCE_VERSIONS = Object.freeze([CANVAS_INITIAL_VERSION, v2, v3]);
+export const CANVAS_SOURCE_EDGES = freeze([
+  { from: CANVAS_INITIAL_VERSION, to: v2 },
+  { from: v2, to: v3 },
+]);
 
 export const canvasPolicyDigest = CANVAS_INITIAL_VERSION.digest;
 export const CANVAS_REGISTRY_CONFIG = CANVAS_INITIAL_VERSION.registryConfig;
