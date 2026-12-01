@@ -175,6 +175,22 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     fail('read_retry_exhausted');
   }
 
+  function makeExistingGenerationReadable(directory) {
+    const current = path.join(directory, 'current');
+    const generation = fs.readFileSync(current, 'utf8').trim();
+    if (!UUID.test(generation)) fail('entry_invalid');
+    const published = assertProtected(path.join(directory, generation), ownerUid);
+    for (const name of ['fixture', 'entry.json']) {
+      const file = path.join(published, name);
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.uid !== ownerUid || stat.mode & 0o022) fail('entry_invalid');
+      makeWorkerReadable(file, ownerUid, readerGid, 0o640);
+    }
+    makeWorkerReadable(published, ownerUid, readerGid, 0o750);
+    makeWorkerReadable(current, ownerUid, readerGid, 0o640);
+    fsyncDirectory(directory);
+  }
+
   function register(input) {
     authorize();
     const value = validateRegistration(input);
@@ -203,6 +219,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
         criterion: value.criterion, candidate_revision: value.candidate_revision,
         case_id: value.case_id, case_pin: { kind: 'sha256', value: casePin(caseItem) } } };
     if (fs.existsSync(path.join(directory, 'current'))) {
+      makeExistingGenerationReadable(directory);
       const existing = read({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
         candidate_revision: value.candidate_revision });
       const comparable = current => ({ case: { ...current.case, fixture: null }, registration: current.registration });
