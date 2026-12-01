@@ -18,10 +18,11 @@ function protectedFile(file, limit = 65536) {
 }
 
 export function createIsolatedProbe(profile, policy = launcherPolicy) {
-  const launcher = policy.loadCodingLauncher(profile);
+  const launcher = policy.loadCodingLauncher(profile, { requireRelease: true });
   if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
   return async request => {
-    policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid);
+    policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid,
+      launcher.releaseArtifacts);
     return new Promise((resolve, reject) => {
       const child = execFile(launcher.launcher, [], {
         env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },

@@ -5,6 +5,9 @@ const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const encoding = /^[A-Za-z0-9_-]+$/;
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const hash = value => typeof value === 'string' && digest.test(value);
+const caseId = /^[a-z][a-z0-9-]{0,63}$/;
+const caseBinding = value => (value?.case_id === null || caseId.test(value?.case_id ?? ''))
+  && value?.case_pin?.kind === 'sha256' && hash(value.case_pin.value);
 const run = value => typeof value === 'string' && runId.test(value);
 const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
@@ -45,6 +48,14 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
     if (item?.criterion !== selection.acceptance[index]) return null;
     if (item.pending === 'after_merge' && stagePending.includes(item.criterion)) pending.push(item.criterion);
     else if (item.pending !== undefined || !hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
+    else {
+      const legacyCases = item.base.case_id === undefined && item.base.case_pin === undefined
+        && item.head.case_id === undefined && item.head.case_pin === undefined;
+      if (!legacyCases && (!caseBinding(item.base) || !caseBinding(item.head)
+        || item.base.case_id !== item.head.case_id
+        || item.base.case_pin.kind !== item.head.case_pin.kind
+        || item.base.case_pin.value !== item.head.case_pin.value)) return null;
+    }
   }
   if (pending.length === proof.evidence.length) return null;
 

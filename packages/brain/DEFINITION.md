@@ -1,6 +1,10 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.372
+**Brain 版本**: 1.445.375
+
+Poteto QA 受保护清单 v3 以 `repo + task_id + frozen criterion + candidate_revision` 唯一登记 `case_id` 与 case 定义的 canonical SHA-256。issuer 只从 Brain 原单和 GitHub pin 注入身份，隔离 probe 精确读回并把 case pin 纳入签名证据；v1/v2 清单继续只读兼容，当前变更不启用强制门禁。
+
+`poteto-qa-cases.mjs` 是独立 root 管理入口。它拒绝调用者提供 fixture 摘要，从实际非空 fixture 计算 SHA-256，以 fsync 和 rename 原子发布不可变 generation，并在读回时按字段值复核指针、case pin 和 fixture 字节。登记树、release 与 active profile 保持 root 独占写，并向固定 Worker 组开放只读。probe 可从独立登记目录加载新 Task，旧清单和旧镜像保持独立。release 激活要求同目录 launcher、probe、manifest 和管理命令完整且受保护。
 
 开发任务无 PR 的终态不触发项目接棒，也不计入项目完成数；非开发任务的无 PR 完成仍保持原语义。
 未经 GitHub 验真的 metrics 合并声明不得改变 dev 任务；可信合并回调提升无 PR 任务时刷新对应 KR 进度。
