@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+import { activatePotetoQaRelease, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 
 const roots = [];
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -94,5 +94,21 @@ describe('Poteto 独立用例登记', () => {
     expect(retrying.read({ repo: request.repo, task_id: taskId, criterion,
       candidate_revision: candidateRevision })).toEqual(first);
     expect(reads).toBeGreaterThan(1);
+  });
+
+  it('只把同一 release 的 launcher、probe、manifest 和管理命令原子切换为 active', () => {
+    const { root } = setup();
+    const release = path.join(root, 'release-v1');
+    fs.mkdirSync(release, { mode: 0o700 });
+    for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
+      fs.writeFileSync(path.join(release, file), `${file}\n`, { mode: file === 'run-poteto-qa' ? 0o700 : 0o600 });
+    }
+    const profile = path.join(root, 'active.json');
+    const active = activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(), getuid: process.getuid });
+    expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
+    expect(active).toMatchObject({ release, launcher: path.join(release, 'run-poteto-qa') });
+    expect(Object.keys(active.sha256).sort()).toEqual([
+      'poteto-qa-cases.json', 'poteto-qa-cases.mjs', 'poteto-qa-probe.mjs', 'run-poteto-qa',
+    ]);
   });
 });
