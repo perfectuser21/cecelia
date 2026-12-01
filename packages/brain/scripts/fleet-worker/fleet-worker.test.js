@@ -890,6 +890,32 @@ describe('Fleet Worker Attempt API', () => {
   const attemptId = '22222222-2222-4222-8222-222222222222';
   const runId = '11111111-1111-4111-8111-111111111111';
 
+  it('serves a signed absence proof for a valid bound request', async () => {
+    const { createFleetWorkerServer } = await loadServerContract();
+    const attemptAbsenceProbe = vi.fn(async () => ({
+      checks: [{ kind: 'attempt_state', status: 'missing', targets: [`state/${attemptId}.json`] }],
+      discovered_targets: [],
+    }));
+    const server = createFleetWorkerServer({
+      attemptAbsenceProbe,
+      attemptRunner: runnerDouble(),
+      attemptToken: token,
+      machineId: 'us-mac-m4',
+      nowFn: () => Date.parse('2026-12-01T02:00:00.000Z'),
+    });
+    const response = await request(server, 'POST', `/harness/attempts/${attemptId}/absence-proof`, {
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: { lease_owner: 'original-owner', lease_generation: 0, request_nonce: '33333333-3333-4333-8333-333333333333' },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({
+      receipt: { contract_version: 'attempt-cleanup-absence-proof/v1', attempt_id: attemptId, actual_machine_id: 'us-mac-m4' },
+      signature: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(attemptAbsenceProbe).toHaveBeenCalledOnce();
+    server.close();
+  });
+
   function launchBody(overrides = {}) {
     return {
       attempt_id: attemptId,

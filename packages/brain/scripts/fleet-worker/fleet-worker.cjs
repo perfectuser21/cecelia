@@ -48,6 +48,7 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5_231;
 const ATTEMPT_ACTION_PATH = /^\/harness\/attempts\/([a-f0-9-]+)\/(inspect|start|cancel|terminal)$/;
 const ATTEMPT_ABSENCE_PATH = /^\/harness\/attempts\/([a-f0-9-]+)\/absence-proof$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORCHESTRATOR_ACTION_PATH = /^\/harness\/orchestrators\/([a-f0-9-]+)\/(start|inspect|terminal)$/;
 // orchestrator 5xx 默认脱敏为通用码；以下稳定码不含内部细节，原样回给 Brain 以便写进 failure_reason。
 const ORCHESTRATOR_PASSTHROUGH_5XX = new Set([
