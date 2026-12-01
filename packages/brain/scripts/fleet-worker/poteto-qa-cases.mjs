@@ -71,6 +71,30 @@ function parseEntry(bytes) {
   try { return JSON.parse(bytes); } catch { fail('entry_invalid'); }
 }
 
+export function activatePotetoQaRelease({ release, profile, getuid = process.getuid, ownerUid = 0 }) {
+  if (getuid() !== ownerUid) fail('unauthorized');
+  if (!path.isAbsolute(release) || !path.isAbsolute(profile)) fail('request_invalid');
+  const resolved = assertProtected(release, ownerUid);
+  const files = ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json'];
+  const digests = new Map();
+  for (const name of files) {
+    const file = path.join(resolved, name);
+    let stat;
+    try { stat = fs.lstatSync(file); } catch { fail('release_invalid'); }
+    if (!stat.isFile() || stat.uid !== ownerUid || stat.mode & 0o022
+      || (name === 'run-poteto-qa' && !(stat.mode & 0o100))) fail('release_invalid');
+    digests.set(name, hash(fs.readFileSync(file)));
+  }
+  const parent = assertProtected(path.dirname(profile), ownerUid);
+  const active = { launcher: path.join(resolved, 'run-poteto-qa'), sha256: digests.get('run-poteto-qa') };
+  const temporary = path.join(parent, `.poteto-qa-active-${randomUUID()}`);
+  fs.writeFileSync(temporary, `${JSON.stringify(active)}\n`, { mode: 0o600, flag: 'wx' });
+  fsyncFile(temporary);
+  fs.renameSync(temporary, profile);
+  fsyncDirectory(parent);
+  return active;
+}
+
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
   onReadGeneration = () => {}, readRetries = 4 }) {
   if (!path.isAbsolute(root) || !Number.isInteger(readRetries) || readRetries < 1) fail('configuration_invalid');
@@ -172,9 +196,13 @@ function cliInput(file) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    if (process.argv.length !== 5 || !['register', 'read'].includes(process.argv[2])) fail('request_invalid');
-    const registry = createPotetoQaCaseRegistry({ root: process.argv[3] });
-    const result = registry[process.argv[2]](cliInput(process.argv[4]));
+    if (process.argv.length !== 5 || !['activate', 'register', 'read'].includes(process.argv[2])) fail('request_invalid');
+    const input = cliInput(process.argv[4]);
+    const result = process.argv[2] === 'activate'
+      ? (exactFields(input, 'release') && typeof input.release === 'string'
+        ? activatePotetoQaRelease({ release: input.release, profile: process.argv[3] })
+        : fail('request_invalid'))
+      : createPotetoQaCaseRegistry({ root: process.argv[3] })[process.argv[2]](input);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     const reason = String(error?.message ?? '');

@@ -106,9 +106,11 @@ describe('Poteto 独立用例登记', () => {
     const profile = path.join(root, 'active.json');
     const active = activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(), getuid: process.getuid });
     expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
-    expect(active).toMatchObject({ release, launcher: path.join(release, 'run-poteto-qa') });
-    expect(Object.keys(active.sha256).sort()).toEqual([
-      'poteto-qa-cases.json', 'poteto-qa-cases.mjs', 'poteto-qa-probe.mjs', 'run-poteto-qa',
-    ]);
+    expect(active).toEqual({ launcher: path.join(fs.realpathSync(release), 'run-poteto-qa'),
+      sha256: sha256(fs.readFileSync(path.join(release, 'run-poteto-qa'))) });
+    fs.unlinkSync(path.join(release, 'poteto-qa-probe.mjs'));
+    expect(() => activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(),
+      getuid: process.getuid })).toThrow('poteto_qa_case_release_invalid');
+    expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
   });
 });
