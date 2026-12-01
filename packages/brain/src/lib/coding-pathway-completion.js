@@ -148,6 +148,10 @@ function validFullVerification(task) {
   return matchesCandidate(task, proof) && proof.evidence.every(item => matchesArtifact(item, candidate));
 }
 
+export function hasCompleteCodingPathwayEvidence(task) {
+  return validFullVerification(task);
+}
+
 function validStageVerification(task) {
   const { [stageKey]: proof, [selectionKey]: selection, ship_candidate: candidate } = task.result ?? {};
   if (!matchesSelection(task, proof) || !matchesCandidate(task, proof)
