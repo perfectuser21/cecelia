@@ -188,7 +188,7 @@ export function createHistoricalCleanupTransport({
 } = {}) {
   const enabled = env.KERNEL_FLEET_REMOTE_ENABLED === 'true';
   const sharedSecret = env.KERNEL_FLEET_BRIDGE_TOKEN;
-  return Object.freeze(Object.fromEntries(['inspect', 'terminal'].map((method) => [method, async (input) => {
+  return Object.freeze(Object.fromEntries(['inspect', 'terminal', 'proveAbsence'].map((method) => [method, async (input) => {
     assertExternalExecutionAllowed();
     assertExternalExecutionAllowed(env);
     const workerUrls = currentWorkerUrls();
