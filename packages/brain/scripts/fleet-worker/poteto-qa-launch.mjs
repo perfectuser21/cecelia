@@ -26,9 +26,13 @@ function isolatedProbe(profile) {
       const child = execFile(launcher.launcher, [], {
         env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
         timeout: 90000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
-      }, (error, stdout) => {
+      }, (error, stdout, stderr) => {
         try {
-          if (error) throw new Error('poteto_qa_probe_failed');
+          if (error) {
+            const reason = String(stderr ?? '').trim();
+            if (/^poteto_qa_probe_[a-z_]+$/.test(reason)) throw new Error(reason);
+            throw new Error('poteto_qa_probe_failed');
+          }
           const report = JSON.parse(stdout);
           report.observations = report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') }));
           resolve(report);
@@ -61,8 +65,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     if (input.length > 4096) throw new Error('poteto_qa_pin_oversized');
     const result = await launchPotetoQa(JSON.parse(input), process.argv[2]);
     process.stdout.write(JSON.stringify(result));
-  } catch {
-    process.stderr.write('poteto_qa_not_verified\n');
+  } catch (error) {
+    const reason = String(error?.message ?? '');
+    process.stderr.write(`${/^poteto_qa_(?:probe_[a-z_]+|coverage_missing|pending_not_approved)$/.test(reason)
+      ? reason : 'poteto_qa_not_verified'}\n`);
     process.exitCode = 1;
   }
 }
