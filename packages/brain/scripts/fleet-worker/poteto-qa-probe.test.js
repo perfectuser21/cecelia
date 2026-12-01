@@ -4,9 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const caseDigest = item => sha256(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
+const TASK_ID = '95d9431c-94c5-45f1-a5c7-18a231b24b0f';
 const request = criteria => ({
-  repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40), qa_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f',
-  stdin_sha256: sha256('{"fixed":true}'), stdin: '{"fixed":true}', criteria,
+  repo: 'perfectuser21/cecelia', revision: 'a'.repeat(40), candidate_revision: 'a'.repeat(40),
+  qa_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f',
+  task_id: TASK_ID, stdin_sha256: sha256('{"fixed":true}'), stdin: '{"fixed":true}', criteria,
 });
 const mapped = criterion => [{ criterion }];
 
@@ -28,13 +31,17 @@ function fixture() {
     return { sourceCode: 0, code: 0, stdout: Buffer.from('ok\n'), stderr: Buffer.alloc(0) };
   });
   const criterion = '蓝绿公钥经环境文件逐字节传入 green';
+  const testCase = { id: 'bluegreen-public-key', criterion, argv: ['bash', '/poteto-qa-case'],
+    fixture: '/usr/local/libexec/cecelia/poteto-qa-fixtures/bluegreen-public-key.test.sh',
+    fixture_sha256: sha256('fixture') };
   const manifest = {
-    schema_version: 'poteto-qa-cases/v2', repo: 'perfectuser21/cecelia',
+    schema_version: 'poteto-qa-cases/v3', repo: 'perfectuser21/cecelia',
     repository: '/var/lib/cecelia/repository/cecelia.git',
     image: `sha256:${'c'.repeat(64)}`,
-    cases: [{ id: 'bluegreen-public-key', criterion, argv: ['bash', '/poteto-qa-case'],
-      fixture: '/usr/local/libexec/cecelia/poteto-qa-fixtures/bluegreen-public-key.test.sh',
-      fixture_sha256: sha256('fixture') }],
+    cases: [testCase],
+    registrations: [{ repo: 'perfectuser21/cecelia', task_id: TASK_ID, criterion,
+      candidate_revision: 'a'.repeat(40), case_id: 'bluegreen-public-key',
+      case_pin: { kind: 'sha256', value: caseDigest(testCase) } }],
   };
   return { calls, command, streamArchive, criterion, manifest };
 }
@@ -146,9 +153,35 @@ describe('Poteto 受保护隔离证据探针', () => {
       .rejects.toThrow('poteto_qa_probe_criteria_untrusted');
   });
 
+  it('按 repo + task + frozen criterion 读回固定摘要登记，拒绝跨任务借用与合法 case 偷换', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    manifest.cases.push({ ...manifest.cases[0], id: 'unrelated-case', criterion: '无关冻结标准',
+      fixture: '/protected/unrelated.sh' });
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
+    await expect(probe(request([{ criterion }]))).resolves.toMatchObject({
+      observations: [{ criterion, case_id: 'bluegreen-public-key', passed: true }],
+    });
+    await expect(probe({ ...request([{ criterion }]), task_id: '330ba393-1947-434b-9d8d-06b2d55630d1' }))
+      .rejects.toThrow(`poteto_qa_probe_coverage_missing:${criterion}`);
+    manifest.registrations[0].case_id = 'unrelated-case';
+    await expect(probe(request([{ criterion }]))).rejects.toThrow('poteto_qa_probe_registration_mismatch');
+  });
+
+  it('登记摘要或候选提交变化时拒绝复用旧用例', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
+    manifest.registrations[0].case_pin.value = 'f'.repeat(64);
+    await expect(probe(request([{ criterion }]))).rejects.toThrow('poteto_qa_probe_registration_mismatch');
+    manifest.registrations[0] = { ...manifest.registrations[0],
+      case_pin: { kind: 'sha256', value: caseDigest(manifest.cases[0]) } };
+    await expect(probe({ ...request([{ criterion }]), candidate_revision: 'b'.repeat(40) }))
+      .rejects.toThrow(`poteto_qa_probe_coverage_missing:${criterion}`);
+  });
+
   it('持续读取已验签的 v1 清单，其中记录只有 criterion 而没有 id', async () => {
     const { command, streamArchive, criterion, manifest } = fixture();
     manifest.schema_version = 'poteto-qa-cases/v1';
+    delete manifest.registrations;
     delete manifest.cases[0].id;
     const probe = createPotetoQaProbe({ manifest, command, streamArchive, readFile: () => Buffer.from('fixture') });
     await expect(probe(request([{ criterion }]))).resolves.toMatchObject({
