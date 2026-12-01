@@ -33,6 +33,15 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
     readTask(taskId) {
       return checked(new URL(`/api/brain/tasks/${encodeURIComponent(taskId)}`, brain), brainHeaders);
     },
+    async readAuthority(identity){
+      const {task_id,repo,pr,base,head}=identity;
+      const url=new URL('/api/brain/internal/coding-merge/candidate/authority',brain);
+      url.search=new URLSearchParams({repo,pr:String(pr),base,head}).toString();
+      const result=await checked(url,brainHeaders);
+      if(result?.verdict!=='pass'||result.task_id!==task_id||result.repo!==repo||result.pr!==pr||result.head!==head
+        ||result.base!==base||!Object.hasOwn(result,'authority'))throw Error('poteto_qa_ledger_authority_unconfirmed');
+      return result.authority;
+    },
     async writeProof({ task_id, expected, independent_e2e }) {
       const { repo, pr, base, head } = expected;
       const url = new URL('/api/brain/internal/coding-merge/candidate/independent', brain);

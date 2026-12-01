@@ -82,13 +82,17 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
   const { pr, base, head } = candidate;
-  const hash = createHash('sha256').update(JSON.stringify([task.id, task.payload?.current_run_id ?? null,
-    task.result.ship_candidate.actor, repo, pr, base, head])).digest('hex');
+  if(candidate.authority_digest!==undefined&&(typeof candidate.authority_digest!=='string'||!/^[a-f0-9]{64}$/.test(candidate.authority_digest)))throw fail('coding_authority_invalid');
+  const runIdentity=[task.id, task.payload?.current_run_id ?? null,
+    task.result.ship_candidate.actor, repo, pr, base, head];
+  if(candidate.authority_digest!==undefined)runIdentity.push(candidate.authority_digest);
+  const hash = createHash('sha256').update(JSON.stringify(runIdentity)).digest('hex');
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
   }, ({ node }) => callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-    identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } }));
+    identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
+      ...(candidate.authority_digest===undefined?{}:{authority_digest:candidate.authority_digest}) } }));
 }
 
 function codingRepository(value) {

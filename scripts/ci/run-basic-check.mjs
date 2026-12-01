@@ -64,6 +64,11 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/reasoning-governance-contract.pg.integration.test.js', '--reporter=dot'), ciScratchDatabase: true },
         step('.', 'node', 'scripts/ci/run-debt-pg.mjs', '--file', 'packages/brain/src/__tests__/execution-strategy-session-kr-link.test.js'),
         step('.', 'node', '--test', 'scripts/ci/__tests__/runtime-signal.integration.test.mjs'),
+        step('.', 'node', 'packages/brain/scripts/f1-authority/update-source.mjs', '--check'),
+        step('.', 'node', '--test', 'packages/brain/src/f1-authority-source/source.integration.mjs'),
+        step('.', 'node', '--test', 'packages/brain/assertions/f1-authority.test.mjs'),
+        step('.', 'docker', 'build', '-f', 'packages/brain/Dockerfile.f1-qa', '-t', 'f1-authority-qa:ci', '.'),
+        step('.', 'node', '--test', 'packages/brain/scripts/f1-authority/probe.integration.mjs'),
         step('.', 'node', 'scripts/ci/basic-runtime-smoke.mjs'),
       ];
     case 'image':

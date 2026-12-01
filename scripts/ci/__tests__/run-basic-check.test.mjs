@@ -304,3 +304,17 @@ test('全部额外检查各有唯一owner且第三片仅运行自身Vitest', asy
     .filter(name => name.endsWith('.test.sh'));
   for (const name of fleet) assert.equal(all.filter(step => step.args.includes(`packages/brain/scripts/fleet-worker/${name}`)).length, 1);
 });
+
+
+test('F1 real source/runtime/probe regressions are required with the protected image before probe execution', () => {
+  const planned = spawnSync(process.execPath, [cli.pathname, '--list', 'brain-integration'], {encoding:'utf8'});
+  assert.equal(planned.status,0,planned.stderr);
+  const steps=JSON.parse(planned.stdout);
+  for(const file of ['packages/brain/src/f1-authority-source/source.integration.mjs','packages/brain/assertions/f1-authority.test.mjs','packages/brain/scripts/f1-authority/probe.integration.mjs']) {
+    const selected=steps.filter(step=>step.command==='node'&&step.args.includes('--test')&&step.args.includes(file));
+    assert.equal(selected.length,1,file);
+  }
+  const build=steps.findIndex(step=>step.command==='docker'&&step.args.includes('packages/brain/Dockerfile.f1-qa'));
+  const probe=steps.findIndex(step=>step.args.includes('packages/brain/scripts/f1-authority/probe.integration.mjs'));
+  assert.ok(build>=0&&build<probe);
+});

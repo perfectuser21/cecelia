@@ -8,7 +8,7 @@ const id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const githubToken = 'example-github-fixture', brainToken = 'example-brain-fixture';
 
 function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo,
-  independent = false, nextBase = base, proofBase = base } = {}) {
+  independent = false, f1 = false, nextBase = base, proofBase = base } = {}) {
   const requests = [], statuses = [];
   let reads = 0;
   const fetchFn = async (raw, options) => {
@@ -34,10 +34,11 @@ function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo,
     assert.equal(url.pathname,`/api/brain/internal/coding-merge/candidate${independent?'/independent':''}`);
     assert.equal(options.headers['X-Internal-Token'],brainToken);
     assert.equal(options.headers.authorization,undefined);
-    assert.deepEqual(Object.fromEntries(url.searchParams),{repo,pr:String(number),head,...(independent?{base}:{})});
+    assert.deepEqual(Object.fromEntries(url.searchParams),{repo,pr:String(number),head,base});
     return Response.json({verdict:'pass',repo,pr:number,head:proofHead,
       task_id:id,playbook:'bug-fix',source_revision:'c'.repeat(40),
-      ...(independent?{independent:{qa_run_id:id,verdict:'PASS',base:proofBase,head:proofHead}}:{})},{status:gate});
+      ...((independent||f1)?{independent:{qa_run_id:id,verdict:'PASS',base:proofBase,head:proofHead}}:{}),
+      ...(f1?{f1_required:true}:{})},{status:gate});
   };
   return {requests,statuses,run:()=>checkPotetoMergeCandidate({repo,number,githubToken,brainToken,fetchFn,independent})};
 }
@@ -76,6 +77,31 @@ test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async 
     await assert.rejects(f.run(),/POTETO_MERGE_CANDIDATE_UNVERIFIED/);
     assert.deepEqual(f.statuses,['pending',last]);
   }
+});
+
+test('必需状态对 F1 也拒绝旧基线和再次读回的 base 漂移',async()=>{
+ for(const options of [{proofBase:newBase},{nextBase:newBase}]){
+  const f=fixture({f1:true,...options});
+  await assert.rejects(f.run(),/POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+ }
+});
+
+test('必需状态遇到服务端 F1 缺证时自动启动并读回同一 QA 后重验',async()=>{
+ const seen=[];let signed=false;
+ const fetchFn=async(raw,options)=>{
+  const url=new URL(raw);
+  if(url.hostname==='api.github.com'){
+   if(url.pathname.includes('/pulls/'))return Response.json({number,state:'open',base:{ref:'main',sha:base,repo:{full_name:repo}},head:{sha:head,repo:{full_name:repo}}});
+   return new Response(null,{status:201});
+  }
+  const suffix=url.pathname.split('/').at(-1);seen.push(suffix);
+  if(suffix==='start')return Response.json({status:'accepted',run_id:id},{status:202});
+  if(suffix==='inspect'){signed=true;return Response.json({status:'exited',exit_code:0,run_id:id});}
+  return signed?Response.json({verdict:'pass',repo,pr:number,head,task_id:id,playbook:'bug-fix',source_revision:'c'.repeat(40),f1_required:true,independent:{base,head,qa_run_id:id,verdict:'PASS'}})
+   :Response.json({verdict:'blocked',f1_required:true},{status:409});
+ };
+ await checkPotetoMergeCandidate({repo,number,githubToken,brainToken,fetchFn,wait:async()=>{}});
+ assert.deepEqual(seen,['candidate','start','inspect','candidate']);
 });
 
 test('影子检查启动一次、轮询同一持久运行、读回签名凭证后才通过', async () => {
