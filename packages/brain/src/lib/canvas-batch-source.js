@@ -44,9 +44,23 @@ export async function lockCanvasSource(db, exclusive = false) {
   );
 }
 
+function hasCompatibleActiveMap(row, activeMap) {
+  if (activeMap.id === row.manifest_version_id) {
+    return activeMap.projection_digest === row.projection_digest;
+  }
+  const { crosscut_pool: pinnedCrosscuts, source_decision_id: _pinnedDecision, ...pinned } = row.manifest;
+  const { crosscut_pool: activeCrosscuts, source_decision_id: _activeDecision, ...active } = activeMap.manifest;
+  return Array.isArray(activeCrosscuts) && activeCrosscuts.length > pinnedCrosscuts.length
+    && pinnedCrosscuts.every(crosscut => activeCrosscuts.some(item => isDeepStrictEqual(item, crosscut)))
+    && isDeepStrictEqual(active, pinned)
+    && digestMapManifest(activeMap.manifest) === activeMap.manifest_digest;
+}
+
 export async function readCanvasSourceSlice(db) {
-  const { rows: [row] } = await db.query(
+  const { rows: [candidate] } = await db.query(
     `SELECT s.*, m.manifest, m.digest AS manifest_digest, m.version AS manifest_version,
+            jsonb_build_object('id',active_m.id,'manifest',active_m.manifest,'manifest_digest',active_m.digest,
+              'projection_digest',active_p.projection_digest) AS active_map,
             p.fact_revisions, n.name, n.attributes, g.row_count, g.scanner_version,
             c.assertion_ref, c.assertion_revision, c.assertion_source_commit, a.id AS activity_id,
             reg.adapter_config,
@@ -55,10 +69,17 @@ export async function readCanvasSourceSlice(db) {
               WHERE e.repo=s.repo AND e.source_revision=s.source_revision) AS graph_edges
        FROM canvas_batch_source_slices s
        JOIN map_scope_repositories reg ON reg.scope_key=s.scope_key AND reg.repo=s.repo
-       JOIN map_manifest_versions m ON m.id=s.manifest_version_id AND m.scope_key=s.scope_key AND m.status='active'
+       JOIN map_manifest_versions m ON m.id=s.manifest_version_id AND m.scope_key=s.scope_key
+         AND m.status IN ('active', 'superseded')
        JOIN map_projection_runs p ON p.manifest_version_id=m.id AND p.scope_key=s.scope_key
-         AND p.manifest_digest=m.digest AND p.projection_digest=s.projection_digest AND p.status='active'
+         AND p.manifest_digest=m.digest AND p.projection_digest=s.projection_digest AND p.status=m.status
        JOIN map_projection_nodes n ON n.run_id=p.id AND n.node_type='capability' AND n.node_key=$3
+       JOIN map_manifest_versions active_m ON active_m.scope_key=s.scope_key AND active_m.status='active'
+       JOIN map_projection_runs active_p ON active_p.manifest_version_id=active_m.id AND active_p.scope_key=s.scope_key
+         AND active_p.manifest_digest=active_m.digest AND active_p.fact_revisions=p.fact_revisions AND active_p.status='active'
+       JOIN map_projection_nodes active_n ON active_n.run_id=active_p.id AND active_n.node_type=n.node_type
+         AND active_n.node_key=n.node_key AND active_n.name=n.name AND active_n.attributes=n.attributes
+       JOIN decisions active_d ON active_d.id=active_m.source_decision_id AND active_d.status='active'
        JOIN graph_snapshot_versions g ON g.repo=s.repo AND g.source_revision=s.source_revision
        JOIN fact_snapshot_headers h ON h.kind='graph' AND h.repo=g.repo AND h.source_revision=g.source_revision
          AND h.scanner_version=g.scanner_version AND h.row_count=g.row_count
@@ -82,7 +103,8 @@ export async function readCanvasSourceSlice(db) {
       source.activity_key, source.capability_code, source.implementation_entry,
       CANVAS_SOURCE_PROTOCOL, source.blobs[source.assertion_path].sha256],
   );
-  const version = CANVAS_SOURCE_VERSIONS.find(candidate => candidate.version === row?.source_version);
+  const { active_map: activeMap, ...row } = candidate ?? {};
+  const version = CANVAS_SOURCE_VERSIONS.find(version => version.version === row.source_version);
   if (!version || row.source_revision !== version.identity.revision
     || !isDeepStrictEqual(row.adapter_config, version.registryConfig)) {
     throw canvasSourceFailure('canvas_source_slice_unavailable');
@@ -91,6 +113,7 @@ export async function readCanvasSourceSlice(db) {
   const manifestDigest = digestMapManifest(manifest);
   if (row.policy_sha256 !== version.digest || row.manifest_digest !== manifestDigest
     || digestMapManifest(row.manifest) !== manifestDigest
+    || !hasCompatibleActiveMap(row, activeMap)
     || !isDeepStrictEqual(row.fact_revisions, { [source.scope_key]: version.identity.revision })
     || row.attributes?.mapping_status !== 'verified'
     || !isDeepStrictEqual(row.attributes?.brain_binding, manifest.capabilities[0].brain_binding)
