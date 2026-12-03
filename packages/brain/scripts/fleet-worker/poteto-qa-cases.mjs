@@ -9,6 +9,8 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const WORKER_GID = 450;
 const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,task_id';
+const REGISTER_RUNTIME_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,runtime,task_id';
+export const POSTGRES_PROFILE = 'postgres-1g';
 const READ_FIELDS = 'candidate_revision,criterion,repo,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = reason => { throw new Error(`poteto_qa_case_${reason}`); };
@@ -23,8 +25,12 @@ function validateKey(value) {
   return value;
 }
 
+const validRuntime = value => exactFields(value, 'image,profile') && value.profile === POSTGRES_PROFILE
+  && typeof value.image === 'string' && /^sha256:[a-f0-9]{64}$/.test(value.image);
+
 function validateRegistration(value) {
-  if (!exactFields(value, REGISTER_FIELDS)) fail('request_invalid');
+  const runtimeRequest = exactFields(value, REGISTER_RUNTIME_FIELDS) && validRuntime(value.runtime);
+  if (!exactFields(value, REGISTER_FIELDS) && !runtimeRequest) fail('request_invalid');
   validateKey({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
     candidate_revision: value.candidate_revision });
   if (!CASE_ID.test(value.case_id ?? '') || !Array.isArray(value.argv) || value.argv.length === 0
@@ -37,8 +43,10 @@ function keyFor(value) {
   return hash(JSON.stringify([value.repo, value.task_id, value.criterion, value.candidate_revision]));
 }
 
-function casePin(item) {
-  return hash(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
+export function casePin(item) {
+  const payload = [item.id ?? null, item.argv, item.fixture_sha256];
+  if (item.runtime) payload.push([item.runtime.profile, item.runtime.image]);
+  return hash(JSON.stringify(payload));
 }
 
 function fsyncFile(file) {
@@ -167,6 +175,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
         || expectedKey.candidate_revision !== key.candidate_revision || entry.key !== name
         || entry.generation !== generation || entry.registration?.case_id !== entry.case?.id
         || entry.registration?.case_pin?.kind !== 'sha256'
+        || (Object.hasOwn(entry.case, 'runtime') && !validRuntime(entry.case.runtime))
         || entry.registration.case_pin.value !== casePin(entry.case)) fail('entry_invalid');
       const fixture = readFixture(path.join(directory, generation, 'fixture'));
       if (hash(fixture) !== entry.case.fixture_sha256) fail('fixture_changed');
@@ -213,7 +222,8 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     try {
     const generation = randomUUID();
     const caseItem = { id: value.case_id, criterion: value.criterion, argv: value.argv,
-      fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture) };
+      fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture),
+      ...(value.runtime && { runtime: { profile: value.runtime.profile, image: value.runtime.image } }) };
     const entry = { schema_version: 'poteto-qa-registration/v1', key, generation,
       case: caseItem, registration: { repo: value.repo, task_id: value.task_id,
         criterion: value.criterion, candidate_revision: value.candidate_revision,

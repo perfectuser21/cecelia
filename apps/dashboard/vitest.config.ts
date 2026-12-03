@@ -31,8 +31,9 @@ export default defineConfig({
       // 与组件用的 React 18 撞车 → "Objects are not valid as a React child"。
       react: path.dirname(dashboardRequire.resolve('react/package.json')),
       'react-dom': path.dirname(dashboardRequire.resolve('react-dom/package.json')),
-      'react-router-dom': dashboardRequire.resolve('react-router-dom/dist/index.js'),
-      'react-router': routerRequire.resolve('react-router/dist/index.js'),
+      'react-router-dom': dashboardRequire.resolve('react-router-dom'),
+      'react-router/dom': routerRequire.resolve('react-router/dom'),
+      'react-router': routerRequire.resolve('react-router'),
       'lucide-react': dashboardRequire.resolve('lucide-react/dist/esm/lucide-react.js'),
     },
     dedupe: ['react', 'react-dom', 'react-router-dom'],
