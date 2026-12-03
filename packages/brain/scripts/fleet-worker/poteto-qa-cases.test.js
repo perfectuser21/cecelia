@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe('Poteto 独立用例登记', () => {
   it('拒绝非 root 写入且不创建登记目录', () => {
-    const { registry, request } = setup(() => 501);
+    const { registry, request } = setup(() => process.getuid() + 1);
     expect(() => registry.register(request)).toThrow('poteto_qa_case_unauthorized');
     expect(fs.existsSync(registry.root)).toBe(false);
   });
@@ -53,6 +53,36 @@ describe('Poteto 独立用例登记', () => {
       candidate_revision: candidateRevision, case_id: request.case_id,
       case_pin: { kind: 'sha256' } });
     expect(registry.register(request)).toEqual(written);
+  });
+
+  it('精确登记固定 PostgreSQL 镜像，签入用例 pin 并拒绝同键更换', () => {
+    const { registry, request } = setup();
+    const runtime = { profile: 'postgres-1g', image: 'sha256:' + 'a'.repeat(64) };
+    const pg = registry.register({ ...request, runtime });
+    const key = { repo: request.repo, task_id: taskId, criterion, candidate_revision: candidateRevision };
+    expect(registry.read(key).case.runtime).toEqual(runtime);
+    const { id, argv, fixture_sha256 } = pg.case;
+    expect(pg.registration.case_pin.value).toBe(sha256(JSON.stringify([
+      id, argv, fixture_sha256, [runtime.profile, runtime.image],
+    ])));
+    expect(() => registry.register({ ...request, runtime: { ...runtime, image: 'sha256:' + 'b'.repeat(64) } }))
+      .toThrow('poteto_qa_case_conflict');
+
+    const entryFile = path.join(registry.root, pg.key, pg.generation, 'entry.json');
+    pg.case.runtime.image = 'sha256:' + 'b'.repeat(64);
+    fs.writeFileSync(entryFile, JSON.stringify(pg));
+    expect(() => registry.read(key)).toThrow('poteto_qa_case_entry_invalid');
+  });
+
+  it.each([
+    null,
+    { profile: 'postgres-1g', image: 'image:latest' },
+    { profile: 'unbounded', image: 'sha256:' + 'a'.repeat(64) },
+    { profile: 'postgres-1g', image: 'sha256:' + 'a'.repeat(64), memory: '32g' },
+  ])('拒绝不受支持的隔离配置 %j', runtime => {
+    const { registry, request } = setup();
+    expect(() => registry.register({ ...request, runtime })).toThrow('poteto_qa_case_request_invalid');
+    expect(fs.existsSync(registry.root)).toBe(false);
   });
 
   it('按字段值读回，不依赖合法 JSON 的字段顺序', () => {
