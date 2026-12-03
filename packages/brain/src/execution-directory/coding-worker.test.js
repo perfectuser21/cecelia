@@ -35,6 +35,12 @@ describe('Brain 校验编码启动回执', () => {
       return { rows: params[4] === grant.profile_id && params[5] === repo ? [grant] : [] };
     }) };
     try {
+      const wrongAccount = { ...node, grants: [{ ...grant, account_id: 'team5' }] };
+      await directory.withSnapshot({ version: 'fixture', nodes: [wrongAccount], expiresAt: Date.now() + 30000 }, async () => {
+        await expect(dispatchCodingQa({ pool, task, candidate, action: 'start', token }))
+          .rejects.toThrow('execution_coding_worker_unavailable');
+        expect(potetoQaRunner.start).not.toHaveBeenCalled();
+      });
       await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
         const started = await dispatchCodingQa({ pool, task, candidate, action: 'start', token });
         expect(started).toMatchObject({ task_id: task.id, ...candidate, status: 'accepted' });

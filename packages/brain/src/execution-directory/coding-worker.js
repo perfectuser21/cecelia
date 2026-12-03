@@ -90,9 +90,11 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
-  const profileId = repo === 'perfectuser21/zenithjoy-workspace' ? WORKSPACE_CODING_QA_PROFILE : MANAGED_CODING_PROFILE;
+  const workspaceQa = repo === 'perfectuser21/zenithjoy-workspace';
+  const profileId = workspaceQa ? WORKSPACE_CODING_QA_PROFILE : MANAGED_CODING_PROFILE;
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && (!workspaceQa || entry.account === 'team6')
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
   const { pr, base, head, retry } = candidate;
