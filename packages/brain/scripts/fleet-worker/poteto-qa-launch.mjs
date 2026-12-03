@@ -71,6 +71,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const reason = String(error?.message ?? '');
     process.stderr.write(`${/^poteto_qa_(?:probe_[a-z_]+|coverage_missing|pending_not_approved)$/.test(reason)
       ? reason : 'poteto_qa_not_verified'}\n`);
-    process.exitCode = 1;
+    // The managed worker signs the exit code in its independent-run receipt.
+    process.exitCode = ['poteto_qa_probe_coverage_missing', 'poteto_qa_probe_criteria_untrusted'].includes(reason) ? 78 : 1;
   }
 }

@@ -41,8 +41,9 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query);
-    const { base } = req.query;
-    if (!identity || (independent && (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)))) {
+    const { base, retry } = req.query;
+    if (!identity || (independent && (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)))
+      || (retry !== undefined && (!action || typeof retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(retry)))) {
       return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
     }
     try {
@@ -62,7 +63,26 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       const receipt = verifyCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       if (action) {
-        const worker = await dispatchQa({ pool, task: rows[0], candidate: { ...identity, base }, action });
+        const task = rows[0];
+        const worker = await dispatchQa({ pool, task, candidate: { ...identity, base, retry }, action });
+        if (action === 'inspect' && worker.status === 'exited' && worker.exit_code !== 0
+          && !readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria)) {
+          const failure = {
+            code: worker.exit_code === 78 ? 'CODING_MERGE_INDEPENDENT_CASE_MISSING' : 'CODING_MERGE_INDEPENDENT_RUN_FAILED',
+            pr: identity.pr, head: identity.head, base, run_id: worker.run_id, exit_code: worker.exit_code, retry: retry ?? null,
+          };
+          await pool.query(
+            `UPDATE tasks SET result = jsonb_set(result, '{coding_pathway_qa_failure}', $2::jsonb), updated_at = NOW()
+             WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $3::jsonb
+               AND claimed_by IS NOT DISTINCT FROM $4 AND result = $5::jsonb
+               AND result->'coding_pathway_qa_failure' IS DISTINCT FROM $2::jsonb
+               AND (result #>> '{coding_pathway_qa_failure,head}' IS DISTINCT FROM $6
+                 OR result #>> '{coding_pathway_qa_failure,base}' IS DISTINCT FROM $7
+                 OR COALESCE(CASE WHEN result #>> '{coding_pathway_qa_failure,retry}' ~ '^[1-9][0-9]{0,19}$'
+                   THEN (result #>> '{coding_pathway_qa_failure,retry}')::numeric END, 0) <= $8::numeric)`,
+            [task.id, failure, task.payload, task.claimed_by ?? null, task.result, identity.head, base, retry ?? '0'],
+          );
+        }
         return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
           status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });
       }
@@ -75,7 +95,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
         if (writing) {
           const { rows: updated } = await pool.query(
-            `UPDATE tasks SET result = jsonb_set(result, '{independent_e2e}', $4::jsonb), updated_at = NOW()
+            `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure', '{independent_e2e}', $4::jsonb), updated_at = NOW()
              WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
                AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
              RETURNING result->'independent_e2e' AS independent_e2e`,

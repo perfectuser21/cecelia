@@ -81,9 +81,10 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
-  const { pr, base, head } = candidate;
-  const hash = createHash('sha256').update(JSON.stringify([task.id, task.payload?.current_run_id ?? null,
-    task.result.ship_candidate.actor, repo, pr, base, head])).digest('hex');
+  const { pr, base, head, retry } = candidate;
+  const seed = [task.id, task.payload?.current_run_id ?? null, task.result.ship_candidate.actor, repo, pr, base, head];
+  if (retry !== undefined) seed.push(retry);
+  const hash = createHash('sha256').update(JSON.stringify(seed)).digest('hex');
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
