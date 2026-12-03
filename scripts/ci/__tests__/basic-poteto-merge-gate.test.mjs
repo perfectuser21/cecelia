@@ -85,9 +85,10 @@ test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async 
   }
 });
 
-test('影子检查启动一次、轮询同一持久运行、读回签名凭证后才通过', async () => {
+test('显式复查只对启动和轮询发送同一个重试标识，读回签名凭证后才通过', async () => {
   const f = fixture({ independent: true });
   const seen = [];
+  const retry = '46911779062';
   let signed = false, candidateReads = 0;
   const fetchFn = async (raw, options) => {
     const url = new URL(raw);
@@ -99,6 +100,7 @@ test('影子检查启动一次、轮询同一持久运行、读回签名凭证�
     }
     const suffix = url.pathname.split('/').at(-1);
     seen.push(suffix);
+    assert.equal(url.searchParams.get('retry'), ['start', 'inspect'].includes(suffix) ? retry : null);
     if (suffix === 'start') return Response.json({ status: 'already_accepted', run_id: id }, { status: 202 });
     if (suffix === 'inspect') {
       const wasRunning = !signed;
@@ -111,7 +113,7 @@ test('影子检查启动一次、轮询同一持久运行、读回签名凭证�
       source_revision: 'c'.repeat(40), independent: { base, head, qa_run_id: id, verdict: 'PASS' } })
       : Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
   };
-  await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, wait: async () => {} });
+  await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, retry, wait: async () => {} });
   assert.deepEqual(seen, ['independent', 'independent', 'independent', 'start', 'inspect', 'inspect', 'independent']);
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });
@@ -133,6 +135,7 @@ test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', a
       descriptions.push(status.description);
       return new Response(null, { status: 201 });
     }
+    assert.equal(url.searchParams.has('retry'), false);
     if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
     if (url.pathname.endsWith('/inspect')) assert.fail('总预算耗尽后不应继续轮询独立验收');
     candidateReads += 1;
@@ -147,4 +150,40 @@ test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', a
   assert.deepEqual(waits, [15_000]);
   assert.deepEqual(f.statuses, ['pending', 'error']);
   assert.deepEqual(descriptions, ['核验原任务与当前候选提交', '独立验收等待超出总预算']);
+});
+
+test('无效重试标识或未开启独立启动时拒绝调用外部服务', async () => {
+  const fetchFn = async () => assert.fail('错误的重试参数不应触发外部操作');
+  const params = { repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true };
+  for (const retry of ['', '0', '001', '1/inspect', '9'.repeat(21)]) {
+    await assert.rejects(checkPotetoMergeCandidate({ ...params, retry }), /POTETO_MERGE_CONFIG_INVALID/);
+  }
+  await assert.rejects(checkPotetoMergeCandidate({ ...params, retry: '1', launchQa: false }), /POTETO_MERGE_CONFIG_INVALID/);
+});
+
+for (const [exitCode, reason] of [
+  [1, '独立验收执行失败（退出码 1）'],
+  [78, '独立验收缺少当前提交的用例'],
+]) test(`独立验收退出码 ${exitCode} 报告具体失败并保留合并阻断`, async () => {
+  const descriptions = [];
+  const fetchFn = async (raw, options) => {
+    const url = new URL(raw);
+    if (url.hostname === 'api.github.com') {
+      if (url.pathname.includes('/pulls/')) return Response.json({ number, state: 'open', draft: false,
+        base: { ref: 'main', sha: base, repo: { full_name: repo } }, head: { sha: head, repo: { full_name: repo } } });
+      const { state, description } = JSON.parse(options.body);
+      descriptions.push([state, description]);
+      return new Response(null, { status: 201 });
+    }
+    if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
+    if (url.pathname.endsWith('/inspect')) return Response.json({ status: 'exited', exit_code: exitCode, run_id: id });
+    return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
+  };
+  await assert.rejects(checkPotetoMergeCandidate({
+    repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, wait: async () => {},
+  }), /POTETO_MERGE_QA_FAILED/);
+  assert.deepEqual(descriptions, [
+    ['pending', '核验原任务与当前候选提交'],
+    ['error', reason],
+  ]);
 });

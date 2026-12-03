@@ -215,6 +215,38 @@ describe('独立合并验收入口', () => {
   beforeEach(() => vi.stubEnv('CECELIA_INTERNAL_TOKEN', token));
   afterEach(() => vi.unstubAllEnvs());
 
+  it('将同候选的复检标识传给启动与查询，验收失败仍记录在原任务', async () => {
+    const row = accepted();
+    const dispatchQa = vi.fn(async ({ action }) => ({
+      run_id: qaRun, status: action === 'start' ? 'accepted' : 'exited', exit_code: 78,
+    }));
+    const query = vi.fn(async sql => ({ rows: sql.includes('UPDATE') ? [{ id }] : [row] }));
+    const app = express();
+    app.use(createCodingMergeGateRouter({ pool: { query }, dispatchQa }));
+    const params = { ...match, base, retry: '46914344449' };
+    const auth = `Bearer ${token}`;
+    await request(app).post('/candidate/independent/start').query(params).set('Authorization', auth).expect(202);
+    await request(app).get('/candidate/independent/inspect').query(params).set('Authorization', auth).expect(200);
+    expect(dispatchQa.mock.calls.map(([call]) => [call.action, call.candidate.retry])).toEqual([
+      ['start', params.retry], ['inspect', params.retry],
+    ]);
+    const update = query.mock.calls.find(([sql]) => sql.includes('UPDATE'));
+    expect(update?.[1][1]).toMatchObject({
+      code: 'CODING_MERGE_INDEPENDENT_CASE_MISSING', head, base, run_id: qaRun, exit_code: 78,
+    });
+    expect(update?.[1][0]).toBe(id);
+  });
+
+  it('拒绝格式错误或用于凭证入口的复检标识', async () => {
+    const pool = { query: vi.fn() };
+    const app = express();
+    app.use(createCodingMergeGateRouter({ pool }));
+    const auth = `Bearer ${token}`;
+    await request(app).post('/candidate/independent/start').query({ ...match, base, retry: 'bad' }).set('Authorization', auth).expect(400);
+    await request(app).get('/candidate/independent').query({ ...match, base, retry: '123' }).set('Authorization', auth).expect(400);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('只接受绑定当前候选、原单和冻结 DoD 的独立运行证明', async () => {
     const response = await check();
     expect(response.status).toBe(200);
