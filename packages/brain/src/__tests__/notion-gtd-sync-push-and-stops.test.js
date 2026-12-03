@@ -21,6 +21,33 @@ const deps = { notionReq: mockNotionReq, today: () => '2026-09-23' };
 
 describe('pushQiumiStatus', () => {
   beforeEach(() => { mockNotionReq.mockReset(); });
+  it('中文来源的同一进度写入中文结果及中英文页的任务进度块', async () => {
+    const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
+    const activities = Array.from({ length: 10 }, (_, i) => ({ id: String(i + 1), label: `活动 ${i + 1}` }));
+    const row = taskRow({
+      title: '同一任务', workflow_activities: activities,
+      result: { activity_events: [{ id: '1', action: 'pass' }, { id: '2', action: 'pass' }, { id: '3', action: 'start' }] },
+    });
+    const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
+    const blocks = new Map();
+    mockNotionReq.mockImplementation(async (_, route, method, payload) => {
+      if (route === `/pages/${ZH}` && method === 'GET') return zhPageWith('进行中');
+      for (const id of [ZH, EN]) {
+        if (route === `/blocks/${id}/children` && method === 'PATCH') {
+          blocks.set(id, { ...payload.children[0], id: 'progress-' + id });
+        }
+        if (route.startsWith(`/blocks/${id}/children?`)) return { results: blocks.has(id) ? [blocks.get(id)] : [], has_more: false };
+        if (route.startsWith(`/blocks/progress-${id}/children?`)) return { results: blocks.get(id).toggle.children, has_more: false };
+      }
+      return {};
+    });
+    expect((await pushQiumiStatus({ query }, 'tok', deps)).pushed).toBe(1);
+    const progress = '██░░░░░░░░ 20% · 第 3/10 项：活动 3 执行中（已完成 2/10）';
+    const zhPatch = mockNotionReq.mock.calls.find(call => call[1] === `/pages/${ZH}` && call[2] === 'PATCH')[3];
+    expect(zhPatch.properties['OpenClaw结果'].rich_text[0].text.content).toBe(progress);
+    for (const id of [ZH, EN]) expect(JSON.stringify(blocks.get(id)?.toggle.children)).toContain(progress);
+  });
+
   it('completed_no_pr → 中文已完成+勾选+日期，英文 Done，指纹更新', async () => {
     const { pushQiumiStatus, PUSH_QIUMI_QUERY } = await import('../notion-gtd-sync.js');
     const query = vi.fn()

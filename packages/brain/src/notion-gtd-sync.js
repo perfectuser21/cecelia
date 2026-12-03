@@ -15,6 +15,8 @@ import { pullNotionTasks, fetchNotionPageContent } from './notion-push-sync.js';
 import {pushEnglishTask, readEnglishControls, acknowledgeEnglishControls, resultTextOf} from './lib/notion-english-task-sync.js';
 export {resultTextOf} from './lib/notion-english-task-sync.js';
 import { withBackoff } from './lib/notion-backoff.js';
+import { activityProgressOf } from './lib/notion-activity-progress.js';
+import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
 import {
   QIUMI_STATUS_MAP, ZH_HUMAN_ONLY_STATUSES, OWNER_HOLD_REASON, zhPriorityToBrain, zhWriteFor, enStatusFor,
@@ -168,9 +170,14 @@ export const PUSH_QIUMI_QUERY = `
       SELECT id, title, status, error_message, blocked_reason, blocked_detail, result, notion_props, updated_at,
              payload->>'notion_zh_page_id' AS zh_page_id,
              payload->>'notion_page_id' AS en_page_id,
+             COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities') AS workflow_activities,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
-             md5(jsonb_build_array(status, error_message, blocked_reason, blocked_detail, result,
-                                  payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback')::text) AS receipt_fingerprint
+             md5((jsonb_build_array(status, error_message, blocked_reason, blocked_detail, result,
+                                   payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback')
+                  || CASE WHEN COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities') IS NULL
+                          THEN '[]'::jsonb
+                          ELSE jsonb_build_array(COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities'))
+                     END)::text) AS receipt_fingerprint
         FROM tasks
        WHERE (payload->>'notion_zh_page_id' IS NOT NULL OR payload->>'notion_page_id' IS NOT NULL)
          -- 中文行只由 qiumi_task 父任务回写；device_job 子任务不能覆盖或二次入账。
@@ -290,7 +297,20 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
       : withDeviceBusyExpiredNote(zhWriteFor(t.status, {
         reason: reasonTextOf(t), resultText: t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
-    if (write && !alreadyDiscarded) await withBackoff(() => notionReq(token, `/pages/${t.zh_page_id}`, 'PATCH', write));
+    const progress = activityProgressOf(t);
+    if (write && !alreadyDiscarded) {
+      if (progress) {
+        const prior = plain(write.properties['OpenClaw结果']?.rich_text);
+        write.properties['OpenClaw结果'] = { rich_text: text([progress, prior].filter(Boolean).join('\n')) };
+      }
+      await withBackoff(() => notionReq(token, `/pages/${t.zh_page_id}`, 'PATCH', write));
+      if (progress) await syncTaskProgress(token, t.zh_page_id, {
+        title: t.title, status: map.zh, result: { summary: progress },
+      }, notionReq);
+    }
+    if (progress && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
+      title: t.title, status: enStatus, result: { summary: progress },
+    }, notionReq);
     await patchEn();
   } catch (err) {
     if (!isPageGone(err)) throw err;
