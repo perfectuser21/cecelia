@@ -4,14 +4,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+import { casePin, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const caseDigest = item => hash(JSON.stringify([item.id ?? null, item.argv, item.fixture_sha256]));
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
 async function systemCommand(bin, args, options = {}) {
@@ -72,7 +71,8 @@ async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArg
 function validateManifest(manifest) {
   const v1 = manifest?.schema_version === 'poteto-qa-cases/v1';
   const v3 = manifest?.schema_version === 'poteto-qa-cases/v3';
-  const validCase = item => item && (v1 ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
+  const validCase = item => item && !Object.hasOwn(item, 'runtime')
+    && (v1 ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
     && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
     && Array.isArray(item.argv) && item.argv.length > 0
     && item.argv.every(value => typeof value === 'string' && value.length > 0 && !value.includes('\0'))
@@ -130,7 +130,7 @@ async function main() {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch(error => {
     const code = String(error?.message ?? '').split(':', 1)[0];
-    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
+    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|runtime_oom|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
       ? code : 'poteto_qa_probe_unconfirmed';
     process.stderr.write(`${safe}\n`);
     process.exitCode = 1;
@@ -162,14 +162,14 @@ function validateRequest(input, manifest, loadRegistration) {
     if (manifest.schema_version !== 'poteto-qa-cases/v3') {
       const selected = legacyCases.get(criterion);
       if (!selected) fail(`coverage_missing:${criterion}`);
-      return { ...selected, registration: { case_pin: { kind: 'sha256', value: caseDigest(selected) } } };
+      return { ...selected, registration: { case_pin: { kind: 'sha256', value: casePin(selected) } } };
     }
     const registration = manifest.registrations.find(item => item.repo === input.repo
       && item.task_id === input.task_id && item.criterion === criterion
       && item.candidate_revision === input.candidate_revision);
     const selected = registration && cases.get(registration.case_id);
     if (!selected) fail(`coverage_missing:${criterion}`);
-    const validPin = registration.case_pin.value === caseDigest(selected);
+    const validPin = registration.case_pin.value === casePin(selected);
     if (!validPin) fail('registration_mismatch');
     return { ...selected, criterion, registration };
   });
@@ -202,13 +202,16 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
     const observations = [];
     for (let index = 0; index < cases.length; index += 1) {
       const testCase = cases[index];
+      const runtime = testCase.runtime;
+      const memory = runtime ? '1g' : '512m';
+      const image = runtime?.image ?? manifest.image;
       const name = `poteto-qa-${input.qa_run_id}-${input.revision.slice(0, 12)}-${index}`;
       const create = await command(docker, ['create', '--name', name, '--interactive', '--pull=never', '--network=none', '--read-only',
-        '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534', '--memory=512m',
-        '--memory-swap=512m', '--pids-limit=128', '--cpus=1', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
+        '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534', `--memory=${memory}`,
+        `--memory-swap=${memory}`, '--pids-limit=128', '--cpus=1', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
         '--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=65534,gid=65534,mode=0700', '--workdir=/workspace', '--env=HOME=/tmp',
         '--env=LANG=C.UTF-8', `--env=POTETO_QA_FIXTURE=${fixtures[index].toString('base64')}`,
-        '--entrypoint=/bin/sh', manifest.image, '-ceu',
+        '--entrypoint=/bin/sh', image, '-ceu',
         'umask 077; printf %s "$POTETO_QA_FIXTURE" | base64 -d > /tmp/poteto-qa-case || exit 125; tar -xf - -C /workspace || exit 125; exec "$@"',
         'poteto-qa', ...testCase.argv.map(value => value === '/poteto-qa-case' ? '/tmp/poteto-qa-case' : value)]);
       if (create.code !== 0) fail('container_create_failed');
@@ -221,13 +224,15 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         let state;
         try { state = JSON.parse(Buffer.from(inspected.stdout ?? '').toString('utf8')); } catch {}
         if (inspected.code !== 0 || state?.Status !== 'exited') fail('exit_unconfirmed');
-        const exitCode = state?.ExitCode;
+        if (runtime && state.OOMKilled === true) fail('runtime_oom');
+        const exitCode = state.ExitCode;
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
           || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
         const evidence = Buffer.from(JSON.stringify({ task_input_sha256: input.stdin_sha256, repo: input.repo,
           revision: input.revision, criterion: testCase.criterion, case_id: testCase.id ?? null,
           fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
-          stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)) }));
+          stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)),
+          ...(runtime && { runtime: { ...runtime, memory } }) }));
         observations.push({ criterion: testCase.criterion, case_id: testCase.id ?? null,
           case_pin: testCase.registration.case_pin, passed: exitCode === 0,
           observation: `exit=${exitCode}`, bytes: evidence });

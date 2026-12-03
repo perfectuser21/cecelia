@@ -94,6 +94,49 @@ describe('Poteto 受保护隔离证据探针', () => {
     }));
   });
 
+  it('同次验收中仅明确登记的 PostgreSQL 用例使用 1 GiB 并记录选定镜像', async () => {
+    const { calls, command, streamArchive, criterion, manifest } = fixture();
+    const pgCriterion = 'Canvas uses isolated PostgreSQL';
+    const runtime = { profile: 'postgres-1g', image: 'sha256:' + 'd'.repeat(64) };
+    const pg = { ...manifest.cases[0], id: 'canvas-postgres', criterion: pgCriterion, runtime };
+    const pgPin = sha256(JSON.stringify([pg.id, pg.argv, pg.fixture_sha256, [runtime.profile, runtime.image]]));
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive,
+      readFile: () => Buffer.from('fixture'),
+      loadRegistration: key => key.criterion === pgCriterion ? {
+        case: pg, registration: { case_pin: { kind: 'sha256', value: pgPin } },
+      } : undefined,
+    });
+
+    const result = await probe(request([{ criterion }, { criterion: pgCriterion }]));
+    const [legacy, postgres] = calls.filter(([, args]) => args?.[0] === 'create').map(([, args]) => args);
+    expect(legacy).toEqual(expect.arrayContaining([manifest.image, '--memory=512m', '--memory-swap=512m']));
+    expect(postgres).toEqual(expect.arrayContaining([runtime.image, '--memory=1g', '--memory-swap=1g',
+      '--network=none', '--read-only', '--user=65534:65534', '--pull=never']));
+    expect(JSON.parse(result.observations[0].bytes).runtime).toBeUndefined();
+    expect(result.observations[1].case_pin.value).toBe(pgPin);
+    expect(JSON.parse(result.observations[1].bytes).runtime).toEqual({ ...runtime, memory: '1g' });
+  });
+
+  it('隔离 PostgreSQL 内存耗尽不能作为业务红测证据', async () => {
+    const { command, streamArchive, criterion, manifest } = fixture();
+    const original = command.getMockImplementation();
+    command.mockImplementation((bin, args, options) => args[0] === 'inspect'
+      ? { code: 0, stdout: Buffer.from('{"Status":"exited","ExitCode":137,"OOMKilled":true}') }
+      : original(bin, args, options));
+    streamArchive.mockResolvedValue({ sourceCode: 0, code: 137 });
+    const runtime = { profile: 'postgres-1g', image: 'sha256:' + 'd'.repeat(64) };
+    const pg = { ...manifest.cases[0], id: 'canvas-postgres', runtime };
+    const pgPin = sha256(JSON.stringify([pg.id, pg.argv, pg.fixture_sha256, [runtime.profile, runtime.image]]));
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive,
+      readFile: () => Buffer.from('fixture'),
+      loadRegistration: () => ({ case: pg, registration: { case_pin: { kind: 'sha256', value: pgPin } } }),
+    });
+
+    await expect(probe(request(mapped(criterion)))).rejects.toThrow('poteto_qa_probe_runtime_oom');
+    expect(command).toHaveBeenCalledWith('/opt/homebrew/bin/docker',
+      ['rm', '--force', expect.stringMatching(/^poteto-qa-/)]);
+  });
+
   it('80,097,280 字节归档不进入 4 MiB command 缓冲并通过 stdin 送入只读容器', async () => {
     const { calls, command, streamArchive, criterion, manifest } = fixture();
     streamArchive.mockResolvedValue({ sourceCode: 0, code: 0, stdout: Buffer.from('ok\n'),
