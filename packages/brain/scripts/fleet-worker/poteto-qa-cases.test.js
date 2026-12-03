@@ -35,6 +35,20 @@ afterEach(() => {
 });
 
 describe('Poteto 独立用例登记', () => {
+  it('允许 Workspace 独立登记，同任务同提交也不能读到 Cecelia 记录', () => {
+    const { registry, request } = setup();
+    const workspace = { ...request, repo: 'perfectuser21/zenithjoy-workspace' };
+    const { task_id, criterion, candidate_revision } = request;
+    const key = { repo: workspace.repo, task_id, criterion, candidate_revision };
+    registry.register(request);
+    expect(() => registry.read(key)).toThrow('poteto_qa_case_unknown');
+    const entry = registry.register(workspace);
+    expect(registry.read(key)).toEqual(entry);
+    expect(entry.registration.repo).toBe(workspace.repo);
+    expect(() => registry.read({ ...key, repo: 'perfectuser21/zenithjoy-toonflow' }))
+      .toThrow('poteto_qa_case_request_invalid');
+  });
+
   it('拒绝非 root 写入且不创建登记目录', () => {
     const { registry, request } = setup(() => process.getuid() + 1);
     expect(() => registry.register(request)).toThrow('poteto_qa_case_unauthorized');

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
+import { createPotetoQaProbe, selectPotetoQaManifest } from './poteto-qa-probe.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const caseDigest = item => sha256(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
@@ -13,12 +13,12 @@ const request = criteria => ({
 });
 const mapped = criterion => [{ criterion }];
 
-function fixture() {
+function fixture(repo = 'perfectuser21/cecelia') {
   const calls = [];
   const command = vi.fn(async (bin, args, options = {}) => {
     calls.push([bin, args, options]);
     if (bin === '/usr/bin/git' && args[2] === 'remote') return { code: 0,
-      stdout: Buffer.from('https://github.com/perfectuser21/cecelia.git\n') };
+      stdout: Buffer.from(`https://github.com/${repo}.git\n`) };
     if (bin === '/usr/bin/git' && args[2] === 'fetch') return { code: 0, stdout: Buffer.alloc(0) };
     if (args[0] === 'create') return { code: 0, stdout: Buffer.from('container-id\n') };
     if (args[0] === 'inspect') return { code: 0,
@@ -47,6 +47,50 @@ function fixture() {
 }
 
 describe('Poteto 受保护隔离证据探针', () => {
+  it('只按已配置的受保护清单路由，Workspace 无配置时拒绝', () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const config = { legacyFile: '/etc/cecelia.json', workspaceFile: '/etc/workspace.json' };
+    const read = vi.fn(file => ({ repo: file === config.workspaceFile ? repo : 'perfectuser21/cecelia' }));
+    expect(selectPotetoQaManifest(repo, config, read)).toEqual({ repo });
+    expect(read.mock.calls).toEqual([[config.workspaceFile]]);
+    expect(() => selectPotetoQaManifest(repo, { ...config, workspaceFile: undefined }, read))
+      .toThrow('poteto_qa_probe_manifest_invalid');
+    expect(() => selectPotetoQaManifest('untrusted/workspace', config, read))
+      .toThrow('poteto_qa_probe_request_invalid');
+    expect(() => selectPotetoQaManifest(repo, config, () => ({ repo: 'perfectuser21/cecelia' })))
+      .toThrow('poteto_qa_probe_manifest_invalid');
+  });
+
+  it('从 Workspace 自己的 Git 缓存和四元组登记产出验收证据', async () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const { command, streamArchive, criterion, manifest: old } = fixture(repo);
+    const input = { ...request(mapped(criterion)), repo };
+    const manifest = { ...old, repo, repository: '/var/lib/cecelia/repository/workspace.git', cases: [], registrations: [] };
+    const testCase = old.cases[0];
+    const registration = { ...old.registrations[0], repo };
+    const loadRegistration = vi.fn(() => ({ case: testCase, registration }));
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, loadRegistration,
+      readFile: () => Buffer.from('fixture') });
+    expect((await probe(input)).observations[0]).toMatchObject({ criterion, passed: true });
+    expect(loadRegistration).toHaveBeenCalledWith({ repo, task_id: input.task_id, criterion,
+      candidate_revision: input.candidate_revision });
+    expect(streamArchive).toHaveBeenCalledWith(expect.objectContaining({
+      sourceArgs: ['-C', manifest.repository, 'archive', '--format=tar', input.revision],
+    }));
+    expect(command).toHaveBeenCalledWith('/usr/bin/git',
+      ['-C', manifest.repository, 'fetch', '--no-tags', '--force', `https://github.com/${repo}.git`, input.revision],
+      expect.anything());
+    loadRegistration.mockReturnValueOnce(undefined);
+    await expect(probe(input)).rejects.toThrow('poteto_qa_probe_coverage_missing');
+    loadRegistration.mockReturnValueOnce({ case: testCase, registration: old.registrations[0] });
+    await expect(probe(input)).rejects.toThrow('poteto_qa_probe_registration_mismatch');
+    await expect(probe({ ...input, repo: old.repo })).rejects.toThrow('poteto_qa_probe_request_invalid');
+    const legacy = { ...old, repo, schema_version: 'poteto-qa-cases/v1' };
+    expect(() => createPotetoQaProbe({ manifest: legacy })).toThrow('poteto_qa_probe_manifest_invalid');
+    expect(() => createPotetoQaProbe({ manifest: { ...manifest, cases: old.cases } }))
+      .toThrow('poteto_qa_probe_manifest_invalid');
+  });
+
   it('生产清单显式使用 Worker 独立源缓存，不复用旧源码镜像', () => {
     const production = JSON.parse(fs.readFileSync(
       new URL('./fixtures/poteto-qa-cases.json', import.meta.url), 'utf8'));
