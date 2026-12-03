@@ -1,6 +1,8 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.380
+**Brain 版本**: 1.445.381
+
+受管编码可在当前 PR 的真实源码 CI 失败、旧 Worker 已签名退出时恢复原任务。续跑沿用原账号与分支，重复事件共享同一个运行编号。
 
 `POST /api/brain/internal/coding-merge/reconcile` 是 orphan 误报后的窄恢复边界。它先在无锁阶段重验完整 coding pathway、独立 Ed25519 PASS 及 GitHub 原生 PR URL、HEAD、MERGED、merge SHA，再以 failed orphan 快照 CAS 在短事务内保留原证据、写 completed/合并事实和单次 task event；replay 不重复写入。
 

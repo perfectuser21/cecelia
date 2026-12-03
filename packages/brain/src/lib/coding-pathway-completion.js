@@ -23,6 +23,15 @@ function arrayEvery(column, test) {
 const selectionKey = 'coding_pathway_selection';
 const verificationKey = 'coding_pathway_verification';
 const stageKey = 'coding_pathway_stage_verification';
+export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
+
+export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, MANAGED_CI_RECOVERY_RESULT_KEY)) {
+    return { code: 'MANAGED_CI_RECOVERY_RESULT_RESERVED', error: '续跑记录由受管 CI 恢复入口写入' };
+  }
+  return null;
+}
+
 const acceptance = "selection.code->'acceptance'";
 const evidence = "verification->'evidence'";
 const artifacts = "selection.candidate->'evidence'";

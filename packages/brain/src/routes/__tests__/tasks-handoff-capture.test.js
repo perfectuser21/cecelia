@@ -32,3 +32,19 @@ it('现役PATCH交接真实写入capture/atom并保留原任务路由身份', as
   expect(envelope[1][2]).toBe('handoff');
   expect(atom[1]).toEqual(['fixture-capture', expect.stringContaining('已验证'), 'handoff', 'PASS', 'tasks', taskId, null, '{}']);
 });
+
+it('拒绝通过现役任务更新入口写入受管续跑记录', async () => {
+  boundary.query.mockClear();
+  const app = express();
+  app.use(express.json());
+  const router = express.Router();
+  registerTaskStatusRoutes(router);
+  app.use('/api/brain', router);
+  server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const response = await request(server)
+    .patch('/api/brain/tasks/831d6cba-5ee6-40d9-99a3-ebf2eb4be115')
+    .send({ result: { managed_ci_recovery: { status: 'launched' } } });
+  expect(response.status).toBe(409);
+  expect(response.body.code).toBe('MANAGED_CI_RECOVERY_RESULT_RESERVED');
+  expect(boundary.query).not.toHaveBeenCalled();
+});

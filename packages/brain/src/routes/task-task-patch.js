@@ -1,6 +1,6 @@
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
+import {managedCiRecoveryMutationError,codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
 import {headedTaskMutation} from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -20,7 +20,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
         result: taskResult,
         description,
       } = req.body;
-      const reservedError = authoringMutationError(null, { result: taskResult });
+      const reservedError = authoringMutationError(null, { result: taskResult }) ?? managedCiRecoveryMutationError(taskResult);
       if (reservedError) return res.status(409).json(reservedError);
 
       if (status !== undefined) {

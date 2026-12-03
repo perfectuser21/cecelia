@@ -8,6 +8,10 @@ import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
+import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
+import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
+import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
+import { assertExternalExecutionAllowed } from '../runtime-safety.js';
 
 // 与当前统一开发 Skill 的已核验上游锁定版本一起更新。
 const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
@@ -36,7 +40,8 @@ function verifyCandidate(task, identity) {
 }
 
 export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
-  dispatchQa = dispatchCodingQa, reconcileMerge = reconcileVerifiedMerge }) {
+  dispatchQa = dispatchCodingQa, reconcileMerge = reconcileVerifiedMerge, observeCiFailure = readManagedCiFailure,
+  recoverCi = recoverManagedCiRun, ensureRecoveryAllowed = assertExternalExecutionAllowed }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -119,6 +124,21 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
   router.post('/candidate/independent/start', limiter, internalAuthOrLoopback, candidate(true, 'start'));
   router.get('/candidate/independent/inspect', limiter, internalAuthOrLoopback, candidate(true, 'inspect'));
+  router.post('/recover-ci', limiter, internalAuthOrLoopback, brainLaunchHandler(() => undefined, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      ensureRecoveryAllowed();
+      const observed = await observeCiFailure(req.body);
+      const { status, run_id, repo, pr, head } = await recoverCi({ pool, observed });
+      return res.status(202).json({ status, run_id, repo, pr, head });
+    } catch (error) {
+      const code = error.code ?? '';
+      if (code === 'MANAGED_CI_FAILURE_INVALID') return res.status(400).json({ code });
+      if (['MANAGED_CI_FAILURE_UNVERIFIED', 'MANAGED_CI_RECOVERY_INELIGIBLE', 'MANAGED_CI_RECOVERY_ALREADY_RESERVED',
+        'MANAGED_CI_RECOVERY_OLD_RUN_UNCONFIRMED'].includes(code)) return res.status(409).json({ code });
+      return res.status(503).json({ code: 'MANAGED_CI_RECOVERY_UNAVAILABLE' });
+    }
+  }));
   router.post('/reconcile', limiter, internalAuthOrLoopback, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
