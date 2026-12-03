@@ -7,7 +7,7 @@ export function routeQiumiTask(task,deps){
 
 export async function persistDecision(pool, task, decision) {
   if(decision.outcome==='blocked'){
-    await pool.query(`UPDATE tasks SET status='blocked',blocked_reason=$2::varchar,error_message=$2::text,blocked_at=NOW(),blocked_until=NULL,claimed_by=NULL,claimed_at=NULL,updated_at=NOW() WHERE id=$1 AND status='queued'`,[task.id,decision.reason]);
+    await pool.query(`UPDATE tasks SET status='blocked',blocked_reason=$2::varchar,error_message=$3::text,blocked_at=NOW(),blocked_until=NULL,claimed_by=NULL,claimed_at=NULL,updated_at=NOW() WHERE id=$1 AND status='queued'`,[task.id,decision.reason,decision.note??decision.reason]);
     return;
   }
   if (decision.outcome === 'agent') {

@@ -70,6 +70,9 @@ export function parseZhPage(page) {
     createdById: page?.created_by?.id ?? null,
     channel: p['执行通道']?.select?.name ?? null,
     agentWorkflowIds: rel(p['执行 Agent / Workflow']),
+    deviceIds: rel(p['设备']),
+    hasMoreDevices: p['设备']?.has_more === true,
+    platformAccount: plain(p['使用账号']?.rich_text),
     skillIds: rel(p['使用 Skill']),
     businessTaskIds: rel(p['AI 业务任务']),
     ownerIds: (p['负责人']?.people ?? []).map((u) => u.id),
@@ -300,6 +303,8 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         reason: reasonTextOf(t), resultText: t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
     const progress = activityProgressOf(t);
+    const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
+      ? reasonTextOf(t) : '';
     if (write && !alreadyDiscarded) {
       if (progress) {
         const prior = plain(write.properties['OpenClaw结果']?.rich_text);
@@ -310,8 +315,8 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         title: t.title, status: map.zh, result: { summary: progress },
       }, notionReq);
     }
-    if (progress && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
-      title: t.title, status: enStatus, result: { summary: progress },
+    if ((progress || deviceBlock) && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
+      title: t.title, status: enStatus, result: { summary: [progress, deviceBlock].filter(Boolean).join('\n') },
     }, notionReq);
     await patchEn();
   } catch (err) {

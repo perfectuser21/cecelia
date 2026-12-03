@@ -22,6 +22,7 @@ import { finishRun } from './lib/task-run.js';
 import { SSH_BASE_ARGS } from './lib/ssh-args.js';
 import { readPageContent } from './lib/notion-page-content.js';
 import { qiumiSourceFromNotion } from './lib/qiumi-source.js';
+import { readNotionPhoneSelection } from './lib/notion-phone-selection.js';
 import { QIUMI_STATUS_MAP } from './lib/qiumi-status-map.js';
 import { toStartIso, toEndIso, isFuture, scheduledNote } from './lib/qiumi-schedule.js';
 import { parseEnPage, parseZhPage, GTD_DB_ID, EN_NATIVE_MARK } from './notion-gtd-sync.js';
@@ -537,6 +538,7 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
   }
   const zh = zhPage ? parseZhPage(zhPage) : null;
   const zhBody = zh ? await fetchNotionPageContent(token, zh.id, { requireComplete: true }) : '';
+  const phoneSelection = await readNotionPhoneSelection(zh, id => notionReq(token, `/pages/${id}`, 'GET'));
   const title = (zh?.title || en.name.replace(/^\[P[0-3]\]\s*/, '')).trim();
   const priority = zh?.priority ?? (en.name.match(/^\[(P[0-2])\]/)?.[1] ?? 'P2');
   const dueAt = zh?.dueAt ?? en.planDate ?? null;
@@ -566,6 +568,7 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
       // 放开后写 false（与不写等价），由 dispatcher.dispatchQiumiTask 接管派发。
       headed_manual: env.QIUMI_DISPATCH_ENABLED !== 'true',
       qiumi_source: qiumiSourceFromNotion({ title, zh, en, zhBody, enBody, dueAt }),
+      ...(phoneSelection ? { notion_phone_selection: phoneSelection } : {}),
       native_agent_content: {
         protocol: 'notion-complete-body/v1', complete: true,
         empty_body: !(zhBody || enBody).trim(), page_ids: [page.id, ...(zh ? [zh.id] : [])],
