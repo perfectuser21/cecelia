@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { activateMapManifest, submitMapManifest } from '../../lib/map-manifest-store.js';
 
 const newBase = '3d78ec80b2810be4bf32fb23e9279b3944066828';
 const oldTree = 'f55557123a662f6bbc7f881a74ee388f77ecb07d';
@@ -350,6 +351,41 @@ export function canvasSourceForwardCases(fixture) {
         head_revision: comparisons.v2_in_scope.head, changed_files: [changedPath], repo: registry,
       }, 200)).gate).toBe('pass');
       await post(diffGate, { head_revision: comparisons.v2_mixed.head, changed_files: [changedPath] }, 503);
+    });
+
+    it('新增画布横切能力后，批量混剪继续使用原验收证据，修改原范围则拒绝', async () => {
+      const active = (await db.query(
+        "SELECT manifest FROM map_manifest_versions WHERE scope_key=$1 AND status='active'", [registry],
+      )).rows[0].manifest;
+      const decision = randomUUID();
+      await db.query("INSERT INTO decisions(id,topic,status) VALUES($1,'画布素材管理 fixture','active')", [decision]);
+      const additive = {
+        ...active, source_decision_id: decision,
+        crosscut_pool: [...active.crosscut_pool, { key: 'canvas_materials', name: '画布素材管理', serves: [node] }],
+      };
+      const publish = async manifest => {
+        const { manifest_version: draft } = await submitMapManifest(db, manifest);
+        await activateMapManifest(db, draft.id);
+      };
+      const before = await readClaim(task.id);
+      const contractPath = `/api/brain${contracts(task.id)}`;
+      const existingContract = await fixture.http().get(contractPath).expect(200);
+      await publish(additive);
+      const result = await post(radiusPath, radius(), 200);
+      expect(result).toMatchObject({
+        manifest_digest: newSlice.manifest_digest, projection_digest: newSlice.projection_digest,
+        affected_nodes: [{ capability_id: node }],
+        required_assertions: [{ journey_step_link_id: newSlice.assertion_cell_id, assertion_revision: 2 }],
+      });
+      expect((await post('/tasks', intake(newBase), 201)).payload.routing_receipt_id).toBe(before.payload.routing_receipt_id);
+      expect(await readClaim(task.id)).toEqual(before);
+      expect((await fixture.http().get(contractPath).expect(200)).body).toEqual(existingContract.body);
+      expect((await post(advancePath, advance, 200)).slice).toEqual(newSlice);
+      await publish({
+        ...additive,
+        capabilities: additive.capabilities.map(item => ({ ...item, exact_paths: [...item.exact_paths, 'unrelated.js'] })),
+      });
+      expect((await post(radiusPath, radius(), 409)).code).toBe('canvas_source_slice_unavailable');
     });
   });
 }
