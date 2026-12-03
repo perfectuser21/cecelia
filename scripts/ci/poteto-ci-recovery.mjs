@@ -2,15 +2,26 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const repository = 'perfectuser21/cecelia';
+const ceceliaRepository = 'perfectuser21/cecelia';
+const workspaceCi = {
+  repo: 'perfectuser21/zenithjoy-workspace',
+  workflowId: 248866843,
+  path: '.github/workflows/ci-l3-code.yml',
+};
 const sha = /^[a-f0-9]{40}$/;
 const branchName = /^cp-[A-Za-z0-9_-]{1,120}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const recoveryUrl = 'http://100.79.41.61:5221/api/brain/internal/coding-merge/recover-ci';
 
+function isTrustedWorkflow(repo, run) {
+  return repo === ceceliaRepository || (repo === workspaceCi.repo
+    && run?.workflow_id === workspaceCi.workflowId && run.path === workspaceCi.path
+    && run.status === 'completed' && run.repository?.full_name === repo);
+}
+
 export async function wakeManagedCiRecovery({ repo, run, githubToken, brainToken, fetchFn = fetch, wait = delay, now = Date.now }) {
-  if (repo !== repository || run?.event !== 'pull_request' || run.conclusion !== 'failure'
+  if (!isTrustedWorkflow(repo, run) || run?.event !== 'pull_request' || run.conclusion !== 'failure'
     || run.head_repository?.full_name !== repo || !sha.test(run.head_sha ?? '') || !branchName.test(run.head_branch ?? '')
     || ![run.id, run.run_attempt].every(positive) || !githubToken || !brainToken) {
     throw Error('POTETO_CI_RECOVERY_INPUT_INVALID');
