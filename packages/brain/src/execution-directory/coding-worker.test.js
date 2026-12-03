@@ -14,6 +14,29 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
+  it('Workspace 受管授权只对证据绑定的原任务有效', async () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const task = { id: randomUUID(), payload: { repo } };
+    const expires_at = new Date(Date.now() + 60_000).toISOString();
+    const grant = { id: 'pilot-grant', state: 'active', surface: 'harness', provider: 'codex',
+      account_id: 'team6', profile_id: 'managed-coding', repo_scope: [repo], expires_at };
+    const node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
+      endpoints: { worker: 'https://worker.fixture' }, grants: [grant] };
+    const pool = { query: vi.fn(async sql => ({ rows: sql.includes('FROM execution_nodes') ? [node]
+      : sql.includes('FROM execution_grants') ? [grant] : [] })) };
+    const beforeStart = vi.fn(async () => { throw Error('fixture-stop-before-worker'); });
+    const options = { pool, task, runId: randomUUID(), branch: 'cp-workspace-pilot', token, beforeStart };
+    await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
+      await expect(dispatchCodingLaunch(options)).rejects.toThrow('workspace_coding_pilot_grant_denied');
+      grant.evidence_task_id = randomUUID();
+      await expect(dispatchCodingLaunch(options)).rejects.toThrow('workspace_coding_pilot_grant_denied');
+      expect(beforeStart).not.toHaveBeenCalled();
+      grant.evidence_task_id = task.id;
+      await expect(dispatchCodingLaunch(options)).rejects.toThrow('fixture-stop-before-worker');
+      expect(beforeStart).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('Workspace 的验收权限只能启用 QA HTTP 路径，并保持原候选身份', async () => {
     const repo = 'perfectuser21/zenithjoy-workspace';
     const candidate = { repo, pr: 12, base: 'b'.repeat(40), head: 'a'.repeat(40) };

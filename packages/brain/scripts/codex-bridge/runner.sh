@@ -189,6 +189,9 @@ coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]]; then
+            echo '本次是 Workspace CI 续跑试点的原运行。开 PR 并登记待验候选后结束会话，保留原任务进行中，由宿主交接给可信 CI 续跑。'
+        fi
     fi
 }
 
@@ -231,10 +234,30 @@ managed_pr_context() {
         *) return 1 ;;
     esac
     state=$(gh pr view "$number" --repo "$repository" --json number,url,state,headRefName,headRefOid,isCrossRepository |
-        jq -er --argjson number "$number" --arg url "$url" --arg branch "$BRANCH" --arg head "$head" '
+        jq -er --argjson number "$number" --arg url "$url" --arg branch "$BRANCH" --arg head "$head" --arg requiredState "${1:-}" '
         select(.number == $number and .url == $url and .headRefName == $branch
-          and .headRefOid == $head and .isCrossRepository == false and (.state | IN("OPEN","MERGED","CLOSED"))) | .state') || return 1
+          and .headRefOid == $head and .isCrossRepository == false and (.state | IN("OPEN","MERGED","CLOSED"))
+          and ($requiredState == "" or .state == $requiredState)) | .state') || return 1
     printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时从 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
+}
+
+finish_workspace_handoff() {
+    [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]] || return 0
+    jq -es --arg run "$POTETO_WORKSPACE_HANDOFF_RUN" --arg branch "$BRANCH" '
+      length == 1 and (.[0] |
+        .result.ship_candidate as $c |
+        (.result.coding_pathway_stage_verification // .result.coding_pathway_verification) as $proof |
+        .status == "in_progress" and .payload.current_run_id == $run and .payload.branch == $branch
+        and .result.managed_ci_recovery == null and $c.repo == "perfectuser21/zenithjoy-workspace"
+        and $c.pr_state == "OPEN" and $c.merged == false
+        and ($c.actor | type == "string" and length > 0) and $c.actor == .claimed_by
+        and $proof.task_id == .id and $proof.pr_url == $c.pr_url and $proof.head_sha == $c.head_sha
+        and ($proof.evidence | type == "array" and length > 0))
+    ' <<< "$TASK_SNAPSHOT" >/dev/null || return 0
+    local candidate
+    candidate=$(managed_pr_context OPEN) && [[ -n "$candidate" ]] || return 0
+    echo 'Workspace 试点已确认当前开放候选，保留原任务和工作树进入 CI 接力。'
+    exit 0
 }
 
 finish_verified_task() {
@@ -379,7 +402,10 @@ echo ""
 
 RETRY_COUNT=0
 KNOWN_PR=false
-if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then finish_verified_task; fi
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+    finish_verified_task
+    finish_workspace_handoff
+fi
 
 while true; do
     RETRY_COUNT=$((RETRY_COUNT + 1))
@@ -458,6 +484,7 @@ while true; do
         TASK_SNAPSHOT=$(read_task || true)
     fi
     finish_verified_task
+    finish_workspace_handoff
 
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2
