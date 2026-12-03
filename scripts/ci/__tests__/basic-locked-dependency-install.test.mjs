@@ -11,7 +11,7 @@ const workflow = yaml.load(readFileSync(new URL('../../../.github/workflows/ci.y
 const install = workflow.jobs.checks.steps.find(({ name }) => name === 'Install locked dependencies').run;
 const timeout = 'npm error code EIDLETIMEOUT\nnpm error Idle timeout reached for host `registry.npmjs.org:443`';
 
-function execute(t, { first = '', second = '' } = {}) {
+function execute(t, { first = '', second = '', loggingFails = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'locked-npm-ci-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const calls = join(directory, 'calls');
@@ -23,6 +23,9 @@ printf '%s\\n' "$output" >&2
 exit 42
 `;
   writeFileSync(join(directory, 'npm'), mock, { mode: 0o700 });
+  if (loggingFails) {
+    writeFileSync(join(directory, 'tee'), '#!/usr/bin/env bash\ncat > "$1"\nexit 43\n', { mode: 0o700 });
+  }
   const result = spawnSync('bash', ['-c', install], {
     cwd: new URL('../../../', import.meta.url),
     env: { ...process.env, PATH: `${directory}:${process.env.PATH}`,
@@ -47,4 +50,8 @@ test('正常安装和锁文件错误均只执行一次', t => {
 test('其他主机的空闲超时不触发 registry 重试', t => {
   assert.deepEqual(execute(t, { first: timeout.replace('registry.npmjs.org', 'cache.other.invalid') }),
     { status: 42, calls: [command] });
+});
+
+test('记录安装日志失败时退出，不根据不可信日志重试', t => {
+  assert.deepEqual(execute(t, { first: timeout, loggingFails: true }), { status: 43, calls: [command] });
 });

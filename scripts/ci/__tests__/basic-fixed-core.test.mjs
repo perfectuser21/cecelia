@@ -52,7 +52,7 @@ test('image没有宿主依赖消费者，其余核心矩阵必须先安装根锁
   const job=workflow.jobs.checks;
   const install=job.steps.find(step=>step.name==='Install locked dependencies');
   assert.equal(install.if,"matrix.component != 'image'");
-  assert.equal(install.run,'npm ci --ignore-scripts --no-audit --no-fund');
+  assert.equal(install.run,'bash scripts/ci/install-locked-dependencies.sh');
   assert.equal(install['working-directory']??'.','.');
   assert.ok(job.steps.indexOf(install)<job.steps.findIndex(step=>step.name==='Run actual checks'));
   assert.deepEqual(commandsFor('image').map(({command,args})=>({command,args})),[

@@ -5,7 +5,11 @@ log=$(mktemp) || exit 1
 trap 'rm -- "$log"' EXIT
 args=(ci --ignore-scripts --no-audit --no-fund)
 npm "${args[@]}" 2>&1 | tee "$log"
-status=$?
+pipeline_status=("${PIPESTATUS[@]}")
+if [[ ${pipeline_status[1]} -ne 0 ]]; then
+  exit "${pipeline_status[1]}"
+fi
+status=${pipeline_status[0]}
 if [[ $status -eq 0 ]]; then
   exit 0
 fi
