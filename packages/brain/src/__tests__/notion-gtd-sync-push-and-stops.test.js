@@ -48,6 +48,27 @@ describe('pushQiumiStatus', () => {
     for (const id of [ZH, EN]) expect(JSON.stringify(blocks.get(id)?.toggle.children)).toContain(progress);
   });
 
+  it('设备和账号不一致时，中英文都显示受阻原因', async () => {
+    const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
+    const reason = '指定的抖音号或昵称和所选设备当前登记的账号不一致';
+    const query = vi.fn().mockResolvedValueOnce({ rows: [taskRow({
+      title: '核对设备', status: 'blocked', blocked_reason: 'notion_phone_account_mismatch', error_message: reason,
+    })] }).mockResolvedValue({ rows: [] });
+    let block;
+    mockNotionReq.mockImplementation(async (_, path, method, payload) => {
+      if (method === 'GET' && path === `/pages/${ZH}`) return zhPageWith('排队中');
+      if (method === 'PATCH' && path === `/blocks/${EN}/children`) block = { ...payload.children[0], id: 'progress-en' };
+      if (method === 'GET' && path.startsWith(`/blocks/${EN}/children?`)) return { results: block ? [block] : [], has_more: false };
+      if (method === 'GET' && path.startsWith('/blocks/progress-en/children?')) return { results: block.toggle.children, has_more: false };
+      return {};
+    });
+    expect((await pushQiumiStatus({ query }, 'tok', deps)).pushed).toBe(1);
+    const patch = path => mockNotionReq.mock.calls.find(call => call[1] === path && call[2] === 'PATCH')?.[3];
+    expect(patch(`/pages/${ZH}`).properties['OpenClaw结果'].rich_text[0].text.content).toContain(reason);
+    expect(JSON.stringify(patch(`/blocks/${EN}/children`))).toContain(reason);
+    expect(patch(`/pages/${EN}`).properties.Status.status.name).toBe('Blocked');
+  });
+
   it('completed_no_pr → 中文已完成+勾选+日期，英文 Done，指纹更新', async () => {
     const { pushQiumiStatus, PUSH_QIUMI_QUERY } = await import('../notion-gtd-sync.js');
     const query = vi.fn()

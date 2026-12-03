@@ -85,6 +85,60 @@ describe('ingestDelegatedPage：[zh:] 标记行 → qiumi_task', () => {
     expect(enPatch.properties.Description.rich_text[0].text.content).toMatch(/brain:15f42776-8d1b-430d-b27a-38a480b93151 ✓已接管$/);
   });
 
+  it('中文选择的设备及账号进入 Brain，并绑定西安 M4；错账号与设备正文冲突被阻断', async () => {
+    const devicePageId = '3dbc40c2-ba63-817c-8239-f5a4cba3c0ac';
+    const targetPage = { id: devicePageId, parent: { database_id: '3d4c40c2-ba63-816d-b72d-d520f2cd090a' },
+      properties: { 序列号: { rich_text: [{ plain_text: 'ANGYVB4311010223' }] } } };
+    const selectedPage = { ...zhPage, properties: { ...zhPage.properties, '执行 Agent / Workflow': { relation: [] },
+      设备: { relation: [{ id: devicePageId }] }, 使用账号: { rich_text: [{ plain_text: '抖音：90915521618' }] } } };
+    mockNotionReq.mockImplementation(async (_, path, method) => {
+      if (method === 'GET' && path === `/pages/${zhPage.id}`) return selectedPage;
+      if (method === 'GET' && path === `/pages/${devicePageId}`) return targetPage;
+      if (method === 'GET') return { results: [], has_more: false };
+      return {};
+    });
+    mockCreateRoutedTask.mockResolvedValue({ task: { id: '15f42776-8d1b-430d-b27a-38a480b93151' } });
+    mockQuery.mockResolvedValue({ rows: [] });
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    await ingestDelegatedPage({ query: mockQuery }, 'tok', enPage(`[zh:${ZH32}] 只读核对`), { env: {} });
+    const payload = mockCreateRoutedTask.mock.calls[0][1].metadata;
+    expect(payload.notion_phone_selection).toMatchObject({ device_page_id: devicePageId,
+      serial: 'ANGYVB4311010223', account: '抖音：90915521618' });
+    const phones = [{ serial: 'ANGYVB4311010223', nickname: '小彩', host: 'xian-m4', profile: 'xiaolongxia',
+      douyin_accounts: [{ id: '90915521618', nickname: 'Ai办公室', current: true }] },
+      { serial: 'OTHER-PHONE', nickname: '小黄', host: 'xian-m4',
+        douyin_accounts: [{ id: '44997267357', current: true }] }];
+    const pool = { query: async (sql) => ({ rows: sql.includes('FROM phone_registry') ? phones : [] }) };
+    const { routeNativeQiumiTask } = await import('../routing/native-qiumi-route.js');
+    const route = () => routeNativeQiumiTask({ id: 'test-task', title: '只读核对', payload }, { pool });
+    const good = await route();
+    expect(good.payloadPatch?.qiumi_route.device_hint).toMatchObject({ serial: 'ANGYVB4311010223',
+      host: 'xian-m4', account: { id: '90915521618' } });
+    const { nativeAgentStartRequest } = await import('../lib/native-agent-protocol.js');
+    const request = nativeAgentStartRequest({
+      id: 'test-task', tenant_id: 'test-tenant', payload: { ...payload, ...good.payloadPatch },
+    }, Date.now(), {});
+    expect(request.prompt).toContain('"device":{"is_device":true,"serial":"ANGYVB4311010223","host":"xian-m4"');
+    expect(request.prompt).toContain('"id":"90915521618"');
+    payload.notion_phone_selection.account = '44997267357';
+    const wrongAccount = await route();
+    expect(wrongAccount).toMatchObject({ outcome: 'blocked', reason: 'notion_phone_account_mismatch' });
+    const { persistDecision } = await import('../routing/qiumi-router.js');
+    await persistDecision({ query: mockQuery }, { id: 'test-task' }, wrongAccount);
+    expect(mockQuery.mock.lastCall[1]).toEqual(['test-task', 'notion_phone_account_mismatch', wrongAccount.note]);
+    payload.notion_phone_selection.account = 'Ai办公室';
+    expect((await route()).payloadPatch?.device_serial).toBe('ANGYVB4311010223');
+    payload.notion_phone_selection.serial = 'missing-from-registry';
+    expect(await route()).toMatchObject({ outcome: 'blocked', reason: 'notion_phone_unavailable' });
+    payload.notion_phone_selection.serial = 'ANGYVB4311010223';
+    payload.qiumi_source.body = '【执行参数】\n设备：小黄\n【执行参数结束】';
+    payload.native_agent_content.empty_body = false;
+    expect(await route()).toMatchObject({ outcome: 'blocked', reason: 'notion_phone_device_conflict' });
+    delete payload.notion_phone_selection;
+    payload.qiumi_source.body = '【执行参数】\n设备：小彩\n【执行参数结束】\n抖音账号：44997267357';
+    expect(await route()).toMatchObject({ outcome: 'unresolved', reason: 'device_unresolved' });
+  });
+
   it('QIUMI_DISPATCH_ENABLED 未开 → 入账写 headed_manual=true（第一道闸，任务落地即不被 tick 抢跑）', async () => {
     mockNotionReq
       .mockResolvedValueOnce({ results: [], has_more: false })
