@@ -39,6 +39,18 @@ export async function countCodexInProgress() {
   }
 }
 
+export async function countManagedCodingInProgress() {
+  try {
+    const result = await pool.query(`SELECT COUNT(*) FROM tasks
+      WHERE status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'`);
+    const count = result.rows[0]?.count;
+    const running = Number(count);
+    return count != null && count !== '' && Number.isSafeInteger(running) && running >= 0 ? running : null;
+  } catch {
+    return null;
+  }
+}
+
 const externalWorkerTypes = Object.keys(TASK_TYPE_REGISTRY).filter(task_type => isExternalWorkerTask({ task_type }));
 
 // Baseline and exclusion candidates share one PostgreSQL snapshot. Revalidation may

@@ -15,6 +15,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('os', async (importOriginal) => {
+  const original = await importOriginal();
+  return { default: { ...original.default, totalmem: () => 32 * 1024 ** 3, freemem: () => 16 * 1024 ** 3 } };
+});
+
 vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal()), execSync: vi.fn(() => ''), execFileSync: vi.fn(() => ''),
 }));
@@ -156,6 +161,7 @@ describe('dispatcher HOL blocking fix', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     mockQuery.mockReset();
+    mockSelectNextDispatchableTask.mockReset();
 
     const { checkServerResources } = await import('../executor.js');
     const { getRemoteCapacity } = await import('../fleet-resource-cache.js');
@@ -180,6 +186,29 @@ describe('dispatcher HOL blocking fix', () => {
     expect(result.task_id).toBe('codex-available');
     const { triggerCeceliaRun } = await import('../executor.js');
     expect(triggerCeceliaRun).toHaveBeenCalledWith(expect.objectContaining({ id: 'codex-available', task_type: 'codex_dev' }), { drainAdmission: expect.any(Symbol) });
+  });
+
+  it('主 Worker 有空位时，受管 codex_dev 不受旧 Codex 池的满额阻塞', async () => {
+    const { calculateSlotBudget } = await import('../slot-allocator.js');
+    calculateSlotBudget.mockResolvedValue({ ...makeSlotBudget({ codexAvailable: false }),
+      managedCoding: { available: true, running: 0, max: 1 } });
+    const coding = makeCodexTask('managed-coding-slot');
+    mockSelectNextDispatchableTask.mockResolvedValueOnce(coding).mockResolvedValueOnce(null);
+    setupQueryMocks(coding.id, 'codex_dev');
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    expect(await dispatchNextTask([])).toMatchObject({ dispatched: true, task_id: coding.id });
+  });
+
+  it('通用池已满时，只在主 Worker 有实际槽位的情况下查受管编码候选', async () => {
+    const { calculateSlotBudget } = await import('../slot-allocator.js');
+    calculateSlotBudget.mockResolvedValue({ ...makeSlotBudget({ codexAvailable: false }), dispatchAllowed: false,
+      managedCoding: { available: true, running: 0, max: 1 } });
+    const candidate = makeCodexTask('managed-coding-isolated-pool');
+    mockSelectNextDispatchableTask.mockResolvedValue(candidate);
+    setupQueryMocks(candidate.id, 'codex_dev');
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    expect(await dispatchNextTask([])).toMatchObject({ dispatched: true, task_id: candidate.id });
+    expect(mockSelectNextDispatchableTask.mock.calls.at(-1)[2].onlyTaskTypes).toContain('codex_dev');
   });
 
   it('真实槽位预算链路：旧 Claude 满额不挡 Codex，机器无槽时仍拒绝', async () => {
