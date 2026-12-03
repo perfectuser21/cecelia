@@ -92,7 +92,7 @@ function setEnv(key, value) {
 async function post(path, body, status) {
   const result = await http.post('/api/brain' + path).set('X-Internal-Token', token).send(body);
   observations.push({ path, status: result.status, body: result.body });
-  expect(result.status, JSON.stringify(result.body)).toBe(status);
+  expect(result.status, `${path} ${body.base_revision ?? ''}: ${JSON.stringify(result.body)}`).toBe(status);
   return result.body;
 }
 const regPath = '/implementation-ci/repositories';

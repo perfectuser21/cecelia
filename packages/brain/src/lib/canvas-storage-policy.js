@@ -37,6 +37,15 @@ export const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 export const CANVAS_SHARED_ASSETS_SCOPE = 'toonflow-canvas-shared-assets';
 export const CANVAS_SHARED_ASSETS_BASE = 'ee849f8b15d29e4242a38ea65854b61c045fc801';
+export const CANVAS_STAGING_WAN_RECOVERY_SCOPE = 'toonflow-staging-wan-release-recovery';
+export const CANVAS_STAGING_WAN_RECOVERY_BASE = 'b3e8b292f00a9bb5708a6093d3019f4c4456ee24';
+
+const stagingWanRecoveryPaths = Object.freeze([
+  STORAGE_REGRESSION_PATH,
+  'deploy/delivery/readme.md',
+  'deploy/delivery/releaseHost.py',
+]);
+const stagingWanRecoveryWitness = 'packages/brain/canvas-storage-witness/test_staging_wan_rejection.py';
 
 const sharedAssetsPaths = Object.freeze([
   'apps/server/src/routes/assets/list.ts',
@@ -85,6 +94,23 @@ const storageScopeProfiles = Object.freeze({
     externalWitness: true,
     cases: sharedAssetsCases,
     approval: () => require('./canvas-shared-assets-approval.json'),
+  }),
+  [CANVAS_STAGING_WAN_RECOVERY_SCOPE]: Object.freeze({
+    scope: CANVAS_STAGING_WAN_RECOVERY_SCOPE,
+    adapter: 'canvas-staging-wan-release-recovery-v1',
+    name: '香港万相发布验收恢复',
+    reason: '固定范围仅覆盖香港发布验收对明确万相账号拒绝的恢复',
+    revision: CANVAS_STAGING_WAN_RECOVERY_BASE,
+    paths: stagingWanRecoveryPaths,
+    candidatePaths: stagingWanRecoveryPaths,
+    externalWitness: true,
+    cases: Object.freeze([Object.freeze({
+      caseId: 'staging-wan-release-recovery',
+      assertionKey: 'canvas_staging_wan_release_recovery',
+      witnessPath: stagingWanRecoveryWitness,
+      assertionPath: stagingWanRecoveryWitness,
+    })]),
+    approval: () => require('./canvas-staging-wan-release-recovery-approval.json'),
   }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));

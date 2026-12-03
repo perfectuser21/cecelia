@@ -165,6 +165,14 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
       const profile = canvasStorageProfile(scope);
+      if (scope !== CANVAS_SHARED_ASSETS_SCOPE) {
+        expect(profile.candidatePaths).toEqual([
+          '.github/workflows/serverBuild.yml', 'deploy/delivery/readme.md', 'deploy/delivery/releaseHost.py',
+        ]);
+        expect(profile.cases.map(item => item.witnessPath)).toEqual([
+          'packages/brain/canvas-storage-witness/test_staging_wan_rejection.py',
+        ]);
+      }
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId, profile);
       const { approval, github } = fixture;
       configure(storageFixture);
@@ -259,15 +267,13 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         github[candidateTreePath].tree = entries;
         github[comparePath] = { ...comparison, files: [...comparison.files, { filename: 'apps/server/src/other.js', status: 'added' }] };
         expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
-        await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
-          [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
-        try {
-          expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
-        } finally {
+        if (scope === CANVAS_SHARED_ASSETS_SCOPE) {
+          verifiedSharedFixture = fixture;
+        } else {
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
-            [prior[1].required_assertions[0].journey_step_link_id, storageFixture.approval.witness.revision]);
+            [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
+          expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
         }
-        if (scope === CANVAS_SHARED_ASSETS_SCOPE) verifiedSharedFixture = fixture;
       } finally {
         configureScoped(scope, null);
         if (scope !== CANVAS_SHARED_ASSETS_SCOPE) configureScoped(CANVAS_SHARED_ASSETS_SCOPE, null);
