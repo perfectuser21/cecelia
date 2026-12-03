@@ -3,6 +3,7 @@ import { bindExecutionProfileReader } from '../orchestrator/fleet-node/node-prof
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 export const MANAGED_CODING_PROFILE = 'managed-coding';
+export const WORKSPACE_CODING_QA_PROFILE = 'managed-coding-qa';
 export const DIRECTORY_QUERY = `SELECT n.canonical_id,n.machine_registry_id,v.*,r.name,r.metadata,r.status AS machine_status,
  COALESCE((SELECT jsonb_agg(g ORDER BY g.id) FROM execution_grants g WHERE g.node_version_id=v.id),'[]') AS grants
  FROM execution_nodes n JOIN execution_node_versions v ON v.id=n.current_version_id
