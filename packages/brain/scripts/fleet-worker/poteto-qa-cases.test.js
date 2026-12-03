@@ -235,7 +235,8 @@ describe('Poteto 独立用例登记', () => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', `
         import fs from 'node:fs'; import { createPotetoQaCaseRegistry } from ${JSON.stringify(module)};
         while (!fs.existsSync(process.env.START)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2);
-        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),readerGid:process.getgid(),protectParents:false}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
+        // 给共享 CI 的磁盘同步留出两秒，验证登记冲突的语义。
+        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),readerGid:process.getgid(),protectParents:false,writeRetries:400}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
         catch (error) { console.log(error.message); }
       `], { env: { ...process.env, START: start, ROOT: registry.root,
         REQUEST: JSON.stringify({ ...request, fixture, case_id: `case-${content}` }) } });
@@ -247,5 +248,7 @@ describe('Poteto 独立用例登记', () => {
     const second = run('second');
     fs.writeFileSync(start, 'go');
     expect((await Promise.all([first, second])).sort()).toEqual(['poteto_qa_case_conflict', 'written']);
+    expect(registry.read({ repo: request.repo, task_id: taskId, criterion, candidate_revision: candidateRevision })
+      .case.id).toMatch(/^case-(first|second)$/);
   });
 });
