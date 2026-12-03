@@ -1,7 +1,8 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { inspectCodingLaunch, submitCodingLaunch } from './coding-worker.js';
+import { dispatchCodingLaunch, dispatchCodingQa, inspectCodingLaunch, submitCodingLaunch } from './coding-worker.js';
+import { directory } from './directory.js';
 
 const require = createRequire(import.meta.url);
 const { createFleetWorkerServer } = require('../../scripts/fleet-worker/fleet-worker.cjs');
@@ -13,6 +14,51 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
+  it('Workspace 的验收权限只能启用 QA HTTP 路径，并保持原候选身份', async () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const candidate = { repo, pr: 12, base: 'b'.repeat(40), head: 'a'.repeat(40) };
+    const task = { id: randomUUID(), payload: { base_repo: repo }, result: { ship_candidate: { actor: 'fixture' } } };
+    const codingRunner = { start: vi.fn(), inspect: vi.fn() };
+    const potetoQaRunner = {
+      start: vi.fn(async () => ({ status: 'accepted' })),
+      inspect: vi.fn(async () => ({ status: 'exited', exit_code: 0, signal: null })),
+    };
+    const server = createFleetWorkerServer({ machineId: machine, attemptToken: token, codingRunner, potetoQaRunner });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const grant = { id: 'qa-grant', state: 'active', surface: 'harness', provider: 'codex',
+      account_id: 'team6', profile_id: 'managed-coding-qa', repo_scope: [repo] };
+    const node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
+      endpoints: { worker: `http://127.0.0.1:${server.address().port}` }, grants: [grant] };
+    const pool = { query: vi.fn(async (sql, params) => {
+      if (sql.includes('FROM execution_nodes')) return { rows: [node] };
+      if (!sql.includes('FROM execution_grants')) return { rows: [] };
+      return { rows: params[4] === grant.profile_id && params[5] === repo ? [grant] : [] };
+    }) };
+    try {
+      const wrongAccount = { ...node, grants: [{ ...grant, account_id: 'team5' }] };
+      await directory.withSnapshot({ version: 'fixture', nodes: [wrongAccount], expiresAt: Date.now() + 30000 }, async () => {
+        await expect(dispatchCodingQa({ pool, task, candidate, action: 'start', token }))
+          .rejects.toThrow('execution_coding_worker_unavailable');
+        expect(potetoQaRunner.start).not.toHaveBeenCalled();
+      });
+      await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
+        const started = await dispatchCodingQa({ pool, task, candidate, action: 'start', token });
+        expect(started).toMatchObject({ task_id: task.id, ...candidate, status: 'accepted' });
+        const observed = await dispatchCodingQa({ pool, task, candidate, action: 'inspect', token });
+        expect(observed).toMatchObject({ task_id: task.id, ...candidate, run_id: started.run_id, status: 'exited' });
+        const beforeStart = vi.fn();
+        await expect(dispatchCodingLaunch({ pool, task, runId: randomUUID(), branch: 'cp-qa-workspace-test',
+          token, beforeStart })).rejects.toThrow('execution_coding_worker_unavailable');
+        expect(codingRunner.start).not.toHaveBeenCalled();
+        expect(beforeStart).not.toHaveBeenCalled();
+        expect(potetoQaRunner.start.mock.calls[0][0]).toMatchObject({ ...candidate, task_id: task.id });
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
   it('通过真实 HTTP 复用 Fleet 认证，读回精确的签名身份', async () => {
     const codingRunner = {
       start: vi.fn(async () => ({ status: 'accepted' })),
