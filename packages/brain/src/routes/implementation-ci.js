@@ -8,6 +8,7 @@ import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { exportImplementationSnapshot,refreshImplementationSnapshot,registerImplementationRepository } from '../lib/implementation-ci-snapshot.js';
 import { advanceCanvasBatchSource, readCanvasSourceTransition } from '../lib/canvas-batch-source-registration.js';
 import { migrateClaimedCanvasTask, readCanvasTaskMigrationContext } from '../lib/canvas-batch-source-task-migration.js';
+import { registerCanvasStorageSource } from '../lib/canvas-storage-source.js';
 import { canvasSourceFailure } from '../lib/canvas-batch-source-policy.js';
 
 export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bootstrapOptions,canvasGitOptions}={}){
@@ -32,6 +33,7 @@ export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bo
       });
     }
   };
+  router.post('/canvas-storage/source', canvas(201, req => registerCanvasStorageSource(pool, req.body, canvasGitOptions)));
   router.post('/canvas-source/advance', canvas(201, req => advanceCanvasBatchSource(pool, req.body, canvasGitOptions)));
   router.get('/canvas-source/transition', canvas(200, async () => {
     const transition = await readCanvasSourceTransition(pool);

@@ -1,0 +1,38 @@
+{
+  "status": "approved",
+  "decision_id": "370d17f8-1c18-490d-8bb6-574051d843a8",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "product": {
+    "revision": "99266784d44accf2c8c6b6f95e555eb49570781f",
+    "tree": "cbfe484d07fb7ebdf0abc9dcb5537c4e82f967c2",
+    "blobs": {
+      "apps/server/scripts/trimStore.ts": {
+        "blob_sha": "deb1182c0021a14e104d421c0a3b51f5f5f45bf0",
+        "sha256": "2c79e8a737738cdb1f5803d05f189198291a6cd9caa6313375c56c9556f810c2"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/index.vue": {
+        "blob_sha": "09b5e6b62c29bdbb047ac2881f1a4c9e02253a73",
+        "sha256": "2914962fc45279bc20851c26064ac439207cc56e9ef5fd8d5d7bd1bf0043c2b1"
+      }
+    }
+  },
+  "witness": {
+    "revision": "ae513bb9139535eb085ea73c67f7a08676c0c2da",
+    "tree": "e8386c66a50bb6af70cef33aa9eb96c856ddf994",
+    "blobs": {
+      "packages/brain/canvas-storage-witness/test_canvas_upload_persistence.py": {
+        "blob_sha": "512c22f2049075af9cf2018007f73459d97c6e9d",
+        "sha256": "9f0a3e44a2646fee9ab0d975d46ea7f4cedba2ab7d9dff3d02390008949c2f73"
+      },
+      "packages/brain/canvas-storage-witness/test_trim_store_quota.py": {
+        "blob_sha": "4c6a271bc7fb9bc0a086737865d013c1804d7836",
+        "sha256": "ef77748a5f5503bcc746e5d7a276053239d70d2a309b0093b2232d20ceea91f1"
+      }
+    }
+  },
+  "native_regression": {
+    "blob_sha": "59eab5667f83cd5ce7d3138ab80ca2b183e0ad30",
+    "sha256": "78bea889f73051b28942d1dee191e5cdaf888084522829131a586f22ee28d558"
+  }
+}
