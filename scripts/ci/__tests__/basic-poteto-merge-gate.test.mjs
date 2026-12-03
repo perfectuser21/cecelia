@@ -7,7 +7,7 @@ const base = 'd'.repeat(40), newBase = 'e'.repeat(40);
 const id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const githubToken = 'example-github-fixture', brainToken = 'example-brain-fixture';
 
-function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, draft = false,
+function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, draft = false, branch = 'cp-original',
   independent = false, nextBase = base, proofBase = base } = {}) {
   const requests = [], statuses = [];
   let reads = 0;
@@ -22,7 +22,7 @@ function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, d
         assert.equal(url.pathname, `/repos/${repo}/pulls/${number}`);
         const firstRead = reads++ === 0;
         return Response.json({ state:'open',number,draft,base:{sha:firstRead?base:nextBase,ref:'main',repo:{full_name:repo}},
-          head:{sha:firstRead?head:next,repo:{full_name:headRepo}} });
+          head:{sha:firstRead?head:next,ref:branch,repo:{full_name:headRepo}} });
       }
       assert.equal(url.pathname, `/repos/${repo}/statuses/${head}`);
       const status = JSON.parse(options.body);
@@ -39,7 +39,7 @@ function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, d
       task_id:id,playbook:'bug-fix',source_revision:'c'.repeat(40),
       ...(independent?{independent:{qa_run_id:id,verdict:'PASS',base:proofBase,head:proofHead}}:{})},{status:gate});
   };
-  return {requests,statuses,run:()=>checkPotetoMergeCandidate({repo,number,githubToken,brainToken,fetchFn,independent})};
+  return {requests,statuses,fetchFn,run:()=>checkPotetoMergeCandidate({repo,number,githubToken,brainToken,fetchFn,independent})};
 }
 
 test('用现役 Brain 读回准入凭证，再读 GitHub 后才签当前提交', async () => {
@@ -186,4 +186,47 @@ for (const [exitCode, reason] of [
     ['pending', '核验原任务与当前候选提交'],
     ['error', reason],
   ]);
+});
+
+for (const independent of [false, true]) test(`常规 CI 完成后继续${independent ? '独立验收' : '候选核验'}同一个 PR 提交`, async () => {
+  const f = fixture({ independent });
+  const calls = [];
+  const fetchFn = async (raw, options) => {
+    const url = new URL(raw);
+    if (url.pathname === `/repos/${repo}/pulls`) {
+      calls.push(Object.fromEntries(url.searchParams));
+      return Response.json([{ number, head: { sha: head, ref: 'cp-original', repo: { full_name: repo } },
+        base: { ref: 'main', repo: { full_name: repo } } }]);
+    }
+    return f.fetchFn(raw, options);
+  };
+  const result = await checkPotetoMergeCandidate({ repo, githubToken, brainToken, fetchFn, independent,
+    completedCi: { head, branch: 'cp-original' } });
+  assert.equal(result.pr, number);
+  assert.deepEqual(calls, [{ state: 'open', base: 'main', head: 'perfectuser21:cp-original', per_page: '2' }]);
+  assert.deepEqual(f.statuses, ['pending', 'success']);
+});
+
+test('旧 CI 事件不会给更新后的 PR 发凭证或启动独立验收', async () => {
+  const f = fixture({ independent: true });
+  const fetchFn = async (raw, options) => {
+    if (new URL(raw).pathname === `/repos/${repo}/pulls`) {
+      return Response.json([{ number, head: { sha: newHead, ref: 'cp-current', repo: { full_name: repo } },
+        base: { ref: 'main', repo: { full_name: repo } } }]);
+    }
+    return f.fetchFn(raw, options);
+  };
+  const result = await checkPotetoMergeCandidate({ repo, githubToken, brainToken, fetchFn, independent: true,
+    completedCi: { head, branch: 'cp-current' } });
+  assert.equal(result, null);
+  assert.deepEqual(f.requests, []);
+});
+
+test('等待并发队列期间 HEAD 变化的显式复查不会核验新提交', async () => {
+  const f = fixture({ independent: true });
+  const result = await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn: f.fetchFn,
+    independent: true, expectedHead: newHead });
+  assert.equal(result, null);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.statuses, []);
 });
