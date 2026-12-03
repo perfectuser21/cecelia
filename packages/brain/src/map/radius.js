@@ -1,5 +1,5 @@
 import { resolveCanvasImpactRadius } from '../lib/canvas-batch-source.js';
-import { CANVAS_STORAGE_SCOPE, STORAGE_ASSERTION_KEYS, WITNESS_REPO } from '../lib/canvas-storage-policy.js';
+import { CANVAS_STORAGE_ASSERTION_KEYS, CANVAS_STORAGE_SCOPE_NAMES, WITNESS_REPO } from '../lib/canvas-storage-policy.js';
 import { CANVAS_SOURCE, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import pool from '../db.js';
 import { getManifestById } from './manifest-store.js';
@@ -210,7 +210,7 @@ export async function resolveImpactRadius(input = {}, {
     }
   }
   const scopeKey = repoScope(repo);
-  if ([requestedScope, scopeKey].some(scope => [CANVAS_SOURCE.scope_key, CANVAS_STORAGE_SCOPE].includes(scope))) {
+  if ([requestedScope, scopeKey].some(scope => [CANVAS_SOURCE.scope_key, ...CANVAS_STORAGE_SCOPE_NAMES].includes(scope))) {
     throw new MapRadiusError('map_repo_scope_unbound', 'Canvas scope requires the fixed source repository', 409);
   }
   const expectedRevision = input.base_revision;
@@ -413,7 +413,7 @@ export async function resolveImpactRadius(input = {}, {
           AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $2 AND link.cell_key IS NOT DISTINCT FROM $3)
           AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $4 AND COALESCE(link.cell_key = ANY($5::text[]), FALSE))
         ORDER BY journey.capability_code, link.id`,
-      [[...capabilityIds], CANVAS_SOURCE.source_repo, CANVAS_SOURCE.activity_key, WITNESS_REPO, STORAGE_ASSERTION_KEYS],
+      [[...capabilityIds], CANVAS_SOURCE.source_repo, CANVAS_SOURCE.activity_key, WITNESS_REPO, CANVAS_STORAGE_ASSERTION_KEYS],
     );
     ({
       assertions,

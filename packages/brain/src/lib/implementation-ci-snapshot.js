@@ -1,4 +1,4 @@
-import { CANVAS_STORAGE_SCOPE } from './canvas-storage-policy.js';
+import { CANVAS_STORAGE_SCOPE_NAMES } from './canvas-storage-policy.js';
 import { registerCanvasBatchSource, reservesCanvasRegistryIdentity } from './canvas-batch-source-registration.js';
 import { CANVAS_SOURCE_PROTOCOL, canvasSourceFailure } from './canvas-batch-source-policy.js';
 import {INFRA_CONSUMER_SCOPE} from './infra-consumer-source.js';
@@ -445,7 +445,7 @@ export async function refreshImplementationSnapshot(pool,input,{fetchFn=globalTh
 export async function registerImplementationRepository(pool,input,{canvasGitOptions}={}){
   if(input?.adapter_key===CANVAS_SOURCE_PROTOCOL)return registerCanvasBatchSource(pool,input,canvasGitOptions);
   const storageIdentity = value => typeof value === 'string'
-    && value.trim().toLowerCase().replace(/\.git$/, '').split('/').at(-1) === CANVAS_STORAGE_SCOPE;
+    && CANVAS_STORAGE_SCOPE_NAMES.includes(value.trim().toLowerCase().replace(/\.git$/, '').split('/').at(-1));
   if (reservesCanvasRegistryIdentity(input)
     || [input?.scope_key, input?.repo, input?.adapter_config?.source_repo].some(storageIdentity)
     || (Array.isArray(input?.adapter_config?.aliases) && input.adapter_config.aliases.some(storageIdentity))) {

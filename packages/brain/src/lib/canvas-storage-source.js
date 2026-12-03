@@ -9,12 +9,12 @@ import { digestMapManifest } from './map-manifest-schema.js';
 import { activateMapManifest, submitMapManifest } from './map-manifest-store.js';
 import { projectMapManifest } from './map-projection-store.js';
 import {
-  CANVAS_STORAGE_ADAPTER, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_CASES, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO,
+  CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_REGRESSION_PATH, WITNESS_REPO,
   exactFields, readCanvasStoragePolicy, storageRegistryConfig,
 } from './canvas-storage-policy.js';
 
-export async function lockCanvasStorageSource(db) {
-  await db.query('SELECT scope_key FROM map_scope_repositories WHERE scope_key=$1 AND repo=$1 FOR SHARE', [CANVAS_STORAGE_SCOPE]);
+export async function lockCanvasStorageSource(db, scope) {
+  await db.query('SELECT scope_key FROM map_scope_repositories WHERE scope_key=$1 AND repo=$1 FOR SHARE', [scope]);
 }
 
 function storageManifestFor(policy) {
@@ -23,26 +23,26 @@ function storageManifestFor(policy) {
   });
   return {
     schema_version: 1,
-    scope_key: CANVAS_STORAGE_SCOPE,
+    scope_key: policy.profile.scope,
     source_decision_id: policy.decision_id,
     value_streams: [{
       key: CANVAS_SOURCE.stream_key, name: '公域曝光', perceiver: '社交媒体电商素材团队', order: 1,
       brain_binding: binding('value_stream', policy.value_stream_id),
     }],
     capabilities: [{
-      key: CANVAS_STORAGE_NODE, name: '画布素材持久化', value_stream_key: CANVAS_SOURCE.stream_key, order: 1,
-      exact_paths: STORAGE_PATHS, brain_binding: binding('capability', policy.capability_id),
+      key: CANVAS_STORAGE_NODE, name: policy.profile.name, value_stream_key: CANVAS_SOURCE.stream_key, order: 1,
+      exact_paths: policy.profile.paths, brain_binding: binding('capability', policy.capability_id),
     }],
     boundaries: [],
     crosscut_pool: [],
-    shared_prerequisites: { applicable: false, items: [], reason: '固定范围仅覆盖两个持久化热修' },
+    shared_prerequisites: { applicable: false, items: [], reason: policy.profile.reason },
   };
 }
 
 const assertionRef = witnessPath => `manual:python3 -m pytest ${witnessPath}`;
 
 async function readStorageAssertions(db, policy, ids) {
-  const caseIds = Object.keys(STORAGE_CASES);
+  const caseIds = policy.profile.cases.map(item => item.caseId);
   if (!exactFields(ids, caseIds)) throw canvasSourceFailure('canvas_storage_source_unavailable');
   const { rows } = await db.query(
     `SELECT c.id, c.cell_key, c.assertion_ref, c.assertion_revision, st.source_sha256
@@ -54,9 +54,8 @@ async function readStorageAssertions(db, policy, ids) {
         AND c.assertion_source_repo=$3 AND c.assertion_source_commit=$4 AND c.assertion_revision=1`,
     [Object.values(ids), policy.capability_id, WITNESS_REPO, policy.witness.revision, CANVAS_SOURCE.capability_code],
   );
-  return caseIds.map(id => {
-    const { assertionKey, assertionPath, witnessPath } = STORAGE_CASES[id];
-    const row = rows.find(candidate => candidate.id === ids[id] && candidate.cell_key === assertionKey);
+  return policy.profile.cases.map(({ caseId, assertionKey, assertionPath, witnessPath }) => {
+    const row = rows.find(candidate => candidate.id === ids[caseId] && candidate.cell_key === assertionKey);
     const ref = assertionRef(assertionPath);
     if (row?.assertion_ref !== ref || row.source_sha256 !== policy.witness.blobs[witnessPath].sha256) {
       throw canvasSourceFailure('canvas_storage_source_unavailable');
@@ -73,7 +72,7 @@ async function readStorageAssertions(db, policy, ids) {
 
 async function createStorageAssertions(db, policy) {
   const ids = {};
-  for (const [id, { assertionKey: key, assertionPath, witnessPath }] of Object.entries(STORAGE_CASES)) {
+  for (const { caseId, assertionKey: key, assertionPath, witnessPath } of policy.profile.cases) {
     const { rows: [{ id: activity }] } = await db.query(
       `INSERT INTO activities(name,activity_key,capability_key,executor_kind,status)
        VALUES($1,$2,$3,'code','planned') RETURNING id`, [key, key, CANVAS_SOURCE.capability_code],
@@ -89,12 +88,13 @@ async function createStorageAssertions(db, policy) {
        VALUES($1,$2,1,'scenario',$3,$4,1,$5,'step',$6,$7) RETURNING id`,
       [policy.capability_id, activity, key, assertionRef(assertionPath), WITNESS_REPO, step, policy.witness.revision],
     );
-    ids[id] = cell;
+    ids[caseId] = cell;
   }
   return ids;
 }
 
-export async function readCanvasStorageSource(db, policy = readCanvasStoragePolicy()) {
+export async function readCanvasStorageSource(db, scope, policy = readCanvasStoragePolicy(undefined, scope)) {
+  const profile = policy.profile;
   const manifest = storageManifestFor(policy);
   const manifestDigest = digestMapManifest(manifest);
   const { rows: [row] } = await db.query(
@@ -112,20 +112,20 @@ export async function readCanvasStorageSource(db, policy = readCanvasStoragePoli
        JOIN fact_snapshot_headers h ON h.repo=r.repo AND h.kind='graph' AND h.source_revision=g.source_revision
          AND h.row_count=g.row_count AND h.scanner_version=g.scanner_version
       WHERE r.scope_key=$1 AND r.repo=$1 AND r.adapter_key=$2`,
-    [CANVAS_STORAGE_SCOPE, CANVAS_STORAGE_ADAPTER, CANVAS_STORAGE_NODE,
+    [profile.scope, profile.adapter, CANVAS_STORAGE_NODE,
       policy.capability_id, policy.value_stream_id, policy.product.revision, CANVAS_SOURCE.capability_code],
   );
   const { assertion_cell_ids: assertionIds, ...adapterConfig } = row?.adapter_config ?? {};
   if (!row || row.manifest_digest !== manifestDigest || digestMapManifest(row.manifest) !== manifestDigest
-    || !isDeepStrictEqual(row.fact_revisions, { [CANVAS_STORAGE_SCOPE]: policy.product.revision })
+    || !isDeepStrictEqual(row.fact_revisions, { [profile.scope]: policy.product.revision })
     || row.attributes?.mapping_status !== 'verified'
     || !isDeepStrictEqual(row.attributes?.brain_binding, manifest.capabilities[0].brain_binding)
-    || !isDeepStrictEqual(row.attributes?.exact_paths, STORAGE_PATHS) || (row.attributes.path_prefixes ?? []).length !== 0
+    || !isDeepStrictEqual(row.attributes?.exact_paths, profile.paths) || (row.attributes.path_prefixes ?? []).length !== 0
     || !isDeepStrictEqual(adapterConfig, {
       ...storageRegistryConfig(policy), manifest_version_id: row.manifest_version_id, projection_digest: row.projection_digest,
     })) throw canvasSourceFailure('canvas_storage_source_unavailable');
   return {
-    scope_key: CANVAS_STORAGE_SCOPE, source_revision: policy.product.revision, source_tree: policy.product.tree,
+    scope_key: policy.profile.scope, source_revision: policy.product.revision, source_tree: policy.product.tree,
     policy_sha256: policy.policy_digest, manifest_digest: row.manifest_digest, manifest_version: row.manifest_version,
     projection_digest: row.projection_digest, name: row.name,
     required_assertions: await readStorageAssertions(db, policy, assertionIds),
@@ -142,16 +142,18 @@ export async function verifyCanvasStoragePins(policy, gitOptions) {
   }
 }
 
-export async function verifyCanvasStorageCandidateAssertions(head, gitOptions) {
-  const policy = readCanvasStoragePolicy();
+export async function verifyCanvasStorageCandidateAssertions(head, gitOptions, scope) {
+  const policy = readCanvasStoragePolicy(undefined, scope);
   const options = { ...gitOptions, gitSession: createFixedGitReadSession({ reuseBlobs: true }), deadline: Date.now() + 60000 };
   const blobs = {
     [STORAGE_REGRESSION_PATH]: policy.native_regression,
-    ...Object.fromEntries(Object.values(STORAGE_CASES).map(
+    ...Object.fromEntries((policy.profile.externalWitness ? [] : policy.profile.cases).map(
       ({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]],
     )),
   };
-  const version = { policy: { blobs }, identity: { repo: CANVAS_SOURCE.source_repo, revision: head } };
+  const version = { policy: { blobs }, identity: {
+    repo: CANVAS_SOURCE.source_repo, revision: head, tree: policy.candidate_tree,
+  } };
   for (const path of Object.keys(blobs)) {
     try {
       await readCanvasBatchGitFile(path, options, version);
@@ -162,24 +164,25 @@ export async function verifyCanvasStorageCandidateAssertions(head, gitOptions) {
   }
 }
 
-export async function registerCanvasStorageSource(pool, input, gitOptions) {
-  const policy = readCanvasStoragePolicy();
+export async function registerCanvasStorageSource(pool, input, gitOptions, scope = CANVAS_STORAGE_SCOPE) {
+  const policy = readCanvasStoragePolicy(undefined, scope);
+  const profile = policy.profile;
   if (!exactFields(input, ['policy_digest']) || input.policy_digest !== policy.policy_digest) {
     throw canvasSourceFailure('canvas_storage_policy_mismatch');
   }
   await verifyCanvasStoragePins(policy, gitOptions);
   return transaction(pool, async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('implementation-ci-repositories'))");
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`map-manifest:${CANVAS_STORAGE_SCOPE}`]);
-    const { rowCount } = await client.query('SELECT 1 FROM map_scope_repositories WHERE scope_key=$1 OR repo=$1', [CANVAS_STORAGE_SCOPE]);
-    if (rowCount) return { replayed: true, source: await readCanvasStorageSource(client, policy) };
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`map-manifest:${profile.scope}`]);
+    const { rowCount } = await client.query('SELECT 1 FROM map_scope_repositories WHERE scope_key=$1 OR repo=$1', [profile.scope]);
+    if (rowCount) return { replayed: true, source: await readCanvasStorageSource(client, profile.scope, policy) };
     const config = storageRegistryConfig(policy);
     await client.query(
       'INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config) VALUES($1,$1,$2,$3)',
-      [CANVAS_STORAGE_SCOPE, CANVAS_STORAGE_ADAPTER, config],
+      [profile.scope, profile.adapter, config],
     );
-    await replaceRepoEdges(pool, CANVAS_STORAGE_SCOPE, [], {
-      sourceRevision: policy.product.revision, scannerVersion: CANVAS_STORAGE_ADAPTER, transactionClient: client,
+    await replaceRepoEdges(pool, profile.scope, [], {
+      sourceRevision: policy.product.revision, scannerVersion: profile.adapter, transactionClient: client,
     });
     const manifest = storageManifestFor(policy);
     const { manifest_version: draft } = await submitMapManifest(pool, manifest, { transactionClient: client });
@@ -192,10 +195,10 @@ export async function registerCanvasStorageSource(pool, input, gitOptions) {
     });
     const assertionIds = await createStorageAssertions(client, policy);
     await client.query('UPDATE map_scope_repositories SET adapter_config=$2 WHERE scope_key=$1 AND repo=$1', [
-      CANVAS_STORAGE_SCOPE, {
+      profile.scope, {
         ...config, manifest_version_id: draft.id, projection_digest: projection.projection_digest, assertion_cell_ids: assertionIds,
       },
     ]);
-    return { replayed: false, source: await readCanvasStorageSource(client, policy) };
+    return { replayed: false, source: await readCanvasStorageSource(client, profile.scope, policy) };
   });
 }
