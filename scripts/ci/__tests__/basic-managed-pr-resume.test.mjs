@@ -14,7 +14,7 @@ const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
 const head = '1'.repeat(40);
 
-async function run(t, { candidateAt = 1, remote = {}, rejectRemote = false } = {}) {
+async function run(t, { candidateAt = 1, remote = {}, rejectRemote = false, first = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const controller = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
@@ -51,7 +51,9 @@ console.log(process.env.GITHUB_PR);
     const status = reads >= 3 ? 'blocked' : 'in_progress';
     const result = reads >= candidateAt ? { ship_candidate: candidate } : {};
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result, payload: { branch } }));
+    if (reads === 1) res.statusCode = first.http ?? 200;
+    res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result,
+      payload: { branch }, ...(reads === 1 ? first.task : {}) }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -104,4 +106,17 @@ test('错提交、跨仓、GitHub 未知时不会让模型另开 PR 或修错分
     assert.equal(result.prompts.length, 0);
     assert.match(result.stderr, /coding_pr_resume_unconfirmed/);
   }
+});
+
+test('首次原单未确认不执行，已终态直接收尾', async t => {
+  for (const first of [{ http: 503, task: { result: {} } }, { task: { id: 'other', result: {} } }]) {
+    const result = await run(t, { first });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.prompts.length, 0);
+    assert.equal(result.github.length, 0);
+  }
+  const terminal = await run(t, { first: { task: { status: 'cancelled' } } });
+  assert.equal(terminal.status, 0);
+  assert.equal(terminal.prompts.length, 0);
+  assert.equal(terminal.github.length, 0);
 });

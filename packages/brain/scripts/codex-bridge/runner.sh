@@ -29,7 +29,6 @@ if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
     exit 1
 fi
 
-# ===== 配置 =====
 if [[ -z "${CODEX_BIN:-}" ]]; then
     if [[ -x /opt/homebrew/bin/codex-bin ]]; then
         CODEX_BIN=/opt/homebrew/bin/codex-bin
@@ -60,7 +59,6 @@ CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
 export CECELIA_HEADLESS=true
 
-# ===== 当前仓库与显式执行目录 =====
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
@@ -108,7 +106,6 @@ fi
 CURRENT_ACCOUNT_IDX=0
 export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
 
-# ===== 预拉 PRD 内容（v2.2.0）=====
 # 在 US 侧（有 Brain）预拉 PRD，避免 Codex 在 M4 侧尝试访问 localhost:5221
 PRD_TITLE=""
 PRD_CONTENT=""
@@ -128,7 +125,7 @@ fetch_task_prd() {
 
     echo "📋 从 Brain 预拉 PRD（task_id: ${task_id}）..."
     local response
-    response=$(curl -s --max-time 10 "${api_url}/api/brain/tasks/${task_id}" 2>/dev/null || echo "")
+    response=$(curl -fsS --max-time 10 "${api_url}/api/brain/tasks/${task_id}" 2>/dev/null || echo "")
 
     if [[ -z "$response" ]]; then
         echo "  ⚠️  Brain API 无响应（${api_url}），将使用 --task-id 方式（需要 Codex 侧有 Brain）" >&2
@@ -213,7 +210,7 @@ confirm_coding_terminal() {
 
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
-    if [[ -z "$TASK_SNAPSHOT" ]]; then [[ "$RETRY_COUNT" -ne 1 ]]; return; fi
+    if [[ "$RETRY_COUNT" -eq 1 ]]; then jq -e --arg id "$TASK_ID" '.id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1; fi
     local identity repository number url head origin state
     identity=$(jq -r --arg task "$TASK_ID" --arg branch "$BRANCH" '
       .result.ship_candidate as $c |
@@ -238,6 +235,15 @@ managed_pr_context() {
         select(.number == $number and .url == $url and .headRefName == $branch
           and .headRefOid == $head and .isCrossRepository == false and (.state | IN("OPEN","MERGED","CLOSED"))) | .state') || return 1
     printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时从 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
+}
+
+finish_verified_task() {
+    local status
+    if status=$(confirm_coding_terminal); then
+        echo "Poteto 原任务终态已读回：$status"
+        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+        exit 0
+    fi
 }
 
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
@@ -358,7 +364,6 @@ switch_to_next_account() {
     return 0
 }
 
-# ===== 主循环 =====
 echo "🚀 Codex Runner v2.5.0 启动"
 echo "   分支: $BRANCH"
 echo "   Task: ${TASK_ID:-（无）}"
@@ -374,6 +379,7 @@ echo ""
 
 RETRY_COUNT=0
 KNOWN_PR=false
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then finish_verified_task; fi
 
 while true; do
     RETRY_COUNT=$((RETRY_COUNT + 1))
@@ -451,11 +457,7 @@ while true; do
     if [[ "$SKILL" == dev && -n "$TASK_ID" ]]; then
         TASK_SNAPSHOT=$(read_task || true)
     fi
-    if terminal_status=$(confirm_coding_terminal); then
-        echo "Poteto 原任务终态已读回：$terminal_status"
-        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
-        exit 0
-    fi
+    finish_verified_task
 
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2
