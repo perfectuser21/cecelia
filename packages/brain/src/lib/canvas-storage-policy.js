@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url);
 export const CANVAS_STORAGE_SCOPE = 'toonflow-canvas-storage';
 export const CANVAS_STORAGE_NODE = 'canvas_materials';
 export const CANVAS_STORAGE_ADAPTER = 'canvas-storage-hotfix-v1';
+export const STORAGE_REGRESSION_PATH = '.github/workflows/serverBuild.yml';
 export const WITNESS_REPO = 'perfectuser21/cecelia';
 export const STORAGE_CASES = Object.freeze({
   'trim-store-quota': Object.freeze({
@@ -26,6 +27,7 @@ export const STORAGE_CASES = Object.freeze({
 export const STORAGE_ASSERTION_KEYS = Object.freeze(Object.values(STORAGE_CASES).map(item => item.assertionKey));
 export const STORAGE_PATHS = Object.freeze(Object.values(STORAGE_CASES).map(item => item.path).sort());
 export const STORAGE_CANDIDATE_PATHS = Object.freeze([
+  STORAGE_REGRESSION_PATH,
   ...STORAGE_PATHS,
   ...Object.values(STORAGE_CASES).map(item => item.assertionPath),
 ].sort());
@@ -39,20 +41,25 @@ export function exactFields(value, keys) {
     && isDeepStrictEqual(Object.keys(value).sort(), [...keys].sort());
 }
 
+function validBlobPin(pin) {
+  return exactFields(pin, ['blob_sha', 'sha256'])
+    && GIT_SHA.test(pin.blob_sha ?? '') && DIGEST.test(pin.sha256 ?? '');
+}
+
 function validatePinset(value, paths) {
   return exactFields(value, ['revision', 'tree', 'blobs'])
     && GIT_SHA.test(value.revision ?? '') && GIT_SHA.test(value.tree ?? '')
     && exactFields(value.blobs, paths)
-    && Object.values(value.blobs).every(pin => exactFields(pin, ['blob_sha', 'sha256'])
-      && GIT_SHA.test(pin.blob_sha ?? '') && DIGEST.test(pin.sha256 ?? ''));
+    && Object.values(value.blobs).every(validBlobPin);
 }
 
 export function readCanvasStoragePolicy(record = require('./canvas-storage-approval.json')) {
-  if (!exactFields(record, ['status', 'decision_id', 'value_stream_id', 'capability_id', 'product', 'witness'])
+  if (!exactFields(record, ['status', 'decision_id', 'value_stream_id', 'capability_id', 'product', 'witness', 'native_regression'])
     || record.status !== 'approved' || !UUID.test(record.decision_id ?? '')
     || record.value_stream_id !== CANVAS_SOURCE.stream_id || record.capability_id !== CANVAS_SOURCE.capability_id
     || !validatePinset(record.product, STORAGE_PATHS)
-    || !validatePinset(record.witness, Object.values(STORAGE_CASES).map(item => item.witnessPath))) {
+    || !validatePinset(record.witness, Object.values(STORAGE_CASES).map(item => item.witnessPath))
+    || !validBlobPin(record.native_regression)) {
     throw canvasSourceFailure('canvas_storage_policy_unavailable');
   }
   return {

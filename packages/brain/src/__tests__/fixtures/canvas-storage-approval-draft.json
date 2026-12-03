@@ -17,5 +17,6 @@
       }
     }
   },
-  "witness": null
+  "witness": null,
+  "native_regression": null
 }

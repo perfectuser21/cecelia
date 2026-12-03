@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CANVAS_INITIAL_VERSION, CANVAS_SOURCE, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
-import { GIT_SHA, STORAGE_CASES } from '../lib/canvas-storage-policy.js';
+import { GIT_SHA, STORAGE_CASES, STORAGE_REGRESSION_PATH } from '../lib/canvas-storage-policy.js';
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
 
 const SKILL_PROFILES = Object.freeze({'perfectuser21/cecelia':'cecelia','perfectuser21/zenithjoy-workspace':'zenithjoy'});
@@ -117,19 +117,20 @@ export async function readCanvasBatchGitFile(path, options={}, version=CANVAS_IN
   return bytes;
 }
 
-export async function readCanvasStorageCandidateAssertion(head, caseId, policy, options) {
-  if (!GIT_SHA.test(head ?? '') || !Object.hasOwn(STORAGE_CASES, caseId)) {
-    throw canvasSourceFailure('canvas_storage_candidate_invalid');
-  }
-  const { assertionPath, witnessPath } = STORAGE_CASES[caseId];
-  const pin = policy.witness.blobs[witnessPath];
-  try {
-    const bytes = await readGitFile({ repo: CANVAS_SOURCE.source_repo, revision: head, path: assertionPath }, options, false, pin);
-    if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
-    return bytes;
-  } catch (error) {
-    if (error.code !== 'definition_source_invalid') throw error;
-    throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
+export async function verifyCanvasStorageCandidateFiles(head, policy, options) {
+  if (!GIT_SHA.test(head ?? '')) throw canvasSourceFailure('canvas_storage_candidate_invalid');
+  const pins = [
+    [STORAGE_REGRESSION_PATH, policy.native_regression],
+    ...Object.values(STORAGE_CASES).map(({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]]),
+  ];
+  for (const [path, pin] of pins) {
+    try {
+      const bytes = await readGitFile({ repo: CANVAS_SOURCE.source_repo, revision: head, path }, options, false, pin);
+      if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
+    } catch (error) {
+      if (error.code !== 'definition_source_invalid') throw error;
+      throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
+    }
   }
 }
 

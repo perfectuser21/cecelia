@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, WITNESS_REPO,
+  CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO,
 } from '../../lib/canvas-storage-policy.js';
 import { canonicalizeMapManifest } from '../../lib/map-manifest-schema.js';
 
@@ -22,9 +22,11 @@ function fixtureApproval(productRepo, streamId, capabilityId) {
     github[api + 'trees/' + tree + '?recursive=1'] = { sha: tree, truncated: false, tree: entries };
     return { revision, tree, blobs };
   }
+  const nativeRegression = pinset(productRepo, 'c'.repeat(40), '9'.repeat(40), [STORAGE_REGRESSION_PATH]);
   return {
     github,
     approval: {
+      native_regression: nativeRegression.blobs[STORAGE_REGRESSION_PATH],
       status: 'approved', decision_id: randomUUID(), value_stream_id: streamId, capability_id: capabilityId,
       product: pinset(productRepo, '99266784d44accf2c8c6b6f95e555eb49570781f', 'cbfe484d07fb7ebdf0abc9dcb5537c4e82f967c2',
         Object.values(STORAGE_CASES).map(item => item.path)),
@@ -94,12 +96,15 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           github[repoApi + '/git/blobs/' + blob] = document;
           return { path: assertionPath, sha: blob, mode: '100644', type: 'blob', size: document.size };
         });
+        const { blob_sha: workflowSha } = approval.native_regression;
+        entries.push({ path: STORAGE_REGRESSION_PATH, sha: workflowSha, mode: '100644', type: 'blob',
+          size: github[repoApi + '/git/blobs/' + workflowSha].size });
         const candidateTreePath = repoApi + '/git/trees/' + candidateTree + '?recursive=1';
         github[candidateTreePath] = { sha: candidateTree, truncated: false, tree: entries };
         const combinedDiff = {
           status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
           ahead_by: 1, behind_by: 0, total_commits: 1, commits: [{ sha: head }],
-          files: STORAGE_CANDIDATE_PATHS.map(filename => ({ filename, status: STORAGE_PATHS.includes(filename) ? 'modified' : 'added' })),
+          files: STORAGE_CANDIDATE_PATHS.map(filename => ({ filename, status: (STORAGE_PATHS.includes(filename) || filename === STORAGE_REGRESSION_PATH) ? 'modified' : 'added' })),
         };
         github[comparePath] = combinedDiff;
         const intake = {
@@ -126,9 +131,12 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         expect((await post(diffPath, diff, 200)).gate).toBe('pass');
         const radius = { repo: physicalRepo, base_revision: base, scope: CANVAS_STORAGE_SCOPE,
           head_revision: head, changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] };
-        github[candidateTreePath].tree = [{ ...entries[0], sha: 'f'.repeat(40) }, entries[1]];
+        github[candidateTreePath].tree = entries.map((entry, index) => index === 0 ? { ...entry, sha: 'f'.repeat(40) } : entry);
         expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
-        github[candidateTreePath].tree = [{ ...entries[0], mode: '120000' }, entries[1]];
+        github[candidateTreePath].tree = entries.map((entry, index) => index === 0 ? { ...entry, mode: '120000' } : entry);
+        expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+        github[candidateTreePath].tree = entries.map(entry => entry.path === STORAGE_REGRESSION_PATH
+          ? { ...entry, sha: 'f'.repeat(40) } : entry);
         expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
         github[candidateTreePath].tree = entries;
         expect((await post('/map/radius', radius, 200)).affected_nodes)

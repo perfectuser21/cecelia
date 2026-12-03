@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { transaction } from '../execution-directory/store.js';
-import { createFixedGitReadSession, readCanvasBatchGitFile, readCanvasStorageCandidateAssertion } from '../workflow-authoring/fixed-git-source.js';
+import { createFixedGitReadSession, readCanvasBatchGitFile, verifyCanvasStorageCandidateFiles } from '../workflow-authoring/fixed-git-source.js';
 import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy.js';
 import { canonicalAssertionCommandText } from './gp-assertion-command.js';
 import { assertionDigest } from './journey-assertion-receipt.js';
@@ -145,9 +145,7 @@ export async function verifyCanvasStoragePins(policy, gitOptions) {
 export async function verifyCanvasStorageCandidateAssertions(head, gitOptions) {
   const policy = readCanvasStoragePolicy();
   const options = { ...gitOptions, gitSession: createFixedGitReadSession({ reuseBlobs: true }), deadline: Date.now() + 60000 };
-  for (const id of Object.keys(STORAGE_CASES)) {
-    await readCanvasStorageCandidateAssertion(head, id, policy, options);
-  }
+  await verifyCanvasStorageCandidateFiles(head, policy, options);
 }
 
 export async function registerCanvasStorageSource(pool, input, gitOptions) {
