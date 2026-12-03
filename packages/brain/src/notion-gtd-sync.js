@@ -165,19 +165,21 @@ export async function syncZhToEn(pool, token, {
   return { created, skipped, repaired };
 }
 
+const ACTIVITY_DECLARATION_SQL = "COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities')";
+const RECEIPT_FIELDS_SQL = `status, error_message, blocked_reason, blocked_detail, result,
+                                  payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback'`;
+
 export const PUSH_QIUMI_QUERY = `
     WITH receipts AS (
       SELECT id, title, status, error_message, blocked_reason, blocked_detail, result, notion_props, updated_at,
              payload->>'notion_zh_page_id' AS zh_page_id,
              payload->>'notion_page_id' AS en_page_id,
-             COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities') AS workflow_activities,
+             ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
-             md5((jsonb_build_array(status, error_message, blocked_reason, blocked_detail, result,
-                                   payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback')
-                  || CASE WHEN COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities') IS NULL
-                          THEN '[]'::jsonb
-                          ELSE jsonb_build_array(COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities'))
-                     END)::text) AS receipt_fingerprint
+             CASE WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
+                  THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL})::text)
+                  ELSE md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL})::text)
+             END AS receipt_fingerprint
         FROM tasks
        WHERE (payload->>'notion_zh_page_id' IS NOT NULL OR payload->>'notion_page_id' IS NOT NULL)
          -- 中文行只由 qiumi_task 父任务回写；device_job 子任务不能覆盖或二次入账。
