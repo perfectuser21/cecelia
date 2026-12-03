@@ -97,7 +97,8 @@ jobs:
         run: bash scripts/ci/prepare-host-tools.sh "$COMPONENT"
       - name: Install locked dependencies
         if: matrix.component != 'image'
-        run: bash scripts/ci/install-locked-dependencies.sh
+        shell: bash --noprofile --norc scripts/ci/install-locked-dependencies.sh {0}
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/dockerhub-mirror
         if: matrix.component == 'image'
       - name: Run actual checks

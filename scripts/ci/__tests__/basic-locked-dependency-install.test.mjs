@@ -8,7 +8,7 @@ import test from 'node:test';
 
 const yaml = createRequire(import.meta.url)('js-yaml');
 const workflow = yaml.load(readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-const install = workflow.jobs.checks.steps.find(({ name }) => name === 'Install locked dependencies').run;
+const install = workflow.jobs.checks.steps.find(({ name }) => name === 'Install locked dependencies');
 const timeout = 'npm error code EIDLETIMEOUT\nnpm error Idle timeout reached for host `registry.npmjs.org:443`';
 
 function execute(t, { first = '', second = '', loggingFails = false } = {}) {
@@ -26,7 +26,10 @@ exit 42
   if (loggingFails) {
     writeFileSync(join(directory, 'tee'), '#!/usr/bin/env bash\ncat > "$1"\nexit 43\n', { mode: 0o700 });
   }
-  const result = spawnSync('bash', ['-c', install], {
+  const step = join(directory, 'install.sh');
+  writeFileSync(step, install.run + '\n');
+  const [shell, ...args] = (install.shell ?? 'bash -e {0}').split(' ');
+  const result = spawnSync(shell, args.map(arg => arg === '{0}' ? step : arg), {
     cwd: new URL('../../../', import.meta.url),
     env: { ...process.env, PATH: `${directory}:${process.env.PATH}`,
       NPM_TEST_CALLS: calls, NPM_TEST_FIRST: first, NPM_TEST_SECOND: second },
