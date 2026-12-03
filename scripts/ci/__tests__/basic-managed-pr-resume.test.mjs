@@ -52,6 +52,7 @@ console.log(process.env.GITHUB_PR);
     const result = reads >= candidateAt ? { ship_candidate: candidate } : {};
     res.setHeader('content-type', 'application/json');
     if (reads === 1) res.statusCode = first.http ?? 200;
+    if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
     res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result,
       payload: { branch }, ...(reads === 1 ? first.task : {}) }));
   });
@@ -109,7 +110,7 @@ test('错提交、跨仓、GitHub 未知时不会让模型另开 PR 或修错分
 });
 
 test('首次原单未确认不执行，已终态直接收尾', async t => {
-  for (const first of [{ http: 503, task: { result: {} } }, { task: { id: 'other', result: {} } }]) {
+  for (const first of [{ http: 503, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }]) {
     const result = await run(t, { first });
     assert.notEqual(result.status, 0);
     assert.equal(result.prompts.length, 0);

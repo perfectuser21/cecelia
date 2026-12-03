@@ -83,7 +83,6 @@ if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     fi
 fi
 
-# ===== 账号列表初始化（v2.3.0）=====
 # CODEX_HOMES 优先：冒号分隔的多账号路径
 # 未设置时降级到单一 CODEX_HOME（向后兼容）
 # Phase 7.3: bash 3.2 set -u compat — CODEX_HOMES 为空字符串时 read -ra 会清空数组，
@@ -195,7 +194,8 @@ coding_pathway_context() {
 
 confirm_coding_terminal() {
     [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
-    jq -er --arg id "$TASK_ID" '
+    jq -ers --arg id "$TASK_ID" '
+      select(length == 1) | .[0] |
       select(.id == $id and ((.status | IN("blocked", "cancelled")) or (
         (.status | IN("completed", "completed_no_pr"))
         and (.result.coding_pathway_selection as $play
@@ -210,7 +210,7 @@ confirm_coding_terminal() {
 
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
-    [[ -n "$TASK_SNAPSHOT" ]] && jq -e --arg id "$TASK_ID" '.id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
+    jq -es --arg id "$TASK_ID" 'length == 1 and .[0].id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
     local identity repository number url head origin state
     identity=$(jq -r --arg task "$TASK_ID" --arg branch "$BRANCH" '
       .result.ship_candidate as $c |
