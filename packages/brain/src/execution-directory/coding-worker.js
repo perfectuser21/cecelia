@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
-import { directory, endpointValid, MANAGED_CODING_PROFILE } from './directory.js';
+import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
 import { authorize } from './store.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -90,9 +90,12 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
+  const workspaceQa = repo === 'perfectuser21/zenithjoy-workspace';
+  const profileId = workspaceQa ? WORKSPACE_CODING_QA_PROFILE : MANAGED_CODING_PROFILE;
   const snapshotVersion = directory.current()?.version;
-  const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
+  const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && (!workspaceQa || entry.account === 'team6')
+    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
   const { pr, base, head, retry } = candidate;
   const seed = [task.id, task.payload?.current_run_id ?? null, task.result.ship_candidate.actor, repo, pr, base, head];
@@ -100,7 +103,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   const hash = createHash('sha256').update(JSON.stringify(seed)).digest('hex');
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
   return authorize(pool, {
-    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
+    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
   }, ({ node }) => callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
     identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } }));
 }
