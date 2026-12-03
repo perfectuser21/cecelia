@@ -1,6 +1,6 @@
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
+import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -47,7 +47,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       });
     }
 
-    const reservedError = authoringMutationError(null, { result });
+    const reservedError = authoringMutationError(null, { result }) ?? managedCiRecoveryMutationError(result);
     if (reservedError) return res.status(409).json(reservedError);
 
     // Validate status value if provided

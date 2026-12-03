@@ -155,6 +155,30 @@ describe('合并前原单校验入口', () => {
   });
 });
 
+it('失败接力只接受内部身份与 GitHub 核验过的运行', async () => {
+  vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
+  const observed = { ...match, run: 17, attempt: 1, branch: 'cp-original' };
+  const observeCiFailure = vi.fn(async () => observed);
+  const recoverCi = vi.fn(async () => ({ ...observed, status: 'launched', run_id: developmentRun,
+    privateWorkerState: 'excluded' }));
+  const route = express();
+  route.use(express.json());
+  route.use(createCodingMergeGateRouter({ pool: {}, observeCiFailure, recoverCi, ensureRecoveryAllowed: () => {} }));
+  try {
+    await request(route).post('/recover-ci').send(observed).expect(401);
+    expect(observeCiFailure).not.toHaveBeenCalled();
+    const response = await request(route).post('/recover-ci').send(observed)
+      .set('Authorization', `Bearer ${token}`).expect(202);
+    expect(recoverCi).toHaveBeenCalledWith({ pool: {}, observed });
+    expect(response.body).toEqual({ ...match, status: 'launched', run_id: developmentRun });
+    observeCiFailure.mockRejectedValueOnce(Object.assign(Error('unverified'), { code: 'MANAGED_CI_FAILURE_UNVERIFIED' }));
+    await request(route).post('/recover-ci').send(observed).set('Authorization', `Bearer ${token}`).expect(409);
+    expect(recoverCi).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 describe('已验签合并孤儿恢复入口', () => {
   it('只接受内部认证和显式 task id，并返回幂等恢复回执', async () => {
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);

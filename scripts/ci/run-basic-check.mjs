@@ -53,6 +53,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/auto-pool-ownership.pg.integration.test.js',
           'src/__tests__/integration/suggestion-plan-callback.pg.integration.test.js',
           'src/__tests__/integration/managed-script-profile.pg.integration.test.js',
+          'src/__tests__/integration/managed-ci-recovery.pg.integration.test.js',
           'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
           'src/__tests__/integration/device-job-foundation.pg.integration.test.js',
           'src/__tests__/integration/graph-multi-repo-current.pg.integration.test.js',

@@ -81,3 +81,30 @@ jobs:
           POTETO_CI_HEAD: ${{ github.event.workflow_run.head_sha }}
           POTETO_CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: node scripts/ci/poteto-merge-gate.mjs
+  recover-failed-managed:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'cp-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: 按原受管任务接续真实失败
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+        run: node scripts/ci/poteto-ci-recovery.mjs

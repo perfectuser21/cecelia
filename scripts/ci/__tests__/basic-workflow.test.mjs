@@ -79,6 +79,12 @@ test('Poteto 独立验收自动覆盖同仓非草稿 main PR，并只运行受�
   assert.equal(candidate.env.POTETO_CI_HEAD, independent.env.POTETO_CI_HEAD);
   assert.equal(candidate.env.POTETO_CI_BRANCH, independent.env.POTETO_CI_BRANCH);
   assert.equal(candidate.env.POTETO_INDEPENDENT_SHADOW, undefined);
+  const recovery = shadow.jobs['recover-failed-managed'];
+  assert.deepEqual(recovery.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.match(recovery.if, /github\.event\.workflow_run\.conclusion == 'failure'/);
+  assert.match(recovery.if, /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
+  assert.deepEqual(recovery.steps[0].with, { ref: '${{ github.sha }}', 'persist-credentials': false });
+  assert.equal(recovery.steps.at(-1).run, 'node scripts/ci/poteto-ci-recovery.mjs');
   assert.equal(JSON.stringify(current).includes('POTETO_INDEPENDENT_SHADOW'), false);
 });
 

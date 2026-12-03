@@ -39,6 +39,17 @@ function captureHandler(pool) {
 }
 
 describe('registerTaskPatchRoute', () => {
+  it('拒绝通过通用任务字段写入受管续跑记录', async () => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'task-1' }, body: { result: { managed_ci_recovery: null } }, headers: {},
+    }, response);
+    expect(response.statusCode).toBe(409);
+    expect(response.body.code).toBe('MANAGED_CI_RECOVERY_RESULT_RESERVED');
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('未完成硬依赖时拒绝 blocked → queued', async () => {
     const pool = {
       query: vi.fn().mockResolvedValue({

@@ -74,6 +74,19 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
+export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_id, repo, account_id, branch,
+  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
+  if (machine_id !== resolvePrimaryWorkerId()) throw fail('execution_coding_worker_unavailable');
+  repo = codingRepository(repo);
+  return authorize(pool, {
+    snapshotVersion: directory.current()?.version, machineId: machine_id, surface: 'harness',
+    provider: 'codex', account: account_id, profileId: MANAGED_CODING_PROFILE, repo,
+  }, ({ node }) => inspectCodingLaunch({
+    endpoint: node.endpoints.worker, token,
+    identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch },
+  }));
+}
+
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
@@ -100,7 +113,7 @@ function codingRepository(value) {
   return repo;
 }
 
-export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart,
+export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN, fetchFn = globalThis.fetch }) {
   const machineId = resolvePrimaryWorkerId();
   const payload = task.payload ?? {};
@@ -112,6 +125,7 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
   const repo = codingRepository(payload.base_repo ?? payload.repo);
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && (accountId === undefined || entry.account === accountId)
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
 
