@@ -9,15 +9,19 @@ const RETRY = /^[1-9][0-9]{0,19}$/;
 
 export async function checkPotetoMergeCandidate({
   repo, number, githubToken, brainToken, fetchFn = globalThis.fetch, independent = false, launchQa = false,
-  wait = delay, now = Date.now, deadlineMs = 10 * 60 * 1000, retry,
+  wait = delay, now = Date.now, deadlineMs = 10 * 60 * 1000, retry, completedCi, expectedHead,
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? '')
-    || !/^[1-9][0-9]{0,8}$/.test(String(number ?? '')) || !githubToken || !brainToken
+    || !githubToken || !brainToken
+    || (expectedHead !== undefined && !SHA.test(expectedHead))
+    || (completedCi
+      ? !SHA.test(completedCi.head ?? '') || typeof completedCi.branch !== 'string'
+        || !completedCi.branch || completedCi.branch.length > 255
+      : !/^[1-9][0-9]{0,8}$/.test(String(number ?? '')))
     || (retry !== undefined && (!independent || !launchQa || typeof retry !== 'string' || !RETRY.test(retry)))) {
     throw Error('POTETO_MERGE_CONFIG_INVALID');
   }
-  const prNumber = Number(number);
-  const url = `https://api.github.com/repos/${repo}/pulls/${prNumber}`;
+  const pulls = `https://api.github.com/repos/${repo}/pulls`;
   async function github(target, data) {
     const response = await fetchFn(target, {
       method: data ? 'POST' : 'GET',
@@ -33,7 +37,25 @@ export async function checkPotetoMergeCandidate({
     }
     return response.json();
   }
+  let prNumber = Number(number);
+  if (completedCi) {
+    // GitHub can omit workflow_run.pull_requests, including for same-repo runs.
+    const search = new URL(pulls);
+    search.search = new URLSearchParams({ state: 'open', base: 'main',
+      head: `${repo.split('/')[0]}:${completedCi.branch}`, per_page: '2' });
+    const matches = await github(search.href);
+    if (!Array.isArray(matches) || matches.length !== 1) return null;
+    const [match] = matches;
+    if (match?.head?.sha !== completedCi.head || match.head?.ref !== completedCi.branch
+      || match.head?.repo?.full_name !== repo || match.base?.ref !== 'main' || match.base?.repo?.full_name !== repo
+      || !Number.isSafeInteger(match.number) || match.number <= 0) return null;
+    prNumber = match.number;
+  }
+  const url = `${pulls}/${prNumber}`;
   const pr = await github(url);
+  if (expectedHead && pr?.head?.sha !== expectedHead) return null;
+  if (completedCi && (pr?.state !== 'open' || pr.draft !== false
+    || pr.head?.sha !== completedCi.head || pr.head.ref !== completedCi.branch)) return null;
   if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.base?.ref !== 'main'
     || pr.base?.repo?.full_name !== repo || pr.head?.repo?.full_name !== repo || !SHA.test(pr.head?.sha ?? '')
     || (independent && !SHA.test(pr.base.sha ?? ''))) {
@@ -149,9 +171,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       brainToken: process.env.CECELIA_INTERNAL_TOKEN,
       independent,
       launchQa: independent,
+      expectedHead: process.env.POTETO_EXPECTED_HEAD,
+      completedCi: process.env.GITHUB_EVENT_NAME === 'workflow_run'
+        ? { head: process.env.POTETO_CI_HEAD, branch: process.env.POTETO_CI_BRANCH } : undefined,
       retry: independent && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? process.env.GITHUB_RUN_ID ?? '' : undefined,
     });
-    console.log(JSON.stringify(checked));
+    console.log(JSON.stringify(checked ?? { outcome: 'no_current_candidate' }));
   } catch (error) {
     console.error(/^POTETO_MERGE_[A-Z_]+$/.test(error.message) ? error.message : 'POTETO_MERGE_FAILED');
     process.exitCode = 1;

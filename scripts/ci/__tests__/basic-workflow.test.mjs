@@ -30,18 +30,19 @@ test('所有启用工作流都能解析，新增文件也自动检查', () => {
 test('Poteto 独立验收自动覆盖同仓非草稿 main PR，并只运行受信任 base 代码', () => {
   const shadow = yaml.load(readFileSync(new URL('../../../.github/workflows/poteto-independent-shadow.yml', import.meta.url), 'utf8'));
   const current = yaml.load(readFileSync(new URL('../../../.github/workflows/poteto-merge-gate.yml', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(shadow.on), ['pull_request_target', 'workflow_dispatch']);
+  assert.deepEqual(Object.keys(shadow.on), ['pull_request_target', 'workflow_run', 'workflow_dispatch']);
   assert.deepEqual(shadow.on.pull_request_target, {
     branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
   });
   const job = shadow.jobs['independent-shadow'];
+  const resolver = shadow.jobs['resolve-head'];
   const repository = 'perfectuser21/cecelia';
-  const condition = job.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
+  const condition = resolver.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
   function runs({ action = 'opened', changes, draft = false, actor = 'human', head = repository,
-    base = 'main', name = 'pull_request_target' } = {}) {
+    base = 'main', name = 'pull_request_target', source = 'pull_request', conclusion = 'success' } = {}) {
     const event = name === 'pull_request_target'
       ? { action, changes, pull_request: { draft, base: { ref: base }, head: { repo: { full_name: head } } } }
-      : {};
+      : { workflow_run: { event: source, conclusion, head_repository: { full_name: head } } };
     return Boolean(runInNewContext(condition, { github: {
       actor, event_name: name, repository, ref: `refs/heads/${base}`, event,
     } }));
@@ -53,12 +54,31 @@ test('Poteto 独立验收自动覆盖同仓非草稿 main PR，并只运行受�
   assert.equal(runs({ head: 'external/fork' }), false);
   assert.equal(runs({ actor: 'dependabot[bot]' }), true, 'Dependabot 不得靠豁免冒充验收');
   assert.equal(runs({ name: 'workflow_dispatch' }), true);
+  assert.deepEqual(shadow.on.workflow_run, { workflows: ['CI'], types: ['completed'] });
+  assert.equal(runs({ name: 'workflow_run' }), true);
+  assert.equal(runs({ name: 'workflow_run', source: 'push' }), false);
+  assert.equal(runs({ name: 'workflow_run', conclusion: 'failure' }), false);
+  assert.equal(runs({ name: 'workflow_run', head: 'external/fork' }), false);
   assert.deepEqual(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with, {
     ref: '${{ github.event.pull_request.base.sha || github.sha }}', 'persist-credentials': false,
   });
-  assert.equal(job.concurrency.group, 'poteto-independent-shadow-${{ github.event.pull_request.number || inputs.pr_number }}');
-  assert.equal(job.steps.at(-1).env.POTETO_INDEPENDENT_SHADOW, '1');
-  assert.equal(job.steps.at(-1).env.POTETO_PR_NUMBER, '${{ github.event.pull_request.number || inputs.pr_number }}');
+  assert.equal(job.needs, 'resolve-head');
+  assert.deepEqual(resolver.permissions, { 'pull-requests': 'read' });
+  assert.doesNotMatch(JSON.stringify(resolver), /secrets\./);
+  assert.deepEqual(job.concurrency, {
+    group: 'poteto-independent-shadow-${{ needs.resolve-head.outputs.head }}', 'cancel-in-progress': false,
+  });
+  const [independent, candidate] = job.steps.slice(-2);
+  assert.equal(independent.env.POTETO_INDEPENDENT_SHADOW, '1');
+  assert.equal(independent.env.POTETO_PR_NUMBER, '${{ github.event.pull_request.number || inputs.pr_number }}');
+  assert.equal(independent.env.POTETO_EXPECTED_HEAD, '${{ needs.resolve-head.outputs.head }}');
+  assert.equal(independent.env.POTETO_CI_HEAD, '${{ github.event.workflow_run.head_sha }}');
+  assert.equal(independent.env.POTETO_CI_BRANCH, '${{ github.event.workflow_run.head_branch }}');
+  assert.equal(candidate.if, "github.event_name == 'workflow_run' && !cancelled()");
+  assert.equal(candidate.run, 'node scripts/ci/poteto-merge-gate.mjs');
+  assert.equal(candidate.env.POTETO_CI_HEAD, independent.env.POTETO_CI_HEAD);
+  assert.equal(candidate.env.POTETO_CI_BRANCH, independent.env.POTETO_CI_BRANCH);
+  assert.equal(candidate.env.POTETO_INDEPENDENT_SHADOW, undefined);
   assert.equal(JSON.stringify(current).includes('POTETO_INDEPENDENT_SHADOW'), false);
 });
 
