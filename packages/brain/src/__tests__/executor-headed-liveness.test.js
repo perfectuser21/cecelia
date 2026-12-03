@@ -50,6 +50,35 @@ async function probeTwice() {
   return [...await executor.probeTaskLiveness(), ...await executor.probeTaskLiveness()];
 }
 
+describe('远端受管编码的执行所有权', () => {
+  it.each(['首次开发', '等待失败续跑'])('%s 不因 Brain 找不到本地进程失去认领', async (phase) => {
+    Object.assign(task, {
+      task_type: 'codex_dev',
+      executor_kind: 'external-worker',
+      claimed_by: 'brain-tick-7',
+      error_message: null,
+      payload: { current_run_id: randomUUID() },
+    });
+    if (phase === '等待失败续跑') task.result = { ship_candidate: { pr_state: 'OPEN' } };
+    executor.suspectProcesses.set(task.id, { firstSeen: new Date().toISOString(), tickCount: 1 });
+
+    expect(await probeTwice()).toEqual([]);
+    expect(task.status).toBe('in_progress');
+    expect(task.claimed_by).toBe('brain-tick-7');
+    expect(executor.suspectProcesses.has(task.id)).toBe(false);
+    expect(boundary.pool.query.mock.calls.some(([sql]) => /UPDATE tasks/.test(sql))).toBe(false);
+  });
+
+  it.each(['bridge', 'brain-local'])('旧 %s 路由不能凭 codex_dev 或 payload 取得远端保护', async (executorKind) => {
+    Object.assign(task, {
+      task_type: 'codex_dev', executor_kind: executorKind, claimed_by: 'brain-tick-7',
+      payload: { executor_kind: 'external-worker', current_run_id: randomUUID() },
+    });
+    expect(await probeTwice()).toEqual([expect.objectContaining({ action: 'liveness_auto_requeue' })]);
+    expect(task.status).toBe('queued');
+  });
+});
+
 describe('本机探针接入既有有头合同', () => {
   it.each(['project', 'dev'])('%s 已认领但远端会话不可探测，不能按本机无PID回队', async (taskType) => {
     task.task_type = taskType;

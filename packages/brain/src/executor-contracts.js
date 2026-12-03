@@ -81,6 +81,8 @@ export const EXTERNALLY_EXECUTED_KINDS = Object.freeze([
 export function isExternallyExecuted(task) {
   if (!task) return false;
   if (isExternalWorkerTask(task)) return true;
+  // 受管编码的持久化执行体由实际 Worker 派发写入，原 run 归签名 Worker 回执裁决。
+  if (task.task_type === 'codex_dev' && task.executor_kind === 'external-worker') return true;
   if (isCommanderVerification(task)) return true;
   // audit是通用类型；只有网关私有authority铸造并持久化的kind才交专用controller。
   if (task.executor_kind === LINUX_POOL_EXECUTOR_KIND) return true;

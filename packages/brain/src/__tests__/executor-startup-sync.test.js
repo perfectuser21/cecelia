@@ -257,6 +257,21 @@ describe('syncOrphanTasksOnStartup requeue 行为', () => {
   );
 });
 
+it('Brain 重启保留远端受管编码的认领和 run', async () => {
+  vi.clearAllMocks();
+  mockQuery.mockReset();
+  mockQuery.mockResolvedValue({ rows: [], rowCount: 1 }).mockResolvedValueOnce({ rows: [{
+    id: '15931ded-fb89-4954-a841-699503755420', title: 'Workspace 受管开发',
+    task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7',
+    payload: { current_run_id: '77446e2a-d944-44aa-9701-c20909817b0f' },
+    started_at: new Date(Date.now() - 600_000).toISOString(), error_message: null,
+  }] });
+
+  const { syncOrphanTasksOnStartup } = await import('../executor.js');
+  expect(await syncOrphanTasksOnStartup()).toMatchObject({ external_skipped: 1, orphans_found: 0, requeued: 0 });
+  expect(mockQuery.mock.calls).toHaveLength(1);
+});
+
 it('Linux audit专管kind启动同步保持父任务及证据的原claim',async()=>{
  vi.clearAllMocks();mockQuery.mockResolvedValue({rows:[],rowCount:1}).mockResolvedValueOnce({rows:[
   {id:'linux-parent',task_type:'audit',executor_kind:'linux-pool-controller',claimed_by:'linux-pool-onboarding',payload:{},started_at:new Date(Date.now()-600000).toISOString()},
