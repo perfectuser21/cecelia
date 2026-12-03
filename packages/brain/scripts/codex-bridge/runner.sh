@@ -249,7 +249,8 @@ finish_workspace_handoff() {
         (.result.coding_pathway_stage_verification // .result.coding_pathway_verification) as $proof |
         .status == "in_progress" and .payload.current_run_id == $run and .payload.branch == $branch
         and .result.managed_ci_recovery == null and $c.repo == "perfectuser21/zenithjoy-workspace"
-        and $c.pr_state == "OPEN" and $c.merged == false and $c.actor == .claimed_by
+        and $c.pr_state == "OPEN" and $c.merged == false
+        and ($c.actor | type == "string" and length > 0) and $c.actor == .claimed_by
         and $proof.task_id == .id and $proof.pr_url == $c.pr_url and $proof.head_sha == $c.head_sha
         and ($proof.evidence | type == "array" and length > 0))
     ' <<< "$TASK_SNAPSHOT" >/dev/null || return 0
