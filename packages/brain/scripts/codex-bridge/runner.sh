@@ -210,7 +210,7 @@ confirm_coding_terminal() {
 
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
-    if [[ "$RETRY_COUNT" -eq 1 ]]; then jq -e --arg id "$TASK_ID" '.id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1; fi
+    [[ -n "$TASK_SNAPSHOT" ]] && jq -e --arg id "$TASK_ID" '.id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
     local identity repository number url head origin state
     identity=$(jq -r --arg task "$TASK_ID" --arg branch "$BRANCH" '
       .result.ship_candidate as $c |
@@ -239,7 +239,7 @@ managed_pr_context() {
 
 finish_verified_task() {
     local status
-    if status=$(confirm_coding_terminal); then
+    if status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
         echo "Poteto 原任务终态已读回：$status"
         rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
         exit 0

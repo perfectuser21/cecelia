@@ -1,6 +1,6 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.375
+**Brain 版本**: 1.445.380
 
 `POST /api/brain/internal/coding-merge/reconcile` 是 orphan 误报后的窄恢复边界。它先在无锁阶段重验完整 coding pathway、独立 Ed25519 PASS 及 GitHub 原生 PR URL、HEAD、MERGED、merge SHA，再以 failed orphan 快照 CAS 在短事务内保留原证据、写 completed/合并事实和单次 task event；replay 不重复写入。
 
