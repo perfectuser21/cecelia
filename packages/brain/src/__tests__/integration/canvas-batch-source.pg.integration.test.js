@@ -12,13 +12,13 @@ import { canvasStorageReviewCases } from '../fixtures/canvas-storage-review-case
 import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
 import { verifyCanvasDispatchNow, verifyCanvasExecutionCallbacks } from '../fixtures/canvas-task-entrypoint-cases.js';
-const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn(), storage: null, sharedAssets: null }));
+const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn(), storage: null, scopes: new Map() }));
 vi.mock('../../lib/canvas-storage-policy.js', async original => {
   const policy = await original();
   return {
     ...policy,
     readCanvasStoragePolicy: (_record, scope) => policy.readCanvasStoragePolicy(
-      (scope === policy.CANVAS_SHARED_ASSETS_SCOPE ? holder.sharedAssets : holder.storage)?.approval ?? null,
+      (scope && scope !== policy.CANVAS_STORAGE_SCOPE ? holder.scopes.get(scope) : holder.storage)?.approval ?? null,
       scope,
     ),
   };
@@ -70,7 +70,9 @@ let contract;
 const prior = {};
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
-  let body = holder.sharedAssets?.github[url] ?? holder.storage?.github[url];
+  let body;
+  for (const fixture of holder.scopes.values()) body ??= fixture.github[url];
+  body ??= holder.storage?.github[url];
   if (!body && url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
   if (!body && url.startsWith(realCompare)) {
     const entry = Object.values(comparisons).find(item => (
@@ -90,7 +92,7 @@ function setEnv(key, value) {
 async function post(path, body, status) {
   const result = await http.post('/api/brain' + path).set('X-Internal-Token', token).send(body);
   observations.push({ path, status: result.status, body: result.body });
-  expect(result.status, JSON.stringify(result.body)).toBe(status);
+  expect(result.status, `${path} ${body.base_revision ?? ''}: ${JSON.stringify(result.body)}`).toBe(status);
   return result.body;
 }
 const regPath = '/implementation-ci/repositories';
@@ -140,9 +142,11 @@ beforeAll(async () => {
     import('../../routes/execution.js'),
   ]);
   const storageRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const recoveryRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   app.use('/api/brain/implementation-ci', (req, res, next) => (
-    req.path.startsWith('/canvas-storage/') ? storageRouter : implementationRouter
+    req.path.startsWith('/canvas-storage/') ? storageRouter
+      : req.path.startsWith('/canvas-staging-wan-release-recovery/') ? recoveryRouter : implementationRouter
   )(req, res, next));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
@@ -504,7 +508,7 @@ it("共享素材准入拒绝自行声明目录范围", async () => {
 canvasStorageReviewCases({
   token, physicalRepo, registry, base, streamId, capabilityId, post, db: () => holder.pool, http: () => http,
   configure: storage => { holder.storage = storage; },
-  configureShared: sharedAssets => { holder.sharedAssets = sharedAssets; },
+  configureScoped: (scope, fixture) => fixture ? holder.scopes.set(scope, fixture) : holder.scopes.delete(scope),
 });
 canvasSourceForwardCases({
   registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,

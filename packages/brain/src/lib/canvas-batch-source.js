@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { lockCanvasStorageSource, readCanvasStorageSource, verifyCanvasStorageCandidateAssertions } from './canvas-storage-source.js';
 import {
-  CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
+  CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STAGING_WAN_RECOVERY_BASE,
+  CANVAS_STAGING_WAN_RECOVERY_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
   CANVAS_STORAGE_SCOPE_NAMES, canvasStorageProfile,
 } from './canvas-storage-policy.js';
 import { canonicalAssertionCommandText } from './gp-assertion-command.js';
@@ -40,6 +41,7 @@ const nodeOnly = keys => Array.isArray(keys) && keys.length === 1 && keys[0] ===
 export const isCanvasStorageScope = keys => Array.isArray(keys) && keys.length === 1 && keys[0] === CANVAS_STORAGE_NODE;
 export function canvasStorageScopeFor(keys, revision) {
   if (!isCanvasStorageScope(keys)) return undefined;
+  if (revision === CANVAS_STAGING_WAN_RECOVERY_BASE) return CANVAS_STAGING_WAN_RECOVERY_SCOPE;
   return revision === CANVAS_SHARED_ASSETS_BASE ? CANVAS_SHARED_ASSETS_SCOPE : CANVAS_STORAGE_SCOPE;
 }
 
