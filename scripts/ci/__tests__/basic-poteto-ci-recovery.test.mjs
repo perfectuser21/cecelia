@@ -53,3 +53,85 @@ test('原 Worker 始终无法确认时，有限重试结束并让 Actions 标记
   await assert.rejects(wakeManagedCiRecovery({ ...options, fetchFn }), /POTETO_CI_RECOVERY_DEADLINE/);
   assert.equal(calls, 12);
 });
+
+const workspace = 'perfectuser21/zenithjoy-workspace';
+const workspaceRun = {
+  ...run, workflow_id: 248866843, path: '.github/workflows/ci-l3-code.yml',
+  status: 'completed', run_attempt: 3, repository: { full_name: workspace },
+  head_repository: { full_name: workspace },
+};
+const workspaceOptions = { ...options, repo: workspace, run: workspaceRun };
+const workspacePull = {
+  ...pull, head: { ...pull.head, repo: { full_name: workspace } },
+  base: { ...pull.base, repo: { full_name: workspace } },
+};
+
+test('Workspace 可信 L3 失败按原仓、PR、HEAD、run 和 attempt 申请续跑', async () => {
+  const workspaceReceipt = { ...receipt, repo: workspace };
+  const requests = [];
+  const fetchFn = async (url, request) => {
+    requests.push([String(url), request]);
+    return requests.length === 1
+      ? Response.json([workspacePull])
+      : Response.json(workspaceReceipt, { status: 202 });
+  };
+  assert.deepEqual(await wakeManagedCiRecovery({ ...workspaceOptions, fetchFn }), workspaceReceipt);
+  assert.equal(requests.length, 2);
+  const [pullUrl, pullRequest] = requests[0];
+  const [recoveryUrl, recoveryRequest] = requests[1];
+  const github = new URL(pullUrl);
+  assert.equal(github.origin, 'https://api.github.com');
+  assert.equal(github.pathname, '/repos/perfectuser21/zenithjoy-workspace/pulls');
+  assert.equal(github.searchParams.get('head'), 'perfectuser21:cp-original');
+  assert.equal(github.searchParams.get('base'), 'main');
+  assert.equal(pullRequest.headers.authorization, 'Bearer github-test');
+  assert.equal(new URL(recoveryUrl).pathname, '/api/brain/internal/coding-merge/recover-ci');
+  assert.equal(recoveryRequest.method, 'POST');
+  assert.equal(recoveryRequest.headers['X-Internal-Token'], 'brain-test');
+  assert.deepEqual(JSON.parse(recoveryRequest.body), { repo: workspace, pr: 17, head, run: 802, attempt: 3 });
+});
+
+test('Workspace 不可信工作流或非同仓真实失败在查询前被拒绝', async () => {
+  for (const change of [
+    { workflow_id: 255407455 },
+    { path: '.github/workflows/copied-l3.yml' },
+    { status: 'in_progress' },
+    { conclusion: 'success' },
+    { event: 'workflow_dispatch' },
+    { repository: { full_name: repo } },
+    { head_repository: { full_name: 'fork/zenithjoy-workspace' } },
+    { head_branch: 'main' },
+  ]) {
+    let calls = 0;
+    const fetchFn = async () => { calls++; return Response.json([workspacePull]); };
+    await assert.rejects(wakeManagedCiRecovery({ ...workspaceOptions, run: { ...workspaceRun, ...change }, fetchFn }),
+      /POTETO_CI_RECOVERY_INPUT_INVALID/);
+    assert.equal(calls, 0);
+  }
+});
+
+test('Workspace 无唯一当前同仓 main PR 时不访问 Brain', async () => {
+  for (const pulls of [
+    [],
+    [workspacePull, { ...workspacePull, number: 18 }],
+    [{ ...workspacePull, draft: true }],
+    [{ ...workspacePull, head: { ...workspacePull.head, sha: '0'.repeat(40) } }],
+    [{ ...workspacePull, head: { ...workspacePull.head, repo: { full_name: 'fork/zenithjoy-workspace' } } }],
+    [{ ...workspacePull, base: { ...workspacePull.base, ref: 'release' } }],
+  ]) {
+    let calls = 0;
+    const fetchFn = async () => { calls++; return Response.json(pulls); };
+    assert.deepEqual(await wakeManagedCiRecovery({ ...workspaceOptions, fetchFn }), { outcome: 'no_current_candidate' });
+    assert.equal(calls, 1);
+  }
+});
+
+test('Workspace 重复申请收到 Brain 幂等终态后直接返回', async () => {
+  const code = 'MANAGED_CI_RECOVERY_ALREADY_RESERVED';
+  let calls = 0;
+  const fetchFn = async () => ++calls === 1
+    ? Response.json([workspacePull])
+    : Response.json({ code }, { status: 409 });
+  assert.deepEqual(await wakeManagedCiRecovery({ ...workspaceOptions, fetchFn }), { outcome: code });
+  assert.equal(calls, 2);
+});
