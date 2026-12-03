@@ -38,8 +38,9 @@ function fixtureApproval(productRepo, streamId, capabilityId, profile = canvasSt
   };
 }
 
-export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, registry, base: batchBase, streamId, capabilityId, configure, configureShared }) {
+export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, registry, base: batchBase, streamId, capabilityId, configure, configureScoped }) {
   let verifiedStorageFixture;
+  let verifiedSharedFixture;
   describe('画布素材热修范围', () => {
     it('只认领两个固定文件共用的范围，保留真实独立断言并拒绝越界', async () => {
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId);
@@ -157,15 +158,19 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
       }
     });
 
-    it('admits the fixed shared-assets candidate without changing old storage and batch assertions', async () => {
+    it.each([
+      ['shared-assets', CANVAS_SHARED_ASSETS_SCOPE, CANVAS_SHARED_ASSETS_BASE, 'canvas-shared-assets'],
+      ['staging WAN rejection', 'toonflow-staging-wan-release-recovery',
+        'b3e8b292f00a9bb5708a6093d3019f4c4456ee24', 'canvas-staging-wan-release-recovery'],
+    ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
-      const profile = canvasStorageProfile(CANVAS_SHARED_ASSETS_SCOPE);
+      const profile = canvasStorageProfile(scope);
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId, profile);
       const { approval, github } = fixture;
       configure(storageFixture);
-      configureShared(fixture);
+      configureScoped(scope, fixture);
       try {
-        await db().query("INSERT INTO decisions(id,topic,status) VALUES($1,'共享素材独立范围 fixture','active')", [approval.decision_id]);
+        await db().query("INSERT INTO decisions(id,topic,status) VALUES($1,$2,'active')", [approval.decision_id, name]);
         if (!verifiedStorageFixture) {
           const storageApproval = storageFixture.approval;
           await db().query("INSERT INTO decisions(id,topic,status) VALUES($1,'素材热修对照 fixture','active')", [storageApproval.decision_id]);
@@ -178,14 +183,17 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           { repo: physicalRepo, base_revision: storageFixture.approval.product.revision,
             changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] },
         ];
+        if (scope !== CANVAS_SHARED_ASSETS_SCOPE && verifiedSharedFixture) {
+          configureScoped(CANVAS_SHARED_ASSETS_SCOPE, verifiedSharedFixture);
+          priorInputs.push({ repo: physicalRepo, base_revision: CANVAS_SHARED_ASSETS_BASE,
+            changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] });
+        }
         const prior = await Promise.all(priorInputs.map(input => post('/map/radius', input, 200)));
-        const base = CANVAS_SHARED_ASSETS_BASE;
-        const scope = CANVAS_SHARED_ASSETS_SCOPE;
-        const sourcePath = '/implementation-ci/canvas-shared-assets/source';
+        const sourcePath = `/implementation-ci/${endpoint}/source`;
         const payload = { policy_digest: createHash('sha256').update(canonicalizeMapManifest(approval)).digest('hex') };
         const intake = {
-          title: '创作端共享素材准入 fixture', task_type: 'dev', change_kind: 'bugfix',
-          repo_hint: physicalRepo, map_scope_hint: [CANVAS_STORAGE_NODE], branch: 'cp-approved-shared-assets-fixture',
+          title: `固定候选准入 fixture ${name}`, task_type: 'dev', change_kind: 'bugfix',
+          repo_hint: physicalRepo, map_scope_hint: [CANVAS_STORAGE_NODE], branch: `cp-approved-${endpoint}-fixture`,
           base_sha: base, payload: { headed_manual: true },
         };
         expect((await post('/tasks', { ...intake, source_id: randomUUID() }, 409)).reason_code)
@@ -253,9 +261,16 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
         await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
           [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
-        expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
+        try {
+          expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
+        } finally {
+          await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
+            [prior[1].required_assertions[0].journey_step_link_id, storageFixture.approval.witness.revision]);
+        }
+        if (scope === CANVAS_SHARED_ASSETS_SCOPE) verifiedSharedFixture = fixture;
       } finally {
-        configureShared(null);
+        configureScoped(scope, null);
+        if (scope !== CANVAS_SHARED_ASSETS_SCOPE) configureScoped(CANVAS_SHARED_ASSETS_SCOPE, null);
         configure(null);
       }
     });
