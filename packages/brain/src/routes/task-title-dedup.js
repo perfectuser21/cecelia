@@ -1,5 +1,5 @@
 import { transaction } from '../execution-directory/store.js';
-import { assertCanvasRouteEvidence, isCanvasStorageScope, readCanvasRoute, readCanvasRoutingSlice } from '../lib/canvas-batch-source.js';
+import { assertCanvasRouteEvidence, canvasStorageScopeFor, readCanvasRoute, readCanvasRoutingSlice } from '../lib/canvas-batch-source.js';
 import { CANVAS_SOURCE, canvasSourceFailure, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 
 export const ACTIVE_DEDUP_STATUSES = ['queued', 'in_progress', 'blocked', 'paused'];
@@ -41,8 +41,8 @@ export async function readTaskTitleWinner(pool, identity, request) {
 async function validateCanvasMatch(pool, task, request, touch) {
   if (!task || !ACTIVE_DEDUP_STATUSES.includes(task.status)
     || ![request.repo, task.payload?.repo].some(isCanvasRepository)) return task;
-  const storage = isCanvasStorageScope(request.scope);
-  if (!isCanvasRepository(request.repo) || !request.headed || (!storage
+  const storageScope = canvasStorageScopeFor(request.scope, request.base);
+  if (!isCanvasRepository(request.repo) || !request.headed || (!storageScope
     && (!Array.isArray(request.scope) || request.scope.length !== 1 || request.scope[0] !== CANVAS_SOURCE.node_key))) {
     throw canvasSourceFailure('canvas_source_route_mismatch');
   }
@@ -51,7 +51,7 @@ async function validateCanvasMatch(pool, task, request, touch) {
     if (!current || !ACTIVE_DEDUP_STATUSES.includes(current.status)) {
       throw canvasSourceFailure('canvas_source_route_mismatch');
     }
-    const slice = await readCanvasRoutingSlice(db, storage, true);
+    const slice = await readCanvasRoutingSlice(db, storageScope, true);
     if (request.base !== slice.source_revision) throw canvasSourceFailure('canvas_source_revision_mismatch');
     const route = await readCanvasRoute(db, current.id);
     assertCanvasRouteEvidence(route, slice);
