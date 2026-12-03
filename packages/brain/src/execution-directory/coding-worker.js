@@ -5,6 +5,7 @@ import { authorize } from './store.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
 const { FLEET_REPOSITORIES } = workspacePolicy;
+const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const MAX_RECEIPT_BYTES = 4096;
 const REJECTED = Object.freeze({
   400: 'coding_identity_invalid',
@@ -74,6 +75,13 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
+function requireWorkspacePilotGrant(repo, taskId, grant) {
+  if (repo === WORKSPACE_REPO && (grant?.account_id !== 'team6' || grant.evidence_task_id !== taskId
+    || !(new Date(grant.expires_at).getTime() > Date.now()))) {
+    throw fail('workspace_coding_pilot_grant_denied');
+  }
+}
+
 export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_id, repo, account_id, branch,
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   if (machine_id !== resolvePrimaryWorkerId()) throw fail('execution_coding_worker_unavailable');
@@ -81,16 +89,17 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
   return authorize(pool, {
     snapshotVersion: directory.current()?.version, machineId: machine_id, surface: 'harness',
     provider: 'codex', account: account_id, profileId: MANAGED_CODING_PROFILE, repo,
-  }, ({ node }) => inspectCodingLaunch({
-    endpoint: node.endpoints.worker, token,
-    identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch },
-  }));
+  }, ({ node, grant }) => {
+    requireWorkspacePilotGrant(repo, task_id, grant);
+    return inspectCodingLaunch({ endpoint: node.endpoints.worker, token,
+      identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch } });
+  });
 }
 
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
-  const workspaceQa = repo === 'perfectuser21/zenithjoy-workspace';
+  const workspaceQa = repo === WORKSPACE_REPO;
   const profileId = workspaceQa ? WORKSPACE_CODING_QA_PROFILE : MANAGED_CODING_PROFILE;
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
@@ -128,13 +137,15 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
   const repo = codingRepository(payload.base_repo ?? payload.repo);
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
+    && (repo !== WORKSPACE_REPO || entry.account === 'team6')
     && (accountId === undefined || entry.account === accountId)
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
 
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
-  }, async ({ node }) => {
+  }, async ({ node, grant }) => {
+    requireWorkspacePilotGrant(repo, task.id, grant);
     await beforeStart();
     const options = {
       endpoint: node.endpoints.worker,

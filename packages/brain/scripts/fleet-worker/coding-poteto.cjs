@@ -10,6 +10,7 @@ const { pathToFileURL } = require('node:url');
 const { validCodingStart } = require('./coding-http.cjs');
 const { requireProtectedParents } = require('./coding-runner.cjs');
 const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
+const WORKSPACE = 'perfectuser21/zenithjoy-workspace';
 const RUNNER = 'packages/brain/scripts/codex-bridge/runner.sh';
 const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const SOURCES = [RUNNER, AUTH, '.skills-source.json', 'scripts/ensure-skills-source.sh', 'scripts/skills-source.py'];
@@ -44,6 +45,14 @@ const toml = value => typeof value === 'object' && value !== null && !Array.isAr
   ? `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`
   : JSON.stringify(value);
 
+function requireWorkspacePilot(cfg, job) {
+  const pilot = cfg.workspace_pilot;
+  if (job.account_id !== 'team6' || pilot?.task_id !== job.task_id || pilot?.branch !== job.branch
+    || typeof pilot.expires_at !== 'string' || !(Date.parse(pilot.expires_at) > Date.now())) {
+    throw Error('poteto_workspace_pilot_denied');
+  }
+}
+
 async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0 } = {}) {
   if (path.basename(requestFile ?? '') !== 'request.json' || !path.isAbsolute(requestFile)) throw Error('poteto_request_invalid');
   const job = protectedJson(requestFile, process.getuid(), true);
@@ -52,6 +61,8 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   if (path.basename(root) !== job.run_id || path.basename(path.dirname(root)) !== job.task_id) throw Error('poteto_request_binding_invalid');
   if (profileUid === 0) requireProtectedParents(profileFile);
   const cfg = protectedJson(profileFile, profileUid);
+  const workspace = job.repo === WORKSPACE;
+  if (workspace) requireWorkspacePilot(cfg, job);
   const repo = directory(cfg.repositories?.[job.repo]);
   const account = cfg.accounts?.[job.account_id];
   const accountHome = directory(account?.home);
@@ -85,6 +96,8 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id
     || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
+  const pilotHandoff = workspace && !task.result?.managed_ci_recovery
+    ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {};
 
   const adapterRoot = path.join(worktrees, '.poteto-adapters');
   fs.mkdirSync(adapterRoot, { mode: 0o700, recursive: true });
@@ -138,6 +151,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         WORKTREE_BASE: worktrees,
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
+        ...pilotHandoff,
         ...githubEnvironment,
       },
     });

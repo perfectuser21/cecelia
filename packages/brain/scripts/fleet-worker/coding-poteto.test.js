@@ -14,12 +14,13 @@ const source = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const shellRunner = 'packages/brain/scripts/codex-bridge/runner.sh';
 const authModule = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 
-async function fixture(run) {
+async function fixture(run, { workspace = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
   const job = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(),
-    account_id:'team1', branch:'cp-poteto-launcher', repo:'perfectuser21/cecelia', machine_id:'us-mac-m4' };
+    account_id:workspace ? 'team6' : 'team1', branch:'cp-poteto-launcher',
+    repo:workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia', machine_id:'us-mac-m4' };
   const runDir = join(root,'state',job.task_id,job.run_id), requestFile = join(runDir,'request.json');
   const modelOutput=join(repo,'model.json');
   const done = () => existsSync(modelOutput);
@@ -49,7 +50,7 @@ async function fixture(run) {
     git(release,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','fixture']);
     const commit=git(release,['rev-parse','HEAD']);
     git(repo,['init','-q']);
-    git(repo,['remote','add','origin','https://github.com/perfectuser21/cecelia.git']);
+    git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
     const cli=join(config,'codex-fixture');
     writeFileSync(cli,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(modelOutput)},JSON.stringify({args:process.argv.slice(2),credentialsForwarded:!!process.env.OPENAI_API_KEY,githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential',gitHelper:process.env.GIT_CONFIG_VALUE_1}));if(process.env.GH_TOKEN)console.log(process.env.GH_TOKEN);\n`,{mode:0o500});
     writeFileSync(join(account,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'synthetic-fixture-key'}),{mode:0o600});
@@ -60,6 +61,11 @@ async function fixture(run) {
       home,codex:cli,model:'fixture-model',worktree_root:worktrees,brain_url:`http://127.0.0.1:${brain.address().port}`,
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
     await run({requestFile,options:{profileFile,profileUid:process.getuid()},modelOutput,worktrees,job,
+      setPilot(value) {
+        const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
+        profile.workspace_pilot = value;
+        writeFileSync(profileFile, JSON.stringify(profile));
+      },
       setRunId(value){currentRunId=value;}});
   } finally {
     brain.closeAllConnections();
@@ -69,6 +75,19 @@ async function fixture(run) {
 }
 
 describe('正式 Poteto Launcher',()=>{
+  it('Workspace 单仓登记不能授权未绑定的任务，精确且未过期的试点才可启动', async () => {
+    await fixture(async ({requestFile, options, modelOutput, job, setPilot}) => {
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_pilot_denied');
+      const expires_at = new Date(Date.now() + 60_000).toISOString();
+      setPilot({ task_id: job.task_id, branch: 'cp-other-pilot', expires_at });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_pilot_denied');
+      setPilot({ task_id: job.task_id, branch: job.branch, expires_at: new Date(0).toISOString() });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_pilot_denied');
+      expect(existsSync(modelOutput)).toBe(false);
+      setPilot({ task_id: job.task_id, branch: job.branch, expires_at });
+      expect(await launchPoteto(requestFile, options)).toBe(0);
+    }, { workspace: true });
+  });
   it('执行锁定 Git 提交中的 Runner，按原单结单并给模型隔离权限',async()=>{
     await fixture(async ({requestFile,options,modelOutput,worktrees,job})=>{
       expect(await launchPoteto(requestFile,options)).toBe(0);
