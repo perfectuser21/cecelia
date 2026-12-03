@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { casePin, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, WORKSPACE_QA_REPO } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -71,6 +71,7 @@ async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArg
 function validateManifest(manifest) {
   const v1 = manifest?.schema_version === 'poteto-qa-cases/v1';
   const v3 = manifest?.schema_version === 'poteto-qa-cases/v3';
+  const workspace = manifest?.repo === WORKSPACE_QA_REPO;
   const validCase = item => item && !Object.hasOwn(item, 'runtime')
     && (v1 ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
     && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
@@ -88,10 +89,11 @@ function validateManifest(manifest) {
   const registrationKeys = v3 && Array.isArray(registrations)
     ? registrations.map(item => [item.repo, item.task_id, item.criterion, item.candidate_revision].join('\0')) : [];
   if (!['poteto-qa-cases/v1', 'poteto-qa-cases/v2', 'poteto-qa-cases/v3'].includes(manifest?.schema_version)
-    || manifest.repo !== 'perfectuser21/cecelia'
+    || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO].includes(manifest.repo)
+    || (workspace && (!v3 || manifest.cases?.length !== 0 || registrations?.length !== 0))
     || typeof manifest.repository !== 'string' || !manifest.repository.startsWith('/')
     || !/^sha256:[a-f0-9]{64}$/.test(manifest.image ?? '')
-    || !Array.isArray(manifest.cases) || manifest.cases.length === 0 || !manifest.cases.every(validCase)
+    || !Array.isArray(manifest.cases) || (!workspace && manifest.cases.length === 0) || !manifest.cases.every(validCase)
     || new Set(manifest.cases.map(item => item.criterion)).size !== manifest.cases.length
     || (!v1 && new Set(manifest.cases.map(item => item.id)).size !== manifest.cases.length)
     || (v3 && (!Array.isArray(registrations) || !registrations.every(validRegistration)
@@ -114,15 +116,29 @@ function protectedManifest(file) {
   try { return JSON.parse(bytes); } catch { fail('manifest_invalid'); }
 }
 
+export function selectPotetoQaManifest(repo, { legacyFile, workspaceFile }, readManifest = protectedManifest) {
+  if (![CECELIA_QA_REPO, WORKSPACE_QA_REPO].includes(repo)) fail('request_invalid');
+  const file = repo === WORKSPACE_QA_REPO ? workspaceFile : legacyFile;
+  if (typeof file !== 'string' || !path.isAbsolute(file)) fail('manifest_invalid');
+  const manifest = readManifest(file);
+  if (manifest?.repo !== repo) fail('manifest_invalid');
+  return manifest;
+}
+
 async function main() {
   const input = fs.readFileSync(0, { encoding: 'utf8', flag: 'r' });
   if (Buffer.byteLength(input) > 1024 * 1024) fail('request_invalid');
-  const manifest = protectedManifest(process.env.CECELIA_POTETO_QA_CASES ?? '/usr/local/etc/cecelia/poteto-qa-cases.json');
+  const request = JSON.parse(input);
+  const manifest = selectPotetoQaManifest(request?.repo, {
+    legacyFile: process.env.CECELIA_POTETO_QA_CASES ?? '/usr/local/etc/cecelia/poteto-qa-cases.json',
+    workspaceFile: process.env.CECELIA_POTETO_QA_WORKSPACE_CASES
+      ?? '/usr/local/etc/cecelia/poteto-qa-workspace-cases.json',
+  });
   manifest.cases?.forEach(item => requireRootProtected(item.fixture));
   const registrationRoot = process.env.CECELIA_POTETO_QA_REGISTRATIONS;
   const loadRegistration = registrationRoot
     ? createPotetoQaCaseRegistry({ root: registrationRoot }).read : undefined;
-  const report = await createPotetoQaProbe({ manifest, loadRegistration })(JSON.parse(input));
+  const report = await createPotetoQaProbe({ manifest, loadRegistration })(request);
   process.stdout.write(JSON.stringify({ ...report,
     observations: report.observations.map(item => ({ ...item, bytes: item.bytes.toString('base64') })) }));
 }
@@ -157,7 +173,15 @@ function validateRequest(input, manifest, loadRegistration) {
         if (error?.message === 'poteto_qa_case_fixture_changed') fail('fixture_changed');
         if (error?.message !== 'poteto_qa_case_unknown') fail('registration_unavailable');
       }
-      if (entry) return { ...entry.case, criterion, registration: entry.registration };
+      if (entry) {
+        const { registration, case: testCase } = entry;
+        if (input.repo === WORKSPACE_QA_REPO && (registration?.repo !== input.repo
+          || registration.task_id !== input.task_id || registration.criterion !== criterion
+          || registration.candidate_revision !== input.candidate_revision || !testCase
+          || registration.case_id !== testCase.id || registration.case_pin?.kind !== 'sha256'
+          || registration.case_pin.value !== casePin(testCase))) fail('registration_mismatch');
+        return { ...testCase, criterion, registration };
+      }
     }
     if (manifest.schema_version !== 'poteto-qa-cases/v3') {
       const selected = legacyCases.get(criterion);

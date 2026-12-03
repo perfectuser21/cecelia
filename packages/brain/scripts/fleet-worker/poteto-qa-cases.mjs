@@ -11,6 +11,8 @@ const WORKER_GID = 450;
 const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,task_id';
 const REGISTER_RUNTIME_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,runtime,task_id';
 export const POSTGRES_PROFILE = 'postgres-1g';
+export const CECELIA_QA_REPO = 'perfectuser21/cecelia';
+export const WORKSPACE_QA_REPO = 'perfectuser21/zenithjoy-workspace';
 const READ_FIELDS = 'candidate_revision,criterion,repo,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = reason => { throw new Error(`poteto_qa_case_${reason}`); };
@@ -18,7 +20,7 @@ const exactFields = (value, fields) => value && typeof value === 'object' && !Ar
   && Object.keys(value).sort().join(',') === fields;
 
 function validateKey(value) {
-  if (!exactFields(value, READ_FIELDS) || value.repo !== 'perfectuser21/cecelia'
+  if (!exactFields(value, READ_FIELDS) || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO].includes(value.repo)
     || !UUID.test(value.task_id ?? '') || !SHA.test(value.candidate_revision ?? '')
     || typeof value.criterion !== 'string' || value.criterion.length === 0
     || value.criterion.trim() !== value.criterion) fail('request_invalid');

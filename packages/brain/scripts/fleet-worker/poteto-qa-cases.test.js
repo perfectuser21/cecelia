@@ -35,6 +35,20 @@ afterEach(() => {
 });
 
 describe('Poteto 独立用例登记', () => {
+  it('允许 Workspace 独立登记，同任务同提交也不能读到 Cecelia 记录', () => {
+    const { registry, request } = setup();
+    const workspace = { ...request, repo: 'perfectuser21/zenithjoy-workspace' };
+    const { task_id, criterion, candidate_revision } = request;
+    const key = { repo: workspace.repo, task_id, criterion, candidate_revision };
+    registry.register(request);
+    expect(() => registry.read(key)).toThrow('poteto_qa_case_unknown');
+    const entry = registry.register(workspace);
+    expect(registry.read(key)).toEqual(entry);
+    expect(entry.registration.repo).toBe(workspace.repo);
+    expect(() => registry.read({ ...key, repo: 'perfectuser21/zenithjoy-toonflow' }))
+      .toThrow('poteto_qa_case_request_invalid');
+  });
+
   it('拒绝非 root 写入且不创建登记目录', () => {
     const { registry, request } = setup(() => process.getuid() + 1);
     expect(() => registry.register(request)).toThrow('poteto_qa_case_unauthorized');
@@ -221,7 +235,8 @@ describe('Poteto 独立用例登记', () => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', `
         import fs from 'node:fs'; import { createPotetoQaCaseRegistry } from ${JSON.stringify(module)};
         while (!fs.existsSync(process.env.START)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2);
-        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),readerGid:process.getgid(),protectParents:false}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
+        // 给共享 CI 的磁盘同步留出两秒，验证登记冲突的语义。
+        try { createPotetoQaCaseRegistry({root:process.env.ROOT,ownerUid:process.getuid(),readerGid:process.getgid(),protectParents:false,writeRetries:400}).register(JSON.parse(process.env.REQUEST)); console.log('written'); }
         catch (error) { console.log(error.message); }
       `], { env: { ...process.env, START: start, ROOT: registry.root,
         REQUEST: JSON.stringify({ ...request, fixture, case_id: `case-${content}` }) } });
@@ -233,5 +248,7 @@ describe('Poteto 独立用例登记', () => {
     const second = run('second');
     fs.writeFileSync(start, 'go');
     expect((await Promise.all([first, second])).sort()).toEqual(['poteto_qa_case_conflict', 'written']);
+    expect(registry.read({ repo: request.repo, task_id: taskId, criterion, candidate_revision: candidateRevision })
+      .case.id).toMatch(/^case-(first|second)$/);
   });
 });
