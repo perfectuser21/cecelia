@@ -487,6 +487,13 @@ it('持久化证据残缺后拒绝新建、影响合同和登记重放', async (
     expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
   });
 });
+it("共享素材准入拒绝自行声明目录范围", async () => {
+  const result = await http.post("/api/brain/implementation-ci/canvas-shared-assets/source")
+    .set("X-Internal-Token", token)
+    .send({ policy_digest: "0".repeat(64), path_prefixes: ["apps/"] });
+  expect(result.status).toBe(409);
+});
+
 canvasStorageReviewCases({
   token, physicalRepo, registry, base, streamId, capabilityId, post, db: () => holder.pool, http: () => http,
   configure: storage => { holder.storage = storage; },
