@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CANVAS_INITIAL_VERSION, CANVAS_SOURCE, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
-import { GIT_SHA, STORAGE_CASES, STORAGE_REGRESSION_PATH } from '../lib/canvas-storage-policy.js';
+import { CANVAS_INITIAL_VERSION, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
 
 const SKILL_PROFILES = Object.freeze({'perfectuser21/cecelia':'cecelia','perfectuser21/zenithjoy-workspace':'zenithjoy'});
@@ -115,23 +114,6 @@ export async function readCanvasBatchGitFile(path, options={}, version=CANVAS_IN
   }, options, false, { ...pin, tree: identity.tree, predecessor: policy.predecessor });
   if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_source_digest_mismatch', 422);
   return bytes;
-}
-
-export async function verifyCanvasStorageCandidateFiles(head, policy, options) {
-  if (!GIT_SHA.test(head ?? '')) throw canvasSourceFailure('canvas_storage_candidate_invalid');
-  const pins = [
-    [STORAGE_REGRESSION_PATH, policy.native_regression],
-    ...Object.values(STORAGE_CASES).map(({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]]),
-  ];
-  for (const [path, pin] of pins) {
-    try {
-      const bytes = await readGitFile({ repo: CANVAS_SOURCE.source_repo, revision: head, path }, options, false, pin);
-      if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
-    } catch (error) {
-      if (error.code !== 'definition_source_invalid') throw error;
-      throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
-    }
-  }
 }
 
 export async function readFixedGitFile(source, options={}) {

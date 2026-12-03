@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { transaction } from '../execution-directory/store.js';
-import { createFixedGitReadSession, readCanvasBatchGitFile, verifyCanvasStorageCandidateFiles } from '../workflow-authoring/fixed-git-source.js';
+import { createFixedGitReadSession, readCanvasBatchGitFile } from '../workflow-authoring/fixed-git-source.js';
 import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy.js';
 import { canonicalAssertionCommandText } from './gp-assertion-command.js';
 import { assertionDigest } from './journey-assertion-receipt.js';
@@ -9,7 +9,7 @@ import { digestMapManifest } from './map-manifest-schema.js';
 import { activateMapManifest, submitMapManifest } from './map-manifest-store.js';
 import { projectMapManifest } from './map-projection-store.js';
 import {
-  CANVAS_STORAGE_ADAPTER, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_CASES, STORAGE_PATHS, WITNESS_REPO,
+  CANVAS_STORAGE_ADAPTER, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_CASES, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO,
   exactFields, readCanvasStoragePolicy, storageRegistryConfig,
 } from './canvas-storage-policy.js';
 
@@ -145,7 +145,21 @@ export async function verifyCanvasStoragePins(policy, gitOptions) {
 export async function verifyCanvasStorageCandidateAssertions(head, gitOptions) {
   const policy = readCanvasStoragePolicy();
   const options = { ...gitOptions, gitSession: createFixedGitReadSession({ reuseBlobs: true }), deadline: Date.now() + 60000 };
-  await verifyCanvasStorageCandidateFiles(head, policy, options);
+  const blobs = {
+    [STORAGE_REGRESSION_PATH]: policy.native_regression,
+    ...Object.fromEntries(Object.values(STORAGE_CASES).map(
+      ({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]],
+    )),
+  };
+  const version = { policy: { blobs }, identity: { repo: CANVAS_SOURCE.source_repo, revision: head } };
+  for (const path of Object.keys(blobs)) {
+    try {
+      await readCanvasBatchGitFile(path, options, version);
+    } catch (error) {
+      if (!['definition_source_invalid', 'canvas_source_digest_mismatch'].includes(error.code)) throw error;
+      throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
+    }
+  }
 }
 
 export async function registerCanvasStorageSource(pool, input, gitOptions) {
