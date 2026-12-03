@@ -5,13 +5,15 @@ const CONTEXT = 'poteto/candidate';
 const INDEPENDENT_CONTEXT = 'poteto/independent-e2e-v1';
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const RETRY = /^[1-9][0-9]{0,19}$/;
 
 export async function checkPotetoMergeCandidate({
   repo, number, githubToken, brainToken, fetchFn = globalThis.fetch, independent = false, launchQa = false,
-  wait = delay, now = Date.now, deadlineMs = 10 * 60 * 1000,
+  wait = delay, now = Date.now, deadlineMs = 10 * 60 * 1000, retry,
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? '')
-    || !/^[1-9][0-9]{0,8}$/.test(String(number ?? '')) || !githubToken || !brainToken) {
+    || !/^[1-9][0-9]{0,8}$/.test(String(number ?? '')) || !githubToken || !brainToken
+    || (retry !== undefined && (!independent || !launchQa || typeof retry !== 'string' || !RETRY.test(retry)))) {
     throw Error('POTETO_MERGE_CONFIG_INVALID');
   }
   const prNumber = Number(number);
@@ -55,11 +57,12 @@ export async function checkPotetoMergeCandidate({
   const requestBrain = (path = '', method = 'GET') => {
     const endpoint = new URL(brain);
     endpoint.pathname += path;
+    if (retry && (path === '/start' || path === '/inspect')) endpoint.searchParams.set('retry', retry);
     return fetchFn(endpoint.href, {
       method, redirect: 'error', signal: AbortSignal.timeout(18000), headers: { 'X-Internal-Token': brainToken },
     });
   };
-  let verdict;
+  let verdict, qaFailure;
   try {
     let response = await requestBrain();
     let expectedQaRun;
@@ -91,7 +94,12 @@ export async function checkPotetoMergeCandidate({
           throw Error('POTETO_MERGE_QA_UNAVAILABLE');
         }
         if (observed.status === 'exited') {
-          if (observed.exit_code !== 0) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+          if (observed.exit_code !== 0) {
+            if (observed.exit_code === 78) qaFailure = '独立验收缺少当前提交的用例';
+            else qaFailure = Number.isInteger(observed.exit_code)
+              ? `独立验收执行失败（退出码 ${observed.exit_code}）` : '独立验收退出，未返回退出码';
+            throw Error('POTETO_MERGE_QA_FAILED');
+          }
           response = await requestBrain();
           exited = true;
           break;
@@ -124,8 +132,8 @@ export async function checkPotetoMergeCandidate({
   if (verdict !== 'pass') {
     await status(verdict === 'blocked' || verdict === 'superseded' ? 'failure' : 'error',
       verdict === 'superseded' ? 'PR 提交已变化'
-        : verdict === 'deadline' ? '独立验收等待超出总预算' : '原单或验收凭证未通过');
-    throw Error('POTETO_MERGE_CANDIDATE_UNVERIFIED');
+        : verdict === 'deadline' ? '独立验收等待超出总预算' : qaFailure ?? '原单或验收凭证未通过');
+    throw Error(qaFailure ? 'POTETO_MERGE_QA_FAILED' : 'POTETO_MERGE_CANDIDATE_UNVERIFIED');
   }
   await status('success', '已核对原单、Poteto 方法、验收证据与当前提交');
   return { repo, pr: prNumber, head, ...(independent ? { base } : {}), context };
@@ -133,13 +141,15 @@ export async function checkPotetoMergeCandidate({
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
+    const independent = process.env.POTETO_INDEPENDENT_SHADOW === '1';
     const checked = await checkPotetoMergeCandidate({
       repo: process.env.GITHUB_REPOSITORY,
       number: process.env.POTETO_PR_NUMBER,
       githubToken: process.env.GH_TOKEN,
       brainToken: process.env.CECELIA_INTERNAL_TOKEN,
-      independent: process.env.POTETO_INDEPENDENT_SHADOW === '1',
-      launchQa: process.env.POTETO_INDEPENDENT_SHADOW === '1',
+      independent,
+      launchQa: independent,
+      retry: independent && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? process.env.GITHUB_RUN_ID ?? '' : undefined,
     });
     console.log(JSON.stringify(checked));
   } catch (error) {
