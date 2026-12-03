@@ -1,5 +1,6 @@
 /** 英文源页复用既有任务进度与人控命令，不创建中文镜像或另一个执行入口。 */
 import {syncTaskProgress} from '../projection/task-progress.js';
+import {activityProgressOf} from './notion-activity-progress.js';
 import {enStatusFor} from './qiumi-status-map.js';
 
 export const resultTextOf = (result) => {
@@ -19,7 +20,7 @@ export async function pushEnglishTask(token, task, request) {
     ? task.notion_props?.qiumi_control_feedback : null;
   const foundationReason = task.result?.foundation_reconciliation ? task.error_message ?? task.blocked_detail?.reason : null;
   const verifiedRun = task.result?.bilibili_verification?.run_id;
-  const summary = [resultTextOf(task.result), verifiedRun && `运行编号 ${verifiedRun}`, task.result?.standalone_receipt?.reason ?? foundationReason, feedback].filter(Boolean).join('\n');
+  const summary = [activityProgressOf(task), resultTextOf(task.result), verifiedRun && `运行编号 ${verifiedRun}`, task.result?.standalone_receipt?.reason ?? foundationReason, feedback].filter(Boolean).join('\n');
   const evidence = Array.isArray(receipt.evidence) ? receipt.evidence.map(item => typeof item === 'string' ? item : item?.ref).filter(ref => typeof ref === 'string') : [];
   await syncTaskProgress(token, task.en_page_id, {
     title: task.title, description: task.title, status,
