@@ -130,3 +130,92 @@ describe('独立确认受管代码检查失败', () => {
       .rejects.toMatchObject({ code: 'MANAGED_CI_FAILURE_GITHUB_UNAVAILABLE' });
   });
 });
+
+function workspaceFixture(jobName, stepName) {
+  const f = fixture();
+  const workspaceRepo = 'perfectuser21/zenithjoy-workspace';
+  const workspaceUrl = runUrl.replace(repo, workspaceRepo);
+  const workspaceInput = { ...input, repo: workspaceRepo };
+  for (const record of [f.observation, f.exactAttempt]) {
+    record.repository.full_name = workspaceRepo;
+    record.head_repository.full_name = workspaceRepo;
+    record.workflow_id = 248866843;
+    record.path = '.github/workflows/ci-l3-code.yml';
+    record.html_url = workspaceUrl;
+  }
+  f.pull.base.repo.full_name = workspaceRepo;
+  f.pull.base.sha = 'b'.repeat(40);
+  f.pull.head.repo.full_name = workspaceRepo;
+  f.pull.html_url = f.pull.html_url.replace(repo, workspaceRepo);
+  f.jobs.jobs[0].name = jobName;
+  f.jobs.jobs[0].steps[0].name = stepName;
+  for (const entry of f.jobs.jobs) entry.html_url = entry.html_url.replace(repo, workspaceRepo);
+  const workflowPath = f.observation.path;
+  const workflowBlob = { path: workflowPath, type: 'file', sha: 'a'.repeat(40) };
+  const baseRef = f.pull.base.sha;
+  const baseWorkflow = structuredClone(workflowBlob);
+  return {
+    ...f,
+    input: workspaceInput,
+    url: workspaceUrl,
+    workflowBlob,
+    readGithub: path => {
+      const workflowRequest = `repos/${workspaceRepo}/contents/${workflowPath}?ref=`;
+      if (path === workflowRequest + baseRef) return structuredClone(baseWorkflow);
+      if (path === workflowRequest + head) return structuredClone(workflowBlob);
+      return f.readGithub(path.replace(workspaceRepo, repo));
+    },
+  };
+}
+
+describe('Workspace 现役 L3 代码检查', () => {
+  it.each([
+    ['Dashboard Lint, Typecheck and Build', 'Lint Dashboard'],
+    ['Dashboard Lint, Typecheck and Build', 'Typecheck Dashboard'],
+    ['API Lint and Typecheck', 'Typecheck API'],
+  ])('接收匹配当前候选的 %s / %s', async (jobName, stepName) => {
+    const f = workspaceFixture(jobName, stepName);
+    await expect(readManagedCiFailure(f.input, { readGithub: f.readGithub })).resolves.toEqual({
+      ...f.input, branch, run_url: f.url,
+      failed_jobs: [{ id: sourceJob, name: jobName, url: `${f.url}/job/${sourceJob}` }],
+    });
+  });
+
+  it.each([
+    ['Security Audit', '根目录依赖漏洞门禁（含 dev）'],
+    ['L3 Code Gate Passed', 'L3 Code Gate'],
+    ['API Lint and Typecheck', 'Install dependencies'],
+    ['API Lint and Typecheck', 'Typecheck Dashboard'],
+    ['Check (brain-unit 4)', 'Run actual checks'],
+  ])('拒绝 Workspace 非代码失败或不匹配的 %s / %s', async (jobName, stepName) => {
+    const f = workspaceFixture(jobName, stepName);
+    await expect(readManagedCiFailure(f.input, { readGithub: f.readGithub })).rejects
+      .toMatchObject({ code: 'MANAGED_CI_FAILURE_UNVERIFIED' });
+  });
+
+  it.each([
+    ['工作流 ID', f => { f.observation.workflow_id = 255407455; }],
+    ['工作流路径', f => { f.exactAttempt.path = '.github/workflows/ci.yml'; }],
+    ['候选 SHA', f => { f.pull.head.sha = 'f'.repeat(40); }],
+    ['目标仓库', f => { f.pull.base.repo.full_name = repo; }],
+    ['基线 SHA', f => { delete f.pull.base.sha; }],
+    ['候选修改了受信工作流', f => { f.workflowBlob.sha = 'c'.repeat(40); }],
+    ['候选工作流返回了其他文件', f => { f.workflowBlob.path = '.github/workflows/unrelated.yml'; }],
+  ])('Workspace 仍校验%s', async (_dimension, change) => {
+    const f = workspaceFixture('API Lint and Typecheck', 'Typecheck API');
+    change(f);
+    await expect(readManagedCiFailure(f.input, { readGithub: f.readGithub })).rejects
+      .toMatchObject({ code: 'MANAGED_CI_FAILURE_UNVERIFIED' });
+  });
+
+  it('读回失败步骤时基线改变，拒绝旧观察', async () => {
+    const f = workspaceFixture('API Lint and Typecheck', 'Typecheck API');
+    const readGithub = async path => {
+      const result = await f.readGithub(path);
+      if (path.endsWith('/jobs?per_page=100')) f.pull.base.sha = 'd'.repeat(40);
+      return result;
+    };
+    await expect(readManagedCiFailure(f.input, { readGithub })).rejects
+      .toMatchObject({ code: 'MANAGED_CI_FAILURE_UNVERIFIED' });
+  });
+});
