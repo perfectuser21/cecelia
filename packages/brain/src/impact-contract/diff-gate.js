@@ -14,6 +14,7 @@
  * sprint: 08110022-relay-d96c9fa0 ws4
  */
 
+import { CANVAS_STORAGE_NODE } from '../lib/canvas-storage-policy.js';
 import { queryImpactRadius } from './map-client.js';
 import { getActiveImpactContract, persistImpactContract } from './contract-store.js';
 import { normalizeFreshnessEvidence } from './contract-schema.js';
@@ -195,6 +196,7 @@ export async function evaluateDiffGate({
   }
   const mapperFn = mapClient || queryImpactRadius;
 
+  const scope = (contract?.contract_body?.affected_capabilities ?? []).map(item => item.capability_id);
   let mapperResult;
   try {
     mapperResult = await mapperFn({
@@ -202,6 +204,7 @@ export async function evaluateDiffGate({
       baseRevision: contract?.base_revision,
       headRevision,
       changedFiles,
+      ...(scope.includes(CANVAS_STORAGE_NODE) ? { capabilityIds: scope } : {}),
       manifestDigest: contract?.manifest_digest,
       projectionDigest: contract?.projection_digest,
     });

@@ -1,0 +1,151 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, WITNESS_REPO,
+} from '../../lib/canvas-storage-policy.js';
+import { canonicalizeMapManifest } from '../../lib/map-manifest-schema.js';
+
+function fixtureApproval(productRepo, streamId, capabilityId) {
+  const github = {};
+  function pinset(repo, revision, tree, paths) {
+    const api = `https://api.github.com/repos/${repo}/git/`;
+    github[api + 'commits/' + revision] = { sha: revision, tree: { sha: tree } };
+    const entries = [];
+    const blobs = Object.fromEntries(paths.map(path => {
+      const bytes = Buffer.from(`isolated fixed-Git fixture for ${path}`);
+      const blob = createHash('sha1').update(Buffer.from(`blob ${bytes.length}\0`)).update(bytes).digest('hex');
+      entries.push({ path, type: 'blob', mode: '100644', sha: blob, size: bytes.length });
+      github[api + 'blobs/' + blob] = { sha: blob, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') };
+      return [path, { blob_sha: blob, sha256: createHash('sha256').update(bytes).digest('hex') }];
+    }));
+    github[api + 'trees/' + tree + '?recursive=1'] = { sha: tree, truncated: false, tree: entries };
+    return { revision, tree, blobs };
+  }
+  return {
+    github,
+    approval: {
+      status: 'approved', decision_id: randomUUID(), value_stream_id: streamId, capability_id: capabilityId,
+      product: pinset(productRepo, '99266784d44accf2c8c6b6f95e555eb49570781f', 'cbfe484d07fb7ebdf0abc9dcb5537c4e82f967c2',
+        Object.values(STORAGE_CASES).map(item => item.path)),
+      witness: pinset(WITNESS_REPO, 'a'.repeat(40), 'b'.repeat(40),
+        Object.values(STORAGE_CASES).map(item => item.witnessPath)),
+    },
+  };
+}
+
+export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, registry, base: batchBase, streamId, capabilityId, configure }) {
+  describe('画布素材热修范围', () => {
+    it('只认领两个固定文件共用的范围，保留真实独立断言并拒绝越界', async () => {
+      const fixture = fixtureApproval(physicalRepo, streamId, capabilityId);
+      const { approval, github } = fixture;
+      configure(fixture);
+      try {
+        await db().query("INSERT INTO decisions(id,topic,status) VALUES($1,'画布素材热修 fixture','active')", [approval.decision_id]);
+        const ownerRows = async () => (await db().query(
+          'SELECT id, capability_code, parent_journey_id FROM capabilities WHERE parent_journey_id=$1 ORDER BY id', [streamId],
+        )).rows;
+        const ownerBefore = await ownerRows();
+        const batchRadius = { repo: physicalRepo, base_revision: batchBase, changed_files: [], capability_ids: ['batch_mashup'] };
+        const batchBefore = await post('/map/radius', batchRadius, 200);
+        const sourcePath = '/implementation-ci/canvas-storage/source';
+        const payload = { policy_digest: createHash('sha256').update(canonicalizeMapManifest(approval)).digest('hex') };
+        await http().post('/api/brain' + sourcePath).set('X-Tenant-Id', 'tenant-no').set('X-Internal-Token', token)
+          .send(payload).expect(400);
+        expect((await post(sourcePath, { ...payload, path_prefixes: ['apps/'] }, 409)).error.code)
+          .toBe('canvas_storage_policy_mismatch');
+        const draft = JSON.parse(readFileSync(new URL('./canvas-storage-approval-draft.json', import.meta.url), 'utf8'));
+        for (const rejected of [draft, { ...draft, status: 'approved' }, { ...approval, status: 'draft' },
+          { ...approval, capability_id: randomUUID() }, { ...approval, value_stream_id: randomUUID() }]) {
+          configure({ ...fixture, approval: rejected });
+          expect((await post(sourcePath, payload, 409)).error.code).toBe('canvas_storage_policy_unavailable');
+        }
+        configure(fixture);
+        const tamperedPath = Object.keys(github).find(path => path.includes(WITNESS_REPO) && path.includes('/blobs/'));
+        const realBlob = github[tamperedPath];
+        github[tamperedPath] = { ...realBlob, content: Buffer.from('wrong fixture').toString('base64') };
+        expect((await post(sourcePath, payload, 422)).error.code).toBe('definition_source_invalid');
+        github[tamperedPath] = realBlob;
+        const registered = await post(sourcePath, payload, 201);
+        expect((await post(sourcePath, payload, 200)).source).toEqual(registered.source);
+        expect(await ownerRows()).toEqual(ownerBefore);
+        expect(await post('/map/radius', batchRadius, 200)).toMatchObject({
+          manifest_digest: batchBefore.manifest_digest, projection_digest: batchBefore.projection_digest,
+          required_assertions: batchBefore.required_assertions,
+        });
+        const legacy = await post('/map/radius', {
+          repo: 'legacy-canvas-check', base_revision: batchBase, changed_files: [], capability_ids: ['video_editing'],
+        }, 200);
+        expect(legacy.required_assertions).toEqual([]);
+        const { required_assertions: requiredAssertions } = registered.source;
+        expect(requiredAssertions.map(item => item.command)).toEqual(
+          Object.values(STORAGE_CASES).map(item => `python3 -m pytest ${item.assertionPath}`),
+        );
+        const base = approval.product.revision;
+        const head = 'd'.repeat(40);
+        const repoApi = `https://api.github.com/repos/${physicalRepo}`;
+        const comparePath = repoApi + `/compare/${base}...${head}?per_page=100`;
+        const candidateTree = 'e'.repeat(40);
+        github[repoApi + '/git/commits/' + head] = { sha: head, tree: { sha: candidateTree } };
+        const cases = Object.values(STORAGE_CASES);
+        const entries = cases.map(({ witnessPath, assertionPath }) => {
+          const blob = approval.witness.blobs[witnessPath].blob_sha;
+          const document = github[`https://api.github.com/repos/${WITNESS_REPO}/git/blobs/${blob}`];
+          github[repoApi + '/git/blobs/' + blob] = document;
+          return { path: assertionPath, sha: blob, mode: '100644', type: 'blob', size: document.size };
+        });
+        const candidateTreePath = repoApi + '/git/trees/' + candidateTree + '?recursive=1';
+        github[candidateTreePath] = { sha: candidateTree, truncated: false, tree: entries };
+        const combinedDiff = {
+          status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
+          ahead_by: 1, behind_by: 0, total_commits: 1, commits: [{ sha: head }],
+          files: STORAGE_CANDIDATE_PATHS.map(filename => ({ filename, status: STORAGE_PATHS.includes(filename) ? 'modified' : 'added' })),
+        };
+        github[comparePath] = combinedDiff;
+        const intake = {
+          title: '存储固定范围 fixture', task_type: 'dev', change_kind: 'capability_change',
+          repo_hint: physicalRepo, map_scope_hint: [CANVAS_STORAGE_NODE], branch: 'cp-approved-storage-fixture',
+          base_sha: base, payload: { headed_manual: true },
+        };
+        expect((await post('/tasks', { ...intake, source_id: randomUUID(), base_sha: 'c'.repeat(40) }, 409)).reason_code)
+          .toBe('canvas_source_revision_mismatch');
+        const task = await post('/tasks', { ...intake, source_id: randomUUID() }, 201);
+        const claim = await post(`/tasks/${task.id}/claim`, { claimer: 'storage-head-fixture', start: true, lease_seconds: 3600 }, 200);
+        expect(claim).toMatchObject({ claimed_by: 'storage-head-fixture', status: 'in_progress', executor_kind: 'headed-session' });
+        const contractPath = `/tasks/${task.id}/impact-contract`;
+        const input = {
+          change_kind: 'capability_change', repo: physicalRepo, base_revision: base,
+          affected_capabilities: [{ capability_id: CANVAS_STORAGE_NODE }], required_assertions: [],
+        };
+        expect((await post(contractPath, { ...input, required_assertions: requiredAssertions.slice(0, 1) }, 409)).reason)
+          .toBe('canvas_source_assertion_mismatch');
+        const contract = await post(contractPath, input, 201);
+        expect(contract.contract_body.required_assertions).toEqual(requiredAssertions);
+        const diffPath = contractPath + '/diff-evaluate';
+        const diff = { head_revision: head, changed_files: STORAGE_CANDIDATE_PATHS, repo: registry };
+        expect((await post(diffPath, diff, 200)).gate).toBe('pass');
+        const radius = { repo: physicalRepo, base_revision: base, scope: CANVAS_STORAGE_SCOPE,
+          head_revision: head, changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] };
+        github[candidateTreePath].tree = [{ ...entries[0], sha: 'f'.repeat(40) }, entries[1]];
+        expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+        github[candidateTreePath].tree = [{ ...entries[0], mode: '120000' }, entries[1]];
+        expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+        github[candidateTreePath].tree = entries;
+        expect((await post('/map/radius', radius, 200)).affected_nodes)
+          .toMatchObject([{ capability_id: CANVAS_STORAGE_NODE, owner: 'video_editing' }]);
+        const audio = 'apps/server/src/routes/ffmpeg/separateAudio.ts';
+        github[comparePath] = { ...combinedDiff, files: [...combinedDiff.files, { filename: audio, status: 'added' }] };
+        expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
+        await post(diffPath, diff, 503);
+        github[comparePath] = { ...combinedDiff, files: combinedDiff.files.slice(0, 1) };
+        expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_diff_paths_mismatch');
+        expect((await post('/map/radius', { ...radius, scope: 'toonflow-audio' }, 409)).code).toBe('map_repo_scope_unbound');
+        await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
+          [requiredAssertions[0].journey_step_link_id, 'e'.repeat(40)]);
+        expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_source_unavailable');
+      } finally {
+        configure(null);
+      }
+    });
+  });
+}

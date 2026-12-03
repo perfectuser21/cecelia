@@ -353,6 +353,15 @@ export function canvasSourceForwardCases(fixture) {
       await post(diffGate, { head_revision: comparisons.v2_mixed.head, changed_files: [changedPath] }, 503);
     });
 
+    it('未登记可信素材策略时拒绝素材来源登记和影响评估', async () => {
+      const registryPath = '/implementation-ci/canvas-storage/source';
+      await fixture.http().post('/api/brain' + registryPath).send({}).expect(401);
+      expect((await post(registryPath, {}, 409)).error.code).toBe('canvas_storage_policy_unavailable');
+      expect((await post(radiusPath, radius({ scope: 'toonflow-canvas-storage', capability_ids: ['canvas_materials'] }), 409)).code)
+        .toBe('canvas_storage_policy_unavailable');
+      expect((await post(radiusPath, radius(), 200)).manifest_digest).toBe(newSlice.manifest_digest);
+    });
+
     it('新增画布横切能力后，批量混剪继续使用原验收证据，修改原范围则拒绝', async () => {
       const active = (await db.query(
         "SELECT manifest FROM map_manifest_versions WHERE scope_key=$1 AND status='active'", [registry],

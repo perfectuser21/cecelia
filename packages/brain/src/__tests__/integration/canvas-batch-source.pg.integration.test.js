@@ -8,11 +8,15 @@ import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { canvasStorageReviewCases } from '../fixtures/canvas-storage-review-cases.js';
 import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
 import { verifyCanvasDispatchNow, verifyCanvasExecutionCallbacks } from '../fixtures/canvas-task-entrypoint-cases.js';
-
-const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn() }));
+const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn(), storage: null }));
+vi.mock('../../lib/canvas-storage-policy.js', async original => {
+  const policy = await original();
+  return { ...policy, readCanvasStoragePolicy: () => policy.readCanvasStoragePolicy(holder.storage?.approval ?? null) };
+});
 vi.mock('../../executor.js', async original => ({
   ...await original(),
   triggerCeceliaRun: holder.launch,
@@ -21,7 +25,6 @@ vi.mock('../../db.js', () => ({ default: {
   query: (...args) => holder.pool.query(...args),
   connect: (...args) => holder.pool.connect(...args),
 } }));
-
 const registry = 'zenithjoy-toonflow';
 const physicalRepo = 'perfectuser21/zenithjoy-toonflow';
 const base = '4c6075e767188fd7f3031ec3a5f253ce7849127c';
@@ -59,12 +62,11 @@ let taskId;
 let slice;
 let contract;
 const prior = {};
-
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
-  let body;
-  if (url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
-  if (url.startsWith(realCompare)) {
+  let body = holder.storage?.github[url];
+  if (!body && url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
+  if (!body && url.startsWith(realCompare)) {
     const entry = Object.values(comparisons).find(item => (
       url === `${realCompare}${item.response.base_commit.sha}...${item.head}?per_page=100`
     ));
@@ -75,12 +77,10 @@ function fixtureFetch(url, options) {
   mutateResponse?.(url, document);
   return Response.json(document);
 }
-
 function setEnv(key, value) {
   prior[key] = process.env[key];
   process.env[key] = value;
 }
-
 async function post(path, body, status) {
   const result = await http.post('/api/brain' + path).set('X-Internal-Token', token).send(body);
   observations.push({ path, status: result.status, body: result.body });
@@ -104,7 +104,6 @@ const contractBody = overrides => ({
   change_kind: 'capability_change', repo: physicalRepo, base_revision: base,
   affected_capabilities: [{ capability_id: node }], required_assertions: [], ...overrides,
 });
-
 beforeAll(async () => {
   expect(['cecelia_test', 'cecelia_scratch']).toContain(DB_DEFAULTS.database);
   databaseName = 'canvas_test_' + randomUUID().replaceAll('-', '');
@@ -134,7 +133,11 @@ beforeAll(async () => {
     import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/actions.js'),
     import('../../routes/execution.js'),
   ]);
-  app.use('/api/brain/implementation-ci', createImplementationCiRouter({ canvasGitOptions: gitOptions }));
+  const storageRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  app.use('/api/brain/implementation-ci', (req, res, next) => (
+    req.path.startsWith('/canvas-storage/') ? storageRouter : implementationRouter
+  )(req, res, next));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
   app.use('/api/brain/tasks', tasks);
@@ -161,7 +164,6 @@ beforeAll(async () => {
     [workflowId, capabilityId],
   );
 }, 120_000);
-
 afterAll(async () => {
   for (const [key, value] of Object.entries(prior)) {
     if (value === undefined) delete process.env[key];
@@ -180,7 +182,6 @@ afterAll(async () => {
     writeFileSync(process.env.CANVAS_CANDIDATE_OBSERVATIONS, JSON.stringify(observations, null, 2) + '\n');
   }
 });
-
 it('拒绝未登记来源、通用仓库登记抢占、调用者证据和遭篡改的固定 Git 对象', async () => {
   expect((await post(taskPath(), projectTaskBody(), 400)).reason_code).toBe('repo_unknown');
   expect((await post(radiusPath, radiusBody(), 409)).code).toBe('canvas_source_slice_unavailable');
@@ -198,7 +199,6 @@ it('拒绝未登记来源、通用仓库登记抢占、调用者证据和遭篡�
     { adapter_config: { ...registration.adapter_config, source_repo: 'other/' + registry } },
     { adapter_config: { ...registration.adapter_config, paths: ['anything'] } },
   ]) expect((await post(regPath, { ...registration, ...change }, 409)).error.code).toBe('canvas_source_policy_mismatch');
-
   const mutations = [
     (url, body) => { if (url.includes('/commits/')) body.tree.sha = 'c'.repeat(40); },
     (url, body) => { if (url.includes('/trees/')) body.truncated = true; },
@@ -454,7 +454,6 @@ function taskEntrypointFixtures() {
     claimCanvasTask: (id, claimer) => post(`/tasks/${id}/claim`, { claimer }, 200),
   };
 }
-
 it('dispatch-now 在锚合规时仍拒绝 Canvas，普通任务继续派发', async () => {
   await seedActiveF1(holder.pool);
   await verifyCanvasDispatchNow(taskEntrypointFixtures());
@@ -488,7 +487,10 @@ it('持久化证据残缺后拒绝新建、影响合同和登记重放', async (
     expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
   });
 });
-
+canvasStorageReviewCases({
+  token, physicalRepo, registry, base, streamId, capabilityId, post, db: () => holder.pool, http: () => http,
+  configure: storage => { holder.storage = storage; },
+});
 canvasSourceForwardCases({
   registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,
   db: () => holder.pool, http: () => http, projectTaskBody, taskPath, contractBody, post,
