@@ -1,55 +1,10 @@
 #!/usr/bin/env bash
-# ============================================================================
-# Codex Runner — Codex CLI Provider 适配器 v2.6.0
-# ============================================================================
-# 这是 Codex（OpenAI）Provider 的协议适配器。
-# v2.6.0: 完成判断逻辑迁移到 goal-based stop hook（--settings JSON），
-#         不再依赖 devloop-check.sh。Codex runner 简化为：执行 → 依赖 goal hook 完成。
-#
-# 此文件职责：
-#   1. 初始化 .dev-mode.<branch> 状态文件（Codex 无 session，用 task_id 代替）
-#   2. 从 Brain API（US 侧）预拉 PRD 内容，嵌入 prompt（v2.2.0 新增）
-#   3. 构建完整的单次执行 prompt（含完整 /dev 工作流指令 + PRD 内容）
-#   4. 调用 codex-bin exec 执行完整工作流
-#   5. 若 Codex 中途退出：以带上下文的恢复 prompt 重启（最多 MAX_RETRIES 次）
-#   6. [v2.6.0] 完成条件由 goal-based hook（--settings JSON）在 Codex 侧评估，不再轮询
-#   7. Quota 超限时自动切换账号（v2.3.0 新增）
-#
-# 设计原则（v2.3.0 新增账号轮换）：
-#   - CODEX_HOMES 支持冒号分隔的多个 CODEX_HOME 路径
-#   - 若某轮输出含 "Quota exceeded"，自动切换下一个账号继续（不计入重试次数）
-#   - 所有账号耗尽才真正失败
-#   - 未设置 CODEX_HOMES 时，降级使用单一 CODEX_HOME（向后兼容）
-#
-# 设计原则（v2.2.0 修复）：
-#   - PRD 内容在 US 侧预拉，嵌入 prompt（避免 Codex 在 M4 调 localhost:5221）
-#   - BRAIN_API_URL 可配置（US 本地默认 http://localhost:5221，M4 需设置远程地址）
-#   - 每次 codex-bin exec 都携带完整指令（对齐 Claude Code 持久 session 模式）
-#   - 第一次：完整 /dev 工作流 prompt（含 PRD 内容、分支名、项目路径）
-#   - 重试：带当前状态+未完成原因的恢复 prompt（含 PRD 内容）
-#   - 修复兼容性：--sandbox danger-full-access（非 full-access）
-#   - 修复兼容性：不用 --cwd（改为 cd 到项目目录后执行）
-#
-# 使用方式:
-#   bash runner.sh --branch cp-03131205-xxx --task-id abc-123 [--dry-run]
-#
-# 环境变量:
-#   CODEX_BIN          — 显式指定 Codex CLI（优先已有 codex-bin，否则使用 PATH 中的 codex）
-#   CODEX_HOMES        — 冒号分隔的多账号路径（v2.3.0，优先于 CODEX_HOME）
-#                        例: /home/user/.codex-team1:/home/user/.codex-team2
-#   CODEX_HOME         — 单账号配置目录（CODEX_HOMES 未设置时使用，默认 ~/.codex）
-#   CODEX_MODEL        — Codex 模型（默认 gpt-5.4）
-#   CODEX_MAX_RETRIES  — 最大重试次数（默认 10，账号切换不计入）
-#   CECELIA_HEADLESS   — 设为 true 表示无头模式（自动设置）
-#   BRAIN_API_URL      — Brain API 地址（默认 http://localhost:5221，M4 需设置远程）
-#
-# 版本: v2.5.0
-# 创建: 2026-03-13
-# ============================================================================
+# 从 Brain 读取原任务，按固定开发技能执行。已有 PR 的受管任务
+# 在重启时校验同仓、同分支和完整提交，再由 Watchdog 接力。
+# 用法：runner.sh --branch <branch> [--task-id <id>] [--skill <skill>] [--dry-run]
 
 set -euo pipefail
 
-# ===== 参数解析 =====
 BRANCH=""
 TASK_ID=""
 DRY_RUN=false
@@ -74,7 +29,6 @@ if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
     exit 1
 fi
 
-# ===== 配置 =====
 if [[ -z "${CODEX_BIN:-}" ]]; then
     if [[ -x /opt/homebrew/bin/codex-bin ]]; then
         CODEX_BIN=/opt/homebrew/bin/codex-bin
@@ -105,7 +59,6 @@ CODEX_MAX_RETRIES="${CODEX_MAX_RETRIES:-10}"
 BRAIN_API_URL="${BRAIN_API_URL:-http://localhost:5221}"
 export CECELIA_HEADLESS=true
 
-# ===== 当前仓库与显式执行目录 =====
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$REPO_ROOT")}"
@@ -130,7 +83,6 @@ if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     fi
 fi
 
-# ===== 账号列表初始化（v2.3.0）=====
 # CODEX_HOMES 优先：冒号分隔的多账号路径
 # 未设置时降级到单一 CODEX_HOME（向后兼容）
 # Phase 7.3: bash 3.2 set -u compat — CODEX_HOMES 为空字符串时 read -ra 会清空数组，
@@ -153,10 +105,14 @@ fi
 CURRENT_ACCOUNT_IDX=0
 export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
 
-# ===== 预拉 PRD 内容（v2.2.0）=====
 # 在 US 侧（有 Brain）预拉 PRD，避免 Codex 在 M4 侧尝试访问 localhost:5221
 PRD_TITLE=""
 PRD_CONTENT=""
+TASK_SNAPSHOT=""
+
+read_task() {
+    curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/$TASK_ID" 2>/dev/null
+}
 
 fetch_task_prd() {
     local task_id="$1"
@@ -168,12 +124,13 @@ fetch_task_prd() {
 
     echo "📋 从 Brain 预拉 PRD（task_id: ${task_id}）..."
     local response
-    response=$(curl -s --max-time 10 "${api_url}/api/brain/tasks/${task_id}" 2>/dev/null || echo "")
+    response=$(curl -fsS --max-time 10 "${api_url}/api/brain/tasks/${task_id}" 2>/dev/null || echo "")
 
     if [[ -z "$response" ]]; then
         echo "  ⚠️  Brain API 无响应（${api_url}），将使用 --task-id 方式（需要 Codex 侧有 Brain）" >&2
         return 1
     fi
+    TASK_SNAPSHOT="$response"
 
     local title description
     title=$(echo "$response" | jq -r '.title // ""' 2>/dev/null || echo "")
@@ -194,18 +151,12 @@ if [[ -n "$TASK_ID" ]]; then
     fetch_task_prd "$TASK_ID" "$BRAIN_API_URL" || true
 fi
 
-# ===== devloop-check.sh 已废弃（v2.6.0）=====
-# goal-based stop hook 架构下，完成条件由 Claude Code --settings 注入的 Haiku 评估。
-# devloop-check.sh 已从 engine/lib/ 删除，此处不再 source。
-
-# ===== 检查 codex-bin =====
 if [[ ! -x "$CODEX_BIN" && "$DRY_RUN" == "false" ]]; then
     echo "❌ Codex CLI 不存在或不可执行: ${CODEX_BIN:-codex}" >&2
     echo "  请安装 Codex CLI: brew install codex" >&2
     exit 1
 fi
 
-# ===== 初始化状态文件 =====
 CODEX_SESSION_ID="CODEX_${TASK_ID:-$(date +%s)}"
 
 DEV_MODE_FILE="$PROJECT_ROOT/.dev-mode.${BRANCH}"
@@ -243,9 +194,8 @@ coding_pathway_context() {
 
 confirm_coding_terminal() {
     [[ "$SKILL" == dev && -n "$TASK_ID" ]] || return 1
-    local task
-    task=$(curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}" 2>/dev/null) || return 1
-    jq -er --arg id "$TASK_ID" '
+    jq -ers --arg id "$TASK_ID" '
+      select(length == 1) | .[0] |
       select(.id == $id and ((.status | IN("blocked", "cancelled")) or (
         (.status | IN("completed", "completed_no_pr"))
         and (.result.coding_pathway_selection as $play
@@ -255,7 +205,45 @@ confirm_coding_terminal() {
           and ($play.source_revision | type == "string" and test("^[a-f0-9]{40}$"))
           and $proof.playbook == $play.playbook and $proof.source_revision == $play.source_revision)
       ))) | .status
-    ' <<< "$task"
+    ' <<< "$TASK_SNAPSHOT"
+}
+
+managed_pr_context() {
+    [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
+    jq -es --arg id "$TASK_ID" 'length == 1 and .[0].id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
+    local identity repository number url head origin state
+    identity=$(jq -r --arg task "$TASK_ID" --arg branch "$BRANCH" '
+      .result.ship_candidate as $c |
+      if $c == null then "" elif
+        .id == $task and ($c.task_id == $task)
+        and ((.payload.branch // $branch) == $branch)
+        and (try ($c.repo | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) // false)
+        and ($c.pr_number | type == "number" and . >= 1 and . <= 999999999 and . == floor)
+        and ($c.pr_url == ("https://github.com/" + $c.repo + "/pull/" + ($c.pr_number | tostring)))
+        and (try ($c.head_sha | test("^[a-f0-9]{40}$")) // false)
+      then [$c.repo, $c.pr_number, $c.pr_url, $c.head_sha] | @tsv
+      else error("候选身份无效") end' <<< "$TASK_SNAPSHOT") || return 1
+    [[ -n "$identity" ]] || return 0
+    IFS=$'\t' read -r repository number url head <<< "$identity"
+    origin=$(git -C "$PROJECT_ROOT" remote get-url origin) || return 1
+    case "$origin" in
+        "https://github.com/$repository"|"https://github.com/$repository.git"|"git@github.com:$repository.git") ;;
+        *) return 1 ;;
+    esac
+    state=$(gh pr view "$number" --repo "$repository" --json number,url,state,headRefName,headRefOid,isCrossRepository |
+        jq -er --argjson number "$number" --arg url "$url" --arg branch "$BRANCH" --arg head "$head" '
+        select(.number == $number and .url == $url and .headRefName == $branch
+          and .headRefOid == $head and .isCrossRepository == false and (.state | IN("OPEN","MERGED","CLOSED"))) | .state') || return 1
+    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时从 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
+}
+
+finish_verified_task() {
+    local status
+    if status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
+        echo "Poteto 原任务终态已读回：$status"
+        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+        exit 0
+    fi
 }
 
 # ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
@@ -311,7 +299,6 @@ $(coding_pathway_context "$skill" "$task_id")
 PROMPT
 }
 
-# ===== 构建恢复 prompt（重试调用）=====
 build_resume_prompt() {
     local branch="$1"
     local task_id="$2"
@@ -323,11 +310,10 @@ build_resume_prompt() {
     local prd_title="${8:-}"
     local prd_content="${9:-}"
 
-    local task_arg=""
+    local entry="/$skill"
     local prd_section=""
-    if [[ -n "$task_id" ]]; then
-        task_arg=" --task-id $task_id"
-    fi
+    if [[ -n "$task_id" ]]; then entry="$entry --task-id $task_id"; fi
+    if [[ "$KNOWN_PR" == true ]]; then entry='沿用原任务执行者，不重新认领原单。'; fi
     if [[ -n "$prd_content" ]]; then
         prd_section="
 任务 PRD（已预拉，直接使用）:
@@ -350,14 +336,14 @@ ${prd_content}
 - 目标分支: $branch
 - 项目根目录: $project_root
 ${prd_section}
-请从当前状态继续，直到 PR 合并为止:
+请从当前状态继续，核验原任务和 PR 的真实终态:
 
-/$skill${task_arg}
+$entry
 $(coding_pathway_context "$skill" "$task_id")
 
 重要规则:
 1. 不要重复已完成的步骤，直接从当前状态继续
-2. 必须完成到 PR 合并才能停止
+2. 按原任务授权跟进 PR，已关闭的 PR 交 Watchdog 核实终态
 3. 在任务授权范围内处理可恢复错误
 4. 所有命令在 $project_root 目录下执行
 5. 当前未完成原因: $current_reason
@@ -378,7 +364,6 @@ switch_to_next_account() {
     return 0
 }
 
-# ===== 主循环 =====
 echo "🚀 Codex Runner v2.5.0 启动"
 echo "   分支: $BRANCH"
 echo "   Task: ${TASK_ID:-（无）}"
@@ -393,6 +378,8 @@ echo "   PRD 预拉: $([ -n "$PRD_CONTENT" ] && echo "✅ 成功（${#PRD_CONTEN
 echo ""
 
 RETRY_COUNT=0
+KNOWN_PR=false
+if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then finish_verified_task; fi
 
 while true; do
     RETRY_COUNT=$((RETRY_COUNT + 1))
@@ -415,16 +402,20 @@ while true; do
     echo "  [Codex Runner: 第 $RETRY_COUNT/$CODEX_MAX_RETRIES 轮 | 账号 $((CURRENT_ACCOUNT_IDX+1))/${#CODEX_ACCOUNT_LIST[@]}]"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-    # ===== v2.6.0: goal-based 完成判断 =====
-    # 完成条件由 Codex 内嵌的 goal-based stop hook（--settings JSON）在 Codex 侧评估。
-    # Codex 一旦满足目标条件会自行退出（exit 0），无需外部轮询 devloop_check()。
-    # 此处仅继续执行循环（用于重试 / Quota 切换场景）。
     DEVLOOP_REASON=""
     DEVLOOP_ACTION=""
     echo ""
 
-    # ===== 构建 prompt =====
-    if [[ $RETRY_COUNT -eq 1 ]]; then
+    if ! DEVLOOP_ACTION=$(managed_pr_context) ||
+        [[ "$KNOWN_PR" == true && -z "$DEVLOOP_ACTION" ]]; then
+        echo 'coding_pr_resume_unconfirmed: 原任务候选与 GitHub PR 身份无法确认' >&2
+        exit 1
+    fi
+    if [[ -n "$DEVLOOP_ACTION" ]]; then
+        KNOWN_PR=true
+        CODEX_PROMPT="$(build_resume_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
+            '已登记交付候选' "$DEVLOOP_ACTION" "$RETRY_COUNT" "$PRD_TITLE" "$PRD_CONTENT")"
+    elif [[ $RETRY_COUNT -eq 1 ]]; then
         # 第一次：完整工作流 prompt（含预拉的 PRD 内容）
         CODEX_PROMPT="$(build_comprehensive_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
             "$PRD_TITLE" "$PRD_CONTENT")"
@@ -436,7 +427,6 @@ while true; do
         echo "  [第 $RETRY_COUNT 次恢复：发送带上下文的恢复 prompt$([ -n "$PRD_CONTENT" ] && echo "（含预拉 PRD）" || echo "")]"
     fi
 
-    # ===== 调用 codex-bin =====
     if [[ "$DRY_RUN" == "true" ]]; then
         echo "  [DRY-RUN] prompt（前 5 行）:"
         echo "$CODEX_PROMPT" | head -5
@@ -464,18 +454,16 @@ while true; do
     fi
     echo "$CODEX_OUTPUT"
 
-    if terminal_status=$(confirm_coding_terminal); then
-        echo "Poteto 原任务终态已读回：$terminal_status"
-        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
-        exit 0
+    if [[ "$SKILL" == dev && -n "$TASK_ID" ]]; then
+        TASK_SNAPSHOT=$(read_task || true)
     fi
+    finish_verified_task
 
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2
         exit 1
     fi
 
-    # ===== Quota 检测与账号切换（v2.3.0 / v2.5.0 退避优化）=====
     if echo "$CODEX_OUTPUT" | grep -qi "Quota exceeded"; then
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
             echo "coding_managed_account_quota_exhausted" >&2

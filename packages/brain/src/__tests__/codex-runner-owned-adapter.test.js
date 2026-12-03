@@ -110,13 +110,13 @@ describe('Brain 自有 legacy Codex adapter', () => {
   it.each([
     ['blocked', { status: 'blocked', blocked_reason: 'skill_pin_regression' }, 1],
     ['cancelled', { status: 'cancelled', error_message: 'cancelled by operator' }, 1],
-    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 2],
-    ['Brain 读回失败', null, 2],
+    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 1, 1],
+    ['Brain 读回失败', null, 1, 1],
     ['缺少凭证的 completed', { status: 'completed', result: {} }, 2],
     ['PLAY 版本不匹配的 completed', { status: 'completed' }, 2],
     ['已验证的 completed', {}, 1],
     ['已验证的 completed_no_pr', { status: 'completed_no_pr' }, 1],
-  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls) => {
+  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls, expectedExit = 0) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
     const requests = [];
     const id = 'original-coding-order';
@@ -151,7 +151,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
         CODEX_MANAGED_ARGS_FILE: managedArgs, CALLS: calls,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.status, result.stdout + result.stderr).toBe(expectedExit);
       expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(expectedCalls);
       expect(requests).toEqual(Array.from({ length: expectedCalls + 1 }, () => ['GET', `/api/brain/tasks/${id}`]));
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
