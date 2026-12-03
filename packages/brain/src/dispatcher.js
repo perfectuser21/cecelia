@@ -342,7 +342,7 @@ export async function dispatchNextTask(goalIds, options = {}) {
 async function dispatchAdmittedTask(goalIds, options = {}) {
   const codeOnly = options.codeOnly === true;
   const nativeOnly = options.nativeOnly === true;
-  let qiumiOnlyBypass = false;
+  let poolLimitedTaskTypes = null;
   const actions = [];
   let llmCapacitySnapshot = null;
 
@@ -387,15 +387,14 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   } // AI quota / billing only; registered deterministic scripts use host capacity.
 
   // 0. Three-pool slot budget check (replaces flat MAX_SEATS - INTERACTIVE_RESERVE)
-  const slotBudget = codeOnly ? null : await calculateSlotBudget();
+  let slotBudget = codeOnly ? null : await calculateSlotBudget();
   if (!codeOnly) {
   // 无可信资源时驱逐也不能恢复容量；保留运行中的任务，只拒绝新增派单。
   if (slotBudget.resourceAdmissionBlocked) {
     await recordDispatchResult(pool, false, 'resource_unavailable');
     return { dispatched: false, reason: 'resource_unavailable', budget: slotBudget, actions };
   }
-  // 任务池总闸关着时，qiumi_task 仍可放行（穿透 MMV 网关，不占 fleet 槽位）；
-  // 置位后候选循环只选 qiumi_task，普通任务照旧被总闸挡住。
+  // 通用池满时，只查有独立容量准入的任务。普通任务仍使用通用池。
   if (!slotBudget.dispatchAllowed && !nativeOnly) {
     // Eviction: if a high-priority task is waiting, try to evict a low-priority one
     try {
@@ -431,21 +430,22 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     }
 
     // Re-check budget after potential eviction
-    const slotBudgetAfter = await calculateSlotBudget();
-    if (!slotBudgetAfter.dispatchAllowed) {
+    slotBudget = await calculateSlotBudget();
+    if (!slotBudget.dispatchAllowed) {
+      const eligibleTypes = [...OPENCLAW_PASSTHROUGH_TASK_TYPES];
+      if (slotBudget.user.mode !== 'team' && slotBudget.managedCoding?.available) eligibleTypes.push('codex_dev');
       try {
-        const qiumiProbe = await selectNextDispatchableTask(goalIds, [], {
-          priorityFilter: null,
-          onlyTaskTypes: [...OPENCLAW_PASSTHROUGH_TASK_TYPES], includeCommanderVerification: true,
+        const poolProbe = await selectNextDispatchableTask(goalIds, [], {
+          priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true,
         });
-        if (qiumiProbe) {
-          tickLog(`[tick] qiumi bypass: task_pool 已满但队列有 qiumi_task=${qiumiProbe.id}，使用固定主机原生运输、受宿主并发闸约束，不占通用 fleet 槽位（仅选 qiumi_task）`);
-          qiumiOnlyBypass = true;
+        if (poolProbe) {
+          tickLog(`[tick] 通用池已满，任务 ${poolProbe.id} 由独立执行容量准入`);
+          poolLimitedTaskTypes = eligibleTypes;
         }
       } catch (probeErr) {
-        console.warn(`[tick] qiumi bypass probe failed (non-fatal): ${probeErr.message}`);
+        console.warn(`[tick] 独立任务池候选读取失败: ${probeErr.message}`);
       }
-      if (!qiumiOnlyBypass) {
+      if (!poolLimitedTaskTypes) {
         const slotReason = slotBudget.user.mode === 'team' ? 'user_team_mode' :
                            slotBudget.taskPool.budget === 0 ? 'pool_exhausted' : 'pool_c_full';
         tickLog(`[tick] dispatch 停止: ${slotReason}（slot budget 不足，本 tick 不派发）`);
@@ -453,7 +453,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
         return {
           dispatched: false,
           reason: slotReason,
-          budget: slotBudgetAfter,
+          budget: slotBudget,
           actions,
         };
       }
@@ -528,7 +528,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       priorityFilter: null,
       ...(codeOnly ? {codeOnly:true} : {}),
       ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'] } : {}),
-      ...(qiumiOnlyBypass ? { onlyTaskTypes: [...OPENCLAW_PASSTHROUGH_TASK_TYPES], includeCommanderVerification: true } : {}),
+      ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true } : {}),
     });
     if (!candidate) {
       if (breakerSkipIds.length > 0 && noExecutorSkipIds.length === 0) {
@@ -775,7 +775,8 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       || candidate.task_type === 'codex_test_gen'
       || guidedCandidate?.payload?.executor === 'codex';
     if (isCodexNativeTask) {
-      const codexSlots = slotBudget?.codex;
+      const codexSlots = candidate.task_type === 'codex_dev'
+        ? slotBudget?.managedCoding ?? slotBudget?.codex : slotBudget?.codex;
       if (codexSlots && !codexSlots.available) {
         if (candidate.priority === 'P0') {
           // P0 blocked: stop immediately — do not bypass P0 HOL signal
