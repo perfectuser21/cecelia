@@ -9,6 +9,7 @@ import { exportImplementationSnapshot,refreshImplementationSnapshot,registerImpl
 import { advanceCanvasBatchSource, readCanvasSourceTransition } from '../lib/canvas-batch-source-registration.js';
 import { migrateClaimedCanvasTask, readCanvasTaskMigrationContext } from '../lib/canvas-batch-source-task-migration.js';
 import { registerCanvasStorageSource } from '../lib/canvas-storage-source.js';
+import { CANVAS_SHARED_ASSETS_SCOPE } from '../lib/canvas-storage-policy.js';
 import { canvasSourceFailure } from '../lib/canvas-batch-source-policy.js';
 
 export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bootstrapOptions,canvasGitOptions}={}){
@@ -34,6 +35,8 @@ export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bo
     }
   };
   router.post('/canvas-storage/source', canvas(201, req => registerCanvasStorageSource(pool, req.body, canvasGitOptions)));
+  router.post('/canvas-shared-assets/source', canvas(201, req =>
+    registerCanvasStorageSource(pool, req.body, canvasGitOptions, CANVAS_SHARED_ASSETS_SCOPE)));
   router.post('/canvas-source/advance', canvas(201, req => advanceCanvasBatchSource(pool, req.body, canvasGitOptions)));
   router.get('/canvas-source/transition', canvas(200, async () => {
     const transition = await readCanvasSourceTransition(pool);

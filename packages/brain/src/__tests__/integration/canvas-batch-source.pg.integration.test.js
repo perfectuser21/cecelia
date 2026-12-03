@@ -12,10 +12,16 @@ import { canvasStorageReviewCases } from '../fixtures/canvas-storage-review-case
 import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
 import { verifyCanvasDispatchNow, verifyCanvasExecutionCallbacks } from '../fixtures/canvas-task-entrypoint-cases.js';
-const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn(), storage: null }));
+const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn(), storage: null, sharedAssets: null }));
 vi.mock('../../lib/canvas-storage-policy.js', async original => {
   const policy = await original();
-  return { ...policy, readCanvasStoragePolicy: () => policy.readCanvasStoragePolicy(holder.storage?.approval ?? null) };
+  return {
+    ...policy,
+    readCanvasStoragePolicy: (_record, scope) => policy.readCanvasStoragePolicy(
+      (scope === policy.CANVAS_SHARED_ASSETS_SCOPE ? holder.sharedAssets : holder.storage)?.approval ?? null,
+      scope,
+    ),
+  };
 });
 vi.mock('../../executor.js', async original => ({
   ...await original(),
@@ -64,7 +70,7 @@ let contract;
 const prior = {};
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
-  let body = holder.storage?.github[url];
+  let body = holder.sharedAssets?.github[url] ?? holder.storage?.github[url];
   if (!body && url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
   if (!body && url.startsWith(realCompare)) {
     const entry = Object.values(comparisons).find(item => (
@@ -487,9 +493,18 @@ it('持久化证据残缺后拒绝新建、影响合同和登记重放', async (
     expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
   });
 });
+it("共享素材准入拒绝自行声明目录范围", async () => {
+  const result = await http.post("/api/brain/implementation-ci/canvas-shared-assets/source")
+    .set("X-Internal-Token", token)
+    .send({ policy_digest: "0".repeat(64), path_prefixes: ["apps/"] });
+  expect(result.status).toBe(409);
+  expect(result.body.error.code).toBe('canvas_storage_policy_unavailable');
+});
+
 canvasStorageReviewCases({
   token, physicalRepo, registry, base, streamId, capabilityId, post, db: () => holder.pool, http: () => http,
   configure: storage => { holder.storage = storage; },
+  configureShared: sharedAssets => { holder.sharedAssets = sharedAssets; },
 });
 canvasSourceForwardCases({
   registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,

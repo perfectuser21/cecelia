@@ -1,0 +1,91 @@
+{
+  "status": "approved",
+  "decision_id": "946468d7-f289-4f6e-8f2f-d1c39380c8b9",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "product": {
+    "revision": "ee849f8b15d29e4242a38ea65854b61c045fc801",
+    "tree": "db04ca01ffeb5b9475099b8d09db331f9e66dc43",
+    "blobs": {
+      "apps/server/src/routes/assets/list.ts": {
+        "blob_sha": "9c06e5dbca2324d9cd066065c5a04293a4c82f05",
+        "sha256": "8f9cecccec8267540781f997d4b58f55d4ffaef02c98062affe086cc3e18c5b9"
+      },
+      "apps/server/src/routes/assets/read.ts": {
+        "blob_sha": "5c4c0fdaafd3b3783138802e8031346e324c628b",
+        "sha256": "ed25d87592dc40fe716aa442245ae36cadc081232d84434b3ae0b4ace570f1ce"
+      },
+      "apps/server/src/utils/assets/index.ts": {
+        "blob_sha": "3d41d52859e96ce67bf8ca6b172d5ad7b21245ab",
+        "sha256": "c6a8ab0777b11fa00ca77b123e3d521d9c67878426c8221cf840e1a8a494f4be"
+      },
+      "apps/server/src/utils/multiTenant/index.ts": {
+        "blob_sha": "14cf062b96ac93695b11b2827699969901cd3baa",
+        "sha256": "465a2d72215c3ab0f6740f537773eacf9701f285385cb41b378e4051ee426949"
+      },
+      "apps/server/src/utils/multiTenant/runtime.ts": {
+        "blob_sha": "1e0ab3a64b4fefb3a80acb85b1d2ee986626ad02",
+        "sha256": "6fc6cf927d6a82c52e191ef6e3afbdfa0c582070843e441c3959f405ca96001a"
+      },
+      "apps/server/src/utils/workspace/quota.ts": {
+        "blob_sha": "1344f8bdb82903136208b533ee40f79c0d117a04",
+        "sha256": "3aee0b403680226ea73b480eeb95b4115896fb24c05892a35df40928c286a37a"
+      },
+      "apps/web/src/bootstrap/multiTenant.ts": {
+        "blob_sha": "6067df962eefc7fde3675a5ba2ee9e94ba694fde",
+        "sha256": "3c8e05dce979046acba8f5877840a06a1010674940fc08043865842dbb7eb432"
+      },
+      "apps/web/src/pages/home/index.vue": {
+        "blob_sha": "cabc8fa123544667e5c3701192ed39b2375c2280",
+        "sha256": "2a348b3a3dc5d522639997b63115d2269883b47b8a42877d49bbba090331538d"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue": {
+        "blob_sha": "cb18e61a219d2d7a0a11adab845a0d76b807de7c",
+        "sha256": "260c998f231d9bd2b265aba22d78fdf59bed7716e42feea560af3522277e9794"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue": {
+        "blob_sha": "65d92115d194cde6bbd6bb47ffe4ae72ddf253f5",
+        "sha256": "f17dadd3f1b31032b04f61aae3b1f51ef6124c2e9937be05f596ef39c6130b0e"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/components/canvasControls.vue": {
+        "blob_sha": "245db949678396c23c597334bb1d63a9122d6e5f",
+        "sha256": "4f0098ae5a5bf31372fa0ad25ced05708e7f4790fbf219eb705c22ceb076a07c"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/index.vue": {
+        "blob_sha": "38094f6816bca43058a8b528041899c1dcb85c09",
+        "sha256": "380d64e65427c1cf0a613a16df26d91e87ba30bcbfee7c4b46f7f8cc9df52fdf"
+      },
+      "apps/web/src/stores/multiTenant.ts": {
+        "blob_sha": "d2a6f0b84504394abe7e92f8b6f4d353da4f7bd0",
+        "sha256": "8f745048ca4b41075989cdf5cf822ab811dae5325f78df175ffbfed0f05751ff"
+      },
+      "packages/multiTenant/auth/index.ts": {
+        "blob_sha": "52afd492495d19e3425a3e75fbd827e0461cc103",
+        "sha256": "691a9bd426341d82d325a06e1e688bc5edebd6a60a8723a0b508ce79a313d0e2"
+      },
+      "packages/multiTenant/userWeb/types.ts": {
+        "blob_sha": "762be9e1703f81c4fbfbdc5cc2708d3300e500ff",
+        "sha256": "a96530224bf0b3cfc9e8b136af77d86f020a54a8b6d598b1c9ff1f7c1350f44e"
+      },
+      "packages/nodeShared/src/useNodeReferences.ts": {
+        "blob_sha": "d7a25c7951093a1d1e1205ab2a72a5e2ef10751b",
+        "sha256": "14afb711d84b6a16121d7ef5e16d0f91e247505f8aaf040b76db71f78cf28ea6"
+      }
+    }
+  },
+  "candidate_tree": "82fd441540895a9a50ce62fe32614da51037b5ba",
+  "native_regression": {
+    "blob_sha": "59eab5667f83cd5ce7d3138ab80ca2b183e0ad30",
+    "sha256": "78bea889f73051b28942d1dee191e5cdaf888084522829131a586f22ee28d558"
+  },
+  "witness": {
+    "revision": "4dcd2bf5b191475ca2f0e0fc53ee11b4dd371c2f",
+    "tree": "3c4bbf6e4519f47f62e2c8d3cb70daea3126563a",
+    "blobs": {
+      "packages/brain/canvas-storage-witness/test_creative_shared_assets.py": {
+        "blob_sha": "80b720a84aff891cf9a5ca3cb5d87ba3f761331e",
+        "sha256": "a3fef5807c8f91c9f400c5596909f25bb03897c4b84a76de7a6caff48543fdd9"
+      }
+    }
+  }
+}

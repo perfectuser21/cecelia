@@ -24,7 +24,6 @@ export const STORAGE_CASES = Object.freeze({
     assertionPath: 'deploy/delivery/tests/test_canvas_upload_persistence.py',
   }),
 });
-export const STORAGE_ASSERTION_KEYS = Object.freeze(Object.values(STORAGE_CASES).map(item => item.assertionKey));
 export const STORAGE_PATHS = Object.freeze(Object.values(STORAGE_CASES).map(item => item.path).sort());
 export const STORAGE_CANDIDATE_PATHS = Object.freeze([
   STORAGE_REGRESSION_PATH,
@@ -35,6 +34,68 @@ export const STORAGE_CANDIDATE_PATHS = Object.freeze([
 export const GIT_SHA = /^[a-f0-9]{40}$/;
 export const DIGEST = /^[a-f0-9]{64}$/;
 export const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export const CANVAS_SHARED_ASSETS_SCOPE = 'toonflow-canvas-shared-assets';
+export const CANVAS_SHARED_ASSETS_BASE = 'ee849f8b15d29e4242a38ea65854b61c045fc801';
+
+const sharedAssetsPaths = Object.freeze([
+  'apps/server/src/routes/assets/list.ts',
+  'apps/server/src/routes/assets/read.ts',
+  'apps/server/src/utils/assets/index.ts',
+  'apps/server/src/utils/multiTenant/index.ts',
+  'apps/server/src/utils/multiTenant/runtime.ts',
+  'apps/server/src/utils/workspace/quota.ts',
+  'apps/web/src/bootstrap/multiTenant.ts',
+  'apps/web/src/pages/home/index.vue',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue',
+  'apps/web/src/pages/workspace/panels/canvas/components/canvasControls.vue',
+  'apps/web/src/pages/workspace/panels/canvas/index.vue',
+  'apps/web/src/stores/multiTenant.ts',
+  'packages/multiTenant/auth/index.ts',
+  'packages/multiTenant/userWeb/types.ts',
+  'packages/nodeShared/src/useNodeReferences.ts',
+].sort());
+const sharedAssetsCases = Object.freeze([Object.freeze({
+  caseId: 'creative-shared-assets',
+  assertionKey: 'canvas_creative_shared_assets',
+  witnessPath: 'packages/brain/canvas-storage-witness/test_creative_shared_assets.py',
+  assertionPath: 'packages/brain/canvas-storage-witness/test_creative_shared_assets.py',
+})]);
+
+const storageScopeProfiles = Object.freeze({
+  [CANVAS_STORAGE_SCOPE]: Object.freeze({
+    scope: CANVAS_STORAGE_SCOPE,
+    adapter: CANVAS_STORAGE_ADAPTER,
+    name: '画布素材持久化',
+    reason: '固定范围仅覆盖两个持久化热修',
+    paths: STORAGE_PATHS,
+    candidatePaths: STORAGE_CANDIDATE_PATHS,
+    cases: Object.freeze(Object.entries(STORAGE_CASES).map(([caseId, item]) => Object.freeze({ caseId, ...item }))),
+    approval: () => require('./canvas-storage-approval.json'),
+  }),
+  [CANVAS_SHARED_ASSETS_SCOPE]: Object.freeze({
+    scope: CANVAS_SHARED_ASSETS_SCOPE,
+    adapter: 'canvas-shared-assets-v1',
+    name: '创作端共享素材',
+    reason: '固定范围仅覆盖创作端共享素材的授权、入库和画布引用',
+    revision: CANVAS_SHARED_ASSETS_BASE,
+    paths: sharedAssetsPaths,
+    candidatePaths: sharedAssetsPaths,
+    externalWitness: true,
+    cases: sharedAssetsCases,
+    approval: () => require('./canvas-shared-assets-approval.json'),
+  }),
+});
+export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));
+export const CANVAS_STORAGE_ASSERTION_KEYS = Object.freeze(
+  Object.values(storageScopeProfiles).flatMap(profile => profile.cases.map(item => item.assertionKey)),
+);
+
+export function canvasStorageProfile(scope) {
+  if (!Object.hasOwn(storageScopeProfiles, scope)) throw canvasSourceFailure('map_repo_scope_unbound');
+  return storageScopeProfiles[scope];
+}
 
 export function exactFields(value, keys) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -53,17 +114,27 @@ function validatePinset(value, paths) {
     && Object.values(value.blobs).every(validBlobPin);
 }
 
-export function readCanvasStoragePolicy(record = require('./canvas-storage-approval.json')) {
-  if (!exactFields(record, ['status', 'decision_id', 'value_stream_id', 'capability_id', 'product', 'witness', 'native_regression'])
+export function readCanvasStoragePolicy(record, scope = CANVAS_STORAGE_SCOPE) {
+  const profile = canvasStorageProfile(scope);
+  if (record === undefined) {
+    try { record = profile.approval(); }
+    catch { throw canvasSourceFailure('canvas_storage_policy_unavailable'); }
+  }
+  const fields = ['status', 'decision_id', 'value_stream_id', 'capability_id', 'product', 'witness', 'native_regression'];
+  if (profile.externalWitness) fields.push('candidate_tree');
+  if (!exactFields(record, fields)
+    || (profile.externalWitness && !GIT_SHA.test(record.candidate_tree ?? ''))
     || record.status !== 'approved' || !UUID.test(record.decision_id ?? '')
     || record.value_stream_id !== CANVAS_SOURCE.stream_id || record.capability_id !== CANVAS_SOURCE.capability_id
-    || !validatePinset(record.product, STORAGE_PATHS)
-    || !validatePinset(record.witness, Object.values(STORAGE_CASES).map(item => item.witnessPath))
+    || !validatePinset(record.product, profile.paths)
+    || (profile.revision && record.product.revision !== profile.revision)
+    || !validatePinset(record.witness, profile.cases.map(item => item.witnessPath))
     || !validBlobPin(record.native_regression)) {
     throw canvasSourceFailure('canvas_storage_policy_unavailable');
   }
   return {
     ...structuredClone(record),
+    profile,
     policy_digest: sha256(canonicalizeMapManifest(record)),
   };
 }
