@@ -176,7 +176,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Linux自动接入与续验真实数据库回归",
-    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
     "env": {
       "TEST_DATABASE_URL": "postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch"
     },
@@ -327,7 +327,7 @@ test('统一CI真实合并runner，保持独有命令和产物并隔离安全权
   assert.equal(linux.env.TEST_DATABASE_URL,'postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch');
   assert.equal(linux['working-directory'],'packages/brain');
   assert.equal(linux.if,undefined);
-  assert.equal(linux.run,'npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js --maxWorkers=1 --minWorkers=1');
+  assert.equal(linux.run,'npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1');
   const recovery=runtime.steps.find(step => step.run?.includes('commander-dbos-recovery-smoke.mjs'));
   assert.equal(recovery.if, '!cancelled()');
   assert.equal(recovery.env.TEST_DB_URL, 'postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch');
