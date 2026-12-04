@@ -56,7 +56,7 @@ async function makeTask({ id = randomUUID(), source = paused, reason = paused, a
     [id, type, title, reason, attempts, payload, JSON.stringify([{ from:'queued', to:'paused', source }]), claim, executorKind],
   );
   await db.query(
-    `INSERT INTO work_routing_receipts VALUES ($1,$2,NULL,'work-router-v1','map-scope-authority/v1',
+    `INSERT INTO work_routing_receipts VALUES ($1,$2,NULL,'work-router-v1','active-business-node-v1',
        'coding_mutation','codex_dev','agent_development','codex-bridge','bugfix',$3,false,$4)`,
     [receipt, id, repo, { branch: payload.branch, base_sha: payload.base_sha }],
   );
@@ -100,6 +100,20 @@ it('并发恢复仅回队一次，原身份和运行字段保留', async () => {
     from:'paused', to:'queued', source:'managed_coding_capacity_recovery',
   })]);
   expect(await recoverPausedManagedCodingTask(db, budget, null, null, { withAuthority })).toBeNull();
+});
+
+it('授权确认后若空位已经被在途编码占用，原任务保持暂停', async () => {
+  const id = await makeTask();
+  const busy = randomUUID();
+  const withAuthority = async ({ task }, apply) => {
+    expect(task.id).toBe(id);
+    await db.query("INSERT INTO tasks (id, task_type, status, executor_kind) VALUES ($1,'codex_dev','in_progress','external-worker')", [busy]);
+    return apply({}, db);
+  };
+  expect(await recoverPausedManagedCodingTask(db, budget, null, null, { withAuthority })).toBeNull();
+  expect((await stored(id)).status).toBe('paused');
+  await db.query("UPDATE tasks SET error_message='leave-paused' WHERE id=$1", [id]);
+  await db.query('DELETE FROM tasks WHERE id=$1', [busy]);
 });
 
 it('用户暂停、旧执行、活跃领取、路线作废或授权拒绝均保持原样', async () => {

@@ -216,7 +216,7 @@ describe('dispatcher HOL blocking fix', () => {
     const { dispatchNextTask } = await import('../dispatcher.js');
     mockSelectNextDispatchableTask.mockResolvedValue(null);
     setupQueryMocks('none');
-    const recoveryRead = () => mockQuery.mock.calls.filter(([sql]) => sql.includes('paused_managed_coding'));
+    const recoveryRead = () => mockQuery.mock.calls.filter(([sql]) => sql.includes("t.status = 'paused'") && sql.includes('t.status_history->-1'));
     for (const max of [0, 1]) {
       calculateSlotBudget.mockResolvedValue({ ...makeSlotBudget(), managedCoding: { available: max > 0, running: 0, max } });
       await dispatchNextTask([]);
