@@ -1,3 +1,4 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import {CODING_MUTATION_TASK_TYPES,RETIRED_DEVELOPMENT_TASK_TYPES} from './task-type-registry.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -9,7 +10,7 @@ const refuse=(code,url)=>{const error=Error(code);error.code=code;if(url)error.p
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, {readPr=async url=>{
-  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid'],{timeout:10000,maxBuffer:65536});
+  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository'],{timeout:10000,maxBuffer:65536});
   return JSON.parse(stdout);
 }}={}) {
   const delivery=developmentTypes.has(task.task_type)||task.payload?.work_kind==='coding_mutation';
@@ -25,10 +26,16 @@ export async function verifyTaskCompletionPr(task, request={}, {readPr=async url
   const urls=[...new Set(reported)];
   if(urls.length!==1)refuse('PR_MERGE_UNVERIFIED');
   const url=urls[0];
+  const toonflow = managedRepositories.hasToonflowCodingScope(task.payload?.map_scope);
+  const { TOONFLOW } = managedRepositories;
+  if (toonflow && (!managedRepositories.matchesToonflowCodingPayload(task.payload)
+    || !url.startsWith(`https://github.com/${TOONFLOW.repo}/pull/`) || expectedHead == null)) refuse('PR_MERGE_UNVERIFIED');
   if(expectedHead==null && task.pr_url===url && task.pr_merged_at && Number.isFinite(Date.parse(task.pr_merged_at)))return {url,mergedAt:task.pr_merged_at};
   let pr;
   try{pr=await readPr(url);}catch{refuse('PR_MERGE_UNVERIFIED');}
   if(pr?.url!==url)refuse('PR_MERGE_UNVERIFIED');
+  if (toonflow && (pr.baseRefName !== TOONFLOW.branch || pr.headRefName !== task.payload.branch
+    || pr.isCrossRepository !== false)) refuse('PR_MERGE_UNVERIFIED');
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
   return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid})};

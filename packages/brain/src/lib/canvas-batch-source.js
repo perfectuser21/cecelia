@@ -1,3 +1,4 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { assertToonflowBootstrapRoute, hasToonflowBootstrapScope } from './toonflow-coding-bootstrap.js';
 import { isDeepStrictEqual } from 'node:util';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
@@ -263,6 +264,7 @@ export async function readCanvasRoute(db, taskId) {
   const { rows: [route] } = await db.query(
     `SELECT t.payload ->> 'repo' AS payload_repo, t.payload ->> 'base_sha' AS payload_base_sha,
             t.payload ->> 'routing_receipt_id' AS payload_receipt_id,
+            t.payload ->> 'base_repo' AS payload_base_repo, t.payload ->> 'base_ref' AS payload_base_ref,
             t.payload ->> 'branch' AS payload_branch, t.claimed_by, t.claimed_at::text AS claim_epoch,
             t.executor_kind, t.status,
             r.id AS receipt_id, r.repo, r.pipeline, r.map_scope,
@@ -321,6 +323,14 @@ export function assertCanvasRouteEvidence(route, { source_revision, policy_sha25
     || route.pipeline !== 'headed_development' || !route.impact_contract_required || !only(route.map_scope)
     || route.evidence?.canvas_storage_scope !== storageScope
     || route.evidence?.base_sha !== source_revision || route.evidence?.canvas_source_slice !== policy_sha256) {
+    throw canvasSourceFailure('canvas_source_route_mismatch');
+  }
+}
+
+export async function assertManagedToonflowRoute(db, task) {
+  const { matchesToonflowCodingPayload, matchesToonflowCodingRoute } = managedRepositories;
+  if (task?.task_type !== 'codex_dev' || !matchesToonflowCodingPayload(task.payload)
+    || !matchesToonflowCodingRoute(await readCanvasRoute(db, task.id))) {
     throw canvasSourceFailure('canvas_source_route_mismatch');
   }
 }

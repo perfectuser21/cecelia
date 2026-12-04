@@ -1,3 +1,4 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
@@ -17,7 +18,7 @@ function reject(code) {
 
 async function githubPr(url) {
   const { stdout } = await run('gh', [
-    'pr', 'view', url, '--json', 'url,state,mergedAt,headRefOid,mergeCommit',
+    'pr', 'view', url, '--json', 'url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit',
   ], { timeout: 10_000, maxBuffer: 65_536 });
   return JSON.parse(stdout);
 }
@@ -68,6 +69,12 @@ export async function reconcileVerifiedMerge({
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
+  if (expected.repo === managedRepositories.TOONFLOW.repo
+    && (!managedRepositories.matchesToonflowCodingPayload(initial.payload)
+      || observed?.baseRefName !== managedRepositories.TOONFLOW.branch
+      || observed?.headRefName !== initial.payload.branch || observed?.isCrossRepository !== false)) {
+    reject('VERIFIED_MERGE_GITHUB_MISMATCH');
+  }
   const mergeSha = observed?.mergeCommit?.oid;
   if (observed?.url !== expected.url || observed.state !== 'MERGED'
     || observed.headRefOid !== expected.head || !SHA.test(mergeSha ?? '')

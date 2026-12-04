@@ -1,4 +1,4 @@
-import workspacePolicy from './workspace-manager.cjs';
+import managedRepositories from './managed-coding-repositories.cjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa } from './poteto-qa-issuer.mjs';
 
@@ -21,12 +21,14 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
 
   return {
     async readPullRequest(repo, pr) {
-      if (!Object.hasOwn(workspacePolicy.FLEET_REPOSITORIES, repo) || !Number.isSafeInteger(pr) || pr <= 0) {
+      const baseBranch = managedRepositories.codingBaseBranch(repo);
+      if (!baseBranch || !Number.isSafeInteger(pr) || pr <= 0) {
         throw new Error('poteto_qa_pull_invalid');
       }
       const github = new URL(`/repos/${repo}/pulls/${pr}`, 'https://api.github.com');
       const pull = await checked(github, { authorization: `Bearer ${githubToken}` });
-      if (pull.base?.ref !== 'main' || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
+      if (pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
+      if (repo === managedRepositories.TOONFLOW.repo && pull.draft !== false) return null;
       return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha,
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };
     },

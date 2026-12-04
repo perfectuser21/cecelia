@@ -8,7 +8,7 @@ const repo = CANVAS_SOURCE.source_repo;
 const registry = CANVAS_SOURCE.scope_key;
 const baseRef = 'refs/heads/master';
 const policy = 'toonflow-coding-bootstrap/v1';
-const allowedPaths = Object.freeze([
+export const TOONFLOW_BOOTSTRAP_CONFIG_PATHS = Object.freeze([
   '.claude/skills/.skills-source.json',
   '.gitignore',
   'AGENTS.md',
@@ -32,7 +32,7 @@ function matchesBootstrapEvidence(evidence) {
   return evidence?.toonflow_coding_bootstrap === policy && typeof evidence.base_sha === 'string'
     && sha.test(evidence.base_sha)
     && evidence.base_ref === baseRef && isCanonicalTaskBranch(evidence.branch)
-    && isDeepStrictEqual(evidence.config_paths, allowedPaths);
+    && isDeepStrictEqual(evidence.config_paths, TOONFLOW_BOOTSTRAP_CONFIG_PATHS);
 }
 
 export class ToonflowBootstrapMasterError extends Error {
@@ -43,7 +43,7 @@ export class ToonflowBootstrapMasterError extends Error {
   }
 }
 
-async function readMaster(fetchFn, token) {
+export async function readToonflowMaster(fetchFn = globalThis.fetch, token = resolveGitHubToken) {
   const url = new URL('https://api.github.com');
   url.pathname = `/repos/${repo}/git/ref/heads/master`;
   try {
@@ -71,7 +71,7 @@ export async function resolveToonflowBootstrapBase(request, decision, persisted)
     || (persisted && !matchesBootstrapEvidence(persisted.evidence))) reject();
 
   // The stored receipt is authoritative on replay, even if master moved or GitHub is unavailable.
-  const revision = persisted ? persisted.evidence.base_sha : await readMaster(globalThis.fetch, resolveGitHubToken);
+  const revision = persisted ? persisted.evidence.base_sha : await readToonflowMaster();
   if (request.base_sha != null && request.base_sha !== revision) {
     throw new ToonflowBootstrapMasterError('toonflow_bootstrap_master_stale', 409);
   }
@@ -85,7 +85,7 @@ export function toonflowBootstrapRoutingEvidence(request, decision) {
     ...decision,
     // Engineering configuration is verified against the actual Git diff at candidate intake.
     impact_contract_required: false,
-    evidence: { ...decision.evidence, base_ref: baseRef, toonflow_coding_bootstrap: policy, config_paths: allowedPaths },
+    evidence: { ...decision.evidence, base_ref: baseRef, toonflow_coding_bootstrap: policy, config_paths: TOONFLOW_BOOTSTRAP_CONFIG_PATHS },
   };
 }
 
@@ -128,9 +128,9 @@ export async function assertToonflowBootstrapCandidate(task, route, candidate, {
     || pull.base?.repo?.full_name !== repo || `refs/heads/${pull.base?.ref}` !== baseRef || pull.base.sha !== revision
     || pull.head?.repo?.full_name !== repo || pull.head.ref !== route.payload_branch || pull.head.sha !== head) reject();
 
-  if (await readMaster(fetchFn, () => token) !== revision) {
+  if (await readToonflowMaster(fetchFn, () => token) !== revision) {
     throw new ToonflowBootstrapMasterError('toonflow_bootstrap_master_stale', 409);
   }
   const paths = await readCanvasDiffPaths(head, { fetchFn, resolveToken: async () => token }, { identity: { repo, revision } });
-  if (paths.some(path => !allowedPaths.includes(path))) reject('canvas_diff_unverified');
+  if (paths.some(path => !TOONFLOW_BOOTSTRAP_CONFIG_PATHS.includes(path))) reject('canvas_diff_unverified');
 }

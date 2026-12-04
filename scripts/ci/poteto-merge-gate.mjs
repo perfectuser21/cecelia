@@ -51,6 +51,8 @@ export async function checkPotetoMergeCandidate({
     || (retry !== undefined && (!independent || !launchQa || typeof retry !== 'string' || !RETRY.test(retry)))) {
     throw Error('POTETO_MERGE_CONFIG_INVALID');
   }
+  const toonflow = repo === 'perfectuser21/zenithjoy-toonflow';
+  const baseBranch = toonflow ? 'master' : 'main';
   const pulls = `https://api.github.com/repos/${repo}/pulls`;
   async function github(target, data) {
     const response = await fetchFn(target, {
@@ -71,13 +73,13 @@ export async function checkPotetoMergeCandidate({
   if (completedCi) {
     // GitHub can omit workflow_run.pull_requests, including for same-repo runs.
     const search = new URL(pulls);
-    search.search = new URLSearchParams({ state: 'open', base: 'main',
+    search.search = new URLSearchParams({ state: 'open', base: baseBranch,
       head: `${repo.split('/')[0]}:${completedCi.branch}`, per_page: '2' });
     const matches = await github(search.href);
     if (!Array.isArray(matches) || matches.length !== 1) return null;
     const [match] = matches;
     if (match?.head?.sha !== completedCi.head || match.head?.ref !== completedCi.branch
-      || match.head?.repo?.full_name !== repo || match.base?.ref !== 'main' || match.base?.repo?.full_name !== repo
+      || match.head?.repo?.full_name !== repo || match.base?.ref !== baseBranch || match.base?.repo?.full_name !== repo
       || !Number.isSafeInteger(match.number) || match.number <= 0) return null;
     prNumber = match.number;
   }
@@ -87,9 +89,9 @@ export async function checkPotetoMergeCandidate({
   if (expectedBase && pr?.base?.sha !== expectedBase) return null;
   if (completedCi && (pr?.state !== 'open' || pr.draft !== false
     || pr.head?.sha !== completedCi.head || pr.head.ref !== completedCi.branch)) return null;
-  if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.base?.ref !== 'main'
+  if (pr?.number !== prNumber || pr.state !== 'open' || pr.draft !== false || pr.base?.ref !== baseBranch
     || pr.base?.repo?.full_name !== repo || pr.head?.repo?.full_name !== repo || !SHA.test(pr.head?.sha ?? '')
-    || (independent && !SHA.test(pr.base.sha ?? ''))) {
+    || ((independent || toonflow) && !SHA.test(pr.base.sha ?? ''))) {
     throw Error('POTETO_MERGE_PR_INVALID');
   }
   const head = pr.head.sha;
@@ -111,7 +113,7 @@ export async function checkPotetoMergeCandidate({
     if (readIndependent) endpoint.pathname += '/independent';
     endpoint.pathname += path;
     endpoint.search = new URLSearchParams({
-      repo, pr: String(prNumber), head, ...(readIndependent || requireRegisteredCandidate ? { base } : {}),
+      repo, pr: String(prNumber), head, ...(readIndependent || requireRegisteredCandidate || toonflow ? { base } : {}),
     }).toString();
     if (admittedTask && readIndependent) endpoint.searchParams.set('task_id', admittedTask);
     if (retry && (path === '/start' || path === '/inspect')) endpoint.searchParams.set('retry', retry);
@@ -175,6 +177,7 @@ export async function checkPotetoMergeCandidate({
       const proof = await response.json();
       const qa = proof?.independent;
       verdict = matchesCandidateProof(proof, identity)
+        && (!toonflow || independent || proof.base === base)
         && (!admittedTask || (proof.task_id === admittedTask && (independent || proof.base === base)))
         && (!independent || (qa?.base === base && qa.head === head && UUID.test(qa.qa_run_id ?? '')
           && (!expectedQaRun || qa.qa_run_id === expectedQaRun)
@@ -183,9 +186,9 @@ export async function checkPotetoMergeCandidate({
     if (verdict === 'pass') {
       const confirmed = await github(url);
       if (confirmed?.head?.sha !== head || confirmed.state !== 'open' || confirmed.number !== prNumber
-        || confirmed.base?.ref !== 'main' || confirmed.base.repo?.full_name !== repo
-        || confirmed.head.repo?.full_name !== repo || ((independent || expectedBase) && confirmed.base.sha !== base)
-        || (requireRegisteredCandidate && confirmed.draft !== false)) verdict = 'superseded';
+        || confirmed.base?.ref !== baseBranch || confirmed.base.repo?.full_name !== repo
+        || confirmed.head.repo?.full_name !== repo || ((independent || expectedBase || toonflow) && confirmed.base.sha !== base)
+        || ((requireRegisteredCandidate || toonflow) && confirmed.draft !== false)) verdict = 'superseded';
     }
   } catch (error) {
     verdict = error.message === 'POTETO_MERGE_QA_DEADLINE_EXCEEDED' ? 'deadline' : 'unverified';

@@ -189,6 +189,10 @@ coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "${POTETO_TOONFLOW_MANAGED_BASE:-}" =~ ^[a-f0-9]{40}$ ]]; then
+            printf 'Toonflow 原单的固定 master 基线为 %s。以该提交创建原分支，PR 目标为 master。候选登记后须核对当前完整 HEAD 的独立签名，再按原单结单。
+' "$POTETO_TOONFLOW_MANAGED_BASE"
+        fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]]; then
             echo '这是 Workspace 受管首轮。登记候选后跟进 CI，只在可信 L3 的 Dashboard Lint/Typecheck 或 API Typecheck 真实失败时保留原候选并结束会话，由宿主交给可信失败续跑；其余结果继续现有 watchdog。'
         fi

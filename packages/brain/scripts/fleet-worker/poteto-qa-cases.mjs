@@ -12,6 +12,7 @@ const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,
 const REGISTER_RUNTIME_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,runtime,task_id';
 export const POSTGRES_PROFILE = 'postgres-1g';
 export const CECELIA_QA_REPO = 'perfectuser21/cecelia';
+export const TOONFLOW_QA_REPO = 'perfectuser21/zenithjoy-toonflow';
 export const WORKSPACE_QA_REPO = 'perfectuser21/zenithjoy-workspace';
 const READ_FIELDS = 'candidate_revision,criterion,repo,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -77,7 +78,7 @@ export function selectWorkspaceProtectedCase(repo, criterion, image) {
 }
 
 function validateKey(value) {
-  if (!exactFields(value, READ_FIELDS) || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO].includes(value.repo)
+  if (!exactFields(value, READ_FIELDS) || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(value.repo)
     || !UUID.test(value.task_id ?? '') || !SHA.test(value.candidate_revision ?? '')
     || typeof value.criterion !== 'string' || value.criterion.length === 0
     || value.criterion.trim() !== value.criterion) fail('request_invalid');

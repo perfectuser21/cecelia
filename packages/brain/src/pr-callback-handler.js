@@ -1,3 +1,4 @@
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 /**
  * PR Callback Handler - GitHub PR 合并自动任务状态更新
  *
@@ -181,6 +182,14 @@ export async function handlePrMerged(pool, prInfo) {
     return { matched: false, taskId: null, taskTitle: null, krProgressUpdated: false };
   }
 
+  if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
+    const { TOONFLOW } = managedRepositories;
+    if (!managedRepositories.matchesToonflowCodingPayload(task.payload) || repo !== TOONFLOW.repo
+      || prUrl !== `https://github.com/${repo}/pull/${prNumber}` || branchName !== task.payload.branch
+      || prInfo.baseBranch !== TOONFLOW.branch || prInfo.baseRepo !== repo || prInfo.headRepo !== repo || !headSha) {
+      return { matched: false, taskId: null, taskTitle: null, krProgressUpdated: false };
+    }
+  }
   const taskId = task.id;
   const taskTitle = task.title;
   console.log(`[pr-callback] 匹配到任务: id=${taskId} title="${taskTitle}" status=${task.status}`);
@@ -420,6 +429,10 @@ export function extractPrInfo(githubPayload) {
     prUrl: pull_request.html_url,
     mergedAt: pull_request.merged_at,
     title: pull_request.title || '',
+    ...(repository?.full_name === managedRepositories.TOONFLOW.repo ? {
+      baseBranch: pull_request.base?.ref, baseRepo: pull_request.base?.repo?.full_name,
+      headRepo: pull_request.head?.repo?.full_name,
+    } : {}),
     ...(mergeRevision.test(pull_request.head?.sha ?? '') ? { headSha: pull_request.head.sha } : {})
   };
 }
