@@ -73,7 +73,7 @@ const prior = {};
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
   let body;
-  for (const fixture of holder.scopes.values()) body ??= fixture.github[url];
+  for (const fixture of [...holder.scopes.values()].reverse()) body ??= fixture.github[url];
   body ??= holder.storage?.github[url];
   if (!body && url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
   if (!body && url.startsWith(realCompare)) {
@@ -146,11 +146,15 @@ beforeAll(async () => {
   const storageRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const recoveryRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const mashupRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const capacityRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   app.use('/api/brain/implementation-ci', (req, res, next) => (
     req.path.startsWith('/canvas-storage/') ? storageRouter
       : req.path.startsWith('/canvas-staging-wan-release-recovery/') ? recoveryRouter
-        : req.path.startsWith('/canvas-mashup-fifteen/') ? mashupRouter : implementationRouter
+        : req.path.startsWith('/canvas-mashup-fifteen/') ? mashupRouter
+          : req.path.startsWith('/canvas-live-capacity/')
+            || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity'
+            ? capacityRouter : implementationRouter
   )(req, res, next));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
