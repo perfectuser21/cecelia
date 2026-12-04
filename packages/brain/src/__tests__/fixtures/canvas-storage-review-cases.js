@@ -167,6 +167,8 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         'b3e8b292f00a9bb5708a6093d3019f4c4456ee24', 'canvas-staging-wan-release-recovery'],
       ['cumulative browser storage', 'toonflow-cumulative-browser-storage',
         '23fae90c75b2b696bde7915eee326518d0648583', 'canvas-cumulative-browser-storage'],
+      ['asset library details', 'toonflow-asset-library-details',
+        'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-asset-library-details'],
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
       const profile = canvasStorageProfile(scope);
@@ -182,6 +184,12 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         expect(profile.paths).toEqual(['.github/workflows/serverBuild.yml']);
         expect(profile.candidatePaths).toEqual(['.github/workflows/serverBuild.yml', 'deploy/delivery/tests/testCreativeSharedAssets.py']);
         expect(profile.candidateTestPath).toBe('deploy/delivery/tests/testCreativeSharedAssets.py');
+      }
+      if (name === 'asset library details') {
+        expect(profile.candidateTestPath).toBe('deploy/delivery/tests/testCreativeSharedAssets.py');
+        expect(profile.paths).toContain('apps/server/src/routes/assets/list.ts');
+        expect(profile.candidatePaths).toContain('apps/server/src/routes/assets/cover.ts');
+        expect(profile.candidatePaths).toContain('apps/server/src/routes/assets/tags.ts');
       }
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId, profile);
       const { approval, github } = fixture;
@@ -287,7 +295,7 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         github[candidateTreePath].tree = entries;
         github[comparePath] = { ...comparison, files: [...comparison.files, { filename: 'apps/server/src/other.js', status: 'added' }] };
         expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
-        if (approval.candidate_test) {
+        if (name === 'asset library details') {
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
             [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
           expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
