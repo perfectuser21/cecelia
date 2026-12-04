@@ -316,9 +316,10 @@ test('中央准入异常和错绑响应失败且无副作用', async () => {
   for (const response of [
     blockedCandidate('CODING_MERGE_IDENTITY_INVALID'),
     blockedCandidate('CODING_MERGE_BASE_UNVERIFIED'),
-    [409, null], [503, { code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' }],
+    [409, null], [401, { code: 'UNAUTHORIZED' }], [503, { code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' }],
     [200, { ...candidateProof, base: newBase }], [200, { ...candidateProof, base: undefined }],
     [200, { ...candidateProof, head: newHead }], [200, { ...candidateProof, task_id: 'incorrect' }],
+    [200, { ...candidateProof, task_id: [id] }], [200, { ...candidateProof, playbook: ['bug-fix'] }],
     [200, { ...candidateProof, pr: number + 1 }], [200, { ...candidateProof, repo }],
   ]) {
     const f = registeredFixture({ admissions: [response] });
@@ -326,6 +327,13 @@ test('中央准入异常和错绑响应失败且无副作用', async () => {
     assert.deepEqual(f.events, ['pr', 'candidate']);
     assert.deepEqual(f.waits, []);
   }
+});
+
+test('中央准入等候也计入独立验收预算，耗尽无副作用', async () => {
+  const f = registeredFixture({ admissions: [blockedCandidate('CODING_MERGE_CANDIDATE_MISSING')] });
+  await assert.rejects(f.run({ now: () => 0, deadlineMs: 4_999 }), /POTETO_MERGE_QA_DEADLINE_EXCEEDED/);
+  assert.deepEqual(f.events, ['pr', 'candidate']);
+  assert.deepEqual(f.waits, []);
 });
 
 test('固定基线不一致时不查中央或写状态，最终读回也须匹配基线', async () => {
