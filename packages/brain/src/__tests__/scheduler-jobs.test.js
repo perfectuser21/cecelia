@@ -18,6 +18,12 @@ it('手机独立派发注册30s节奏且不被串行慢job阻塞', () => {
   expect(schedulerJobsModule.COMPLETION_JOBS).toContain(job);
   expect(schedulerJobsModule.SERIAL_JOBS).not.toContain(job);
 });
+it('Toonflow 独立 QA 接力进入现有完成后调度循环', () => {
+  const job = JOBS.find(row => row.name === 'toonflow-managed-qa');
+  expect(job).toMatchObject({ needsPool: true, cadence: { everySec: 30 } });
+  expect(schedulerJobsModule.COMPLETION_JOBS).toContain(job);
+  expect(schedulerJobsModule.SERIAL_JOBS).not.toContain(job);
+});
 describe('scheduler-jobs 注册表', () => {
   it('实际默认轮仅保留镜像Janitor，不访问退役缓存HTTP入口', async () => {
     const { runImageRetentionJanitor } = await import('../image-retention-scheduler.js');

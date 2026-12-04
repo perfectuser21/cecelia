@@ -6,9 +6,44 @@ import {
   TOONFLOW_BOOTSTRAP_CONFIG_PATHS, TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS,
 } from './toonflow-coding-bootstrap.js';
 import { resolveGitHubToken } from '../github-credentials.js';
+import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
+import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
+
+// 与统一开发技能读取的 P-Stack 源版本一致。
+const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+
+export async function findCodingMergeCandidates(pool, identity, verifyBase) {
+  const { rows } = await pool.query(
+    `SELECT id, status, claimed_by, task_type, executor_kind, payload, result
+     FROM tasks
+     WHERE status = 'in_progress' AND (
+       result #>> '{ship_candidate,pr_url}' = $1
+       OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,head_sha}' = $3)
+       ${verifyBase ? "OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,pr_number}' = $4)" : ''}
+     )
+     LIMIT 2`,
+    [identity.url, identity.repo, identity.head, ...(verifyBase ? [String(identity.pr)] : [])],
+  );
+  return rows;
+}
+
+export function verifyCodingMergeCandidate(task, identity) {
+  if (task?.status !== 'in_progress'
+    || (!CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation')) return null;
+  const { ship_candidate: candidate } = task.result ?? {};
+  if (candidate?.schema_version !== 1 || candidate.pr_state !== 'OPEN' || candidate.merged !== false
+    || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
+    || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head) return null;
+  const proof = codingPathwayCandidateVerification(task);
+  if (proof?.source_revision !== POTETO_UPSTREAM_REVISION) return null;
+  return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
+    playbook: proof.playbook, source_revision: proof.source_revision,
+    ...(proof.verdict === 'recorded' ? { stage: proof.stage, pending_criteria: proof.pending_criteria } : {}),
+  };
+}
 
 export async function verifyGitHubCandidate({ repo, pr, head, url }, base, expectedBranch) {
   const baseBranch = codingBaseBranch(repo);

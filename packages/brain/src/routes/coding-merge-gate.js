@@ -3,20 +3,17 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
-import { codingPathwayCandidateVerification, TOONFLOW_QA_SEAL } from '../lib/coding-pathway-completion.js';
+import { TOONFLOW_QA_SEAL } from '../lib/coding-pathway-completion.js';
 import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
-import { CODING_MUTATION_TASK_TYPES } from '../lib/task-type-registry.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
 import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
-import { verifyGitHubCandidate } from '../lib/managed-github-candidate.js';
+import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate } from '../lib/managed-github-candidate.js';
 
-// 与当前统一开发 Skill 的已核验上游锁定版本一起更新。
-const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const SHA = /^[a-f0-9]{40}$/;
@@ -55,21 +52,6 @@ function mergeIdentity(query) {
   return { repo, pr: Number(pr), head, url: `https://github.com/${repo}/pull/${pr}` };
 }
 
-function verifyCandidate(task, identity) {
-  if (task?.status !== 'in_progress'
-    || (!CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation')) return null;
-  const { ship_candidate: candidate } = task.result ?? {};
-  if (candidate?.schema_version !== 1 || candidate.pr_state !== 'OPEN' || candidate.merged !== false
-    || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
-    || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head) return null;
-  const proof = codingPathwayCandidateVerification(task);
-  if (proof?.source_revision !== POTETO_UPSTREAM_REVISION) return null;
-  return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
-    playbook: proof.playbook, source_revision: proof.source_revision,
-    ...(proof.verdict === 'recorded' ? { stage: proof.stage, pending_criteria: proof.pending_criteria } : {}),
-  };
-}
-
 // 与任务详情使用相同的只读权限，只返回合并所需的已核验身份。
 export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY }) {
   return async (req, res) => {
@@ -85,7 +67,7 @@ export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.
         'SELECT id, status, claimed_by, task_type, payload, result FROM tasks WHERE id = $1', [taskId],
       );
       if (!task) return res.status(404).json({ code: 'CODING_MERGE_TASK_MISSING' });
-      const receipt = verifyCandidate(task, identity);
+      const receipt = verifyCodingMergeCandidate(task, identity);
       const proof = receipt && readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
       if (!proof || !await verifyGitHubCandidate(identity, base)) {
         return res.status(409).json({ code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
@@ -115,17 +97,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
     }
     try {
-      const { rows } = await pool.query(
-        `SELECT id, status, claimed_by, task_type, payload, result
-         FROM tasks
-         WHERE status = 'in_progress' AND (
-           result #>> '{ship_candidate,pr_url}' = $1
-           OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,head_sha}' = $3)
-           ${verifyBase ? "OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,pr_number}' = $4)" : ''}
-         )
-         LIMIT 2`,
-        [identity.url, identity.repo, identity.head, ...(verifyBase ? [String(identity.pr)] : [])],
-      );
+      const rows = await findCodingMergeCandidates(pool, identity, verifyBase);
       if (rows.length !== 1) return res.status(409).json({
         verdict: 'blocked', code: rows.length ? 'CODING_MERGE_TASK_AMBIGUOUS' : 'CODING_MERGE_CANDIDATE_MISSING',
       });
@@ -138,7 +110,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         && typeof registered.head_sha === 'string' && SHA.test(registered.head_sha) && registered.head_sha !== identity.head) {
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_HEAD_MISMATCH' });
       }
-      const receipt = verifyCandidate(rows[0], identity);
+      const receipt = verifyCodingMergeCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       const payload = rows[0].payload;
       const verifyGitHub = verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
