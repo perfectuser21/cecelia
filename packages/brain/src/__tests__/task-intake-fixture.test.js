@@ -45,3 +45,23 @@ describe('交办Git证据夹具', () => {
     }
   });
 });
+
+describe('Workspace 自动开发分支', () => {
+  it('两种可信规范标识生成现役 L1 命名，显式分支和其他仓的旧行为保留', async () => {
+    const request = { source: 'api', source_id: 'fixture', base_sha: 'a'.repeat(40) };
+    const l1Branch = /^cp-[0-9]{8,10}-[a-z0-9-]+$/;
+    for (const repo of ['zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace']) {
+      const a = await resolveCanonicalRoutingEvidence({ ...request, repo }, []);
+      const b = await resolveCanonicalRoutingEvidence({ ...request, repo, source_id: 'other' }, []);
+      expect(a.branch).toMatch(l1Branch);
+      expect(b.branch).toMatch(l1Branch);
+      expect(a.branch).not.toBe(b.branch);
+      const explicit = await resolveCanonicalRoutingEvidence({ ...request, repo, branch: 'cp-12040930-provided' }, []);
+      expect(explicit.branch).toBe('cp-12040930-provided');
+    }
+    for (const repo of ['cecelia', 'other/zenithjoy-workspace']) {
+      const result = await resolveCanonicalRoutingEvidence({ ...request, repo }, []);
+      expect(result.branch).toMatch(/^cp-route-api-[a-f0-9]{8}$/);
+    }
+  });
+});
