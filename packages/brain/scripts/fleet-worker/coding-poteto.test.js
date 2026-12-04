@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { launchPoteto } = require('./coding-poteto.cjs');
@@ -26,10 +26,12 @@ async function fixture(run, { workspace = false } = {}) {
   const done = () => existsSync(modelOutput);
   const select = {playbook:'bug-fix', source_revision:'a'.repeat(40)};
   let currentRunId=job.run_id;
+  let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
+  let binding = { base_repo: job.repo, branch: job.branch };
   const brain = createServer((_req,res)=>{
     res.setHeader('content-type','application/json');
-    res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress',
-      payload:{current_run_id:currentRunId}, description:'保留原任务执行',
+    res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
+      payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
       result:{coding_pathway_selection:select,coding_pathway_verification:{...select,task_id:job.task_id,verdict:'pass'}}}));
   });
   try {
@@ -49,10 +51,17 @@ async function fixture(run, { workspace = false } = {}) {
     git(release,['add','.']);
     git(release,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','fixture']);
     const commit=git(release,['rev-parse','HEAD']);
-    git(repo,['init','-q']);
+    git(repo,['init','-q','-b','main']);
+    git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','--allow-empty','-qm','workspace fixture']);
     git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
     const cli=join(config,'codex-fixture');
-    writeFileSync(cli,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(modelOutput)},JSON.stringify({args:process.argv.slice(2),credentialsForwarded:!!process.env.OPENAI_API_KEY,githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential',gitHelper:process.env.GIT_CONFIG_VALUE_1}));if(process.env.GH_TOKEN)console.log(process.env.GH_TOKEN);\n`,{mode:0o500});
+    writeFileSync(cli, `#!${process.execPath}
+const report = { cwd:process.cwd(), args:process.argv.slice(2), credentialsForwarded:!!process.env.OPENAI_API_KEY,
+  githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
+  workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED };
+require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
+if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
+`, { mode: 0o500 });
     writeFileSync(join(account,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'synthetic-fixture-key'}),{mode:0o600});
     writeFileSync(requestFile,JSON.stringify(job),{mode:0o600});
     await new Promise(r=>brain.listen(0,'127.0.0.1',r));
@@ -66,6 +75,13 @@ async function fixture(run, { workspace = false } = {}) {
         profile.workspace_pilot = value;
         writeFileSync(profileFile, JSON.stringify(profile));
       },
+      setManaged(value) {
+        const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
+        profile.workspace_coding = value;
+        writeFileSync(profileFile, JSON.stringify(profile));
+      },
+      setBinding(value) { binding = value; },
+      setTask(value) { task = value; },
       setRunId(value){currentRunId=value;}});
   } finally {
     brain.closeAllConnections();
@@ -75,17 +91,25 @@ async function fixture(run, { workspace = false } = {}) {
 }
 
 describe('正式 Poteto Launcher',()=>{
-  it('Workspace 单仓登记不能授权未绑定的任务，精确且未过期的试点才可启动', async () => {
-    await fixture(async ({requestFile, options, modelOutput, job, setPilot}) => {
-      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_pilot_denied');
-      const expires_at = new Date(Date.now() + 60_000).toISOString();
-      setPilot({ task_id: job.task_id, branch: 'cp-other-pilot', expires_at });
-      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_pilot_denied');
-      setPilot({ task_id: job.task_id, branch: job.branch, expires_at: new Date(0).toISOString() });
-      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_pilot_denied');
+  it('Workspace 常态入口要求正式启用，并校验 Brain 原任务的仓库、分支与受管认领', async () => {
+    await fixture(async ({requestFile, options, modelOutput, worktrees, job, setManaged, setPilot, setBinding, setTask}) => {
+      setPilot({ task_id: job.task_id, branch: job.branch, expires_at: new Date(Date.now() + 60_000).toISOString() });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_coding_disabled');
+      setManaged(true);
+      setBinding({ base_repo: 'perfectuser21/cecelia', branch: job.branch });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_brain_binding_mismatch');
+      setBinding({ base_repo: job.repo, branch: 'cp-another-branch' });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_brain_binding_mismatch');
+      setBinding({ base_repo: job.repo, branch: job.branch });
+      setTask({ task_type: 'codex_dev', executor_kind: 'headed-session', claimed_by: 'fixture' });
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_brain_binding_mismatch');
       expect(existsSync(modelOutput)).toBe(false);
-      setPilot({ task_id: job.task_id, branch: job.branch, expires_at });
+      setTask({ task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' });
       expect(await launchPoteto(requestFile, options)).toBe(0);
+      const model = JSON.parse(readFileSync(modelOutput, 'utf8'));
+      expect(model.cwd).toBe(join(worktrees, 'workspace-managed', job.task_id, 'repository'));
+      expect(existsSync(join(dirname(requestFile), '.poteto-adapter', '.claude/skills/dev/SKILL.md'))).toBe(true);
+      expect(existsSync(join(worktrees,'workspace-managed',job.task_id,'.poteto-adapters'))).toBe(false);
     }, { workspace: true });
   });
   it('执行锁定 Git 提交中的 Runner，按原单结单并给模型隔离权限',async()=>{
@@ -93,6 +117,7 @@ describe('正式 Poteto Launcher',()=>{
       expect(await launchPoteto(requestFile,options)).toBe(0);
       const result=JSON.parse(readFileSync(modelOutput,'utf8'));
       expect(result.credentialsForwarded).toBe(false);
+      expect(result.workspaceManaged).toBeUndefined();
       expect(result.args.slice(0,3)).toEqual(['exec','--model','fixture-model']);
       expect(result.args).toContain('forced_login_method="api"');
       expect(result.args).toContain('default_permissions="commander_activity"');
@@ -100,6 +125,23 @@ describe('正式 Poteto Launcher',()=>{
       expect(result.args.some(value=>value.includes(job.task_id))).toBe(true);
       expect(existsSync(join(worktrees,'.poteto-adapters',job.run_id,'.claude/skills/dev/SKILL.md'))).toBe(true);
     });
+  });
+
+  it('Workspace 的合并守卫标志会穿过受限 Codex shell 环境', async () => {
+    vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
+    try {
+      await fixture(async ({ requestFile, options, modelOutput, setManaged }) => {
+        setManaged(true);
+        expect(await launchPoteto(requestFile, options)).toBe(0);
+        const { workspaceManaged, args } = JSON.parse(readFileSync(modelOutput, 'utf8'));
+        expect(workspaceManaged).toBe('1');
+        const shellPolicy = args.find(arg => arg.startsWith('shell_environment_policy='));
+        expect(shellPolicy).toContain('"POTETO_WORKSPACE_MANAGED"');
+        expect(shellPolicy).not.toContain('"CODEX_MANAGED_ARGS_FILE"');
+      }, { workspace: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('托管编码调用拿到既有 GitHub 授权，验收记录和模型参数中没有凭据正文', async () => {
