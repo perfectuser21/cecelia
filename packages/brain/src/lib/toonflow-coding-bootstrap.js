@@ -13,6 +13,13 @@ export const TOONFLOW_BOOTSTRAP_CONFIG_PATHS = Object.freeze([
   'scripts/ensureCodingSkillsSource.sh',
   'scripts/skillsSource.py',
 ]);
+export const TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS = Object.freeze([
+  '.claude/skills/skillsSource.json',
+  '.gitignore',
+  'AGENTS.md',
+  'scripts/ensureCodingSkillsSource.sh',
+  'scripts/skillsSource.ts',
+]);
 const ciPaths = Object.freeze([
   '.github/workflows/toonflow-poteto-qa.yml',
   '.github/workflows/scripts/toonflow-poteto-qa.mjs',
@@ -20,6 +27,7 @@ const ciPaths = Object.freeze([
 ]);
 const bootstrapProfiles = new Map([
   ['toonflow_coding_bootstrap', { version: 'toonflow-coding-bootstrap/v1', paths: TOONFLOW_BOOTSTRAP_CONFIG_PATHS }],
+  ['toonflow_coding_bootstrap_v2', { version: 'toonflow-coding-bootstrap/v2', paths: TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS }],
   ['toonflow_coding_ci_bootstrap', { version: 'toonflow-coding-ci-bootstrap/v1', paths: ciPaths }],
 ]);
 const sha = /^[a-f0-9]{40}$/;
