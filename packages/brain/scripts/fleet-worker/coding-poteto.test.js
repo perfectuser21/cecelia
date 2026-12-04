@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { launchPoteto } = require('./coding-poteto.cjs');
@@ -55,7 +55,13 @@ async function fixture(run, { workspace = false } = {}) {
     git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','--allow-empty','-qm','workspace fixture']);
     git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
     const cli=join(config,'codex-fixture');
-    writeFileSync(cli,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(modelOutput)},JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),credentialsForwarded:!!process.env.OPENAI_API_KEY,githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential',gitHelper:process.env.GIT_CONFIG_VALUE_1}));if(process.env.GH_TOKEN)console.log(process.env.GH_TOKEN);\n`,{mode:0o500});
+    writeFileSync(cli, `#!${process.execPath}
+const report = { cwd:process.cwd(), args:process.argv.slice(2), credentialsForwarded:!!process.env.OPENAI_API_KEY,
+  githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
+  workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED };
+require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
+if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
+`, { mode: 0o500 });
     writeFileSync(join(account,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'synthetic-fixture-key'}),{mode:0o600});
     writeFileSync(requestFile,JSON.stringify(job),{mode:0o600});
     await new Promise(r=>brain.listen(0,'127.0.0.1',r));
@@ -111,6 +117,7 @@ describe('正式 Poteto Launcher',()=>{
       expect(await launchPoteto(requestFile,options)).toBe(0);
       const result=JSON.parse(readFileSync(modelOutput,'utf8'));
       expect(result.credentialsForwarded).toBe(false);
+      expect(result.workspaceManaged).toBeUndefined();
       expect(result.args.slice(0,3)).toEqual(['exec','--model','fixture-model']);
       expect(result.args).toContain('forced_login_method="api"');
       expect(result.args).toContain('default_permissions="commander_activity"');
@@ -118,6 +125,23 @@ describe('正式 Poteto Launcher',()=>{
       expect(result.args.some(value=>value.includes(job.task_id))).toBe(true);
       expect(existsSync(join(worktrees,'.poteto-adapters',job.run_id,'.claude/skills/dev/SKILL.md'))).toBe(true);
     });
+  });
+
+  it('Workspace 的合并守卫标志会穿过受限 Codex shell 环境', async () => {
+    vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
+    try {
+      await fixture(async ({ requestFile, options, modelOutput, setManaged }) => {
+        setManaged(true);
+        expect(await launchPoteto(requestFile, options)).toBe(0);
+        const { workspaceManaged, args } = JSON.parse(readFileSync(modelOutput, 'utf8'));
+        expect(workspaceManaged).toBe('1');
+        const shellPolicy = args.find(arg => arg.startsWith('shell_environment_policy='));
+        expect(shellPolicy).toContain('"POTETO_WORKSPACE_MANAGED"');
+        expect(shellPolicy).not.toContain('"CODEX_MANAGED_ARGS_FILE"');
+      }, { workspace: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('托管编码调用拿到既有 GitHub 授权，验收记录和模型参数中没有凭据正文', async () => {
