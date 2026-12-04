@@ -3,7 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, createPrivateKey, sign } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
@@ -21,6 +21,79 @@ const SKILLS_CATALOG = 'distribution/catalog.json';
 const SKILLS_LOADER = 'distribution/skills_source.py';
 const REVISION = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
+const TOONFLOW_REPOSITORY_ID = 1454083484;
+const APP_KEY_FILE = 'toonflow-github-app.pem';
+const APP_UNCONFIGURED = 'poteto_toonflow_github_app_unconfigured';
+const APP_REJECTED = 'poteto_toonflow_github_app_rejected';
+const APP_PERMISSIONS = Object.freeze({ contents: 'write', pull_requests: 'write' });
+const APP_TOKEN_PATTERN = /^ghs_[A-Za-z0-9_.-]{20,4096}$/;
+const APP_JWT_HEADER = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+
+function readAppKey(file, profileUid) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== profileUid || stat.nlink !== 1
+      || (stat.mode & 0o137) || stat.size < 1 || stat.size > 16_384) throw Error(APP_UNCONFIGURED);
+    const key = createPrivateKey(fs.readFileSync(fd));
+    if (key.asymmetricKeyType !== 'rsa') throw Error(APP_UNCONFIGURED);
+    return key;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function toonflowGitHubToken(binding, profileFile, profileUid) {
+  const { app_id: appId, installation_id: installationId } = binding ?? {};
+  if (!Number.isSafeInteger(appId) || appId < 1 || !Number.isSafeInteger(installationId) || installationId < 1) {
+    throw Error(APP_UNCONFIGURED);
+  }
+  let jwt;
+  try {
+    const key = readAppKey(path.join(path.dirname(profileFile), APP_KEY_FILE), profileUid);
+    const now = Math.floor(Date.now() / 1000);
+    const claims = Buffer.from(JSON.stringify({ iat: now - 30, exp: now + 300, iss: String(appId) })).toString('base64url');
+    const unsigned = `${APP_JWT_HEADER}.${claims}`;
+    jwt = `${unsigned}.${sign('RSA-SHA256', Buffer.from(unsigned), key).toString('base64url')}`;
+  } catch {
+    throw Error(APP_UNCONFIGURED);
+  }
+
+  const isToonflow = repository => repository?.id === TOONFLOW_REPOSITORY_ID && repository.full_name === TOONFLOW.repo;
+  const request = async (url, authorization, body) => {
+    const response = await fetch(url, {
+      method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10', Authorization: `Bearer ${authorization}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!response.ok) throw Error(APP_REJECTED);
+    return response.json();
+  };
+
+  try {
+    const mint = new URL('https://api.github.com');
+    mint.pathname = `/app/installations/${installationId}/access_tokens`;
+    const issued = await request(mint, jwt, {
+      repository_ids: [TOONFLOW_REPOSITORY_ID], permissions: APP_PERMISSIONS,
+    });
+    const { token, expires_at: expiresAt, permissions, repository_selection: selection, repositories } = issued;
+    const lifetime = Date.parse(expiresAt) - Date.now();
+    if (typeof token !== 'string' || !APP_TOKEN_PATTERN.test(token)
+      || !Number.isFinite(lifetime) || lifetime <= 0 || lifetime > 65 * 60_000
+      || selection !== 'selected' || permissions?.contents !== 'write' || permissions?.pull_requests !== 'write'
+      || Object.entries(permissions).some(([key, value]) => !(APP_PERMISSIONS[key] === value || (key === 'metadata' && value === 'read')))
+      || (repositories !== undefined && !(Array.isArray(repositories) && repositories.length === 1 && isToonflow(repositories[0])))) {
+      throw Error(APP_REJECTED);
+    }
+    const access = await request(new URL('https://api.github.com/installation/repositories?per_page=2'), token);
+    if (access.total_count !== 1 || !Array.isArray(access.repositories) || access.repositories.length !== 1
+      || !isToonflow(access.repositories[0])) throw Error(APP_REJECTED);
+    return token;
+  } catch {
+    throw Error(APP_REJECTED);
+  }
+}
 
 function protectedJson(file, uid, privateFile = false) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -167,7 +240,9 @@ function workspaceProject(worktrees, source, remote, taskId, base = {}) {
   return { root, repository };
 }
 
-async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0 } = {}) {
+async function launchPoteto(requestFile, {
+  profileFile = PROFILE, profileUid = 0, prepareProduct = workspaceProject,
+} = {}) {
   if (path.basename(requestFile ?? '') !== 'request.json' || !path.isAbsolute(requestFile)) throw Error('poteto_request_invalid');
   const job = protectedJson(requestFile, process.getuid(), true);
   if (!validCodingStart(job)) throw Error('poteto_request_invalid');
@@ -217,6 +292,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id
     || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
+  let githubToken;
   if (isolatedProduct) {
     const boundRepo = task.payload.base_repo ?? task.payload.repo;
     if (task.task_type !== 'codex_dev' || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
@@ -225,7 +301,8 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
         : ![WORKSPACE, 'zenithjoy-workspace', `https://github.com/${WORKSPACE}`].includes(boundRepo))) {
       throw Error('poteto_brain_binding_mismatch');
     }
-    const isolated = workspaceProject(worktrees, repo, remote, job.task_id,
+    if (toonflow) githubToken = await toonflowGitHubToken(cfg.toonflow_github_app, profileFile, profileUid);
+    const isolated = prepareProduct(worktrees, repo, remote, job.task_id,
       toonflow ? { branch: TOONFLOW.branch, sha: task.payload.base_sha } : undefined);
     privateRoots.push(repo);
     repo = isolated.repository;
@@ -252,8 +329,12 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   };
   const policy = { commander_activity: { extends: ':workspace', filesystem, network: { enabled: true } } };
   const args = prepared.args.map(arg => arg.startsWith('permissions=') ? `permissions=${toml(policy)}` : arg);
-  const githubEnvironment = process.env.GH_TOKEN ? {
-    GH_TOKEN: process.env.GH_TOKEN, GH_PROMPT_DISABLED: '1',
+  if (!toonflow) githubToken = process.env.GH_TOKEN;
+  const githubConfig = toonflow ? path.join(adapter, 'gh-config') : null;
+  if (githubConfig) fs.mkdirSync(githubConfig, { mode: 0o700 });
+  const githubEnvironment = githubToken ? {
+    GH_TOKEN: githubToken, GH_PROMPT_DISABLED: '1',
+    ...(githubConfig ? { GH_CONFIG_DIR: githubConfig } : {}),
     GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: '',
     GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '!gh auth git-credential',
@@ -298,7 +379,9 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
 }
 
 if (require.main === module) {
-  launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
+  launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, error => {
+    process.exitCode = [APP_UNCONFIGURED, APP_REJECTED].includes(error?.message) ? 77 : 1;
+  });
 }
 
 module.exports = { launchPoteto };
