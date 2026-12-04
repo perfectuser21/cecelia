@@ -1,4 +1,5 @@
-import { hasToonflowBootstrapScope, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence } from './lib/toonflow-coding-bootstrap.js';
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
 import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
 import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -25,6 +26,7 @@ import {
 } from './lib/owner-decision.js';
 import { addTaskDependencies } from './lib/task-dependencies.js';
 
+const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
 const GIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
 
 function canonicalJson(value) {
@@ -244,8 +246,30 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     );
     const persistedReceipt = existing.rows[0]?.persisted_receipt;
     const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
+    const toonflowCoding = decision.repo === TOONFLOW.registry && decision.pipeline === 'agent_development'
+      && hasToonflowCodingScope(decision.map_scope);
     if (toonflowBootstrap) {
       const baseSha = await resolveToonflowBootstrapBase(routedRequest, decision, persistedReceipt);
+      routedRequest = { ...routedRequest, base_sha: baseSha };
+    } else if (toonflowCoding) {
+      const suppliedRef = routedRequest.metadata?.base_ref;
+      const persisted = persistedReceipt?.evidence;
+      if ((suppliedRef != null && suppliedRef !== TOONFLOW.baseRef)
+        || (persisted && persisted.base_ref !== TOONFLOW.baseRef)) {
+        throw Object.assign(new Error('routing_evidence_invalid'), { code: 'routing_evidence_invalid' });
+      }
+      let baseSha = persisted?.base_sha;
+      if (!persisted) {
+        try {
+          baseSha = await readToonflowMaster();
+        } catch (error) {
+          if (!(error instanceof ToonflowBootstrapMasterError)) throw error;
+          throw new ToonflowBootstrapMasterError('toonflow_coding_master_unavailable', 503);
+        }
+      }
+      if (routedRequest.base_sha != null && routedRequest.base_sha !== baseSha) {
+        throw new ToonflowBootstrapMasterError('toonflow_coding_master_stale', 409);
+      }
       routedRequest = { ...routedRequest, base_sha: baseSha };
     }
     if (
@@ -279,9 +303,16 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
       throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
     }
-    const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap;
+    const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap && !toonflowCoding;
     if (toonflowBootstrap) {
       decision = toonflowBootstrapRoutingEvidence(routedRequest, decision);
+    } else if (toonflowCoding) {
+      const identity = { ...decision.evidence, repo: decision.repo, base_repo: TOONFLOW.repo,
+        base_ref: TOONFLOW.baseRef, map_scope: decision.map_scope };
+      if (!matchesToonflowCodingPayload(identity)) {
+        throw Object.assign(new Error('routing_evidence_invalid'), { code: 'routing_evidence_invalid' });
+      }
+      decision = { ...decision, evidence: { ...decision.evidence, base_ref: TOONFLOW.baseRef } };
     } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
     }
@@ -315,6 +346,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       impact_contract_required: decision.impact_contract_required,
       ...(decision.evidence.branch ? { branch: decision.evidence.branch } : {}),
       ...(decision.evidence.base_sha ? { base_sha: decision.evidence.base_sha } : {}),
+      ...(toonflowCoding ? { base_ref: TOONFLOW.baseRef } : {}),
       ...(decision.pipeline === 'headed_development' ? {headed_manual:'true',orchestrator:'headed-session'} : {}),
       ...(decision.pipeline === 'agent_development' ? { orchestrator: 'codex-bridge',
         base_repo: decision.repo.includes('/') ? decision.repo : `perfectuser21/${decision.repo}` } : {}),

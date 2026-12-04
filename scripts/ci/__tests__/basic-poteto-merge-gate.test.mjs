@@ -49,6 +49,27 @@ test('用现役 Brain 读回准入凭证，再读 GitHub 后才签当前提交',
   assert.equal(f.requests.filter(({url})=>url.pathname.includes('/pulls/')).length,2);
 });
 
+test('Toonflow 通过 master 和当前基线向 Brain 申请候选准入', async () => {
+  const toonflow = 'perfectuser21/zenithjoy-toonflow', statuses = [];
+  const fetchFn = async (raw, options) => {
+    const url = new URL(raw);
+    if (url.pathname.includes('/statuses/')) {
+      statuses.push(JSON.parse(options.body).state);
+      return new Response(null, { status: 201 });
+    }
+    if (url.hostname === 'api.github.com') {
+      return Response.json({ number, state: 'open', draft: false,
+        base: { ref: 'master', sha: base, repo: { full_name: toonflow } },
+        head: { sha: head, repo: { full_name: toonflow } } });
+    }
+    assert.equal(url.searchParams.get('base'), base);
+    return Response.json({ verdict: 'pass', repo: toonflow, pr: number, head, base,
+      task_id: id, playbook: 'feature', source_revision: 'f'.repeat(40) });
+  };
+  await checkPotetoMergeCandidate({ repo: toonflow, number, githubToken, brainToken, fetchFn });
+  assert.deepEqual(statuses, ['pending', 'success']);
+});
+
 test('候选提交变化、凭证跑偏或 Brain 不可达时保持合并阻断', async () => {
   for (const [options, last] of [[{next:newHead},'failure'],[{proofHead:newHead},'error'],[{gate:409},'failure'],[{gate:503},'error']]) {
     const f = fixture(options);

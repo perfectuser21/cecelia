@@ -1,4 +1,5 @@
-import { assertCanvasClaim } from './canvas-batch-source.js';
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { assertCanvasClaim, readCanvasRoute } from './canvas-batch-source.js';
 import { isCanvasRepository } from './canvas-batch-source-policy.js';
 import {randomUUID} from 'node:crypto';
 import {assertNoNativeAgentOwner} from './native-agent-task-control.js';
@@ -9,7 +10,12 @@ export async function headedOwner(pool,taskId){
 }
 export async function assertAutomaticTaskOwner(pool,taskId){
  const task=(await pool.query("SELECT payload->'headed_takeover' AS headed_takeover, payload->>'commander_protocol' AS commander_protocol, payload->>'repo' AS repo FROM tasks WHERE id=$1",[taskId])).rows[0];
- if(isCanvasRepository(task?.repo))throw conflict('agent_repo_unsupported');
+ if (isCanvasRepository(task?.repo)) {
+  const route = await readCanvasRoute(pool, taskId);
+  if (!managedRepositories.matchesToonflowCodingRoute(route) || route.executor_kind !== 'external-worker') {
+   throw conflict('agent_repo_unsupported');
+  }
+ }
  if(task?.headed_takeover)throw conflict('headed_task_owned');
  if(task?.commander_protocol==='commander-v2')throw conflict('commander_control_owned');
  await assertNoNativeAgentOwner(pool,taskId);

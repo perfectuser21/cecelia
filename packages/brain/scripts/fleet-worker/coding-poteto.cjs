@@ -7,6 +7,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
+const { TOONFLOW, matchesToonflowCodingPayload } = require('./managed-coding-repositories.cjs');
 const { validCodingStart } = require('./coding-http.cjs');
 const { requireProtectedParents } = require('./coding-runner.cjs');
 const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
@@ -45,8 +46,8 @@ const toml = value => typeof value === 'object' && value !== null && !Array.isAr
   ? `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`
   : JSON.stringify(value);
 
-function workspaceProject(worktrees, source, remote, taskId) {
-  const root = path.join(worktrees, 'workspace-managed', taskId);
+function workspaceProject(worktrees, source, remote, taskId, base = {}) {
+  const root = path.join(worktrees, base.branch === TOONFLOW.branch ? 'toonflow-managed' : 'workspace-managed', taskId);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (directory(root) !== root) throw Error('poteto_workspace_directory_mismatch');
   const repository = path.join(root, 'repository');
@@ -54,10 +55,15 @@ function workspaceProject(worktrees, source, remote, taskId) {
     env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
     timeout: 120_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
+  const toonflow = base.branch === TOONFLOW.branch;
+  const canonicalSource = `https://github.com/${TOONFLOW.repo}.git`;
+  if (toonflow && git(['ls-remote', '--exit-code', '--', canonicalSource, TOONFLOW.baseRef]).split(/\s+/)[0] !== base.sha) {
+    throw Error('poteto_toonflow_master_stale');
+  }
   if (!fs.existsSync(repository)) {
     const staging = fs.mkdtempSync(path.join(root, 'prepare-'));
     try {
-      git(['clone', '--template=', '--no-hardlinks', '--no-tags', '--single-branch', '--branch', 'main', '--', source, staging]);
+      git(['clone', '--template=', '--no-hardlinks', '--no-tags', '--single-branch', '--branch', base.branch ?? 'main', '--', toonflow ? canonicalSource : source, staging]);
       git(['-C', staging, 'remote', 'set-url', 'origin', remote]);
       fs.renameSync(staging, repository);
     } finally {
@@ -67,6 +73,12 @@ function workspaceProject(worktrees, source, remote, taskId) {
   if (directory(repository) !== repository || !fs.lstatSync(path.join(repository, '.git')).isDirectory()
     || git(['-C', repository, 'config', '--local', '--get', 'remote.origin.url']) !== remote) {
     throw Error('poteto_workspace_directory_mismatch');
+  }
+  if (toonflow) {
+    const ref = `refs/remotes/origin/${base.branch}`;
+    if (git(['-C', repository, 'rev-parse', '--verify', `${ref}^{commit}`]) !== base.sha) {
+      throw Error('poteto_toonflow_master_stale');
+    }
   }
   return { root, repository };
 }
@@ -80,6 +92,11 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   if (profileUid === 0) requireProtectedParents(profileFile);
   const cfg = protectedJson(profileFile, profileUid);
   const workspace = job.repo === WORKSPACE;
+  const toonflow = job.repo === TOONFLOW.repo;
+  const isolatedProduct = workspace || toonflow;
+  if (toonflow && (cfg.toonflow_coding !== true || job.account_id !== 'team6')) {
+    throw Error('poteto_toonflow_coding_disabled');
+  }
   if (workspace && (cfg.workspace_coding !== true || job.account_id !== 'team6')) {
     throw Error('poteto_workspace_coding_disabled');
   }
@@ -116,20 +133,22 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id
     || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
-  if (workspace) {
+  if (isolatedProduct) {
     const boundRepo = task.payload.base_repo ?? task.payload.repo;
     if (task.task_type !== 'codex_dev' || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
       || typeof task.claimed_by !== 'string' || !task.claimed_by.trim() || task.payload.branch !== job.branch
-      || ![WORKSPACE, 'zenithjoy-workspace', `https://github.com/${WORKSPACE}`].includes(boundRepo)) {
+      || (toonflow ? !matchesToonflowCodingPayload(task.payload)
+        : ![WORKSPACE, 'zenithjoy-workspace', `https://github.com/${WORKSPACE}`].includes(boundRepo))) {
       throw Error('poteto_brain_binding_mismatch');
     }
-    const isolated = workspaceProject(worktrees, repo, remote, job.task_id);
+    const isolated = workspaceProject(worktrees, repo, remote, job.task_id,
+      toonflow ? { branch: TOONFLOW.branch, sha: task.payload.base_sha } : undefined);
     privateRoots.push(repo);
     repo = isolated.repository;
     worktrees = isolated.root;
   }
 
-  const adapter = workspace ? path.join(root, '.poteto-adapter') : path.join(worktrees, '.poteto-adapters', job.run_id);
+  const adapter = isolatedProduct ? path.join(root, '.poteto-adapter') : path.join(worktrees, '.poteto-adapters', job.run_id);
   fs.mkdirSync(path.dirname(adapter), { mode: 0o700, recursive: true });
   fs.mkdirSync(adapter, { mode: 0o700 });
   for (const file of SOURCES) {
@@ -181,6 +200,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         WORKTREE_BASE: worktrees,
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
+        ...(toonflow ? { POTETO_TOONFLOW_MANAGED_BASE: task.payload.base_sha } : {}),
         ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1' } : {}),
         ...(workspace && !task.result?.managed_ci_recovery ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {}),
         ...githubEnvironment,

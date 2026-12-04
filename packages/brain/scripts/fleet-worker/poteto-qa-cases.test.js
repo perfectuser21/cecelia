@@ -35,9 +35,9 @@ afterEach(() => {
 });
 
 describe('Poteto 独立用例登记', () => {
-  it('允许 Workspace 独立登记，同任务同提交也不能读到 Cecelia 记录', () => {
+  it.each(['perfectuser21/zenithjoy-workspace', 'perfectuser21/zenithjoy-toonflow'])('按仓库 %s 隔离同任务同提交的独立用例', repo => {
     const { registry, request } = setup();
-    const workspace = { ...request, repo: 'perfectuser21/zenithjoy-workspace' };
+    const workspace = { ...request, repo };
     const { task_id, criterion, candidate_revision } = request;
     const key = { repo: workspace.repo, task_id, criterion, candidate_revision };
     registry.register(request);
@@ -45,7 +45,7 @@ describe('Poteto 独立用例登记', () => {
     const entry = registry.register(workspace);
     expect(registry.read(key)).toEqual(entry);
     expect(entry.registration.repo).toBe(workspace.repo);
-    expect(() => registry.read({ ...key, repo: 'perfectuser21/zenithjoy-toonflow' }))
+    expect(() => registry.read({ ...key, repo: 'another/zenithjoy-toonflow' }))
       .toThrow('poteto_qa_case_request_invalid');
   });
 

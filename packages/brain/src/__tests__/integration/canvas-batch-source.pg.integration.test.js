@@ -8,6 +8,7 @@ import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { verifyToonflowOrdinaryRouting } from '../fixtures/toonflow-managed-routing-cases.js';
 import { verifyToonflowBootstrap } from '../fixtures/toonflow-bootstrap-review-cases.js';
 import { canvasStorageReviewCases } from '../fixtures/canvas-storage-review-cases.js';
 import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
@@ -288,6 +289,10 @@ it('Toonflow 中央技能配置从真实 master 取得基线并保留回执', as
   await verifyToonflowBootstrap({
     http, post, taskPath, projectTaskBody, projectId, pool: holder.pool, token, physicalRepo, registry, node, base,
   });
+});
+
+it('Toonflow 普通受管任务在隔离 PostgreSQL 原子绑定当时 master 和原收据', async () => {
+  await verifyToonflowOrdinaryRouting({ pool: holder.pool, projectId, physicalRepo, registry });
 });
 
 it('真实按基线的 map/radius 读固定路径、源码、图边和 Bun 绑定；错误输入保持拒绝', async () => {

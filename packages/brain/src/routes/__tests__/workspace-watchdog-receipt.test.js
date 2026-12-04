@@ -55,7 +55,7 @@ describe('Workspace 合并前只读验签回执', () => {
     }));
     row.result.independent_e2e = { body: body.toString('base64url'), signature: sign(null, body, privateKey).toString('base64url') };
     query.mockReset().mockResolvedValue({ rows: [row] });
-    fetchGithub.mockReset().mockImplementation(async url => Response.json(url?.endsWith('/git/ref/heads/main') ? {
+    fetchGithub.mockReset().mockImplementation(async url => Response.json(String(url).endsWith('/git/ref/heads/main') ? {
       ref: 'refs/heads/main', object: { type: 'commit', sha: base },
     } : {
       number, html_url: pullUrl, state: 'open', draft: false, merged: false,
@@ -79,7 +79,7 @@ describe('Workspace 合并前只读验签回执', () => {
     expect(reply.body).toEqual({ task_id: id, repo: workspace, pr: number, head, base, verdict: 'PASS', qa_run_id: qaRun });
     expect(reply.headers['cache-control']).toBe('no-store');
     expect(query.mock.calls.map(([, values]) => values)).toEqual([[id]]);
-    expect(fetchGithub).toHaveBeenCalledWith(`https://api.github.com/repos/${workspace}/pulls/${number}`, expect.any(Object));
+    expect(fetchGithub).toHaveBeenCalledWith(new URL(`https://api.github.com/repos/${workspace}/pulls/${number}`), expect.any(Object));
   });
 
   it.each(['没有签名', '伪造签名', '目标仓漂移', '提交已更新', '基线已更新'])('拒绝%s', async reason => {
@@ -113,7 +113,7 @@ describe('Workspace 合并前只读验签回执', () => {
       ref: 'refs/heads/main', object: { type: 'commit', sha: 'e'.repeat(40) },
     }));
     await request(app).get(endpoint).query({ pr: number, head, base }).expect(409);
-    expect(fetchGithub).toHaveBeenLastCalledWith(`https://api.github.com/repos/${workspace}/git/ref/heads/main`, expect.any(Object));
+    expect(fetchGithub).toHaveBeenLastCalledWith(new URL(`https://api.github.com/repos/${workspace}/git/ref/heads/main`), expect.any(Object));
   });
 
   it('GitHub 权威读取失败时只返回无法核验', async () => {

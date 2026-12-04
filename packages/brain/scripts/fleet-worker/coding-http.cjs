@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { FLEET_REPOSITORIES } = require('./workspace-manager.cjs');
+const { codingBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
@@ -11,7 +11,7 @@ function validCodingStart(input) {
   return Object.keys(input).sort().join(',') === CODING_START_FIELDS
     && Object.values(input).every(value => typeof value === 'string')
     && input.machine_id === PRIMARY_CODING_WORKER
-    && Object.hasOwn(FLEET_REPOSITORIES, input.repo)
+    && Boolean(codingBaseBranch(input.repo))
     && /^cp-[A-Za-z0-9_-]{1,120}$/.test(input.branch)
     && /^team[1-6]$/.test(input.account_id)
     && [input.task_id, input.run_id, input.request_nonce].every(value => CODING_UUID.test(value));
@@ -19,7 +19,7 @@ function validCodingStart(input) {
 
 function validCodingQa(input) {
   return input && Object.keys(input).sort().join(',') === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id'
-    && Object.hasOwn(FLEET_REPOSITORIES, input.repo) && Number.isSafeInteger(input.pr) && input.pr > 0
+    && Boolean(codingBaseBranch(input.repo)) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
