@@ -1,3 +1,4 @@
+import { hasToonflowBootstrapScope, toonflowBootstrapRoutingEvidence } from './lib/toonflow-coding-bootstrap.js';
 import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
 import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -270,8 +271,11 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
       throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
     }
-    const canvasRepo = isCanvasRepository(decision.repo);
-    if (canvasRepo) {
+    const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
+    const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap;
+    if (toonflowBootstrap) {
+      decision = toonflowBootstrapRoutingEvidence(routedRequest, decision);
+    } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
     }
     const task = request.task ?? {};
