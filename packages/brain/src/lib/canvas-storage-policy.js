@@ -41,6 +41,8 @@ export const CANVAS_STAGING_WAN_RECOVERY_SCOPE = 'toonflow-staging-wan-release-r
 export const CANVAS_STAGING_WAN_RECOVERY_BASE = 'b3e8b292f00a9bb5708a6093d3019f4c4456ee24';
 export const CANVAS_CUMULATIVE_BROWSER_SCOPE = 'toonflow-cumulative-browser-storage';
 export const CANVAS_CUMULATIVE_BROWSER_BASE = '23fae90c75b2b696bde7915eee326518d0648583';
+export const CANVAS_ASSET_DETAILS_SCOPE = 'toonflow-asset-library-details';
+export const CANVAS_ASSET_DETAILS_BASE = 'f8833f683c00d435ccba748be157187fcd2d1233';
 
 const cumulativeBrowserTest = 'deploy/delivery/tests/testCreativeSharedAssets.py';
 const stagingWanRecoveryPaths = Object.freeze([
@@ -74,6 +76,26 @@ const sharedAssetsCases = Object.freeze([Object.freeze({
   witnessPath: 'packages/brain/canvas-storage-witness/test_creative_shared_assets.py',
   assertionPath: 'packages/brain/canvas-storage-witness/test_creative_shared_assets.py',
 })]);
+
+const assetDetailsPaths = Object.freeze([
+  STORAGE_REGRESSION_PATH,
+  'apps/server/src/router.ts',
+  'apps/server/src/routes/assets/list.ts',
+  'apps/server/src/utils/assets/index.ts',
+  'apps/server/src/utils/multiTenant/runtime.ts',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetBrowser.vue',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue',
+  cumulativeBrowserTest,
+].sort());
+const assetDetailsCandidatePaths = Object.freeze([
+  ...assetDetailsPaths.filter(path => path !== STORAGE_REGRESSION_PATH),
+  'apps/server/src/routes/assets/cover.ts',
+  'apps/server/src/routes/assets/tags.ts',
+  'apps/server/src/utils/assets/cover.ts',
+  'apps/server/src/utils/assets/tags.ts',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetDetails.ts',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetVideoCover.vue',
+].sort());
 
 const storageScopeProfiles = Object.freeze({
   [CANVAS_STORAGE_SCOPE]: Object.freeze({
@@ -131,6 +153,23 @@ const storageScopeProfiles = Object.freeze({
       assertionKey: 'canvas_cumulative_browser_storage',
     })]),
     approval: () => require('./canvas-cumulative-browser-storage-approval.json'),
+  }),
+  [CANVAS_ASSET_DETAILS_SCOPE]: Object.freeze({
+    scope: CANVAS_ASSET_DETAILS_SCOPE,
+    adapter: 'canvas-asset-library-details-v1',
+    name: '共享素材卡片',
+    reason: '固定范围仅覆盖共享素材的封面、大小、标签及累计浏览器回归',
+    revision: CANVAS_ASSET_DETAILS_BASE,
+    paths: assetDetailsPaths,
+    candidatePaths: assetDetailsCandidatePaths,
+    candidateTestPath: cumulativeBrowserTest,
+    externalWitness: true,
+    cases: Object.freeze([Object.freeze({
+      ...sharedAssetsCases[0],
+      caseId: 'asset-library-details',
+      assertionKey: 'canvas_asset_library_details',
+    })]),
+    approval: () => require('./canvas-asset-library-details-approval.json'),
   }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));
