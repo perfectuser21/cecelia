@@ -126,6 +126,23 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(f.pool.query.mock.calls.some(([, values]) => values?.[3] === taskId)).toBe(true);
   });
 
+  it('原 Worker 已收启动但回执丢失时，仅查同一 QA 运行', async () => {
+    const f = setup();
+    f.dispatchQa.mockImplementation(async ({ action }) => {
+      if (action === 'inspect') return { status: f.control.worker, run_id: qaRunId };
+      f.control.worker = 'running';
+      throw new Error('native start receipt unavailable');
+    });
+    expect(await f.run(f.pool)).toMatchObject({ unavailable: 1, started: 0 });
+    expect(await f.run(f.pool)).toMatchObject({ observed: 1, started: 0 });
+    expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect', 'start', 'inspect']);
+    for (const [request] of f.dispatchQa.mock.calls) {
+      expect(request).toMatchObject({ task: { id: taskId, payload: { current_run_id: runId } },
+        candidate: { repo, pr, head, base, url } });
+      expect(request.candidate).not.toHaveProperty('retry');
+    }
+  });
+
   it('没有候选、隔离运行或无签名公钥时不接触 GitHub 或 Worker', async () => {
     const f = setup();
     f.control.listed = [];
