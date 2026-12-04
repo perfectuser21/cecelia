@@ -5,6 +5,7 @@ import { createRoutedTask } from '../../work-routing-store.js';
 const configScope = 'toonflow_coding_bootstrap';
 const configV2Scope = 'toonflow_coding_bootstrap_v2';
 const ciScope = 'toonflow_coding_ci_bootstrap';
+const ciV2Scope = 'toonflow_coding_ci_bootstrap_v2';
 const configPaths = ['.claude/skills/.skills-source.json', '.gitignore', 'AGENTS.md',
   'scripts/ensureCodingSkillsSource.sh', 'scripts/skillsSource.py'];
 const configV2Paths = ['.claude/skills/skillsSource.json', '.gitignore', 'AGENTS.md',
@@ -13,8 +14,12 @@ const ciPaths = ['.github/workflows/toonflow-poteto-qa.yml',
   '.github/workflows/scripts/toonflow-poteto-qa.mjs',
   '.github/workflows/scripts/__tests__/toonflow-poteto-qa.test.mjs'];
 
+const ciV2Paths = ['.github/workflows/toonflowPotetoQa.yml', '.github/workflows/scripts/toonflowPotetoQa.mjs'];
+
 export async function verifyToonflowBootstrap(context) {
-  const profiles = [[configScope, configPaths], [ciScope, ciPaths], [configV2Scope, configV2Paths]];
+  const profiles = [
+    [configScope, configPaths], [configV2Scope, configV2Paths], [ciScope, ciPaths], [ciV2Scope, ciV2Paths],
+  ];
   for (const [scope, paths] of profiles) {
     await verifyBootstrapScope(context, scope, paths, profiles.filter(([other]) => scope !== other));
   }
@@ -83,6 +88,13 @@ async function verifyBootstrapScope({
       diff.files = [{ filename: unrelatedPath, status: 'added' }];
       expect((await update({ result: { ship_candidate: candidate } })).body.code).toBe('canvas_diff_unverified');
       diff.files = [{ filename: paths[0], status: 'renamed', previous_filename: unrelatedPath }];
+      expect((await update({ result: { ship_candidate: candidate } })).body.code).toBe('canvas_diff_unverified');
+    }
+    if (scope === ciV2Scope) {
+      const testPath = '.github/workflows/scripts/__tests__/toonflowPotetoQa.test.mjs';
+      diff.files = [{ filename: testPath, status: 'added' }];
+      expect((await update({ result: { ship_candidate: candidate } })).body.code).toBe('canvas_diff_unverified');
+      diff.files = [{ filename: paths[0], status: 'renamed', previous_filename: testPath }];
       expect((await update({ result: { ship_candidate: candidate } })).body.code).toBe('canvas_diff_unverified');
     }
     diff.files = paths.map(filename => ({ filename, status: 'added' }));

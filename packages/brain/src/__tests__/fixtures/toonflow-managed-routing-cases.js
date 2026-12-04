@@ -69,6 +69,7 @@ export async function verifyToonflowOrdinaryPathProtection(physicalRepo) {
     for (const protectedPath of [
       '.claude/skills/.skills-source.json', '.claude/skills/skillsSource.json',
       'scripts/skillsSource.py', 'scripts/skillsSource.ts', '.github/workflows/toonflow-poteto-qa.yml',
+      '.github/workflows/toonflowPotetoQa.yml',
       'apps/server/src/router.ts',
     ]) {
       diff.files = [{ filename: protectedPath, status: 'modified' }];
