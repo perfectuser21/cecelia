@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { resolveGitHubToken } from '../github-credentials.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy.js';
@@ -18,6 +17,8 @@ const allowedPaths = Object.freeze([
 ]);
 const sha = /^[a-f0-9]{40}$/;
 const physicalHints = new Set([repo, `https://github.com/${repo}`, `https://github.com/${repo}.git`, `git@github.com:${repo}.git`]);
+
+const resolveGitHubToken = async () => (await import('../github-credentials.js')).resolveGitHubToken();
 
 function reject(reason = 'canvas_source_route_mismatch', status = 409) {
   throw canvasSourceFailure(reason, status);
