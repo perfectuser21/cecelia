@@ -9,8 +9,8 @@ import { digestMapManifest } from './map-manifest-schema.js';
 import { activateMapManifest, submitMapManifest } from './map-manifest-store.js';
 import { projectMapManifest } from './map-projection-store.js';
 import {
-  CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE, STORAGE_REGRESSION_PATH, WITNESS_REPO,
-  exactFields, readCanvasStoragePolicy, storageRegistryConfig,
+  CANVAS_STORAGE_SCOPE, STORAGE_REGRESSION_PATH, WITNESS_REPO,
+  canvasStorageNode, exactFields, readCanvasStoragePolicy, storageRegistryConfig,
 } from './canvas-storage-policy.js';
 
 export async function lockCanvasStorageSource(db, scope) {
@@ -30,7 +30,7 @@ function storageManifestFor(policy) {
       brain_binding: binding('value_stream', policy.value_stream_id),
     }],
     capabilities: [{
-      key: CANVAS_STORAGE_NODE, name: policy.profile.name, value_stream_key: CANVAS_SOURCE.stream_key, order: 1,
+      key: canvasStorageNode(policy.profile.scope), name: policy.profile.name, value_stream_key: CANVAS_SOURCE.stream_key, order: 1,
       exact_paths: policy.profile.paths, brain_binding: binding('capability', policy.capability_id),
     }],
     boundaries: [],
@@ -39,7 +39,7 @@ function storageManifestFor(policy) {
   };
 }
 
-const assertionRef = witnessPath => `manual:python3 -m pytest ${witnessPath}`;
+const assertionRef = item => item.assertionRef ?? `manual:python3 -m pytest ${item.assertionPath}`;
 
 async function readStorageAssertions(db, policy, ids) {
   const caseIds = policy.profile.cases.map(item => item.caseId);
@@ -52,11 +52,13 @@ async function readStorageAssertions(db, policy, ids) {
        JOIN steps st ON st.id=c.step_id_ref AND st.activity_id=a.id AND st.active AND st.key=c.cell_key
       WHERE c.id=ANY($1::uuid[]) AND c.journey_id=$2 AND c.cell_level='step' AND c.status <> 'skipped'
         AND c.assertion_source_repo=$3 AND c.assertion_source_commit=$4 AND c.assertion_revision=1`,
-    [Object.values(ids), policy.capability_id, WITNESS_REPO, policy.witness.revision, CANVAS_SOURCE.capability_code],
+    [Object.values(ids), policy.capability_id, policy.profile.witnessRepo ?? WITNESS_REPO,
+      policy.witness.revision, CANVAS_SOURCE.capability_code],
   );
-  return policy.profile.cases.map(({ caseId, assertionKey, assertionPath, witnessPath }) => {
+  return policy.profile.cases.map(item => {
+    const { caseId, assertionKey, witnessPath } = item;
     const row = rows.find(candidate => candidate.id === ids[caseId] && candidate.cell_key === assertionKey);
-    const ref = assertionRef(assertionPath);
+    const ref = assertionRef(item);
     if (row?.assertion_ref !== ref || row.source_sha256 !== policy.witness.blobs[witnessPath].sha256) {
       throw canvasSourceFailure('canvas_storage_source_unavailable');
     }
@@ -64,7 +66,7 @@ async function readStorageAssertions(db, policy, ids) {
       journey_step_link_id: row.id, assertion_revision: Number(row.assertion_revision), assertion_digest: assertionDigest(ref),
     };
     return {
-      assertion_id: ref, command: canonicalAssertionCommandText(ref), covers_capability_ids: [CANVAS_STORAGE_NODE],
+      assertion_id: ref, command: canonicalAssertionCommandText(ref), covers_capability_ids: [canvasStorageNode(policy.profile.scope)],
       ...binding, source_bindings: [binding],
     };
   });
@@ -72,7 +74,8 @@ async function readStorageAssertions(db, policy, ids) {
 
 async function createStorageAssertions(db, policy) {
   const ids = {};
-  for (const { caseId, assertionKey: key, assertionPath, witnessPath } of policy.profile.cases) {
+  for (const item of policy.profile.cases) {
+    const { caseId, assertionKey: key, witnessPath } = item;
     const { rows: [{ id: activity }] } = await db.query(
       `INSERT INTO activities(name,activity_key,capability_key,executor_kind,status)
        VALUES($1,$2,$3,'code','planned') RETURNING id`, [key, key, CANVAS_SOURCE.capability_code],
@@ -86,7 +89,8 @@ async function createStorageAssertions(db, policy) {
       `INSERT INTO activity_cells(journey_id,step_id,step_order,cell_kind,cell_key,assertion_ref,assertion_revision,
                                  assertion_source_repo,cell_level,step_id_ref,assertion_source_commit)
        VALUES($1,$2,1,'scenario',$3,$4,1,$5,'step',$6,$7) RETURNING id`,
-      [policy.capability_id, activity, key, assertionRef(assertionPath), WITNESS_REPO, step, policy.witness.revision],
+      [policy.capability_id, activity, key, assertionRef(item), policy.profile.witnessRepo ?? WITNESS_REPO,
+        step, policy.witness.revision],
     );
     ids[caseId] = cell;
   }
@@ -112,7 +116,7 @@ export async function readCanvasStorageSource(db, scope, policy = readCanvasStor
        JOIN fact_snapshot_headers h ON h.repo=r.repo AND h.kind='graph' AND h.source_revision=g.source_revision
          AND h.row_count=g.row_count AND h.scanner_version=g.scanner_version
       WHERE r.scope_key=$1 AND r.repo=$1 AND r.adapter_key=$2`,
-    [profile.scope, profile.adapter, CANVAS_STORAGE_NODE,
+    [profile.scope, profile.adapter, canvasStorageNode(profile.scope),
       policy.capability_id, policy.value_stream_id, policy.product.revision, CANVAS_SOURCE.capability_code],
   );
   const { assertion_cell_ids: assertionIds, ...adapterConfig } = row?.adapter_config ?? {};
@@ -134,7 +138,7 @@ export async function readCanvasStorageSource(db, scope, policy = readCanvasStor
 
 export async function verifyCanvasStoragePins(policy, gitOptions) {
   const options = { ...gitOptions, gitSession: createFixedGitReadSession({ reuseBlobs: true }), deadline: Date.now() + 60000 };
-  for (const [repo, pins] of [[CANVAS_SOURCE.source_repo, policy.product], [WITNESS_REPO, policy.witness]]) {
+  for (const [repo, pins] of [[CANVAS_SOURCE.source_repo, policy.product], [policy.profile.witnessRepo ?? WITNESS_REPO, policy.witness]]) {
     const version = { policy: pins, identity: { repo, revision: pins.revision, tree: pins.tree } };
     for (const path of Object.keys(pins.blobs)) {
       await readCanvasBatchGitFile(path, options, version);

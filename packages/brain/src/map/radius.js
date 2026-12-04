@@ -1,5 +1,5 @@
 import { resolveCanvasImpactRadius } from '../lib/canvas-batch-source.js';
-import { CANVAS_STORAGE_ASSERTION_KEYS, CANVAS_STORAGE_SCOPE_NAMES, WITNESS_REPO } from '../lib/canvas-storage-policy.js';
+import { CANVAS_STORAGE_SCOPE_NAMES, WITNESS_REPO, canvasStorageAssertionKeys } from '../lib/canvas-storage-policy.js';
 import { CANVAS_SOURCE, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import pool from '../db.js';
 import { getManifestById } from './manifest-store.js';
@@ -410,10 +410,12 @@ export async function resolveImpactRadius(input = {}, {
          JOIN ${TREE_NODES_SQL} AS journey ON journey.id = link.journey_id
         WHERE journey.capability_code = ANY($1::text[])
           AND link.assertion_ref IS NOT NULL
-          AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $2 AND link.cell_key IS NOT DISTINCT FROM $3)
+          AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $2 AND COALESCE(link.cell_key = ANY($3::text[]), FALSE))
           AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $4 AND COALESCE(link.cell_key = ANY($5::text[]), FALSE))
         ORDER BY journey.capability_code, link.id`,
-      [[...capabilityIds], CANVAS_SOURCE.source_repo, CANVAS_SOURCE.activity_key, WITNESS_REPO, CANVAS_STORAGE_ASSERTION_KEYS],
+      [[...capabilityIds], CANVAS_SOURCE.source_repo,
+        [CANVAS_SOURCE.activity_key, ...canvasStorageAssertionKeys(CANVAS_SOURCE.source_repo)],
+        WITNESS_REPO, canvasStorageAssertionKeys(WITNESS_REPO)],
     );
     ({
       assertions,

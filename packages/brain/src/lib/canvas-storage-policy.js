@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalizeMapManifest } from './map-manifest-schema.js';
-import { CANVAS_SOURCE, canvasSourceFailure, sha256 } from './canvas-batch-source-policy.js';
+import { CANVAS_ASSERTION_REF, CANVAS_SOURCE, canvasSourceFailure, sha256 } from './canvas-batch-source-policy.js';
 
 const require = createRequire(import.meta.url);
 
@@ -43,6 +43,8 @@ export const CANVAS_CUMULATIVE_BROWSER_SCOPE = 'toonflow-cumulative-browser-stor
 export const CANVAS_CUMULATIVE_BROWSER_BASE = '23fae90c75b2b696bde7915eee326518d0648583';
 export const CANVAS_ASSET_DETAILS_SCOPE = 'toonflow-asset-library-details';
 export const CANVAS_ASSET_DETAILS_BASE = 'f8833f683c00d435ccba748be157187fcd2d1233';
+export const CANVAS_MASHUP_FIFTEEN_SCOPE = 'toonflow-mashup-fifteen';
+export const CANVAS_MASHUP_FIFTEEN_BASE = 'f8833f683c00d435ccba748be157187fcd2d1233';
 
 const cumulativeBrowserTest = 'deploy/delivery/tests/testCreativeSharedAssets.py';
 const stagingWanRecoveryPaths = Object.freeze([
@@ -95,6 +97,14 @@ const assetDetailsCandidatePaths = Object.freeze([
   'apps/server/src/utils/assets/tags.ts',
   'apps/web/src/pages/workspace/panels/canvas/components/assetDetails.ts',
   'apps/web/src/pages/workspace/panels/canvas/components/assetVideoCover.vue',
+].sort());
+
+const mashupFifteenCandidatePaths = Object.freeze([
+  CANVAS_SOURCE.assertion_path,
+  'packages/nodeShared/src/concatVideo.ts',
+  'packages/nodes/mashupNode/src/index.vue',
+  'packages/nodes/mashupNode/src/mashupBatch.ts',
+  'packages/nodes/videoConcatNode/src/index.vue',
 ].sort());
 
 const storageScopeProfiles = Object.freeze({
@@ -171,16 +181,42 @@ const storageScopeProfiles = Object.freeze({
     })]),
     approval: () => require('./canvas-asset-library-details-approval.json'),
   }),
+  [CANVAS_MASHUP_FIFTEEN_SCOPE]: Object.freeze({
+    scope: CANVAS_MASHUP_FIFTEEN_SCOPE,
+    adapter: 'canvas-mashup-fifteen-v1',
+    name: '批量混剪十五段',
+    reason: '固定范围仅覆盖批量混剪十五段与原有画布回归',
+    revision: CANVAS_MASHUP_FIFTEEN_BASE,
+    nodeKey: CANVAS_SOURCE.node_key,
+    paths: Object.freeze([STORAGE_REGRESSION_PATH, ...mashupFifteenCandidatePaths]),
+    candidatePaths: mashupFifteenCandidatePaths,
+    candidateTestPath: CANVAS_SOURCE.assertion_path,
+    externalWitness: true,
+    witnessRepo: CANVAS_SOURCE.source_repo,
+    cases: Object.freeze([Object.freeze({
+      caseId: 'mashup-fifteen',
+      assertionKey: 'canvas_mashup_fifteen',
+      witnessPath: CANVAS_SOURCE.assertion_path,
+      assertionPath: CANVAS_SOURCE.assertion_path,
+      assertionRef: CANVAS_ASSERTION_REF,
+    })]),
+    approval: () => require('./canvas-mashup-fifteen-approval.json'),
+  }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));
-export const CANVAS_STORAGE_ASSERTION_KEYS = Object.freeze(
-  Object.values(storageScopeProfiles).flatMap(profile => profile.cases.map(item => item.assertionKey)),
-);
+
+export function canvasStorageAssertionKeys(witnessRepo) {
+  return Object.values(storageScopeProfiles)
+    .filter(profile => (profile.witnessRepo ?? WITNESS_REPO) === witnessRepo)
+    .flatMap(profile => profile.cases.map(item => item.assertionKey));
+}
 
 export function canvasStorageProfile(scope) {
   if (!Object.hasOwn(storageScopeProfiles, scope)) throw canvasSourceFailure('map_repo_scope_unbound');
   return storageScopeProfiles[scope];
 }
+
+export const canvasStorageNode = scope => canvasStorageProfile(scope).nodeKey ?? CANVAS_STORAGE_NODE;
 
 export function exactFields(value, keys) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
