@@ -24,7 +24,7 @@ const verifiedPull = () => ({
   base: { ref: 'main', sha: base, repo: { full_name: repo, default_branch: 'main' } },
 });
 const verifiedMain = () => ({ ref: 'refs/heads/main', object: { type: 'commit', sha: base } });
-const githubIdentityResponse = async url => Response.json(url.endsWith('/git/ref/heads/main') ? verifiedMain() : verifiedPull());
+const githubIdentityResponse = async url => Response.json(String(url).endsWith('/git/ref/heads/main') ? verifiedMain() : verifiedPull());
 
 function accepted(taskId = id) {
   const result = codingReceipt(taskId);
@@ -90,7 +90,7 @@ describe('合并前原单校验入口', () => {
       verdict: 'pass', task_id: id, repo, pr: number, head, base, playbook: 'bug-fix', source_revision: poteto,
     });
     expect(fetchGithub).toHaveBeenCalledTimes(2);
-    expect(fetchGithub).toHaveBeenCalledWith(`https://api.github.com/repos/${repo}/pulls/${number}`, expect.objectContaining({
+    expect(fetchGithub).toHaveBeenCalledWith(new URL(`https://api.github.com/repos/${repo}/pulls/${number}`), expect.objectContaining({
       redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${githubToken}` }),
     }));
   });
@@ -110,10 +110,13 @@ describe('合并前原单校验入口', () => {
       head: { sha: head, ref: branch, repo: { full_name: toonflow } },
       base: { ...verifiedPull().base, ref: 'master', repo: { full_name: toonflow, default_branch: 'master' } },
     };
-    fetchGithub.mockImplementation(async url => Response.json(url.endsWith('/git/ref/heads/master')
+    fetchGithub.mockImplementation(async url => Response.json(String(url).endsWith('/git/ref/heads/master')
       ? { ref: 'refs/heads/master', object: { type: 'commit', sha: base } } : pull));
     await getCandidate({ repo: toonflow, pr: number, head, base }).expect(200);
-    expect(fetchGithub).toHaveBeenCalledWith(`https://api.github.com/repos/${toonflow}/git/ref/heads/master`, expect.anything());
+    const calls = fetchGithub.mock.calls.map(([url]) => url);
+    expect(calls).toHaveLength(2);
+    expect(calls.every(url => url instanceof URL && url.origin === 'https://api.github.com' && !url.search && !url.hash)).toBe(true);
+    expect(calls.map(url => url.pathname)).toEqual([`/repos/${toonflow}/pulls/${number}`, `/repos/${toonflow}/git/ref/heads/master`]);
     pull.head.ref = 'cp-other-task';
     await getCandidate({ repo: toonflow, pr: number, head, base }).expect(409);
     await getCandidate({ repo: toonflow, pr: number, head, base: 'f'.repeat(40) }).expect(409);
@@ -338,7 +341,7 @@ describe('独立合并验收入口', () => {
         branch: 'cp-toonflow-ordinary', map_scope: ['toonflow_managed_coding'] });
       Object.assign(row.result.ship_candidate, { repo: target, pr_url: candidateUrl });
       row.result.coding_pathway_verification.pr_url = candidateUrl;
-      vi.stubGlobal('fetch', async url => Response.json(url.endsWith('/git/ref/heads/master')
+      vi.stubGlobal('fetch', async url => Response.json(String(url).endsWith('/git/ref/heads/master')
         ? { ref: 'refs/heads/master', object: { type: 'commit', sha: base } }
         : { ...verifiedPull(), html_url: candidateUrl,
           head: { sha: head, ref: row.payload.branch, repo: { full_name: target } },
