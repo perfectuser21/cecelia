@@ -48,6 +48,8 @@ export const CANVAS_MASHUP_FIFTEEN_BASE = 'f8833f683c00d435ccba748be157187fcd2d1
 export const CANVAS_LIVE_CAPACITY_SCOPE = 'toonflow-live-capacity';
 export const CANVAS_LIVE_CAPACITY_BASE = 'f8833f683c00d435ccba748be157187fcd2d1233';
 export const CANVAS_LIVE_CAPACITY_NODE = 'canvas_live_capacity';
+export const CANVAS_LIVE_CAPACITY_V2_SCOPE = 'toonflow-live-capacity-v2';
+export const CANVAS_LIVE_CAPACITY_V2_BASE = '2db20d185150baed191f85ad0398abd321124e7e';
 
 const cumulativeBrowserTest = 'deploy/delivery/tests/testCreativeSharedAssets.py';
 const stagingWanRecoveryPaths = Object.freeze([
@@ -124,6 +126,25 @@ const liveCapacityPaths = Object.freeze([
   'packages/nodeShared/src/concatVideo.ts',
   'packages/nodes/mashupNode/readme.md',
 ].sort());
+
+const liveCapacityProfile = Object.freeze({
+  name: '画布成片与账号容量',
+  reason: '固定范围覆盖成片保存、账号限额迁移及对应回归',
+  nodeKey: CANVAS_LIVE_CAPACITY_NODE,
+  paths: liveCapacityPaths,
+  candidatePaths: Object.freeze([
+    ...liveCapacityPaths.filter(path => path !== STORAGE_REGRESSION_PATH),
+    'apps/server/src/utils/workspace/upload.ts',
+  ].sort()),
+  candidateTestPath: CANVAS_SOURCE.assertion_path,
+  externalWitness: true,
+  witnessRepo: CANVAS_SOURCE.source_repo,
+});
+const liveCapacityWitness = Object.freeze({
+  witnessPath: CANVAS_SOURCE.assertion_path,
+  assertionPath: CANVAS_SOURCE.assertion_path,
+  assertionRef: CANVAS_ASSERTION_REF,
+});
 
 const storageScopeProfiles = Object.freeze({
   [CANVAS_STORAGE_SCOPE]: Object.freeze({
@@ -221,28 +242,28 @@ const storageScopeProfiles = Object.freeze({
     approval: () => require('./canvas-mashup-fifteen-approval.json'),
   }),
   [CANVAS_LIVE_CAPACITY_SCOPE]: Object.freeze({
+    ...liveCapacityProfile,
     scope: CANVAS_LIVE_CAPACITY_SCOPE,
     adapter: 'canvas-live-capacity-v1',
-    name: '画布成片与账号容量',
-    reason: '固定范围覆盖成片保存、账号限额迁移及对应回归',
     revision: CANVAS_LIVE_CAPACITY_BASE,
-    nodeKey: CANVAS_LIVE_CAPACITY_NODE,
-    paths: liveCapacityPaths,
-    candidatePaths: Object.freeze([
-      ...liveCapacityPaths.filter(path => path !== STORAGE_REGRESSION_PATH),
-      'apps/server/src/utils/workspace/upload.ts',
-    ].sort()),
-    candidateTestPath: CANVAS_SOURCE.assertion_path,
-    externalWitness: true,
-    witnessRepo: CANVAS_SOURCE.source_repo,
     cases: Object.freeze([Object.freeze({
+      ...liveCapacityWitness,
       caseId: 'live-capacity',
       assertionKey: 'canvas_live_capacity',
-      witnessPath: CANVAS_SOURCE.assertion_path,
-      assertionPath: CANVAS_SOURCE.assertion_path,
-      assertionRef: CANVAS_ASSERTION_REF,
     })]),
     approval: () => require('./canvas-live-capacity-approval.json'),
+  }),
+  [CANVAS_LIVE_CAPACITY_V2_SCOPE]: Object.freeze({
+    ...liveCapacityProfile,
+    scope: CANVAS_LIVE_CAPACITY_V2_SCOPE,
+    adapter: 'canvas-live-capacity-v2',
+    revision: CANVAS_LIVE_CAPACITY_V2_BASE,
+    cases: Object.freeze([Object.freeze({
+      ...liveCapacityWitness,
+      caseId: 'live-capacity-v2',
+      assertionKey: 'canvas_live_capacity_v2',
+    })]),
+    approval: () => require('./canvas-live-capacity-v2-approval.json'),
   }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));

@@ -173,6 +173,8 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-mashup-fifteen'],
       ['live capacity hotfix', 'toonflow-live-capacity',
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-live-capacity'],
+      ['live capacity hotfix v2', 'toonflow-live-capacity-v2',
+        '2db20d185150baed191f85ad0398abd321124e7e', 'canvas-live-capacity-v2'],
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
       const profile = canvasStorageProfile(scope);
@@ -207,7 +209,7 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           'packages/nodes/videoConcatNode/src/index.vue',
         ]);
       }
-      if (name === 'live capacity hotfix') {
+      if (nodeKey === 'canvas_live_capacity') {
         expect(nodeKey).toBe('canvas_live_capacity');
         expect(profile.candidateTestPath).toBe('apps/server/src/utils/plugins/trustedNodeInitialization.test.ts');
         expect(profile.witnessRepo).toBe(physicalRepo);
@@ -338,11 +340,18 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         github[candidateTreePath].tree = entries;
         github[comparePath] = { ...comparison, files: [...comparison.files, { filename: 'apps/server/src/other.js', status: 'added' }] };
         expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
-        if (name === 'live capacity hotfix') {
+        if (nodeKey === 'canvas_live_capacity') {
           for (const priorKey of [CANVAS_STORAGE_NODE, 'batch_mashup']) {
             expect((await post('/map/radius', { ...radius, capability_ids: [priorKey] }, 400)).code)
               .toBe('map_radius_input_invalid');
           }
+        }
+        if (name === 'live capacity hotfix v2') {
+          const previousCapacity = prior.find(item => item.scope_key === 'toonflow-live-capacity');
+          expect(previousCapacity.required_assertions[0].journey_step_link_id)
+            .not.toBe(registered.source.required_assertions[0].journey_step_link_id);
+          expect((await post('/map/radius', { ...radius, scope: 'toonflow-live-capacity' }, 409)).code)
+            .toBe('canvas_source_revision_mismatch');
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
             [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
           expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
