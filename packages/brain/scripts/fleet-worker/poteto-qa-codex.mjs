@@ -63,7 +63,8 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
         throw new Error('poteto_qa_probe_binding_invalid');
       }
       return { criterion, case_id: item.case_id, case_pin: item.case_pin,
-        passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation };
+        passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation,
+        ...(item.recipe && { recipe: item.recipe }) };
     });
     const sessionRoot = fs.mkdtempSync(path.join(root, 'poteto-qa-'));
     try {

@@ -2,6 +2,7 @@ import { createHash, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
+import { workspaceProtectedCaseMode, WORKSPACE_QA_REPO } from './poteto-qa-cases.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -17,6 +18,19 @@ export function potetoQaObservationDigest({ repo, revision, qa_run_id, actor, st
 
 function assert(ok, reason) {
   if (!ok) throw new Error(`poteto_qa_${reason}`);
+}
+
+function checkProtectedCasePair(repo, base, head) {
+  const mode = workspaceProtectedCaseMode(base.case_id);
+  if (!mode && !workspaceProtectedCaseMode(head.case_id) && !base.recipe && !head.recipe) return;
+  const baseExit = mode === 'red-green' ? 1 : 0;
+  assert(repo === WORKSPACE_QA_REPO && mode && base.case_id === head.case_id
+    && base.case_pin.value === head.case_pin.value
+    && base.recipe?.mode === mode && head.recipe?.mode === mode
+    && matches(/^sha256:[a-f0-9]{64}$/, base.recipe.image) && base.recipe.image === head.recipe.image
+    && base.recipe.exit_code === baseExit && head.recipe.exit_code === 0
+    && base.passed === (baseExit === 0) && head.passed === true
+    && base.observation === `exit=${baseExit}` && head.observation === 'exit=0', 'recipe_observation_mismatch');
 }
 
 function checkPull(actual, pin) {
@@ -89,7 +103,7 @@ function checkExecution(result, request, inputHash, isHead) {
     return { observation: item.observation, sha256: hash(item.bytes), case_id: item.case_id, case_pin: item.case_pin };
   });
   assert(native.evidence_sha256 === potetoQaObservationDigest(result), 'native_evidence_mismatch');
-  return { native, outputs };
+  return { native, outputs, observations: result.observations };
 }
 
 /**
@@ -141,6 +155,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const evidence = acceptance.map(criterion => {
     if (pending.has(criterion)) return { criterion, pending: 'after_merge' };
     const offset = index++;
+    checkProtectedCasePair(identity.repo, base.observations[offset], head.observations[offset]);
     return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };
   });
   const proof = {
