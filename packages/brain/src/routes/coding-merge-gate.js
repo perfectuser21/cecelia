@@ -12,16 +12,35 @@ import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
 import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
+import { resolveGitHubToken } from '../github-credentials.js';
 
 // 与当前统一开发 Skill 的已核验上游锁定版本一起更新。
 const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+const SHA = /^[a-f0-9]{40}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function mergeIdentity(query) {
   const { repo, pr, head } = query;
   if (typeof repo !== 'string' || !Object.hasOwn(workspacePolicy.FLEET_REPOSITORIES, repo)
     || typeof pr !== 'string' || !/^[1-9][0-9]{0,8}$/.test(pr)
-    || typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) return null;
+    || typeof head !== 'string' || !SHA.test(head)) return null;
   return { repo, pr: Number(pr), head, url: `https://github.com/${repo}/pull/${pr}` };
+}
+
+async function verifyGitHubCandidate({ repo, pr, head, url }, base) {
+  const token = await resolveGitHubToken();
+  const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${pr}`, {
+    method: 'GET',
+    redirect: 'error',
+    headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error('GitHub PR unavailable');
+  const pull = await response.json();
+  return pull?.number === pr && pull.html_url === url && pull.state === 'open'
+    && pull.draft === false && pull.merged === false && pull.head?.repo?.full_name === repo
+    && pull.head.sha === head && pull.base?.repo?.full_name === repo
+    && pull.base.repo.default_branch === 'main' && pull.base.ref === 'main' && pull.base.sha === base;
 }
 
 function verifyCandidate(task, identity) {
@@ -47,7 +66,10 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query);
     const { base, retry } = req.query;
-    if (!identity || (independent && (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)))
+    const verifyBase = !independent && base !== undefined;
+    const taskId = independent && (action || req.method !== 'POST') ? req.query.task_id : undefined;
+    if (!identity || ((independent || verifyBase) && (typeof base !== 'string' || !SHA.test(base)))
+      || (taskId !== undefined && (typeof taskId !== 'string' || !UUID.test(taskId)))
       || (retry !== undefined && (!action || typeof retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(retry)))) {
       return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
     }
@@ -58,15 +80,29 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
          WHERE status = 'in_progress' AND (
            result #>> '{ship_candidate,pr_url}' = $1
            OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,head_sha}' = $3)
+           ${verifyBase ? "OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,pr_number}' = $4)" : ''}
          )
          LIMIT 2`,
-        [identity.url, identity.repo, identity.head],
+        [identity.url, identity.repo, identity.head, ...(verifyBase ? [String(identity.pr)] : [])],
       );
       if (rows.length !== 1) return res.status(409).json({
         verdict: 'blocked', code: rows.length ? 'CODING_MERGE_TASK_AMBIGUOUS' : 'CODING_MERGE_CANDIDATE_MISSING',
       });
+      if (taskId !== undefined && rows[0].id !== taskId) {
+        return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_TASK_ID_MISMATCH' });
+      }
+      const registered = rows[0].result?.ship_candidate;
+      if (verifyBase && (registered?.pr_url === identity.url
+        || (registered?.repo === identity.repo && String(registered.pr_number) === String(identity.pr)))
+        && typeof registered.head_sha === 'string' && SHA.test(registered.head_sha) && registered.head_sha !== identity.head) {
+        return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_HEAD_MISMATCH' });
+      }
       const receipt = verifyCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+      const verifyGitHub = verifyBase || (action === 'start' && taskId !== undefined);
+      if (verifyGitHub && !await verifyGitHubCandidate(identity, base)) {
+        return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
+      }
       if (action) {
         const task = rows[0];
         const worker = await dispatchQa({ pool, task, candidate: { ...identity, base, retry }, action });
@@ -113,7 +149,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         }
         return res.json({ ...receipt, independent: proof });
       }
-      return res.json(receipt);
+      return res.json(verifyBase ? { ...receipt, base } : receipt);
     } catch {
       return res.status(503).json({ verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
     }

@@ -190,7 +190,7 @@ coding_pathway_context() {
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]]; then
-            echo '本次是 Workspace CI 续跑试点的原运行。开 PR 并登记待验候选后结束会话，保留原任务进行中，由宿主交接给可信 CI 续跑。'
+            echo '这是 Workspace 受管首轮。登记候选后跟进 CI，只在可信 L3 的 Dashboard Lint/Typecheck 或 API Typecheck 真实失败时保留原候选并结束会话，由宿主交给可信失败续跑；其余结果继续现有 watchdog。'
         fi
     fi
 }
@@ -241,6 +241,27 @@ managed_pr_context() {
     printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时从 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
 }
 
+workspace_source_failed() {
+    local head run
+    head=$(jq -er '.result.ship_candidate.head_sha' <<< "$TASK_SNAPSHOT") || return 1
+    run=$(gh run list --repo perfectuser21/zenithjoy-workspace --workflow ci-l3-code.yml \
+        --event pull_request --branch "$BRANCH" --commit "$head" --limit 1 \
+        --json databaseId,headSha,headBranch,event,status,conclusion |
+        jq -er --arg head "$head" --arg branch "$BRANCH" '
+          select(length == 1) | .[0] | select(.headSha == $head and .headBranch == $branch
+            and .event == "pull_request" and .status == "completed" and .conclusion == "failure") |
+          .databaseId | select(type == "number" and . > 0 and . == floor)') || return 1
+    gh run view "$run" --repo perfectuser21/zenithjoy-workspace --json databaseId,headSha,headBranch,event,status,conclusion,jobs |
+        jq -e --argjson run "$run" --arg head "$head" --arg branch "$BRANCH" '
+          .databaseId == $run and .headSha == $head and .headBranch == $branch and .event == "pull_request"
+          and .status == "completed" and .conclusion == "failure" and any(.jobs[];
+            .status == "completed" and .conclusion == "failure" and .name as $job | any(.steps[];
+              .status == "completed" and .conclusion == "failure" and (
+                ($job == "Dashboard Lint, Typecheck and Build" and (.name | IN("Lint Dashboard", "Typecheck Dashboard")))
+                or ($job == "API Lint and Typecheck" and .name == "Typecheck API")
+              )))' >/dev/null
+}
+
 finish_workspace_handoff() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]] || return 0
     jq -es --arg run "$POTETO_WORKSPACE_HANDOFF_RUN" --arg branch "$BRANCH" '
@@ -256,7 +277,8 @@ finish_workspace_handoff() {
     ' <<< "$TASK_SNAPSHOT" >/dev/null || return 0
     local candidate
     candidate=$(managed_pr_context OPEN) && [[ -n "$candidate" ]] || return 0
-    echo 'Workspace 试点已确认当前开放候选，保留原任务和工作树进入 CI 接力。'
+    workspace_source_failed || return 0
+    echo 'Workspace 已验证当前候选的 L3 源码失败，保留原任务和工作树进入 CI 接力。'
     exit 0
 }
 

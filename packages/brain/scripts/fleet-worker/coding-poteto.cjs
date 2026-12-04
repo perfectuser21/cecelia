@@ -45,12 +45,30 @@ const toml = value => typeof value === 'object' && value !== null && !Array.isAr
   ? `{${Object.entries(value).map(([key, entry]) => `${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`
   : JSON.stringify(value);
 
-function requireWorkspacePilot(cfg, job) {
-  const pilot = cfg.workspace_pilot;
-  if (job.account_id !== 'team6' || pilot?.task_id !== job.task_id || pilot?.branch !== job.branch
-    || typeof pilot.expires_at !== 'string' || !(Date.parse(pilot.expires_at) > Date.now())) {
-    throw Error('poteto_workspace_pilot_denied');
+function workspaceProject(worktrees, source, remote, taskId) {
+  const root = path.join(worktrees, 'workspace-managed', taskId);
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (directory(root) !== root) throw Error('poteto_workspace_directory_mismatch');
+  const repository = path.join(root, 'repository');
+  const git = args => execFileSync('/usr/bin/git', args, {
+    env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
+    timeout: 120_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  if (!fs.existsSync(repository)) {
+    const staging = fs.mkdtempSync(path.join(root, 'prepare-'));
+    try {
+      git(['clone', '--template=', '--no-hardlinks', '--no-tags', '--single-branch', '--branch', 'main', '--', source, staging]);
+      git(['-C', staging, 'remote', 'set-url', 'origin', remote]);
+      fs.renameSync(staging, repository);
+    } finally {
+      if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
+    }
   }
+  if (directory(repository) !== repository || !fs.lstatSync(path.join(repository, '.git')).isDirectory()
+    || git(['-C', repository, 'config', '--local', '--get', 'remote.origin.url']) !== remote) {
+    throw Error('poteto_workspace_directory_mismatch');
+  }
+  return { root, repository };
 }
 
 async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0 } = {}) {
@@ -62,14 +80,16 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   if (profileUid === 0) requireProtectedParents(profileFile);
   const cfg = protectedJson(profileFile, profileUid);
   const workspace = job.repo === WORKSPACE;
-  if (workspace) requireWorkspacePilot(cfg, job);
-  const repo = directory(cfg.repositories?.[job.repo]);
+  if (workspace && (cfg.workspace_coding !== true || job.account_id !== 'team6')) {
+    throw Error('poteto_workspace_coding_disabled');
+  }
+  let repo = directory(cfg.repositories?.[job.repo]);
   const account = cfg.accounts?.[job.account_id];
   const accountHome = directory(account?.home);
   const release = directory(cfg.release_repo);
   const skills = directory(cfg.skills_repo);
   const home = directory(cfg.home);
-  const worktrees = directory(cfg.worktree_root);
+  let worktrees = directory(cfg.worktree_root);
   if (!/^[a-f0-9]{40}$/.test(cfg.release_commit ?? '')
     || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cfg.model ?? '')
     || !/^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]{1,5}$/.test(cfg.brain_url ?? '')
@@ -96,12 +116,21 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id
     || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
-  const pilotHandoff = workspace && !task.result?.managed_ci_recovery
-    ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {};
+  if (workspace) {
+    const boundRepo = task.payload.base_repo ?? task.payload.repo;
+    if (task.task_type !== 'codex_dev' || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
+      || typeof task.claimed_by !== 'string' || !task.claimed_by.trim() || task.payload.branch !== job.branch
+      || ![WORKSPACE, 'zenithjoy-workspace', `https://github.com/${WORKSPACE}`].includes(boundRepo)) {
+      throw Error('poteto_brain_binding_mismatch');
+    }
+    const isolated = workspaceProject(worktrees, repo, remote, job.task_id);
+    privateRoots.push(repo);
+    repo = isolated.repository;
+    worktrees = isolated.root;
+  }
 
-  const adapterRoot = path.join(worktrees, '.poteto-adapters');
-  fs.mkdirSync(adapterRoot, { mode: 0o700, recursive: true });
-  const adapter = path.join(adapterRoot, job.run_id);
+  const adapter = workspace ? path.join(root, '.poteto-adapter') : path.join(worktrees, '.poteto-adapters', job.run_id);
+  fs.mkdirSync(path.dirname(adapter), { mode: 0o700, recursive: true });
   fs.mkdirSync(adapter, { mode: 0o700 });
   for (const file of SOURCES) {
     const target = path.join(adapter, file);
@@ -151,7 +180,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         WORKTREE_BASE: worktrees,
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
-        ...pilotHandoff,
+        ...(workspace && !task.result?.managed_ci_recovery ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {}),
         ...githubEnvironment,
       },
     });
