@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,22 @@ const { launchPoteto } = require('./coding-poteto.cjs');
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const shellRunner = 'packages/brain/scripts/codex-bridge/runner.sh';
 const authModule = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
+const workspaceLock = '.claude/skills/.skills-source.json';
+const sum = bytes => createHash('sha256').update(bytes).digest('hex');
+const fixtureSkill = 'fixed ship receipt\n';
+const fixtureLoader = `
+import json, pathlib, subprocess, sys
+root, workspace = map(pathlib.Path, sys.argv[1:])
+lock = json.loads((workspace / '.claude/skills/.skills-source.json').read_text())
+git = ['git', '-C', str(root)]
+assert subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip() == lock['revision']
+catalog = root / 'distribution/catalog.json'
+assert subprocess.check_output(git + ['show', 'HEAD:distribution/catalog.json']) == catalog.read_bytes()
+entry = json.loads(catalog.read_text())['profiles']['coding']['files'][0]
+target = workspace / '.claude/skills' / entry['path']
+target.parent.mkdir(parents=True, exist_ok=True)
+target.write_bytes((root / entry['source']).read_bytes())
+`;
 
 async function fixture(run, { workspace = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
@@ -46,19 +62,46 @@ async function fixture(run, { workspace = false } = {}) {
       const target=join(release,file);
       mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes);
     }
-    const git = (cwd,args) => execFileSync('/usr/bin/git',['-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    const git = (cwd,args) => execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
     git(release,['init','-q']);
     git(release,['add','.']);
     git(release,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','fixture']);
     const commit=git(release,['rev-parse','HEAD']);
     git(repo,['init','-q','-b','main']);
+    let skillsRevision;
+    if (workspace) {
+      git(skills,['init','-q','-b','main']);
+      mkdirSync(join(skills,'distribution'));
+      mkdirSync(join(skills,'engine-ship'));
+      writeFileSync(join(skills,'distribution','skills_source.py'), fixtureLoader);
+      writeFileSync(join(skills,'distribution','catalog.json'), JSON.stringify({version: 1, profiles:{coding:{files:[
+        { path:'engine-ship/SKILL.md', source:'engine-ship/SKILL.md', mode:'100644', sha256:sum(fixtureSkill) },
+      ]}}}));
+      writeFileSync(join(skills,'engine-ship','SKILL.md'), fixtureSkill);
+      writeFileSync(join(skills,'unrelated-private.md'), 'must not become readable to the model');
+      git(skills,['add','.']);
+      git(skills,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','pinned skills']);
+      skillsRevision = git(skills,['rev-parse','HEAD']);
+      mkdirSync(dirname(join(repo,workspaceLock)),{recursive:true});
+      writeFileSync(join(repo,workspaceLock), JSON.stringify({version:1, repository:'perfectuser21/zenithjoy-skills',
+        revision:skillsRevision, profile:'coding', loader_sha256:sum(fixtureLoader)}));
+      writeFileSync(join(repo,'.skills-source.json'),JSON.stringify({profile:'unrelated',revision:'0'.repeat(40)}));
+      git(repo,['add','.']);
+    }
     git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','--allow-empty','-qm','workspace fixture']);
     git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
     const cli=join(config,'codex-fixture');
     writeFileSync(cli, `#!${process.execPath}
-const report = { cwd:process.cwd(), args:process.argv.slice(2), credentialsForwarded:!!process.env.OPENAI_API_KEY,
+const args = process.argv.slice(2);
+const shellPolicy = args.find(arg=>arg.startsWith('shell_environment_policy='));
+const keys = shellPolicy ? JSON.parse(shellPolicy.match(/"include_only"=(\\[.*?\\])/)[1]) : [];
+const env = Object.fromEntries(keys.filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]]));
+const skillsSource = env.CODING_SKILLS_SOURCE_DIR;
+const bootstrap = skillsSource && require('node:child_process').spawnSync('python3',
+  [skillsSource+'/distribution/skills_source.py',skillsSource,process.cwd()],{env});
+const report = { cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
   githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
-  workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED };
+  workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED, skillsSource, bootstrapStatus:bootstrap?.status };
 require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
 if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
 `, { mode: 0o500 });
@@ -69,7 +112,7 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
     writeFileSync(profileFile,JSON.stringify({release_repo:release,release_commit:commit,skills_repo:skills,
       home,codex:cli,model:'fixture-model',worktree_root:worktrees,brain_url:`http://127.0.0.1:${brain.address().port}`,
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
-    await run({requestFile,options:{profileFile,profileUid:process.getuid()},modelOutput,worktrees,job,
+    await run({requestFile,options:{profileFile,profileUid:process.getuid()},modelOutput,worktrees,job,skills,skillsRevision,
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
         profile.workspace_pilot = value;
@@ -82,6 +125,17 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
       },
       setBinding(value) { binding = value; },
       setTask(value) { task = value; },
+      useBareSkills() {
+        const bare = join(root, 'bare-skills');
+        git(skills,['clone','--bare',skills,bare]);
+        const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
+        profile.skills_repo = bare;
+        writeFileSync(profileFile, JSON.stringify(profile));
+      },
+      changeSkillsRevision() {
+        git(skills,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid',
+          'commit','--allow-empty','-qm','wrong central revision']);
+      },
       setRunId(value){currentRunId=value;}});
   } finally {
     brain.closeAllConnections();
@@ -130,18 +184,41 @@ describe('正式 Poteto Launcher',()=>{
   it('Workspace 的合并守卫标志会穿过受限 Codex shell 环境', async () => {
     vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
     try {
-      await fixture(async ({ requestFile, options, modelOutput, setManaged }) => {
+      await fixture(async ({ requestFile, options, modelOutput, setManaged, skills, skillsRevision }) => {
         setManaged(true);
         expect(await launchPoteto(requestFile, options)).toBe(0);
-        const { workspaceManaged, args } = JSON.parse(readFileSync(modelOutput, 'utf8'));
+        const { workspaceManaged, args, skillsSource, bootstrapStatus, cwd } = JSON.parse(readFileSync(modelOutput, 'utf8'));
         expect(workspaceManaged).toBe('1');
         const shellPolicy = args.find(arg => arg.startsWith('shell_environment_policy='));
         expect(shellPolicy).toContain('"POTETO_WORKSPACE_MANAGED"');
         expect(shellPolicy).not.toContain('"CODEX_MANAGED_ARGS_FILE"');
+        expect(shellPolicy).toContain('"CODING_SKILLS_SOURCE_DIR"');
+        expect(shellPolicy).not.toContain('"SKILLS_SOURCE_DIR"');
+        expect(shellPolicy).not.toContain('"SKILLS_SOURCE_SSH_KEY"');
+        const adapter = join(dirname(requestFile), '.poteto-adapter');
+        expect(skillsSource).toBe(join(adapter, 'workspace-coding-skills'));
+        expect(args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(skills)}="deny"`);
+        expect(args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(adapter)}="read"`);
+        expect(bootstrapStatus).toBe(0);
+        expect(readFileSync(join(cwd, '.claude/skills/engine-ship/SKILL.md'), 'utf8')).toBe(fixtureSkill);
+        expect(existsSync(join(skillsSource, 'unrelated-private.md'))).toBe(false);
+        expect(existsSync(join(skillsSource, '.git/objects/info/alternates'))).toBe(false);
+        expect(readFileSync(join(skillsSource, '.git/HEAD'), 'utf8').trim()).toBe(skillsRevision);
       }, { workspace: true });
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it.each(['wrong revision', 'bare source', 'unprotected source'])('拒绝 Workspace %s 且不启动模型', async failure => {
+    await fixture(async ({ requestFile, options, setManaged, modelOutput, changeSkillsRevision, useBareSkills, skills }) => {
+      setManaged(true);
+      if (failure === 'wrong revision') changeSkillsRevision();
+      if (failure === 'bare source') useBareSkills();
+      if (failure === 'unprotected source') chmodSync(skills, 0o777);
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_skills_source_unverified');
+      expect(existsSync(modelOutput)).toBe(false);
+    }, { workspace: true });
   });
 
   it('托管编码调用拿到既有 GitHub 授权，验收记录和模型参数中没有凭据正文', async () => {
