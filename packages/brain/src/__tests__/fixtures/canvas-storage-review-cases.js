@@ -24,10 +24,13 @@ function fixtureApproval(productRepo, streamId, capabilityId, profile = canvasSt
     return { revision, tree, blobs };
   }
   const nativeRegression = pinset(productRepo, 'c'.repeat(40), '9'.repeat(40), [STORAGE_REGRESSION_PATH]);
+  const candidateTest = profile.candidateTestPath && pinset(productRepo, '2'.repeat(40), '4'.repeat(40),
+    [profile.candidateTestPath]).blobs[profile.candidateTestPath];
   return {
     github,
     approval: {
       native_regression: nativeRegression.blobs[STORAGE_REGRESSION_PATH],
+      ...(candidateTest ? { candidate_test: candidateTest } : {}),
       ...(profile.externalWitness ? { candidate_tree: '6'.repeat(40) } : {}),
       status: 'approved', decision_id: randomUUID(), value_stream_id: streamId, capability_id: capabilityId,
       product: pinset(productRepo, profile.revision ?? '99266784d44accf2c8c6b6f95e555eb49570781f',
@@ -40,7 +43,7 @@ function fixtureApproval(productRepo, streamId, capabilityId, profile = canvasSt
 
 export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, registry, base: batchBase, streamId, capabilityId, configure, configureScoped }) {
   let verifiedStorageFixture;
-  let verifiedSharedFixture;
+  const priorScopes = new Map();
   describe('画布素材热修范围', () => {
     it('只认领两个固定文件共用的范围，保留真实独立断言并拒绝越界', async () => {
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId);
@@ -162,16 +165,23 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
       ['shared-assets', CANVAS_SHARED_ASSETS_SCOPE, CANVAS_SHARED_ASSETS_BASE, 'canvas-shared-assets'],
       ['staging WAN rejection', 'toonflow-staging-wan-release-recovery',
         'b3e8b292f00a9bb5708a6093d3019f4c4456ee24', 'canvas-staging-wan-release-recovery'],
+      ['cumulative browser storage', 'toonflow-cumulative-browser-storage',
+        '23fae90c75b2b696bde7915eee326518d0648583', 'canvas-cumulative-browser-storage'],
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
       const profile = canvasStorageProfile(scope);
-      if (scope !== CANVAS_SHARED_ASSETS_SCOPE) {
+      if (name === 'staging WAN rejection') {
         expect(profile.candidatePaths).toEqual([
           '.github/workflows/serverBuild.yml', 'deploy/delivery/readme.md', 'deploy/delivery/releaseHost.py',
         ]);
         expect(profile.cases.map(item => item.witnessPath)).toEqual([
           'packages/brain/canvas-storage-witness/test_staging_wan_rejection.py',
         ]);
+      }
+      if (name === 'cumulative browser storage') {
+        expect(profile.paths).toEqual(['.github/workflows/serverBuild.yml']);
+        expect(profile.candidatePaths).toEqual(['.github/workflows/serverBuild.yml', 'deploy/delivery/tests/testCreativeSharedAssets.py']);
+        expect(profile.candidateTestPath).toBe('deploy/delivery/tests/testCreativeSharedAssets.py');
       }
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId, profile);
       const { approval, github } = fixture;
@@ -191,9 +201,9 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           { repo: physicalRepo, base_revision: storageFixture.approval.product.revision,
             changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] },
         ];
-        if (scope !== CANVAS_SHARED_ASSETS_SCOPE && verifiedSharedFixture) {
-          configureScoped(CANVAS_SHARED_ASSETS_SCOPE, verifiedSharedFixture);
-          priorInputs.push({ repo: physicalRepo, base_revision: CANVAS_SHARED_ASSETS_BASE,
+        for (const [priorScope, priorFixture] of priorScopes) {
+          configureScoped(priorScope, priorFixture);
+          priorInputs.push({ repo: physicalRepo, base_revision: priorFixture.approval.product.revision,
             changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] });
         }
         const prior = await Promise.all(priorInputs.map(input => post('/map/radius', input, 200)));
@@ -243,12 +253,17 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         const { blob_sha: workflowSha } = approval.native_regression;
         const entries = [{ path: STORAGE_REGRESSION_PATH, sha: workflowSha, mode: '100644', type: 'blob',
           size: github[`${repoApi}/git/blobs/${workflowSha}`].size }];
+        if (approval.candidate_test) {
+          const { blob_sha: sha } = approval.candidate_test;
+          entries.push({ path: profile.candidateTestPath, sha, mode: '100644', type: 'blob',
+            size: github[`${repoApi}/git/blobs/${sha}`].size });
+        }
         github[`${repoApi}/git/commits/${head}`] = { sha: head, tree: { sha: candidateTree } };
         github[candidateTreePath] = { sha: candidateTree, truncated: false, tree: entries };
         const comparison = {
           status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
           ahead_by: 1, behind_by: 0, total_commits: 1, commits: [{ sha: head }],
-          files: profile.candidatePaths.map(filename => ({ filename, status: 'modified' })),
+          files: profile.candidatePaths.map(filename => ({ filename, status: profile.paths.includes(filename) ? 'modified' : 'added' })),
         };
         github[comparePath] = comparison;
         const radius = { repo: physicalRepo, scope, base_revision: base, head_revision: head,
@@ -264,21 +279,25 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         github[candidateCommitPath].tree.sha = candidateTree;
         github[candidateTreePath].tree = entries.map((entry, index) => index === 0 ? { ...entry, sha: '5'.repeat(40) } : entry);
         expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+        if (approval.candidate_test) {
+          github[candidateTreePath].tree = entries.map(entry => entry.path === profile.candidateTestPath
+            ? { ...entry, sha: workflowSha } : entry);
+          expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+        }
         github[candidateTreePath].tree = entries;
         github[comparePath] = { ...comparison, files: [...comparison.files, { filename: 'apps/server/src/other.js', status: 'added' }] };
         expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
-        if (scope === CANVAS_SHARED_ASSETS_SCOPE) {
-          verifiedSharedFixture = fixture;
-        } else {
+        if (approval.candidate_test) {
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
             [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
           expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
         }
       } finally {
         configureScoped(scope, null);
-        if (scope !== CANVAS_SHARED_ASSETS_SCOPE) configureScoped(CANVAS_SHARED_ASSETS_SCOPE, null);
+        for (const priorScope of priorScopes.keys()) configureScoped(priorScope, null);
         configure(null);
       }
+      priorScopes.set(scope, fixture);
     });
   });
 }
