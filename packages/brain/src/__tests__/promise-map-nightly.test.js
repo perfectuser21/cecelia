@@ -25,7 +25,10 @@ vi.mock('../notifier.js', () => ({ sendBark: (...a) => mockSendBark(...a) }));
 // ── mock fs (A4 gate heartbeat) ───────────────────────────
 import { existsSync } from 'node:fs';
 import { PHOTO_STALE_THRESHOLD_HOURS } from '../lib/registry-freshness.js';
-vi.mock('node:fs', () => ({ existsSync: vi.fn(() => true) }));
+vi.mock('node:fs', async (importOriginal) => ({
+  ...await importOriginal(),
+  existsSync: vi.fn(() => true),
+}));
 
 import {
   runPromiseMapNightly,
