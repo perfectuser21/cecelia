@@ -77,6 +77,9 @@ STAGED_GITHUB_CREDENTIAL_ENVELOPE=''
 STAGED_PLIST=''
 STAGED_ACCESS_HELPER=''
 STAGED_ACCESS_PLIST=''
+STAGED_CODING_PROFILE=''
+CODING_RELEASE_SHA=''
+prior_coding_profile_mode=''
 ACL_ADDED=false
 ACL_HOME=''
 ORBSTACK_DIR_ACL_ADDED=false
@@ -96,6 +99,9 @@ case "$INSTALL_DIR" in
     ;;
 esac
 RUNTIME_DIR="${FLEET_WORKER_RUNTIME_DIR:-$SYSTEM_ROOT/usr/local/libexec/cecelia/fleet-worker}"
+DEFAULT_CODING_PROFILE="$SYSTEM_ROOT/usr/local/etc/cecelia/coding-launcher.json"
+CODING_LAUNCHER_PROFILE="$DEFAULT_CODING_PROFILE"
+CODING_LAUNCHER="$RUNTIME_DIR/coding-poteto.cjs"
 TOOLCHAIN_BIN="$SYSTEM_ROOT/usr/local/libexec/cecelia/toolchain/bin"
 COMMAND_PATH="$TOOLCHAIN_BIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 WORKER_COMMAND_PATH="$COMMAND_PATH"
@@ -674,6 +680,7 @@ cleanup_transaction() {
     [[ -z "$staged" ]] || rm -f "$staged"
   done
   [[ -z "$EXISTING_CONFIG_SNAPSHOT" ]] || rm -f "$EXISTING_CONFIG_SNAPSHOT"
+  [[ -z "$STAGED_CODING_PROFILE" ]] || rm -f "$STAGED_CODING_PROFILE"
   [[ -z "$STAGED_WORKER" ]] || rm -f "$STAGED_WORKER"
   [[ -z "$STAGED_PROBE" ]] || rm -f "$STAGED_PROBE"
   [[ -z "$STAGED_PROFILE_REGISTRY" ]] || rm -f "$STAGED_PROFILE_REGISTRY"
@@ -696,6 +703,7 @@ cleanup_transaction() {
     for module in "${AUXILIARY_FILES[@]}"; do rm -f "$BACKUP_DIR/$module"; done
     rm -f \
       "$BACKUP_DIR/worker" \
+      "$BACKUP_DIR/coding-launcher.json" \
       "$BACKUP_DIR/probe" \
       "$BACKUP_DIR/fleet-node-profiles" \
       "$BACKUP_DIR/local-resource-admission" \
@@ -810,6 +818,53 @@ stage_generation() {
     || die "plist_validation_failed"
   "$PLUTIL" -lint "$STAGED_ACCESS_PLIST" >/dev/null 2>&1 \
     || die "access_plist_validation_failed"
+}
+
+stage_primary_coding_profile() {
+  local profile_mode index
+  [[ "$machine_id" == 'us-mac-m4' ]] || return 0
+  profile_mode="$(python3 "$EXISTING_CONFIG_HELPER" coding-profile-mode \
+    "$CODING_LAUNCHER_PROFILE" "$DEFAULT_CODING_PROFILE" "$CODING_LAUNCHER" "$SYSTEM_ROOT")" \
+    || die "coding_launcher_profile_untrusted"
+  [[ "$profile_mode" == 'managed' ]] || return 0
+  for index in "${!AUXILIARY_FILES[@]}"; do
+    [[ "${AUXILIARY_FILES[$index]}" == 'coding-poteto.cjs' ]] && break
+  done
+  [[ "${AUXILIARY_FILES[$index]}" == 'coding-poteto.cjs' ]] || die "coding_launcher_release_unverified"
+  STAGED_CODING_PROFILE="$(mktemp "$(dirname "$CODING_LAUNCHER_PROFILE")/.coding-launcher.json.XXXXXX")"
+  CODING_RELEASE_SHA="$(python3 "$EXISTING_CONFIG_HELPER" coding-profile-stage \
+    "$CODING_LAUNCHER_PROFILE" "$CODING_LAUNCHER" "${STAGED_AUXILIARY_FILES[$index]}" "$STAGED_CODING_PROFILE" \
+    "$SYSTEM_ROOT" "$REPO_ROOT" "${FLEET_WORKER_RELEASE_BUNDLE:-}" "${FLEET_WORKER_RELEASE_REPOSITORY:-}")" \
+    || die "coding_launcher_profile_untrusted"
+  prior_coding_profile_mode="$(snapshot_file "$CODING_LAUNCHER_PROFILE" "$BACKUP_DIR/coding-launcher.json")"
+  chmod "$prior_coding_profile_mode" "$STAGED_CODING_PROFILE"
+}
+
+stop_worker_for_coding_upgrade() {
+  local attempt
+  [[ "$STARTUP_ATTEMPTS" =~ ^[0-9]+$ ]] \
+    && (( STARTUP_ATTEMPTS >= 1 && STARTUP_ATTEMPTS <= 60 )) \
+    || die "startup_attempts_invalid"
+  "$LAUNCHCTL" bootout "system/$LABEL" >/dev/null 2>&1 || true
+  for ((attempt = 1; attempt <= STARTUP_ATTEMPTS; attempt += 1)); do
+    if ! "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
+      return 0
+    fi
+    if (( attempt < STARTUP_ATTEMPTS )); then
+      "$SLEEP" 1
+    fi
+  done
+
+  # No files have been placed. Recover the prior service from its untouched
+  # plist if the asynchronous stop finally took effect during the timeout.
+  if ! "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
+    "$LAUNCHCTL" bootstrap system "$installed_plist" >/dev/null 2>&1 \
+      || die "coding_launcher_worker_stop_recovery_unconfirmed"
+  fi
+  "$LAUNCHCTL" kickstart -k "system/$LABEL" >/dev/null 2>&1 || true
+  "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1 && verify_started_generation \
+    || die "coding_launcher_worker_stop_recovery_unconfirmed"
+  die "coding_launcher_worker_stop_unconfirmed"
 }
 
 file_mode() {
@@ -1050,6 +1105,7 @@ if [[ "$mode" == 'apply' ]]; then
         DRAIN_MARKER) DRAIN_MARKER="$value" ;;
         SHARED_TMPDIR) SHARED_TMPDIR="$value" ;;
         WORKER_DOCKER_HOST) WORKER_DOCKER_HOST="$value" ;;
+        CODING_LAUNCHER_PROFILE) CODING_LAUNCHER_PROFILE="$value" ;;
         WORKER_COMMAND_PATH) WORKER_COMMAND_PATH="$value" ;;
         NODE_EXECUTABLE) NODE_EXECUTABLE="$value" ;;
         *) die "existing_configuration_untrusted" ;;
@@ -1133,6 +1189,7 @@ mkdir -p "$INSTALL_DIR"
 prepare_logs
 prepare_transaction_paths
 stage_generation
+stage_primary_coding_profile
 
 for index in "${!AUXILIARY_FILES[@]}"; do
   module="${AUXILIARY_FILES[$index]}"
@@ -1181,10 +1238,19 @@ if [[ -n "$EXISTING_CONFIG_SNAPSHOT" ]]; then
     || die "existing_configuration_untrusted"
 fi
 
+if [[ -n "$STAGED_CODING_PROFILE" ]]; then
+  cmp -s "$CODING_LAUNCHER_PROFILE" "$BACKUP_DIR/coding-launcher.json" \
+    && cmp -s "$CODING_LAUNCHER" "$BACKUP_DIR/coding-poteto.cjs" \
+    || die "coding_launcher_changed_before_install"
+  if [[ "$prior_service_loaded" == true ]]; then
+    stop_worker_for_coding_upgrade
+  fi
+fi
+
 if [[ "$prior_access_service_loaded" == true ]]; then
   "$LAUNCHCTL" bootout "system/$ACCESS_LABEL" >/dev/null 2>&1 || true
 fi
-if [[ "$prior_service_loaded" == true ]]; then
+if [[ "$prior_service_loaded" == true && -z "$STAGED_CODING_PROFILE" ]]; then
   "$LAUNCHCTL" bootout "system/$LABEL" >/dev/null 2>&1 || true
 fi
 
@@ -1233,6 +1299,13 @@ done
   || "$MOVE" "$STAGED_PLIST" "$installed_plist" \
   || placement_ok=false
 
+if [[ "$placement_ok" == true && -n "$STAGED_CODING_PROFILE" ]]; then
+  "$MOVE" "$STAGED_CODING_PROFILE" "$CODING_LAUNCHER_PROFILE" \
+    && python3 "$EXISTING_CONFIG_HELPER" coding-profile-verify \
+      "$CODING_LAUNCHER_PROFILE" "$CODING_LAUNCHER" "$CODING_RELEASE_SHA" "$SYSTEM_ROOT" \
+    || placement_ok=false
+fi
+
 launch_ok="$placement_ok"
 if [[ "$launch_ok" == true ]]; then
   "$LAUNCHCTL" bootstrap system "$installed_access_plist" >/dev/null 2>&1 \
@@ -1263,6 +1336,12 @@ if [[ "$launch_ok" != true ]]; then
     restore_file "$RUNTIME_DIR/$module" "$BACKUP_DIR/$module" "${PRIOR_AUXILIARY_MODES[$index]}" \
       || rollback_ok=false
   done
+  if [[ -n "$STAGED_CODING_PROFILE" ]]; then
+    restore_file "$CODING_LAUNCHER_PROFILE" "$BACKUP_DIR/coding-launcher.json" "$prior_coding_profile_mode" \
+      && cmp -s "$CODING_LAUNCHER_PROFILE" "$BACKUP_DIR/coding-launcher.json" \
+      && cmp -s "$CODING_LAUNCHER" "$BACKUP_DIR/coding-poteto.cjs" \
+      || rollback_ok=false
+  fi
   restore_file "$WORKER_SCRIPT" "$BACKUP_DIR/worker" "$prior_worker_mode" \
     || rollback_ok=false
   restore_file "$PROFILE_REGISTRY_SCRIPT" "$BACKUP_DIR/fleet-node-profiles" "$prior_profile_registry_mode" \
@@ -1321,13 +1400,13 @@ if [[ "$launch_ok" != true ]]; then
     "$BACKUP_DIR/access-plist" \
     "$prior_access_plist_mode" \
     || rollback_ok=false
-  if [[ "$prior_access_service_loaded" == true ]]; then
+  if [[ "$rollback_ok" == true && "$prior_access_service_loaded" == true ]]; then
     "$LAUNCHCTL" bootstrap system "$installed_access_plist" >/dev/null 2>&1 \
       || rollback_ok=false
     "$LAUNCHCTL" kickstart -k "system/$ACCESS_LABEL" >/dev/null 2>&1 \
       || rollback_ok=false
   fi
-  if [[ "$prior_service_loaded" == true ]]; then
+  if [[ "$rollback_ok" == true && "$prior_service_loaded" == true ]]; then
     "$LAUNCHCTL" bootstrap system "$installed_plist" >/dev/null 2>&1 \
       || rollback_ok=false
     "$LAUNCHCTL" kickstart -k "system/$LABEL" >/dev/null 2>&1 \
