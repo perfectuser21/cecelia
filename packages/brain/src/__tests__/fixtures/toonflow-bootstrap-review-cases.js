@@ -2,13 +2,25 @@ import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import { createRoutedTask } from '../../work-routing-store.js';
 
-export async function verifyToonflowBootstrap({
+const configScope = 'toonflow_coding_bootstrap';
+const ciScope = 'toonflow_coding_ci_bootstrap';
+const configPaths = ['.claude/skills/.skills-source.json', '.gitignore', 'AGENTS.md',
+  'scripts/ensureCodingSkillsSource.sh', 'scripts/skillsSource.py'];
+const ciPaths = ['.github/workflows/toonflow-poteto-qa.yml',
+  '.github/workflows/scripts/toonflow-poteto-qa.mjs',
+  '.github/workflows/scripts/__tests__/toonflow-poteto-qa.test.mjs'];
+
+export async function verifyToonflowBootstrap(context) {
+  await verifyBootstrapScope(context, configScope, configPaths, ciScope, ciPaths[0]);
+  await verifyBootstrapScope(context, ciScope, ciPaths, configScope, configPaths[0]);
+}
+
+async function verifyBootstrapScope({
   http, post, taskPath, projectTaskBody, projectId, pool, token, physicalRepo, registry, node, base,
-}) {
-  const scope = 'toonflow_coding_bootstrap';
+}, scope, paths, unrelatedScope, unrelatedPath) {
   const master = 'f8833f683c00d435ccba748be157187fcd2d1233';
   const oldMaster = '23fae90c75b2b696bde7915eee326518d0648583';
-  const payload = { headed_manual: true, branch: 'cp-toonflow-coding-bootstrap', base_sha: master };
+  const payload = { headed_manual: true, branch: `cp-${scope.replaceAll('_', '-')}`, base_sha: master };
   const body = overrides => projectTaskBody({ title: 'Toonflow 中央开发技能配置 ' + randomUUID(),
     map_scope_hint: [scope], payload, ...overrides });
 
@@ -49,6 +61,7 @@ export async function verifyToonflowBootstrap({
       evidence: { base_sha: master, base_ref: 'refs/heads/master' },
     });
     expect(receipt.evidence.canvas_source_slice).toBeUndefined();
+    expect(receipt.evidence.config_paths).toEqual(paths);
     const claim = await post(`/tasks/${task.id}/claim`, { claimer: 'isolated-toonflow-bootstrap' }, 200);
     expect(claim.executor_kind).toBe('headed-session');
 
@@ -61,7 +74,11 @@ export async function verifyToonflowBootstrap({
     const rejected = await update({ result: { ship_candidate: candidate } });
     expect(rejected.status, JSON.stringify(rejected.body)).toBe(409);
     expect(rejected.body.code).toBe('canvas_diff_unverified');
-    diff.files = [{ filename: 'scripts/ensureCodingSkillsSource.sh', status: 'added' }];
+    diff.files = [{ filename: unrelatedPath, status: 'added' }];
+    expect((await update({ result: { ship_candidate: candidate } })).body.code).toBe('canvas_diff_unverified');
+    diff.files = [{ filename: paths[0], status: 'renamed', previous_filename: unrelatedPath }];
+    expect((await update({ result: { ship_candidate: candidate } })).body.code).toBe('canvas_diff_unverified');
+    diff.files = paths.map(filename => ({ filename, status: 'added' }));
     pull.base.ref = 'main';
     const wrongBase = await update({ result: { ship_candidate: candidate } });
     expect(wrongBase.status).toBe(409);
@@ -83,6 +100,7 @@ export async function verifyToonflowBootstrap({
     expect(saved.result.ship_candidate).toEqual(candidate);
     for (const overrides of [
       { map_scope_hint: [scope, node] },
+      { map_scope_hint: [scope, unrelatedScope] },
       { map_scope_hint: [scope, scope] },
       { payload: { ...payload, headed_manual: false } },
       { payload: { ...payload, base_sha: base } },
