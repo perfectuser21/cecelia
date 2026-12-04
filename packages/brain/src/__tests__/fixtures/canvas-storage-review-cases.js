@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
-  STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO, canvasStorageProfile,
+  STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO, canvasStorageNode, canvasStorageProfile,
 } from '../../lib/canvas-storage-policy.js';
 import { canonicalizeMapManifest } from '../../lib/map-manifest-schema.js';
 
@@ -171,10 +171,12 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-asset-library-details'],
       ['fifteen mashup slots', 'toonflow-mashup-fifteen',
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-mashup-fifteen'],
+      ['live capacity hotfix', 'toonflow-live-capacity',
+        'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-live-capacity'],
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
       const profile = canvasStorageProfile(scope);
-      const nodeKey = name === 'fifteen mashup slots' ? 'batch_mashup' : CANVAS_STORAGE_NODE;
+      const nodeKey = canvasStorageNode(scope);
       if (name === 'staging WAN rejection') {
         expect(profile.candidatePaths).toEqual([
           '.github/workflows/serverBuild.yml', 'deploy/delivery/readme.md', 'deploy/delivery/releaseHost.py',
@@ -205,10 +207,28 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           'packages/nodes/videoConcatNode/src/index.vue',
         ]);
       }
+      if (name === 'live capacity hotfix') {
+        expect(nodeKey).toBe('canvas_live_capacity');
+        expect(profile.candidateTestPath).toBe('apps/server/src/utils/plugins/trustedNodeInitialization.test.ts');
+        expect(profile.witnessRepo).toBe(physicalRepo);
+        expect(profile.candidatePaths).toEqual([
+          'apps/server/src/routes/workspaces/files/write.ts',
+          'apps/server/src/utils/plugins/trustedNodeInitialization.test.ts',
+          'apps/server/src/utils/workspace/projectQuota.ts',
+          'apps/server/src/utils/workspace/quota.ts',
+          'apps/server/src/utils/workspace/upload.ts',
+          'apps/web/src/lib/workspaceFiles.ts',
+          'deploy/delivery/readme.md',
+          'deploy/delivery/restoreVolume.py',
+          'deploy/quota/quotaHelper.py',
+          'deploy/quota/readme.md',
+          'packages/nodeShared/src/concatVideo.ts',
+          'packages/nodes/mashupNode/readme.md',
+        ]);
+      }
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId, profile);
       const { approval, github } = fixture;
       configure(storageFixture);
-      configureScoped(scope, fixture);
       try {
         await db().query("INSERT INTO decisions(id,topic,status) VALUES($1,$2,'active')", [approval.decision_id, name]);
         if (!verifiedStorageFixture) {
@@ -226,8 +246,9 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         for (const [priorScope, priorFixture] of priorScopes) {
           configureScoped(priorScope, priorFixture);
           priorInputs.push({ repo: physicalRepo, base_revision: priorFixture.approval.product.revision,
-            changed_files: [], capability_ids: [CANVAS_STORAGE_NODE] });
+            changed_files: [], capability_ids: [canvasStorageNode(priorScope)] });
         }
+        configureScoped(scope, fixture);
         const prior = await Promise.all(priorInputs.map(input => post('/map/radius', input, 200)));
         const sourcePath = `/implementation-ci/${endpoint}/source`;
         const payload = { policy_digest: createHash('sha256').update(canonicalizeMapManifest(approval)).digest('hex') };
@@ -317,7 +338,11 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         github[candidateTreePath].tree = entries;
         github[comparePath] = { ...comparison, files: [...comparison.files, { filename: 'apps/server/src/other.js', status: 'added' }] };
         expect((await post('/map/radius', radius, 409)).code).toBe('impact_anchor_missing');
-        if (name === 'fifteen mashup slots') {
+        if (name === 'live capacity hotfix') {
+          for (const priorKey of [CANVAS_STORAGE_NODE, 'batch_mashup']) {
+            expect((await post('/map/radius', { ...radius, capability_ids: [priorKey] }, 400)).code)
+              .toBe('map_radius_input_invalid');
+          }
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
             [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
           expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');
