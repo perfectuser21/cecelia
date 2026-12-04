@@ -75,6 +75,36 @@ it('认证API登记→冻结Release→幂等Task→真实Worker/DBOS/产物→�
  expect((await fixture.request(`/workflow-foundation/tasks/${taskId}/reconcile`,{machine_id:'fixture-host',run_id:run,status:'completed'})).status).toBe(400);
 },90000);
 
+it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{
+ fixture=await foundationHttpFixture({workflowKey});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID();
+ const request={workflow_id:registration.workflow_id,release_id:release.id,input:{label:'通用 Notion'},idempotency_key:pageId};
+ const options={notionFoundation:{pageId,tenantId,workflowKey}};
+ await expect(createFoundationTask(fixture.pool,request,{notionFoundation:{...options.notionFoundation,workflowKey:'wrong_workflow'}}))
+  .rejects.toMatchObject({code:'foundation_notion_workflow_invalid'});
+ const first=await createFoundationTask(fixture.pool,request,options);
+ expect(first.task).toMatchObject({tenant_id:tenantId,payload:{source:'notion_foundation',notion_page_id:pageId,workflow_key:workflowKey}});
+ expect((await createFoundationTask(fixture.pool,request,options)).task.id).toBe(first.task.id);
+ expect((await fixture.worker(first.task.id).done).code).toBe(0);
+ const rows=(await fixture.pool.query(PUSH_QIUMI_QUERY)).rows;
+ const projected=rows.find(row=>row.id===first.task.id);
+ expect(projected).toMatchObject({status:'completed',en_page_id:pageId});
+ const patches=new Map();
+ let block;
+ const notion=async(_token,url,method,payload)=>{
+  if(method==='PATCH')patches.set(url,payload);
+  if(method==='GET'&&url===`/pages/${pageId}`)return {properties:{Status:{status:{name:'Delegated'}}}};
+  if(method==='PATCH'&&url===`/blocks/${pageId}/children`)block={...payload.children[0],id:'progress-block'};
+  if(method==='GET'&&url.startsWith(`/blocks/${pageId}/children?`))return {results:block?[block]:[],has_more:false};
+  if(method==='GET'&&url.startsWith('/blocks/progress-block/children?'))return {results:block.toggle.children,has_more:false};
+  return {};
+ };
+ expect(await pushEnglishTask('isolated-test',projected,notion)).toBe('pushed');
+ expect(patches.get(`/pages/${pageId}`).properties.Status.status.name).toBe('Done');
+ expect(JSON.stringify(block)).toContain('100%');
+},90000);
+
 it('同一 Notion 页并发仅登记一个轻量任务并保留租户与原页，改输入须拒绝',async()=>{
  fixture=await foundationHttpFixture({workflowKey:'douyin_video_discovery',releaseTarget:'mmv'});
  const {registration,release}=await fixture.publish();

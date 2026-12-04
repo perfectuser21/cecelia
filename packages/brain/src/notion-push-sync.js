@@ -1,5 +1,6 @@
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
+import { notionFoundationSelection, dispatchNotionFoundation } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
@@ -608,7 +609,39 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
   return { taskId, kind: 'qiumi_task' };
 }
 
-/** 新委派统一进入原生任务；旧接管标记幂等，旧 Workflow 入口明确退役。 */
+async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
+  const { description } = en;
+  const blocked = async message => {
+    await writeStatusReceipt(token, page, description, message, 'Blocked');
+    return { taskId: null, kind: 'blocked' };
+  };
+  if (!selection.key || en.zhId32 || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
+    return blocked('Workflow 未派发：英文 Tasks 每页只能指定一个 Workflow。');
+  }
+  const at = (opts.now ?? (() => new Date()))();
+  const end = toEndIso(en.planEnd);
+  if (end && !isFuture(end, at)) return blocked('Workflow 未派发：已超过计划截止时间。');
+  if (isFuture(toStartIso(en.planDate), at)) return { taskId: null, kind: 'scheduled' };
+  const env = opts.env ?? process.env;
+  const body = await fetchNotionPageContent(token, page.id, { requireComplete: true });
+  let result;
+  try {
+    result = await dispatchNotionFoundation(pool, {
+      key: selection.key, pageId: page.id, title: en.name,
+      sourceDatabaseId: page.parent?.type === 'database_id' ? page.parent.database_id : undefined,
+      sourceTenantId: tenantFor(env, NOTION_TASKS_DB), body, bindingJson: env.NOTION_FOUNDATION_BINDINGS,
+    }, { createTask: opts.createFoundationTask });
+  } catch (error) {
+    if (error.status !== 400 && error.status !== 404 && error.status !== 409) throw error;
+    const invalidInput = ['notion_foundation_input_invalid', 'foundation_input_schema_mismatch'].includes(error.code);
+    return blocked(invalidInput ? 'Workflow 未派发：正文须是符合该流程要求的 JSON 对象。'
+      : 'Workflow 未派发：请核对执行绑定、独立发布版本或已有派单。');
+  }
+  await writeStatusReceipt(token, page, description, `brain:${result.taskId} ✓已接管`);
+  return result;
+}
+
+/** 已有接管收据幂等；显式 Workflow 选择与普通原生任务分别入账。 */
 export async function ingestDelegatedPage(pool, token, page, opts = {}) {
   const props = page.properties ?? {};
   const name = richText(props.Name?.title).trim();
@@ -618,6 +651,8 @@ export async function ingestDelegatedPage(pool, token, page, opts = {}) {
   if (/run:notion-/.test(desc)) return { taskId: null, kind: 'skipped' }; // OpenClaw 已派发，幂等跳过
 
   const en = parseEnPage(page);
+  const foundation = notionFoundationSelection(desc);
+  if (foundation) return ingestFoundationNotion(pool, token, page, en, foundation, opts);
   const stages = explicitLeadgenStages(desc);
   if (desc.includes(BILIBILI_VERIFY_MARKER)) {
     const env = opts.env ?? process.env;

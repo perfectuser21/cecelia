@@ -4,6 +4,7 @@ import {createRoutedTask} from '../work-routing-store.js';
 import {getRelease,getReleaseGate} from '../lib/release-index.js';
 import {digest} from '../orchestrator/commander-decision.js';
 import {FOUNDATION_PROTOCOL,UUID,onlyKeys,requireFoundation,validateFoundationRuntime,validateFoundationInput,assertProfileComponent} from './contracts.js';
+export const NOTION_FOUNDATION_SOURCE = 'notion_foundation';
 export async function foundationTransaction(pool,key,fn){
  const db=await pool.connect();try{await db.query('BEGIN');await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,716))',[key]);const result=await fn(db);await db.query('COMMIT');return result;}catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
 }
@@ -44,18 +45,27 @@ export async function createFoundationTask(pool,input,services={}){
  onlyKeys(input,['workflow_id','release_id','input','idempotency_key','title']);
  requireFoundation(typeof input.idempotency_key==='string'&&input.idempotency_key.length>0&&input.idempotency_key.length<=128,'foundation_idempotency_key_invalid',400);
  requireFoundation(input.title===undefined||typeof input.title==='string'&&input.title.length>0&&input.title.length<=200,'foundation_title_invalid',400);
- const {notionPageId,notionTenantId,notionWorkflowKey=standaloneWorkflows['101']}=services;
+ const directNotion=services.notionFoundation;
+ const notionPageId=directNotion?.pageId??services.notionPageId;
+ const notionTenantId=directNotion?.tenantId??services.notionTenantId;
+ const notionWorkflowKey=directNotion?.workflowKey??services.notionWorkflowKey??standaloneWorkflows['101'];
+ if(directNotion)requireFoundation(!services.notionPageId&&UUID.test(directNotion.pageId??'')
+  &&typeof directNotion.workflowKey==='string','foundation_notion_binding_invalid',400);
  const notionStage=notionPageId&&Object.keys(standaloneWorkflows).find(stage=>standaloneWorkflows[stage]===notionWorkflowKey);
  if(notionPageId!==undefined)requireFoundation(UUID.test(notionPageId)&&typeof notionTenantId==='string'&&notionTenantId.length>0,'foundation_notion_binding_invalid',400);
  const requestHash=digest(input),sourceId=notionPageId?'foundation:notion:'+notionPageId:'foundation:'+digest({workflow_id:input.workflow_id,key:input.idempotency_key});
  return foundationTransaction(pool,sourceId,async db=>{
   const existing=(await db.query("SELECT * FROM tasks WHERE payload->'foundation_request'->>'source_id'=$1 LIMIT 1",[sourceId])).rows[0];
-  if(existing){requireFoundation(existing.payload.foundation_request.request_sha256===requestHash&&(!notionPageId||existing.payload.notion_page_id===notionPageId&&existing.tenant_id===notionTenantId),'foundation_idempotency_conflict');return {task:existing,created:false};}
-  if(notionPageId)requireFoundation(notionStage,'foundation_notion_workflow_invalid',400);
-  const fixed=notionPageId?await resolveStandaloneRelease(db,input,notionWorkflowKey):await resolveFoundationRelease(db,input);
-  if(notionPageId)validateStandaloneInput(input.input,notionStage);else validateFoundationInput(fixed.runtime,input.input);
+  if(existing){requireFoundation(existing.payload.foundation_request.request_sha256===requestHash&&(!notionPageId||existing.payload.notion_page_id===notionPageId&&existing.tenant_id===notionTenantId)
+   &&(!directNotion||existing.payload.source===NOTION_FOUNDATION_SOURCE&&existing.payload.workflow_key===notionWorkflowKey),'foundation_idempotency_conflict');return {task:existing,created:false};}
+  if(notionPageId&&!directNotion)requireFoundation(notionStage,'foundation_notion_workflow_invalid',400);
+  const standalone=Boolean(notionPageId&&!directNotion);
+  const fixed=standalone?await resolveStandaloneRelease(db,input,notionWorkflowKey):await resolveFoundationRelease(db,input);
+  if(directNotion)requireFoundation(fixed.row.key===notionWorkflowKey,'foundation_notion_workflow_invalid',400);
+  if(standalone)validateStandaloneInput(input.input,notionStage);else validateFoundationInput(fixed.runtime,input.input);
   const metadata={commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
-   ...(notionPageId?{notion_page_id:notionPageId,tenant_id:notionTenantId,source:`notion_leadgen_${notionStage}`}:{})};
+   ...(directNotion?{workflow_activities:fixed.workflow.payload.activities.map(ref=>({id:ref.slot_key,label:ref.slot_key}))}:{}),
+   ...(notionPageId?{notion_page_id:notionPageId,tenant_id:notionTenantId,source:standalone?`notion_leadgen_${notionStage}`:NOTION_FOUNDATION_SOURCE}:{})};
   const createTask=services.createTask??createRoutedTask;
   const routed=await createTask(db,{source:'api',source_id:sourceId,title:input.title??fixed.row.name,description:'执行已发布的固定Workflow版本',requested_task_type:'workflow_dispatch',artifact_kind:'execution',mutation_intent:'none',metadata,task:{kind:'workflow',status:'queued',priority:'P2'}},null,{transaction:'existing'});
   const task=routed.task??routed;
