@@ -230,3 +230,120 @@ test('等待并发队列期间 HEAD 变化的显式复查不会核验新提交',
   assert.equal(f.requests.length, 1);
   assert.deepEqual(f.statuses, []);
 });
+
+const workspace = 'perfectuser21/zenithjoy-workspace';
+const candidateProof = { verdict: 'pass', repo: workspace, pr: number, head, base,
+  task_id: id, source_revision: 'c'.repeat(40), playbook: 'bug-fix' };
+const blockedCandidate = code => [409, { verdict: 'blocked', code }];
+
+function registeredFixture({ admissions = [], nextBase = base, independentTask = id, independent = true } = {}) {
+  const events = [], waits = [];
+  let githubReads = 0, preflights = 0, signed = false;
+  const fetchFn = async (raw, request) => {
+    const url = new URL(raw);
+    if (url.hostname === 'api.github.com') {
+      assert.equal(request.headers.authorization, 'Bearer ' + githubToken);
+      assert.equal(request.headers['X-Internal-Token'], undefined);
+      if (url.pathname === '/repos/' + workspace + '/pulls/' + number) {
+        events.push('pr');
+        return Response.json({ number, state: 'open', draft: false,
+          base: { ref: 'main', sha: githubReads++ === 0 ? base : nextBase, repo: { full_name: workspace } },
+          head: { sha: head, repo: { full_name: workspace } } });
+      }
+      assert.equal(url.pathname, '/repos/' + workspace + '/statuses/' + head);
+      events.push(JSON.parse(request.body).state);
+      return new Response(null, { status: 201 });
+    }
+    assert.equal(url.origin, 'http://100.79.41.61:5221');
+    assert.equal(request.headers['X-Internal-Token'], brainToken);
+    assert.equal(request.headers.authorization, undefined);
+    assert.deepEqual(Object.fromEntries(url.searchParams), { repo: workspace, pr: String(number), head, base });
+    const endpoint = url.pathname.replace('/api/brain/internal/coding-merge/candidate', '');
+    events.push(endpoint || 'candidate');
+    if (!endpoint) {
+      assert.equal(request.method, 'GET');
+      const [status, body] = admissions[preflights++] ?? [200, candidateProof];
+      return body === null ? new Response('not JSON', { status }) : Response.json(body, { status });
+    }
+    if (endpoint === '/independent/start') {
+      assert.equal(request.method, 'POST');
+      return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
+    }
+    if (endpoint === '/independent/inspect') {
+      assert.equal(request.method, 'GET');
+      signed = true;
+      return Response.json({ status: 'exited', exit_code: 0, run_id: id });
+    }
+    assert.equal(endpoint, '/independent');
+    return signed ? Response.json({ ...candidateProof, task_id: independentTask,
+      independent: { qa_run_id: id, base, head, verdict: 'PASS' },
+    }) : Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
+  };
+  return {
+    events, waits,
+    run: overrides => checkPotetoMergeCandidate({
+      repo: workspace, number, githubToken, brainToken, fetchFn, independent, launchQa: independent,
+      expectedHead: head, expectedBase: base, requireRegisteredCandidate: true,
+      wait: async ms => { waits.push(ms); }, ...overrides,
+    }),
+  };
+}
+
+test('Workspace 只读查验中央原单，再写状态和启动验收', async () => {
+  const f = registeredFixture({ admissions: [blockedCandidate('CODING_MERGE_CANDIDATE_MISSING')] });
+  assert.deepEqual(await f.run(), { repo: workspace, pr: number, head, base, context: 'poteto/independent-e2e-v1' });
+  assert.deepEqual(f.events, [
+    'pr', 'candidate', 'candidate', 'pending', '/independent', '/independent/start',
+    '/independent/inspect', '/independent', 'pr', 'success',
+  ]);
+  assert.deepEqual(f.waits, [5000, 15000]);
+});
+
+test('明确未登记、无凭证或歧义时不发布状态、不启动验收', async () => {
+  for (const [code, reads] of [
+    ['CODING_MERGE_CANDIDATE_MISSING', 3],
+    ['CODING_MERGE_CANDIDATE_UNVERIFIED', 3],
+    ['CODING_MERGE_TASK_AMBIGUOUS', 1],
+  ]) {
+    const f = registeredFixture({ admissions: Array(reads).fill(blockedCandidate(code)) });
+    assert.equal(await f.run(), null);
+    assert.deepEqual(f.events, ['pr', ...Array(reads).fill('candidate')]);
+    assert.deepEqual(f.waits, Array(reads - 1).fill(5000));
+  }
+});
+
+test('中央准入异常和错绑响应失败且无副作用', async () => {
+  for (const response of [
+    blockedCandidate('CODING_MERGE_IDENTITY_INVALID'),
+    blockedCandidate('CODING_MERGE_BASE_UNVERIFIED'),
+    [409, null], [503, { code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' }],
+    [200, { ...candidateProof, base: newBase }], [200, { ...candidateProof, base: undefined }],
+    [200, { ...candidateProof, head: newHead }], [200, { ...candidateProof, task_id: 'incorrect' }],
+    [200, { ...candidateProof, pr: number + 1 }], [200, { ...candidateProof, repo }],
+  ]) {
+    const f = registeredFixture({ admissions: [response] });
+    await assert.rejects(f.run(), /POTETO_MERGE_.*(?:UNVERIFIED|UNAVAILABLE)/);
+    assert.deepEqual(f.events, ['pr', 'candidate']);
+    assert.deepEqual(f.waits, []);
+  }
+});
+
+test('固定基线不一致时不查中央或写状态，最终读回也须匹配基线', async () => {
+  const stale = registeredFixture();
+  assert.equal(await stale.run({ expectedBase: newBase }), null);
+  assert.deepEqual(stale.events, ['pr']);
+  const malformed = registeredFixture();
+  await assert.rejects(malformed.run({ expectedBase: '' }), /POTETO_MERGE_CONFIG_INVALID/);
+  await assert.rejects(malformed.run({ expectedHead: undefined }), /POTETO_MERGE_CONFIG_INVALID/);
+  assert.deepEqual(malformed.events, []);
+  const changed = registeredFixture({ nextBase: newBase, independent: false });
+  await assert.rejects(changed.run(), /POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+  assert.deepEqual(changed.events, ['pr', 'candidate', 'pending', 'candidate', 'pr', 'failure']);
+});
+
+test('独立验收不得给准入后换绑的原单发布成功', async () => {
+  const f = registeredFixture({ independentTask: '755baf3f-4479-4c93-a998-d6b0294bb650' });
+  await assert.rejects(f.run(), /POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+  assert.equal(f.events.at(-1), 'error');
+  assert.ok(!f.events.includes('success'));
+});
