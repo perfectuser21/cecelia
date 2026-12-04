@@ -138,8 +138,8 @@ function codingRepository(value) {
   return repo;
 }
 
-export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,
-  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN, fetchFn = globalThis.fetch }) {
+export async function withManagedCodingAuthority({ pool, task, branch, accountId,
+  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }, operation) {
   const machineId = resolvePrimaryWorkerId();
   const payload = task.payload ?? {};
   if ((payload.machine && resolveMachineId(payload.machine) !== machineId)
@@ -161,15 +161,22 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
 
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
-  }, async ({ node, grant }) => {
-    requireScopedGrant(repo, grant, 'coding');
-    if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(pool, task);
+  }, async (authority, db) => {
+    requireScopedGrant(repo, authority.grant, 'coding');
+    if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
+    return operation({ ...authority, machineId, repo, accountId: target.account }, db);
+  });
+}
+
+export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,
+  token = process.env.KERNEL_FLEET_BRIDGE_TOKEN, fetchFn = globalThis.fetch }) {
+  return withManagedCodingAuthority({ pool, task, branch, accountId, token }, async ({ node, machineId, repo, accountId }) => {
     await beforeStart();
     const options = {
       endpoint: node.endpoints.worker,
       identity: {
         task_id: task.id, run_id: runId, request_nonce: randomUUID(),
-        machine_id: machineId, repo, account_id: target.account, branch,
+        machine_id: machineId, repo, account_id: accountId, branch,
       },
       token, fetchFn,
     };

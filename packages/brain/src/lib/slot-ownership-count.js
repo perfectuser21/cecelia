@@ -39,10 +39,11 @@ export async function countCodexInProgress() {
   }
 }
 
+export const MANAGED_CODING_LIVE_SQL = "status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'";
+
 export async function countManagedCodingInProgress() {
   try {
-    const result = await pool.query(`SELECT COUNT(*) FROM tasks
-      WHERE status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'`);
+    const result = await pool.query(`SELECT COUNT(*) FROM tasks WHERE ${MANAGED_CODING_LIVE_SQL}`);
     const count = result.rows[0]?.count;
     const running = Number(count);
     return count != null && count !== '' && Number.isSafeInteger(running) && running >= 0 ? running : null;

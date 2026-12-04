@@ -28,6 +28,8 @@ import {
   getBillingPause,
 } from './executor.js';
 import { calculateSlotBudget } from './slot-allocator.js';
+import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
+import { getCurrentResponseLevel } from './alertness/escalation.js';
 import { OPENCLAW_PASSTHROUGH_TASK_TYPES, LAYER_RETIRED_TASK_TYPES, getTaskType } from './lib/task-type-registry.js';
 import { emit } from './event-bus.js';
 import { isAllowed, recordFailure, recordSuccess } from './circuit-breaker.js';
@@ -393,6 +395,14 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   if (slotBudget.resourceAdmissionBlocked) {
     await recordDispatchResult(pool, false, 'resource_unavailable');
     return { dispatched: false, reason: 'resource_unavailable', budget: slotBudget, actions };
+  }
+  if (!nativeOnly) {
+    try {
+      const taskId = await recoverPausedManagedCodingTask(pool, slotBudget, getCurrentResponseLevel(), goalIds);
+      if (taskId) actions.push({ action: 'managed_coding_capacity_recovered', task_id: taskId });
+    } catch (error) {
+      console.warn(`[dispatch] 受管编码暂停恢复检查失败: ${error.message}`);
+    }
   }
   // 通用池满时，只查有独立容量准入的任务。普通任务仍使用通用池。
   if (!slotBudget.dispatchAllowed && !nativeOnly) {
