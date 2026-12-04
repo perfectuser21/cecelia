@@ -23,6 +23,8 @@ const verifiedPull = () => ({
   head: { sha: head, repo: { full_name: repo } },
   base: { ref: 'main', sha: base, repo: { full_name: repo, default_branch: 'main' } },
 });
+const verifiedMain = () => ({ ref: 'refs/heads/main', object: { type: 'commit', sha: base } });
+const githubIdentityResponse = async url => Response.json(url.endsWith('/git/ref/heads/main') ? verifiedMain() : verifiedPull());
 
 function accepted(taskId = id) {
   const result = codingReceipt(taskId);
@@ -46,7 +48,7 @@ describe('合并前原单校验入口', () => {
     vi.stubEnv('GITHUB_TOKEN', githubToken);
     vi.stubGlobal('fetch', fetchGithub);
     fetchGithub.mockReset();
-    fetchGithub.mockImplementation(async () => Response.json(verifiedPull()));
+    fetchGithub.mockImplementation(githubIdentityResponse);
     pool.query.mockReset();
     pool.query.mockResolvedValue({ rows:[accepted()] });
     app = express();
@@ -87,7 +89,7 @@ describe('合并前原单校验入口', () => {
     expect(response.body).toEqual({
       verdict: 'pass', task_id: id, repo, pr: number, head, base, playbook: 'bug-fix', source_revision: poteto,
     });
-    expect(fetchGithub).toHaveBeenCalledTimes(1);
+    expect(fetchGithub).toHaveBeenCalledTimes(2);
     expect(fetchGithub).toHaveBeenCalledWith(`https://api.github.com/repos/${repo}/pulls/${number}`, expect.objectContaining({
       redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${githubToken}` }),
     }));
@@ -383,6 +385,7 @@ describe('独立合并验收入口', () => {
     const current = verifiedPull();
     const fetchGithub = vi.fn()
       .mockResolvedValueOnce(Response.json(current))
+      .mockResolvedValueOnce(Response.json(verifiedMain()))
       .mockResolvedValueOnce(Response.json({ ...current, base: { ...current.base, sha: 'f'.repeat(40) } }));
     vi.stubGlobal('fetch', fetchGithub);
     const app = express();
@@ -391,7 +394,7 @@ describe('独立合并验收入口', () => {
     const candidate = await request(app).get(path).query({ ...match, base }).set('Authorization', auth).expect(200);
     await request(app).post('/candidate/independent/start').query({ ...match, base, task_id: candidate.body.task_id })
       .set('Authorization', auth).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
-    expect(fetchGithub).toHaveBeenCalledTimes(2);
+    expect(fetchGithub).toHaveBeenCalledTimes(3);
     expect(dispatchQa).not.toHaveBeenCalled();
   });
 
@@ -403,13 +406,13 @@ describe('独立合并验收入口', () => {
     const query = vi.fn(async sql => ({ rows: sql.includes('UPDATE') ? [{ id }] : [row] }));
     const app = express();
     app.use(createCodingMergeGateRouter({ pool: { query }, dispatchQa }));
-    const fetchGithub = vi.fn(async () => Response.json(verifiedPull()));
+    const fetchGithub = vi.fn(githubIdentityResponse);
     vi.stubGlobal('fetch', fetchGithub);
     const params = { ...match, base, task_id: id, retry: '46914344449' };
     const auth = `Bearer ${token}`;
     await request(app).post('/candidate/independent/start').query(params).set('Authorization', auth).expect(202);
     await request(app).get('/candidate/independent/inspect').query(params).set('Authorization', auth).expect(200);
-    expect(fetchGithub).toHaveBeenCalledTimes(1);
+    expect(fetchGithub).toHaveBeenCalledTimes(2);
     expect(dispatchQa.mock.calls.map(([call]) => [call.action, call.candidate.retry])).toEqual([
       ['start', params.retry], ['inspect', params.retry],
     ]);
