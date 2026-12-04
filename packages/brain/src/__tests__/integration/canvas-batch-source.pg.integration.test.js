@@ -143,23 +143,20 @@ beforeAll(async () => {
     import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/actions.js'),
     import('../../routes/execution.js'),
   ]);
-  const storageRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  const recoveryRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  const mashupRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  const capacityRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  const capacityV2Router = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const scopedRouters = new Map([
+    'canvas-storage', 'canvas-staging-wan-release-recovery', 'canvas-mashup-fifteen',
+    'canvas-live-capacity', 'canvas-live-capacity-v2', 'canvas-mashup-output-actions',
+  ].map(name => [name, createImplementationCiRouter({ canvasGitOptions: gitOptions })]));
+  const scopedRegistrations = new Map([
+    ['toonflow-live-capacity', 'canvas-live-capacity'],
+    ['toonflow-live-capacity-v2', 'canvas-live-capacity-v2'],
+    ['toonflow-mashup-output-actions', 'canvas-mashup-output-actions'],
+  ]);
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  app.use('/api/brain/implementation-ci', (req, res, next) => (
-    req.path.startsWith('/canvas-storage/') ? storageRouter
-      : req.path.startsWith('/canvas-staging-wan-release-recovery/') ? recoveryRouter
-        : req.path.startsWith('/canvas-mashup-fifteen/') ? mashupRouter
-          : req.path.startsWith('/canvas-live-capacity/')
-            || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity'
-            ? capacityRouter
-            : req.path.startsWith('/canvas-live-capacity-v2/')
-              || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity-v2'
-              ? capacityV2Router : implementationRouter
-  )(req, res, next));
+  app.use('/api/brain/implementation-ci', (req, res, next) => {
+    const key = req.path === '/repositories' ? scopedRegistrations.get(req.body.scope_key) : req.path.split('/')[1];
+    return (scopedRouters.get(key) ?? implementationRouter)(req, res, next);
+  });
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
   app.use('/api/brain/tasks', tasks);
