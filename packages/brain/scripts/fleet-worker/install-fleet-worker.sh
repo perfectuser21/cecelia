@@ -840,6 +840,33 @@ stage_primary_coding_profile() {
   chmod "$prior_coding_profile_mode" "$STAGED_CODING_PROFILE"
 }
 
+stop_worker_for_coding_upgrade() {
+  local attempt
+  [[ "$STARTUP_ATTEMPTS" =~ ^[0-9]+$ ]] \
+    && (( STARTUP_ATTEMPTS >= 1 && STARTUP_ATTEMPTS <= 60 )) \
+    || die "startup_attempts_invalid"
+  "$LAUNCHCTL" bootout "system/$LABEL" >/dev/null 2>&1 || true
+  for ((attempt = 1; attempt <= STARTUP_ATTEMPTS; attempt += 1)); do
+    if ! "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
+      return 0
+    fi
+    if (( attempt < STARTUP_ATTEMPTS )); then
+      "$SLEEP" 1
+    fi
+  done
+
+  # No files have been placed. Recover the prior service from its untouched
+  # plist if the asynchronous stop finally took effect during the timeout.
+  if ! "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
+    "$LAUNCHCTL" bootstrap system "$installed_plist" >/dev/null 2>&1 \
+      || die "coding_launcher_worker_stop_recovery_unconfirmed"
+  fi
+  "$LAUNCHCTL" kickstart -k "system/$LABEL" >/dev/null 2>&1 || true
+  "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1 && verify_started_generation \
+    || die "coding_launcher_worker_stop_recovery_unconfirmed"
+  die "coding_launcher_worker_stop_unconfirmed"
+}
+
 file_mode() {
   case "$(uname -s)" in
     Darwin) stat -f '%Lp' "$1" ;;
@@ -1216,10 +1243,7 @@ if [[ -n "$STAGED_CODING_PROFILE" ]]; then
     && cmp -s "$CODING_LAUNCHER" "$BACKUP_DIR/coding-poteto.cjs" \
     || die "coding_launcher_changed_before_install"
   if [[ "$prior_service_loaded" == true ]]; then
-    "$LAUNCHCTL" bootout "system/$LABEL" >/dev/null 2>&1 || true
-    if "$LAUNCHCTL" print "system/$LABEL" >/dev/null 2>&1; then
-      die "coding_launcher_worker_stop_unconfirmed"
-    fi
+    stop_worker_for_coding_upgrade
   fi
 fi
 
