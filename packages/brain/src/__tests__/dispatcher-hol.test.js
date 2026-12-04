@@ -211,6 +211,19 @@ describe('dispatcher HOL blocking fix', () => {
     expect(mockSelectNextDispatchableTask.mock.calls.at(-1)[2].onlyTaskTypes).toContain('codex_dev');
   });
 
+  it('普通派单在受管开发位恢复时先检查容量暂停的原任务', async () => {
+    const { calculateSlotBudget } = await import('../slot-allocator.js');
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    mockSelectNextDispatchableTask.mockResolvedValue(null);
+    setupQueryMocks('none');
+    const recoveryRead = () => mockQuery.mock.calls.filter(([sql]) => sql.includes('paused_managed_coding'));
+    for (const max of [0, 1]) {
+      calculateSlotBudget.mockResolvedValue({ ...makeSlotBudget(), managedCoding: { available: max > 0, running: 0, max } });
+      await dispatchNextTask([]);
+      expect(recoveryRead()).toHaveLength(max);
+    }
+  });
+
   it('真实槽位预算链路：旧 Claude 满额不挡 Codex，机器无槽时仍拒绝', async () => {
     const actual = await vi.importActual('../slot-allocator.js');
     const { calculateSlotBudget } = await import('../slot-allocator.js');
