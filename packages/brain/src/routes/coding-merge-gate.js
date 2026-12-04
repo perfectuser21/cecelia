@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -20,6 +21,31 @@ const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepo
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+const toonflowPotetoHeader = 'x-toonflow-poteto-brain-token';
+const toonflowQueryKeys = new Set(['repo', 'pr', 'head', 'base', 'task_id', 'retry']);
+
+function toonflowCandidateAuth(method, path) {
+  return (req, res, next) => {
+    const supplied = req.headers[toonflowPotetoHeader];
+    if (supplied === undefined) return internalAuthOrLoopback(req, res, next);
+
+    const scoped = process.env.TOONFLOW_POTETO_BRAIN_TOKEN;
+    const internal = process.env.CECELIA_INTERNAL_TOKEN;
+    if (req.method !== method || req.path !== path || typeof supplied !== 'string'
+      || !scoped || !internal || scoped === internal || Buffer.byteLength(supplied) !== Buffer.byteLength(scoped)
+      || !timingSafeEqual(Buffer.from(supplied), Buffer.from(scoped))) {
+      return res.status(401).json({ verdict: 'blocked', code: 'TOONFLOW_POTETO_AUTH_REQUIRED' });
+    }
+    if (Object.entries(req.query).some(([key, value]) => !toonflowQueryKeys.has(key) || typeof value !== 'string')) {
+      return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    }
+    if (req.query.repo !== TOONFLOW.repo) {
+      return res.status(403).json({ verdict: 'blocked', code: 'TOONFLOW_POTETO_REPO_DENIED' });
+    }
+    return next();
+  };
+}
 
 function mergeIdentity(query) {
   const { repo, pr, head } = query;
@@ -181,11 +207,11 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
     }
   };
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
-  router.get('/candidate', limiter, internalAuthOrLoopback, candidate(false));
-  router.get('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
+  router.get('/candidate', limiter, toonflowCandidateAuth('GET', '/candidate'), candidate(false));
+  router.get('/candidate/independent', limiter, toonflowCandidateAuth('GET', '/candidate/independent'), candidate(true));
   router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
-  router.post('/candidate/independent/start', limiter, internalAuthOrLoopback, candidate(true, 'start'));
-  router.get('/candidate/independent/inspect', limiter, internalAuthOrLoopback, candidate(true, 'inspect'));
+  router.post('/candidate/independent/start', limiter, toonflowCandidateAuth('POST', '/candidate/independent/start'), candidate(true, 'start'));
+  router.get('/candidate/independent/inspect', limiter, toonflowCandidateAuth('GET', '/candidate/independent/inspect'), candidate(true, 'inspect'));
   router.post('/recover-ci', limiter, internalAuthOrLoopback, brainLaunchHandler(() => undefined, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
