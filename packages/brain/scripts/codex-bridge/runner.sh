@@ -254,8 +254,8 @@ workspace_source_failed() {
     gh run view "$run" --repo perfectuser21/zenithjoy-workspace --json databaseId,headSha,headBranch,event,status,conclusion,jobs |
         jq -e --argjson run "$run" --arg head "$head" --arg branch "$BRANCH" '
           .databaseId == $run and .headSha == $head and .headBranch == $branch and .event == "pull_request"
-          and .status == "completed" and .conclusion == "failure" and any(.jobs[];
-            .status == "completed" and .conclusion == "failure" and .name as $job | any(.steps[];
+          and .status == "completed" and .conclusion == "failure" and any(.jobs[]; .name as $job |
+            .status == "completed" and .conclusion == "failure" and any(.steps[];
               .status == "completed" and .conclusion == "failure" and (
                 ($job == "Dashboard Lint, Typecheck and Build" and (.name | IN("Lint Dashboard", "Typecheck Dashboard")))
                 or ($job == "API Lint and Typecheck" and .name == "Typecheck API")

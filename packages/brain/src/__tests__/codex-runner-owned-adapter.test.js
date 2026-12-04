@@ -189,7 +189,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const githubJobs = { ...githubRun, jobs: [{ name: 'Dashboard Lint, Typecheck and Build',
         status: 'completed', conclusion: 'failure', steps: [{ name: scenario === 'infrastructure-failure'
           ? 'Install dependencies' : 'Typecheck Dashboard', status: 'completed', conclusion: 'failure' }] }] };
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncase "$1/$2" in
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s/%s\\n' "$1" "$2" >> "$GITHUB_CALLS"\ncase "$1/$2" in
 pr/view) printf '%s\\n' '${JSON.stringify({ number: 17, url,
         state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}' ;;
 run/list) printf '%s\\n' '${JSON.stringify([githubRun])}' ;;
@@ -197,14 +197,17 @@ run/view) printf '%s\\n' '${JSON.stringify(githubJobs)}' ;;
 *) exit 1 ;;
 esac\n`, { mode: 0o755 });
       const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_MANAGED_ARGS_FILE: managed,
-        CODEX_HOME: join(root, 'account'), CALLS: calls, POTETO_WORKSPACE_HANDOFF_RUN: runId,
+        CODEX_HOME: join(root, 'account'), CALLS: calls, GITHUB_CALLS: join(root, 'github-calls'),
+        POTETO_WORKSPACE_HANDOFF_RUN: runId,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       const handedOff = scenario === 'code-failure';
-      expect(readFileSync(calls, 'utf8')).toBe(handedOff ? 'launch\n' : 'launch\nlaunch\n');
+      const githubCalls = existsSync(env.GITHUB_CALLS) ? readFileSync(env.GITHUB_CALLS, 'utf8') : '';
+      const trace = `Brain: ${methods.join(', ')}\nGitHub:\n${githubCalls}\n${result.stdout}\n${result.stderr}`;
+      expect(readFileSync(calls, 'utf8'), trace).toBe(handedOff ? 'launch\n' : 'launch\nlaunch\n');
       expect(methods).toEqual(handedOff ? ['GET', 'GET'] : ['GET', 'GET', 'GET']);
       expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(handedOff);
     } finally {
