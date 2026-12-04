@@ -1,3 +1,4 @@
+import { assertToonflowBootstrapRoute, hasToonflowBootstrapScope } from './toonflow-coding-bootstrap.js';
 import { isDeepStrictEqual } from 'node:util';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { lockCanvasStorageSource, readCanvasStorageSource, verifyCanvasStorageCandidateAssertions } from './canvas-storage-source.js';
@@ -326,6 +327,10 @@ export async function assertCanvasClaim(db, task, executorKind, { lock = false }
   if (!isCanvasRepository(task?.payload?.repo)) return;
   if (executorKind !== 'headed-session') throw canvasSourceFailure('agent_repo_unsupported');
   const route = await readCanvasRoute(db, task.id);
+  if (hasToonflowBootstrapScope(route?.map_scope)) {
+    assertToonflowBootstrapRoute(route);
+    return;
+  }
   const storageScope = canvasStorageScopeFor(route?.map_scope, route?.payload_base_sha);
   const row = await readCanvasRoutingSlice(db, storageScope, lock);
   assertCanvasRouteEvidence(lock ? await readCanvasRoute(db, task.id) : route, row);

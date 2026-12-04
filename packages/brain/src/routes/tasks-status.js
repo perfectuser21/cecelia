@@ -1,4 +1,6 @@
-import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
+import { assertCanvasClaim, readCanvasRoute } from '../lib/canvas-batch-source.js';
+import { assertToonflowBootstrapCandidate, hasToonflowBootstrapScope } from '../lib/toonflow-coding-bootstrap.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
@@ -90,6 +92,21 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     const proofMutationError = codingPathwayMutationError(task, result, status);
     if (proofMutationError && !isRelayTerminalStatus(status)) {
       return res.status(422).json({ success: false, ...proofMutationError });
+    }
+    const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
+    if ((writesCandidate || status === 'completed_no_pr') && (
+      isCanvasRepository(task.payload?.repo) || hasToonflowBootstrapScope(task.payload?.map_scope)
+    )) {
+      try {
+        const route = await readCanvasRoute(pool, task.id);
+        if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
+          if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });
+          await assertToonflowBootstrapCandidate(task, route, result.ship_candidate);
+        }
+      } catch (error) {
+        if (!error.status) throw error;
+        return res.status(error.status).json({ success: false, code: error.code });
+      }
     }
     const currentStatus = task.status;
     // 看门狗误阻断后的有头恢复必须先走原子 claim。否则 PATCH 会把空 owner
