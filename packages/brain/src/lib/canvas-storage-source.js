@@ -146,8 +146,18 @@ export async function verifyCanvasStoragePins(policy, gitOptions) {
   }
 }
 
-export async function verifyCanvasStorageCandidateAssertions(head, gitOptions, scope) {
-  const policy = readCanvasStoragePolicy(undefined, scope);
+export async function verifyCanvasStorageCandidateAssertions(db, head, gitOptions, policy, successor) {
+  let tree = policy.candidate_tree;
+  let candidateTest = policy.candidate_test;
+  if (successor) {
+    if (tree !== successor.predecessorTree) throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
+    const { rowCount } = await db.query(
+      "SELECT 1 FROM decisions WHERE id=$1 AND status='active' AND category='judgment'", [successor.decisionId],
+    );
+    if (rowCount !== 1) throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
+    tree = successor.tree;
+    candidateTest = successor.test;
+  }
   const options = { ...gitOptions, gitSession: createFixedGitReadSession({ reuseBlobs: true }), deadline: Date.now() + 60000 };
   const blobs = {
     [STORAGE_REGRESSION_PATH]: policy.native_regression,
@@ -155,9 +165,9 @@ export async function verifyCanvasStorageCandidateAssertions(head, gitOptions, s
       ({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]],
     )),
   };
-  if (policy.profile.candidateTestPath) blobs[policy.profile.candidateTestPath] = policy.candidate_test;
+  if (policy.profile.candidateTestPath) blobs[policy.profile.candidateTestPath] = candidateTest;
   const version = { policy: { blobs }, identity: {
-    repo: CANVAS_SOURCE.source_repo, revision: head, tree: policy.candidate_tree,
+    repo: CANVAS_SOURCE.source_repo, revision: head, tree,
   } };
   for (const path of Object.keys(blobs)) {
     try {
