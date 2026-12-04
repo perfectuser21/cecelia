@@ -12,7 +12,7 @@ import {
   CANVAS_MASHUP_OUTPUT_ACTIONS_BASE, CANVAS_MASHUP_OUTPUT_ACTIONS_SCOPE,
   CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STAGING_WAN_RECOVERY_BASE,
   CANVAS_STAGING_WAN_RECOVERY_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
-  CANVAS_STORAGE_SCOPE_NAMES, canvasStorageNode, canvasStorageProfile,
+  CANVAS_STORAGE_SCOPE_NAMES, canvasStorageNode, readCanvasStoragePolicy,
 } from './canvas-storage-policy.js';
 import { canonicalAssertionCommandText } from './gp-assertion-command.js';
 import { assertionDigest } from './journey-assertion-receipt.js';
@@ -197,14 +197,20 @@ export async function resolveCanvasImpactRadius(db, input, gitOptions) {
   if (input.head_revision != null && !/^[a-f0-9]{40}$/.test(input.head_revision)) {
     throw canvasSourceFailure('map_radius_input_invalid', 400);
   }
-  const allowed = new Set(storageScope ? canvasStorageProfile(storageScope).candidatePaths : source.implementation_paths);
+  const head = input.head_revision;
+  const storagePolicy = storageScope ? readCanvasStoragePolicy(undefined, storageScope) : null;
+  const profile = storagePolicy?.profile;
+  const candidateSuccessor = profile?.candidateSuccessor;
+  const successor = candidateSuccessor && candidateSuccessor.revision === head ? candidateSuccessor : null;
+  const paths = successor ? [...profile.candidatePaths, successor.additionalPath].sort()
+    : profile?.candidatePaths ?? source.implementation_paths;
+  const allowed = new Set(paths);
   if (!Array.isArray(requestedFiles) || requestedFiles.length > 1000 || !Array.isArray(capabilityIds)
     || (capabilityIds.length > 0 && !onlyNode(capabilityIds, node))) {
     throw canvasSourceFailure('map_radius_input_invalid', 400);
   }
   if (requestedFiles.some(path => !allowed.has(path))) throw canvasSourceFailure('impact_anchor_missing');
   assertCanvasDigests(row, input);
-  const head = input.head_revision;
   if (head === row.source_revision && requestedFiles.length) throw canvasSourceFailure('canvas_diff_files_mismatch');
   const version = storageScope
     ? { identity: { repo: source.source_repo, revision: row.source_revision } }
@@ -213,10 +219,10 @@ export async function resolveCanvasImpactRadius(db, input, gitOptions) {
     ? await readCanvasDiffPaths(head, gitOptions, version) : [...new Set(requestedFiles)].sort();
   if (changedFiles.some(path => !allowed.has(path))) throw canvasSourceFailure('impact_anchor_missing');
   if (storageScope && head) {
-    if (!isDeepStrictEqual(changedFiles, canvasStorageProfile(storageScope).candidatePaths)) {
+    if (!isDeepStrictEqual(changedFiles, paths)) {
       throw canvasSourceFailure('canvas_storage_diff_paths_mismatch');
     }
-    await verifyCanvasStorageCandidateAssertions(head, gitOptions, storageScope);
+    await verifyCanvasStorageCandidateAssertions(db, head, gitOptions, storagePolicy, successor);
   }
   if (requestedFiles.length && !isDeepStrictEqual([...new Set(requestedFiles)].sort(), changedFiles)) {
     throw canvasSourceFailure('canvas_diff_files_mismatch');

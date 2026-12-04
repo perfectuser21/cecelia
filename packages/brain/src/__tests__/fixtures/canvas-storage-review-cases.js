@@ -41,6 +41,62 @@ function fixtureApproval(productRepo, streamId, capabilityId, profile = canvasSt
   };
 }
 
+async function verifyOutputSuccessor({ db, post, fixture, profile, comparison, radius, diff, contractPath, registered, sourcePath, payload, entries, head }) {
+  const revision = '8'.repeat(40);
+  const tree = '1'.repeat(40);
+  const additionalPath = 'apps/server/src/agent/assets.ts';
+  const newTest = Buffer.from('isolated browser replay waits for the canceled dialog to close and imports a large asset');
+  const blob = createHash('sha1').update(Buffer.from(`blob ${newTest.length}\0`)).update(newTest).digest('hex');
+  const decisionId = randomUUID();
+  const repoApi = `https://api.github.com/repos/${radius.repo}`;
+  const candidateTreePath = `${repoApi}/git/trees/${tree}?recursive=1`;
+  const replacementEntries = entries.map(entry => entry.path === profile.candidateTestPath
+    ? { ...entry, sha: blob, size: newTest.length } : entry);
+  const { github } = fixture;
+  fixture.candidateSuccessor = {
+    revision, tree, predecessorTree: fixture.approval.candidate_tree, additionalPath, decisionId,
+    test: { blob_sha: blob, sha256: createHash('sha256').update(newTest).digest('hex') },
+  };
+  github[`${repoApi}/git/commits/${revision}`] = { sha: revision, tree: { sha: tree } };
+  github[candidateTreePath] = { sha: tree, truncated: false, tree: replacementEntries };
+  github[`${repoApi}/git/blobs/${blob}`] = {
+    sha: blob, size: newTest.length, encoding: 'base64', content: newTest.toString('base64'),
+  };
+  const compare = `${repoApi}/compare/${radius.base_revision}...${revision}?per_page=100`;
+  github[compare] = {
+    ...comparison, ahead_by: 2, total_commits: 2, commits: [{ sha: head }, { sha: revision }],
+    files: [...comparison.files, { filename: additionalPath, status: 'modified' }],
+  };
+  const changedFiles = [...profile.candidatePaths, additionalPath].sort();
+  const request = { ...radius, head_revision: revision, changed_files: changedFiles };
+  expect((await post('/map/radius', request, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+  await db().query(
+    "INSERT INTO decisions(id,topic,status,category) VALUES($1,'成片大文件与浏览器回归后续固定候选','active','judgment')", [decisionId],
+  );
+  expect((await post('/map/radius', request, 200)).required_assertions).toEqual(registered.source.required_assertions);
+  expect((await post(`${contractPath}/diff-evaluate`, { ...diff, head_revision: revision, changed_files: changedFiles }, 200)).gate).toBe('pass');
+  expect((await post(sourcePath, payload, 200)).source).toEqual(registered.source);
+  github[`${repoApi}/compare/${radius.base_revision}...${head}?per_page=100`] = comparison;
+  expect((await post('/map/radius', radius, 200)).required_assertions).toEqual(registered.source.required_assertions);
+
+  const unapproved = '9'.repeat(40);
+  github[`${repoApi}/git/commits/${unapproved}`] = { sha: unapproved, tree: { sha: tree } };
+  github[`${repoApi}/compare/${radius.base_revision}...${unapproved}?per_page=100`] = {
+    ...github[compare], commits: [{ sha: head }, { sha: unapproved }],
+  };
+  expect((await post('/map/radius', { ...request, head_revision: unapproved }, 409)).code)
+    .toBe('impact_anchor_missing');
+  const approvedComparison = github[compare];
+  github[compare] = { ...approvedComparison, files: comparison.files };
+  expect((await post('/map/radius', request, 409)).code).toBe('canvas_storage_diff_paths_mismatch');
+  github[compare] = approvedComparison;
+  github[candidateTreePath].tree = entries;
+  expect((await post('/map/radius', request, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+  github[candidateTreePath].tree = replacementEntries;
+  github[compare] = { ...approvedComparison, files: [...approvedComparison.files, { filename: 'other.ts', status: 'added' }] };
+  expect((await post('/map/radius', request, 409)).code).toBe('impact_anchor_missing');
+}
+
 export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, registry, base: batchBase, streamId, capabilityId, configure, configureScoped }) {
   let verifiedStorageFixture;
   const priorScopes = new Map();
@@ -377,6 +433,7 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
             covers_capability_ids: [CANVAS_STORAGE_NODE],
             command: 'bun test apps/server/src/utils/plugins/trustedNodeInitialization.test.ts --test-name-pattern=authorized',
           });
+          await verifyOutputSuccessor({ db, post, fixture, profile, comparison, radius, diff, contractPath, registered, sourcePath, payload, entries, head });
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
             [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
           expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');

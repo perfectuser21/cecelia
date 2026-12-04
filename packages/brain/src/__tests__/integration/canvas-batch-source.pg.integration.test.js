@@ -19,10 +19,13 @@ vi.mock('../../lib/canvas-storage-policy.js', async original => {
   const policy = await original();
   return {
     ...policy,
-    readCanvasStoragePolicy: (_record, scope) => policy.readCanvasStoragePolicy(
-      (scope && scope !== policy.CANVAS_STORAGE_SCOPE ? holder.scopes.get(scope) : holder.storage)?.approval ?? null,
-      scope,
-    ),
+    readCanvasStoragePolicy: (_record, scope) => {
+      const fixture = scope && scope !== policy.CANVAS_STORAGE_SCOPE ? holder.scopes.get(scope) : holder.storage;
+      const source = policy.readCanvasStoragePolicy(fixture?.approval ?? null, scope);
+      return fixture?.candidateSuccessor
+        ? { ...source, profile: { ...source.profile, candidateSuccessor: fixture.candidateSuccessor } }
+        : source;
+    },
   };
 });
 vi.mock('../../executor.js', async original => ({

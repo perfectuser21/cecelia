@@ -306,6 +306,7 @@ const storageScopeProfiles = Object.freeze({
       assertionRef: CANVAS_MASHUP_OUTPUT_ASSERTION_REF,
     })]),
     approval: () => require('./canvas-mashup-output-actions-approval.json'),
+    candidateSuccessor: Object.freeze(require('./canvas-mashup-output-actions-successor.json')),
   }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));
