@@ -33,17 +33,21 @@ async function waitForExit(runner, identity) {
 }
 
 describe('Mac Studio 受管编码 Launcher', () => {
-  it('Toonflow 普通启动器不继承父 GH_TOKEN，并读回专用身份拒绝原因', async () => {
+  it('Toonflow 普通启动器继承 Worker 的 GitHub 令牌和既有环境隔离', async () => {
     const { root, options, result } = fixture(output =>
-      `require('node:fs').writeFileSync(${JSON.stringify(output)}, String(!!process.env.GH_TOKEN)); process.exit(77);`);
+      `require('node:fs').writeFileSync(${JSON.stringify(output)}, JSON.stringify({
+        authorized: process.env.GH_TOKEN === 'synthetic-parent-fixture', unrelated: !!process.env.UNRELATED_SECRET,
+      }));`);
     vi.stubEnv('GH_TOKEN', 'synthetic-parent-fixture');
+    vi.stubEnv('UNRELATED_SECRET', 'non-forwarded-fixture-value');
     try {
       const identity = { ...request(), repo: 'perfectuser21/zenithjoy-toonflow', account_id: 'team6' };
       const runner = createCodingRunner(options);
       expect(await runner.start(identity)).toEqual({ status: 'accepted' });
-      const state = await waitForExit(runner, identity);
-      expect(state).toMatchObject({ exit_code: 77, error: 'coding_toonflow_github_app_rejected' });
-      expect(readFileSync(result, 'utf8')).toBe('false');
+      expect(await waitForExit(runner, identity)).toMatchObject({ status: 'exited', exit_code: 0 });
+      expect(JSON.parse(readFileSync(result, 'utf8'))).toEqual({ authorized: true, unrelated: false });
+      const requestFile = join(options.stateRoot, identity.task_id, identity.run_id, 'request.json');
+      expect(readFileSync(requestFile, 'utf8')).not.toContain('synthetic-parent-fixture');
     } finally {
       vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });

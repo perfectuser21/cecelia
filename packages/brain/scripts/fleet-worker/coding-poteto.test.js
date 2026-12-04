@@ -1,9 +1,9 @@
 import { createRequire } from 'node:module';
-import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,13 +16,6 @@ const shellRunner = 'packages/brain/scripts/codex-bridge/runner.sh';
 const authModule = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const workspaceLock = '.claude/skills/.skills-source.json';
 const sum = bytes => createHash('sha256').update(bytes).digest('hex');
-const toonflowTokens = [
-  'ghs_fixtureSingleRepoOpaqueValue987',
-  'ghs_12345_fixtureSignedJWTHeader.fixtureClaims.fixtureSignature',
-];
-const toonflowRepository = { id: 1454083484, full_name: 'perfectuser21/zenithjoy-toonflow' };
-const toonflowApp = { app_id: 12345, installation_id: 23456 };
-const toonflowPermissions = { contents: 'write', pull_requests: 'write', metadata: 'read' };
 const fixtureSkill = 'fixed ship receipt\n';
 const fixtureLoader = `
 import json, pathlib, subprocess, sys
@@ -37,34 +30,6 @@ target = workspace / '.claude/skills' / entry['path']
 target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
-
-function configureToonflowApp(profileFile) {
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
-  writeFileSync(profileFile, JSON.stringify({ ...profile, toonflow_github_app: toonflowApp }));
-  const keyFile = join(dirname(profileFile), 'toonflow-github-app.pem');
-  writeFileSync(keyFile, privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o640 });
-  return { publicKey, keyFile };
-}
-
-function fakeGitHub({ issued = {}, access = {} } = {}) {
-  const brainFetch = globalThis.fetch;
-  const requests = [];
-  vi.stubGlobal('fetch', async (target, options) => {
-    if (typeof target === 'string' && target.startsWith('http://127.0.0.1:')) return brainFetch(target, options);
-    const url = new URL(target);
-    requests.push({ url, ...options });
-    if (url.pathname === '/app/installations/23456/access_tokens') {
-      return Response.json({ token: toonflowTokens[0], expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-        permissions: toonflowPermissions, repository_selection: 'selected', repositories: [toonflowRepository], ...issued });
-    }
-    if (url.pathname === '/installation/repositories') {
-      return Response.json({ total_count: 1, repositories: [toonflowRepository], ...access });
-    }
-    throw Error('unexpected fixture request');
-  });
-  return requests;
-}
 
 async function fixture(run, { workspace = false, toonflow = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
@@ -141,8 +106,7 @@ const bootstrap = skillsSource && require('node:child_process').spawnSync('pytho
   [skillsSource+'/distribution/skills_source.py',skillsSource,process.cwd()],{env});
 const report = { cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
   githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
-  toonflowGitHubAuthorized:${JSON.stringify(toonflowTokens)}.includes(env.GH_TOKEN), githubConfig:env.GH_CONFIG_DIR,
-  appAuthorityForwarded:Object.keys(process.env).some(key=>/GITHUB_APP|INSTALLATION_ID/.test(key)),
+  shellGithubAuthorized:env.GH_TOKEN==='fixture-github-credential', unrelatedForwarded:!!process.env.UNRELATED_SECRET,
   workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED, skillsSource, bootstrapStatus:bootstrap?.status };
 require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
 if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
@@ -212,101 +176,33 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
 }
 
 describe('正式 Poteto Launcher',()=>{
-  it('Toonflow 缺少专用 GitHub App 绑定时，拒绝，并且不会准备工作树或回退父进程令牌', async () => {
+  it('Toonflow 无需 App 即沿用普通 Worker 的 GitHub 令牌和 master 源身份', async () => {
     vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
+    vi.stubEnv('UNRELATED_SECRET', 'non-forwarded-fixture-value');
     try {
-      await fixture(async ({ requestFile, options, modelOutput, worktrees, repo, job }) => {
-        const product = join(worktrees, 'toonflow-managed');
-        mkdirSync(product);
-        // An existing mismatched checkout prevents the baseline from making a real GitHub call.
-        symlinkSync(repo, join(product, job.task_id));
-        await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_toonflow_github_app_unconfigured');
-        expect(existsSync(modelOutput)).toBe(false);
-      }, { toonflow: true });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it.each([['旧格式', toonflowTokens[0]], ['无状态格式', toonflowTokens[1]]])('Toonflow 只传入单仓安装令牌（%s）', async (_format, token) => {
-    vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
-    try {
-      const requests = fakeGitHub({ issued: { token } });
-      await fixture(async ({ requestFile, options, modelOutput, repo, worktrees }) => {
-        const { publicKey, keyFile } = configureToonflowApp(options.profileFile);
+      const brainFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', (target, options) => {
+        expect(target).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+\/api\/brain\/tasks\//);
+        return brainFetch(target, options);
+      });
+      await fixture(async ({ requestFile, options, modelOutput, repo, worktrees, job }) => {
+        const baseSha = execFileSync('/usr/bin/git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
         const prepareProduct = vi.fn(() => ({ root: worktrees, repository: repo }));
         expect(await launchPoteto(requestFile, { ...options, prepareProduct })).toBe(0);
         expect(prepareProduct).toHaveBeenCalledOnce();
-
-        expect(requests.map(({ url, method, redirect }) => [url.href, method, redirect])).toEqual([
-          ['https://api.github.com/app/installations/23456/access_tokens', 'POST', 'error'],
-          ['https://api.github.com/installation/repositories?per_page=2', 'GET', 'error'],
-        ]);
-        const [header, claims, signature] = requests[0].headers.Authorization.replace(/^Bearer /, '').split('.');
-        expect(JSON.parse(Buffer.from(header, 'base64url'))).toEqual({ alg: 'RS256', typ: 'JWT' });
-        const jwt = JSON.parse(Buffer.from(claims, 'base64url'));
-        expect(jwt.iss).toBe('12345');
-        expect(jwt.exp - jwt.iat).toBe(330);
-        expect(verify('RSA-SHA256', Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, 'base64url'))).toBe(true);
-        expect(JSON.parse(requests[0].body)).toEqual({
-          repository_ids: [1454083484], permissions: { contents: 'write', pull_requests: 'write' },
-        });
-        expect(requests[1].headers.Authorization).toBe(`Bearer ${token}`);
-
+        expect(prepareProduct).toHaveBeenCalledWith(worktrees, repo,
+          'https://github.com/perfectuser21/zenithjoy-toonflow.git', job.task_id, { branch: 'master', sha: baseSha });
         const model = JSON.parse(readFileSync(modelOutput, 'utf8'));
-        expect(model.toonflowGitHubAuthorized).toBe(true);
-        expect(model.githubAuthorized).toBe(false);
-        expect(model.appAuthorityForwarded).toBe(false);
-        expect(model.githubConfig).toBe(join(dirname(requestFile), '.poteto-adapter', 'gh-config'));
-        expect(model.args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(dirname(keyFile))}="deny"`);
+        expect(model).toMatchObject({ githubAuthorized: true, shellGithubAuthorized: true,
+          unrelatedForwarded: false, gitHelper: '!gh auth git-credential' });
+        expect(JSON.stringify(model)).not.toContain('fixture-github-credential');
         const log = readFileSync(join(dirname(requestFile), 'runner.log'), 'utf8');
-        expect(log).not.toContain(token);
-        expect(log).not.toContain(signature);
+        expect(log).toContain('[redacted]');
         expect(log).not.toContain('fixture-github-credential');
       }, { toonflow: true });
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
-    }
-  });
-
-  it.each([
-    ['额外仓库', { access: { total_count: 2 } }],
-    ['仓库名称不匹配', { access: { repositories: [{ ...toonflowRepository, full_name: 'other/repo' }] } }],
-    ['仓库 ID 不匹配', { access: { repositories: [{ ...toonflowRepository, id: 1 }] } }],
-    ['额外权限', { issued: { permissions: { ...toonflowPermissions, issues: 'write' } } }],
-    ['过期令牌', { issued: { expires_at: '2000-01-01T00:00:00.000Z' } }],
-    ['非短期令牌', { issued: { expires_at: '2100-01-01T00:00:00.000Z' } }],
-    ['全仓令牌', { issued: { repository_selection: 'all' } }],
-  ])('Toonflow 拒绝 %s 的 GitHub 身份', async (_label, github) => {
-    vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
-    try {
-      fakeGitHub(github);
-      await fixture(async ({ requestFile, options, modelOutput }) => {
-        configureToonflowApp(options.profileFile);
-        const prepareProduct = vi.fn();
-        await expect(launchPoteto(requestFile, { ...options, prepareProduct })).rejects.toThrow('poteto_toonflow_github_app_rejected');
-        expect(prepareProduct).not.toHaveBeenCalled();
-        expect(existsSync(modelOutput)).toBe(false);
-      }, { toonflow: true });
-    } finally {
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it('Toonflow 拒绝其他用户可写的 App 私钥，未向 GitHub 签发', async () => {
-    try {
-      const requests = fakeGitHub();
-      await fixture(async ({ requestFile, options, modelOutput }) => {
-        const { keyFile } = configureToonflowApp(options.profileFile);
-        chmodSync(keyFile, 0o660);
-        await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_toonflow_github_app_unconfigured');
-        expect(requests).toHaveLength(0);
-        expect(existsSync(modelOutput)).toBe(false);
-      }, { toonflow: true });
-    } finally {
-      vi.unstubAllGlobals();
     }
   });
 
