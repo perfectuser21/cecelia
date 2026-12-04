@@ -74,7 +74,9 @@ export async function assertToonflowBootstrapCandidate(task, route, candidate, {
   let pull, token;
   try {
     token = await resolveToken();
-    const response = await fetchFn(`https://api.github.com/repos/${repo}/pulls/${pr}`, {
+    const pullUrl = new URL('https://api.github.com');
+    pullUrl.pathname = `/repos/${repo}/pulls/${encodeURIComponent(String(pr))}`;
+    const response = await fetchFn(pullUrl, {
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
       redirect: 'error', signal: AbortSignal.timeout(8000),
     });

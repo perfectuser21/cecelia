@@ -320,7 +320,13 @@ it('Toonflow 中央技能配置只登记受信 master 基线的独立有头任�
   process.env.GITHUB_TOKEN = 'isolated-toonflow-fixture';
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     expect(options.redirect).toBe('error');
-    if (url === `https://api.github.com/repos/${physicalRepo}/pulls/${pr}`) return Response.json(pull);
+    if (String(url) === `https://api.github.com/repos/${physicalRepo}/pulls/${pr}`) {
+      expect(url).toBeInstanceOf(URL);
+      expect(url.origin).toBe('https://api.github.com');
+      expect(url.pathname).toBe(`/repos/${physicalRepo}/pulls/${pr}`);
+      expect(url.search).toBe('');
+      return Response.json(pull);
+    }
     if (url === `https://api.github.com/repos/${physicalRepo}/compare/${master}...${head}?per_page=100`) return Response.json(diff);
     throw new Error('unexpected isolated GitHub request');
   });
