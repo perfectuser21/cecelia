@@ -62,7 +62,7 @@ run_installer() {
     FLEET_WORKER_RUN_ACL_STATE="$run_acl_state" \
     FLEET_WORKER_SOCKET_ACL_STATE="$socket_acl_state" \
     FLEET_WORKER_STARTUP_PROBE="$test_root/startup-probe" \
-    FLEET_WORKER_STARTUP_ATTEMPTS=1 \
+    FLEET_WORKER_STARTUP_ATTEMPTS="${FLEET_WORKER_TEST_STARTUP_ATTEMPTS:-1}" \
     FLEET_WORKER_SLEEP="$test_root/sleep" \
     FLEET_WORKER_ORBSTACK_HOME="/Users/orbstack-owner" \
     FLEET_WORKER_TOKEN_FILE="$worker_token_file" \
@@ -90,7 +90,7 @@ run_installer_with_id() {
     FLEET_WORKER_RUN_ACL_STATE="$run_acl_state" \
     FLEET_WORKER_SOCKET_ACL_STATE="$socket_acl_state" \
     FLEET_WORKER_STARTUP_PROBE="$test_root/startup-probe" \
-    FLEET_WORKER_STARTUP_ATTEMPTS=1 \
+    FLEET_WORKER_STARTUP_ATTEMPTS="${FLEET_WORKER_TEST_STARTUP_ATTEMPTS:-1}" \
     FLEET_WORKER_SLEEP="$test_root/sleep" \
     FLEET_WORKER_ORBSTACK_HOME="/Users/orbstack-owner" \
     FLEET_WORKER_TOKEN_FILE="$worker_token_file" \
@@ -546,6 +546,10 @@ printf '%s\n' \
   'command_line="$*"' \
   'if [[ "$1" == "print" ]]; then' \
   '  state="$(<"${FLEET_WORKER_LAUNCH_STATE:?}")"' \
+  '  if [[ "${2:-}" == "system/com.perfect21.fleet-worker" && "$state" == "bootout-visible" ]]; then' \
+  '    printf "stopped\\n" > "$FLEET_WORKER_LAUNCH_STATE"' \
+  '    printf "state = running\\n"; exit 0' \
+  '  fi' \
   '  case "$state" in' \
   '    loaded|running) printf "state = %s\\n" "$state"; exit 0 ;;' \
   '    *) exit 113 ;;' \
@@ -559,7 +563,12 @@ printf '%s\n' \
   '  exit 99' \
   'fi' \
   'case "$1" in' \
-  '  bootout) printf "stopped\\n" > "${FLEET_WORKER_LAUNCH_STATE:?}" ;;' \
+  '  bootout)' \
+  '    case "${2:-}:${FLEET_WORKER_TEST_BOOTOUT:-}" in' \
+  '      system/com.perfect21.fleet-worker:delayed) printf "bootout-visible\\n" > "$FLEET_WORKER_LAUNCH_STATE" ;;' \
+  '      system/com.perfect21.fleet-worker:unconfirmed) exit 98 ;;' \
+  '      *) printf "stopped\\n" > "$FLEET_WORKER_LAUNCH_STATE" ;;' \
+  '    esac ;;' \
   '  bootstrap) printf "loaded\\n" > "${FLEET_WORKER_LAUNCH_STATE:?}" ;;' \
   '  kickstart) printf "running\\n" > "${FLEET_WORKER_LAUNCH_STATE:?}" ;;' \
   'esac' \
@@ -1713,8 +1722,27 @@ restore_old_coding_fixture() {
   cp "$test_root/previous-coding-launcher.json" "$coding_profile"
 }
 
+restore_old_coding_fixture
+FLEET_WORKER_TEST_BOOTOUT=delayed FLEET_WORKER_TEST_STARTUP_ATTEMPTS=3 \
+  run_installer_with_id "$test_root/id-root" us-mac-m4 --apply >/dev/null \
+  || fail "coding upgrade rejected a delayed but successful launchd unload"
+assert_current_coding_pin || fail "delayed unload did not install a verified generation"
+
+restore_old_coding_fixture
+: > "$launch_log"
+if unload_output="$(FLEET_WORKER_TEST_BOOTOUT=unconfirmed FLEET_WORKER_TEST_STARTUP_ATTEMPTS=2 \
+  run_installer_with_id "$test_root/id-root" us-mac-m4 --apply 2>&1)"; then
+  fail "coding upgrade replaced a service whose unload could not be confirmed"
+fi
+[[ "$unload_output" == *coding_launcher_worker_stop_unconfirmed* ]] || fail "unconfirmed unload lacked its bounded result"
+cmp -s "$coding_launcher" "$test_root/previous-coding-poteto.cjs" || fail "unconfirmed unload changed the older launcher"
+cmp -s "$coding_profile" "$test_root/previous-coding-launcher.json" || fail "unconfirmed unload changed the older pin"
+[[ "$(<"$launch_state")" == running ]] || fail "unconfirmed unload left the older service unavailable"
+grep -qx 'kickstart -k system/com.perfect21.fleet-worker' "$launch_log" || fail "unconfirmed unload did not restore the old worker"
+
 # A previous rollout may already have copied this exact Git generation while
 # leaving its pin behind. The same release repairs that pair.
+cp "$SCRIPT_DIR/coding-poteto.cjs" "$coding_launcher"
 cp "$test_root/previous-coding-launcher.json" "$coding_profile"
 run_installer_with_id "$test_root/id-root" us-mac-m4 --apply >/dev/null
 assert_current_coding_pin || fail "exact released bytes with a stale pin did not converge"
