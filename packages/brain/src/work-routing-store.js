@@ -1,4 +1,4 @@
-import { hasToonflowBootstrapScope, toonflowBootstrapRoutingEvidence } from './lib/toonflow-coding-bootstrap.js';
+import { hasToonflowBootstrapScope, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence } from './lib/toonflow-coding-bootstrap.js';
 import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
 import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -242,15 +242,21 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         LIMIT 1`,
       [request.source, request.source_id, decision.router_version],
     );
+    const persistedReceipt = existing.rows[0]?.persisted_receipt;
+    const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
+    if (toonflowBootstrap) {
+      const baseSha = await resolveToonflowBootstrapBase(routedRequest, decision, persistedReceipt);
+      routedRequest = { ...routedRequest, base_sha: baseSha };
+    }
     if (
       decision.work_kind === 'coding_mutation'
       && (!decision.evidence.branch || !decision.evidence.base_sha)
     ) {
-      const persistedEvidence = existing.rows[0]?.persisted_receipt?.evidence;
+      const persistedEvidence = persistedReceipt?.evidence;
       const evidence = persistedEvidence
         ? {
-            branch: request.branch ?? persistedEvidence.branch,
-            base_sha: request.base_sha ?? persistedEvidence.base_sha,
+            branch: routedRequest.branch ?? persistedEvidence.branch,
+            base_sha: routedRequest.base_sha ?? persistedEvidence.base_sha,
           }
         : await (options.resolveRoutingEvidence ?? resolveCanonicalRoutingEvidence)(
           { ...routedRequest, repo: decision.repo },
@@ -273,7 +279,6 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
       throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
     }
-    const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
     const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap;
     if (toonflowBootstrap) {
       decision = toonflowBootstrapRoutingEvidence(routedRequest, decision);
