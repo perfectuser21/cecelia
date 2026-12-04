@@ -151,6 +151,7 @@ export async function verifyCanvasStorageCandidateAssertions(head, gitOptions, s
       ({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]],
     )),
   };
+  if (policy.profile.candidateTestPath) blobs[policy.profile.candidateTestPath] = policy.candidate_test;
   const version = { policy: { blobs }, identity: {
     repo: CANVAS_SOURCE.source_repo, revision: head, tree: policy.candidate_tree,
   } };

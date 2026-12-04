@@ -39,7 +39,10 @@ export const CANVAS_SHARED_ASSETS_SCOPE = 'toonflow-canvas-shared-assets';
 export const CANVAS_SHARED_ASSETS_BASE = 'ee849f8b15d29e4242a38ea65854b61c045fc801';
 export const CANVAS_STAGING_WAN_RECOVERY_SCOPE = 'toonflow-staging-wan-release-recovery';
 export const CANVAS_STAGING_WAN_RECOVERY_BASE = 'b3e8b292f00a9bb5708a6093d3019f4c4456ee24';
+export const CANVAS_CUMULATIVE_BROWSER_SCOPE = 'toonflow-cumulative-browser-storage';
+export const CANVAS_CUMULATIVE_BROWSER_BASE = '23fae90c75b2b696bde7915eee326518d0648583';
 
+const cumulativeBrowserTest = 'deploy/delivery/tests/testCreativeSharedAssets.py';
 const stagingWanRecoveryPaths = Object.freeze([
   STORAGE_REGRESSION_PATH,
   'deploy/delivery/readme.md',
@@ -112,6 +115,23 @@ const storageScopeProfiles = Object.freeze({
     })]),
     approval: () => require('./canvas-staging-wan-release-recovery-approval.json'),
   }),
+  [CANVAS_CUMULATIVE_BROWSER_SCOPE]: Object.freeze({
+    scope: CANVAS_CUMULATIVE_BROWSER_SCOPE,
+    adapter: 'canvas-cumulative-browser-storage-v1',
+    name: '画布存储累计浏览器回归',
+    reason: '固定范围仅覆盖共享素材与画布存储的浏览器回归测试和持续集成配置',
+    revision: CANVAS_CUMULATIVE_BROWSER_BASE,
+    paths: Object.freeze([STORAGE_REGRESSION_PATH]),
+    candidatePaths: Object.freeze([STORAGE_REGRESSION_PATH, cumulativeBrowserTest]),
+    candidateTestPath: cumulativeBrowserTest,
+    externalWitness: true,
+    cases: Object.freeze([Object.freeze({
+      ...sharedAssetsCases[0],
+      caseId: 'cumulative-browser-storage',
+      assertionKey: 'canvas_cumulative_browser_storage',
+    })]),
+    approval: () => require('./canvas-cumulative-browser-storage-approval.json'),
+  }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));
 export const CANVAS_STORAGE_ASSERTION_KEYS = Object.freeze(
@@ -148,6 +168,7 @@ export function readCanvasStoragePolicy(record, scope = CANVAS_STORAGE_SCOPE) {
   }
   const fields = ['status', 'decision_id', 'value_stream_id', 'capability_id', 'product', 'witness', 'native_regression'];
   if (profile.externalWitness) fields.push('candidate_tree');
+  if (profile.candidateTestPath) fields.push('candidate_test');
   if (!exactFields(record, fields)
     || (profile.externalWitness && !GIT_SHA.test(record.candidate_tree ?? ''))
     || record.status !== 'approved' || !UUID.test(record.decision_id ?? '')
@@ -155,6 +176,7 @@ export function readCanvasStoragePolicy(record, scope = CANVAS_STORAGE_SCOPE) {
     || !validatePinset(record.product, profile.paths)
     || (profile.revision && record.product.revision !== profile.revision)
     || !validatePinset(record.witness, profile.cases.map(item => item.witnessPath))
+    || (profile.candidateTestPath && !validBlobPin(record.candidate_test))
     || !validBlobPin(record.native_regression)) {
     throw canvasSourceFailure('canvas_storage_policy_unavailable');
   }
