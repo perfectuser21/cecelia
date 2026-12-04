@@ -20,10 +20,13 @@ function nativeEvents(thread, verdict, extraEvents = []) {
   ].map(event => JSON.stringify(event)).join('\n');
 }
 
-function fixture(headless = false) {
+function fixture(headless = false, repo = 'perfectuser21/cecelia') {
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const candidate = result.ship_candidate;
+  candidate.repo = repo;
+  candidate.pr_url = `https://github.com/${repo}/pull/${candidate.pr_number}`;
+  result.coding_pathway_stage_verification.pr_url = candidate.pr_url;
   const pin = { task_id: taskId, repo: candidate.repo, pr: candidate.pr_number, base: 'e'.repeat(40), head: candidate.head_sha };
   const payload = { base_sha: 'd'.repeat(40), ...(headless ? { mode: 'headless', current_run_id: randomUUID() } : {}) };
   const task = { id: taskId, task_type: 'dev', status: 'in_progress', payload, result };
@@ -57,7 +60,47 @@ function fixture(headless = false) {
   return { input, host, pin, pull, task, criteria, run, baseBytes, headBytes, baseThread, headThread, issue: () => issuePotetoQa(input, host) };
 }
 
+function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, headExit = 0, mutate = item => item } = {}) {
+  const result = f.run(request);
+  const isHead = request.revision === f.pin.head;
+  const exit = isHead ? headExit : baseExit;
+  result.observations = result.observations.map(item => mutate({ ...item,
+    case_id: `workspace-protected-handoff-${mode}`,
+    recipe: { mode, image: `sha256:${'d'.repeat(64)}`, exit_code: exit },
+    passed: exit === 0, observation: `exit=${exit}`,
+  }, isHead));
+  result.stdout = nativeEvents(isHead ? f.headThread : f.baseThread, {
+    verdict: exit === 0 ? 'PASS' : 'FAIL', evidence_sha256: potetoQaObservationDigest(result),
+  });
+  return result;
+}
+
 describe('受保护 Poteto QA 签发', () => {
+  it.each([
+    ['red-green', 1, true], ['red-green', 0, false], ['red-green', 125, false],
+    ['keep-green', 0, true], ['keep-green', 1, false],
+  ])('固定模式 %s 基线退出 %i 后按真实结果决定是否签发', async (mode, baseExit, accepted) => {
+    const f = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, { mode, baseExit }));
+    if (accepted) await expect(f.issue()).resolves.toHaveProperty('signature');
+    else await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
+    expect(f.host.writeProof).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+
+  it.each([
+    item => ({ ...item, recipe: undefined }),
+    item => ({ ...item, case_pin: { kind: 'sha256', value: 'a'.repeat(64) } }),
+    item => ({ ...item, recipe: { ...item.recipe, image: `sha256:${'a'.repeat(64)}` } }),
+    item => ({ ...item, recipe: { ...item.recipe, mode: 'keep-green' } }),
+  ])('固定用例两侧必须具有相同受信绑定及有效观测', async change => {
+    const f = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
+      mutate: (item, isHead) => isHead ? change(item) : item,
+    }));
+    await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('只接受已知启动元数据提示（known=%s）', async known => {
     const { host, run, issue } = fixture();
     host.runRevision.mockImplementation(async request => {
@@ -202,8 +245,8 @@ describe('受保护 Poteto QA 签发', () => {
   it('走真实子进程边界，传相同 stdin、逐版探针摘要，不继承宿主环境', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-process-test-'));
     const authHome = path.join(root, 'auth'), scratchRoot = path.join(root, 'scratch'), codexBin = path.join(root, 'codex-fixture');
-    const fixtureData = fixture();
-    const { input, task, pin, criteria, host, run, issue } = fixtureData;
+    const fixtureData = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    const { input, task, pin, criteria, host, issue } = fixtureData;
     vi.stubEnv('POTETO_ISSUER_TEST_SECRET', 'must-not-cross');
     try {
       fs.mkdirSync(authHome, { mode: 0o700 });
@@ -223,7 +266,8 @@ const probe = JSON.parse(instructions.split('Probe: ')[1]);
 const verdict = { verdict: probe.checks.every(Boolean) ? 'PASS' : 'FAIL', evidence_sha256: probe.evidence_sha256 };
 process.stdout.write((${nativeEvents.toString()})(require('node:crypto').randomUUID(), verdict));
 `, { mode: 0o700 });
-      const readIsolatedEvidence = vi.fn(async request => ({ ...request, observations: run(request).observations }));
+      const readIsolatedEvidence = vi.fn(async request => ({ ...request,
+        observations: protectedRecipeResult(fixtureData, request).observations }));
       host.runRevision = createPotetoQaRunRevision({ actor: input.qaActor, codexBin, scratchRoot, model: 'fixture',
         codexAuth: { mode: 'api-only', home: authHome }, readIsolatedEvidence });
       await issue();

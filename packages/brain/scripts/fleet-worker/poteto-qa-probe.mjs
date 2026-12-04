@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, WORKSPACE_QA_REPO } from './poteto-qa-cases.mjs';
+import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectWorkspaceProtectedCase,
+  workspaceProtectedCaseOutput, WORKSPACE_QA_REPO } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -146,7 +147,7 @@ async function main() {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch(error => {
     const code = String(error?.message ?? '').split(':', 1)[0];
-    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|runtime_oom|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
+    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|recipe_observation_unconfirmed|runtime_oom|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
       ? code : 'poteto_qa_probe_unconfirmed';
     process.stderr.write(`${safe}\n`);
     process.exitCode = 1;
@@ -166,6 +167,10 @@ function validateRequest(input, manifest, loadRegistration) {
   const cases = new Map(manifest.cases.map(item => [item.id, item]));
   const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
   return input.criteria.map(({ criterion }) => {
+    const protectedCase = selectWorkspaceProtectedCase(input.repo, criterion, manifest.image);
+    if (protectedCase) return { ...protectedCase,
+      registration: { case_pin: { kind: 'sha256', value: casePin(protectedCase) } } };
+
     if (loadRegistration) {
       let entry;
       try { entry = loadRegistration({ repo: input.repo, task_id: input.task_id, criterion,
@@ -217,7 +222,7 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
       canonicalOrigin, input.revision], { env: gitEnv });
     if (fetched.code !== 0) fail('revision_sync_failed');
     const fixtures = cases.map(item => {
-      const bytes = readFile(item.fixture);
+      const bytes = item.fixtureBytes ?? readFile(item.fixture);
       if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 65536
         || hash(bytes) !== item.fixture_sha256) fail('fixture_changed');
       return bytes;
@@ -248,18 +253,22 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         let state;
         try { state = JSON.parse(Buffer.from(inspected.stdout ?? '').toString('utf8')); } catch {}
         if (inspected.code !== 0 || state?.Status !== 'exited') fail('exit_unconfirmed');
-        if (runtime && state.OOMKilled === true) fail('runtime_oom');
+        if ((runtime || testCase.recipe) && state.OOMKilled === true) fail('runtime_oom');
         const exitCode = state.ExitCode;
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
           || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
+        if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== workspaceProtectedCaseOutput(exitCode)) {
+          fail('recipe_observation_unconfirmed');
+        }
+        const recipe = testCase.recipe && { ...testCase.recipe, exit_code: exitCode };
         const evidence = Buffer.from(JSON.stringify({ task_input_sha256: input.stdin_sha256, repo: input.repo,
           revision: input.revision, criterion: testCase.criterion, case_id: testCase.id ?? null,
           fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
           stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)),
-          ...(runtime && { runtime: { ...runtime, memory } }) }));
+          ...(runtime && { runtime: { ...runtime, memory } }), ...(recipe && { recipe }) }));
         observations.push({ criterion: testCase.criterion, case_id: testCase.id ?? null,
           case_pin: testCase.registration.case_pin, passed: exitCode === 0,
-          observation: `exit=${exitCode}`, bytes: evidence });
+          observation: `exit=${exitCode}`, bytes: evidence, ...(recipe && { recipe }) });
       } finally {
         const removed = await command(docker, ['rm', '--force', name]);
         if (removed.code !== 0) fail('cleanup_unconfirmed');
