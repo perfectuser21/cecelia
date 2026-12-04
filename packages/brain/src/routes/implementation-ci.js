@@ -11,6 +11,7 @@ import { migrateClaimedCanvasTask, readCanvasTaskMigrationContext } from '../lib
 import { registerCanvasStorageSource } from '../lib/canvas-storage-source.js';
 import {
   CANVAS_ASSET_DETAILS_SCOPE, CANVAS_CUMULATIVE_BROWSER_SCOPE, CANVAS_LIVE_CAPACITY_SCOPE,
+  CANVAS_LIVE_CAPACITY_V2_SCOPE,
   CANVAS_MASHUP_FIFTEEN_SCOPE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STAGING_WAN_RECOVERY_SCOPE,
 } from '../lib/canvas-storage-policy.js';
 import { canvasSourceFailure } from '../lib/canvas-batch-source-policy.js';
@@ -50,6 +51,8 @@ export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bo
     registerCanvasStorageSource(pool, req.body, canvasGitOptions, CANVAS_MASHUP_FIFTEEN_SCOPE)));
   router.post('/canvas-live-capacity/source', canvas(201, req =>
     registerCanvasStorageSource(pool, req.body, canvasGitOptions, CANVAS_LIVE_CAPACITY_SCOPE)));
+  router.post('/canvas-live-capacity-v2/source', canvas(201, req =>
+    registerCanvasStorageSource(pool, req.body, canvasGitOptions, CANVAS_LIVE_CAPACITY_V2_SCOPE)));
   router.post('/canvas-source/advance', canvas(201, req => advanceCanvasBatchSource(pool, req.body, canvasGitOptions)));
   router.get('/canvas-source/transition', canvas(200, async () => {
     const transition = await readCanvasSourceTransition(pool);

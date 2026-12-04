@@ -147,6 +147,7 @@ beforeAll(async () => {
   const recoveryRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const mashupRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const capacityRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const capacityV2Router = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   app.use('/api/brain/implementation-ci', (req, res, next) => (
     req.path.startsWith('/canvas-storage/') ? storageRouter
@@ -154,7 +155,10 @@ beforeAll(async () => {
         : req.path.startsWith('/canvas-mashup-fifteen/') ? mashupRouter
           : req.path.startsWith('/canvas-live-capacity/')
             || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity'
-            ? capacityRouter : implementationRouter
+            ? capacityRouter
+            : req.path.startsWith('/canvas-live-capacity-v2/')
+              || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity-v2'
+              ? capacityV2Router : implementationRouter
   )(req, res, next));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
