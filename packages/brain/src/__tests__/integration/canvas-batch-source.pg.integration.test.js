@@ -145,10 +145,12 @@ beforeAll(async () => {
   ]);
   const storageRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const recoveryRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const mashupRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   app.use('/api/brain/implementation-ci', (req, res, next) => (
     req.path.startsWith('/canvas-storage/') ? storageRouter
-      : req.path.startsWith('/canvas-staging-wan-release-recovery/') ? recoveryRouter : implementationRouter
+      : req.path.startsWith('/canvas-staging-wan-release-recovery/') ? recoveryRouter
+        : req.path.startsWith('/canvas-mashup-fifteen/') ? mashupRouter : implementationRouter
   )(req, res, next));
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);

@@ -6,9 +6,10 @@ import { lockCanvasStorageSource, readCanvasStorageSource, verifyCanvasStorageCa
 import {
   CANVAS_ASSET_DETAILS_BASE, CANVAS_ASSET_DETAILS_SCOPE,
   CANVAS_CUMULATIVE_BROWSER_BASE, CANVAS_CUMULATIVE_BROWSER_SCOPE,
+  CANVAS_MASHUP_FIFTEEN_BASE, CANVAS_MASHUP_FIFTEEN_SCOPE,
   CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STAGING_WAN_RECOVERY_BASE,
   CANVAS_STAGING_WAN_RECOVERY_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
-  CANVAS_STORAGE_SCOPE_NAMES, canvasStorageProfile,
+  CANVAS_STORAGE_SCOPE_NAMES, canvasStorageNode, canvasStorageProfile,
 } from './canvas-storage-policy.js';
 import { canonicalAssertionCommandText } from './gp-assertion-command.js';
 import { assertionDigest } from './journey-assertion-receipt.js';
@@ -41,10 +42,11 @@ export function canvasManifestFor({ registryConfig }) {
     shared_prerequisites: { applicable: false, items: [], reason: '固定切片未登记跨价值流前置' },
   };
 }
-const nodeOnly = keys => Array.isArray(keys) && keys.length === 1 && keys[0] === source.node_key;
-export const isCanvasStorageScope = keys => Array.isArray(keys) && keys.length === 1 && keys[0] === CANVAS_STORAGE_NODE;
+const onlyNode = (keys, node) => Array.isArray(keys) && keys.length === 1 && keys[0] === node;
+const nodeOnly = keys => onlyNode(keys, source.node_key);
 export function canvasStorageScopeFor(keys, revision) {
-  if (!isCanvasStorageScope(keys)) return undefined;
+  if (revision === CANVAS_MASHUP_FIFTEEN_BASE && nodeOnly(keys)) return CANVAS_MASHUP_FIFTEEN_SCOPE;
+  if (!onlyNode(keys, CANVAS_STORAGE_NODE)) return undefined;
   if (revision === CANVAS_ASSET_DETAILS_BASE) return CANVAS_ASSET_DETAILS_SCOPE;
   if (revision === CANVAS_CUMULATIVE_BROWSER_BASE) return CANVAS_CUMULATIVE_BROWSER_SCOPE;
   if (revision === CANVAS_STAGING_WAN_RECOVERY_BASE) return CANVAS_STAGING_WAN_RECOVERY_SCOPE;
@@ -180,7 +182,7 @@ export async function resolveCanvasImpactRadius(db, input, gitOptions) {
   const explicitStorageScope = scopes.find(scope => CANVAS_STORAGE_SCOPE_NAMES.includes(scope));
   const storageScope = explicitStorageScope ?? canvasStorageScopeFor(capabilityIds, input.base_revision);
   const scope = storageScope ?? source.scope_key;
-  const only = storageScope ? isCanvasStorageScope : nodeOnly;
+  const node = storageScope ? canvasStorageNode(storageScope) : source.node_key;
   if (scopes.some(value => value !== scope)) throw canvasSourceFailure('map_repo_scope_unbound');
   const row = await readCanvasRoutingSlice(db, storageScope);
   assertCanvasRevision(row, input.base_revision);
@@ -189,7 +191,7 @@ export async function resolveCanvasImpactRadius(db, input, gitOptions) {
   }
   const allowed = new Set(storageScope ? canvasStorageProfile(storageScope).candidatePaths : source.implementation_paths);
   if (!Array.isArray(requestedFiles) || requestedFiles.length > 1000 || !Array.isArray(capabilityIds)
-    || (capabilityIds.length > 0 && !only(capabilityIds))) {
+    || (capabilityIds.length > 0 && !onlyNode(capabilityIds, node))) {
     throw canvasSourceFailure('map_radius_input_invalid', 400);
   }
   if (requestedFiles.some(path => !allowed.has(path))) throw canvasSourceFailure('impact_anchor_missing');
@@ -211,9 +213,8 @@ export async function resolveCanvasImpactRadius(db, input, gitOptions) {
   if (requestedFiles.length && !isDeepStrictEqual([...new Set(requestedFiles)].sort(), changedFiles)) {
     throw canvasSourceFailure('canvas_diff_files_mismatch');
   }
-  if (!changedFiles.length && !only(capabilityIds)) throw canvasSourceFailure('map_radius_input_invalid', 400);
+  if (!changedFiles.length && !onlyNode(capabilityIds, node)) throw canvasSourceFailure('map_radius_input_invalid', 400);
   const checkedAt = new Date().toISOString();
-  const node = storageScope ? CANVAS_STORAGE_NODE : source.node_key;
   const assertionSource = storageScope ? null : canvasAssertionSource(row);
   return {
     scope_key: scope, manifest_version: row.manifest_version,
@@ -286,9 +287,9 @@ export async function assertCanvasImpactRoute(db, taskId, contract, requestedRep
     return false;
   }
   const storageScope = canvasStorageScopeFor(route?.map_scope, route?.payload_base_sha);
-  const only = storageScope ? isCanvasStorageScope : nodeOnly;
+  const node = storageScope ? canvasStorageNode(storageScope) : source.node_key;
   if (!isCanvasRepository(requestedRepo) || !isCanvasRepository(contract?.repo)
-    || !only((contract.contract_body ?? contract).affected_capabilities?.map(item => item.capability_id))) {
+    || !onlyNode((contract.contract_body ?? contract).affected_capabilities?.map(item => item.capability_id), node)) {
     throw canvasSourceFailure('canvas_source_route_mismatch');
   }
   const row = await readCanvasRoutingSlice(db, storageScope, lock);
@@ -316,11 +317,11 @@ export async function assertCanvasImpactRoute(db, taskId, contract, requestedRep
 
 export function assertCanvasRouteEvidence(route, { source_revision, policy_sha256, scope_key }) {
   const storageScope = CANVAS_STORAGE_SCOPE_NAMES.includes(scope_key) ? scope_key : undefined;
-  const only = storageScope ? isCanvasStorageScope : nodeOnly;
+  const node = storageScope ? canvasStorageNode(storageScope) : source.node_key;
   if (!route || route.repo !== source.scope_key || route.payload_repo !== source.scope_key
     || route.payload_base_sha !== source_revision || route.payload_receipt_id !== route.receipt_id
     || route.payload_branch !== route.evidence?.branch
-    || route.pipeline !== 'headed_development' || !route.impact_contract_required || !only(route.map_scope)
+    || route.pipeline !== 'headed_development' || !route.impact_contract_required || !onlyNode(route.map_scope, node)
     || route.evidence?.canvas_storage_scope !== storageScope
     || route.evidence?.base_sha !== source_revision || route.evidence?.canvas_source_slice !== policy_sha256) {
     throw canvasSourceFailure('canvas_source_route_mismatch');
