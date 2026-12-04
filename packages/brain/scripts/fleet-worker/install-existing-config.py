@@ -7,6 +7,7 @@ import os
 import plistlib
 import re
 import stat
+import subprocess
 import sys
 
 SETTINGS = {
@@ -23,6 +24,7 @@ SETTINGS = {
     'CECELIA_DRAIN_MARKER': 'DRAIN_MARKER',
     'TMPDIR': 'SHARED_TMPDIR',
     'DOCKER_HOST': 'WORKER_DOCKER_HOST',
+    'CECELIA_CODING_LAUNCHER_PROFILE': 'CODING_LAUNCHER_PROFILE',
 }
 CANONICAL_RUNNER = 'sha256:aeaf290525a623a2182fdce5376ca914e9de2d0b1bab0ba18d7d07b9ea379033'
 
@@ -78,7 +80,7 @@ def snapshot(filename, machine, runtime, output):
         raise ValueError('port')
     if settings.get('WORKER_DOCKER_HOST', 'unix:///var/run/docker.sock') != 'unix:///var/run/docker.sock':
         raise ValueError('docker socket')
-    for key in ['WORKER_TOKEN_FILE', 'FLEET_DATA_ROOT', 'WORKTREE_ROOT', 'ORBSTACK_HOME', 'DRAIN_MARKER', 'SHARED_TMPDIR']:
+    for key in ['WORKER_TOKEN_FILE', 'FLEET_DATA_ROOT', 'WORKTREE_ROOT', 'ORBSTACK_HOME', 'DRAIN_MARKER', 'SHARED_TMPDIR', 'CODING_LAUNCHER_PROFILE']:
         if key in settings and (not os.path.isabs(settings[key]) or '..' in settings[key].split('/')):
             raise ValueError('path')
     value = {'document': document, 'sha256': hashlib.sha256(raw).hexdigest(), 'dev': info.st_dev, 'ino': info.st_ino}
@@ -163,6 +165,101 @@ def merge(filename, saved):
     save_private(filename, plistlib.dumps(merged))
 
 
+class CodingLauncherError(ValueError):
+    pass
+
+
+def coding_protected_read(filename, system_root):
+    parent = os.path.dirname(os.path.normpath(filename))
+    boundary = os.path.normpath(system_root or '/')
+    if os.path.commonpath((parent, boundary)) != boundary or os.path.normpath(filename) != filename:
+        raise ValueError('path')
+    while parent != boundary:
+        info = os.lstat(parent)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('untrusted coding parent')
+        parent = os.path.dirname(parent)
+    return protected_read(filename)
+
+
+def read_coding_profile(filename, system_root):
+    contents, info = coding_protected_read(filename, system_root)
+    value = json.loads(contents)
+    if (info.st_size > 4096 or not isinstance(value, dict) or set(value) != {'launcher', 'sha256'}
+            or not isinstance(value['launcher'], str) or not os.path.isabs(value['launcher'])
+            or not isinstance(value['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', value['sha256'])):
+        raise ValueError('untrusted coding profile')
+    return value
+
+
+def coding_profile_mode(profile, default_profile, launcher, system_root):
+    if not os.path.lexists(profile):
+        print('disabled')
+        return
+    value = read_coding_profile(profile, system_root)
+    if os.path.realpath(value['launcher']) != os.path.realpath(launcher):
+        print('external')
+    elif profile != default_profile or value['launcher'] != launcher:
+        raise CodingLauncherError('coding_launcher_external_binding')
+    else:
+        print('managed')
+
+
+def coding_launcher_hash(filename, system_root):
+    contents, info = coding_protected_read(filename, system_root)
+    if not info.st_mode & 0o111:
+        raise ValueError('non-executable coding launcher')
+    return hashlib.sha256(contents).hexdigest()
+
+
+def release_coding_hash(source_checkout, bundle, repository):
+    checkout = repository if bundle else source_checkout
+    if not os.path.isabs(checkout):
+        raise CodingLauncherError('coding_launcher_release_unverified')
+    root = os.path.realpath(checkout)
+    launcher = 'packages/brain/scripts/fleet-worker/coding-poteto.cjs'
+    # The controller archives and bundles the same commit. Read the Git blob,
+    # never the already installed file or an uncommitted checkout file.
+    git = ['/usr/bin/git', '--no-replace-objects', '-c', f'safe.directory={root}', '-C', root]
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    try:
+        if bundle:
+            if not os.path.isabs(bundle) or not stat.S_ISREG(os.lstat(bundle).st_mode):
+                raise ValueError('bundle file')
+            refs = subprocess.check_output(
+                git + ['bundle', 'list-heads', bundle, 'HEAD'], env=env, stderr=subprocess.DEVNULL
+            )
+            commit, ref = refs.decode().split()
+            if ref != 'HEAD' or not re.fullmatch('[a-f0-9]{40}', commit):
+                raise ValueError('bundle head')
+        else:
+            commit = 'HEAD'
+        contents = subprocess.check_output(
+            git + ['cat-file', 'blob', f'{commit}:{launcher}'], env=env, stderr=subprocess.DEVNULL
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise CodingLauncherError('coding_launcher_release_unverified') from error
+    return hashlib.sha256(contents).hexdigest()
+
+
+def stage_coding_profile(profile, launcher, candidate, staged_profile, system_root, source_checkout, bundle, repository):
+    value = read_coding_profile(profile, system_root)
+    expected = release_coding_hash(source_checkout, bundle, repository)
+    if value['launcher'] != launcher or coding_launcher_hash(candidate, system_root) != expected:
+        raise CodingLauncherError('coding_launcher_release_unverified')
+    if not os.path.lexists(launcher) or coding_launcher_hash(launcher, system_root) not in {value['sha256'], expected}:
+        raise CodingLauncherError('coding_launcher_host_drift')
+    save_private(staged_profile, (json.dumps({'launcher': launcher, 'sha256': expected}) + '\n').encode())
+    print(expected)
+
+
+def verify_coding_profile(profile, launcher, expected, system_root):
+    value = read_coding_profile(profile, system_root)
+    if value != {'launcher': launcher, 'sha256': expected} or coding_launcher_hash(launcher, system_root) != expected:
+        raise CodingLauncherError('coding_launcher_placement_unverified')
+
+
 if __name__ == '__main__':
     try:
         action, *args = sys.argv[1:]
@@ -176,8 +273,17 @@ if __name__ == '__main__':
             canonical_runner(*args)
         elif action == 'canonical-install-guard' and len(args) == 1:
             canonical_install_guard(*args)
+        elif action == 'coding-profile-mode' and len(args) == 4:
+            coding_profile_mode(*args)
+        elif action == 'coding-profile-stage' and len(args) == 8:
+            stage_coding_profile(*args)
+        elif action == 'coding-profile-verify' and len(args) == 4:
+            verify_coding_profile(*args)
         else:
             raise ValueError('action')
+    except CodingLauncherError as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
     except Exception:
         print('existing_configuration_untrusted', file=sys.stderr)
         sys.exit(1)
