@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,13 +31,13 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-async function fixture(run, { workspace = false } = {}) {
+async function fixture(run, { workspace = false, toonflow = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
   const job = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(),
-    account_id:workspace ? 'team6' : 'team1', branch:'cp-poteto-launcher',
-    repo:workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia', machine_id:'us-mac-m4' };
+    account_id:workspace || toonflow ? 'team6' : 'team1', branch:'cp-poteto-launcher',
+    repo:toonflow ? 'perfectuser21/zenithjoy-toonflow' : workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia', machine_id:'us-mac-m4' };
   const runDir = join(root,'state',job.task_id,job.run_id), requestFile = join(runDir,'request.json');
   const modelOutput=join(repo,'model.json');
   const done = () => existsSync(modelOutput);
@@ -68,7 +68,7 @@ async function fixture(run, { workspace = false } = {}) {
     git(release,['add','.']);
     git(release,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','fixture']);
     const commit=git(release,['rev-parse','HEAD']);
-    git(repo,['init','-q','-b','main']);
+    git(repo,['init','-q','-b', toonflow ? 'master' : 'main']);
     let skillsRevision;
     if (workspace) {
       git(skills,['init','-q','-b','main']);
@@ -91,6 +91,10 @@ async function fixture(run, { workspace = false } = {}) {
     }
     git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','--allow-empty','-qm','workspace fixture']);
     git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
+    if (toonflow) {
+      binding = { ...binding, repo: 'zenithjoy-toonflow', base_ref: 'refs/heads/master',
+        base_sha: git(repo, ['rev-parse', 'HEAD']), map_scope: ['toonflow_managed_coding'] };
+    }
     const cli=join(config,'codex-fixture');
     writeFileSync(cli, `#!${process.execPath}
 const args = process.argv.slice(2);
@@ -112,8 +116,9 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
     const profileFile=join(config,'profile.json');
     writeFileSync(profileFile,JSON.stringify({release_repo:release,release_commit:commit,skills_repo:skills,
       home,codex:cli,model:'fixture-model',worktree_root:worktrees,brain_url:`http://127.0.0.1:${brain.address().port}`,
+      ...(toonflow ? {toonflow_coding:true} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
-    await run({requestFile,options:{profileFile,profileUid:process.getuid()},modelOutput,worktrees,job,skills,skillsRevision,
+    await run({requestFile,repo,options:{profileFile,profileUid:process.getuid()},modelOutput,worktrees,job,skills,skillsRevision,
       setPilot(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
         profile.workspace_pilot = value;
@@ -152,6 +157,22 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
 }
 
 describe('正式 Poteto Launcher',()=>{
+  it('Toonflow 缺少专用 GitHub App 绑定时，拒绝，并且不会准备工作树或回退父进程令牌', async () => {
+    vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
+    try {
+      await fixture(async ({ requestFile, options, modelOutput, worktrees, repo, job }) => {
+        const product = join(worktrees, 'toonflow-managed');
+        mkdirSync(product);
+        // An existing mismatched checkout prevents the baseline from making a real GitHub call.
+        symlinkSync(repo, join(product, job.task_id));
+        await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_toonflow_github_app_unconfigured');
+        expect(existsSync(modelOutput)).toBe(false);
+      }, { toonflow: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('Workspace 常态入口要求正式启用，并校验 Brain 原任务的仓库、分支与受管认领', async () => {
     await fixture(async ({requestFile, options, modelOutput, worktrees, job, setManaged, setPilot, setBinding, setTask}) => {
       setPilot({ task_id: job.task_id, branch: job.branch, expires_at: new Date(Date.now() + 60_000).toISOString() });
