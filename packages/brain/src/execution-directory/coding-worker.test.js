@@ -14,24 +14,28 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
-  it('Workspace 受管授权只对证据绑定的原任务有效', async () => {
+  it('Workspace 的普通任务只使用独立正式仓库授权', async () => {
     const repo = 'perfectuser21/zenithjoy-workspace';
-    const task = { id: randomUUID(), payload: { repo } };
-    const expires_at = new Date(Date.now() + 60_000).toISOString();
-    const grant = { id: 'pilot-grant', state: 'active', surface: 'harness', provider: 'codex',
-      account_id: 'team6', profile_id: 'managed-coding', repo_scope: [repo], expires_at };
+    const task = { id: randomUUID(), payload: { repo, branch: 'cp-workspace-ordinary' } };
+    const grant = { id: 'rollout-grant', state: 'active', surface: 'harness', provider: 'codex',
+      account_id: 'team6', profile_id: 'managed-coding-workspace', repo_scope: [repo] };
     const node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
       endpoints: { worker: 'https://worker.fixture' }, grants: [grant] };
     const pool = { query: vi.fn(async sql => ({ rows: sql.includes('FROM execution_nodes') ? [node]
       : sql.includes('FROM execution_grants') ? [grant] : [] })) };
     const beforeStart = vi.fn(async () => { throw Error('fixture-stop-before-worker'); });
-    const options = { pool, task, runId: randomUUID(), branch: 'cp-workspace-pilot', token, beforeStart };
-    await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
-      await expect(dispatchCodingLaunch(options)).rejects.toThrow('workspace_coding_pilot_grant_denied');
+    const options = { pool, task, runId: randomUUID(), branch: task.payload.branch, token, beforeStart };
+    const withGrant = (authority, fn) => directory.withSnapshot({ version: 'fixture',
+      nodes: [{ ...node, grants: [authority] }], expiresAt: Date.now() + 30_000 }, fn);
+    await withGrant({ ...grant, profile_id: 'managed-coding', evidence_task_id: task.id }, async () => {
+      await expect(dispatchCodingLaunch(options)).rejects.toThrow('execution_coding_worker_unavailable');
+    });
+    await withGrant(grant, async () => {
       grant.evidence_task_id = randomUUID();
-      await expect(dispatchCodingLaunch(options)).rejects.toThrow('workspace_coding_pilot_grant_denied');
+      await expect(dispatchCodingLaunch(options)).rejects.toThrow('workspace_coding_grant_denied');
+      grant.evidence_task_id = null;
+      await expect(dispatchCodingLaunch({ ...options, branch: 'cp-other-task' })).rejects.toThrow('workspace_coding_branch_mismatch');
       expect(beforeStart).not.toHaveBeenCalled();
-      grant.evidence_task_id = task.id;
       await expect(dispatchCodingLaunch(options)).rejects.toThrow('fixture-stop-before-worker');
       expect(beforeStart).toHaveBeenCalledTimes(1);
     });

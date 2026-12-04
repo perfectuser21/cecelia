@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
-import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
+import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
 import { authorize } from './store.js';
 import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
 
@@ -75,10 +75,10 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
-function requireWorkspacePilotGrant(repo, taskId, grant) {
-  if (repo === WORKSPACE_REPO && (grant?.account_id !== 'team6' || grant.evidence_task_id !== taskId
-    || !(new Date(grant.expires_at).getTime() > Date.now()))) {
-    throw fail('workspace_coding_pilot_grant_denied');
+function requireWorkspaceCodingGrant(repo, grant) {
+  if (repo === WORKSPACE_REPO && (grant?.account_id !== 'team6' || grant.profile_id !== WORKSPACE_CODING_PROFILE
+    || grant.evidence_task_id != null || grant.repo_scope?.length !== 1 || grant.repo_scope[0] !== repo)) {
+    throw fail('workspace_coding_grant_denied');
   }
 }
 
@@ -88,9 +88,9 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
   repo = codingRepository(repo);
   return authorize(pool, {
     snapshotVersion: directory.current()?.version, machineId: machine_id, surface: 'harness',
-    provider: 'codex', account: account_id, profileId: MANAGED_CODING_PROFILE, repo,
+    provider: 'codex', account: account_id, profileId: repo === WORKSPACE_REPO ? WORKSPACE_CODING_PROFILE : MANAGED_CODING_PROFILE, repo,
   }, ({ node, grant }) => {
-    requireWorkspacePilotGrant(repo, task_id, grant);
+    requireWorkspaceCodingGrant(repo, grant);
     return inspectCodingLaunch({ endpoint: node.endpoints.worker, token,
       identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch } });
   });
@@ -135,17 +135,19 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
   }
   if (typeof token !== 'string' || token.length < 32) throw fail('coding_worker_unavailable');
   const repo = codingRepository(payload.base_repo ?? payload.repo);
+  const profileId = repo === WORKSPACE_REPO ? WORKSPACE_CODING_PROFILE : MANAGED_CODING_PROFILE;
   const snapshotVersion = directory.current()?.version;
-  const target = directory.targets(MANAGED_CODING_PROFILE).find(entry => entry.machine === machineId && entry.provider === 'codex'
+  const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
     && (repo !== WORKSPACE_REPO || entry.account === 'team6')
     && (accountId === undefined || entry.account === accountId)
-    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId: MANAGED_CODING_PROFILE, repo }));
+    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
+  if (repo === WORKSPACE_REPO && payload.branch !== branch) throw fail('workspace_coding_branch_mismatch');
 
   return authorize(pool, {
-    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId: MANAGED_CODING_PROFILE, repo,
+    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
   }, async ({ node, grant }) => {
-    requireWorkspacePilotGrant(repo, task.id, grant);
+    requireWorkspaceCodingGrant(repo, grant);
     await beforeStart();
     const options = {
       endpoint: node.endpoints.worker,

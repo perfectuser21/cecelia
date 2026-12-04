@@ -1,0 +1,35 @@
+{
+  "status": "approved",
+  "decision_id": "b353a595-243e-466b-96fc-4f894f40e571",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "product": {
+    "revision": "23fae90c75b2b696bde7915eee326518d0648583",
+    "tree": "4326d33f515364f20632c042afa1f6c5f4face51",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "37801b80b2843404671fb7e78efff389a287aad8",
+        "sha256": "8dfe87ef7aef58aaf081cc913b4d29116f17ef5fe58ea63a7a4d063da44be30f"
+      }
+    }
+  },
+  "candidate_tree": "4d6dd2cd1b9c8836418d008f2b911b5c92c68ff1",
+  "native_regression": {
+    "blob_sha": "bb3808dcb7f6c3bd3e482b6670d05d4a349a0cf2",
+    "sha256": "0a5406633b03b491b6100846c56a08e95954d8956e00a141c238e14f2ec10a6b"
+  },
+  "candidate_test": {
+    "blob_sha": "a2662ab2ac098b16f0eaa877fcc6c362b8749680",
+    "sha256": "8dae3db4bcf4028f9a7a5d2352cb487e0e7edd4a47c3fc36fd46d0c8af027fb3"
+  },
+  "witness": {
+    "revision": "4dcd2bf5b191475ca2f0e0fc53ee11b4dd371c2f",
+    "tree": "3c4bbf6e4519f47f62e2c8d3cb70daea3126563a",
+    "blobs": {
+      "packages/brain/canvas-storage-witness/test_creative_shared_assets.py": {
+        "blob_sha": "80b720a84aff891cf9a5ca3cb5d87ba3f761331e",
+        "sha256": "a3fef5807c8f91c9f400c5596909f25bb03897c4b84a76de7a6caff48543fdd9"
+      }
+    }
+  }
+}

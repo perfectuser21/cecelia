@@ -1,9 +1,12 @@
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
+import { workspaceWatchdogReceipt } from './coding-merge-gate.js';
 import pool from '../db.js';
 
-export function registerTaskInspectionRoutes(router) {
+export function registerTaskInspectionRoutes(router, { receiptPool = pool, independentPublicKey } = {}) {
 
+router.get('/tasks/:taskId/coding-merge-receipt', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS),
+  workspaceWatchdogReceipt({ pool: receiptPool, independentPublicKey }));
 
 // ==================== Execution Logs API ====================
 
