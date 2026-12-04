@@ -257,8 +257,10 @@ function registeredFixture({ admissions = [], nextBase = base, independentTask =
     assert.equal(url.origin, 'http://100.79.41.61:5221');
     assert.equal(request.headers['X-Internal-Token'], brainToken);
     assert.equal(request.headers.authorization, undefined);
-    assert.deepEqual(Object.fromEntries(url.searchParams), { repo: workspace, pr: String(number), head, base });
     const endpoint = url.pathname.replace('/api/brain/internal/coding-merge/candidate', '');
+    assert.deepEqual(Object.fromEntries(url.searchParams), { repo: workspace, pr: String(number), head, base,
+      ...(endpoint ? { task_id: id } : {}),
+    });
     events.push(endpoint || 'candidate');
     if (!endpoint) {
       assert.equal(request.method, 'GET');

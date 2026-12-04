@@ -105,6 +105,7 @@ export async function checkPotetoMergeCandidate({
   const statusUrl = `https://api.github.com/repos/${repo}/statuses/${head}`;
   const status = (state, description) => github(statusUrl, { context, state, description });
   const brain = new URL('http://100.79.41.61:5221/api/brain/internal/coding-merge/candidate');
+  let admittedTask;
   const requestBrain = (path = '', method = 'GET', readIndependent = independent) => {
     const endpoint = new URL(brain);
     if (readIndependent) endpoint.pathname += '/independent';
@@ -112,12 +113,12 @@ export async function checkPotetoMergeCandidate({
     endpoint.search = new URLSearchParams({
       repo, pr: String(prNumber), head, ...(readIndependent || requireRegisteredCandidate ? { base } : {}),
     }).toString();
+    if (admittedTask && readIndependent) endpoint.searchParams.set('task_id', admittedTask);
     if (retry && (path === '/start' || path === '/inspect')) endpoint.searchParams.set('retry', retry);
     return fetchFn(endpoint.href, {
       method, redirect: 'error', signal: AbortSignal.timeout(18000), headers: { 'X-Internal-Token': brainToken },
     });
   };
-  let admittedTask;
   if (requireRegisteredCandidate) {
     admittedTask = await checkRegisteredCandidate(() => requestBrain('', 'GET', false), waitForQa, identity);
     if (!admittedTask) return null;
