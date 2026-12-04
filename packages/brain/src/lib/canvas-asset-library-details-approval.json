@@ -1,6 +1,6 @@
 {
   "status": "approved",
-  "decision_id": "76370ad4-7193-4699-bf0b-d65685062aac",
+  "decision_id": "f8b586f9-68da-47f8-bef5-4285d147cac5",
   "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
   "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
   "product": {
@@ -55,7 +55,7 @@
     "blob_sha": "bb3808dcb7f6c3bd3e482b6670d05d4a349a0cf2",
     "sha256": "0a5406633b03b491b6100846c56a08e95954d8956e00a141c238e14f2ec10a6b"
   },
-  "candidate_tree": "6ef754515914e96d1a043bb388035844d3da73e9",
+  "candidate_tree": "2f947a4999d1a0b3b7d09f1e27bbc3a6a9813336",
   "candidate_test": {
     "blob_sha": "feafe336edf16921686b2efb0f0655b1bf423ea0",
     "sha256": "fa8545475e3e9a1cbe44f7722683556e5982b99f3b8df18e529d0f6253d19c89"
