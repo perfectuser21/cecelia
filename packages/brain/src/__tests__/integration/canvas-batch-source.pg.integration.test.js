@@ -148,18 +148,24 @@ beforeAll(async () => {
   const mashupRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const capacityRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const capacityV2Router = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const outputActionsRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  app.use('/api/brain/implementation-ci', (req, res, next) => (
-    req.path.startsWith('/canvas-storage/') ? storageRouter
-      : req.path.startsWith('/canvas-staging-wan-release-recovery/') ? recoveryRouter
-        : req.path.startsWith('/canvas-mashup-fifteen/') ? mashupRouter
-          : req.path.startsWith('/canvas-live-capacity/')
-            || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity'
-            ? capacityRouter
-            : req.path.startsWith('/canvas-live-capacity-v2/')
-              || req.path === '/repositories' && req.body.scope_key === 'toonflow-live-capacity-v2'
-              ? capacityV2Router : implementationRouter
-  )(req, res, next));
+  app.use('/api/brain/implementation-ci', (req, res, next) => {
+    if (req.path.startsWith('/canvas-storage/')) return storageRouter(req, res, next);
+    if (req.path.startsWith('/canvas-staging-wan-release-recovery/')) return recoveryRouter(req, res, next);
+    if (req.path.startsWith('/canvas-mashup-fifteen/')) return mashupRouter(req, res, next);
+    const scope = req.path === '/repositories' ? req.body?.scope_key : undefined;
+    if (scope === 'toonflow-live-capacity' || req.path.startsWith('/canvas-live-capacity/')) {
+      return capacityRouter(req, res, next);
+    }
+    if (scope === 'toonflow-live-capacity-v2' || req.path.startsWith('/canvas-live-capacity-v2/')) {
+      return capacityV2Router(req, res, next);
+    }
+    if (scope === 'toonflow-mashup-output-actions' || req.path.startsWith('/canvas-mashup-output-actions/')) {
+      return outputActionsRouter(req, res, next);
+    }
+    return implementationRouter(req, res, next);
+  });
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
   app.use('/api/brain/tasks', tasks);

@@ -175,6 +175,8 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-live-capacity'],
       ['live capacity hotfix v2', 'toonflow-live-capacity-v2',
         '2db20d185150baed191f85ad0398abd321124e7e', 'canvas-live-capacity-v2'],
+      ['mashup output actions', 'toonflow-mashup-output-actions',
+        'e15cdd6373804ba7edcc0ad1d0b3866ff013c273', 'canvas-mashup-output-actions'],
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
       const storageFixture = verifiedStorageFixture ?? fixtureApproval(physicalRepo, streamId, capabilityId);
       const profile = canvasStorageProfile(scope);
@@ -226,6 +228,23 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           'deploy/quota/readme.md',
           'packages/nodeShared/src/concatVideo.ts',
           'packages/nodes/mashupNode/readme.md',
+        ]);
+      }
+      if (name === 'mashup output actions') {
+        expect(nodeKey).toBe(CANVAS_STORAGE_NODE);
+        expect(profile.candidatePaths).toEqual([
+          'apps/server/src/router.ts',
+          'apps/server/src/routes/workspaces/promoteMashupAsset.ts',
+          'apps/server/src/utils/assets/index.ts',
+          'apps/server/src/utils/multiTenant/runtime.ts',
+          'apps/server/src/utils/plugins/trustedNodeInitialization.test.ts',
+          'apps/server/src/utils/workspace/mashupZip.ts',
+          'apps/web/src/pages/workspace/canvasFile.ts',
+          'apps/web/src/pages/workspace/panels/canvas/canvasHost.vue',
+          'apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue',
+          'apps/web/src/pages/workspace/panels/canvas/index.vue',
+          'packages/nodeScaffold/src/nodeDocument.ts',
+          'packages/nodes/mashupNode/src/index.vue',
         ]);
       }
       const fixture = fixtureApproval(physicalRepo, streamId, capabilityId, profile);
@@ -352,6 +371,12 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
             .not.toBe(registered.source.required_assertions[0].journey_step_link_id);
           expect((await post('/map/radius', { ...radius, scope: 'toonflow-live-capacity' }, 409)).code)
             .toBe('canvas_source_revision_mismatch');
+        }
+        if (name === 'mashup output actions') {
+          expect(registered.source.required_assertions[0]).toMatchObject({
+            covers_capability_ids: [CANVAS_STORAGE_NODE],
+            command: 'bun test apps/server/src/utils/plugins/trustedNodeInitialization.test.ts --test-name-pattern=authorized',
+          });
           await db().query('UPDATE activity_cells SET assertion_source_commit=$2 WHERE id=$1',
             [prior[1].required_assertions[0].journey_step_link_id, 'e'.repeat(40)]);
           expect((await post('/map/radius', priorInputs[1], 409)).code).toBe('canvas_storage_source_unavailable');

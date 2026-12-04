@@ -1,7 +1,9 @@
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalizeMapManifest } from './map-manifest-schema.js';
-import { CANVAS_ASSERTION_REF, CANVAS_SOURCE, canvasSourceFailure, sha256 } from './canvas-batch-source-policy.js';
+import {
+  CANVAS_ASSERTION_REF, CANVAS_MASHUP_OUTPUT_ASSERTION_REF, CANVAS_SOURCE, canvasSourceFailure, sha256,
+} from './canvas-batch-source-policy.js';
 
 const require = createRequire(import.meta.url);
 
@@ -50,6 +52,8 @@ export const CANVAS_LIVE_CAPACITY_BASE = 'f8833f683c00d435ccba748be157187fcd2d12
 export const CANVAS_LIVE_CAPACITY_NODE = 'canvas_live_capacity';
 export const CANVAS_LIVE_CAPACITY_V2_SCOPE = 'toonflow-live-capacity-v2';
 export const CANVAS_LIVE_CAPACITY_V2_BASE = '2db20d185150baed191f85ad0398abd321124e7e';
+export const CANVAS_MASHUP_OUTPUT_ACTIONS_SCOPE = 'toonflow-mashup-output-actions';
+export const CANVAS_MASHUP_OUTPUT_ACTIONS_BASE = 'e15cdd6373804ba7edcc0ad1d0b3866ff013c273';
 
 const cumulativeBrowserTest = 'deploy/delivery/tests/testCreativeSharedAssets.py';
 const stagingWanRecoveryPaths = Object.freeze([
@@ -145,6 +149,21 @@ const liveCapacityWitness = Object.freeze({
   assertionPath: CANVAS_SOURCE.assertion_path,
   assertionRef: CANVAS_ASSERTION_REF,
 });
+
+const mashupOutputActionsPaths = Object.freeze([
+  STORAGE_REGRESSION_PATH,
+  CANVAS_SOURCE.assertion_path,
+  'apps/server/src/router.ts',
+  'apps/server/src/utils/assets/index.ts',
+  'apps/server/src/utils/multiTenant/runtime.ts',
+  'apps/server/src/utils/workspace/mashupZip.ts',
+  'apps/web/src/pages/workspace/canvasFile.ts',
+  'apps/web/src/pages/workspace/panels/canvas/canvasHost.vue',
+  'apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue',
+  'apps/web/src/pages/workspace/panels/canvas/index.vue',
+  'packages/nodeScaffold/src/nodeDocument.ts',
+  'packages/nodes/mashupNode/src/index.vue',
+].sort());
 
 const storageScopeProfiles = Object.freeze({
   [CANVAS_STORAGE_SCOPE]: Object.freeze({
@@ -264,6 +283,29 @@ const storageScopeProfiles = Object.freeze({
       assertionKey: 'canvas_live_capacity_v2',
     })]),
     approval: () => require('./canvas-live-capacity-v2-approval.json'),
+  }),
+  [CANVAS_MASHUP_OUTPUT_ACTIONS_SCOPE]: Object.freeze({
+    scope: CANVAS_MASHUP_OUTPUT_ACTIONS_SCOPE,
+    adapter: 'canvas-mashup-output-actions-v1',
+    name: '成片转素材与删除',
+    reason: '固定范围覆盖成片转为素材、删除成片及对应回归',
+    revision: CANVAS_MASHUP_OUTPUT_ACTIONS_BASE,
+    paths: mashupOutputActionsPaths,
+    candidatePaths: Object.freeze([
+      ...mashupOutputActionsPaths.filter(path => path !== STORAGE_REGRESSION_PATH),
+      'apps/server/src/routes/workspaces/promoteMashupAsset.ts',
+    ].sort()),
+    candidateTestPath: CANVAS_SOURCE.assertion_path,
+    externalWitness: true,
+    witnessRepo: CANVAS_SOURCE.source_repo,
+    cases: Object.freeze([Object.freeze({
+      caseId: 'mashup-output-actions',
+      assertionKey: 'canvas_mashup_output_actions',
+      witnessPath: CANVAS_SOURCE.assertion_path,
+      assertionPath: CANVAS_SOURCE.assertion_path,
+      assertionRef: CANVAS_MASHUP_OUTPUT_ASSERTION_REF,
+    })]),
+    approval: () => require('./canvas-mashup-output-actions-approval.json'),
   }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));
