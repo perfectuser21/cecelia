@@ -1,8 +1,10 @@
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { internalAuthOrLoopback } from '../../middleware/internal-auth.js';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
+import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from '../task-mutation-rate-limit.js';
 import { codingReceipt } from './helpers/coding-pathway-receipt.js';
 
 const number = 41;
@@ -68,7 +70,7 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
     app.use(gate, createCodingMergeGateRouter({
       pool: { query }, dispatchQa, reconcileMerge, observeCiFailure, ensureRecoveryAllowed: () => {},
     }));
-    app.get('/internal/unrelated', internalAuthOrLoopback, other);
+    app.get('/internal/unrelated', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), internalAuthOrLoopback, other);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
