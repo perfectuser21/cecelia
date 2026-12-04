@@ -26,6 +26,7 @@ const APP_KEY_FILE = 'toonflow-github-app.pem';
 const APP_UNCONFIGURED = 'poteto_toonflow_github_app_unconfigured';
 const APP_REJECTED = 'poteto_toonflow_github_app_rejected';
 const APP_PERMISSIONS = Object.freeze({ contents: 'write', pull_requests: 'write' });
+const APP_TOKEN_PATTERN = /^ghs_[A-Za-z0-9_.-]{20,4096}$/;
 const APP_JWT_HEADER = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
 
 function readAppKey(file, profileUid) {
@@ -62,7 +63,7 @@ async function toonflowGitHubToken(binding, profileFile, profileUid) {
   const request = async (url, authorization, body) => {
     const response = await fetch(url, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${authorization}`,
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10', Authorization: `Bearer ${authorization}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
@@ -78,7 +79,7 @@ async function toonflowGitHubToken(binding, profileFile, profileUid) {
     });
     const { token, expires_at: expiresAt, permissions, repository_selection: selection, repositories } = issued;
     const lifetime = Date.parse(expiresAt) - Date.now();
-    if (typeof token !== 'string' || !/^ghs_[A-Za-z0-9_-]{20,2000}$/.test(token)
+    if (typeof token !== 'string' || !APP_TOKEN_PATTERN.test(token)
       || !Number.isFinite(lifetime) || lifetime <= 0 || lifetime > 65 * 60_000
       || selection !== 'selected' || permissions?.contents !== 'write' || permissions?.pull_requests !== 'write'
       || Object.entries(permissions).some(([key, value]) => !(APP_PERMISSIONS[key] === value || (key === 'metadata' && value === 'read')))

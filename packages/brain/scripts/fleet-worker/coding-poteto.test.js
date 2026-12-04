@@ -16,7 +16,10 @@ const shellRunner = 'packages/brain/scripts/codex-bridge/runner.sh';
 const authModule = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const workspaceLock = '.claude/skills/.skills-source.json';
 const sum = bytes => createHash('sha256').update(bytes).digest('hex');
-const toonflowToken = 'ghs_fixtureSingleRepoOpaqueValue987';
+const toonflowTokens = [
+  'ghs_fixtureSingleRepoOpaqueValue987',
+  'ghs_12345_fixtureSignedJWTHeader.fixtureClaims.fixtureSignature',
+];
 const toonflowRepository = { id: 1454083484, full_name: 'perfectuser21/zenithjoy-toonflow' };
 const toonflowApp = { app_id: 12345, installation_id: 23456 };
 const toonflowPermissions = { contents: 'write', pull_requests: 'write', metadata: 'read' };
@@ -52,7 +55,7 @@ function fakeGitHub({ issued = {}, access = {} } = {}) {
     const url = new URL(target);
     requests.push({ url, ...options });
     if (url.pathname === '/app/installations/23456/access_tokens') {
-      return Response.json({ token: toonflowToken, expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      return Response.json({ token: toonflowTokens[0], expires_at: new Date(Date.now() + 3_600_000).toISOString(),
         permissions: toonflowPermissions, repository_selection: 'selected', repositories: [toonflowRepository], ...issued });
     }
     if (url.pathname === '/installation/repositories') {
@@ -138,7 +141,7 @@ const bootstrap = skillsSource && require('node:child_process').spawnSync('pytho
   [skillsSource+'/distribution/skills_source.py',skillsSource,process.cwd()],{env});
 const report = { cwd:process.cwd(), args, credentialsForwarded:!!process.env.OPENAI_API_KEY,
   githubAuthorized:process.env.GH_TOKEN==='fixture-github-credential', gitHelper:process.env.GIT_CONFIG_VALUE_1,
-  toonflowGitHubAuthorized:env.GH_TOKEN===${JSON.stringify(toonflowToken)}, githubConfig:env.GH_CONFIG_DIR,
+  toonflowGitHubAuthorized:${JSON.stringify(toonflowTokens)}.includes(env.GH_TOKEN), githubConfig:env.GH_CONFIG_DIR,
   appAuthorityForwarded:Object.keys(process.env).some(key=>/GITHUB_APP|INSTALLATION_ID/.test(key)),
   workspaceManaged:process.env.POTETO_WORKSPACE_MANAGED, skillsSource, bootstrapStatus:bootstrap?.status };
 require('node:fs').writeFileSync(${JSON.stringify(modelOutput)}, JSON.stringify(report));
@@ -207,10 +210,10 @@ describe('正式 Poteto Launcher',()=>{
     }
   });
 
-  it('Toonflow 只给原任务子进程传入 GitHub 实际读回的单仓短期安装令牌', async () => {
+  it.each([['旧格式', toonflowTokens[0]], ['无状态格式', toonflowTokens[1]]])('Toonflow 只传入单仓安装令牌（%s）', async (_format, token) => {
     vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
     try {
-      const requests = fakeGitHub();
+      const requests = fakeGitHub({ issued: { token } });
       await fixture(async ({ requestFile, options, modelOutput, repo, worktrees }) => {
         const { publicKey, keyFile } = configureToonflowApp(options.profileFile);
         const prepareProduct = vi.fn(() => ({ root: worktrees, repository: repo }));
@@ -230,7 +233,7 @@ describe('正式 Poteto Launcher',()=>{
         expect(JSON.parse(requests[0].body)).toEqual({
           repository_ids: [1454083484], permissions: { contents: 'write', pull_requests: 'write' },
         });
-        expect(requests[1].headers.Authorization).toBe(`Bearer ${toonflowToken}`);
+        expect(requests[1].headers.Authorization).toBe(`Bearer ${token}`);
 
         const model = JSON.parse(readFileSync(modelOutput, 'utf8'));
         expect(model.toonflowGitHubAuthorized).toBe(true);
@@ -239,7 +242,7 @@ describe('正式 Poteto Launcher',()=>{
         expect(model.githubConfig).toBe(join(dirname(requestFile), '.poteto-adapter', 'gh-config'));
         expect(model.args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(dirname(keyFile))}="deny"`);
         const log = readFileSync(join(dirname(requestFile), 'runner.log'), 'utf8');
-        expect(log).not.toContain(toonflowToken);
+        expect(log).not.toContain(token);
         expect(log).not.toContain(signature);
         expect(log).not.toContain('fixture-github-credential');
       }, { toonflow: true });
