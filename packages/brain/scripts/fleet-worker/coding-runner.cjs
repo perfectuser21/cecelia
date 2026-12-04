@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
+const { TOONFLOW } = require('./managed-coding-repositories.cjs');
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
@@ -195,13 +196,14 @@ function createCodingRunner({
     let spawned = false;
     try {
       assertCanLaunch();
-      const child = spawn(process.execPath, [__filename, run.root, launcher, launcherSha256, String(launcherUid)], {
+      const scopedGitHub = !releaseArtifacts && identity.repo === TOONFLOW.repo;
+      const child = spawn(process.execPath, [__filename, run.root, launcher, launcherSha256, String(launcherUid), String(scopedGitHub)], {
         detached: true,
         cwd: run.root,
         stdio: 'ignore',
         env: {
           PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C.UTF-8',
-          ...(process.env.GH_TOKEN ? { GH_TOKEN: process.env.GH_TOKEN } : {}),
+          ...(!scopedGitHub && process.env.GH_TOKEN ? { GH_TOKEN: process.env.GH_TOKEN } : {}),
         },
       });
       await once(child, 'spawn');
@@ -231,7 +233,7 @@ function createCodingRunner({
   return Object.freeze({ start, inspect, maintenance });
 }
 
-async function supervise(root, launcher, digest, uid) {
+async function supervise(root, launcher, digest, uid, scopedGitHub) {
   const state = path.join(root, 'state.json');
   fs.writeFileSync(path.join(root, 'supervisor.lock'), '', { mode: 0o600, flag: 'wx' });
   try {
@@ -239,15 +241,16 @@ async function supervise(root, launcher, digest, uid) {
     writeJson(state, { status: 'running' });
     const child = spawn(launcher, [path.join(root, 'request.json')], { cwd: root, stdio: 'ignore' });
     const [exitCode, signal] = await once(child, 'exit');
-    writeJson(state, { status: 'exited', exit_code: exitCode, signal });
+    writeJson(state, { status: 'exited', exit_code: exitCode, signal,
+      ...(scopedGitHub && exitCode === 77 ? { error: 'coding_toonflow_github_app_rejected' } : {}) });
   } catch {
     writeJson(state, { status: 'exited', exit_code: null, error: 'coding_launcher_failed' });
   }
 }
 
 if (require.main === module) {
-  const [, , root, launcher, digest, uid] = process.argv;
-  supervise(root, launcher, digest, Number(uid)).catch(() => { process.exitCode = 1; });
+  const [, , root, launcher, digest, uid, scopedGitHub] = process.argv;
+  supervise(root, launcher, digest, Number(uid), scopedGitHub === 'true').catch(() => { process.exitCode = 1; });
 }
 
 module.exports = { createCodingRunner, loadCodingLauncher, requireProtectedParents, verifiedLauncher };

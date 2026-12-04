@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { createCodingRunner } = require('./coding-runner.cjs');
@@ -33,6 +33,23 @@ async function waitForExit(runner, identity) {
 }
 
 describe('Mac Studio 受管编码 Launcher', () => {
+  it('Toonflow 普通启动器不继承父 GH_TOKEN，并读回专用身份拒绝原因', async () => {
+    const { root, options, result } = fixture(output =>
+      `require('node:fs').writeFileSync(${JSON.stringify(output)}, String(!!process.env.GH_TOKEN)); process.exit(77);`);
+    vi.stubEnv('GH_TOKEN', 'synthetic-parent-fixture');
+    try {
+      const identity = { ...request(), repo: 'perfectuser21/zenithjoy-toonflow', account_id: 'team6' };
+      const runner = createCodingRunner(options);
+      expect(await runner.start(identity)).toEqual({ status: 'accepted' });
+      const state = await waitForExit(runner, identity);
+      expect(state).toMatchObject({ exit_code: 77, error: 'coding_toonflow_github_app_rejected' });
+      expect(readFileSync(result, 'utf8')).toBe('false');
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('同一次请求重放及 Worker 重建均只启动一次，子进程退出结果可重新读回', async () => {
     const {root, options, result} = fixture(output => `require('node:fs').appendFileSync(${JSON.stringify(output)},process.argv[2]+'\\n');setTimeout(()=>process.exit(0),350);`);
     try {
