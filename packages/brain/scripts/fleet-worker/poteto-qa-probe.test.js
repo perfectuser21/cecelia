@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createPotetoQaProbe, selectPotetoQaManifest } from './poteto-qa-probe.mjs';
 
@@ -89,6 +92,88 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(() => createPotetoQaProbe({ manifest: legacy })).toThrow('poteto_qa_probe_manifest_invalid');
     expect(() => createPotetoQaProbe({ manifest: { ...manifest, cases: old.cases } }))
       .toThrow('poteto_qa_probe_manifest_invalid');
+  });
+
+  it.each([
+    ['Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。', 'red-green'],
+    ['Workspace 开发入口继续保留已登记候选的 L3 后独立验收说明和原任务回执查询。', 'keep-green'],
+  ])('从固定 Workspace 用例自动选择 %s 并实跑固定断言', async (criterion, mode) => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const { calls, command, streamArchive, manifest: old } = fixture(repo);
+    const manifest = { ...old, repo, cases: [], registrations: [] };
+    const input = { ...request(mapped(criterion)), repo };
+    const loadRegistration = vi.fn(() => undefined);
+    streamArchive.mockResolvedValueOnce({ sourceCode: 0, code: 0, stdout: Buffer.from('poteto-workspace-handoff:satisfied\n') });
+    const probe = createPotetoQaProbe({ manifest, command, streamArchive, loadRegistration,
+      readFile: () => { throw Error('固定用例不能读取候选提供的路径'); } });
+    const result = await probe(input);
+    expect(loadRegistration).not.toHaveBeenCalled();
+    const observation = result.observations[0];
+    expect(observation).toMatchObject({ criterion, case_id: `workspace-protected-handoff-${mode}`,
+      recipe: { mode, image: manifest.image, exit_code: 0 }, observation: 'exit=0' });
+    const create = calls.find(([, args]) => args[0] === 'create')[1];
+    expect(create.slice(-2)).toEqual(['node', '/tmp/poteto-qa-case']);
+    expect(create).toContain(manifest.image);
+    const encoded = create.find(value => value.startsWith('--env=POTETO_QA_FIXTURE=')).split('=')[2];
+    const working = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-protected-case-'));
+    try {
+      const fixtureFile = path.join(working, 'protected.cjs');
+      const instructions = path.join(working, 'AGENTS.md');
+      fs.writeFileSync(fixtureFile, Buffer.from(encoded, 'base64'));
+      const runFixture = () => spawnSync(process.execPath, [fixtureFile], { cwd: working }).status;
+      fs.writeFileSync(instructions, '# 产品\n\n尚未发布验收说明。\n');
+      expect(runFixture()).toBe(1);
+      fs.writeFileSync(instructions, '# 产品\n\n## P-Stack 候选交付\n\nL3 Code Gate 后按当前 PR 的完整提交 SHA 运行[签名验收试点](.github/workflows/workspace-poteto-qa-pilot.yml)。原任务读回独立签名回执 poteto/independent-e2e-v1。\n');
+      expect(runFixture()).toBe(0);
+      // Workspace #2673 的 AGENTS.md Git blob a240a9c87e11e6357f8dcf615ad730b1fe40f85b。
+      const current = fs.readFileSync(new URL('./fixtures/workspace-qa-handoff-99312d3.txt', import.meta.url), 'utf8');
+      fs.writeFileSync(instructions, current);
+      expect(runFixture()).toBe(0);
+      fs.writeFileSync(instructions, current.replace('当前提交 SHA', '当前 PR 的完整提交 SHA'));
+      expect(runFixture()).toBe(0);
+      fs.writeFileSync(instructions, current.replace('当前提交 SHA', '当前 40 位提交 SHA'));
+      expect(runFixture()).toBe(0);
+      fs.writeFileSync(instructions, current.replace('workspace-poteto-qa-pilot.yml', 'workspace-poteto-other.yml'));
+      expect(runFixture()).toBe(1);
+      fs.writeFileSync(instructions, current.replace('当前提交 SHA', '当前提交的 7 位短 SHA'));
+      expect(runFixture()).toBe(1);
+      fs.writeFileSync(instructions, current.replace('核对当前 PR 的基线和提交', '查看 PR 列表'));
+      expect(runFixture()).toBe(1);
+      fs.unlinkSync(instructions);
+      fs.symlinkSync(fixtureFile, instructions);
+      expect(runFixture()).toBe(125);
+    } finally {
+      fs.rmSync(working, { recursive: true, force: true });
+    }
+  });
+
+  it('Node 以 1 异常退出且无受信断言观察时不能算红', async () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const { command, streamArchive, manifest: old } = fixture(repo);
+    const probe = createPotetoQaProbe({ manifest: { ...old, repo, cases: [], registrations: [] }, command, streamArchive });
+    const criterion = 'Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。';
+    const input = { ...request(mapped(criterion)), repo, revision: 'b'.repeat(40) };
+    const original = command.getMockImplementation();
+    command.mockImplementation((bin, args, options) => args[0] === 'inspect'
+      ? { code: 0, stdout: Buffer.from('{"Status":"exited","ExitCode":1}') }
+      : original(bin, args, options));
+    streamArchive.mockResolvedValueOnce({ sourceCode: 0, code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('Node 加载失败') });
+    await expect(probe(input)).rejects.toThrow('poteto_qa_probe_recipe_observation_unconfirmed');
+    streamArchive.mockResolvedValueOnce({ sourceCode: 0, code: 1, stdout: Buffer.from('poteto-workspace-handoff:unsatisfied\n') });
+    expect((await probe(input)).observations[0]).toMatchObject({ passed: false, observation: 'exit=1' });
+  });
+
+  it('缺少可信用例或候选试图附带命令、路径、模式时在读 Git 之前拒绝', async () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const { command, manifest: old } = fixture(repo);
+    const probe = createPotetoQaProbe({ manifest: { ...old, repo, cases: [], registrations: [] }, command });
+    const input = { ...request(mapped('未经批准的新条款')), repo };
+    await expect(probe(input)).rejects.toThrow('poteto_qa_probe_coverage_missing');
+    for (const field of ['argv', 'fixture', 'mode']) {
+      await expect(probe({ ...input, criteria: [{ criterion: '未经批准的新条款', [field]: '不受信任' }] }))
+        .rejects.toThrow('poteto_qa_probe_criteria_untrusted');
+    }
+    expect(command).not.toHaveBeenCalled();
   });
 
   it('生产清单显式使用 Worker 独立源缓存，不复用旧源码镜像', () => {

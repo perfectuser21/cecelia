@@ -19,6 +19,63 @@ const fail = reason => { throw new Error(`poteto_qa_case_${reason}`); };
 const exactFields = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === fields;
 
+const workspaceHandoffCases = Object.freeze([
+  {
+    id: 'workspace-protected-handoff-red-green', mode: 'red-green',
+    criterion: 'Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。',
+  },
+  {
+    id: 'workspace-protected-handoff-keep-green', mode: 'keep-green',
+    criterion: 'Workspace 开发入口继续保留已登记候选的 L3 后独立验收说明和原任务回执查询。',
+  },
+]);
+const workspaceHandoffOutputs = ['poteto-workspace-handoff:satisfied\n', 'poteto-workspace-handoff:unsatisfied\n'];
+
+// 用例字节随受保护 Worker release 固定，仓库快照只提供待检查的文件内容。
+const workspaceHandoffFixture = String.raw`const fs = require('node:fs');
+let instructions;
+try {
+  const fd = fs.openSync('AGENTS.md', fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65536) process.exit(125);
+    instructions = fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+} catch { process.exit(125); }
+const sections = instructions.split(/^## P-Stack 候选交付[ \t]*\r?$/m);
+const handoff = sections[1]?.split(/^## /m)[0];
+const expectations = [
+  /L3 Code Gate/,
+  /\[签名验收(?:试点)?\]\(\.github\/workflows\/workspace-poteto-qa-pilot\.yml\)/,
+  /poteto\/independent-e2e-v1/,
+  /原任务.*独立签名回执/,
+];
+const exactHead = /当前\s*(?:PR\s*的?\s*)?(?:完整|40\s*位)\s*(?:提交\s*)?SHA/.test(handoff)
+  || (/核对当前\s*PR\s*的基线和提交/.test(handoff)
+    && /确认当前提交\s*SHA\s*的\s*\x60?poteto\/independent-e2e-v1\x60?\s*通过/.test(handoff));
+const exit = sections.length === 2 && exactHead && expectations.every(check => check.test(handoff)) ? 0 : 1;
+process.stdout.write(${JSON.stringify(workspaceHandoffOutputs)}[exit]);
+process.exitCode = exit;
+`;
+
+export function workspaceProtectedCaseMode(id) {
+  return workspaceHandoffCases.find(item => item.id === id)?.mode;
+}
+
+export function workspaceProtectedCaseOutput(exitCode) {
+  return workspaceHandoffOutputs[exitCode];
+}
+
+export function selectWorkspaceProtectedCase(repo, criterion, image) {
+  if (repo !== WORKSPACE_QA_REPO) return undefined;
+  const selected = workspaceHandoffCases.find(item => item.criterion === criterion);
+  if (!selected) return undefined;
+  const { id, mode } = selected;
+  const fixtureBytes = Buffer.from(workspaceHandoffFixture);
+  return { id, criterion, argv: ['node', '/poteto-qa-case'], fixtureBytes,
+    fixture_sha256: hash(fixtureBytes), recipe: { mode, image } };
+}
+
 function validateKey(value) {
   if (!exactFields(value, READ_FIELDS) || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO].includes(value.repo)
     || !UUID.test(value.task_id ?? '') || !SHA.test(value.candidate_revision ?? '')
@@ -48,6 +105,7 @@ function keyFor(value) {
 export function casePin(item) {
   const payload = [item.id ?? null, item.argv, item.fixture_sha256];
   if (item.runtime) payload.push([item.runtime.profile, item.runtime.image]);
+  if (item.recipe) payload.push(['protected-case/v1', item.recipe.mode, item.recipe.image]);
   return hash(JSON.stringify(payload));
 }
 
