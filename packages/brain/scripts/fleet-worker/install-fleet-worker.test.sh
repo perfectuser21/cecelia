@@ -1740,11 +1740,12 @@ release_repo="$test_root/release.git"
 archive_root="$test_root/release-archive"
 bundle_checkout="$test_root/bundle-checkout"
 launcher_path='packages/brain/scripts/fleet-worker/coding-poteto.cjs'
-mkdir -p "$bundle_checkout/$(dirname "$launcher_path")"
+mkdir -p "$bundle_checkout/$(dirname "$launcher_path")" "$test_root/fixture-hooks"
 cp "$SCRIPT_DIR/coding-poteto.cjs" "$bundle_checkout/$launcher_path"
 git -C "$bundle_checkout" init --quiet
 git -C "$bundle_checkout" add -- "$launcher_path"
-git -C "$bundle_checkout" -c user.name='Fleet installer fixture' -c user.email='fixture@example.invalid' \
+git -C "$bundle_checkout" -c core.hooksPath="$test_root/fixture-hooks" \
+  -c user.name='Fleet installer fixture' -c user.email='fixture@example.invalid' \
   commit --quiet -m 'Record immutable launcher release'
 git -C "$bundle_checkout" bundle create "$release_bundle" HEAD
 git clone --quiet --bare "$release_bundle" "$release_repo"
