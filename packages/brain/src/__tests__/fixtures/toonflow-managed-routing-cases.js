@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import { createRoutedTask } from '../../work-routing-store.js';
+import { assertToonflowOrdinaryPaths } from '../../lib/managed-github-candidate.js';
 import { assertDispatchRoutingReceipt } from '../../lib/dispatch-receipt-authority.js';
 
 export async function verifyToonflowOrdinaryRouting({ pool, projectId, physicalRepo, registry }) {
@@ -40,6 +41,42 @@ export async function verifyToonflowOrdinaryRouting({ pool, projectId, physicalR
     await expect(createRoutedTask(pool, { ...request, source_id: randomUUID() }))
       .rejects.toMatchObject({ code: 'toonflow_coding_master_unavailable' });
     expect((await pool.query('SELECT id FROM tasks WHERE title=$1', [request.title])).rowCount).toBe(1);
+  } finally {
+    fetch.mockRestore();
+    if (previous === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = previous;
+  }
+}
+
+export async function verifyToonflowOrdinaryPathProtection(physicalRepo) {
+  const head = 'c'.repeat(40);
+  const master = 'f8833f683c00d435ccba748be157187fcd2d1233';
+  const ordinaryPath = 'apps/server/src/lib/middleware.ts';
+  const diff = {
+    status: 'ahead', base_commit: { sha: master }, merge_base_commit: { sha: master },
+    commits: [{ sha: head }], total_commits: 1, ahead_by: 1, behind_by: 0,
+    files: [{ filename: ordinaryPath, status: 'modified' }],
+  };
+  const previous = process.env.GITHUB_TOKEN;
+  process.env.GITHUB_TOKEN = 'toonflow-test-token';
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    expect(String(url)).toBe(`https://api.github.com/repos/${physicalRepo}/compare/${master}...${head}?per_page=100`);
+    expect(options.redirect).toBe('error');
+    return Response.json(diff);
+  });
+  try {
+    await assertToonflowOrdinaryPaths(head, master);
+    for (const protectedPath of [
+      '.claude/skills/.skills-source.json', '.claude/skills/skillsSource.json',
+      'scripts/skillsSource.py', 'scripts/skillsSource.ts', '.github/workflows/toonflow-poteto-qa.yml',
+      '.github/workflows/toonflowPotetoQa.yml',
+      'apps/server/src/router.ts',
+    ]) {
+      diff.files = [{ filename: protectedPath, status: 'modified' }];
+      await expect(assertToonflowOrdinaryPaths(head, master)).rejects.toMatchObject({ code: 'TOONFLOW_CODING_PROTECTED_PATH' });
+      diff.files = [{ filename: ordinaryPath, status: 'renamed', previous_filename: protectedPath }];
+      await expect(assertToonflowOrdinaryPaths(head, master)).rejects.toMatchObject({ code: 'TOONFLOW_CODING_PROTECTED_PATH' });
+    }
   } finally {
     fetch.mockRestore();
     if (previous === undefined) delete process.env.GITHUB_TOKEN;

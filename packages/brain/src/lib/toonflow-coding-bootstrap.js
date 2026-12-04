@@ -13,14 +13,27 @@ export const TOONFLOW_BOOTSTRAP_CONFIG_PATHS = Object.freeze([
   'scripts/ensureCodingSkillsSource.sh',
   'scripts/skillsSource.py',
 ]);
+export const TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS = Object.freeze([
+  '.claude/skills/skillsSource.json',
+  '.gitignore',
+  'AGENTS.md',
+  'scripts/ensureCodingSkillsSource.sh',
+  'scripts/skillsSource.ts',
+]);
 const ciPaths = Object.freeze([
   '.github/workflows/toonflow-poteto-qa.yml',
   '.github/workflows/scripts/toonflow-poteto-qa.mjs',
   '.github/workflows/scripts/__tests__/toonflow-poteto-qa.test.mjs',
 ]);
+const ciV2Paths = Object.freeze([
+  '.github/workflows/toonflowPotetoQa.yml',
+  '.github/workflows/scripts/toonflowPotetoQa.mjs',
+]);
 const bootstrapProfiles = new Map([
   ['toonflow_coding_bootstrap', { version: 'toonflow-coding-bootstrap/v1', paths: TOONFLOW_BOOTSTRAP_CONFIG_PATHS }],
+  ['toonflow_coding_bootstrap_v2', { version: 'toonflow-coding-bootstrap/v2', paths: TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS }],
   ['toonflow_coding_ci_bootstrap', { version: 'toonflow-coding-ci-bootstrap/v1', paths: ciPaths }],
+  ['toonflow_coding_ci_bootstrap_v2', { version: 'toonflow-coding-ci-bootstrap/v2', paths: ciV2Paths }],
 ]);
 const sha = /^[a-f0-9]{40}$/;
 const physicalHints = new Set([repo, `https://github.com/${repo}`, `https://github.com/${repo}.git`, `git@github.com:${repo}.git`]);
