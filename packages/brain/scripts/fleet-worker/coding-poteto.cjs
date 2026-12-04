@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
@@ -15,6 +16,11 @@ const WORKSPACE = 'perfectuser21/zenithjoy-workspace';
 const RUNNER = 'packages/brain/scripts/codex-bridge/runner.sh';
 const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const SOURCES = [RUNNER, AUTH, '.skills-source.json', 'scripts/ensure-skills-source.sh', 'scripts/skills-source.py'];
+const WORKSPACE_CODING_LOCK = '.claude/skills/.skills-source.json';
+const SKILLS_CATALOG = 'distribution/catalog.json';
+const SKILLS_LOADER = 'distribution/skills_source.py';
+const REVISION = /^[a-f0-9]{40}$/;
+const DIGEST = /^[a-f0-9]{64}$/;
 
 function protectedJson(file, uid, privateFile = false) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -35,11 +41,89 @@ function directory(value) {
   return resolved;
 }
 
-function gitSource(repo, commit, file) {
-  return execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', repo, 'show', `${commit}:${file}`], {
-    timeout: 10000, maxBuffer: 1048576, env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
-    stdio: ['ignore', 'pipe', 'ignore'],
+function lockedGit(repo, args, { input, protectedCheckout = false } = {}) {
+  return execFileSync('/usr/bin/git', [
+    '--no-replace-objects', ...(protectedCheckout ? ['-c', `safe.directory=${repo}`] : []), '-C', repo, ...args,
+  ], {
+    timeout: 10000, maxBuffer: 1048576, input, stdio: ['pipe', 'pipe', 'ignore'],
+    env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' },
   });
+}
+
+const gitSource = (repo, commit, file) => lockedGit(repo, ['show', `${commit}:${file}`]);
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const safeSkillPath = value => typeof value === 'string' && !/[\\\u0000-\u001f]/.test(value)
+  && value.split('/').every(part => part && !['.', '..', '.git'].includes(part));
+
+function readWorkspaceCodingLock(repo) {
+  try {
+    const lock = JSON.parse(gitSource(repo, 'HEAD', WORKSPACE_CODING_LOCK));
+    if (lock?.version === 1 && lock.repository === 'perfectuser21/zenithjoy-skills' && lock.profile === 'coding'
+      && typeof lock.revision === 'string' && REVISION.test(lock.revision)
+      && typeof lock.loader_sha256 === 'string' && DIGEST.test(lock.loader_sha256)) return lock;
+  } catch {}
+  throw Error('poteto_workspace_skills_lock_invalid');
+}
+
+function stageWorkspaceCodingSkills(repo, skills, adapter, ownerUid) {
+  const lock = readWorkspaceCodingLock(repo);
+  const metadata = path.join(skills, '.git');
+  try {
+    const headFile = path.join(metadata, 'HEAD');
+    const workerUid = process.getuid();
+    const protectedOwner = info => [ownerUid, workerUid].includes(info.uid) && !(info.mode & 0o022);
+    for (const dir of [skills, metadata]) {
+      const info = fs.lstatSync(dir);
+      if (!info.isDirectory() || !protectedOwner(info)) throw Error('directory');
+    }
+    const info = fs.lstatSync(headFile);
+    if (!info.isFile() || !protectedOwner(info)) throw Error('head');
+    if (ownerUid === 0) requireProtectedParents(headFile, workerUid);
+    const read = (...args) => lockedGit(skills, args, { protectedCheckout: true });
+    const resolve = object => read('rev-parse', '--verify', object).toString().trim();
+    if (read('rev-parse', '--show-toplevel').toString().trim() !== skills
+      || resolve('HEAD^{commit}') !== lock.revision) throw Error('revision');
+
+    const blob = file => read('show', `${lock.revision}:${file}`);
+    const catalog = blob(SKILLS_CATALOG);
+    const loader = blob(SKILLS_LOADER);
+    const metadataValue = JSON.parse(catalog);
+    const entries = metadataValue?.profiles?.coding?.files;
+    if (metadataValue?.version !== 1 || digest(loader) !== lock.loader_sha256
+      || !Array.isArray(entries) || entries.length === 0) throw Error('catalog');
+    const files = new Map([[SKILLS_CATALOG, catalog], [SKILLS_LOADER, loader]]);
+    for (const entry of entries) {
+      if (!safeSkillPath(entry?.source) || !DIGEST.test(entry.sha256)) throw Error('entry');
+      const payload = blob(entry.source);
+      if (digest(payload) !== entry.sha256) throw Error('checksum');
+      files.set(entry.source, payload);
+    }
+
+    const target = path.join(adapter, 'workspace-coding-skills');
+    fs.mkdirSync(target, { mode: 0o700 });
+    lockedGit(target, ['init', '--quiet', '--template=']);
+    // The existing product loader verifies HEAD and HEAD:distribution/catalog.json.
+    // Carry only those Git objects, without remotes, alternates or unrelated blobs.
+    for (const [type, oid] of [
+      ['commit', lock.revision], ['tree', resolve(`${lock.revision}^{tree}`)],
+      ['tree', resolve(`${lock.revision}:distribution`)], ['blob', resolve(`${lock.revision}:${SKILLS_CATALOG}`)],
+    ]) {
+      const raw = read('cat-file', type, oid);
+      if (lockedGit(target, ['hash-object', '-w', '-t', type, '--stdin'], { input: raw }).toString().trim() !== oid) {
+        throw Error('object');
+      }
+    }
+    lockedGit(target, ['update-ref', '--no-deref', 'HEAD', lock.revision]);
+    for (const [file, payload] of files) {
+      const output = path.join(target, file);
+      fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(output, payload, { flag: 'wx', mode: 0o400 });
+    }
+    return target;
+  } catch {
+    throw Error('poteto_workspace_skills_source_unverified');
+  }
 }
 
 const toml = value => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -107,7 +191,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   const skills = directory(cfg.skills_repo);
   const home = directory(cfg.home);
   let worktrees = directory(cfg.worktree_root);
-  if (!/^[a-f0-9]{40}$/.test(cfg.release_commit ?? '')
+  if (!REVISION.test(cfg.release_commit ?? '')
     || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(cfg.model ?? '')
     || !/^http:\/\/(?:localhost|127\.0\.0\.1):[0-9]{1,5}$/.test(cfg.brain_url ?? '')
     || !path.isAbsolute(cfg.codex ?? '') || !fs.statSync(cfg.codex).isFile()) throw Error('poteto_configuration_invalid');
@@ -151,6 +235,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
   const adapter = isolatedProduct ? path.join(root, '.poteto-adapter') : path.join(worktrees, '.poteto-adapters', job.run_id);
   fs.mkdirSync(path.dirname(adapter), { mode: 0o700, recursive: true });
   fs.mkdirSync(adapter, { mode: 0o700 });
+  const workspaceSkills = workspace ? stageWorkspaceCodingSkills(repo, skills, adapter, profileUid) : null;
   for (const file of SOURCES) {
     const target = path.join(adapter, file);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -173,17 +258,16 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
     GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: '',
     GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '!gh auth git-credential',
   } : {};
-  if (githubEnvironment.GH_TOKEN) {
-    // Pass only the explicitly managed GitHub authorization to GitHub CLI and Git.
+  if (githubEnvironment.GH_TOKEN || workspaceSkills) {
+    // Keep the Workspace source path and existing GitHub authorization narrowly scoped.
     const shellPolicy = {
       ignore_default_excludes: true,
       include_only: [
         'PATH', 'HOME', 'LANG', 'LC_*', 'TERM', 'TMPDIR',
         'BRAIN_URL', 'BRAIN_API_URL', 'CODEX_HOME', 'CODEX_PROJECT_ROOT',
         'WORKTREE_BASE', 'CECELIA_HEADLESS',
-        ...(workspace ? ['POTETO_WORKSPACE_MANAGED'] : []),
-        'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
-        'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1',
+        ...(workspace ? ['POTETO_WORKSPACE_MANAGED', 'CODING_SKILLS_SOURCE_DIR'] : []),
+        ...Object.keys(githubEnvironment),
       ],
     };
     args.push('-c', `shell_environment_policy=${toml(shellPolicy)}`);
@@ -201,7 +285,7 @@ async function launchPoteto(requestFile, { profileFile = PROFILE, profileUid = 0
         WORKTREE_BASE: worktrees,
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
         ...(toonflow ? { POTETO_TOONFLOW_MANAGED_BASE: task.payload.base_sha } : {}),
-        ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1' } : {}),
+        ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1', CODING_SKILLS_SOURCE_DIR: workspaceSkills } : {}),
         ...(workspace && !task.result?.managed_ci_recovery ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {}),
         ...githubEnvironment,
       },

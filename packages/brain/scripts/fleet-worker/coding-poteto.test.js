@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -136,6 +137,12 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         git(skills,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid',
           'commit','--allow-empty','-qm','wrong central revision']);
       },
+      invalidateCodingLock() {
+        writeFileSync(join(repo, workspaceLock), JSON.stringify({ version: 1, repository: 'perfectuser21/zenithjoy-skills',
+          profile: 'coding', revision: skillsRevision.slice(0, 12), loader_sha256: sum(fixtureLoader) }));
+        git(repo,['add','--',workspaceLock]);
+        git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','invalid lock']);
+      },
       setRunId(value){currentRunId=value;}});
   } finally {
     brain.closeAllConnections();
@@ -210,13 +217,37 @@ describe('正式 Poteto Launcher',()=>{
     }
   });
 
-  it.each(['wrong revision', 'bare source', 'unprotected source'])('拒绝 Workspace %s 且不启动模型', async failure => {
-    await fixture(async ({ requestFile, options, setManaged, modelOutput, changeSkillsRevision, useBareSkills, skills }) => {
+  it('允许受保护配置指定的服务用户所有的独立 Git checkout', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, setManaged }) => {
+      setManaged(true);
+      const authorityUid = process.getuid() + 1;
+      const expected = fs.statSync(options.profileFile);
+      const fstat = fs.fstatSync;
+      const authority = vi.spyOn(fs, 'fstatSync').mockImplementation((...args) => {
+        const actual = fstat(...args);
+        // Distinct profile authority and service ownership, matching the installed Worker.
+        if (actual.ino === expected.ino && actual.dev === expected.dev) actual.uid = authorityUid;
+        return actual;
+      });
+      try {
+        expect(await launchPoteto(requestFile, { ...options, profileUid: authorityUid })).toBe(0);
+        expect(JSON.parse(readFileSync(modelOutput, 'utf8')).bootstrapStatus).toBe(0);
+      } finally {
+        authority.mockRestore();
+      }
+    }, { workspace: true });
+  });
+
+  it.each(['wrong revision', 'bare source', 'unprotected source', 'invalid lock'])('拒绝 Workspace %s 且不启动模型', async failure => {
+    await fixture(async ({ requestFile, options, setManaged, modelOutput, changeSkillsRevision, useBareSkills,
+      invalidateCodingLock, skills }) => {
       setManaged(true);
       if (failure === 'wrong revision') changeSkillsRevision();
       if (failure === 'bare source') useBareSkills();
       if (failure === 'unprotected source') chmodSync(skills, 0o777);
-      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_skills_source_unverified');
+      if (failure === 'invalid lock') invalidateCodingLock();
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow(failure === 'invalid lock'
+        ? 'poteto_workspace_skills_lock_invalid' : 'poteto_workspace_skills_source_unverified');
       expect(existsSync(modelOutput)).toBe(false);
     }, { workspace: true });
   });
