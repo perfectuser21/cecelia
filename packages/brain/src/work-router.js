@@ -1,3 +1,4 @@
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertAppServerAuthority} from './app-server/task-authority.js';
@@ -189,7 +190,11 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
   const codingCode = work_kind === 'coding_mutation' && artifact_kind === 'code';
   const repo = codingCode ? resolveRepo(request, repositoryFacts) : null;
   const headed = codingCode && isHeadedLedgerRequest(input);
-  if (codingCode && !headed && !AGENT_DEVELOPMENT_REPOS.has(repo)) {
+  const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
+  const toonflow = repo === TOONFLOW.registry && request.repo_hint === TOONFLOW.repo
+    && hasToonflowCodingScope(input.map_scope_hint);
+  if ((request.map_scope_hint.includes(TOONFLOW.scope) && (!codingCode || headed || !toonflow))
+    || (codingCode && !headed && !AGENT_DEVELOPMENT_REPOS.has(repo) && !toonflow)) {
     const error = new Error('agent_repo_unsupported');
     error.code = 'agent_repo_unsupported';error.repo = repo;throw error;
   }

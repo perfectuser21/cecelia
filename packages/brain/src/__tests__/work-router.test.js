@@ -65,6 +65,19 @@ describe('unified work router', () => {
     }])).toMatchObject({ repo: 'cecelia' });
   });
 
+  it('admits only the explicit ordinary Toonflow scope to agent development', () => {
+    const repo = 'perfectuser21/zenithjoy-toonflow';
+    const facts = [{ repo: 'zenithjoy-toonflow', scope_key: 'zenithjoy-toonflow', aliases: [repo] }];
+    const request = { source: 'api', source_id: 'toonflow-ordinary', title: '修复画布操作',
+      mutation_intent: 'write', declared_change_kind: 'bugfix', repo_hint: repo };
+    expect(routeWork({ ...request, map_scope_hint: ['toonflow_managed_coding'] }, facts)).toMatchObject({
+      repo: 'zenithjoy-toonflow', pipeline: 'agent_development', canonical_task_type: 'codex_dev',
+    });
+    for (const scope of [['batch_mashup'], ['toonflow_coding_bootstrap'], ['toonflow_managed_coding', 'batch_mashup']]) {
+      expect(() => routeWork({ ...request, map_scope_hint: scope }, facts)).toThrow('agent_repo_unsupported');
+    }
+  });
+
   it('keeps registered non-coding entry types inside their selected pipeline', () => {
     expect(selectPipeline({
       work_kind: 'operations',

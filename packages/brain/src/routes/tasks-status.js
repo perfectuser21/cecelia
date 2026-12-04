@@ -1,6 +1,8 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
-import { assertCanvasClaim, readCanvasRoute } from '../lib/canvas-batch-source.js';
+import { assertCanvasClaim, assertManagedToonflowRoute, readCanvasRoute } from '../lib/canvas-batch-source.js';
 import { assertToonflowBootstrapCandidate, hasToonflowBootstrapScope } from '../lib/toonflow-coding-bootstrap.js';
+import { verifyGitHubCandidate, assertToonflowOrdinaryPaths } from '../lib/managed-github-candidate.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
@@ -99,6 +101,26 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     )) {
       try {
         const route = await readCanvasRoute(pool, task.id);
+        if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
+          await assertManagedToonflowRoute(pool, task);
+          if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_REQUIRES_PR' });
+          const candidate = result.ship_candidate;
+          const repo = managedRepositories.TOONFLOW.repo;
+          const pr = candidate?.pr_number, head = candidate?.head_sha;
+          const url = `https://github.com/${repo}/pull/${pr}`;
+          if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !task.claimed_by
+            || !Number.isSafeInteger(pr) || pr <= 0 || !/^[a-f0-9]{40}$/.test(head ?? '') || head === task.payload.base_sha
+            || candidate?.actor !== task.claimed_by || candidate?.task_id !== task.id
+            || candidate?.repo !== repo || candidate?.pr_url !== url || candidate?.stage !== 'candidate'
+            || candidate?.pr_state !== 'OPEN' || candidate?.merged !== false) {
+            return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_MISMATCH' });
+          }
+          const verified = await verifyGitHubCandidate({ repo, pr, head, url }, task.payload.base_sha, task.payload.branch)
+            .catch(() => null);
+          if (verified !== true) return res.status(verified === null ? 503 : 409)
+            .json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_UNVERIFIED' });
+          await assertToonflowOrdinaryPaths(head, task.payload.base_sha);
+        }
         if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
           if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });
           await assertToonflowBootstrapCandidate(task, route, result.ship_candidate);

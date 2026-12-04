@@ -1,10 +1,11 @@
+import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
 import { authorize } from './store.js';
-import workspacePolicy from '../../scripts/fleet-worker/workspace-manager.cjs';
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
-const { FLEET_REPOSITORIES } = workspacePolicy;
+const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const MAX_RECEIPT_BYTES = 4096;
 const REJECTED = Object.freeze({
@@ -75,10 +76,17 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
-function requireWorkspaceCodingGrant(repo, grant) {
-  if (repo === WORKSPACE_REPO && (grant?.account_id !== 'team6' || grant.profile_id !== WORKSPACE_CODING_PROFILE
-    || grant.evidence_task_id != null || grant.repo_scope?.length !== 1 || grant.repo_scope[0] !== repo)) {
-    throw fail('workspace_coding_grant_denied');
+const repoGrants = new Map([
+  [WORKSPACE_REPO, { coding: WORKSPACE_CODING_PROFILE, qa: WORKSPACE_CODING_QA_PROFILE }],
+  [TOONFLOW.repo, { coding: TOONFLOW.codingProfile, qa: TOONFLOW.qaProfile }],
+]);
+const profileFor = (repo, lane) => repoGrants.get(repo)?.[lane] ?? MANAGED_CODING_PROFILE;
+
+function requireScopedGrant(repo, grant, lane) {
+  if ((!repoGrants.has(repo) || (repo === WORKSPACE_REPO && lane === 'qa'))) return;
+  if (grant?.account_id !== 'team6' || grant.profile_id !== profileFor(repo, lane)
+    || grant.evidence_task_id != null || grant.repo_scope?.length !== 1 || grant.repo_scope[0] !== repo) {
+    throw fail(repo === TOONFLOW.repo ? 'toonflow_coding_grant_denied' : 'workspace_coding_grant_denied');
   }
 }
 
@@ -88,9 +96,9 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
   repo = codingRepository(repo);
   return authorize(pool, {
     snapshotVersion: directory.current()?.version, machineId: machine_id, surface: 'harness',
-    provider: 'codex', account: account_id, profileId: repo === WORKSPACE_REPO ? WORKSPACE_CODING_PROFILE : MANAGED_CODING_PROFILE, repo,
+    provider: 'codex', account: account_id, profileId: profileFor(repo, 'coding'), repo,
   }, ({ node, grant }) => {
-    requireWorkspaceCodingGrant(repo, grant);
+    requireScopedGrant(repo, grant, 'coding');
     return inspectCodingLaunch({ endpoint: node.endpoints.worker, token,
       identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch } });
   });
@@ -99,11 +107,13 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
-  const workspaceQa = repo === WORKSPACE_REPO;
-  const profileId = workspaceQa ? WORKSPACE_CODING_QA_PROFILE : MANAGED_CODING_PROFILE;
+  const profileId = profileFor(repo, 'qa');
+  if (repo === TOONFLOW.repo && (!matchesToonflowCodingPayload(task.payload) || task.payload.base_sha !== candidate.base)) {
+    throw fail('toonflow_coding_identity_mismatch');
+  }
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && (!workspaceQa || entry.account === 'team6')
+    && (!repoGrants.has(repo) || entry.account === 'team6')
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
   const { pr, base, head, retry } = candidate;
@@ -113,15 +123,18 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
-  }, ({ node }) => callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-    identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } }));
+  }, ({ node, grant }) => {
+    requireScopedGrant(repo, grant, 'qa');
+    return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } });
+  });
 }
 
 function codingRepository(value) {
   const slug = String(value ?? 'perfectuser21/cecelia')
     .replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
   const repo = slug.includes('/') ? slug : `perfectuser21/${slug}`;
-  if (!Object.hasOwn(FLEET_REPOSITORIES, repo)) throw fail('coding_repository_unavailable');
+  if (!codingBaseBranch(repo)) throw fail('coding_repository_unavailable');
   return repo;
 }
 
@@ -135,19 +148,22 @@ export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeSt
   }
   if (typeof token !== 'string' || token.length < 32) throw fail('coding_worker_unavailable');
   const repo = codingRepository(payload.base_repo ?? payload.repo);
-  const profileId = repo === WORKSPACE_REPO ? WORKSPACE_CODING_PROFILE : MANAGED_CODING_PROFILE;
+  const profileId = profileFor(repo, 'coding');
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && (repo !== WORKSPACE_REPO || entry.account === 'team6')
+    && (!repoGrants.has(repo) || entry.account === 'team6')
     && (accountId === undefined || entry.account === accountId)
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
   if (repo === WORKSPACE_REPO && payload.branch !== branch) throw fail('workspace_coding_branch_mismatch');
+  if (repo === TOONFLOW.repo && (task.task_type !== 'codex_dev'
+    || !matchesToonflowCodingPayload(payload) || payload.branch !== branch)) throw fail('toonflow_coding_identity_mismatch');
 
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
   }, async ({ node, grant }) => {
-    requireWorkspaceCodingGrant(repo, grant);
+    requireScopedGrant(repo, grant, 'coding');
+    if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(pool, task);
     await beforeStart();
     const options = {
       endpoint: node.endpoints.worker,

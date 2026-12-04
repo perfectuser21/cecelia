@@ -95,6 +95,31 @@ describe('合并前原单校验入口', () => {
     }));
   });
 
+  it('checks an ordinary Toonflow candidate against the original exact master and branch', async () => {
+    const toonflow = 'perfectuser21/zenithjoy-toonflow';
+    const candidateUrl = `https://github.com/${toonflow}/pull/${number}`;
+    const branch = 'cp-toonflow-ordinary';
+    const row = accepted();
+    row.task_type = 'codex_dev';
+    row.payload = { repo: 'zenithjoy-toonflow', base_repo: toonflow, branch, base_sha: base,
+      base_ref: 'refs/heads/master', map_scope: ['toonflow_managed_coding'] };
+    Object.assign(row.result.ship_candidate, { repo: toonflow, pr_url: candidateUrl });
+    row.result.coding_pathway_verification.pr_url = candidateUrl;
+    pool.query.mockResolvedValue({ rows: [row] });
+    const pull = { ...verifiedPull(), html_url: candidateUrl,
+      head: { sha: head, ref: branch, repo: { full_name: toonflow } },
+      base: { ...verifiedPull().base, ref: 'master', repo: { full_name: toonflow, default_branch: 'master' } },
+    };
+    fetchGithub.mockImplementation(async url => Response.json(url.endsWith('/git/ref/heads/master')
+      ? { ref: 'refs/heads/master', object: { type: 'commit', sha: base } } : pull));
+    await getCandidate({ repo: toonflow, pr: number, head, base }).expect(200);
+    expect(fetchGithub).toHaveBeenCalledWith(`https://api.github.com/repos/${toonflow}/git/ref/heads/master`, expect.anything());
+    pull.head.ref = 'cp-other-task';
+    await getCandidate({ repo: toonflow, pr: number, head, base }).expect(409);
+    await getCandidate({ repo: toonflow, pr: number, head, base: 'f'.repeat(40) }).expect(409);
+    await getCandidate({ repo: toonflow, pr: number, head }).expect(400);
+  });
+
   it.each([
     ['原单不存在', [], 'CODING_MERGE_CANDIDATE_MISSING'],
     ['匹配多原单', [accepted(), accepted()], 'CODING_MERGE_TASK_AMBIGUOUS'],
@@ -304,9 +329,24 @@ describe('独立合并验收入口', () => {
   const check = async (change = receipt => receipt, options = {}) => {
     const row = options.row ?? accepted();
     row.payload = { base_sha: base, ...(options.headed ? {} : { mode: 'headless', current_run_id: developmentRun }) };
+    const target = options.toonflow ? 'perfectuser21/zenithjoy-toonflow' : repo;
+    const candidateUrl = `https://github.com/${target}/pull/${number}`;
+    const identity = { ...match, repo: target };
+    if (options.toonflow) {
+      row.task_type = 'codex_dev';
+      Object.assign(row.payload, { repo: 'zenithjoy-toonflow', base_repo: target, base_ref: 'refs/heads/master',
+        branch: 'cp-toonflow-ordinary', map_scope: ['toonflow_managed_coding'] });
+      Object.assign(row.result.ship_candidate, { repo: target, pr_url: candidateUrl });
+      row.result.coding_pathway_verification.pr_url = candidateUrl;
+      vi.stubGlobal('fetch', async url => Response.json(url.endsWith('/git/ref/heads/master')
+        ? { ref: 'refs/heads/master', object: { type: 'commit', sha: base } }
+        : { ...verifiedPull(), html_url: candidateUrl,
+          head: { sha: head, ref: row.payload.branch, repo: { full_name: target } },
+          base: { ref: 'master', sha: base, repo: { full_name: target, default_branch: 'master' } } }));
+    }
     const selection = row.result.coding_pathway_selection;
     const receipt = change({
-      schema_version: 'poteto-independent-e2e/v1', task_id: id, repo, pr: number, base, head,
+      schema_version: 'poteto-independent-e2e/v1', task_id: id, repo: target, pr: number, base, head,
       development_run_id: options.headed ? null : developmentRun, development_actor: selection.actor,
       qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
       source_revision: selection.source_revision, verdict: 'PASS',
@@ -332,11 +372,11 @@ describe('独立合并验收入口', () => {
     if (options.write) {
       const { independent_e2e, ...existing } = row.result;
       row.result = existing;
-      return request(app).post('/candidate/independent').query({ ...match, base })
+      return request(app).post('/candidate/independent').query({ ...identity, base })
         .set('Authorization', `Bearer ${token}`).send({ independent_e2e });
     }
     return request(app).get('/candidate/independent')
-      .query({ ...match, base: options.base ?? base, ...(options.taskId ? { task_id: options.taskId } : {}) })
+      .query({ ...identity, base: options.base ?? base, ...(options.taskId ? { task_id: options.taskId } : {}) })
       .set('Authorization', `Bearer ${token}`);
   };
 
@@ -347,6 +387,25 @@ describe('独立合并验收入口', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it('Toonflow 只在原运行签名、真实 master 和 HEAD 都通过后写可结单回执', async () => {
+    const query = vi.fn(async (task, sql, params) => {
+      if (!sql.includes('UPDATE tasks')) return { rows: [task] };
+      const [taskId, payload,, signed,, seal] = params;
+      expect(seal.toonflow_coding_qa_verified).toEqual({
+        task_id: taskId, repo: payload.base_repo, pr_url: task.result.ship_candidate.pr_url, base, head,
+        run_id: payload.current_run_id, signature: signed.signature,
+      });
+      return { rows: [{ independent_e2e: signed }] };
+    });
+    expect((await check(receipt => receipt, { toonflow: true, write: true, query })).status).toBe(200);
+    expect(query).toHaveBeenCalledTimes(2);
+    query.mockClear();
+    expect((await check(receipt => ({ ...receipt, development_run_id: qaRun }), {
+      toonflow: true, write: true, query,
+    })).status).toBe(409);
+    expect(query).toHaveBeenCalledTimes(1);
   });
 
   it.each([

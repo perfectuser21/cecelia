@@ -1,3 +1,4 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import {assertRouteSnapshotLaunchAuthority} from '../orchestrator/route-snapshot-authority.js';
 import {isRetiredDevelopmentTask} from './task-type-registry.js';
 
@@ -14,6 +15,11 @@ export function assertDispatchRoutingReceipt(task, receipt, {hasV2Run=false}={})
     || receipt.orchestrator!==(headed?'headed-session':'codex-bridge')
     || receipt.change_kind!==task.payload?.change_kind || receipt.repo!==task.payload?.repo
     || receipt.impact_contract_required!==headed)throw Error('route_violation');
+  const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
+  if (receipt.repo === TOONFLOW.registry && !headed
+    && (!matchesToonflowCodingPayload(task.payload) || receipt.evidence?.base_sha !== task.payload.base_sha
+      || receipt.evidence?.base_ref !== task.payload.base_ref || receipt.evidence?.branch !== task.payload.branch
+      || !managedRepositories.hasToonflowCodingScope(receipt.map_scope))) throw Error('route_violation');
   try{assertRouteSnapshotLaunchAuthority({taskStatus:task.status,validationVersion:receipt.map_scope_validation_version,hasV2Run});}
   catch{throw Error('route_violation');}
   return true;

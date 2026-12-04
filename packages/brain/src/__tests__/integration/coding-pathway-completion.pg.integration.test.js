@@ -152,3 +152,33 @@ it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missi
     expect((await db.query(sql,params)).rowCount).toBe(mode==='valid'?1:0);
     expect(codingPathwayCompletionError(task,'completed')===null).toBe(mode==='valid');
   });
+
+
+it('Toonflow 终态消费仅与原运行和签名完全匹配的独立验签记录', async () => {
+  const id = randomUUID(), run = randomUUID();
+  const repo = 'perfectuser21/zenithjoy-toonflow', base = 'd'.repeat(40);
+  const payload = { repo: 'zenithjoy-toonflow', base_repo: repo, base_ref: 'refs/heads/master',
+    base_sha: base, branch: 'cp-toonflow-verification', map_scope: ['toonflow_managed_coding'], current_run_id: run };
+  const result = codingStageReceipt(id);
+  const { stage, pending_criteria, ...proof } = result.coding_pathway_stage_verification;
+  const url = `https://github.com/${repo}/pull/41`;
+  const head = result.ship_candidate.head_sha;
+  Object.assign(result.ship_candidate, { repo, pr_url: url });
+  result.coding_pathway_stage_verification.pr_url = url;
+  result.coding_pathway_verification = { ...proof, pr_url: url, verdict: 'pass',
+    evidence: result.coding_pathway_selection.acceptance.map(criterion => ({ ...proof.evidence[0], criterion })) };
+  result.independent_e2e = { body: 'fixture', signature: 'signed-by-worker' };
+  const seal = { task_id: id, pr_url: url, repo, base, head, run_id: run, signature: result.independent_e2e.signature };
+  await db.query("INSERT INTO tasks (id, task_type, status, payload, result) VALUES ($1,'codex_dev','in_progress',$2,$3)", [id, payload, result]);
+  const { sql, params } = buildTerminalUpdate(id, 'completed', {
+    onlyIfStatus: 'in_progress', codingMergeProof: { prUrl: url, headSha: head },
+  });
+  expect((await db.query(sql, params)).rowCount).toBe(0);
+  for (const patch of [{ head: 'c'.repeat(40) }, { run_id: randomUUID() }, { signature: 'changed' }, {}]) {
+    result.toonflow_coding_qa_verified = { ...seal, ...patch };
+    await db.query('UPDATE tasks SET result=$2 WHERE id=$1', [id, result]);
+    const allowed = Object.keys(patch).length === 0;
+    expect(codingPathwayCompletionError({ id, task_type: 'codex_dev', payload, result }, 'completed') === null).toBe(allowed);
+    expect((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
+  }
+});

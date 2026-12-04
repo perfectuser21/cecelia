@@ -1,3 +1,4 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
@@ -25,7 +26,12 @@ const verificationKey = 'coding_pathway_verification';
 const stageKey = 'coding_pathway_stage_verification';
 export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 
+export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
+
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, TOONFLOW_QA_SEAL)) {
+    return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
+  }
   if (result != null && Object.hasOwn(result, MANAGED_CI_RECOVERY_RESULT_KEY)) {
     return { code: 'MANAGED_CI_RECOVERY_RESULT_RESERVED', error: '续跑记录由受管 CI 恢复入口写入' };
   }
@@ -87,6 +93,18 @@ export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = n
     AND ${CODING_PATHWAY_PR_HEAD_SQL} = ${headParameter}, FALSE))`;
 }
 
+const toonflowScope = `'["${managedRepositories.TOONFLOW.scope}"]'::jsonb`;
+const seal = `tasks.result->'${TOONFLOW_QA_SEAL}'`;
+const toonflowCompletionSql = `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR COALESCE((
+  ${seal}->>'task_id' = tasks.id::text
+  AND ${seal}->>'repo' = tasks.payload->>'base_repo'
+  AND ${seal}->>'pr_url' = candidate->>'pr_url'
+  AND ${seal}->>'base' = tasks.payload->>'base_sha'
+  AND ${seal}->>'head' = candidate->>'head_sha'
+  AND ${seal}->>'run_id' = tasks.payload->>'current_run_id'
+  AND ${seal}->>'signature' = tasks.result#>>'{independent_e2e,signature}'
+), FALSE))`;
+
 export const CODING_PATHWAY_COMPLETION_SQL = `(
   (task_type <> ALL (ARRAY[${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')}]::text[])
     AND payload->>'work_kind' IS DISTINCT FROM 'coding_mutation')
@@ -95,7 +113,7 @@ export const CODING_PATHWAY_COMPLETION_SQL = `(
                           tasks.result->'${verificationKey}' AS verification,
                           tasks.result->'${stageKey}' AS stage_verification,
                           tasks.result->'ship_candidate' AS candidate) AS selection
-    WHERE ${selectionSql} AND ${verificationSql}
+    WHERE ${selectionSql} AND ${verificationSql} AND ${toonflowCompletionSql}
   )
 )`;
 
@@ -201,6 +219,17 @@ export function codingPathwayCompletionError(task, status) {
   if (!validFullVerification(task)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }
+  if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
+    const seal = task.result?.[TOONFLOW_QA_SEAL];
+    const candidate = task.result?.ship_candidate;
+    if (status !== 'completed' || !managedRepositories.matchesToonflowCodingPayload(task.payload)
+      || !seal?.signature || seal.signature !== task.result?.independent_e2e?.signature
+      || seal.task_id !== task.id || seal.repo !== task.payload.base_repo || seal.pr_url !== candidate?.pr_url
+      || seal.base !== task.payload.base_sha || seal.head !== candidate?.head_sha
+      || !seal.run_id || seal.run_id !== task.payload.current_run_id) {
+      return { code: 'TOONFLOW_CODING_QA_REQUIRED', error: 'Toonflow 结单须有同一任务、运行、master 和候选的独立签名回执' };
+    }
+  }
   if (status === 'completed_no_pr' && (proof.pr_url != null || proof.head_sha != null)) {
     return { code: 'CODING_PATHWAY_COMPLETION_STATUS_REQUIRED', error: '验收凭证已绑定 PR，须确认该 PR 合并后按 completed 结单' };
   }
@@ -210,6 +239,10 @@ export function codingPathwayCompletionError(task, status) {
 export function codingPathwayMutationError(task, patch, status) {
   if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
+
+  if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope) && Object.hasOwn(patch, 'independent_e2e')) {
+    return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立签名由合并准入服务写入' };
+  }
 
   const old = task.result ?? {};
   const selection = old[selectionKey];

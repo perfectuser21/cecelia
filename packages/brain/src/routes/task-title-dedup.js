@@ -1,3 +1,4 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { transaction } from '../execution-directory/store.js';
 import { assertCanvasRouteEvidence, canvasStorageScopeFor, readCanvasRoute, readCanvasRoutingSlice } from '../lib/canvas-batch-source.js';
 import { CANVAS_SOURCE, canvasSourceFailure, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
@@ -41,6 +42,21 @@ export async function readTaskTitleWinner(pool, identity, request) {
 async function validateCanvasMatch(pool, task, request, touch) {
   if (!task || !ACTIVE_DEDUP_STATUSES.includes(task.status)
     || ![request.repo, task.payload?.repo].some(isCanvasRepository)) return task;
+  if (managedRepositories.hasToonflowCodingScope(request.scope)) {
+    if (!isCanvasRepository(request.repo) || request.headed) throw canvasSourceFailure('canvas_source_route_mismatch');
+    return transaction(pool, async db => {
+      const { rows: [current] } = await db.query('SELECT * FROM tasks WHERE id=$1 FOR NO KEY UPDATE', [task.id]);
+      if (!current || !ACTIVE_DEDUP_STATUSES.includes(current.status)
+        || !managedRepositories.matchesToonflowCodingRoute(await readCanvasRoute(db, current.id))
+        || (request.base != null && request.base !== current.payload.base_sha)
+        || (request.branch != null && request.branch !== current.payload.branch)) {
+        throw canvasSourceFailure('canvas_source_route_mismatch');
+      }
+      if (!touch) return current;
+      const { rows: [updated] } = await db.query(`UPDATE tasks t SET ${recurrence} WHERE id=$1 RETURNING *`, [current.id]);
+      return updated;
+    });
+  }
   const storageScope = canvasStorageScopeFor(request.scope, request.base);
   if (!isCanvasRepository(request.repo) || !request.headed || (!storageScope
     && (!Array.isArray(request.scope) || request.scope.length !== 1 || request.scope[0] !== CANVAS_SOURCE.node_key))) {
