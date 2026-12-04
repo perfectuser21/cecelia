@@ -8,6 +8,7 @@ import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { verifyToonflowBootstrap } from '../fixtures/toonflow-bootstrap-review-cases.js';
 import { canvasStorageReviewCases } from '../fixtures/canvas-storage-review-cases.js';
 import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
@@ -283,83 +284,10 @@ it('项目入口只允许现役批量混剪有头开发，并通过同一真实�
   ]) expect((await post(taskPath(), { ...request, payload }, 500)).details).toBe(code);
 });
 
-it('Toonflow 中央技能配置只登记受信 master 基线的独立有头任务', async () => {
-  const scope = 'toonflow_coding_bootstrap';
-  const master = '23fae90c75b2b696bde7915eee326518d0648583';
-  const payload = { headed_manual: true, branch: 'cp-toonflow-coding-bootstrap', base_sha: master };
-  const body = overrides => projectTaskBody({ title: 'Toonflow 中央开发技能配置 ' + randomUUID(),
-    map_scope_hint: [scope], payload, ...overrides });
-
-  const task = await post(taskPath(), body(), 201);
-  const { rows: [receipt] } = await holder.pool.query('SELECT * FROM work_routing_receipts WHERE task_id=$1', [task.id]);
-  expect(receipt).toMatchObject({
-    repo: registry, pipeline: 'headed_development', map_scope: [scope],
-    evidence: { base_sha: master, base_ref: 'refs/heads/master' },
+it('Toonflow 中央技能配置从真实 master 取得基线并保留回执', async () => {
+  await verifyToonflowBootstrap({
+    http, post, taskPath, projectTaskBody, projectId, pool: holder.pool, token, physicalRepo, registry, node, base,
   });
-  expect(receipt.evidence.canvas_source_slice).toBeUndefined();
-  const claim = await post(`/tasks/${task.id}/claim`, { claimer: 'isolated-toonflow-bootstrap' }, 200);
-  expect(claim.executor_kind).toBe('headed-session');
-
-  const update = result => http.patch(`/api/brain/engine-status/tasks/${task.id}`).set('X-Internal-Token', token).send(result);
-  expect((await update({ status: 'in_progress' })).status).toBe(200);
-  const noPr = await update({ status: 'completed_no_pr' });
-  expect(noPr.status).toBe(409);
-  expect(noPr.body.code).toBe('TOONFLOW_BOOTSTRAP_REQUIRES_PR');
-  const head = 'c'.repeat(40);
-  const pr = 113;
-  const candidate = { actor: 'isolated-toonflow-bootstrap', task_id: task.id, repo: physicalRepo,
-    pr_number: pr, pr_url: `https://github.com/${physicalRepo}/pull/${pr}`, head_sha: head,
-    pr_state: 'OPEN', merged: false, stage: 'candidate' };
-  const pull = { number: pr, state: 'open', draft: false, merged: false,
-    base: { ref: 'master', sha: master, repo: { full_name: physicalRepo } },
-    head: { ref: payload.branch, sha: head, repo: { full_name: physicalRepo } } };
-  const diff = { status: 'ahead', base_commit: { sha: master }, merge_base_commit: { sha: master },
-    commits: [{ sha: head }], total_commits: 1, ahead_by: 1, behind_by: 0,
-    files: [{ filename: 'apps/server/src/router.ts', status: 'modified' }] };
-  const originalToken = process.env.GITHUB_TOKEN;
-  process.env.GITHUB_TOKEN = 'isolated-toonflow-fixture';
-  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-    expect(options.redirect).toBe('error');
-    if (String(url) === `https://api.github.com/repos/${physicalRepo}/pulls/${pr}`) {
-      expect(url).toBeInstanceOf(URL);
-      expect(url.origin).toBe('https://api.github.com');
-      expect(url.pathname).toBe(`/repos/${physicalRepo}/pulls/${pr}`);
-      expect(url.search).toBe('');
-      return Response.json(pull);
-    }
-    if (url === `https://api.github.com/repos/${physicalRepo}/compare/${master}...${head}?per_page=100`) return Response.json(diff);
-    throw new Error('unexpected isolated GitHub request');
-  });
-  try {
-    const rejected = await update({ result: { ship_candidate: candidate } });
-    expect(rejected.status, JSON.stringify(rejected.body)).toBe(409);
-    expect(rejected.body.code).toBe('canvas_diff_unverified');
-    diff.files = [{ filename: 'scripts/ensureCodingSkillsSource.sh', status: 'added' }];
-    pull.base.ref = 'main';
-    const wrongBase = await update({ result: { ship_candidate: candidate } });
-    expect(wrongBase.status).toBe(409);
-    pull.base.ref = 'master';
-    const accepted = await update({ result: { ship_candidate: candidate } });
-    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
-    const { rows: [saved] } = await holder.pool.query('SELECT result FROM tasks WHERE id=$1', [task.id]);
-    expect(saved.result.ship_candidate).toEqual(candidate);
-  } finally {
-    fetch.mockRestore();
-    if (originalToken === undefined) delete process.env.GITHUB_TOKEN;
-    else process.env.GITHUB_TOKEN = originalToken;
-  }
-
-  for (const overrides of [
-    { map_scope_hint: [scope, node] },
-    { map_scope_hint: [scope, scope] },
-    { payload: { ...payload, headed_manual: false } },
-    { payload: { ...payload, base_sha: base } },
-    { payload: { ...payload, base_ref: 'refs/heads/main' } },
-    { repo_hint: 'other/zenithjoy-toonflow' },
-  ]) {
-    const response = await http.post('/api/brain' + taskPath()).set('X-Internal-Token', token).send(body(overrides));
-    expect(response.status, JSON.stringify(response.body)).toBeGreaterThanOrEqual(400);
-  }
 });
 
 it('真实按基线的 map/radius 读固定路径、源码、图边和 Bun 绑定；错误输入保持拒绝', async () => {
