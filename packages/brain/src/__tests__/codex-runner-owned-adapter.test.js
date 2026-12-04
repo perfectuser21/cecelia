@@ -157,7 +157,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('Workspace 试点原运行确认已登记的开放候选后退出，交给可信 CI 续跑', async () => {
+  it.each(['code-failure', 'passed', 'infrastructure-failure'])('Workspace 原运行只把实际源码失败交给可信 CI（%s）', async scenario => {
     const root = realpathSync(mkdtempSync('/tmp/codex-workspace-handoff-'));
     const id = 'original-workspace-pilot';
     const runId = '0f63c036-0ba4-4f5b-8598-b74621adb73c';
@@ -173,7 +173,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
           actor: 'fixture-owner', pr_state: 'OPEN', merged: false },
         coding_pathway_stage_verification: { task_id: id, pr_url: url, head_sha: head, evidence: [{ criterion: 'fixture' }] },
       };
-      res.end(JSON.stringify({ id, status: 'in_progress', claimed_by: 'fixture-owner',
+      res.end(JSON.stringify({ id, status: methods.length > 2 ? 'blocked' : 'in_progress', claimed_by: 'fixture-owner',
         payload: { branch, current_run_id: runId }, result }));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -184,18 +184,32 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const provider = join(bin, 'codex-fixture');
       writeFileSync(provider, '#!/bin/sh\nprintf "launch\\n" >> "$CALLS"\n', { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ number: 17, url,
-        state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}'\n`, { mode: 0o755 });
+      const githubRun = { databaseId: 876, headSha: head, status: 'completed', headBranch: branch,
+        event: 'pull_request', conclusion: scenario === 'passed' ? 'success' : 'failure' };
+      const githubJobs = { ...githubRun, jobs: [{ name: 'Dashboard Lint, Typecheck and Build',
+        status: 'completed', conclusion: 'failure', steps: [{ name: scenario === 'infrastructure-failure'
+          ? 'Install dependencies' : 'Typecheck Dashboard', status: 'completed', conclusion: 'failure' }] }] };
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s/%s\\n' "$1" "$2" >> "$GITHUB_CALLS"\ncase "$1/$2" in
+pr/view) printf '%s\\n' '${JSON.stringify({ number: 17, url,
+        state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}' ;;
+run/list) printf '%s\\n' '${JSON.stringify([githubRun])}' ;;
+run/view) printf '%s\\n' '${JSON.stringify(githubJobs)}' ;;
+*) exit 1 ;;
+esac\n`, { mode: 0o755 });
       const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_MANAGED_ARGS_FILE: managed,
-        CODEX_HOME: join(root, 'account'), CALLS: calls, POTETO_WORKSPACE_HANDOFF_RUN: runId,
+        CODEX_HOME: join(root, 'account'), CALLS: calls, GITHUB_CALLS: join(root, 'github-calls'),
+        POTETO_WORKSPACE_HANDOFF_RUN: runId,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(readFileSync(calls, 'utf8')).toBe('launch\n');
-      expect(methods).toEqual(['GET', 'GET']);
-      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(true);
+      const handedOff = scenario === 'code-failure';
+      const githubCalls = existsSync(env.GITHUB_CALLS) ? readFileSync(env.GITHUB_CALLS, 'utf8') : '';
+      const trace = `Brain: ${methods.join(', ')}\nGitHub:\n${githubCalls}\n${result.stdout}\n${result.stderr}`;
+      expect(readFileSync(calls, 'utf8'), trace).toBe(handedOff ? 'launch\n' : 'launch\nlaunch\n');
+      expect(methods).toEqual(handedOff ? ['GET', 'GET'] : ['GET', 'GET', 'GET']);
+      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(handedOff);
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

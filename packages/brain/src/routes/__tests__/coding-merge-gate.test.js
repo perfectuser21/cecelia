@@ -17,30 +17,47 @@ const artifact = { path: '/fixture/output.json', sha256: 'b'.repeat(64) };
 const base = 'd'.repeat(40);
 const developmentRun = '7ef5a4a6-55b4-4fa2-bc8d-eec909e5bd50';
 const qaRun = '339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24';
+const githubToken = 'coding-merge-gate-fixture-github-token';
+const verifiedPull = () => ({
+  number, html_url: url, state: 'open', draft: false, merged: false,
+  head: { sha: head, repo: { full_name: repo } },
+  base: { ref: 'main', sha: base, repo: { full_name: repo, default_branch: 'main' } },
+});
+const verifiedMain = () => ({ ref: 'refs/heads/main', object: { type: 'commit', sha: base } });
+const githubIdentityResponse = async url => Response.json(url.endsWith('/git/ref/heads/main') ? verifiedMain() : verifiedPull());
 
-function accepted() {
-  const result = codingReceipt(id);
+function accepted(taskId = id) {
+  const result = codingReceipt(taskId);
   result.coding_pathway_selection.source_revision = poteto;
   const { actor, acceptance } = result.coding_pathway_selection;
-  result.ship_candidate = { schema_version:1, task_id:id, stage:'candidate', actor, repo, pr_number:number,
+  result.ship_candidate = { schema_version:1, task_id:taskId, stage:'candidate', actor, repo, pr_number:number,
     head_sha:head, pr_url:url, pr_state:'OPEN', merged:false, evidence:[artifact] };
   Object.assign(result.coding_pathway_verification, {
     actor, pr_url:url, head_sha:head, source_revision:poteto, evidence:[{criterion:acceptance[0],ref:artifact.path,sha256:artifact.sha256}],
   });
-  return { id, status:'in_progress', task_type:'dev', payload:{}, result };
+  return { id: taskId, status:'in_progress', task_type:'dev', payload:{}, result };
 }
 
 describe('合并前原单校验入口', () => {
   const pool = { query: vi.fn() };
+  const fetchGithub = vi.fn();
+  const getCandidate = query => request(app).get(path).query(query).set('Authorization', `Bearer ${token}`);
   let app;
   beforeEach(() => {
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
+    vi.stubEnv('GITHUB_TOKEN', githubToken);
+    vi.stubGlobal('fetch', fetchGithub);
+    fetchGithub.mockReset();
+    fetchGithub.mockImplementation(githubIdentityResponse);
     pool.query.mockReset();
     pool.query.mockResolvedValue({ rows:[accepted()] });
     app = express();
     app.use(createCodingMergeGateRouter({ pool }));
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
 
   it('认证通过才查原单，返回不含验收文件正文的精确通过回执', async () => {
     await request(app).get(path).query(match).expect(401);
@@ -52,6 +69,91 @@ describe('合并前原单校验入口', () => {
       playbook:'bug-fix', source_revision:poteto,
     });
     expect(response.headers['cache-control']).toBe('no-store');
+    expect(fetchGithub).not.toHaveBeenCalled();
+  });
+
+  it('要求认证后才核验 PR 和原单', async () => {
+    await request(app).get(path).query({ ...match, base }).expect(401);
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(fetchGithub).not.toHaveBeenCalled();
+  });
+
+  it.each([[''], ['main'], ['f'.repeat(39)], [[base, base]]])('拒绝无效的 base（%j）', async invalidBase => {
+    await getCandidate({ ...match, base: invalidBase }).expect(400);
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(fetchGithub).not.toHaveBeenCalled();
+  });
+
+  it('从固定 GitHub API 核验并回显精确的 base', async () => {
+    const response = await getCandidate({ ...match, base }).expect(200);
+    expect(response.body).toEqual({
+      verdict: 'pass', task_id: id, repo, pr: number, head, base, playbook: 'bug-fix', source_revision: poteto,
+    });
+    expect(fetchGithub).toHaveBeenCalledTimes(2);
+    expect(fetchGithub).toHaveBeenCalledWith(`https://api.github.com/repos/${repo}/pulls/${number}`, expect.objectContaining({
+      redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${githubToken}` }),
+    }));
+  });
+
+  it.each([
+    ['原单不存在', [], 'CODING_MERGE_CANDIDATE_MISSING'],
+    ['匹配多原单', [accepted(), accepted()], 'CODING_MERGE_TASK_AMBIGUOUS'],
+    ['原单无凭证', [{ ...accepted(), result: {} }], 'CODING_MERGE_CANDIDATE_UNVERIFIED'],
+  ])('查询 GitHub 前拒绝%s', async (_reason, rows, code) => {
+    pool.query.mockResolvedValue({ rows });
+    await getCandidate({ ...match, base }).expect(409, { verdict: 'blocked', code });
+    expect(fetchGithub).not.toHaveBeenCalled();
+  });
+
+  it('区分同一 PR 的已登记旧 HEAD 与缺失候选', async () => {
+    const row = accepted();
+    row.result.ship_candidate.head_sha = 'c'.repeat(40);
+    pool.query.mockResolvedValue({ rows: [row] });
+    await getCandidate({ ...match, base }).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_HEAD_MISMATCH' });
+    expect(fetchGithub).not.toHaveBeenCalled();
+    await getCandidate(match).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
+  });
+
+  it('候选 URL 损坏时仍通过登记仓库和 PR 编号识别旧 HEAD', async () => {
+    const row = accepted();
+    delete row.result.ship_candidate.pr_url;
+    row.result.ship_candidate.head_sha = 'c'.repeat(40);
+    pool.query.mockImplementation(async (sql, parameters) => ({
+      rows: sql.includes("result #>> '{ship_candidate,pr_number}' = $4")
+        && parameters[1] === repo && parameters[3] === String(number) ? [row] : [],
+    }));
+    await getCandidate({ ...match, base }).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_HEAD_MISMATCH' });
+    expect(fetchGithub).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['错误编号', pull => { pull.number += 1; }],
+    ['错误 URL', pull => { pull.html_url += '0'; }],
+    ['已关闭', pull => { pull.state = 'closed'; }],
+    ['草稿', pull => { pull.draft = true; }],
+    ['已合并', pull => { pull.merged = true; }],
+    ['非主分支', pull => { pull.base.ref = 'other'; }],
+    ['默认分支改变', pull => { pull.base.repo.default_branch = 'other'; }],
+    ['不同源仓库', pull => { pull.head.repo.full_name = 'external/fork'; }],
+    ['不同目标仓库', pull => { pull.base.repo.full_name = 'external/fork'; }],
+    ['过期 HEAD', pull => { pull.head.sha = 'c'.repeat(40); }],
+    ['过期 base', pull => { pull.base.sha = 'c'.repeat(40); }],
+    ['缺失目标仓库', pull => { pull.base.repo = null; }],
+  ])('拒绝 GitHub PR 不符（%s）', async (_reason, mutate) => {
+    const pull = verifiedPull();
+    mutate(pull);
+    fetchGithub.mockResolvedValueOnce(Response.json(pull));
+    await getCandidate({ ...match, base }).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
+  });
+
+  it.each([404, 503])('GitHub HTTP %s 映射为未能核验', async status => {
+    fetchGithub.mockResolvedValueOnce(new Response(null, { status }));
+    await getCandidate({ ...match, base }).expect(503, { verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
+  });
+
+  it('GitHub 连接失败时返回 503', async () => {
+    fetchGithub.mockRejectedValueOnce(new TypeError('network unavailable'));
+    await getCandidate({ ...match, base }).expect(503, { verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
   });
 
   it('真实冻结executor.actor原schema经认证HTTP子集核验保留原两项待验', async () => {
@@ -233,11 +335,68 @@ describe('独立合并验收入口', () => {
       return request(app).post('/candidate/independent').query({ ...match, base })
         .set('Authorization', `Bearer ${token}`).send({ independent_e2e });
     }
-    return request(app).get('/candidate/independent').query({ ...match, base: options.base ?? base }).set('Authorization', `Bearer ${token}`);
+    return request(app).get('/candidate/independent')
+      .query({ ...match, base: options.base ?? base, ...(options.taskId ? { task_id: options.taskId } : {}) })
+      .set('Authorization', `Bearer ${token}`);
   };
 
-  beforeEach(() => vi.stubEnv('CECELIA_INTERNAL_TOKEN', token));
-  afterEach(() => vi.unstubAllEnvs());
+  beforeEach(() => {
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
+    vi.stubEnv('GITHUB_TOKEN', githubToken);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['get', '/candidate/independent'],
+    ['post', '/candidate/independent/start'],
+    ['get', '/candidate/independent/inspect'],
+  ])('候选原单换绑后拒绝读写独立验收（%s %s）', async (method, endpoint) => {
+    const initial = accepted();
+    const next = accepted('c48dfba1-ccb0-4ecb-bd9b-e90bf91c02b5');
+    const query = vi.fn().mockResolvedValueOnce({ rows: [initial] }).mockResolvedValue({ rows: [next] });
+    const dispatchQa = vi.fn(async () => ({ run_id: qaRun, status: 'exited', exit_code: 78 }));
+    const app = express();
+    app.use(createCodingMergeGateRouter({ pool: { query }, dispatchQa }));
+    const auth = `Bearer ${token}`;
+    const candidate = await request(app).get(path).query(match).set('Authorization', auth).expect(200);
+    await request(app)[method](endpoint).query({ ...match, base, task_id: candidate.body.task_id })
+      .set('Authorization', auth).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_TASK_ID_MISMATCH' });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('独立验收启动前拒绝格式错误或重复的 task_id', async () => {
+    const query = vi.fn();
+    const app = express();
+    app.use(createCodingMergeGateRouter({ pool: { query } }));
+    for (const taskId of ['not-a-uuid', [id, id]]) {
+      await request(app).post('/candidate/independent/start').query({ ...match, base, task_id: taskId })
+        .set('Authorization', `Bearer ${token}`).expect(400, { verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+    }
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('候选查询通过后若 GitHub base 漂移则拒绝派发独立验收', async () => {
+    const query = vi.fn(async () => ({ rows: [accepted()] }));
+    const dispatchQa = vi.fn(async () => ({ run_id: qaRun, status: 'accepted' }));
+    const current = verifiedPull();
+    const fetchGithub = vi.fn()
+      .mockResolvedValueOnce(Response.json(current))
+      .mockResolvedValueOnce(Response.json(verifiedMain()))
+      .mockResolvedValueOnce(Response.json({ ...current, base: { ...current.base, sha: 'f'.repeat(40) } }));
+    vi.stubGlobal('fetch', fetchGithub);
+    const app = express();
+    app.use(createCodingMergeGateRouter({ pool: { query }, dispatchQa }));
+    const auth = `Bearer ${token}`;
+    const candidate = await request(app).get(path).query({ ...match, base }).set('Authorization', auth).expect(200);
+    await request(app).post('/candidate/independent/start').query({ ...match, base, task_id: candidate.body.task_id })
+      .set('Authorization', auth).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
+    expect(fetchGithub).toHaveBeenCalledTimes(3);
+    expect(dispatchQa).not.toHaveBeenCalled();
+  });
 
   it('将同候选的复检标识传给启动与查询，验收失败仍记录在原任务', async () => {
     const row = accepted();
@@ -247,10 +406,13 @@ describe('独立合并验收入口', () => {
     const query = vi.fn(async sql => ({ rows: sql.includes('UPDATE') ? [{ id }] : [row] }));
     const app = express();
     app.use(createCodingMergeGateRouter({ pool: { query }, dispatchQa }));
-    const params = { ...match, base, retry: '46914344449' };
+    const fetchGithub = vi.fn(githubIdentityResponse);
+    vi.stubGlobal('fetch', fetchGithub);
+    const params = { ...match, base, task_id: id, retry: '46914344449' };
     const auth = `Bearer ${token}`;
     await request(app).post('/candidate/independent/start').query(params).set('Authorization', auth).expect(202);
     await request(app).get('/candidate/independent/inspect').query(params).set('Authorization', auth).expect(200);
+    expect(fetchGithub).toHaveBeenCalledTimes(2);
     expect(dispatchQa.mock.calls.map(([call]) => [call.action, call.candidate.retry])).toEqual([
       ['start', params.retry], ['inspect', params.retry],
     ]);
@@ -272,7 +434,7 @@ describe('独立合并验收入口', () => {
   });
 
   it('只接受绑定当前候选、原单和冻结 DoD 的独立运行证明', async () => {
-    const response = await check();
+    const response = await check(undefined, { taskId: id });
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ verdict: 'pass', independent: { qa_run_id: qaRun, verdict: 'PASS', base, head } });
   });
