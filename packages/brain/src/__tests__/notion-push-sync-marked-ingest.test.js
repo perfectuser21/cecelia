@@ -569,3 +569,52 @@ describe('Notion 102、103、104 保留独立派单入口', () => {
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
   });
 });
+
+describe('Notion 通用 Workflow 入账', () => {
+  const database = 'd5bc40c2-ba63-82ef-965a-8153b7ad81a0';
+  const pageId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const release = '12345678-4321-4234-8234-123456781234';
+  const targetTenant = 'tenant-authorized';
+  const definition = {
+    source_tenant_id: 'default', tenant_id: targetTenant, release_id: release,
+    fixed_input: { binding_key: 'team-route' },
+  };
+  beforeEach(() => { mockQuery.mockReset(); mockNotionReq.mockReset(); mockCreateRoutedTask.mockReset(); });
+
+  const page = (description) => ({ ...enPage(description), id: pageId, parent: { type: 'database_id', database_id: database } });
+  const body = (text) => ({ results: [{ type: 'paragraph', paragraph: { rich_text: [{ plain_text: text }] } }], has_more: false });
+  it.each(['registered_alpha', 'registered_beta'])('按已绑定的 %s 调用同一通用入口', async key => {
+    const workflowId = '12345678-1234-4234-8234-123456781234';
+    const createFoundationTask = vi.fn().mockResolvedValue({ task: { id: workflowId } });
+    mockNotionReq.mockResolvedValueOnce(body('{"business":{"label":"只读验收"}}')).mockResolvedValue({});
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[workflow:${key}]`), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: { ...definition, workflow_id: workflowId } }) },
+      createFoundationTask,
+    })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
+    expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      workflow_id: workflowId, release_id: release, input: { binding_key: 'team-route', business: { label: '只读验收' } },
+    }), { notionFoundation: { pageId, tenantId: targetTenant, workflowKey: key } });
+    expect(mockNotionReq.mock.calls[1][3].properties.Description.rich_text[0].text.content).toContain(`brain:${workflowId}`);
+    expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['[workflow:missing]', '{}'],
+    ['[workflow:known] [leadgen-101]', '{}'],
+    ['[workflow:known] [workflow:known]', '{}'],
+    ['[workflow:known]', '{"binding_key":"another-tenant"}'],
+  ])('无授权或输入冲突时留在原页并拒绝派单 %s %s', async (description, input) => {
+    mockNotionReq.mockImplementation(async (_token, _path, method) => method === 'PATCH' ? {} : body(input));
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const createFoundationTask = vi.fn();
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(description), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ known: {
+        ...definition, workflow_id: '12345678-1234-4234-8234-123456781234',
+      } }) }, createFoundationTask,
+    })).toEqual({ kind: 'blocked', taskId: null });
+    expect(createFoundationTask).not.toHaveBeenCalled();
+    expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+    expect(mockNotionReq.mock.lastCall[3].properties.Status.status.name).toBe('Blocked');
+  });
+});

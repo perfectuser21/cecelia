@@ -18,6 +18,7 @@ import { withBackoff } from './lib/notion-backoff.js';
 import { activityProgressOf } from './lib/notion-activity-progress.js';
 import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
+import { NOTION_FOUNDATION_SOURCE } from './workflow-foundation/registry.js';
 import {
   QIUMI_STATUS_MAP, ZH_HUMAN_ONLY_STATUSES, OWNER_HOLD_REASON, zhPriorityToBrain, zhWriteFor, enStatusFor,
 } from './lib/qiumi-status-map.js';
@@ -188,6 +189,8 @@ export const PUSH_QIUMI_QUERY = `
          -- 中文行只由 qiumi_task 父任务回写；device_job 子任务不能覆盖或二次入账。
          AND (task_type = 'qiumi_task'
            OR (task_type = 'workflow_dispatch' AND payload->>'source' IN (${standaloneWorkerSourceList})
+               AND payload->>'notion_page_id' IS NOT NULL AND payload->>'notion_zh_page_id' IS NULL)
+           OR (task_type = 'workflow_dispatch' AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
                AND payload->>'notion_page_id' IS NOT NULL AND payload->>'notion_zh_page_id' IS NULL))
     )
     SELECT * FROM receipts

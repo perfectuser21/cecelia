@@ -1,7 +1,13 @@
 // 中英文页面使用同一份工作流活动定义和执行回执。
 export function activityProgressOf(task) {
   const activities = task.workflow_activities;
-  const events = task.result?.activity_events ?? [];
+  const receipts = task.result?.foundation_result?.receipts;
+  const events = task.result?.activity_events ?? (Array.isArray(receipts) ? receipts : [])
+    .filter(receipt => receipt?.scope === 'activity' && receipt.activities?.length === 1 && receipt.activities[0]?.key === receipt.activity_key)
+    .flatMap(receipt => {
+      const verdict = receipt.activities[0]?.validator_verdict?.verdict;
+      return verdict === 'pass' || verdict === 'fail' ? [{ id: receipt.activity_key, action: verdict }] : [];
+    });
   if (!Array.isArray(activities) || activities.length === 0 || !Array.isArray(events)) return '';
 
   const ids = new Set();
