@@ -92,7 +92,7 @@ async function fixture(run, { workspace = false, toonflow = false } = {}) {
       [shellRunner]:readFileSync(join(source,shellRunner)), [authModule]:readFileSync(join(source,authModule)),
       '.skills-source.json':'{}',
       'scripts/skills-source.py':'# launcher fixture\n',
-      'scripts/ensure-skills-source.sh':'set -e\nmkdir -p "$1/.claude/skills/dev"\necho "固定开发方法" > "$1/.claude/skills/dev/SKILL.md"\n',
+      'scripts/ensure-skills-source.sh': `set -e\ntest "$SKILLS_SOURCE_DIR" = ${JSON.stringify(skills)}\nmkdir -p "$1/.claude/skills/dev"\necho "固定开发方法" > "$1/.claude/skills/dev/SKILL.md"\n`,
     };
     for (const [file,bytes] of Object.entries(files)) {
       const target=join(release,file);
@@ -165,6 +165,24 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
         profile.workspace_coding = value;
         writeFileSync(profileFile, JSON.stringify(profile));
+      },
+      setWorkspaceSkills(value) {
+        const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
+        writeFileSync(profileFile, JSON.stringify({ ...profile, workspace_skills_repo: value }));
+      },
+      separateWorkspaceSkills() {
+        const checkout = join(root, 'workspace-skills');
+        git(root, ['clone', '-q', '--no-local', skills, checkout]);
+        git(checkout, ['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid',
+          'commit','--allow-empty','-qm','separate Workspace revision']);
+        const revision = git(checkout, ['rev-parse', 'HEAD']);
+        const lockPath = join(repo, workspaceLock);
+        const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+        writeFileSync(lockPath, JSON.stringify({ ...lock, revision }));
+        git(repo, ['add', '--', workspaceLock]);
+        git(repo, ['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid',
+          'commit','-qm','distinct Workspace lock']);
+        return { checkout, revision };
       },
       setBinding(value) { binding = value; },
       setTask(value) { task = value; },
@@ -356,6 +374,42 @@ describe('正式 Poteto Launcher',()=>{
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('中央 Runner 与 Workspace 内层各使用与其锁匹配的不同 checkout', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, setManaged, setWorkspaceSkills,
+      separateWorkspaceSkills, skills, skillsRevision }) => {
+      setManaged(true);
+      const { checkout, revision } = separateWorkspaceSkills();
+      expect(revision).not.toBe(skillsRevision);
+      setWorkspaceSkills(checkout);
+      expect(await launchPoteto(requestFile, options)).toBe(0);
+      const { args, skillsSource, bootstrapStatus } = JSON.parse(readFileSync(modelOutput, 'utf8'));
+      const permissions = args.find(arg => arg.startsWith('permissions='));
+      expect(permissions).toContain(`${JSON.stringify(skills)}="deny"`);
+      expect(permissions).toContain(`${JSON.stringify(checkout)}="deny"`);
+      expect(bootstrapStatus).toBe(0);
+      expect(readFileSync(join(skillsSource, '.git/HEAD'), 'utf8').trim()).toBe(revision);
+    }, { workspace: true });
+  });
+
+  it('Workspace 显式配置不受保护时即使旧默认 checkout 有效也拒绝', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, setManaged, setWorkspaceSkills }) => {
+      setManaged(true);
+      const checkout = join(dirname(options.profileFile), 'unverified-workspace-skills');
+      mkdirSync(checkout, { mode: 0o777 });
+      setWorkspaceSkills(checkout);
+      await expect(launchPoteto(requestFile, options)).rejects.toThrow('poteto_workspace_skills_source_unverified');
+      expect(existsSync(modelOutput)).toBe(false);
+    }, { workspace: true });
+  });
+
+  it('Cecelia 中央 Runner 不读取 Workspace 专用配置', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, setWorkspaceSkills }) => {
+      setWorkspaceSkills('fixture-relative-path');
+      expect(await launchPoteto(requestFile, options)).toBe(0);
+      expect(JSON.parse(readFileSync(modelOutput, 'utf8')).skillsSource).toBeUndefined();
+    });
   });
 
   it('允许受保护配置指定的服务用户所有的独立 Git checkout', async () => {
