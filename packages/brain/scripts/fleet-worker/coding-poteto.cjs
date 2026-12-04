@@ -264,6 +264,9 @@ async function launchPoteto(requestFile, {
   const accountHome = directory(account?.home);
   const release = directory(cfg.release_repo);
   const skills = directory(cfg.skills_repo);
+  // The outer runner verifies its central release lock independently of the product lock.
+  const workspaceSkillsCheckout = workspace && Object.hasOwn(cfg, 'workspace_skills_repo')
+    ? directory(cfg.workspace_skills_repo) : skills;
   const home = directory(cfg.home);
   let worktrees = directory(cfg.worktree_root);
   if (!REVISION.test(cfg.release_commit ?? '')
@@ -276,6 +279,7 @@ async function launchPoteto(requestFile, {
   const stateRoot = path.dirname(path.dirname(root));
   const privateRoots = [path.dirname(profileFile), stateRoot, path.join(home, '.credentials'), '/var/run', '/private/var/run',
     ...Object.values(cfg.accounts).map(entry => directory(entry.home)), release, skills];
+  if (workspaceSkillsCheckout !== skills) privateRoots.push(workspaceSkillsCheckout);
   const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
   if ([repo, worktrees].some(workspace => [...privateRoots].some(authority => overlaps(workspace, authority)))) {
     throw Error('poteto_workspace_overlaps_authority');
@@ -312,7 +316,8 @@ async function launchPoteto(requestFile, {
   const adapter = isolatedProduct ? path.join(root, '.poteto-adapter') : path.join(worktrees, '.poteto-adapters', job.run_id);
   fs.mkdirSync(path.dirname(adapter), { mode: 0o700, recursive: true });
   fs.mkdirSync(adapter, { mode: 0o700 });
-  const workspaceSkills = workspace ? stageWorkspaceCodingSkills(repo, skills, adapter, profileUid) : null;
+  const workspaceSkills = workspace
+    ? stageWorkspaceCodingSkills(repo, workspaceSkillsCheckout, adapter, profileUid) : null;
   for (const file of SOURCES) {
     const target = path.join(adapter, file);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
