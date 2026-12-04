@@ -125,6 +125,20 @@ describe('Poteto 受保护隔离证据探针', () => {
       expect(runFixture()).toBe(1);
       fs.writeFileSync(instructions, '# 产品\n\n## P-Stack 候选交付\n\nL3 Code Gate 后按当前 PR 的完整提交 SHA 运行[签名验收试点](.github/workflows/workspace-poteto-qa-pilot.yml)。原任务读回独立签名回执 poteto/independent-e2e-v1。\n');
       expect(runFixture()).toBe(0);
+      // Workspace #2673 的 AGENTS.md Git blob a240a9c87e11e6357f8dcf615ad730b1fe40f85b。
+      const current = fs.readFileSync(new URL('./fixtures/workspace-qa-handoff-99312d3.txt', import.meta.url), 'utf8');
+      fs.writeFileSync(instructions, current);
+      expect(runFixture()).toBe(0);
+      fs.writeFileSync(instructions, current.replace('当前提交 SHA', '当前 PR 的完整提交 SHA'));
+      expect(runFixture()).toBe(0);
+      fs.writeFileSync(instructions, current.replace('当前提交 SHA', '当前 40 位提交 SHA'));
+      expect(runFixture()).toBe(0);
+      fs.writeFileSync(instructions, current.replace('workspace-poteto-qa-pilot.yml', 'workspace-poteto-other.yml'));
+      expect(runFixture()).toBe(1);
+      fs.writeFileSync(instructions, current.replace('当前提交 SHA', '当前提交的 7 位短 SHA'));
+      expect(runFixture()).toBe(1);
+      fs.writeFileSync(instructions, current.replace('核对当前 PR 的基线和提交', '查看 PR 列表'));
+      expect(runFixture()).toBe(1);
       fs.unlinkSync(instructions);
       fs.symlinkSync(fixtureFile, instructions);
       expect(runFixture()).toBe(125);

@@ -46,12 +46,14 @@ const sections = instructions.split(/^## P-Stack 候选交付[ \t]*\r?$/m);
 const handoff = sections[1]?.split(/^## /m)[0];
 const expectations = [
   /L3 Code Gate/,
-  /\[签名验收试点\]\(\.github\/workflows\/workspace-poteto-qa-pilot\.yml\)/,
+  /\[签名验收(?:试点)?\]\(\.github\/workflows\/workspace-poteto-qa-pilot\.yml\)/,
   /poteto\/independent-e2e-v1/,
   /原任务.*独立签名回执/,
-  /当前 PR.*完整提交 SHA/,
 ];
-const exit = sections.length === 2 && expectations.every(check => check.test(handoff)) ? 0 : 1;
+const exactHead = /当前\s*(?:PR\s*的?\s*)?(?:完整|40\s*位)\s*(?:提交\s*)?SHA/.test(handoff)
+  || (/核对当前\s*PR\s*的基线和提交/.test(handoff)
+    && /确认当前提交\s*SHA\s*的\s*\x60?poteto\/independent-e2e-v1\x60?\s*通过/.test(handoff));
+const exit = sections.length === 2 && exactHead && expectations.every(check => check.test(handoff)) ? 0 : 1;
 process.stdout.write(${JSON.stringify(workspaceHandoffOutputs)}[exit]);
 process.exitCode = exit;
 `;
