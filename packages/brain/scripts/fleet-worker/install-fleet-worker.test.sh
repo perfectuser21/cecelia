@@ -1655,4 +1655,175 @@ cmp -s "$installed_worker" "$test_root/before-locked-worker" || fail "locked ins
 ! grep -Eq '^(bootout|bootstrap|kickstart)' "$launch_log" || fail "locked install changed running service"
 rmdir "$existing_lock"
 
+# 主节点普通编码 pin 与安装器的同一发行同步，QA 保持独立。
+coding_profile="$test_root/usr/local/etc/cecelia/coding-launcher.json"
+coding_launcher="$(dirname "$installed_worker")/coding-poteto.cjs"
+qa_profile="$(dirname "$coding_profile")/poteto-qa-launcher.json"
+mkdir -p "$(dirname "$coding_profile")"
+printf '#!/bin/sh\nexit 0\n' > "$coding_launcher"
+chmod 0755 "$coding_launcher"
+old_pin="$(shasum -a 256 "$coding_launcher" | awk '{print $1}')"
+python3 - "$installed_plist" "$coding_profile" "$coding_launcher" "$old_pin" "$qa_profile" <<'PYPLIST'
+import json, plistlib, sys
+plist, profile, launcher, pin, qa = sys.argv[1:]
+with open(plist, 'rb') as source:
+    env = plistlib.load(source)
+env['EnvironmentVariables']['CECELIA_MACHINE_ID'] = 'us-mac-m4'
+env['EnvironmentVariables']['CECELIA_POTETO_QA_LAUNCHER_PROFILE'] = qa
+with open(plist, 'wb') as out:
+    plistlib.dump(env, out)
+with open(profile, 'w') as out:
+    json.dump({'launcher': launcher, 'sha256': pin}, out)
+PYPLIST
+printf 'independent QA sentinel\n' > "$qa_profile"
+chmod 0644 "$coding_profile" "$qa_profile"
+cp "$coding_launcher" "$test_root/previous-coding-poteto.cjs"
+cp "$coding_profile" "$test_root/previous-coding-launcher.json"
+cp "$qa_profile" "$test_root/before-qa-profile.json"
+run_installer_with_id "$test_root/id-root" us-mac-m4 --apply \
+  || fail "primary coding generation upgrade failed"
+cmp -s "$coding_launcher" "$SCRIPT_DIR/coding-poteto.cjs" \
+  || fail "primary did not install exact coding-poteto release bytes"
+new_pin="$(shasum -a 256 "$coding_launcher" | awk '{print $1}')"
+python3 - "$coding_profile" "$coding_launcher" "$new_pin" <<'PYPIN' \
+  || fail "primary left the old pin after installing a new coding launcher"
+import json, sys
+profile, launcher, pin = sys.argv[1:]
+with open(profile) as source:
+    assert json.load(source) == {'launcher': launcher, 'sha256': pin}
+PYPIN
+cmp -s "$qa_profile" "$test_root/before-qa-profile.json" \
+  || fail "ordinary coding bind replaced the independent QA profile"
+
+assert_current_coding_pin() {
+  python3 - "$coding_profile" "$coding_launcher" "$new_pin" <<'PYPIN'
+import json, sys
+profile, launcher, pin = sys.argv[1:]
+with open(profile) as source:
+    assert json.load(source) == {'launcher': launcher, 'sha256': pin}
+PYPIN
+}
+
+assert_no_launch_mutation() {
+  ! grep -Eq '^(bootout|bootstrap|kickstart)' "$launch_log" || fail "$1 changed launchd"
+}
+
+restore_old_coding_fixture() {
+  cp "$test_root/previous-coding-poteto.cjs" "$coding_launcher"
+  cp "$test_root/previous-coding-launcher.json" "$coding_profile"
+}
+
+# A previous rollout may already have copied this exact Git generation while
+# leaving its pin behind. The same release repairs that pair.
+cp "$test_root/previous-coding-launcher.json" "$coding_profile"
+run_installer_with_id "$test_root/id-root" us-mac-m4 --apply >/dev/null
+assert_current_coding_pin || fail "exact released bytes with a stale pin did not converge"
+
+printf 'unexpected local launcher bytes\n' > "$coding_launcher"
+cp "$coding_launcher" "$test_root/drifted-launcher.cjs"
+cp "$coding_profile" "$test_root/before-drift-pin.json"
+: > "$launch_log"
+if drift_output="$(run_installer_with_id "$test_root/id-root" us-mac-m4 --apply 2>&1)"; then
+  fail "unexpected host coding launcher was adopted"
+fi
+[[ "$drift_output" == *coding_launcher_host_drift* ]] || fail "host drift was not identified"
+assert_no_launch_mutation "host drift rejection"
+cmp -s "$coding_launcher" "$test_root/drifted-launcher.cjs" || fail "rejection replaced drifted launcher"
+cmp -s "$coding_profile" "$test_root/before-drift-pin.json" || fail "rejection replaced previous pin"
+restore_old_coding_fixture
+
+# The official rollout supplies a Git bundle and an archive without .git.
+# Recreate both inputs without changing the checked-out source under test.
+source_checkout="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+release_bundle="$test_root/release.bundle"
+release_repo="$test_root/release.git"
+archive_root="$test_root/release-archive"
+bundle_checkout="$test_root/bundle-checkout"
+launcher_path='packages/brain/scripts/fleet-worker/coding-poteto.cjs'
+mkdir -p "$bundle_checkout/$(dirname "$launcher_path")"
+cp "$SCRIPT_DIR/coding-poteto.cjs" "$bundle_checkout/$launcher_path"
+git -C "$bundle_checkout" init --quiet
+git -C "$bundle_checkout" add -- "$launcher_path"
+git -C "$bundle_checkout" -c user.name='Fleet installer fixture' -c user.email='fixture@example.invalid' \
+  commit --quiet -m 'Record immutable launcher release'
+git -C "$bundle_checkout" bundle create "$release_bundle" HEAD
+git clone --quiet --bare "$release_bundle" "$release_repo"
+mkdir -p "$archive_root/packages/brain/scripts" "$archive_root/packages/brain/config" \
+  "$archive_root/packages/brain/src/orchestrator/fleet-node"
+cp -R "$SCRIPT_DIR" "$archive_root/packages/brain/scripts/fleet-worker"
+cp "$source_checkout/packages/brain/package.json" "$archive_root/packages/brain/"
+cp "$source_checkout/packages/brain/config/fleet-node-profiles.json" "$archive_root/packages/brain/config/"
+cp "$source_checkout/packages/brain/src/orchestrator/fleet-node/node-profile.js" \
+  "$archive_root/packages/brain/src/orchestrator/fleet-node/"
+saved_installer="$INSTALLER"
+INSTALLER="$archive_root/packages/brain/scripts/fleet-worker/install-fleet-worker.sh"
+archive_launcher="$(dirname "$INSTALLER")/coding-poteto.cjs"
+printf 'tampered release archive bytes\n' >> "$archive_launcher"
+: > "$launch_log"
+if archive_output="$(FLEET_WORKER_RELEASE_BUNDLE="$release_bundle" FLEET_WORKER_RELEASE_REPOSITORY="$release_repo" \
+  run_installer_with_id "$test_root/id-root" us-mac-m4 --apply 2>&1)"; then
+  fail "archive launcher differing from the bundled Git release was installed"
+fi
+[[ "$archive_output" == *coding_launcher_release_unverified* ]] || fail "archive mismatch was not identified"
+assert_no_launch_mutation "archive mismatch rejection"
+cp "$SCRIPT_DIR/coding-poteto.cjs" "$archive_launcher"
+FLEET_WORKER_RELEASE_BUNDLE="$release_bundle" FLEET_WORKER_RELEASE_REPOSITORY="$release_repo" \
+  run_installer_with_id "$test_root/id-root" us-mac-m4 --apply >/dev/null
+INSTALLER="$saved_installer"
+assert_current_coding_pin || fail "same-bundle archive did not install the exact release pin"
+
+restore_old_coding_fixture
+rm -f "$FLEET_WORKER_MV_FAIL_ONCE"
+: > "$launch_log"
+if pin_failure="$(FLEET_WORKER_MV="$test_root/mv" FLEET_WORKER_MV_FAIL_TARGET="$coding_profile" \
+  run_installer_with_id "$test_root/id-root" us-mac-m4 --apply 2>&1)"; then
+  fail "launcher pin placement failure succeeded"
+fi
+[[ "$pin_failure" == *install_failed_rolled_back* ]] || fail "pin placement failure did not report rollback"
+cmp -s "$coding_launcher" "$test_root/previous-coding-poteto.cjs" || fail "pin placement failure did not restore launcher"
+cmp -s "$coding_profile" "$test_root/previous-coding-launcher.json" || fail "pin placement failure did not restore pin"
+[[ "$(grep -c '^bootstrap system .*com.perfect21.fleet-worker.plist$' "$launch_log")" == 1 ]] \
+  || fail "pin placement failure tried to activate a candidate generation"
+
+if health_failure="$(FLEET_WORKER_STARTUP_PROBE_FAIL=1 \
+  run_installer_with_id "$test_root/id-root" us-mac-m4 --apply 2>&1)"; then
+  fail "launcher upgrade startup failure succeeded"
+fi
+[[ "$health_failure" == *install_failed_rolled_back* ]] || fail "startup failure did not report rollback"
+cmp -s "$coding_launcher" "$test_root/previous-coding-poteto.cjs" || fail "startup failure did not restore launcher"
+cmp -s "$coding_profile" "$test_root/previous-coding-launcher.json" || fail "startup failure did not restore pin"
+[[ "$(mode_of "$coding_launcher")" == 755 && "$(mode_of "$coding_profile")" == 644 ]] || fail "rollback changed coding modes"
+
+custom_profile="$(dirname "$coding_profile")/custom-coding.json"
+custom_launcher="$(dirname "$coding_launcher")/custom-coding.cjs"
+cp "$test_root/previous-coding-poteto.cjs" "$custom_launcher"
+python3 - "$installed_plist" "$custom_profile" "$custom_launcher" "$old_pin" <<'PYCUSTOM'
+import json, plistlib, sys
+plist, profile, launcher, pin = sys.argv[1:]
+with open(plist, 'rb') as source:
+    service = plistlib.load(source)
+service['EnvironmentVariables']['CECELIA_CODING_LAUNCHER_PROFILE'] = profile
+with open(plist, 'wb') as out:
+    plistlib.dump(service, out)
+with open(profile, 'w') as out:
+    json.dump({'launcher': launcher, 'sha256': pin}, out)
+PYCUSTOM
+cp "$custom_profile" "$test_root/before-custom-profile.json"
+run_installer_with_id "$test_root/id-root" us-mac-m4 --apply >/dev/null
+cmp -s "$custom_profile" "$test_root/before-custom-profile.json" || fail "custom launcher pin was altered"
+cmp -s "$custom_launcher" "$test_root/previous-coding-poteto.cjs" || fail "custom launcher was altered"
+cmp -s "$coding_profile" "$test_root/previous-coding-launcher.json" || fail "inactive default profile was altered"
+cmp -s "$qa_profile" "$test_root/before-qa-profile.json" || fail "ordinary coding changed the QA profile"
+rm "$coding_profile" "$custom_profile"
+python3 - "$installed_plist" <<'PYDISABLED'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as source:
+    service = plistlib.load(source)
+del service['EnvironmentVariables']['CECELIA_CODING_LAUNCHER_PROFILE']
+with open(sys.argv[1], 'wb') as out:
+    plistlib.dump(service, out)
+PYDISABLED
+run_installer_with_id "$test_root/id-root" us-mac-m4 --apply >/dev/null
+[[ ! -e "$coding_profile" ]] || fail "primary upgrade enabled an unconfigured coding launcher"
+
 echo "PASS: Fleet Worker installer behavioral contract"
