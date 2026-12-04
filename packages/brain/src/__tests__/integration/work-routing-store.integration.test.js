@@ -435,30 +435,35 @@ describe('routing store transaction contract', () => {
     ))).toBe(false);
   });
 
-  it('缺省 branch/base 的幂等重放复用已冻结 evidence，不重读已经前进的 main', async () => {
+  it.each(['cecelia', 'zenithjoy-workspace'])('%s 缺省 branch/base 的幂等重放复用已冻结 evidence', async repo => {
     const databaseUrl = process.env.DATABASE_URL ?? 'postgresql://localhost/cecelia_test';
     const testPool = new Pool({ connectionString: databaseUrl });
     const client = await testPool.connect();
     const resolvedEvidence = [
-      { branch: 'cp-route-replay-stable', base_sha: 'e'.repeat(40) },
-      { branch: 'cp-route-replay-stable', base_sha: 'f'.repeat(40) },
+      { branch: 'cp-route-api-de1387bd', base_sha: 'e'.repeat(40) },
+      { branch: 'cp-route-api-de1387bd', base_sha: 'f'.repeat(40) },
     ];
     const resolveRoutingEvidence = vi.fn(async () => resolvedEvidence.shift());
     try {
       await client.query('BEGIN');
       await ensureRouteValidationFixtureSchema(client);
-      await seedActiveF1(client);
+      await client.query(
+        "INSERT INTO map_scope_repositories(scope_key,repo,adapter_key) VALUES ($1,$1,'legacy-ledger-v1') ON CONFLICT DO NOTHING",
+        [repo],
+      );
+      await seedActiveF1(client, repo);
+      const facts = [{ scope_key: repo, repo, aliases: [`perfectuser21/${repo}`] }];
       const sourceId = `routing-stable-replay-${crypto.randomUUID()}`;
       const request = {
         source: 'inbox', source_id: sourceId, title: 'stable replay',
         mutation_intent: 'write', declared_change_kind: 'bugfix',
-        repo_hint: 'perfectuser21/cecelia',
+        repo_hint: `perfectuser21/${repo}`,
         map_scope_hint: ['F1'],
       };
-      const first = await createRoutedTask(client, request, REPOSITORY_FACTS, {
+      const first = await createRoutedTask(client, request, facts, {
         transaction: 'existing', resolveRoutingEvidence,
       });
-      const replay = await createRoutedTask(client, request, REPOSITORY_FACTS, {
+      const replay = await createRoutedTask(client, request, facts, {
         transaction: 'existing', resolveRoutingEvidence,
       });
 
@@ -469,7 +474,7 @@ describe('routing store transaction contract', () => {
         routing_receipt_id: first.routing_receipt_id,
         decision: {
           evidence: {
-            branch: 'cp-route-replay-stable',
+            branch: 'cp-route-api-de1387bd',
             base_sha: 'e'.repeat(40),
           },
         },

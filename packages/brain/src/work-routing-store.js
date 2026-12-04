@@ -79,14 +79,16 @@ function repositoryRoot(repo, repositoryFacts) {
 }
 
 export async function resolveCanonicalRoutingEvidence(request, repositoryFacts) {
-  const branch = request.branch ?? [
-    'cp-route',
-    request.source,
-    createHash('sha256')
-      .update(`${request.source}:${request.source_id}`)
-      .digest('hex')
-      .slice(0, 8),
-  ].join('-');
+  let branch = request.branch;
+  if (branch == null) {
+    const suffix = createHash('sha256').update(`${request.source}:${request.source_id}`).digest('hex').slice(0, 8);
+    if (['zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace'].includes(request.repo)) {
+      const utcTimestamp = new Date().toISOString().slice(5, 16).replace(/\D/g, '');
+      branch = `cp-${utcTimestamp}-route-${suffix}`;
+    } else {
+      branch = `cp-route-${request.source}-${suffix}`;
+    }
+  }
   let baseSha = request.base_sha ?? null;
   if (!baseSha) {
     try {
