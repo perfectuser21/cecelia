@@ -9,6 +9,7 @@ import { handleChat as _handleChat, handleChatStream as _handleChatStream } from
 import { callLLM, callLLMStream as _callLLMStream } from '../llm-caller.js';
 import { ALLOWED_ACTIONS, checkIdempotency, saveIdempotency, internalLogDecision } from './shared.js';
 import { registerYueshengMigrationPendingAction } from './yuesheng-migration-pending-action.js';
+import { createFromAuthorizedIntent } from './coding-intent-auth.js';
 
 const router = Router();
 registerYueshengMigrationPendingAction(router, pool);
@@ -749,7 +750,8 @@ router.post('/intent/create', async (req, res) => {
       });
     }
 
-    const result = await parseAndCreate(input, options);
+    const result = await createFromAuthorizedIntent(req, res, input, options);
+    if (!result) return;
 
     res.json({
       success: true,
@@ -841,7 +843,9 @@ router.post('/intent/execute', async (req, res) => {
     }
 
     if (parsed.codingRequest) {
-      const { codingIntake, created } = await parseAndCreate(input, options, parsed);
+      const result = await createFromAuthorizedIntent(req, res, input, options, parsed);
+      if (!result) return;
+      const { codingIntake, created } = result;
       return res.json({
         success: true,
         parsed,
@@ -1006,13 +1010,14 @@ router.post('/intent-to-tasks', async (req, res) => {
     }
 
     // Parse and create in database
-    const result = await parseAndCreate(input, {
+    const result = await createFromAuthorizedIntent(req, res, input, {
       ...options,
-      createProject: options.createProject !== false,
-      createTasks: true,
-      projectId: options.projectId || null,
-      goalId: options.goalId || null
+      createProject: options?.createProject !== false,
+      createTasks: options?.createTasks !== false,
+      projectId: options?.projectId || null,
+      goalId: options?.goalId || null
     });
+    if (!result) return;
 
     res.json({
       success: true,
