@@ -1,3 +1,4 @@
+import { recordCodingQaFailure } from './coding-qa-failure.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
@@ -6,8 +7,7 @@ import { isIsolatedRuntime } from '../runtime-safety.js';
 import { assertManagedToonflowRoute } from './canvas-batch-source.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
-import { CODING_SHIPPING_REQUEST, matchesToonflowShippingRequest, TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
-import { recordCodingQaFailure } from './coding-qa-failure.js';
+import { TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
 import { mergeProtectedToonflowCandidate } from './central-toonflow-merge.js';
 
 const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
@@ -148,9 +148,7 @@ function approvedMerge(task, expected, publicKey) {
   const { repo, url, base, head } = expected.candidate;
   const signature = task.result.independent_e2e?.signature;
   const seal = task.result[TOONFLOW_QA_SEAL];
-  const owner = task.result.ship_candidate.merge_owner;
   if (task.result.ship_terminal || proof?.verdict !== 'PASS'
-    || (owner !== undefined && !matchesToonflowShippingRequest(task, task.result[CODING_SHIPPING_REQUEST]))
     || !isDeepStrictEqual(seal, { task_id: task.id, repo, pr_url: url, base, head,
       run_id: expected.runId, signature })) return null;
   return { signature, qaRunId: proof.qa_run_id };
