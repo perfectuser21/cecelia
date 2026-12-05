@@ -288,6 +288,23 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect']);
   });
 
+  it.each([[78, 'CODING_MERGE_INDEPENDENT_CASE_MISSING'], [1, 'CODING_MERGE_INDEPENDENT_RUN_FAILED']])(
+    '独立验收退出 %s 后将精确候选的失败写回原任务', async (exitCode, code) => {
+      const f = setup();
+      f.dispatchQa.mockResolvedValue({ status: 'exited', exit_code: exitCode, run_id: qaRunId });
+      await f.run(f.pool);
+      const writes = f.pool.query.mock.calls.filter(([sql]) => sql.includes('UPDATE tasks'));
+      expect(writes).toHaveLength(1);
+      const [[sql, args]] = writes;
+      expect(sql).toContain("status = 'in_progress'");
+      expect(sql).toContain('payload IS NOT DISTINCT FROM');
+      expect(sql).toContain('result = $5::jsonb');
+      expect(args).toEqual([taskId, { code, pr, head, base, run_id: qaRunId, exit_code: exitCode, retry: null },
+        f.task.payload, f.task.claimed_by, f.task.result, head, base, '0']);
+      expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect']);
+    },
+  );
+
   it('已读出的原任务独立签名保留原运行', async () => {
     const f = setup();
     signTask(f.task);
