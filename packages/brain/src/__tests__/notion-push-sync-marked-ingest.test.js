@@ -599,6 +599,69 @@ describe('Notion 通用 Workflow 入账', () => {
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
   });
 
+  it('中文镜像只从配对原页读取输入并登记同一个通用 Workflow', async () => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
+    const workflowId = '12345678-1234-4234-8234-123456781234';
+    const key = 'registered_alpha';
+    const marker = `[workflow:${key}]`;
+    const sourcePage = {
+      ...zhPage, id: '78900000-0000-4000-8000-000000000001', parent: { type: 'database_id', database_id: GTD_DB_ID },
+      properties: {
+        ...zhPage.properties,
+        备注: { rich_text: [{ plain_text: marker }] },
+        状态: { status: { name: '委派' } },
+        OpenClaw任务号: { rich_text: [{ plain_text: 'en:' + pageId.replaceAll('-', '') }] },
+      },
+    };
+    const createFoundationTask = vi.fn().mockResolvedValue({ task: { id: workflowId } });
+    mockNotionReq.mockImplementation(async (_token, route, method) => {
+      if (method === 'PATCH') return {};
+      if (route === '/pages/' + sourcePage.id) return sourcePage;
+      if (route.startsWith('/blocks/' + sourcePage.id + '/children')) return body('{"business":{"label":"中文原页"}}');
+      throw Error('读取了错误的输入页面');
+    });
+
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[zh:${sourcePage.id.replaceAll('-', '')}] ${marker}`), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: { ...definition, workflow_id: workflowId } }) },
+      createFoundationTask,
+    })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
+    expect(createFoundationTask).toHaveBeenCalledTimes(1);
+    expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      workflow_id: workflowId, release_id: release,
+      input: { binding_key: 'team-route', business: { label: '中文原页' } },
+    }), { notionFoundation: { pageId, zhPageId: sourcePage.id, tenantId: targetTenant, workflowKey: key } });
+    expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+  });
+
+  it('中文原页绑定了其他英文页时，不接受抄录的镜像标记', async () => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
+    const zhId = '78900000-0000-4000-8000-000000000001';
+    const key = 'registered_alpha';
+    const marker = `[workflow:${key}]`;
+    const createFoundationTask = vi.fn();
+    mockNotionReq.mockResolvedValueOnce({
+      ...zhPage, id: zhId, parent: { type: 'database_id', database_id: GTD_DB_ID },
+      properties: {
+        ...zhPage.properties,
+        备注: { rich_text: [{ plain_text: marker }] },
+        状态: { status: { name: '委派' } },
+        OpenClaw任务号: { rich_text: [{ plain_text: 'en:' + '0'.repeat(32) }] },
+      },
+    }).mockResolvedValueOnce({});
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[zh:${zhId.replaceAll('-', '')}] ${marker}`), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: {
+        ...definition, workflow_id: '12345678-1234-4234-8234-123456781234',
+      } }) }, createFoundationTask,
+    })).toEqual({ kind: 'blocked', taskId: null });
+    expect(createFoundationTask).not.toHaveBeenCalled();
+    expect(mockNotionReq.mock.calls.map(([, route, method]) => [route, method])).toEqual([
+      ['/pages/' + zhId, 'GET'],
+      ['/pages/' + pageId, 'PATCH'],
+    ]);
+  });
+
   it.each([
     ['[workflow:missing]', '{}'],
     ['[workflow:known] [leadgen-101]', '{}'],
