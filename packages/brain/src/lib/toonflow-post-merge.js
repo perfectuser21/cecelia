@@ -2,7 +2,10 @@ import { createPublicKey, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { readToonflowMergedRevision } from './central-toonflow-merge.js';
-import { hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT } from './coding-pathway-completion.js';
+import { codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT } from './coding-pathway-completion.js';
+import { verifyTaskCompletionPr } from './task-completion-pr.js';
+import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
+import { buildHandoff } from '../handoff.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from './toonflow-post-merge-context.js';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -84,4 +87,51 @@ export async function saveToonflowPostMerge({ pool, taskId, envelope, publicKey 
     [task.id, JSON.stringify(patch), task.claimed_by, JSON.stringify(task.payload), JSON.stringify(task.result)],
   );
   return saved && Object.entries(patch).every(([key, value]) => isDeepStrictEqual(saved.result?.[key], value)) ? observed : null;
+}
+
+export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHub,
+  afterCompletion = afterTerminalTransition }) {
+  const context = toonflowPostMergeContext(task, publicKey);
+  if (!context || codingPathwayCompletionError(task, 'completed')) return false;
+  const envelope = task.result[TOONFLOW_POST_MERGE_RECEIPT];
+  const proof = readSignedProof(envelope, publicKey);
+  if (!proof) return false;
+  const observed = await readToonflowMergedRevision(context.identity, context.branch, readGitHub,
+    context.mergeSha, { includePull: true });
+  if (!observed) return false;
+  const expected = buildPostMergeFields(task, context, observed, envelope, proof);
+  if (!expected || !isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification)) return false;
+
+  const { pull } = observed;
+  const mergedPr = await verifyTaskCompletionPr(task, {}, { readPr: async () => ({
+    url: pull.html_url, state: 'MERGED', mergedAt: pull.merged_at, headRefOid: pull.head.sha,
+    baseRefName: pull.base.ref, headRefName: pull.head.ref, isCrossRepository: pull.base.repo.id !== pull.head.repo.id,
+  }) });
+  if (!mergedPr || mergedPr.headSha !== context.identity.head) return false;
+  const actor = 'brain-toonflow-post-merge';
+  const terminal = { ...task.result.ship_terminal, pending_criteria: [] };
+  const handoff = buildHandoff({ task_id: task.id, title: context.selection.intent, verdict: 'PASS',
+    done: [`GitHub PR 已合并到 ${observed.merge_sha}，合并树 ${observed.merge_tree}`, ...context.selection.acceptance],
+    artifacts: { pr_urls: [mergedPr.url], branch: context.branch },
+  });
+  const updated = await finalizeTask(pool, task.id, 'completed', {
+    relay: false, onlyIfStatus: 'in_progress',
+    codingMergeProof: { prUrl: mergedPr.url, headSha: mergedPr.headSha },
+    set: { pr_url: mergedPr.url, pr_status: 'merged', pr_merged_at: mergedPr.mergedAt, completed_at: 'now' },
+    mergeResult: { actor, merged: true, closed: false, pr_state: 'MERGED', pr_url: mergedPr.url,
+      ship_terminal: terminal, handoff },
+    where: {
+      sql: `payload = $1::jsonb AND result = $2::jsonb AND claimed_by = $3
+        AND executor_kind = 'external-worker' AND task_type = 'codex_dev'
+        AND (payload->>'review_required' IS DISTINCT FROM 'true' OR review_status = 'approved')
+        AND (pr_url IS NULL OR pr_url = $4)`,
+      params: [JSON.stringify(task.payload), JSON.stringify(task.result), task.claimed_by, mergedPr.url],
+    },
+    returning: ['result'],
+  });
+  if (updated.rowCount !== 1 || updated.task?.status !== 'completed'
+    || !isDeepStrictEqual(updated.task.result?.ship_terminal, terminal)
+    || !isDeepStrictEqual(updated.task.result?.handoff, handoff)) return false;
+  await afterCompletion(pool, task.id, 'completed', { sessionId: actor });
+  return true;
 }

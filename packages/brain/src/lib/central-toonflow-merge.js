@@ -61,12 +61,12 @@ async function readMergedPullCommit(readGitHub, pull, candidate, branch, mergeSh
     ? commit : null;
 }
 
-export async function readToonflowMergedRevision(identity, branch, readGitHub, mergeSha) {
+export async function readToonflowMergedRevision(identity, branch, readGitHub, mergeSha, { includePull = false } = {}) {
   const candidate = { ...identity, url: `https://github.com/${TOONFLOW.repo}/pull/${identity.pr}` };
   const pull = await readGitHub(`${REPOSITORY}/pulls/${identity.pr}`);
   const commit = await readMergedPullCommit(readGitHub, pull, candidate, branch, mergeSha);
   if (!SHA.test(commit?.tree?.sha ?? '')) return null;
-  return { merge_sha: commit.sha, merge_tree: commit.tree.sha };
+  return { merge_sha: commit.sha, merge_tree: commit.tree.sha, ...(includePull && { pull }) };
 }
 
 export async function mergeProtectedToonflowCandidate(candidate, branch, readGitHub, { approved, verifyNative, nativeIsCurrent }) {
