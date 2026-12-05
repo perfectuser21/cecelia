@@ -1,0 +1,142 @@
+import { createHash } from 'node:crypto';
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
+import pool from './db.js';
+import { createTask } from './actions.js';
+import { CHANGE_KINDS, normalizeRepoHint } from './work-router.js';
+import { loadRepositoryFacts } from './work-routing-store.js';
+
+const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
+const codingSubject = /代码|开发入口|贡献指南|仓库|重构|登录页面|调度|源码|软件|网页|网站|接口|脚本|报错|\b(?:bug|repo|readme|api|code|contributing|repository)\b/iu;
+const changeRequest = /^(?:(?:请|帮我|麻烦|能不能)\s*)?(?:我想(?:让|给|为|修|改|重构|开发|实现|优化|做)|给|为|增加|新增|添加|更新|修改|改|调整|修复|解决|重构|优化|实现|开发|更改|做一个|fix\b|update\b|add\b|refactor\b|improve\b|implement\b|please\s+(?:fix|update|add|refactor|improve|implement)\b)/iu;
+const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)(?:一个)?(?:任务|待办)[：:]\s*/u;
+const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
+const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
+const knownRepoName = /(?:^|[^-\w/])(?:toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
+const missingFieldsByRouteError = new Map([
+  ['routing_map_scope_unresolved', 'map_scope'],
+  ['routing_evidence_unavailable', 'base_revision'],
+  ['toonflow_coding_master_unavailable', 'base_revision'],
+  ['repo_unknown', 'repo'],
+  ['agent_repo_unsupported', 'repo_delegation'],
+]);
+
+export function recognizeCodingRequest(input, classification, options = {}) {
+  const text = input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, '');
+  const knownRepo = knownRepoName.test(text);
+  const hasCodingSubject = codingSubject.test(text);
+  const coding = hasCodingSubject || knownRepo || options.repoHint || options.mapScope;
+  const writeRequested = changeRequest.test(text);
+  const analysisOnly = readOnly.test(text);
+  if (!coding || ['query_status', 'create_goal'].includes(classification.type)
+    || (!writeRequested && !analysisOnly && !analysisRequest.test(text) && !(knownRepo && hasCodingSubject))) return null;
+
+  const type = knownRepo && /贡献指南|开发入口|\b(?:readme|contributing)\b/iu.test(text)
+    ? 'capability_change'
+    : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
+  const clearTarget = hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
+  return { write: writeRequested && !analysisOnly, changeKind: type, clearTarget };
+}
+
+function aliasesFor(fact) {
+  return [...new Set([fact.repo, ...fact.aliases, fact.path, ...(fact.repo === TOONFLOW.registry ? ['toonflow'] : [])]
+    .filter(Boolean).map(value => value.toLowerCase()))];
+}
+
+function matchRepository(hint, facts) {
+  if (typeof hint !== 'string') return null;
+  const normalized = normalizeRepoHint(hint).toLowerCase();
+  const matches = facts.filter(fact => aliasesFor(fact).some(alias => normalizeRepoHint(alias) === normalized));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function mentionedRepositories(input, facts) {
+  const text = input.toLowerCase();
+  const qualified = [...text.matchAll(/(?:https:\/\/github\.com\/|git@github\.com:)?([\w.-]+\/[\w.-]+)(?:\.git)?/gu)]
+    .filter(([source, name]) => source !== name || facts.some(fact => aliasesFor(fact).some(alias => (
+      normalizeRepoHint(alias) === normalizeRepoHint(name)
+      || alias === name.split('/').at(-1).replace(/\.git$/u, '')
+    ))));
+  const unqualifiedText = qualified.reduce((remaining, [source]) => remaining.replace(source, ' '), text);
+  const matches = facts.filter(fact => aliasesFor(fact).some(alias => {
+    if (alias.includes('/')) return false;
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return new RegExp(`(?:^|[^-\\w/.])${escaped}(?![-.\\w/])`, 'u').test(unqualifiedText);
+  }));
+  return [...matches, ...qualified.map(([, name]) => matchRepository(name, facts))];
+}
+
+async function findProject(projectId, fact) {
+  if (!projectId && !fact) return null;
+  const identity = 'COALESCE(repo_path, metadata->>\'repo_path\')';
+  const aliases = fact ? aliasesFor(fact).flatMap(alias => (
+    /^[\w.-]+\/[\w.-]+$/u.test(alias)
+      ? [alias, 'https://github.com/' + alias, 'https://github.com/' + alias + '.git', 'git@github.com:' + alias + '.git']
+      : [alias]
+  )) : [];
+  const query = projectId
+    ? ['id::text = $1', projectId]
+    : [`LOWER(${identity}) = ANY($1::text[]) AND status IN ('active','planning','in_progress')`, aliases];
+  const { rows } = await pool.query(
+    `SELECT id,name,${identity} AS repo_path FROM projects WHERE ${query[0]} LIMIT 2`, [query[1]],
+  );
+  return rows.length === 1 ? rows[0] : null;
+}
+
+export async function intakeCodingRequest(parsed, options) {
+  const { originalInput, codingRequest } = parsed;
+  const facts = await loadRepositoryFacts(pool);
+  const hints = mentionedRepositories(originalInput, facts);
+  if (options.repoHint) hints.push(matchRepository(options.repoHint, facts));
+  const explicitProject = options.projectId ? await findProject(options.projectId) : null;
+  if (explicitProject?.repo_path) hints.push(matchRepository(explicitProject.repo_path, facts));
+  const fact = hints[0] && hints.every(candidate => candidate?.repo === hints[0].repo) ? hints[0] : null;
+  const repo = fact?.repo === TOONFLOW.registry ? TOONFLOW.repo : fact?.repo ?? null;
+  const managedToonflow = repo === TOONFLOW.repo;
+  const mapScope = options.mapScope ?? (managedToonflow ? [TOONFLOW.scope] : []);
+  const changeKind = options.changeKind ?? codingRequest.changeKind;
+  const missingContext = [];
+  const project = explicitProject ?? (options.createProject !== false ? await findProject(null, fact) : null);
+  if (!repo) missingContext.push('repo');
+  if (options.projectId && !explicitProject) missingContext.push('project');
+  if (!codingRequest.write) missingContext.push('write_authorization');
+  if (codingRequest.write && !codingRequest.clearTarget) missingContext.push('change_target');
+  if (repo && (!Array.isArray(mapScope) || !mapScope.length
+    || mapScope.some(scope => typeof scope !== 'string' || !scope.trim())
+    || (managedToonflow && !hasToonflowCodingScope(mapScope)))) missingContext.push('map_scope');
+  if (!CHANGE_KINDS.includes(changeKind)) missingContext.push('change_kind');
+  const context = { originalInput, repo, missingContext };
+  const created = { project: project ? { id: project.id, name: project.name, created: false } : null, tasks: [] };
+  const result = status => ({ parsed, created, codingIntake: { ...context, status } });
+  if (missingContext.length) return result('read_only');
+  if (options.createTasks === false) return result('ready');
+
+  try {
+    const sourceId = createHash('sha256').update(JSON.stringify([
+      options.sourceIdPrefix ?? 'coding-intent', repo, [...new Set(mapScope.map(scope => scope.trim()))].sort(), changeKind, project?.id ?? null, options.goalId ?? null, originalInput,
+    ])).digest('hex');
+    const { task } = await createTask({
+      source: 'conversation',
+      source_id: `coding-intent:${sourceId}`,
+      title: originalInput.trim().slice(0, 100),
+      description: originalInput,
+      priority: parsed.entities.priority || 'P1',
+      project_id: project?.id ?? null,
+      goal_id: options.goalId ?? null,
+      task_type: 'codex_dev',
+      trigger_source: 'user_headed',
+      allow_unscoped: true,
+      mutation_intent: 'write',
+      declared_domain: 'coding',
+      declared_change_kind: changeKind,
+      repo_hint: repo,
+      map_scope_hint: mapScope,
+    });
+    created.tasks.push(task);
+    return result('accepted');
+  } catch (error) {
+    const field = missingFieldsByRouteError.get(error.code ?? error.message);
+    if (!field) throw error;
+    missingContext.push(field);
+    return result('read_only');
+  }
+}

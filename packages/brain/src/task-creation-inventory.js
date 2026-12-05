@@ -26,6 +26,7 @@ export const TASK_CREATION_INVENTORY = Object.freeze([
   { module: 'dispatch-helpers.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   { module: 'golden-path-contracts.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },
   { module: 'intent.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },
+  { module: 'natural-language-coding-intake.js', source: 'conversation', creates_executable_task: true, migration_status: 'routed' },
   { module: 'impact-contract/gap-dependencies.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   // 棒4（决策 ee4842a6/3feeae3e）：scope/initiative 层退役，闭环检测清空为 no-op，不再建任务
   { module: 'learning.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },

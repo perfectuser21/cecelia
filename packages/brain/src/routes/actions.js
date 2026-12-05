@@ -782,6 +782,7 @@ router.get('/intent/types', (req, res) => {
       refactor: '重构代码（如：重构用户模块的代码结构）',
       explore: '探索/调研（如：帮我看看这个 API 怎么用）',
       question: '提问（如：为什么这里会报错？）',
+      coding_change: '现有仓库的编码改动或只读分析',
       unknown: '无法识别的意图'
     },
     action_map: INTENT_ACTION_MAP
@@ -804,7 +805,7 @@ router.get('/intent/types', (req, res) => {
  */
 router.post('/intent/execute', async (req, res) => {
   try {
-    const { input, dry_run = false, confidence_threshold } = req.body;
+    const { input, dry_run = false, confidence_threshold, options = {} } = req.body;
 
     if (!input || typeof input !== 'string') {
       return res.status(400).json({
@@ -813,7 +814,7 @@ router.post('/intent/execute', async (req, res) => {
       });
     }
 
-    const parsed = await parseIntent(input);
+    const parsed = await parseIntent(input, options);
     const actionMapping = INTENT_ACTION_MAP[parsed.intentType] || { action: null, handler: null };
 
     // Dry run: return parsed intent without executing
@@ -836,6 +837,19 @@ router.post('/intent/execute', async (req, res) => {
         actionMapping,
         executed: null,
         message: `Confidence ${parsed.confidence.toFixed(2)} below threshold ${threshold} - no action executed`
+      });
+    }
+
+    if (parsed.codingRequest) {
+      const { codingIntake, created } = await parseAndCreate(input, options, parsed);
+      return res.json({
+        success: true,
+        parsed,
+        actionMapping,
+        codingIntake,
+        executed: created.tasks.length ? {
+          type: 'handler', handler: 'parseAndCreate', result: { handler: 'parseAndCreate', ...created },
+        } : null,
       });
     }
 
@@ -993,6 +1007,7 @@ router.post('/intent-to-tasks', async (req, res) => {
 
     // Parse and create in database
     const result = await parseAndCreate(input, {
+      ...options,
       createProject: options.createProject !== false,
       createTasks: true,
       projectId: options.projectId || null,
@@ -1007,6 +1022,7 @@ router.post('/intent-to-tasks', async (req, res) => {
         entities: result.parsed.entities,
         keywords: result.parsed.keywords
       },
+      ...(result.codingIntake && { codingIntake: result.codingIntake }),
       projectUsed: result.created.project ? {
         id: result.created.project.id,
         name: result.created.project.name,

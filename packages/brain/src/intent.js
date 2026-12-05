@@ -11,7 +11,7 @@
 
 import pool from './db.js';
 import { createTask } from './actions.js';
-import { buildMutationRoute } from './system-coding-route.js';
+import { intakeCodingRequest, recognizeCodingRequest } from './natural-language-coding-intake.js';
 import { renderPrd, renderTrd } from './templates.js';
 
 /**
@@ -27,6 +27,7 @@ const INTENT_TYPES = {
   REFACTOR: 'refactor',                  // "重构用户模块的代码结构"
   EXPLORE: 'explore',                    // "帮我看看这个 API 怎么用"
   QUESTION: 'question',                  // "为什么这里会报错？"
+  CODING_CHANGE: 'coding_change',
   UNKNOWN: 'unknown'
 };
 
@@ -317,6 +318,7 @@ const INTENT_ACTION_MAP = {
   [INTENT_TYPES.QUERY_STATUS]: { action: null, handler: 'queryStatus' },
   [INTENT_TYPES.EXPLORE]: { action: null, handler: 'parseAndCreate' },
   [INTENT_TYPES.QUESTION]: { action: null, handler: null },
+  [INTENT_TYPES.CODING_CHANGE]: { action: null, handler: 'parseAndCreate' },
   [INTENT_TYPES.UNKNOWN]: { action: null, handler: null }
 };
 
@@ -874,7 +876,7 @@ function getSuggestedAction(intentType) {
  * @param {string} input - Natural language input
  * @returns {Promise<Object>} - Parsed intent with project, tasks, entities, and PRD draft
  */
-async function parseIntent(input) {
+async function parseIntent(input, options = {}) {
   if (!input || typeof input !== 'string' || input.trim().length === 0) {
     throw new Error('Input is required and must be a non-empty string');
   }
@@ -888,19 +890,20 @@ async function parseIntent(input) {
 
   // Step 1: Classify intent (enhanced with phrase matching)
   const classification = classifyIntent(trimmedInput);
+  const codingRequest = recognizeCodingRequest(input, classification, options ?? {});
 
   // Step 2: Extract entities
   const entities = extractEntities(trimmedInput);
 
   // Step 3: Extract project name (use entity if available)
-  const projectName = entities.module || extractProjectName(trimmedInput, classification.type);
+  const projectName = codingRequest ? null : entities.module || extractProjectName(trimmedInput, classification.type);
 
   // Step 4: Generate tasks (context-aware)
-  const tasks = generateTasks(projectName, classification.type, trimmedInput, entities);
+  const tasks = codingRequest ? [] : generateTasks(projectName, classification.type, trimmedInput, entities);
 
   // Step 5: Map intent to brain action
   const actionMapping = INTENT_ACTION_MAP[classification.type] || { action: null, handler: null };
-  const suggestedAction = actionMapping.action ? {
+  const suggestedAction = !codingRequest && actionMapping.action ? {
     action: actionMapping.action,
     params: buildActionParams(classification.type, trimmedInput, entities, projectName)
   } : null;
@@ -910,10 +913,11 @@ async function parseIntent(input) {
 
   // Step 7: Build parsed intent object
   const parsedIntent = {
-    originalInput: trimmedInput,
-    intentType: classification.type,
-    confidence: classification.confidence,
-    confidenceLevel: classification.confidenceLevel,
+    originalInput: codingRequest ? input : trimmedInput,
+    intentType: codingRequest ? INTENT_TYPES.CODING_CHANGE : classification.type,
+    confidence: codingRequest ? 0.9 : classification.confidence,
+    confidenceLevel: codingRequest ? 'high' : classification.confidenceLevel,
+    ...(codingRequest && { codingRequest }),
     keywords: classification.keywords,
     matchedPhrases: classification.matchedPhrases || [],
     entities,
@@ -927,7 +931,7 @@ async function parseIntent(input) {
   };
 
   // Step 8: Generate PRD draft
-  parsedIntent.prdDraft = generatePrdDraft(parsedIntent);
+  if (!codingRequest) parsedIntent.prdDraft = generatePrdDraft(parsedIntent);
 
   return parsedIntent;
 }
@@ -938,11 +942,13 @@ async function parseIntent(input) {
  * @param {Object} options - Options for resource creation
  * @returns {Promise<Object>} - Created resources
  */
-async function parseAndCreate(input, options = {}) {
+async function parseAndCreate(input, options = {}, parsed = null) {
+  options ??= {};
   const { createProject = true, createTasks = true, goalId = null, projectId = null } = options;
 
   // Parse the intent
-  const parsedIntent = await parseIntent(input);
+  const parsedIntent = parsed ?? await parseIntent(input, options);
+  if (parsedIntent.codingRequest) return intakeCodingRequest(parsedIntent, options);
 
   const result = {
     parsed: parsedIntent,
@@ -951,6 +957,9 @@ async function parseAndCreate(input, options = {}) {
       tasks: []
     }
   };
+
+  if (![INTENT_TYPES.CREATE_PROJECT, INTENT_TYPES.CREATE_FEATURE, INTENT_TYPES.CREATE_TASK, INTENT_TYPES.EXPLORE]
+    .includes(parsedIntent.intentType)) return result;
 
   // Check if project already exists
   let targetProjectId = projectId;
@@ -984,61 +993,31 @@ async function parseAndCreate(input, options = {}) {
         created: true
       };
 
-      console.log(`[Intent] Created project: ${targetProjectId} - ${parsedIntent.projectName}`);
     }
   }
 
-  // Create tasks
-  // tasks.project_id FK → projects(id)；okr_initiative_id 层已退役，恒为 null
-  const taskProjectId = targetProjectId;
-  const taskInitiativeId = null;
-
   if (createTasks) {
-    const inferredChangeKind = {
-      [INTENT_TYPES.CREATE_PROJECT]: 'new_capability',
-      [INTENT_TYPES.CREATE_FEATURE]: 'new_capability',
-      [INTENT_TYPES.FIX_BUG]: 'bugfix',
-      [INTENT_TYPES.REFACTOR]: 'capability_change',
-    }[parsedIntent.intentType] || null;
-    const codingMutation = inferredChangeKind !== null || parsedIntent.intentType === INTENT_TYPES.CREATE_TASK;
-    const mutationRoute = codingMutation
-      ? buildMutationRoute({
-          change_kind: options.changeKind || inferredChangeKind,
-          map_scope: options.mapScope,
-           repo_hint: options.repoHint,
-           repo_root: options.repoRoot || options.repoHint,
-           branch: options.branch,
-         })
-      : {};
-
-    for (const [taskIndex, task] of parsedIntent.tasks.entries()) {
-      const created = await createTask({
-        source: 'conversation',
-        source_id: buildIntentTaskSourceId({
-          sourceIdPrefix: options.sourceIdPrefix,
-          projectId: targetProjectId,
-          taskIndex,
-          taskTitle: task.title,
-        }),
-        title: buildIntentTaskTitle({
-          taskTitlePrefix: options.taskTitlePrefix,
-          taskTitle: task.title,
-        }),
-        description: task.description,
-        priority: task.priority,
-        project_id: taskProjectId,
-        okr_initiative_id: taskInitiativeId,
-        goal_id: goalId,
-        task_type: codingMutation ? 'dev' : 'initiative_plan',
-        trigger_source: 'user_headed',
-        domain: parsedIntent.domain,
-        owner_role: parsedIntent.ownerRole,
-        allow_unscoped: true,
-        ...mutationRoute,
-      });
-      result.created.tasks.push(created.task);
-      console.log(`[Intent] Created task: ${created.task.id} - ${task.title}`);
-    }
+    const title = parsedIntent.suggestedAction?.params.title ?? parsedIntent.originalInput.slice(0, 100);
+    const { task } = await createTask({
+      source: 'conversation',
+      source_id: buildIntentTaskSourceId({
+        sourceIdPrefix: options.sourceIdPrefix,
+        projectId: targetProjectId,
+        taskIndex: 0,
+        taskTitle: title,
+      }),
+      title: buildIntentTaskTitle({ taskTitlePrefix: options.taskTitlePrefix, taskTitle: title }),
+      description: input,
+      priority: parsedIntent.entities.priority ?? 'P1',
+      project_id: targetProjectId,
+      goal_id: goalId,
+      task_type: 'research',
+      trigger_source: 'user_headed',
+      domain: parsedIntent.domain,
+      owner_role: parsedIntent.ownerRole,
+      allow_unscoped: true,
+    });
+    result.created.tasks.push(task);
   }
 
   return result;

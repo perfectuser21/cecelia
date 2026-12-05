@@ -90,12 +90,15 @@ describe('现役自然语言编码入口', () => {
       { input: '请修复 someone/Toonflow 的贡献指南。', expected: 'repo' },
       { input: '修改 Toonflow 的贡献指南。', options: { repoHint: 'cecelia' }, expected: 'repo' },
       { input: '请修复 Cecelia 的任务调度 bug。', expected: 'map_scope' },
+      { input: '我想做一个用于浏览任务的小网站。', expected: 'repo' },
+      { input: '不要修改 Toonflow 的贡献指南。', expected: 'write_authorization' },
+      { input: '我想让 Toonflow 更好。', expected: 'change_target' },
       { input: '先分析 Toonflow 的本地开发入口，别修改。', expected: 'write_authorization' },
     ]) {
       for (const endpoint of ['execute', 'create']) {
         const response = await post(endpoint, body);
         expect(response.status).toBe(200);
-        expect(response.body.codingIntake).toMatchObject({
+        expect(response.body.codingIntake, endpoint + ' ' + body.input).toMatchObject({
           status: 'read_only', originalInput: body.input, missingContext: expect.arrayContaining([body.expected]),
         });
       }
@@ -108,7 +111,7 @@ describe('现役自然语言编码入口', () => {
     const input = '请修复 Toonflow 的贡献指南。';
     const preview = await post('execute', { input, dry_run: true });
     expect(preview.body).toMatchObject({ executed: null, parsed: { originalInput: input, prdDraft: null } });
-    const status = await post('execute', { input: '当前有哪些任务？' });
+    const status = await post('execute', { input: '查看 Toonflow 的任务状态。' });
     expect(status.body.executed).toMatchObject({ handler: 'queryStatus' });
     expect(await counts()).toEqual(before);
   });
