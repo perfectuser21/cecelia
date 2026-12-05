@@ -66,6 +66,8 @@ function github() {
   };
   const master = { ref: 'refs/heads/master', object: { type: 'commit', sha: base } };
   const commit = { sha: mergeSha, parents: [{ sha: base }] };
+  const statuses = [];
+  const context = 'poteto/independent-e2e-v1';
   const workflow = revision => ({ type: 'file', path: workflowPath, sha: 'a'.repeat(40),
     url: `${api}/contents/${workflowPath}?ref=${revision}`,
     html_url: `${hosted}/blob/${revision}/${workflowPath}` });
@@ -77,6 +79,8 @@ function github() {
     protection: `repos/${repo}/branches/master/protection`,
     merge: `repos/${repo}/pulls/${pr}/merge`,
     mergeCommit: `repos/${repo}/git/commits/${mergeSha}`,
+    statuses: `repos/${repo}/commits/${head}/statuses?per_page=100`,
+    publish: `repos/${repo}/statuses/${head}`,
     list: `repos/${repo}/actions/workflows/414833911/runs?head_sha=${head}&branch=${branch}&event=pull_request&per_page=1`,
     jobs: `repos/${repo}/actions/runs/123/attempts/2/jobs?per_page=100`,
     check: `repos/${repo}/check-runs/456`,
@@ -85,6 +89,12 @@ function github() {
     headWorkflow: `repos/${repo}/contents/${workflowPath}?ref=${head}`,
   };
   const readGitHub = vi.fn(async (path, request) => {
+    if (path === paths.statuses) return structuredClone(statuses);
+    if (path === paths.publish && request?.method === 'POST') {
+      const status = { ...request.body, id: statuses.length + 1, creator: structuredClone(actor) };
+      statuses.unshift(status);
+      return status;
+    }
     if (path === paths.merge && request?.method === 'PUT') {
       Object.assign(pull, { state: 'closed', merged: true, merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: mergeSha });
       return { merged: true, sha: mergeSha };
@@ -102,7 +112,7 @@ function github() {
     if (path === paths.headWorkflow) return structuredClone(files.head);
     throw new Error('unexpected GitHub request');
   });
-  return { native, job, check, pull, listed, files, readGitHub, paths, actor, protection, master, commit };
+  return { native, job, check, pull, listed, files, readGitHub, paths, actor, protection, master, commit, statuses, context };
 }
 
 function setup() {
@@ -284,6 +294,20 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(await f.run(f.pool)).toMatchObject({ started: 0 });
     expect(f.readGitHub).not.toHaveBeenCalled();
     expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('同一原单签名通过后 GitHub 状态可读回才提交精确合并', async () => {
+    const f = setup();
+    sealTask(f.task);
+    expect(await f.run(f.pool)).toMatchObject({ merged: 1 });
+    const requests = f.readGitHub.mock.calls;
+    const publish = requests.findIndex(([path]) => path === f.paths.publish);
+    const merge = requests.findIndex(([path]) => path === f.paths.merge);
+    expect(publish).toBeGreaterThan(0);
+    expect(merge).toBeGreaterThan(publish);
+    expect(requests.slice(publish + 1, merge).map(([path]) => path)).toContain(f.paths.statuses);
+    expect(f.statuses).toEqual([expect.objectContaining({ context: f.context, state: 'success', target_url: runUrl,
+      description: expect.stringMatching(/^P-Stack independent QA [a-f0-9]{64}$/), creator: f.actor })]);
   });
 
   it('同一原单签名通过后精确 squash；再次扫描已合并 PR 不重复写入', async () => {
