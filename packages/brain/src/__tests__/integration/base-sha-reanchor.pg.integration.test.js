@@ -107,6 +107,48 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
+async function seedQueuedToonflow() {
+  const taskId = randomUUID(), receiptId = randomUUID(), branch = 'cp-toonflow-queued-witness';
+  const baseRef = 'refs/heads/master', scope = ['toonflow_managed_coding'];
+  const payload = { repo: 'zenithjoy-toonflow', base_repo: 'perfectuser21/zenithjoy-toonflow', base_ref: baseRef,
+    branch, base_sha: OLD, map_scope: scope, routing_receipt_id: receiptId, change_kind: 'bugfix',
+    work_kind: 'coding_mutation', orchestrator: 'codex-bridge', impact_contract_required: false,
+    default_execution_profile: 'hotfix-v1' };
+  await pool.query(`INSERT INTO tasks (id,title,status,priority,task_type,trigger_source,payload)
+    VALUES ($1, 'fixture Toonflow queued', 'queued', 'P1', 'codex_dev', 'api', $2)`, [taskId, payload]);
+  await pool.query(`INSERT INTO work_routing_receipts (
+    id,task_id,source,source_id,work_kind,change_kind,pipeline,canonical_task_type,default_execution_profile,
+    repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed
+  ) VALUES ($1,$2,'api',$3,'coding_mutation','bugfix','agent_development','codex_dev','hotfix-v1',
+    'zenithjoy-toonflow',$4,false,'codex-bridge','work-router-v1','fixture',$5,'active-business-node-v1',$6)`,
+  [receiptId, taskId, taskId, JSON.stringify(scope), { base_ref: baseRef, base_sha: OLD, branch },
+    { contract_version: 'direct-profile-contract-seed/v1', title: 'fixture', objective: 'fixture',
+      execution_profile: 'hotfix-v1' }]);
+  return { taskId, receiptId, payload, branch };
+}
+
+it('仅 GitHub 证明 Toonflow master 合法快进时，原排队任务和原分支取得续器', async () => {
+  const { taskId, receiptId, branch } = await seedQueuedToonflow();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { task, receipt } = await loadLocked(client, taskId, receiptId);
+    const successor = await reanchorReceiptIfEmptyBranch(client, {
+      task, receipt, verifiedToonflowMaster: { previous: OLD, current: NEW },
+    });
+    expect(successor).toMatchObject({ task_id: taskId, supersedes_receipt_id: receiptId, anchor_generation: 2,
+      base_sha: NEW, evidence: { branch, prev_base_sha: OLD, reanchor_reason: 'github_master_advanced' } });
+    const { rows: [after] } = await client.query('SELECT status, payload FROM tasks WHERE id=$1', [taskId]);
+    expect(after).toMatchObject({ status: 'queued', payload: { branch, base_sha: NEW, routing_receipt_id: successor.id } });
+    expect((await client.query('SELECT 1 FROM task_events WHERE task_id=$1 AND event_type=$2',
+      [taskId, 'base_sha_reanchored'])).rowCount).toBe(1);
+    await client.query('COMMIT');
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+});
+
 describe.sequential('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', () => {
   it('同事务 INSERT 接班收据 → UPDATE payload：421 触发器放行，gen=2 且 supersedes 指向旧收据', async () => {
     const { taskId, receiptId } = await seedTask();
