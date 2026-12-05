@@ -26,7 +26,7 @@ import {createFoundationTask} from '../../workflow-foundation/registry.js';
 import {dispatchNotionLeadgen,ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
 import {dispatchNotionBilibili} from '../../notion-bilibili-dispatch.js';
 import {pushEnglishTask} from '../../lib/notion-english-task-sync.js';
-import {PUSH_QIUMI_QUERY} from '../../notion-gtd-sync.js';
+import {PUSH_QIUMI_QUERY,pushQiumiStatus} from '../../notion-gtd-sync.js';
 import {activityProgressOf} from '../../lib/notion-activity-progress.js';
 import path from 'node:path';
 import {foundationHttpFixture,until} from '../fixtures/workflow-foundation-http.js';
@@ -121,22 +121,33 @@ it('通用任务尚未收尾时，用原运行的动作账显示最新 Activity�
  const read=async ()=>(await fixture.pool.query(PUSH_QIUMI_QUERY)).rows.find(row=>row.id===task.id);
  const before=await read();
  expect(activityProgressOf(before)).toContain('第 1/2 项：prepare 待执行');
- const addAction=async (key,state,receipt,revision=definition,attempt=1)=>fixture.pool.query(
-  `INSERT INTO commander_activity_actions(action_id,run_id,activity_key,identity,state,result,deadline_ms,attempt)
-   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-  [digest({runId,key,attempt}),runId,key,{task_id:task.id,run_id:runId,definition_sha256:revision,activity_key:key},state,receipt,Date.now()+60000,attempt],
- );
- await addAction('prepare','settled',{scope:'activity',activity_key:'prepare',status:'completed',activities:[
-  {key:'prepare',validator_verdict:{verdict:'pass'},attempts:[{status:'completed'}]},
- ]});
- await addAction('double','settled',{scope:'activity',activity_key:'double',status:'completed',activities:[
-  {key:'double',validator_verdict:{verdict:'pass'},attempts:[{status:'completed'}]},
- ]},'e'.repeat(64),2);
- await addAction('double','reserved',null);
- const during=await read();
- expect(during.receipt_fingerprint).not.toBe(before.receipt_fingerprint);
- expect(activityProgressOf(during)).toContain('50% · 第 2/2 项：double 执行中');
- expect(during.result.foundation_result).toBeUndefined();
+ const actionSchema='qa_actions_'+randomUUID().replaceAll('-','');
+ await fixture.pool.query(`CREATE SCHEMA ${actionSchema}`);
+ try {
+  await fixture.pool.query(`CREATE TABLE ${actionSchema}.commander_activity_actions (LIKE commander_activity_actions INCLUDING ALL)`);
+  const addAction=async (key,state,receipt,revision=definition,attempt=1)=>fixture.pool.query(
+   `INSERT INTO ${actionSchema}.commander_activity_actions(action_id,run_id,activity_key,identity,state,result,deadline_ms,attempt)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+   [digest({runId,key,attempt}),runId,key,{task_id:task.id,run_id:runId,definition_sha256:revision,activity_key:key},state,receipt,Date.now()+60000,attempt],
+  );
+  await addAction('prepare','settled',{scope:'activity',activity_key:'prepare',status:'completed',activities:[
+   {key:'prepare',validator_verdict:{verdict:'pass'},attempts:[{status:'completed'}]},
+  ]});
+  await addAction('double','settled',{scope:'activity',activity_key:'double',status:'completed',activities:[
+   {key:'double',validator_verdict:{verdict:'pass'},attempts:[{status:'completed'}]},
+  ]},'e'.repeat(64),2);
+  await addAction('double','reserved',null);
+  let during;
+  const projectionReader={query:async text=>{
+   const {rows}=await fixture.pool.query(text);
+   during=rows.find(row=>row.id===task.id);
+   return {rows:[]};
+  }};
+  await pushQiumiStatus(projectionReader,'isolated',{actionSchema});
+  expect(during.receipt_fingerprint).not.toBe(before.receipt_fingerprint);
+  expect(activityProgressOf(during)).toContain('50% · 第 2/2 项：double 执行中');
+  expect(during.result.foundation_result).toBeUndefined();
+ } finally { await fixture.pool.query(`DROP SCHEMA ${actionSchema} CASCADE`); }
 },30000);
 
 it('同一 Notion 页并发仅登记一个轻量任务并保留租户与原页，改输入须拒绝',async()=>{

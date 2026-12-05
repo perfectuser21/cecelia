@@ -174,7 +174,10 @@ const RECEIPT_FIELDS_SQL = `status, error_message, blocked_reason, blocked_detai
                                   payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback'`;
 const FOUNDATION_RUN_ID_SQL = "tasks.result#>>'{foundation_runner,run_id}'";
 
-export const PUSH_QIUMI_QUERY = `
+function qiumiReceiptQuery(actionSchema) {
+  if (actionSchema && !/^[a-z_][a-z0-9_]{0,62}$/.test(actionSchema)) throw Error('commander_action_schema_invalid');
+  const actionTable = actionSchema ? `"${actionSchema}".commander_activity_actions` : 'commander_activity_actions';
+  return `
     WITH receipts AS (
       SELECT id, title, status, error_message, blocked_reason, blocked_detail, result, notion_props, updated_at,
              payload->>'notion_zh_page_id' AS zh_page_id,
@@ -195,7 +198,7 @@ export const PUSH_QIUMI_QUERY = `
                            ORDER BY created_at, activity_key) AS actions
             FROM (
               SELECT DISTINCT ON (activity_key) activity_key, state, a.result AS saved, created_at
-                FROM commander_activity_actions a
+                FROM ${actionTable} a
                WHERE tasks.task_type = 'workflow_dispatch'
                  AND tasks.status = 'in_progress'
                  AND tasks.payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
@@ -221,6 +224,9 @@ export const PUSH_QIUMI_QUERY = `
         OR notion_props ? 'qiumi_human_hold'
      ORDER BY (notion_props ? 'qiumi_human_hold') ASC, updated_at DESC
      LIMIT 50`;
+}
+
+export const PUSH_QIUMI_QUERY = qiumiReceiptQuery();
 
 // 不把结构化 detail 隐式转成 [object Object]，只读取面向人的字段。
 const readableReason = (value) => typeof value === 'string' ? value.trim()
@@ -234,8 +240,9 @@ const bizToday = () => new Date(Date.now() - 4 * 3600 * 1000).toISOString().slic
 /** Brain → 中文页（zh 通道 ≤50/轮）+ 英文页 Status。人工态行只更指纹不写页。 */
 export async function pushQiumiStatus(pool, token, {
   notionReq = defaultNotionReq, today = bizToday, now = () => new Date(),
+  actionSchema = process.env.COMMANDER_DATABASE_SCHEMA,
 } = {}) {
-  const { rows } = await pool.query(PUSH_QIUMI_QUERY);
+  const { rows } = await pool.query(actionSchema ? qiumiReceiptQuery(actionSchema) : PUSH_QIUMI_QUERY);
   let pushed = 0; let skippedHuman = 0; let skippedNoMap = 0; let skippedGone = 0;
   const failures = [];
   // 行与行互相隔离：单行抛错曾中止整步，同轮排在它后面的行全都推不上去（09-28/29 两次实测，十余行卡在「排队」）。
