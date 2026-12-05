@@ -1,3 +1,4 @@
+import { recordCodingQaFailure } from './coding-qa-failure.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
@@ -204,7 +205,10 @@ async function advanceCandidate(pool, task, deps, readGitHub) {
   ]);
   if (!verifiedPull || !verifiedCi) return 'held';
   const observed = await deps.dispatchQa({ pool, task: approved, candidate, action: 'inspect' });
-  if (observed.status !== 'not_found') return 'observed';
+  if (observed.status !== 'not_found') {
+    await recordCodingQaFailure(pool, approved, candidate, observed);
+    return 'observed';
+  }
   const [currentPull, currentCi] = await Promise.all([
     deps.verifyPull(candidate, candidate.base, branch), latestNativeRun(candidate, branch, readGitHub),
   ]);

@@ -1,0 +1,29 @@
+export const CODING_QA_FAILURE = 'coding_pathway_qa_failure';
+
+const failureCodes = new Map([
+  [78, 'CODING_MERGE_INDEPENDENT_CASE_MISSING'],
+  [null, 'CODING_MERGE_INDEPENDENT_RUN_INTERRUPTED'],
+]);
+
+export async function recordCodingQaFailure(pool, task, candidate, worker) {
+  if (worker.status !== 'exited' || worker.exit_code === 0 || worker.exit_code === undefined) return;
+  const { pr, head, base, retry } = candidate;
+  const developmentRunId = task.payload?.current_run_id ?? null;
+  const failure = {
+    code: failureCodes.get(worker.exit_code) ?? 'CODING_MERGE_INDEPENDENT_RUN_FAILED',
+    pr, head, base, development_run_id: developmentRunId, run_id: worker.run_id,
+    exit_code: worker.exit_code, retry: retry ?? null,
+  };
+  await pool.query(
+    `UPDATE tasks SET result = jsonb_set(result, '{coding_pathway_qa_failure}', $2::jsonb), updated_at = NOW()
+     WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $3::jsonb
+       AND claimed_by IS NOT DISTINCT FROM $4 AND result = $5::jsonb
+       AND result->'coding_pathway_qa_failure' IS DISTINCT FROM $2::jsonb
+       AND (result #>> '{coding_pathway_qa_failure,head}' IS DISTINCT FROM $6
+         OR result #>> '{coding_pathway_qa_failure,base}' IS DISTINCT FROM $7
+         OR result #>> '{coding_pathway_qa_failure,development_run_id}' IS DISTINCT FROM $8
+         OR COALESCE(CASE WHEN result #>> '{coding_pathway_qa_failure,retry}' ~ '^[1-9][0-9]{0,19}$'
+           THEN (result #>> '{coding_pathway_qa_failure,retry}')::numeric END, 0) <= $9::numeric)`,
+    [task.id, failure, task.payload, task.claimed_by ?? null, task.result, head, base, developmentRunId, retry ?? '0'],
+  );
+}

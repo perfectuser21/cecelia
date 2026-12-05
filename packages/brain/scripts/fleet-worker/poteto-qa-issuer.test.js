@@ -20,7 +20,18 @@ function nativeEvents(thread, verdict, extraEvents = []) {
   ].map(event => JSON.stringify(event)).join('\n');
 }
 
-function fixture(headless = false, repo = 'perfectuser21/cecelia') {
+const workspace = 'perfectuser21/zenithjoy-workspace';
+const toonflow = 'perfectuser21/zenithjoy-toonflow';
+const workspaceCriteria = {
+  'red-green': 'Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。',
+  'keep-green': 'Workspace 开发入口继续保留已登记候选的 L3 后独立验收说明和原任务回执查询。',
+};
+const toonflowCriteria = {
+  'red-green': '贡献指南的本地开发准备段能直接进入 Toonflow 现有中央开发技能步骤。',
+  'keep-green': 'Toonflow 贡献指南的本地开发准备段继续保留中央开发技能直达入口。',
+};
+
+function fixture(headless = false, repo = 'perfectuser21/cecelia', criterion) {
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const candidate = result.ship_candidate;
@@ -32,6 +43,10 @@ function fixture(headless = false, repo = 'perfectuser21/cecelia') {
   const task = { id: taskId, task_type: 'dev', status: 'in_progress', payload, result };
   const pull = { repo: pin.repo, pr: pin.pr, base: pin.base, head: pin.head, state: 'OPEN', merged: false };
   const criteria = result.coding_pathway_selection.acceptance;
+  if (criterion) {
+    criteria[0] = criterion;
+    result.coding_pathway_stage_verification.evidence[0].criterion = criterion;
+  }
   result.coding_pathway_stage_verification.evidence[0].protected_case = 'repository-ci';
   const input = { pin, qaActor: 'codex:protected-qa', stdin: '冻结输入：同样的断言和样本\n', afterMerge: criteria.slice(1) };
   const baseBytes = Buffer.from('fixture: business output differs');
@@ -60,12 +75,13 @@ function fixture(headless = false, repo = 'perfectuser21/cecelia') {
   return { input, host, pin, pull, task, criteria, run, baseBytes, headBytes, baseThread, headThread, issue: () => issuePotetoQa(input, host) };
 }
 
-function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, headExit = 0, mutate = item => item } = {}) {
+function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, headExit = 0,
+  family = 'workspace-protected-handoff', mutate = item => item } = {}) {
   const result = f.run(request);
   const isHead = request.revision === f.pin.head;
   const exit = isHead ? headExit : baseExit;
   result.observations = result.observations.map(item => mutate({ ...item,
-    case_id: `workspace-protected-handoff-${mode}`,
+    case_id: `${family}-${mode}`,
     recipe: { mode, image: `sha256:${'d'.repeat(64)}`, exit_code: exit },
     passed: exit === 0, observation: `exit=${exit}`,
   }, isHead));
@@ -80,7 +96,7 @@ describe('受保护 Poteto QA 签发', () => {
     ['red-green', 1, true], ['red-green', 0, false], ['red-green', 125, false],
     ['keep-green', 0, true], ['keep-green', 1, false],
   ])('固定模式 %s 基线退出 %i 后按真实结果决定是否签发', async (mode, baseExit, accepted) => {
-    const f = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    const f = fixture(false, workspace, workspaceCriteria[mode]);
     f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, { mode, baseExit }));
     if (accepted) await expect(f.issue()).resolves.toHaveProperty('signature');
     else await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
@@ -93,12 +109,35 @@ describe('受保护 Poteto QA 签发', () => {
     item => ({ ...item, recipe: { ...item.recipe, image: `sha256:${'a'.repeat(64)}` } }),
     item => ({ ...item, recipe: { ...item.recipe, mode: 'keep-green' } }),
   ])('固定用例两侧必须具有相同受信绑定及有效观测', async change => {
-    const f = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    const f = fixture(false, workspace, workspaceCriteria['red-green']);
     f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
       mutate: (item, isHead) => isHead ? change(item) : item,
     }));
     await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
     expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [toonflow, toonflowCriteria['red-green'], 'red-green', 1, true],
+    [toonflow, toonflowCriteria['keep-green'], 'keep-green', 0, true],
+    [toonflow, toonflowCriteria['red-green'], 'red-green', 0, false],
+    [toonflow, toonflowCriteria['keep-green'], 'keep-green', 1, false],
+    [toonflow, '未经批准的贡献指南验收', 'red-green', 1, false],
+    [workspace, toonflowCriteria['red-green'], 'red-green', 1, false],
+  ])('Toonflow 固定用例按原验收、仓库和基线实际结果签发', async (repo, criterion, mode, baseExit, accepted) => {
+    const f = fixture(false, repo, criterion);
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
+      family: 'toonflow-protected-contributing', mode, baseExit,
+    }));
+    if (accepted) {
+      const proof = await f.issue();
+      expect(readIndependentE2E(f.task, f.pin, publicKey, f.criteria.slice(1))?.verdict).toBe('PASS');
+      expect(JSON.parse(Buffer.from(proof.body, 'base64url')).evidence[0]).toMatchObject({
+        criterion, head: { case_id: `toonflow-protected-contributing-${mode}` } });
+    } else {
+      await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
+    }
+    expect(f.host.writeProof).toHaveBeenCalledTimes(accepted ? 1 : 0);
   });
 
   it.each([true, false])('只接受已知启动元数据提示（known=%s）', async known => {
@@ -245,7 +284,7 @@ describe('受保护 Poteto QA 签发', () => {
   it('走真实子进程边界，传相同 stdin、逐版探针摘要，不继承宿主环境', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-process-test-'));
     const authHome = path.join(root, 'auth'), scratchRoot = path.join(root, 'scratch'), codexBin = path.join(root, 'codex-fixture');
-    const fixtureData = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    const fixtureData = fixture(false, workspace, workspaceCriteria['red-green']);
     const { input, task, pin, criteria, host, issue } = fixtureData;
     vi.stubEnv('POTETO_ISSUER_TEST_SECRET', 'must-not-cross');
     try {

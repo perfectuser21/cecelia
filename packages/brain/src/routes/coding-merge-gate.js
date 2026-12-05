@@ -6,6 +6,7 @@ import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { TOONFLOW_QA_SEAL } from '../lib/coding-pathway-completion.js';
 import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
+import { recordCodingQaFailure } from '../lib/coding-qa-failure.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
@@ -124,21 +125,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const worker = await dispatchQa({ pool, task, candidate: { ...identity, base, retry }, action });
         if (action === 'inspect' && worker.status === 'exited' && worker.exit_code !== 0
           && !readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria)) {
-          const failure = {
-            code: worker.exit_code === 78 ? 'CODING_MERGE_INDEPENDENT_CASE_MISSING' : 'CODING_MERGE_INDEPENDENT_RUN_FAILED',
-            pr: identity.pr, head: identity.head, base, run_id: worker.run_id, exit_code: worker.exit_code, retry: retry ?? null,
-          };
-          await pool.query(
-            `UPDATE tasks SET result = jsonb_set(result, '{coding_pathway_qa_failure}', $2::jsonb), updated_at = NOW()
-             WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $3::jsonb
-               AND claimed_by IS NOT DISTINCT FROM $4 AND result = $5::jsonb
-               AND result->'coding_pathway_qa_failure' IS DISTINCT FROM $2::jsonb
-               AND (result #>> '{coding_pathway_qa_failure,head}' IS DISTINCT FROM $6
-                 OR result #>> '{coding_pathway_qa_failure,base}' IS DISTINCT FROM $7
-                 OR COALESCE(CASE WHEN result #>> '{coding_pathway_qa_failure,retry}' ~ '^[1-9][0-9]{0,19}$'
-                   THEN (result #>> '{coding_pathway_qa_failure,retry}')::numeric END, 0) <= $8::numeric)`,
-            [task.id, failure, task.payload, task.claimed_by ?? null, task.result, identity.head, base, retry ?? '0'],
-          );
+          await recordCodingQaFailure(pool, task, { ...identity, base, retry }, worker);
         }
         return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
           status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });

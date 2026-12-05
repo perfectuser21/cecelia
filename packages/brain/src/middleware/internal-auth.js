@@ -13,6 +13,17 @@
 
 let _warnedOnceNoToken = false;
 
+function requestToken(req) {
+  const auth = req.headers.authorization || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  return bearer || (req.headers['x-internal-token'] || '').toString().trim();
+}
+
+export function hasConfiguredInternalAuth(req) {
+  const expected = process.env.CECELIA_INTERNAL_TOKEN;
+  return Boolean(expected && requestToken(req) === expected);
+}
+
 export function internalAuth(req, res, next) {
   const expected = process.env.CECELIA_INTERNAL_TOKEN;
 
@@ -28,13 +39,7 @@ export function internalAuth(req, res, next) {
     return next();
   }
 
-  // 提取 token（两种方式）
-  const authHeader = req.headers['authorization'] || '';
-  const bearerToken = authHeader.startsWith('Bearer ')
-    ? authHeader.slice(7).trim()
-    : '';
-  const xToken = (req.headers['x-internal-token'] || '').toString().trim();
-  const provided = bearerToken || xToken;
+  const provided = requestToken(req);
 
   if (!provided) {
     return res.status(401).json({

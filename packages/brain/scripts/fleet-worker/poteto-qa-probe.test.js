@@ -147,6 +147,74 @@ describe('Poteto 受保护隔离证据探针', () => {
     }
   });
 
+  it.each([
+    ['贡献指南的本地开发准备段能直接进入 Toonflow 现有中央开发技能步骤。', 'red-green'],
+    ['Toonflow 贡献指南的本地开发准备段继续保留中央开发技能直达入口。', 'keep-green'],
+  ])('自动复用 Toonflow 受保护的贡献指南用例 %s', async (criterion, mode) => {
+    const repo = 'perfectuser21/zenithjoy-toonflow';
+    const { command, streamArchive, manifest: old } = fixture(repo);
+    const manifest = { ...old, repo, cases: [], registrations: [] };
+    const loadRegistration = vi.fn(() => undefined);
+    const working = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-toonflow-contributing-'));
+    try {
+      const scriptDirectory = path.join(working, 'scripts');
+      const setupScript = path.join(scriptDirectory, 'ensureCodingSkillsSource.sh');
+      const instructions = path.join(working, 'AGENTS.md');
+      const guide = path.join(working, 'CONTRIBUTING.md');
+      const fixtureFile = path.join(working, 'external.cjs');
+      fs.mkdirSync(scriptDirectory);
+      fs.writeFileSync(setupScript, '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+      const skills = '# 仓库\n\n## 中央开发技能\n\n运行 `bash scripts/ensureCodingSkillsSource.sh` 后读取 `.claude/skills/dev/SKILL.md`。\n';
+      const ready = '# 贡献\n\n## 准备开发环境\n\n- 按 [中央开发技能](./AGENTS.md#中央开发技能) 准备。\n';
+      fs.writeFileSync(instructions, skills);
+      let result;
+      const create = command.getMockImplementation();
+      command.mockImplementation(async (bin, args, options) => {
+        if (args[0] === 'create') {
+          const key = '--env=POTETO_QA_FIXTURE=';
+          const encoded = args.find(value => value.startsWith(key)).slice(key.length);
+          fs.writeFileSync(fixtureFile, Buffer.from(encoded, 'base64'));
+        }
+        if (args[0] === 'inspect') {
+          return { code: 0, stdout: Buffer.from(JSON.stringify({ Status: 'exited', ExitCode: result.status })) };
+        }
+        return create(bin, args, options);
+      });
+      streamArchive.mockImplementation(async () => {
+        result = spawnSync(process.execPath, [fixtureFile], { cwd: working });
+        return { sourceCode: 0, code: result.status, stdout: result.stdout, stderr: result.stderr };
+      });
+      const probe = createPotetoQaProbe({ manifest, command, streamArchive, loadRegistration });
+      const input = { ...request(mapped(criterion)), repo, candidate_revision: 'b'.repeat(40) };
+      fs.writeFileSync(guide, ready.replace('](./AGENTS.md#中央开发技能)', '](./AGENTS.md#其他)'));
+      expect((await probe(input)).observations[0]).toMatchObject({ criterion, passed: false,
+        recipe: { mode, exit_code: 1 } });
+      fs.writeFileSync(guide, ready);
+      expect((await probe({ ...input, revision: input.candidate_revision })).observations[0]).toMatchObject({
+        criterion, passed: true, recipe: { mode, exit_code: 0 } });
+      fs.writeFileSync(guide, ready.replace('- 按 ', '\x60\x60\x60md\n- 按 ') + '\x60\x60\x60\n');
+      expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.writeFileSync(guide, ready.replace('[中央开发技能]', '\x60[中央开发技能]').replace(') 准备', ')\x60 准备'));
+      expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.writeFileSync(guide, ready.replace('- 按 ', '<!-- - 按 ').replace('准备。', '准备。 -->'));
+      expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.writeFileSync(guide, ready);
+      fs.writeFileSync(instructions, skills.replace('## 中央开发技能', '## 其他'));
+      expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.writeFileSync(instructions, skills);
+      fs.chmodSync(setupScript, 0o644);
+      expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.unlinkSync(guide);
+      fs.symlinkSync(instructions, guide);
+      await expect(probe(input)).rejects.toThrow('poteto_qa_probe_exit_unconfirmed');
+      expect(loadRegistration).not.toHaveBeenCalled();
+      await expect(probe({ ...input, criteria: mapped(criterion + '其他要求') }))
+        .rejects.toThrow('poteto_qa_probe_coverage_missing');
+    } finally {
+      fs.rmSync(working, { recursive: true, force: true });
+    }
+  });
+
   it('Node 以 1 异常退出且无受信断言观察时不能算红', async () => {
     const repo = 'perfectuser21/zenithjoy-workspace';
     const { command, streamArchive, manifest: old } = fixture(repo);

@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectWorkspaceProtectedCase,
-  workspaceProtectedCaseOutput, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
+import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectProtectedCase,
+  protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -168,7 +168,7 @@ function validateRequest(input, manifest, loadRegistration) {
   const cases = new Map(manifest.cases.map(item => [item.id, item]));
   const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
   return input.criteria.map(({ criterion }) => {
-    const protectedCase = selectWorkspaceProtectedCase(input.repo, criterion, manifest.image);
+    const protectedCase = selectProtectedCase(input.repo, criterion, manifest.image);
     if (protectedCase) return { ...protectedCase,
       registration: { case_pin: { kind: 'sha256', value: casePin(protectedCase) } } };
 
@@ -258,7 +258,7 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         const exitCode = state.ExitCode;
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
           || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
-        if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== workspaceProtectedCaseOutput(exitCode)) {
+        if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== protectedCaseDefinition(testCase.id)?.outputs[exitCode]) {
           fail('recipe_observation_unconfirmed');
         }
         const recipe = testCase.recipe && { ...testCase.recipe, exit_code: exitCode };

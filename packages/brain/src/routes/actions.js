@@ -9,8 +9,11 @@ import { handleChat as _handleChat, handleChatStream as _handleChatStream } from
 import { callLLM, callLLMStream as _callLLMStream } from '../llm-caller.js';
 import { ALLOWED_ACTIONS, checkIdempotency, saveIdempotency, internalLogDecision } from './shared.js';
 import { registerYueshengMigrationPendingAction } from './yuesheng-migration-pending-action.js';
+import { createFromAuthorizedIntent } from './coding-intent-auth.js';
+import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 
 const router = Router();
+const intentMutationRateLimit = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
 registerYueshengMigrationPendingAction(router, pool);
 
 // ==================== Pending Actions API（危险动作审批） ====================
@@ -738,7 +741,7 @@ router.post('/intent/parse', async (req, res) => {
  *     }
  *   }
  */
-router.post('/intent/create', async (req, res) => {
+router.post('/intent/create', intentMutationRateLimit, async (req, res) => {
   try {
     const { input, options = {} } = req.body;
 
@@ -749,7 +752,8 @@ router.post('/intent/create', async (req, res) => {
       });
     }
 
-    const result = await parseAndCreate(input, options);
+    const result = await createFromAuthorizedIntent(req, res, input, options);
+    if (!result) return;
 
     res.json({
       success: true,
@@ -782,6 +786,7 @@ router.get('/intent/types', (req, res) => {
       refactor: '重构代码（如：重构用户模块的代码结构）',
       explore: '探索/调研（如：帮我看看这个 API 怎么用）',
       question: '提问（如：为什么这里会报错？）',
+      coding_change: '现有仓库的编码改动或只读分析',
       unknown: '无法识别的意图'
     },
     action_map: INTENT_ACTION_MAP
@@ -802,9 +807,9 @@ router.get('/intent/types', (req, res) => {
  *     executed: { action: "create-goal", result: {...} }
  *   }
  */
-router.post('/intent/execute', async (req, res) => {
+router.post('/intent/execute', intentMutationRateLimit, async (req, res) => {
   try {
-    const { input, dry_run = false, confidence_threshold } = req.body;
+    const { input, dry_run = false, confidence_threshold, options = {} } = req.body;
 
     if (!input || typeof input !== 'string') {
       return res.status(400).json({
@@ -813,7 +818,7 @@ router.post('/intent/execute', async (req, res) => {
       });
     }
 
-    const parsed = await parseIntent(input);
+    const parsed = await parseIntent(input, options);
     const actionMapping = INTENT_ACTION_MAP[parsed.intentType] || { action: null, handler: null };
 
     // Dry run: return parsed intent without executing
@@ -836,6 +841,21 @@ router.post('/intent/execute', async (req, res) => {
         actionMapping,
         executed: null,
         message: `Confidence ${parsed.confidence.toFixed(2)} below threshold ${threshold} - no action executed`
+      });
+    }
+
+    if (parsed.codingRequest) {
+      const result = await createFromAuthorizedIntent(req, res, input, options, parsed);
+      if (!result) return;
+      const { codingIntake, created } = result;
+      return res.json({
+        success: true,
+        parsed,
+        actionMapping,
+        codingIntake,
+        executed: created.tasks.length ? {
+          type: 'handler', handler: 'parseAndCreate', result: { handler: 'parseAndCreate', ...created },
+        } : null,
       });
     }
 
@@ -980,7 +1000,7 @@ router.post('/parse-intent', async (req, res) => {
  *     tasksCreated: [{ id, title, priority, status }]
  *   }
  */
-router.post('/intent-to-tasks', async (req, res) => {
+router.post('/intent-to-tasks', intentMutationRateLimit, async (req, res) => {
   try {
     const { input, options = {} } = req.body;
 
@@ -992,12 +1012,14 @@ router.post('/intent-to-tasks', async (req, res) => {
     }
 
     // Parse and create in database
-    const result = await parseAndCreate(input, {
-      createProject: options.createProject !== false,
-      createTasks: true,
-      projectId: options.projectId || null,
-      goalId: options.goalId || null
+    const result = await createFromAuthorizedIntent(req, res, input, {
+      ...options,
+      createProject: options?.createProject !== false,
+      createTasks: options?.createTasks !== false,
+      projectId: options?.projectId || null,
+      goalId: options?.goalId || null
     });
+    if (!result) return;
 
     res.json({
       success: true,
@@ -1007,6 +1029,7 @@ router.post('/intent-to-tasks', async (req, res) => {
         entities: result.parsed.entities,
         keywords: result.parsed.keywords
       },
+      ...(result.codingIntake && { codingIntake: result.codingIntake }),
       projectUsed: result.created.project ? {
         id: result.created.project.id,
         name: result.created.project.name,
