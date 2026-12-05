@@ -4,7 +4,7 @@ import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
 import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from '../../src/lib/toonflow-post-merge-context.js';
-import { protectedCaseDefinition } from './poteto-qa-cases.mjs';
+import { casePin, isBoundProtectedCriterion, protectedCaseDefinition, selectProtectedCase } from './poteto-qa-cases.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -22,9 +22,17 @@ function assert(ok, reason) {
   if (!ok) throw new Error(`poteto_qa_${reason}`);
 }
 
-function checkProtectedCasePair(repo, base, head) {
-  const definition = protectedCaseDefinition(base.case_id);
-  if (!definition && !protectedCaseDefinition(head.case_id) && !base.recipe && !head.recipe) return;
+function checkProtectedCasePair(identity, base, head) {
+  const { repo } = identity;
+  const definition = protectedCaseDefinition(base.case_id, repo, base.criterion);
+  const bound = isBoundProtectedCriterion(repo, base.criterion);
+  if (!definition && !bound && !protectedCaseDefinition(head.case_id, repo, head.criterion)
+    && !base.recipe && !head.recipe) return;
+  if (bound) {
+    const expected = selectProtectedCase(repo, base.criterion, base.recipe?.image,
+      { task_id: identity.task_id, candidate_revision: identity.head });
+    assert(definition && expected && base.case_pin.value === casePin(expected), 'recipe_binding_mismatch');
+  }
   const mode = definition?.mode;
   const baseExit = mode === 'red-green' ? 1 : 0;
   assert(definition?.repo === repo && base.criterion === definition.criterion && head.criterion === definition.criterion
@@ -132,6 +140,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
   const pending = new Set(afterMerge);
+  assert(afterMerge.every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   const readPull = async () => checkPull(await readPullRequest(identity.repo, identity.pr), identity);
   const readBinding = async () => taskBinding(await readTask(identity.task_id), identity);
   await readPull();
@@ -159,7 +168,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const evidence = acceptance.map(criterion => {
     if (pending.has(criterion)) return { criterion, pending: 'after_merge' };
     const offset = index++;
-    checkProtectedCasePair(identity.repo, base.observations[offset], head.observations[offset]);
+    checkProtectedCasePair(identity, base.observations[offset], head.observations[offset]);
     return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };
   });
   const proof = {
@@ -195,6 +204,7 @@ export async function issueToonflowPostMerge({ pin, qaActor }, {
   const pinnedMerge = pin.merge_sha !== undefined || pin.merge_tree !== undefined;
   assert(merged && (!pinnedMerge || (pin.merge_sha === merged.merge_sha && pin.merge_tree === merged.merge_tree)),
     'post_merge_revision_unverified');
+  assert(context.pending.every(criterion => !isBoundProtectedCriterion(pin.repo, criterion)), 'recipe_phase_invalid');
   const criteria = context.pending.map(criterion => ({ criterion }));
   const stdin = JSON.stringify({ intent: context.selection.intent, acceptance: context.pending, ...merged });
   const invocation = { repo: pin.repo, task_id: pin.task_id, revision: merged.merge_sha, candidate_revision: pin.head,

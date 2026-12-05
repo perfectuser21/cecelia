@@ -1,3 +1,4 @@
+import { casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -92,6 +93,24 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it.each([false, true])('无登记标题用例按原候选签名，错候选=%s', async wrongHead => {
+    const criterion = '独立验收：README.md 新增可见标题「部署验证」';
+    const f = fixture(true, 'perfectuser21/zenithjoy-workspace', criterion);
+    const image = `sha256:${'d'.repeat(64)}`;
+    const binding = { task_id: f.pin.task_id, candidate_revision: wrongHead ? '9'.repeat(40) : f.pin.head };
+    const testCase = selectProtectedCase(f.pin.repo, criterion, image, binding);
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
+      mutate: item => ({ ...item, case_id: testCase.id, case_pin: { kind: 'sha256', value: casePin(testCase) } }),
+    }));
+    if (wrongHead) {
+      await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_binding_mismatch');
+      expect(f.host.writeProof).not.toHaveBeenCalled();
+    } else {
+      await expect(f.issue()).resolves.toMatchObject({ signature: expect.any(String) });
+      expect(f.host.writeProof).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it.each([
     ['red-green', 1, true], ['red-green', 0, false], ['red-green', 125, false],
     ['keep-green', 0, true], ['keep-green', 1, false],

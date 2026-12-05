@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { activatePotetoQaRelease, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+import { activatePotetoQaRelease, createPotetoQaCaseRegistry, casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
 
 const require = createRequire(import.meta.url);
 const { loadCodingLauncher, verifiedLauncher } = require('./coding-runner.cjs');
@@ -35,6 +35,37 @@ afterEach(() => {
 });
 
 describe('Poteto 独立用例登记', () => {
+  it('新 Markdown 标题标准无需人工登记，自动执行的用例绑定原任务与候选', () => {
+    const repo = 'perfectuser21/zenithjoy-workspace';
+    const criterion = '独立验收：README.md 新增可见标题「部署验证」';
+    const image = 'sha256:' + 'a'.repeat(64);
+    const binding = { task_id: taskId, candidate_revision: candidateRevision };
+    const selected = selectProtectedCase(repo, criterion, image, binding);
+    expect(selected).toMatchObject({ id: 'protected-markdown-heading-added-v1',
+      criterion, argv: ['node', '/poteto-qa-case'], recipe: { mode: 'red-green', image } });
+    expect(casePin(selected)).not.toBe(casePin(selectProtectedCase(repo, criterion, image,
+      { ...binding, candidate_revision: '8'.repeat(40) })));
+    expect(selectProtectedCase(repo, criterion, image)).toBeUndefined();
+    expect(selectProtectedCase(repo, criterion.replace('README.md', '../README.md'), image, binding)).toBeUndefined();
+  });
+
+  it.each([
+    ['# 目标标题\n', 0],
+    ['正文没有目标。\n', 1],
+    ['<!--\n# 目标标题\n-->\n', 1],
+    ['```md\n# 目标标题\n```\n', 1],
+    ['# 目标标题\n# 目标标题\n', 0],
+    ['<script>\n\n# 目标标题\n</script>\n', 125],
+  ])('固定用例按可见标题判断，快照 %j 的退出码为 %s', (contents, expected) => {
+    const { root } = setup();
+    fs.writeFileSync(path.join(root, 'README.md'), contents);
+    const caseItem = selectProtectedCase('perfectuser21/zenithjoy-toonflow',
+      '独立验收：README.md 新增可见标题「目标标题」', 'sha256:' + 'a'.repeat(64),
+      { task_id: taskId, candidate_revision: candidateRevision });
+    const observed = spawnSync(process.execPath, ['-'], { cwd: root, input: caseItem.fixtureBytes });
+    expect(observed.status).toBe(expected);
+  });
+
   it.each(['perfectuser21/zenithjoy-workspace', 'perfectuser21/zenithjoy-toonflow'])('按仓库 %s 隔离同任务同提交的独立用例', repo => {
     const { registry, request } = setup();
     const workspace = { ...request, repo };
