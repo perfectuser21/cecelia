@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.418
+**Brain 版本**: 1.445.419
 
 英文 Notion Tasks 可以按授权绑定选择独立发布的 Workflow，通过通用 Worker 执行并回写原任务。
 

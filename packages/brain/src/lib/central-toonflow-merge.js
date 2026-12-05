@@ -52,12 +52,21 @@ function matchesPull(pull, candidate, branch) {
     && pull.base.repo.default_branch === TOONFLOW.branch;
 }
 
-async function verifyMergedPull(readGitHub, pull, candidate, branch, mergeSha) {
+async function readMergedPullCommit(readGitHub, pull, candidate, branch, mergeSha) {
   if (!matchesPull(pull, candidate, branch) || pull.state !== 'closed' || pull.merged !== true
     || pull.base.sha !== candidate.base || !Number.isFinite(Date.parse(pull.merged_at)) || !SHA.test(pull.merge_commit_sha ?? '')
     || (mergeSha && pull.merge_commit_sha !== mergeSha)) return false;
   const commit = await readGitHub(`${REPOSITORY}/git/commits/${pull.merge_commit_sha}`);
-  return commit?.sha === pull.merge_commit_sha && commit.parents?.length === 1 && commit.parents[0]?.sha === candidate.base;
+  return commit?.sha === pull.merge_commit_sha && commit.parents?.length === 1 && commit.parents[0]?.sha === candidate.base
+    ? commit : null;
+}
+
+export async function readToonflowMergedRevision(identity, branch, readGitHub, mergeSha) {
+  const candidate = { ...identity, url: `https://github.com/${TOONFLOW.repo}/pull/${identity.pr}` };
+  const pull = await readGitHub(`${REPOSITORY}/pulls/${identity.pr}`);
+  const commit = await readMergedPullCommit(readGitHub, pull, candidate, branch, mergeSha);
+  if (!SHA.test(commit?.tree?.sha ?? '')) return null;
+  return { merge_sha: commit.sha, merge_tree: commit.tree.sha };
 }
 
 export async function mergeProtectedToonflowCandidate(candidate, branch, readGitHub, { approved, verifyNative, nativeIsCurrent }) {
@@ -67,7 +76,7 @@ export async function mergeProtectedToonflowCandidate(candidate, branch, readGit
 
   const observed = await readGitHub(prPath);
   if (observed?.state === 'closed') {
-    return await verifyMergedPull(readGitHub, observed, candidate, branch) ? 'observed' : 'held';
+    return await readMergedPullCommit(readGitHub, observed, candidate, branch) ? 'observed' : 'held';
   }
   if (!openCandidate(observed)) return 'held';
 
@@ -104,7 +113,7 @@ export async function mergeProtectedToonflowCandidate(candidate, branch, readGit
   // The frozen base is read before the request and verified on the resulting squash parent.
   const reply = await readGitHub(`${prPath}/merge`, { method: 'PUT', body: { sha: candidate.head, merge_method: 'squash' } });
   if (reply?.merged !== true || !SHA.test(reply.sha ?? '')) return 'held';
-  if (!await verifyMergedPull(readGitHub, await readGitHub(prPath), candidate, branch, reply.sha)) {
+  if (!await readMergedPullCommit(readGitHub, await readGitHub(prPath), candidate, branch, reply.sha)) {
     throw new Error('Toonflow 合并后的 PR 身份或 squash 父提交不符');
   }
   return 'merged';

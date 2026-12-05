@@ -28,6 +28,7 @@ const stageKey = 'coding_pathway_stage_verification';
 export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
+export const TOONFLOW_POST_MERGE_RECEIPT = 'toonflow_post_merge_verification';
 
 export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, CODING_QA_FAILURE)) {
@@ -36,7 +37,7 @@ export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, 'coding_pathway_shipping_request')) {
     return { code: 'CODING_SHIPPING_REQUEST_RESULT_RESERVED', error: '合并请求记录由受保护工作机服务写入' };
   }
-  if (result != null && Object.hasOwn(result, TOONFLOW_QA_SEAL)) {
+  if (result != null && (Object.hasOwn(result, TOONFLOW_QA_SEAL) || Object.hasOwn(result, TOONFLOW_POST_MERGE_RECEIPT))) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
   }
   if (result != null && Object.hasOwn(result, MANAGED_CI_RECOVERY_RESULT_KEY)) {
@@ -265,6 +266,14 @@ export function codingPathwayMutationError(task, patch, status) {
   const touchesCandidate = Object.hasOwn(patch, 'ship_candidate');
   const touchesStage = Object.hasOwn(patch, stageKey);
   const touchesFull = Object.hasOwn(patch, verificationKey);
+  const toonflowSeal = old[TOONFLOW_QA_SEAL];
+  const sameToonflowHead = !touchesCandidate || patch.ship_candidate?.head_sha === toonflowSeal?.head;
+  if (toonflowSeal && managedRepositories.hasToonflowCodingScope(task.payload?.map_scope) && sameToonflowHead
+    && toonflowSeal.head === old.ship_candidate?.head_sha && old[stageKey]?.pending_criteria?.length > 0
+    && [verificationKey, stageKey, 'ship_candidate'].some(key => Object.hasOwn(patch, key)
+      && !isDeepStrictEqual(patch[key], old[key]))) {
+    return { code: 'TOONFLOW_POST_MERGE_RESERVED', error: 'Toonflow 合并后验收须由受保护签名入口写入' };
+  }
   if (!touchesStage && !touchesFull && !touchesCandidate) return null;
 
   if (status !== task.status && RELAY_TERMINAL_STATUSES.includes(status)

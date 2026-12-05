@@ -1,7 +1,9 @@
-import { createHash, randomUUID, sign } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
+import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
+import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from '../../src/lib/toonflow-post-merge-context.js';
 import { protectedCaseDefinition } from './poteto-qa-cases.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
@@ -173,4 +175,40 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const expected = { ...identity, ...binding };
   assert(await writeProof({ task_id: identity.task_id, expected, independent_e2e }) === true, 'write_not_confirmed');
   return independent_e2e;
+}
+
+export async function issueToonflowPostMerge({ pin, qaActor }, {
+  readTask, readGitHub, runRevision, writePostMergeProof, signingKey,
+}) {
+  assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519', 'authority_invalid');
+  const publicKey = createPublicKey(signingKey);
+  const readContext = async () => toonflowPostMergeContext(await readTask(pin.task_id), publicKey);
+  const context = await readContext();
+  assert(context && context.binding.task_id === pin.task_id && Object.entries(context.identity)
+    .every(([key, value]) => pin[key] === value), 'post_merge_candidate_changed');
+  assert(text(qaActor) && qaActor.trim() === qaActor && qaActor !== context.binding.development_actor, 'actor_not_independent');
+  const qaRun = pin.run_id ?? randomUUID();
+  assert(matches(uuid, qaRun) && qaRun !== context.preRun && qaRun !== context.binding.development_run_id, 'run_not_independent');
+
+  const readMerge = () => readToonflowMergedRevision(context.identity, context.branch, readGitHub, context.mergeSha);
+  const merged = await readMerge();
+  assert(merged, 'post_merge_revision_unverified');
+  const criteria = context.pending.map(criterion => ({ criterion }));
+  const stdin = JSON.stringify({ intent: context.selection.intent, acceptance: context.pending, ...merged });
+  const invocation = { repo: pin.repo, task_id: pin.task_id, revision: merged.merge_sha, candidate_revision: pin.head,
+    qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria };
+  const inputHash = hash(stdin);
+  const { native, outputs } = checkExecution(await runRevision(invocation), invocation, inputHash, true);
+  assert(native.verdict === 'PASS' && outputs.every(item => item.case_id), 'post_merge_observation_unverified');
+  assert(isDeepStrictEqual(await readMerge(), merged) && isDeepStrictEqual(await readContext(), context), 'post_merge_candidate_changed');
+
+  const proof = { schema_version: TOONFLOW_POST_MERGE_SCHEMA, ...context.binding, ...merged,
+    qa_run_id: qaRun, qa_actor: qaActor, input_sha256: inputHash, codex: native,
+    evidence: outputs.map((item, index) => ({ criterion: criteria[index].criterion, ...item })) };
+  const bytes = Buffer.from(JSON.stringify(proof));
+  const body = bytes.toString('base64url');
+  assert(body.length <= 65536, 'proof_too_large');
+  const post_merge = Object.freeze({ body, signature: sign(null, bytes, signingKey).toString('base64url') });
+  assert(await writePostMergeProof({ task_id: pin.task_id, ...merged, post_merge }) === true, 'write_not_confirmed');
+  return post_merge;
 }

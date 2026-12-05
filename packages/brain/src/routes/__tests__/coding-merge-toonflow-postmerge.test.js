@@ -2,8 +2,9 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hasCompleteCodingPathwayEvidence } from '../../lib/coding-pathway-completion.js';
+import { codingPathwayMutationError, hasCompleteCodingPathwayEvidence, managedCiRecoveryMutationError } from '../../lib/coding-pathway-completion.js';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
+import { issueToonflowPostMerge, potetoQaObservationDigest } from '../../../scripts/fleet-worker/poteto-qa-issuer.mjs';
 import { codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -115,6 +116,39 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     expect(query.mock.calls.filter(([sql]) => sql.includes('UPDATE'))).toHaveLength(1);
   });
 
+  it.each([true, false])('签发器只在实际合并 SHA 的全部探针通过时写入 %s', async passed => {
+    const f = fixture();
+    const { send } = setup(f);
+    const readGitHub = vi.fn(async path => path.endsWith('/pulls/121') ? f.pull : f.commit);
+    const pin = { task_id, repo, pr, base, head, run_id: postRun };
+    const writePostMergeProof = vi.fn(async ({ post_merge }) => (await send(post_merge)).status === 200);
+    const runRevision = vi.fn(async request => {
+      const observations = request.criteria.map(({ criterion }) => ({
+        ...caseReceipt, criterion, bytes: Buffer.from('sandbox output'), passed,
+      }));
+      const run = { ...request, actor: qa_actor, provider: 'codex', code: 0,
+        stdin_sha256: hash(request.stdin), observations };
+      return { ...run, stdout: [
+        { type: 'thread.started', thread_id: f.proof.codex.thread_id },
+        { type: 'turn.started' },
+        { type: 'item.completed', item: { type: 'agent_message',
+          text: JSON.stringify({ verdict: 'PASS', evidence_sha256: potetoQaObservationDigest(run) }) } },
+        { type: 'turn.completed' },
+      ].map(item => JSON.stringify(item)).join('\n') };
+    });
+    const issue = issueToonflowPostMerge({ pin, qaActor: qa_actor }, {
+      readTask: async () => structuredClone(f.task), readGitHub, runRevision, writePostMergeProof, signingKey: privateKey,
+    });
+    if (passed) await issue;
+    else await expect(issue).rejects.toThrow('poteto_qa_observation_invalid');
+    expect(runRevision).toHaveBeenCalledTimes(1);
+    expect(runRevision).toHaveBeenCalledWith(expect.objectContaining({ repo, task_id, revision: merge_sha,
+      candidate_revision: head, qa_run_id: postRun,
+      criteria: f.task.result.ship_terminal.pending_criteria.map(criterion => ({ criterion })) }));
+    expect(writePostMergeProof).toHaveBeenCalledTimes(Number(passed));
+    expect(hasCompleteCodingPathwayEvidence(f.task)).toBe(passed);
+  });
+
   it.each([
     ['任务', f => { f.proof.task_id = preRun; }],
     ['开发运行', f => { f.proof.development_run_id = preRun; }],
@@ -131,6 +165,19 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     const { send, query } = setup(f);
     await send(signProof(f.proof)).expect(409);
     expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE'))).toBe(false);
+  });
+
+  it('普通任务更新无法替原候选补证或代写后置签名', () => {
+    const { task, proof } = fixture();
+    const pending = task.result.coding_pathway_stage_verification.pending_criteria;
+    const changes = { ...task.result.coding_pathway_stage_verification, pending_criteria: pending.slice(1) };
+    expect(codingPathwayMutationError(task, { coding_pathway_stage_verification: changes })).toMatchObject({
+      code: 'TOONFLOW_POST_MERGE_RESERVED',
+    });
+    expect(codingPathwayMutationError(task, { coding_pathway_verification: {} })).toMatchObject({
+      code: 'TOONFLOW_POST_MERGE_RESERVED',
+    });
+    expect(managedCiRecoveryMutationError({ toonflow_post_merge_verification: signProof(proof) })).toBeTruthy();
   });
 
   it('拒绝篡改、产品限权凭据和并发变化', async () => {

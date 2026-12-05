@@ -1,6 +1,6 @@
 import managedRepositories from './managed-coding-repositories.cjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
-import { issuePotetoQa } from './poteto-qa-issuer.mjs';
+import { issuePotetoQa, issueToonflowPostMerge } from './poteto-qa-issuer.mjs';
 
 export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchFn = globalThis.fetch }) {
   const brain = new URL(brainUrl);
@@ -20,6 +20,9 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 
   return {
+    readGitHub(path) {
+      return checked(new URL(path, 'https://api.github.com/'), { authorization: `Bearer ${githubToken}` });
+    },
     async readPullRequest(repo, pr) {
       const baseBranch = managedRepositories.codingBaseBranch(repo);
       if (!baseBranch || !Number.isSafeInteger(pr) || pr <= 0) {
@@ -34,6 +37,14 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
     },
     readTask(taskId) {
       return checked(new URL(`/api/brain/tasks/${encodeURIComponent(taskId)}`, brain), brainHeaders);
+    },
+    async writePostMergeProof({ task_id, merge_sha, merge_tree, post_merge }) {
+      const url = new URL('/api/brain/internal/coding-merge/candidate/independent/post-merge', brain);
+      const response = await request(url, brainHeaders, { task_id, post_merge });
+      if (!response.ok) return false;
+      const saved = await response.json();
+      return saved.verdict === 'pass' && saved.task_id === task_id
+        && saved.merge_sha === merge_sha && saved.merge_tree === merge_tree;
     },
     async writeProof({ task_id, expected, independent_e2e }) {
       const { repo, pr, base, head } = expected;
@@ -50,6 +61,12 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
 
 export function runManagedPotetoQa(job, { codex, ledger, signingKey }) {
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
+    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey,
+  });
+}
+
+export function runManagedToonflowPostMerge(pin, { codex, ledger, signingKey }) {
+  return issueToonflowPostMerge({ pin, qaActor: codex.actor }, {
     ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey,
   });
 }
