@@ -279,7 +279,7 @@ async function advancePostMerge(pool, task, expected, deps, readGitHub) {
 
 async function advanceCandidate(pool, task, deps, readGitHub) {
   if (task.status === 'completed' && task.result?.[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending') {
-    return await replayToonflowPostMergeRelay({ pool, taskId: task.id, publicKey: deps.publicKey,
+    return await replayToonflowPostMergeRelay({ pool, taskId: task.id, publicKey: deps.publicKey, readGitHub,
       afterCompletion: deps.afterCompletion }) ? 'observed' : 'held';
   }
   const expected = approvedCandidate(task);

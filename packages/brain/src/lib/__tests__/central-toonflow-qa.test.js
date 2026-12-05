@@ -136,6 +136,19 @@ function setup() {
       return { rows: [{ id, status: row.status, result: structuredClone(row.result) }] };
     }
     if (sql.includes('FROM work_routing_receipts')) return { rows: control.relayChildren ?? [] };
+    if (sql.includes("status = 'in_progress'") && sql.includes("status = 'blocked'")) {
+      const child = control.relayChildren?.[0];
+      if (child?.id !== params[0] || child.status !== 'blocked') return { rows: [] };
+      child.status = 'in_progress';
+      return { rows: [{ id: child.id }] };
+    }
+    if (sql.startsWith("UPDATE tasks SET status = 'completed_no_pr'") || sql.startsWith("UPDATE tasks SET status = 'failed'")) {
+      const child = control.relayChildren?.[0];
+      if (child?.id !== params[0] || child.status !== 'in_progress') return { rows: [] };
+      child.status = sql.includes("'completed_no_pr'") ? 'completed_no_pr' : 'failed';
+      child.result = JSON.parse(params.find(value => typeof value === 'string' && value.startsWith('{"actor":"brain-toonflow-link-review"')));
+      return { rows: [{ id: child.id, status: child.status, result: child.result }] };
+    }
     if (sql.includes('pg_try_advisory_xact_lock')) return { rows: [{ locked: !control.relayLockDenied }] };
     if (sql.includes("jsonb_set(result, '{toonflow_post_merge_relay}'")) {
       const [id, change, , snapshot] = params;
@@ -278,6 +291,55 @@ describe('中央 Toonflow 后置独立签发后的终态', () => {
     f.control.relayChildren = [{ source_id: `handoff:${taskId}:0` }];
     await f.run(f.pool);
     expect(f.task.result.toonflow_post_merge_relay.state).toBe('delivered');
+    await f.run(f.pool);
+    expect(f.afterCompletion).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['#验证你的改动', 'completed_no_pr', 'passed'],
+    ['#不存在的章节', 'failed', 'failed'],
+    ['./DELETED.md#验证你的改动', 'failed', 'failed'],
+    ['https://external.invalid/#验证你的改动', 'failed', 'failed'],
+    ['#测试', 'failed', 'failed', '<!--\n## 测试\n-->'],
+    ['#测试', 'completed_no_pr', 'passed', '## [测试](README.md)'],
+  ])('合并后复核子任务走固定 GitHub 核验并保存 %s 的报告', async (target, status, linkStatus, heading = '## 验证你的改动') => {
+    const f = setup();
+    recordPostQa(f);
+    f.task.description = '补充贡献指南。结单时请自动登记下一棒，负责核对贡献指南链接。';
+    const nextSteps = [{ kind: 'dispatch_headless', title: '核对贡献指南链接', detail: '核对合并后的链接并输出报告',
+      link_review: { labels: ['验证你的改动'] } }];
+    f.task.result.coding_pathway_prep_prd = {
+      schema_version: 1, task_id: f.task.id, actor: f.task.claimed_by,
+      run_id: f.task.payload.current_run_id, prd: '补充贡献指南，保留现有路径并验收链接。', next_steps: nextSteps,
+    };
+    await f.run(f.pool);
+    expect(f.task.status).toBe('completed');
+    expect(f.task.result.handoff.next_steps).toEqual(nextSteps);
+
+    f.control.relayChildren = [{ source_id: `handoff:${taskId}:0`, id: otherId, status: 'blocked',
+      task_type: 'data', blocked_reason: 'toonflow_link_review_pending' }];
+    await f.run(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay.state).toBe('pending');
+    expect(f.control.relayChildren[0].status).toBe('blocked');
+
+    const path = `repos/${repo}/contents/CONTRIBUTING.md?ref=${mergeSha}`;
+    const githubRequest = f.readGitHub.getMockImplementation();
+    const body = Buffer.from(`[验证你的改动](${target})\n\n${heading}\n开发检查。`);
+    const sha = createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
+    f.readGitHub.mockImplementation((requested, options) => {
+      if (requested === `repos/${repo}/git/trees/${mergeTree}`) return {
+        sha: mergeTree, truncated: false, tree: [{ path: 'CONTRIBUTING.md', type: 'blob', mode: '100644', sha }],
+      };
+      if (requested === path) return { type: 'file', path: 'CONTRIBUTING.md', encoding: 'base64',
+        sha, size: body.length, content: body.toString('base64') };
+      return githubRequest(requested, options);
+    });
+    await f.run(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay.state).toBe('delivered');
+    expect(f.control.relayChildren[0]).toMatchObject({ status, result: { actor: 'brain-toonflow-link-review', link_review: {
+      merge_sha: mergeSha, merge_tree: mergeTree, source_blob: sha,
+      checks: [{ label: '验证你的改动', status: linkStatus }],
+    } } });
     await f.run(f.pool);
     expect(f.afterCompletion).toHaveBeenCalledTimes(2);
   });

@@ -1,3 +1,4 @@
+import { reviewLinkLabels } from './toonflow-link-review.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
@@ -11,7 +12,8 @@ const boundedText = (value, max) => typeof value === 'string' && value.length <=
 
 function dispatchStep(step) {
   return step?.kind === 'dispatch_headless' && boundedText(step.title, 200)
-    && boundedText(step.detail, 2000) && Object.keys(step).length === 3;
+    && boundedText(step.detail, 2000) && (Object.keys(step).length === 3
+      || (Object.keys(step).length === 4 && reviewLinkLabels(step.link_review) !== null));
 }
 
 export function readToonflowPreparation(task, plan = task.result?.[TOONFLOW_PREPARATION]) {
