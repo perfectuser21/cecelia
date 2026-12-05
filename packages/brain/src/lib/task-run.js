@@ -40,6 +40,26 @@ export async function transitionCommonRunnerLaunch({taskId,runId,from,to,oldNonc
   commonRunnerLaunch({common_runner_launch:{protocol:'common-runner-launch/v1',state:from,nonce:oldNonce}});commonRunnerLaunch({common_runner_launch:{protocol:'common-runner-launch/v1',state:to,nonce}});const saved=await db.query(`UPDATE task_runs SET context=jsonb_set(context,'{common_runner_launch}',$3::jsonb) WHERE task_id=$1 AND run_id=$2 AND status='running' AND ended_at IS NULL AND context->'common_runner_launch'=$4::jsonb RETURNING id`,[taskId,runId,JSON.stringify({protocol:'common-runner-launch/v1',state:to,nonce}),JSON.stringify({protocol:'common-runner-launch/v1',state:from,nonce:oldNonce})]);
   if(saved.rowCount!==1)throw Error('common_runner_launch_transition_unproven');return saved.rows[0];
 }
+/** 保存已由可信 Fleet 验证的原运行交付授权。调用方须持原任务锁。 */
+export async function recordWorkspaceShippingAuthority({ taskId, runId, authorization }, { transactionClient: db } = {}) {
+  if (!db?.query || authorization?.task_id !== taskId || authorization.run_id !== runId) {
+    throw Error('workspace_shipping_authority_transaction_required');
+  }
+  const { rows: [saved] } = await db.query(`
+    UPDATE task_runs SET context = jsonb_set(context, '{workspace_shipping_authority}', $3::jsonb)
+     WHERE task_id = $1 AND run_id = $2 AND status = 'running' AND ended_at IS NULL
+       AND NOT (context ? 'workspace_shipping_authority')
+     RETURNING context->'workspace_shipping_authority' AS authorization
+  `, [taskId, runId, authorization]);
+  if (!saved) return null;
+  const { rowCount } = await db.query(`
+    INSERT INTO task_events(task_id, event_type, payload, created_at)
+     VALUES($1, 'workspace_shipping_authorized', $2::jsonb, NOW())
+  `, [taskId, saved.authorization]);
+  if (rowCount !== 1) throw Error('workspace_shipping_authority_event_unconfirmed');
+  return saved.authorization;
+}
+
 const RUN_STATUS_MAP = Object.freeze({
   running: 'running',
   completed: 'success',
