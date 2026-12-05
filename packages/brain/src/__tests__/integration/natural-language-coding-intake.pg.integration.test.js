@@ -137,6 +137,14 @@ describe('Workspace 自然语言编码入口', () => {
     expect(await counts()).toEqual(before);
   });
 
+  it('文件名包含常用代码词仍是明确目标', async () => {
+    const input = '在 GitHub 仓库 perfectuser21/zenithjoy-workspace 修复 code.js。';
+    const preview = await post('execute', { input, dry_run: true });
+    expect(preview.body.parsed).toMatchObject({
+      originalInput: input, intentType: 'coding_change', codingRequest: { write: true, clearTarget: true },
+    });
+  });
+
   it('显式仓库开头仍区分分析、引用和不明仓库', async () => {
     const before = await counts();
     for (const [input, expectedRepo, missing] of [
