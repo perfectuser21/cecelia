@@ -106,6 +106,38 @@ describe('现役自然语言编码入口', () => {
     expect(await counts()).toEqual(before);
   });
 
+  it.each([
+    '给 Toonflow 贡献指南提几条改进建议，只给建议。',
+    '为 Toonflow 贡献指南提几条改进建议。',
+    '我想给 Toonflow 贡献指南提几个如何添加入口链接的建议。',
+    'Please update the Toonflow README wording in this answer only.',
+    'Please update the Toonflow README wording, just suggestions.',
+  ])('限制为建议或答复的请求不会委派开发（%s）', async input => {
+    const before = await counts();
+    for (const endpoint of ['execute', 'create']) {
+      const response = await post(endpoint, { input });
+      expect(response.status).toBe(200);
+      expect(response.body.codingIntake).toMatchObject({
+        status: 'read_only', originalInput: input, missingContext: ['write_authorization'],
+      });
+    }
+    const alternate = await request(app).post('/api/brain/intent-to-tasks').send({ input });
+    expect(alternate.body).toMatchObject({
+      codingIntake: { status: 'read_only', missingContext: ['write_authorization'] }, tasksCreated: [],
+    });
+    expect(await detectAndExecuteAction(input, { intent: 'CREATE_PROJECT', confidence: 0.9 })).toContain('只读分析');
+    expect(await counts()).toEqual(before);
+  });
+
+  it('给指定页面添加功能的明确命令继续交给开发入口', async () => {
+    const input = '给 Toonflow 登录页面添加忘记密码功能。';
+    const response = await post('execute', { input });
+    expect(response.status).toBe(200);
+    expect(response.body.executed?.result?.tasks).toEqual([expect.objectContaining({
+      task_type: 'codex_dev', description: input,
+    })]);
+  });
+
   it('dry-run 与只读业务入口不写任务或项目，真实仓库路径不从意图文本拼装', async () => {
     const before = await counts();
     const input = '请修复 Toonflow 的贡献指南。';
