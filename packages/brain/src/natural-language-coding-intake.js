@@ -13,6 +13,8 @@ const directedChangeRequest = /^(?:(?:请|帮我|麻烦|能不能|我想)\s*)?(?
 const repositoryLead = /^(?:(?:请|帮我|麻烦)[ \t]*)?在[ \t]*(?:GitHub[ \t]*)?仓库[ \t]*/iu;
 const repositoryReference = /^[\w./:@-]{1,240}(?![\w./:@-])/u;
 const repositorySlug = /^[\w.-]{1,100}\/[\w.-]{1,100}$/u;
+const sourceFileTarget = /(?<![\w.-])[\w-]{1,100}\.(?:mdx?|json|ya?ml|[cm]?[jt]sx?|py|sh|go|rs)(?![\w.-])/iu;
+const repositoryTerms = /代码|源码|仓库|\b(?:code|repo|repository)\b/giu;
 const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)(?:一个)?(?:任务|待办)[：:]\s*/u;
 const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
@@ -58,6 +60,11 @@ function readRepositoryLead(text) {
   return { repoHint, command };
 }
 
+function hasRepositoryCommandTarget(command) {
+  const target = command.replace(changeRequest, '').replace(repositoryTerms, '');
+  return codingDocumentation.test(target) || sourceFileTarget.test(target) || codingSubject.test(target);
+}
+
 export function recognizeCodingRequest(input, classification, options = {}) {
   const text = input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, '');
   const repoLead = readRepositoryLead(text);
@@ -74,7 +81,9 @@ export function recognizeCodingRequest(input, classification, options = {}) {
   const type = knownRepo && hasCodingDocumentation
     ? 'capability_change'
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
-  const clearTarget = hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
+  const clearTarget = repoLead
+    ? hasRepositoryCommandTarget(command)
+    : hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
   return { write: writeRequested && !analysisOnly, changeKind: type, clearTarget, ...(repoLead && { repoHint: repoLead.repoHint }) };
 }
 
