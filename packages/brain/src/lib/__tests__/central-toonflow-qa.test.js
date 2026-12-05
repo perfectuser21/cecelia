@@ -129,8 +129,17 @@ function setup() {
         return { rows: [] };
       }
       row.status = 'completed';
+      row.claimed_by = null;
       row.result = { ...row.result, ...JSON.parse(recorded) };
       return { rows: [{ id, status: row.status, result: structuredClone(row.result) }] };
+    }
+    if (sql.includes('pg_try_advisory_xact_lock')) return { rows: [{ locked: !control.relayLockDenied }] };
+    if (sql.includes("jsonb_set(result, '{toonflow_post_merge_relay}'")) {
+      const [id, change, , snapshot] = params;
+      const row = control.current[0];
+      if (row?.id !== id || row.status !== 'completed' || JSON.stringify(row.result) !== snapshot) return { rows: [] };
+      row.result.toonflow_post_merge_relay = JSON.parse(change);
+      return { rows: [{ id }] };
     }
     if (sql.includes('UPDATE tasks')) {
       const [id, change, , , snapshot] = params;
@@ -149,7 +158,7 @@ function setup() {
     control.worker = 'running';
     return { status: 'accepted', run_id: qaRunId };
   });
-  const afterCompletion = vi.fn(async () => null);
+  const afterCompletion = vi.fn(async () => ({ relayed: true, relay: { skipped: [] } }));
   const options = { verifyRoute, verifyPull, dispatchQa, afterCompletion, publicKey, readGitHub: source.readGitHub, env: { NODE_ENV: 'production' } };
   return { ...source, task, control, pool, verifyRoute, verifyPull, dispatchQa, afterCompletion, options,
     run: createCentralToonflowQaJob(options) };
@@ -226,6 +235,60 @@ describe('中央 Toonflow 后置独立签发后的终态', () => {
     await f.run(f.pool);
     expect(f.dispatchQa).not.toHaveBeenCalled();
     expect(f.afterCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('保留已记录的原下一棒和交接语义，接棒确认后才移出重放范围', async () => {
+    const f = setup();
+    recordPostQa(f);
+    const previous = { schema_version: 1, task_id: taskId, title: '保留的原交接', verdict: 'PASS',
+      created_at: '2026-12-04T12:00:00Z', session_id: 'original-owner',
+      done: ['候选阶段已核验'], not_done: ['后续发布由下一棒处理'],
+      next_steps: [
+        { kind: 'dispatch_headless', title: '验证发布配置', task_type: 'data', detail: '依据真实回执' },
+        { kind: 'decision', title: '确认发布时窗', detail: '保留原决定' },
+      ], artifacts: { branch: 'cp-original', pr_urls: ['https://github.com/perfectuser21/cecelia/pull/10'] } };
+    f.task.result.handoff = structuredClone(previous);
+    await f.run(f.pool);
+    expect(f.task.result.handoff).toMatchObject({ ...previous, done: expect.arrayContaining(previous.done),
+      artifacts: { ...previous.artifacts, pr_urls: [...previous.artifacts.pr_urls, url] } });
+    expect(f.task.result.toonflow_post_merge_relay?.state).toBe('pending');
+    expect(f.afterCompletion).not.toHaveBeenCalled();
+    await f.run(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay?.state).toBe('delivered');
+    expect(f.afterCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('中央进程中断重启后重放，部分失败保留原棒，全部确认后停止', async () => {
+    const f = setup();
+    recordPostQa(f);
+    await f.run(f.pool);
+    expect(f.task.status).toBe('completed');
+    const nextWorker = createCentralToonflowQaJob(f.options);
+    f.afterCompletion.mockRejectedValueOnce(new Error('接棒进程中断'))
+      .mockResolvedValueOnce({ relayed: true, relay: { skipped: [{ kind: 'dispatch_headless', error: 'database unavailable' }] } });
+    await nextWorker(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay?.state).toBe('pending');
+    await nextWorker(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay?.state).toBe('pending');
+    await nextWorker(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay?.state).toBe('delivered');
+    await nextWorker(f.pool);
+    expect(f.afterCompletion).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['已换头', f => { f.task.result.ship_candidate.head_sha = base; }],
+    ['已换原运行', f => { f.task.payload.current_run_id = otherId; }],
+    ['交接被改写', f => { f.task.result.handoff.next_steps.push({ kind: 'dispatch_headless', title: '错误下一棒' }); }],
+    ['其他进程持有原单锁', f => { f.control.relayLockDenied = true; }],
+  ])('%s 时不能重放接棒', async (_reason, mutate) => {
+    const f = setup();
+    recordPostQa(f);
+    await f.run(f.pool);
+    mutate(f);
+    await f.run(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay?.state).toBe('pending');
+    expect(f.afterCompletion).not.toHaveBeenCalled();
   });
 
   it.each([
