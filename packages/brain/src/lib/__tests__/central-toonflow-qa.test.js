@@ -380,6 +380,44 @@ describe('中央 Toonflow 合并后 QA', () => {
     expect(f.dispatchQa).toHaveBeenCalledTimes(1);
   });
 
+  it('已签名确认原进程组消失时，只预约一次新运行并保留两次失败证据', async () => {
+    const f = setup();
+    closePull(f);
+    const retryRun = '387c9d21-a643-42f0-8f37-52f02fccfcec';
+    const lost = { status: 'exited', exit_code: null, signal: null, interruption: 'supervisor_lost', run_id: qaRunId };
+    let retryStatus = 'not_found';
+    f.dispatchQa.mockImplementation(async ({ action, candidate }) => {
+      if (candidate.retry !== '1') return lost;
+      if (action === 'start') { retryStatus = 'running'; return { status: 'accepted', run_id: retryRun }; }
+      return { status: retryStatus, exit_code: 1, run_id: retryRun };
+    });
+
+    expect(await f.run(f.pool)).toMatchObject({ observed: 1 });
+    expect(f.task.result.toonflow_post_merge_qa_retry).toMatchObject({ attempt: 1, failed_run_id: qaRunId,
+      task_id: taskId, development_run_id: runId, repo, pr, base, head, merge_sha: mergeSha, merge_tree: mergeTree });
+    expect(await f.run(f.pool)).toMatchObject({ started: 1 });
+    expect(await f.run(f.pool)).toMatchObject({ observed: 1 });
+    retryStatus = 'exited';
+    await f.run(f.pool);
+    await f.run(f.pool);
+    expect(f.task.status).toBe('in_progress');
+    expect(f.task.result.toonflow_post_merge_qa_failure).toMatchObject({ run_id: qaRunId, interruption: 'supervisor_lost' });
+    expect(f.task.result.toonflow_post_merge_qa_retry.failure).toMatchObject({ run_id: retryRun, exit_code: 1 });
+    expect(f.dispatchQa.mock.calls.filter(([request]) => request.action === 'start')).toHaveLength(1);
+  });
+
+  it.each([{ exit_code: null, signal: null }, { exit_code: null, signal: 'SIGTERM' }, { exit_code: 78, signal: null }])(
+    '缺恢复凭证的退出 %j 只留痕', async exit => {
+      const f = setup();
+      closePull(f);
+      f.dispatchQa.mockResolvedValue({ status: 'exited', run_id: qaRunId, ...exit });
+      await f.run(f.pool);
+      await f.run(f.pool);
+      expect(f.task.result.toonflow_post_merge_qa_retry).toBeUndefined();
+      expect(f.dispatchQa.mock.calls.every(([request]) => request.action === 'inspect')).toBe(true);
+    },
+  );
+
   it('留存签名 Worker 退出失败，只查原运行且不完成任务', async () => {
     const f = setup();
     closePull(f);

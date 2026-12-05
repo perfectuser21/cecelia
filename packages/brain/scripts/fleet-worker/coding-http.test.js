@@ -53,6 +53,21 @@ describe('独立验收经受管主工作机入口', () => {
     });
   });
 
+  it('只把 Worker 确认的后置进程组消失作为签名恢复证据', async () => {
+    const identity = { ...pin(), repo: 'perfectuser21/zenithjoy-toonflow',
+      phase: 'post-merge', merge_sha: 'c'.repeat(40), merge_tree: 'd'.repeat(40) };
+    const potetoQaRunner = { inspect: vi.fn().mockResolvedValueOnce({ status: 'exited', exit_code: null,
+      error: 'coding_supervisor_lost' }).mockResolvedValueOnce({ status: 'exited', exit_code: 78,
+      error: 'coding_supervisor_lost' }) };
+    await withServer({ potetoQaRunner }, async call => {
+      const loss = await call(identity, token, '/coding/qa/inspect').then(res => res.json());
+      expect(loss.receipt).toMatchObject({ ...identity, exit_code: null, interruption: 'supervisor_lost' });
+      expect(loss.signature).toBe(createHmac('sha256', token).update(JSON.stringify(loss.receipt)).digest('hex'));
+      const failed = await call(identity, token, '/coding/qa/inspect').then(res => res.json());
+      expect(failed.receipt).not.toHaveProperty('interruption');
+    });
+  });
+
   it('未认证、自填指令和非主工作机均不能请求 QA', async () => {
     const potetoQaRunner = { start: vi.fn(async () => ({ status: 'accepted' })),
       inspect: vi.fn(async () => ({ status: 'exited', exit_code: 0, signal: null })) };
