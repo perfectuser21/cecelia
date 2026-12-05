@@ -190,6 +190,26 @@ describe('Workspace 自然语言编码入口', () => {
     expect(await counts()).toEqual({ projects: before.projects, tasks: before.tasks + 1 });
   });
 
+  it('只有仓库和模糊改动动词时，即使授权和地图齐备也保持只读', async () => {
+    const before = await counts();
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'workspace-intake-fixture');
+    try {
+      for (const command of ['补充一下', '更改一下', '补充仓库']) {
+        const input = '在 GitHub 仓库 perfectuser21/zenithjoy-workspace ' + command;
+        const response = await request(app).post('/api/brain/intent/execute')
+          .set('X-Internal-Token', 'workspace-intake-fixture').send({ input, options: { mapScope: [workspaceMapNode] } });
+        expect(response.body).toMatchObject({
+          parsed: { intentType: 'coding_change', codingRequest: { write: true, clearTarget: false } },
+          codingIntake: { status: 'read_only', repo: workspaceRepo, missingContext: ['change_target'] },
+          executed: null,
+        });
+      }
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+    }
+    expect(await counts()).toEqual(before);
+  });
+
   it('建议、仓名冲突与普通工作区语境不会被当作 Workspace 开发授权', async () => {
     const before = await counts();
     const advice = await post('execute', { input: '给 ZenithJoy Workspace 的开发文档提几条改进建议，只给建议。' });
