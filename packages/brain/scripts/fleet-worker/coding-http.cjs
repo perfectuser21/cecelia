@@ -18,7 +18,13 @@ function validCodingStart(input) {
 }
 
 function validCodingQa(input) {
-  return input && Object.keys(input).sort().join(',') === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+  if (!input) return false;
+  const sha = /^[a-f0-9]{40}$/;
+  const fields = Object.keys(input).sort().join(',');
+  const postMerge = fields === 'base,head,machine_id,merge_sha,merge_tree,phase,pr,repo,request_nonce,run_id,task_id'
+    && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
+    && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
+  return (fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id' || postMerge)
     && Boolean(codingBaseBranch(input.repo)) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))

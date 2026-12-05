@@ -192,7 +192,9 @@ export async function issueToonflowPostMerge({ pin, qaActor }, {
 
   const readMerge = () => readToonflowMergedRevision(context.identity, context.branch, readGitHub, context.mergeSha);
   const merged = await readMerge();
-  assert(merged, 'post_merge_revision_unverified');
+  const pinnedMerge = pin.merge_sha !== undefined || pin.merge_tree !== undefined;
+  assert(merged && (!pinnedMerge || (pin.merge_sha === merged.merge_sha && pin.merge_tree === merged.merge_tree)),
+    'post_merge_revision_unverified');
   const criteria = context.pending.map(criterion => ({ criterion }));
   const stdin = JSON.stringify({ intent: context.selection.intent, acceptance: context.pending, ...merged });
   const invocation = { repo: pin.repo, task_id: pin.task_id, revision: merged.merge_sha, candidate_revision: pin.head,

@@ -8,6 +8,7 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const MAX_RECEIPT_BYTES = 4096;
+const SHA = /^[a-f0-9]{40}$/;
 const REJECTED = Object.freeze({
   400: 'coding_identity_invalid',
   401: 'unauthorized',
@@ -120,8 +121,24 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     && (!repoGrants.has(repo) || entry.account === 'team6')
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
-  const { pr, base, head, retry } = candidate;
-  const seed = [task.id, task.payload?.current_run_id ?? null, task.result.ship_candidate.actor, repo, pr, base, head];
+  const { pr, base, head, retry, phase, merge_sha, merge_tree } = candidate;
+  const shipped = task.result?.ship_candidate;
+  const terminal = task.result?.ship_terminal;
+  let postMerge = {};
+  if (phase !== undefined || merge_sha !== undefined || merge_tree !== undefined) {
+    if (phase !== 'post-merge' || repo !== TOONFLOW.repo || task.task_type !== 'codex_dev'
+      || task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || retry !== undefined
+      || shipped?.head_sha !== head || shipped.repo !== repo || shipped.pr_number !== pr
+      || terminal?.pr_state !== 'MERGED' || terminal.pr_number !== pr || terminal.head_sha !== head
+      || terminal.merge_sha !== merge_sha || !terminal.pending_criteria?.length
+      || task.result.toonflow_post_merge_verification || task.result.coding_pathway_verification
+      || !SHA.test(merge_sha ?? '') || !SHA.test(merge_tree ?? '') || merge_sha === base || merge_sha === head) {
+      throw fail('toonflow_post_merge_identity_mismatch');
+    }
+    postMerge = { phase, merge_sha, merge_tree };
+  }
+  const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
+  if (phase === 'post-merge') seed.push(phase, merge_sha);
   if (retry !== undefined) seed.push(retry);
   const hash = createHash('sha256').update(JSON.stringify(seed)).digest('hex');
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
@@ -130,7 +147,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   }, ({ node, grant }) => {
     requireScopedGrant(repo, grant, 'qa');
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } });
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head, ...postMerge } });
   });
 }
 

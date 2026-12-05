@@ -7,9 +7,10 @@ import { isIsolatedRuntime } from '../runtime-safety.js';
 import { assertManagedToonflowRoute } from './canvas-batch-source.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
-import { TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
-import { mergeProtectedToonflowCandidate } from './central-toonflow-merge.js';
+import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
+import { mergeProtectedToonflowCandidate, readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
+import { toonflowPostMergeContext } from './toonflow-post-merge-context.js';
 
 const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
 const API = 'https://api.github.com';
@@ -188,17 +189,83 @@ async function mergeCandidate(pool, task, expected, approved, deps, readGitHub) 
   }
 }
 
+function pendingPostMerge(task, publicKey, options) {
+  if (task?.result?.[TOONFLOW_POST_MERGE_RECEIPT] || task?.result?.coding_pathway_verification) return null;
+  return toonflowPostMergeContext(task, publicKey, options);
+}
+
+async function writePostMergeState(pool, task, patch) {
+  const { rows: [updated] } = await pool.query(
+    `UPDATE tasks SET result = result || $2::jsonb, updated_at = NOW()
+      WHERE id = $1 AND status = 'in_progress' AND claimed_by = $3
+        AND executor_kind = 'external-worker' AND task_type = 'codex_dev'
+        AND payload = $4::jsonb AND result = $5::jsonb RETURNING id, result`,
+    [task.id, JSON.stringify(patch), task.claimed_by, JSON.stringify(task.payload), JSON.stringify(task.result)],
+  );
+  return updated?.id === task.id && Object.entries(patch)
+    .every(([key, value]) => isDeepStrictEqual(updated.result?.[key], value));
+}
+
+async function advancePostMerge(pool, task, expected, deps, readGitHub) {
+  const context = pendingPostMerge(task, deps.publicKey, { requireTerminal: false });
+  if (!context) return 'held';
+  const { candidate, branch } = expected;
+  const readMerge = () => readToonflowMergedRevision(context.identity, branch, readGitHub, context.mergeSha);
+  const observed = await readMerge();
+  if (!observed) return 'held';
+
+  let current = await currentCandidate(pool, task, expected, deps);
+  if (!current) return 'held';
+  let currentContext = pendingPostMerge(current, deps.publicKey, { requireTerminal: false });
+  if (!currentContext || !isDeepStrictEqual(currentContext.binding, context.binding)
+    || (currentContext.mergeSha && observed.merge_sha !== currentContext.mergeSha)) return 'held';
+  if (!current.result.ship_terminal) {
+    const terminal = { schema_version: 1, task_id: current.id, actor: current.claimed_by, repo: candidate.repo,
+      pr_number: candidate.pr, pr_url: candidate.url, head_sha: candidate.head, pr_state: 'MERGED',
+      merge_sha: observed.merge_sha, pending_criteria: currentContext.pending };
+    if (!await writePostMergeState(pool, current, { ship_terminal: terminal })) return 'held';
+    current = await currentCandidate(pool, task, expected, deps);
+    currentContext = pendingPostMerge(current, deps.publicKey);
+    if (!currentContext || currentContext.mergeSha !== observed.merge_sha
+      || !isDeepStrictEqual(currentContext.binding, context.binding)) return 'held';
+  }
+
+  const dispatchCandidate = { ...candidate, phase: 'post-merge', ...observed };
+  const run = await deps.dispatchQa({ pool, task: current, candidate: dispatchCandidate, action: 'inspect' });
+  if (run.status !== 'not_found') {
+    if ((run.status === 'exited' && run.exit_code !== 0) || run.status === 'rejected') {
+      const failure = { code: run.exit_code === 78 ? 'TOONFLOW_POST_MERGE_CASE_MISSING' : 'TOONFLOW_POST_MERGE_RUN_FAILED',
+        pr: candidate.pr, base: candidate.base, head: candidate.head, ...observed, status: run.status,
+        run_id: run.run_id, exit_code: run.exit_code ?? null };
+      if (!isDeepStrictEqual(current.result[TOONFLOW_POST_MERGE_FAILURE], failure)) {
+        await writePostMergeState(pool, current, { [TOONFLOW_POST_MERGE_FAILURE]: failure });
+      }
+    }
+    return 'observed';
+  }
+  if (!isDeepStrictEqual(await readMerge(), observed)) return 'held';
+  const ready = await currentCandidate(pool, task, expected, deps);
+  if (!isDeepStrictEqual(pendingPostMerge(ready, deps.publicKey), currentContext)) return 'held';
+  await deps.dispatchQa({ pool, task: ready, candidate: dispatchCandidate, action: 'start' });
+  return 'started';
+}
+
 async function advanceCandidate(pool, task, deps, readGitHub) {
   const expected = approvedCandidate(task);
-  if (!expected || task.result.ship_terminal) return 'held';
+  if (!expected) return 'held';
+  if (task.result.ship_terminal) return advancePostMerge(pool, task, expected, deps, readGitHub);
   if (independentProof(task, expected, deps.publicKey)) {
     const approved = approvedMerge(task, expected, deps.publicKey);
     if (!approved) return 'held';
-    // Obtain the original worker's authorization before taking the task row lock.
-    // mergeCandidate then revalidates the same task, run, and candidate under that lock.
+    // Check the worker before locking the task; mergeCandidate rechecks the exact candidate under the lock.
     const shipping = await deps.verifyShipping({ db: pool, task, expected, env: deps.env });
-    if (!['legacy', 'explicit'].includes(shipping.mode)) return 'held';
-    return mergeCandidate(pool, task, expected, approved, deps, readGitHub);
+    if (!['legacy', 'explicit'].includes(shipping.mode)) {
+      return advancePostMerge(pool, task, expected, deps, readGitHub);
+    }
+    const outcome = await mergeCandidate(pool, task, expected, approved, deps, readGitHub);
+    if (outcome !== 'observed') return outcome;
+    const postMerge = await advancePostMerge(pool, task, expected, deps, readGitHub);
+    return postMerge === 'held' ? outcome : postMerge;
   }
 
   const { candidate, branch } = expected;

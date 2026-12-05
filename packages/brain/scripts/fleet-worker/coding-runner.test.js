@@ -69,6 +69,25 @@ describe('Mac Studio 受管编码 Launcher', () => {
     } finally { rmSync(root,{recursive:true,force:true}); }
   });
 
+  it('同一后置运行持久化合并树身份，Worker 重建不重复启动', async () => {
+    const { root, options, result } = fixture(output =>
+      `require('node:fs').appendFileSync(${JSON.stringify(output)}, 'started\\n');`);
+    try {
+      const identity = { ...request(), repo: 'perfectuser21/zenithjoy-toonflow', phase: 'post-merge',
+        base: 'a'.repeat(40), head: 'b'.repeat(40), merge_sha: 'c'.repeat(40), merge_tree: 'd'.repeat(40), pr: 121 };
+      const runner = createCodingRunner(options);
+      expect(await runner.start(identity)).toEqual({ status: 'accepted' });
+      const restarted = createCodingRunner(options);
+      await expect(restarted.start({ ...identity, merge_tree: 'e'.repeat(40) }))
+        .rejects.toMatchObject({ message: 'coding_run_identity_conflict' });
+      expect(await waitForExit(restarted, identity)).toMatchObject({ status: 'exited', exit_code: 0 });
+      expect(await restarted.start({ ...identity, request_nonce: randomUUID() })).toEqual({ status: 'already_accepted' });
+      expect(readFileSync(result, 'utf8')).toBe('started\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('Worker 重建后只在原进程组确实消失时结束遗留运行', async () => {
     const {root, options, result} = fixture(output => `require('node:fs').writeFileSync(${JSON.stringify(output)},'active');setTimeout(()=>{},5000);`);
     try {
