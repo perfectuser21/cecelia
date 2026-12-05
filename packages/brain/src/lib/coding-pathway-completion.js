@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
+import { CODING_QA_FAILURE } from './coding-qa-failure.js';
 
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -29,6 +30,9 @@ export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
 
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, CODING_QA_FAILURE)) {
+    return { code: 'CODING_QA_FAILURE_RESULT_RESERVED', error: '独立验收执行失败回执由受保护验收服务写入' };
+  }
   if (result != null && Object.hasOwn(result, TOONFLOW_QA_SEAL)) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
   }

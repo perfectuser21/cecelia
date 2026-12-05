@@ -288,7 +288,8 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect']);
   });
 
-  it.each([[78, 'CODING_MERGE_INDEPENDENT_CASE_MISSING'], [1, 'CODING_MERGE_INDEPENDENT_RUN_FAILED']])(
+  it.each([[78, 'CODING_MERGE_INDEPENDENT_CASE_MISSING'], [1, 'CODING_MERGE_INDEPENDENT_RUN_FAILED'],
+    [null, 'CODING_MERGE_INDEPENDENT_RUN_INTERRUPTED']])(
     '独立验收退出 %s 后将精确候选的失败写回原任务', async (exitCode, code) => {
       const f = setup();
       f.dispatchQa.mockResolvedValue({ status: 'exited', exit_code: exitCode, run_id: qaRunId });
@@ -298,9 +299,10 @@ describe('中央 Toonflow 候选 QA', () => {
       const [[sql, args]] = writes;
       expect(sql).toContain("status = 'in_progress'");
       expect(sql).toContain('payload IS NOT DISTINCT FROM');
+      expect(sql).toContain("{coding_pathway_qa_failure,development_run_id}' IS DISTINCT FROM $8");
       expect(sql).toContain('result = $5::jsonb');
-      expect(args).toEqual([taskId, { code, pr, head, base, run_id: qaRunId, exit_code: exitCode, retry: null },
-        f.task.payload, f.task.claimed_by, f.task.result, head, base, '0']);
+      expect(args).toEqual([taskId, { code, pr, head, base, run_id: qaRunId, exit_code: exitCode, retry: null,
+        development_run_id: runId }, f.task.payload, f.task.claimed_by, f.task.result, head, base, runId, '0']);
       expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect']);
     },
   );
