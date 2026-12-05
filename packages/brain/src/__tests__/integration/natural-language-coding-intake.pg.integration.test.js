@@ -24,10 +24,11 @@ app.use('/api/brain', router);
 const post = (route, body) => request(app).post('/api/brain/intent/' + route).send(body);
 const originalQuery = pool.query;
 const originalConnect = pool.connect;
-let client, projectId, workspaceCheckout, workspaceHead;
+let client, projectId, workspaceCheckout;
 
 beforeAll(async () => {
   await verifyDebt02Scratch(pool);
+  vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
   client = await pool.connect();
   await client.query('BEGIN');
   await client.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
@@ -94,23 +95,24 @@ async function seedWorkspaceScope() {
 }
 
 describe('Workspace 自然语言编码入口', () => {
-  it.each(['ZenithJoy Workspace', 'ZenithJoy', 'Workspace', 'zenithjoy-workspace'])
-  ('保留原话与真实仓库 %s，缺少有效地图时维持只读', async alias => {
-    const input = workspaceRequest(alias);
-    const before = await counts();
-    const preview = await post('execute', { input, dry_run: true });
-    expect(preview.body).toMatchObject({
-      parsed: { originalInput: input, intentType: 'coding_change', prdDraft: null, codingRequest: { write: true } },
-      executed: null,
-    });
-    for (const route of ['execute', 'create']) {
-      const response = await post(route, { input });
-      expect(response.body.codingIntake).toMatchObject({
-        status: 'read_only', repo: workspaceRepo, originalInput: input, missingContext: ['map_scope'],
+  it.each(['ZenithJoy Workspace', 'ZenithJoy', 'Workspace', 'zenithjoy-workspace'])(
+    '保留原话与真实仓库 %s，缺少有效地图时维持只读', async alias => {
+      const input = workspaceRequest(alias);
+      const before = await counts();
+      const preview = await post('execute', { input, dry_run: true });
+      expect(preview.body).toMatchObject({
+        parsed: { originalInput: input, intentType: 'coding_change', prdDraft: null, codingRequest: { write: true } },
+        executed: null,
       });
-    }
-    expect(await counts()).toEqual(before);
-  });
+      for (const route of ['execute', 'create']) {
+        const response = await post(route, { input });
+        expect(response.body.codingIntake).toMatchObject({
+          status: 'read_only', repo: workspaceRepo, originalInput: input, missingContext: ['map_scope'],
+        });
+      }
+      expect(await counts()).toEqual(before);
+    },
+  );
 
   it('真实地图范围与 Git 基线齐备时进入现有 Workspace 开发路径', async () => {
     await seedWorkspaceScope();
@@ -119,13 +121,20 @@ describe('Workspace 自然语言编码入口', () => {
     git('init', '--quiet');
     git('-c', 'user.name=Workspace Intake Test', '-c', 'user.email=intake@example.test',
       'commit', '--quiet', '--allow-empty', '-m', 'fixture');
-    workspaceHead = git('rev-parse', 'HEAD');
+    const workspaceHead = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/remotes/origin/main', workspaceHead);
     vi.stubEnv('REPO_ROOT_ZENITHJOY', workspaceCheckout);
 
     const input = workspaceRequest('ZenithJoy Workspace');
     const before = await counts();
-    const response = await post('execute', { input, options: { mapScope: [workspaceMapNode] } });
+    const body = { input, options: { mapScope: [workspaceMapNode] } };
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'workspace-intake-fixture');
+    expect((await post('execute', body)).status).toBe(401);
+    expect(await counts()).toEqual(before);
+
+    const response = await request(app).post('/api/brain/intent/execute')
+      .set('X-Internal-Token', 'workspace-intake-fixture').send(body);
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
     expect(response.body.codingIntake).toMatchObject({ status: 'accepted', repo: workspaceRepo });
     const [task] = response.body.executed.result.tasks;
     expect(task).toMatchObject({ description: input, prd_content: null, task_type: 'codex_dev',
