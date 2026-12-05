@@ -2,7 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const actionDatabase = vi.hoisted(() => ({ pool: null }));
+vi.mock('../../db.js', () => ({ default: {
+  query: (...args) => actionDatabase.pool.query(...args),
+  connect: () => actionDatabase.pool.connect(),
+} }));
+vi.mock('../../task-updater.js', () => ({ broadcastTaskState: vi.fn(async () => {}) }));
 
 import { DB_DEFAULTS } from '../../db-config.js';
 import {
@@ -273,6 +280,25 @@ it('真实 PostgreSQL 拒绝最后一个事件时回滚原任务和已插入的�
   } finally {
     await pool.query('ALTER TABLE task_events DROP CONSTRAINT fail_toonflow_event');
   }
+});
+
+async function claimQueuedToonflow(task, claimer = 'brain-tick-fixture') {
+  const { rows: [claim] } = await pool.query(`UPDATE tasks SET claimed_by=$2, claimed_at=NOW()
+    WHERE id=$1 AND status='queued' AND claimed_by IS NULL RETURNING claimed_at::text AS stamp`, [task.taskId, claimer]);
+  return { claimer, claimStamp: claim.stamp, receiptId: task.receiptId, baseSha: task.payload.base_sha };
+}
+
+it('真实 Action 允许已核对普通 Toonflow 原单的专用调度认领状态转换', async () => {
+  const task = await seedQueuedToonflow();
+  const claim = await claimQueuedToonflow(task);
+  actionDatabase.pool = pool;
+  const { updateTask } = await import('../../actions.js');
+  const request = { task_id: task.taskId, status: 'in_progress' };
+  await expect(updateTask(request)).rejects.toMatchObject({ code: 'agent_repo_unsupported' });
+  expect(await updateTask(request, { toonflowDispatchClaim: claim })).toMatchObject({
+    success: true, task: { id: task.taskId, status: 'in_progress', claimed_by: claim.claimer, payload: task.payload },
+  });
+  expect(await storedQueueAnchor(task)).toMatchObject({ status: 'in_progress', claimed_by: claim.claimer, receipts: 1 });
 });
 
 describe.sequential('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', () => {
