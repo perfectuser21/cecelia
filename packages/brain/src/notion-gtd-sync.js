@@ -178,6 +178,7 @@ export const PUSH_QIUMI_QUERY = `
       SELECT id, title, status, error_message, blocked_reason, blocked_detail, result, notion_props, updated_at,
              payload->>'notion_zh_page_id' AS zh_page_id,
              payload->>'notion_page_id' AS en_page_id,
+             payload->>'source' AS source,
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
              CASE WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
@@ -186,12 +187,12 @@ export const PUSH_QIUMI_QUERY = `
              END AS receipt_fingerprint
         FROM tasks
        WHERE (payload->>'notion_zh_page_id' IS NOT NULL OR payload->>'notion_page_id' IS NOT NULL)
-         -- 中文行只由 qiumi_task 父任务回写；device_job 子任务不能覆盖或二次入账。
+         -- 中文行由 qiumi_task 父任务或通用 Workflow 原任务回写。
          AND (task_type = 'qiumi_task'
            OR (task_type = 'workflow_dispatch' AND payload->>'source' IN (${standaloneWorkerSourceList})
                AND payload->>'notion_page_id' IS NOT NULL AND payload->>'notion_zh_page_id' IS NULL)
            OR (task_type = 'workflow_dispatch' AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
-               AND payload->>'notion_page_id' IS NOT NULL AND payload->>'notion_zh_page_id' IS NULL))
+               AND payload->>'notion_page_id' IS NOT NULL))
     )
     SELECT * FROM receipts
      WHERE (notion_props->>'qiumi_pushed_receipt') IS DISTINCT FROM receipt_fingerprint
@@ -309,6 +310,9 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
     const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
     if (write && !alreadyDiscarded) {
+      if (t.source === NOTION_FOUNDATION_SOURCE && parseZhPage(zhPage).taskNo === `en:${id32(t.en_page_id)}`) {
+        write.properties['OpenClaw任务号'] = { rich_text: text(`brain:${t.id}`) };
+      }
       if (progress) {
         const prior = plain(write.properties['OpenClaw结果']?.rich_text);
         write.properties['OpenClaw结果'] = { rich_text: text([progress, prior].filter(Boolean).join('\n')) };

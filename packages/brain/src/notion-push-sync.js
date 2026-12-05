@@ -1,6 +1,6 @@
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
-import { notionFoundationSelection, dispatchNotionFoundation } from './notion-foundation-dispatch.js';
+import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
@@ -615,21 +615,39 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
     await writeStatusReceipt(token, page, description, message, 'Blocked');
     return { taskId: null, kind: 'blocked' };
   };
-  if (!selection.key || en.zhId32 || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
-    return blocked('Workflow 未派发：英文 Tasks 每页只能指定一个 Workflow。');
+  if (!selection.key || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
+    return blocked('Workflow 未派发：每页只能指定一个 Workflow。');
   }
   const at = (opts.now ?? (() => new Date()))();
   const end = toEndIso(en.planEnd);
   if (end && !isFuture(end, at)) return blocked('Workflow 未派发：已超过计划截止时间。');
   if (isFuture(toStartIso(en.planDate), at)) return { taskId: null, kind: 'scheduled' };
   const env = opts.env ?? process.env;
-  const body = await fetchNotionPageContent(token, page.id, { requireComplete: true });
+  const sourceDatabaseId = page.parent?.type === 'database_id' ? page.parent.database_id : undefined;
+  const zhDb = env.NOTION_GTD_DB_ID || GTD_DB_ID;
+  const mirror = await resolveNotionFoundationMirror(pool, {
+    en, sourceDatabaseId, zhDb, workflowKey: selection.key,
+    readPage: async id => {
+      try { return await notionReq(token, `/pages/${id}`, 'GET'); }
+      catch (error) {
+        if (isPageGoneError(error)) return null;
+        throw error;
+      }
+    },
+  });
+  if (mirror.reason) return blocked(mirror.reason);
+  if (mirror.awaitingLink) return { taskId: null, kind: 'scheduled' };
+  if (mirror.existingTaskId) {
+    await writeStatusReceipt(token, page, description, `brain:${mirror.existingTaskId} ✓已接管`);
+    return { taskId: mirror.existingTaskId, kind: 'workflow_dispatch' };
+  }
+  const zhPageId = mirror.zhPageId;
+  const body = await fetchNotionPageContent(token, zhPageId ?? page.id, { requireComplete: true });
   let result;
   try {
     result = await dispatchNotionFoundation(pool, {
-      key: selection.key, pageId: page.id, title: en.name,
-      sourceDatabaseId: page.parent?.type === 'database_id' ? page.parent.database_id : undefined,
-      sourceTenantId: tenantFor(env, NOTION_TASKS_DB), body, bindingJson: env.NOTION_FOUNDATION_BINDINGS,
+      key: selection.key, pageId: page.id, zhPageId, title: en.name, sourceDatabaseId,
+      sourceTenantId: tenantFor(env, zhPageId ? zhDb : NOTION_TASKS_DB), body, bindingJson: env.NOTION_FOUNDATION_BINDINGS,
     }, { createTask: opts.createFoundationTask });
   } catch (error) {
     if (error.status !== 400 && error.status !== 404 && error.status !== 409) throw error;
