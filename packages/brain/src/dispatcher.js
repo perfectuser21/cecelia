@@ -30,6 +30,7 @@ import {
 import { calculateSlotBudget } from './slot-allocator.js';
 import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
 import { isQueuedToonflowCandidate, prepareQueuedToonflowCandidate } from './lib/toonflow-queued-base.js';
+import { restoreUnstartedToonflowTask, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
 import { getCurrentResponseLevel } from './alertness/escalation.js';
 import { OPENCLAW_PASSTHROUGH_TASK_TYPES, LAYER_RETIRED_TASK_TYPES, getTaskType } from './lib/task-type-registry.js';
 import { emit } from './event-bus.js';
@@ -486,18 +487,25 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   // C1 fix (fabf6bd6): claim 成功后到 triggerCeceliaRun 判定之间任何未预期异常都会让 task 永久卡在
   // claimed_by 已设 + status=in_progress（graph 从未真正 invoke）。统一兜底释放 claim + 标 failed，
   // 先收口当前 claim 与任务终态，避免上层捕获异常后留下运行中任务。
+  let execResult, toonflowClaim, toonflowDispatchSnapshot, workerDispatchEntered;
   const postClaimException = async (err) => {
     console.error(`[dispatch] unexpected exception after claim, task=${nextTask?.id}: ${err.message}`);
     if (nextTask?.id) {
       try {
-        await pool.query(
-          `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-          [nextTask.id]
-        );
-        await releaseDeviceLockIfHeld(nextTask);
-        await finalizeTask(pool, nextTask.id, 'failed', {
-          set: { error_message: String(err.message || 'dispatch_exception').slice(0, 500) },
-        });
+        if (toonflowClaim) {
+          if (!workerDispatchEntered && await restoreUnstartedToonflowTask(pool, toonflowDispatchSnapshot, toonflowClaim)) {
+            await releaseDeviceLockIfHeld(nextTask);
+          }
+        } else {
+          await pool.query(
+            `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
+            [nextTask.id]
+          );
+          await releaseDeviceLockIfHeld(nextTask);
+          await finalizeTask(pool, nextTask.id, 'failed', {
+            set: { error_message: String(err.message || 'dispatch_exception').slice(0, 500) },
+          });
+        }
       } catch (cleanupErr) {
         console.error(`[dispatch] claim-leak cleanup failed (task=${nextTask.id}): ${cleanupErr.message}`);
       }
@@ -508,7 +516,6 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
   // Claude 无头通道退役（任务 76a160b3）：执行时才知道落到 claude 路径，triggerCeceliaRun 返回
   // claude_channel_retired 后同样记入 noExecutorSkipIds，回到这里换下一个候选。
-  let execResult;
   candidateLoop: for (;;) {
   // HOL fix (0014cd42)：外层循环把「claim 之后的 executor 可用性检查」纳入候选重选——
   // no_executor 时 revert + 记入 noExecutorSkipIds，回来选下一个候选，而不是整个 tick 直接放弃。
@@ -874,12 +881,14 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     return { dispatched: false, reason: 'all_candidates_failed_pre_flight', skipped: preFlightFailedIds.length, actions };
   }
 
+  toonflowClaim = isQueuedToonflowCandidate(nextTask) ? {
+    claimer: claimerId, claimStamp, receiptId: nextTask.payload.routing_receipt_id, baseSha: nextTask.payload.base_sha,
+  } : null;
+  toonflowDispatchSnapshot = nextTask;
+  workerDispatchEntered = false;
   // 4. Update task status to in_progress + 5. executor 可用性检查
   //    （claim 已持有，任何未预期异常走 postClaimException 兜底）
   try {
-  const toonflowClaim = isQueuedToonflowCandidate(nextTask) ? {
-    claimer: claimerId, claimStamp, receiptId: nextTask.payload.routing_receipt_id, baseSha: nextTask.payload.base_sha,
-  } : null;
   const transition = { task_id: nextTask.id, status: 'in_progress' };
   let updateResult;
   try {
@@ -917,7 +926,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   });
 
   // 5. Check executor availability and trigger
-  const needsBridgeCheck = !isOpenclawSurface(nextTask)
+  const needsBridgeCheck = !toonflowClaim && !isOpenclawSurface(nextTask)
     && !isScriptSurface(nextTask.task_type);
 
   // 注意：此检查在 atomic claim 和 mark in_progress 之后，
@@ -985,6 +994,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   }
 
   let taskToDispatch = fullTaskResult.rows[0];
+  if (toonflowClaim) toonflowDispatchSnapshot = taskToDispatch;
   try {
     const budgetState = slotBudget?.budgetState?.state || 'abundant';
     if (!llmCapacitySnapshot && (taskToDispatch.task_type === 'dev')) {
@@ -1044,9 +1054,33 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     console.warn(`[dispatch] allocation guide failed: ${err.message}, proceeding with original executor`);
   }
 
-  await enforceDispatchRoutingReceipt(taskToDispatch);
+  let receiptFailure;
+  try {
+    await enforceDispatchRoutingReceipt(taskToDispatch);
+  } catch (error) {
+    if (!toonflowClaim) throw error;
+    receiptFailure = { success: false, reason: error.message, beforeWorker: true };
+  }
 
-  execResult = await triggerCeceliaRun(taskToDispatch, { drainAdmission: options.drainAdmission });
+  if (receiptFailure) {
+    execResult = receiptFailure;
+  } else {
+    workerDispatchEntered = true;
+    execResult = await triggerCeceliaRun(taskToDispatch, {
+      drainAdmission: options.drainAdmission, ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
+    });
+  }
+  if (toonflowClaim && !execResult.success) {
+    const reason = execResult.reason ?? 'toonflow_dispatch_unconfirmed';
+    const rejectedRun = execResult.rejectedRunId ?? null;
+    const safeToRestore = reason !== TOONFLOW_CLAIM_UNCONFIRMED && (execResult.beforeWorker === true
+      || (execResult.admissionRejected === true && reason === 'draining') || rejectedRun !== null);
+    if (safeToRestore && await restoreUnstartedToonflowTask(pool, taskToDispatch, toonflowClaim, rejectedRun)) {
+      await releaseDeviceLockIfHeld(taskToDispatch);
+    }
+    await recordDispatchResult(pool, false, reason, undefined, nextTask.id);
+    return { dispatched: false, reason, task_id: nextTask.id, actions };
+  }
 
   if(taskToDispatch.task_type==='qiumi_task'){
     try{await recordDispatchResult(pool,execResult.success===true,execResult.reason??'native_agent_'+(execResult.status??'accepted'),undefined,nextTask.id);}

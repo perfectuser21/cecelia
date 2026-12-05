@@ -1,4 +1,5 @@
 import { assertCanvasClaim, assertManagedToonflowRoute } from './lib/canvas-batch-source.js';
+import { toonflowClaimBinding, toonflowClaimPredicate } from './lib/toonflow-dispatch-claim.js';
 import {withNativeAgentMutationGuard,assertNoNativeAgentOwner} from './lib/native-agent-task-control.js';
 import {transaction} from './execution-directory/store.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -298,23 +299,17 @@ async function createProject({ name, description, repo_path, repo_paths, kr_ids,
   return { success: true, project };
 }
 
-function toonflowClaimPredicate(start) {
-  return `claimed_by = $${start} AND claimed_at = $${start + 1}::timestamptz
-    AND payload->>'routing_receipt_id' = $${start + 2} AND payload->>'base_sha' = $${start + 3}`;
-}
-
 /**
  * Update task status/priority
  */
 async function updateTask({ task_id, status, priority }, { toonflowDispatchClaim } = {}) {
   let claimBinding = [];
   if (toonflowDispatchClaim !== undefined) {
-    const { claimer, claimStamp, receiptId, baseSha } = toonflowDispatchClaim ?? {};
-    if (status !== 'in_progress' || priority !== undefined || typeof claimer !== 'string' || !claimer.trim()
-      || typeof claimStamp !== 'string' || !Number.isFinite(Date.parse(claimStamp))
-      || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receiptId ?? '')
-      || !/^[a-f0-9]{40}$/.test(baseSha ?? '')) return { success: false, error: 'Toonflow dispatch claim invalid' };
-    claimBinding = [claimer, claimStamp, receiptId, baseSha];
+    const binding = toonflowClaimBinding(toonflowDispatchClaim);
+    if (status !== 'in_progress' || priority !== undefined || !binding) {
+      return { success: false, error: 'Toonflow dispatch claim invalid' };
+    }
+    claimBinding = binding;
   }
   await assertAuthoringCompletion(pool, status, 'id = $1', [task_id]);
   const updates = [];

@@ -49,7 +49,11 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
   }
   if (response.status !== (action === 'start' ? 202 : 200)) {
     if (REJECTED[response.status] && envelope?.error === REJECTED[response.status]) {
-      throw fail(response.status === 503 ? 'coding_worker_unavailable' : envelope.error);
+      const error = fail(response.status === 503 ? 'coding_worker_unavailable' : envelope.error);
+      if (action === 'start' && !qa && [429, 503].includes(response.status) && Object.keys(envelope).length === 1) {
+        error.workerRejectedBeforeSpawn = true;
+      }
+      throw error;
     }
     throw fail('coding_worker_receipt_unconfirmed', true);
   }

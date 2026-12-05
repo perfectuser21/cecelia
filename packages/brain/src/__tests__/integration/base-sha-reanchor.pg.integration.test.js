@@ -17,16 +17,19 @@ import {
   reanchorReceiptIfEmptyBranch,
 } from '../../orchestrator/preflight/base-sha-reanchor.js';
 import { prepareQueuedToonflowCandidate } from '../../lib/toonflow-queued-base.js';
-const transport = vi.hoisted(() => ({ calls: [] }));
+const transport = vi.hoisted(() => ({ calls: [], failure: null }));
 vi.mock('../../runtime-safety.js', async original => ({ ...await original(), assertExternalExecutionAllowed: () => {} }));
 vi.mock('../../execution-directory/coding-worker.js', async original => ({
   ...await original(),
   dispatchCodingLaunch: async ({ task, runId, beforeStart }) => {
+    if (transport.failure?.when === 'authority') throw transport.failure.error;
     await beforeStart();
     transport.calls.push({ taskId: task.id, runId });
+    if (transport.failure) throw transport.failure.error;
     return { account_id: 'integration-test-only' };
   },
 }));
+import { registerToonflowDispatchClaimCases } from './helpers/toonflow-dispatch-claim-cases.js';
 import { seedOwnedActiveV2Run } from './helpers/controller-authority-fixture.js';
 import { seedRoutedDevelopmentTask } from './helpers/routed-development-fixture.js';
 
@@ -294,77 +297,7 @@ it('真实 PostgreSQL 拒绝最后一个事件时回滚原任务和已插入的�
   }
 });
 
-async function claimQueuedToonflow(task, claimer = 'brain-tick-fixture') {
-  const { rows: [claim] } = await pool.query(`UPDATE tasks SET claimed_by=$2, claimed_at=NOW()
-    WHERE id=$1 AND status='queued' AND claimed_by IS NULL RETURNING claimed_at::text AS stamp`, [task.taskId, claimer]);
-  return { claimer, claimStamp: claim.stamp, receiptId: task.receiptId, baseSha: task.payload.base_sha };
-}
-
-it('真实 Action 允许已核对普通 Toonflow 原单的专用调度认领状态转换', async () => {
-  const task = await seedQueuedToonflow();
-  const claim = await claimQueuedToonflow(task);
-  actionDatabase.pool = pool;
-  const { updateTask } = await import('../../actions.js');
-  const request = { task_id: task.taskId, status: 'in_progress' };
-  await expect(updateTask(request)).rejects.toMatchObject({ code: 'agent_repo_unsupported' });
-  expect(await updateTask(request, { toonflowDispatchClaim: claim })).toMatchObject({
-    success: true, task: { id: task.taskId, status: 'in_progress', claimed_by: claim.claimer, payload: task.payload },
-  });
-  expect(await storedQueueAnchor(task)).toMatchObject({ status: 'in_progress', claimed_by: claim.claimer, receipts: 1 });
-});
-
-it.each([
-  ['其他执行者', claim => ({ ...claim, claimer: 'different-claimer' })],
-  ['旧认领时戳', claim => ({ ...claim, claimStamp: '2020-01-01T00:00:00Z' })],
-  ['其他收据', claim => ({ ...claim, receiptId: randomUUID() })],
-  ['旧基线', claim => ({ ...claim, baseSha: NEW })],
-])('真实 Action 拒绝%s，保留原排队认领', async (_label, change) => {
-  const task = await seedQueuedToonflow();
-  const claim = await claimQueuedToonflow(task);
-  const before = await storedQueueAnchor(task);
-  actionDatabase.pool = pool;
-  const { updateTask } = await import('../../actions.js');
-  const request = { task_id: task.taskId, status: 'in_progress' };
-  expect(await updateTask(request, { toonflowDispatchClaim: change(claim) })).toMatchObject({ success: false });
-  await expect(updateTask({ ...request, toonflowDispatchClaim: claim })).rejects.toMatchObject({ code: 'agent_repo_unsupported' });
-  expect(await storedQueueAnchor(task)).toEqual(before);
-});
-
-it('真实 Action 在认领锁内要求正式受管路由，不接受错绑分支或已有原生运行权', async () => {
-  const wrongRoute = await seedQueuedToonflow({ branch: 'cp-mismatched-receipt' });
-  const wrongClaim = await claimQueuedToonflow(wrongRoute);
-  const native = await seedQueuedToonflow();
-  const nativeClaim = await claimQueuedToonflow(native);
-  await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context)
-    VALUES($1,$2,'running','{"source":"native-agent"}')`, [native.taskId, randomUUID()]);
-  actionDatabase.pool = pool;
-  const { updateTask } = await import('../../actions.js');
-  await expect(updateTask({ task_id: wrongRoute.taskId, status: 'in_progress' }, { toonflowDispatchClaim: wrongClaim }))
-    .rejects.toMatchObject({ code: 'canvas_source_route_mismatch' });
-  await expect(updateTask({ task_id: native.taskId, status: 'in_progress' }, { toonflowDispatchClaim: nativeClaim }))
-    .rejects.toThrow('native_agent_control_owned');
-  for (const [task, claim] of [[wrongRoute, wrongClaim], [native, nativeClaim]]) {
-    expect(await storedQueueAnchor(task)).toMatchObject({ status: 'queued', claimed_by: claim.claimer, receipts: 1 });
-  }
-});
-
-it('真正 Worker POST 前认领已移交时，真实执行漏斗不落 run 且一次请求都不发', async () => {
-  const task = await seedQueuedToonflow();
-  const initialClaim = await claimQueuedToonflow(task);
-  actionDatabase.pool = pool;
-  const { updateTask } = await import('../../actions.js');
-  expect((await updateTask({ task_id: task.taskId, status: 'in_progress' },
-    { toonflowDispatchClaim: initialClaim })).success).toBe(true);
-  const { rows: [started] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [task.taskId]);
-  await pool.query("UPDATE tasks SET claimed_by='new-owner',claimed_at=NOW() WHERE id=$1", [task.taskId]);
-  transport.calls.length = 0;
-  const { triggerCeceliaRun } = await import('../../executor.js');
-  const result = await triggerCeceliaRun(started, { toonflowDispatchClaim: initialClaim });
-  expect(result).toMatchObject({ success: false, reason: 'toonflow_dispatch_claim_unconfirmed' });
-  expect(transport.calls).toEqual([]);
-  const { rows: [actual] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [task.taskId]);
-  expect(actual).toMatchObject({ status: 'in_progress', claimed_by: 'new-owner', executor_kind: null, payload: task.payload });
-});
+registerToonflowDispatchClaimCases({ getPool: () => pool, actionDatabase, transport, seedQueuedToonflow, storedQueueAnchor });
 
 describe.sequential('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', () => {
   it('同事务 INSERT 接班收据 → UPDATE payload：421 触发器放行，gen=2 且 supersedes 指向旧收据', async () => {
