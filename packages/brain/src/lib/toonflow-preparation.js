@@ -5,8 +5,8 @@ export const TOONFLOW_PREPARATION = 'coding_pathway_prep_prd';
 
 const { matchesToonflowCodingPayload } = managedRepositories;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const FOLLOW_UP = /(?:^|[。！？；\n]|(?:结单|合并|完成)(?:后|时)[，, ]*)\s*(?:请\s*)?(?:自动\s*)?(?:登记|创建|派发)\s*(?:一条|一个)?\s*(?:下一棒|后续任务)/u;
-const ENGLISH_FOLLOW_UP = /(?:^|[.!?;\n])\s*(?:(?:after (?:merging|completion)|on completion),?\s+)?(?:please\s+)?(?:automatically\s+)?(?:register|create|dispatch)\s+(?:(?:a|the)\s+)?(?:follow-up task|next task)\b/iu;
+const FOLLOW_UP = /(?:^|[。！？；][」』”’"]?)(?:\s*(?:结单|合并|完成)(?:后|时)[，, ]*)?\s*(?:请\s*)?(?:自动\s*)?(?:登记|创建|派发)\s*(?:一条|一个)?\s*(?:下一棒|后续任务)/u;
+const ENGLISH_FOLLOW_UP = /(?:^|[.!?;][”’"]?)\s*(?:(?:after (?:merging|completion)|on completion),?\s+)?(?:please\s+)?(?:automatically\s+)?(?:register|create|dispatch)\s+(?:(?:a|the)\s+)?(?:follow-up task|next task)\b/iu;
 const boundedText = (value, max) => typeof value === 'string' && value.length <= max && value.trim().length > 0;
 
 function dispatchStep(step) {

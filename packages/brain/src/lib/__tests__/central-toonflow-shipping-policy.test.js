@@ -32,7 +32,7 @@ describe('Toonflow 原运行的显式合并许可', () => {
   it('原运行签名不能代替 PrepPRD 和明确要求的下一棒', async () => {
     const f = fixture({ epochs: [cutover, cutover] });
     const { coding_pathway_prep_prd, ...result } = task.result;
-    const original = { ...task, result, description: '补充贡献指南。结单时请自动登记下一棒，负责核对合并后贡献指南链接是否都能打开。' };
+    const original = { ...task, result, description: '补充贡献指南。请确认「合并后的导航可用。」结单时请自动登记下一棒，负责核对合并后贡献指南链接是否都能打开。' };
     expect(await evaluateToonflowShippingPolicy({ ...f, task: original }))
       .toEqual({ mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' });
     expect(f.inspectShipping).not.toHaveBeenCalled();
@@ -57,9 +57,19 @@ describe('Toonflow 原运行的显式合并许可', () => {
       .toEqual({ mode: 'explicit', receipt });
   });
 
-  it('否定后续任务的要求不会被当作下一棒授权', () => {
-    const active = { ...task, result: {}, description: '更新贡献指南。结单时不需要登记下一棒。' };
-    expect(toonflowPreparationMutationError(active, { coding_pathway_prep_prd: task.result.coding_pathway_prep_prd })).toBeNull();
+  it.each([
+    '更新贡献指南。结单时不需要登记下一棒。',
+    '更新贡献指南。不要在完成后创建后续任务。',
+    '更新贡献指南。无需在结单时登记下一棒。',
+    '更新贡献指南。不要在\n完成后创建后续任务。',
+    'Update the contributor guide. Do not create a follow-up task after merging.',
+  ])('否定后续任务的要求不会被当作下一棒授权：%s', description => {
+    const active = { ...task, result: {}, description };
+    const plan = task.result.coding_pathway_prep_prd;
+    expect(toonflowPreparationMutationError(active, { coding_pathway_prep_prd: plan })).toBeNull();
+    expect(toonflowPreparationMutationError(active, { coding_pathway_prep_prd: { ...plan,
+      next_steps: [{ kind: 'dispatch_headless', title: '未授权派发', detail: '未授权内容' }],
+    } })).toMatchObject({ code: 'TOONFLOW_PREPARATION_INVALID' });
   });
 
   it('默认关闭新要求，已验证的旧路径不依赖 Worker 新接口', async () => {
