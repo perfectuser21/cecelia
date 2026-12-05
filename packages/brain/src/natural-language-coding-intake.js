@@ -52,19 +52,35 @@ function matchRepository(hint, facts) {
 }
 
 function mentionedRepositories(input, facts) {
+  const aliases = new Map();
+  for (const fact of facts) {
+    for (const alias of aliasesFor(fact).map(normalizeRepoHint)) {
+      aliases.set(alias, !aliases.has(alias) || aliases.get(alias) === fact ? fact : null);
+    }
+  }
+
   const text = input.toLowerCase();
-  const qualified = [...text.matchAll(/(?:https:\/\/github\.com\/|git@github\.com:)?([\w.-]+\/[\w.-]+)(?:\.git)?/gu)]
-    .filter(([source, name]) => source !== name || facts.some(fact => aliasesFor(fact).some(alias => (
-      normalizeRepoHint(alias) === normalizeRepoHint(name)
-      || alias === name.split('/').at(-1).replace(/\.git$/u, '')
-    ))));
-  const unqualifiedText = qualified.reduce((remaining, [source]) => remaining.replace(source, ' '), text);
-  const matches = facts.filter(fact => aliasesFor(fact).some(alias => {
-    if (alias.includes('/')) return false;
-    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    return new RegExp(`(?:^|[^-\\w/.])${escaped}(?![-.\\w/])`, 'u').test(unqualifiedText);
-  }));
-  return [...matches, ...qualified.map(([, name]) => matchRepository(name, facts))];
+  const mentions = new Set();
+  const httpsPrefix = '//github.com/';
+  const sshPrefix = 'git@github.com:';
+  for (const { 0: token, index } of text.matchAll(/[\w./-]+/gu)) {
+    if (aliases.has(token)) {
+      mentions.add(aliases.get(token));
+      continue;
+    }
+    const isHttps = token.startsWith(httpsPrefix) && text.slice(Math.max(0, index - 6), index) === 'https:';
+    const isSsh = text.slice(Math.max(0, index - sshPrefix.length), index) === sshPrefix;
+    const [owner, name, tail] = (isHttps ? token.slice(httpsPrefix.length) : token).split('/', 3);
+    const explicit = isHttps || isSsh;
+    if (!owner || !name || (!explicit && tail !== undefined)) continue;
+
+    const shortName = name.endsWith('.git') ? name.slice(0, -4) : name;
+    const slug = owner + '/' + shortName;
+    if (explicit || aliases.has(slug) || aliases.has(shortName)) {
+      mentions.add(aliases.get(slug) ?? null);
+    }
+  }
+  return [...mentions];
 }
 
 async function findProject(projectId, fact) {
