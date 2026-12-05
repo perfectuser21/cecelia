@@ -50,6 +50,19 @@ function fixture(repo = 'perfectuser21/cecelia') {
 }
 
 describe('Poteto 受保护隔离证据探针', () => {
+  it('新任务的冻结标题通过固定模板执行，无需查询人工登记', async () => {
+    const f = fixture();
+    const criterion = '独立验收：README.md 新增可见标题「部署验证」';
+    const loadRegistration = vi.fn(() => { throw Error('poteto_qa_case_unknown'); });
+    f.streamArchive.mockResolvedValueOnce({ sourceCode: 0, code: 0,
+      stdout: Buffer.from('poteto-markdown-heading:present\n'), stderr: Buffer.alloc(0) });
+    const report = await createPotetoQaProbe({ manifest: f.manifest, command: f.command,
+      streamArchive: f.streamArchive, loadRegistration })(request(mapped(criterion)));
+    expect(report.observations[0]).toMatchObject({ criterion, passed: true,
+      case_id: 'protected-markdown-heading-added-v1', recipe: { mode: 'red-green', exit_code: 0 } });
+    expect(loadRegistration).not.toHaveBeenCalled();
+  });
+
   it('只按已配置的受保护清单路由，Workspace 无配置时拒绝', () => {
     const repo = 'perfectuser21/zenithjoy-workspace';
     const config = { legacyFile: '/etc/cecelia.json', workspaceFile: '/etc/workspace.json' };

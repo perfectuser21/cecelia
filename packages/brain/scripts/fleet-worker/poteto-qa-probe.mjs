@@ -168,7 +168,7 @@ function validateRequest(input, manifest, loadRegistration) {
   const cases = new Map(manifest.cases.map(item => [item.id, item]));
   const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
   return input.criteria.map(({ criterion }) => {
-    const protectedCase = selectProtectedCase(input.repo, criterion, manifest.image);
+    const protectedCase = selectProtectedCase(input.repo, criterion, manifest.image, input);
     if (protectedCase) return { ...protectedCase,
       registration: { case_pin: { kind: 'sha256', value: casePin(protectedCase) } } };
 
@@ -258,7 +258,7 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         const exitCode = state.ExitCode;
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
           || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
-        if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== protectedCaseDefinition(testCase.id)?.outputs[exitCode]) {
+        if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== protectedCaseDefinition(testCase.id, input.repo, testCase.criterion)?.outputs[exitCode]) {
           fail('recipe_observation_unconfirmed');
         }
         const recipe = testCase.recipe && { ...testCase.recipe, exit_code: exitCode };

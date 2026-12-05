@@ -127,14 +127,78 @@ const protectedCaseFamilies = [
     fixture: toonflowContributingFixture, outputs: toonflowContributingOutputs },
 ];
 
-export function protectedCaseDefinition(id) {
+const MARKDOWN_HEADING = 'protected-markdown-heading-added-v1';
+const MARKDOWN_CRITERION = /^独立验收：(AGENTS|CONTRIBUTING|README)\.md 新增可见标题「([\p{L}\p{N}][\p{L}\p{N} _-]{0,79})」$/u;
+const headingOutput = ['poteto-markdown-heading:present\n', 'poteto-markdown-heading:absent\n'];
+
+function markdownHeadingCriterion(repo, criterion) {
+  if (![CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(repo) || typeof criterion !== 'string') return null;
+  const result = MARKDOWN_CRITERION.exec(criterion);
+  return result && result[2] === result[2].trim() ? { file: result[1] + '.md', title: result[2] } : null;
+}
+
+function markdownHeadingFixture({ file, title }) {
+  return String.raw`const fs = require('node:fs');
+const target = ${JSON.stringify({ file, title })};
+let source;
+try {
+  const fd = fs.openSync(target.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const state = fs.fstatSync(fd);
+    if (!state.isFile() || state.size > 65536) process.exit(125);
+    source = fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+} catch (error) {
+  if (error.code !== 'ENOENT') process.exit(125);
+  source = '';
+}
+let fence = null;
+let comment = false;
+let headings = 0;
+for (const line of source.split(/\r?\n/)) {
+  const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+  if (fence) {
+    if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+    continue;
+  }
+  if (comment || line.includes('<!--')) {
+    const start = comment ? 0 : line.indexOf('<!--') + 4;
+    comment = !line.slice(start).includes('-->');
+    continue;
+  }
+  if (marker) { fence = marker[1]; continue; }
+  if (/^ {0,3}</.test(line)) process.exit(125);
+  const heading = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  if (heading?.[1] === target.title) headings += 1;
+}
+const exit = headings > 0 ? 0 : 1;
+process.stdout.write(${JSON.stringify(headingOutput)}[exit]);
+process.exitCode = exit;`;
+}
+
+export function isBoundProtectedCriterion(repo, criterion) {
+  return markdownHeadingCriterion(repo, criterion) !== null;
+}
+
+export function protectedCaseDefinition(id, repo, criterion) {
+  if (id === MARKDOWN_HEADING && markdownHeadingCriterion(repo, criterion)) {
+    return { repo, criterion, id, mode: 'red-green', outputs: headingOutput };
+  }
   for (const family of protectedCaseFamilies) {
     const selected = family.cases.find(item => item.id === id);
     if (selected) return { repo: family.repo, ...selected, outputs: family.outputs };
   }
 }
 
-export function selectProtectedCase(repo, criterion, image) {
+export function selectProtectedCase(repo, criterion, image, binding) {
+  const heading = markdownHeadingCriterion(repo, criterion);
+  if (heading) {
+    if (!UUID.test(binding?.task_id ?? '') || !SHA.test(binding?.candidate_revision ?? '')) return undefined;
+    const fixtureBytes = Buffer.from(markdownHeadingFixture(heading));
+    return { id: MARKDOWN_HEADING, criterion, argv: ['node', '/poteto-qa-case'], fixtureBytes,
+      fixture_sha256: hash(fixtureBytes), recipe: { mode: 'red-green', image },
+      binding: [repo, binding.task_id, criterion, binding.candidate_revision] };
+  }
   const family = protectedCaseFamilies.find(item => item.repo === repo);
   const selected = family?.cases.find(item => item.criterion === criterion);
   if (!selected) return undefined;
@@ -174,6 +238,7 @@ export function casePin(item) {
   const payload = [item.id ?? null, item.argv, item.fixture_sha256];
   if (item.runtime) payload.push([item.runtime.profile, item.runtime.image]);
   if (item.recipe) payload.push(['protected-case/v1', item.recipe.mode, item.recipe.image]);
+  if (item.binding) payload.push(['protected-case-binding/v1', ...item.binding]);
   return hash(JSON.stringify(payload));
 }
 
