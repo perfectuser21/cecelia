@@ -300,7 +300,9 @@ describe('中央 Toonflow 后置独立签发后的终态', () => {
     ['#不存在的章节', 'failed', 'failed'],
     ['./DELETED.md#验证你的改动', 'failed', 'failed'],
     ['https://external.invalid/#验证你的改动', 'failed', 'failed'],
-  ])('合并后复核子任务走固定 GitHub 核验并保存 %s 的报告', async (target, status, linkStatus) => {
+    ['#测试', 'failed', 'failed', '<!--\n## 测试\n-->'],
+    ['#测试', 'completed_no_pr', 'passed', '## [测试](README.md)'],
+  ])('合并后复核子任务走固定 GitHub 核验并保存 %s 的报告', async (target, status, linkStatus, heading = '## 验证你的改动') => {
     const f = setup();
     recordPostQa(f);
     f.task.description = '补充贡献指南。结单时请自动登记下一棒，负责核对贡献指南链接。';
@@ -322,7 +324,7 @@ describe('中央 Toonflow 后置独立签发后的终态', () => {
 
     const path = `repos/${repo}/contents/CONTRIBUTING.md?ref=${mergeSha}`;
     const githubRequest = f.readGitHub.getMockImplementation();
-    const body = Buffer.from(`[验证你的改动](${target})\n\n## 验证你的改动\n开发检查。`);
+    const body = Buffer.from(`[验证你的改动](${target})\n\n${heading}\n开发检查。`);
     const sha = createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
     f.readGitHub.mockImplementation((requested, options) => {
       if (requested === `repos/${repo}/git/trees/${mergeTree}`) return {

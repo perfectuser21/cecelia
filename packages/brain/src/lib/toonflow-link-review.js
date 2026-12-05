@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { marked } from 'marked';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
 export const TOONFLOW_LINK_REVIEW_PENDING = 'toonflow_link_review_pending';
@@ -23,23 +24,34 @@ async function readDocument(readGitHub, commit, path, expectedSha) {
   const content = Buffer.from(file.content, 'base64');
   const hash = createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex');
   if (content.length !== file.size || hash !== file.sha) throw Error('toonflow_link_review_blob_unconfirmed');
-  return { text: content.toString('utf8').replace(/^\s{0,3}(```|~~~)[^\n]*\n[\s\S]*?^\s{0,3}\1[^\n]*$/gmu, ''), sha: file.sha };
+  return { tokens: marked.lexer(content.toString('utf8')), sha: file.sha };
 }
 
-function anchors(document) {
+function visibleInline(tokens) {
+  return tokens.map(token => {
+    if (token.type === 'html') return '';
+    if (token.tokens) return visibleInline(token.tokens);
+    return token.text ?? '';
+  }).join('');
+}
+
+function anchors(tokens) {
   const used = new Set();
-  for (const match of document.matchAll(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/gmu)) {
-    const base = match[1].toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
+  marked.walkTokens(tokens, token => {
+    if (token.type !== 'heading') return;
+    const base = visibleInline(token.tokens).toLowerCase().replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, '').replace(/\s/g, '-');
     let slug = base;
     for (let suffix = 1; used.has(slug); suffix++) slug = `${base}-${suffix}`;
     used.add(slug);
-  }
+  });
   return used;
 }
 
-function linkTarget(document, label) {
-  const destinations = [...document.matchAll(/(?<!!)\[([^\]\r\n]+)\]\(([^\s()]+)\)/gu)]
-    .filter(match => match[1] === label).map(match => match[2]);
+function linkTarget(tokens, label) {
+  const destinations = [];
+  marked.walkTokens(tokens, token => {
+    if (token.type === 'link' && visibleInline(token.tokens) === label) destinations.push(token.href);
+  });
   if (new Set(destinations).size !== 1) return null;
   const [path, anchor, extra] = destinations[0].split('#');
   const file = path ? path.replace(/^\.\//u, '') : DOC;
@@ -58,7 +70,7 @@ export async function verifyToonflowLinks({ readGitHub, merge, labels }) {
   const documents = new Map([[DOC, source]]);
   const checks = [];
   for (const label of labels) {
-    const target = source && linkTarget(source.text, label);
+    const target = source && linkTarget(source.tokens, label);
     if (!target || !files.has(target.file)) {
       checks.push({ label, status: 'failed', reason: 'link_target_missing' });
       continue;
@@ -67,7 +79,7 @@ export async function verifyToonflowLinks({ readGitHub, merge, labels }) {
       documents.set(target.file, await readDocument(readGitHub, merge.merge_sha, target.file, files.get(target.file)));
     }
     const document = documents.get(target.file);
-    checks.push({ label, ...target, blob: document.sha, status: anchors(document.text).has(target.anchor) ? 'passed' : 'failed' });
+    checks.push({ label, ...target, blob: document.sha, status: anchors(document.tokens).has(target.anchor) ? 'passed' : 'failed' });
   }
   const verdict = checks.every(check => check.status === 'passed') ? 'pass' : 'fail';
   return { actor: ACTOR, repo: TOONFLOW.repo, ...merge, source_blob: source?.sha ?? null, checks, verdict };
