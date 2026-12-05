@@ -1,3 +1,4 @@
+import { TOONFLOW_PREPARATION } from '../lib/toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import { assertCanvasClaim, assertManagedToonflowRoute, readCanvasRoute } from '../lib/canvas-batch-source.js';
@@ -72,7 +73,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
 
     // Get current task
     const taskResult = await pool.query(
-      `SELECT id, status, claimed_by, executor_kind, task_type,
+      `SELECT id, status, claimed_by, executor_kind, task_type, description,
               payload->>'orchestrator' AS orchestrator,
               payload->>'review_required' AS review_required_raw,
               review_status, pr_url, pr_merged_at, payload, result
@@ -92,8 +93,11 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
-    if (proofMutationError && !isRelayTerminalStatus(status)) {
+    if (proofMutationError && (!isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
       return res.status(422).json({ success: false, ...proofMutationError });
+    }
+    if (result && Object.hasOwn(result, TOONFLOW_PREPARATION) && !task.result?.[TOONFLOW_PREPARATION]) {
+      await assertManagedToonflowRoute(pool, task);
     }
     const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
     if ((writesCandidate || status === 'completed_no_pr') && (

@@ -1,4 +1,5 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { readToonflowPreparation } from './toonflow-preparation.js';
 import { inspectManagedToonflowShipping } from '../execution-directory/coding-worker.js';
 
 const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
@@ -72,6 +73,7 @@ export async function evaluateToonflowShippingPolicy({ db, task, expected, env =
     if (mode === 'legacy') return { mode };
     if (mode !== 'explicit') return { mode: 'held', code: 'TOONFLOW_SHIPPING_RUN_UNCONFIRMED' };
 
+    if (!readToonflowPreparation(task)) return { mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' };
     const receipt = await inspectShipping({ pool: db, task });
     if (receipt?.schema_version === 'fleet-coding-shipping/v1' && receipt.status === 'requested'
       && Object.entries(identity).every(([key, value]) => receipt[key] === value)) return { mode, receipt };

@@ -17,7 +17,7 @@ const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 
 export async function findCodingMergeCandidates(pool, identity, verifyBase, { lock = false } = {}) {
   const { rows } = await pool.query(
-    `SELECT id, status, claimed_by, task_type, executor_kind, payload, result
+    `SELECT id, status, claimed_by, task_type, executor_kind, description, payload, result
      FROM tasks
      WHERE status = 'in_progress' AND (
        result #>> '{ship_candidate,pr_url}' = $1

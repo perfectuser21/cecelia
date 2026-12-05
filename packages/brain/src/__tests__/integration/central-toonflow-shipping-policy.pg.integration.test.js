@@ -49,6 +49,11 @@ it('从实际任务和活跃执行账区分 cutoff 前、恰好 cutoff 和终态
     runId = randomUUID();
     await db.query("UPDATE tasks SET payload = jsonb_set(payload, '{current_run_id}', to_jsonb($2::text)) WHERE id = $1", [id, runId]);
     await insertRun(cutoff);
+    expect(await evaluate()).toEqual({ mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' });
+    await db.query("UPDATE tasks SET result = result || $2::jsonb WHERE id = $1", [id, {
+      coding_pathway_prep_prd: { schema_version: 1, task_id: id, run_id: runId, actor: 'fixture-coder',
+        prd: '明确目标、变更边界与验收方式。', next_steps: [] },
+    }]);
     expect(await evaluate()).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_REQUEST_UNCONFIRMED' });
     const receipt = { schema_version: 'fleet-coding-shipping/v1', status: 'requested', task_id: id,
       run_id: runId, repo, branch, pr, base, head };

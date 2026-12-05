@@ -45,10 +45,10 @@ test('identity connection failure remains failed, writes a receipt and still clo
 
 const manualFiles = ['rumination-dedup.test.js', 'initiative-orchestration-migration.test.js']
   .map(name => 'packages/brain/src/__tests__/' + name);
-test('actual default CLI runs 43 current contracts and never invokes the two dormant contracts', t => {
+test('actual default CLI runs 44 current contracts and never invokes the two dormant contracts', t => {
   const { child, report, trace } = run(t, false, []);
   assert.equal(child.status, 0, child.stderr);
-  assert.equal(report.results.length, 43);
+  assert.equal(report.results.length, 44);
   assert.ok(trace.commands.filter(command => command.args.includes('--outputFile')).every(command => command.explicitFiles === '0'));
   for (const file of manualFiles) assert.equal(report.results.some(row => row.path === file), false);
   assert.ok(report.results.some(row => row.path.endsWith('/cortex-memory.test.js')));

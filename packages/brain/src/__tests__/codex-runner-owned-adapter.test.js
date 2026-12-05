@@ -182,6 +182,9 @@ describe('Brain 自有 legacy Codex adapter', () => {
       writeFileSync(managed, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
       const final = mode === 'wrong-head' ? { ...declaration, head: 'c'.repeat(40) } : declaration;
       writeFileSync(provider, `#!${process.execPath}\nconst i = process.argv.indexOf('--output-last-message');
+const prompt = process.argv.at(-1);
+if (!prompt.includes('开始改代码前 PATCH') || !prompt.includes('coding_pathway_prep_prd')
+  || !prompt.includes('dispatch_headless')) process.exit(1);
 console.log(${JSON.stringify(JSON.stringify(declaration))});
 if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFileSync(process.argv[i+1], ${JSON.stringify(JSON.stringify(final))});\n`, { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
