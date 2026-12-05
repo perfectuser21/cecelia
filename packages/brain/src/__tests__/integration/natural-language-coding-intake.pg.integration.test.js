@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -10,13 +15,16 @@ vi.mock('../../github-credentials.js', () => ({ resolveGitHubToken: async () => 
 
 const repo = 'perfectuser21/zenithjoy-toonflow';
 const sha = 'd'.repeat(40);
+const workspaceRepo = 'zenithjoy-workspace';
+const workspaceMapNode = 'intake_developer_documentation';
+const workspaceRequest = name => `我想给 ${name} 的开发文档增加一个本地测试入口。`;
 const app = express();
 app.use(express.json());
 app.use('/api/brain', router);
 const post = (route, body) => request(app).post('/api/brain/intent/' + route).send(body);
 const originalQuery = pool.query;
 const originalConnect = pool.connect;
-let client, projectId;
+let client, projectId, workspaceCheckout, workspaceHead;
 
 beforeAll(async () => {
   await verifyDebt02Scratch(pool);
@@ -26,6 +34,11 @@ beforeAll(async () => {
     VALUES('zenithjoy-toonflow','zenithjoy-toonflow','canvas-batch-source-v1',$1)
     ON CONFLICT (scope_key,repo) DO UPDATE SET adapter_config=EXCLUDED.adapter_config`, [
     { source_repo: repo, aliases: [repo] },
+  ]);
+  await client.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
+    VALUES($1,$1,'legacy-ledger-v1',$2)
+    ON CONFLICT (scope_key,repo) DO UPDATE SET adapter_config=EXCLUDED.adapter_config`, [
+    workspaceRepo, { source_repo: 'perfectuser21/' + workspaceRepo },
   ]);
   projectId = (await client.query(
     'INSERT INTO projects (name, repo_path) VALUES ($1,$2) RETURNING id',
@@ -47,6 +60,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  if (workspaceCheckout) await rm(workspaceCheckout, { recursive: true, force: true });
   pool.query = originalQuery;
   pool.connect = originalConnect;
   if (client) {
@@ -58,6 +73,86 @@ afterAll(async () => {
 const counts = async () => (await client.query(`SELECT
   (SELECT count(*)::int FROM projects) AS projects,
   (SELECT count(*)::int FROM tasks) AS tasks`)).rows[0];
+
+async function seedWorkspaceScope() {
+  const decisionId = randomUUID();
+  const manifestId = randomUUID();
+  const runId = randomUUID();
+  const digest = randomUUID().replaceAll('-', '').repeat(2);
+  await client.query(`INSERT INTO decisions(id,category,topic,decision)
+    VALUES($1,'testing','Workspace intake fixture','开发文档范围')`, [decisionId]);
+  await client.query(`INSERT INTO map_manifest_versions(
+    id,scope_key,version,source_decision_id,manifest,digest,status,activated_at
+    ) VALUES($1,$2,1,$3,$4,$5,'active',NOW())`,
+  [manifestId, workspaceRepo, decisionId, { schema_version: 1, scope_key: workspaceRepo }, digest]);
+  await client.query(`INSERT INTO map_projection_runs(
+    id,scope_key,manifest_version_id,manifest_digest,fact_revisions,
+    projector_version,projection_digest,status,activated_at
+    ) VALUES($1,$2,$3,$4,'{}','test-v1',$4,'active',NOW())`, [runId, workspaceRepo, manifestId, digest]);
+  await client.query(`INSERT INTO map_projection_nodes(run_id,node_id,node_type,node_key,name)
+    VALUES($1,$2,'capability',$3,'开发文档')`, [runId, randomUUID().replaceAll('-', '').repeat(2), workspaceMapNode]);
+}
+
+describe('Workspace 自然语言编码入口', () => {
+  it.each(['ZenithJoy Workspace', 'ZenithJoy', 'Workspace', 'zenithjoy-workspace'])
+  ('保留原话与真实仓库 %s，缺少有效地图时维持只读', async alias => {
+    const input = workspaceRequest(alias);
+    const before = await counts();
+    const preview = await post('execute', { input, dry_run: true });
+    expect(preview.body).toMatchObject({
+      parsed: { originalInput: input, intentType: 'coding_change', prdDraft: null, codingRequest: { write: true } },
+      executed: null,
+    });
+    for (const route of ['execute', 'create']) {
+      const response = await post(route, { input });
+      expect(response.body.codingIntake).toMatchObject({
+        status: 'read_only', repo: workspaceRepo, originalInput: input, missingContext: ['map_scope'],
+      });
+    }
+    expect(await counts()).toEqual(before);
+  });
+
+  it('真实地图范围与 Git 基线齐备时进入现有 Workspace 开发路径', async () => {
+    await seedWorkspaceScope();
+    workspaceCheckout = await mkdtemp(join(tmpdir(), 'workspace-intake-git-'));
+    const git = (...args) => execFileSync('git', args, { cwd: workspaceCheckout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '--quiet');
+    git('-c', 'user.name=Workspace Intake Test', '-c', 'user.email=intake@example.test',
+      'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+    workspaceHead = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', workspaceHead);
+    vi.stubEnv('REPO_ROOT_ZENITHJOY', workspaceCheckout);
+
+    const input = workspaceRequest('ZenithJoy Workspace');
+    const before = await counts();
+    const response = await post('execute', { input, options: { mapScope: [workspaceMapNode] } });
+    expect(response.body.codingIntake).toMatchObject({ status: 'accepted', repo: workspaceRepo });
+    const [task] = response.body.executed.result.tasks;
+    expect(task).toMatchObject({ description: input, prd_content: null, task_type: 'codex_dev',
+      payload: { base_repo: 'perfectuser21/' + workspaceRepo, base_sha: workspaceHead } });
+    expect((await client.query('SELECT pipeline,repo,map_scope,evidence FROM work_routing_receipts WHERE task_id=$1',
+      [task.id])).rows).toEqual([expect.objectContaining({
+      pipeline: 'agent_development', repo: workspaceRepo, map_scope: [workspaceMapNode],
+      evidence: expect.objectContaining({ base_sha: workspaceHead }),
+    })]);
+    expect(await counts()).toEqual({ projects: before.projects, tasks: before.tasks + 1 });
+  });
+
+  it('建议、仓名冲突与普通工作区语境不会被当作 Workspace 开发授权', async () => {
+    const before = await counts();
+    const advice = await post('execute', { input: '给 ZenithJoy Workspace 的开发文档提几条改进建议，只给建议。' });
+    expect(advice.body.codingIntake).toMatchObject({
+      status: 'read_only', repo: workspaceRepo, missingContext: expect.arrayContaining(['write_authorization']),
+    });
+    const conflict = await post('execute', { input: workspaceRequest('ZenithJoy Workspace'), options: { repoHint: 'cecelia' } });
+    expect(conflict.body.codingIntake).toMatchObject({ status: 'read_only', repo: null, missingContext: ['repo'] });
+    for (const input of ['我想给 Workspace 的工作区添加一个共享会议。', '我想给我的工作区新增一张白板。']) {
+      const response = await post('execute', { input, dry_run: true });
+      expect(response.body.parsed.codingRequest).toBeUndefined();
+    }
+    expect(await counts()).toEqual(before);
+  });
+});
 
 describe('现役自然语言编码入口', () => {
   it('execute、create、intent-to-tasks 与聊天复用明确的同一原任务，不生成项目或虚构任务模板', async () => {
