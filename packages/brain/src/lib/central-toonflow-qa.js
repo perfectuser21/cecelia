@@ -1,13 +1,13 @@
 import { recordCodingQaFailure } from './coding-qa-failure.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
+import { authorizedToonflowPostMergeRetry, dispatchCodingQa, toonflowPostMergeRetryIdentity } from '../execution-directory/coding-worker.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { isIsolatedRuntime } from '../runtime-safety.js';
 import { assertManagedToonflowRoute } from './canvas-batch-source.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
-import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY, TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
+import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY, TOONFLOW_POST_MERGE_RETRY, TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
 import { mergeProtectedToonflowCandidate, readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
 import { toonflowPostMergeContext } from './toonflow-post-merge-context.js';
@@ -207,6 +207,27 @@ async function writePostMergeState(pool, task, patch) {
     .every(([key, value]) => isDeepStrictEqual(updated.result?.[key], value));
 }
 
+async function recordPostMergeFailure(pool, task, candidate, run, retry) {
+  const interruption = run.status === 'exited' && run.exit_code === null && run.signal === null
+    && run.interruption === 'supervisor_lost';
+  const identity = toonflowPostMergeRetryIdentity(task, candidate);
+  const failure = { ...identity, code: run.exit_code === 78 ? 'TOONFLOW_POST_MERGE_CASE_MISSING' : 'TOONFLOW_POST_MERGE_RUN_FAILED',
+    status: run.status, run_id: run.run_id, exit_code: run.exit_code ?? null, signal: run.signal ?? null,
+    ...(interruption && { interruption: 'supervisor_lost' }) };
+  if (retry) {
+    const stored = task.result[TOONFLOW_POST_MERGE_RETRY];
+    if (stored?.failure) return;
+    await writePostMergeState(pool, task, { [TOONFLOW_POST_MERGE_RETRY]: { ...stored, failure } });
+    return;
+  }
+  if (task.result[TOONFLOW_POST_MERGE_FAILURE]) return;
+  const patch = { [TOONFLOW_POST_MERGE_FAILURE]: failure };
+  if (interruption && UUID.test(run.run_id ?? '')) {
+    patch[TOONFLOW_POST_MERGE_RETRY] = { ...identity, attempt: 1, failed_run_id: run.run_id };
+  }
+  await writePostMergeState(pool, task, patch);
+}
+
 async function advancePostMerge(pool, task, expected, deps, readGitHub) {
   const context = pendingPostMerge(task, deps.publicKey, { requireTerminal: false });
   if (!context) return 'held';
@@ -232,21 +253,25 @@ async function advancePostMerge(pool, task, expected, deps, readGitHub) {
   }
 
   const dispatchCandidate = { ...candidate, phase: 'post-merge', ...observed };
+  const retry = current.result[TOONFLOW_POST_MERGE_RETRY];
+  if (retry) {
+    if (!authorizedToonflowPostMergeRetry(current, dispatchCandidate) || retry.failure) return 'held';
+    dispatchCandidate.retry = '1';
+  } else if (current.result[TOONFLOW_POST_MERGE_FAILURE]) {
+    return 'observed';
+  }
   const run = await deps.dispatchQa({ pool, task: current, candidate: dispatchCandidate, action: 'inspect' });
   if (run.status !== 'not_found') {
     if ((run.status === 'exited' && run.exit_code !== 0) || run.status === 'rejected') {
-      const failure = { code: run.exit_code === 78 ? 'TOONFLOW_POST_MERGE_CASE_MISSING' : 'TOONFLOW_POST_MERGE_RUN_FAILED',
-        pr: candidate.pr, base: candidate.base, head: candidate.head, ...observed, status: run.status,
-        run_id: run.run_id, exit_code: run.exit_code ?? null };
-      if (!isDeepStrictEqual(current.result[TOONFLOW_POST_MERGE_FAILURE], failure)) {
-        await writePostMergeState(pool, current, { [TOONFLOW_POST_MERGE_FAILURE]: failure });
-      }
+      await recordPostMergeFailure(pool, current, dispatchCandidate, run, retry);
     }
     return 'observed';
   }
   if (!isDeepStrictEqual(await readMerge(), observed)) return 'held';
   const ready = await currentCandidate(pool, task, expected, deps);
-  if (!isDeepStrictEqual(pendingPostMerge(ready, deps.publicKey), currentContext)) return 'held';
+  if (!isDeepStrictEqual(pendingPostMerge(ready, deps.publicKey), currentContext)
+    || !isDeepStrictEqual(ready.result[TOONFLOW_POST_MERGE_RETRY], retry)
+    || !isDeepStrictEqual(ready.result[TOONFLOW_POST_MERGE_FAILURE], current.result[TOONFLOW_POST_MERGE_FAILURE])) return 'held';
   await deps.dispatchQa({ pool, task: ready, candidate: dispatchCandidate, action: 'start' });
   return 'started';
 }

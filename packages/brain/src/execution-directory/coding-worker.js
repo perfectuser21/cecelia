@@ -1,4 +1,5 @@
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
+import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/coding-pathway-completion.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
@@ -9,6 +10,7 @@ const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepo
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const MAX_RECEIPT_BYTES = 4096;
 const SHA = /^[a-f0-9]{40}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REJECTED = Object.freeze({
   400: 'coding_identity_invalid',
   401: 'unauthorized',
@@ -61,6 +63,9 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 
   const { receipt, signature } = envelope ?? {};
   const isExit = action === 'inspect' && receipt?.status === 'exited';
+  const hasInterruption = receipt?.interruption !== undefined;
+  const validInterruption = qa && identity.phase === 'post-merge' && isExit
+    && receipt.interruption === 'supervisor_lost' && receipt.exit_code === null && receipt.signal === null;
   const validStatus = action === 'shipping' ? receipt?.status === 'requested' : action === 'start'
     ? ['accepted', 'already_accepted'].includes(receipt?.status)
     : ['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(receipt?.status);
@@ -71,7 +76,8 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
-    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2)
+    || (hasInterruption && !validInterruption)
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption)
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
@@ -109,6 +115,20 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
   });
 }
 
+export function toonflowPostMergeRetryIdentity(task, candidate) {
+  const { repo, pr, base, head, merge_sha, merge_tree } = candidate;
+  return { task_id: task.id, development_run_id: task.payload.current_run_id, repo, pr, base, head, merge_sha, merge_tree };
+}
+
+export function authorizedToonflowPostMergeRetry(task, candidate) {
+  const original = task.result?.[TOONFLOW_POST_MERGE_FAILURE];
+  const retry = task.result?.[TOONFLOW_POST_MERGE_RETRY];
+  const identity = toonflowPostMergeRetryIdentity(task, candidate);
+  return retry?.attempt === 1 && retry.failed_run_id === original?.run_id && UUID.test(retry.failed_run_id ?? '')
+    && original.status === 'exited' && original.exit_code === null && original.signal === null && original.interruption === 'supervisor_lost'
+    && Object.entries(identity).every(([key, value]) => retry[key] === value && original[key] === value);
+}
+
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
@@ -127,7 +147,10 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   let postMerge = {};
   if (phase !== undefined || merge_sha !== undefined || merge_tree !== undefined) {
     if (phase !== 'post-merge' || repo !== TOONFLOW.repo || task.task_type !== 'codex_dev'
-      || task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || retry !== undefined
+      || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
+      || (retry !== undefined && (retry !== '1' || !authorizedToonflowPostMergeRetry(task, candidate)))
+      || (action === 'start' && task.result?.[TOONFLOW_POST_MERGE_RETRY]
+        && (retry === undefined || task.result[TOONFLOW_POST_MERGE_RETRY].failure))
       || shipped?.head_sha !== head || shipped.repo !== repo || shipped.pr_number !== pr
       || terminal?.pr_state !== 'MERGED' || terminal.pr_number !== pr || terminal.head_sha !== head
       || terminal.merge_sha !== merge_sha || !terminal.pending_criteria?.length

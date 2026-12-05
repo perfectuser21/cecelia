@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { dispatchCodingLaunch, dispatchCodingQa, inspectCodingLaunch, submitCodingLaunch } from './coding-worker.js';
+import { dispatchCodingLaunch, dispatchCodingQa, inspectCodingLaunch, submitCodingLaunch, toonflowPostMergeRetryIdentity } from './coding-worker.js';
 import { directory } from './directory.js';
 
 const require = createRequire(import.meta.url);
@@ -96,9 +96,11 @@ describe('Brain 校验编码启动回执', () => {
       result: { ship_candidate: { actor: 'fixture', repo, head_sha: candidate.head, pr_number: candidate.pr },
         ship_terminal: { pr_state: 'MERGED', pr_number: candidate.pr,
           head_sha: candidate.head, merge_sha: merged.merge_sha, pending_criteria: ['原通过条件'] } } };
+    let lost = false;
     const potetoQaRunner = {
       start: vi.fn(async () => ({ status: 'accepted' })),
-      inspect: vi.fn(async () => ({ status: 'running' })),
+      inspect: vi.fn(async () => lost ? { status: 'exited', exit_code: null, error: 'coding_supervisor_lost' }
+        : { status: 'running' }),
     };
     const server = createFleetWorkerServer({ machineId: machine, attemptToken: token, potetoQaRunner });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -123,6 +125,24 @@ describe('Brain 校验编码启动回执', () => {
         expect(started).toMatchObject({ ...merged, task_id: task.id, status: 'accepted' });
         expect(inspected).toMatchObject({ ...merged, task_id: task.id, run_id: started.run_id, status: 'running' });
         expect(pre.run_id).not.toBe(started.run_id);
+        const retry = { ...merged, retry: '1' };
+        await expect(dispatchCodingQa({ ...options, candidate: retry })).rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        lost = true;
+        const interrupted = await dispatchCodingQa({ ...options, action: 'inspect' });
+        expect(interrupted).toMatchObject({ interruption: 'supervisor_lost', exit_code: null, run_id: started.run_id });
+        const retryIdentity = toonflowPostMergeRetryIdentity(task, merged);
+        task.result.toonflow_post_merge_qa_failure = { ...retryIdentity, status: interrupted.status,
+          exit_code: interrupted.exit_code, signal: interrupted.signal, run_id: interrupted.run_id, interruption: interrupted.interruption };
+        task.result.toonflow_post_merge_qa_retry = { ...retryIdentity, attempt: 1, failed_run_id: interrupted.run_id };
+        await expect(dispatchCodingQa(options)).rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        await expect(dispatchCodingQa({ ...options, candidate: { ...retry, merge_tree: 'e'.repeat(40) } }))
+          .rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        await expect(dispatchCodingQa({ ...options, candidate: { ...retry, retry: '2' } }))
+          .rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        const restarted = await dispatchCodingQa({ ...options, candidate: retry });
+        const rechecked = await dispatchCodingQa({ ...options, candidate: retry, action: 'inspect' });
+        expect(restarted.run_id).not.toBe(started.run_id);
+        expect(rechecked.run_id).toBe(restarted.run_id);
         task.result.ship_terminal.merge_sha = 'e'.repeat(40);
         const otherMerge = await dispatchCodingQa({ ...options, candidate: { ...merged,
           merge_sha: task.result.ship_terminal.merge_sha }, action: 'inspect' });

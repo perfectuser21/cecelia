@@ -418,7 +418,7 @@ describe('中央 Toonflow 合并后 QA', () => {
     },
   );
 
-  it('留存签名 Worker 退出失败，只查原运行且不完成任务', async () => {
+  it('留存签名 Worker 退出失败，不再重复查询且不完成任务', async () => {
     const f = setup();
     closePull(f);
     f.dispatchQa.mockResolvedValue({ status: 'exited', exit_code: 78, run_id: qaRunId });
@@ -427,7 +427,7 @@ describe('中央 Toonflow 合并后 QA', () => {
     expect(f.task.status).toBe('in_progress');
     expect(f.task.result.toonflow_post_merge_qa_failure).toMatchObject({ head, base, merge_sha: mergeSha,
       merge_tree: mergeTree, run_id: qaRunId, exit_code: 78 });
-    expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect', 'inspect']);
+    expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect']);
     expect(f.pool.query.mock.calls.filter(([sql]) => sql.includes('UPDATE tasks'))).toHaveLength(1);
   });
 });

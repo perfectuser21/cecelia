@@ -30,6 +30,7 @@ export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
 export const TOONFLOW_POST_MERGE_RECEIPT = 'toonflow_post_merge_verification';
 export const TOONFLOW_POST_MERGE_FAILURE = 'toonflow_post_merge_qa_failure';
+export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 
 export function managedCiRecoveryMutationError(result) {
@@ -39,7 +40,7 @@ export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, 'coding_pathway_shipping_request')) {
     return { code: 'CODING_SHIPPING_REQUEST_RESULT_RESERVED', error: '合并请求记录由受保护工作机服务写入' };
   }
-  if (result != null && [TOONFLOW_QA_SEAL, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RELAY]
+  if (result != null && [TOONFLOW_QA_SEAL, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY, TOONFLOW_POST_MERGE_RELAY]
     .some(key => Object.hasOwn(result, key))) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
   }
