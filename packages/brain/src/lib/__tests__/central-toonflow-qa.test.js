@@ -12,6 +12,7 @@ const jobUrl = `${runUrl}/job/456`;
 const head = 'c'.repeat(40);
 const base = 'd'.repeat(40);
 const pr = 17;
+const mergeSha = 'e'.repeat(40);
 const branch = 'cp-toonflow-qa';
 const taskId = 'eddbb3da-261e-4bea-b56b-8fac749a540f';
 const runId = '5bda42e1-fa8d-4597-8923-a9e208d70642';
@@ -53,12 +54,27 @@ function github() {
   const pull = { number: pr, html_url: url, state: 'open', draft: false, merged: false,
     head: { sha: head, ref: branch, repo: { full_name: repo } },
     base: { sha: base, ref: 'master', repo: { full_name: repo } } };
+  pull.head.repo.id = 1454083484;
+  Object.assign(pull.base.repo, { id: 1454083484, default_branch: 'master' });
   const listed = [pull];
+  const actor = { id: 150162294, login: 'perfectuser21' };
+  const protection = {
+    enforce_admins: { enabled: true }, required_conversation_resolution: { enabled: true },
+    required_status_checks: { strict: true, checks: [{ context: 'Toonflow PR regression', app_id: 15368 }] },
+  };
+  const master = { ref: 'refs/heads/master', object: { type: 'commit', sha: base } };
+  const commit = { sha: mergeSha, parents: [{ sha: base }] };
   const workflow = revision => ({ type: 'file', path: workflowPath, sha: 'a'.repeat(40),
     url: `${api}/contents/${workflowPath}?ref=${revision}`,
     html_url: `${hosted}/blob/${revision}/${workflowPath}` });
   const files = { base: workflow(base), head: workflow(head) };
   const paths = {
+    actor: 'user',
+    pull: `repos/${repo}/pulls/${pr}`,
+    master: `repos/${repo}/git/ref/heads/master`,
+    protection: `repos/${repo}/branches/master/protection`,
+    merge: `repos/${repo}/pulls/${pr}/merge`,
+    mergeCommit: `repos/${repo}/git/commits/${mergeSha}`,
     list: `repos/${repo}/actions/workflows/414833911/runs?head_sha=${head}&branch=${branch}&event=pull_request&per_page=1`,
     jobs: `repos/${repo}/actions/runs/123/attempts/2/jobs?per_page=100`,
     check: `repos/${repo}/check-runs/456`,
@@ -66,7 +82,16 @@ function github() {
     baseWorkflow: `repos/${repo}/contents/${workflowPath}?ref=${base}`,
     headWorkflow: `repos/${repo}/contents/${workflowPath}?ref=${head}`,
   };
-  const readGitHub = vi.fn(async path => {
+  const readGitHub = vi.fn(async (path, request) => {
+    if (path === paths.merge && request?.method === 'PUT') {
+      Object.assign(pull, { state: 'closed', merged: true, merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: mergeSha });
+      return { merged: true, sha: mergeSha };
+    }
+    if (path === paths.actor) return structuredClone(actor);
+    if (path === paths.pull) return structuredClone(pull);
+    if (path === paths.master) return structuredClone(master);
+    if (path === paths.protection) return structuredClone(protection);
+    if (path === paths.mergeCommit) return structuredClone(commit);
     if (path === paths.list) return { workflow_runs: [structuredClone(native)] };
     if (path === paths.jobs) return { total_count: 1, jobs: [structuredClone(job)] };
     if (path === paths.check) return structuredClone(check);
@@ -75,7 +100,7 @@ function github() {
     if (path === paths.headWorkflow) return structuredClone(files.head);
     throw new Error('unexpected GitHub request');
   });
-  return { native, job, check, pull, listed, files, readGitHub, paths };
+  return { native, job, check, pull, listed, files, readGitHub, paths, actor, protection, master, commit };
 }
 
 function setup() {
@@ -85,6 +110,7 @@ function setup() {
   const pool = { query: vi.fn(async sql => ({
     rows: structuredClone(sql.includes('ORDER BY CASE') ? control.listed : control.current),
   })) };
+  pool.connect = vi.fn(async () => ({ query: pool.query, release: vi.fn() }));
   const verifyRoute = vi.fn(async () => {});
   const verifyPull = vi.fn(async () => true);
   const dispatchQa = vi.fn(async ({ action }) => {
@@ -112,6 +138,13 @@ function signTask(task) {
       head: { thread_id: routingId, events_sha256: digest, verdict: 'PASS' } },
   }));
   task.result.independent_e2e = { body: body.toString('base64url'), signature: sign(null, body, privateKey).toString('base64url') };
+}
+
+function sealTask(task) {
+  signTask(task);
+  task.result.toonflow_coding_qa_verified = {
+    task_id: task.id, repo, pr_url: url, base, head, run_id: runId, signature: task.result.independent_e2e.signature,
+  };
 }
 
 describe('中央 Toonflow 候选 QA', () => {
@@ -248,6 +281,18 @@ describe('中央 Toonflow 候选 QA', () => {
     signTask(f.task);
     expect(await f.run(f.pool)).toMatchObject({ started: 0 });
     expect(f.readGitHub).not.toHaveBeenCalled();
+    expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('同一原单签名通过后精确 squash；再次扫描已合并 PR 不重复写入', async () => {
+    const f = setup();
+    sealTask(f.task);
+    expect(await f.run(f.pool)).toMatchObject({ merged: 1, started: 0 });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, started: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toEqual([
+      [f.paths.merge, { method: 'PUT', body: { sha: head, merge_method: 'squash' } }],
+    ]);
+    expect(f.readGitHub).toHaveBeenCalledWith(f.paths.mergeCommit);
     expect(f.dispatchQa).not.toHaveBeenCalled();
   });
 
