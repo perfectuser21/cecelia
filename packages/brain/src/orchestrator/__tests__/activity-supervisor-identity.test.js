@@ -27,9 +27,21 @@ vi.mock('../activity-supervisor-state.cjs',async()=>{
   }};
   return realRequire(name);
  }},{filename:file});
- return {default:module.exports};
+ const native=realRequire(file);
+ const simulated=module.exports;
+ return {default:{...simulated,
+  processBirth(pid){
+   if(!probe.mode.startsWith('spawn-'))return simulated.processBirth(pid);
+   probe.calls++;
+   if(probe.mode==='spawn-exits'&&probe.calls===1)process.kill(pid,'SIGTERM');
+   if(probe.calls===1||probe.mode==='spawn-never-known')return null;
+   return native.processBirth(pid);
+  },
+  sameProcess(pid,birth){return (probe.mode.startsWith('spawn-')?native:simulated).sameProcess(pid,birth);},
+  observeProcess(pid,birth){return (probe.mode.startsWith('spawn-')?native:simulated).observeProcess(pid,birth);},
+ }};
 });
-import {waitSupervisedActivity,durableWrite} from '../activity-supervisor.js';
+import {startSupervisedActivity,waitSupervisedActivity,durableWrite} from '../activity-supervisor.js';
 
 const realState=createRequire(import.meta.url)('../activity-supervisor-state.cjs');
 const fixtures=[];
@@ -61,6 +73,58 @@ async function fixture(mode,{deadline=Date.now()+4000,grace=0}={}){
  },delay));
  return f;
 }
+
+async function startFixture(mode, milliseconds) {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'supervisor-start-'));
+ const directory=path.join(root,'actions','one');
+ const output=path.join(root,'action-started');
+ fs.writeFileSync(path.join(root,'activity.mjs'),`
+   import fs from 'node:fs';
+   fs.writeFileSync('action-started','one',{flag:'wx'});
+   console.log('fixture-result');
+ `);
+ const binding={run_id:'isolated-start',activity_key:'preflight',action_id:'original-action'};
+ const activity={budget:{max_duration_s:10,heartbeat_s:1},runtime:{entry:'activity.mjs',cleanup_grace_s:1}};
+ probe.mode=mode;
+ const deadline=Date.now()+milliseconds;
+ const result=startSupervisedActivity(directory,binding,activity,{}, {cwd:root},deadline);
+ return {root,directory,output,result};
+}
+
+test('首次出生时间读取为空后，同一监督进程仍可执行一次 Activity',async()=>{
+ const f=await startFixture('spawn-first-unknown',8000);
+ try {
+  const result=await f.result;
+  expect(probe.calls).toBeGreaterThan(1);
+  expect(result.exit_code).toBe(0);
+  expect(result.stdout.trim()).toBe('fixture-result');
+  expect(fs.readFileSync(f.output,'utf8')).toBe('one');
+  const manifest=realState.protectedRead(path.join(f.directory,'manifest.json'),3);
+  expect(manifest.birth).toEqual(expect.any(String));
+ } finally {fs.rmSync(f.root,{recursive:true,force:true});}
+});
+
+test('同一截止内读取不到启动身份，不运行 Activity 或写成功结果',async()=>{
+ const f=await startFixture('spawn-never-known',400);
+ try {
+  await expect(f.result).rejects.toMatchObject({message:'activity_supervisor_missing'});
+  expect(probe.calls).toBeGreaterThan(1);
+  expect(fs.existsSync(f.output)).toBe(false);
+  expect(fs.existsSync(path.join(f.directory,'result.json'))).toBe(false);
+  const manifest=realState.protectedRead(path.join(f.directory,'manifest.json'),3);
+  expect(manifest.pid).toBeNull();
+ } finally {fs.rmSync(f.root,{recursive:true,force:true});}
+});
+
+test('原监督子进程已经退出时，启动阶段不授权 Activity',async()=>{
+ const f=await startFixture('spawn-exits',5000);
+ try {
+  await expect(f.result).rejects.toMatchObject({message:'activity_supervisor_missing',executionStopped:true});
+  expect(fs.existsSync(f.output)).toBe(false);
+  const manifest=realState.protectedRead(path.join(f.directory,'manifest.json'),3);
+  expect(manifest.pid).toBeNull();
+ } finally {fs.rmSync(f.root,{recursive:true,force:true});}
+});
 
 test('实际wait遇活进程一次Darwin探测超时不取消，仍消费同一原绑定结果',async()=>{
  const f=await fixture('transient');f.finish();

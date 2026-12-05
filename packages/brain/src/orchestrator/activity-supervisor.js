@@ -13,6 +13,8 @@ export function durableWrite(file,value){
 import state from './activity-supervisor-state.cjs';
 const {protectedText,protectedRead,processBirth,sameProcess,observeProcess,digest,validResult}=state;
 const read=file=>protectedRead(file,3);
+const STARTUP_PROOF_WINDOW_MS=5000;
+const waitForProbe=()=>new Promise(resolve=>setTimeout(resolve,25));
 export function inspectSupervisor(directory,binding){
  const manifest=read(path.join(directory,'manifest.json'));
  if(JSON.stringify(manifest.binding)!==JSON.stringify(binding)||manifest.protocol!=='activity-supervisor/v1'||!manifest.nonce)throw Error('activity_supervisor_identity_invalid');
@@ -49,19 +51,37 @@ export async function startSupervisedActivity(directory,binding,activity,input,o
  if(!Number.isFinite(deadline)||deadline<=Date.now())throw Object.assign(Error('activity_deadline_elapsed'),{executionStopped:true});
  fs.mkdirSync(path.dirname(directory),{recursive:true,mode:0o700});
  fs.mkdirSync(directory,{mode:0o700});
- const nonce=randomUUID(),manifest={protocol:'activity-supervisor/v1',binding,nonce,deadline,cleanup_grace_s:activity.runtime.cleanup_grace_s??5,pid:null};
+ const startupDeadline=Math.min(deadline,Date.now()+STARTUP_PROOF_WINDOW_MS);
+ const nonce=randomUUID(),manifest={protocol:'activity-supervisor/v1',binding,nonce,deadline,startup_deadline_ms:startupDeadline,cleanup_grace_s:activity.runtime.cleanup_grace_s??5,pid:null};
  durableWrite(path.join(directory,'manifest.json'),manifest);
  // 不序列化环境或凭据；子进程沿用既有环境，磁盘仅保存本次输入和固定执行描述。
  durableWrite(path.join(directory,'request.json'),{activity,input,cwd:options.cwd});
  const child=spawn(process.execPath,[fileURLToPath(import.meta.url),'--supervise',directory],{cwd:options.cwd,detached:true,stdio:'ignore'});
+ let spawnFailed=false;
+ child.once('error',()=>{spawnFailed=true;});
  child.unref();
- // PID 落盘前监督进程不会启动 Activity；无有效身份时新 Worker 必须拒绝续接。
- manifest.pid=child.pid;manifest.birth=processBirth(child.pid);durableWrite(path.join(directory,'manifest.json'),manifest);
- return waitSupervisedActivity(directory,binding,options);
+ const canConfirm=()=>!spawnFailed&&child.exitCode===null&&child.signalCode===null
+  &&!options.signal?.aborted&&Date.now()<startupDeadline;
+ // 仅重读本次新拉起的子进程。有效 PID 和出生时间一并落盘前，子进程不能开始 Activity。
+ while(canConfirm()){
+  const birth=processBirth(child.pid);
+  if(typeof birth==='string'&&canConfirm()){
+   durableWrite(path.join(directory,'manifest.json'),{...manifest,pid:child.pid,birth});
+   return waitSupervisedActivity(directory,binding,options);
+  }
+  await waitForProbe();
+ }
+ const reason=options.signal?.aborted?'run_cancelled':'activity_supervisor_missing';
+ throw Object.assign(Error(reason),{executionStopped:true});
 }
 async function supervise(directory){
- let manifest;
- for(let i=0;i<200;i++){manifest=read(path.join(directory,'manifest.json'));if(manifest.pid===process.pid)break;await new Promise(r=>setTimeout(r,10));}
+ const file=path.join(directory,'manifest.json');
+ let manifest=read(file);
+ const startupDeadline=manifest.startup_deadline_ms??Date.now()+2000;
+ while(manifest.pid===null&&Date.now()<startupDeadline){
+  await waitForProbe();
+  manifest=read(file);
+ }
  if(manifest.pid!==process.pid||!sameProcess(process.pid,manifest.birth))return;
  const {activity,input,cwd}=read(path.join(directory,'request.json')),controller=new AbortController();
  const events=fs.openSync(path.join(directory,'events.jsonl'),'a',0o600);
