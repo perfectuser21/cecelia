@@ -6,6 +6,7 @@ import { codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLO
 import { verifyTaskCompletionPr } from './task-completion-pr.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
 import { readToonflowPreparation, TOONFLOW_PREPARATION } from './toonflow-preparation.js';
+import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING, verifyToonflowLinks } from './toonflow-link-review.js';
 import { buildHandoff } from '../handoff.js';
 import { transaction } from '../execution-directory/store.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from './toonflow-post-merge-context.js';
@@ -192,7 +193,47 @@ function authorizedRelay(task, marker, publicKey) {
   return Boolean(expected && isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification));
 }
 
-export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, afterCompletion = afterTerminalTransition }) {
+async function settleToonflowLinkReviews(db, task, marker, children, readGitHub) {
+  const requested = task.result.handoff.next_steps.flatMap((step, index) => {
+    const labels = reviewLinkLabels(step.link_review);
+    return labels ? [{ labels, child: children.get(`handoff:${task.id}:${index}`) }] : [];
+  });
+  if (!requested.length) return true;
+  if (requested.some(({ child }) => child.task_type !== 'data' || child.status !== 'blocked'
+    || child.blocked_reason !== TOONFLOW_LINK_REVIEW_PENDING)) return false;
+
+  const { ship_candidate: candidate } = task.result;
+  const identity = { pr: candidate.pr_number, base: task.payload.base_sha, head: candidate.head_sha };
+  const merged = await readToonflowMergedRevision(identity, task.payload.branch, readGitHub, marker.merge_sha);
+  if (!merged || merged.merge_tree !== marker.merge_tree) return false;
+  const reports = await Promise.all(requested.map(({ labels }) => verifyToonflowLinks({ readGitHub, merge: merged, labels })));
+  for (const [index, report] of reports.entries()) {
+    const { child } = requested[index];
+    const { rows } = await db.query(`
+      UPDATE tasks SET status = 'in_progress', started_at = COALESCE(started_at, NOW()),
+        blocked_at = NULL, blocked_reason = NULL, blocked_until = NULL, blocked_detail = NULL
+      WHERE id = $1 AND status = 'blocked' AND blocked_reason = $2 AND claimed_by IS NULL RETURNING id`,
+    [child.id, TOONFLOW_LINK_REVIEW_PENDING]);
+    if (rows.length !== 1) throw Error('toonflow_link_review_claim_changed');
+    const passed = report.verdict === 'pass';
+    const handoff = buildHandoff({ task_id: child.id, title: child.title, verdict: passed ? 'PASS' : 'FAIL',
+      done: report.checks.filter(check => check.status === 'passed').map(check => check.label),
+      not_done: report.checks.filter(check => check.status === 'failed').map(check => check.label),
+      artifacts: { pr_urls: [candidate.pr_url] },
+    });
+    const receipt = await finalizeTask(db, child.id, passed ? 'completed_no_pr' : 'failed', {
+      relay: false, onlyIfStatus: 'in_progress', set: { completed_at: 'now' },
+      mergeResult: { actor: report.actor, link_review: report, handoff },
+      returning: ['result'],
+    });
+    if (receipt.rowCount !== 1 || !isDeepStrictEqual(receipt.task?.result?.link_review, report)) {
+      throw Error('toonflow_link_review_receipt_unconfirmed');
+    }
+  }
+  return true;
+}
+
+export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, readGitHub, afterCompletion = afterTerminalTransition }) {
   return transaction(pool, async db => {
     const { rows: [lock] } = await db.query(
       "SELECT pg_try_advisory_xact_lock(hashtextextended('toonflow-post-merge-relay:' || $1::text, 0)) AS locked",
@@ -217,21 +258,27 @@ export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, af
     const sources = preparation?.next_steps.map((_, index) => `handoff:${taskId}:${index}`) ?? [];
     if (sources.length) {
       const { rows } = await db.query(
-        `SELECT receipt.source_id FROM work_routing_receipts receipt
+        `SELECT receipt.source_id, child.id, child.title, child.task_type, child.status, child.blocked_reason
+         FROM work_routing_receipts receipt
          JOIN tasks child ON child.id = receipt.task_id
          JOIN tasks parent ON parent.id = $2
          WHERE receipt.source = 'child' AND receipt.source_id = ANY($1::text[])
-           AND child.parent_task_id = COALESCE(parent.parent_task_id, parent.id)`,
+           AND child.parent_task_id = COALESCE(parent.parent_task_id, parent.id)
+         FOR UPDATE OF child`,
         [sources, taskId],
       );
-      const delivered = new Set(rows.map(row => row.source_id));
-      if (!sources.every(source => delivered.has(source))) return false;
+      const delivered = new Map(rows.map(row => [row.source_id, row]));
+      if (!sources.every(source => delivered.has(source))
+        || !await settleToonflowLinkReviews(db, after, marker, delivered, readGitHub)) return false;
     }
     const { rows: [saved] } = await db.query(
       `UPDATE tasks SET result = jsonb_set(result, '{toonflow_post_merge_relay}', $2::jsonb), updated_at = NOW()
        WHERE id = $1 AND status = 'completed' AND payload = $3::jsonb AND result = $4::jsonb RETURNING id`,
       [taskId, JSON.stringify({ ...marker, state: 'delivered' }), JSON.stringify(after.payload), JSON.stringify(after.result)],
     );
+    if (saved?.id !== taskId && preparation?.next_steps.some(step => step.link_review)) {
+      throw Error('toonflow_link_review_relay_changed');
+    }
     return saved?.id === taskId;
   });
 }

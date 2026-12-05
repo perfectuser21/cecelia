@@ -1,3 +1,4 @@
+import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING } from './toonflow-link-review.js';
 /**
  * relay-baton.js — 接力棒·接棒（PR2，主理人 2026-09-23 拍板；2026-10-11 改四类）
  *
@@ -91,7 +92,7 @@ export function classifyNextSteps(list, { headed = false } = {}) {
       if (obj.change_kind) step.change_kind = String(obj.change_kind);
       if (obj.domain) step.domain = String(obj.domain);
       if (obj.priority) step.priority = String(obj.priority);
-      for(const key of ['repo_hint','map_scope_hint','base_sha','diagnosis'])if(Object.hasOwn(obj,key))step[key]=obj[key];
+      for(const key of ['repo_hint','map_scope_hint','base_sha','diagnosis','link_review'])if(Object.hasOwn(obj,key))step[key]=obj[key];
     }
     steps.push(step);
     if (reason) feedback.push({ index: idx, title, given_kind: given, kind, reason });
@@ -188,6 +189,8 @@ export async function materializeNextSteps(pool, task, handoff, deps = {}) {
     }
     if (step.kind === 'dispatch_headless') {
       const coding = Boolean(step.change_kind);
+      const protectedLinkReview = !coding && task.result?.actor === 'brain-toonflow-post-merge'
+        && task.result?.toonflow_post_merge_relay?.state === 'pending' && reviewLinkLabels(step.link_review);
       try {
         assertCommanderImprovementDispatchAllowed(task);
         if(coding){
@@ -211,7 +214,8 @@ export async function materializeNextSteps(pool, task, handoff, deps = {}) {
           parent_task_id: rootId,
           metadata: { lane: 'AI', from_handoff: task.id, relay_step_index: i },
           task: {
-            status: 'queued',
+            status: protectedLinkReview ? 'blocked' : 'queued',
+            ...(protectedLinkReview && { blocked_reason: TOONFLOW_LINK_REVIEW_PENDING, blocked_at: new Date().toISOString() }),
             priority: step.priority || task.priority || 'P2',
             trigger_source: 'child',
             ...(task.project_id ? { project_id: task.project_id, sequence_no: nextProjectSeq } : {}),
