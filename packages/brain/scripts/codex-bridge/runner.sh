@@ -142,7 +142,7 @@ fetch_task_prd() {
     fi
 
     PRD_TITLE="$title"
-    PRD_CONTENT="$description"
+    PRD_CONTENT=$(jq -r '.result.coding_pathway_prep_prd.prd // .description' <<< "$response")
     echo "  ✅ PRD 预拉成功（标题: ${title:-（无）}，内容长度: ${#description} 字符）"
     return 0
 }
@@ -194,6 +194,11 @@ coding_pathway_context() {
 ' "$POTETO_TOONFLOW_MANAGED_BASE"
         fi
         if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
+            cat <<'PREPARATION'
+先 GET $BRAIN_API_URL/api/brain/tasks/$TASK_ID，读取原单 description、claimed_by、payload.current_run_id 和已有 PrepPRD。按冻结的 PLAY 和 DoD 梳理目标、改动范围、约束和可验证的验收；能从仓库和原单核实的内容直接核实。只有会实质改变结果且无法从已有资料确定的取舍才发起澄清。需求清楚时直接继续。
+开始改代码前 PATCH 同一个地址，Content-Type: application/json，只写 {"result":{"coding_pathway_prep_prd":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","prd":"写明目标、范围、约束和可验证的验收","next_steps":[]}}}。随后 GET 读回原单确认。已有 PrepPRD 时沿用。
+仅在原需求明确要求登记下一棒或后续任务时，按授权内容在 next_steps 记录可直接执行的复核工作，格式为 {"kind":"dispatch_headless","title":"具体复核标题","detail":"原需求授权的复核内容与交付物"}。普通验收仍走本单 DoD。交付原 PR 前再次读回 PrepPRD 和下一棒，Brain 合并后负责登记子任务。
+PREPARATION
             printf '仅在你明确交付此候选且已读回原单阶段凭证时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"perfectuser21/zenithjoy-toonflow","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并继续后置验收。本轮不等待合并。\n' \
                 "$TASK_ID" "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT##*/}" "$POTETO_TOONFLOW_MANAGED_BASE"
         fi

@@ -135,6 +135,7 @@ function setup() {
       row.result = { ...row.result, ...JSON.parse(recorded) };
       return { rows: [{ id, status: row.status, result: structuredClone(row.result) }] };
     }
+    if (sql.includes('FROM work_routing_receipts')) return { rows: control.relayChildren ?? [] };
     if (sql.includes('pg_try_advisory_xact_lock')) return { rows: [{ locked: !control.relayLockDenied }] };
     if (sql.includes("jsonb_set(result, '{toonflow_post_merge_relay}'")) {
       const [id, change, , snapshot] = params;
@@ -258,6 +259,27 @@ describe('中央 Toonflow 后置独立签发后的终态', () => {
     await f.run(f.pool);
     expect(f.task.result.toonflow_post_merge_relay?.state).toBe('delivered');
     expect(f.afterCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('合并后沿用冻结的下一棒，读回子任务前保持待交接', async () => {
+    const f = setup();
+    recordPostQa(f);
+    f.task.description = '补充贡献指南。结单时请自动登记下一棒，负责核对贡献指南链接。';
+    const nextSteps = [{ kind: 'dispatch_headless', title: '核对贡献指南链接', detail: '核对合并后的链接并输出报告' }];
+    f.task.result.coding_pathway_prep_prd = {
+      schema_version: 1, task_id: f.task.id, actor: f.task.claimed_by,
+      run_id: f.task.payload.current_run_id, prd: '补充贡献指南，保留现有路径并验收链接。', next_steps: nextSteps,
+    };
+    await f.run(f.pool);
+    expect(f.task.status).toBe('completed');
+    expect(f.task.result.handoff.next_steps).toEqual(nextSteps);
+    await f.run(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay.state).toBe('pending');
+    f.control.relayChildren = [{ source_id: `handoff:${taskId}:0` }];
+    await f.run(f.pool);
+    expect(f.task.result.toonflow_post_merge_relay.state).toBe('delivered');
+    await f.run(f.pool);
+    expect(f.afterCompletion).toHaveBeenCalledTimes(2);
   });
 
   it('普通结单和改写交接不会越过待接棒收口', async () => {

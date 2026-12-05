@@ -10,6 +10,7 @@ import { readIndependentE2E } from './poteto-independent-e2e.js';
 import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY, TOONFLOW_POST_MERGE_RETRY, TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
 import { mergeProtectedToonflowCandidate, readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
+import { readToonflowPreparation } from './toonflow-preparation.js';
 import { toonflowPostMergeContext } from './toonflow-post-merge-context.js';
 import { finishToonflowPostMerge, replayToonflowPostMergeRelay } from './toonflow-post-merge.js';
 
@@ -139,7 +140,7 @@ function approvedCandidate(task) {
   const verification = verifyCodingMergeCandidate(task, candidate);
   if (!verification) return null;
   return { candidate, verification, branch: payload.branch, runId: payload.current_run_id,
-    receiptId: payload.routing_receipt_id, actor: task.claimed_by };
+    receiptId: payload.routing_receipt_id, actor: task.claimed_by, preparation: readToonflowPreparation(task) };
 }
 
 function independentProof(task, expected, publicKey) {
@@ -337,7 +338,7 @@ export function createCentralToonflowQaJob({
   return async pool => {
     if (isIsolatedRuntime(env) || !publicKey) return { evaluated: 0, started: 0, observed: 0, merged: 0, unavailable: 0 };
     const { rows } = await pool.query(`
-      SELECT id, status, executor_kind, claimed_by, task_type, payload, result FROM tasks
+      SELECT id, status, executor_kind, claimed_by, task_type, description, payload, result FROM tasks
       WHERE task_type = 'codex_dev' AND executor_kind = 'external-worker'
         AND ((status = 'in_progress' AND claimed_by IS NOT NULL)
           OR (status = 'completed' AND result #>> '{${TOONFLOW_POST_MERGE_RELAY},state}' = 'pending'))

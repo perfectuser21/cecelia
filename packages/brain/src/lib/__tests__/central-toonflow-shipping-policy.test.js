@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { toonflowPreparationMutationError } from '../toonflow-preparation.js';
 import { evaluateToonflowShippingPolicy } from '../central-toonflow-shipping-policy.js';
 
 const cutover = '2026-12-05T08:00:00.000Z';
@@ -12,7 +13,9 @@ const expected = { runId, branch, candidate: { repo, pr: 16, base, head, url: `h
 const task = { id: taskId, status: 'in_progress', task_type: 'codex_dev', executor_kind: 'external-worker',
   claimed_by: 'fixture-coder', payload: { repo: 'zenithjoy-toonflow', base_repo: repo, branch, base_sha: base,
     base_ref: 'refs/heads/master', map_scope: ['toonflow_managed_coding'], current_run_id: runId },
-  result: { ship_candidate: { task_id: taskId, repo, pr_number: 16, pr_url: expected.candidate.url,
+  result: { coding_pathway_prep_prd: { schema_version: 1, task_id: taskId, run_id: runId, actor: 'fixture-coder',
+    prd: '补充贡献指南，并验证现有开发路径仍可用。', next_steps: [] },
+  ship_candidate: { task_id: taskId, repo, pr_number: 16, pr_url: expected.candidate.url,
     head_sha: head, actor: 'fixture-coder' } } };
 const receipt = { schema_version: 'fleet-coding-shipping/v1', status: 'requested',
   task_id: taskId, run_id: runId, repo, branch, pr: 16, base, head };
@@ -26,6 +29,39 @@ function fixture({ epochs = ['2026-12-05T07:00:00.000Z', '2026-12-05T07:59:59.99
 }
 
 describe('Toonflow 原运行的显式合并许可', () => {
+  it('原运行签名不能代替 PrepPRD 和明确要求的下一棒', async () => {
+    const f = fixture({ epochs: [cutover, cutover] });
+    const { coding_pathway_prep_prd, ...result } = task.result;
+    const original = { ...task, result, description: '补充贡献指南。结单时请自动登记下一棒，负责核对合并后贡献指南链接是否都能打开。' };
+    expect(await evaluateToonflowShippingPolicy({ ...f, task: original }))
+      .toEqual({ mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' });
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+    expect(await evaluateToonflowShippingPolicy({ ...f, task: { ...original, result: task.result } }))
+      .toEqual({ mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' });
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+  });
+
+  it('仅认领者当前运行可以首次登记，恢复读回冻结计划', async () => {
+    const { coding_pathway_prep_prd: plan, ...result } = task.result;
+    const active = { ...task, result };
+    const patch = changes => ({ coding_pathway_prep_prd: { ...plan, ...changes } });
+    expect(toonflowPreparationMutationError(active, patch({}))).toBeNull();
+    for (const change of [{ actor: 'elsewhere' }, { run_id: taskId }, { task_id: runId },
+      { next_steps: [{ kind: 'dispatch_headless', title: '未授权派发', detail: '未授权内容' }] }]) {
+      expect(toonflowPreparationMutationError(active, patch(change))).toMatchObject({ code: 'TOONFLOW_PREPARATION_INVALID' });
+    }
+    expect(toonflowPreparationMutationError(task, patch({ prd: '改写冻结计划' })))
+      .toMatchObject({ code: 'TOONFLOW_PREPARATION_IMMUTABLE' });
+    const f = fixture({ epochs: [cutover, cutover] });
+    expect(await evaluateToonflowShippingPolicy({ ...f, task: { ...task, result: { ...result, ...patch({ run_id: taskId }) } } }))
+      .toEqual({ mode: 'explicit', receipt });
+  });
+
+  it('否定后续任务的要求不会被当作下一棒授权', () => {
+    const active = { ...task, result: {}, description: '更新贡献指南。结单时不需要登记下一棒。' };
+    expect(toonflowPreparationMutationError(active, { coding_pathway_prep_prd: task.result.coding_pathway_prep_prd })).toBeNull();
+  });
+
   it('默认关闭新要求，已验证的旧路径不依赖 Worker 新接口', async () => {
     const f = fixture({ result: null });
     expect(await evaluateToonflowShippingPolicy({ ...f, env: {} })).toEqual({ mode: 'legacy' });

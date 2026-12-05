@@ -1,3 +1,4 @@
+import { toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -255,6 +256,8 @@ export function codingPathwayCompletionError(task, status, { durablePostMerge = 
 }
 
 export function codingPathwayMutationError(task, patch, status) {
+  const preparationError = toonflowPreparationMutationError(task, patch, status);
+  if (preparationError) return preparationError;
   if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
