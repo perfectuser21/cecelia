@@ -277,6 +277,19 @@ describe('中央 Toonflow 合并后 QA', () => {
     expect(f.dispatchQa).not.toHaveBeenCalled();
   });
 
+  it('原运行已退出且看护未记录终态时，已合并事实仍可触发后置验收', async () => {
+    const f = setup();
+    closePull(f, false);
+    const verifyShipping = vi.fn(async () => ({ mode: 'held', code: 'TOONFLOW_SHIPPING_RUN_UNCONFIRMED' }));
+    const run = createCentralToonflowQaJob({ ...f.options, verifyShipping });
+    expect(await run(f.pool)).toMatchObject({ started: 1 });
+    expect(verifyShipping).toHaveBeenCalledTimes(1);
+    expect(f.readGitHub.mock.calls.every(([, request]) => request?.method == null)).toBe(true);
+    expect(f.dispatchQa).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'start', candidate: expect.objectContaining({ phase: 'post-merge', merge_sha: mergeSha }),
+    }));
+  });
+
   it('启动前再次核验，原单发生变化就保留原运行', async () => {
     const f = setup();
     closePull(f);
@@ -468,7 +481,7 @@ describe('中央 Toonflow 候选 QA', () => {
       db: f.pool, task: f.task, expected: expect.objectContaining({ runId, branch,
         candidate: { repo, pr, head, base, url } }),
     }));
-    expect(f.readGitHub).not.toHaveBeenCalled();
+    expect(f.readGitHub.mock.calls.every(([, request]) => request?.method == null)).toBe(true);
     verifyShipping.mockResolvedValue({ mode: 'explicit' });
     expect(await run(f.pool)).toMatchObject({ merged: 1 });
   });
