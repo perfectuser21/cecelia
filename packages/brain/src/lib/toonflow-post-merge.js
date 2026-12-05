@@ -1,11 +1,12 @@
-import { createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { readToonflowMergedRevision } from './central-toonflow-merge.js';
-import { codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT } from './coding-pathway-completion.js';
+import { codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
 import { verifyTaskCompletionPr } from './task-completion-pr.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
 import { buildHandoff } from '../handoff.js';
+import { transaction } from '../execution-directory/store.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from './toonflow-post-merge-context.js';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -89,10 +90,41 @@ export async function saveToonflowPostMerge({ pool, taskId, envelope, publicKey 
   return saved && Object.entries(patch).every(([key, value]) => isDeepStrictEqual(saved.result?.[key], value)) ? observed : null;
 }
 
-export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHub,
-  afterCompletion = afterTerminalTransition }) {
+const ACTOR = 'brain-toonflow-post-merge';
+const RELAY_SCHEMA = 'toonflow-post-merge-relay/v1';
+
+function sortedJson(value) {
+  if (Array.isArray(value)) return value.map(sortedJson);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedJson(value[key])]));
+  }
+  return value;
+}
+
+function handoffDigest(handoff) {
+  return createHash('sha256').update(JSON.stringify(sortedJson(handoff))).digest('hex');
+}
+
+function completedHandoff(task, context, observed, url) {
+  const prior = task.result.handoff;
+  const completed = buildHandoff({ task_id: task.id, title: context.selection.intent, verdict: 'PASS',
+    done: [`GitHub PR 已合并到 ${observed.merge_sha}，合并树 ${observed.merge_tree}`, ...context.selection.acceptance],
+    artifacts: { pr_urls: [url], branch: context.branch },
+  });
+  if (prior == null) return completed;
+  if (typeof prior !== 'object' || Array.isArray(prior) || (prior.task_id != null && prior.task_id !== task.id)
+    || (prior.schema_version != null && prior.schema_version !== completed.schema_version)) return null;
+  const priorUrls = Array.isArray(prior.artifacts?.pr_urls) ? prior.artifacts.pr_urls : [];
+  const priorDone = Array.isArray(prior.done) ? prior.done : [];
+  return { ...completed, ...prior, task_id: task.id, schema_version: completed.schema_version, verdict: 'PASS',
+    created_at: text(prior.created_at) ? prior.created_at : completed.created_at,
+    done: [...new Set([...priorDone, ...completed.done])],
+    artifacts: { ...completed.artifacts, ...prior.artifacts, pr_urls: [...new Set([...priorUrls, url])] } };
+}
+
+export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHub }) {
   const context = toonflowPostMergeContext(task, publicKey);
-  if (!context || codingPathwayCompletionError(task, 'completed')) return false;
+  if (!context || codingPathwayCompletionError(task, 'completed', { durablePostMerge: true })) return false;
   const envelope = task.result[TOONFLOW_POST_MERGE_RECEIPT];
   const proof = readSignedProof(envelope, publicKey);
   if (!proof) return false;
@@ -108,18 +140,18 @@ export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHu
     baseRefName: pull.base.ref, headRefName: pull.head.ref, isCrossRepository: pull.base.repo.id !== pull.head.repo.id,
   }) });
   if (!mergedPr || mergedPr.headSha !== context.identity.head) return false;
-  const actor = 'brain-toonflow-post-merge';
   const terminal = { ...task.result.ship_terminal, pending_criteria: [] };
-  const handoff = buildHandoff({ task_id: task.id, title: context.selection.intent, verdict: 'PASS',
-    done: [`GitHub PR 已合并到 ${observed.merge_sha}，合并树 ${observed.merge_tree}`, ...context.selection.acceptance],
-    artifacts: { pr_urls: [mergedPr.url], branch: context.branch },
-  });
+  const handoff = completedHandoff(task, context, observed, mergedPr.url);
+  if (!handoff) return false;
+  const relay = { schema_version: RELAY_SCHEMA, state: 'pending', ...context.binding,
+    merge_sha: observed.merge_sha, merge_tree: observed.merge_tree, post_merge_signature: envelope.signature,
+    handoff_sha256: handoffDigest(handoff) };
   const updated = await finalizeTask(pool, task.id, 'completed', {
-    relay: false, onlyIfStatus: 'in_progress',
+    relay: false, onlyIfStatus: 'in_progress', durablePostMerge: true,
     codingMergeProof: { prUrl: mergedPr.url, headSha: mergedPr.headSha },
     set: { pr_url: mergedPr.url, pr_status: 'merged', pr_merged_at: mergedPr.mergedAt, completed_at: 'now' },
-    mergeResult: { actor, merged: true, closed: false, pr_state: 'MERGED', pr_url: mergedPr.url,
-      ship_terminal: terminal, handoff },
+    mergeResult: { actor: ACTOR, merged: true, closed: false, pr_state: 'MERGED', pr_url: mergedPr.url,
+      ship_terminal: terminal, handoff, [TOONFLOW_POST_MERGE_RELAY]: relay },
     where: {
       sql: `payload = $1::jsonb AND result = $2::jsonb AND claimed_by = $3
         AND executor_kind = 'external-worker' AND task_type = 'codex_dev'
@@ -129,9 +161,56 @@ export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHu
     },
     returning: ['result'],
   });
-  if (updated.rowCount !== 1 || updated.task?.status !== 'completed'
-    || !isDeepStrictEqual(updated.task.result?.ship_terminal, terminal)
-    || !isDeepStrictEqual(updated.task.result?.handoff, handoff)) return false;
-  await afterCompletion(pool, task.id, 'completed', { sessionId: actor });
-  return true;
+  return updated.rowCount === 1 && updated.task?.status === 'completed'
+    && isDeepStrictEqual(updated.task.result?.ship_terminal, terminal)
+    && isDeepStrictEqual(updated.task.result?.handoff, handoff)
+    && isDeepStrictEqual(updated.task.result?.[TOONFLOW_POST_MERGE_RELAY], relay);
+}
+
+function authorizedRelay(task, marker, publicKey) {
+  if (task?.status !== 'completed' || task.claimed_by != null || task.result?.actor !== ACTOR
+    || marker?.schema_version !== RELAY_SCHEMA || marker.state !== 'pending' || marker.task_id !== task.id
+    || !isDeepStrictEqual(task.result[TOONFLOW_POST_MERGE_RELAY], marker)) return false;
+  const { handoff, ship_terminal: terminal } = task.result;
+  const envelope = task.result[TOONFLOW_POST_MERGE_RECEIPT];
+  if (handoff?.task_id !== task.id || handoff.verdict !== 'PASS' || handoffDigest(handoff) !== marker.handoff_sha256
+    || !Array.isArray(terminal?.pending_criteria) || terminal.pending_criteria.length !== 0
+    || marker.merge_sha !== terminal.merge_sha || marker.post_merge_signature !== envelope?.signature) return false;
+
+  const frozen = { ...task, status: 'in_progress', claimed_by: marker.development_actor,
+    result: { ...task.result, ship_terminal: { ...terminal,
+      pending_criteria: task.result.coding_pathway_stage_verification?.pending_criteria } } };
+  const context = toonflowPostMergeContext(frozen, publicKey);
+  if (!context || codingPathwayCompletionError(frozen, 'completed', { durablePostMerge: true })
+    || !Object.entries(context.binding).every(([key, value]) => marker[key] === value)) return false;
+  const proof = readSignedProof(envelope, publicKey);
+  const expected = buildPostMergeFields(frozen, context, marker, envelope, proof);
+  return Boolean(expected && isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification));
+}
+
+export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, afterCompletion = afterTerminalTransition }) {
+  return transaction(pool, async db => {
+    const { rows: [lock] } = await db.query(
+      "SELECT pg_try_advisory_xact_lock(hashtextextended('toonflow-post-merge-relay:' || $1::text, 0)) AS locked",
+      [taskId],
+    );
+    if (!lock?.locked) return false;
+    const read = async () => (await db.query(
+      'SELECT id, status, executor_kind, claimed_by, task_type, payload, result FROM tasks WHERE id = $1', [taskId],
+    )).rows[0];
+    const before = await read();
+    const marker = before?.result?.[TOONFLOW_POST_MERGE_RELAY];
+    if (!authorizedRelay(before, marker, publicKey)) return false;
+    const outcome = await afterCompletion(pool, taskId, 'completed', { sessionId: ACTOR });
+    if (outcome?.relayed !== true || !Array.isArray(outcome.relay?.skipped)
+      || outcome.relay.skipped.some(step => step.error)) return false;
+    const after = await read();
+    if (!authorizedRelay(after, marker, publicKey)) return false;
+    const { rows: [saved] } = await db.query(
+      `UPDATE tasks SET result = jsonb_set(result, '{toonflow_post_merge_relay}', $2::jsonb), updated_at = NOW()
+       WHERE id = $1 AND status = 'completed' AND payload = $3::jsonb AND result = $4::jsonb RETURNING id`,
+      [taskId, JSON.stringify({ ...marker, state: 'delivered' }), JSON.stringify(after.payload), JSON.stringify(after.result)],
+    );
+    return saved?.id === taskId;
+  });
 }

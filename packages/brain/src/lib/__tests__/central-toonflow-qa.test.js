@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingPathwayCompletionError, codingPathwayMutationError } from '../coding-pathway-completion.js';
+import { buildTerminalUpdate } from '../task-terminal.js';
 import { createCentralToonflowQaJob, verifyToonflowNativeRegression } from '../central-toonflow-qa.js';
 
 const repo = 'perfectuser21/zenithjoy-toonflow';
@@ -256,6 +258,20 @@ describe('中央 Toonflow 后置独立签发后的终态', () => {
     await f.run(f.pool);
     expect(f.task.result.toonflow_post_merge_relay?.state).toBe('delivered');
     expect(f.afterCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('普通结单和改写交接不会越过待接棒收口', async () => {
+    const f = setup();
+    recordPostQa(f);
+    expect(codingPathwayCompletionError(f.task, 'completed')).toMatchObject({
+      code: 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED',
+    });
+    expect(() => buildTerminalUpdate(taskId, 'completed', {
+      codingMergeProof: { prUrl: url, headSha: head }, durablePostMerge: true,
+    })).toThrow('toonflow_post_merge_relay_required');
+    await f.run(f.pool);
+    expect(codingPathwayMutationError(f.task, { handoff: { ...f.task.result.handoff, next_steps: ['改交接'] } }))
+      .toMatchObject({ code: 'TOONFLOW_POST_MERGE_RELAY_PENDING' });
   });
 
   it('中央进程中断重启后重放，部分失败保留原棒，全部确认后停止', async () => {

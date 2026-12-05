@@ -30,6 +30,7 @@ export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
 export const TOONFLOW_POST_MERGE_RECEIPT = 'toonflow_post_merge_verification';
 export const TOONFLOW_POST_MERGE_FAILURE = 'toonflow_post_merge_qa_failure';
+export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 
 export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, CODING_QA_FAILURE)) {
@@ -38,7 +39,7 @@ export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, 'coding_pathway_shipping_request')) {
     return { code: 'CODING_SHIPPING_REQUEST_RESULT_RESERVED', error: '合并请求记录由受保护工作机服务写入' };
   }
-  if (result != null && [TOONFLOW_QA_SEAL, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_FAILURE]
+  if (result != null && [TOONFLOW_QA_SEAL, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RELAY]
     .some(key => Object.hasOwn(result, key))) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
   }
@@ -127,9 +128,12 @@ export const CODING_PATHWAY_COMPLETION_SQL = `(
   )
 )`;
 
-export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null) {
+export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null,
+  { durablePostMerge = false } = {}) {
+  const postMerge = durablePostMerge ? 'TRUE'
+    : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}', false))`;
   return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
-    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)}))`;
+    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}))`;
 }
 
 function selectionActor(selection) {
@@ -218,7 +222,7 @@ export function codingPathwayCandidateVerification(task) {
   return validStageVerification(task) && stage.evidence.length > 0 ? stage : null;
 }
 
-export function codingPathwayCompletionError(task, status) {
+export function codingPathwayCompletionError(task, status, { durablePostMerge = false } = {}) {
   if (!CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
@@ -230,6 +234,9 @@ export function codingPathwayCompletionError(task, status) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }
   if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
+    if (status === 'completed' && task.result?.[TOONFLOW_POST_MERGE_RECEIPT] && !durablePostMerge) {
+      return { code: 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED', error: 'Toonflow 合并后由受保护结单写入原任务的待接棒凭证' };
+    }
     const seal = task.result?.[TOONFLOW_QA_SEAL];
     const candidate = task.result?.ship_candidate;
     if (status !== 'completed' || !managedRepositories.matchesToonflowCodingPayload(task.payload)
@@ -255,6 +262,10 @@ export function codingPathwayMutationError(task, patch, status) {
   }
 
   const old = task.result ?? {};
+  if (old[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending'
+    && ['handoff', 'ship_terminal'].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(patch[key], old[key]))) {
+    return { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING', error: 'Toonflow 合并后正在交接已登记的原任务' };
+  }
   const selection = old[selectionKey];
   if (Object.hasOwn(patch, selectionKey) && !isDeepStrictEqual(patch[selectionKey], selection)) {
     if (selection != null || task.status !== 'in_progress') {
