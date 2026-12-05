@@ -72,7 +72,7 @@ async function fixture(run, { workspace = false, toonflow = false } = {}) {
           const bytes = marker + ' ' + file;
           mkdirSync(dirname(join(checkout,file)), {recursive:true});
           writeFileSync(join(checkout,file), bytes);
-          return { path:file, source:file, sha256:sum(bytes) };
+          return { path:profile === 'coding' ? file : '.claude/skills/' + file, source:file, sha256:sum(bytes) };
         });
         const loader = `
 import hashlib, json, pathlib, subprocess, sys
@@ -84,7 +84,7 @@ if sys.argv[1] in ('install', 'verify'):
     assert subprocess.check_output(git + ['rev-parse', 'HEAD'], text=True).strip() == lock['revision']
     catalog = subprocess.check_output(git + ['show', 'HEAD:distribution/catalog.json'])
     for entry in json.loads(catalog)['profiles'][lock['profile']]['files']:
-        target = workspace / '.claude/skills' / entry['path']
+        target = workspace / entry['path']
         data = (source / entry['source']).read_bytes()
         assert hashlib.sha256(data).hexdigest() == entry['sha256']
         if sys.argv[1] == 'install':

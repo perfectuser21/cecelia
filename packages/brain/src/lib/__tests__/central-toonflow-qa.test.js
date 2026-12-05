@@ -435,6 +435,60 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(f.dispatchQa).not.toHaveBeenCalled();
   });
 
+  it.each(['陌生执行者', '错原生运行地址', '错误状态大小写', '过期自有回执'])('%s 的已有状态不能授权精确合并', async scenario => {
+    const f = setup();
+    sealTask(f.task);
+    const stale = scenario === '过期自有回执';
+    f.statuses.push({ id: 1, context: scenario === '错误状态大小写' ? f.context.toUpperCase() : f.context,
+      state: 'success', description: 'P-Stack independent QA ' + base + 'c'.repeat(24),
+      creator: { ...f.actor, ...(scenario === '陌生执行者' ? { id: 9 } : {}) },
+      target_url: scenario === '错原生运行地址' ? 'https://github.com/bad/repo/actions/runs/123' : runUrl });
+    expect(await f.run(f.pool)).toMatchObject({ merged: stale ? 1 : 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request)).toHaveLength(stale ? 2 : 0);
+    if (stale) expect(f.statuses[0].description).not.toBe(f.statuses[1].description);
+  });
+
+  it('状态 POST 回包丢失但真实已发布，下一轮只读同状态再合并', async () => {
+    const f = setup();
+    sealTask(f.task);
+    const read = f.readGitHub.getMockImplementation();
+    f.readGitHub.mockImplementation(async (path, request) => {
+      const response = await read(path, request);
+      if (path === f.paths.publish) throw new Error('status write accepted but response lost');
+      return response;
+    });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, unavailable: 1 });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 1 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request).map(([path]) => path)).toEqual([f.paths.publish, f.paths.merge]);
+  });
+
+  it.each(['status', 'head', 'master', 'native attempt'])('状态提交后 %s 漂移，不提交合并', async field => {
+    const f = setup();
+    sealTask(f.task);
+    const read = f.readGitHub.getMockImplementation();
+    let readsAfterPublish = 0;
+    f.readGitHub.mockImplementation(async (path, request) => {
+      if (field === 'status' && path === f.paths.statuses && f.statuses.length && ++readsAfterPublish === 2) f.statuses[0].creator.id++;
+      const response = await read(path, request);
+      if (path === f.paths.publish) {
+        if (field === 'head') f.pull.head.sha = mergeSha;
+        if (field === 'master') f.master.object.sha = mergeSha;
+        if (field === 'native attempt') f.native.run_attempt++;
+      }
+      return response;
+    });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request).map(([path]) => path)).toEqual([f.paths.publish]);
+  });
+
+  it('只观察此前已合并但无状态的原 PR，不事后补写', async () => {
+    const f = setup();
+    sealTask(f.task);
+    Object.assign(f.pull, { state: 'closed', merged: true, merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: mergeSha });
+    expect(await f.run(f.pool)).toMatchObject({ observed: 1 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request)).toEqual([]);
+  });
+
   it('GitHub 最新尝试在查验 job 时变化，不能用旧绿灯', async () => {
     const f = github();
     f.readGitHub.mockResolvedValueOnce({ workflow_runs: [structuredClone(f.native)] });

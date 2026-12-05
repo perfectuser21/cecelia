@@ -172,7 +172,9 @@ async function mergeCandidate(pool, task, expected, approved, deps, readGitHub) 
     let result = 'held';
     if (current && isDeepStrictEqual(approvedMerge(current, expected, deps.publicKey), approved)) {
       const verifyNative = () => verifyToonflowNativeRegression(candidate, branch, readGitHub);
-      result = await mergeProtectedToonflowCandidate(candidate, branch, readGitHub, verifyNative);
+      const nativeIsCurrent = async run =>
+        sameNativeRun(await latestNativeRun(candidate, branch, readGitHub), run, candidate, branch);
+      result = await mergeProtectedToonflowCandidate(candidate, branch, readGitHub, { approved, verifyNative, nativeIsCurrent });
     }
     await db.query('COMMIT');
     return result;
