@@ -18,7 +18,7 @@ import { getFleetStatus } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
 import { validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
-import { assertDispatchRoutingReceipt } from './lib/dispatch-receipt-authority.js';
+import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './lib/dispatch-receipt-authority.js';
 import { isGlobalQuotaCooling, getQuotaCoolingState } from './quota-cooling.js';
 import { isDraining, getDrainStartedAt, beginBrainLaunch, finishBrainLaunch } from './drain.js';
 import {
@@ -29,6 +29,7 @@ import {
 } from './executor.js';
 import { calculateSlotBudget } from './slot-allocator.js';
 import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
+import { isQueuedToonflowCandidate, prepareQueuedToonflowCandidate } from './lib/toonflow-queued-base.js';
 import { getCurrentResponseLevel } from './alertness/escalation.js';
 import { OPENCLAW_PASSTHROUGH_TASK_TYPES, LAYER_RETIRED_TASK_TYPES, getTaskType } from './lib/task-type-registry.js';
 import { emit } from './event-bus.js';
@@ -98,26 +99,7 @@ async function enforceDispatchRoutingReceipt(task) {
     || task?.payload?.work_kind === 'coding_mutation';
   if (!isCoding) return;
 
-  let receipt = null;
-  const receiptId = task?.payload?.routing_receipt_id;
-  if (receiptId) {
-    const result = await pool.query(
-      `SELECT receipt.*,
-              EXISTS (
-                SELECT 1 FROM work_routing_receipts successor
-                 WHERE successor.supersedes_receipt_id = receipt.id
-              ) AS superseded,
-              EXISTS (
-                SELECT 1 FROM initiative_runs run
-                 WHERE run.current_task_id = receipt.task_id
-                   AND run.orchestrator_version = 'v2'
-              ) AS has_v2_run
-         FROM work_routing_receipts receipt
-        WHERE receipt.id = $1 AND receipt.task_id = $2`,
-      [receiptId, task.id],
-    );
-    receipt = result.rows[0] ?? null;
-  }
+  const receipt = await readDispatchRoutingReceipt(pool, task);
 
   try {
     assertDispatchRoutingReceipt(task, receipt, {
@@ -131,7 +113,7 @@ async function enforceDispatchRoutingReceipt(task) {
          VALUES ($1,'dispatcher',$2::jsonb)`,
         ['route_violation', JSON.stringify({
           task_id: task?.id ?? null,
-          routing_receipt_id: receiptId ?? null,
+          routing_receipt_id: task.payload?.routing_receipt_id ?? null,
           reason_code: 'route_violation',
         })],
       );
@@ -534,7 +516,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   nextTask = null;
   for (let attempt = 0; attempt <= MAX_PRE_FLIGHT_RETRIES; attempt++) {
     const skipIds = [...preFlightFailedIds, ...holSkipIds, ...noExecutorSkipIds, ...breakerSkipIds, ...duplicateSkipIds, ...resourceSkipIds];
-    const candidate = await selectNextDispatchableTask(goalIds, skipIds, {
+    let candidate = await selectNextDispatchableTask(goalIds, skipIds, {
       priorityFilter: null,
       ...(codeOnly ? {codeOnly:true} : {}),
       ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'] } : {}),
@@ -669,14 +651,28 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       continue;
     }
 
+    const toonflow = isQueuedToonflowCandidate(candidate);
+    if (toonflow) {
+      const prepared = await prepareQueuedToonflowCandidate(pool, candidate);
+      if (!prepared.payload) {
+        await recordDispatchResult(pool, false, prepared.reason, undefined, candidate.id);
+        resourceSkipIds.push(candidate.id);
+        const capped = await resourceSkipCapped();
+        if (capped) return capped;
+        attempt--;
+        continue;
+      }
+      candidate = { ...candidate, payload: prepared.payload };
+    }
+
     // 3c'. C1 Atomic claim: 确保没被其他 runner（如外部 autonomous agent）抢先 claim
     //      放在 pre-flight / initiative lock 之后、mark in_progress 之前，
     //      让 UPDATE...WHERE claimed_by IS NULL 的原子性承担"同一 task 只能派给一个 runner"的保证。
     const claimResult = await pool.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
-       WHERE id = $2 AND claimed_by IS NULL
+       WHERE id = $2 AND claimed_by IS NULL${toonflow ? " AND status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb" : ''}
        RETURNING id, claimed_at::text AS claim_stamp`,
-      [claimerId, candidate.id]
+      [claimerId, candidate.id, ...(toonflow ? [candidate.payload] : [])]
     );
     if (claimResult.rows.length === 0) {
       tickLog(`[dispatch] task ${candidate.id} already claimed by another runner, skipping`);

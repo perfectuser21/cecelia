@@ -9,6 +9,7 @@ import {
   HAS_ANY_RUN_SQL,
   reanchorReceiptIfEmptyBranch,
 } from '../../orchestrator/preflight/base-sha-reanchor.js';
+import { prepareQueuedToonflowCandidate } from '../../lib/toonflow-queued-base.js';
 import { seedOwnedActiveV2Run } from './helpers/controller-authority-fixture.js';
 import { seedRoutedDevelopmentTask } from './helpers/routed-development-fixture.js';
 
@@ -108,14 +109,15 @@ afterAll(async () => {
 }, 30_000);
 
 async function seedQueuedToonflow() {
-  const taskId = randomUUID(), receiptId = randomUUID(), branch = 'cp-toonflow-queued-witness';
+  const taskId = randomUUID(), receiptId = randomUUID();
+  const branch = `cp-toonflow-queued-${taskId.slice(0, 8)}`;
   const baseRef = 'refs/heads/master', scope = ['toonflow_managed_coding'];
   const payload = { repo: 'zenithjoy-toonflow', base_repo: 'perfectuser21/zenithjoy-toonflow', base_ref: baseRef,
     branch, base_sha: OLD, map_scope: scope, routing_receipt_id: receiptId, change_kind: 'bugfix',
     work_kind: 'coding_mutation', orchestrator: 'codex-bridge', impact_contract_required: false,
     default_execution_profile: 'hotfix-v1' };
   await pool.query(`INSERT INTO tasks (id,title,status,priority,task_type,trigger_source,payload)
-    VALUES ($1, 'fixture Toonflow queued', 'queued', 'P1', 'codex_dev', 'api', $2)`, [taskId, payload]);
+    VALUES ($1, $2, 'queued', 'P1', 'codex_dev', 'api', $3)`, [taskId, branch, payload]);
   await pool.query(`INSERT INTO work_routing_receipts (
     id,task_id,source,source_id,work_kind,change_kind,pipeline,canonical_task_type,default_execution_profile,
     repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed
@@ -146,6 +148,130 @@ it('仅 GitHub 证明 Toonflow master 合法快进时，原排队任务和原分
   } finally {
     await client.query('ROLLBACK');
     client.release();
+  }
+});
+
+function fakeToonflowGitHub(branch, scenario, onCompare = async () => {}) {
+  const root = '/repos/perfectuser21/zenithjoy-toonflow';
+  const reads = [];
+  let masterReads = 0, branchReads = 0, pullReads = 0;
+  const fetchFn = async (url, options) => {
+    const target = new URL(url);
+    expect(target.origin).toBe('https://api.github.com');
+    expect(options.redirect).toBe('error');
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect(options.headers.Authorization).toBe('Bearer fixture');
+    const path = target.pathname.slice(root.length);
+    expect(target.pathname.startsWith(root)).toBe(true);
+    reads.push(path);
+    if (path === '/git/ref/heads/master') {
+      masterReads++;
+      const sha = scenario === 'already-current' ? OLD : scenario === 'master-drift' && masterReads === 2 ? 'c'.repeat(40) : NEW;
+      return Response.json({ ref: 'refs/heads/master', object: { type: 'commit', sha } });
+    }
+    if (path === '') return Response.json({ id: 1454083484, full_name: 'perfectuser21/zenithjoy-toonflow', default_branch: 'master' });
+    if (path === `/compare/${OLD}...${NEW}`) {
+      await onCompare();
+      return Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0,
+        base_commit: { sha: OLD }, merge_base_commit: { sha: scenario === 'unrelated' ? 'd'.repeat(40) : OLD } });
+    }
+    if (path === `/git/ref/heads/${branch}`) {
+      branchReads++;
+      if (scenario === 'branch-exists' || (scenario === 'branch-drift' && branchReads === 2)) return Response.json({});
+      return new Response(null, { status: scenario === 'forbidden' ? 403 : 404 });
+    }
+    if (path === '/pulls') {
+      expect(target.searchParams.get('state')).toBe('all');
+      expect(target.searchParams.get('head')).toBe(`perfectuser21:${branch}`);
+      pullReads++;
+      return Response.json(scenario === 'has-pr' || (scenario === 'pr-drift' && pullReads === 2) ? [{}] : []);
+    }
+    throw new Error('unexpected GitHub request');
+  };
+  return { reads, options: { fetchFn, resolveToken: async () => 'fixture' } };
+}
+
+const queueCandidate = task => ({ id: task.taskId, task_type: 'codex_dev', payload: task.payload });
+
+async function storedQueueAnchor(task) {
+  const { rows: [row] } = await pool.query(`SELECT payload, status, claimed_by,
+    (SELECT count(*)::int FROM work_routing_receipts WHERE task_id=$1) AS receipts,
+    (SELECT count(*)::int FROM task_events WHERE task_id=$1 AND event_type='base_sha_reanchored') AS events,
+    (SELECT count(*)::int FROM cecelia_events WHERE event_type='work_route_reanchored'
+      AND payload->>'task_id'=($1::uuid)::text) AS global_events
+    FROM tasks WHERE id=$1`, [task.taskId]);
+  return row;
+}
+
+it('正式派发预检读 GitHub，返回同一原单的新 payload，已经重锚后不重写接班收据', async () => {
+  const task = await seedQueuedToonflow();
+  const upstream = fakeToonflowGitHub(task.branch);
+  const result = await prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options);
+  expect(result.payload).toMatchObject({ branch: task.branch, base_sha: NEW });
+  expect(result.payload.routing_receipt_id).not.toBe(task.receiptId);
+  expect(await storedQueueAnchor(task)).toMatchObject({
+    payload: result.payload, status: 'queued', receipts: 2, events: 1, global_events: 1, claimed_by: null,
+  });
+  expect(upstream.reads.filter(path => path === '/git/ref/heads/master')).toHaveLength(2);
+  const nextMock = fakeToonflowGitHub(task.branch);
+  expect(await prepareQueuedToonflowCandidate(pool, { ...queueCandidate(task), payload: result.payload }, nextMock.options)).toEqual(result);
+  expect(nextMock.reads).toEqual(['/git/ref/heads/master']);
+});
+
+it.each(['unrelated', 'branch-exists', 'has-pr', 'forbidden', 'master-drift', 'branch-drift', 'pr-drift'])(
+  '远端 %s 无法证明原任务未开始，保留原收据和基线', async scenario => {
+    const task = await seedQueuedToonflow();
+    const upstream = fakeToonflowGitHub(task.branch, scenario);
+    const before = await storedQueueAnchor(task);
+    expect(await prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options))
+      .toEqual({ reason: 'toonflow_queued_base_unconfirmed' });
+    expect(await storedQueueAnchor(task)).toEqual(before);
+  });
+
+it.each(['run', 'status-history'])('历史 %s 即使已清空当前运行字段，也只保留现有基线', async history => {
+  const task = await seedQueuedToonflow();
+  if (history === 'run') {
+    await pool.query("INSERT INTO task_runs(task_id,run_id,status) VALUES($1,$2,'failed')", [task.taskId, randomUUID()]);
+  } else {
+    await pool.query('UPDATE tasks SET status_history=$2 WHERE id=$1',
+      [task.taskId, JSON.stringify([{ from: 'queued', to: 'in_progress' }, { from: 'in_progress', to: 'queued' }])]);
+  }
+  const upstream = fakeToonflowGitHub(task.branch);
+  const before = await storedQueueAnchor(task);
+  expect(await prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options)).toEqual({ payload: task.payload });
+  expect(upstream.reads).toEqual([]);
+  expect(await storedQueueAnchor(task)).toEqual(before);
+});
+
+it('外部证据读取期间其他 actor 已认领，乐观行版本变化使原收据保持不变', async () => {
+  const task = await seedQueuedToonflow();
+  const upstream = fakeToonflowGitHub(task.branch, null, async () => {
+    await pool.query("UPDATE tasks SET claimed_by='other-owner' WHERE id=$1", [task.taskId]);
+  });
+  expect(await prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options))
+    .toEqual({ reason: 'toonflow_queued_candidate_changed' });
+  expect(await storedQueueAnchor(task)).toMatchObject({ claimed_by: 'other-owner', receipts: 1, events: 0,
+    global_events: 0, payload: task.payload });
+});
+
+it('同原收据并发 fast-forward 只生效一次且完整记录事件', async () => {
+  const task = await seedQueuedToonflow();
+  const upstream = fakeToonflowGitHub(task.branch);
+  const outcomes = await Promise.all([1, 2].map(() => prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options)));
+  expect(outcomes.filter(result => result.payload?.base_sha === NEW)).toHaveLength(1);
+  expect(await storedQueueAnchor(task)).toMatchObject({ receipts: 2, events: 1, global_events: 1 });
+});
+
+it('真实 PostgreSQL 拒绝最后一个事件时回滚原任务和已插入的接班收据', async () => {
+  const task = await seedQueuedToonflow();
+  await pool.query(`ALTER TABLE task_events ADD CONSTRAINT fail_toonflow_event
+    CHECK (task_id <> '${task.taskId}'::uuid OR event_type <> 'base_sha_reanchored')`);
+  try {
+    const upstream = fakeToonflowGitHub(task.branch);
+    await expect(prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options)).rejects.toMatchObject({ code: '23514' });
+    expect(await storedQueueAnchor(task)).toMatchObject({ receipts: 1, events: 0, global_events: 0, payload: task.payload });
+  } finally {
+    await pool.query('ALTER TABLE task_events DROP CONSTRAINT fail_toonflow_event');
   }
 });
 
