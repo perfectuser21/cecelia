@@ -22,7 +22,7 @@ const receipt = { schema_version: 'fleet-coding-shipping/v1', status: 'requested
 
 function fixture({ epochs = ['2026-12-05T07:00:00.000Z', '2026-12-05T07:59:59.999Z'], result = receipt } = {}) {
   const query = vi.fn(async (_sql, [, , threshold]) => ({
-    rows: epochs ? [{ mode: epochs.every(epoch => epoch < threshold) ? 'legacy' : 'explicit' }] : [],
+    rows: epochs ? [{ mode: epochs[0] < threshold ? 'legacy' : 'explicit', active_run: true }] : [],
   }));
   const inspectShipping = vi.fn(async () => result);
   return { db: { query }, task, expected, env, inspectShipping };
@@ -72,6 +72,14 @@ describe('Toonflow 原运行的显式合并许可', () => {
     } })).toMatchObject({ code: 'TOONFLOW_PREPARATION_INVALID' });
   });
 
+  it('全量截点启用后，较早创建且换过运行的普通任务仍沿旧策略', async () => {
+    const f = fixture({ result: null });
+    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'legacy', active_run: false }] });
+    expect(await evaluateToonflowShippingPolicy({ ...f, env: { ...env,
+      CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: 'coding-intent:' + 'f'.repeat(64) } })).toEqual({ mode: 'legacy' });
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+  });
+
   it('默认关闭新要求，已验证的旧路径不依赖 Worker 新接口', async () => {
     const f = fixture({ result: null });
     expect(await evaluateToonflowShippingPolicy({ ...f, env: {} })).toEqual({ mode: 'legacy' });
@@ -83,25 +91,23 @@ describe('Toonflow 原运行的显式合并许可', () => {
     const pilot = 'coding-intent:' + 'e'.repeat(64);
     const f = fixture({ result: null });
     f.env = { CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: pilot };
-    f.db.query.mockResolvedValueOnce({ rows: [{ matches_pilot: false }] });
+    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'legacy', active_run: false }] });
     expect(await evaluateToonflowShippingPolicy({ ...f, task: { ...task, source_id: pilot } })).toEqual({ mode: 'legacy' });
     expect(f.inspectShipping).not.toHaveBeenCalled();
 
-    f.db.query.mockResolvedValueOnce({ rows: [{ matches_pilot: true }] });
-    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'explicit' }] });
+    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'explicit', active_run: true }] });
     expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_REQUEST_UNCONFIRMED' });
 
-    f.db.query.mockResolvedValueOnce({ rows: [{ matches_pilot: true }] });
-    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'explicit' }] });
+    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'explicit', active_run: true }] });
     f.inspectShipping.mockResolvedValueOnce(receipt);
     expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'explicit', receipt });
   });
 
-  it('试点切换拒绝无效配置、双重配置与缺失的真任务', async () => {
+  it('试点切换拒绝无效配置与缺失的真任务', async () => {
     const pilot = 'coding-intent:' + 'e'.repeat(64);
     const f = fixture({ result: null });
     for (const env of [{ CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: 'invalid' },
-      { ...f.env, CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: pilot }]) {
+      { ...f.env, CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: 'invalid' }]) {
       expect(await evaluateToonflowShippingPolicy({ ...f, env })).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_POLICY_INVALID' });
     }
     f.db.query.mockResolvedValueOnce({ rows: [] });
@@ -110,10 +116,10 @@ describe('Toonflow 原运行的显式合并许可', () => {
     expect(f.inspectShipping).not.toHaveBeenCalled();
   });
 
-  it('既有任务和既有运行均早于保护启用时间时保留旧路径', async () => {
+  it('既有任务早于保护启用时间时保留旧路径', async () => {
     const f = fixture({ result: null });
     expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'legacy' });
-    expect(f.db.query).toHaveBeenCalledWith(expect.stringContaining('JOIN task_runs'), [taskId, runId, cutover]);
+    expect(f.db.query).toHaveBeenCalledWith(expect.stringContaining('FROM task_runs'), [taskId, runId, cutover, null]);
     const [sql] = f.db.query.mock.calls[0];
     for (const field of ['t.created_at', 'r.started_at', "r.status = 'running'", 'r.ended_at IS NULL', 'r.task_id = t.id']) {
       expect(sql).toContain(field);
@@ -122,7 +128,6 @@ describe('Toonflow 原运行的显式合并许可', () => {
   });
 
   it.each([
-    ['较早任务的重启', ['2026-12-05T07:00:00.000Z', cutover]],
     ['新任务', [cutover, '2026-12-05T08:00:00.001Z']],
   ])('%s 无可信请求时停住，公开字段不能降级', async (_label, epochs) => {
     const f = fixture({ epochs, result: null });

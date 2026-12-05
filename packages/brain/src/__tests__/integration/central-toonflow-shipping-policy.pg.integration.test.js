@@ -35,7 +35,7 @@ it('从实际任务和活跃执行账区分 cutoff 前、恰好 cutoff 和终态
     await db.query('BEGIN');
     await db.query(`INSERT INTO tasks (id,title,task_type,status,executor_kind,claimed_by,created_at,payload,result)
       VALUES ($1,'isolated shipping policy fixture','codex_dev','in_progress','external-worker','fixture-coder',$2,$3::jsonb,$4::jsonb)`,
-    [id, '2026-12-05T07:00:00.000Z', payload, result]);
+    [id, '2026-12-05T07:59:59.999999Z', payload, result]);
     await db.query(`INSERT INTO work_routing_receipts
       (id,task_id,source,source_id,work_kind,pipeline,canonical_task_type,orchestrator,router_version,route_reason,
         change_kind,default_execution_profile,map_scope_validation_version,repo,map_scope)
@@ -49,6 +49,11 @@ it('从实际任务和活跃执行账区分 cutoff 前、恰好 cutoff 和终态
     runId = randomUUID();
     await db.query("UPDATE tasks SET payload = jsonb_set(payload, '{current_run_id}', to_jsonb($2::text)) WHERE id = $1", [id, runId]);
     await insertRun(cutoff);
+    expect(await evaluate()).toEqual({ mode: 'legacy' });
+    expect(await evaluate({ ...env, ...pilotEnv })).toEqual({ mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' });
+    expect(await evaluate({ ...env, CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: 'coding-intent:' + '0'.repeat(64) }))
+      .toEqual({ mode: 'legacy' });
+    await db.query('UPDATE tasks SET created_at = $2 WHERE id = $1', [id, cutoff]);
     expect(await evaluate()).toEqual({ mode: 'held', code: 'TOONFLOW_PREPARATION_REQUIRED' });
     await db.query("UPDATE tasks SET result = result || $2::jsonb WHERE id = $1", [id, {
       coding_pathway_prep_prd: { schema_version: 1, task_id: id, run_id: runId, actor: 'fixture-coder',
@@ -69,6 +74,9 @@ it('从实际任务和活跃执行账区分 cutoff 前、恰好 cutoff 和终态
     await db.query("UPDATE task_runs SET ended_at = NOW(), status = 'success' WHERE run_id = $1", [runId]);
     expect(await evaluate()).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_RUN_UNCONFIRMED' });
     expect(inspectShipping).toHaveBeenCalledTimes(4);
+    await db.query("UPDATE tasks SET created_at = '2026-12-05T07:59:59.999999Z' WHERE id = $1", [id]);
+    expect(await evaluate()).toEqual({ mode: 'legacy' });
+    expect(await evaluate({ ...env, ...pilotEnv })).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_RUN_UNCONFIRMED' });
   } finally {
     await db.query('ROLLBACK');
     db.release();
