@@ -372,7 +372,9 @@ describe('正式 Toonflow 派发接住更新后的队列回执', () => {
   it('只用新基线和新收据原子 claim、核对路由、进入原 Worker', async () => {
     vi.clearAllMocks();
     const { calculateSlotBudget } = await import('../slot-allocator.js');
-    const { triggerCeceliaRun } = await import('../executor.js');
+    const { triggerCeceliaRun, checkCeceliaRunAvailable } = await import('../executor.js');
+    const { isAllowed } = await import('../circuit-breaker.js');
+    isAllowed.mockImplementation(key => key !== 'cecelia-run');
     const { updateTask } = await import('../actions.js');
     const { dispatchNextTask } = await import('../dispatcher.js');
     const id = '5371c37d-230a-48b1-94a6-a2a9f00230eb', branch = 'cp-original-toonflow-queue';
@@ -406,6 +408,7 @@ describe('正式 Toonflow 派发接住更新后的队列回执', () => {
     expect(updateTask).toHaveBeenCalledWith({ task_id: id, status: 'in_progress' }, { toonflowDispatchClaim: {
       claimer: values[0], claimStamp, receiptId: payload.routing_receipt_id, baseSha: payload.base_sha,
     } });
+    expect(checkCeceliaRunAvailable).not.toHaveBeenCalled();
     expect(triggerCeceliaRun).toHaveBeenCalledWith(expect.objectContaining({ id, payload }), expect.anything());
   });
 });

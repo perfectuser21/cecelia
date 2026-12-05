@@ -17,6 +17,16 @@ import {
   reanchorReceiptIfEmptyBranch,
 } from '../../orchestrator/preflight/base-sha-reanchor.js';
 import { prepareQueuedToonflowCandidate } from '../../lib/toonflow-queued-base.js';
+const transport = vi.hoisted(() => ({ calls: [] }));
+vi.mock('../../runtime-safety.js', async original => ({ ...await original(), assertExternalExecutionAllowed: () => {} }));
+vi.mock('../../execution-directory/coding-worker.js', async original => ({
+  ...await original(),
+  dispatchCodingLaunch: async ({ task, runId, beforeStart }) => {
+    await beforeStart();
+    transport.calls.push({ taskId: task.id, runId });
+    return { account_id: 'integration-test-only' };
+  },
+}));
 import { seedOwnedActiveV2Run } from './helpers/controller-authority-fixture.js';
 import { seedRoutedDevelopmentTask } from './helpers/routed-development-fixture.js';
 
@@ -336,6 +346,24 @@ it('真实 Action 在认领锁内要求正式受管路由，不接受错绑分�
   for (const [task, claim] of [[wrongRoute, wrongClaim], [native, nativeClaim]]) {
     expect(await storedQueueAnchor(task)).toMatchObject({ status: 'queued', claimed_by: claim.claimer, receipts: 1 });
   }
+});
+
+it('真正 Worker POST 前认领已移交时，真实执行漏斗不落 run 且一次请求都不发', async () => {
+  const task = await seedQueuedToonflow();
+  const initialClaim = await claimQueuedToonflow(task);
+  actionDatabase.pool = pool;
+  const { updateTask } = await import('../../actions.js');
+  expect((await updateTask({ task_id: task.taskId, status: 'in_progress' },
+    { toonflowDispatchClaim: initialClaim })).success).toBe(true);
+  const { rows: [started] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [task.taskId]);
+  await pool.query("UPDATE tasks SET claimed_by='new-owner',claimed_at=NOW() WHERE id=$1", [task.taskId]);
+  transport.calls.length = 0;
+  const { triggerCeceliaRun } = await import('../../executor.js');
+  const result = await triggerCeceliaRun(started, { toonflowDispatchClaim: initialClaim });
+  expect(result).toMatchObject({ success: false, reason: 'toonflow_dispatch_claim_unconfirmed' });
+  expect(transport.calls).toEqual([]);
+  const { rows: [actual] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [task.taskId]);
+  expect(actual).toMatchObject({ status: 'in_progress', claimed_by: 'new-owner', executor_kind: null, payload: task.payload });
 });
 
 describe.sequential('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', () => {
