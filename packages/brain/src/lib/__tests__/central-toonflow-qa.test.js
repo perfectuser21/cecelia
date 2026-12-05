@@ -60,6 +60,8 @@ function github() {
   const actor = { id: 150162294, login: 'perfectuser21' };
   const protection = {
     enforce_admins: { enabled: true }, required_conversation_resolution: { enabled: true },
+    required_pull_request_reviews: { required_approving_review_count: 0 },
+    allow_force_pushes: { enabled: false }, allow_deletions: { enabled: false },
     required_status_checks: { strict: true, checks: [{ context: 'Toonflow PR regression', app_id: 15368 }] },
   };
   const master = { ref: 'refs/heads/master', object: { type: 'commit', sha: base } };
@@ -150,8 +152,8 @@ function sealTask(task) {
 describe('中央 Toonflow 候选 QA', () => {
   it('同 PR 原生 CI 与任务冻结身份确认后通过原 Worker 只首次启动', async () => {
     const f = setup();
-    expect(await f.run(f.pool)).toEqual({ evaluated: 1, started: 1, observed: 0, unavailable: 0 });
-    expect(await f.run(f.pool)).toEqual({ evaluated: 1, started: 0, observed: 1, unavailable: 0 });
+    expect(await f.run(f.pool)).toEqual({ evaluated: 1, started: 1, observed: 0, merged: 0, unavailable: 0 });
+    expect(await f.run(f.pool)).toEqual({ evaluated: 1, started: 0, observed: 1, merged: 0, unavailable: 0 });
     expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect', 'start', 'inspect']);
     expect(f.dispatchQa.mock.calls[1][0]).toMatchObject({ task: { id: taskId, payload: { current_run_id: runId } },
       candidate: { repo, pr, head, base, url } });
@@ -293,6 +295,119 @@ describe('中央 Toonflow 候选 QA', () => {
       [f.paths.merge, { method: 'PUT', body: { sha: head, merge_method: 'squash' } }],
     ]);
     expect(f.readGitHub).toHaveBeenCalledWith(f.paths.mergeCommit);
+    expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['不是现役写执行者', f => { f.actor.id++; }],
+    ['同 id 的执行者登录名改变', f => { f.actor.login = 'unapproved-owner'; }],
+    ['管理员可略过分支保护', f => { f.protection.enforce_admins.enabled = false; }],
+    ['主干可强推', f => { f.protection.allow_force_pushes.enabled = true; }],
+    ['取消 PR 审查要求', f => { delete f.protection.required_pull_request_reviews; }],
+    ['非严格的基线检查', f => { f.protection.required_status_checks.strict = false; }],
+    ['不要求解决讨论', f => { f.protection.required_conversation_resolution.enabled = false; }],
+    ['保护中的 required check App 漂移', f => { f.protection.required_status_checks.checks[0].app_id++; }],
+    ['当前 PR 草稿', f => { f.pull.draft = true; }],
+    ['当前 PR 转向其他分支', f => { f.pull.base.ref = 'staging'; }],
+    ['产品同名仓被替换', f => { f.pull.base.repo.id++; }],
+    ['来源改为其他仓', f => { f.pull.head.repo.full_name = 'another/repo'; }],
+    ['当前 PR HEAD 更新', f => { f.pull.head.sha = mergeSha; }],
+    ['当前 PR 基线更新', f => { f.pull.base.sha = mergeSha; }],
+    ['远端 master 更新', f => { f.master.object.sha = mergeSha; }],
+    ['官方原生 check App 漂移', f => { f.check.app.id++; }],
+    ['官方 run 绑定错误 PR', f => { f.native.pull_requests[0].number++; }],
+    ['原任务终态已登记', f => { f.task.result.ship_terminal = { pr_state: 'MERGED' }; }],
+    ['签名 seal 错原运行', f => { f.task.result.toonflow_coding_qa_verified.run_id = otherId; }],
+    ['原单在锁定前换运行', f => { f.control.current = [structuredClone(f.task)]; f.control.current[0].payload.current_run_id = otherId; }],
+    ['行锁遇到竞争', f => {
+      const query = f.pool.query.getMockImplementation();
+      f.pool.query.mockImplementation((sql, values) => {
+        if (sql.includes('FOR UPDATE NOWAIT')) throw new Error('lock not available');
+        return query(sql, values);
+      });
+    }],
+  ])('%s 不写合并请求', async (_label, change) => {
+    const f = setup();
+    sealTask(f.task);
+    change(f);
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toEqual([]);
+  });
+
+  it('初验成功后官方 run 尝试更新，不使用旧成功结果提交合并', async () => {
+    const f = setup();
+    sealTask(f.task);
+    const read = f.readGitHub.getMockImplementation();
+    f.readGitHub.mockImplementation(async (path, request) => {
+      const response = await read(path, request);
+      if (path === f.paths.jobs) f.native.run_attempt++;
+      return response;
+    });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, started: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toEqual([]);
+  });
+
+  it('核验官方工作流后再次读取 PR，改指其他分支时不写', async () => {
+    const f = setup();
+    sealTask(f.task);
+    const read = f.readGitHub.getMockImplementation();
+    f.readGitHub.mockImplementation(async (path, request) => {
+      if (path === f.paths.check) f.pull.base.ref = 'staging';
+      return read(path, request);
+    });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, started: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toEqual([]);
+  });
+
+  it('同一任务在锁后重读且路由在该事务中核实', async () => {
+    const f = setup();
+    sealTask(f.task);
+    expect(await f.run(f.pool)).toMatchObject({ merged: 1 });
+    expect(f.pool.query.mock.calls.map(([sql]) => sql)).toEqual([
+      expect.stringContaining('ORDER BY CASE'), 'BEGIN', expect.stringContaining('FOR UPDATE NOWAIT'), 'COMMIT',
+    ]);
+    const routeDb = f.verifyRoute.mock.calls[0][0];
+    expect(routeDb).not.toBe(f.pool);
+    expect(routeDb.release).toHaveBeenCalledOnce();
+  });
+
+  it('请求回执丢失后从同仓 PR 读取既有合并，无重复提交', async () => {
+    const f = setup();
+    sealTask(f.task);
+    f.native.pull_requests = [];
+    const read = f.readGitHub.getMockImplementation();
+    f.readGitHub.mockImplementation(async (path, request) => {
+      const response = await read(path, request);
+      if (request?.method === 'PUT') throw new Error('merge response lost after accepted');
+      return response;
+    });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, unavailable: 1 });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, observed: 1, unavailable: 0 });
+    expect(f.readGitHub).toHaveBeenCalledWith(f.paths.mergeCommit);
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('GitHub 合并回包成功但父提交不符时不确认，也不改写或再提交', async () => {
+    const f = setup();
+    sealTask(f.task);
+    f.commit.parents[0].sha = mergeSha;
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, unavailable: 1 });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, observed: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toHaveLength(1);
+  });
+
+  it.each([403, 405, 409])('GitHub 返回 %i 保持原任务，不使用替代合并命令', async status => {
+    const f = setup();
+    sealTask(f.task);
+    const read = f.readGitHub.getMockImplementation();
+    f.readGitHub.mockImplementation((path, request) => {
+      if (request?.method === 'PUT') throw new Error(`GitHub ${status}`);
+      return read(path, request);
+    });
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0, unavailable: 1 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request?.method === 'PUT')).toEqual([
+      [f.paths.merge, { method: 'PUT', body: { sha: head, merge_method: 'squash' } }],
+    ]);
     expect(f.dispatchQa).not.toHaveBeenCalled();
   });
 

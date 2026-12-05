@@ -6,6 +6,8 @@ import { isIsolatedRuntime } from '../runtime-safety.js';
 import { assertManagedToonflowRoute } from './canvas-batch-source.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
+import { TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
+import { mergeProtectedToonflowCandidate } from './central-toonflow-merge.js';
 
 const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
 const API = 'https://api.github.com';
@@ -22,16 +24,18 @@ const positiveId = value => Number.isSafeInteger(value) && value > 0;
 
 async function createGitHubReader() {
   const token = await resolveGitHubToken();
-  return async path => {
+  return async (path, { method = 'GET', body } = {}) => {
     const [pathname, search = ''] = path.split('?');
     const url = new URL(API);
     url.pathname = pathname;
     url.search = search;
     const response = await fetch(url, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
-      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+      method, redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (!response.ok) throw new Error('Toonflow 原生 CI 回读失败');
+    if (!response.ok) throw new Error('Toonflow GitHub 请求失败');
     return response.json();
   };
 }
@@ -134,27 +138,65 @@ function approvedCandidate(task) {
     receiptId: payload.routing_receipt_id, actor: task.claimed_by };
 }
 
-async function currentCandidate(pool, task, expected, { verifyRoute, publicKey }) {
-  const rows = await findCodingMergeCandidates(pool, expected.candidate, true);
+function independentProof(task, expected, publicKey) {
+  return readIndependentE2E(task, expected.candidate, publicKey, expected.verification.pending_criteria);
+}
+
+function approvedMerge(task, expected, publicKey) {
+  const proof = independentProof(task, expected, publicKey);
+  const { repo, url, base, head } = expected.candidate;
+  const signature = task.result.independent_e2e?.signature;
+  const seal = task.result[TOONFLOW_QA_SEAL];
+  if (task.result.ship_terminal || proof?.verdict !== 'PASS'
+    || !isDeepStrictEqual(seal, { task_id: task.id, repo, pr_url: url, base, head,
+      run_id: expected.runId, signature })) return null;
+  return { signature, qaRunId: proof.qa_run_id };
+}
+
+async function currentCandidate(db, task, expected, { verifyRoute }, { lock = false } = {}) {
+  const rows = await findCodingMergeCandidates(db, expected.candidate, true, { lock });
   if (rows.length !== 1 || rows[0].id !== task.id) return null;
   const current = rows[0];
   const actual = approvedCandidate(current);
-  if (!actual || !isDeepStrictEqual(actual, expected)
-    || readIndependentE2E(current, actual.candidate, publicKey, actual.verification.pending_criteria)) return null;
-  await verifyRoute(pool, current);
+  if (!actual || !isDeepStrictEqual(actual, expected)) return null;
+  await verifyRoute(db, current);
   return current;
+}
+
+async function mergeCandidate(pool, task, expected, approved, deps, readGitHub) {
+  const { candidate, branch } = expected;
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const current = await currentCandidate(db, task, expected, deps, { lock: true });
+    let result = 'held';
+    if (current && isDeepStrictEqual(approvedMerge(current, expected, deps.publicKey), approved)) {
+      const verifyNative = () => verifyToonflowNativeRegression(candidate, branch, readGitHub);
+      result = await mergeProtectedToonflowCandidate(candidate, branch, readGitHub, verifyNative);
+    }
+    await db.query('COMMIT');
+    return result;
+  } catch (error) {
+    await db.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    db.release();
+  }
 }
 
 async function advanceCandidate(pool, task, deps, readGitHub) {
   const expected = approvedCandidate(task);
-  if (!expected || readIndependentE2E(task, expected.candidate, deps.publicKey, expected.verification.pending_criteria)) {
-    return 'held';
+  if (!expected || task.result.ship_terminal) return 'held';
+  if (independentProof(task, expected, deps.publicKey)) {
+    const approved = approvedMerge(task, expected, deps.publicKey);
+    return approved ? mergeCandidate(pool, task, expected, approved, deps, readGitHub) : 'held';
   }
+
   const { candidate, branch } = expected;
   // The worker launch is bound by its HMAC and deterministic original task/run identity.
   // Read back the original candidate before inspecting and again immediately before start.
   const approved = await currentCandidate(pool, task, expected, deps);
-  if (!approved) return 'held';
+  if (!approved || approved.result.ship_terminal || independentProof(approved, expected, deps.publicKey)) return 'held';
   const [verifiedPull, verifiedCi] = await Promise.all([
     deps.verifyPull(candidate, candidate.base, branch), verifyToonflowNativeRegression(candidate, branch, readGitHub),
   ]);
@@ -167,7 +209,7 @@ async function advanceCandidate(pool, task, deps, readGitHub) {
   if (!currentPull || !sameNativeRun(currentCi, verifiedCi, candidate, branch)
     || (missingPullLinks(currentCi.pull_requests) && !await verifyUniqueCurrentPull(candidate, branch, readGitHub))) return 'held';
   const current = await currentCandidate(pool, task, expected, deps);
-  if (!current) return 'held';
+  if (!current || current.result.ship_terminal || independentProof(current, expected, deps.publicKey)) return 'held';
   await deps.dispatchQa({ pool, task: current, candidate, action: 'start' });
   return 'started';
 }
@@ -178,7 +220,7 @@ export function createCentralToonflowQaJob({
 } = {}) {
   let cursor = null;
   return async pool => {
-    if (isIsolatedRuntime(env) || !publicKey) return { evaluated: 0, started: 0, observed: 0, unavailable: 0 };
+    if (isIsolatedRuntime(env) || !publicKey) return { evaluated: 0, started: 0, observed: 0, merged: 0, unavailable: 0 };
     const { rows } = await pool.query(`
       SELECT id, status, executor_kind, claimed_by, task_type, payload, result FROM tasks
       WHERE status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'
@@ -187,7 +229,7 @@ export function createCentralToonflowQaJob({
       ORDER BY CASE WHEN $4::uuid IS NULL OR id > $4::uuid THEN 0 ELSE 1 END, id
       LIMIT $5
     `, [TOONFLOW.repo, TOONFLOW.baseRef, JSON.stringify([TOONFLOW.scope]), cursor, MAX_PER_PASS]);
-    if (!rows.length) return { evaluated: 0, started: 0, observed: 0, unavailable: 0 };
+    if (!rows.length) return { evaluated: 0, started: 0, observed: 0, merged: 0, unavailable: 0 };
     cursor = rows.at(-1).id;
     const reader = readGitHub ?? await createGitHubReader();
     const deps = { verifyRoute, verifyPull, dispatchQa, publicKey };
@@ -195,6 +237,7 @@ export function createCentralToonflowQaJob({
     return { evaluated: rows.length,
       started: results.filter(item => item.value === 'started').length,
       observed: results.filter(item => item.value === 'observed').length,
+      merged: results.filter(item => item.value === 'merged').length,
       unavailable: results.filter(item => item.status === 'rejected').length };
   };
 }

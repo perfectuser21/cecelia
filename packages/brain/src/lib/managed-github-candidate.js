@@ -15,7 +15,7 @@ const SHA = /^[a-f0-9]{40}$/;
 // 与统一开发技能读取的 P-Stack 源版本一致。
 const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 
-export async function findCodingMergeCandidates(pool, identity, verifyBase) {
+export async function findCodingMergeCandidates(pool, identity, verifyBase, { lock = false } = {}) {
   const { rows } = await pool.query(
     `SELECT id, status, claimed_by, task_type, executor_kind, payload, result
      FROM tasks
@@ -24,7 +24,7 @@ export async function findCodingMergeCandidates(pool, identity, verifyBase) {
        OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,head_sha}' = $3)
        ${verifyBase ? "OR (result #>> '{ship_candidate,repo}' = $2 AND result #>> '{ship_candidate,pr_number}' = $4)" : ''}
      )
-     LIMIT 2`,
+     LIMIT 2${lock ? ' FOR UPDATE NOWAIT' : ''}`,
     [identity.url, identity.repo, identity.head, ...(verifyBase ? [String(identity.pr)] : [])],
   );
   return rows;

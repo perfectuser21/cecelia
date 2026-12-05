@@ -174,7 +174,7 @@ export const JOBS = [
   { name: 'crystal-judge', cadence: { cron: '0 5 * * *', tz: BJ_TZ }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => maybeRunCrystalJudge(pool), description: '每日结晶判官（北京05:00窗口+当日去重，OpenClaw 八格六指标聚合→三态判决→每日结晶报告落库，Crystal 第4件）' },
   { name: 'toonflow-managed-qa', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 90_000,
     completionCadenceMs: 30_000, handler: createCentralToonflowQaJob(),
-    description: '核对已登记 Toonflow 原候选的官方 CI，交既有独立 QA Worker，按原运行去重' },
+    description: '核对 Toonflow 原候选官方 CI，接续独立 QA 和受保护合并' },
   { name:'native-agent-reaper',cadence:{everySec:30},needsPool:true,timeoutMs:DEFAULT_TIMEOUT_MS,completionCadenceMs:30_000,handler:pool=>reapNativeAgentRuns(pool),description:'按冻结身份收割原生Agent会话及取消回执' },
   { name: 'openclaw-agent-reaper', cadence: { everySec: 60 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, completionCadenceMs: 60_000, handler: (pool) => reapOpenclawAgentRuns(pool), description: '秋米 openclaw-agent 收割（60s，读 MMV ~/brain-runs/<run_id>.exit → completed_no_pr/failed，PR3）' },
   { name: 'task-lease-reaper', cadence: { everySec: 60 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => reapExpiredLeases(pool), description: '统一领单租约回收（派发总闸 G，任务 c5f6e683）：60s 收 task_leases 过期行——领单租约按任务类型现有语义回队（合同 onStale=requeue/release-claim-and-alert，到 max_retries 判 failed）或判 lost（外部执行体）；Brain 租约（openclaw-agent 自派，超时+15min）先探活 alive 续 15min、dead 宽限 10min 留专属收割、unknown 判 lost；回队/判 lost 同时释放该任务持有的设备锁' },
