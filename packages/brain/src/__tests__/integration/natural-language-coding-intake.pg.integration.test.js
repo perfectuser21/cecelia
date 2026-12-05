@@ -159,6 +159,13 @@ describe('Workspace 自然语言编码入口', () => {
       const response = await post('execute', { input, dry_run: true });
       expect(response.body.parsed.codingRequest).toBeUndefined();
     }
+    for (const input of ['Please update my workspace README.', 'Please update my Workspace README.',
+      '请更新我的 Workspace 的开发文档。']) {
+      const response = await post('execute', { input, options: { mapScope: [workspaceMapNode] } });
+      expect(response.body.codingIntake).toMatchObject({
+        status: 'read_only', repo: null, missingContext: ['repo'],
+      });
+    }
     expect(await counts()).toEqual(before);
   });
 });
