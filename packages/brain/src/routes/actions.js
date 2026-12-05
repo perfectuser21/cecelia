@@ -10,8 +10,10 @@ import { callLLM, callLLMStream as _callLLMStream } from '../llm-caller.js';
 import { ALLOWED_ACTIONS, checkIdempotency, saveIdempotency, internalLogDecision } from './shared.js';
 import { registerYueshengMigrationPendingAction } from './yuesheng-migration-pending-action.js';
 import { createFromAuthorizedIntent } from './coding-intent-auth.js';
+import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 
 const router = Router();
+const intentMutationRateLimit = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
 registerYueshengMigrationPendingAction(router, pool);
 
 // ==================== Pending Actions API（危险动作审批） ====================
@@ -739,7 +741,7 @@ router.post('/intent/parse', async (req, res) => {
  *     }
  *   }
  */
-router.post('/intent/create', async (req, res) => {
+router.post('/intent/create', intentMutationRateLimit, async (req, res) => {
   try {
     const { input, options = {} } = req.body;
 
@@ -805,7 +807,7 @@ router.get('/intent/types', (req, res) => {
  *     executed: { action: "create-goal", result: {...} }
  *   }
  */
-router.post('/intent/execute', async (req, res) => {
+router.post('/intent/execute', intentMutationRateLimit, async (req, res) => {
   try {
     const { input, dry_run = false, confidence_threshold, options = {} } = req.body;
 
@@ -998,7 +1000,7 @@ router.post('/parse-intent', async (req, res) => {
  *     tasksCreated: [{ id, title, priority, status }]
  *   }
  */
-router.post('/intent-to-tasks', async (req, res) => {
+router.post('/intent-to-tasks', intentMutationRateLimit, async (req, res) => {
   try {
     const { input, options = {} } = req.body;
 

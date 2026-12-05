@@ -73,6 +73,19 @@ describe('自然语言编码任务 HTTP 鉴权', () => {
     expect(createTask).not.toHaveBeenCalled();
   });
 
+  it('三个编码 HTTP 写入口的认证失败消耗同一写入预算', async () => {
+    const requests = [];
+    for (const endpoint of endpoints) requests.push(await post(endpoint));
+    const remaining = requests.map(response => {
+      expect(response.status).toBe(401);
+      const header = response.headers.ratelimit;
+      expect(header).toMatch(/(?:^|,\s*)limit=300(?:,|$)/u);
+      return Number(/(?:^|,\s*)remaining=(\d+)/u.exec(header)[1]);
+    });
+    expect(remaining).toEqual([remaining[0], remaining[0] - 1, remaining[0] - 2]);
+    expect(createTask).not.toHaveBeenCalled();
+  });
+
   it('生产没有配置服务凭据时即使是同机请求也关闭写入', async () => {
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
     const response = await post('/intent/execute');
