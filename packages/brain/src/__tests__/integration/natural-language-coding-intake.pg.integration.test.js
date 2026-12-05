@@ -141,6 +141,7 @@ describe('Workspace 自然语言编码入口', () => {
     const before = await counts();
     for (const [input, expectedRepo, missing] of [
       ['在 GitHub 仓库 perfectuser21/zenithjoy-workspace 先分析 AGENTS.md 的候选交付说明。', workspaceRepo, 'write_authorization'],
+      ['在 GitHub 仓库 `https://github.com/perfectuser21/zenithjoy-workspace` 如何补充交付说明？', workspaceRepo, 'write_authorization'],
       ['在 GitHub 仓库 perfectuser21/zenithjoy-workspace 补充 AGENTS.md 说明的建议，只给建议。', workspaceRepo, 'write_authorization'],
       ['在 GitHub 仓库 perfectuser21/zenithjoy-workspace 的 AGENTS.md 有一段候选交付说明。', workspaceRepo, 'write_authorization'],
       ['在 GitHub 仓库 another-owner/unregistered-repo 补充开发文档，参考 Cecelia 的开发文档。', null, 'repo'],
