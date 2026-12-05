@@ -231,6 +231,8 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-live-capacity'],
       ['live capacity hotfix v2', 'toonflow-live-capacity-v2',
         '2db20d185150baed191f85ad0398abd321124e7e', 'canvas-live-capacity-v2'],
+      ['failed backup retention', 'toonflow-failed-backup-retention',
+        '7f6e88e4971ffa1f67728f1e83b2aa98611ac618', 'canvas-failed-backup-retention'],
       ['mashup output actions', 'toonflow-mashup-output-actions',
         'e15cdd6373804ba7edcc0ad1d0b3866ff013c273', 'canvas-mashup-output-actions'],
     ])('admits the fixed %s candidate without changing prior assertions', async (name, scope, base, endpoint) => {
@@ -267,7 +269,7 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           'packages/nodes/videoConcatNode/src/index.vue',
         ]);
       }
-      if (nodeKey === 'canvas_live_capacity') {
+      if (name.startsWith('live capacity hotfix')) {
         expect(nodeKey).toBe('canvas_live_capacity');
         expect(profile.candidateTestPath).toBe('apps/server/src/utils/plugins/trustedNodeInitialization.test.ts');
         expect(profile.witnessRepo).toBe(physicalRepo);
@@ -284,6 +286,16 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
           'deploy/quota/readme.md',
           'packages/nodeShared/src/concatVideo.ts',
           'packages/nodes/mashupNode/readme.md',
+        ]);
+      }
+      if (name === 'failed backup retention') {
+        expect(nodeKey).toBe('canvas_live_capacity');
+        expect(profile.candidatePaths).toEqual([
+          '.github/workflows/serverBuild.yml',
+          'deploy/delivery/backupVolume.py',
+          'deploy/delivery/readme.md',
+          'deploy/delivery/releaseHost.py',
+          'deploy/delivery/stagingBackupRetention.py',
         ]);
       }
       if (name === 'mashup output actions') {
@@ -364,6 +376,12 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         };
         const contract = await post(contractPath, input, 201);
         expect(contract.contract_body.required_assertions).toEqual(registered.source.required_assertions);
+        if (name === 'failed backup retention') {
+          expect(registered.source.required_assertions[0]).toMatchObject({
+            covers_capability_ids: ['canvas_live_capacity'],
+            command: 'python3 -m pytest packages/brain/canvas-storage-witness/test_staging_failed_backup_retention.py',
+          });
+        }
 
         const head = '7'.repeat(40);
         const candidateTree = '6'.repeat(40);

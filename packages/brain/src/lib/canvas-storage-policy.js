@@ -54,6 +54,17 @@ export const CANVAS_LIVE_CAPACITY_V2_SCOPE = 'toonflow-live-capacity-v2';
 export const CANVAS_LIVE_CAPACITY_V2_BASE = '2db20d185150baed191f85ad0398abd321124e7e';
 export const CANVAS_MASHUP_OUTPUT_ACTIONS_SCOPE = 'toonflow-mashup-output-actions';
 export const CANVAS_MASHUP_OUTPUT_ACTIONS_BASE = 'e15cdd6373804ba7edcc0ad1d0b3866ff013c273';
+export const CANVAS_FAILED_BACKUP_RETENTION_SCOPE = 'toonflow-failed-backup-retention';
+export const CANVAS_FAILED_BACKUP_RETENTION_BASE = '7f6e88e4971ffa1f67728f1e83b2aa98611ac618';
+
+const failedBackupRetentionPaths = Object.freeze([
+  STORAGE_REGRESSION_PATH,
+  'deploy/delivery/backupVolume.py',
+  'deploy/delivery/readme.md',
+  'deploy/delivery/releaseHost.py',
+  'deploy/delivery/stagingBackupRetention.py',
+]);
+const failedBackupRetentionWitness = 'packages/brain/canvas-storage-witness/test_staging_failed_backup_retention.py';
 
 const cumulativeBrowserTest = 'deploy/delivery/tests/testCreativeSharedAssets.py';
 const stagingWanRecoveryPaths = Object.freeze([
@@ -307,6 +318,24 @@ const storageScopeProfiles = Object.freeze({
     })]),
     approval: () => require('./canvas-mashup-output-actions-approval.json'),
     candidateSuccessor: Object.freeze(require('./canvas-mashup-output-actions-successor.json')),
+  }),
+  [CANVAS_FAILED_BACKUP_RETENTION_SCOPE]: Object.freeze({
+    scope: CANVAS_FAILED_BACKUP_RETENTION_SCOPE,
+    adapter: 'canvas-failed-backup-retention-v1',
+    name: '失败备份保留与空间审计',
+    reason: '固定范围覆盖失败备份恢复、归档前云端复读及备份空间审计',
+    revision: CANVAS_FAILED_BACKUP_RETENTION_BASE,
+    nodeKey: CANVAS_LIVE_CAPACITY_NODE,
+    paths: failedBackupRetentionPaths,
+    candidatePaths: failedBackupRetentionPaths,
+    externalWitness: true,
+    cases: Object.freeze([Object.freeze({
+      caseId: 'failed-backup-retention',
+      assertionKey: 'canvas_failed_backup_retention',
+      witnessPath: failedBackupRetentionWitness,
+      assertionPath: failedBackupRetentionWitness,
+    })]),
+    approval: () => require('./canvas-failed-backup-retention-approval.json'),
   }),
 });
 export const CANVAS_STORAGE_SCOPE_NAMES = Object.freeze(Object.keys(storageScopeProfiles));

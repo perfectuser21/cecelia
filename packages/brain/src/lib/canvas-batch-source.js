@@ -6,6 +6,7 @@ import { lockCanvasStorageSource, readCanvasStorageSource, verifyCanvasStorageCa
 import {
   CANVAS_ASSET_DETAILS_BASE, CANVAS_ASSET_DETAILS_SCOPE,
   CANVAS_CUMULATIVE_BROWSER_BASE, CANVAS_CUMULATIVE_BROWSER_SCOPE,
+  CANVAS_FAILED_BACKUP_RETENTION_BASE, CANVAS_FAILED_BACKUP_RETENTION_SCOPE,
   CANVAS_LIVE_CAPACITY_BASE, CANVAS_LIVE_CAPACITY_NODE, CANVAS_LIVE_CAPACITY_SCOPE,
   CANVAS_LIVE_CAPACITY_V2_BASE, CANVAS_LIVE_CAPACITY_V2_SCOPE,
   CANVAS_MASHUP_FIFTEEN_BASE, CANVAS_MASHUP_FIFTEEN_SCOPE,
@@ -49,6 +50,7 @@ const onlyNode = (keys, node) => Array.isArray(keys) && keys.length === 1 && key
 const nodeOnly = keys => onlyNode(keys, source.node_key);
 export function canvasStorageScopeFor(keys, revision) {
   if (onlyNode(keys, CANVAS_LIVE_CAPACITY_NODE)) {
+    if (revision === CANVAS_FAILED_BACKUP_RETENTION_BASE) return CANVAS_FAILED_BACKUP_RETENTION_SCOPE;
     if (revision === CANVAS_LIVE_CAPACITY_BASE) return CANVAS_LIVE_CAPACITY_SCOPE;
     if (revision === CANVAS_LIVE_CAPACITY_V2_BASE) return CANVAS_LIVE_CAPACITY_V2_SCOPE;
   }
