@@ -5,6 +5,8 @@ const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CUTOFF = 'CECELIA_TOONFLOW_SHIPPING_PROOF_FROM';
+const PILOT = 'CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID';
+const INTENT_SOURCE = /^coding-intent:[a-f0-9]{64}$/u;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 function cutoffTimestamp(value) {
@@ -39,14 +41,27 @@ export async function evaluateToonflowShippingPolicy({ db, task, expected, env =
   inspectShipping = inspectManagedToonflowShipping }) {
   const identity = requestedIdentity(task, expected);
   if (!identity) return { mode: 'held', code: 'TOONFLOW_SHIPPING_IDENTITY_UNCONFIRMED' };
-  if (!Object.hasOwn(env, CUTOFF)) return { mode: 'legacy' };
-  const cutoff = cutoffTimestamp(env[CUTOFF]);
-  if (!cutoff) return { mode: 'held', code: 'TOONFLOW_SHIPPING_POLICY_INVALID' };
+  const pilotEnabled = Object.hasOwn(env, PILOT);
+  const cutoffEnabled = Object.hasOwn(env, CUTOFF);
+  if (!pilotEnabled && !cutoffEnabled) return { mode: 'legacy' };
+  const cutoff = cutoffEnabled ? cutoffTimestamp(env[CUTOFF]) : null;
+  if ((pilotEnabled && (cutoffEnabled || typeof env[PILOT] !== 'string' || !INTENT_SOURCE.test(env[PILOT])))
+    || (cutoffEnabled && !cutoff)) return { mode: 'held', code: 'TOONFLOW_SHIPPING_POLICY_INVALID' };
 
   try {
-    // Compare in Postgres to retain ordering at the cutoff and never accept timestamps from request JSON.
+    if (pilotEnabled) {
+      const { rows } = await db.query(`SELECT EXISTS (
+        SELECT 1 FROM work_routing_receipts r WHERE r.task_id = t.id
+          AND r.source = 'conversation' AND r.source_id = $2
+          AND r.work_kind = 'coding_mutation' AND r.canonical_task_type = 'codex_dev'
+      ) AS matches_pilot FROM tasks t WHERE t.id = $1`, [identity.task_id, env[PILOT]]);
+      if (rows.length !== 1) return { mode: 'held', code: 'TOONFLOW_SHIPPING_RUN_UNCONFIRMED' };
+      if (rows[0].matches_pilot !== true) return { mode: 'legacy' };
+    }
+    // A pilot task has no cutoff and always requires explicit proof from its active run.
+    // Compare timestamps in Postgres without trusting fields supplied in the request.
     const { rows } = await db.query(`
-      SELECT CASE WHEN t.created_at < $3::timestamptz AND r.started_at < $3::timestamptz
+      SELECT CASE WHEN $3::timestamptz IS NOT NULL AND t.created_at < $3::timestamptz AND r.started_at < $3::timestamptz
                   THEN 'legacy' ELSE 'explicit' END AS mode
         FROM tasks t JOIN task_runs r ON r.task_id = t.id AND r.run_id = t.payload->>'current_run_id'
        WHERE t.id = $1 AND r.run_id = $2 AND t.status = 'in_progress' AND t.executor_kind = 'external-worker'

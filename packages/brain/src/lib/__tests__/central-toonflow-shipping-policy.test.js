@@ -33,6 +33,37 @@ describe('Toonflow 原运行的显式合并许可', () => {
     expect(f.inspectShipping).not.toHaveBeenCalled();
   });
 
+  it('试点只对 Brain 持久化来源匹配的实单强制同运行签名', async () => {
+    const pilot = 'coding-intent:' + 'e'.repeat(64);
+    const f = fixture({ result: null });
+    f.env = { CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: pilot };
+    f.db.query.mockResolvedValueOnce({ rows: [{ matches_pilot: false }] });
+    expect(await evaluateToonflowShippingPolicy({ ...f, task: { ...task, source_id: pilot } })).toEqual({ mode: 'legacy' });
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+
+    f.db.query.mockResolvedValueOnce({ rows: [{ matches_pilot: true }] });
+    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'explicit' }] });
+    expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_REQUEST_UNCONFIRMED' });
+
+    f.db.query.mockResolvedValueOnce({ rows: [{ matches_pilot: true }] });
+    f.db.query.mockResolvedValueOnce({ rows: [{ mode: 'explicit' }] });
+    f.inspectShipping.mockResolvedValueOnce(receipt);
+    expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'explicit', receipt });
+  });
+
+  it('试点切换拒绝无效配置、双重配置与缺失的真任务', async () => {
+    const pilot = 'coding-intent:' + 'e'.repeat(64);
+    const f = fixture({ result: null });
+    for (const env of [{ CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: 'invalid' },
+      { ...f.env, CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: pilot }]) {
+      expect(await evaluateToonflowShippingPolicy({ ...f, env })).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_POLICY_INVALID' });
+    }
+    f.db.query.mockResolvedValueOnce({ rows: [] });
+    expect(await evaluateToonflowShippingPolicy({ ...f, env: { CECELIA_TOONFLOW_SHIPPING_PILOT_SOURCE_ID: pilot } }))
+      .toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_RUN_UNCONFIRMED' });
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+  });
+
   it('既有任务和既有运行均早于保护启用时间时保留旧路径', async () => {
     const f = fixture({ result: null });
     expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'legacy' });
