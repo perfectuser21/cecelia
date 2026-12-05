@@ -13,6 +13,7 @@ const head = 'c'.repeat(40);
 const base = 'd'.repeat(40);
 const pr = 17;
 const mergeSha = 'e'.repeat(40);
+const mergeTree = 'f'.repeat(40);
 const branch = 'cp-toonflow-qa';
 const taskId = 'eddbb3da-261e-4bea-b56b-8fac749a540f';
 const runId = '5bda42e1-fa8d-4597-8923-a9e208d70642';
@@ -119,9 +120,16 @@ function setup() {
   const task = candidateTask();
   const source = github();
   const control = { listed: [task], current: [task], worker: 'not_found' };
-  const pool = { query: vi.fn(async sql => ({
-    rows: structuredClone(sql.includes('ORDER BY CASE') ? control.listed : control.current),
-  })) };
+  const pool = { query: vi.fn(async (sql, params) => {
+    if (sql.includes('UPDATE tasks')) {
+      const [id, change, , , snapshot] = params;
+      if (control.current.length !== 1 || control.current[0].id !== id
+        || JSON.stringify(control.current[0].result) !== snapshot) return { rows: [] };
+      Object.assign(control.current[0].result, JSON.parse(change));
+      return { rows: [{ id, result: structuredClone(control.current[0].result) }] };
+    }
+    return { rows: structuredClone(sql.includes('ORDER BY CASE') ? control.listed : control.current) };
+  }) };
   pool.connect = vi.fn(async () => ({ query: pool.query, release: vi.fn() }));
   const verifyRoute = vi.fn(async () => {});
   const verifyPull = vi.fn(async () => true);
@@ -158,6 +166,75 @@ function sealTask(task) {
     task_id: task.id, repo, pr_url: url, base, head, run_id: runId, signature: task.result.independent_e2e.signature,
   };
 }
+
+function closePull(f, recorded = true) {
+  sealTask(f.task);
+  Object.assign(f.pull, { state: 'closed', merged: true, merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: mergeSha });
+  f.commit.tree = { sha: mergeTree };
+  if (recorded) {
+    f.task.result.ship_terminal = { schema_version: 1, task_id: taskId, actor: f.task.claimed_by, repo,
+      pr_number: pr, pr_url: url, head_sha: head, pr_state: 'MERGED', merge_sha: mergeSha,
+      pending_criteria: f.task.result.coding_pathway_stage_verification.pending_criteria };
+  }
+}
+
+describe('中央 Toonflow 合并后 QA', () => {
+  it.each([true, false])('真实 squash 后签发一次，已有合并事实=%s', async recorded => {
+    const f = setup();
+    closePull(f, recorded);
+    expect(await f.run(f.pool)).toMatchObject({ started: 1 });
+    expect(await f.run(f.pool)).toMatchObject({ started: 0, observed: 1 });
+    expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect', 'start', 'inspect']);
+    for (const [request] of f.dispatchQa.mock.calls) {
+      expect(request.task.result.ship_terminal).toMatchObject({ pr_state: 'MERGED', merge_sha: mergeSha });
+      expect(request.candidate).toMatchObject({ repo, pr, base, head, phase: 'post-merge',
+        merge_sha: mergeSha, merge_tree: mergeTree });
+    }
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request)).toHaveLength(0);
+  });
+
+  it.each([
+    ['未合并', f => { f.pull.merged = false; }],
+    ['GitHub 基线变化', f => { f.pull.base.sha = head; }],
+    ['GitHub 候选变化', f => { f.pull.head.sha = base; }],
+    ['错误的 squash 树', f => { f.commit.tree.sha = 'broken'; }],
+    ['原任务已结单', f => { f.task.status = 'completed'; }],
+    ['已有后置签名', f => { f.task.result.toonflow_post_merge_verification = { committed: true }; }],
+    ['缺少签名', f => { delete f.task.result.independent_e2e; }],
+    ['无受保护源授权', f => { f.task.payload.map_scope = ['toonflow_bootstrap']; }],
+    ['合并记录与前置 DoD 不一致', f => { f.task.result.ship_terminal.pending_criteria = []; }],
+  ])('拒绝%s', async (_reason, mutate) => {
+    const f = setup();
+    closePull(f);
+    mutate(f);
+    expect(await f.run(f.pool)).toMatchObject({ started: 0 });
+    expect(f.dispatchQa).not.toHaveBeenCalled();
+  });
+
+  it('启动前再次核验，原单发生变化就保留原运行', async () => {
+    const f = setup();
+    closePull(f);
+    f.dispatchQa.mockImplementationOnce(async () => {
+      f.task.result.toonflow_post_merge_verification = { committed: true };
+      return { status: 'not_found' };
+    });
+    expect(await f.run(f.pool)).toMatchObject({ started: 0 });
+    expect(f.dispatchQa).toHaveBeenCalledTimes(1);
+  });
+
+  it('留存签名 Worker 退出失败，只查原运行且不完成任务', async () => {
+    const f = setup();
+    closePull(f);
+    f.dispatchQa.mockResolvedValue({ status: 'exited', exit_code: 78, run_id: qaRunId });
+    expect(await f.run(f.pool)).toMatchObject({ observed: 1, started: 0 });
+    expect(await f.run(f.pool)).toMatchObject({ observed: 1, started: 0 });
+    expect(f.task.status).toBe('in_progress');
+    expect(f.task.result.toonflow_post_merge_qa_failure).toMatchObject({ head, base, merge_sha: mergeSha,
+      merge_tree: mergeTree, run_id: qaRunId, exit_code: 78 });
+    expect(f.dispatchQa.mock.calls.map(([request]) => request.action)).toEqual(['inspect', 'inspect']);
+    expect(f.pool.query.mock.calls.filter(([sql]) => sql.includes('UPDATE tasks'))).toHaveLength(1);
+  });
+});
 
 describe('中央 Toonflow 候选 QA', () => {
   it('同 PR 原生 CI 与任务冻结身份确认后通过原 Worker 只首次启动', async () => {
