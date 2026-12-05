@@ -15,12 +15,26 @@ const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
 const WORKSPACE = 'perfectuser21/zenithjoy-workspace';
 const RUNNER = 'packages/brain/scripts/codex-bridge/runner.sh';
 const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
-const SOURCES = [RUNNER, AUTH, '.skills-source.json', 'scripts/ensure-skills-source.sh', 'scripts/skills-source.py'];
+const RELEASE_LOCK = '.skills-source.json';
+const SKILL_BOOTSTRAP = 'scripts/ensure-skills-source.sh';
+const SOURCES = [RUNNER, AUTH, RELEASE_LOCK, SKILL_BOOTSTRAP, 'scripts/skills-source.py'];
 const WORKSPACE_CODING_LOCK = '.claude/skills/.skills-source.json';
+const TOONFLOW_CODING_LOCK = '.claude/skills/skillsSource.json';
 const SKILLS_CATALOG = 'distribution/catalog.json';
 const SKILLS_LOADER = 'distribution/skills_source.py';
 const REVISION = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
+// The coding profile is relative to the skills directory. The fixed runner calls
+// its bootstrap with the adapter root and then reads .claude/skills/dev/SKILL.md.
+const TOONFLOW_SKILL_BOOTSTRAP = `#!/usr/bin/env bash
+set -euo pipefail
+root="$1"
+python_bin=python3
+command -v python3 >/dev/null 2>&1 || python_bin=python
+for action in install verify; do
+  "$python_bin" "$root/scripts/skills-source.py" "$action" --workspace "$root/.claude/skills" --source "$SKILLS_SOURCE_DIR"
+done
+`;
 
 function protectedJson(file, uid, privateFile = false) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -56,18 +70,19 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const safeSkillPath = value => typeof value === 'string' && !/[\\\u0000-\u001f]/.test(value)
   && value.split('/').every(part => part && !['.', '..', '.git'].includes(part));
 
-function readWorkspaceCodingLock(repo) {
+function readProductCodingLock(repo, revision, product) {
+  const lockPath = product === 'toonflow' ? TOONFLOW_CODING_LOCK : WORKSPACE_CODING_LOCK;
   try {
-    const lock = JSON.parse(gitSource(repo, 'HEAD', WORKSPACE_CODING_LOCK));
+    const bytes = gitSource(repo, revision, lockPath);
+    const lock = JSON.parse(bytes);
     if (lock?.version === 1 && lock.repository === 'perfectuser21/zenithjoy-skills' && lock.profile === 'coding'
       && typeof lock.revision === 'string' && REVISION.test(lock.revision)
-      && typeof lock.loader_sha256 === 'string' && DIGEST.test(lock.loader_sha256)) return lock;
+      && typeof lock.loader_sha256 === 'string' && DIGEST.test(lock.loader_sha256)) return { lock, bytes };
   } catch {}
-  throw Error('poteto_workspace_skills_lock_invalid');
+  throw Error(`poteto_${product}_skills_lock_invalid`);
 }
 
-function stageWorkspaceCodingSkills(repo, skills, adapter, ownerUid) {
-  const lock = readWorkspaceCodingLock(repo);
+function stageProductCodingSkills(lock, skills, adapter, ownerUid, product) {
   const metadata = path.join(skills, '.git');
   try {
     const headFile = path.join(metadata, 'HEAD');
@@ -100,14 +115,15 @@ function stageWorkspaceCodingSkills(repo, skills, adapter, ownerUid) {
       files.set(entry.source, payload);
     }
 
-    const target = path.join(adapter, 'workspace-coding-skills');
+    const target = path.join(adapter, `${product}-coding-skills`);
     fs.mkdirSync(target, { mode: 0o700 });
     lockedGit(target, ['init', '--quiet', '--template=']);
-    // The existing product loader verifies HEAD and HEAD:distribution/catalog.json.
-    // Carry only those Git objects, without remotes, alternates or unrelated blobs.
+    // Toonflow also compares the loader worktree bytes to its Git blob.
+    // Carry only the required Git objects, without remotes or alternates.
     for (const [type, oid] of [
       ['commit', lock.revision], ['tree', resolve(`${lock.revision}^{tree}`)],
       ['tree', resolve(`${lock.revision}:distribution`)], ['blob', resolve(`${lock.revision}:${SKILLS_CATALOG}`)],
+      ...(product === 'toonflow' ? [['blob', resolve(`${lock.revision}:${SKILLS_LOADER}`)]] : []),
     ]) {
       const raw = read('cat-file', type, oid);
       if (lockedGit(target, ['hash-object', '-w', '-t', type, '--stdin'], { input: raw }).toString().trim() !== oid) {
@@ -122,7 +138,7 @@ function stageWorkspaceCodingSkills(repo, skills, adapter, ownerUid) {
     }
     return target;
   } catch {
-    throw Error('poteto_workspace_skills_source_unverified');
+    throw Error(`poteto_${product}_skills_source_unverified`);
   }
 }
 
@@ -194,6 +210,11 @@ async function launchPoteto(requestFile, {
   // The outer runner verifies its central release lock independently of the product lock.
   const workspaceSkillsCheckout = workspace && Object.hasOwn(cfg, 'workspace_skills_repo')
     ? directory(cfg.workspace_skills_repo) : skills;
+  let toonflowSkillsCheckout;
+  if (toonflow) {
+    try { toonflowSkillsCheckout = directory(cfg.toonflow_skills_repo); }
+    catch { throw Error('poteto_toonflow_skills_source_unverified'); }
+  }
   const home = directory(cfg.home);
   let worktrees = directory(cfg.worktree_root);
   if (!REVISION.test(cfg.release_commit ?? '')
@@ -207,6 +228,7 @@ async function launchPoteto(requestFile, {
   const privateRoots = [path.dirname(profileFile), stateRoot, path.join(home, '.credentials'), '/var/run', '/private/var/run',
     ...Object.values(cfg.accounts).map(entry => directory(entry.home)), release, skills];
   if (workspaceSkillsCheckout !== skills) privateRoots.push(workspaceSkillsCheckout);
+  if (toonflowSkillsCheckout) privateRoots.push(toonflowSkillsCheckout);
   const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
   if ([repo, worktrees].some(workspace => [...privateRoots].some(authority => overlaps(workspace, authority)))) {
     throw Error('poteto_workspace_overlaps_authority');
@@ -241,12 +263,24 @@ async function launchPoteto(requestFile, {
   const adapter = isolatedProduct ? path.join(root, '.poteto-adapter') : path.join(worktrees, '.poteto-adapters', job.run_id);
   fs.mkdirSync(path.dirname(adapter), { mode: 0o700, recursive: true });
   fs.mkdirSync(adapter, { mode: 0o700 });
-  const workspaceSkills = workspace
-    ? stageWorkspaceCodingSkills(repo, workspaceSkillsCheckout, adapter, profileUid) : null;
+  const product = toonflow ? 'toonflow' : 'workspace';
+  const productLock = isolatedProduct ? readProductCodingLock(repo, toonflow ? task.payload.base_sha : 'HEAD', product) : null;
+  const productSkills = productLock
+    ? stageProductCodingSkills(productLock.lock, toonflow ? toonflowSkillsCheckout : workspaceSkillsCheckout,
+      adapter, profileUid, product) : null;
+  if (toonflow) {
+    const skillRoot = path.join(adapter, '.claude/skills');
+    fs.mkdirSync(skillRoot, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(skillRoot, RELEASE_LOCK), productLock.bytes, { flag: 'wx', mode: 0o600 });
+  }
   for (const file of SOURCES) {
     const target = path.join(adapter, file);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(target, gitSource(release, cfg.release_commit, file), { flag: 'wx', mode: 0o600 });
+    let bytes;
+    if (toonflow && file === RELEASE_LOCK) bytes = productLock.bytes;
+    else if (toonflow && file === SKILL_BOOTSTRAP) bytes = TOONFLOW_SKILL_BOOTSTRAP;
+    else bytes = gitSource(release, cfg.release_commit, file);
+    fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
   }
   const { prepareCodexAuth } = await import(pathToFileURL(path.join(adapter, AUTH)));
   const prepared = prepareCodexAuth({ mode: account.mode, home: accountHome }, { codex: { args: [], env_keys: [] } });
@@ -265,15 +299,15 @@ async function launchPoteto(requestFile, {
     GIT_CONFIG_KEY_0: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_0: '',
     GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '!gh auth git-credential',
   } : {};
-  if (githubEnvironment.GH_TOKEN || workspaceSkills) {
-    // Keep the Workspace source path and existing GitHub authorization narrowly scoped.
+  if (githubEnvironment.GH_TOKEN || productSkills) {
     const shellPolicy = {
       ignore_default_excludes: true,
       include_only: [
         'PATH', 'HOME', 'LANG', 'LC_*', 'TERM', 'TMPDIR',
         'BRAIN_URL', 'BRAIN_API_URL', 'CODEX_HOME', 'CODEX_PROJECT_ROOT',
         'WORKTREE_BASE', 'CECELIA_HEADLESS',
-        ...(workspace ? ['POTETO_WORKSPACE_MANAGED', 'CODING_SKILLS_SOURCE_DIR'] : []),
+        ...(workspace ? ['POTETO_WORKSPACE_MANAGED'] : []),
+        ...(productSkills ? ['CODING_SKILLS_SOURCE_DIR'] : []),
         ...Object.keys(githubEnvironment),
       ],
     };
@@ -290,9 +324,11 @@ async function launchPoteto(requestFile, {
         CODEX_BIN: cfg.codex, CODEX_HOME: accountHome, CODEX_MODEL: cfg.model,
         CODEX_MANAGED_ARGS_FILE: argsFile, CODEX_MAX_RETRIES: '3',
         WORKTREE_BASE: worktrees,
-        CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url, SKILLS_SOURCE_DIR: skills,
+        CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url,
+        SKILLS_SOURCE_DIR: toonflow ? productSkills : skills,
         ...(toonflow ? { POTETO_TOONFLOW_MANAGED_BASE: task.payload.base_sha } : {}),
-        ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1', CODING_SKILLS_SOURCE_DIR: workspaceSkills } : {}),
+        ...(productSkills ? { CODING_SKILLS_SOURCE_DIR: productSkills } : {}),
+        ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1' } : {}),
         ...(workspace && !task.result?.managed_ci_recovery ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {}),
         ...githubEnvironment,
       },
