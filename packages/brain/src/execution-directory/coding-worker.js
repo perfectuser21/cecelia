@@ -60,7 +60,7 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 
   const { receipt, signature } = envelope ?? {};
   const isExit = action === 'inspect' && receipt?.status === 'exited';
-  const validStatus = action === 'start'
+  const validStatus = action === 'shipping' ? receipt?.status === 'requested' : action === 'start'
     ? ['accepted', 'already_accepted'].includes(receipt?.status)
     : ['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(receipt?.status);
   const expected = createHmac('sha256', token).update(JSON.stringify(receipt ?? null)).digest('hex');
@@ -170,6 +170,24 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
     if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
     return operation({ ...authority, machineId, repo, accountId: target.account }, db);
   });
+}
+
+// Read-only transport. The caller must preserve the locked candidate and verify native CI and QA
+// separately before doing anything with this request.
+export async function inspectManagedToonflowShipping({ pool, task, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,
+  fetchFn = globalThis.fetch }) {
+  const payload = task.payload ?? {};
+  const candidate = task.result?.ship_candidate;
+  if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !matchesToonflowCodingPayload(payload)
+    || candidate?.repo !== TOONFLOW.repo || candidate.task_id !== task.id || candidate.actor !== task.claimed_by) {
+    throw fail('toonflow_coding_identity_mismatch');
+  }
+  const { branch, current_run_id: run_id, base_sha: base } = payload;
+  const { pr_number: pr, head_sha: head } = candidate;
+  return withManagedCodingAuthority({ pool, task, branch, token }, ({ node, machineId, repo, accountId }) =>
+    callCodingWorker('shipping', { endpoint: node.endpoints.worker, token, fetchFn,
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId,
+        repo, account_id: accountId, branch, pr, head, base } }));
 }
 
 export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,

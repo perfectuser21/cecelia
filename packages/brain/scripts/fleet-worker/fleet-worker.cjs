@@ -721,7 +721,7 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
-    if (['/coding/runs/start', '/coding/runs/inspect', '/coding/qa/start', '/coding/qa/inspect'].includes(request.url)) {
+    if (['/coding/runs/start', '/coding/runs/inspect', '/coding/runs/shipping', '/coding/qa/start', '/coding/qa/inspect'].includes(request.url)) {
       if (!validBearer(request, attemptToken)) {
         writeJson(response, 401, { error: 'unauthorized' });
         return;
@@ -730,7 +730,7 @@ function createFleetWorkerServer(options = {}) {
       await handleCodingRequest(request, response, {
         readJson, writeJson, token: attemptToken, machineId: options.machineId,
         qa, runner: qa ? options.potetoQaRunner : options.codingRunner,
-        action: request.url.endsWith('/inspect') ? 'inspect' : 'start',
+        action: request.url.split('/').at(-1),
       });
       return;
     }

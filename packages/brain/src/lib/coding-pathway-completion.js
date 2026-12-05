@@ -33,6 +33,9 @@ export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, CODING_QA_FAILURE)) {
     return { code: 'CODING_QA_FAILURE_RESULT_RESERVED', error: '独立验收执行失败回执由受保护验收服务写入' };
   }
+  if (result != null && Object.hasOwn(result, 'coding_pathway_shipping_request')) {
+    return { code: 'CODING_SHIPPING_REQUEST_RESULT_RESERVED', error: '合并请求记录由受保护工作机服务写入' };
+  }
   if (result != null && Object.hasOwn(result, TOONFLOW_QA_SEAL)) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
   }

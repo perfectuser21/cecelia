@@ -193,6 +193,10 @@ coding_pathway_context() {
             printf 'Toonflow 原单的固定 master 基线为 %s。以该提交创建原分支，PR 目标为 master。候选登记后须核对当前完整 HEAD 的独立签名，再按原单结单。
 ' "$POTETO_TOONFLOW_MANAGED_BASE"
         fi
+        if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
+            printf '仅在你明确交付此候选且已读回原单阶段凭证时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"perfectuser21/zenithjoy-toonflow","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并继续后置验收。本轮不等待合并。\n' \
+                "$TASK_ID" "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT##*/}" "$POTETO_TOONFLOW_MANAGED_BASE"
+        fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]]; then
             echo '这是 Workspace 受管首轮。登记候选后跟进 CI，只在可信 L3 的 Dashboard Lint/Typecheck 或 API Typecheck 真实失败时保留原候选并结束会话，由宿主交给可信失败续跑；其余结果继续现有 watchdog。'
         fi
@@ -242,6 +246,10 @@ managed_pr_context() {
         select(.number == $number and .url == $url and .headRefName == $branch
           and .headRefOid == $head and .isCrossRepository == false and (.state | IN("OPEN","MERGED","CLOSED"))
           and ($requiredState == "" or .state == $requiredState)) | .state') || return 1
+    if [[ "${2:-}" == state ]]; then
+        printf '%s\n' "$state"
+        return
+    fi
     printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时从 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
 }
 
@@ -284,6 +292,49 @@ finish_workspace_handoff() {
     workspace_source_failed || return 0
     echo 'Workspace 已验证当前候选的 L3 源码失败，保留原任务和工作树进入 CI 接力。'
     exit 0
+}
+
+read_toonflow_shipping_request() {
+    local output="$1" declaration
+    [[ -f "$output" && ! -L "$output" ]] || return 1
+    declaration=$(head -c 1025 "$output") || return 1
+    [[ "${#declaration}" -le 1024 ]] || return 1
+    jq -ces --arg id "$TASK_ID" --arg branch "$BRANCH" \
+        --arg run "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT##*/}" --arg base "$POTETO_TOONFLOW_MANAGED_BASE" \
+        --argjson task "$TASK_SNAPSHOT" '
+        select(length == 1) | .[0] | . as $request |
+        $task.result.ship_candidate as $candidate |
+        ($task.result.coding_pathway_stage_verification // $task.result.coding_pathway_verification) as $phase |
+        select((keys | join(",")) == "action,base,head,pr,repo,run_id,task_id"
+          and .action == "request_merge" and .task_id == $id and .run_id == $run and .base == $base
+          and .repo == "perfectuser21/zenithjoy-toonflow" and .repo == $candidate.repo
+          and .pr == $candidate.pr_number and .head == $candidate.head_sha
+          and $task.id == $id and $task.status == "in_progress"
+          and $task.payload.current_run_id == $run and $task.payload.branch == $branch
+          and $task.payload.base_sha == $base and $task.payload.base_ref == "refs/heads/master"
+          and $candidate.task_id == $id and $candidate.actor == $task.claimed_by
+          and $candidate.pr_state == "OPEN" and $candidate.merged == false
+          and $phase.task_id == $id and $phase.pr_url == $candidate.pr_url and $phase.head_sha == .head
+          and ($phase.evidence | type == "array" and length > 0))
+        | $request' <<< "$declaration" 2>/dev/null
+}
+
+record_toonflow_shipping() {
+    local turn="$1" output="$2" declaration state step
+    declaration=$(read_toonflow_shipping_request "$output") || return 0
+    state=$(managed_pr_context OPEN state) && [[ "$state" == OPEN ]] || return 0
+    (umask 077; printf '%s\n' "$declaration" > "$turn/approved.json") || return 1
+    mv -f "$turn/approved.json" "$POTETO_TOONFLOW_SHIPPING_RUN_ROOT/shipping-request.json" || return 1
+
+    # Keep the original supervisor live while Brain obtains same-head independent QA.
+    for ((step=0; step<120; step++)); do
+        sleep 5
+        TASK_SNAPSHOT=$(read_task || true)
+        [[ -n "$TASK_SNAPSHOT" ]] || continue
+        if ! read_toonflow_shipping_request "$output" >/dev/null; then break; fi
+        if state=$(managed_pr_context "" state) && [[ "$state" == MERGED || "$state" == CLOSED ]]; then break; fi
+    done
+    rm -f "$POTETO_TOONFLOW_SHIPPING_RUN_ROOT/shipping-request.json"
 }
 
 finish_verified_task() {
@@ -495,9 +546,15 @@ while true; do
     # v2.4.0: 通过 --model 指定模型，默认 gpt-5.4（避免 gpt-5.3-codex quota 问题）
     CODEX_OUTPUT=""
     CODEX_EXIT_CODE=0
+    SHIPPING_TURN=""
+    CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
+    if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
+        SHIPPING_TURN=$(mktemp -d "$POTETO_TOONFLOW_SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
+        CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
+    fi
     CODEX_OUTPUT=$(cd "$PROJECT_ROOT" && CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec \
         --model "$CODEX_MODEL" \
-        "${CODEX_PERMISSION_ARGS[@]}" \
+        "${CODEX_TURN_ARGS[@]}" \
         "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
 
     # 受管 GitHub 授权不出现在日志中，即使子进程意外打印了值。
@@ -508,6 +565,13 @@ while true; do
 
     if [[ "$SKILL" == dev && -n "$TASK_ID" ]]; then
         TASK_SNAPSHOT=$(read_task || true)
+    fi
+    if [[ -n "$SHIPPING_TURN" ]]; then
+        if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then
+            record_toonflow_shipping "$SHIPPING_TURN" "$SHIPPING_TURN/final.json"
+        fi
+        rm -f "$SHIPPING_TURN/final.json"
+        rmdir "$SHIPPING_TURN"
     fi
     finish_verified_task
     finish_workspace_handoff

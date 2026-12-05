@@ -327,6 +327,7 @@ async function launchPoteto(requestFile, {
         CODEX_PROJECT_ROOT: repo, BRAIN_API_URL: cfg.brain_url, BRAIN_URL: cfg.brain_url,
         SKILLS_SOURCE_DIR: toonflow ? productSkills : skills,
         ...(toonflow ? { POTETO_TOONFLOW_MANAGED_BASE: task.payload.base_sha } : {}),
+        ...(toonflow && cfg.toonflow_shipping_proof === true ? { POTETO_TOONFLOW_SHIPPING_RUN_ROOT: root } : {}),
         ...(productSkills ? { CODING_SKILLS_SOURCE_DIR: productSkills } : {}),
         ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1' } : {}),
         ...(workspace && !task.result?.managed_ci_recovery ? { POTETO_WORKSPACE_HANDOFF_RUN: job.run_id } : {}),
