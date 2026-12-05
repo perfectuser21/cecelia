@@ -61,8 +61,9 @@ function readRepositoryLead(text) {
 }
 
 function hasRepositoryCommandTarget(command) {
-  const target = command.replace(changeRequest, '').replace(repositoryTerms, '');
-  return codingDocumentation.test(target) || sourceFileTarget.test(target) || codingSubject.test(target);
+  const target = command.replace(changeRequest, '');
+  return codingDocumentation.test(target) || sourceFileTarget.test(target)
+    || codingSubject.test(target.replace(repositoryTerms, ''));
 }
 
 export function recognizeCodingRequest(input, classification, options = {}) {
