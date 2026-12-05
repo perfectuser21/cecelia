@@ -1,4 +1,4 @@
-import { assertCanvasClaim } from './lib/canvas-batch-source.js';
+import { assertCanvasClaim, assertManagedToonflowRoute } from './lib/canvas-batch-source.js';
 import {withNativeAgentMutationGuard,assertNoNativeAgentOwner} from './lib/native-agent-task-control.js';
 import {transaction} from './execution-directory/store.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -298,10 +298,24 @@ async function createProject({ name, description, repo_path, repo_paths, kr_ids,
   return { success: true, project };
 }
 
+function toonflowClaimPredicate(start) {
+  return `claimed_by = $${start} AND claimed_at = $${start + 1}::timestamptz
+    AND payload->>'routing_receipt_id' = $${start + 2} AND payload->>'base_sha' = $${start + 3}`;
+}
+
 /**
  * Update task status/priority
  */
-async function updateTask({ task_id, status, priority }) {
+async function updateTask({ task_id, status, priority }, { toonflowDispatchClaim } = {}) {
+  let claimBinding = [];
+  if (toonflowDispatchClaim !== undefined) {
+    const { claimer, claimStamp, receiptId, baseSha } = toonflowDispatchClaim ?? {};
+    if (status !== 'in_progress' || priority !== undefined || typeof claimer !== 'string' || !claimer.trim()
+      || typeof claimStamp !== 'string' || !Number.isFinite(Date.parse(claimStamp))
+      || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receiptId ?? '')
+      || !/^[a-f0-9]{40}$/.test(baseSha ?? '')) return { success: false, error: 'Toonflow dispatch claim invalid' };
+    claimBinding = [claimer, claimStamp, receiptId, baseSha];
+  }
   await assertAuthoringCompletion(pool, status, 'id = $1', [task_id]);
   const updates = [];
   const values = [];
@@ -340,13 +354,30 @@ async function updateTask({ task_id, status, priority }) {
   let whereClause = `id = $${idx}`;
   if (status === 'in_progress') {
     whereClause += ` AND status = 'queued'`;
+    if (claimBinding.length) {
+      whereClause += ` AND ${toonflowClaimPredicate(values.length + 1)}`;
+      values.push(...claimBinding);
+    }
   } else if (status === 'queued') {
     whereClause += ` AND status NOT IN ('completed', 'cancelled')`;
   } else if (RELAY_TERMINAL_STATUSES.includes(status)) {
     whereClause += ` AND ${codingPathwayTerminalGateSql('$1')}`;
   }
   const write=async db=>{
-    if (status === 'in_progress') {
+    if (claimBinding.length) {
+      // Only the scheduler's internal options can authorize this transition. The outer guard owns the row lock.
+      const { rows: [task] } = await db.query(
+        `SELECT id, task_type, payload, executor_kind FROM tasks
+          WHERE id=$1 AND status='queued' AND ${toonflowClaimPredicate(2)}`, [task_id, ...claimBinding],
+      );
+      if (!task || (task.executor_kind != null && task.executor_kind !== 'external-worker')
+        || task.payload?.work_kind !== 'coding_mutation'
+        || [true, 'true'].includes(task.payload.headed_manual) || [true, 'true'].includes(task.payload.parallel_worker)
+        || ['common_runner', 'headed_takeover', 'commander_protocol'].some(key => Object.hasOwn(task.payload, key))) {
+        return { rows: [] };
+      }
+      await assertManagedToonflowRoute(db, task);
+    } else if (status === 'in_progress') {
       const { rows: [task] } = await db.query('SELECT id, payload FROM tasks WHERE id=$1', [task_id]);
       await assertCanvasClaim(db, task, 'action');
     }

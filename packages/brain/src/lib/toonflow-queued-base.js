@@ -8,6 +8,7 @@ const REPO = `https://api.github.com/repos/${TOONFLOW.repo}`;
 const REPO_ID = 1454083484;
 const WAIT = 'toonflow_queued_base_unconfirmed';
 const CHANGED = 'toonflow_queued_candidate_changed';
+const QUEUE_RECORD_KEYS = new Set(['coding_pathway_selection', 'pilot_continuation']);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export function isQueuedToonflowCandidate(task) {
@@ -32,7 +33,8 @@ function hasNoOutput(task) {
     && task.execution_attempts === 0
     && !(Array.isArray(task.status_history) && task.status_history.some(row => row?.from === 'in_progress' || row?.to === 'in_progress'))
     && task.pr_url == null && task.pr_merged_at == null
-    && (result == null || isDeepStrictEqual(result, {}) || isDeepStrictEqual(Object.keys(result), ['coding_pathway_selection']))
+    && (result == null || (typeof result === 'object' && !Array.isArray(result)
+      && Object.keys(result).every(key => QUEUE_RECORD_KEYS.has(key))))
     && ![payload.current_run_id, payload.run_id, payload.run_status, payload.run_triggered_at, payload.last_run_result]
       .some(value => value != null)
     && ![true, 'true'].includes(payload.headed_manual) && ![true, 'true'].includes(payload.parallel_worker)

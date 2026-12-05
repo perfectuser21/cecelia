@@ -373,6 +373,7 @@ describe('正式 Toonflow 派发接住更新后的队列回执', () => {
     vi.clearAllMocks();
     const { calculateSlotBudget } = await import('../slot-allocator.js');
     const { triggerCeceliaRun } = await import('../executor.js');
+    const { updateTask } = await import('../actions.js');
     const { dispatchNextTask } = await import('../dispatcher.js');
     const id = '5371c37d-230a-48b1-94a6-a2a9f00230eb', branch = 'cp-original-toonflow-queue';
     const task = { ...makeCodexTask(id), payload: {
@@ -391,7 +392,9 @@ describe('正式 Toonflow 派发接住更新后的队列回执', () => {
     mockSelectNextDispatchableTask.mockResolvedValueOnce(task).mockResolvedValue(null);
     setupQueryMocks(id, 'codex_dev');
     const fallback = mockQuery.getMockImplementation();
+    const claimStamp = '2026-12-05 02:00:00.123456+00';
     mockQuery.mockImplementation((sql, params) => {
+      if (sql.includes('UPDATE tasks SET claimed_by = $1')) return { rows: [{ id, claim_stamp: claimStamp }] };
       if (sql.includes('SELECT * FROM tasks WHERE id')) return { rows: [{ ...task, status: 'in_progress', payload }] };
       if (sql.includes('SELECT receipt.*')) return { rows: [receipt] };
       return fallback(sql, params);
@@ -400,6 +403,9 @@ describe('正式 Toonflow 派发接住更新后的队列回执', () => {
     const [claim, values] = mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET claimed_by = $1'));
     expect(claim).toContain("status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb");
     expect(values.slice(1)).toEqual([id, payload]);
+    expect(updateTask).toHaveBeenCalledWith({ task_id: id, status: 'in_progress' }, { toonflowDispatchClaim: {
+      claimer: values[0], claimStamp, receiptId: payload.routing_receipt_id, baseSha: payload.base_sha,
+    } });
     expect(triggerCeceliaRun).toHaveBeenCalledWith(expect.objectContaining({ id, payload }), expect.anything());
   });
 });

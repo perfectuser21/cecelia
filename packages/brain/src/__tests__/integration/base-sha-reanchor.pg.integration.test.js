@@ -115,7 +115,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-async function seedQueuedToonflow() {
+async function seedQueuedToonflow(evidence = {}) {
   const taskId = randomUUID(), receiptId = randomUUID();
   const branch = `cp-toonflow-queued-${taskId.slice(0, 8)}`;
   const baseRef = 'refs/heads/master', scope = ['toonflow_managed_coding'];
@@ -130,7 +130,7 @@ async function seedQueuedToonflow() {
     repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed
   ) VALUES ($1,$2,'api',$3,'coding_mutation','bugfix','agent_development','codex_dev','hotfix-v1',
     'zenithjoy-toonflow',$4,false,'codex-bridge','work-router-v1','fixture',$5,'active-business-node-v1',$6)`,
-  [receiptId, taskId, taskId, JSON.stringify(scope), { base_ref: baseRef, base_sha: OLD, branch },
+  [receiptId, taskId, taskId, JSON.stringify(scope), { base_ref: baseRef, base_sha: OLD, branch, ...evidence },
     { contract_version: 'direct-profile-contract-seed/v1', title: 'fixture', objective: 'fixture',
       execution_profile: 'hotfix-v1' }]);
   return { taskId, receiptId, payload, branch };
@@ -212,6 +212,8 @@ async function storedQueueAnchor(task) {
 
 it('正式派发预检读 GitHub，返回同一原单的新 payload，已经重锚后不重写接班收据', async () => {
   const task = await seedQueuedToonflow();
+  await pool.query('UPDATE tasks SET result=$2 WHERE id=$1',
+    [task.taskId, { pilot_continuation: { facts: ['登记沿革'] } }]);
   const upstream = fakeToonflowGitHub(task.branch);
   const result = await prepareQueuedToonflowCandidate(pool, queueCandidate(task), upstream.options);
   expect(result.payload).toMatchObject({ branch: task.branch, base_sha: NEW });
@@ -299,6 +301,41 @@ it('真实 Action 允许已核对普通 Toonflow 原单的专用调度认领状�
     success: true, task: { id: task.taskId, status: 'in_progress', claimed_by: claim.claimer, payload: task.payload },
   });
   expect(await storedQueueAnchor(task)).toMatchObject({ status: 'in_progress', claimed_by: claim.claimer, receipts: 1 });
+});
+
+it.each([
+  ['其他执行者', claim => ({ ...claim, claimer: 'different-claimer' })],
+  ['旧认领时戳', claim => ({ ...claim, claimStamp: '2020-01-01T00:00:00Z' })],
+  ['其他收据', claim => ({ ...claim, receiptId: randomUUID() })],
+  ['旧基线', claim => ({ ...claim, baseSha: NEW })],
+])('真实 Action 拒绝%s，保留原排队认领', async (_label, change) => {
+  const task = await seedQueuedToonflow();
+  const claim = await claimQueuedToonflow(task);
+  const before = await storedQueueAnchor(task);
+  actionDatabase.pool = pool;
+  const { updateTask } = await import('../../actions.js');
+  const request = { task_id: task.taskId, status: 'in_progress' };
+  expect(await updateTask(request, { toonflowDispatchClaim: change(claim) })).toMatchObject({ success: false });
+  await expect(updateTask({ ...request, toonflowDispatchClaim: claim })).rejects.toMatchObject({ code: 'agent_repo_unsupported' });
+  expect(await storedQueueAnchor(task)).toEqual(before);
+});
+
+it('真实 Action 在认领锁内要求正式受管路由，不接受错绑分支或已有原生运行权', async () => {
+  const wrongRoute = await seedQueuedToonflow({ branch: 'cp-mismatched-receipt' });
+  const wrongClaim = await claimQueuedToonflow(wrongRoute);
+  const native = await seedQueuedToonflow();
+  const nativeClaim = await claimQueuedToonflow(native);
+  await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context)
+    VALUES($1,$2,'running','{"source":"native-agent"}')`, [native.taskId, randomUUID()]);
+  actionDatabase.pool = pool;
+  const { updateTask } = await import('../../actions.js');
+  await expect(updateTask({ task_id: wrongRoute.taskId, status: 'in_progress' }, { toonflowDispatchClaim: wrongClaim }))
+    .rejects.toMatchObject({ code: 'canvas_source_route_mismatch' });
+  await expect(updateTask({ task_id: native.taskId, status: 'in_progress' }, { toonflowDispatchClaim: nativeClaim }))
+    .rejects.toThrow('native_agent_control_owned');
+  for (const [task, claim] of [[wrongRoute, wrongClaim], [native, nativeClaim]]) {
+    expect(await storedQueueAnchor(task)).toMatchObject({ status: 'queued', claimed_by: claim.claimer, receipts: 1 });
+  }
 });
 
 describe.sequential('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', () => {

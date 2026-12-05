@@ -877,18 +877,35 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   // 4. Update task status to in_progress + 5. executor 可用性检查
   //    （claim 已持有，任何未预期异常走 postClaimException 兜底）
   try {
-  const updateResult = await updateTask({
-    task_id: nextTask.id,
-    status: 'in_progress'
-  });
+  const toonflowClaim = isQueuedToonflowCandidate(nextTask) ? {
+    claimer: claimerId, claimStamp, receiptId: nextTask.payload.routing_receipt_id, baseSha: nextTask.payload.base_sha,
+  } : null;
+  const transition = { task_id: nextTask.id, status: 'in_progress' };
+  let updateResult;
+  try {
+    updateResult = toonflowClaim ? await updateTask(transition, { toonflowDispatchClaim: toonflowClaim })
+      : await updateTask(transition);
+  } catch (error) {
+    if (!toonflowClaim) throw error;
+    updateResult = { success: false, error: error.message };
+  }
 
   if (!updateResult.success) {
-    // C1: mark in_progress 失败 → 释放 claim 让下次 tick 重试
-    await pool.query(
-      `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-      [nextTask.id]
-    );
-    await releaseDeviceLockIfHeld(nextTask);
+    if (toonflowClaim) {
+      try {
+        const release = await pool.query(
+          `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL
+           WHERE id = $1 AND status = 'queued' AND claimed_by = $2 AND claimed_at = $3::timestamptz`,
+          [nextTask.id, claimerId, claimStamp],
+        );
+        if (release.rowCount === 1) await releaseDeviceLockIfHeld(nextTask);
+      } catch (error) {
+        console.error(`[dispatch] Toonflow claim release failed for ${nextTask.id}: ${error.message}`);
+      }
+    } else {
+      await pool.query('UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1', [nextTask.id]);
+      await releaseDeviceLockIfHeld(nextTask);
+    }
     return { dispatched: false, reason: 'update_failed', task_id: nextTask.id, actions };
   }
 
