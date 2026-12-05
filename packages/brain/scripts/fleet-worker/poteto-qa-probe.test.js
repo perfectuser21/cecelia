@@ -194,6 +194,10 @@ describe('Poteto 受保护隔离证据探针', () => {
         criterion, passed: true, recipe: { mode, exit_code: 0 } });
       fs.writeFileSync(guide, ready.replace('- 按 ', '\x60\x60\x60md\n- 按 ') + '\x60\x60\x60\n');
       expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.writeFileSync(guide, ready.replace('[中央开发技能]', '\x60[中央开发技能]').replace(') 准备', ')\x60 准备'));
+      expect((await probe(input)).observations[0].passed).toBe(false);
+      fs.writeFileSync(guide, ready.replace('- 按 ', '<!-- - 按 ').replace('准备。', '准备。 -->'));
+      expect((await probe(input)).observations[0].passed).toBe(false);
       fs.writeFileSync(guide, ready);
       fs.writeFileSync(instructions, skills.replace('## 中央开发技能', '## 其他'));
       expect((await probe(input)).observations[0].passed).toBe(false);

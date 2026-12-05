@@ -2,7 +2,7 @@ import { createHash, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
-import { workspaceProtectedCaseMode, WORKSPACE_QA_REPO } from './poteto-qa-cases.mjs';
+import { protectedCaseDefinition } from './poteto-qa-cases.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -21,10 +21,12 @@ function assert(ok, reason) {
 }
 
 function checkProtectedCasePair(repo, base, head) {
-  const mode = workspaceProtectedCaseMode(base.case_id);
-  if (!mode && !workspaceProtectedCaseMode(head.case_id) && !base.recipe && !head.recipe) return;
+  const definition = protectedCaseDefinition(base.case_id);
+  if (!definition && !protectedCaseDefinition(head.case_id) && !base.recipe && !head.recipe) return;
+  const mode = definition?.mode;
   const baseExit = mode === 'red-green' ? 1 : 0;
-  assert(repo === WORKSPACE_QA_REPO && mode && base.case_id === head.case_id
+  assert(definition?.repo === repo && base.criterion === definition.criterion && head.criterion === definition.criterion
+    && base.case_id === head.case_id
     && base.case_pin.value === head.case_pin.value
     && base.recipe?.mode === mode && head.recipe?.mode === mode
     && matches(/^sha256:[a-f0-9]{64}$/, base.recipe.image) && base.recipe.image === head.recipe.image

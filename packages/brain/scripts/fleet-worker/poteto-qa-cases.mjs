@@ -59,20 +59,87 @@ process.stdout.write(${JSON.stringify(workspaceHandoffOutputs)}[exit]);
 process.exitCode = exit;
 `;
 
-export function workspaceProtectedCaseMode(id) {
-  return workspaceHandoffCases.find(item => item.id === id)?.mode;
+const toonflowContributingCases = [
+  {
+    id: 'toonflow-protected-contributing-red-green', mode: 'red-green',
+    criterion: '贡献指南的本地开发准备段能直接进入 Toonflow 现有中央开发技能步骤。',
+  },
+  {
+    id: 'toonflow-protected-contributing-keep-green', mode: 'keep-green',
+    criterion: 'Toonflow 贡献指南的本地开发准备段继续保留中央开发技能直达入口。',
+  },
+];
+const toonflowContributingOutputs = [
+  'poteto-toonflow-contributing:satisfied\n',
+  'poteto-toonflow-contributing:unsatisfied\n',
+];
+
+const toonflowContributingFixture = String.raw`const fs = require('node:fs');
+function readDocument(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65536) process.exit(125);
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
+function section(document, title) {
+  const lines = [];
+  let fence;
+  for (const line of document.replace(/<!--[^]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = undefined;
+      }
+    } else if (marker) {
+      fence = marker[1];
+    } else {
+      lines.push(line);
+    }
+  }
+  const headings = lines.flatMap((line, index) => line.trimEnd() === '## ' + title ? [index] : []);
+  if (headings.length !== 1) return '';
+  const start = headings[0] + 1;
+  const end = lines.findIndex((line, index) => index >= start && /^ {0,3}#{1,2}\s/.test(line));
+  return lines.slice(start, end < 0 ? undefined : end).join('\n');
+}
+let passed;
+try {
+  const guide = section(readDocument('CONTRIBUTING.md'), '准备开发环境');
+  const skills = section(readDocument('AGENTS.md'), '中央开发技能');
+  const scripts = fs.lstatSync('scripts', { throwIfNoEntry: false });
+  const setup = scripts?.isDirectory() && fs.lstatSync('scripts/ensureCodingSkillsSource.sh', { throwIfNoEntry: false });
+  const visibleGuide = guide.replace(/(\x60+)[^\n]*?\1(?!\x60)/g, ' ');
+  const directLink = /^[-*] +[^\n]*?(?<![!\\])\[[^\]\n]+\]\((?:\.\/)?AGENTS\.md#中央开发技能\)/m;
+  passed = directLink.test(visibleGuide) && skills.includes('\x60bash scripts/ensureCodingSkillsSource.sh\x60')
+    && skills.includes('\x60.claude/skills/dev/SKILL.md\x60') && setup?.isFile() && Boolean(setup.mode & 0o111);
+} catch { process.exit(125); }
+const exit = passed ? 0 : 1;
+process.stdout.write(${JSON.stringify(toonflowContributingOutputs)}[exit]);
+process.exitCode = exit;
+`;
+
+const protectedCaseFamilies = [
+  { repo: WORKSPACE_QA_REPO, cases: workspaceHandoffCases,
+    fixture: workspaceHandoffFixture, outputs: workspaceHandoffOutputs },
+  { repo: TOONFLOW_QA_REPO, cases: toonflowContributingCases,
+    fixture: toonflowContributingFixture, outputs: toonflowContributingOutputs },
+];
+
+export function protectedCaseDefinition(id) {
+  for (const family of protectedCaseFamilies) {
+    const selected = family.cases.find(item => item.id === id);
+    if (selected) return { repo: family.repo, ...selected, outputs: family.outputs };
+  }
 }
 
-export function workspaceProtectedCaseOutput(exitCode) {
-  return workspaceHandoffOutputs[exitCode];
-}
-
-export function selectWorkspaceProtectedCase(repo, criterion, image) {
-  if (repo !== WORKSPACE_QA_REPO) return undefined;
-  const selected = workspaceHandoffCases.find(item => item.criterion === criterion);
+export function selectProtectedCase(repo, criterion, image) {
+  const family = protectedCaseFamilies.find(item => item.repo === repo);
+  const selected = family?.cases.find(item => item.criterion === criterion);
   if (!selected) return undefined;
   const { id, mode } = selected;
-  const fixtureBytes = Buffer.from(workspaceHandoffFixture);
+  const fixtureBytes = Buffer.from(family.fixture);
   return { id, criterion, argv: ['node', '/poteto-qa-case'], fixtureBytes,
     fixture_sha256: hash(fixtureBytes), recipe: { mode, image } };
 }
