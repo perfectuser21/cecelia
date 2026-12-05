@@ -7,10 +7,12 @@ import { loadRepositoryFacts } from './work-routing-store.js';
 
 const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
 const codingSubject = /代码|开发入口|贡献指南|仓库|重构|登录页面|调度|源码|软件|网页|网站|接口|脚本|报错|\b(?:bug|repo|readme|api|code|contributing|repository)\b/iu;
-const changeRequest = /^(?:(?:请|帮我|麻烦|能不能)\s*)?(?:我想(?:让|给|为|修|改|重构|开发|实现|优化|做)|给|为|增加|新增|添加|更新|修改|改|调整|修复|解决|重构|优化|实现|开发|更改|做一个|fix\b|update\b|add\b|refactor\b|improve\b|implement\b|please\s+(?:fix|update|add|refactor|improve|implement)\b)/iu;
+const changeRequest = /^(?:(?:请|帮我|麻烦|能不能)\s*)?(?:我想(?:让|修|改|重构|开发|实现|优化|做)|增加|新增|添加|更新|修改|改|调整|修复|解决|重构|优化|实现|开发|更改|做一个|fix\b|update\b|add\b|refactor\b|improve\b|implement\b|please\s+(?:fix|update|add|refactor|improve|implement)\b)/iu;
+const directedChangeRequest = /^(?:(?:请|帮我|麻烦|能不能|我想)\s*)?(?:给|为)(?:(?!提[出供几一两些]|列出|给出|建议|意见|方案|如何|怎么)[^，。；！？,.!?])+?(?:新增|添加|加(?:上|入|一个|一条)|补充|更新|修改|调整|修复|重构|实现|优化)(?!建议|意见|方案)/iu;
 const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)(?:一个)?(?:任务|待办)[：:]\s*/u;
 const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
+const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:建议|意见)|(?:只|仅)在(?:这[条次]|本次)?(?:答复|回复|回答)|(?:建议|意见|回复|回答)(?:即可|就好)|\b(?:(?:only|just)\s+(?:(?:give|provide|offer|list|show|share)\s+)?(?:me\s+)?(?:some\s+)?suggestions?|(?:answer|reply|response)\s+only|only\s+in\s+(?:(?:this|the|your)\s+)?(?:answer|reply|response))\b/iu;
 const knownRepoName = /(?:^|[^-\w/])(?:toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const missingFieldsByRouteError = new Map([
   ['routing_map_scope_unresolved', 'map_scope'],
@@ -25,8 +27,8 @@ export function recognizeCodingRequest(input, classification, options = {}) {
   const knownRepo = knownRepoName.test(text);
   const hasCodingSubject = codingSubject.test(text);
   const coding = hasCodingSubject || knownRepo || options.repoHint || options.mapScope;
-  const writeRequested = changeRequest.test(text);
-  const analysisOnly = readOnly.test(text);
+  const writeRequested = changeRequest.test(text) || directedChangeRequest.test(text);
+  const analysisOnly = readOnly.test(text) || adviceOrAnswerOnly.test(text);
   if (!coding || ['query_status', 'create_goal'].includes(classification.type)
     || (!writeRequested && !analysisOnly && !analysisRequest.test(text) && !(knownRepo && hasCodingSubject))) return null;
 
