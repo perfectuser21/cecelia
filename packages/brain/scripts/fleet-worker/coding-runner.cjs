@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
+const { TOONFLOW } = require('./managed-coding-repositories.cjs');
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
@@ -110,7 +111,7 @@ function processGroupGone(pid) {
 }
 
 function sameRun(left, right) {
-  return ['machine_id', 'repo', 'account_id', 'branch', 'task_id', 'run_id', 'base', 'head', 'pr'].every(key => left[key] === right[key]);
+  return ['machine_id', 'repo', 'account_id', 'branch', 'task_id', 'run_id', 'base', 'head', 'pr', 'phase', 'merge_sha', 'merge_tree'].every(key => left[key] === right[key]);
 }
 
 function createCodingRunner({
@@ -155,6 +156,37 @@ function createCodingRunner({
       if (state.status === 'reserved') return { status: 'submitted' };
     }
     return state ?? { status: 'unknown' };
+  }
+
+  function inspectShipping(identity) {
+    const { pr, head, base, ...launch } = identity;
+    if (launch.repo !== TOONFLOW.repo || launch.account_id !== 'team6') throw failure('coding_shipping_unconfirmed');
+    const run = files(launch);
+    if (readJson(run.owner)?.run_id !== launch.run_id || readJson(run.submitted)?.run_id !== launch.run_id
+      || inspect(launch).status !== 'running') throw failure('coding_shipping_unconfirmed');
+
+    // Only the protected launcher publishes this file from the CLI final response.
+    // Refuse mutable/shared files and never interpret process logs as requests.
+    const file = path.join(run.root, 'shipping-request.json');
+    let fd;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077)
+        || stat.size > 1024) throw failure('coding_shipping_unconfirmed');
+      const declaration = JSON.parse(fs.readFileSync(fd, 'utf8'));
+      const expected = { action: 'request_merge', task_id: launch.task_id, run_id: launch.run_id, repo: launch.repo, pr, head, base };
+      if (!declaration || Object.keys(declaration).length !== Object.keys(expected).length
+        || !Object.entries(expected).every(([key, value]) => declaration[key] === value)
+        || inspect(launch).status !== 'running') {
+        throw failure('coding_shipping_unconfirmed');
+      }
+      return { status: 'requested' };
+    } catch {
+      throw failure('coding_shipping_unconfirmed');
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
   }
 
   async function start(identity) {
@@ -228,7 +260,7 @@ function createCodingRunner({
     return { pending };
   }
 
-  return Object.freeze({ start, inspect, maintenance });
+  return Object.freeze({ start, inspect, inspectShipping, maintenance });
 }
 
 async function supervise(root, launcher, digest, uid) {

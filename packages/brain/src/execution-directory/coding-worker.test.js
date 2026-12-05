@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { dispatchCodingLaunch, dispatchCodingQa, inspectCodingLaunch, submitCodingLaunch } from './coding-worker.js';
+import { dispatchCodingLaunch, dispatchCodingQa, inspectCodingLaunch, submitCodingLaunch, toonflowPostMergeRetryIdentity } from './coding-worker.js';
 import { directory } from './directory.js';
 
 const require = createRequire(import.meta.url);
@@ -79,6 +79,74 @@ describe('Brain 校验编码启动回执', () => {
         expect(codingRunner.start).not.toHaveBeenCalled();
         expect(beforeStart).not.toHaveBeenCalled();
         expect(potetoQaRunner.start.mock.calls[0][0]).toMatchObject({ ...candidate, task_id: task.id });
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('Toonflow 只用原仓 QA grant 回签后置阶段，幂等 run 与前置隔开', async () => {
+    const repo = 'perfectuser21/zenithjoy-toonflow';
+    const candidate = { repo, pr: 121, base: 'b'.repeat(40), head: 'a'.repeat(40) };
+    const merged = { ...candidate, phase: 'post-merge', merge_sha: 'c'.repeat(40), merge_tree: 'd'.repeat(40) };
+    const task = { id: randomUUID(), status: 'in_progress', task_type: 'codex_dev', executor_kind: 'external-worker',
+      payload: { repo: 'zenithjoy-toonflow', base_repo: repo, base_sha: candidate.base, base_ref: 'refs/heads/master',
+        branch: 'cp-toonflow-postmerge', map_scope: ['toonflow_managed_coding'], current_run_id: randomUUID() },
+      result: { ship_candidate: { actor: 'fixture', repo, head_sha: candidate.head, pr_number: candidate.pr },
+        ship_terminal: { pr_state: 'MERGED', pr_number: candidate.pr,
+          head_sha: candidate.head, merge_sha: merged.merge_sha, pending_criteria: ['原通过条件'] } } };
+    let lost = false;
+    const potetoQaRunner = {
+      start: vi.fn(async () => ({ status: 'accepted' })),
+      inspect: vi.fn(async () => lost ? { status: 'exited', exit_code: null, error: 'coding_supervisor_lost' }
+        : { status: 'running' }),
+    };
+    const server = createFleetWorkerServer({ machineId: machine, attemptToken: token, potetoQaRunner });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const grant = { id: 'qa-grant', state: 'active', surface: 'harness', provider: 'codex',
+      account_id: 'team6', profile_id: 'managed-coding-toonflow-qa', repo_scope: [repo] };
+    const node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
+      endpoints: { worker: `http://127.0.0.1:${server.address().port}` }, grants: [grant] };
+    const pool = { query: vi.fn(async sql => ({ rows: sql.includes('FROM execution_nodes') ? [node]
+      : sql.includes('FROM execution_grants') ? [grant] : [] })) };
+    const options = { pool, task, candidate: merged, action: 'start', token };
+    try {
+      await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
+        grant.repo_scope = [repo, 'perfectuser21/cecelia'];
+        await expect(dispatchCodingQa(options)).rejects.toThrow('toonflow_coding_grant_denied');
+        grant.repo_scope = [repo];
+        await expect(dispatchCodingQa({ ...options, candidate: { ...merged, head: merged.base } }))
+          .rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        expect(potetoQaRunner.start).not.toHaveBeenCalled();
+        const pre = await dispatchCodingQa({ ...options, candidate, action: 'inspect' });
+        const started = await dispatchCodingQa(options);
+        const inspected = await dispatchCodingQa({ ...options, action: 'inspect' });
+        expect(started).toMatchObject({ ...merged, task_id: task.id, status: 'accepted' });
+        expect(inspected).toMatchObject({ ...merged, task_id: task.id, run_id: started.run_id, status: 'running' });
+        expect(pre.run_id).not.toBe(started.run_id);
+        const retry = { ...merged, retry: '1' };
+        await expect(dispatchCodingQa({ ...options, candidate: retry })).rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        lost = true;
+        const interrupted = await dispatchCodingQa({ ...options, action: 'inspect' });
+        expect(interrupted).toMatchObject({ interruption: 'supervisor_lost', exit_code: null, run_id: started.run_id });
+        const retryIdentity = toonflowPostMergeRetryIdentity(task, merged);
+        task.result.toonflow_post_merge_qa_failure = { ...retryIdentity, status: interrupted.status,
+          exit_code: interrupted.exit_code, signal: interrupted.signal, run_id: interrupted.run_id, interruption: interrupted.interruption };
+        task.result.toonflow_post_merge_qa_retry = { ...retryIdentity, attempt: 1, failed_run_id: interrupted.run_id };
+        await expect(dispatchCodingQa(options)).rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        await expect(dispatchCodingQa({ ...options, candidate: { ...retry, merge_tree: 'e'.repeat(40) } }))
+          .rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        await expect(dispatchCodingQa({ ...options, candidate: { ...retry, retry: '2' } }))
+          .rejects.toThrow('toonflow_post_merge_identity_mismatch');
+        const restarted = await dispatchCodingQa({ ...options, candidate: retry });
+        const rechecked = await dispatchCodingQa({ ...options, candidate: retry, action: 'inspect' });
+        expect(restarted.run_id).not.toBe(started.run_id);
+        expect(rechecked.run_id).toBe(restarted.run_id);
+        task.result.ship_terminal.merge_sha = 'e'.repeat(40);
+        const otherMerge = await dispatchCodingQa({ ...options, candidate: { ...merged,
+          merge_sha: task.result.ship_terminal.merge_sha }, action: 'inspect' });
+        expect(otherMerge.run_id).not.toBe(started.run_id);
       });
     } finally {
       server.closeAllConnections();

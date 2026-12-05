@@ -1,4 +1,5 @@
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
+import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/coding-pathway-completion.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
@@ -8,6 +9,8 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const MAX_RECEIPT_BYTES = 4096;
+const SHA = /^[a-f0-9]{40}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REJECTED = Object.freeze({
   400: 'coding_identity_invalid',
   401: 'unauthorized',
@@ -60,7 +63,10 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 
   const { receipt, signature } = envelope ?? {};
   const isExit = action === 'inspect' && receipt?.status === 'exited';
-  const validStatus = action === 'start'
+  const hasInterruption = receipt?.interruption !== undefined;
+  const validInterruption = qa && identity.phase === 'post-merge' && isExit
+    && receipt.interruption === 'supervisor_lost' && receipt.exit_code === null && receipt.signal === null;
+  const validStatus = action === 'shipping' ? receipt?.status === 'requested' : action === 'start'
     ? ['accepted', 'already_accepted'].includes(receipt?.status)
     : ['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(receipt?.status);
   const expected = createHmac('sha256', token).update(JSON.stringify(receipt ?? null)).digest('hex');
@@ -70,7 +76,8 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
-    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2)
+    || (hasInterruption && !validInterruption)
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption)
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
@@ -108,6 +115,20 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
   });
 }
 
+export function toonflowPostMergeRetryIdentity(task, candidate) {
+  const { repo, pr, base, head, merge_sha, merge_tree } = candidate;
+  return { task_id: task.id, development_run_id: task.payload.current_run_id, repo, pr, base, head, merge_sha, merge_tree };
+}
+
+export function authorizedToonflowPostMergeRetry(task, candidate) {
+  const original = task.result?.[TOONFLOW_POST_MERGE_FAILURE];
+  const retry = task.result?.[TOONFLOW_POST_MERGE_RETRY];
+  const identity = toonflowPostMergeRetryIdentity(task, candidate);
+  return retry?.attempt === 1 && retry.failed_run_id === original?.run_id && UUID.test(retry.failed_run_id ?? '')
+    && original.status === 'exited' && original.exit_code === null && original.signal === null && original.interruption === 'supervisor_lost'
+    && Object.entries(identity).every(([key, value]) => retry[key] === value && original[key] === value);
+}
+
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
@@ -120,8 +141,27 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     && (!repoGrants.has(repo) || entry.account === 'team6')
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
-  const { pr, base, head, retry } = candidate;
-  const seed = [task.id, task.payload?.current_run_id ?? null, task.result.ship_candidate.actor, repo, pr, base, head];
+  const { pr, base, head, retry, phase, merge_sha, merge_tree } = candidate;
+  const shipped = task.result?.ship_candidate;
+  const terminal = task.result?.ship_terminal;
+  let postMerge = {};
+  if (phase !== undefined || merge_sha !== undefined || merge_tree !== undefined) {
+    if (phase !== 'post-merge' || repo !== TOONFLOW.repo || task.task_type !== 'codex_dev'
+      || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
+      || (retry !== undefined && (retry !== '1' || !authorizedToonflowPostMergeRetry(task, candidate)))
+      || (action === 'start' && task.result?.[TOONFLOW_POST_MERGE_RETRY]
+        && (retry === undefined || task.result[TOONFLOW_POST_MERGE_RETRY].failure))
+      || shipped?.head_sha !== head || shipped.repo !== repo || shipped.pr_number !== pr
+      || terminal?.pr_state !== 'MERGED' || terminal.pr_number !== pr || terminal.head_sha !== head
+      || terminal.merge_sha !== merge_sha || !terminal.pending_criteria?.length
+      || task.result.toonflow_post_merge_verification || task.result.coding_pathway_verification
+      || !SHA.test(merge_sha ?? '') || !SHA.test(merge_tree ?? '') || merge_sha === base || merge_sha === head) {
+      throw fail('toonflow_post_merge_identity_mismatch');
+    }
+    postMerge = { phase, merge_sha, merge_tree };
+  }
+  const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
+  if (phase === 'post-merge') seed.push(phase, merge_sha);
   if (retry !== undefined) seed.push(retry);
   const hash = createHash('sha256').update(JSON.stringify(seed)).digest('hex');
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
@@ -130,7 +170,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   }, ({ node, grant }) => {
     requireScopedGrant(repo, grant, 'qa');
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head } });
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head, ...postMerge } });
   });
 }
 
@@ -170,6 +210,24 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
     if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
     return operation({ ...authority, machineId, repo, accountId: target.account }, db);
   });
+}
+
+// Read-only transport. The caller must preserve the locked candidate and verify native CI and QA
+// separately before doing anything with this request.
+export async function inspectManagedToonflowShipping({ pool, task, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,
+  fetchFn = globalThis.fetch }) {
+  const payload = task.payload ?? {};
+  const candidate = task.result?.ship_candidate;
+  if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !matchesToonflowCodingPayload(payload)
+    || candidate?.repo !== TOONFLOW.repo || candidate.task_id !== task.id || candidate.actor !== task.claimed_by) {
+    throw fail('toonflow_coding_identity_mismatch');
+  }
+  const { branch, current_run_id: run_id, base_sha: base } = payload;
+  const { pr_number: pr, head_sha: head } = candidate;
+  return withManagedCodingAuthority({ pool, task, branch, token }, ({ node, machineId, repo, accountId }) =>
+    callCodingWorker('shipping', { endpoint: node.endpoints.worker, token, fetchFn,
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId,
+        repo, account_id: accountId, branch, pr, head, base } }));
 }
 
 export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,

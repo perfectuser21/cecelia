@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { codingBaseBranch } = require('./managed-coding-repositories.cjs');
+const { codingBaseBranch, TOONFLOW } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
@@ -18,12 +18,26 @@ function validCodingStart(input) {
 }
 
 function validCodingQa(input) {
-  return input && Object.keys(input).sort().join(',') === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+  if (!input) return false;
+  const sha = /^[a-f0-9]{40}$/;
+  const fields = Object.keys(input).sort().join(',');
+  const postMerge = fields === 'base,head,machine_id,merge_sha,merge_tree,phase,pr,repo,request_nonce,run_id,task_id'
+    && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
+    && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
+  return (fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id' || postMerge)
     && Boolean(codingBaseBranch(input.repo)) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
     && input.base !== input.head;
+}
+
+function validCodingShipping(input) {
+  if (!input) return false;
+  const { pr, head, base, ...launch } = input;
+  return launch.repo === TOONFLOW.repo && launch.account_id === 'team6' && validCodingStart(launch)
+    && [base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
+    && base !== head && Number.isSafeInteger(pr) && pr > 0;
 }
 
 // The Fleet server authenticates the caller before this handler reads a body.
@@ -32,26 +46,40 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
     writeJson(response, 405, { error: 'method_not_allowed' });
     return;
   }
-  if (machineId !== PRIMARY_CODING_WORKER || typeof runner?.[action] !== 'function') {
+  const method = action === 'shipping' ? 'inspectShipping' : action;
+  if (machineId !== PRIMARY_CODING_WORKER || typeof runner?.[method] !== 'function') {
     writeJson(response, 503, { error: 'coding_runner_unavailable' });
     return;
   }
   try {
     const identity = await readJson(request, 4096);
-    if (!(qa ? validCodingQa : validCodingStart)(identity)) {
+    if (!(action === 'shipping' ? validCodingShipping : qa ? validCodingQa : validCodingStart)(identity)) {
       writeJson(response, 400, { error: 'coding_identity_invalid' });
       return;
     }
-    const result = await runner[action](Object.freeze(identity));
+    const result = await runner[method](Object.freeze(identity));
+    if (action === 'shipping') {
+      if (result?.status !== 'requested') {
+        writeJson(response, 409, { error: 'coding_shipping_unconfirmed' });
+        return;
+      }
+      const receipt = { schema_version: 'fleet-coding-shipping/v1', ...identity, status: result.status };
+      const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
+      writeJson(response, 200, { receipt, signature });
+      return;
+    }
     if (action === 'inspect') {
       const { status, exit_code, signal } = result ?? {};
       if (!['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(status)) {
         writeJson(response, 409, { error: 'coding_inspect_unconfirmed' });
         return;
       }
+      const interrupted = qa && identity.phase === 'post-merge' && status === 'exited'
+        && exit_code === null && signal == null && result.error === 'coding_supervisor_lost';
       const receipt = { schema_version: qa ? 'fleet-coding-qa-inspect/v1' : 'fleet-coding-inspect/v1', ...identity, status,
         ...(status === 'exited' ? { exit_code: Number.isInteger(exit_code) ? exit_code : null,
-          signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}) };
+          signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}),
+        ...(interrupted && { interruption: 'supervisor_lost' }) };
       const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
       writeJson(response, 200, { receipt, signature });
       return;
@@ -65,7 +93,7 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
     writeJson(response, 202, { receipt, signature });
   } catch (error) {
     const status = [400, 409, 413, 429, 503].includes(error.statusCode) ? error.statusCode : 500;
-    writeJson(response, status, { error: status === 429 ? 'worker_draining' : 'coding_start_unconfirmed' });
+    writeJson(response, status, { error: status === 429 ? 'worker_draining' : action === 'shipping' ? 'coding_shipping_unconfirmed' : 'coding_start_unconfirmed' });
   }
 }
 

@@ -9,6 +9,7 @@ import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { recordCodingQaFailure } from '../lib/coding-qa-failure.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
+import { saveToonflowPostMerge } from '../lib/toonflow-post-merge.js';
 import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
 import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
@@ -186,6 +187,18 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       return res.status(503).json({ code: 'MANAGED_CI_RECOVERY_UNAVAILABLE' });
     }
   }));
+  router.post('/candidate/independent/post-merge', limiter, internalAuthOrLoopback, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const result = await saveToonflowPostMerge({ pool, taskId: req.body?.task_id,
+        envelope: req.body?.post_merge, publicKey: independentPublicKey });
+      return result ? res.json({ verdict: 'pass', task_id: req.body.task_id, ...result })
+        : res.status(409).json({ code: 'TOONFLOW_POST_MERGE_UNVERIFIED' });
+    } catch (error) {
+      return error instanceof TypeError ? res.status(400).json({ code: 'TOONFLOW_POST_MERGE_INPUT_INVALID' })
+        : res.status(503).json({ code: 'TOONFLOW_POST_MERGE_UNAVAILABLE' });
+    }
+  });
   router.post('/reconcile', limiter, internalAuthOrLoopback, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {

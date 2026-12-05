@@ -61,6 +61,19 @@ describe('registerTaskPatchRoute', () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 
+  it('拒绝通过通用任务字段写入或清空权威合并请求', async () => {
+    const pool = { query: vi.fn() };
+    const handler = captureHandler(pool);
+    for (const request of [null, { run_id: 'fixture', head: 'a'.repeat(40) }]) {
+      const response = createResponse();
+      await handler({ params: { id: 'task-1' },
+        body: { result: { coding_pathway_shipping_request: request } }, headers: {} }, response);
+      expect(response.statusCode).toBe(409);
+      expect(response.body.code).toBe('CODING_SHIPPING_REQUEST_RESULT_RESERVED');
+    }
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('未完成硬依赖时拒绝 blocked → queued', async () => {
     const pool = {
       query: vi.fn().mockResolvedValue({

@@ -3,7 +3,7 @@ import { createPrivateKey } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import launcherPolicy from './coding-runner.cjs';
-import { createPotetoQaLedger, runManagedPotetoQa } from './poteto-qa-ledger.mjs';
+import { createPotetoQaLedger, runManagedPotetoQa, runManagedToonflowPostMerge } from './poteto-qa-ledger.mjs';
 
 function protectedFile(file, limit = 65536) {
   launcherPolicy.requireProtectedParents(file);
@@ -50,14 +50,19 @@ export async function launchPotetoQa(pin, profileFile) {
   const profile = JSON.parse(protectedFile(profileFile));
   const ledger = { brainUrl: profile.brain_url, brainToken: protectedFile(profile.brain_token_file).trim(),
     githubToken: protectedFile(profile.github_token_file).trim() };
+  const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
+  const codex = { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
+    model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: createIsolatedProbe(profile.probe_profile) };
+  if (pin.phase === 'post-merge') {
+    await runManagedToonflowPostMerge(pin, { ledger, signingKey, codex });
+    return { status: 'recorded', ...pin };
+  }
+  if (pin.phase !== undefined) throw new Error('poteto_qa_phase_invalid');
   const task = await createPotetoQaLedger(ledger).readTask(pin.task_id);
   const { acceptance, intent } = task.result.coding_pathway_selection;
   const afterMerge = (profile.after_merge ?? []).filter(criterion => acceptance.includes(criterion));
   const stdin = JSON.stringify({ intent, acceptance, after_merge: afterMerge });
-  const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
-  await runManagedPotetoQa({ pin, stdin, afterMerge }, { ledger, signingKey,
-    codex: { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
-      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: createIsolatedProbe(profile.probe_profile) } });
+  await runManagedPotetoQa({ pin, stdin, afterMerge }, { ledger, signingKey, codex });
   return { status: 'recorded', ...pin };
 }
 

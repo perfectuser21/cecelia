@@ -17,7 +17,7 @@ import { TERMINAL_STATUSES, RELAY_TERMINAL_STATUSES } from './task-status-transi
 import { bilibiliVerificationSource, standaloneSourceList } from '../workflow-foundation/standalone-source.js';
 
 /** 守卫用：唯一允许出现字面量终态 UPDATE 的模块（相对 src/）。 */
-import { codingPathwayTerminalGateSql } from './coding-pathway-completion.js';
+import { codingPathwayTerminalGateSql, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
 
 export const TERMINAL_WRITE_HUB_MODULE = 'lib/task-terminal.js';
 
@@ -259,8 +259,12 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   if (isRelayTerminalStatus(status)) {
     const merge = status === 'completed' ? opts.codingMergeProof : null;
     const currentStatus = `'${status}'`;
+    const durablePostMerge = opts.durablePostMerge === true;
+    if (durablePostMerge && (!merge || opts.mergeResult?.[TOONFLOW_POST_MERGE_RELAY]?.state !== 'pending')) {
+      throw Error('toonflow_post_merge_relay_required');
+    }
     where.push(merge
-      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`)
+      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge })
       : codingPathwayTerminalGateSql(currentStatus));
   }
   const returning = ['id', 'status', ...toList(opts.returning).filter((c) => c !== 'id' && c !== 'status')];

@@ -1,0 +1,95 @@
+import { describe, expect, it, vi } from 'vitest';
+import { evaluateToonflowShippingPolicy } from '../central-toonflow-shipping-policy.js';
+
+const cutover = '2026-12-05T08:00:00.000Z';
+const env = { CECELIA_TOONFLOW_SHIPPING_PROOF_FROM: cutover };
+const repo = 'perfectuser21/zenithjoy-toonflow';
+const taskId = 'abc27147-f040-4a00-b20b-2f7c42fef535';
+const runId = '511b5682-d842-4dbf-b5cc-628a45e56b54';
+const branch = 'cp-policy-fixture';
+const base = 'a'.repeat(40), head = 'b'.repeat(40);
+const expected = { runId, branch, candidate: { repo, pr: 16, base, head, url: `https://github.com/${repo}/pull/16` } };
+const task = { id: taskId, status: 'in_progress', task_type: 'codex_dev', executor_kind: 'external-worker',
+  claimed_by: 'fixture-coder', payload: { repo: 'zenithjoy-toonflow', base_repo: repo, branch, base_sha: base,
+    base_ref: 'refs/heads/master', map_scope: ['toonflow_managed_coding'], current_run_id: runId },
+  result: { ship_candidate: { task_id: taskId, repo, pr_number: 16, pr_url: expected.candidate.url,
+    head_sha: head, actor: 'fixture-coder' } } };
+const receipt = { schema_version: 'fleet-coding-shipping/v1', status: 'requested',
+  task_id: taskId, run_id: runId, repo, branch, pr: 16, base, head };
+
+function fixture({ epochs = ['2026-12-05T07:00:00.000Z', '2026-12-05T07:59:59.999Z'], result = receipt } = {}) {
+  const query = vi.fn(async (_sql, [, , threshold]) => ({
+    rows: epochs ? [{ mode: epochs.every(epoch => epoch < threshold) ? 'legacy' : 'explicit' }] : [],
+  }));
+  const inspectShipping = vi.fn(async () => result);
+  return { db: { query }, task, expected, env, inspectShipping };
+}
+
+describe('Toonflow 原运行的显式合并许可', () => {
+  it('默认关闭新要求，已验证的旧路径不依赖 Worker 新接口', async () => {
+    const f = fixture({ result: null });
+    expect(await evaluateToonflowShippingPolicy({ ...f, env: {} })).toEqual({ mode: 'legacy' });
+    expect(f.db.query).not.toHaveBeenCalled();
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+  });
+
+  it('既有任务和既有运行均早于保护启用时间时保留旧路径', async () => {
+    const f = fixture({ result: null });
+    expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'legacy' });
+    expect(f.db.query).toHaveBeenCalledWith(expect.stringContaining('JOIN task_runs'), [taskId, runId, cutover]);
+    const [sql] = f.db.query.mock.calls[0];
+    for (const field of ['t.created_at', 'r.started_at', "r.status = 'running'", 'r.ended_at IS NULL', 'r.task_id = t.id']) {
+      expect(sql).toContain(field);
+    }
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['较早任务的重启', ['2026-12-05T07:00:00.000Z', cutover]],
+    ['新任务', [cutover, '2026-12-05T08:00:00.001Z']],
+  ])('%s 无可信请求时停住，公开字段不能降级', async (_label, epochs) => {
+    const f = fixture({ epochs, result: null });
+    const altered = { ...task, created_at: '2026-12-01T00:00:00Z',
+      payload: { ...task.payload, shipping_policy: 'legacy', run_triggered_at: '2026-12-01T00:00:00Z' },
+      result: { ...task.result, coding_pathway_shipping_request: receipt, shipping_policy: 'legacy' } };
+    expect(await evaluateToonflowShippingPolicy({ ...f, task: altered })).toMatchObject({ mode: 'held' });
+    expect(f.inspectShipping).toHaveBeenCalledTimes(1);
+  });
+
+  it('可信原任务实时证明匹配 PR、运行、分支、HEAD 和 base 才通过', async () => {
+    const f = fixture({ epochs: [cutover, cutover] });
+    expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'explicit', receipt });
+    expect(f.inspectShipping).toHaveBeenCalledWith({ pool: f.db, task });
+  });
+
+  it.each([
+    ['错任务', { task_id: 'elsewhere' }], ['旧运行', { run_id: 'elsewhere' }], ['错分支', { branch: 'cp-other' }],
+    ['错 PR', { pr: 42 }], ['错仓', { repo: 'elsewhere/repo' }], ['换头', { head: 'c'.repeat(40) }],
+    ['错基线', { base: 'd'.repeat(40) }], ['错误证明类型', { schema_version: 'fleet-coding-qa-inspect/v1' }],
+    ['未知签发状态', { status: 'pending' }],
+  ])('%s 的证明被拒绝', async (_label, wrong) => {
+    const f = fixture({ epochs: [cutover, cutover], result: { ...receipt, ...wrong } });
+    expect(await evaluateToonflowShippingPolicy(f)).toMatchObject({ mode: 'held' });
+  });
+
+  it('Worker 认证异常或 DB 不可用时关闭', async () => {
+    const f = fixture({ epochs: [cutover, cutover] });
+    f.inspectShipping.mockRejectedValueOnce(Error('coding_worker_receipt_unconfirmed'));
+    expect(await evaluateToonflowShippingPolicy(f)).toMatchObject({ mode: 'held' });
+    f.db.query.mockRejectedValueOnce(Error('db unavailable'));
+    expect(await evaluateToonflowShippingPolicy(f)).toMatchObject({ mode: 'held' });
+    expect(f.inspectShipping).toHaveBeenCalledTimes(1);
+  });
+
+  it('缺少实际原运行或启用值无效时拒绝', async () => {
+    const f = fixture({ epochs: null });
+    expect(await evaluateToonflowShippingPolicy(f)).toMatchObject({ mode: 'held' });
+    for (const value of ['', 'yesterday', '2026-02-30T08:00:00.000Z', '2026-12-05T16:00:00+08:00']) {
+      const bad = fixture();
+      expect(await evaluateToonflowShippingPolicy({ ...bad, env: { CECELIA_TOONFLOW_SHIPPING_PROOF_FROM: value } }))
+        .toMatchObject({ mode: 'held' });
+      expect(bad.db.query).not.toHaveBeenCalled();
+    }
+    expect(f.inspectShipping).not.toHaveBeenCalled();
+  });
+});

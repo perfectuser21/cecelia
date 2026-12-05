@@ -32,6 +32,42 @@ const request = () => ({
 describe('独立验收经受管主工作机入口', () => {
   const pin = () => ({ task_id: randomUUID(), repo: 'perfectuser21/cecelia', pr: 7081,
     base: 'a'.repeat(40), head: 'b'.repeat(40), machine_id: primary, run_id: randomUUID(), request_nonce: randomUUID() });
+  it('主工作机对 Toonflow 后置请求和合并身份原样回签，拒其他仓与错身份', async () => {
+    const identity = { ...pin(), repo: 'perfectuser21/zenithjoy-toonflow',
+      phase: 'post-merge', merge_sha: 'c'.repeat(40), merge_tree: 'd'.repeat(40) };
+    const potetoQaRunner = { start: vi.fn(async () => ({ status: 'accepted' })),
+      inspect: vi.fn(async () => ({ status: 'running' })) };
+    await withServer({ potetoQaRunner }, async call => {
+      for (const invalid of [{ repo: 'perfectuser21/cecelia' }, { phase: 'unsupported' },
+        { merge_tree: null }, { merge_sha: identity.head }]) {
+        expect((await call({ ...identity, ...invalid }, token, '/coding/qa/start')).status).toBe(400);
+      }
+      expect(potetoQaRunner.start).not.toHaveBeenCalled();
+      const started = await call(identity, token, '/coding/qa/start');
+      expect(started.status).toBe(202);
+      const { receipt, signature } = await started.json();
+      expect(receipt).toMatchObject({ ...identity, status: 'accepted' });
+      expect(signature).toBe(createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex'));
+      const observed = await call(identity, token, '/coding/qa/inspect');
+      expect((await observed.json()).receipt).toMatchObject({ ...identity, status: 'running' });
+    });
+  });
+
+  it('只把 Worker 确认的后置进程组消失作为签名恢复证据', async () => {
+    const identity = { ...pin(), repo: 'perfectuser21/zenithjoy-toonflow',
+      phase: 'post-merge', merge_sha: 'c'.repeat(40), merge_tree: 'd'.repeat(40) };
+    const potetoQaRunner = { inspect: vi.fn().mockResolvedValueOnce({ status: 'exited', exit_code: null,
+      error: 'coding_supervisor_lost' }).mockResolvedValueOnce({ status: 'exited', exit_code: 78,
+      error: 'coding_supervisor_lost' }) };
+    await withServer({ potetoQaRunner }, async call => {
+      const loss = await call(identity, token, '/coding/qa/inspect').then(res => res.json());
+      expect(loss.receipt).toMatchObject({ ...identity, exit_code: null, interruption: 'supervisor_lost' });
+      expect(loss.signature).toBe(createHmac('sha256', token).update(JSON.stringify(loss.receipt)).digest('hex'));
+      const failed = await call(identity, token, '/coding/qa/inspect').then(res => res.json());
+      expect(failed.receipt).not.toHaveProperty('interruption');
+    });
+  });
+
   it('未认证、自填指令和非主工作机均不能请求 QA', async () => {
     const potetoQaRunner = { start: vi.fn(async () => ({ status: 'accepted' })),
       inspect: vi.fn(async () => ({ status: 'exited', exit_code: 0, signal: null })) };
