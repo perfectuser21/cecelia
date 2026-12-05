@@ -83,11 +83,26 @@ describe('现役自然语言编码入口', () => {
       evidence: expect.objectContaining({ base_sha: sha }) })]);
   });
 
+  it.each([
+    'perfectuser21/zenithjoy-toonflow',
+    'https://github.com/perfectuser21/zenithjoy-toonflow/blob/master/CONTRIBUTING.md',
+    'git@github.com:perfectuser21/zenithjoy-toonflow.git',
+  ])('从完整仓库引用识别同一受管仓库（%s）', async reference => {
+    const input = '请更新 ' + reference + ' 的贡献指南。';
+    const response = await post('execute', { input });
+    expect(response.body.codingIntake).toMatchObject({ status: 'accepted', repo, originalInput: input });
+    expect(response.body.executed?.result?.tasks).toEqual([expect.objectContaining({
+      task_type: 'codex_dev', payload: expect.objectContaining({ base_repo: repo }),
+    })]);
+  });
+
   it('仓库身份不明、冲突或仅请求分析时保持只读并给出上下文缺口', async () => {
     const before = await counts();
     for (const body of [
       { input: '请修复登录页面的 bug。', expected: 'repo' },
       { input: '请修复 someone/Toonflow 的贡献指南。', expected: 'repo' },
+      { input: '请更新 /Users/dev/perfectuser21/zenithjoy-toonflow 的贡献指南。', expected: 'repo' },
+      { input: '请更新 Toonflow 的贡献指南，并参考 https://github.com/other/reference 的 README。', expected: 'repo' },
       { input: '修改 Toonflow 的贡献指南。', options: { repoHint: 'cecelia' }, expected: 'repo' },
       { input: '请修复 Cecelia 的任务调度 bug。', expected: 'map_scope' },
       { input: '我想做一个用于浏览任务的小网站。', expected: 'repo' },
