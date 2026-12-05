@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import { createCentralToonflowQaJob, verifyToonflowNativeRegression } from '../central-toonflow-qa.js';
@@ -121,6 +121,17 @@ function setup() {
   const source = github();
   const control = { listed: [task], current: [task], worker: 'not_found' };
   const pool = { query: vi.fn(async (sql, params) => {
+    if (sql.startsWith("UPDATE tasks SET status = 'completed'")) {
+      const [id, , , , recorded] = params;
+      const snapshot = params.find(value => typeof value === 'string' && value.startsWith('{"coding_pathway_selection"'));
+      const row = control.current[0];
+      if (row?.id !== id || row.status !== 'in_progress' || JSON.stringify(row.result) !== snapshot || control.terminalRace) {
+        return { rows: [] };
+      }
+      row.status = 'completed';
+      row.result = { ...row.result, ...JSON.parse(recorded) };
+      return { rows: [{ id, status: row.status, result: structuredClone(row.result) }] };
+    }
     if (sql.includes('UPDATE tasks')) {
       const [id, change, , , snapshot] = params;
       if (control.current.length !== 1 || control.current[0].id !== id
@@ -138,8 +149,9 @@ function setup() {
     control.worker = 'running';
     return { status: 'accepted', run_id: qaRunId };
   });
-  const options = { verifyRoute, verifyPull, dispatchQa, publicKey, readGitHub: source.readGitHub, env: { NODE_ENV: 'production' } };
-  return { ...source, task, control, pool, verifyRoute, verifyPull, dispatchQa, options,
+  const afterCompletion = vi.fn(async () => null);
+  const options = { verifyRoute, verifyPull, dispatchQa, afterCompletion, publicKey, readGitHub: source.readGitHub, env: { NODE_ENV: 'production' } };
+  return { ...source, task, control, pool, verifyRoute, verifyPull, dispatchQa, afterCompletion, options,
     run: createCentralToonflowQaJob(options) };
 }
 
@@ -177,6 +189,60 @@ function closePull(f, recorded = true) {
       pending_criteria: f.task.result.coding_pathway_stage_verification.pending_criteria };
   }
 }
+
+function recordPostQa(f) {
+  closePull(f);
+  const result = f.task.result;
+  const stage = result.coding_pathway_stage_verification;
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const cases = stage.pending_criteria.map((criterion, index) => ({ criterion,
+    observation: 'exit=0', case_id: 'fixture-after-merge', sha256: hash(criterion), case_pin: { kind: 'sha256', value: hash('fixture') },
+    ref: `urn:cecelia:poteto-post-merge:${taskId}:${mergeSha}:${index + 1}` }));
+  const body = Buffer.from(JSON.stringify({ schema_version: 'poteto-toonflow-post-merge/v1',
+    task_id: taskId, repo, pr, base, head, development_run_id: runId, development_actor: f.task.claimed_by,
+    playbook: stage.playbook, source_revision: stage.source_revision, merge_sha: mergeSha, merge_tree: mergeTree,
+    pre_merge_signature_sha256: hash(result.independent_e2e.signature),
+    qa_run_id: '714e091f-f8cb-4a9a-9c87-fb5cdc7140a8', qa_actor: 'qa:separate', input_sha256: hash('input'),
+    codex: { verdict: 'PASS', thread_id: '9d511ce1-03ac-4243-8854-d3095b049d43', events_sha256: hash('native') },
+    evidence: cases,
+  }));
+  result.toonflow_post_merge_verification = { body: body.toString('base64url'),
+    signature: sign(null, body, privateKey).toString('base64url') };
+  result.ship_candidate.evidence.push(...cases.map(({ ref, sha256 }) => ({ path: ref, sha256 })));
+  const { pending_criteria, stage: stageName, ...bound } = stage;
+  result.coding_pathway_verification = { ...bound, verdict: 'pass',
+    evidence: [...stage.evidence, ...cases.map(({ criterion, ref, sha256 }) => ({ criterion, ref, sha256 }))] };
+}
+
+describe('中央 Toonflow 后置独立签发后的终态', () => {
+  it('没有活跃 Watchdog 也能从 MERGED_PENDING 推进到 completed，且只传一棒', async () => {
+    const f = setup();
+    recordPostQa(f);
+    expect(f.task.status).toBe('in_progress');
+    await f.run(f.pool);
+    expect(f.task.status).toBe('completed');
+    expect(f.task.result.ship_terminal).toMatchObject({ merge_sha: mergeSha, pending_criteria: [] });
+    expect(f.task.result.handoff).toMatchObject({ task_id: taskId, verdict: 'PASS', artifacts: { pr_urls: [url] } });
+    await f.run(f.pool);
+    expect(f.dispatchQa).not.toHaveBeenCalled();
+    expect(f.afterCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['签名损坏', f => { f.task.result.toonflow_post_merge_verification.signature = 'wrong'; }],
+    ['写回证据与签名不符', f => { f.task.result.coding_pathway_verification.evidence[1].sha256 = 'b'.repeat(64); }],
+    ['实际合并树变化', f => { f.commit.tree.sha = head; }],
+    ['旧基线', f => { f.pull.base.sha = head; }],
+    ['CAS 竞争', f => { f.control.terminalRace = true; }],
+  ])('出现%s 保留原任务且不传棒', async (_reason, mutate) => {
+    const f = setup();
+    recordPostQa(f);
+    mutate(f);
+    await f.run(f.pool);
+    expect(f.task.status).toBe('in_progress');
+    expect(f.afterCompletion).not.toHaveBeenCalled();
+  });
+});
 
 describe('中央 Toonflow 合并后 QA', () => {
   it.each([true, false])('真实 squash 后签发一次，已有合并事实=%s', async recorded => {
