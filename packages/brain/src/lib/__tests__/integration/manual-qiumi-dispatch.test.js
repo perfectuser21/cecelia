@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { dispatchManualQiumi, releaseQiumiClaim } from '../../manual-qiumi-dispatch.js';
@@ -27,6 +28,9 @@ beforeAll(async () => {
   await a.query(`CREATE TABLE ${schema}.phone_registry (serial text, nickname text, enabled boolean)`);
   await a.query(`INSERT INTO ${schema}.phone_registry VALUES ('blue','小蓝',true)`);
   await a.query(`SET search_path TO ${schema}`); await b.query(`SET search_path TO ${schema}`);
+  for (const file of ['558_commander_activity_actions.sql', '559_commander_activity_attempts.sql']) {
+    await a.query(await readFile(new URL(`../../../../migrations/${file}`, import.meta.url), 'utf8'));
+  }
 });
 afterAll(async () => {
   await a.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});

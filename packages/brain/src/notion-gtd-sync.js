@@ -172,6 +172,7 @@ export async function syncZhToEn(pool, token, {
 const ACTIVITY_DECLARATION_SQL = "COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities')";
 const RECEIPT_FIELDS_SQL = `status, error_message, blocked_reason, blocked_detail, result,
                                   payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback'`;
+const FOUNDATION_RUN_ID_SQL = "tasks.result#>>'{foundation_runner,run_id}'";
 
 export const PUSH_QIUMI_QUERY = `
     WITH receipts AS (
@@ -180,12 +181,33 @@ export const PUSH_QIUMI_QUERY = `
              payload->>'notion_page_id' AS en_page_id,
              payload->>'source' AS source,
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
+             live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
-             CASE WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
+             CASE WHEN live.actions IS NOT NULL
+                  THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
+                  WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL})::text)
                   ELSE md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL})::text)
              END AS receipt_fingerprint
         FROM tasks
+        LEFT JOIN LATERAL (
+          SELECT jsonb_agg(jsonb_build_object('id', activity_key, 'state', state, 'receipt', saved)
+                           ORDER BY created_at, activity_key) AS actions
+            FROM (
+              SELECT DISTINCT ON (activity_key) activity_key, state, a.result AS saved, created_at
+                FROM commander_activity_actions a
+               WHERE tasks.task_type = 'workflow_dispatch'
+                 AND tasks.status = 'in_progress'
+                 AND tasks.payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                 AND a.run_id = CASE WHEN ${FOUNDATION_RUN_ID_SQL} ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                                     THEN (${FOUNDATION_RUN_ID_SQL})::uuid END
+                 AND a.identity->>'task_id' = tasks.id::text
+                 AND a.identity->>'run_id' = a.run_id::text
+                 AND a.identity->>'definition_sha256' = tasks.result#>>'{foundation_runner,run,definition_sha256}'
+                 AND a.identity->>'activity_key' = a.activity_key
+               ORDER BY activity_key, attempt DESC
+            ) AS latest
+        ) AS live ON TRUE
        WHERE (payload->>'notion_zh_page_id' IS NOT NULL OR payload->>'notion_page_id' IS NOT NULL)
          -- 中文行由 qiumi_task 父任务或通用 Workflow 原任务回写。
          AND (task_type = 'qiumi_task'

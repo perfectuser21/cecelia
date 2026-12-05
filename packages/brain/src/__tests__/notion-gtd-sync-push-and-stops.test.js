@@ -26,7 +26,10 @@ describe('pushQiumiStatus', () => {
     const activities = Array.from({ length: 10 }, (_, i) => ({ id: String(i + 1), label: `活动 ${i + 1}` }));
     const row = taskRow({
       title: '同一任务', source: 'notion_foundation', workflow_activities: activities,
-      result: { activity_events: [{ id: '1', action: 'pass' }, { id: '2', action: 'pass' }, { id: '3', action: 'start' }] },
+      foundation_activity_actions: ['1', '2'].map(id => ({
+        id, state: 'settled', receipt: { scope: 'activity', activity_key: id, status: 'completed',
+          activities: [{ key: id, validator_verdict: { verdict: 'pass' }, attempts: [{ status: 'completed' }] }] },
+      })).concat({ id: '3', state: 'reserved', receipt: null }),
     });
     const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
     const blocks = new Map();
