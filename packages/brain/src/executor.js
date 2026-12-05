@@ -8,6 +8,8 @@ import { isRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-dec
 import { withLegacyRelayExecution } from './execution-directory/legacy-relay.js';
 import { withLegacyExecution,legacyExecutorEntries } from './execution-directory/legacy-executor.js';
 import { dispatchCodingLaunch } from './execution-directory/coding-worker.js';
+import { isQueuedToonflowCandidate } from './lib/toonflow-queued-base.js';
+import { reserveToonflowCodingRun, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
 /**
  * Cecelia Executor - Trigger headless Claude Code execution
  *
@@ -2248,20 +2250,33 @@ async function selectCodexAccounts() {
   }
 }
 
-async function triggerManagedCodingWorker(task) {
+async function triggerManagedCodingWorker(task, toonflowClaim) {
   const runId = generateRunId(task.id);
   const executor = 'codex-bridge';
+  const toonflow = isQueuedToonflowCandidate(task);
   if (task.payload?.executor === 'claude') {
-    return { success: false, taskId: task.id, reason: 'claude_channel_retired', error: 'claude_channel_retired' };
+    return { success: false, taskId: task.id, reason: 'claude_channel_retired', error: 'claude_channel_retired',
+      ...(toonflow ? { beforeWorker: true } : {}) };
   }
+  let reserved = false;
   try {
+    if (toonflow && !toonflowClaim) throw new Error(TOONFLOW_CLAIM_UNCONFIRMED);
     const receipt = await dispatchCodingLaunch({
       pool, task, runId, branch: buildCodexTaskBranch(task, true),
-      beforeStart: () => persistManagedCodingRun(task.id, runId),
+      beforeStart: async () => {
+        if (!toonflow) return persistManagedCodingRun(task.id, runId);
+        reserved = await reserveToonflowCodingRun(pool, task, runId, toonflowClaim);
+        if (!reserved) throw new Error(TOONFLOW_CLAIM_UNCONFIRMED);
+      },
     });
     return { success: true, taskId: task.id, runId, executor, account: receipt.account_id, codingLaunch: receipt };
   } catch (error) {
     const uncertain = error.dispatchUncertain === true;
+    if (toonflow && !uncertain) {
+      return { success: false, taskId: task.id, executor, reason: error.message, error: error.message,
+        ...(!reserved ? { beforeWorker: true }
+          : error.workerRejectedBeforeSpawn === true ? { rejectedRunId: runId } : {}) };
+    }
     return {
       success: uncertain, taskId: task.id, runId, executor, error: error.message,
       ...(uncertain ? { reason: 'coding_worker_receipt_unconfirmed', dispatchUncertain: true } : {}),
@@ -2568,13 +2583,13 @@ async function triggerCeceliaRun(task, options = {}) {
   const admission = borrowed ? options.drainAdmission : beginBrainLaunch(task?.id);
   if (!admission) return { success: false, reason: 'draining', error: 'draining', admissionRejected: true };
   try {
-    return await triggerAdmittedCeceliaRun(task);
+    return await triggerAdmittedCeceliaRun(task, options.toonflowDispatchClaim);
   } finally {
     if (!borrowed) finishBrainLaunch(admission);
   }
 }
 
-async function triggerAdmittedCeceliaRun(task) {
+async function triggerAdmittedCeceliaRun(task, toonflowClaim) {
   assertExternalExecutionAllowed();
   // 必须早于所有桥接、技能覆盖与运行账写入；旧任务不会产生假 run。
   if (isRetiredDecomposition(task)) {
@@ -2586,7 +2601,7 @@ async function triggerAdmittedCeceliaRun(task) {
   if (isExternalWorkerTask(task)) {
     return { success: false, taskId: task?.id, reason: 'external_consumer_required' };
   }
-  const execResult = await _triggerCeceliaRunInner(task);
+  const execResult = await _triggerCeceliaRunInner(task, toonflowClaim);
   const source = 'executor';
   const runId = await startRunForExecResult({ task, execResult, source });
   if (runId && execResult && execResult.success === true && !execResult.runId) {
@@ -2595,8 +2610,8 @@ async function triggerAdmittedCeceliaRun(task) {
   return execResult;
 }
 
-async function _triggerCeceliaRunInner(task) {
-  if (task.task_type === 'codex_dev') return triggerManagedCodingWorker(task);
+async function _triggerCeceliaRunInner(task, toonflowClaim) {
+  if (task.task_type === 'codex_dev') return triggerManagedCodingWorker(task, toonflowClaim);
   // 固定调用仍经原run漏斗，动态research配置与普通handler不得改派。
   if (invocationBridgeRequired(task)) {
     await setExecutorKind(task.id, EXECUTOR_KIND_FOR.__bridge_path);

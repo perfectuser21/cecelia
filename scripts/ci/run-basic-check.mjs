@@ -55,6 +55,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/managed-script-profile.pg.integration.test.js',
           'src/__tests__/integration/managed-ci-recovery.pg.integration.test.js',
           'src/__tests__/integration/managed-coding-pause.pg.integration.test.js',
+          'src/__tests__/integration/base-sha-reanchor.pg.integration.test.js',
           'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
           'src/__tests__/integration/device-job-foundation.pg.integration.test.js',
           'src/__tests__/integration/toonflow-project-gate.pg.integration.test.js',

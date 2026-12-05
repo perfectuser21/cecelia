@@ -127,8 +127,15 @@ describe('Brain 校验编码启动回执', () => {
   it('明确拒绝可以回队，传输中断或服务器错误保留同次启动待核对', async () => {
     const launch = fetchFn => submitCodingLaunch({ endpoint: 'https://worker.fixture', identity: payload(), token, fetchFn });
     await expect(launch(async () => new Response(JSON.stringify({ error: 'coding_runner_unavailable' }), { status: 503 }))).rejects.toMatchObject({
-      message: 'coding_worker_unavailable', dispatchUncertain: false,
+      message: 'coding_worker_unavailable', dispatchUncertain: false, workerRejectedBeforeSpawn: true,
     });
+    await expect(launch(async () => Response.json({ error: 'worker_draining' }, { status: 429 })))
+      .rejects.toMatchObject({ dispatchUncertain: false, workerRejectedBeforeSpawn: true });
+    await expect(launch(async () => Response.json({ error: 'coding_start_unconfirmed' }, { status: 503 })))
+      .rejects.toMatchObject({ dispatchUncertain: true });
+    const extraFields = await launch(async () => Response.json({ error: 'worker_draining', task: 'other' }, { status: 429 }))
+      .catch(error => error);
+    expect(extraFields).not.toHaveProperty('workerRejectedBeforeSpawn');
     await expect(launch(async () => new Response(null, { status: 500 }))).rejects.toMatchObject({ dispatchUncertain: true });
     await expect(launch(async () => { throw Error('fixture_disconnect'); })).rejects.toMatchObject({ dispatchUncertain: true });
   });

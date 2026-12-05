@@ -106,6 +106,12 @@ vi.mock('../dispatch-helpers.js', () => ({
   processCortexTask: vi.fn(),
 }));
 
+const mockPrepareToonflow = vi.fn();
+vi.mock('../lib/toonflow-queued-base.js', async original => ({
+  ...await original(),
+  prepareQueuedToonflowCandidate: (...args) => mockPrepareToonflow(...args),
+}));
+
 vi.mock('../slot-allocator.js', async (importOriginal) => ({
   ...(await importOriginal()),
   harnessSlotCheck: vi.fn().mockResolvedValue({ allow: true, reason: 'ok', containers: 0, inflight: 0, cap: { effective: 4, mem_cap: 8, acct_cap: 4, hard_cap: 8 }, stale: false }),
@@ -359,5 +365,68 @@ describe('机群硬资源关闭不驱逐既有任务', () => {
     expect(requeueEvictedTask).not.toHaveBeenCalled();
     expect(triggerCeceliaRun).not.toHaveBeenCalled();
     expect(result).toMatchObject({ dispatched: false, reason: 'resource_unavailable', actions: [] });
+  });
+});
+
+describe('正式 Toonflow 派发接住更新后的队列回执', () => {
+  it.each(['normal', 'stale', 'pre-worker-error', 'unknown-worker-error'])('只用新基线和新收据原子 claim，通过实际 Worker 入口 (%s)', async mode => {
+    vi.clearAllMocks();
+    const { calculateSlotBudget } = await import('../slot-allocator.js');
+    const { triggerCeceliaRun, checkCeceliaRunAvailable } = await import('../executor.js');
+    const { isAllowed } = await import('../circuit-breaker.js');
+    isAllowed.mockImplementation(key => key !== 'cecelia-run');
+    const { updateTask } = await import('../actions.js');
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    const id = '5371c37d-230a-48b1-94a6-a2a9f00230eb', branch = 'cp-original-toonflow-queue';
+    const task = { ...makeCodexTask(id), payload: {
+      repo: 'zenithjoy-toonflow', base_repo: 'perfectuser21/zenithjoy-toonflow', base_ref: 'refs/heads/master',
+      branch, base_sha: 'a'.repeat(40), map_scope: ['toonflow_managed_coding'], change_kind: 'bugfix',
+      work_kind: 'coding_mutation', routing_receipt_id: 'b78e2101-d4aa-4fab-a23e-3f7d2dac1b10',
+    } };
+    const payload = { ...task.payload, base_sha: 'b'.repeat(40), routing_receipt_id: '86268b52-52a8-49d9-b055-7f616f2a9a5c' };
+    const receipt = { id: payload.routing_receipt_id, task_id: id, router_version: 'work-router-v1', work_kind: 'coding_mutation',
+      canonical_task_type: 'codex_dev', pipeline: 'agent_development', orchestrator: 'codex-bridge',
+      impact_contract_required: false, change_kind: 'bugfix', repo: payload.repo, map_scope: payload.map_scope,
+      map_scope_validation_version: 'active-business-node-v1',
+      evidence: { branch, base_sha: payload.base_sha, base_ref: payload.base_ref } };
+    calculateSlotBudget.mockResolvedValue(makeSlotBudget());
+    mockPrepareToonflow.mockResolvedValue({ payload });
+    mockSelectNextDispatchableTask.mockResolvedValueOnce(task).mockResolvedValue(null);
+    setupQueryMocks(id, 'codex_dev');
+    const fallback = mockQuery.getMockImplementation();
+    const claimStamp = '2026-12-05 02:00:00.123456+00';
+    mockQuery.mockImplementation((sql, params) => {
+      if (sql.includes('UPDATE tasks SET claimed_by = $1')) return { rows: [{ id, claim_stamp: claimStamp }] };
+      if (sql.includes('SELECT * FROM tasks WHERE id')) {
+        if (mode === 'pre-worker-error') throw Error('fixture preparation transient failure');
+        return { rows: [{ ...task, status: 'in_progress', payload }] };
+      }
+      if (sql.includes('AS has_any_run')) return { rows: [{ has_any_run: false }] };
+      if (sql.includes("UPDATE tasks SET status='queued', claimed_by=NULL")) return { rowCount: 1 };
+      if (sql.includes('SELECT receipt.*')) return { rows: [receipt] };
+      return fallback(sql, params);
+    });
+    if (mode === 'stale') triggerCeceliaRun.mockResolvedValueOnce({ success: false, reason: 'toonflow_dispatch_claim_unconfirmed', beforeWorker: true });
+    if (mode === 'unknown-worker-error') triggerCeceliaRun.mockRejectedValueOnce(Error('fixture unknown transport failure'));
+    expect(await dispatchNextTask(null)).toMatchObject({ dispatched: mode === 'normal', task_id: id });
+    const restores = mockQuery.mock.calls.filter(([sql]) => sql.includes("UPDATE tasks SET status='queued', claimed_by=NULL"));
+    expect(restores).toHaveLength(mode === 'pre-worker-error' ? 1 : 0);
+    expect(mockQuery.mock.calls.some(([sql]) => sql.includes('UPDATE tasks SET claimed_by = NULL'))).toBe(false);
+    expect(updateTask).not.toHaveBeenCalledWith({ task_id: id, status: 'queued' });
+    const [claim, values] = mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET claimed_by = $1'));
+    expect(claim).toContain("status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb");
+    expect(values.slice(1)).toEqual([id, payload]);
+    expect(updateTask).toHaveBeenCalledWith({ task_id: id, status: 'in_progress' }, { toonflowDispatchClaim: {
+      claimer: values[0], claimStamp, receiptId: payload.routing_receipt_id, baseSha: payload.base_sha,
+    } });
+    expect(checkCeceliaRunAvailable).not.toHaveBeenCalled();
+    if (mode === 'pre-worker-error') {
+      expect(triggerCeceliaRun).not.toHaveBeenCalled();
+      expect(restores[0][1]).toEqual([id, payload, values[0], claimStamp, payload.routing_receipt_id, payload.base_sha, null]);
+    } else {
+      expect(triggerCeceliaRun).toHaveBeenCalledWith(expect.objectContaining({ id, payload }), expect.objectContaining({
+        toonflowDispatchClaim: { claimer: values[0], claimStamp, receiptId: payload.routing_receipt_id, baseSha: payload.base_sha },
+      }));
+    }
   });
 });

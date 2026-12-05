@@ -4,6 +4,9 @@
 // 只在"分支尚无任何产出"时快进：kernel-v1 generator 不 push，候选留在跑场机本地，
 // git 看不到，所以用 DB 事实 initiative_runs（harness_attempts.run_id 是其 NOT NULL FK）判定。
 
+import managedRepositories from '../../../scripts/fleet-worker/managed-coding-repositories.cjs';
+
+const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 export const MAX_FASTFORWARD = 5;
 // 接班收据只改这四个字段（任务 d9c405e2）；work-routing-store.js 的 stripReanchorEvidence
@@ -52,13 +55,14 @@ function finiteInt(raw, { fallback, floor, field, taskId }) {
  * @param {Object} args
  * @param {Object} args.task 已加锁的 task 行（需含 id / payload / metadata）
  * @param {Object} args.receipt 当前生效的路由收据
- * @param {Object} args.map 地图快照（freshness + projection_run_id）
+ * @param {Object} [args.map] 地图快照（freshness + projection_run_id）
+ * @param {Object} [args.verifiedToonflowMaster] 派发预检已在锁内复核的 GitHub 快进（previous/current）
  * @returns {Promise<Object|null>} 接班收据（含新 base_sha）；不满足快进条件返回 null
  * @throws {Error} code ∈ receipt_task_mismatch / receipt_superseded / task_metadata_missing /
  *   needs_rebase / map_thrash
  */
 export async function reanchorReceiptIfEmptyBranch(client, {
-  task, receipt, map, now = new Date(), createdSource = null,
+  task, receipt, map, verifiedToonflowMaster, now = new Date(), createdSource = null,
 }) {
   if (receipt?.task_id && receipt.task_id !== task?.id) {
     throw reanchorError('receipt_task_mismatch', {
@@ -76,11 +80,16 @@ export async function reanchorReceiptIfEmptyBranch(client, {
 
   const oldBaseSha = receipt?.evidence?.base_sha;
   const repoFreshness = map?.freshness?.repos?.[receipt?.repo];
-  const targetSha = repoFreshness?.source_revision;
-  if (!SHA_PATTERN.test(oldBaseSha ?? '')
-    || map?.freshness?.status !== 'fresh'
-    || repoFreshness?.status !== 'fresh'
-    || !SHA_PATTERN.test(targetSha ?? '')) {
+  const github = verifiedToonflowMaster !== undefined;
+  const targetSha = github ? verifiedToonflowMaster?.current : repoFreshness?.source_revision;
+  if (!SHA_PATTERN.test(oldBaseSha ?? '') || !SHA_PATTERN.test(targetSha ?? '')) return null;
+  if (github) {
+    if (task?.task_type !== 'codex_dev' || task.status !== 'queued' || task.claimed_by != null
+      || !matchesToonflowCodingPayload(task.payload) || receipt.repo !== TOONFLOW.registry
+      || receipt.id !== task.payload.routing_receipt_id || oldBaseSha !== task.payload.base_sha
+      || receipt.evidence.branch !== task.payload.branch || receipt.evidence.base_ref !== TOONFLOW.baseRef
+      || verifiedToonflowMaster.previous !== oldBaseSha) return null;
+  } else if (map?.freshness?.status !== 'fresh' || repoFreshness?.status !== 'fresh') {
     return null;
   }
   if (targetSha === oldBaseSha) return null;
@@ -106,6 +115,9 @@ export async function reanchorReceiptIfEmptyBranch(client, {
   // 索引口径见 HAS_ANY_RUN_SQL 的注释。
   const { rows: runRows } = await client.query(HAS_ANY_RUN_SQL, [task.id]);
   if (runRows[0]?.has_any_run === true) throw reanchorError('needs_rebase', rebaseDetail);
+  if (github && (await client.query('SELECT 1 FROM task_runs WHERE task_id=$1 LIMIT 1', [task.id])).rowCount > 0) {
+    throw reanchorError('needs_rebase', rebaseDetail);
+  }
 
   const fastforwardCount = finiteInt(task.metadata?.base_sha_fastforward_count ?? 0, {
     fallback: 0, floor: 0, field: 'base_sha_fastforward_count', taskId: task.id,
@@ -126,7 +138,7 @@ export async function reanchorReceiptIfEmptyBranch(client, {
     base_sha: targetSha,
     prev_base_sha: oldBaseSha,
     resigned_at: now.toISOString(),
-    reanchor_reason: 'map_revision_advanced',
+    reanchor_reason: github ? 'github_master_advanced' : 'map_revision_advanced',
   };
   const { rows: inserted } = await client.query(
     `INSERT INTO work_routing_receipts (
@@ -147,18 +159,21 @@ export async function reanchorReceiptIfEmptyBranch(client, {
     ],
   );
   const successor = inserted[0];
-  await client.query(
+  const update = await client.query(
     `UPDATE tasks
         SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb,
             metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb,
             updated_at = NOW()
-      WHERE id = $1`,
+      WHERE id = $1${github ? ` AND status='queued' AND claimed_by IS NULL
+        AND payload->>'routing_receipt_id'=$4 AND payload->>'base_sha'=$5` : ''}`,
     [
       task.id,
       JSON.stringify({ routing_receipt_id: successor.id, base_sha: targetSha }),
       JSON.stringify({ base_sha_fastforward_count: fastforwardCount + 1 }),
+      ...(github ? [receipt.id, oldBaseSha] : []),
     ],
   );
+  if (github && update.rowCount !== 1) throw reanchorError('receipt_superseded', rebaseDetail);
   const eventPayload = {
     task_id: task.id,
     old_receipt_id: receipt.id,
@@ -167,6 +182,7 @@ export async function reanchorReceiptIfEmptyBranch(client, {
     new_base_sha: targetSha,
     anchor_generation: nextGeneration,
     map_projection_run_id: map?.projection_run_id ?? null,
+    ...(github ? { reanchor_reason: evidence.reanchor_reason } : {}),
   };
   await client.query(
     `INSERT INTO cecelia_events (event_type,source,payload) VALUES ($1,'work-router',$2::jsonb)`,
