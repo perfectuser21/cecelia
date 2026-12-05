@@ -53,13 +53,12 @@ test('真实路由存储准入将告警保留为blocked账本，解锁成queued�
  assertTaskTypeHasExecutor({...result.task,status:'queued'});assert.equal(resolveDispatchRoute(result.task).executor,'none');
 });
 
-test('真实选择器构建的SQL排除已解锁的exploratory告警（隔离SQL边界，不连PG）',async()=>{
- const text=readFileSync(new URL('packages/brain/src/dispatch-helpers.js',root),'utf8');
- const body=text.slice(text.indexOf('export async function selectNextDispatchableTask'),text.indexOf('export async function autoCreateTasksFromCortex')).replace('export async function','async function');
+test('真实选择器构建的SQL排除已解锁的exploratory告警（隔离SQL边界，不连PG）',async t=>{
+ const {default:pool}=await import('../../../../packages/brain/src/db.js');
+ const {selectNextDispatchableTask}=await import('../../../../packages/brain/src/dispatch-helpers.js');
  let captured;
- const pool={query:async(sql,args)=>{captured={sql,args};return {rows:[]};}};
- const selector=new Function('pool','TICK_DISPATCH_EXCLUDED','sortTasksByWeight','verificationTaskSql','deterministicScriptSql','tickLog','shouldBypassBackpressure',body+'; return selectNextDispatchableTask;')(pool,TICK_DISPATCH_EXCLUDED,x=>x,()=>'',()=>'',()=>{},()=>false);
- assert.equal(await selector(null),null);
+ t.mock.method(pool,'query',async(sql,args)=>{captured={sql,args};return {rows:[]};});
+ assert.equal(await selectNextDispatchableTask(null),null);
  const match=captured.sql.match(/AND NOT \(t.task_type = ANY\(\$(\d+)::text\[\]\)\)/);assert.ok(match);
  assert.ok(captured.args[Number(match[1])-1].includes('exploratory'));
 });
