@@ -57,6 +57,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/managed-coding-pause.pg.integration.test.js',
           'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
           'src/__tests__/integration/device-job-foundation.pg.integration.test.js',
+          'src/__tests__/integration/toonflow-project-gate.pg.integration.test.js',
           'src/__tests__/integration/graph-multi-repo-current.pg.integration.test.js',
           'src/__tests__/integration/org-map-current-contracts.pg.integration.test.js',
           'src/__tests__/integration/directory-projection.pg.integration.test.js',

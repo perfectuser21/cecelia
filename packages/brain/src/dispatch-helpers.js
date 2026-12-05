@@ -15,6 +15,7 @@ import { verificationTaskSql } from './lib/commander-verification-transport.js';
  */
 
 import pool from './db.js';
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { deterministicScriptSql } from './lib/code-script-policy.js';
 import { updateTask, createTask } from './actions.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -22,6 +23,16 @@ import { sortTasksByWeight } from './task-weight.js';
 import { handleTaskFailure } from './quarantine.js';
 import { shouldBypassBackpressure } from './slot-allocator.js';
 import { CODING_TASK_TYPES, TICK_DISPATCH_EXCLUDED } from './lib/task-type-registry.js';
+
+const { TOONFLOW } = managedRepositories;
+
+function toonflowManagedCandidateSql(alias) {
+  return `COALESCE((${alias}.task_type = 'codex_dev'
+    AND ${alias}.payload->>'repo' = '${TOONFLOW.registry}'
+    AND ${alias}.payload->>'base_repo' = '${TOONFLOW.repo}'
+    AND ${alias}.payload->>'work_kind' = 'coding_mutation'
+    AND ${alias}.payload->'map_scope' = '${JSON.stringify([TOONFLOW.scope])}'::jsonb), false)`;
+}
 
 // 日志 helper：[tick] 前缀（保持与原 tick.js 输出一致），Asia/Shanghai 时间戳。
 function tickLog(...args) {
@@ -76,7 +87,8 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
   }
   queryParams.push([...TICK_DISPATCH_EXCLUDED]);
   const excludedTypesIdx = queryParams.length;
-  // 正规代码任务由显式依赖与主机/设备锁控制，不与同项目人工研发会话互斥。
+  const managedToonflow = toonflowManagedCandidateSql('t');
+  // 普通受管 Toonflow 单只与同项目同范围的在途编码互斥，仍须验证正式路由。
   const projectGate = `AND (
         t.project_id IS NULL
         OR NOT EXISTS (
@@ -84,11 +96,13 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
           WHERE t2.project_id = t.project_id
             AND t2.status = 'in_progress'
             AND t2.id != t.id
+            AND (NOT ${managedToonflow} OR ${toonflowManagedCandidateSql('t2')})
         )
       )`;
   const result = await pool.query(`
     SELECT t.id, t.title, t.description, t.prd_content, t.status, t.priority, t.started_at, t.updated_at, t.payload,
            t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id
+           ${codeOnly ? '' : `, ${managedToonflow} AS needs_toonflow_route`}
     FROM tasks t
     WHERE ${goalCondition}
       AND t.status = 'queued'
@@ -146,7 +160,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
   // This allows dynamic adjustment (wait time, retry count, task type) without changing SQL
   const weightedTasks = sortTasksByWeight(result.rows);
 
-  for (const task of weightedTasks) {
+  for (const { needs_toonflow_route: needsToonflowRoute, ...task } of weightedTasks) {
     // Skip tasks not matching quota guard priority filter
     if (priorityFilter && !priorityFilter.includes(task.priority)) {
       tickLog(`[tick] Skipping ${task.priority} task ${task.id} (quota guard: only ${priorityFilter.join('/')} allowed)`);
@@ -168,6 +182,16 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
     // NOTE: task_dependencies 表依赖检查已在主 SELECT 的 WHERE 子句
     // （NOT EXISTS + from_task_id 子查询）完成，见 harness-dag.js:nextRunnableTask
     // 的同款做法。本循环此处只需处理 payload.depends_on 的软依赖。
+
+    if (needsToonflowRoute) {
+      const { assertManagedToonflowRoute } = await import('./lib/canvas-batch-source.js');
+      try {
+        await assertManagedToonflowRoute(pool, task);
+      } catch (error) {
+        if (error.code === 'canvas_source_route_mismatch') continue;
+        throw error;
+      }
+    }
 
     // P0 harness 白名单：给候选打 _bypass_backpressure 标记，
     // 调用方（tick.js dispatch loop）可识别并跳过 burst limit。
