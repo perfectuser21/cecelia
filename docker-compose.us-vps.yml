@@ -92,6 +92,8 @@ services:
       - CECELIA_LINUX_SCRIPT_DEPLOYMENTS_FILE=/run/cecelia-fleet-control/scripts.json
       - NODE_ENV=production
       - TZ=Asia/Shanghai
+      # 与通用 Worker 的 Activity 回执使用同一个命名空间。
+      - COMMANDER_DATABASE_SCHEMA=${COMMANDER_DATABASE_SCHEMA:-commander_workflow_actions}
       - ENV_REGION=${ENV_REGION:-us}
       # OpenClaw 已迁 Mac Studio：退役 US 本地控制，保留远端触达观测。
       - OPENCLAW_GUARD_MODE=remote

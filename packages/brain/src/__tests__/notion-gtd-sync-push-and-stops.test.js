@@ -25,13 +25,20 @@ describe('pushQiumiStatus', () => {
     const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
     const activities = Array.from({ length: 10 }, (_, i) => ({ id: String(i + 1), label: `活动 ${i + 1}` }));
     const row = taskRow({
-      title: '同一任务', workflow_activities: activities,
-      result: { activity_events: [{ id: '1', action: 'pass' }, { id: '2', action: 'pass' }, { id: '3', action: 'start' }] },
+      title: '同一任务', source: 'notion_foundation', workflow_activities: activities,
+      foundation_activity_actions: ['1', '2'].map(id => ({
+        id, state: 'settled', receipt: { scope: 'activity', activity_key: id, status: 'completed',
+          activities: [{ key: id, validator_verdict: { verdict: 'pass' }, attempts: [{ status: 'completed' }] }] },
+      })).concat({ id: '3', state: 'reserved', receipt: null }),
     });
     const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
     const blocks = new Map();
     mockNotionReq.mockImplementation(async (_, route, method, payload) => {
-      if (route === `/pages/${ZH}` && method === 'GET') return zhPageWith('进行中');
+      if (route === `/pages/${ZH}` && method === 'GET') {
+        const page = zhPageWith('进行中');
+        page.properties['OpenClaw任务号'] = { rich_text: [{ plain_text: 'en:' + EN.replaceAll('-', '') }] };
+        return page;
+      }
       for (const id of [ZH, EN]) {
         if (route === `/blocks/${id}/children` && method === 'PATCH') {
           blocks.set(id, { ...payload.children[0], id: 'progress-' + id });
@@ -45,6 +52,7 @@ describe('pushQiumiStatus', () => {
     const progress = '██░░░░░░░░ 20% · 第 3/10 项：活动 3 执行中（已完成 2/10）';
     const zhPatch = mockNotionReq.mock.calls.find(call => call[1] === `/pages/${ZH}` && call[2] === 'PATCH')[3];
     expect(zhPatch.properties['OpenClaw结果'].rich_text[0].text.content).toBe(progress);
+    expect(zhPatch.properties.OpenClaw任务号.rich_text[0].text.content).toBe('brain:' + TID);
     for (const id of [ZH, EN]) expect(JSON.stringify(blocks.get(id)?.toggle.children)).toContain(progress);
   });
 

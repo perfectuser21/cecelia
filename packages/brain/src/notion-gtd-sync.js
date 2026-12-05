@@ -172,32 +172,61 @@ export async function syncZhToEn(pool, token, {
 const ACTIVITY_DECLARATION_SQL = "COALESCE(payload->'workflow_activities', payload->'notion_cloud_publish'->'activities')";
 const RECEIPT_FIELDS_SQL = `status, error_message, blocked_reason, blocked_detail, result,
                                   payload->>'next_run_at', payload->'device_busy', notion_props->>'qiumi_control_feedback'`;
+const FOUNDATION_RUN_ID_SQL = "tasks.result#>>'{foundation_runner,run_id}'";
 
-export const PUSH_QIUMI_QUERY = `
+function qiumiReceiptQuery(actionSchema) {
+  if (actionSchema && !/^[a-z_][a-z0-9_]{0,62}$/.test(actionSchema)) throw Error('commander_action_schema_invalid');
+  const actionTable = actionSchema ? `"${actionSchema}".commander_activity_actions` : 'commander_activity_actions';
+  return `
     WITH receipts AS (
       SELECT id, title, status, error_message, blocked_reason, blocked_detail, result, notion_props, updated_at,
              payload->>'notion_zh_page_id' AS zh_page_id,
              payload->>'notion_page_id' AS en_page_id,
+             payload->>'source' AS source,
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
+             live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
-             CASE WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
+             CASE WHEN live.actions IS NOT NULL
+                  THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
+                  WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL})::text)
                   ELSE md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL})::text)
              END AS receipt_fingerprint
         FROM tasks
+        LEFT JOIN LATERAL (
+          SELECT jsonb_agg(jsonb_build_object('id', activity_key, 'state', state, 'receipt', saved)
+                           ORDER BY created_at, activity_key) AS actions
+            FROM (
+              SELECT DISTINCT ON (activity_key) activity_key, state, a.result AS saved, created_at
+                FROM ${actionTable} a
+               WHERE tasks.task_type = 'workflow_dispatch'
+                 AND tasks.status = 'in_progress'
+                 AND tasks.payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                 AND a.run_id = CASE WHEN ${FOUNDATION_RUN_ID_SQL} ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                                     THEN (${FOUNDATION_RUN_ID_SQL})::uuid END
+                 AND a.identity->>'task_id' = tasks.id::text
+                 AND a.identity->>'run_id' = a.run_id::text
+                 AND a.identity->>'definition_sha256' = tasks.result#>>'{foundation_runner,run,definition_sha256}'
+                 AND a.identity->>'activity_key' = a.activity_key
+               ORDER BY activity_key, attempt DESC
+            ) AS latest
+        ) AS live ON TRUE
        WHERE (payload->>'notion_zh_page_id' IS NOT NULL OR payload->>'notion_page_id' IS NOT NULL)
-         -- 中文行只由 qiumi_task 父任务回写；device_job 子任务不能覆盖或二次入账。
+         -- 中文行由 qiumi_task 父任务或通用 Workflow 原任务回写。
          AND (task_type = 'qiumi_task'
            OR (task_type = 'workflow_dispatch' AND payload->>'source' IN (${standaloneWorkerSourceList})
                AND payload->>'notion_page_id' IS NOT NULL AND payload->>'notion_zh_page_id' IS NULL)
            OR (task_type = 'workflow_dispatch' AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
-               AND payload->>'notion_page_id' IS NOT NULL AND payload->>'notion_zh_page_id' IS NULL))
+               AND payload->>'notion_page_id' IS NOT NULL))
     )
     SELECT * FROM receipts
      WHERE (notion_props->>'qiumi_pushed_receipt') IS DISTINCT FROM receipt_fingerprint
         OR notion_props ? 'qiumi_human_hold'
      ORDER BY (notion_props ? 'qiumi_human_hold') ASC, updated_at DESC
      LIMIT 50`;
+}
+
+export const PUSH_QIUMI_QUERY = qiumiReceiptQuery();
 
 // 不把结构化 detail 隐式转成 [object Object]，只读取面向人的字段。
 const readableReason = (value) => typeof value === 'string' ? value.trim()
@@ -211,8 +240,9 @@ const bizToday = () => new Date(Date.now() - 4 * 3600 * 1000).toISOString().slic
 /** Brain → 中文页（zh 通道 ≤50/轮）+ 英文页 Status。人工态行只更指纹不写页。 */
 export async function pushQiumiStatus(pool, token, {
   notionReq = defaultNotionReq, today = bizToday, now = () => new Date(),
+  actionSchema = process.env.COMMANDER_DATABASE_SCHEMA,
 } = {}) {
-  const { rows } = await pool.query(PUSH_QIUMI_QUERY);
+  const { rows } = await pool.query(actionSchema ? qiumiReceiptQuery(actionSchema) : PUSH_QIUMI_QUERY);
   let pushed = 0; let skippedHuman = 0; let skippedNoMap = 0; let skippedGone = 0;
   const failures = [];
   // 行与行互相隔离：单行抛错曾中止整步，同轮排在它后面的行全都推不上去（09-28/29 两次实测，十余行卡在「排队」）。
@@ -309,6 +339,9 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
     const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
     if (write && !alreadyDiscarded) {
+      if (t.source === NOTION_FOUNDATION_SOURCE && parseZhPage(zhPage).taskNo === `en:${id32(t.en_page_id)}`) {
+        write.properties['OpenClaw任务号'] = { rich_text: text(`brain:${t.id}`) };
+      }
       if (progress) {
         const prior = plain(write.properties['OpenClaw结果']?.rich_text);
         write.properties['OpenClaw结果'] = { rich_text: text([progress, prior].filter(Boolean).join('\n')) };
