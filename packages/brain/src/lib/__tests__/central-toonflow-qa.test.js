@@ -315,6 +315,21 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(f.dispatchQa).not.toHaveBeenCalled();
   });
 
+  it('明确交付策略阻塞时，独立签名通过仍不进入 GitHub 写入', async () => {
+    const f = setup();
+    sealTask(f.task);
+    const verifyShipping = vi.fn(async () => ({ mode: 'held', code: 'TOONFLOW_SHIPPING_REQUEST_UNCONFIRMED' }));
+    const run = createCentralToonflowQaJob({ ...f.options, verifyShipping });
+    expect(await run(f.pool)).toMatchObject({ merged: 0 });
+    expect(verifyShipping).toHaveBeenCalledWith(expect.objectContaining({
+      db: f.pool, task: f.task, expected: expect.objectContaining({ runId, branch,
+        candidate: { repo, pr, head, base, url } }),
+    }));
+    expect(f.readGitHub).not.toHaveBeenCalled();
+    verifyShipping.mockResolvedValue({ mode: 'explicit' });
+    expect(await run(f.pool)).toMatchObject({ merged: 1 });
+  });
+
   it('同一原单签名通过后 GitHub 状态可读回才提交精确合并', async () => {
     const f = setup();
     sealTask(f.task);

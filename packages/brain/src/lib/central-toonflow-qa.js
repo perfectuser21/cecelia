@@ -9,6 +9,7 @@ import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCand
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 import { TOONFLOW_QA_SEAL } from './coding-pathway-completion.js';
 import { mergeProtectedToonflowCandidate } from './central-toonflow-merge.js';
+import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
 
 const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
 const API = 'https://api.github.com';
@@ -192,7 +193,12 @@ async function advanceCandidate(pool, task, deps, readGitHub) {
   if (!expected || task.result.ship_terminal) return 'held';
   if (independentProof(task, expected, deps.publicKey)) {
     const approved = approvedMerge(task, expected, deps.publicKey);
-    return approved ? mergeCandidate(pool, task, expected, approved, deps, readGitHub) : 'held';
+    if (!approved) return 'held';
+    // Obtain the original worker's authorization before taking the task row lock.
+    // mergeCandidate then revalidates the same task, run, and candidate under that lock.
+    const shipping = await deps.verifyShipping({ db: pool, task, expected, env: deps.env });
+    if (!['legacy', 'explicit'].includes(shipping.mode)) return 'held';
+    return mergeCandidate(pool, task, expected, approved, deps, readGitHub);
   }
 
   const { candidate, branch } = expected;
@@ -223,6 +229,7 @@ async function advanceCandidate(pool, task, deps, readGitHub) {
 export function createCentralToonflowQaJob({
   verifyRoute = assertManagedToonflowRoute, verifyPull = verifyGitHubCandidate, dispatchQa = dispatchCodingQa,
   readGitHub, publicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY, env = process.env,
+  verifyShipping = evaluateToonflowShippingPolicy,
 } = {}) {
   let cursor = null;
   return async pool => {
@@ -238,7 +245,7 @@ export function createCentralToonflowQaJob({
     if (!rows.length) return { evaluated: 0, started: 0, observed: 0, merged: 0, unavailable: 0 };
     cursor = rows.at(-1).id;
     const reader = readGitHub ?? await createGitHubReader();
-    const deps = { verifyRoute, verifyPull, dispatchQa, publicKey };
+    const deps = { verifyRoute, verifyPull, dispatchQa, publicKey, verifyShipping, env };
     const results = await Promise.allSettled(rows.map(task => advanceCandidate(pool, task, deps, reader)));
     return { evaluated: rows.length,
       started: results.filter(item => item.value === 'started').length,
