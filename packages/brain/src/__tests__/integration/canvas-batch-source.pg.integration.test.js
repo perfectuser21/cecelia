@@ -152,6 +152,7 @@ beforeAll(async () => {
   const capacityRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const capacityV2Router = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const outputActionsRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const failedBackupRetentionRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   app.use('/api/brain/implementation-ci', (req, res, next) => {
     if (req.path.startsWith('/canvas-storage/')) return storageRouter(req, res, next);
@@ -166,6 +167,9 @@ beforeAll(async () => {
     }
     if (scope === 'toonflow-mashup-output-actions' || req.path.startsWith('/canvas-mashup-output-actions/')) {
       return outputActionsRouter(req, res, next);
+    }
+    if (scope === 'toonflow-failed-backup-retention' || req.path.startsWith('/canvas-failed-backup-retention/')) {
+      return failedBackupRetentionRouter(req, res, next);
     }
     return implementationRouter(req, res, next);
   });
