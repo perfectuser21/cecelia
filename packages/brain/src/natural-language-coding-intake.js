@@ -16,7 +16,9 @@ const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修
 const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:建议|意见)|(?:只|仅)在(?:这[条次]|本次)?(?:答复|回复|回答)|(?:建议|意见|回复|回答)(?:即可|就好)|\b(?:(?:only|just)\s+(?:(?:give|provide|offer|list|show|share)\s+)?(?:me\s+)?(?:some\s+)?suggestions?|(?:answer|reply|response)\s+only|only\s+in\s+(?:(?:this|the|your)\s+)?(?:answer|reply|response))\b/iu;
 const knownRepoName = /(?:^|[^-\w/])(?:toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
-const workspaceDisplayName = /(?:^|[^-\w/.])(?:zenithjoy(?:[ \t]+workspace)?|workspace)(?![-.\w/])/iu;
+const zenithJoyDisplayName = /(?<![-\w/.])zenithjoy(?:[ \t]{1,8}workspace)?(?![-.\w/])/iu;
+const bareWorkspaceName = /(?<![-\w/.])Workspace(?![-.\w/])/gu;
+const genericWorkspacePrefix = /(?:\b(?:my|our|your|their|the|this|that|a|an|local|current)|(?:我|你|您|他|她|咱)(?:们)?的?|当前|本地)\s*$/iu;
 const workspaceShortNames = new Set(['zenithjoy', 'workspace']);
 const repositoryContext = /代码|仓库|源码|\b(?:repo|repository|source code|codebase)\b/iu;
 const missingFieldsByRouteError = new Map([
@@ -28,7 +30,13 @@ const missingFieldsByRouteError = new Map([
 ]);
 
 function mentionsWorkspaceDisplayName(text) {
-  return workspaceDisplayName.test(text) && (codingDocumentation.test(text) || repositoryContext.test(text));
+  if (!codingDocumentation.test(text) && !repositoryContext.test(text)) return false;
+  if (zenithJoyDisplayName.test(text)) return true;
+
+  for (const { index } of text.matchAll(bareWorkspaceName)) {
+    if (!genericWorkspacePrefix.test(text.slice(Math.max(0, index - 24), index))) return true;
+  }
+  return false;
 }
 
 export function recognizeCodingRequest(input, classification, options = {}) {
@@ -71,7 +79,7 @@ function mentionedRepositories(input, facts) {
 
   const text = input.toLowerCase();
   const mentions = new Set();
-  if (mentionsWorkspaceDisplayName(text)) {
+  if (mentionsWorkspaceDisplayName(input)) {
     const canonical = aliases.has(workspaceRepo) ? workspaceRepo : 'perfectuser21/' + workspaceRepo;
     mentions.add(aliases.get(canonical) ?? null);
   }
