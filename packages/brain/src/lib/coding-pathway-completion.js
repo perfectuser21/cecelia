@@ -28,6 +28,21 @@ export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
 
+export const CODING_SHIPPING_REQUEST = 'coding_pathway_shipping_request';
+
+export function matchesToonflowShippingRequest(task, request) {
+  const { payload, result } = task;
+  const candidate = result?.ship_candidate;
+  return task.status === 'in_progress' && task.executor_kind === 'external-worker'
+    && hasText(task.claimed_by) && hasText(payload?.current_run_id)
+    && managedRepositories.matchesToonflowCodingPayload(payload) && candidate?.merge_owner === 'pstack'
+    && candidate.task_id === task.id && candidate.actor === task.claimed_by
+    && candidate.repo === payload.base_repo && revision.test(candidate.head_sha ?? '')
+    && isDeepStrictEqual(request, { task_id: task.id, run_id: payload.current_run_id, repo: candidate.repo,
+      pr_url: candidate.pr_url, head: candidate.head_sha, base: payload.base_sha, actor: task.claimed_by });
+}
+
+
 export function managedCiRecoveryMutationError(result) {
   if (result != null && Object.hasOwn(result, TOONFLOW_QA_SEAL)) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
@@ -256,6 +271,18 @@ export function codingPathwayMutationError(task, patch, status) {
   }
 
   const touchesCandidate = Object.hasOwn(patch, 'ship_candidate');
+  if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
+    if (touchesCandidate && old.ship_candidate?.merge_owner === 'pstack'
+      && patch.ship_candidate?.merge_owner !== 'pstack') {
+      return { code: 'TOONFLOW_CODING_SHIPPING_OWNER_IMMUTABLE', error: '原任务已选择由 P-Stack 请求合并' };
+    }
+    if (Object.hasOwn(patch, CODING_SHIPPING_REQUEST) && (
+      Object.keys(patch).length !== 1 || (status !== undefined && status !== 'in_progress')
+      || !matchesToonflowShippingRequest(task, patch[CODING_SHIPPING_REQUEST])
+    )) {
+      return { code: 'TOONFLOW_CODING_SHIPPING_REQUEST_MISMATCH', error: '合并请求须独立写入，并绑定原任务、原运行、当前候选与基线' };
+    }
+  }
   const touchesStage = Object.hasOwn(patch, stageKey);
   const touchesFull = Object.hasOwn(patch, verificationKey);
   if (!touchesStage && !touchesFull && !touchesCandidate) return null;

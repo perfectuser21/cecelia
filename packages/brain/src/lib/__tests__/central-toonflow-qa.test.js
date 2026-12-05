@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingPathwayMutationError } from '../coding-pathway-completion.js';
 import { createCentralToonflowQaJob, verifyToonflowNativeRegression } from '../central-toonflow-qa.js';
 
 const repo = 'perfectuser21/zenithjoy-toonflow';
@@ -325,6 +326,45 @@ describe('中央 Toonflow 候选 QA', () => {
     expect(requests.slice(publish + 1, merge).map(([path]) => path)).toContain(f.paths.statuses);
     expect(f.statuses).toEqual([expect.objectContaining({ context: f.context, state: 'success', target_url: runUrl,
       description: expect.stringMatching(/^P-Stack independent QA [a-f0-9]{64}$/), creator: f.actor })]);
+  });
+
+  function markShippingOwner(task) {
+    task.result.ship_candidate.merge_owner = 'pstack';
+    return { task_id: taskId, run_id: runId, repo, pr_url: url, head, base, actor: task.claimed_by };
+  }
+
+  it('原任务选择 P-Stack 交付时，独立验收通过后仍须取得当次合并请求', async () => {
+    const f = setup();
+    const request = markShippingOwner(f.task);
+    sealTask(f.task);
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0 });
+    expect(f.readGitHub).not.toHaveBeenCalled();
+    f.task.result.coding_pathway_shipping_request = request;
+    expect(await f.run(f.pool)).toMatchObject({ merged: 1 });
+  });
+
+  it.each(Object.entries({ head: '0'.repeat(40), base: '0'.repeat(40), run_id: otherId, actor: 'another-owner' }))(
+    '拒绝其他候选的合并请求 (%s)', async (field, value) => {
+      const f = setup();
+      f.task.result.coding_pathway_shipping_request = { ...markShippingOwner(f.task), [field]: value };
+      sealTask(f.task);
+      expect(await f.run(f.pool)).toMatchObject({ merged: 0 });
+      expect(f.readGitHub).not.toHaveBeenCalled();
+    },
+  );
+
+  it('写入合并请求必须绑定原任务，登记后不得移除 P-Stack 交付所有者', () => {
+    const { task } = setup();
+    const request = markShippingOwner(task);
+    expect(codingPathwayMutationError(task, { coding_pathway_shipping_request: request })).toBeNull();
+    expect(codingPathwayMutationError(task, {
+      coding_pathway_shipping_request: { ...request, run_id: otherId },
+    })).toMatchObject({ code: 'TOONFLOW_CODING_SHIPPING_REQUEST_MISMATCH' });
+    const candidate = { ...task.result.ship_candidate };
+    delete candidate.merge_owner;
+    expect(codingPathwayMutationError(task, {
+      ship_candidate: candidate,
+    })).toMatchObject({ code: 'TOONFLOW_CODING_SHIPPING_OWNER_IMMUTABLE' });
   });
 
   it('同一原单签名通过后精确 squash；再次扫描已合并 PR 不重复写入', async () => {

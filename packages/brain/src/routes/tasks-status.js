@@ -4,7 +4,7 @@ import { assertCanvasClaim, assertManagedToonflowRoute, readCanvasRoute } from '
 import { assertToonflowBootstrapCandidate, hasToonflowBootstrapScope } from '../lib/toonflow-coding-bootstrap.js';
 import { verifyGitHubCandidate, assertToonflowOrdinaryPaths } from '../lib/managed-github-candidate.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
+import {CODING_SHIPPING_REQUEST,managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -92,7 +92,8 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
-    if (proofMutationError && !isRelayTerminalStatus(status)) {
+    const writesShippingRequest = result && Object.hasOwn(result, CODING_SHIPPING_REQUEST);
+    if (proofMutationError && (writesShippingRequest || !isRelayTerminalStatus(status))) {
       return res.status(422).json({ success: false, ...proofMutationError });
     }
     const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
@@ -285,13 +286,22 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     params.push(task_id);
+    let condition = `id = $${paramIdx++}`;
+    // 拒绝用旧状态覆盖新候选、已变更运行或刚写入的独立验收。
+    if (result && managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)
+      && (writesCandidate || writesShippingRequest)) {
+      condition += ` AND status = 'in_progress' AND claimed_by IS NOT DISTINCT FROM $${paramIdx++}
+        AND payload IS NOT DISTINCT FROM $${paramIdx++}::jsonb AND result IS NOT DISTINCT FROM $${paramIdx}::jsonb`;
+      params.push(task.claimed_by, JSON.stringify(task.payload), JSON.stringify(task.result));
+    }
     const updateResult = await pool.query(
-      `UPDATE tasks SET ${setClauses.join(', ')} WHERE id = $${paramIdx}
+      `UPDATE tasks SET ${setClauses.join(', ')} WHERE ${condition}
        RETURNING status, updated_at, started_at, completed_at`,
       params
     );
 
     const updatedTask = updateResult.rows[0];
+    if (!updatedTask) return res.status(409).json({ success: false, code: 'TASK_CHANGED_DURING_UPDATE' });
 
     // relay handoff 登记缺口修复（08-04）：skill-relay 直接 PATCH result.handoff 不走
     // saveHandoff，导致零 handoff atom。此处 API 侧兜底：result.handoff 为有效对象时
