@@ -7,6 +7,16 @@ import { parseZhPage } from './notion-gtd-sync.js';
 const invalid = (code) => foundationError(code, 400);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+function permitsSourceTenant(binding, tenantId) {
+  if (typeof tenantId !== 'string' || !tenantId) return false;
+  if (!Object.hasOwn(binding, 'source_tenant_ids')) return binding.source_tenant_id === tenantId;
+  const allowed = binding.source_tenant_ids;
+  return !Object.hasOwn(binding, 'source_tenant_id')
+    && Array.isArray(allowed)
+    && allowed.every(id => typeof id === 'string' && id)
+    && allowed.includes(tenantId);
+}
+
 export function notionFoundationSelection(description) {
   const fragments = description.match(/\[workflow:/gi);
   if (!fragments) return null;
@@ -64,7 +74,7 @@ export async function dispatchNotionFoundation(pool, {
   try { bindings = JSON.parse(bindingJson ?? '{}'); }
   catch { throw invalid('notion_foundation_binding_unavailable'); }
   const binding = object(bindings) && Object.hasOwn(bindings, key) ? bindings[key] : null;
-  if (!object(binding) || binding.source_tenant_id !== sourceTenantId
+  if (!object(binding) || !permitsSourceTenant(binding, sourceTenantId)
     || !UUID.test(binding.workflow_id ?? '') || !UUID.test(binding.release_id ?? '')
     || typeof binding.tenant_id !== 'string' || !binding.tenant_id
     || (binding.fixed_input !== undefined && !object(binding.fixed_input))) {

@@ -583,13 +583,19 @@ describe('Notion 通用 Workflow 入账', () => {
 
   const page = (description) => ({ ...enPage(description), id: pageId, parent: { type: 'database_id', database_id: database } });
   const body = (text) => ({ results: [{ type: 'paragraph', paragraph: { rich_text: [{ plain_text: text }] } }], has_more: false });
-  it.each(['registered_alpha', 'registered_beta'])('按已绑定的 %s 调用同一通用入口', async key => {
+  it.each([
+    ['registered_alpha', { source_tenant_id: 'default' }],
+    ['registered_beta', { source_tenant_id: 'default' }],
+    ['registered_alpha', { source_tenant_ids: ['default', 'team-zh'] }],
+  ])('按已绑定的 %s 调用同一通用入口', async (key, source) => {
     const workflowId = '12345678-1234-4234-8234-123456781234';
     const createFoundationTask = vi.fn().mockResolvedValue({ task: { id: workflowId } });
     mockNotionReq.mockResolvedValueOnce(body('{"business":{"label":"只读验收"}}')).mockResolvedValue({});
     const { ingestDelegatedPage } = await import('../notion-push-sync.js');
     expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[workflow:${key}]`), {
-      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: { ...definition, workflow_id: workflowId } }) },
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: {
+        tenant_id: targetTenant, release_id: release, fixed_input: definition.fixed_input, workflow_id: workflowId, ...source,
+      } }) },
       createFoundationTask,
     })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
     expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
@@ -599,7 +605,10 @@ describe('Notion 通用 Workflow 入账', () => {
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
   });
 
-  it('中文镜像只从配对原页读取输入并登记同一个通用 Workflow', async () => {
+  it.each([
+    ['default', { source_tenant_id: 'default' }],
+    ['team-zh', { source_tenant_ids: ['default', 'team-zh'] }],
+  ])('中文来源 %s 只从配对原页读取输入并登记同一个通用 Workflow', async (tenant, source) => {
     const { ingestDelegatedPage } = await import('../notion-push-sync.js');
     const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
     const workflowId = '12345678-1234-4234-8234-123456781234';
@@ -623,7 +632,12 @@ describe('Notion 通用 Workflow 入账', () => {
     });
 
     expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[zh:${sourcePage.id.replaceAll('-', '')}] ${marker}`), {
-      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: { ...definition, workflow_id: workflowId } }) },
+      env: {
+        NOTION_TENANT_MAP: JSON.stringify({ [GTD_DB_ID]: tenant }),
+        NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: {
+          tenant_id: targetTenant, release_id: release, fixed_input: definition.fixed_input, workflow_id: workflowId, ...source,
+        } }),
+      },
       createFoundationTask,
     })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
     expect(createFoundationTask).toHaveBeenCalledTimes(1);
@@ -632,6 +646,22 @@ describe('Notion 通用 Workflow 入账', () => {
       input: { binding_key: 'team-route', business: { label: '中文原页' } },
     }), { notionFoundation: { pageId, zhPageId: sourcePage.id, tenantId: targetTenant, workflowKey: key } });
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { source_tenant_ids: ['other'] },
+    { source_tenant_id: 'default', source_tenant_ids: ['default', 'team-zh'] },
+    { source_tenant_ids: ['default', null] },
+  ])('来源未获明确授权或配置存在歧义时拒绝派单 %j', async source => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const createFoundationTask = vi.fn();
+    mockNotionReq.mockResolvedValueOnce(body('{}')).mockResolvedValueOnce({});
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page('[workflow:known]'), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ known: {
+        tenant_id: targetTenant, release_id: release, workflow_id: release, ...source,
+      } }) }, createFoundationTask,
+    })).toEqual({ kind: 'blocked', taskId: null });
+    expect(createFoundationTask).not.toHaveBeenCalled();
   });
 
   it('中文原页绑定了其他英文页时，不接受抄录的镜像标记', async () => {
