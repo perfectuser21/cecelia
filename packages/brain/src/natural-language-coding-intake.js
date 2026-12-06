@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import pool from './db.js';
 import { createTask } from './actions.js';
-import { CHANGE_KINDS, normalizeRepoHint } from './work-router.js';
+import { broadcastTaskState } from './task-updater.js';
+import { CHANGE_KINDS, normalizeRepoHint, ROUTER_VERSION } from './work-router.js';
 import { loadRepositoryFacts } from './work-routing-store.js';
+import { locateWorkspaceFileScope, previewWorkspaceFileScope } from './lib/workspace-exact-file-scope.js';
 
 const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
 const codingDocumentation = /开发文档|开发入口|贡献指南|本地测试入口|\b(?:readme|contributing)\b/iu;
@@ -58,6 +60,15 @@ function readRepositoryLead(text) {
   if (!repositorySlug.test(repoHint)) return null;
   const command = tail.slice(quoted ? 1 : 0).trimStart().replace(/^[，,]/u, '').trimStart();
   return { repoHint, command };
+}
+
+export function isWorkspaceRootAgentsIntent(input) {
+  const lead = readRepositoryLead(input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, ''));
+  if (lead?.repoHint !== 'perfectuser21/' + workspaceRepo
+    || !/根目录[ \t]*(?:`AGENTS\.md`|AGENTS\.md)(?![\w./\\-])/u.test(lead.command)) return false;
+  const references = (lead.command.match(/[\w./\\%+-]+/gu) ?? [])
+    .filter(token => /\.(?:mdx?|json|ya?ml|[cm]?[jt]sx?|py|sh|go|rs)\.?$/iu.test(token));
+  return references.length === 1 && references[0] === 'AGENTS.md';
 }
 
 function hasRepositoryCommandTarget(command) {
@@ -172,28 +183,45 @@ export async function intakeCodingRequest(parsed, options) {
   if (options.projectId && !explicitProject) missingContext.push('project');
   if (!codingRequest.write) missingContext.push('write_authorization');
   if (codingRequest.write && !codingRequest.clearTarget) missingContext.push('change_target');
-  if (repo && (!Array.isArray(mapScope) || !mapScope.length
+  const needsScope = repo && (!Array.isArray(mapScope) || !mapScope.length
     || mapScope.some(scope => typeof scope !== 'string' || !scope.trim())
-    || (managedToonflow && !hasToonflowCodingScope(mapScope)))) missingContext.push('map_scope');
+    || (managedToonflow && !hasToonflowCodingScope(mapScope)));
+  const inferRootScope = needsScope && repo === workspaceRepo && missingContext.length === 0
+    && CHANGE_KINDS.includes(changeKind) && options.mapScope === undefined
+    && options.repoHint === undefined && options.sourceIdPrefix === undefined
+    && isWorkspaceRootAgentsIntent(originalInput);
+  if (needsScope && !inferRootScope) missingContext.push('map_scope');
   if (!CHANGE_KINDS.includes(changeKind)) missingContext.push('change_kind');
   const context = { originalInput, repo, missingContext };
   const created = { project: project ? { id: project.id, name: project.name, created: false } : null, tasks: [] };
   const result = status => ({ parsed, created, codingIntake: { ...context, status } });
   if (missingContext.length) return result('read_only');
-  if (options.createTasks === false) return result('ready');
+  const missingScope = () => {
+    missingContext.push('map_scope');
+    return result('read_only');
+  };
+  if (options.createTasks === false) {
+    return inferRootScope && !await previewWorkspaceFileScope(pool, repo, 'AGENTS.md')
+      ? missingScope() : result('ready');
+  }
 
-  try {
-    const sourceId = createHash('sha256').update(JSON.stringify([
-      options.sourceIdPrefix ?? 'coding-intent', repo, [...new Set(mapScope.map(scope => scope.trim()))].sort(), changeKind, project?.id ?? null, options.goalId ?? null, originalInput,
-    ])).digest('hex');
+  const title = originalInput.trim().slice(0, 100);
+  const projectId = project?.id ?? null;
+  const goalId = options.goalId ?? null;
+  const sourceIdFor = scope => 'coding-intent:' + createHash('sha256').update(JSON.stringify([
+    options.sourceIdPrefix ?? 'coding-intent', repo, [...new Set(scope.map(key => key.trim()))].sort(),
+    changeKind, projectId, goalId, originalInput,
+  ])).digest('hex');
+
+  async function persist(scope, db = pool) {
     const { task } = await createTask({
       source: 'conversation',
-      source_id: `coding-intent:${sourceId}`,
-      title: originalInput.trim().slice(0, 100),
+      source_id: sourceIdFor(scope),
+      title,
       description: originalInput,
       priority: parsed.entities.priority || 'P1',
-      project_id: project?.id ?? null,
-      goal_id: options.goalId ?? null,
+      project_id: projectId,
+      goal_id: goalId,
       task_type: 'codex_dev',
       trigger_source: 'user_headed',
       allow_unscoped: true,
@@ -201,12 +229,64 @@ export async function intakeCodingRequest(parsed, options) {
       declared_domain: 'coding',
       declared_change_kind: changeKind,
       repo_hint: repo,
-      map_scope_hint: mapScope,
+      map_scope_hint: scope,
+      db,
     });
+    return task;
+  }
+
+  try {
+    if (!inferRootScope) {
+      created.tasks.push(await persist(mapScope));
+      return result('accepted');
+    }
+
+    const client = await pool.connect();
+    let task;
+    try {
+      await client.query('BEGIN');
+      // Serialize this original request independently of the current map owner.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`workspace-root-agents:${sourceIdFor([])}`]);
+      const owner = await locateWorkspaceFileScope(client, repo, 'AGENTS.md');
+      if (!owner) {
+        await client.query('COMMIT');
+        return missingScope();
+      }
+      const { rows } = await client.query(
+        `SELECT receipt.source_id, receipt.map_scope
+           FROM work_routing_receipts AS receipt
+           JOIN tasks AS task ON task.id = receipt.task_id
+          WHERE receipt.source = 'conversation' AND receipt.repo = $1
+            AND receipt.change_kind = $2 AND receipt.router_version = $3
+            AND receipt.canonical_task_type = 'codex_dev'
+            AND task.title = $4 AND task.description = $5
+            AND task.project_id IS NOT DISTINCT FROM $6::uuid AND task.goal_id IS NOT DISTINCT FROM $7::uuid
+          FOR SHARE OF receipt`,
+        [repo, changeKind, ROUTER_VERSION, title, originalInput, projectId, goalId],
+      );
+      const previous = rows.filter(row => Array.isArray(row.map_scope)
+        && row.map_scope.every(key => typeof key === 'string')
+        && row.source_id === sourceIdFor(row.map_scope));
+      if (previous.length > 1) {
+        await client.query('COMMIT');
+        return missingScope();
+      }
+      task = await persist(previous[0]?.map_scope ?? [owner.node_key], client);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    await broadcastTaskState(task.id);
     created.tasks.push(task);
     return result('accepted');
   } catch (error) {
-    const field = missingFieldsByRouteError.get(error.code ?? error.message);
+    const reason = error.code ?? error.message;
+    if (inferRootScope && reason === 'work_route_idempotency_conflict') return missingScope();
+    const field = missingFieldsByRouteError.get(reason);
     if (!field) throw error;
     missingContext.push(field);
     return result('read_only');
