@@ -1,0 +1,238 @@
+{
+  "key": "canvas_backup_volume_compare_maintenance",
+  "name": "Canvas 发布器备份卷完整比对专项维护",
+  "capability_id": "dfb33785-0560-4fbe-9363-5865e89f3fcd",
+  "channel": "internal",
+  "form": "commander_foundation",
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "volume_bytes": {
+        "type": "integer",
+        "const": 27648851968
+      },
+      "fixture_profile": {
+        "type": "string",
+        "const": "canvas-hk-expanded-backup-25_75gib"
+      },
+      "min_nonzero_mib_blocks": {
+        "type": "integer",
+        "const": 3878
+      },
+      "compare_timeout_seconds": {
+        "type": "integer",
+        "const": 60
+      },
+      "independent_thaw_seconds": {
+        "type": "integer",
+        "const": 300
+      }
+    },
+    "required": [
+      "volume_bytes",
+      "fixture_profile",
+      "min_nonzero_mib_blocks",
+      "compare_timeout_seconds",
+      "independent_thaw_seconds"
+    ],
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "receipt_sha256": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      },
+      "volume_bytes": {
+        "type": "integer",
+        "const": 27648851968
+      },
+      "nonzero_mib": {
+        "type": "integer",
+        "minimum": 3878
+      },
+      "compare_elapsed_ms": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 60000
+      }
+    },
+    "required": [
+      "receipt_sha256",
+      "volume_bytes",
+      "nonzero_mib",
+      "compare_elapsed_ms"
+    ],
+    "additionalProperties": false
+  },
+  "runtime": {
+    "kind": "commander-foundation-v1",
+    "profile_ref": {
+      "repo": "perfectuser21/cecelia",
+      "path": "packages/brain/scripts/commander-workflow/operations/hk-backup/profile.json",
+      "revision": "d7ea1c07d57899d4e248a736f13b9f7903c048d6",
+      "digest": "sha256:32bb8fd8dfcdfb02e8b8e24456f419eb8ef7a47661f7f3278bc44a2726e50289"
+    },
+    "timeout_ms": 120000,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "volume_bytes": {
+          "type": "integer",
+          "const": 27648851968
+        },
+        "fixture_profile": {
+          "type": "string",
+          "const": "canvas-hk-expanded-backup-25_75gib"
+        },
+        "min_nonzero_mib_blocks": {
+          "type": "integer",
+          "const": 3878
+        },
+        "compare_timeout_seconds": {
+          "type": "integer",
+          "const": 60
+        },
+        "independent_thaw_seconds": {
+          "type": "integer",
+          "const": 300
+        }
+      },
+      "required": [
+        "volume_bytes",
+        "fixture_profile",
+        "min_nonzero_mib_blocks",
+        "compare_timeout_seconds",
+        "independent_thaw_seconds"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "activities": [
+    {
+      "key": "verify_backup_volume_compare",
+      "name": "核验隔离卷的完整备份比对与恢复证据",
+      "order": 1,
+      "executor_kind": "code",
+      "mutation_intent": "read_only",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "volume_bytes": {
+            "type": "integer",
+            "const": 27648851968
+          },
+          "fixture_profile": {
+            "type": "string",
+            "const": "canvas-hk-expanded-backup-25_75gib"
+          },
+          "min_nonzero_mib_blocks": {
+            "type": "integer",
+            "const": 3878
+          },
+          "compare_timeout_seconds": {
+            "type": "integer",
+            "const": 60
+          },
+          "independent_thaw_seconds": {
+            "type": "integer",
+            "const": 300
+          }
+        },
+        "required": [
+          "volume_bytes",
+          "fixture_profile",
+          "min_nonzero_mib_blocks",
+          "compare_timeout_seconds",
+          "independent_thaw_seconds"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "receipt_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "volume_bytes": {
+            "type": "integer",
+            "const": 27648851968
+          },
+          "nonzero_mib": {
+            "type": "integer",
+            "minimum": 3878
+          },
+          "compare_elapsed_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60000
+          }
+        },
+        "required": [
+          "receipt_sha256",
+          "volume_bytes",
+          "nonzero_mib",
+          "compare_elapsed_ms"
+        ],
+        "additionalProperties": false
+      },
+      "acceptance": [
+        "固定产品源码及专用租约匹配同一个一次性只读隔离挂载。",
+        "同一 25.75 GiB 隔离 fixture 基线完整比对超时，候选在 60 秒内完整逐字节一致，至少 3878 个 MiB 分块非零。",
+        "恢复文件、SQLite、六项项目配额及继承一致，普通 UID 写入读回 EDQUOT。",
+        "保留独立 300 秒解冻保护，受控异常自动解冻且卷可写，冻结后源变更须拒绝。"
+      ],
+      "runtime": {
+        "kind": "code",
+        "repo": "perfectuser21/cecelia",
+        "path": "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs",
+        "ref": "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs",
+        "revision": "d7ea1c07d57899d4e248a736f13b9f7903c048d6",
+        "version": "1.0.0",
+        "digest": "sha256:04dbbbc2836dfd638b562a140460bddfd1b1d1a91bc26d764f6a542bd4c392c7",
+        "transport": "script"
+      },
+      "implementation": {
+        "kind": "code",
+        "repo": "perfectuser21/cecelia",
+        "path": "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs",
+        "ref": "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs",
+        "revision": "d7ea1c07d57899d4e248a736f13b9f7903c048d6",
+        "version": "1.0.0",
+        "digest": "sha256:04dbbbc2836dfd638b562a140460bddfd1b1d1a91bc26d764f6a542bd4c392c7"
+      },
+      "implementation_bindings": [
+        {
+          "kind": "code",
+          "repo": "perfectuser21/cecelia",
+          "path": "packages/brain/scripts/commander-workflow/operations/hk-backup/profile.json",
+          "ref": "packages/brain/scripts/commander-workflow/operations/hk-backup/profile.json",
+          "revision": "d7ea1c07d57899d4e248a736f13b9f7903c048d6",
+          "version": "1.0.0",
+          "digest": "sha256:32bb8fd8dfcdfb02e8b8e24456f419eb8ef7a47661f7f3278bc44a2726e50289"
+        },
+        {
+          "kind": "code",
+          "repo": "perfectuser21/cecelia",
+          "path": "packages/brain/scripts/commander-workflow/operations/hk-backup/spec.mjs",
+          "ref": "packages/brain/scripts/commander-workflow/operations/hk-backup/spec.mjs",
+          "revision": "d7ea1c07d57899d4e248a736f13b9f7903c048d6",
+          "version": "1.0.0",
+          "digest": "sha256:5a6e13b91449627e7907f83e176e3f594cc55f4262c66fbe97447ae8caa96ce1"
+        },
+        {
+          "kind": "code",
+          "repo": "perfectuser21/cecelia",
+          "path": "packages/brain/scripts/commander-workflow/operations/hk-backup/verify.mjs",
+          "ref": "packages/brain/scripts/commander-workflow/operations/hk-backup/verify.mjs",
+          "revision": "d7ea1c07d57899d4e248a736f13b9f7903c048d6",
+          "version": "1.0.0",
+          "digest": "sha256:8d7c0f27897880eee5b4992634bfe37fa6cc83e0914279685278201b31daa895"
+        }
+      ]
+    }
+  ]
+}
