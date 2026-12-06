@@ -17,6 +17,25 @@ test('真实 Pilot 同样验收只有通用来源的登记 Activity，并运行�
  assert.equal(result.receipt.snapshot_sha256,f.snapshot.snapshot_sha256);
  assert.equal(readFileSync(join(f.root,'output-regression'),'utf8'),'verified');
 });
+for(const [label,change] of [
+ ['来源缺失',p=>delete p.profile.skill_source],
+ ['外部仓',p=>p.profile.skill_source.repository='external/methods'],
+ ['错误中央提交',p=>p.profile.skill_source.revision='f'.repeat(40)],
+ ['登记范围漂移',p=>p.profile.registered_activity.resource_scope='other'],
+ ['缺登记范围',p=>delete p.profile.registered_activity],
+ ['入口目录错配',p=>p.contract.workflow='other'],
+ ['工具隔离缺失',p=>delete p.profile.skill_runtime.tool_isolation],
+ ['能力实现未冻结',p=>p.profile.registered_activity.capabilities.evidence='unfrozen.mjs'],
+ ['新旧来源混用',p=>p.profile.leadgen={method_repository:p.profile.skill_source.repository,method_revision:p.profile.skill_source.revision}],
+])test(`登记 Activity 的固定来源拒绝${label}`,async t=>{
+ const f=foundationFixture(t,{registered:true,profile:change});
+ await assert.rejects(run(f),{code:'PILOT_FOUNDATION_SKILL_ORIGIN'});
+});
+test('登记 Activity 的来源匹配也不能替代真实业务 Skill 摘要',async t=>{
+ const f=foundationFixture(t,{registered:true}),s=structuredClone(f.snapshot);
+ s.definitions.activities[0].payload.implementation_bindings.at(-1).digest='sha256:'+hash('different');
+ await assert.rejects(run(f,f.seal(s)),{code:'PILOT_FOUNDATION_EXECUTED_SKILL'});
+});
 for(const [label,mutate] of [
  ['非宿主跨版本',s=>{const b=s.definitions.activities[0].payload.implementation_bindings.at(-1);b.revision=s.definitions.activities[0].payload.implementation_bindings[0].revision;}],
  ['宿主缺项',s=>s.definitions.activities[0].payload.implementation_bindings.splice(1,1)],
