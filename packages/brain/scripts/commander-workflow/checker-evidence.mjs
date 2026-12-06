@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {digest} from '../../src/orchestrator/commander-decision.js';
 import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
+import {maxPngBytes,pngSignature} from './registered-image.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const fail=s=>{throw Error(s);};
 const relative=s=>typeof s==='string'&&s.length>0&&!path.isAbsolute(s)&&!s.split(/[\\/]/).some(p=>['..','.',''].includes(p))&&!s.includes('\0');
@@ -91,7 +92,11 @@ export function readCheckerEvidence(binding,request,{includeBytes=false}={}){
  try{
   if(fs.realpathSync(file)!==file)fail('checker_evidence_path_invalid');
   fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);stat=fs.fstatSync(fd);
-  if(!stat.isFile()||stat.size>2*1024*1024)fail('checker_evidence_file_invalid');
+  if(!stat.isFile()||stat.size>maxPngBytes)fail('checker_evidence_file_invalid');
+  if(stat.size>2*1024*1024){
+   const magic=Buffer.alloc(pngSignature.length);
+   if(fs.readSync(fd,magic,0,magic.length,0)!==magic.length||!magic.equals(pngSignature))fail('checker_evidence_file_invalid');
+  }
   bytes=fs.readFileSync(fd);const after=fs.fstatSync(fd);
   if(after.size!==stat.size||after.mtimeMs!==stat.mtimeMs)fail('checker_evidence_changed');
  }catch(e){if(e.message==='checker_evidence_path_invalid')throw e;status='unavailable';reason=e.code==='ENOENT'?'not_found':'read_unconfirmed';}
@@ -100,7 +105,7 @@ export function readCheckerEvidence(binding,request,{includeBytes=false}={}){
  const expected=binding.archive?.find(ref=>ref.path===request.path);
  if(status==='available'&&expected&&hash(bytes)!==expected.sha256)fail('checker_evidence_archive_drift');
  const evidence_ref=path.join(binding.directory,randomUUID()+'.json');
- const mime=bytes?.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png'
+ const mime=bytes?.subarray(0,8).equals(pngSignature)?'image/png'
   :bytes?.[0]===255&&bytes?.[1]===216?'image/jpeg':null;
  const receipt={nonce:binding.nonce,request_sha256:binding.request_sha256,evidence_ref,status,path:request.path,
   ...(status==='available'?{sha256:hash(bytes),bytes:bytes.length,...(mime?{mime_type:mime,...(!includeBytes?{image_returned:true}:{})}:{text:bytes.toString('utf8')})}:{reason})};

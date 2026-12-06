@@ -131,6 +131,8 @@ test.each(['source','finalize'])('registered_only 为无返工的 %s Activity �
  const [{args}]=f.calls();
  expect(args).toContain('shell_tool');
  expect(args).toContain('unified_exec');
+ expect(args).toContain('view_image');
+ expect(args).toContain('goals');
  expect(args).toContain('mcp_servers.commander_host_tools.enabled_tools=["invoke"]');
  expect(args.filter(v=>v.startsWith('permissions=')).at(-1)).toContain('"enabled"=false');
 });

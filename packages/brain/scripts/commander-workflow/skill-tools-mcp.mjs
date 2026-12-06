@@ -6,6 +6,7 @@ import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
+import {registeredImageContent} from './registered-image.mjs';
 import {isolatedCodexArgs} from './checker-evidence.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hash=p=>sha(fs.readFileSync(p));
@@ -18,7 +19,7 @@ function sourceFile(cwd,entry){
  if(typeof entry!=='string'||path.isAbsolute(entry)||entry.split(/[\\/]/).includes('..'))fail('host_tool_config_invalid');
  const file=fs.realpathSync(path.resolve(cwd,entry));if(!file.startsWith(cwd+path.sep)||!fs.statSync(file).isFile())fail('host_tool_config_invalid');return file;
 }
-export function prepareHostTools({config,cwd,files,identity,activityKey,inputFile,directory,deadlineMs}){
+export function prepareHostTools({config,cwd,files,identity,activityKey,inputFile,directory,deadlineMs,registeredOnly=false}){
  if(!config)return null;
  const keys=['command','command_sha256','entry','timeout_ms','response_paths','kinds'];
  if(Object.keys(config).some(k=>!keys.includes(k))||!path.isAbsolute(config.command??'')||hash(config.command)!==config.command_sha256
@@ -28,7 +29,7 @@ export function prepareHostTools({config,cwd,files,identity,activityKey,inputFil
   ||config.response_paths.some(p=>typeof p!=='string'||!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)*$/.test(p)||p.split('.').some(k=>['__proto__','constructor','prototype'].includes(k))))fail('host_tool_config_invalid');
  const root=fs.realpathSync(cwd);sourceFile(root,config.entry);if(!files?.[config.entry])fail('host_tool_source_unfrozen');
  if(!identity||!safeName(activityKey)||!path.isAbsolute(inputFile)||!path.isAbsolute(directory)||!Number.isFinite(deadlineMs))fail('host_tool_config_invalid');
- const binding={...config,cwd:root,files:{...files},identity:{...identity},activity_key:activityKey,input_file:inputFile,input_sha256:hash(inputFile),directory:path.join(fs.realpathSync(path.dirname(directory)),path.basename(directory)),deadline_ms:deadlineMs};
+ const binding={...config,...(registeredOnly?{registered_only:true}:{}),cwd:root,files:{...files},identity:{...identity},activity_key:activityKey,input_file:inputFile,input_sha256:hash(inputFile),directory:path.join(fs.realpathSync(path.dirname(directory)),path.basename(directory)),deadline_ms:deadlineMs};
  verify(binding);return binding;
 }
 function verify(b){
@@ -148,14 +149,14 @@ export function hostToolsAreQuiescent(workDir,identity,deadlineMs){
   return terminal&&json(names)===json(fs.readdirSync(directory).sort());
  }catch{return false;}
 }
-export function hostToolsArgs(bindingFile,bindingHash,directory,authHome,{mediated=false}={}){
+export function hostToolsArgs(bindingFile,bindingHash,directory,authHome,{mediated=false,registeredOnly=false}={}){
  if(!path.isAbsolute(authHome??''))fail('host_tool_auth_required');
  const toml=v=>v&&typeof v==='object'&&!Array.isArray(v)?`{${Object.entries(v).map(([k,x])=>`${json(k)}=${toml(x)}`).join(',')}}`:json(v);
  // 与prepareCodexAuth相同的权限基线，只额外deny宿主回执；完整对象避免CLI把路径中的点拆成键。
  const permissions={commander_activity:{extends:mediated?':read-only':':workspace',
   filesystem:{[authHome]:'deny',[path.join(process.env.HOME,'.credentials')]:'deny',[directory]:'deny'},network:{enabled:!mediated}}};
  const server=fileURLToPath(import.meta.url),prefix='mcp_servers.commander_host_tools';
- return [...(mediated?isolatedCodexArgs():[]),'-c',`${prefix}.command=${json(process.execPath)}`,'-c',`${prefix}.args=${json([server,bindingFile,bindingHash])}`,
+ return [...(mediated?isolatedCodexArgs():[]),...(registeredOnly?['--disable','view_image','--disable','multi_agent_v2','--disable','goals']:[]),'-c',`${prefix}.command=${json(process.execPath)}`,'-c',`${prefix}.args=${json([server,bindingFile,bindingHash])}`,
   '-c',`${prefix}.enabled_tools=["invoke"]`,'-c',`${prefix}.tool_timeout_sec=430`,'-c',`${prefix}.tools.invoke.approval_mode="approve"`,
   '-c',`permissions=${toml(permissions)}`];
 }
@@ -173,7 +174,11 @@ async function serve(file,expected){
    if(r.method==='initialize')result={protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'commander-host-tools',version:'1'}};
    else if(r.method==='ping')result={};
    else if(r.method==='tools/list')result={tools:[{name:'invoke',description:'调用本Activity冻结的宿主业务工具；原Task、范围和幂等约束仍生效，回执由独立Checker验收。',inputSchema:{type:'object',properties:{kind:{type:'string',enum:binding.kinds},action_name:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,100}$'},args:{type:'array',items:{type:'string'},maxItems:64}},required:['kind','action_name','args'],additionalProperties:false}}]};
-   else if(r.method==='tools/call'&&r.params?.name==='invoke'){if(hash(file)!==expected)fail('host_tool_binding_drift');result={content:[{type:'text',text:json(await caller.call(r.params.arguments))}]};}
+   else if(r.method==='tools/call'&&r.params?.name==='invoke'){
+    if(hash(file)!==expected)fail('host_tool_binding_drift');
+    const response=await caller.call(r.params.arguments);
+    result={content:[{type:'text',text:json(response)},...registeredImageContent(binding,response)]};
+   }
    else fail('host_tool_method_invalid');
    process.stdout.write(json({jsonrpc:'2.0',id:r.id,result})+'\n');
   }catch(e){const message=/^host_tool_[a-z_]+$/.test(e.message)?e.message:'host_tool_failed';process.stdout.write(json({jsonrpc:'2.0',id:r?.id??null,error:{code:-32602,message}})+'\n');}});

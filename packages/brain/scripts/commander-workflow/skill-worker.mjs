@@ -16,7 +16,8 @@ import {prepareCheckerEvidence,checkerEvidenceArgs} from './checker-evidence.mjs
 const chunks=[];for await(const c of process.stdin)chunks.push(c);
 const request=JSON.parse(Buffer.concat(chunks).toString()),{codex,identity,thread_file,work_dir,skill_text,tools_text,context}=request;
 const checking=request.role==='checker',effectScope=checking?undefined:request.activity_contract?.runtime?.checker_repair?.effect_scope;
-const readOnly=effectScope==='read_only',mediated=effectScope==='host_tools';
+const registeredOnly=request.tool_isolation==='registered_only';
+const readOnly=effectScope==='read_only',mediated=registeredOnly||effectScope==='host_tools';
 if(createHash('sha256').update(fs.readFileSync(codex.command)).digest('hex')!==codex.command_sha256)throw Error('skill_codex_source_drift');
 const auth=prepareCodexAuth(request.codex_auth,{codex});
 const group=sessionGroup(request.session_group);
@@ -67,11 +68,11 @@ if(readOnly){
 }
 if(request.host_tools){
  if(!auth)throw Error('host_tool_auth_required');
- const config=request.host_tools,binding=prepareHostTools({config:config.config,cwd:config.cwd,files:config.files,identity,activityKey:request.activity_key,inputFile:activityInput,directory:path.join(work_dir,'host-tools'),deadlineMs:config.deadline_ms});
+ const config=request.host_tools,binding=prepareHostTools({config:config.config,cwd:config.cwd,files:config.files,identity,activityKey:request.activity_key,inputFile:activityInput,directory:path.join(work_dir,'host-tools'),deadlineMs:config.deadline_ms,registeredOnly});
  fs.mkdirSync(binding.directory,{recursive:true,mode:0o700});
  if(fs.realpathSync(binding.directory)!==binding.directory)throw Error('host_tool_directory_invalid');
  const file=path.join(work_dir,'host-tools-binding.json');durableWrite(file,binding);
- argv.splice(mediated?argv.length-1:argv.indexOf('exec'),0,...hostToolsArgs(file,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binding.directory,auth.auth.home,{mediated}));
+ argv.splice(mediated?argv.length-1:argv.indexOf('exec'),0,...hostToolsArgs(file,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binding.directory,auth.auth.home,{mediated,registeredOnly}));
 }
 const childEnv=codexAuthEnvironment(env,auth?.auth);
 const ledger=request.ledger_directory?createRunLedger({directory:request.ledger_directory,identity:{task_id:identity.task_id,run_id:identity.run_id},policy:request.ledger_policy??{}}):null;
