@@ -18,6 +18,7 @@ const sha = 'd'.repeat(40);
 const workspaceRepo = 'zenithjoy-workspace';
 const workspaceMapNode = 'intake_developer_documentation';
 const workspaceRequest = name => `我想给 ${name} 的开发文档增加一个本地测试入口。`;
+const explicitWorkspaceRequest = '在 GitHub 仓库 perfectuser21/zenithjoy-workspace 补充 P-Stack 候选交付说明。在根目录 AGENTS.md 的「P-Stack 候选交付」一节添加子标题「查看独立验收结果」。在标题下写一句说明，提醒读者把 PR 当前完整提交 SHA 和 Brain 原任务中独立签名的候选 SHA 对照。使用原有验收流程。';
 const app = express();
 app.use(express.json());
 app.use('/api/brain', router);
@@ -114,6 +115,53 @@ describe('Workspace 自然语言编码入口', () => {
     },
   );
 
+  it('保留显式仓库开头的完整原话，停止无范围写入', async () => {
+    const before = await counts();
+    const input = explicitWorkspaceRequest;
+    const preview = await post('execute', { input, dry_run: true });
+    expect(preview.body).toMatchObject({
+      parsed: { originalInput: input, intentType: 'coding_change', prdDraft: null, codingRequest: { write: true } },
+      executed: null,
+    });
+    for (const endpoint of ['execute', 'create']) {
+      const response = await post(endpoint, { input });
+      expect(response.body.codingIntake).toEqual({
+        status: 'read_only', repo: workspaceRepo, originalInput: input, missingContext: ['map_scope'],
+      });
+    }
+    const toTasks = await request(app).post('/api/brain/intent-to-tasks').send({ input });
+    expect(toTasks.body).toMatchObject({
+      codingIntake: { status: 'read_only', repo: workspaceRepo, missingContext: ['map_scope'] },
+      tasksCreated: [],
+    });
+    expect(await counts()).toEqual(before);
+  });
+
+  it('文件名包含常用代码词仍是明确目标', async () => {
+    const input = '在 GitHub 仓库 perfectuser21/zenithjoy-workspace 修复 code.js。';
+    const preview = await post('execute', { input, dry_run: true });
+    expect(preview.body.parsed).toMatchObject({
+      originalInput: input, intentType: 'coding_change', codingRequest: { write: true, clearTarget: true },
+    });
+  });
+
+  it('显式仓库开头仍区分分析、引用和不明仓库', async () => {
+    const before = await counts();
+    for (const [input, expectedRepo, missing] of [
+      ['在 GitHub 仓库 perfectuser21/zenithjoy-workspace 先分析 AGENTS.md 的候选交付说明。', workspaceRepo, 'write_authorization'],
+      ['在 GitHub 仓库 `https://github.com/perfectuser21/zenithjoy-workspace` 如何补充交付说明？', workspaceRepo, 'write_authorization'],
+      ['在 GitHub 仓库 perfectuser21/zenithjoy-workspace 补充 AGENTS.md 说明的建议，只给建议。', workspaceRepo, 'write_authorization'],
+      ['在 GitHub 仓库 perfectuser21/zenithjoy-workspace 的 AGENTS.md 有一段候选交付说明。', workspaceRepo, 'write_authorization'],
+      ['在 GitHub 仓库 another-owner/unregistered-repo 补充开发文档，参考 Cecelia 的开发文档。', null, 'repo'],
+    ]) {
+      const response = await post('execute', { input });
+      expect(response.body.codingIntake, input).toMatchObject({
+        status: 'read_only', repo: expectedRepo, originalInput: input, missingContext: expect.arrayContaining([missing]),
+      });
+    }
+    expect(await counts()).toEqual(before);
+  });
+
   it('真实地图范围与 Git 基线齐备时进入现有 Workspace 开发路径', async () => {
     await seedWorkspaceScope();
     workspaceCheckout = await mkdtemp(join(tmpdir(), 'workspace-intake-git-'));
@@ -125,16 +173,19 @@ describe('Workspace 自然语言编码入口', () => {
     git('update-ref', 'refs/remotes/origin/main', workspaceHead);
     vi.stubEnv('REPO_ROOT_ZENITHJOY', workspaceCheckout);
 
-    const input = workspaceRequest('ZenithJoy Workspace');
+    const input = explicitWorkspaceRequest;
     const before = await counts();
     const body = { input, options: { mapScope: [workspaceMapNode] } };
+    let response;
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'workspace-intake-fixture');
-    expect((await post('execute', body)).status).toBe(401);
-    expect(await counts()).toEqual(before);
-
-    const response = await request(app).post('/api/brain/intent/execute')
-      .set('X-Internal-Token', 'workspace-intake-fixture').send(body);
-    vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+    try {
+      expect((await post('execute', body)).status).toBe(401);
+      expect(await counts()).toEqual(before);
+      response = await request(app).post('/api/brain/intent/execute')
+        .set('X-Internal-Token', 'workspace-intake-fixture').send(body);
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+    }
     expect(response.body.codingIntake).toMatchObject({ status: 'accepted', repo: workspaceRepo });
     const [task] = response.body.executed.result.tasks;
     expect(task).toMatchObject({ description: input, prd_content: null, task_type: 'codex_dev',
@@ -145,6 +196,26 @@ describe('Workspace 自然语言编码入口', () => {
       evidence: expect.objectContaining({ base_sha: workspaceHead }),
     })]);
     expect(await counts()).toEqual({ projects: before.projects, tasks: before.tasks + 1 });
+  });
+
+  it('只有仓库和模糊改动动词时，即使授权和地图齐备也保持只读', async () => {
+    const before = await counts();
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'workspace-intake-fixture');
+    try {
+      for (const command of ['补充一下', '更改一下', '补充仓库']) {
+        const input = '在 GitHub 仓库 perfectuser21/zenithjoy-workspace ' + command;
+        const response = await request(app).post('/api/brain/intent/execute')
+          .set('X-Internal-Token', 'workspace-intake-fixture').send({ input, options: { mapScope: [workspaceMapNode] } });
+        expect(response.body).toMatchObject({
+          parsed: { intentType: 'coding_change', codingRequest: { write: true, clearTarget: false } },
+          codingIntake: { status: 'read_only', repo: workspaceRepo, missingContext: ['change_target'] },
+          executed: null,
+        });
+      }
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+    }
+    expect(await counts()).toEqual(before);
   });
 
   it('建议、仓名冲突与普通工作区语境不会被当作 Workspace 开发授权', async () => {
