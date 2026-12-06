@@ -1,6 +1,7 @@
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkspaceProtectedDelivery } from '../workspace-protected-delivery.js';
+import { createWorkspaceProtectedDelivery, saveWorkspacePostMerge } from '../workspace-protected-delivery.js';
+import { managedCiRecoveryMutationError } from '../coding-pathway-completion.js';
 
 const repo = 'perfectuser21/zenithjoy-workspace';
 const id = '1aa600fd-5a29-4c98-9f25-96c24ca43811';
@@ -21,18 +22,19 @@ const key = 'workspace_protected_delivery';
 const gate = 'L3 Code Gate Passed';
 const sourceRevision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 
-function signedCandidate(task) {
+function signedCandidate(task, pending) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const playbook = 'bug-fix';
   const criterion = '同候选原生回归通过';
   const sha256 = 'a'.repeat(64);
   const ref = '/fixture/native-gate.log';
   const identity = { source_revision: sourceRevision, playbook, actor };
-  task.result.coding_pathway_selection = { ...identity, intent: '修复受管回归', acceptance: [criterion] };
+  task.result.coding_pathway_selection = { ...identity, intent: '修复受管回归', acceptance: [criterion, ...pending] };
   Object.assign(task.result.ship_candidate, { schema_version: 1, stage: 'candidate', pr_state: 'OPEN', merged: false,
     evidence: [{ path: ref, sha256 }] });
-  task.result.coding_pathway_verification = { ...identity, task_id: id, head_sha: head, pr_url: pullUrl,
-    evidence: [{ criterion, ref, sha256 }], verdict: 'pass' };
+  const recorded = { ...identity, task_id: id, head_sha: head, pr_url: pullUrl, evidence: [{ criterion, ref, sha256 }] };
+  if (pending.length) task.result.coding_pathway_stage_verification = { ...recorded, stage: 'candidate', verdict: 'recorded', pending_criteria: pending };
+  else task.result.coding_pathway_verification = { ...recorded, verdict: 'pass' };
   const proof = { schema_version: 'poteto-independent-e2e/v1', task_id: id, repo, pr: 41, base, head,
     development_run_id: run, development_actor: actor, qa_run_id: qa, qa_actor: 'independent-qa',
     source_revision: sourceRevision, playbook, verdict: 'PASS',
@@ -41,11 +43,11 @@ function signedCandidate(task) {
       head: { thread_id: '032ae474-fd86-43c9-98a4-40fd0f73903e', events_sha256: sha256, verdict: 'PASS' },
     },
     evidence: [{ criterion, input_sha256: sha256, base: { observation: 'base fails', sha256 },
-      head: { observation: 'head passes', sha256 } }],
+      head: { observation: 'head passes', sha256 } }, ...pending.map(criterion => ({ criterion, pending: 'after_merge' }))],
   };
   const body = Buffer.from(JSON.stringify(proof));
   task.result.independent_e2e = { body: body.toString('base64url'), signature: sign(null, body, privateKey).toString('base64url') };
-  return publicKey;
+  return { privateKey, publicKey };
 }
 
 function fixture({ pending = [], ready = true, overrideTask = {}, moved = false, badTree = false,
@@ -89,7 +91,7 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   });
   const client = { query: vi.fn(async (sql, args) => {
     if (sql.startsWith('BEGIN') || sql === 'COMMIT' || sql === 'ROLLBACK') return {};
-    if (sql.includes('FOR UPDATE OF t NOWAIT')) return { rows: [task] };
+    if (sql.includes('FOR UPDATE OF t NOWAIT') || sql.includes('LIMIT 2 FOR UPDATE NOWAIT')) return { rows: [task] };
     if (sql.includes('UPDATE task_runs')) {
       task.shipping_authority = args[2];
       return { rows: [{ authorization: args[2] }] };
@@ -97,6 +99,14 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
     if (sql.includes('INSERT INTO task_events')) return { rowCount: 1 };
     if (sql.includes("'workspace_protected_delivery_failure'")) {
       task.result.workspace_protected_delivery_failure = args[1];
+      return { rows: [{ result: task.result }] };
+    }
+    if (sql.includes("RETURNING result->'workspace_post_merge_verification' AS envelope")) {
+      task.result.workspace_post_merge_verification = args[1];
+      return { rows: [{ envelope: args[1] }] };
+    }
+    if (sql.includes('UPDATE tasks SET result = result || $2::jsonb')) {
+      task.result = { ...task.result, ...args[1] };
       return { rows: [{ result: task.result }] };
     }
     if (sql.includes('UPDATE tasks SET result')) {
@@ -114,7 +124,7 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   const terminalHook = vi.fn(() => beforeHook?.(client, task));
   const verifyIndependent = vi.fn(() => ({ verdict: 'PASS', qa_run_id: qa, pending_criteria: pending }));
   const getCandidate = vi.fn(async () => [task]);
-  const qaPublicKey = realProof ? signedCandidate(task) : generateKeyPairSync('ed25519').publicKey;
+  const qaKeys = realProof ? signedCandidate(task, pending) : generateKeyPairSync('ed25519');
   // Untrusted task JSON cannot grant a merge request. Only the trusted live Fleet channel can.
   task.result.workspace_protected_shipping_request = { task_id: id, head, action: 'request_merge' };
   const inspectShipping = vi.fn(async () => request === false ? null : ({
@@ -123,11 +133,11 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   }));
   const job = createWorkspaceProtectedDelivery({
     env: enabled ? { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head } : {},
-    publicKey: qaPublicKey, inspectShipping,
+    publicKey: qaKeys.publicKey, inspectShipping,
     readGitHub, getCandidate, finalize, terminalHook,
     ...(!realProof && { verifyCandidate: () => stageProof, verifyIndependent, fullEvidence: () => !pending.length }),
   });
-  return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping };
+  return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping, qaKeys };
 }
 
 describe('Workspace 受管同候选交付', () => {
@@ -162,6 +172,61 @@ describe('Workspace 受管同候选交付', () => {
     expect(f.task.result.ship_terminal).toMatchObject({ merge_sha: merge, pending_criteria: ['生产活动实际结果'] });
     expect(f.finalize).not.toHaveBeenCalled();
     expect(f.terminalHook).not.toHaveBeenCalled();
+  });
+
+  it('后置独立证据只结一次案，并且保留原授权和合并前签名', async () => {
+    const pending = ['生产活动实际结果'];
+    const f = fixture({ pending, realProof: true });
+    expect(await f.job(f.pool)).toBe('merged_pending');
+    const { shipping_authority: authority } = f.task;
+    const pre = structuredClone(f.task.result.independent_e2e);
+    const hex = 'e'.repeat(64);
+    const proof = {
+      schema_version: 'poteto-workspace-post-merge/v1', phase: 'post-merge', task_id: id, repo, pr: 41, base, head,
+      development_run_id: run, development_actor: actor, playbook: 'bug-fix', source_revision: sourceRevision,
+      pre_merge_signature_sha256: createHash('sha256').update(pre.signature).digest('hex'),
+      owner_request_nonce: authority.request_nonce, claim_epoch: authority.claim_epoch, route_id: route,
+      merge_sha: merge, merge_tree: tree, qa_run_id: '842c8948-1a3b-4458-8be3-e9d16ddc6a79',
+      qa_actor: 'post-merge-reviewer', input_sha256: hex,
+      codex: { verdict: 'PASS', thread_id: '75002d3c-a6d2-436a-a069-ff58b26f4460', events_sha256: hex },
+      evidence: [{ criterion: pending[0], observation: '实际运行只读凭证', sha256: hex,
+        case_id: 'workspace-production-result', case_pin: { kind: 'sha256', value: hex } }],
+    };
+    const envelope = (override = {}, key = f.qaKeys.privateKey) => {
+      const bytes = Buffer.from(JSON.stringify({ ...proof, ...override }));
+      return { body: bytes.toString('base64url'), signature: sign(null, bytes, key).toString('base64url') };
+    };
+    for (const wrong of [undefined, envelope({}, generateKeyPairSync('ed25519').privateKey),
+      ...['phase', 'task_id', 'repo', 'pr', 'base', 'head', 'development_run_id', 'development_actor', 'merge_sha', 'merge_tree',
+        'owner_request_nonce', 'pre_merge_signature_sha256', 'claim_epoch', 'route_id'].map(key => envelope({ [key]: 'wrong' })),
+      envelope({ qa_run_id: qa }), envelope({ qa_actor: actor }), envelope({ evidence: [] })]) {
+      expect(await saveWorkspacePostMerge({ pool: f.pool, taskId: id, envelope: wrong, publicKey: f.qaKeys.publicKey,
+        env: { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head }, readGitHub: f.readGitHub })).toBeNull();
+      expect(await f.job(f.pool)).toBe('merged_pending');
+      expect(f.task.result.ship_terminal.pending_criteria).toEqual(pending);
+      expect(f.finalize).not.toHaveBeenCalled();
+    }
+
+    const good = envelope();
+    const accept = () => saveWorkspacePostMerge({ pool: f.pool, taskId: id, envelope: good, publicKey: f.qaKeys.publicKey,
+      env: { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head }, readGitHub: f.readGitHub });
+    expect(managedCiRecoveryMutationError({ workspace_post_merge_verification: good })?.code)
+      .toBe('WORKSPACE_PROTECTED_DELIVERY_RESULT_RESERVED');
+    expect(await accept()).toMatchObject({ merge_sha: merge, merge_tree: tree });
+    expect(await accept()).toMatchObject({ merge_sha: merge, merge_tree: tree });
+    expect(f.client.query.mock.calls.filter(([sql]) => sql.includes(" AS envelope"))).toHaveLength(1);
+    expect(await f.job(f.pool)).toBe('completed');
+    expect(await f.job(f.pool)).toBe('held');
+    expect(f.task.result.ship_terminal.pending_criteria).toEqual([]);
+    expect(f.task.result.workspace_post_merge_verification).toEqual(good);
+    expect(f.task.result.independent_e2e).toEqual(pre);
+    expect(f.task.shipping_authority).toEqual(authority);
+    expect(f.task.result.coding_pathway_stage_verification.pending_criteria).toEqual(pending);
+    expect(f.task.result.coding_pathway_verification.evidence.map(item => item.criterion))
+      .toEqual(f.task.result.coding_pathway_selection.acceptance);
+    expect(f.finalize).toHaveBeenCalledOnce();
+    expect(f.terminalHook).toHaveBeenCalledOnce();
+    expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(1);
   });
 
   it('回执丢失后读回已合并 PR，从结案续接且不再次请求合并', async () => {

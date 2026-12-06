@@ -6,9 +6,11 @@ import { isIsolatedRuntime } from '../runtime-safety.js';
 import { inspectManagedWorkspaceShipping } from '../execution-directory/coding-worker.js';
 import { transaction } from '../execution-directory/store.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
-import { hasCompleteCodingPathwayEvidence } from './coding-pathway-completion.js';
+import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, WORKSPACE_DELIVERY_FAILURE as FAILURE,
+  WORKSPACE_DELIVERY_RECEIPT as RECEIPT, WORKSPACE_POST_MERGE_RECEIPT } from './coding-pathway-completion.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
+import { buildPostMergeEvidence, readSignedPostMergeProof } from './poteto-post-merge-proof.js';
 import { recordWorkspaceShippingAuthority } from './task-run.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
 
@@ -20,8 +22,7 @@ const L3 = 'L3 Code Gate Passed';
 const WORKFLOW = '.github/workflows/ci-l3-code.yml';
 const QA_CONTEXT = 'poteto/independent-e2e-v1';
 const ACTOR = 'brain-workspace-protected-delivery';
-const RECEIPT = 'workspace_protected_delivery';
-const FAILURE = 'workspace_protected_delivery_failure';
+const postMergeFormat = { schema: 'poteto-workspace-post-merge/v1', receiptKey: WORKSPACE_POST_MERGE_RECEIPT };
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{40}$/;
 
@@ -172,22 +173,45 @@ async function recordUnconfirmedMerge(db, task, target, observed, authorization)
   return 'merge_unconfirmed';
 }
 
-async function settle(db, task, target, observed, authorization, pending, complete, finalize) {
-  const terminal = terminalResult(task, target, observed, pending);
-  const receipt = { task_id: task.id, actor: ACTOR, repo: REPO, pr: target.pr, branch: target.branch,
+function workspacePostMergeEvidence(task, target, observed, authorization, pending, envelope, publicKey) {
+  const proof = readSignedPostMergeProof(envelope, publicKey);
+  if (!proof) return null;
+  const frozen = { ...task, result: { ...task.result, coding_pathway_verification: undefined } };
+  const stage = codingPathwayCandidateVerification(frozen);
+  if (!stage || !isDeepStrictEqual(stage.pending_criteria, pending)) return null;
+  const { coding_pathway_selection: selection, ship_candidate: candidate } = task.result;
+  const binding = { phase: 'post-merge', task_id: task.id, repo: target.repo, pr: target.pr, base: target.base, head: target.head,
+    development_run_id: target.run, development_actor: target.actor,
+    playbook: selection.playbook, source_revision: selection.source_revision,
+    pre_merge_signature_sha256: authorization.qa_signature_digest, owner_request_nonce: authorization.request_nonce,
+    claim_epoch: target.claim_epoch, route_id: target.route_id };
+  return buildPostMergeEvidence(task, { binding, pending, preRun: authorization.qa_run_id, stage, selection, candidate },
+    observed, envelope, proof, postMergeFormat);
+}
+
+function mergeReceipt(task, target, observed, authorization) {
+  return { task_id: task.id, actor: ACTOR, repo: REPO, pr: target.pr, branch: target.branch,
     run_id: target.run, head: target.head, base: target.base, qa_run_id: authorization.qa_run_id, owner_request_nonce: authorization.request_nonce,
     qa_signature_digest: authorization.qa_signature_digest, ...observed };
-  if ((task.result.ship_terminal && !isDeepStrictEqual(task.result.ship_terminal, terminal))
+}
+
+async function settle(db, task, target, observed, authorization, { pending, complete }, { publicKey, finalize }) {
+  const previousTerminal = terminalResult(task, target, observed, pending);
+  const receipt = mergeReceipt(task, target, observed, authorization);
+  if ((task.result.ship_terminal && !isDeepStrictEqual(task.result.ship_terminal, previousTerminal))
     || (task.result[RECEIPT] && !isDeepStrictEqual(task.result[RECEIPT], receipt))) return 'held';
 
-  if (!complete) {
-    if (task.result.ship_terminal && task.result[RECEIPT]) return 'merged_pending';
+  const mergedPending = !complete && task.result.ship_terminal && task.result[RECEIPT];
+  const postMerge = mergedPending && workspacePostMergeEvidence(task, target, observed, authorization, pending,
+    task.result[WORKSPACE_POST_MERGE_RECEIPT], publicKey);
+  if (mergedPending && !postMerge) return 'merged_pending';
+  if (!complete && !postMerge) {
     const { rows: [after] } = await db.query(`
       UPDATE tasks SET result = result || jsonb_build_object('ship_terminal', $2::jsonb, 'workspace_protected_delivery', $3::jsonb),
              updated_at = NOW()
        WHERE id = $1 AND status = 'in_progress' AND claimed_by = $4
-       RETURNING result`, [task.id, terminal, receipt, task.claimed_by]);
-    if (!isDeepStrictEqual(after?.result?.ship_terminal, terminal)
+       RETURNING result`, [task.id, previousTerminal, receipt, task.claimed_by]);
+    if (!isDeepStrictEqual(after?.result?.ship_terminal, previousTerminal)
       || !isDeepStrictEqual(after?.result?.[RECEIPT], receipt)) throw Error('Workspace 合并回执回读不符');
     return 'merged_pending';
   }
@@ -195,6 +219,16 @@ async function settle(db, task, target, observed, authorization, pending, comple
   const previous = task.result.handoff;
   if (previous && (previous.verdict !== 'PASS' || !Array.isArray(previous.next_steps)
     || (previous.task_id != null && previous.task_id !== task.id))) return 'held';
+  if (postMerge) {
+    const { rows: [after] } = await db.query(`
+      UPDATE tasks SET result = result || $2::jsonb, updated_at = NOW()
+       WHERE id = $1 AND status = 'in_progress' AND claimed_by = $3
+       RETURNING result`, [task.id, postMerge, task.claimed_by]);
+    if (!Object.entries(postMerge).every(([key, value]) => isDeepStrictEqual(after?.result?.[key], value))) {
+      throw Error('Workspace 后置验收凭证回读不符');
+    }
+  }
+  const terminal = terminalResult(task, target, observed, []);
   const handoff = previous ?? buildHandoff({ verdict: 'PASS', task_id: task.id,
     title: 'Workspace 受管候选已交付', done: ['同一候选的原生检查、独立签名和合并读回已确认'],
     next_steps: [{ kind: 'note', title: '完成，无下一步' }],
@@ -245,6 +279,41 @@ function matchesOwnerRequest(request, taskId, target) {
     && UUID.test(request.request_nonce ?? '');
 }
 
+function pilotEnabled(env, taskId, publicKey) {
+  return !isIsolatedRuntime(env) && publicKey && UUID.test(taskId ?? '')
+    && env.POTETO_WORKSPACE_DELIVERY_TASK_ID === taskId && SHA.test(env.POTETO_WORKSPACE_DELIVERY_HEAD ?? '');
+}
+
+export async function saveWorkspacePostMerge({ pool, taskId, envelope, publicKey, env = process.env, readGitHub }) {
+  if (typeof taskId !== 'string' || !UUID.test(taskId)) throw new TypeError('invalid task');
+  if (!pilotEnabled(env, taskId, publicKey) || !readSignedPostMergeProof(envelope, publicKey)) return null;
+  return transaction(pool, async db => {
+    const task = await readAuthorizedTask(db, taskId, true);
+    const target = candidateIdentity(task, env.POTETO_WORKSPACE_DELIVERY_HEAD);
+    if (!target || task.result[FAILURE] || !task.result[RECEIPT] || !task.result.ship_terminal) return null;
+    const assessment = signedAssessment(task, target, { verifyCandidate: verifyCodingMergeCandidate,
+      verifyIndependent: readIndependentE2E, fullEvidence: hasCompleteCodingPathwayEvidence, publicKey });
+    const authorization = task.shipping_authority;
+    if (!assessment?.pending.length || !authorization
+      || !isDeepStrictEqual(authorization, authorizationReceipt(task, target, assessment, authorization.request_nonce))) return null;
+    const candidates = await findCodingMergeCandidates(db, target, true, { lock: true });
+    if (candidates.length !== 1 || candidates[0].id !== taskId) return null;
+    const observed = await observeMerge(target, readGitHub ?? await createGitHubReader(), { existingOnly: true });
+    if (!observed || observed.code || !isDeepStrictEqual(task.result[RECEIPT], mergeReceipt(task, target, observed, authorization))
+      || !isDeepStrictEqual(task.result.ship_terminal, terminalResult(task, target, observed, assessment.pending))
+      || !workspacePostMergeEvidence(task, target, observed, authorization, assessment.pending, envelope, publicKey)) return null;
+
+    const stored = task.result[WORKSPACE_POST_MERGE_RECEIPT];
+    if (stored !== undefined) return isDeepStrictEqual(stored, envelope) ? observed : null;
+    const { rows: [saved] } = await db.query(`
+      UPDATE tasks SET result = jsonb_set(result, '{workspace_post_merge_verification}', $2::jsonb), updated_at = NOW()
+       WHERE id = $1 AND status = 'in_progress' AND claimed_by = $3
+       RETURNING result->'workspace_post_merge_verification' AS envelope`, [taskId, envelope, task.claimed_by]);
+    if (!isDeepStrictEqual(saved?.envelope, envelope)) throw Error('Workspace 后置验收接收回读不符');
+    return observed;
+  });
+}
+
 export function createWorkspaceProtectedDelivery({
   env = process.env, publicKey = env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY, readGitHub,
   getCandidate = findCodingMergeCandidates, verifyCandidate = verifyCodingMergeCandidate,
@@ -254,7 +323,7 @@ export function createWorkspaceProtectedDelivery({
   const dependencies = { verifyCandidate, verifyIndependent, fullEvidence, publicKey };
   return async pool => {
     const { POTETO_WORKSPACE_DELIVERY_TASK_ID: taskId, POTETO_WORKSPACE_DELIVERY_HEAD: head } = env;
-    if (isIsolatedRuntime(env) || !publicKey || !UUID.test(taskId ?? '') || !SHA.test(head ?? '')) return 'disabled';
+    if (!pilotEnabled(env, taskId, publicKey)) return 'disabled';
 
     const initial = await readAuthorizedTask(pool, taskId);
     if (initial?.id !== taskId) return 'held';
@@ -304,7 +373,7 @@ export function createWorkspaceProtectedDelivery({
       const observed = await observeMerge(expected, read, { existingOnly: Boolean(task.result.ship_terminal) });
       if (!observed) return 'held';
       if (observed.code) return recordUnconfirmedMerge(db, task, expected, observed, authority);
-      return settle(db, task, expected, observed, authority, assessment.pending, assessment.complete, finalize);
+      return settle(db, task, expected, observed, authority, assessment, { publicKey, finalize });
     });
     if (outcome === 'completed') await terminalHook(pool, taskId, 'completed', { sessionId: ACTOR });
     return outcome;
