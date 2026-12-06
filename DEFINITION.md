@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.428
+**Brain 版本**: 1.445.429
 
 本机操作员可以凭内部令牌，通过 `POST /api/brain/workflow-foundation/operator/tasks` 提交工作流名、输入和幂等键。Brain 用独立的服务端映射 `FOUNDATION_OPERATOR_BINDINGS` 与 `FOUNDATION_OPERATOR_SOURCE_TENANT_ID` 核实租户、固定输入及生产发布。可选的 `expected_release_id` 要求登记版本与调用方预期相符。
 

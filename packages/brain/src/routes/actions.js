@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import pool from '../db.js';
 import { createTask, updateTask, createGoal, updateGoal, setMemory, batchUpdateTasks } from '../actions.js';
 import { parseIntent, parseAndCreate, INTENT_TYPES, INTENT_ACTION_MAP, extractEntities as _extractEntities, classifyIntent as _classifyIntent, getSuggestedAction as _getSuggestedAction } from '../intent.js';
+import { isWorkspaceRootAgentsIntent } from '../natural-language-coding-intake.js';
 import { getPendingActions, approvePendingAction, rejectPendingAction, addProposalComment, selectProposalOption, expireStaleProposals as _expireStaleProposals } from '../decision-executor.js';
 import { createProposal as _createProposal, approveProposal as _approveProposal, rollbackProposal as _rollbackProposal, rejectProposal as _rejectProposal, getProposal as _getProposal, listProposals as _listProposals } from '../proposal.js';
 import { handleChat as _handleChat, handleChatStream as _handleChatStream } from '../orchestrator-chat.js';
@@ -821,12 +822,16 @@ router.post('/intent/execute', intentMutationRateLimit, async (req, res) => {
     const parsed = await parseIntent(input, options);
     const actionMapping = INTENT_ACTION_MAP[parsed.intentType] || { action: null, handler: null };
 
-    // Dry run: return parsed intent without executing
+    // Dry run may resolve routing, but never enters the mutation path.
     if (dry_run) {
+      const preview = parsed.codingRequest && isWorkspaceRootAgentsIntent(input)
+        ? await parseAndCreate(input, { ...options, createTasks: false }, parsed)
+        : null;
       return res.json({
         success: true,
         parsed,
         actionMapping,
+        ...(preview && { codingIntake: preview.codingIntake }),
         executed: null,
         message: 'Dry run - no action executed'
       });
