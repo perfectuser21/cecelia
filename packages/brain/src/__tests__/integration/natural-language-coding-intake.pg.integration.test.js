@@ -25,7 +25,7 @@ app.use('/api/brain', router);
 const post = (route, body) => request(app).post('/api/brain/intent/' + route).send(body);
 const originalQuery = pool.query;
 const originalConnect = pool.connect;
-let client, projectId, workspaceCheckout;
+let client, projectId, workspaceCheckout, workspaceRun;
 
 beforeAll(async () => {
   await verifyDebt02Scratch(pool);
@@ -80,6 +80,7 @@ async function seedWorkspaceScope() {
   const decisionId = randomUUID();
   const manifestId = randomUUID();
   const runId = randomUUID();
+  workspaceRun = runId;
   const digest = randomUUID().replaceAll('-', '').repeat(2);
   await client.query(`INSERT INTO decisions(id,category,topic,decision)
     VALUES($1,'testing','Workspace intake fixture','开发文档范围')`, [decisionId]);
@@ -196,6 +197,91 @@ describe('Workspace 自然语言编码入口', () => {
       evidence: expect.objectContaining({ base_sha: workspaceHead }),
     })]);
     expect(await counts()).toEqual({ projects: before.projects, tasks: before.tasks + 1 });
+  });
+
+  it('已发布的根 AGENTS.md 精确归属支持只读预览、授权建单和跨入口重放', async () => {
+    const input = explicitWorkspaceRequest.replace('补充 P-Stack', '更新 P-Stack').replace('查看独立验收结果', '查看独立验收回执');
+    const exactNode = 'workspace_root_doc_owner';
+    await client.query(`INSERT INTO map_projection_nodes(run_id,node_id,node_type,node_key,name,attributes)
+      VALUES($1,$2,'capability',$3,'开发入口',$4)`,
+    [workspaceRun, randomUUID().replaceAll('-', '').repeat(2), exactNode, { exact_paths: ['AGENTS.md'] }]);
+    const before = await counts();
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'workspace-intake-fixture');
+    try {
+      const preview = await post('execute', { input, dry_run: true });
+      expect(preview.body).toMatchObject({ codingIntake: { status: 'ready', repo: workspaceRepo }, executed: null });
+      expect(await counts()).toEqual(before);
+      expect((await post('execute', { input })).status).toBe(401);
+      expect(await counts()).toEqual(before);
+      const signed = (route, body) => request(app).post('/api/brain/' + route)
+        .set('X-Internal-Token', 'workspace-intake-fixture').send(body);
+      for (const [badInput, options] of [
+        [input.replace('根目录 AGENTS.md', '根目录 docs/AGENTS.md'), {}],
+        [input.replace('根目录 AGENTS.md', '根目录 ./AGENTS.md'), {}],
+        [input.replace('根目录 AGENTS.md', '根目录 README.md'), { targetFile: 'AGENTS.md' }],
+        [input.replace('在 GitHub 仓库 perfectuser21/zenithjoy-workspace ', ''), { repoHint: workspaceRepo }],
+        [input.replace('根目录 AGENTS.md', '根目录 AGENTS.md 和 README.md'), {}],
+      ]) {
+        const response = await signed('intent/execute', { input: badInput, options });
+        expect(response.body.codingIntake?.status, badInput).toBe('read_only');
+      }
+      expect(await counts()).toEqual(before);
+
+      const existing = await signed('intent/execute', { input: explicitWorkspaceRequest });
+      expect(existing.body.executed?.result.tasks[0].payload.map_scope).toEqual([workspaceMapNode]);
+      expect(await counts()).toEqual(before);
+
+      const accepted = await signed('intent/execute', { input });
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+      expect(accepted.body.codingIntake?.status).toBe('accepted');
+      const [task] = accepted.body.executed.result.tasks;
+      expect(task.payload.map_scope).toEqual([exactNode]);
+      const replay = await signed('intent-to-tasks', { input });
+      expect(replay.body.tasksCreated.map(({ id }) => id)).toEqual([task.id]);
+
+      await client.query(`INSERT INTO map_projection_nodes(run_id,node_id,node_type,node_key,name,attributes)
+        VALUES($1,$2,'capability','ambiguous_owner','另一个负责人',$3)`,
+      [workspaceRun, randomUUID().replaceAll('-', '').repeat(2), { exact_paths: ['AGENTS.md'] }]);
+      const ambiguous = await signed('intent/execute', { input: input.replace('验收回执', '验收来源') });
+      expect(ambiguous.body.codingIntake?.status).toBe('read_only');
+      await client.query('DELETE FROM map_projection_nodes WHERE node_key=$1', [exactNode]);
+      const replacedOwnerReplay = await signed('intent/create', { input });
+      expect(replacedOwnerReplay.body.created?.tasks.map(({ id }) => id)).toEqual([task.id]);
+      await client.query("DELETE FROM map_projection_nodes WHERE node_key='ambiguous_owner'");
+      expect(await counts()).toEqual({ projects: before.projects, tasks: before.tasks + 1 });
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+      await client.query('DELETE FROM map_projection_nodes WHERE node_key=$1', [exactNode]);
+    }
+  });
+
+  it.each([
+    '根目录 AGENTS.md 和 Dockerfile',
+    'Dockerfile 和根目录 AGENTS.md',
+    '根目录 AGENTS.md 和 site.css',
+    '根目录 AGENTS.md 和 schema.sql',
+    '根目录 AGENTS.md 和 .env',
+    '根目录 AGENTS.md 和 `OtherTarget`',
+    '根目录 AGENTS.md。另修改任意文件 BuildConfig',
+    '根目录 AGENTS.md，另外修改 BuildConfig',
+  ])('明确要求额外文件 %s 时需要显式地图范围', async (target) => {
+    const nodeId = randomUUID().replaceAll('-', '').repeat(2);
+    await client.query(`INSERT INTO map_projection_nodes(run_id,node_id,node_type,node_key,name,attributes)
+      VALUES($1,$2,'capability','workspace_root_doc_owner','开发入口',$3)`,
+    [workspaceRun, nodeId, { exact_paths: ['AGENTS.md'] }]);
+    const before = await counts();
+    const input = explicitWorkspaceRequest.replace('根目录 AGENTS.md', target);
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'workspace-intake-fixture');
+    try {
+      const response = await request(app).post('/api/brain/intent/execute')
+        .set('X-Internal-Token', 'workspace-intake-fixture').send({ input });
+      expect(response.status).toBe(200);
+      expect(response.body.codingIntake).toMatchObject({ status: 'read_only', missingContext: ['map_scope'] });
+      expect(await counts()).toEqual(before);
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+      await client.query('DELETE FROM map_projection_nodes WHERE node_id=$1', [nodeId]);
+    }
   });
 
   it('只有仓库和模糊改动动词时，即使授权和地图齐备也保持只读', async () => {
