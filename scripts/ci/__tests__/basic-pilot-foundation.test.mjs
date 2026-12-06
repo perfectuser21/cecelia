@@ -10,6 +10,13 @@ test('真实Pilot CLI接受完整固定A宿主，B不同字节不代替A，回�
  try{const result=await run(f);assert.equal(result.receipt.verdict,'PASS');assert.equal(readFileSync(join(f.root,'output-regression'),'utf8'),'verified');assert.equal(result.report.implementation_source_set,undefined);assert.equal(result.receipt.snapshot_sha256,f.snapshot.snapshot_sha256);}
  finally{globalThis.fetch=prior;}
 });
+test('真实 Pilot 同样验收只有通用来源的登记 Activity，并运行固定归档的业务回归',async t=>{
+ const f=foundationFixture(t,{registered:true});
+ const result=await run(f);
+ assert.equal(result.receipt.verdict,'PASS');
+ assert.equal(result.receipt.snapshot_sha256,f.snapshot.snapshot_sha256);
+ assert.equal(readFileSync(join(f.root,'output-regression'),'utf8'),'verified');
+});
 for(const [label,mutate] of [
  ['非宿主跨版本',s=>{const b=s.definitions.activities[0].payload.implementation_bindings.at(-1);b.revision=s.definitions.activities[0].payload.implementation_bindings[0].revision;}],
  ['宿主缺项',s=>s.definitions.activities[0].payload.implementation_bindings.splice(1,1)],
