@@ -82,4 +82,11 @@ it('本机入口以已配置的租户及发布绑定创建同一任务，经原 
  const row=(await fixture.pool.query('SELECT status,tenant_id,result FROM tasks WHERE id=$1',[task.id])).rows[0];
  expect(row).toMatchObject({status:'completed',tenant_id:tenant,result:{foundation_runner:{task_id:task.id,machine_id:'fixture-host',definition:{release_id:release.id}}}});
  expect(row.result.foundation_runner.run.run_id).toBe(row.result.foundation_runner.run_id);
+ const newer=(await fixture.publish({environment:'production'})).release;
+ expect(newer.id).not.toBe(release.id);
+ const count=async()=>(await fixture.pool.query('SELECT count(*) FROM tasks')).rows[0].count;
+ const before=await count();
+ const stale=await fixture.request(route,{...input,idempotency_key:'stale-observation'});
+ expect(stale).toMatchObject({status:409,body:{error:'foundation_release_not_ready'}});
+ expect(await count()).toBe(before);
 },90000);
