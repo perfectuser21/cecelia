@@ -153,9 +153,6 @@ describe('开发账本现役入口',()=>{
   it('Toonflow 受保护交付 profile 由中央校验并固化到不可变路由回执', async () => {
     const baseSha = 'a'.repeat(40);
     const predecessor = 'f8200cb1-4337-4c5f-b195-84318f51aced';
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
-      ref: 'refs/heads/master', object: { type: 'commit', sha: baseSha },
-    }));
     const pool = makePool(), native = pool.query;
     pool.query = vi.fn(async (sql, ...args) => {
       if (/WITH authoritative_scope AS/.test(sql)) return { rows: [{ node_key: 'toonflow_managed_coding' }] };
@@ -169,8 +166,10 @@ describe('开发账本现役入口',()=>{
       map_scope_hint: ['toonflow_managed_coding'], branch: 'cp-toonflow-protected-successor',
       metadata: { toonflow_protected_delivery_profile: TOONFLOW_PROTECTED_DELIVERY_POLICY.id },
       task: { status: 'queued', parent_task_id: predecessor } };
-    await createRoutedTask(pool, request, [{ repo: 'zenithjoy-toonflow', scope_key: 'zenithjoy-toonflow',
-      aliases: ['perfectuser21/zenithjoy-toonflow'] }]);
+    const facts = [{ repo: 'zenithjoy-toonflow', scope_key: 'zenithjoy-toonflow',
+      aliases: ['perfectuser21/zenithjoy-toonflow'] }];
+    const options = { readToonflowMaster: async () => baseSha };
+    await createRoutedTask(pool, request, facts, options);
     expect(JSON.parse(insertedReceiptValue(pool, 'evidence'))).toMatchObject({
       protected_delivery_profile: {
         id: TOONFLOW_PROTECTED_DELIVERY_POLICY.id,
@@ -179,9 +178,8 @@ describe('开发账本现役入口',()=>{
     });
     expect(insertedValue(pool, 'parent_task_id')).toBe(predecessor);
     await expect(createRoutedTask(makePool(), { ...request, source_id: 'bad-profile',
-      metadata: { toonflow_protected_delivery_profile: 'caller-defined' } }, [{
-      repo: 'zenithjoy-toonflow', scope_key: 'zenithjoy-toonflow', aliases: ['perfectuser21/zenithjoy-toonflow'],
-    }])).rejects.toMatchObject({ code: 'toonflow_protected_delivery_profile_invalid' });
+      metadata: { toonflow_protected_delivery_profile: 'caller-defined' } }, facts, options))
+      .rejects.toMatchObject({ code: 'toonflow_protected_delivery_profile_invalid' });
   });
   it('有头开发落dev和headed标记，不产生旧Kernel字段，也不成为Runner候选',async()=>{
     const base=makePool(), native=base.query;

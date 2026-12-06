@@ -262,7 +262,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       let baseSha = persisted?.base_sha;
       if (!persisted) {
         try {
-          baseSha = await readToonflowMaster();
+          baseSha = await (options.readToonflowMaster ?? readToonflowMaster)();
         } catch (error) {
           if (!(error instanceof ToonflowBootstrapMasterError)) throw error;
           throw new ToonflowBootstrapMasterError('toonflow_coding_master_unavailable', 503);
