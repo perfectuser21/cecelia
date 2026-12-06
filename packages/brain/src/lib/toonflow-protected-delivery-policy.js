@@ -1,14 +1,9 @@
-const policy = Object.freeze({
-  taskId: 'f8200cb1-4337-4c5f-b195-84318f51aced',
-  runId: 'd40ebc0f-e2d5-4e7c-baf3-5042e9886c74',
-  receiptId: '1f8f15ca-c96c-4d77-a73e-8cb37a3764a3',
-  owner: 'brain-tick-8',
+import { createHash } from 'node:crypto';
+
+const policyBody = {
+  id: 'toonflow-text-mashup-v1',
   registry: 'zenithjoy-toonflow',
   repo: 'perfectuser21/zenithjoy-toonflow',
-  branch: 'cp-12060725-toonflow-mashup-integration',
-  base: '30afc6023ed9e06ee9b7041ab5167398e429bb7b',
-  head: 'de6bf26991226ca244e1c8259c6da5dff6538773',
-  tree: '6de3eee98c30d4213bd38a582e374bc025c1d3c4',
   scope: 'toonflow_managed_coding',
   protectedPaths: Object.freeze([
     'apps/server/src/router.ts',
@@ -41,25 +36,42 @@ const policy = Object.freeze({
     'packages/providers/src/media/volcengine.ts', 'packages/providers/src/media/volcengineTts.ts',
     'packages/providers/types.d.ts', 'packages/toolScaffold/src/runtime.ts',
   ].sort()),
+};
+
+const policy = Object.freeze({
+  ...policyBody,
+  digest: createHash('sha256').update(JSON.stringify(policyBody)).digest('hex'),
 });
 
 export const TOONFLOW_PROTECTED_DELIVERY_POLICY = policy;
 
+export function toonflowProtectedDeliveryRoutingEvidence(profileId) {
+  if (profileId == null) return null;
+  if (profileId !== policy.id) {
+    throw Object.assign(new Error('toonflow_protected_delivery_profile_invalid'), {
+      code: 'toonflow_protected_delivery_profile_invalid',
+    });
+  }
+  return Object.freeze({ id: policy.id, policy_digest: policy.digest });
+}
+
 export function matchesToonflowProtectedDelivery(context, paths, tree, protectedPaths) {
   const { task, route, candidate } = context ?? {};
-  if (task?.id !== policy.taskId || task?.claimed_by !== policy.owner
-    || task?.payload?.current_run_id !== policy.runId || task?.payload?.routing_receipt_id !== policy.receiptId
-    || task?.payload?.repo !== policy.registry || task?.payload?.base_repo !== policy.repo
-    || task?.payload?.base_ref !== 'refs/heads/master' || task?.payload?.branch !== policy.branch
-    || task?.payload?.base_sha !== policy.base || candidate?.head_sha !== policy.head
-    || candidate?.task_id !== policy.taskId || candidate?.actor !== policy.owner || candidate?.repo !== policy.repo
-    || route?.receipt_id !== policy.receiptId || route?.payload_receipt_id !== policy.receiptId
+  const receipt = task?.payload?.routing_receipt_id;
+  if (!/^[0-9a-f-]{36}$/.test(receipt ?? '') || !/^[a-f0-9]{40}$/.test(tree ?? '')
+    || task?.status !== 'in_progress' || task?.executor_kind !== 'external-worker' || !task?.claimed_by
+    || candidate?.task_id !== task?.id || candidate?.actor !== task?.claimed_by || candidate?.repo !== policy.repo
+    || candidate?.head_sha === task?.payload?.base_sha
+    || route?.receipt_id !== receipt || route?.payload_receipt_id !== receipt
     || route?.repo !== policy.registry || route?.payload_repo !== policy.registry
     || route?.payload_base_repo !== policy.repo || route?.payload_base_ref !== 'refs/heads/master'
-    || route?.payload_base_sha !== policy.base || route?.payload_branch !== policy.branch
+    || route?.payload_base_sha !== task?.payload?.base_sha || route?.payload_branch !== task?.payload?.branch
     || route?.pipeline !== 'agent_development'
     || JSON.stringify(route?.map_scope) !== JSON.stringify([policy.scope])
-    || JSON.stringify(task.payload.map_scope) !== JSON.stringify([policy.scope]) || tree !== policy.tree) return false;
-  return JSON.stringify(paths) === JSON.stringify(policy.paths)
-    && JSON.stringify(protectedPaths) === JSON.stringify(policy.protectedPaths);
+    || JSON.stringify(task?.payload?.map_scope) !== JSON.stringify([policy.scope])
+    || route?.evidence?.protected_delivery_profile?.id !== policy.id
+    || route?.evidence?.protected_delivery_profile?.policy_digest !== policy.digest) return false;
+  return paths.length > 0 && protectedPaths.length > 0
+    && paths.every(path => policy.paths.includes(path))
+    && protectedPaths.every(path => policy.protectedPaths.includes(path));
 }

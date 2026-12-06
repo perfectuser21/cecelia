@@ -12,6 +12,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createRoutedTask, loadRepositoryFacts } from '../work-routing-store.js';
 import { resolveRepo, routeWork } from '../work-router.js';
+import { TOONFLOW_PROTECTED_DELIVERY_POLICY } from '../lib/toonflow-protected-delivery-policy.js';
 
 it('真实仓库路由回归登记为生产store的精确辅助验证来源', () => {
   const manifest = JSON.parse(readFileSync(new URL('../../../../.implementation-source-relations.json', import.meta.url), 'utf8'));
@@ -43,6 +44,13 @@ function insertedValue(pool, column) {
   const idx = cols.indexOf(column);
   expect(idx, `INSERT 列清单里没有 ${column}：${cols.join(',')}`).toBeGreaterThanOrEqual(0);
   return params[idx];
+}
+
+function insertedReceiptValue(pool, column) {
+  const [sql, params] = pool.query.mock.calls.find(([text]) => /INSERT INTO work_routing_receipts/.test(text));
+  const cols = sql.match(/INSERT INTO work_routing_receipts \(([^)]+)\)/)[1]
+    .split(',').map(value => value.trim());
+  return params[cols.indexOf(column)];
 }
 
 const nonCoding = (over = {}) => ({
@@ -142,6 +150,39 @@ describe('createRoutedTask 写 tasks.kind', () => {
 });
 
 describe('开发账本现役入口',()=>{
+  it('Toonflow 受保护交付 profile 由中央校验并固化到不可变路由回执', async () => {
+    const baseSha = 'a'.repeat(40);
+    const predecessor = 'f8200cb1-4337-4c5f-b195-84318f51aced';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      ref: 'refs/heads/master', object: { type: 'commit', sha: baseSha },
+    }));
+    const pool = makePool(), native = pool.query;
+    pool.query = vi.fn(async (sql, ...args) => {
+      if (/WITH authoritative_scope AS/.test(sql)) return { rows: [{ node_key: 'toonflow_managed_coding' }] };
+      if (/SELECT id FROM tasks WHERE id/.test(sql)) return { rows: [{ id: predecessor }] };
+      if (/SELECT COALESCE\(MAX\(sequence_no\)/.test(sql)) return { rows: [{ n: 1 }] };
+      return native(sql, ...args);
+    });
+    const request = { source: 'api', source_id: 'toonflow-protected-successor', title: '文案混剪续接',
+      description: '受保护交付', requested_task_type: 'codex_dev', mutation_intent: 'write',
+      declared_change_kind: 'bugfix', repo_hint: 'perfectuser21/zenithjoy-toonflow',
+      map_scope_hint: ['toonflow_managed_coding'], branch: 'cp-toonflow-protected-successor',
+      metadata: { toonflow_protected_delivery_profile: TOONFLOW_PROTECTED_DELIVERY_POLICY.id },
+      task: { status: 'queued', parent_task_id: predecessor } };
+    await createRoutedTask(pool, request, [{ repo: 'zenithjoy-toonflow', scope_key: 'zenithjoy-toonflow',
+      aliases: ['perfectuser21/zenithjoy-toonflow'] }]);
+    expect(JSON.parse(insertedReceiptValue(pool, 'evidence'))).toMatchObject({
+      protected_delivery_profile: {
+        id: TOONFLOW_PROTECTED_DELIVERY_POLICY.id,
+        policy_digest: TOONFLOW_PROTECTED_DELIVERY_POLICY.digest,
+      },
+    });
+    expect(insertedValue(pool, 'parent_task_id')).toBe(predecessor);
+    await expect(createRoutedTask(makePool(), { ...request, source_id: 'bad-profile',
+      metadata: { toonflow_protected_delivery_profile: 'caller-defined' } }, [{
+      repo: 'zenithjoy-toonflow', scope_key: 'zenithjoy-toonflow', aliases: ['perfectuser21/zenithjoy-toonflow'],
+    }])).rejects.toMatchObject({ code: 'toonflow_protected_delivery_profile_invalid' });
+  });
   it('有头开发落dev和headed标记，不产生旧Kernel字段，也不成为Runner候选',async()=>{
     const base=makePool(), native=base.query;
     base.query=vi.fn(async(sql,...args)=>/WITH authoritative_scope AS/.test(sql)?{rows:[{node_key:'F1'}]}:native(sql,...args));

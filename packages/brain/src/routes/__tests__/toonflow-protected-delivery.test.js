@@ -22,6 +22,7 @@ const repo = 'perfectuser21/zenithjoy-toonflow';
 const branch = 'cp-12060725-toonflow-mashup-integration';
 const base = '30afc6023ed9e06ee9b7041ab5167398e429bb7b';
 const head = 'de6bf26991226ca244e1c8259c6da5dff6538773';
+const tree = '6de3eee98c30d4213bd38a582e374bc025c1d3c4';
 const actor = 'brain-tick-8';
 const pr = 131;
 const prUrl = `https://github.com/${repo}/pull/${pr}`;
@@ -80,7 +81,11 @@ const route = {
   payload_base_sha: base, payload_branch: branch, payload_receipt_id: receiptId,
   claimed_by: actor, executor_kind: task.executor_kind, status: task.status,
   receipt_id: receiptId, repo: payload.repo, pipeline: 'agent_development', map_scope: payload.map_scope,
-  impact_contract_required: false, evidence: { base_ref: payload.base_ref, base_sha: base, branch },
+  impact_contract_required: false, evidence: { base_ref: payload.base_ref, base_sha: base, branch,
+    protected_delivery_profile: {
+      id: TOONFLOW_PROTECTED_DELIVERY_POLICY.id,
+      policy_digest: TOONFLOW_PROTECTED_DELIVERY_POLICY.digest,
+    } },
 };
 
 let server;
@@ -110,7 +115,7 @@ it('正式候选登记入口接受中央策略固定的文案混剪受保护候�
     }
     if (target === `https://api.github.com/repos/${repo}/compare/${base}...${head}?per_page=100`) {
       return Response.json({ status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
-        commits: [{ sha: 'c'.repeat(40) }, { sha: head, commit: { tree: { sha: TOONFLOW_PROTECTED_DELIVERY_POLICY.tree } } }],
+        commits: [{ sha: 'c'.repeat(40) }, { sha: head, commit: { tree: { sha: tree } } }],
         total_commits: 2, ahead_by: 2, behind_by: 0,
         files: changedPaths.map(filename => ({ filename, status: filename.includes('/voiceClone/')
           || filename.includes('/mashup/') || filename.includes('scriptMashup')
@@ -136,10 +141,9 @@ it('正式候选登记入口接受中央策略固定的文案混剪受保护候�
 
 it.each([
   ['owner 漂移', context => { context.task.claimed_by = 'other-owner'; }],
-  ['HEAD 漂移', context => { context.candidate.head_sha = 'a'.repeat(40); }],
+  ['HEAD 与 base 相同', context => { context.candidate.head_sha = base; }],
   ['base 漂移', context => { context.task.payload.base_sha = 'a'.repeat(40); }],
   ['task 漂移', context => { context.task.id = 'other-task'; }],
-  ['run 漂移', context => { context.task.payload.current_run_id = 'other-run'; }],
   ['route 漂移', context => { context.route.receipt_id = 'other-receipt'; }],
   ['branch 漂移', context => { context.task.payload.branch = 'other-branch'; }],
   ['result 自报路径不能授权 owner 漂移', context => {
@@ -149,16 +153,31 @@ it.each([
   const context = structuredClone({ task, route, candidate });
   mutate(context);
   expect(matchesToonflowProtectedDelivery(
-    context, [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], TOONFLOW_PROTECTED_DELIVERY_POLICY.tree,
+    context, [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], tree,
     [...TOONFLOW_PROTECTED_DELIVERY_POLICY.protectedPaths],
   )).toBe(false);
 });
 
-it('中央策略拒绝 tree 漂移', () => {
+it('中央策略拒绝无效 tree 和未登记回执策略', () => {
   expect(matchesToonflowProtectedDelivery(
-    structuredClone({ task, route, candidate }), [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], 'a'.repeat(40),
+    structuredClone({ task, route, candidate }), [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], 'invalid-tree',
     [...TOONFLOW_PROTECTED_DELIVERY_POLICY.protectedPaths],
   )).toBe(false);
+  const context = structuredClone({ task, route, candidate });
+  delete context.route.evidence.protected_delivery_profile;
+  expect(matchesToonflowProtectedDelivery(context, [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], tree,
+    [...TOONFLOW_PROTECTED_DELIVERY_POLICY.protectedPaths])).toBe(false);
+});
+
+it('同一中央策略可绑定第二个独立 task/run/owner/HEAD，无需修改策略数据', () => {
+  const context = structuredClone({ task, route, candidate });
+  context.task.id = context.candidate.task_id = '75d6b532-0b25-4d39-81a1-24159aa8985b';
+  context.task.claimed_by = context.candidate.actor = 'successor-worker';
+  context.task.payload.current_run_id = 'new-run';
+  context.candidate.head_sha = 'a'.repeat(40);
+  expect(matchesToonflowProtectedDelivery(context,
+    ['apps/server/src/router.ts', 'packages/nodes/scriptEditorNode/src/scriptVoicePanel.vue'],
+    'b'.repeat(40), ['apps/server/src/router.ts'])).toBe(true);
 });
 
 it('未登记范围、额外保护文件及 rename/copy 两端仍被真实 compare 拒绝，普通路径不回归', async () => {
@@ -167,7 +186,7 @@ it('未登记范围、额外保护文件及 rename/copy 两端仍被真实 compa
     const target = String(url);
     if (target.includes('/compare/')) return Response.json({
       status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
-      commits: [{ sha: head, commit: { tree: { sha: TOONFLOW_PROTECTED_DELIVERY_POLICY.tree } } }],
+      commits: [{ sha: head, commit: { tree: { sha: tree } } }],
       total_commits: 1, ahead_by: 1, behind_by: 0, files,
     });
     return new Response(null, { status: 404 });
