@@ -112,3 +112,43 @@ test('stdio完整请求后立即EOF也不能在关闭后启动首个动作',asyn
  server.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'invoke',arguments:{kind:'phone',action_name:'one',args:[]}}})+'\n');
  await once(server,'close');assert(!fs.existsSync(path.join(cwd,'unexpected-start')));
 });
+
+test('原始 MCP 响应仅传回本轮被授权的原图，缓存重验摘要且不重复操作',async t=>{
+ const {spawn}=await import('node:child_process');
+ const {createInterface}=await import('node:readline');
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBIcAAAAASUVORK5CYII=','base64');
+ const {cwd,options}=fixture(t,`import fs from 'node:fs';
+ const [action,...args]=process.argv.slice(3);fs.appendFileSync('starts',action+'\\n');
+ console.log(JSON.stringify({state:'terminal',result:{image_ref:JSON.parse(args[0])}}));`);
+ const evidence=path.join('registered-evidence','run','collect'),rel=path.join(evidence,'screen.png');
+ fs.mkdirSync(path.join(cwd,evidence),{recursive:true,mode:0o700});
+ fs.writeFileSync(path.join(cwd,rel),png,{mode:0o600});
+ const ref={path:rel,sha256:hash(path.join(cwd,rel)),mime_type:'image/png'};
+ async function client(paths,registered){
+  const b=prepareHostTools({...options,config:{...options.config,response_paths:paths},registeredOnly:registered});
+  const file=path.join(cwd,'binding-'+Math.random()+'.json');fs.writeFileSync(file,JSON.stringify(b));
+  const server=spawn(process.execPath,[new URL('../skill-tools-mcp.mjs',import.meta.url).pathname,file,hash(file)]);
+  t.after(()=>server.kill());let id=0;const pending=new Map();
+  createInterface({input:server.stdout}).on('line',raw=>{const r=JSON.parse(raw);pending.get(r.id)(r);pending.delete(r.id);});
+  return (action,image)=>new Promise(resolve=>{pending.set(++id,resolve);
+   server.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method:'tools/call',params:{name:'invoke',arguments:{kind:'phone',action_name:action,args:[JSON.stringify(image)]}}})+'\n');});
+ }
+ const call=await client(['result.image_ref'],true);
+ const first=await call('screen',ref);
+ assert.deepEqual(first.result?.content[1],{type:'image',mimeType:'image/png',data:png.toString('base64')});
+ assert.deepEqual((await call('screen',ref)).result.content,first.result.content);
+ for(const [action,bad] of Object.entries({otherRun:'registered-evidence/else/collect/x.png',otherActivity:'registered-evidence/run/else/x.png',escape:evidence+'/../collect/screen.png'})){
+  assert.equal((await call(action,{...ref,path:bad})).error?.message,'host_tool_image_invalid');
+ }
+ fs.linkSync(path.join(cwd,rel),path.join(cwd,evidence,'link.png'));
+ assert.equal((await call('hardlink',ref)).error?.message,'host_tool_image_invalid');
+ fs.unlinkSync(path.join(cwd,evidence,'link.png'));
+ fs.symlinkSync(path.join(cwd,rel),path.join(cwd,evidence,'link.png'));
+ assert.equal((await call('symlink',{...ref,path:evidence+'/link.png'})).error?.message,'host_tool_image_invalid');
+ const legacy=await client(['result.image_ref'],false),unlisted=await client(['state'],true);
+ assert.equal((await legacy('old',ref)).result.content.length,1);
+ assert.equal((await unlisted('filtered',ref)).result.content.length,1);
+ fs.appendFileSync(path.join(cwd,rel),'changed');
+ assert.equal((await call('screen',ref)).error?.message,'host_tool_image_invalid');
+ assert.equal(fs.readFileSync(path.join(cwd,'starts'),'utf8').split('\n').filter(v=>v==='screen').length,1);
+});

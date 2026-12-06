@@ -119,3 +119,24 @@ test('会话组配置参与冻结运行定义，改组必须改变revision',()=>
  const manifest=path.join(f.root,'manifest.json'),save=()=>fs.writeFileSync(manifest,JSON.stringify({profile:f.profile,run:f.run}));save();
  const before=loadCommanderManifest(manifest).revision;f.profile.skill_runtime.activities.one.session_group='qa';save();expect(loadCommanderManifest(manifest).revision).not.toBe(before);
 });
+
+test.each(['source','finalize'])('registered_only 为无返工的 %s Activity 启动纯宿主工具模式',async phase=>{
+ const f=fixture(),activity=f.activity(phase);
+ activity.runtime.phase=phase;
+ Object.assign(f.profile.skill_runtime,{
+  tool_isolation:'registered_only',
+  host_tools:{...frozenNodeCommand(f.root),entry:'work.js',response_paths:['state'],kinds:['observe'],timeout_ms:2000}
+ });
+ expect((await f.execute(activity)).status).toBe('completed');
+ const [{args}]=f.calls();
+ expect(args).toContain('shell_tool');
+ expect(args).toContain('unified_exec');
+ expect(args).toContain('mcp_servers.commander_host_tools.enabled_tools=["invoke"]');
+ expect(args.filter(v=>v.startsWith('permissions=')).at(-1)).toContain('"enabled"=false');
+});
+
+test.each(['registered_only','registered_ony'])('不完整或未知的注册工具模式 %s 在启动进程前拒绝',async mode=>{
+ const f=fixture();f.profile.skill_runtime.tool_isolation=mode;
+ await expect(f.execute(f.activity('one'))).rejects.toThrow('skill_tool_isolation_invalid');
+ expect(f.calls()).toEqual([]);
+});
