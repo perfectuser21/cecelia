@@ -133,6 +133,7 @@ function approvedCandidate(task) {
     || !UUID.test(task.id) || !UUID.test(payload.current_run_id)
     || !UUID.test(payload.routing_receipt_id) || typeof task.claimed_by !== 'string' || !task.claimed_by.trim()
     || receipt?.actor !== task.claimed_by || !positiveId(receipt?.pr_number) || !SHA.test(receipt?.head_sha)
+    || (payload.toonflow_protected_delivery_profile && receipt?.run_id !== payload.current_run_id)
     || receipt.head_sha === payload.base_sha) return null;
   const pr = receipt.pr_number;
   const candidate = { repo: TOONFLOW.repo, pr, base: payload.base_sha, head: receipt.head_sha,

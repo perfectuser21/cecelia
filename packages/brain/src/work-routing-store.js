@@ -25,6 +25,7 @@ import {
   assertOwnerDecisionProtocol, openOwnerDecisionPendingAction, OWNER_DECISION_REASON,
 } from './lib/owner-decision.js';
 import { addTaskDependencies } from './lib/task-dependencies.js';
+import { toonflowProtectedDeliveryRoutingEvidence } from './lib/toonflow-protected-delivery-policy.js';
 
 const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
 const GIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -261,7 +262,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       let baseSha = persisted?.base_sha;
       if (!persisted) {
         try {
-          baseSha = await readToonflowMaster();
+          baseSha = await (options.readToonflowMaster ?? readToonflowMaster)();
         } catch (error) {
           if (!(error instanceof ToonflowBootstrapMasterError)) throw error;
           throw new ToonflowBootstrapMasterError('toonflow_coding_master_unavailable', 503);
@@ -312,7 +313,14 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       if (!matchesToonflowCodingPayload(identity)) {
         throw Object.assign(new Error('routing_evidence_invalid'), { code: 'routing_evidence_invalid' });
       }
-      decision = { ...decision, evidence: { ...decision.evidence, base_ref: TOONFLOW.baseRef } };
+      const protectedDeliveryProfile = toonflowProtectedDeliveryRoutingEvidence(
+        routedRequest.metadata?.toonflow_protected_delivery_profile,
+      );
+      decision = { ...decision, evidence: {
+        ...decision.evidence,
+        base_ref: TOONFLOW.baseRef,
+        ...(protectedDeliveryProfile ? { protected_delivery_profile: protectedDeliveryProfile } : {}),
+      } };
     } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
     }
