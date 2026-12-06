@@ -59,7 +59,7 @@ const selection = {
 };
 const candidate = {
   schema_version: 1, task_id: taskId, stage: 'candidate', actor, repo, pr_number: pr, pr_url: prUrl,
-  head_sha: head, pr_state: 'OPEN', merged: false,
+  head_sha: head, run_id: runId, pr_state: 'OPEN', merged: false,
   evidence: [{ path: '/fixture/toonflow-pr131.json', sha256: 'b'.repeat(64) }],
 };
 const stage = {
@@ -130,12 +130,12 @@ it('正式候选登记入口接受中央策略固定的文案混剪受保护候�
   server = await new Promise(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)); });
 
   const response = await request(server).patch(`/api/brain/tasks/${taskId}`).send({
-    result: { ship_candidate: candidate, coding_pathway_stage_verification: stage },
+    result: { ship_candidate: { ...candidate, run_id: undefined }, coding_pathway_stage_verification: stage },
   });
 
   expect(response.status, JSON.stringify(response.body)).toBe(200);
   expect(boundary.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE tasks SET'), expect.arrayContaining([
-    expect.stringContaining(`"head_sha":"${head}"`), taskId,
+    expect.stringMatching(new RegExp(`"head_sha":"${head}".*"run_id":"${runId}"`)), taskId,
   ]));
 });
 
@@ -144,6 +144,7 @@ it.each([
   ['HEAD 与 base 相同', context => { context.candidate.head_sha = base; }],
   ['base 漂移', context => { context.task.payload.base_sha = 'a'.repeat(40); }],
   ['task 漂移', context => { context.task.id = 'other-task'; }],
+  ['run 漂移', context => { context.candidate.run_id = 'other-run'; }],
   ['route 漂移', context => { context.route.receipt_id = 'other-receipt'; }],
   ['branch 漂移', context => { context.task.payload.branch = 'other-branch'; }],
   ['result 自报路径不能授权 owner 漂移', context => {
@@ -174,6 +175,7 @@ it('同一中央策略可绑定第二个独立 task/run/owner/HEAD，无需修�
   context.task.id = context.candidate.task_id = '75d6b532-0b25-4d39-81a1-24159aa8985b';
   context.task.claimed_by = context.candidate.actor = 'successor-worker';
   context.task.payload.current_run_id = 'new-run';
+  context.candidate.run_id = 'new-run';
   context.candidate.head_sha = 'a'.repeat(40);
   expect(matchesToonflowProtectedDelivery(context,
     ['apps/server/src/router.ts', 'packages/nodes/scriptEditorNode/src/scriptVoicePanel.vue'],

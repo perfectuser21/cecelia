@@ -115,6 +115,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
           if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !task.claimed_by
             || !Number.isSafeInteger(pr) || pr <= 0 || !/^[a-f0-9]{40}$/.test(head ?? '') || head === task.payload.base_sha
             || candidate?.actor !== task.claimed_by || candidate?.task_id !== task.id
+            || (candidate?.run_id != null && candidate.run_id !== task.payload.current_run_id)
             || candidate?.repo !== repo || candidate?.pr_url !== url || candidate?.stage !== 'candidate'
             || candidate?.pr_state !== 'OPEN' || candidate?.merged !== false) {
             return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_MISMATCH' });
@@ -123,7 +124,10 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
             .catch(() => null);
           if (verified !== true) return res.status(verified === null ? 503 : 409)
             .json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_UNVERIFIED' });
-          await assertToonflowOrdinaryPaths(head, task.payload.base_sha, { task, route, candidate });
+          result.ship_candidate = { ...candidate, run_id: task.payload.current_run_id };
+          await assertToonflowOrdinaryPaths(head, task.payload.base_sha, {
+            task, route, candidate: result.ship_candidate,
+          });
         }
         if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
           if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });

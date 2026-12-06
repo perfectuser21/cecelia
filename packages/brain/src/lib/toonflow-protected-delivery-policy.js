@@ -61,6 +61,7 @@ export function matchesToonflowProtectedDelivery(context, paths, tree, protected
   if (!/^[0-9a-f-]{36}$/.test(receipt ?? '') || !/^[a-f0-9]{40}$/.test(tree ?? '')
     || task?.status !== 'in_progress' || task?.executor_kind !== 'external-worker' || !task?.claimed_by
     || candidate?.task_id !== task?.id || candidate?.actor !== task?.claimed_by || candidate?.repo !== policy.repo
+    || candidate?.run_id !== task?.payload?.current_run_id
     || candidate?.head_sha === task?.payload?.base_sha
     || route?.receipt_id !== receipt || route?.payload_receipt_id !== receipt
     || route?.repo !== policy.registry || route?.payload_repo !== policy.registry
