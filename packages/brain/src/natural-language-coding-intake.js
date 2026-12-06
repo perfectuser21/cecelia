@@ -8,8 +8,13 @@ import { loadRepositoryFacts } from './work-routing-store.js';
 const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
 const codingDocumentation = /开发文档|开发入口|贡献指南|本地测试入口|\b(?:readme|contributing)\b/iu;
 const codingSubject = /代码|仓库|重构|登录页面|调度|源码|软件|网页|网站|接口|脚本|报错|\b(?:bug|repo|api|code|repository)\b/iu;
-const changeRequest = /^(?:(?:请|帮我|麻烦|能不能)\s*)?(?:我想(?:让|修|改|重构|开发|实现|优化|做)|增加|新增|添加|更新|修改|改|调整|修复|解决|重构|优化|实现|开发|更改|做一个|fix\b|update\b|add\b|refactor\b|improve\b|implement\b|please\s+(?:fix|update|add|refactor|improve|implement)\b)/iu;
+const changeRequest = /^(?:(?:请|帮我|麻烦|能不能)\s*)?(?:我想(?:让|修|改|重构|开发|实现|优化|做)|增加|新增|添加|补充|更新|修改|改|调整|修复|解决|重构|优化|实现|开发|更改|做一个|fix\b|update\b|add\b|refactor\b|improve\b|implement\b|please\s+(?:fix|update|add|refactor|improve|implement)\b)/iu;
 const directedChangeRequest = /^(?:(?:请|帮我|麻烦|能不能|我想)\s*)?(?:给|为)(?:(?!提[出供几一两些]|列出|给出|建议|意见|方案|如何|怎么)[^，。；！？,.!?])+?(?:新增|添加|加(?:上|入|一个|一条)|补充|更新|修改|调整|修复|重构|实现|优化)(?!建议|意见|方案)/iu;
+const repositoryLead = /^(?:(?:请|帮我|麻烦)[ \t]*)?在[ \t]*(?:GitHub[ \t]*)?仓库[ \t]*/iu;
+const repositoryReference = /^[\w./:@-]{1,240}(?![\w./:@-])/u;
+const repositorySlug = /^[\w.-]{1,100}\/[\w.-]{1,100}$/u;
+const sourceFileTarget = /(?<![\w.-])[\w-]{1,100}\.(?:mdx?|json|ya?ml|[cm]?[jt]sx?|py|sh|go|rs)(?![\w.-])/iu;
+const repositoryTerms = /代码|源码|仓库|\b(?:code|repo|repository)\b/giu;
 const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)(?:一个)?(?:任务|待办)[：:]\s*/u;
 const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
@@ -39,22 +44,48 @@ function mentionsWorkspaceDisplayName(text) {
   return false;
 }
 
+function readRepositoryLead(text) {
+  const prefix = text.match(repositoryLead)?.[0];
+  if (!prefix) return null;
+  const source = text.slice(prefix.length);
+  const quoted = source.startsWith('`');
+  const reference = source.slice(quoted ? 1 : 0).match(repositoryReference)?.[0];
+  if (!reference) return null;
+  const tail = source.slice(reference.length + (quoted ? 1 : 0));
+  if (quoted && !tail.startsWith('`')) return null;
+
+  const repoHint = normalizeRepoHint(reference);
+  if (!repositorySlug.test(repoHint)) return null;
+  const command = tail.slice(quoted ? 1 : 0).trimStart().replace(/^[，,]/u, '').trimStart();
+  return { repoHint, command };
+}
+
+function hasRepositoryCommandTarget(command) {
+  const target = command.replace(changeRequest, '');
+  return codingDocumentation.test(target) || sourceFileTarget.test(target)
+    || codingSubject.test(target.replace(repositoryTerms, ''));
+}
+
 export function recognizeCodingRequest(input, classification, options = {}) {
   const text = input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, '');
-  const knownRepo = knownRepoName.test(text) || mentionsWorkspaceDisplayName(text);
+  const repoLead = readRepositoryLead(text);
+  const command = repoLead?.command ?? text;
+  const knownRepo = Boolean(repoLead) || knownRepoName.test(text) || mentionsWorkspaceDisplayName(text);
   const hasCodingDocumentation = codingDocumentation.test(text);
   const hasCodingSubject = hasCodingDocumentation || codingSubject.test(text);
   const coding = hasCodingSubject || knownRepo || options.repoHint || options.mapScope;
-  const writeRequested = changeRequest.test(text) || directedChangeRequest.test(text);
+  const writeRequested = changeRequest.test(command) || directedChangeRequest.test(command);
   const analysisOnly = readOnly.test(text) || adviceOrAnswerOnly.test(text);
   if (!coding || ['query_status', 'create_goal'].includes(classification.type)
-    || (!writeRequested && !analysisOnly && !analysisRequest.test(text) && !(knownRepo && hasCodingSubject))) return null;
+    || (!writeRequested && !analysisOnly && !analysisRequest.test(command) && !(knownRepo && hasCodingSubject))) return null;
 
   const type = knownRepo && hasCodingDocumentation
     ? 'capability_change'
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
-  const clearTarget = hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
-  return { write: writeRequested && !analysisOnly, changeKind: type, clearTarget };
+  const clearTarget = repoLead
+    ? hasRepositoryCommandTarget(command)
+    : hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
+  return { write: writeRequested && !analysisOnly, changeKind: type, clearTarget, ...(repoLead && { repoHint: repoLead.repoHint }) };
 }
 
 function aliasesFor(fact) {
@@ -126,6 +157,7 @@ export async function intakeCodingRequest(parsed, options) {
   const { originalInput, codingRequest } = parsed;
   const facts = await loadRepositoryFacts(pool);
   const hints = mentionedRepositories(originalInput, facts);
+  if (codingRequest.repoHint) hints.push(matchRepository(codingRequest.repoHint, facts));
   if (options.repoHint) hints.push(matchRepository(options.repoHint, facts));
   const explicitProject = options.projectId ? await findProject(options.projectId) : null;
   if (explicitProject?.repo_path) hints.push(matchRepository(explicitProject.repo_path, facts));
