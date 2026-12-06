@@ -76,7 +76,7 @@ it('preserves the exact claim timestamp and commits exactly one recovery under c
       await input.confirmReservation();
       const stored = (await pool.query('SELECT payload FROM tasks WHERE id = $1', [id])).rows[0];
       expect(stored.payload.current_run_id).toBe(input.runId);
-      return { status: 'accepted', run_id: input.runId, account_id: input.accountId };
+      return { ...worker, status: 'accepted', run_id: input.runId, account_id: input.accountId };
     }),
   };
   const [a, b] = await Promise.all([recoverManagedCiRun({ pool, observed }, deps), recoverManagedCiRun({ pool, observed }, deps)]);
@@ -87,5 +87,8 @@ it('preserves the exact claim timestamp and commits exactly one recovery under c
   expect(row.result.coding_pathway_selection).toEqual(selection);
   expect(row.result.ship_candidate).toEqual(candidate);
   expect(row.result.managed_ci_recovery.status).toBe('launched');
+  const runs = (await pool.query("SELECT run_id, context->'coding_launch' AS launch FROM task_runs WHERE task_id=$1", [id])).rows;
+  expect(runs.find(run => run.run_id === a.run_id)?.launch).toEqual({ ...worker, run_id: a.run_id });
+  expect(runs.find(run => run.run_id === oldRun)?.launch).toEqual(worker);
   expect((await pool.query('SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1', [id])).rows[0].n).toBe(2);
 });

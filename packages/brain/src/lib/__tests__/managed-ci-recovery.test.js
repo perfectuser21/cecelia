@@ -24,12 +24,20 @@ function harness({ exit = 'exited', mutate = task => task } = {}) {
   const query = vi.fn(async (sql, params) => {
     if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') { order.push(sql); return {}; }
     if (sql.includes('SELECT')) return { rows: [structuredClone(task)] };
+    if (sql.includes('UPDATE task_runs')) {
+      expect(params[1]).toBe(task.payload.current_run_id);
+      expect(params[3]).toEqual(task.recovery_reservation);
+      task.coding_launch = params[2];
+      order.push('launch-receipt');
+      return { rows: [{ coding_launch: task.coding_launch }], rowCount: 1 };
+    }
     if (sql.includes('UPDATE')) {
       if (sql.includes('AND NOT (result ?') && params[3] !== task.payload.current_run_id) return { rowCount: 0 };
       order.push('persist');
       const [id, runId, receipt] = params;
       expect(id).toBe(taskId);
       task = { ...task, payload: { ...task.payload, current_run_id: runId },
+        ...(runId !== task.payload.current_run_id && { coding_launch: null }),
         result: { ...task.result, managed_ci_recovery: JSON.parse(receipt) } };
       return { rowCount: 1 };
     }
@@ -38,7 +46,8 @@ function harness({ exit = 'exited', mutate = task => task } = {}) {
   const client = { query, release: vi.fn() };
   const pool = { query, connect: async () => client };
   const deps = {
-    inspect: vi.fn(async () => ({ ...owner, status: exit, exit_code: exit === 'exited' ? 1 : null })),
+    inspect: vi.fn(async ({ run_id }) => ({ ...owner, run_id, schema_version: 'fleet-coding-inspect/v1',
+      status: exit, exit_code: exit === 'exited' ? 1 : null })),
     verify: vi.fn(() => ({ verdict: 'recorded' })),
     startRun: vi.fn(async ({ runId, context }) => {
       order.push('run');
@@ -49,7 +58,7 @@ function harness({ exit = 'exited', mutate = task => task } = {}) {
       await identity.confirmReservation();
       order.push('launch');
       responses.push(identity);
-      return { status: 'accepted', run_id: identity.runId, account_id: owner.account_id };
+      return { ...owner, status: 'accepted', run_id: identity.runId };
     }),
   };
   return { run: event => recoverManagedCiRun({ pool, observed: event ?? observed }, deps), deps, order, responses,
@@ -62,7 +71,9 @@ describe('真实 CI 失败唤醒原受管任务', () => {
     const result = await f.run();
     expect(result.status).toBe('launched');
     expect(result.pr).toBe(71);
-    expect(f.order).toEqual(['BEGIN', 'persist', 'run', 'COMMIT', 'launch', 'persist']);
+    expect(f.task().coding_launch).toMatchObject({ task_id: taskId, run_id: result.run_id, repo, branch,
+      account_id: 'team1', machine_id: 'us-mac-m4', schema_version: 'fleet-coding-start/v1', status: 'accepted' });
+    expect(f.order).toEqual(['BEGIN', 'persist', 'run', 'COMMIT', 'launch', 'BEGIN', 'persist', 'launch-receipt', 'COMMIT']);
     expect(f.responses[0]).toMatchObject({ taskId, branch, accountId: 'team1' });
     expect(f.task().claimed_by).toBe('original-owner');
     expect(f.task().result.coding_pathway_selection.acceptance).toEqual(['frozen']);
@@ -111,6 +122,17 @@ describe('真实 CI 失败唤醒原受管任务', () => {
     expect((await f.run()).run_id).toBe(first);
     expect(f.deps.startRun).toHaveBeenCalledTimes(1);
     expect(f.deps.launch.mock.calls.map(([identity]) => identity.runId)).toEqual([first, first]);
+  });
+
+  it('新 run 启动回包丢失后用新 run 的认证 inspect 写回，不采用旧 run 回执', async () => {
+    const f = harness();
+    f.deps.launch.mockRejectedValueOnce(Error('lost transport reply'));
+    await expect(f.run()).rejects.toThrow('lost transport reply');
+    const newRun = f.task().payload.current_run_id;
+    expect((await f.run()).run_id).toBe(newRun);
+    expect(f.task().coding_launch).toMatchObject({ run_id: newRun, schema_version: 'fleet-coding-inspect/v1' });
+    expect(f.task().coding_launch.run_id).not.toBe(oldRun);
+    expect(f.deps.launch).toHaveBeenCalledOnce();
   });
 
   it('旧 HEAD、无受管来源的原任务、变更分支都不检查 worker 或重新派发', async () => {
