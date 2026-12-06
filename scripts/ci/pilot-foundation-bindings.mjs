@@ -15,6 +15,25 @@ function declaration(b){
  need(!b.resolved_source||b.kind==='skill','DECLARATION');
  return b;
 }
+function verifySkillOrigin({doc,ref,profile,workflow,lock}){
+ const p=profile.profile;
+ const definition=doc.implementation?.foundation_registration;
+ const registered=p.registered_activity;
+ if(!definition&&!Object.hasOwn(p,'registered_activity')&&!Object.hasOwn(p,'skill_source')){
+  need(p.leadgen?.method_repository===lock.repository&&p.leadgen?.method_revision===lock.revision,'SKILL_ORIGIN');
+  return;
+ }
+ const source=p.skill_source;
+ need(definition?.protocol==='commander-foundation-v1'&&definition.profile===ref.path
+  &&profile.schema_version===1&&profile.contract?.workflow===workflow&&p.skill_runtime.tool_isolation==='registered_only'
+  &&registered?.resource_scope===definition.resource_scope&&typeof registered?.resource_scope==='string'&&registered.resource_scope.length>0
+  &&registered.binding_env_prefix===definition.binding_env_prefix&&/^[A-Z][A-Z0-9_]{0,63}$/.test(registered.binding_env_prefix??'')
+  &&!Object.hasOwn(p,'leadgen')&&source&&same(Object.keys(source).sort(),['repository','revision'])
+  &&source.repository===lock.repository&&source.revision===lock.revision,'SKILL_ORIGIN');
+ const capabilities=registered.capabilities;
+ need(capabilities&&typeof capabilities==='object'&&!Array.isArray(capabilities)
+  &&[p.adapter,...Object.values(capabilities)].every(path=>safe(path)&&Object.hasOwn(p.files,path)),'SKILL_ORIGIN');
+}
 export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
  const approved=new Set(),activities=snapshot.definitions.activities;
  const read=async b=>(await readFixedImplementationBinding(b,sourceOptions)).bytes;
@@ -62,8 +81,8 @@ export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
    &&collected.every(b=>wanted.has(key(b))),'COMPONENT_SET');
   const lock=async revision=>JSON.parse(await read({kind:'code',repo:REPO,revision,path:'.skills-source.json'}));
   const old=await lock(ref.revision),current=await lock(snapshot.revision);
-  need(['version','repository','revision','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k])
-   &&p.leadgen?.method_repository===old.repository&&p.leadgen?.method_revision===old.revision,'SKILL_ORIGIN');
+  need(['version','repository','revision','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k]),'SKILL_ORIGIN');
+  verifySkillOrigin({doc,ref,profile,workflow:workflow.payload.key,lock:old});
   for(const b of collected)approved.add(b);
  }
  for(const a of activities)for(const b of a.payload.implementation_bindings??[])
