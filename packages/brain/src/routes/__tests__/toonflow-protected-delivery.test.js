@@ -97,10 +97,12 @@ afterEach(async () => {
 });
 
 it('正式候选登记入口接受中央策略固定的文案混剪受保护候选', async () => {
+  let acceptUpdate = true;
   boundary.query.mockImplementation(async sql => {
     if (/LEFT JOIN LATERAL/.test(sql)) return { rows: [route] };
     if (/FROM tasks WHERE id = \$1/.test(sql)) return { rows: [task] };
-    if (/UPDATE tasks SET/.test(sql)) return { rows: [{ status: 'in_progress', updated_at: '2026-12-06' }] };
+    if (/UPDATE tasks SET/.test(sql)) return { rows: acceptUpdate
+      ? [{ status: 'in_progress', updated_at: '2026-12-06' }] : [] };
     throw new Error(`未声明的数据库操作: ${sql}`);
   });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
@@ -137,6 +139,15 @@ it('正式候选登记入口接受中央策略固定的文案混剪受保护候�
   expect(boundary.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE tasks SET'), expect.arrayContaining([
     expect.stringMatching(new RegExp(`"head_sha":"${head}".*"run_id":"${runId}"`)), taskId,
   ]));
+  expect(boundary.query.mock.calls.find(([sql]) => /UPDATE tasks SET/.test(sql))[0])
+    .toMatch(/payload->>'current_run_id'.*payload->>'routing_receipt_id'.*payload->>'base_sha'/s);
+
+  acceptUpdate = false;
+  const stale = await request(server).patch(`/api/brain/tasks/${taskId}`).send({
+    result: { ship_candidate: { ...candidate, run_id: undefined }, coding_pathway_stage_verification: stage },
+  });
+  expect(stale.status).toBe(409);
+  expect(stale.body.code).toBe('TOONFLOW_CODING_CANDIDATE_STALE');
 });
 
 it.each([

@@ -100,6 +100,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       await assertManagedToonflowRoute(pool, task);
     }
     const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
+    let protectedCandidateSnapshot = null;
     if ((writesCandidate || status === 'completed_no_pr') && (
       isCanvasRepository(task.payload?.repo) || hasToonflowBootstrapScope(task.payload?.map_scope)
     )) {
@@ -128,6 +129,15 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
           await assertToonflowOrdinaryPaths(head, task.payload.base_sha, {
             task, route, candidate: result.ship_candidate,
           });
+          if (route.evidence?.protected_delivery_profile) {
+            protectedCandidateSnapshot = {
+              status: task.status,
+              claimedBy: task.claimed_by,
+              runId: task.payload.current_run_id,
+              receiptId: task.payload.routing_receipt_id,
+              baseSha: task.payload.base_sha,
+            };
+          }
         }
         if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
           if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });
@@ -292,12 +302,27 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       params.push(JSON.stringify(result));
     }
 
+    const taskIdParam = paramIdx++;
     params.push(task_id);
+    let updateWhere = `id = $${taskIdParam}`;
+    if (protectedCandidateSnapshot) {
+      updateWhere += ` AND status = $${paramIdx++} AND claimed_by = $${paramIdx++}
+        AND payload->>'current_run_id' = $${paramIdx++}
+        AND payload->>'routing_receipt_id' = $${paramIdx++}
+        AND payload->>'base_sha' = $${paramIdx++}`;
+      params.push(protectedCandidateSnapshot.status, protectedCandidateSnapshot.claimedBy,
+        protectedCandidateSnapshot.runId, protectedCandidateSnapshot.receiptId,
+        protectedCandidateSnapshot.baseSha);
+    }
     const updateResult = await pool.query(
-      `UPDATE tasks SET ${setClauses.join(', ')} WHERE id = $${paramIdx}
+      `UPDATE tasks SET ${setClauses.join(', ')} WHERE ${updateWhere}
        RETURNING status, updated_at, started_at, completed_at`,
       params
     );
+
+    if (protectedCandidateSnapshot && updateResult.rows.length !== 1) {
+      return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_STALE' });
+    }
 
     const updatedTask = updateResult.rows[0];
 
