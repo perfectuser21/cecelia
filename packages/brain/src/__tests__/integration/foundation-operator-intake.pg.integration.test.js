@@ -1,6 +1,22 @@
-import {afterEach,expect,it} from 'vitest';
+import {afterAll,afterEach,expect,it,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {foundationHttpFixture} from '../fixtures/workflow-foundation-http.js';
+
+vi.hoisted(() => {
+ if (process.env.CI !== 'true' || !process.env.TEST_DB_URL) return;
+ const target = new URL(process.env.TEST_DB_URL);
+ if (!['postgres:', 'postgresql:'].includes(target.protocol) ||
+     !['localhost', '127.0.0.1'].includes(target.hostname) ||
+     target.pathname !== '/cecelia_scratch' || target.search || target.hash) {
+   throw Error('foundation_fixture_requires_local_scratch');
+ }
+ vi.stubEnv('DB_NAME', 'cecelia_scratch');
+ vi.stubEnv('DB_HOST', target.hostname);
+ vi.stubEnv('DB_PORT', target.port || '5432');
+ vi.stubEnv('DB_USER', decodeURIComponent(target.username));
+ vi.stubEnv('DB_PASSWORD', decodeURIComponent(target.password));
+});
+afterAll(() => vi.unstubAllEnvs());
 
 let fixture;
 afterEach(async()=>{await fixture?.close();fixture=null;});
@@ -11,10 +27,20 @@ it('本机入口以已配置的租户及发布绑定创建同一任务，经原 
  const {registration,release}=await fixture.publish({environment:'production'});
  const tenant=randomUUID(),workflow=fixture.key;
  const binding={workflow_id:registration.workflow_id,release_id:release.id,tenant_id:tenant,
-   source_tenant_id:'default',fixed_input:{label:'现有授权字段'}};
+   source_tenant_id:'operator-company',fixed_input:{label:'现有授权字段'}};
  const configure=value=>{fixture.env.NOTION_FOUNDATION_BINDINGS=JSON.stringify({[workflow]:value});};
  configure(binding);
- const input={workflow_key:workflow,idempotency_key:'request-key',input:{}};
+ const input={workflow_key:workflow,idempotency_key:'request-key',input:{},expected_release_id:release.id};
+ const savedToken=process.env.CECELIA_INTERNAL_TOKEN;
+ try {
+   delete process.env.CECELIA_INTERNAL_TOKEN;
+   expect((await fixture.request(route,input,{auth:false})).status).toBe(503);
+ } finally {process.env.CECELIA_INTERNAL_TOKEN=savedToken;}
+ delete fixture.env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID;
+ expect((await fixture.request(route,input)).status).toBe(400);
+ fixture.env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID='operator-company';
+ fixture.env.NOTION_TENANT_MAP=JSON.stringify({'d5bc40c2-ba63-82ef-965a-8153b7ad81a0':'unrelated'});
+ expect((await fixture.request(route,{...input,expected_release_id:randomUUID()})).status).toBe(409);
  expect((await fixture.request(route,input,{auth:false})).status).toBe(401);
  const direct=await fixture.request('/workflow-foundation/tasks',{
    workflow_id:registration.workflow_id,release_id:release.id,input:binding.fixed_input,idempotency_key:'request-key'});
@@ -34,6 +60,10 @@ it('本机入口以已配置的租户及发布绑定创建同一任务，经原 
  expect((await fixture.request(route,input)).status).toBe(409);
  configure({...binding,source_tenant_id:'未授权来源'});
  expect((await fixture.request(route,input)).status).toBe(400);
+ configure({...binding,source_tenant_id:'alternate-source'});
+ fixture.env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID='alternate-source';
+ expect((await fixture.request(route,input)).status).toBe(409);
+ fixture.env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID='operator-company';
  configure(binding);
  expect((await fixture.worker(task.id).done).code).toBe(0);
  const row=(await fixture.pool.query('SELECT status,tenant_id,result FROM tasks WHERE id=$1',[task.id])).rows[0];

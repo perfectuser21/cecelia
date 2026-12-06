@@ -1,3 +1,4 @@
+import { readFoundationBinding, boundFoundationInput } from './workflow-foundation/server-binding.js';
 import { createFoundationTask } from './workflow-foundation/registry.js';
 import { UUID, foundationError } from './workflow-foundation/contracts.js';
 import { ENGLISH_TASKS_DB, explicitLeadgenStages } from './notion-leadgen-dispatch.js';
@@ -5,17 +6,6 @@ import { BILIBILI_VERIFY_MARKER } from './notion-bilibili-dispatch.js';
 import { parseZhPage } from './notion-gtd-sync.js';
 
 const invalid = (code) => foundationError(code, 400);
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-function permitsSourceTenant(binding, tenantId) {
-  if (typeof tenantId !== 'string' || !tenantId) return false;
-  if (!Object.hasOwn(binding, 'source_tenant_ids')) return binding.source_tenant_id === tenantId;
-  const allowed = binding.source_tenant_ids;
-  return !Object.hasOwn(binding, 'source_tenant_id')
-    && Array.isArray(allowed)
-    && allowed.every(id => typeof id === 'string' && id)
-    && allowed.includes(tenantId);
-}
 
 export function notionFoundationSelection(description) {
   const fragments = description.match(/\[workflow:/gi);
@@ -70,24 +60,14 @@ export async function dispatchNotionFoundation(pool, {
     || (zhPageId !== undefined && (!UUID.test(zhPageId) || zhPageId === pageId))) {
     throw invalid('notion_foundation_selection_invalid');
   }
-  let bindings, input;
-  try { bindings = JSON.parse(bindingJson ?? '{}'); }
-  catch { throw invalid('notion_foundation_binding_unavailable'); }
-  const binding = object(bindings) && Object.hasOwn(bindings, key) ? bindings[key] : null;
-  if (!object(binding) || !permitsSourceTenant(binding, sourceTenantId)
-    || !UUID.test(binding.workflow_id ?? '') || !UUID.test(binding.release_id ?? '')
-    || typeof binding.tenant_id !== 'string' || !binding.tenant_id
-    || (binding.fixed_input !== undefined && !object(binding.fixed_input))) {
-    throw invalid('notion_foundation_binding_unavailable');
-  }
-  try { input = JSON.parse(body); }
+  const binding = readFoundationBinding(bindingJson, key, sourceTenantId, 'notion_foundation');
+  let bodyInput;
+  try { bodyInput = JSON.parse(body); }
   catch { throw invalid('notion_foundation_input_invalid'); }
-  if (!object(input) || Object.keys(binding.fixed_input ?? {}).some(field => Object.hasOwn(input, field))) {
-    throw invalid('notion_foundation_input_invalid');
-  }
+  const input = boundFoundationInput(bodyInput, binding, 'notion_foundation');
   const { task } = await createTask(pool, {
     workflow_id: binding.workflow_id, release_id: binding.release_id,
-    input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,
+    input, idempotency_key: pageId, title,
   }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key } });
   return { taskId: task.id, kind: 'workflow_dispatch' };
 }
