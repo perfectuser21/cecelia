@@ -9,7 +9,7 @@ export async function createOperatorFoundationTask(pool, request, services = {})
     'operator_foundation_selection_invalid', 400);
   const env = services.env ?? process.env;
   const sourceTenantId = env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID;
-  const binding = readFoundationBinding(env.NOTION_FOUNDATION_BINDINGS, workflowKey,
+  const binding = readFoundationBinding(env.FOUNDATION_OPERATOR_BINDINGS, workflowKey,
     sourceTenantId, 'operator_foundation');
   requireFoundation(binding.tenant_id.trim().length > 0, 'operator_foundation_binding_unavailable', 400);
   if (request.expected_release_id !== undefined) {

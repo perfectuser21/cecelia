@@ -1,5 +1,7 @@
 import {afterAll,afterEach,expect,it,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
+import {dispatchNotionFoundation} from '../../notion-foundation-dispatch.js';
+import {ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
 import {foundationHttpFixture} from '../fixtures/workflow-foundation-http.js';
 
 vi.hoisted(() => {
@@ -24,11 +26,14 @@ const route='/workflow-foundation/operator/tasks';
 
 it('本机入口以已配置的租户及发布绑定创建同一任务，经原 Worker 完成，禁止覆盖与跨入口重放',async()=>{
  fixture=await foundationHttpFixture();
+ const notionRelease=(await fixture.publish({environment:'production',target:'notion-host/'+fixture.key})).release;
  const {registration,release}=await fixture.publish({environment:'production'});
+ expect(notionRelease.id).not.toBe(release.id);
  const tenant=randomUUID(),workflow=fixture.key;
  const binding={workflow_id:registration.workflow_id,release_id:release.id,tenant_id:tenant,
    source_tenant_id:'operator-company',fixed_input:{label:'现有授权字段'}};
- const configure=value=>{fixture.env.NOTION_FOUNDATION_BINDINGS=JSON.stringify({[workflow]:value});};
+ const configure=value=>{fixture.env.FOUNDATION_OPERATOR_BINDINGS=JSON.stringify({[workflow]:value});};
+ fixture.env.NOTION_FOUNDATION_BINDINGS=JSON.stringify({[workflow]:{...binding,release_id:notionRelease.id}});
  configure(binding);
  const input={workflow_key:workflow,idempotency_key:'request-key',input:{},expected_release_id:release.id};
  const savedToken=process.env.CECELIA_INTERNAL_TOKEN;
@@ -39,6 +44,9 @@ it('本机入口以已配置的租户及发布绑定创建同一任务，经原 
  delete fixture.env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID;
  expect((await fixture.request(route,input)).status).toBe(400);
  fixture.env.FOUNDATION_OPERATOR_SOURCE_TENANT_ID='operator-company';
+ delete fixture.env.FOUNDATION_OPERATOR_BINDINGS;
+ expect((await fixture.request(route,input)).status).toBe(400);
+ configure(binding);
  fixture.env.NOTION_TENANT_MAP=JSON.stringify({'d5bc40c2-ba63-82ef-965a-8153b7ad81a0':'unrelated'});
  expect((await fixture.request(route,{...input,expected_release_id:randomUUID()})).status).toBe(409);
  expect((await fixture.request(route,input,{auth:false})).status).toBe(401);
@@ -53,6 +61,11 @@ it('本机入口以已配置的租户及发布绑定创建同一任务，经原 
  expect(task).toMatchObject({tenant_id:tenant,payload:{source:'operator_foundation',workflow_key:workflow,
    workflow_definition:{release_id:release.id},workflow_input:binding.fixed_input}});
  expect(task.payload).not.toHaveProperty('notion_page_id');
+ const notion=await dispatchNotionFoundation(fixture.pool,{key:workflow,pageId:randomUUID(),title:'旧版本',
+   sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'operator-company',body:'{}',
+   bindingJson:fixture.env.NOTION_FOUNDATION_BINDINGS});
+ const notionTask=(await fixture.pool.query('SELECT payload FROM tasks WHERE id=$1',[notion.taskId])).rows[0];
+ expect(notionTask.payload).toMatchObject({source:'notion_foundation',workflow_definition:{release_id:notionRelease.id}});
  for(const patch of [{release_id:release.id},{tenant_id:tenant},{input:{label:'替换'}},{input:{binding_key:'另一设备'}}]){
    expect((await fixture.request(route,{...input,...patch})).status).toBe(400);
  }
