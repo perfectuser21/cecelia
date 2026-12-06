@@ -17,9 +17,12 @@ const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex'
 const readOnlyEffects=activity=>activity.runtime?.checker_repair?.effect_scope==='read_only';
 const mediatedEffects=activity=>activity.runtime?.checker_repair?.effect_scope==='host_tools';
 const reasonCode=error=>/^[a-zA-Z0-9][a-zA-Z0-9_.:/@+-]{0,255}$/.test(error.code??error.message)?error.code??error.message:'skill_observation_failed';
+export const registeredActivityProtocol=1;
 export async function createRuntime({profile,run,verifySource=async()=>{},ledger}) {
   const config=profile.skill_runtime;
   if(!config||!run||!profile.files||!config.control_dir||path.isAbsolute(config.control_dir)||config.control_dir.split(path.sep).includes('..'))throw Error('skill_profile_invalid');
+  const registeredOnly=config.tool_isolation==='registered_only';
+  if(config.tool_isolation!==undefined&&(!registeredOnly||!config.host_tools))throw Error('skill_tool_isolation_invalid');
   const root=path.resolve(profile.cwd,config.control_dir,run.run_id);fs.mkdirSync(root,{recursive:true,mode:0o700});
   const verifiedFeedback=new Map(), admittedChecks=new Map();
   const checkKey=(activity,input,phase)=>typeof input.action_id==='string'&&input.action_id?phase+':'+activity.key+':'+input.action_id:null;
@@ -41,6 +44,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
   }
   const actionDir=identity=>path.join(root,'actions',identity.action_id);
   function specFor(activity){
+    if(registeredOnly&&activity.runtime?.executor_kind==='code')throw Error('skill_tool_isolation_invalid');
     const spec=config.activities?.[activity.key],checker=spec?.checker;
     sessionGroup(spec?.session_group,activity.runtime?.executor_kind??'agent');
     const phasePolicy=checker?.phase_policy;
@@ -328,7 +332,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
       const transport=await startSupervisedActivity(directory,options.identity,workerActivity,{identity:options.identity,activity_key:activity.key,activity_contract:activityContract(activity),cwd:profile.cwd,
         codex:config.codex,codex_auth:profile.codex_auth,...(ledger?{ledger_directory:ledger.directory,ledger_policy:ledger.policy}:{}),thread_file:threadFile,...(group===undefined?{}:{session_group:group}),work_dir:directory,skill_text:fs.readFileSync(path.resolve(profile.cwd,spec.skill),'utf8'),
         ...(readOnlyEffects(activity)?{read_only_evidence:spec.checker.evidence,checker_files:profile.files,deadline_ms:options.deadlineMs}
-          :config.host_tools?{host_tools:{config:config.host_tools,cwd:profile.cwd,files:profile.files,deadline_ms:options.deadlineMs}}:{}),
+          :config.host_tools?{...(registeredOnly?{tool_isolation:'registered_only'}:{}),host_tools:{config:config.host_tools,cwd:profile.cwd,files:profile.files,deadline_ms:options.deadlineMs}}:{}),
         tools_text:fs.readFileSync(path.resolve(profile.cwd,config.tools),'utf8'),context:{...run.input,...input}},options,options.deadlineMs);
       const result=await verifiedResult(activity,input,transport,options.signal,options.deadlineMs,options.identity);settleAttempt(attempt,result,transport,directory);
       return result;
