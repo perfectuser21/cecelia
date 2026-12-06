@@ -10,6 +10,10 @@ vi.mock('../../event-bus.js', () => ({ emit: vi.fn() }));
 vi.mock('../../task-updater.js', () => ({ blockTask: vi.fn() }));
 vi.mock('../../github-credentials.js', () => ({ resolveGitHubToken: async () => 'fixture-token' }));
 import { registerTaskStatusRoutes } from '../tasks-status.js';
+import { assertToonflowOrdinaryPaths } from '../../lib/managed-github-candidate.js';
+import {
+  matchesToonflowProtectedDelivery, TOONFLOW_PROTECTED_DELIVERY_POLICY,
+} from '../../lib/toonflow-protected-delivery-policy.js';
 
 const taskId = 'f8200cb1-4337-4c5f-b195-84318f51aced';
 const runId = 'd40ebc0f-e2d5-4e7c-baf3-5042e9886c74';
@@ -106,7 +110,8 @@ it('正式候选登记入口接受中央策略固定的文案混剪受保护候�
     }
     if (target === `https://api.github.com/repos/${repo}/compare/${base}...${head}?per_page=100`) {
       return Response.json({ status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
-        commits: [{ sha: 'c'.repeat(40) }, { sha: head }], total_commits: 2, ahead_by: 2, behind_by: 0,
+        commits: [{ sha: 'c'.repeat(40) }, { sha: head, commit: { tree: { sha: TOONFLOW_PROTECTED_DELIVERY_POLICY.tree } } }],
+        total_commits: 2, ahead_by: 2, behind_by: 0,
         files: changedPaths.map(filename => ({ filename, status: filename.includes('/voiceClone/')
           || filename.includes('/mashup/') || filename.includes('scriptMashup')
           || filename.includes('migrateMashup') || filename.includes('contentRevision')
@@ -127,4 +132,56 @@ it('正式候选登记入口接受中央策略固定的文案混剪受保护候�
   expect(boundary.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE tasks SET'), expect.arrayContaining([
     expect.stringContaining(`"head_sha":"${head}"`), taskId,
   ]));
+});
+
+it.each([
+  ['owner 漂移', context => { context.task.claimed_by = 'other-owner'; }],
+  ['HEAD 漂移', context => { context.candidate.head_sha = 'a'.repeat(40); }],
+  ['base 漂移', context => { context.task.payload.base_sha = 'a'.repeat(40); }],
+  ['task 漂移', context => { context.task.id = 'other-task'; }],
+  ['run 漂移', context => { context.task.payload.current_run_id = 'other-run'; }],
+  ['route 漂移', context => { context.route.receipt_id = 'other-receipt'; }],
+  ['branch 漂移', context => { context.task.payload.branch = 'other-branch'; }],
+  ['result 自报路径不能授权 owner 漂移', context => {
+    context.task.claimed_by = 'other-owner'; context.candidate.paths = changedPaths;
+  }],
+])('中央策略拒绝%s', (_label, mutate) => {
+  const context = structuredClone({ task, route, candidate });
+  mutate(context);
+  expect(matchesToonflowProtectedDelivery(
+    context, [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], TOONFLOW_PROTECTED_DELIVERY_POLICY.tree,
+    [...TOONFLOW_PROTECTED_DELIVERY_POLICY.protectedPaths],
+  )).toBe(false);
+});
+
+it('中央策略拒绝 tree 漂移', () => {
+  expect(matchesToonflowProtectedDelivery(
+    structuredClone({ task, route, candidate }), [...TOONFLOW_PROTECTED_DELIVERY_POLICY.paths], 'a'.repeat(40),
+    [...TOONFLOW_PROTECTED_DELIVERY_POLICY.protectedPaths],
+  )).toBe(false);
+});
+
+it('未登记范围、额外保护文件及 rename/copy 两端仍被真实 compare 拒绝，普通路径不回归', async () => {
+  let files = [{ filename: 'apps/server/src/lib/middleware.ts', status: 'modified' }];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    const target = String(url);
+    if (target.includes('/compare/')) return Response.json({
+      status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
+      commits: [{ sha: head, commit: { tree: { sha: TOONFLOW_PROTECTED_DELIVERY_POLICY.tree } } }],
+      total_commits: 1, ahead_by: 1, behind_by: 0, files,
+    });
+    return new Response(null, { status: 404 });
+  });
+
+  await expect(assertToonflowOrdinaryPaths(head, base)).resolves.toBeUndefined();
+  files = [{ filename: 'apps/server/src/router.ts', status: 'modified' }];
+  await expect(assertToonflowOrdinaryPaths(head, base)).rejects.toMatchObject({ code: 'TOONFLOW_CODING_PROTECTED_PATH' });
+  files = TOONFLOW_PROTECTED_DELIVERY_POLICY.paths.map(filename => ({ filename, status: 'modified' }));
+  files.push({ filename: '.github/workflows/injected.yml', status: 'added' });
+  await expect(assertToonflowOrdinaryPaths(head, base, { task, route, candidate }))
+    .rejects.toMatchObject({ code: 'TOONFLOW_CODING_PROTECTED_PATH' });
+  files = TOONFLOW_PROTECTED_DELIVERY_POLICY.paths.map(filename => ({ filename, status: 'modified' }));
+  files[0] = { filename: files[0].filename, previous_filename: 'apps/server/src/router.ts', status: 'renamed' };
+  await expect(assertToonflowOrdinaryPaths(head, base, { task, route, candidate }))
+    .rejects.toMatchObject({ code: 'TOONFLOW_CODING_PROTECTED_PATH' });
 });

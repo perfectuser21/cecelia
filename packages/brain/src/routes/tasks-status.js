@@ -123,7 +123,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
             .catch(() => null);
           if (verified !== true) return res.status(verified === null ? 503 : 409)
             .json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_UNVERIFIED' });
-          await assertToonflowOrdinaryPaths(head, task.payload.base_sha);
+          await assertToonflowOrdinaryPaths(head, task.payload.base_sha, { task, route, candidate });
         }
         if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
           if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });

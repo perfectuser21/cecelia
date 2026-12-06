@@ -2,7 +2,7 @@ import { CANVAS_INITIAL_VERSION, canvasSourceFailure } from './canvas-batch-sour
 
 const SHA = /^[a-f0-9]{40}$/;
 
-export async function readCanvasDiffPaths(head, {
+export async function readCanvasDiff(head, {
   fetchFn = globalThis.fetch,
   resolveToken = async () => (await import('../github-credentials.js')).resolveGitHubToken(),
 } = {}, version = CANVAS_INITIAL_VERSION) {
@@ -49,5 +49,9 @@ export async function readCanvasDiffPaths(head, {
       paths.add(file.previous_filename);
     }
   }
-  return [...paths].sort();
+  return { comparison, files, paths: [...paths].sort(), tree: commits.at(-1)?.commit?.tree?.sha };
+}
+
+export async function readCanvasDiffPaths(head, options = {}, version = CANVAS_INITIAL_VERSION) {
+  return (await readCanvasDiff(head, options, version)).paths;
 }

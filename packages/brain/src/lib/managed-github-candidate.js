@@ -1,5 +1,5 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
+import { readCanvasDiff } from './canvas-batch-source-diff.js';
 import { CANVAS_SOURCE_VERSIONS, canvasSourceFailure } from './canvas-batch-source-policy.js';
 import { CANVAS_STORAGE_SCOPE_NAMES, canvasStorageProfile } from './canvas-storage-policy.js';
 import {
@@ -8,6 +8,7 @@ import {
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
+import { matchesToonflowProtectedDelivery } from './toonflow-protected-delivery-policy.js';
 
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
@@ -83,9 +84,16 @@ const protectedToonflowPaths = new Set([
   ...CANVAS_STORAGE_SCOPE_NAMES.flatMap(scope => canvasStorageProfile(scope).candidatePaths),
 ]);
 
-export async function assertToonflowOrdinaryPaths(head, base) {
-  const paths = await readCanvasDiffPaths(head, {}, { identity: { repo: managedRepositories.TOONFLOW.repo, revision: base } });
+export async function assertToonflowOrdinaryPaths(head, base, context = null) {
+  const { files, paths, tree } = await readCanvasDiff(head, {}, {
+    identity: { repo: managedRepositories.TOONFLOW.repo, revision: base },
+  });
   if (paths.some(path => protectedToonflowPaths.has(path) || path.startsWith('.github/'))) {
+    const hasRenameOrCopy = files.some(file => file.status === 'renamed' || file.status === 'copied');
+    if (!hasRenameOrCopy) {
+      const actualProtectedPaths = paths.filter(path => protectedToonflowPaths.has(path)).sort();
+      if (matchesToonflowProtectedDelivery(context, paths, tree, actualProtectedPaths)) return;
+    }
     throw canvasSourceFailure('TOONFLOW_CODING_PROTECTED_PATH');
   }
 }
