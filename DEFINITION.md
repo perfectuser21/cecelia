@@ -1,7 +1,6 @@
 # Cecelia 定义文档
 
 **Brain 版本**: 1.445.426
-
 Toonflow 文案混剪候选只在中央 profile 已固化到不可变路由回执，且真实 GitHub compare 的完整变更均落在评审路径范围时，复用 `toonflow_managed_coding` 登记并进入既有中央独立 QA；候选仍动态绑定当前 task、run、owner、分支、base、HEAD 与 tree，范围、身份、`.github` 或 rename/copy 漂移继续拒绝。
 
 独立验收可用发布版固定模板检查根目录 Markdown 新增普通标题。用例绑定原任务、冻结标准和候选提交，基线已满足或候选未满足时不签发。
