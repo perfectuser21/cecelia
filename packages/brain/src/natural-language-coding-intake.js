@@ -64,11 +64,26 @@ function readRepositoryLead(text) {
 
 export function isWorkspaceRootAgentsIntent(input) {
   const lead = readRepositoryLead(input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, ''));
-  if (lead?.repoHint !== 'perfectuser21/' + workspaceRepo
-    || !/根目录[ \t]*(?:`AGENTS\.md`|AGENTS\.md)(?![\w./\\-])/u.test(lead.command)) return false;
-  const references = (lead.command.match(/[\w./\\%+-]+/gu) ?? [])
-    .filter(token => /\.(?:mdx?|json|ya?ml|[cm]?[jt]sx?|py|sh|go|rs)\.?$/iu.test(token));
-  return references.length === 1 && references[0] === 'AGENTS.md';
+  if (lead?.repoHint !== 'perfectuser21/' + workspaceRepo) return false;
+  const { command } = lead;
+  const rootFile = /根目录[ \t]*(?:`AGENTS\.md`|AGENTS\.md)(?![\w./\\-])/u.exec(command);
+  if (!rootFile) return false;
+
+  // Dotted names, dotfiles and path separators are file references regardless of extension.
+  const references = (command.match(/[\w./\\%+@-]+/gu) ?? [])
+    .filter(token => /[./\\%]/u.test(token) && /\w/u.test(token));
+  if (references.length !== 1 || references[0] !== 'AGENTS.md') return false;
+
+  // Explicit names without extensions can be quoted, joined to the root file, or introduced as files.
+  const before = command.slice(0, rootFile.index);
+  const after = command.slice(rootFile.index + rootFile[0].length);
+  const extensionlessName = /\b(?:dockerfile|containerfile|makefile|justfile|procfile|jenkinsfile|gemfile|rakefile|codeowners|readme|license|notice|changelog|contributing)\b/iu;
+  const quotedOrNamedFile = /`[\w-]+`|(?:文件|脚本)[ \t]*[`"'「“]?[\w-]/u;
+  const additionalWriteTarget = /(?:另外|同时|另|再|并且|并)[ \t]*(?:修改|更新|编辑|修复|新增|创建|删除|移除|写入|移动)[ \t]*[`"'「“]?[\w-]/u;
+  const precedingTarget = /[\w`"'」”][ \t]*(?:以及|还有|和|与|及|或|、|，|,)[ \t]*$/u;
+  const followingTarget = /^[ \t]*(?:以及|还有|和|与|及|或|、|，|,)[ \t]*(?:根目录[ \t]*)?[`"'「“]?[\w-]/u;
+  return !extensionlessName.test(command) && !quotedOrNamedFile.test(command)
+    && !additionalWriteTarget.test(command) && !precedingTarget.test(before) && !followingTarget.test(after);
 }
 
 function hasRepositoryCommandTarget(command) {
