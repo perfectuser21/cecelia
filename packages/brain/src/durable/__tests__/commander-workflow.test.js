@@ -139,3 +139,12 @@ test('所有动作已结算后终态成功前仍复核来源，不重放已完�
  expect(env.executeActivity.mock.calls.map(([a])=>a.key)).toEqual(['a','b','cleanup']);
  expect([...records.values()].every(r=>r.state==='settled')).toBe(true);
 });
+
+test.each([true,false])('预检诊断取宿主原件，保留受阻原因与收尾状态 %s',async trusted=>{
+ const code='device_preflight_reconnect_failed';
+ env.executeActivity=vi.fn(async(a,i)=>a.key==='a'?{...result(i),status:'failed',reason_code:code,diagnostic:{code},failure_class:'fatal',execution_stopped:true,outputs:{}}:result(i));
+ env.inspectActivityDiagnostic=vi.fn(async(_a,{identity})=>trusted?{code,activity_key:identity.activity_key,action_id:identity.action_id,receipt_sha256:'a'.repeat(64)}:null);
+ const out=await run(finalized());
+ expect(out.reason).toBe('commander_activity_unverified');expect(out.business_pass).toBe(false);expect(out.cleanup_status).toBe('completed');
+ expect(out.diagnostic?.code).toBe(trusted?code:undefined);expect(env.executeActivity).toHaveBeenCalledTimes(2);
+});
