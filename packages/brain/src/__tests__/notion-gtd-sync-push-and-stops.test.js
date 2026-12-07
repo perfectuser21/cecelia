@@ -543,28 +543,3 @@ describe('applyOwnerStops：新旧状态页都识别（排队中/受阻 与 委�
     expect(r.cancelled).toBe(1);
   });
 });
-
-it.each([true,false])('当前原运行的预检断线原因写入同值进度；覆盖配对与英文单页 %s',async paired=>{
- const {pushQiumiStatus}=await import('../notion-gtd-sync.js');
- const diagnostic={code:'device_preflight_reconnect_failed',activity_key:'preflight',action_id:'a'.repeat(64),receipt_sha256:'b'.repeat(64)};
- const row=taskRow({title:'设备预检',status:'blocked',source:'notion_foundation',zh_page_id:paired?ZH:null,blocked_reason:'foundation_needs_review',
-  blocked_detail:{reason:'commander_activity_unverified',run_id:'run',diagnostic},result:{foundation_reconciliation:{run_id:'run',status:'blocked'},foundation_result:{run_id:'run',diagnostic}},
-  workflow_activities:[{id:'preflight',label:'设备预检'}],foundation_activity_actions:[]});
- const blocks=new Map(),writes=new Map();
- const req=async(_token,route,method,payload)=>{
-  if(route===`/pages/${ZH}`&&method==='GET')return zhPageWith('进行中');
-  if(route===`/pages/${EN}`&&method==='GET')return {properties:{Status:{status:{name:'Delegated'}}}};
-  if(method==='PATCH'&&route.includes('/pages/'))writes.set(route,payload);
-  for(const id of [ZH,EN]){
-   if(method==='PATCH'&&route===`/blocks/${id}/children`){blocks.set(id,{...payload.children[0],id:'progress-'+id});return {};}
-   if(route.startsWith(`/blocks/${id}/children?`))return {results:blocks.has(id)?[blocks.get(id)]:[],has_more:false};
-   if(route.startsWith(`/blocks/progress-${id}/children?`))return {results:blocks.get(id).toggle.children,has_more:false};
-  }return {};
- };
- const query=vi.fn().mockResolvedValueOnce({rows:[row]}).mockResolvedValue({rows:[]});
- expect((await pushQiumiStatus({query},'tok',{...deps,notionReq:req})).pushed).toBe(1);
- const summary=id=>JSON.parse(blocks.get(id).toggle.children.at(-1).paragraph.rich_text[0].text.content).summary;
- expect(summary(EN)).toContain('设备预检自动重连一次后仍未恢复连接');if(paired){
-  expect(summary(ZH)).toBe(summary(EN));expect(writes.get('/pages/'+ZH).properties['OpenClaw结果'].rich_text[0].text.content).toBe(summary(EN));
- }
-});

@@ -15,7 +15,7 @@ import { pullNotionTasks, fetchNotionPageContent } from './notion-push-sync.js';
 import {pushEnglishTask, readEnglishControls, acknowledgeEnglishControls, resultTextOf} from './lib/notion-english-task-sync.js';
 export {resultTextOf} from './lib/notion-english-task-sync.js';
 import { withBackoff } from './lib/notion-backoff.js';
-import { activityProgressOf } from './lib/notion-activity-progress.js';
+import { activityProgressOf, preflightBlockOf } from './lib/notion-activity-progress.js';
 import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
 import { NOTION_FOUNDATION_SOURCE } from './workflow-foundation/registry.js';
@@ -335,7 +335,8 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
       : withDeviceBusyExpiredNote(zhWriteFor(t.status, {
         reason: reasonTextOf(t), resultText: t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
-    const progress = activityProgressOf(t);
+    const diagnostic = preflightBlockOf(t);
+    const progress = activityProgressOf(t, diagnostic);
     const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
     if (write && !alreadyDiscarded) {
@@ -343,7 +344,7 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         write.properties['OpenClaw任务号'] = { rich_text: text(`brain:${t.id}`) };
       }
       if (progress) {
-        const prior = plain(write.properties['OpenClaw结果']?.rich_text);
+        const prior = diagnostic ? '' : plain(write.properties['OpenClaw结果']?.rich_text);
         write.properties['OpenClaw结果'] = { rich_text: text([progress, prior].filter(Boolean).join('\n')) };
       }
       await withBackoff(() => notionReq(token, `/pages/${t.zh_page_id}`, 'PATCH', write));

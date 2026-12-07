@@ -15,6 +15,7 @@ import {createRunLedger} from '../../src/orchestrator/commander-usage-ledger.js'
 import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
 import {digest,normalizeCommanderRun} from '../../src/orchestrator/commander-decision.js';
 import {isMainModule,databaseConfig,ownerKey,withWorkflowClient,assertStoredRun} from './runtime-support.mjs';
+import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-closeout.mjs','supervise.mjs','skill-adapter.mjs','activity-handoff.mjs','checker-evidence.mjs','checker-agent-protocol.mjs','skill-worker.mjs','skill-protocol.mjs','skill-tools-mcp.mjs','registered-image.mjs','session-group.mjs','../../src/orchestrator/activity-supervisor.js','../../src/orchestrator/activity-supervisor-state.cjs','host.mjs','../../src/durable/commander-workflow.js','../../src/durable/commander-action-store.js',
@@ -81,7 +82,13 @@ export async function runCommanderHost({manifestPath,resultPath}) {
     const adapter = await import(pathToFileURL(path.resolve(profile.cwd,profile.adapter)).href);
     const env = await adapter.createRuntime({profile,pool,run:normalizeCommanderRun(run),verifySource:verifyOwnership,ledger});
     const decide = profile.commander.provider === 'codex' ? createCodexCommander({...profile.commander,codexAuth:profile.codex_auth,manifestPath:path.resolve(manifestPath),ledger}) : env.decide;
-    configureCommanderWorkflow({...env,run:normalized,decide,ledger,cwd:profile.cwd,revision,verifySource:verifyOwnership,actionStore:createCommanderActionStore(pool)});
+    function inspectActivityDiagnostic(activity,{identity,deadlineMs}){
+      const runtime=profile.skill_runtime;
+      if(runtime?.tool_isolation!=='registered_only'||!runtime.activities[activity.key]?.capability_kinds?.includes('phone_preflight'))return null;
+      return readPreflightDiagnostic(path.join(controlRoot,run.run_id,'actions',identity.action_id),identity,deadlineMs,
+        {config:runtime.host_tools,cwd:profile.cwd,files:profile.files});
+    }
+    configureCommanderWorkflow({...env,inspectActivityDiagnostic,run:normalized,decide,ledger,cwd:profile.cwd,revision,verifySource:verifyOwnership,actionStore:createCommanderActionStore(pool)});
     DBOS.setConfig({name:'cecelia-commander-foundation',applicationVersion:revision,executorID:`commander-${run.run_id}`,
       systemDatabaseUrl:url,systemDatabaseSchemaName:dbosSchema});
     await DBOS.launch();
