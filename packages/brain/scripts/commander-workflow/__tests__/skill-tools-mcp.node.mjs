@@ -153,9 +153,11 @@ test('原始 MCP 响应仅传回本轮被授权的原图，缓存重验摘要且
  assert.equal(fs.readFileSync(path.join(cwd,'starts'),'utf8').split('\n').filter(v=>v==='screen').length,1);
 });
 
-test('预检断线诊断只认本动作零参数宿主终态，并在成功读回后撤销',async t=>{
+for (const [label, reason, match] of [
+ ['已尝试重连', 'REGISTERED_PHONE_CONTROLLER_ADB_INSTANCE_VERIFIER_EPOCH_PREFLIGHT_RECOVERY_FAILED', true],
+ ['普通预检错误', 'REGISTERED_PHONE_CONTROLLER_FAILED', false],
+]) test(`预检断线诊断核验本动作零参数宿主终态：${label}`,async t=>{
  const {readPreflightDiagnostic}=await import('../skill-tools-mcp.mjs');
- const reason='REGISTERED_PHONE_CONTROLLER_ADB_INSTANCE_VERIFIER_EPOCH_PREFLIGHT_RECOVERY_FAILED';
  const {cwd,options}=fixture(t,`const failed=process.argv[3]!=='recovered';console.log(JSON.stringify({result:failed?{status:'failed',reason:${JSON.stringify(reason)}}:{device:{}}}));process.exitCode=failed?1:0`);
  const config={...options.config,kinds:['phone_preflight','other']},identity={...options.identity,activity_key:'collect'};
  fs.writeFileSync(options.inputFile,JSON.stringify({identity,activity_key:'collect'}));fs.chmodSync(options.inputFile,0o600);
@@ -167,6 +169,10 @@ test('预检断线诊断只认本动作零参数宿主终态，并在成功读�
  await caller.call({kind:'phone_preflight',args:['invented'],action_name:'wrong_arg'});assert.equal(read(),null);
  const native=await caller.call({kind:'phone_preflight',args:[],action_name:'disconnected'});
  const expected={code:'device_preflight_reconnect_failed',activity_key:'collect',action_id:identity.action_id,receipt_sha256:hash(native.evidence_ref)};
+ if (!match) {
+  assert.equal(read(),null);
+  return;
+ }
  assert.deepEqual(read(),expected);
  for(const field of ['task_id','run_id','activity_key','action_id'])assert.equal(read({...identity,[field]:'foreign'}),null);
  assert.equal(read(identity,{...expectedSource,files:{'tool.mjs':'0'.repeat(64)}}),null);
