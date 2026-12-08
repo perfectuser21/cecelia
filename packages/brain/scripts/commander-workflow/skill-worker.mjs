@@ -9,6 +9,7 @@ import {projectModelInput} from '../../src/orchestrator/commander-decision.js';
 import {prepareCodexAuth,codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
 import {codexWorkerArgs} from './skill-protocol.mjs';
 import {createRunLedger,normalizeTurns} from '../../src/orchestrator/commander-usage-ledger.js';
+import {bindWorkerAdb} from './activity-adb.mjs';
 import {prepareHostTools,hostToolsArgs} from './skill-tools-mcp.mjs';
 import {sessionGroup,readSessionThread} from './session-group.mjs';
 import {checkerPrompt,checkerOutputSchema,decodeCheckerOutput} from './checker-agent-protocol.mjs';
@@ -28,10 +29,11 @@ if(mediated&&(!auth||!request.host_tools))throw Error('skill_repair_profile_inva
 const feedback=!checking&&(identity.attempt??1)>1?context.checker_feedback:undefined;
 if(!checking&&(identity.attempt??1)>1&&(!feedback||feedback.protocol!=='checker-feedback/v1'||feedback.activity_key!==request.activity_key
   ||feedback.attempt!==identity.attempt-1||!previous||previous.thread_id!==feedback.thread_id))throw Error('skill_repair_thread_unavailable');
-const output=path.join(work_dir,'proposal.json'),transcript=fs.openSync(path.join(work_dir,'agent.jsonl'),'a',0o600);
+const output=path.join(work_dir,'proposal.json');
+let nativeAdb,nativeAdbEvidence;
 const activityInput=path.join(work_dir,'activity-input.json');
 const promptContext=projectModelInput(context,{sourceFile:activityInput,sourceField:'context.verification.runtime_sha256'});
-const prompt=checking?checkerPrompt(request.checker_request):['你只执行本次指定的单Activity，不推进其他Activity。运输方式 codex-cli，拥有工具；最终输出JSON提案不代表验收。',
+let prompt=checking?checkerPrompt(request.checker_request):['你只执行本次指定的单Activity，不推进其他Activity。运输方式 codex-cli，拥有工具；最终输出JSON提案不代表验收。',
   '禁止修改冻结Skill/合同/工具实现/独立检查器，禁止自行重跑已提交动作。',
   `本次动作身份：${JSON.stringify(identity)}`,`当前Activity：${request.activity_key}`,
   ...(request.activity_contract===undefined?[]:[`冻结Activity Contract：\n${JSON.stringify(request.activity_contract)}`,
@@ -72,8 +74,19 @@ if(request.host_tools){
  fs.mkdirSync(binding.directory,{recursive:true,mode:0o700});
  if(fs.realpathSync(binding.directory)!==binding.directory)throw Error('host_tool_directory_invalid');
  const file=path.join(work_dir,'host-tools-binding.json');durableWrite(file,binding);
- argv.splice(mediated?argv.length-1:argv.indexOf('exec'),0,...hostToolsArgs(file,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binding.directory,auth.auth.home,{mediated,registeredOnly}));
+ if(request.native_adb){
+  if(checking||readOnly||!registeredOnly)throw Error('activity_adb_profile_invalid');
+  nativeAdbEvidence=path.join(work_dir,'native-observations');
+  fs.mkdirSync(nativeAdbEvidence,{mode:0o700});
+  nativeAdb=await bindWorkerAdb({spec:request.native_adb,hostTools:config,identity,context});
+  env.ADB_SERVER_SOCKET='localfilesystem:'+nativeAdb.socketPath;
+  env.ANDROID_SERIAL=nativeAdb.serial;
+  env.COMMANDER_ADB_EVIDENCE_DIR=nativeAdbEvidence;
+  prompt+='\n\n本 Activity 获准使用原版 adb 操作当前唯一绑定设备。使用 adb shell uiautomator dump /dev/tty 观察当前控件树。控件树无法读取时，将 adb exec-out screencap -p 的结果保存到 $COMMANDER_ADB_EVIDENCE_DIR，并用 view_image 查看当前截图。此通道用于读取当前画面，设备和端点由宿主配置。';
+ }
+ argv.splice(mediated?argv.length-1:argv.indexOf('exec'),0,...hostToolsArgs(file,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binding.directory,auth.auth.home,{mediated,registeredOnly,nativeAdbSocket:nativeAdb?.socketPath,nativeAdbEvidence}));
 }
+const transcript=fs.openSync(path.join(work_dir,'agent.jsonl'),'a',0o600);
 const childEnv=codexAuthEnvironment(env,auth?.auth);
 const ledger=request.ledger_directory?createRunLedger({directory:request.ledger_directory,identity:{task_id:identity.task_id,run_id:identity.run_id},policy:request.ledger_policy??{}}):null;
 // model只来自实际固定CLI参数；缺字段不能根据默认值猜测计价。
@@ -85,7 +98,7 @@ let model='unknown';for(let i=0;i<(codex.args??[]).length;i++){
 }
 let call;
 try{call=ledger?.beginCall({role:checking?'checker':'activity',activity_key:request.activity_key,action_id:identity.action_id,attempt:identity.attempt??1,provider:'codex',model,auth_mode:request.codex_auth?.mode??'unknown'});}
-catch(error){process.stdout.write(JSON.stringify({protocol:'skill-worker-failure/v1',reason_code:error.code??error.message,execution_stopped:true,dispatch_status:'not_started'}));fs.closeSync(transcript);throw error;}
+catch(error){process.stdout.write(JSON.stringify({protocol:'skill-worker-failure/v1',reason_code:error.code??error.message,execution_stopped:true,dispatch_status:'not_started'}));fs.closeSync(transcript);await nativeAdb?.close();throw error;}
 const nativePath=call?path.join(call.directory,'native.jsonl'):null,nativeFd=call?fs.openSync(nativePath,'wx',0o600):null;
 const events=[];let spawned=false,closed=false,failed,endedAt,spawnFailure,protocolFailure;
 const child=spawn(codex.command,argv,{cwd:request.cwd,env:childEnv,stdio:['pipe','pipe','pipe']});
@@ -121,4 +134,5 @@ finally{
  if(nativeFd!==null){fs.fsyncSync(nativeFd);fs.closeSync(nativeFd);}
  const reason=spawnFailure?.code??failed?.code??failed?.message;
  if(call)ledger.finishCall(call.call_id,{status:!spawned&&spawnFailure?'not_started':closed?(failed?'failed':'completed'):'unknown',dispatch_status:spawned?'dispatched':spawnFailure?'not_started':'unknown',usage:normalizeTurns(events),...(failed?{reason_code:/^[a-zA-Z0-9][a-zA-Z0-9_.:/@+-]{0,255}$/.test(reason)?reason:'skill_proposal_invalid'}:{}),evidence_ref:nativePath,...(endedAt?{ended_at_ms:endedAt}:{})});
+ await nativeAdb?.close();
 }

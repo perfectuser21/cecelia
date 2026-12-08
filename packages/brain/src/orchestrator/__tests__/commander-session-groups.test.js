@@ -19,8 +19,8 @@ function fixture(){
  fs.writeFileSync(bin,`#!${process.execPath}
 const fs=require('fs'),crypto=require('crypto');let prompt='';
 process.stdin.on('data',d=>prompt+=d);process.stdin.on('end',()=>{
- const args=process.argv.slice(2),resume=args.includes('resume'),thread=resume?args.at(-2):crypto.randomUUID();
- fs.appendFileSync(${JSON.stringify(capture)},JSON.stringify({args,thread,prompt})+'\\n');
+ const args=process.argv.slice(2),resume=args.includes('resume'),thread=resume?args[args.indexOf('-o')+2]:crypto.randomUUID();
+ fs.appendFileSync(${JSON.stringify(capture)},JSON.stringify({args,thread,prompt,adbSocket:process.env.ADB_SERVER_SOCKET,adbSerial:process.env.ANDROID_SERIAL})+'\\n');
  fs.writeFileSync(args[args.indexOf('-o')+1],'{}');
  const mode=fs.existsSync(${JSON.stringify(mode)})?JSON.parse(fs.readFileSync(${JSON.stringify(mode)},'utf8')):{};
  if(mode.block_file){fs.rmSync(mode.block_file);fs.mkdirSync(mode.block_file);}
@@ -141,4 +141,27 @@ test.each(['registered_only','registered_ony'])('不完整或未知的注册工�
  const f=fixture();f.profile.skill_runtime.tool_isolation=mode;
  await expect(f.execute(f.activity('one'))).rejects.toThrow('skill_tool_isolation_invalid');
  expect(f.calls()).toEqual([]);
+});
+
+
+test('冻结的 Activity 经实际 Worker 把临时原生端点交给 Codex，下一 Activity 不继承',async()=>{
+ const f=fixture(),native=f.activity('native'),standard=f.activity('standard');
+ Object.assign(f.profile.skill_runtime,{
+  tool_isolation:'registered_only',
+  host_tools:{...frozenNodeCommand(f.root),entry:'work.js',response_paths:['state'],kinds:['observe'],timeout_ms:2000}
+ });
+ const provider='fixture-adb.mjs',providerPath=path.join(f.root,provider);
+ fs.writeFileSync(providerPath,'export function bindActivityAdb(){return {serial:"fixture-device",port:15045,authorize:()=>true}}');
+ f.profile.files[provider]=hash(providerPath);
+ f.profile.skill_runtime.activities.native.native_adb={entry:provider,access:'observe'};
+ expect((await f.execute(native)).status).toBe('completed');
+ expect((await f.execute(standard)).status).toBe('completed');
+ const [first,second]=f.calls();
+ expect(first.adbSocket).toMatch(/^localfilesystem:.*adb\.sock$/);
+ expect(first.adbSerial).toBe('fixture-device');
+ expect(fs.existsSync(first.adbSocket.slice('localfilesystem:'.length))).toBe(false);
+ expect(first.args).toContain('network_proxy');
+ expect(second.adbSerial).toBeUndefined();
+ expect(second.adbSocket).toBeUndefined();
+ expect(second.args).not.toContain('network_proxy');
 });
