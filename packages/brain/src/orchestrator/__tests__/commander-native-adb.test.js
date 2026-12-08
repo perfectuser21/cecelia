@@ -57,7 +57,7 @@ async function fixture(options = {}) {
   const socketPath = path.join(dir, 'adb.sock');
   const channel = await openActivityAdb({
     socketPath, port: upstream.address().port, serial: device,
-    deadlineMs: Date.now() + 15000, authorize: async () => valid, control: options.control, recordObservation: options.recordObservation,
+    deadlineMs: Date.now() + 15000, authorize: async () => valid, control: options.control, recordObservation: options.recordObservation, withOperation: options.withOperation,
   });
   listeners.push(() => channel.close());
   function request(...services) {
@@ -204,4 +204,17 @@ test.skipIf(!existsSync(nativeAdb))('只读取本次设备连接刚刚成功刷�
   await callAdb(f.socketPath,['shell','uiautomator','dump','/sdcard/window.xml']);
   expect((await cat()).stdout).toBe('<hierarchy><node/></hierarchy>');
   await expect(cat()).rejects.toThrow('Activity ADB request denied');
+});
+
+test('主机能力查询回复前完成释放，连续读树请求不会撞上上一条的锁',async()=>{
+  const f=await fixture({withOperation:async perform=>{
+    const result=await perform();
+    await new Promise(resolve=>setTimeout(resolve,35));
+    return result;
+  }});
+  const feature='host-serial:test-device:features', select='host:tport:serial:test-device';
+  const tree='shell,v2,TERM=tmux-256color,raw:uiautomator dump /dev/tty';
+  expect(await f.request(feature)).toBe('OKAY0008shell_v2');
+  expect(await f.request(select,tree)).toContain('<hierarchy>');
+  expect(f.seen).toEqual([feature,select,tree]);
 });

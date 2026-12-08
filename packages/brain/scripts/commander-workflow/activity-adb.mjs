@@ -1,7 +1,5 @@
 import net from 'node:net';
 import {lstat, mkdtemp, open, readFile, realpath, rm, unlink} from 'node:fs/promises';
-import {Readable} from 'node:stream';
-import {pipeline} from 'node:stream/promises';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
@@ -147,31 +145,31 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
       client.once('close', () => remote.destroy());
       remote.setTimeout(Math.min(120000, Math.max(1, deadlineMs - Date.now())), () => remote.destroy());
       await once(remote, 'connect');
-      if (!await allowed()) return reject(client);
+      if (!await allowed()) return null;
       const output = reader(remote);
       remote.write(packet(service));
       if (operation || service === nativeTransport) {
         const status = await output.read(4);
-        if (status.toString() !== 'OKAY' || !await allowed()) return reject(client);
+        if (status.toString() !== 'OKAY' || !await allowed()) return null;
         if (service === nativeTransport) {
           const transportId = await output.read(8);
           if(boundTransport&&!boundTransport.equals(transportId)){
             unresolved=true;
-            return reject(client);
+            return null;
           }
           boundTransport=transportId;
           client.write(Buffer.concat([status, transportId]));
           operation = await input.request();
           request=classify(operation);
-          if (!allowedOperation()) return reject(client);
+          if (!allowedOperation()) return null;
         }
-        if (!allowedOperation() || !await allowed()) return reject(client);
+        if (!allowedOperation() || !await allowed()) return null;
         if(request.control){
           observed=false;
           pendingControl=true;
           unresolved=true;
           await control.record({sequence:++sequence,state:'attempted',operation:request.command,at_ms:Date.now()});
-          if(!await allowed())return reject(client);
+          if(!await allowed())return null;
         }else if(control) observed=false;
         dumped=false;
         remote.write(packet(operation));
@@ -184,15 +182,13 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
           yield data;
         }
       }
-      if(!request){
-        await pipeline(Readable.from(boundedResponse()),client);
-        return;
-      }
       const pieces=[];
       for await(const data of boundedResponse())pieces.push(data);
-      const reply=Buffer.concat(pieces),response=parseResponse(reply,request.shellV2);
+      const reply=Buffer.concat(pieces);
+      if(!request)return reply;
+      const response=parseResponse(reply,request.shellV2);
       if(request.control){
-        if(!response||response.exitCode===undefined)return reject(client);
+        if(!response||response.exitCode===undefined)return null;
         await control.record({sequence,state:'terminal',operation:request.command,exit_code:response.exitCode,at_ms:Date.now()});
         pendingControl=false;
         unresolved=false;
@@ -203,15 +199,18 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
         if(artifact&&recordObservation)await recordObservation(artifact);
         observed=Boolean(artifact);
       }
-      client.end(reply);
+      return reply;
     };
+    let reply;
     try {
-      if(withOperation)await withOperation(perform);
-      else await perform();
+      reply=withOperation?await withOperation(perform):await perform();
     } finally {
       remote?.destroy();
       running = false;
     }
+    // 原版 ADB 收到完整回复后会立刻发下一条请求，先释放操作锁再发回复。
+    if(reply===null)return reject(client);
+    client.end(reply);
   }
 
   server.listen(socketPath);
