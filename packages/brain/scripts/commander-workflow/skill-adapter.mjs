@@ -210,8 +210,19 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
       status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},evidence:[],execution_stopped:transport.execution_stopped===true,
       external_effect:'unknown',reason_code:'skill_worker_unconfirmed'};
     if(transport.reason_code||transport.exit_code!==0){
-      let failure;try{const value=JSON.parse(transport.stdout);if(value.protocol==='skill-worker-failure/v1'&&value.execution_stopped===true&&value.dispatch_status==='not_started'&&/^usage_(?:(?:token|cost)_budget_(?:exceeded|unknown)|ledger_busy)$/.test(value.reason_code))failure=value;}catch{}
-      return {schema_version:1,run_tag:input.run_tag,...(input.line_key===undefined?{}:{line_key:input.line_key}),status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},evidence:[],execution_stopped:failure?true:transport.execution_stopped===true,reason_code:failure?.reason_code??transport.reason_code??'skill_worker_failed'};
+      let failure,nativeUnconfirmed;
+      try{
+        const value=JSON.parse(transport.stdout);
+        if(value.protocol==='skill-worker-failure/v1'){
+          if(value.execution_stopped===true&&value.dispatch_status==='not_started'&&/^usage_(?:(?:token|cost)_budget_(?:exceeded|unknown)|ledger_busy)$/.test(value.reason_code))failure=value;
+          if(specFor(activity).native_adb?.access==='control'&&value.dispatch_status==='dispatched'
+            &&value.reason_code==='activity_adb_control_unconfirmed'&&value.external_effect==='unknown')nativeUnconfirmed=value;
+        }
+      }catch{}
+      return {schema_version:1,run_tag:input.run_tag,...(input.line_key===undefined?{}:{line_key:input.line_key}),status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},evidence:[],
+        execution_stopped:nativeUnconfirmed?nativeUnconfirmed.execution_stopped===true:failure?true:transport.execution_stopped===true,
+        reason_code:nativeUnconfirmed?.reason_code??failure?.reason_code??transport.reason_code??'skill_worker_failed',
+        ...(nativeUnconfirmed?{external_effect:'unknown'}:{})};
     }
     let {proposal,thread_id}=JSON.parse(transport.stdout);
     let archiveRoot;

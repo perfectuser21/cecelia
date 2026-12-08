@@ -109,7 +109,7 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
   const nativeTransport = 'host:tport:serial:' + serial;
   const features = 'host-serial:' + serial + ':features';
   let running = false;
-  let closed = false, observed = false, unresolved = false, sequence=0, boundTransport, dumped=false;
+  let closed = false, observed = false, unresolved = false, pendingControl = false, sequence=0, boundTransport, dumped=false;
   const allowed = async () => !closed && Date.now() < deadlineMs && await authorize() === true;
   const reject = socket => {
     if (!socket.destroyed) socket.end(Buffer.concat([Buffer.from('FAIL'), packet('Activity ADB request denied')]));
@@ -168,6 +168,7 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
         if (!allowedOperation() || !await allowed()) return reject(client);
         if(request.control){
           observed=false;
+          pendingControl=true;
           unresolved=true;
           await control.record({sequence:++sequence,state:'attempted',operation:request.command,at_ms:Date.now()});
           if(!await allowed())return reject(client);
@@ -193,6 +194,7 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
       if(request.control){
         if(!response||response.exitCode===undefined)return reject(client);
         await control.record({sequence,state:'terminal',operation:request.command,exit_code:response.exitCode,at_ms:Date.now()});
+        pendingControl=false;
         unresolved=false;
       }else{
         dumped=request.command.startsWith('uiautomator dump ')&&request.command.endsWith(dumpFile)
@@ -224,7 +226,7 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
     await new Promise(resolve => server.close(resolve));
     await unlink(socketPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
-  return {close};
+  return {close,hasUnconfirmedControl:()=>pendingControl};
 }
 
 
@@ -276,7 +278,7 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
     throw error;
   }
   return {socketPath,serial,evidenceReceipt:recordObservation?evidenceReceipt:undefined,
-    controlReceipt:spec.access==='control'?controlReceipt:undefined,async close(){
+    controlReceipt:spec.access==='control'?controlReceipt:undefined,hasUnconfirmedControl:channel.hasUnconfirmedControl,async close(){
     await channel.close();
     await rm(dir,{recursive:true,force:true});
   }};

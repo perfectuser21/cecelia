@@ -128,11 +128,21 @@ try {
   child.stdin.end(prompt);
   const code=await new Promise(resolve=>{child.once('close',code=>{closed=true;endedAt=Date.now();resolve(code);});});
   if(partial.trim()){recordEvent(partial);partial='';}
+  await nativeAdb?.close();
+  if(nativeAdb?.hasUnconfirmedControl())throw Error('activity_adb_control_unconfirmed');
   if(protocolFailure)throw protocolFailure;
   if(code!==0||!thread)throw Error('skill_codex_execution_failed');
   const value=JSON.parse(fs.readFileSync(output,'utf8')),proposal=checking?decodeCheckerOutput(value):value;
   process.stdout.write(JSON.stringify({proposal,thread_id:thread}));
-}catch(error){failed=error;throw error;}
+}catch(error){
+  failed=error;
+  if(nativeAdb?.hasUnconfirmedControl()){
+    failed=Error('activity_adb_control_unconfirmed');
+    process.stdout.write(JSON.stringify({protocol:'skill-worker-failure/v1',reason_code:failed.message,
+      execution_stopped:closed,dispatch_status:'dispatched',external_effect:'unknown'}));
+  }
+  throw failed;
+}
 finally{
  clearInterval(timer);fs.closeSync(transcript);
  if(nativeFd!==null){fs.fsyncSync(nativeFd);fs.closeSync(nativeFd);}
