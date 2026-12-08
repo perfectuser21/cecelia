@@ -57,9 +57,16 @@ const execute = DBOS.registerStep(async (run, key, context, attempt = 1, feedbac
   const reservation = await env.actionStore.reserve(identity,{deadline_ms:requestedDeadline});
   const deadline = reservation.record.deadline_ms;
   if (!Number.isSafeInteger(deadline) || deadline > phaseDeadline || deadline <= 0 || (activityDeadline !== undefined && deadline !== activityDeadline)) throw Error('commander_action_deadline_invalid');
+  async function withDiagnostic(outcome){
+    if(!outcome.error || activity.runtime.phase!=='source' || !env.inspectActivityDiagnostic)return outcome;
+    try{
+      const diagnostic=await env.inspectActivityDiagnostic(activity,{identity,deadlineMs:deadline});
+      return diagnostic?{...outcome,diagnostic}:outcome;
+    }catch{return outcome;}
+  }
   if (reservation.record.state === 'settled') {
     const receipt=reservation.record.result;
-    return {receipt,deadline_ms:deadline,safe:accepted(receipt,key)||receipt.execution_stopped===true,...(!accepted(receipt,key)?{error:unverifiedReason(receipt)}:{})};
+    return withDiagnostic({receipt,deadline_ms:deadline,safe:accepted(receipt,key)||receipt.execution_stopped===true,...(!accepted(receipt,key)?{error:unverifiedReason(receipt)}:{})});
   }
   const recovering = !reservation.created;
   async function stopReadback(){
@@ -111,13 +118,13 @@ const execute = DBOS.registerStep(async (run, key, context, attempt = 1, feedbac
   if(receipt.execution_unknown||receipt.activities.some(a=>a.attempts.some(x=>x.external_effect==='unknown'))){
     // 只把同动作的停稳证据交给独立收尾。原意图、外部未知与失败状态继续保留。
     const evidence=Date.now()>=deadline?await stopReadback():null;
-    return {error:'commander_activity_unverified',receipt,deadline_ms:deadline,safe:Boolean(evidence),...(evidence?{cleanup_stop_evidence:evidence}:{})};
+    return withDiagnostic({error:'commander_activity_unverified',receipt,deadline_ms:deadline,safe:Boolean(evidence),...(evidence?{cleanup_stop_evidence:evidence}:{})});
   }
   if(safe)receipt.execution_stopped=true;
-  if(Date.now()>=deadline)return {error:'commander_deadline_exceeded',receipt,deadline_ms:deadline,safe};
+  if(Date.now()>=deadline)return withDiagnostic({error:'commander_deadline_exceeded',receipt,deadline_ms:deadline,safe});
   try {await env.verifySource();}catch{return {error:'commander_source_unavailable',receipt,deadline_ms:deadline,safe};}
   if(safe)await env.actionStore.settle(identity,receipt);
-  return {receipt,deadline_ms:deadline,safe,...(!accepted(receipt,key)?{error:unverifiedReason(receipt)}:{})};
+  return withDiagnostic({receipt,deadline_ms:deadline,safe,...(!accepted(receipt,key)?{error:unverifiedReason(receipt)}:{})});
 },{name:'commanderFoundationActivity'});
 
 const verifyCompletion = DBOS.registerStep(async run => {
@@ -138,7 +145,7 @@ const workflow = DBOS.registerWorkflow(async value => {
   const run=normalizeCommanderRun(value),receipts=[],attemptHistory=[],context=structuredClone(run.input);
   const sources=run.contract.activities.filter(a=>a.runtime.phase==='source');
   const finalizer=run.contract.activities.find(a=>a.runtime.phase==='finalize');
-  let reason=null,safe=true,stopped=false,escalation,cleanupStopEvidence;
+  let reason=null,safe=true,stopped=false,escalation,cleanupStopEvidence,diagnostic;
   async function perform(a,attempt=1,feedback,deadline){
     try{return await execute(run,a.key,context,attempt,feedback,deadline);}
     catch(error){return {error:/^usage_(?:(?:token|cost)_budget|budget|ledger)_/.test(error.message)?error.message:'commander_activity_unavailable',safe:false};}
@@ -170,7 +177,7 @@ const workflow = DBOS.registerWorkflow(async value => {
     if(choice.action==='complete')break;
     const outcome=await performWithRepair(next);safe=outcome.safe===true;
     cleanupStopEvidence=outcome.cleanup_stop_evidence;
-    if(outcome.error){reason=outcome.error;break;}
+    if(outcome.error){reason=outcome.error;diagnostic=outcome.diagnostic;break;}
     receipts.push(outcome.receipt);
     Object.assign(context,structuredClone(outcome.receipt.outputs));
     const result=outcome.receipt.activities[0].attempts[0];
@@ -187,7 +194,7 @@ const workflow = DBOS.registerWorkflow(async value => {
   }
   if(!reason){const verification=await verifyCompletion(run);if(verification.error){reason=verification.error;if(finalizer)cleanupStatus='needs_review';}}
   const output=reason?review(run,reason,receipts):{task_id:run.task_id,run_id:run.run_id,status:'completed',business_pass:true,outputs:Object.assign({},...receipts.map(r=>r.outputs)),receipts};
-  const result={...output,attempt_history:attemptHistory,...(escalation?{escalation}:{}),...(cleanupStatus?{cleanup_status:cleanupStatus}:{}),
+  const result={...output,...(diagnostic?{diagnostic}:{}),attempt_history:attemptHistory,...(escalation?{escalation}:{}),...(cleanupStatus?{cleanup_status:cleanupStatus}:{}),
     ...(cleanupStopEvidence?{cleanup_stop_evidence:cleanupStopEvidence}:{})};
   if(environment(run).ledger)result.run_report=await recordRunReport(run,result);
   return result;

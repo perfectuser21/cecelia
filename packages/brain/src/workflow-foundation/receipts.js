@@ -19,3 +19,10 @@ export function verifiedFoundationReceipts(contract,result){
  }
  return i===result.receipts.length;
 }
+
+// 仅投影宿主在原始终态旁保存的有限诊断。
+export function preflightDiagnostic(value){
+ if(value?.code!=='device_preflight_reconnect_failed' || typeof value.activity_key!=='string' || !/^[A-Za-z0-9_-]{1,100}$/.test(value.activity_key) ||
+    ![value.action_id,value.receipt_sha256].every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))return null;
+ return {code:value.code,activity_key:value.activity_key,action_id:value.action_id,receipt_sha256:value.receipt_sha256};
+}
