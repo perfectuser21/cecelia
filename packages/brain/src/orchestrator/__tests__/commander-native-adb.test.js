@@ -20,11 +20,12 @@ afterEach(async () => {
   for (const close of listeners.splice(0).reverse()) await close();
 });
 
-async function fixture() {
+async function fixture(options = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'activity-adb-'));
   listeners.push(() => rm(dir, {recursive: true, force: true}));
   const device = 'test-device';
   const seen = [];
+  let transportId=1;
   const upstream = net.createServer(socket => {
     let pending = Buffer.alloc(0);
     socket.on('data', bytes => {
@@ -36,10 +37,16 @@ async function fixture() {
         pending = pending.subarray(size + 4);
         seen.push(service);
         if (service.startsWith('host:transport:')) socket.write('OKAY');
-        else if (service === 'host:tport:serial:test-device') socket.write(Buffer.concat([Buffer.from('OKAY'), Buffer.from([1, 0, 0, 0, 0, 0, 0, 0])]));
+        else if (service === 'host:tport:serial:test-device') socket.write(Buffer.concat([Buffer.from('OKAY'), Buffer.from([transportId, 0, 0, 0, 0, 0, 0, 0])]));
         else if(service === 'host-serial:test-device:features') socket.end(Buffer.concat([Buffer.from('OKAY'),frame('shell_v2')]));
         else if(service.includes(':uiautomator dump /dev/tty')){
-          socket.end(Buffer.concat([Buffer.from('OKAY'),shellV2(1,Buffer.from('<hierarchy/>')),shellV2(3,Buffer.from([0]))]));
+          socket.end(Buffer.concat([Buffer.from('OKAY'),shellV2(1,Buffer.from('<hierarchy><node/></hierarchy>')),shellV2(3,Buffer.from([0]))]));
+        }else if(service.includes('uiautomator dump /sdcard/window.xml')){
+          socket.end(Buffer.concat([Buffer.from('OKAY'),shellV2(1,Buffer.from('UI hierchary dumped to: /sdcard/window.xml\n')),shellV2(3,Buffer.from([0]))]));
+        }else if(service.includes(':cat ')){
+          socket.end('OKAY<hierarchy><node/></hierarchy>');
+        }else if(service.includes(':input ')){
+          socket.end(options.missingExit?Buffer.from('OKAY'):Buffer.concat([Buffer.from('OKAY'),shellV2(3,Buffer.from([0]))]));
         }else socket.end('OKAY<fixture/>');
       }
     });
@@ -50,7 +57,7 @@ async function fixture() {
   const socketPath = path.join(dir, 'adb.sock');
   const channel = await openActivityAdb({
     socketPath, port: upstream.address().port, serial: device,
-    deadlineMs: Date.now() + 15000, authorize: async () => valid,
+    deadlineMs: Date.now() + 15000, authorize: async () => valid, control: options.control, recordObservation: options.recordObservation,
   });
   listeners.push(() => channel.close());
   function request(...services) {
@@ -63,7 +70,7 @@ async function fixture() {
       client.on('end', () => resolve(Buffer.concat(chunks).toString()));
     });
   }
-  return {request, seen, socketPath, revoke: () => { valid = false; }};
+  return {request, seen, socketPath, reconnect:()=>{transportId++;}, revoke: () => { valid = false; }};
 }
 
 test('原生 ADB 会话只把已锁设备上的单步操作交给真实上游', async () => {
@@ -89,7 +96,7 @@ const callAdb=(socketPath,args)=>promisify(execFile)(nativeAdb,['-s','test-devic
 test.skipIf(!existsSync(nativeAdb))('原装 ADB CLI 通过受控端点读取控件树',async()=>{
   const f=await fixture();
   const {stdout}=await callAdb(f.socketPath,['shell','uiautomator','dump','/dev/tty']);
-  expect(stdout).toBe('<hierarchy/>');
+  expect(stdout).toBe('<hierarchy><node/></hierarchy>');
   expect(f.seen).toEqual(['host-serial:test-device:features','host:tport:serial:test-device','shell,v2,TERM=dumb,raw:uiautomator dump /dev/tty']);
 });
 
@@ -112,4 +119,89 @@ test('仅授予单一 ADB 端点的 Activity 显式启用网络隔离和 shell',
   expect(args.at(-1)).toContain('"/private/fixture/auth"="deny"');
   expect(args.at(-1)).toContain('"/private/fixture/observations"="write"');
   expect(args.some((value, index) => value === '--disable' && args[index + 1] === 'view_image')).toBe(false);
+});
+
+
+test('原生点击需要当前观察，派出前留痕并核实 ADB 退出码', async () => {
+  const events=[];
+  const f=await fixture({control:{record:event=>events.push(event)}});
+  const select='host:transport:test-device';
+  const tree='shell,v2,raw:uiautomator dump /dev/tty';
+  const tap='shell,v2,raw:input tap 10 20';
+  expect(await f.request(select,tap)).toMatch(/^OKAYFAIL/);
+  expect(await f.request(select,tree)).toContain('<hierarchy><node/></hierarchy>');
+  expect(await f.request(select,tap)).toMatch(/^OKAYOKAY/);
+  expect(events.map(({state,operation})=>[state,operation])).toEqual([['attempted','input tap 10 20'],['terminal','input tap 10 20']]);
+  expect(await f.request(select,tap)).toMatch(/^OKAYFAIL/);
+  expect(f.seen.filter(v=>v===tap)).toHaveLength(1);
+});
+
+test('缺失 ADB 终态时，当次活动所有后续点击拒绝', async () => {
+  const events=[];
+  const f=await fixture({missingExit:true,control:{record:event=>events.push(event)}});
+  const select='host:transport:test-device';
+  const tree='shell,v2,raw:uiautomator dump /dev/tty';
+  const tap='shell,v2,raw:input tap 10 20';
+  await f.request(select,tree);
+  expect(await f.request(select,tap)).toMatch(/^OKAYFAIL/);
+  await f.request(select,tree);
+  expect(await f.request(select,tap)).toMatch(/^OKAYFAIL/);
+  expect(events.map(e=>e.state)).toEqual(['attempted']);
+  expect(f.seen.filter(v=>v===tap)).toHaveLength(1);
+});
+
+
+test.skipIf(!existsSync(nativeAdb))('原装 ADB CLI 按观测交替执行点击、滑动和返回',async()=>{
+  const events=[];
+  const f=await fixture({control:{record:event=>events.push(event)}});
+  for(const operation of [
+    ['tap','18','28'],
+    ['swipe','20','400','20','160','350'],
+    ['keyevent','4'],
+  ]){
+    await callAdb(f.socketPath,['shell','uiautomator','dump','/dev/tty']);
+    await callAdb(f.socketPath,['shell','input',...operation]);
+  }
+  expect(events.filter(e=>e.state==='terminal').map(e=>[e.operation,e.exit_code])).toEqual([
+    ['input tap 18 28',0],['input swipe 20 400 20 160 350',0],['input keyevent 4',0],
+  ]);
+});
+
+
+test('原生控件树的证据由宿主接收，采证失败时不给触控授权',async()=>{
+  const evidence=[],events=[];
+  let canSave=false;
+  const f=await fixture({control:{record:event=>events.push(event)},recordObservation:async artifact=>{
+    if(!canSave)throw Error('fixture_storage');
+    evidence.push(artifact);
+  }});
+  const select='host:transport:test-device';
+  const tree='shell,v2,raw:uiautomator dump /dev/tty';
+  const tap='shell,v2,raw:input tap 10 20';
+  expect(await f.request(select,tree)).toMatch(/^OKAYFAIL/);
+  expect(await f.request(select,tap)).toMatch(/^OKAYFAIL/);
+  canSave=true;
+  expect(await f.request(select,tree)).toContain('<hierarchy><node/></hierarchy>');
+  expect(evidence[0].format).toBe('xml');
+  expect(evidence[0].bytes.toString()).toBe('<hierarchy><node/></hierarchy>');
+  expect(await f.request(select,tap)).toMatch(/^OKAYOKAY/);
+});
+
+
+test.skipIf(!existsSync(nativeAdb))('同一 Activity 的设备连接重新分配后拒绝继续下发',async()=>{
+  const f=await fixture();
+  await callAdb(f.socketPath,['exec-out','screencap','-p']);
+  f.reconnect();
+  await expect(callAdb(f.socketPath,['exec-out','screencap','-p'])).rejects.toThrow('Activity ADB request denied');
+  expect(f.seen.filter(value=>value.startsWith('exec:'))).toHaveLength(1);
+});
+
+
+test.skipIf(!existsSync(nativeAdb))('只读取本次设备连接刚刚成功刷新的磁盘控件树',async()=>{
+  const f=await fixture();
+  const cat=()=>callAdb(f.socketPath,['exec-out','cat','/sdcard/window.xml']);
+  await expect(cat()).rejects.toThrow('Activity ADB request denied');
+  await callAdb(f.socketPath,['shell','uiautomator','dump','/sdcard/window.xml']);
+  expect((await cat()).stdout).toBe('<hierarchy><node/></hierarchy>');
+  await expect(cat()).rejects.toThrow('Activity ADB request denied');
 });

@@ -1,5 +1,5 @@
 import net from 'node:net';
-import {lstat, mkdtemp, readFile, realpath, rm, unlink} from 'node:fs/promises';
+import {lstat, mkdtemp, open, readFile, realpath, rm, unlink} from 'node:fs/promises';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import os from 'node:os';
@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
 import {once} from 'node:events';
+import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
 
 const maxRequest = 1024;
 const maxResponse = 16 * 1024 * 1024;
@@ -17,10 +18,43 @@ const readServices = new Set([
   'uiautomator dump ' + dumpFile, 'uiautomator dump --compressed ' + dumpFile,
   'uiautomator dump /dev/tty', 'uiautomator dump --compressed /dev/tty',
 ]);
-function permits(operation) {
+const inputOperation = /^input (?:tap [0-9]{1,4} [0-9]{1,4}|swipe [0-9]{1,4} [0-9]{1,4} [0-9]{1,4} [0-9]{1,4} (?:[1-9][0-9]{0,2}|1000)|keyevent (?:4|KEYCODE_BACK))$/;
+function classify(operation) {
   const matched = operation.match(/^(exec|shell(?:,v2(?:,TERM=[A-Za-z0-9_-]{1,32})?,raw)?):(.+)$/);
-  if (!matched) return false;
-  return readServices.has(matched[2]);
+  if (!matched) return null;
+  const [,service,command]=matched;
+  if(readServices.has(command))return {command,control:false,shellV2:service.startsWith('shell,v2')};
+  if(service.startsWith('shell,v2')&&inputOperation.test(command))return {command,control:true,shellV2:true};
+  return null;
+}
+
+function parseResponse(body,shellV2){
+  if(body.subarray(0,4).toString()!=='OKAY')return null;
+  const payload=body.subarray(4);
+  if(!shellV2)return {stdout:payload};
+  const stdout=[];
+  for(let offset=0;offset+5<=payload.length;){
+    const type=payload[offset],size=payload.readUInt32LE(offset+1),end=offset+5+size;
+    if(end>payload.length)return null;
+    if(type===3){
+      if(size!==1||end!==payload.length)return null;
+      return {stdout:Buffer.concat(stdout),exitCode:payload[offset+5]};
+    }
+    if(type===1)stdout.push(payload.subarray(offset+5,end));
+    else if(type!==2)return null;
+    offset=end;
+  }
+  return null;
+}
+
+function observation(response){
+  if(!response||response.exitCode!==undefined&&response.exitCode!==0)return null;
+  const {stdout}=response;
+  if(stdout.subarray(0,8).toString('hex')==='89504e470d0a1a0a')
+    return stdout.subarray(-8,-4).toString()==='IEND'?{format:'png',bytes:stdout}:null;
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(stdout);
+  const xml=text.match(/(?:<\?xml[^?]*\?>\s*)?<hierarchy\b[\s\S]*?<\/hierarchy>/);
+  return xml?{format:'xml',bytes:Buffer.from(xml[0])}:null;
 }
 const packet = value => Buffer.from(Buffer.byteLength(value).toString(16).padStart(4, '0') + value);
 
@@ -58,7 +92,7 @@ function reader(socket) {
   };
 }
 
-export async function openActivityAdb({socketPath, port, serial, deadlineMs, authorize}) {
+export async function openActivityAdb({socketPath, port, serial, deadlineMs, authorize, control, recordObservation, withOperation}) {
   if (!path.isAbsolute(socketPath) || Buffer.byteLength(socketPath) > 100
       || !Number.isInteger(port) || port < 1 || port > 65535
       || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(serial)
@@ -67,12 +101,15 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
   const dir = await lstat(path.dirname(socketPath));
   if (!dir.isDirectory() || dir.uid !== process.getuid() || dir.mode & 0o077) throw Error('activity_adb_socket_directory');
 
+  if(control!==undefined&&typeof control?.record!=='function')throw Error('activity_adb_control_journal');
+  if(recordObservation!==undefined&&typeof recordObservation!=='function')throw Error('activity_adb_capture_invalid');
+  if(withOperation!==undefined&&typeof withOperation!=='function')throw Error('activity_adb_operation_guard');
   const clients = new Set();
   const selected = 'host:transport:' + serial;
   const nativeTransport = 'host:tport:serial:' + serial;
   const features = 'host-serial:' + serial + ':features';
   let running = false;
-  let closed = false;
+  let closed = false, observed = false, unresolved = false, sequence=0, boundTransport, dumped=false;
   const allowed = async () => !closed && Date.now() < deadlineMs && await authorize() === true;
   const reject = socket => {
     if (!socket.destroyed) socket.end(Buffer.concat([Buffer.from('FAIL'), packet('Activity ADB request denied')]));
@@ -88,19 +125,24 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
   async function handle(client) {
     const input = reader(client);
     const service = await input.request();
+    if (service === 'host:version' && !closed && Date.now()<deadlineMs)
+      return client.end(Buffer.concat([Buffer.from('OKAY'), packet('0029')]));
+    if (![selected, nativeTransport, features].includes(service) || withOperation && service===selected)
+      return reject(client);
     if (running || !await allowed() || running) return reject(client);
-    if (service === 'host:version') return client.end(Buffer.concat([Buffer.from('OKAY'), packet('0029')]));
-    if (![selected, nativeTransport, features].includes(service)) return reject(client);
-    let operation;
+    let operation, request;
+    const allowedOperation=()=>request&&(!request.control||control&&observed&&!unresolved)
+      &&(!request.command.startsWith('cat ')||dumped);
     if (service === selected) {
       client.write('OKAY');
       operation = await input.request();
-      if (!permits(operation)) return reject(client);
+      request=classify(operation);
+      if (!allowedOperation()) return reject(client);
     }
     if (running || !await allowed() || running) return reject(client);
     running = true;
     let remote;
-    try {
+    const perform=async()=>{
       remote = net.connect(port, '127.0.0.1');
       client.once('close', () => remote.destroy());
       remote.setTimeout(Math.min(120000, Math.max(1, deadlineMs - Date.now())), () => remote.destroy());
@@ -113,11 +155,24 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
         if (status.toString() !== 'OKAY' || !await allowed()) return reject(client);
         if (service === nativeTransport) {
           const transportId = await output.read(8);
+          if(boundTransport&&!boundTransport.equals(transportId)){
+            unresolved=true;
+            return reject(client);
+          }
+          boundTransport=transportId;
           client.write(Buffer.concat([status, transportId]));
           operation = await input.request();
-          if (!permits(operation)) return reject(client);
+          request=classify(operation);
+          if (!allowedOperation()) return reject(client);
         }
-        if (!await allowed()) return reject(client);
+        if (!allowedOperation() || !await allowed()) return reject(client);
+        if(request.control){
+          observed=false;
+          unresolved=true;
+          await control.record({sequence:++sequence,state:'attempted',operation:request.command,at_ms:Date.now()});
+          if(!await allowed())return reject(client);
+        }else if(control) observed=false;
+        dumped=false;
         remote.write(packet(operation));
       }
       let received=0;
@@ -128,7 +183,29 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
           yield data;
         }
       }
-      await pipeline(Readable.from(boundedResponse()),client);
+      if(!request){
+        await pipeline(Readable.from(boundedResponse()),client);
+        return;
+      }
+      const pieces=[];
+      for await(const data of boundedResponse())pieces.push(data);
+      const reply=Buffer.concat(pieces),response=parseResponse(reply,request.shellV2);
+      if(request.control){
+        if(!response||response.exitCode===undefined)return reject(client);
+        await control.record({sequence,state:'terminal',operation:request.command,exit_code:response.exitCode,at_ms:Date.now()});
+        unresolved=false;
+      }else{
+        dumped=request.command.startsWith('uiautomator dump ')&&request.command.endsWith(dumpFile)
+          &&response?.exitCode===0&&/dumped to:\s*\/sdcard\/window\.xml\s*$/.test(response.stdout.toString('utf8'));
+        const artifact=observation(response);
+        if(artifact&&recordObservation)await recordObservation(artifact);
+        observed=Boolean(artifact);
+      }
+      client.end(reply);
+    };
+    try {
+      if(withOperation)await withOperation(perform);
+      else await perform();
     } finally {
       remote?.destroy();
       running = false;
@@ -151,8 +228,8 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
 }
 
 
-export async function bindWorkerAdb({spec, hostTools, identity, context}) {
-  if(spec.access!=='observe')throw Error('activity_adb_profile_invalid');
+export async function bindWorkerAdb({spec, hostTools, identity, context, workDir}) {
+  if(!['observe','control'].includes(spec.access))throw Error('activity_adb_profile_invalid');
   const cwd=await realpath(hostTools.cwd);
   const source=await realpath(path.resolve(cwd,spec.entry));
   const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -160,18 +237,46 @@ export async function bindWorkerAdb({spec, hostTools, identity, context}) {
     throw Error('activity_adb_source_unfrozen');
   const {bindActivityAdb}=await import(pathToFileURL(source).href);
   if(typeof bindActivityAdb!=='function')throw Error('activity_adb_provider_invalid');
-  const {port,serial,authorize}=await bindActivityAdb({cwd,identity,context,deadlineMs:hostTools.deadline_ms,access:spec.access});
+  const {port,serial,authorize,captureObservation,recordControl,withOperation}=await bindActivityAdb({cwd,identity,context,deadlineMs:hostTools.deadline_ms,access:spec.access});
   if(typeof authorize!=='function'||await authorize()!==true)throw Error('activity_adb_lease_unverified');
+  if(spec.access==='control'&&[captureObservation,recordControl,withOperation].some(callback=>typeof callback!=='function'))
+    throw Error('activity_adb_control_provider_invalid');
   const dir=await mkdtemp(path.join(await realpath(os.tmpdir()),'cadb-'));
   const socketPath=path.join(dir,'adb.sock');
+  const evidenceReceipt=path.join(workDir,'native-adb-observation.json');
+  const controlReceipt=path.join(workDir,'native-adb-last-control.json');
+  let observations=0;
+  const recordObservation=captureObservation&&(async artifact=>{
+    const receipt=await captureObservation({...artifact,actionName:'adb-'+identity.action_id+'-'+(++observations)});
+    durableWrite(evidenceReceipt,receipt);
+  });
   let channel;
   try {
-    channel=await openActivityAdb({socketPath,port,serial,deadlineMs:hostTools.deadline_ms,authorize});
+    let control;
+    if(spec.access==='control'){
+      const journal=path.join(workDir,'native-adb-control.jsonl');
+      const file=await open(journal,'wx',0o600);
+      await file.close();
+      const parent=await open(workDir,'r');
+      try{await parent.sync();}finally{await parent.close();}
+      control={record:async event=>{
+        const append=await open(journal,'a');
+        try {
+          await append.appendFile(JSON.stringify(event)+'\n');
+          await append.sync();
+        }finally{await append.close();}
+        const actionName='adb-control-'+identity.action_id+'-'+event.sequence;
+        await recordControl?.({...event,actionName});
+        durableWrite(controlReceipt,{...event,action_name:actionName});
+      }};
+    }
+    channel=await openActivityAdb({socketPath,port,serial,deadlineMs:hostTools.deadline_ms,authorize,control,recordObservation,withOperation});
   } catch(error) {
     await rm(dir,{recursive:true,force:true});
     throw error;
   }
-  return {socketPath,serial,async close(){
+  return {socketPath,serial,evidenceReceipt:recordObservation?evidenceReceipt:undefined,
+    controlReceipt:spec.access==='control'?controlReceipt:undefined,async close(){
     await channel.close();
     await rm(dir,{recursive:true,force:true});
   }};

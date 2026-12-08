@@ -78,11 +78,15 @@ if(request.host_tools){
   if(checking||readOnly||!registeredOnly)throw Error('activity_adb_profile_invalid');
   nativeAdbEvidence=path.join(work_dir,'native-observations');
   fs.mkdirSync(nativeAdbEvidence,{mode:0o700});
-  nativeAdb=await bindWorkerAdb({spec:request.native_adb,hostTools:config,identity,context});
+  nativeAdb=await bindWorkerAdb({spec:request.native_adb,hostTools:config,identity,context,workDir:work_dir});
   env.ADB_SERVER_SOCKET='localfilesystem:'+nativeAdb.socketPath;
   env.ANDROID_SERIAL=nativeAdb.serial;
   env.COMMANDER_ADB_EVIDENCE_DIR=nativeAdbEvidence;
-  prompt+='\n\n本 Activity 获准使用原版 adb 操作当前唯一绑定设备。使用 adb shell uiautomator dump /dev/tty 观察当前控件树。控件树无法读取时，将 adb exec-out screencap -p 的结果保存到 $COMMANDER_ADB_EVIDENCE_DIR，并用 view_image 查看当前截图。此通道用于读取当前画面，设备和端点由宿主配置。';
+  if(nativeAdb.evidenceReceipt)env.COMMANDER_ADB_OBSERVATION_RECEIPT=nativeAdb.evidenceReceipt;
+  if(nativeAdb.controlReceipt)env.COMMANDER_ADB_CONTROL_RECEIPT=nativeAdb.controlReceipt;
+  prompt+='\n\n本 Activity 获准使用原版 adb 操作当前唯一绑定设备。使用 adb shell uiautomator dump /sdcard/window.xml 成功刷新后，紧接着 adb exec-out cat /sdcard/window.xml 观察当前控件树。控件树无法读取时，将 adb exec-out screencap -p 的结果保存到 $COMMANDER_ADB_EVIDENCE_DIR，并用 view_image 查看当前截图。本轮 Skill 里的 phone_tree 和 phone_screenshot 使用这条原生观察通道，设备和端点由宿主配置。';
+  if(nativeAdb.evidenceReceipt)prompt+=' 手机观察的宿主证据引用从 $COMMANDER_ADB_OBSERVATION_RECEIPT 读取，保留其中的原始 action_name、format 和 sha256。';
+  if(request.native_adb.access==='control')prompt+=' 本轮 Skill 里的 phone_tap、phone_swipe、phone_back 对应原生 adb shell input tap、swipe、keyevent 4。每次先取新画面，执行一个动作后从 $COMMANDER_ADB_CONTROL_RECEIPT 读回 action_name 和退出码，再重新观察。发现动作回执未知时保持现场，不重发。';
  }
  argv.splice(mediated?argv.length-1:argv.indexOf('exec'),0,...hostToolsArgs(file,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binding.directory,auth.auth.home,{mediated,registeredOnly,nativeAdbSocket:nativeAdb?.socketPath,nativeAdbEvidence}));
 }

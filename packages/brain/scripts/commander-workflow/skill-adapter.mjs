@@ -51,7 +51,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
       const adb=spec.native_adb;
       if(!registeredOnly||readOnlyEffects(activity)||activity.runtime?.executor_kind==='code'
         ||!adb||Object.keys(adb).sort().join(',')!=='access,entry'
-        ||adb.access!=='observe'||!profile.files[adb.entry])throw Error('activity_adb_profile_invalid');
+        ||!['observe','control'].includes(adb.access)||!profile.files[adb.entry])throw Error('activity_adb_profile_invalid');
     }
     const phasePolicy=checker?.phase_policy;
     if(phasePolicy!==undefined&&(!['completion_only','completion_with_inputs'].includes(phasePolicy)||checker.mode!=='agent'))throw Error('checker_profile_invalid');
@@ -253,7 +253,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         verified=await readback(activity,input,'end',proposal,signal,deadlineMs,archiveRoot);
       }
       if(verified.outcome==='failed'||verified.outcome==='unknown'){
-        const retryable=verified.outcome==='failed'&&
+        const retryable=specFor(activity).native_adb?.access!=='control'&&verified.outcome==='failed'&&
           (readOnlyEffects(activity)||(mediatedEffects(activity)&&hostToolsDidNotDispatch(actionDir(identity),identity)))&&
           verified.checks.every(check=>check.status!=='unknown')&&typeof thread_id==='string'&&Boolean(thread_id.trim());
         const feedback={protocol:'checker-feedback/v1',activity_key:activity.key,attempt:input.execution_attempt??1,outcome:verified.outcome,
@@ -273,7 +273,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         protocol:'checker-feedback/v1',activity_key:activity.key,attempt:input.execution_attempt??1,
         failed_checks:failure.checks.filter(c=>c.status==='failed').map(({id,expected,actual,reason,evidence})=>({id,expected,actual,reason,evidence})),
         evidence_ref:error.evidenceFile,previous_proposal:proposal,thread_id,
-        retryable:failure.retryable===true&&['none','known'].includes(failure.external_effect)&&transport.execution_stopped!==false&&transport.external_effect!=='unknown',
+        retryable:specFor(activity).native_adb?.access!=='control'&&failure.retryable===true&&['none','known'].includes(failure.external_effect)&&transport.execution_stopped!==false&&transport.external_effect!=='unknown',
         external_effect:transport.external_effect==='unknown'?'unknown':failure.external_effect}:undefined;
       if(feedback)verifiedFeedback.set(feedback.evidence_ref,structuredClone(feedback));
       return {schema_version:1,run_tag:input.run_tag,...(input.line_key===undefined?{}:{line_key:input.line_key}),status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},
