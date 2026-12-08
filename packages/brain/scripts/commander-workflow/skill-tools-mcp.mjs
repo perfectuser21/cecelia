@@ -176,14 +176,15 @@ function inspectTerminalHostTools(workDir,identity,deadlineMs,visit){
   return terminal&&json(names)===json(fs.readdirSync(directory).sort());
  }catch{return false;}
 }
-export function hostToolsArgs(bindingFile,bindingHash,directory,authHome,{mediated=false,registeredOnly=false}={}){
+export function hostToolsArgs(bindingFile,bindingHash,directory,authHome,{mediated=false,registeredOnly=false,nativeAdbSocket,nativeAdbEvidence}={}){
  if(!path.isAbsolute(authHome??''))fail('host_tool_auth_required');
+ if(nativeAdbSocket!==undefined&&(!mediated||!registeredOnly||!path.isAbsolute(nativeAdbSocket)||!path.isAbsolute(nativeAdbEvidence??''))||nativeAdbEvidence!==undefined&&!nativeAdbSocket)fail('activity_adb_profile_invalid');
  const toml=v=>v&&typeof v==='object'&&!Array.isArray(v)?`{${Object.entries(v).map(([k,x])=>`${json(k)}=${toml(x)}`).join(',')}}`:json(v);
  // 与prepareCodexAuth相同的权限基线，只额外deny宿主回执；完整对象避免CLI把路径中的点拆成键。
  const permissions={commander_activity:{extends:mediated?':read-only':':workspace',
-  filesystem:{[authHome]:'deny',[path.join(process.env.HOME,'.credentials')]:'deny',[directory]:'deny'},network:{enabled:!mediated}}};
+  filesystem:{[authHome]:'deny',[path.join(process.env.HOME,'.credentials')]:'deny',[directory]:'deny',...(nativeAdbEvidence?{[nativeAdbEvidence]:'write'}:{})},network:nativeAdbSocket?{enabled:true,allow_local_binding:false,dangerously_allow_all_unix_sockets:false,unix_sockets:{[nativeAdbSocket]:'allow'},domains:{}}:{enabled:!mediated}}};
  const server=fileURLToPath(import.meta.url),prefix='mcp_servers.commander_host_tools';
- return [...(mediated?isolatedCodexArgs():[]),...(registeredOnly?['--disable','view_image','--disable','multi_agent_v2','--disable','goals']:[]),'-c',`${prefix}.command=${json(process.execPath)}`,'-c',`${prefix}.args=${json([server,bindingFile,bindingHash])}`,
+ return [...(mediated?isolatedCodexArgs({shell:Boolean(nativeAdbSocket)}):[]),...(nativeAdbSocket?['--enable','network_proxy']:[]),...(registeredOnly?[...(nativeAdbSocket?[]:['--disable','view_image']),'--disable','multi_agent_v2','--disable','goals']:[]),'-c',`${prefix}.command=${json(process.execPath)}`,'-c',`${prefix}.args=${json([server,bindingFile,bindingHash])}`,
   '-c',`${prefix}.enabled_tools=["invoke"]`,'-c',`${prefix}.tool_timeout_sec=430`,'-c',`${prefix}.tools.invoke.approval_mode="approve"`,
   '-c',`permissions=${toml(permissions)}`];
 }
