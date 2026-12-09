@@ -99,18 +99,18 @@ it.each([false,true])('无头 Codex 退出时按有无业务回执处理原单�
  const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
   status:'SUCCESS',input:[run,'native-parent'],output:receipt});
  const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});
- const expected=hasResult?'completed':'in_progress';
+ const expected=hasResult?'blocked':'in_progress';
  expect((await reconcile()).status).toBe(expected);
  expect((await reconcile()).status).toBe(expected);
  expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
  const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
  expect(saved.status).toBe(expected);
  if(hasResult){
-  expect(saved.result).toMatchObject({summary:receipt.workflow_result.summary,
-   foundation_result:{workflow_result:receipt.workflow_result}});
+  expect(saved.result).toMatchObject({summary:'Workflow 已交件，待独立业务验收',
+   foundation_reconciliation:{status:'blocked',dbos_status:'SUCCESS'},foundation_result:{workflow_result:receipt.workflow_result}});
   expect(saved.result.evidence).toContainEqual({ref:'record:42'});
   const {rows:runs}=await fixture.pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1',[job.run_id]);
-  expect(runs).toEqual([{status:'success',ended_at:expect.any(Date)}]);
+  expect(runs).toEqual([{status:'failed',ended_at:expect.any(Date)}]);
  }else{
   expect(saved.result.foundation_agent_process).toEqual({run_id:job.run_id,...agent_process});
   expect(saved.result.foundation_reconciliation).toBeUndefined();

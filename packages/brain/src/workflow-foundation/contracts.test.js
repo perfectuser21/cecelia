@@ -30,14 +30,14 @@ it('主 Codex 的退出回执只表明进程结束，不给业务任务结单',(
  expect(verifyFoundationObservation(job,observed)).toEqual({status:'agent_exited',result:observed.output});
  expect(()=>verifyFoundationObservation({...job,execution_mode:undefined},observed)).toThrow('foundation_dbos_identity_conflict');
 });
-it('原生结果必须由同一运行提交，并附上业务产物引用',()=>{
+it('原生交件绑定同一次运行，无独立验收则保留待核',()=>{
  const {job,observed}=observationFixture();
  job.execution_mode='native-parent';
  observed.input.push('native-parent');
  const receipt={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已核对产物',evidence:[{ref:'record:42'}]};
  observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
   agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result:receipt};
- expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',workflow_status:'SUCCESS',result:observed.output});
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked',reason:'foundation_workflow_verification_required',workflow_status:'SUCCESS',result:observed.output});
  for(const bad of [{run_id:id},{evidence:[]},{unknown:'unexpected'}]){
   observed.output.workflow_result={...receipt,...bad};
   expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
@@ -52,7 +52,7 @@ it('保留冻结 Activity 的业务交件，拒绝未知或重复 Activity',()=>
   evidence:[{ref:'record:42'}],deliveries:[delivery]};
  observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
   agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result};
- expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',result:{workflow_result}});
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked',result:{workflow_result}});
  for(const deliveries of [[{...delivery,activity_key:'unknown'}],[delivery,delivery],[{...delivery,outputs:[]}]]) {
   observed.output.workflow_result={...workflow_result,deliveries};
   expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');

@@ -15,8 +15,10 @@ export async function readFoundationWorkflow(run,env=process.env){
 }
 function verifyWorkflowResult(receipt,job){
  requireFoundation(validWorkflowResult(receipt,job.run),'foundation_workflow_receipt_invalid');
- return {status:receipt.status==='needs_review'?'blocked':receipt.status,
-  reason:receipt.status==='completed'?null:receipt.summary,workflow_status:'SUCCESS'};
+ if(receipt.status==='completed'){
+  return {status:'blocked',reason:'foundation_workflow_verification_required',workflow_status:'SUCCESS'};
+ }
+ return {status:receipt.status==='needs_review'?'blocked':receipt.status,reason:receipt.summary,workflow_status:'SUCCESS'};
 }
 export function verifyFoundationObservation(job,observed){
  if(!observed||!['SUCCESS','ERROR','CANCELLED','MAX_RECOVERY_ATTEMPTS_EXCEEDED'].includes(observed.status))return null;
@@ -62,7 +64,8 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_reconciliation',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(reconciliation)]);
   const workflowResult=proof.result?.workflow_result;
   const evidence=[{ref:`dbos:commander-foundation:${job.run_id}`,run_id:job.run_id,definition_sha256:job.run.definition_sha256},...(workflowResult?.evidence??[])];
-  const merged={actor:workflowResult?'workflow-agent':'commander-foundation',summary:workflowResult?.summary??(proof.status==='completed'?'固定Workflow已由DBOS与独立checker确认完成':'固定Workflow未通过，原运行保留待检查'),evidence,foundation_result:proof.result??null,handoff:buildHandoff({task_id:taskId,title:task.title,verdict:proof.status==='completed'?'PASS':'FAIL',done:['已核验原DBOS运行并保存冻结版本与结果'],not_done:proof.status==='completed'?[]:['业务未通过或执行状态未知'],next_steps:[],artifacts:{docs:evidence.map(e=>e.ref)}})};
+  const summary=proof.reason==='foundation_workflow_verification_required'?'Workflow 已交件，待独立业务验收':workflowResult?.summary;
+  const merged={actor:workflowResult?'workflow-agent':'commander-foundation',summary:summary??(proof.status==='completed'?'固定Workflow已由DBOS与独立checker确认完成':'固定Workflow未通过，原运行保留待检查'),evidence,foundation_result:proof.result??null,handoff:buildHandoff({task_id:taskId,title:task.title,verdict:proof.status==='completed'?'PASS':'FAIL',done:['已核验原DBOS运行并保存冻结版本与结果'],not_done:proof.status==='completed'?[]:['业务未通过或执行状态未知'],next_steps:[],artifacts:{docs:evidence.map(e=>e.ref)}})};
   const diagnostic=preflightDiagnostic(proof.result?.diagnostic);
   if(proof.status==='blocked')await db.query("UPDATE tasks SET status='blocked',blocked_at=NOW(),blocked_reason='foundation_needs_review',blocked_detail=$2::jsonb,result=result||$3::jsonb,updated_at=NOW() WHERE id=$1 AND status='in_progress'",[taskId,JSON.stringify({run_id:job.run_id,reason:proof.reason??'foundation_checker_needs_review',...(diagnostic?{diagnostic}:{}),evidence}),JSON.stringify(merged)]);
   else{
