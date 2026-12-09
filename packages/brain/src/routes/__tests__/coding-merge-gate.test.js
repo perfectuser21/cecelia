@@ -110,13 +110,20 @@ describe('合并前原单校验入口', () => {
       head: { sha: head, ref: branch, repo: { full_name: toonflow } },
       base: { ...verifiedPull().base, ref: 'master', repo: { full_name: toonflow, default_branch: 'master' } },
     };
+    let currentMaster = base;
     fetchGithub.mockImplementation(async url => Response.json(String(url).endsWith('/git/ref/heads/master')
-      ? { ref: 'refs/heads/master', object: { type: 'commit', sha: base } } : pull));
+      ? { ref: 'refs/heads/master', object: { type: 'commit', sha: currentMaster } } : pull));
     await getCandidate({ repo: toonflow, pr: number, head, base }).expect(200);
     const calls = fetchGithub.mock.calls.map(([url]) => url);
     expect(calls).toHaveLength(2);
     expect(calls.every(url => url instanceof URL && url.origin === 'https://api.github.com' && !url.search && !url.hash)).toBe(true);
     expect(calls.map(url => url.pathname)).toEqual([`/repos/${toonflow}/pulls/${number}`, `/repos/${toonflow}/git/ref/heads/master`]);
+    // GitHub may still return the old PR base while refs/heads/master already advanced.
+    currentMaster = 'e'.repeat(40);
+    await getCandidate({ repo: toonflow, pr: number, head, base }).expect(409, {
+      verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH',
+    });
+    currentMaster = base;
     pull.head.ref = 'cp-other-task';
     await getCandidate({ repo: toonflow, pr: number, head, base }).expect(409);
     await getCandidate({ repo: toonflow, pr: number, head, base: 'f'.repeat(40) }).expect(409);
