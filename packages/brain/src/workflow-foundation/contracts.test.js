@@ -73,7 +73,9 @@ it('保留冻结 Activity 的业务交件，拒绝未知或重复 Activity',()=>
  observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
   agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result};
  expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked',result:{workflow_result}});
- for(const deliveries of [[{...delivery,activity_key:'unknown'}],[delivery,delivery],[{...delivery,outputs:[]}]]) {
+ let deep={end:true};
+ for(let i=0;i<45;i++)deep={nested:deep};
+ for(const deliveries of [[{...delivery,activity_key:'unknown'}],[delivery,delivery],[{...delivery,outputs:[]}],[{...delivery,outputs:deep}]]) {
   observed.output.workflow_result={...workflow_result,deliveries};
   expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
  }

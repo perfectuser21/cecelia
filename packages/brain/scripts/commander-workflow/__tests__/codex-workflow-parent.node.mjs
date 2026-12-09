@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
+import {runWorkflowVerifier} from '../workflow-verifier.mjs';
 import {readWorkflowResult} from '../workflow-result.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -107,4 +108,33 @@ test('a result file is optional and cannot point outside the run workspace',asyn
     summary:'结果已核实',evidence:[{ref:'record:42'}]};
   fs.writeFileSync(filename,JSON.stringify(receipt));
   assert.deepEqual(readWorkflowResult(launch.runDir),receipt);
+});
+
+
+test('independent verifier refuses undeclared imports and checks frozen dependencies',async t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-verify-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const entry='verify.mjs',helper='fact.mjs';
+  const bytes={
+    [entry]:`import {evidence} from './fact.mjs'; export async function verifyWorkflowDelivery(){return {verified:true,evidence};}`,
+    [helper]:`export const evidence=[{ref:'ledger:42'}];`,
+  };
+  for(const [file,source] of Object.entries(bytes))fs.writeFileSync(path.join(root,file),source);
+  const files=Object.fromEntries(Object.entries(bytes).map(([name,source])=>[name,createHash('sha256').update(source).digest('hex')]));
+  const verify=fileMap=>runWorkflowVerifier({entry,profile:{cwd:root,files:fileMap},run:{},runDir:root,result:{},deadlineMs:Date.now()+4000});
+  assert.equal(await verify({[entry]:files[entry]}),undefined);
+  assert.deepEqual(await verify(files),{verified:true,evidence:[{ref:'ledger:42'}]});
+  fs.appendFileSync(path.join(root,helper),'// source drift');
+  assert.equal(await verify(files),undefined);
+});
+
+test('independent verifier process terminates at the fixed deadline even if it never yields',async t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-verify-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const entry='verify.mjs',source=`export function verifyWorkflowDelivery(){while(true){}}`;
+  fs.writeFileSync(path.join(root,entry),source);
+  const now=Date.now();
+  const reply=await runWorkflowVerifier({entry,profile:{cwd:root,files:{[entry]:createHash('sha256').update(source).digest('hex')}},run:{},runDir:root,result:{},deadlineMs:now+400});
+  assert.equal(reply,undefined);
+  assert(Date.now()-now<3000);
 });

@@ -148,11 +148,16 @@ const recordRunReport = DBOS.registerStep(async (run, output) => {
 const executeNativeParent = DBOS.registerStep(async run => {
   const env=environment(run);
   if (typeof env.executeParent!=='function') return review(run,'commander_native_parent_unavailable');
-  if (Date.now()>=run.deadline_ms) return review(run,'commander_deadline_exceeded');
   const deadlineMs=run.cleanup_deadline_ms??run.deadline_ms;
   const identity=actionIdentity(run,'@native-parent',{runtime_revision:run.runtime_revision});
   try {
     await env.verifySource();
+    if(Date.now()>=run.deadline_ms){
+      const existing=await env.actionStore.lookup?.(identity);
+      if(!existing)return review(run,'commander_deadline_exceeded');
+      if(existing.deadline_ms!==deadlineMs)return review(run,'commander_action_deadline_invalid');
+      return existing.state==='settled'?existing.result:review(run,'commander_native_execution_unknown');
+    }
     const reservation=await env.actionStore.reserve(identity,{deadline_ms:deadlineMs});
     if (reservation.record.deadline_ms!==deadlineMs) return review(run,'commander_action_deadline_invalid');
     if (!reservation.created) {

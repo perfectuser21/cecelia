@@ -21,7 +21,7 @@ function validDeliveries(deliveries, contract) {
 
 export function validWorkflowResult(receipt, {task_id, run_id, contract}) {
   const includesDeliveries = Object.hasOwn(receipt ?? {}, 'deliveries');
-  return (includesDeliveries
+  const valid=(includesDeliveries
     ? hasFields(receipt, [...fields, 'deliveries']) && validDeliveries(receipt.deliveries, contract)
     : hasFields(receipt, fields))
     && receipt.task_id === task_id && receipt.run_id === run_id
@@ -29,6 +29,8 @@ export function validWorkflowResult(receipt, {task_id, run_id, contract}) {
     && text(receipt.summary, 2000)
     && validEvidence(receipt.evidence)
     && (receipt.status !== 'completed' || receipt.evidence.length > 0);
+  if(!valid)return false;
+  try{digest(receipt);return true;}catch{return false;}
 }
 
 

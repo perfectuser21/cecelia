@@ -21,6 +21,7 @@ import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
 import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
 import {readWorkflowResult} from './workflow-result.mjs';
+import {runWorkflowVerifier} from './workflow-verifier.mjs';
 import {validNativeWorkflowVerification,validWorkflowResult} from '../../src/workflow-foundation/workflow-result.js';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-closeout.mjs','supervise.mjs','skill-adapter.mjs','activity-handoff.mjs','checker-evidence.mjs','checker-agent-protocol.mjs','skill-worker.mjs','activity-adb.mjs','skill-protocol.mjs','skill-tools-mcp.mjs','registered-image.mjs','session-group.mjs','../../src/orchestrator/activity-supervisor.js','../../src/orchestrator/activity-supervisor-state.cjs','host.mjs','../../src/durable/commander-workflow.js','../../src/durable/commander-action-store.js',
@@ -29,7 +30,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['codex-workflow-parent.mjs','delegated-run-ownership.mjs','workflow-result.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['codex-workflow-parent.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
@@ -105,13 +106,11 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           return result;
         await verify();
         try {
-          const {verifyWorkflowDelivery}=await loadPublished(verifierEntry);
-          const verificationSignal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);
-          const checked=await verifyWorkflowDelivery({profile:publishedProfile,run:job,runDir,
-            result:structuredClone(workflow_result),signal:verificationSignal});
+          const checked=await runWorkflowVerifier({entry:verifierEntry,profile:publishedProfile,
+            run:job,runDir,result:workflow_result,deadlineMs},{signal});
           const workflow_verification={verifier_sha256:profile.files[verifierEntry],definition_sha256:job.definition_sha256,
             result_sha256:digest(workflow_result),evidence:checked?.evidence};
-          if(!verificationSignal.aborted&&checked?.verified===true&&
+          if(!signal.aborted&&Date.now()<deadlineMs&&checked?.verified===true&&
             validNativeWorkflowVerification(workflow_verification,workflow_result,job,profile.files[verifierEntry]))
             result.workflow_verification=workflow_verification;
         } catch {/* Missing or unverified business evidence keeps the original delivery pending. */}
