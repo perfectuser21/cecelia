@@ -69,6 +69,7 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  try{prepared=prepareFoundationJob(job,config);}catch(error){
   return failPreflight(/^[a-z][a-z0-9_]{1,100}$/.test(error.message??'')?error.message:'foundation_worker_preflight_failed');
  }
+ if(prepared.agentWorkflow) return failPreflight('foundation_workflow_agent_authority_unavailable');
  try{ready=await request(`/tasks/${job.task_id}/ready`,prepared.readyBody);}catch(error){
   // 仅明确的业务拒绝收账；服务端检查已有授权，决定未启动失败或运行未知blocked。
   if([400,409].includes(error.status)&&READY_REJECTIONS.has(error.message))return failPreflight(error.message);

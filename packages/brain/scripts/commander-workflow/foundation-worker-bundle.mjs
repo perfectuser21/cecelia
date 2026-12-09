@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {loadCommanderManifest} from './host.mjs';
 import {normalizeCommanderRun,normalizeCommanderPlaybook,digest,canonical} from '../../src/orchestrator/commander-decision.js';
 import {normalizeCodexAuth} from '../coding-workflow/lib/codex-auth.mjs';
+import {resolveAgentWorkflowSkills} from '../../src/workflow-foundation/contracts.js';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const HASH=/^[a-f0-9]{64}$/;
 const REPO=/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -109,6 +110,7 @@ export function prepareFoundationJob(job,config){
   const bytes=sourceBytes(installed,file);size+=bytes.length;
   if(size>8*1024*1024)fail('source_oversized');if(hash(bytes)!==sha)fail('source_drift');verified.set(file,bytes);
  }
+ const agentWorkflow=resolveAgentWorkflowSkills(profile,document.contract,components,ref,document.playbook);
  const stateRoot=fs.realpathSync(config.state_root),runDirectory=ensureDirectory(stateRoot,job.run_id),cwd=ensureDirectory(runDirectory,'bundle');
  const manifestPath=path.join(runDirectory,'manifest.json'),existing=fs.existsSync(manifestPath);
  for(const [file,bytes] of verified){
@@ -127,6 +129,6 @@ export function prepareFoundationJob(job,config){
   const loaded=loadCommanderManifest(candidate);manifest.run=normalizeCommanderRun(loaded.run);
  }finally{fs.rmSync(candidate,{force:true});}
  immutableFile(manifestPath,JSON.stringify(manifest));
- return {manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,
+ return {manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,agentWorkflow,
   readyBody:{machine_id:config.machine_id,run_id:job.run_id,profile_document:profileDocument,runtime_revision:manifest.run.runtime_revision,definition_sha256:manifest.run.definition_sha256}};
 }

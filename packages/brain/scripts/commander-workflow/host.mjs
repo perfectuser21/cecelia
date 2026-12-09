@@ -49,6 +49,7 @@ export function loadCommanderManifest(filename) {
 export async function runCommanderHost({manifestPath,resultPath}) {
   if (process.env.DBOS_DURABLE_ENABLED !== 'true') throw Error('commander_durable_unavailable');
   const {profile,verifySource,revision,run} = loadCommanderManifest(manifestPath);
+  if (profile.workflow_agent !== undefined) throw Error('commander_workflow_agent_requires_native_parent');
   const schema = process.env.COMMANDER_DATABASE_SCHEMA ?? 'public', dbosSchema = process.env.COMMANDER_DBOS_SCHEMA ?? 'commander_workflow_dbos';
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema) || !/^[a-z][a-z0-9_]{0,62}$/.test(dbosSchema) || schema === dbosSchema) throw Error('commander_schema_invalid');
   const url = process.env.COMMANDER_DATABASE_URL;

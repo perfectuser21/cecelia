@@ -89,3 +89,44 @@ it('Playbook正文是发布原文，不按路径解释或混入契约',()=>{
  const parsed=parseFoundationProfile(f.text,f.r,f.release,f.workflow);expect(parsed.playbook).toEqual(playbook);expect(parsed.contract.playbook).toBeUndefined();
  expect(parseFoundationProfile(profileFixture().text,profileFixture().r,profileFixture().release,profileFixture().workflow).playbook).toBeUndefined();
 });
+
+function delegatedProfileFixture() {
+  const f = profileFixture();
+  const { profile, contract } = f.doc;
+  profile.commander = { provider: 'codex' };
+  profile.workflow_agent = { workflow_skill: 'skills/report/SKILL.md', support_files: ['skills/report/references/methods.json'] };
+  profile.skill_runtime = { activities: { report: { skill: 'skills/create-report/SKILL.md' } } };
+  contract.activities[0].runtime.executor_kind = 'agent';
+  for (const path of [profile.workflow_agent.workflow_skill, ...profile.workflow_agent.support_files, profile.skill_runtime.activities.report.skill]) {
+    const digest = byteHash(path);
+    profile.files[path] = digest;
+    f.release.payload.components.push({ kind: 'skill', ...f.r.profile_ref, path, digest: 'sha256:' + digest });
+  }
+  const parse = () => {
+    const text = JSON.stringify(f.doc);
+    f.r.profile_ref.digest = 'sha256:' + byteHash(text);
+    f.release.payload.components[0].digest = f.r.profile_ref.digest;
+    return parseFoundationProfile(text, f.r, f.release, f.workflow);
+  };
+  return { ...f, parse };
+}
+
+it('新主 Agent 绑定仅接受完整冻结的 Workflow Skill、支持文件与其独立 Activity Skill', () => {
+  const f = delegatedProfileFixture();
+  expect(f.parse().profile.workflow_agent).toEqual(f.doc.profile.workflow_agent);
+  f.doc.profile.workflow_agent.workflow_skill = 'skills/unpublished/SKILL.md';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it.each([
+  f => { f.doc.contract.activities[0].runtime.executor_kind = 'code'; },
+  f => { f.doc.profile.skill_runtime.activities.report.skill = f.doc.profile.workflow_agent.workflow_skill; },
+  f => { f.doc.profile.workflow_agent.support_files = ['adapter.mjs']; },
+  f => { f.doc.profile.commander.provider = 'adapter'; },
+  f => { f.doc.playbook = { schema_version: 1, content: '另一个预制调度方法' }; },
+  f => { f.release.payload.components.find(entry => entry.path === f.doc.profile.workflow_agent.workflow_skill).kind = 'code'; },
+])('主 Agent 模式拒绝旧代码活动、混用 Playbook 或错误的 Skill 类型', change => {
+  const f = delegatedProfileFixture();
+  change(f);
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});

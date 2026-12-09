@@ -124,3 +124,38 @@ test('Commander调用时限随固定runtime进入run哈希，不能退回默认�
   await expect(runFoundationWorkerOnce(f.config,{request,launch})).rejects.toThrow(failure.message);expect(launch).not.toHaveBeenCalled();expect(calls).toHaveLength(2);
  }
 });
+
+test('由主 Codex 委派的冻结配置在缺少运行权限时阻断，绝不回退到按 Activity 启动', async () => {
+  const f = fixture();
+  f.config.codex_command = process.execPath;
+  f.config.codex_auth = { mode: 'subscription', home: f.root };
+  const doc = JSON.parse(f.text);
+  doc.contract.activities[0].runtime.executor_kind = 'agent';
+  const { repo, revision } = f.job.runtime.profile_ref;
+  const workflowSkill = 'workflow/SKILL.md';
+  const childSkill = 'activity/SKILL.md';
+  doc.profile.workflow_agent = { workflow_skill: workflowSkill };
+  doc.profile.commander = { provider: 'codex', model: 'fixture' };
+  doc.profile.skill_runtime = { activities: { work: { skill: childSkill } } };
+  for (const relative of [workflowSkill, childSkill]) {
+    const target = path.join(f.installed, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, '# 冻结方法');
+    const sha = hash(fs.readFileSync(target));
+    doc.profile.files[relative] = sha;
+    f.job.release.payload.components.push({ kind: 'skill', repo, revision, path: relative, digest: 'sha256:' + sha });
+  }
+  const text = JSON.stringify(doc);
+  fs.writeFileSync(path.join(f.installed, 'profile.json'), text);
+  f.job.runtime.profile_ref.digest = 'sha256:' + hash(text);
+  f.job.release.payload.components.find(component => component.path === 'profile.json').digest = f.job.runtime.profile_ref.digest;
+  const request = vi.fn(async route => route === '/claim' ? { job: f.job } : {
+    status: 'blocked', task_id: f.job.task_id, run_id: f.job.run_id,
+  });
+  const launch = vi.fn();
+  const result = await runFoundationWorkerOnce(f.config, { request, launch });
+  expect(result.status).toBe('blocked');
+  expect(launch).not.toHaveBeenCalled();
+  expect(request.mock.calls.map(([route]) => route)).toEqual(['/claim', `/tasks/${f.job.task_id}/preflight-failed`]);
+  expect(request.mock.calls.at(-1)[1].reason_code).toBe('foundation_workflow_agent_authority_unavailable');
+});

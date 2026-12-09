@@ -32,6 +32,35 @@ export function assertProfileComponent(runtime,components){
  const ref=runtime.profile_ref;
  requireFoundation(components.some(c=>c.kind==='code'&&['repo','path','revision','digest'].every(k=>c[k]===ref[k])),'foundation_profile_unbound');
 }
+export function resolveAgentWorkflowSkills(profile, contract, components, ref, playbook) {
+ const config = profile.workflow_agent;
+ if (config === undefined) return null;
+ const requireBinding = ok => requireFoundation(ok, 'foundation_workflow_agent_binding_invalid', 400);
+ requireBinding(object(config) && Object.keys(config).every(key => ['workflow_skill', 'support_files'].includes(key))
+  && profile.commander?.provider === 'codex' && playbook === undefined);
+ const activities = profile.skill_runtime?.activities;
+ requireBinding(object(activities) && Object.keys(activities).length === contract.activities.length);
+ const used = new Set();
+ function bindSkill(file, isSupport = false) {
+  requireBinding(relativePath(file) && !used.has(file)
+   && (isSupport ? /\.(?:md|json)$/.test(file) : /(?:^|\/)SKILL\.md$/.test(file)));
+  const sha256 = profile.files[file];
+  requireBinding(HASH.test(sha256 ?? '') && components.some(component => component.kind === 'skill'
+   && component.repo === ref.repo && component.revision === ref.revision
+   && component.path === file && component.digest === 'sha256:' + sha256));
+  used.add(file);
+  return { path: file, sha256 };
+ }
+ const workflowSkill = bindSkill(config.workflow_skill);
+ const support = config.support_files ?? [];
+ requireBinding(Array.isArray(support) && support.length <= 24);
+ const supportFiles = support.map(file => bindSkill(file, true));
+ const roster = contract.activities.map(activity => {
+  requireBinding(activity.runtime.executor_kind === 'agent' && Object.hasOwn(activities, activity.key));
+  return { key: activity.key, skill: bindSkill(activities[activity.key]?.skill) };
+ });
+ return { workflowSkill, supportFiles, activities: roster };
+}
 export function parseFoundationProfile(text,runtime,release,workflow){
  requireFoundation(typeof text==='string'&&Buffer.byteLength(text)<=1048576,'foundation_profile_invalid',400);
  requireFoundation('sha256:'+byteHash(text)===runtime.profile_ref.digest,'foundation_profile_digest_mismatch');
@@ -47,6 +76,7 @@ export function parseFoundationProfile(text,runtime,release,workflow){
  requireFoundation(digest(contract.activities.map(a=>a.key))===digest(keys),'foundation_activity_binding_mismatch');
  requireFoundation(contract.activities.every(a=>HASH.test(p.files[a.runtime.entry]??'')),'foundation_activity_source_unfrozen');
  requireFoundation([workflow.payload.contract?.key,workflow.payload.key,workflow.payload.contract?.workflow].includes(contract.workflow),'foundation_workflow_identity_mismatch');
+ resolveAgentWorkflowSkills(p,contract,release.payload.components,runtime.profile_ref,doc.playbook);
  return {...doc,contract};
 }
 export function preparedFoundationRun(job,contract,runtimeRevision,playbook){
