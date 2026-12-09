@@ -72,3 +72,20 @@ it.each(['skills/check/guide.md', 'skills/check/agents/openai.yaml', 'skills/che
   await expect(validateImplementationBindings({ implementation_bindings: [{ ...binding, path }] }, read)).rejects.toThrow('Skill绑定必须指向SKILL.md');
   expect(read).not.toHaveBeenCalled();
 });
+
+it('同一固定 Skill 的 references 附件可用内容摘要登记，孤立附件和错误摘要拒绝',async()=>{
+  const {createHash}=await import('node:crypto');
+  const bytes='{"activities":[]}';
+  const digest='sha256:'+createHash('sha256').update(bytes).digest('hex');
+  const entry={...binding,purpose:'foundation_host'};
+  const asset={kind:'skill',repo:entry.repo,revision:entry.revision,purpose:entry.purpose,path:'skills/check/references/methods.json',digest};
+  const check=list=>validateImplementationBindings({implementation_bindings:list},async b=>b.path===entry.path?skill:bytes);
+  const [reference,method]=await check([asset,entry]);
+  expect(reference).toMatchObject({status:'verified',digest,path:asset.path});
+  expect(reference.name).toBeUndefined();
+  expect(method.name).toBe('check');
+  await expect(check([asset])).rejects.toThrow();
+  await expect(check([entry,{...asset,revision:'b'.repeat(40)}])).rejects.toThrow();
+  await expect(check([entry,{...asset,digest:'sha256:'+'0'.repeat(64)}])).rejects.toThrow();
+  await expect(check([entry,{...asset,path:'skills/check/references/run.js'}])).rejects.toThrow();
+});

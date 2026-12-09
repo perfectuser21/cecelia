@@ -13,11 +13,13 @@ export function createCommanderActionStore(pool) {
     if (!Number.isSafeInteger(deadline_ms) || deadline_ms <= 0) throw Error('commander_action_deadline_invalid');
     return {...row,deadline_ms};
   };
-  async function read(db, identity) {
+  async function read(db, identity, allowMissing=false) {
     const {rows} = await db.query('SELECT identity,state,result,deadline_ms FROM commander_activity_actions WHERE run_id=$1 AND activity_key=$2 AND attempt=$3', [identity.run_id, identity.activity_key, attemptOf(identity)]);
+    if(allowMissing&&!rows[0])return null;
     return assertIdentity(rows[0], identity);
   }
   return {
+    lookup:identity=>read(pool,identity,true),
     async reserve(identity, {deadline_ms}) {
       const inserted = await pool.query(`INSERT INTO commander_activity_actions(action_id,run_id,activity_key,identity,state,deadline_ms,attempt)
         VALUES($1,$2,$3,$4,'reserved',$5,$6) ON CONFLICT DO NOTHING RETURNING identity,state,result,deadline_ms`,

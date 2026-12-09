@@ -107,7 +107,7 @@ test('world-readable配置和不可用认证均拒绝且不读取其它账号',a
  const g=fixture(t);fs.unlinkSync(path.join(g.root,'auth/auth.json'));assert.notEqual((await g.call(g.request())).code,0);assert.equal(g.launches().length,0);
 });
 for(const birth of ['not-the-recorded-process',null])test(`监督PID复用或身份unknown不终止原外进程、不伪造成功停止：${birth}`,async t=>{
- const f=fixture(t),r=f.request('MODE_HANG');await f.call(r);await f.poll(r,v=>v?.launch_state==='running');
+ const f=fixture(t),r=f.request('MODE_HANG');await f.call(r);await f.poll(r,v=>v?.launch_state==='running'&&f.launches().length===1);
  const file=path.join(f.root,'state',r.run_id,'state.json'),state=JSON.parse(fs.readFileSync(file));state.worker.birth=birth;fs.writeFileSync(file,JSON.stringify(state),{mode:0o600});
  const reply=await f.call(f.control(r,'cancel'));assert.equal(reply.value?.launch_state,'unknown');assert.equal(reply.value?.execution_stopped,false);
  assert.equal(fs.existsSync(path.join(f.root,'state',r.run_id,'cancel.json')),false);
