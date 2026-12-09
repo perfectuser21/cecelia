@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {spawn} from 'node:child_process';
+import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
+import {runWorkflowVerifier} from '../workflow-verifier.mjs';
+import {readWorkflowResult} from '../workflow-result.mjs';
+
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+function fixture(t) {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-parent-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const sourceDir=path.join(root,'source'),runDir=path.join(root,'run'),home=path.join(root,'auth');
+  for(const directory of [sourceDir,runDir,home]) fs.mkdirSync(directory,{mode:0o700});
+  fs.writeFileSync(path.join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'fixture-credential'}),{mode:0o600});
+  function pin(file,content) {
+    const target=path.join(sourceDir,file);
+    fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
+    fs.writeFileSync(target,content);
+    return {path:file,sha256:sha(content)};
+  }
+  return {
+    sourceDir,runDir,workflowSkill:pin('workflow/SKILL.md','Open ../arbitrary-child/SKILL.md if needed'),
+    supportFiles:[pin('arbitrary-child/SKILL.md','The workflow owns this method')],
+    input:{sample:'fixture'},taskId:randomUUID(),runId:randomUUID(),deadlineMs:Date.now()+10000,
+    codexAuth:{mode:'api-only',home},codex:{command:process.execPath,command_sha256:sha(fs.readFileSync(process.execPath))},
+  };
+}
+
+function nativeFixture(source) {
+  const invocations=[];
+  return {invocations,spawnProcess(command,args,options){
+    invocations.push({command,args,options});
+    return spawn(process.execPath,['-e',source],options);
+  }};
+}
+
+test('one headless Codex receives only the Workflow entry and task input',async t=>{
+  const launch=fixture(t);
+  launch.cleanupDeadlineMs=launch.deadlineMs+3000;
+  launch.resources={device:{connection:'localfilesystem:/tmp/read-only-device.sock'}};
+  const native=nativeFixture(`
+    const fs=require('node:fs');
+    let prompt='';
+    process.stdin.on('data',data=>prompt+=data);
+    process.stdin.on('end',()=>{
+      fs.writeFileSync('prompt.txt',prompt);
+      console.log(JSON.stringify({type:'turn.completed'}));
+    });
+  `);
+  const result=await runCodexWorkflowParent(launch,native);
+  assert.equal(result.exit_code,0);
+  assert.equal(native.invocations.length,1);
+  const {args,options}=native.invocations[0];
+  assert(args.includes('exec'));
+  assert(args.includes('--ephemeral'));
+  assert(args.includes('multi_agent_v2'));
+  assert(!args.includes('multi_agent_v2_dynamic_tools'));
+  assert(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.equal(options.env.CODEX_HOME,launch.codexAuth.home);
+  assert(fs.existsSync(path.join(options.env.CODEX_HOME,'auth.json')));
+  assert(!args.some(arg=>/^(default_permissions|permissions|approval_policy|sandbox_mode)=/.test(arg)));
+  assert(!fs.existsSync(path.join(launch.runDir,'workflow-agent','session-auth')));
+  const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
+  assert.match(prompt,/workflow\/SKILL\.md/);
+  assert.match(prompt,/workflow-run-input\.json/);
+  const input=JSON.parse(fs.readFileSync(path.join(options.cwd,'../frozen/workflow-run-input.json'),'utf8'));
+  assert.equal(input.deadline_ms,launch.deadlineMs);
+  assert.equal(input.cleanup_deadline_ms,launch.cleanupDeadlineMs);
+  assert.deepEqual(input.resources,launch.resources);
+  assert.deepEqual(input.input,launch.input);
+  assert.doesNotMatch(prompt,/arbitrary-child|spawn_agent|activity_input|activity_deliver|fixture-credential/);
+  assert.equal(fs.readFileSync(path.join(options.cwd,'../frozen/arbitrary-child/SKILL.md'),'utf8'),'The workflow owns this method');
+  await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_already_started/);
+  assert.equal(native.invocations.length,1);
+});
+
+test('unpublished paths, drift and private inputs fail before launch',async t=>{
+  const launch=fixture(t),native=nativeFixture('process.exit(0)');
+  await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,sha256:'0'.repeat(64)}},native),/workflow_parent_skill_drift/);
+  await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,path:'../auth/auth.json'}},native),/workflow_parent_skill_path/);
+  await assert.rejects(runCodexWorkflowParent({...launch,input:{authorization:'fixture'}},native),/workflow_parent_input_private/);
+  await assert.rejects(runCodexWorkflowParent({...launch,cleanupDeadlineMs:launch.deadlineMs-1},native),/workflow_parent_request_invalid/);
+  await assert.rejects(runCodexWorkflowParent({...launch,resources:{service:{token:'private',api_key:'private'}}},native),/workflow_parent_input_private/);
+  assert.equal(native.invocations.length,0);
+});
+
+test('deadline ends the one process, and a failed process cannot be started again',async t=>{
+  const launch=fixture(t),native=nativeFixture('setInterval(()=>{},1000)');
+  launch.deadlineMs=Date.now()+350;
+  await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_deadline/);
+  const next={...launch,deadlineMs:Date.now()+10000};
+  await assert.rejects(runCodexWorkflowParent(next,native),/workflow_parent_already_started/);
+  assert.equal(native.invocations.length,1);
+});
+
+
+test('a result file is optional and cannot point outside the run workspace',async t=>{
+  const launch=fixture(t);
+  await runCodexWorkflowParent(launch,nativeFixture('process.exit(0)'));
+  const filename=path.join(launch.runDir,'workflow-agent','workspace','workflow-result.json');
+  assert.equal(readWorkflowResult(launch.runDir),undefined);
+  fs.symlinkSync(path.join(launch.codexAuth.home,'auth.json'),filename);
+  assert.throws(()=>readWorkflowResult(launch.runDir),{code:'ELOOP'});
+  fs.unlinkSync(filename);
+  const receipt={task_id:launch.taskId,run_id:launch.runId,status:'completed',
+    summary:'结果已核实',evidence:[{ref:'record:42'}]};
+  fs.writeFileSync(filename,JSON.stringify(receipt));
+  assert.deepEqual(readWorkflowResult(launch.runDir),receipt);
+});
+
+
+test('independent verifier refuses undeclared imports and checks frozen dependencies',async t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-verify-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const entry='verify.mjs',helper='fact.mjs';
+  const bytes={
+    [entry]:`import {evidence} from './fact.mjs'; export async function verifyWorkflowDelivery(){return {verified:true,evidence};}`,
+    [helper]:`export const evidence=[{ref:'ledger:42'}];`,
+  };
+  for(const [file,source] of Object.entries(bytes))fs.writeFileSync(path.join(root,file),source);
+  const files=Object.fromEntries(Object.entries(bytes).map(([name,source])=>[name,createHash('sha256').update(source).digest('hex')]));
+  const verify=fileMap=>runWorkflowVerifier({entry,profile:{cwd:root,files:fileMap},run:{},runDir:root,result:{},deadlineMs:Date.now()+4000});
+  assert.equal(await verify({[entry]:files[entry]}),undefined);
+  assert.deepEqual(await verify(files),{verified:true,evidence:[{ref:'ledger:42'}]});
+  fs.appendFileSync(path.join(root,helper),'// source drift');
+  assert.equal(await verify(files),undefined);
+});
+
+test('independent verifier process terminates at the fixed deadline even if it never yields',async t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-verify-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const entry='verify.mjs',source=`export function verifyWorkflowDelivery(){while(true){}}`;
+  fs.writeFileSync(path.join(root,entry),source);
+  const now=Date.now();
+  const reply=await runWorkflowVerifier({entry,profile:{cwd:root,files:{[entry]:createHash('sha256').update(source).digest('hex')}},run:{},runDir:root,result:{},deadlineMs:now+400});
+  assert.equal(reply,undefined);
+  assert(Date.now()-now<3000);
+});

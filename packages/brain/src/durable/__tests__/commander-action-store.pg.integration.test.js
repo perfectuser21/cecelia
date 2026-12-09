@@ -56,8 +56,11 @@ test.skipIf(!enabled)('同一 Activity 的两轮动作独立预留、重复预�
 });
 
 test.skipIf(!enabled)('旧身份没有 attempt 字段仍保持原摘要和幂等恢复',async()=>{
-  const old=identity(randomUUID());await store.reserve(old,{deadline_ms});
+  const old=identity(randomUUID());
+  expect(await store.lookup(old)).toBeNull();
+  await store.reserve(old,{deadline_ms});
   const result={status:'completed',evidence:['legacy']};await store.settle(old,result);
+  expect(await store.lookup(old)).toMatchObject({identity:old,deadline_ms,state:'settled',result});
   const resumed=await store.reserve(old,{deadline_ms:deadline_ms+10000});
   expect(resumed.created).toBe(false);expect(resumed.record.identity).toEqual(old);expect(resumed.record.result).toEqual(result);
   await expect(store.reserve({...old,attempt:1},{deadline_ms})).rejects.toThrow('commander_action_identity_conflict');

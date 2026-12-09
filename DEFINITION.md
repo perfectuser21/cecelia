@@ -1,6 +1,14 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.432
+**Brain 版本**: 1.445.440
+
+Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
+
+委派工作流的 ADB 终态控制回执保存在该 Activity 声明的验收目录，按操作序号独立归档。
+
+发布登记核对同一固定 Skill 的入口及 references 附件摘要。
+
+通用底座支持核验主 Codex 所用的冻结 Workflow Skill 和 Activity Skill。采用主 Agent 委派的发布配置在缺少受限运行权限时拒绝启动，防止按旧宿主模式执行。
 
 独立验收可用发布版固定模板检查根目录 Markdown 新增普通标题。用例绑定原任务、冻结标准和候选提交，基线已满足或候选未满足时不签发。
 
