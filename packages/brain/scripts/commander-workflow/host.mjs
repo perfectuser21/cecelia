@@ -17,6 +17,8 @@ import {digest,normalizeCommanderRun} from '../../src/orchestrator/commander-dec
 import {isMainModule,databaseConfig,ownerKey,withWorkflowClient,assertStoredRun} from './runtime-support.mjs';
 import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
+import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
+import {createDelegatedWorkflowExecutor} from './delegated-workflow-runtime.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-closeout.mjs','supervise.mjs','skill-adapter.mjs','activity-handoff.mjs','checker-evidence.mjs','checker-agent-protocol.mjs','skill-worker.mjs','activity-adb.mjs','skill-protocol.mjs','skill-tools-mcp.mjs','registered-image.mjs','session-group.mjs','../../src/orchestrator/activity-supervisor.js','../../src/orchestrator/activity-supervisor-state.cjs','host.mjs','../../src/durable/commander-workflow.js','../../src/durable/commander-action-store.js',
   '../../src/orchestrator/commander-usage-ledger.js','../../src/orchestrator/commander-usage-ledger-summary.js',
@@ -24,6 +26,10 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
+const nativeDelegationFiles = [
+  'codex-workflow-parent.mjs','native-workflow-delegation-evidence.mjs','workflow-scoped-tool-authority.mjs',
+  'delegated-host-tool-bridge.mjs','delegated-run-ownership.mjs','delegated-workflow-runtime.mjs','delegated-activity-delivery.mjs',
+];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter]
@@ -40,21 +46,63 @@ export function loadCommanderManifest(filename) {
     if (manifest.run.contract.activities.some(a => !profile.files[a.runtime.entry])) throw Error('commander_source_unfrozen');
   }
   const providerDirectory = new URL('../coding-workflow/lib/',import.meta.url);
-  const implementationFiles = [...runtimeFiles,...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p)];
+  const implementationFiles = [
+    ...runtimeFiles,
+    ...(profile.workflow_agent === undefined ? [] : nativeDelegationFiles),
+    ...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p),
+  ];
   const kernel = Object.fromEntries(implementationFiles.map(p => [p,hash(fs.readFileSync(new URL(p,import.meta.url)))]));
   verifySource();
   const revision = digest({profile,kernel});
   return {profile:{...profile,cwd},verifySource,revision,run:{...manifest.run,runtime_revision:revision}};
 }
+async function runNativeCommanderHost({profile,verifySource,run,manifestPath,resultPath,url,schema,dbosSchema}) {
+  const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:run.definition_sha256});
+  const pool=new pg.Pool({...databaseConfig(url,{schema}),max:5});
+  try {
+    return await withDelegatedRunOwnership({runId:run.run_id,databaseUrl:url,execute:async({signal,assertOwnership})=>{
+      const verify=async()=>{await assertOwnership();verifySource();};
+      await verify();
+      await withWorkflowClient(url,dbosSchema,client=>assertStoredRun(client,run));
+      if((await pool.query('SELECT current_schema() AS schema')).rows[0].schema!==schema)
+        throw Error('commander_action_schema_mismatch');
+      const adapter=await import(pathToFileURL(path.resolve(profile.cwd,profile.adapter)).href);
+      const runtime=await adapter.createRuntime({profile,pool,run,verifySource:verify});
+      const executeParent=createDelegatedWorkflowExecutor({
+        profile,runDirectory:path.dirname(manifestPath),runtime,signal,verifySource:verify,
+      });
+      configureCommanderWorkflow({executeParent,run,revision:run.runtime_revision,verifySource:verify,actionStore:createCommanderActionStore(pool)});
+      DBOS.setConfig({name:'cecelia-commander-foundation',applicationVersion:run.runtime_revision,executorID:`commander-${run.run_id}`,
+        systemDatabaseUrl:url,systemDatabaseSchemaName:dbosSchema});
+      try {
+        await DBOS.launch();
+        const {workflow_id,handle}=await startCommanderWorkflow(run);
+        const result=await handle.getResult();
+        await verify();
+        const output={...result,workflow_id,runtime_revision:run.runtime_revision,definition_sha256:run.definition_sha256};
+        durableWrite(resultPath,output);
+        return output;
+      } finally {
+        if(DBOS.isInitialized()) await DBOS.shutdown();
+      }
+    }});
+  } finally {
+    stopHeartbeat();
+    await pool.end();
+  }
+}
+
 export async function runCommanderHost({manifestPath,resultPath}) {
   if (process.env.DBOS_DURABLE_ENABLED !== 'true') throw Error('commander_durable_unavailable');
   const {profile,verifySource,revision,run} = loadCommanderManifest(manifestPath);
-  if (profile.workflow_agent !== undefined) throw Error('commander_workflow_agent_requires_native_parent');
   const schema = process.env.COMMANDER_DATABASE_SCHEMA ?? 'public', dbosSchema = process.env.COMMANDER_DBOS_SCHEMA ?? 'commander_workflow_dbos';
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema) || !/^[a-z][a-z0-9_]{0,62}$/.test(dbosSchema) || schema === dbosSchema) throw Error('commander_schema_invalid');
   const url = process.env.COMMANDER_DATABASE_URL;
   if (!url) throw Error('commander_database_required');
   const normalized=normalizeCommanderRun(run);
+  if(profile.workflow_agent!==undefined) return runNativeCommanderHost({
+    profile,verifySource,run:normalized,manifestPath,resultPath,url,schema,dbosSchema,
+  });
   const controlRoot=path.resolve(profile.cwd,profile.skill_runtime?.control_dir??'control');
   if(!controlRoot.startsWith(profile.cwd+path.sep))throw Error('commander_control_path_invalid');
   const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:normalized.definition_sha256});

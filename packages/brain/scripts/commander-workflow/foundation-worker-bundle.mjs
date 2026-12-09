@@ -52,7 +52,7 @@ function ensureDirectory(root,relative){
 function rejectTemplateAuthority(value){
  if(!object(value)&&!Array.isArray(value))return;
  for(const [key,item] of Object.entries(value)){
-  if(/^(cwd|runtimeRoot|codex_auth|codexHome|codexBin|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
+  if(/^(cwd|runtimeRoot|codex_auth|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
   if(key==='command'&&!['@node','@codex'].includes(item))fail('profile_command_rejected');
   rejectTemplateAuthority(item);
  }
@@ -63,6 +63,10 @@ function injectLocalConfiguration(template,config,cwd){
  if(profile.commander?.provider==='codex'){
   if(!config.codex_command||!profile.codex_auth)fail('codex_configuration_required');
   profile.commander={...profile.commander,codexBin:config.codex_command,codexHome:profile.codex_auth.home,transcriptPath:path.join(cwd,'commander.jsonl')};
+  if(profile.workflow_agent!==undefined){
+   profile.commander.codexBin=fs.realpathSync(config.codex_command);
+   profile.commander.codexBinSha256=hash(fs.readFileSync(profile.commander.codexBin));
+  }
  }
  function commands(value){
   if(!object(value)&&!Array.isArray(value))return;

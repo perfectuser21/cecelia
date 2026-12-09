@@ -3,10 +3,14 @@ import {activityStatus,activityRoute} from '../orchestrator/activity-judgment.js
 import {runSingleActivity} from '../orchestrator/activity-runtime.js';
 import {normalizeCommanderRun, decisionRequest, parseCommanderDecision, actionIdentity, digest} from '../orchestrator/commander-decision.js';
 import {repairFeedback, failureDecisionRequest} from '../orchestrator/commander-repair.js';
+import {verifiedFoundationReceipts} from '../workflow-foundation/receipts.js';
 let runtime;
 export function configureCommanderWorkflow(value) {
   if (DBOS.isInitialized() || !value || !/^[a-f0-9]{64}$/.test(value.revision ?? '')
-    || ['decide','executeActivity','inspectActivity','checkActivity','verifySource'].some(k => typeof value[k] !== 'function')
+    || typeof value.verifySource !== 'function'
+    || (value.executeParent===undefined
+      ? ['decide','executeActivity','inspectActivity','checkActivity'].some(k=>typeof value[k]!=='function')
+      : typeof value.executeParent!=='function')
     || ['reserve','settle'].some(k => typeof value.actionStore?.[k] !== 'function')) throw Error('commander_runtime_invalid');
   runtime = Object.freeze({...value});
 }
@@ -141,8 +145,55 @@ const recordRunReport = DBOS.registerStep(async (run, output) => {
     budget_enforcement:'模型调用边界准入；一次已启动CLI调用可能超过token或费用阈值'};
 },{name:'commanderFoundationRunReport'});
 
-const workflow = DBOS.registerWorkflow(async value => {
+const executeNativeParent = DBOS.registerStep(async run => {
+  const env=environment(run);
+  if (typeof env.executeParent!=='function') return review(run,'commander_native_parent_unavailable');
+  if (Date.now()>=run.deadline_ms) return review(run,'commander_deadline_exceeded');
+  const deadlineMs=run.cleanup_deadline_ms??run.deadline_ms;
+  const identity=actionIdentity(run,'@native-parent',{runtime_revision:run.runtime_revision});
+  try {
+    await env.verifySource();
+    const reservation=await env.actionStore.reserve(identity,{deadline_ms:deadlineMs});
+    if (reservation.record.deadline_ms!==deadlineMs) return review(run,'commander_action_deadline_invalid');
+    if (!reservation.created) {
+      return reservation.record.state==='settled'
+        ? reservation.record.result
+        : review(run,'commander_native_execution_unknown');
+    }
+    if (Date.now()>=run.deadline_ms) return review(run,'commander_deadline_exceeded');
+    const result=await env.executeParent(run,{deadlineMs});
+    await env.verifySource();
+    if (Date.now()>=deadlineMs || !result || !verifiedFoundationReceipts(run.contract,result))
+      return review(run,'commander_native_receipts_unverified');
+    const proof=result.native_delegation;
+    const keys=run.contract.activities.map(activity=>activity.key);
+    if(proof?.terminalStatus!=='completed'||proof.workflowSkillRead!==true
+      ||typeof proof.rootThreadId!=='string'||!proof.rootThreadId
+      ||typeof proof.rootTurnId!=='string'||!proof.rootTurnId
+      ||!Array.isArray(proof.activities)||proof.activities.length!==keys.length
+      ||!proof.activities.every((activity,index)=>activity?.key===keys[index]&&activity.skillRead===true
+        &&typeof activity.threadId==='string'&&activity.threadId)
+      ||new Set([proof.rootThreadId,...proof.activities.map(activity=>activity.threadId)]).size!==keys.length+1)
+      return review(run,'commander_native_delegation_unverified');
+    const output={
+      task_id:run.task_id,run_id:run.run_id,status:'completed',business_pass:true,receipts:result.receipts,
+      native_delegation:proof,
+      outputs:Object.fromEntries(result.receipts.flatMap(receipt=>Object.entries(receipt.outputs??{}))),
+      ...(result.cleanup_status===undefined?{}:{cleanup_status:result.cleanup_status}),
+    };
+    return await env.actionStore.settle(identity,output);
+  } catch {
+    return review(run,'commander_native_execution_unknown');
+  }
+},{name:'commanderFoundationNativeParent'});
+
+const workflow = DBOS.registerWorkflow(async (value,mode) => {
   const run=normalizeCommanderRun(value),receipts=[],attemptHistory=[],context=structuredClone(run.input);
+  if (mode==='native-parent') {
+    const result=await executeNativeParent(run);
+    if (environment(run).ledger) return {...result,run_report:await recordRunReport(run,result)};
+    return result;
+  }
   const sources=run.contract.activities.filter(a=>a.runtime.phase==='source');
   const finalizer=run.contract.activities.find(a=>a.runtime.phase==='finalize');
   let reason=null,safe=true,stopped=false,escalation,cleanupStopEvidence,diagnostic;
@@ -202,11 +253,13 @@ const workflow = DBOS.registerWorkflow(async value => {
 
 /** 显式选择此入口才启用；不改变原公共Runner调度路径。 */
 export async function startCommanderWorkflow(value) {
-  const run = normalizeCommanderRun(value); environment(run);
+  const run = normalizeCommanderRun(value),env=environment(run);
   if (process.env.DBOS_DURABLE_ENABLED !== 'true' || !DBOS.isInitialized()) throw Error('commander_durable_unavailable');
   const workflow_id = `commander-foundation:${run.run_id}`;
-  const handle = await DBOS.startWorkflow(workflow,{workflowID:workflow_id})(run);
-  const [original] = await handle.getWorkflowInputs();
-  if (normalizeCommanderRun(original).definition_sha256 !== run.definition_sha256) throw Error('commander_identity_conflict');
+  const mode=env.executeParent===undefined?undefined:'native-parent';
+  const start=DBOS.startWorkflow(workflow,{workflowID:workflow_id});
+  const handle=mode===undefined?await start(run):await start(run,mode);
+  const [original,originalMode] = await handle.getWorkflowInputs();
+  if (normalizeCommanderRun(original).definition_sha256 !== run.definition_sha256 || originalMode!==mode) throw Error('commander_identity_conflict');
   return {workflow_id,handle};
 }

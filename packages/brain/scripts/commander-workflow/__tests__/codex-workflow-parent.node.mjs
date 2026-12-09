@@ -6,6 +6,8 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
+import {createDelegatedHostToolAuthority} from '../delegated-host-tool-bridge.mjs';
+import {frozenNodeCommand} from '../../../src/orchestrator/__tests__/fixtures/frozen-node-command.js';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
@@ -180,7 +182,8 @@ function fakeToolRun(mode) {
       {type:'commandExecution',status:'completed',exitCode:0,commandActions:[{type:'read',path:path.resolve('../frozen',file)}]});
     const sub = kind => output('parent-id','turn-id',{type:'subAgentActivity',kind,agentThreadId:'child-id',agentPath:'/root/first'});
     const params = {threadId:'child-id',turnId:'child-turn',callId:'native-call',namespace:'workflow_tools',
-      tool:'read_fixture',arguments:{field:'trusted'},supportedResultFormat:'structuredContent'};
+      tool:'read_fixture',arguments:mode==='host'?{kind:'read',args:['marker']}:{field:'trusted'},
+      ...(mode==='image'?{}:{supportedResultFormat:'structuredContent'})};
     const actually = mode==='parent' ? {...params,threadId:'parent-id',turnId:'turn-id'} : params;
     function finish() {
       if (mode==='no-read') read('child-id','child-turn','activity-a/SKILL.md');
@@ -254,18 +257,24 @@ for (const mode of ['positive','parent','no-read','forged','replay']) {
   });
 }
 
-test('abort keeps an unresolved authorized tool effect from becoming a success receipt', async t => {
+test('abort drains the active tool before the launcher releases run ownership', async t => {
   const launch=fixture(t), native=fakeToolRun('positive'), controller=new AbortController();
-  let aborted=false, calls=0;
+  let calls=0, settled=false;
   const toolAuthority={
     namespace:'workflow_tools',description:'Fixture capability',
     tools:[{name:'read_fixture',description:'Read fixture data',inputSchema:{type:'object'}}],
     activities:[{key:'first',tools:['read_fixture']}],
     executeAuthorizedTool:(_grant,{signal}) => {
       calls++;
-      signal.addEventListener('abort',()=>{aborted=true;},{once:true});
-      controller.abort();
-      return new Promise(()=>{});
+      return new Promise((_resolve,reject)=>{
+        signal.addEventListener('abort',()=>{
+          setTimeout(()=>{
+            settled=true;
+            reject(new Error('fixture stopped'));
+          },150);
+        },{once:true});
+        controller.abort();
+      });
     },
   };
   await assert.rejects(
@@ -273,5 +282,49 @@ test('abort keeps an unresolved authorized tool effect from becoming a success r
     /workflow_parent_tool_stop_unconfirmed/,
   );
   assert.equal(calls,1);
-  assert.equal(aborted,true);
+  assert.equal(settled,true);
+});
+
+test('the pinned app-server legacy callback returns a child its verified PNG as vision input', async t => {
+  const launch=fixture(t), native=fakeToolRun('image');
+  const data='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=';
+  const toolAuthority={
+    namespace:'workflow_tools',description:'Fixture capability',
+    tools:[{name:'read_fixture',description:'Read fixture data',inputSchema:{type:'object'}}],
+    activities:[{key:'first',tools:['read_fixture']}],
+    executeAuthorizedTool:async ()=>({
+      success:true,structuredContent:{observed:true},image:{type:'image',mimeType:'image/png',data},
+    }),
+  };
+  await runCodexWorkflowParent({...launch,activities:launch.activities.slice(0,1),toolAuthority},native);
+  const replies=JSON.parse(fs.readFileSync(path.join(native.calls[0].options.cwd,'tool-replies.json'),'utf8'));
+  assert.deepEqual(replies,[{success:true,contentItems:[
+    {type:'inputText',text:'{"observed":true}'},
+    {type:'inputImage',imageUrl:'data:image/png;base64,'+data},
+  ]}]);
+});
+
+test('a native child can call the bound host and receive only its projected read result', async t => {
+  const launch=fixture(t), native=fakeToolRun('host');
+  const cwd=path.join(launch.runDir,'test-host');
+  fs.mkdirSync(cwd,{mode:0o700});
+  const source="console.log(JSON.stringify({visible:process.argv[4],private:'fixture-private'}));";
+  fs.writeFileSync(path.join(cwd,'probe.mjs'),source);
+  const identity={task_id:launch.taskId,run_id:launch.runId,action_id:'fixture-action',attempt:1};
+  const inputFile=path.join(cwd,'activity-input.json');
+  fs.writeFileSync(inputFile,JSON.stringify({identity,activity_key:'first'}));
+  const toolAuthority=createDelegatedHostToolAuthority({
+    namespace:'workflow_tools',description:'Read an isolated test marker',
+    tools:[{name:'read_fixture',description:'Read the requested marker'}],
+    activities:[{key:'first',tools:{read_fixture:['read']},host:{
+      cwd,identity,inputFile,files:{'probe.mjs':sha(source)},
+      directory:path.join(cwd,'journal'),deadlineMs:launch.deadlineMs,
+      config:{...frozenNodeCommand(cwd),entry:'probe.mjs',timeout_ms:3000,kinds:['read'],response_paths:['visible']},
+    }}],
+  });
+  await runCodexWorkflowParent({...launch,activities:launch.activities.slice(0,1),toolAuthority},native);
+  const replies=JSON.parse(fs.readFileSync(path.join(native.calls[0].options.cwd,'tool-replies.json'),'utf8'));
+  assert.deepEqual(replies,[{success:true,structuredContent:{
+    state:'terminal',exit_code:0,output:{visible:'marker'},evidence_ref:'journal/native-'+sha('native-call')+'.json',
+  }}]);
 });

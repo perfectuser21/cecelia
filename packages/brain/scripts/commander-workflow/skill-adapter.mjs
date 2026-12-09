@@ -299,6 +299,35 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
     ledger.finishAttempt(attempt.attempt_id,{status:result.status==='empty'?'completed':result.status,ended_at_ms:transport.ended_at_ms,evidence_ref:path.join(directory,'result.json')});
   }
   return {
+    async prepareDelegatedActivity(activity,input,{identity,signal}){
+      signal?.throwIfAborted();
+      specFor(activity);
+      if(activity.runtime.executor_kind!=='agent'||config.host_tools||readOnlyEffects(activity))
+        throw Error('skill_delegated_authority_unavailable');
+      await verifyFrozenSources();
+      signal?.throwIfAborted();
+      const directory=actionDir(identity);
+      fs.mkdirSync(path.dirname(directory),{recursive:true,mode:0o700});
+      fs.mkdirSync(directory,{mode:0o700});
+      const context={...run.input,...input};
+      durableWrite(path.join(directory,'activity-input.json'),{
+        identity,activity_key:activity.key,activity_contract:activityContract(activity),transport:'codex-native-child',context,
+      });
+      return context;
+    },
+    async verifyDelegatedProposal(activity,input,proposal,{identity,signal,deadlineMs,threadId}){
+      signal?.throwIfAborted();
+      await verifyFrozenSources();
+      signal?.throwIfAborted();
+      const directory=actionDir(identity);
+      const frozen=JSON.parse(fs.readFileSync(path.join(directory,'activity-input.json'),'utf8'));
+      if(!sameIdentity(frozen.identity,identity)||!sameIdentity(frozen.context,{...run.input,...input}))
+        throw Error('skill_delegated_activity_identity_drift');
+      durableWrite(path.join(directory,'delegated-proposal.json'),{identity,thread_id:threadId,proposal});
+      return verifiedResult(activity,input,{
+        exit_code:0,execution_stopped:true,stdout:JSON.stringify({proposal,thread_id:threadId}),
+      },signal,deadlineMs,identity);
+    },
     async checkActivity(activity,result,{phase,input,signal,remaining_ms}){
       if(input.recovery_mode==='readback_only'&&phase==='start')return {verdict:'pass',reason:'recovery_has_no_new_execution'};
       if (phase === 'start') requireDeclaredHostTools(activity);

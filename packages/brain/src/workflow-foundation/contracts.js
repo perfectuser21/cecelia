@@ -69,7 +69,7 @@ export function parseFoundationProfile(text,runtime,release,workflow){
  if(doc.playbook!==undefined){try{doc.playbook=normalizeCommanderPlaybook(doc.playbook);}catch{throw foundationError('foundation_playbook_invalid',400);}}
  const p=doc.profile;
  requireFoundation(!['cwd','runtimeRoot','codex_auth','env'].some(k=>Object.hasOwn(p,k))&&object(p.files)&&relativePath(p.adapter)&&HASH.test(p.files[p.adapter]??''),'foundation_profile_invalid',400);
- const rejectAbsolute=(x)=>{if(!object(x)&&!Array.isArray(x))return;for(const [k,v]of Object.entries(x)){requireFoundation(!['cwd','runtimeRoot','codex_auth','env','codexHome','codexBin'].includes(k)&&!(typeof v==='string'&&(v.startsWith('/')||/^[A-Za-z]:[\\/]/.test(v))),'foundation_profile_paths_invalid',400);rejectAbsolute(v);}};rejectAbsolute(p);
+ const rejectAbsolute=(x)=>{if(!object(x)&&!Array.isArray(x))return;for(const [k,v]of Object.entries(x)){requireFoundation(!['cwd','runtimeRoot','codex_auth','env','codexHome','codexBin','codexBinSha256'].includes(k)&&!(typeof v==='string'&&(v.startsWith('/')||/^[A-Za-z]:[\\/]/.test(v))),'foundation_profile_paths_invalid',400);rejectAbsolute(v);}};rejectAbsolute(p);
  assertProfileComponent(runtime,release.payload.components);
  for(const [file,hash]of Object.entries(p.files))requireFoundation(relativePath(file)&&HASH.test(hash)&&release.payload.components.some(c=>['code','skill'].includes(c.kind)&&c.repo===runtime.profile_ref.repo&&c.revision===runtime.profile_ref.revision&&c.path===file&&c.digest==='sha256:'+hash),'foundation_dependency_unbound');
  const contract=parseActivityContract(doc.contract),keys=workflow.payload.activities.map(a=>a.slot_key);

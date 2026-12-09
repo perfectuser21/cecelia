@@ -2,9 +2,9 @@ import {test,expect,beforeEach,vi} from 'vitest';
 const sdk = vi.hoisted(() => ({initialized:false,inputs:new Map(),results:new Map()}));
 vi.mock('@dbos-inc/dbos-sdk',() => ({DBOS:{
   isInitialized:() => sdk.initialized,registerStep:fn=>fn,registerWorkflow:fn=>fn,
-  startWorkflow:(fn,{workflowID})=>async value=>{
-    if(!sdk.inputs.has(workflowID)){sdk.inputs.set(workflowID,value);sdk.results.set(workflowID,fn(value));}
-    return {getWorkflowInputs:async()=>[sdk.inputs.get(workflowID)],getResult:()=>sdk.results.get(workflowID)};
+  startWorkflow:(fn,{workflowID})=>async (...values)=>{
+    if(!sdk.inputs.has(workflowID)){sdk.inputs.set(workflowID,values);sdk.results.set(workflowID,fn(...values));}
+    return {getWorkflowInputs:async()=>sdk.inputs.get(workflowID),getResult:()=>sdk.results.get(workflowID)};
   },
 }}));
 import {configureCommanderWorkflow,startCommanderWorkflow} from '../commander-workflow.js';
@@ -23,6 +23,34 @@ beforeEach(()=>{
     actionStore:{reserve:async(id,{deadline_ms})=>{const existing=records.get(id.action_id);if(existing)return {created:false,record:existing};const record={identity:id,state:'reserved',deadline_ms};records.set(id.action_id,record);return {created:true,record};},settle:async(id,value)=>{records.set(id.action_id,{identity:id,state:'settled',result:value,deadline_ms:records.get(id.action_id).deadline_ms});return value;}}};
 });
 async function run(value=request()){configureCommanderWorkflow(env);sdk.initialized=true;return (await startCommanderWorkflow(value)).handle.getResult();}
+test('原生父 Agent 只执行一次，使用独立验收凭证结账且不进入旧编排',async()=>{
+  const accepted=await run();
+  sdk.initialized=false;sdk.inputs.clear();sdk.results.clear();records.clear();
+  const native_delegation={rootThreadId:'root',rootTurnId:'root-turn',workflowSkillRead:true,terminalStatus:'completed',
+    activities:['a','b'].map(key=>({key,threadId:'child-'+key,skillRead:true}))};
+  const executeParent=vi.fn(async()=>({receipts:accepted.receipts,native_delegation}));
+  const oldDecide=vi.fn(),oldExecute=vi.fn();
+  env={...env,decide:oldDecide,executeActivity:oldExecute,executeParent};
+  const value=request();
+  expect(await run(value)).toMatchObject({status:'completed',business_pass:true,outputs:{answer:42},native_delegation});
+  await (await startCommanderWorkflow(value)).handle.getResult();
+  expect(executeParent).toHaveBeenCalledTimes(1);
+  expect(oldDecide).not.toHaveBeenCalled();
+  expect(oldExecute).not.toHaveBeenCalled();
+});
+test('原生父 Agent 结束但没有可验证的 Activity 凭证时不完成',async()=>{
+  env.executeParent=vi.fn(async()=>({status:'completed',business_pass:true,receipts:[]}));
+  expect(await run()).toMatchObject({status:'needs_review',reason:'commander_native_receipts_unverified'});
+  expect(env.executeActivity).not.toHaveBeenCalled();
+});
+test('DBOS 恢复看到已预留但未结算的父 Agent 时不重复启动',async()=>{
+  const reserve=env.actionStore.reserve;
+  env.actionStore.reserve=async(identity,options)=>({...await reserve(identity,options),created:false});
+  env.executeParent=vi.fn();
+  expect(await run()).toMatchObject({status:'needs_review',reason:'commander_native_execution_unknown'});
+  expect(env.executeParent).not.toHaveBeenCalled();
+  expect(env.executeActivity).not.toHaveBeenCalled();
+});
 test('Playbook方法独立冻结并仅交给Commander，恢复不能换方法或重执行',async()=>{
   const value={...request(),playbook:{schema_version:1,content:'先核对输入，再逐项交出证据。\n'}};
   expect((await run(value)).status).toBe('completed');

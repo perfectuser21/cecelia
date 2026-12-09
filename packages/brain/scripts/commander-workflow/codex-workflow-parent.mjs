@@ -7,6 +7,7 @@ import {StringDecoder} from 'node:string_decoder';
 import {prepareCodexAuth, codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
 import {verifyNativeWorkflowDelegation} from './native-workflow-delegation-evidence.mjs';
 import {createWorkflowScopedToolAuthority} from './workflow-scoped-tool-authority.mjs';
+import {maxPngBytes,pngSignature} from './registered-image.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const sha256 = /^[a-f0-9]{64}$/;
@@ -47,7 +48,7 @@ function frozenFile(sourceDir, reference) {
   }
 }
 
-function modelInput(input) {
+export function projectWorkflowAgentInput(input) {
   requireCondition(input && typeof input === 'object' && !Array.isArray(input), 'workflow_parent_input_invalid');
   const value = JSON.stringify(input, (key, item) => {
     // This input is projected by the trusted caller; never materialize credential fields for a model.
@@ -96,7 +97,8 @@ function nativeToolResult(result, structured) {
     return structured ? {success:false,errorMessage:result.errorMessage}
       : {success:false,contentItems:[{type:'inputText',text:result.errorMessage}]};
   }
-  requireCondition(result.success===true && Object.keys(result).length===2 && Object.hasOwn(result,'structuredContent'),
+  const hasImage=Object.hasOwn(result,'image');
+  requireCondition(result.success===true && Object.keys(result).length===(hasImage?3:2) && Object.hasOwn(result,'structuredContent'),
     'workflow_parent_tool_response_invalid');
   const encoded=JSON.stringify(result.structuredContent,(_key,value)=>{
     requireCondition(typeof value!=='undefined' && typeof value!=='function' && typeof value!=='symbol'
@@ -104,6 +106,19 @@ function nativeToolResult(result, structured) {
     return value;
   });
   requireCondition(typeof encoded==='string' && Buffer.byteLength(encoded)<=maxFileBytes,'workflow_parent_tool_response_invalid');
+  if (hasImage) {
+    const image=result.image;
+    requireCondition(!structured && object(image) && Object.keys(image).length===3 && image.type==='image'
+      && image.mimeType==='image/png' && typeof image.data==='string' && image.data.length<=4*Math.ceil(maxPngBytes/3),
+    'workflow_parent_tool_response_invalid');
+    const bytes=Buffer.from(image.data,'base64');
+    requireCondition(bytes.length<=maxPngBytes && bytes.subarray(0,pngSignature.length).equals(pngSignature)
+      && bytes.toString('base64')===image.data,'workflow_parent_tool_response_invalid');
+    return {success:true,contentItems:[
+      {type:'inputText',text:encoded},
+      {type:'inputImage',imageUrl:'data:image/png;base64,'+image.data},
+    ]};
+  }
   return structured ? {success:true,structuredContent:JSON.parse(encoded)}
     : {success:true,contentItems:[{type:'inputText',text:encoded}]};
 }
@@ -119,6 +134,9 @@ function launchPrompt(workflowSkill, activities, inputPath, toolAuthority) {
     '主 Agent 等待该子 Agent 返回并按 Workflow Skill 核对交接，再委派下一项。每个 Activity 使用独立子 Agent，子 Agent 的名称使用对应 Activity key。',
     '主 Agent 不替子 Agent 完成 Activity，不执行预制业务脚本，不用 shell 启动另一个 Codex。工具未提供时保留证据并报告缺项。',
     ...(toolAuthority?['本轮动态工具只能由完成指定 Skill 读取的当前 Activity 子 Agent 调用。主 Agent 不调用这些工具。']:[]),
+    ...(toolAuthority?.specifications[0].tools.some(tool=>tool.name==='activity_deliver')?[
+      '每个子 Agent 读取自己的 Skill 后，用 activity_input 领取合同映射后的输入。按 Skill 完成后，用 activity_deliver 提交实际提案和证据。等待独立核验回执，主 Agent 依回执决定下一项。',
+    ]:[]),
     '最终报告实际进度和证据路径。该报告只用于交接，成功仍需由外部证据核验。',
   ].join('\n');
 }
@@ -289,13 +307,17 @@ async function invoke(launch, paths, args, prompt, onEvent, spawnProcess) {
       });
       const timer=setTimeout(() => stop('workflow_parent_deadline'),Math.max(0,launch.deadlineMs-Date.now()));
       launch.signal?.addEventListener('abort',canceled,{once:true});
-      child.once('close',(code,signal) => {
+      child.once('close',async (code,signal) => {
         clearTimeout(timer);
         launch.signal?.removeEventListener('abort',canceled);
         try {
-          stopGroup(child);
-          toolAbort.abort();
-          requireCondition(pendingTools.size===0,'workflow_parent_tool_stop_unconfirmed');
+          const interruptedTools=[...pendingTools];
+          try { stopGroup(child); }
+          finally {
+            toolAbort.abort();
+            await Promise.allSettled(interruptedTools);
+          }
+          requireCondition(interruptedTools.length===0,'workflow_parent_tool_stop_unconfirmed');
           if (reason) throw Error(reason);
           parse(pending+decoder.end());
           if (!shutdownRequested) requireCondition(code===0 && !signal,'workflow_parent_process_failed');
@@ -331,7 +353,7 @@ export async function runCodexWorkflowParent({
   requireCondition(auth,'workflow_parent_auth_required');
   requireCondition(typeof sourceDir==='string' && path.isAbsolute(sourceDir),'workflow_parent_directory_invalid');
   const root = privateDir(runDir), source = fs.realpathSync(sourceDir);
-  const inputValue = modelInput(input);
+  const inputValue = projectWorkflowAgentInput(input);
   const tools=frozenToolAuthority(toolAuthority,activities.map(activity=>activity.key));
   const references = [workflowSkill, ...activities.map(a=>a.skill), ...supportFiles];
   let size=0;

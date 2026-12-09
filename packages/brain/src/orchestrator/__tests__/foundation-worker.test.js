@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,expect,test,vi} from 'vitest';
 import {prepareFoundationJob} from '../../../scripts/commander-workflow/foundation-worker-bundle.mjs';
+import {loadCommanderManifest} from '../../../scripts/commander-workflow/host.mjs';
 import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest} from '../../../scripts/commander-workflow/foundation-worker.mjs';
 import {parseFoundationProfile,preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 const roots=[];const hash=data=>createHash('sha256').update(data).digest('hex');
@@ -42,6 +43,27 @@ test('发布包复制到每run独立目录，身份与截止时间由Brain固定
  expect(fs.readFileSync(path.join(p.manifest.profile.cwd,'work.mjs'),'utf8')).toBe('process.exit(0)');
  expect(p.readyBody.profile_document).toBe(f.text);expect(p.readyBody.definition_sha256).toMatch(/^[a-f0-9]{64}$/);
  const nextId=randomUUID(),other=prepareFoundationJob({...f.job,run_id:nextId,input:{run_tag:nextId}},f.config);expect(other.manifest.profile.cwd).not.toBe(p.manifest.profile.cwd);
+});
+test('原生委派的运行版本绑定启动器、工具和所有权，旧模式不受这些文件漂移影响',()=>{
+ const f=fixture(),prepared=prepareFoundationJob(f.job,f.config);
+ const native=structuredClone(prepared.manifest);
+ native.profile.workflow_agent={workflow_skill:'workflow/SKILL.md'};
+ const nativePath=path.join(f.root,'native.json');
+ fs.writeFileSync(nativePath,JSON.stringify(native));
+ const baseNative=loadCommanderManifest(nativePath);
+ const baseLegacy=loadCommanderManifest(prepared.manifestPath);
+ const read=fs.readFileSync.bind(fs);
+ let changed;
+ vi.spyOn(fs,'readFileSync').mockImplementation((file,...args)=>{
+  const bytes=read(file,...args);
+  return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
+ });
+ for(const file of ['codex-workflow-parent.mjs','native-workflow-delegation-evidence.mjs','workflow-scoped-tool-authority.mjs','delegated-host-tool-bridge.mjs','delegated-run-ownership.mjs']){
+  changed=file;
+  expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
+  expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
+  expect(loadCommanderManifest(prepared.manifestPath).revision).toBe(baseLegacy.revision);
+ }
 });
 test('恢复保持同manifest和业务产物；输入、deadline变化拒绝',()=>{
  const f=fixture(),first=prepareFoundationJob(f.job,f.config);fs.writeFileSync(path.join(first.manifest.profile.cwd,'output.json'),'original');
@@ -149,6 +171,8 @@ test('由主 Codex 委派的冻结配置在缺少运行权限时阻断，绝不�
   fs.writeFileSync(path.join(f.installed, 'profile.json'), text);
   f.job.runtime.profile_ref.digest = 'sha256:' + hash(text);
   f.job.release.payload.components.find(component => component.path === 'profile.json').digest = f.job.runtime.profile_ref.digest;
+  const prepared=prepareFoundationJob(f.job,f.config);
+  expect(prepared.manifest.profile.commander.codexBinSha256).toBe(hash(fs.readFileSync(fs.realpathSync(process.execPath))));
   const request = vi.fn(async route => route === '/claim' ? { job: f.job } : {
     status: 'blocked', task_id: f.job.task_id, run_id: f.job.run_id,
   });
