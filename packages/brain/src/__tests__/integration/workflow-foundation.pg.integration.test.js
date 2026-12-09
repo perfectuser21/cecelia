@@ -94,7 +94,8 @@ it.each([false,true])('无头 Codex 退出时按有无业务回执处理原单�
  const agent_process={exit_code:0,transcript_path:'/fixture/native.jsonl'};
  const receipt={task_id:task.id,run_id:job.run_id,status:'agent_exited',agent_process};
  if(hasResult)receipt.workflow_result={task_id:task.id,run_id:job.run_id,status:'completed',
-  summary:'活动已提交真实产物',evidence:[{ref:'record:42'}]};
+  summary:'活动已提交真实产物',evidence:[{ref:'record:42'}],
+  deliveries:[{activity_key:run.contract.activities[0].key,outputs:{Report:[{id:'record:42'}]}}]};
  const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
   status:'SUCCESS',input:[run,'native-parent'],output:receipt});
  const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});

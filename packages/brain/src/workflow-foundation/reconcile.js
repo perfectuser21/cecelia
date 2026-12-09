@@ -14,7 +14,7 @@ export async function readFoundationWorkflow(run,env=process.env){
  return withWorkflowClient(env.COMMANDER_DATABASE_URL,schema,client=>client?client.getWorkflow(`commander-foundation:${run.run_id}`):null);
 }
 function verifyWorkflowResult(receipt,job){
- requireFoundation(validWorkflowResult(receipt,job),'foundation_workflow_receipt_invalid');
+ requireFoundation(validWorkflowResult(receipt,job.run),'foundation_workflow_receipt_invalid');
  return {status:receipt.status==='needs_review'?'blocked':receipt.status,
   reason:receipt.status==='completed'?null:receipt.summary,workflow_status:'SUCCESS'};
 }

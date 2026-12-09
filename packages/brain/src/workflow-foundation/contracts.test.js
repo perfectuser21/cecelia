@@ -43,6 +43,21 @@ it('原生结果必须由同一运行提交，并附上业务产物引用',()=>{
   expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
  }
 });
+it('保留冻结 Activity 的业务交件，拒绝未知或重复 Activity',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ const delivery={activity_key:'report',outputs:{Report:[{id:'record:42'}]}};
+ const workflow_result={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已核对原报告',
+  evidence:[{ref:'record:42'}],deliveries:[delivery]};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',result:{workflow_result}});
+ for(const deliveries of [[{...delivery,activity_key:'unknown'}],[delivery,delivery],[{...delivery,outputs:[]}]]) {
+  observed.output.workflow_result={...workflow_result,deliveries};
+  expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+ }
+});
 import {buildTerminalUpdate} from '../lib/task-terminal.js';
 const activity=()=>({key:'report',order:1,budget:{max_duration_s:10,heartbeat_s:1},acceptance:{description:'结果为42'},failure:{empty_ok:[],retryable:[],fatal:['error'],needs_human:{cases:['unknown']}},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'work.mjs',argv:[],executor_kind:'code'}});
 function profileFixture(playbook){
