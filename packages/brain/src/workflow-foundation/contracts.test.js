@@ -18,8 +18,18 @@ it('普通任务PATCH不可把foundation任务写为成功或改运行绑定',()
 });
 
 import {validateFoundationRuntime,validateFoundationInput,byteHash,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
-import * as claimModule from './claim.js';
 import {verifyFoundationObservation} from './reconcile.js';
+
+it('主 Codex 的退出回执只表明进程结束，不给业务任务结单',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_result_unverified');
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'}};
+ expect(verifyFoundationObservation(job,observed)).toEqual({status:'agent_exited',result:observed.output});
+ expect(()=>verifyFoundationObservation({...job,execution_mode:undefined},observed)).toThrow('foundation_dbos_identity_conflict');
+});
 import {buildTerminalUpdate} from '../lib/task-terminal.js';
 const activity=()=>({key:'report',order:1,budget:{max_duration_s:10,heartbeat_s:1},acceptance:{description:'结果为42'},failure:{empty_ok:[],retryable:[],fatal:['error'],needs_human:{cases:['unknown']}},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'work.mjs',argv:[],executor_kind:'code'}});
 function profileFixture(playbook){
@@ -93,12 +103,12 @@ it('Playbook正文是发布原文，不按路径解释或混入契约',()=>{
 
 function delegatedProfileFixture() {
   const f = profileFixture();
-  const { profile, contract } = f.doc;
+  const { profile } = f.doc;
   profile.commander = { provider: 'codex' };
   profile.workflow_agent = { workflow_skill: 'skills/report/SKILL.md', support_files: ['skills/report/references/methods.json'] };
-  profile.skill_runtime = { activities: { report: { skill: 'skills/create-report/SKILL.md' } } };
-  contract.activities[0].runtime.executor_kind = 'agent';
-  for (const path of [profile.workflow_agent.workflow_skill, ...profile.workflow_agent.support_files, profile.skill_runtime.activities.report.skill]) {
+  delete profile.adapter;
+  delete profile.files['adapter.mjs'];
+  for (const path of [profile.workflow_agent.workflow_skill, ...profile.workflow_agent.support_files, 'skills/create-report/SKILL.md']) {
     const digest = byteHash(path);
     profile.files[path] = digest;
     f.release.payload.components.push({ kind: 'skill', ...f.r.profile_ref, path, digest: 'sha256:' + digest });
@@ -112,7 +122,7 @@ function delegatedProfileFixture() {
   return { ...f, parse, deployment: () => [JSON.stringify(f.doc), f.r, f.release, f.workflow] };
 }
 
-it('新主 Agent 绑定仅接受完整冻结的 Workflow Skill、支持文件与其独立 Activity Skill', () => {
+it('主 Agent 绑定只需要冻结的 Workflow Skill 和资源文件', () => {
   const f = delegatedProfileFixture();
   expect(f.parse().profile.workflow_agent).toEqual(f.doc.profile.workflow_agent);
   f.doc.profile.workflow_agent.workflow_skill = 'skills/unpublished/SKILL.md';
@@ -120,22 +130,13 @@ it('新主 Agent 绑定仅接受完整冻结的 Workflow Skill、支持文件与
 });
 
 it.each([
-  f => { f.doc.contract.activities[0].runtime.executor_kind = 'code'; },
-  f => { f.doc.profile.skill_runtime.activities.report.skill = f.doc.profile.workflow_agent.workflow_skill; },
+  f => { f.doc.profile.workflow_agent.support_files = [f.doc.profile.workflow_agent.workflow_skill]; },
   f => { f.doc.profile.workflow_agent.support_files = ['adapter.mjs']; },
   f => { f.doc.profile.commander.provider = 'adapter'; },
   f => { f.doc.playbook = { schema_version: 1, content: '另一个预制调度方法' }; },
   f => { f.release.payload.components.find(entry => entry.path === f.doc.profile.workflow_agent.workflow_skill).kind = 'code'; },
-])('主 Agent 模式拒绝旧代码活动、混用 Playbook 或错误的 Skill 类型', change => {
+])('主 Agent 模式拒绝重复文件、混用 Playbook 或错误的 Skill 类型', change => {
   const f = delegatedProfileFixture();
   change(f);
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
-});
-
-it('服务端 ready 拒发新模式的启动授权，不依赖旧 Worker 是否认识新配置', () => {
-  const f = delegatedProfileFixture();
-  f.parse();
-  expect(() => claimModule.verifyFoundationReadyProfile(...f.deployment())).toThrow('foundation_workflow_agent_authority_unavailable');
-  const legacy = profileFixture();
-  expect(claimModule.verifyFoundationReadyProfile(legacy.text, legacy.r, legacy.release, legacy.workflow).contract.activities[0].key).toBe('report');
 });

@@ -3,7 +3,6 @@ import {activityStatus,activityRoute} from '../orchestrator/activity-judgment.js
 import {runSingleActivity} from '../orchestrator/activity-runtime.js';
 import {normalizeCommanderRun, decisionRequest, parseCommanderDecision, actionIdentity, digest} from '../orchestrator/commander-decision.js';
 import {repairFeedback, failureDecisionRequest} from '../orchestrator/commander-repair.js';
-import {verifiedFoundationReceipts} from '../workflow-foundation/receipts.js';
 let runtime;
 export function configureCommanderWorkflow(value) {
   if (DBOS.isInitialized() || !value || !/^[a-f0-9]{64}$/.test(value.revision ?? '')
@@ -163,23 +162,11 @@ const executeNativeParent = DBOS.registerStep(async run => {
     if (Date.now()>=run.deadline_ms) return review(run,'commander_deadline_exceeded');
     const result=await env.executeParent(run,{deadlineMs});
     await env.verifySource();
-    if (Date.now()>=deadlineMs || !result || !verifiedFoundationReceipts(run.contract,result))
-      return review(run,'commander_native_receipts_unverified');
-    const proof=result.native_delegation;
-    const keys=run.contract.activities.map(activity=>activity.key);
-    if(proof?.terminalStatus!=='completed'||proof.workflowSkillRead!==true
-      ||typeof proof.rootThreadId!=='string'||!proof.rootThreadId
-      ||typeof proof.rootTurnId!=='string'||!proof.rootTurnId
-      ||!Array.isArray(proof.activities)||proof.activities.length!==keys.length
-      ||!proof.activities.every((activity,index)=>activity?.key===keys[index]&&activity.skillRead===true
-        &&typeof activity.threadId==='string'&&activity.threadId)
-      ||new Set([proof.rootThreadId,...proof.activities.map(activity=>activity.threadId)]).size!==keys.length+1)
-      return review(run,'commander_native_delegation_unverified');
+    if(result?.exit_code!==0||typeof result.transcript_path!=='string'||!result.transcript_path)
+      return review(run,'commander_native_execution_unknown');
     const output={
-      task_id:run.task_id,run_id:run.run_id,status:'completed',business_pass:true,receipts:result.receipts,
-      native_delegation:proof,
-      outputs:Object.fromEntries(result.receipts.flatMap(receipt=>Object.entries(receipt.outputs??{}))),
-      ...(result.cleanup_status===undefined?{}:{cleanup_status:result.cleanup_status}),
+      task_id:run.task_id,run_id:run.run_id,status:'agent_exited',
+      agent_process:{exit_code:result.exit_code,transcript_path:result.transcript_path},
     };
     return await env.actionStore.settle(identity,output);
   } catch {
@@ -188,12 +175,9 @@ const executeNativeParent = DBOS.registerStep(async run => {
 },{name:'commanderFoundationNativeParent'});
 
 const workflow = DBOS.registerWorkflow(async (value,mode) => {
-  const run=normalizeCommanderRun(value),receipts=[],attemptHistory=[],context=structuredClone(run.input);
-  if (mode==='native-parent') {
-    const result=await executeNativeParent(run);
-    if (environment(run).ledger) return {...result,run_report:await recordRunReport(run,result)};
-    return result;
-  }
+  const run=normalizeCommanderRun(value);
+  if (mode==='native-parent') return executeNativeParent(run);
+  const receipts=[],attemptHistory=[],context=structuredClone(run.input);
   const sources=run.contract.activities.filter(a=>a.runtime.phase==='source');
   const finalizer=run.contract.activities.find(a=>a.runtime.phase==='finalize');
   let reason=null,safe=true,stopped=false,escalation,cleanupStopEvidence,diagnostic;

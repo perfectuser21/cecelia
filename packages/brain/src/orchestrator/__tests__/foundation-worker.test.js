@@ -44,7 +44,7 @@ test('发布包复制到每run独立目录，身份与截止时间由Brain固定
  expect(p.readyBody.profile_document).toBe(f.text);expect(p.readyBody.definition_sha256).toMatch(/^[a-f0-9]{64}$/);
  const nextId=randomUUID(),other=prepareFoundationJob({...f.job,run_id:nextId,input:{run_tag:nextId}},f.config);expect(other.manifest.profile.cwd).not.toBe(p.manifest.profile.cwd);
 });
-test('原生委派的运行版本绑定启动器、工具和所有权，旧模式不受这些文件漂移影响',()=>{
+test('原生启动的运行版本绑定启动器和所有权，旧模式不受这些文件漂移影响',()=>{
  const f=fixture(),prepared=prepareFoundationJob(f.job,f.config);
  const native=structuredClone(prepared.manifest);
  native.profile.workflow_agent={workflow_skill:'workflow/SKILL.md'};
@@ -58,7 +58,7 @@ test('原生委派的运行版本绑定启动器、工具和所有权，旧模�
   const bytes=read(file,...args);
   return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
  });
- for(const file of ['codex-workflow-parent.mjs','native-workflow-delegation-evidence.mjs','workflow-scoped-tool-authority.mjs','delegated-host-tool-bridge.mjs','delegated-run-ownership.mjs']){
+ for(const file of ['codex-workflow-parent.mjs','delegated-run-ownership.mjs']){
   changed=file;
   expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
   expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
@@ -147,18 +147,19 @@ test('Commander调用时限随固定runtime进入run哈希，不能退回默认�
  }
 });
 
-test('由主 Codex 委派的冻结配置在缺少运行权限时阻断，绝不回退到按 Activity 启动', async () => {
+test('从正常领单入口启动单个 Workflow Skill，新模式无需 Activity 适配器', async () => {
   const f = fixture();
   f.config.codex_command = process.execPath;
   f.config.codex_auth = { mode: 'subscription', home: f.root };
   const doc = JSON.parse(f.text);
-  doc.contract.activities[0].runtime.executor_kind = 'agent';
+  delete doc.profile.adapter;
+  delete doc.profile.files['adapter.mjs'];
+  delete doc.profile.files['work.mjs'];
   const { repo, revision } = f.job.runtime.profile_ref;
   const workflowSkill = 'workflow/SKILL.md';
   const childSkill = 'activity/SKILL.md';
   doc.profile.workflow_agent = { workflow_skill: workflowSkill };
   doc.profile.commander = { provider: 'codex', model: 'fixture' };
-  doc.profile.skill_runtime = { activities: { work: { skill: childSkill } } };
   for (const relative of [workflowSkill, childSkill]) {
     const target = path.join(f.installed, relative);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -173,13 +174,15 @@ test('由主 Codex 委派的冻结配置在缺少运行权限时阻断，绝不�
   f.job.release.payload.components.find(component => component.path === 'profile.json').digest = f.job.runtime.profile_ref.digest;
   const prepared=prepareFoundationJob(f.job,f.config);
   expect(prepared.manifest.profile.commander.codexBinSha256).toBe(hash(fs.readFileSync(fs.realpathSync(process.execPath))));
-  const request = vi.fn(async route => route === '/claim' ? { job: f.job } : {
-    status: 'blocked', task_id: f.job.task_id, run_id: f.job.run_id,
-  });
+  expect(prepared.manifest.profile.workflow_agent.support_files).toEqual([childSkill]);
+  expect(prepared.manifest.profile.adapter).toBeUndefined();
+  const request = vi.fn(async route => route === '/claim' ? {job:f.job}
+    : route.endsWith('/ready') ? {run:prepared.manifest.run}
+    : {status:'blocked',task_id:f.job.task_id,run_id:f.job.run_id});
   const launch = vi.fn();
-  const result = await runFoundationWorkerOnce(f.config, { request, launch });
+  const result = await runFoundationWorkerOnce(f.config,{request,launch});
   expect(result.status).toBe('blocked');
-  expect(launch).not.toHaveBeenCalled();
-  expect(request.mock.calls.map(([route]) => route)).toEqual(['/claim', `/tasks/${f.job.task_id}/preflight-failed`]);
-  expect(request.mock.calls.at(-1)[1].reason_code).toBe('foundation_workflow_agent_authority_unavailable');
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(launch).toHaveBeenCalledWith(prepared);
+  expect(request.mock.calls.map(([route])=>route)).toEqual(['/claim',`/tasks/${f.job.task_id}/ready`,`/tasks/${f.job.task_id}/reconcile`]);
 });

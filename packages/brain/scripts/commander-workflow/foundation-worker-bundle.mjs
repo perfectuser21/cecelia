@@ -103,9 +103,9 @@ export function prepareFoundationJob(job,config){
  if(!object(document)||document.schema_version!==1||Object.keys(document).some(k=>!['schema_version','contract','playbook','profile'].includes(k))||!object(document.profile)||!object(document.profile.files))fail('profile_invalid');
  if(document.playbook!==undefined){try{document.playbook=normalizeCommanderPlaybook(document.playbook);}catch{fail('playbook_invalid');}}
  rejectTemplateAuthority(document.profile);
- const profile=document.profile,files=Object.entries(profile.files);
- if(files.length<1||files.length>200||!['adapter','codex'].includes(profile.commander?.provider)||!profile.files[profile.adapter])fail('profile_invalid');
- if(!Array.isArray(document.contract?.activities)||document.contract.activities.some(a=>!profile.files[a.runtime?.entry]))fail('activity_unfrozen');
+ const profile=document.profile,files=Object.entries(profile.files),native=profile.workflow_agent!==undefined;
+ if(files.length<1||files.length>200||!['adapter','codex'].includes(profile.commander?.provider)||!native&&!profile.files[profile.adapter])fail('profile_invalid');
+ if(!Array.isArray(document.contract?.activities)||!native&&document.contract.activities.some(a=>!profile.files[a.runtime?.entry]))fail('activity_unfrozen');
  const keys=document.contract.activities.map(a=>a.key),expected=declared.payload.activities?.map(a=>a.slot_key);
  if(digest(keys)!==digest(expected)||![declared.payload.contract?.key,declared.payload.contract?.workflow,declared.payload.key].includes(document.contract.workflow))fail('contract_mismatch');
  let size=read.length;const verified=new Map();
@@ -114,7 +114,7 @@ export function prepareFoundationJob(job,config){
   const bytes=sourceBytes(installed,file);size+=bytes.length;
   if(size>8*1024*1024)fail('source_oversized');if(hash(bytes)!==sha)fail('source_drift');verified.set(file,bytes);
  }
- const agentWorkflow=resolveAgentWorkflowSkills(profile,document.contract,components,ref,document.playbook);
+ const agentWorkflow=resolveAgentWorkflowSkills(profile,components,ref,document.playbook);
  const stateRoot=fs.realpathSync(config.state_root),runDirectory=ensureDirectory(stateRoot,job.run_id),cwd=ensureDirectory(runDirectory,'bundle');
  const manifestPath=path.join(runDirectory,'manifest.json'),existing=fs.existsSync(manifestPath);
  for(const [file,bytes] of verified){
@@ -127,6 +127,7 @@ export function prepareFoundationJob(job,config){
   ...(document.playbook===undefined?{}:{playbook:document.playbook}),
   ...(job.cleanup_deadline_ms===undefined?{}:{cleanup_deadline_ms:job.cleanup_deadline_ms})};
  const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd)};
+ if(agentWorkflow) manifest.profile.workflow_agent.support_files=agentWorkflow.supportFiles.map(file=>file.path);
  const candidate=path.join(runDirectory,randomUUID()+'.preflight.json');
  try{
   fs.writeFileSync(candidate,JSON.stringify(manifest),{flag:'wx',mode:0o600});

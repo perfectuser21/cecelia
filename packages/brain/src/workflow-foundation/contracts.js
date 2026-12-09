@@ -32,14 +32,12 @@ export function assertProfileComponent(runtime,components){
  const ref=runtime.profile_ref;
  requireFoundation(components.some(c=>c.kind==='code'&&['repo','path','revision','digest'].every(k=>c[k]===ref[k])),'foundation_profile_unbound');
 }
-export function resolveAgentWorkflowSkills(profile, contract, components, ref, playbook) {
+export function resolveAgentWorkflowSkills(profile, components, ref, playbook) {
  const config = profile.workflow_agent;
  if (config === undefined) return null;
  const requireBinding = ok => requireFoundation(ok, 'foundation_workflow_agent_binding_invalid', 400);
  requireBinding(object(config) && Object.keys(config).every(key => ['workflow_skill', 'support_files'].includes(key))
   && profile.commander?.provider === 'codex' && playbook === undefined);
- const activities = profile.skill_runtime?.activities;
- requireBinding(object(activities) && Object.keys(activities).length === contract.activities.length);
  const used = new Set();
  function bindSkill(file, isSupport = false) {
   requireBinding(relativePath(file) && !used.has(file)
@@ -55,11 +53,12 @@ export function resolveAgentWorkflowSkills(profile, contract, components, ref, p
  const support = config.support_files ?? [];
  requireBinding(Array.isArray(support) && support.length <= 24);
  const supportFiles = support.map(file => bindSkill(file, true));
- const roster = contract.activities.map(activity => {
-  requireBinding(activity.runtime.executor_kind === 'agent' && Object.hasOwn(activities, activity.key));
-  return { key: activity.key, skill: bindSkill(activities[activity.key]?.skill) };
- });
- return { workflowSkill, supportFiles, activities: roster };
+ for (const component of components) {
+  if (component.kind==='skill' && component.repo===ref.repo && component.revision===ref.revision
+   && !used.has(component.path) && Object.hasOwn(profile.files,component.path)
+   && /\.(?:md|json)$/.test(component.path)) supportFiles.push(bindSkill(component.path,true));
+ }
+ return { workflowSkill, supportFiles };
 }
 export function parseFoundationProfile(text,runtime,release,workflow){
  requireFoundation(typeof text==='string'&&Buffer.byteLength(text)<=1048576,'foundation_profile_invalid',400);
@@ -68,15 +67,15 @@ export function parseFoundationProfile(text,runtime,release,workflow){
  onlyKeys(doc,['schema_version','contract','playbook','profile']);requireFoundation(doc.schema_version===1&&object(doc.profile),'foundation_profile_invalid',400);
  if(doc.playbook!==undefined){try{doc.playbook=normalizeCommanderPlaybook(doc.playbook);}catch{throw foundationError('foundation_playbook_invalid',400);}}
  const p=doc.profile;
- requireFoundation(!['cwd','runtimeRoot','codex_auth','env'].some(k=>Object.hasOwn(p,k))&&object(p.files)&&relativePath(p.adapter)&&HASH.test(p.files[p.adapter]??''),'foundation_profile_invalid',400);
+ requireFoundation(!['cwd','runtimeRoot','codex_auth','env'].some(k=>Object.hasOwn(p,k))&&object(p.files)&&(p.workflow_agent!==undefined||relativePath(p.adapter)&&HASH.test(p.files[p.adapter]??'')),'foundation_profile_invalid',400);
  const rejectAbsolute=(x)=>{if(!object(x)&&!Array.isArray(x))return;for(const [k,v]of Object.entries(x)){requireFoundation(!['cwd','runtimeRoot','codex_auth','env','codexHome','codexBin','codexBinSha256'].includes(k)&&!(typeof v==='string'&&(v.startsWith('/')||/^[A-Za-z]:[\\/]/.test(v))),'foundation_profile_paths_invalid',400);rejectAbsolute(v);}};rejectAbsolute(p);
  assertProfileComponent(runtime,release.payload.components);
  for(const [file,hash]of Object.entries(p.files))requireFoundation(relativePath(file)&&HASH.test(hash)&&release.payload.components.some(c=>['code','skill'].includes(c.kind)&&c.repo===runtime.profile_ref.repo&&c.revision===runtime.profile_ref.revision&&c.path===file&&c.digest==='sha256:'+hash),'foundation_dependency_unbound');
  const contract=parseActivityContract(doc.contract),keys=workflow.payload.activities.map(a=>a.slot_key);
  requireFoundation(digest(contract.activities.map(a=>a.key))===digest(keys),'foundation_activity_binding_mismatch');
- requireFoundation(contract.activities.every(a=>HASH.test(p.files[a.runtime.entry]??'')),'foundation_activity_source_unfrozen');
+ requireFoundation(p.workflow_agent!==undefined||contract.activities.every(a=>HASH.test(p.files[a.runtime.entry]??'')),'foundation_activity_source_unfrozen');
  requireFoundation([workflow.payload.contract?.key,workflow.payload.key,workflow.payload.contract?.workflow].includes(contract.workflow),'foundation_workflow_identity_mismatch');
- resolveAgentWorkflowSkills(p,contract,release.payload.components,runtime.profile_ref,doc.playbook);
+ resolveAgentWorkflowSkills(p,release.payload.components,runtime.profile_ref,doc.playbook);
  return {...doc,contract};
 }
 export function preparedFoundationRun(job,contract,runtimeRevision,playbook){

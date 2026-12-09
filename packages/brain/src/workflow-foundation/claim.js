@@ -18,6 +18,8 @@ export async function claimFoundationTask(pool,input,services={}){
   const row=(await db.query(`SELECT * FROM tasks WHERE task_type='workflow_dispatch' AND payload->>'commander_protocol'=$1
    AND COALESCE(payload->>'source','') NOT IN (${standaloneWorkerSourceList})
    AND payload->'foundation_request'->>'machine_id'=$2 AND status IN ('queued','in_progress')
+   AND (result#>>'{foundation_agent_process,run_id}' IS NULL
+     OR result#>>'{foundation_agent_process,run_id}' IS DISTINCT FROM result#>>'{foundation_runner,run_id}')
    AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null])).rows[0];
   if(!row)return {job:null};
   if(row.result?.foundation_runner){
@@ -69,12 +71,6 @@ export async function recoverPausedFoundationTasks(db, responseLevel) {
   return result.rowCount ?? 0;
 }
 
-export function verifyFoundationReadyProfile(text,runtime,release,workflow){
- const profile=parseFoundationProfile(text,runtime,release,workflow);
- requireFoundation(profile.profile.workflow_agent===undefined,'foundation_workflow_agent_authority_unavailable');
- return profile;
-}
-
 export async function prepareFoundationTask(pool,taskId,input){
  validateMachineRequest(input,['machine_id','run_id','profile_document','runtime_revision','definition_sha256']);
  return foundationTransaction(pool,'foundation-task:'+taskId,async db=>{
@@ -82,12 +78,13 @@ export async function prepareFoundationTask(pool,taskId,input){
   requireFoundation(task.status==='in_progress','foundation_task_not_running');
   const release=await getRelease(db,job.definition.release_id),workflow=release.payload.workflows.find(w=>w.id===job.definition.workflow_definition_version_id&&w.workflow_id===job.definition.workflow_id);
   requireFoundation(workflow&&workflow.payload_sha256===job.definition.snapshot_sha256,'foundation_definition_changed');
-  const doc=verifyFoundationReadyProfile(input.profile_document,job.runtime,release,workflow);
+  const doc=parseFoundationProfile(input.profile_document,job.runtime,release,workflow);
   const run=preparedFoundationRun(job,doc.contract,input.runtime_revision,doc.playbook);
   requireFoundation(run.definition_sha256===input.definition_sha256,'foundation_manifest_identity_conflict');
   if(job.run){requireFoundation(digest(job.run)===digest(run),'foundation_manifest_identity_conflict');return {run:job.run};}
   requireFoundation(Date.now()<job.deadline_ms,'foundation_deadline_exceeded');
-  const next={...job,run,profile_sha256:job.runtime.profile_ref.digest};
+  const next={...job,run,profile_sha256:job.runtime.profile_ref.digest,
+   ...(doc.profile.workflow_agent===undefined?{}:{execution_mode:'native-parent'})};
   await db.query("UPDATE tasks SET result=jsonb_set(result,'{foundation_runner}',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(next)]);
   return {run};
  });

@@ -7,7 +7,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {afterEach, expect, test} from 'vitest';
-import {bindWorkerAdb,openActivityAdb,executeDelegatedAdbTool} from '../../../scripts/commander-workflow/activity-adb.mjs';
+import {bindWorkerAdb,openActivityAdb} from '../../../scripts/commander-workflow/activity-adb.mjs';
 import {archiveActivityHandoff} from '../../../scripts/commander-workflow/activity-handoff.mjs';
 
 const frame = text => Buffer.from(Buffer.byteLength(text).toString(16).padStart(4, '0') + text);
@@ -64,11 +64,9 @@ async function fixture(options = {}) {
     mkdirSync(workDir,{mode:0o700});
     mkdirSync(path.join(dir,'evidence'),{mode:0o700});
     const entry='native-provider.mjs';
-    const provider=`import {createHash} from 'node:crypto';
-    export async function bindActivityAdb(){return {
+    const provider=`export async function bindActivityAdb(){return {
       port:${upstream.address().port},serial:${JSON.stringify(device)},authorize:async()=>true,
-      captureObservation:async({format,bytes})=>({format,path:'evidence/native.'+format,sha256:createHash('sha256').update(bytes).digest('hex')}),
-      recordControl:async()=>{},withOperation:async operation=>operation(),
+      captureObservation:async()=>({}),recordControl:async()=>{},withOperation:async operation=>operation(),
     }}`;
     writeFileSync(path.join(dir,entry),provider,{mode:0o600});
     channel=await bindWorkerAdb({spec:{access:'control',entry},hostTools:{
@@ -99,36 +97,6 @@ test('原生 ADB 会话只把已锁设备上的单步操作交给真实上游', 
   const f = await fixture();
   expect(await f.request('host:transport:test-device', 'exec:screencap -p')).toBe('OKAYOKAY<fixture/>');
   expect(f.seen).toEqual(['host:transport:test-device', 'exec:screencap -p']);
-});
-
-test('主 Agent 模式的 ADB 单步入口复用原通道，读控件树后才允许点击',async()=>{
-  const controls=[];
-  const f=await fixture({control:{record:async event=>controls.push(event)},withOperation:async operation=>operation()});
-  await expect(f.channel.execute('shell,v2,raw:input tap 21 34')).rejects.toThrow('activity_adb_request_unconfirmed');
-  const observed=await f.channel.execute('shell,v2,raw:uiautomator dump /dev/tty');
-  expect(observed.stdout.toString()).toBe('<hierarchy><node/></hierarchy>');
-  expect((await f.channel.execute('shell,v2,raw:input tap 21 34')).exitCode).toBe(0);
-  await expect(f.channel.execute('shell,v2,raw:input tap 9 9; input tap 8 8')).rejects.toThrow('activity_adb_operation_invalid');
-  expect(controls.map(({state,operation})=>({state,operation}))).toEqual([
-    {state:'attempted',operation:'input tap 21 34'},{state:'terminal',operation:'input tap 21 34'},
-  ]);
-  f.revoke();
-  await expect(f.channel.execute('shell,v2,raw:uiautomator dump /dev/tty')).rejects.toThrow('activity_adb_request_unconfirmed');
-});
-
-test('Activity 子 Agent 拿回原生控件树和点击凭证，丢失或篡改证据时没有成功回执',async()=>{
-  const f=await fixture({worker:true});
-  const args={command:'uiautomator dump /dev/tty'};
-  const observed=await executeDelegatedAdbTool(f.channel,args);
-  expect(observed.structuredContent).toMatchObject({xml:'<hierarchy><node/></hierarchy>',evidence_ref:'evidence/native.xml'});
-  const clicked=await executeDelegatedAdbTool(f.channel,{command:'input tap 11 12'});
-  expect(clicked.structuredContent.evidence_ref).toMatch(/native-adb-receipts\/1\.json$/);
-  const forged={...f.channel,execute:async (...params)=>{
-    const result=await f.channel.execute(...params);
-    writeFileSync(f.channel.evidenceReceipt,JSON.stringify({format:'xml',path:'bad.xml',sha256:'0'.repeat(64)}));
-    return result;
-  }};
-  await expect(executeDelegatedAdbTool(forged,args)).rejects.toThrow('activity_adb_receipt_unverified');
 });
 
 test('错设备、服务器管理指令和撤销租约均不转发', async () => {
