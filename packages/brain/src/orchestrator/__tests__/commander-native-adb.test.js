@@ -71,7 +71,7 @@ async function fixture(options = {}) {
     writeFileSync(path.join(dir,entry),provider,{mode:0o600});
     channel=await bindWorkerAdb({spec:{access:'control',entry},hostTools:{
       cwd:dir,files:{[entry]:createHash('sha256').update(provider).digest('hex')},deadline_ms:deadlineMs,
-    },identity,workDir,assertOwner:options.assertOwner});
+    },identity,workDir,controlEvidenceRoot:options.controlEvidenceRoot,assertOwner:options.assertOwner});
   }else{
     channel=await openActivityAdb({
       socketPath:path.join(dir,'adb.sock'),port:upstream.address().port,serial:device,deadlineMs,
@@ -327,4 +327,23 @@ test('stock ADB paste is an explicitly granted single action after current obser
   ]);
   await allowed.request(select,paste);
   expect(allowed.seen.filter(operation=>operation===paste)).toHaveLength(1);
+});
+
+test('委派父 Agent 的连续操作终态可由注册根目录的真实验收器分别读回',async()=>{
+  const {prepareCheckerEvidence,readCheckerEvidence}=await import('../../../scripts/commander-workflow/checker-evidence.mjs');
+  const f=await fixture({worker:true,controlEvidenceRoot:'evidence'});
+  const reader=prepareCheckerEvidence({cwd:f.dir,config:{roots:['evidence']},request:{nonce:'probe'},
+    directory:path.join(f.dir,'reads'),deadlineMs:f.deadlineMs});
+  const paths=[];
+  for(const op of ['input tap 10 20','input tap 30 40']){
+    await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty');
+    expect(await f.request('host:tport:serial:test-device','shell,v2,raw:'+op)).toMatch(/^OKAY/);
+    paths.push(JSON.parse(readFileSync(f.channel.controlReceipt)).path);
+  }
+  expect(paths[0]).not.toBe(paths[1]);
+  for(const [i,ref] of paths.entries()){
+    const {bytes}=readCheckerEvidence(reader,{path:ref},{includeBytes:true});
+    expect(JSON.parse(bytes)).toMatchObject({state:'terminal',sequence:i+1,identity:f.identity,path:ref});
+  }
+  expect(()=>readCheckerEvidence(reader,{path:path.relative(f.dir,f.channel.controlReceipt)})).toThrow('checker_evidence_path_invalid');
 });

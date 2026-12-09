@@ -233,7 +233,25 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
 }
 
 
-export async function bindWorkerAdb({spec, hostTools, identity, context, workDir, assertOwner}) {
+async function terminalReceiptDirectory(cwd,workDir,evidenceRoot) {
+  if(evidenceRoot===undefined){
+    const directory=path.join(await realpath(workDir),nativeAdbReceiptDirectory);
+    await mkdir(directory,{mode:0o700});
+    return directory;
+  }
+  if(typeof evidenceRoot!=='string'||evidenceRoot.length>512||
+    !evidenceRoot.split('/').every(part=>/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(part)))
+    throw Error('activity_adb_receipt_scope');
+  let parent=cwd;
+  for(const part of evidenceRoot.split('/')){
+    parent=path.join(parent,part);
+    try{await mkdir(parent,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+    if(await realpath(parent)!==parent||!(await lstat(parent)).isDirectory())throw Error('activity_adb_receipt_scope');
+  }
+  return mkdtemp(path.join(parent,'native-adb-receipts-'));
+}
+
+export async function bindWorkerAdb({spec, hostTools, identity, context, workDir, assertOwner, controlEvidenceRoot}) {
   if(!['observe','control'].includes(spec.access))throw Error('activity_adb_profile_invalid');
   const cwd=await realpath(hostTools.cwd);
   const source=await realpath(path.resolve(cwd,spec.entry));
@@ -262,10 +280,9 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
     let control;
     if(spec.access==='control'){
       const journal=path.join(workDir,nativeAdbControlJournal);
-      const receipts=path.join(await realpath(workDir),nativeAdbReceiptDirectory);
+      const receipts=await terminalReceiptDirectory(cwd,workDir,controlEvidenceRoot);
       const references=path.relative(cwd,receipts);
       if(path.isAbsolute(references)||references.split(path.sep).includes('..'))throw Error('activity_adb_receipt_scope');
-      await mkdir(receipts,{mode:0o700});
       const file=await open(journal,'wx',0o600);
       await file.close();
       const parent=await open(workDir,'r');

@@ -83,7 +83,10 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           if(resourceEntry!==undefined){
             const {openWorkflowResources}=await loadPublished(resourceEntry);
             if(typeof openWorkflowResources!=='function')throw Error('workflow_resource_provider_invalid');
-            const bindDevice=request=>bindWorkerAdb({...request,assertOwner:assertOwnership});
+            const bindDevice=request=>{
+              const activity=publishedProfile.skill_runtime?.activities?.[request.identity.activity_key];
+              return bindWorkerAdb({...request,assertOwner:assertOwnership,controlEvidenceRoot:activity?.checker?.evidence?.roots?.[0]});
+            };
             channel=await openWorkflowResources({profile:publishedProfile,run:job,runDir,signal,verify,bindDevice});
             if(!channel?.resources||typeof channel.close!=='function')throw Error('workflow_resource_channel_invalid');
             await verify();
