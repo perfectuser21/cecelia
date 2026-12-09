@@ -13,6 +13,7 @@ import {checkerCriteria,verifyCheckerResult} from './checker-agent-protocol.mjs'
 import {checkerEvidenceReceipts} from './checker-evidence.mjs';
 import {hostToolsAreQuiescent,hostToolsDidNotDispatch} from './skill-tools-mcp.mjs';
 import {archiveActivityHandoff} from './activity-handoff.mjs';
+import {bindWorkerAdb,delegatedAdbTool,executeDelegatedAdbTool} from './activity-adb.mjs';
 const hash=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const readOnlyEffects=activity=>activity.runtime?.checker_repair?.effect_scope==='read_only';
 const mediatedEffects=activity=>activity.runtime?.checker_repair?.effect_scope==='host_tools';
@@ -25,6 +26,9 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
   if(config.tool_isolation!==undefined&&(!registeredOnly||!config.host_tools))throw Error('skill_tool_isolation_invalid');
   const root=path.resolve(profile.cwd,config.control_dir,run.run_id);fs.mkdirSync(root,{recursive:true,mode:0o700});
   const verifiedFeedback=new Map(), admittedChecks=new Map();
+  const delegatedAdb=new Map();
+  const rawAdbKinds=new Set(['phone_tree','phone_screenshot','phone_tap','phone_swipe','phone_back']);
+  const nativeActivities=Object.entries(config.activities??{}).filter(([,spec])=>spec.native_adb);
   const checkKey=(activity,input,phase)=>typeof input.action_id==='string'&&input.action_id?phase+':'+activity.key+':'+input.action_id:null;
   const checkBinding=(activity,input)=>digest({contract:activityContract(activity),input,spec:specFor(activity),files:profile.files,codex:config.codex});
   function rememberCheck(activity,input,phase,verified,deadline,result){
@@ -298,11 +302,23 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
     if(!attempt||result.execution_stopped!==true||result.external_effect==='unknown'||!Number.isSafeInteger(transport.started_at_ms)||!Number.isSafeInteger(transport.ended_at_ms)||transport.ended_at_ms<transport.started_at_ms)return;
     ledger.finishAttempt(attempt.attempt_id,{status:result.status==='empty'?'completed':result.status,ended_at_ms:transport.ended_at_ms,evidence_ref:path.join(directory,'result.json')});
   }
+  function supportsDelegatedActivity(activity) {
+    const spec=specFor(activity);
+    const capabilities=spec.capability_kinds??activity.acceptance?.document?.required_host_tools??[];
+    if(!spec.native_adb) return !config.host_tools&&!readOnlyEffects(activity);
+    return capabilities.every(kind=>rawAdbKinds.has(kind))
+      &&(spec.native_adb.access==='control'||capabilities.every(kind=>['phone_tree','phone_screenshot'].includes(kind)));
+  }
   return {
-    async prepareDelegatedActivity(activity,input,{identity,signal}){
+    supportsDelegatedActivity,
+    delegatedActivityTools:{
+      tools:nativeActivities.length?[delegatedAdbTool]:[],
+      activities:nativeActivities.map(([key])=>({key,tools:[delegatedAdbTool.name]})),
+    },
+    async prepareDelegatedActivity(activity,input,{identity,signal,deadlineMs}){
       signal?.throwIfAborted();
-      specFor(activity);
-      if(activity.runtime.executor_kind!=='agent'||config.host_tools||readOnlyEffects(activity))
+      const spec=specFor(activity);
+      if(activity.runtime.executor_kind!=='agent'||!supportsDelegatedActivity(activity))
         throw Error('skill_delegated_authority_unavailable');
       await verifyFrozenSources();
       signal?.throwIfAborted();
@@ -313,7 +329,25 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
       durableWrite(path.join(directory,'activity-input.json'),{
         identity,activity_key:activity.key,activity_contract:activityContract(activity),transport:'codex-native-child',context,
       });
+      if(spec.native_adb){
+        const channel=await bindWorkerAdb({spec:spec.native_adb,identity,context,workDir:directory,
+          hostTools:{cwd:profile.cwd,files:profile.files,deadline_ms:deadlineMs}});
+        delegatedAdb.set(identity.action_id,channel);
+      }
       return context;
+    },
+    async executeDelegatedActivityTool(_activity,_input,grant,{identity,signal}){
+      const channel=delegatedAdb.get(identity.action_id);
+      if(grant.tool!==delegatedAdbTool.name||!channel) throw Error('skill_delegated_authority_unavailable');
+      return executeDelegatedAdbTool(channel,grant.arguments,{signal});
+    },
+    async finishDelegatedActivity(_activity,_input,{identity}){
+      const channel=delegatedAdb.get(identity.action_id);
+      if(!channel) return;
+      delegatedAdb.delete(identity.action_id);
+      await channel.close();
+      if(channel.hasUnconfirmedControl())
+        throw Object.assign(Error('activity_adb_control_unconfirmed'),{externalEffect:'unknown',executionStopped:false});
     },
     async verifyDelegatedProposal(activity,input,proposal,{identity,signal,deadlineMs,threadId}){
       signal?.throwIfAborted();

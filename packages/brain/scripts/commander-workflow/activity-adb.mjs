@@ -6,6 +6,7 @@ import {pathToFileURL} from 'node:url';
 import path from 'node:path';
 import {once} from 'node:events';
 import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
+import {maxPngBytes} from './registered-image.mjs';
 
 const maxRequest = 1024;
 const maxResponse = 16 * 1024 * 1024;
@@ -19,6 +20,11 @@ const readServices = new Set([
   'uiautomator dump /dev/tty', 'uiautomator dump --compressed /dev/tty',
 ]);
 const inputOperation = /^input (?:tap [0-9]{1,4} [0-9]{1,4}|swipe [0-9]{1,4} [0-9]{1,4} [0-9]{1,4} [0-9]{1,4} (?:[1-9][0-9]{0,2}|1000)|keyevent (?:4|KEYCODE_BACK))$/;
+export const delegatedAdbTool={
+  name:'activity_adb',
+  description:'Run one ADB command on the device bound to this Activity: uiautomator dump /dev/tty, screencap -p, input tap, input swipe, or input keyevent 4.',
+  inputSchema:{type:'object',properties:{command:{type:'string',maxLength:128}},required:['command'],additionalProperties:false},
+};
 function classify(operation) {
   const matched = operation.match(/^(exec|shell(?:,v2(?:,TERM=[A-Za-z0-9_-]{1,32})?,raw)?):(.+)$/);
   if (!matched) return null;
@@ -227,7 +233,32 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
     await new Promise(resolve => server.close(resolve));
     await unlink(socketPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
-  return {close,hasUnconfirmedControl:()=>pendingControl};
+  async function execute(operation,{signal}={}) {
+    const request=typeof operation==='string'&&operation.length<=maxRequest?classify(operation):null;
+    if(!request) throw Error('activity_adb_operation_invalid');
+    signal?.throwIfAborted();
+    if(closed||Date.now()>=deadlineMs) throw Error('activity_adb_request_unconfirmed');
+    const socket=net.createConnection({path:socketPath,signal});
+    try {
+      await once(socket,'connect',{signal});
+      const input=reader(socket);
+      socket.write(packet(nativeTransport));
+      if((await input.read(4)).toString()!=='OKAY') throw Error('activity_adb_request_unconfirmed');
+      await input.read(8);
+      socket.write(packet(operation));
+      const chunks=[];
+      for await(const data of input.remaining()) chunks.push(data);
+      const response=parseResponse(Buffer.concat(chunks),request.shellV2);
+      if(!response) throw Error('activity_adb_request_unconfirmed');
+      return response;
+    } catch {
+      signal?.throwIfAborted();
+      throw Error('activity_adb_request_unconfirmed');
+    } finally {
+      socket.destroy();
+    }
+  }
+  return {close,execute,hasUnconfirmedControl:()=>pendingControl};
 }
 
 
@@ -295,9 +326,40 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
     await rm(dir,{recursive:true,force:true});
     throw error;
   }
-  return {socketPath,serial,evidenceReceipt:recordObservation?evidenceReceipt:undefined,
+  return {socketPath,serial,execute:channel.execute,evidenceReceipt:recordObservation?evidenceReceipt:undefined,
     controlReceipt:spec.access==='control'?controlReceipt:undefined,hasUnconfirmedControl:channel.hasUnconfirmedControl,async close(){
     await channel.close();
     await rm(dir,{recursive:true,force:true});
   }};
+}
+
+export async function executeDelegatedAdbTool(channel,args,{signal}={}) {
+  const command=args?.command;
+  const trees=['uiautomator dump /dev/tty','uiautomator dump --compressed /dev/tty'];
+  const tree=trees.includes(command),image=command==='screencap -p';
+  if(typeof command!=='string'||Object.keys(args).length!==1||!(tree||image||inputOperation.test(command)))
+    return {success:false,errorMessage:'activity_adb_operation_invalid'};
+  const service=(image?'exec:':'shell,v2,raw:')+command;
+  const response=await channel.execute(service,{signal});
+  const exitCode=response.exitCode??0;
+  if(exitCode!==0) return {success:false,errorMessage:'activity_adb_nonzero_exit'};
+  const read=async file=>JSON.parse(await readFile(file,'utf8'));
+  if(!tree&&!image) {
+    const receipt=await read(channel.controlReceipt);
+    if(receipt.state!=='terminal'||receipt.operation!==command||receipt.exit_code!==exitCode||typeof receipt.path!=='string')
+      throw Error('activity_adb_receipt_unverified');
+    return {success:true,structuredContent:{exit_code:exitCode,evidence_ref:receipt.path}};
+  }
+  const artifact=observation(response);
+  if(!artifact||artifact.format!==(image?'png':'xml'))
+    return {success:false,errorMessage:'activity_adb_observation_unavailable'};
+  const receipt=await read(channel.evidenceReceipt);
+  if(receipt.format!==artifact.format||receipt.sha256!==createHash('sha256').update(artifact.bytes).digest('hex')
+    ||typeof receipt.path!=='string') throw Error('activity_adb_receipt_unverified');
+  const evidence={evidence_ref:receipt.path,sha256:receipt.sha256,size:artifact.bytes.length};
+  if(image&&artifact.bytes.length<=maxPngBytes)
+    return {success:true,structuredContent:evidence,image:{type:'image',mimeType:'image/png',data:artifact.bytes.toString('base64')}};
+  if(tree&&artifact.bytes.length<=768*1024)
+    return {success:true,structuredContent:{...evidence,xml:artifact.bytes.toString('utf8')}};
+  return {success:true,structuredContent:{...evidence,observation_too_large:true}};
 }
