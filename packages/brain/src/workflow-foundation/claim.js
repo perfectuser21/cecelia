@@ -69,6 +69,12 @@ export async function recoverPausedFoundationTasks(db, responseLevel) {
   return result.rowCount ?? 0;
 }
 
+export function verifyFoundationReadyProfile(text,runtime,release,workflow){
+ const profile=parseFoundationProfile(text,runtime,release,workflow);
+ requireFoundation(profile.profile.workflow_agent===undefined,'foundation_workflow_agent_authority_unavailable');
+ return profile;
+}
+
 export async function prepareFoundationTask(pool,taskId,input){
  validateMachineRequest(input,['machine_id','run_id','profile_document','runtime_revision','definition_sha256']);
  return foundationTransaction(pool,'foundation-task:'+taskId,async db=>{
@@ -76,7 +82,7 @@ export async function prepareFoundationTask(pool,taskId,input){
   requireFoundation(task.status==='in_progress','foundation_task_not_running');
   const release=await getRelease(db,job.definition.release_id),workflow=release.payload.workflows.find(w=>w.id===job.definition.workflow_definition_version_id&&w.workflow_id===job.definition.workflow_id);
   requireFoundation(workflow&&workflow.payload_sha256===job.definition.snapshot_sha256,'foundation_definition_changed');
-  const doc=parseFoundationProfile(input.profile_document,job.runtime,release,workflow);
+  const doc=verifyFoundationReadyProfile(input.profile_document,job.runtime,release,workflow);
   const run=preparedFoundationRun(job,doc.contract,input.runtime_revision,doc.playbook);
   requireFoundation(run.definition_sha256===input.definition_sha256,'foundation_manifest_identity_conflict');
   if(job.run){requireFoundation(digest(job.run)===digest(run),'foundation_manifest_identity_conflict');return {run:job.run};}

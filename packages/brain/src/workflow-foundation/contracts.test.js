@@ -18,6 +18,7 @@ it('普通任务PATCH不可把foundation任务写为成功或改运行绑定',()
 });
 
 import {validateFoundationRuntime,validateFoundationInput,byteHash,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
+import * as claimModule from './claim.js';
 import {verifyFoundationObservation} from './reconcile.js';
 import {buildTerminalUpdate} from '../lib/task-terminal.js';
 const activity=()=>({key:'report',order:1,budget:{max_duration_s:10,heartbeat_s:1},acceptance:{description:'结果为42'},failure:{empty_ok:[],retryable:[],fatal:['error'],needs_human:{cases:['unknown']}},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'work.mjs',argv:[],executor_kind:'code'}});
@@ -108,7 +109,7 @@ function delegatedProfileFixture() {
     f.release.payload.components[0].digest = f.r.profile_ref.digest;
     return parseFoundationProfile(text, f.r, f.release, f.workflow);
   };
-  return { ...f, parse };
+  return { ...f, parse, deployment: () => [JSON.stringify(f.doc), f.r, f.release, f.workflow] };
 }
 
 it('新主 Agent 绑定仅接受完整冻结的 Workflow Skill、支持文件与其独立 Activity Skill', () => {
@@ -129,4 +130,12 @@ it.each([
   const f = delegatedProfileFixture();
   change(f);
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it('服务端 ready 拒发新模式的启动授权，不依赖旧 Worker 是否认识新配置', () => {
+  const f = delegatedProfileFixture();
+  f.parse();
+  expect(() => claimModule.verifyFoundationReadyProfile(...f.deployment())).toThrow('foundation_workflow_agent_authority_unavailable');
+  const legacy = profileFixture();
+  expect(claimModule.verifyFoundationReadyProfile(legacy.text, legacy.r, legacy.release, legacy.workflow).contract.activities[0].key).toBe('report');
 });
