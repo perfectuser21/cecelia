@@ -33,7 +33,9 @@ import path from 'node:path';
 import {foundationHttpFixture,until} from '../fixtures/workflow-foundation-http.js';
 import processState from '../../orchestrator/activity-supervisor-state.cjs';
 import {unblockTask} from '../../task-updater.js';
-import {recoverPausedFoundationTasks} from '../../workflow-foundation/claim.js';
+import {claimFoundationTask,recoverPausedFoundationTasks} from '../../workflow-foundation/claim.js';
+import {reconcileFoundationTask} from '../../workflow-foundation/reconcile.js';
+import {preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 import {buildPauseLowPriorityQuery} from '../../alertness/escalation.js';
 let fixture;
 afterEach(async()=>{await fixture?.close();fixture=null;});
@@ -76,6 +78,32 @@ it('认证API登记→冻结Release→幂等Task→真实Worker/DBOS/产物→�
  expect((await fixture.request(`/workflow-foundation/tasks/${taskId}/reconcile`,{machine_id:'fixture-host',run_id:run})).body.status).toBe('completed');
  expect((await fixture.request(`/workflow-foundation/tasks/${taskId}/reconcile`,{machine_id:'fixture-host',run_id:run,status:'completed'})).status).toBe(400);
 },90000);
+
+it('无头 Codex 的退出回执只记录进程，Worker 不再领取同一单',async()=>{
+ fixture=await foundationHttpFixture();
+ const {registration,release}=await fixture.publish();
+ const {task}=await createFoundationTask(fixture.pool,{
+  workflow_id:registration.workflow_id,release_id:release.id,input:{label:'仅记录进程'},idempotency_key:'agent-exit-fixture',
+ });
+ const machine_id='fixture-host';
+ const {job}=await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id});
+ const profile=JSON.parse(fixture.profileDocument);
+ const run=preparedFoundationRun(job,profile.contract,'f'.repeat(64));
+ const prepared={...job,run,execution_mode:'native-parent'};
+ await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('foundation_runner',$2::jsonb) WHERE id=$1",[task.id,JSON.stringify(prepared)]);
+ const agent_process={exit_code:0,transcript_path:'/fixture/native.jsonl'};
+ const receipt={task_id:task.id,run_id:job.run_id,status:'agent_exited',agent_process};
+ const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
+  status:'SUCCESS',input:[run,'native-parent'],output:receipt});
+ const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});
+ expect((await reconcile()).status).toBe('in_progress');
+ expect((await reconcile()).status).toBe('in_progress');
+ expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
+ const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
+ expect(saved.status).toBe('in_progress');
+ expect(saved.result.foundation_agent_process).toEqual({run_id:job.run_id,...agent_process});
+ expect(saved.result.foundation_reconciliation).toBeUndefined();
+},30000);
 
 it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{
  fixture=await foundationHttpFixture({workflowKey});

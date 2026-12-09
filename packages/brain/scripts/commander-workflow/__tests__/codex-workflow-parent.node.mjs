@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {spawn} from 'node:child_process';
+import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
+
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+function fixture(t) {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-parent-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const sourceDir=path.join(root,'source'),runDir=path.join(root,'run'),home=path.join(root,'auth');
+  for(const directory of [sourceDir,runDir,home]) fs.mkdirSync(directory,{mode:0o700});
+  fs.writeFileSync(path.join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'fixture-credential'}),{mode:0o600});
+  function pin(file,content) {
+    const target=path.join(sourceDir,file);
+    fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
+    fs.writeFileSync(target,content);
+    return {path:file,sha256:sha(content)};
+  }
+  return {
+    sourceDir,runDir,workflowSkill:pin('workflow/SKILL.md','Open ../arbitrary-child/SKILL.md if needed'),
+    supportFiles:[pin('arbitrary-child/SKILL.md','The workflow owns this method')],
+    input:{sample:'fixture'},taskId:randomUUID(),runId:randomUUID(),deadlineMs:Date.now()+10000,
+    codexAuth:{mode:'api-only',home},codex:{command:process.execPath,command_sha256:sha(fs.readFileSync(process.execPath))},
+  };
+}
+
+function nativeFixture(source) {
+  const invocations=[];
+  return {invocations,spawnProcess(command,args,options){
+    invocations.push({command,args,options});
+    return spawn(process.execPath,['-e',source],options);
+  }};
+}
+
+test('one headless Codex receives only the Workflow entry and task input',async t=>{
+  const launch=fixture(t);
+  const native=nativeFixture(`
+    const fs=require('node:fs');
+    let prompt='';
+    process.stdin.on('data',data=>prompt+=data);
+    process.stdin.on('end',()=>{
+      fs.writeFileSync('prompt.txt',prompt);
+      console.log(JSON.stringify({type:'turn.completed'}));
+    });
+  `);
+  const result=await runCodexWorkflowParent(launch,native);
+  assert.equal(result.exit_code,0);
+  assert.equal(native.invocations.length,1);
+  const {args,options}=native.invocations[0];
+  assert(args.includes('exec'));
+  assert(args.includes('--ephemeral'));
+  assert(args.includes('multi_agent_v2'));
+  assert(!args.includes('multi_agent_v2_dynamic_tools'));
+  assert(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.notEqual(options.env.CODEX_HOME,launch.codexAuth.home);
+  assert(!fs.existsSync(options.env.CODEX_HOME));
+  const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
+  assert.match(prompt,/workflow\/SKILL\.md/);
+  assert.match(prompt,/workflow-run-input\.json/);
+  assert.doesNotMatch(prompt,/arbitrary-child|spawn_agent|activity_input|activity_deliver|fixture-credential/);
+  assert.equal(fs.readFileSync(path.join(options.cwd,'../frozen/arbitrary-child/SKILL.md'),'utf8'),'The workflow owns this method');
+  await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_already_started/);
+  assert.equal(native.invocations.length,1);
+});
+
+test('unpublished paths, drift and private inputs fail before launch',async t=>{
+  const launch=fixture(t),native=nativeFixture('process.exit(0)');
+  await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,sha256:'0'.repeat(64)}},native),/workflow_parent_skill_drift/);
+  await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,path:'../auth/auth.json'}},native),/workflow_parent_skill_path/);
+  await assert.rejects(runCodexWorkflowParent({...launch,input:{authorization:'fixture'}},native),/workflow_parent_input_private/);
+  assert.equal(native.invocations.length,0);
+});
+
+test('deadline ends the one process, and a failed process cannot be started again',async t=>{
+  const launch=fixture(t),native=nativeFixture('setInterval(()=>{},1000)');
+  launch.deadlineMs=Date.now()+350;
+  await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_deadline/);
+  const next={...launch,deadlineMs:Date.now()+10000};
+  await assert.rejects(runCodexWorkflowParent(next,native),/workflow_parent_already_started/);
+  assert.equal(native.invocations.length,1);
+});
