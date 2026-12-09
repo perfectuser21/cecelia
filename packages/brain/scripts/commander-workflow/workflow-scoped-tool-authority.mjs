@@ -50,6 +50,11 @@ export function createWorkflowScopedToolAuthority({
     stopped = true;
     observedCalls.clear();
   }
+  function closeChildCalls() {
+    for (const id of observedCalls.keys()) closedCalls.add(id);
+    observedCalls.clear();
+    if(active.ended&&active.parentCompleted){next+=1;active=undefined;}
+  }
 
   function childEvent(params, item) {
     const fromParent = params.threadId === parentThreadId && params.turnId === parentTurnId;
@@ -62,15 +67,17 @@ export function createWorkflowScopedToolAuthority({
         return;
       }
       usedChildren.add(agentThreadId);
-      active = { permission: expected, threadId: agentThreadId, turnId: null, read: false, ended: false };
+      active = { permission: expected, threadId: agentThreadId, turnId: null, read: false, ended: false, parentCompleted:false };
     } else if (item.kind === 'completed' && fromParent) {
-      if (!active || !active.ended || agentThreadId !== active.threadId
+      if (!active || active.parentCompleted || !active.read || agentThreadId !== active.threadId
         || agentPath !== '/root/' + active.permission.key) {
         stop();
         return;
       }
-      next += 1;
-      active = undefined;
+      active.parentCompleted=true;
+      closeChildCalls();
+    } else if(item.kind==='interrupted'&&fromParent) {
+      stop();
     }
   }
 
@@ -98,11 +105,11 @@ export function createWorkflowScopedToolAuthority({
     }
     if (method === 'turn/completed' && active.turnId === turn?.id) {
       active.ended = true;
-      for (const id of observedCalls.keys()) closedCalls.add(id);
-      observedCalls.clear();
       if (turn.status !== 'completed') stop();
+      else closeChildCalls();
       return;
     }
+    if(active.parentCompleted) return;
     if (active.turnId === null || turnId !== active.turnId) return;
     if (method === 'item/completed' && item?.type === 'commandExecution' && isSkillRead(item, active.permission.skillPath)) {
       active.read = true;
@@ -124,7 +131,7 @@ export function createWorkflowScopedToolAuthority({
   }
 
   function consumeBinding({ threadId, turnId, callId, tool, args, transport }) {
-    if (stopped || !active || active.ended || active.turnId === null || !text(callId)) return denied('inactive');
+    if (stopped || !active || active.ended || active.parentCompleted || active.turnId === null || !text(callId)) return denied('inactive');
     if (threadId !== active.threadId || turnId !== active.turnId) return denied('identity_mismatch');
     if (!active.permission.tools.has(tool) || !object(args)) return denied('tool_not_allowed');
     if (closedCalls.has(callId)) return denied('call_closed');

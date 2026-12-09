@@ -57,6 +57,12 @@ export function verifyNativeWorkflowDelegation({
   let workflowSkillRead = false;
   let rootCompleted = false;
 
+  function finishChild() {
+    if(!active.turnCompleted||!active.parentCompleted)return;
+    completed.push({key:active.key,threadId:active.threadId,skillRead:true});
+    active=undefined;
+  }
+
   for (const event of notifications) {
     const params = event?.params;
     if (!params) continue;
@@ -67,9 +73,10 @@ export function verifyNativeWorkflowDelegation({
         requireEvidence(!active && completed.length === expected.length, 'incomplete');
         rootCompleted = true;
       } else if (active && threadId === active.threadId) {
-        requireEvidence(params.turn?.status === 'completed', 'child_turn_failed');
+        requireEvidence(!active.turnCompleted && params.turn?.status === 'completed', 'child_turn_failed');
         requireEvidence(active.readTurnId === params.turn.id, 'activity_skill_unread');
         active.turnCompleted = true;
+        finishChild();
       }
       continue;
     }
@@ -88,14 +95,13 @@ export function verifyNativeWorkflowDelegation({
           readableId(item.agentThreadId) && item.agentThreadId !== rootThreadId &&
           !seenChildThreads.has(item.agentThreadId), 'child_order');
         seenChildThreads.add(item.agentThreadId);
-        active = {...activity,threadId:item.agentThreadId,readTurnId:null,turnCompleted:false};
+        active = {...activity,threadId:item.agentThreadId,readTurnId:null,turnCompleted:false,parentCompleted:false};
       } else if (item.kind === 'completed') {
-        requireEvidence(active && item.agentPath === `/root/${active.key}` &&
+        requireEvidence(active && !active.parentCompleted && item.agentPath === `/root/${active.key}` &&
           item.agentThreadId === active.threadId, 'child_order');
         requireEvidence(active.readTurnId, 'activity_skill_unread');
-        requireEvidence(active.turnCompleted, 'child_turn_missing');
-        completed.push({key:active.key,threadId:active.threadId,skillRead:true});
-        active = undefined;
+        active.parentCompleted = true;
+        finishChild();
       } else if (item.kind === 'interrupted') {
         requireEvidence(false, 'child_turn_failed');
       }
@@ -107,7 +113,7 @@ export function verifyNativeWorkflowDelegation({
     if (threadId === rootThreadId && turnId === rootTurnId && !rootCompleted) {
       requireEvidence(!expected.some(activity => hasPath(paths, activity.skill)), 'wrong_skill');
       if (hasPath(paths, workflowSkill)) workflowSkillRead = true;
-    } else if (active && threadId === active.threadId && !active.turnCompleted) {
+    } else if (active && threadId === active.threadId && !active.turnCompleted && !active.parentCompleted) {
       requireEvidence(!hasPath(paths, workflowSkill) &&
         !expected.some(activity => activity.key !== active.key && hasPath(paths, activity.skill)), 'wrong_skill');
       if (hasPath(paths, active.skill)) {

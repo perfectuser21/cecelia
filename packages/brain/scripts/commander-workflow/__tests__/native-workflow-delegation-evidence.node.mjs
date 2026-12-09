@@ -67,6 +67,12 @@ test('accepts a root Workflow read and two real sequential direct-child Skill re
   });
 });
 
+test('accepts the app-server reporting the parent completion marker before the child turn closes',t=>{
+  const {input}=fixture(t);
+  [input.notifications[5],input.notifications[6]]=[input.notifications[6],input.notifications[5]];
+  assert.deepEqual(verifyNativeWorkflowDelegation(input).activities.map(({key})=>key),['alpha','beta']);
+});
+
 test('agent prose and apparent reads in command output do not prove a Workflow read', t => {
   const {input}=fixture(t);
   const event=input.notifications[0];

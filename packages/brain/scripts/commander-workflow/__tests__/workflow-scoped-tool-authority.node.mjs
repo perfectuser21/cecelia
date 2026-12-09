@@ -59,6 +59,21 @@ test('transport can retry a matching active request before the native tool event
   assert.equal(f.gate.consume(f.request()).status, 'authorized');
 });
 
+test('parent completion revokes authority immediately even if the child terminal event arrives afterwards',t=>{
+  const f=setup(t);
+  f.prepare();
+  f.start();
+  f.lifecycle('completed');
+  assert.equal(f.gate.consume(f.request()).status,'denied');
+  f.turn('completed');
+  f.lifecycle('started','beta',nextChild);
+  f.turn('started',nextChild,nextTurn);
+  f.skillRead({file:f.beta,threadId:nextChild,turnId:nextTurn});
+  const beta={id:'beta-call',threadId:nextChild,turnId:nextTurn,name:'beta_probe'};
+  f.start(beta);
+  assert.equal(f.gate.consume(f.request(beta)).status,'authorized');
+});
+
 test('root, fabricated peers and other sessions or turns cannot consume child authority', t => {
   const f = setup(t);
   f.prepare();
