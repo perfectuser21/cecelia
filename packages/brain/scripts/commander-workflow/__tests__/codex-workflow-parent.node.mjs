@@ -60,8 +60,10 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert(args.includes('multi_agent_v2'));
   assert(!args.includes('multi_agent_v2_dynamic_tools'));
   assert(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
-  assert.notEqual(options.env.CODEX_HOME,launch.codexAuth.home);
-  assert(!fs.existsSync(options.env.CODEX_HOME));
+  assert.equal(options.env.CODEX_HOME,launch.codexAuth.home);
+  assert(fs.existsSync(path.join(options.env.CODEX_HOME,'auth.json')));
+  assert(!args.some(arg=>/^(default_permissions|permissions|approval_policy|sandbox_mode)=/.test(arg)));
+  assert(!fs.existsSync(path.join(launch.runDir,'workflow-agent','session-auth')));
   const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
   assert.match(prompt,/workflow\/SKILL\.md/);
   assert.match(prompt,/workflow-run-input\.json/);

@@ -1,7 +1,6 @@
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {prepareCodexAuth, codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
 
@@ -52,18 +51,6 @@ export function projectWorkflowAgentInput(input) {
   });
   requireCondition(Buffer.byteLength(value) <= maxFileBytes, 'workflow_parent_input_invalid');
   return JSON.parse(value);
-}
-
-function launchArgs(auth,frozenDir,sessionHome) {
-  const deny=[auth.auth.home,sessionHome,path.join(process.env.HOME||os.homedir(),'.credentials')];
-  const filesystem=Object.fromEntries([...deny.map(directory=>[directory,'deny']),[frozenDir,'read']]);
-  const toml=value=>value&&typeof value==='object'
-    ? `{${Object.entries(value).map(([key,entry])=>`${JSON.stringify(key)}=${toml(entry)}`).join(',')}}`
-    : JSON.stringify(value);
-  return [...auth.args,
-    '-c','default_permissions="workflow_parent"','-c',`permissions=${toml({workflow_parent:{extends:':workspace',filesystem,network:{enabled:true}}})}`,
-    '-c','approval_policy="never"','--enable','multi_agent_v2',
-    'exec','--ephemeral','--skip-git-repo-check','--json','-'];
 }
 
 function stopGroup(child) {
@@ -118,7 +105,7 @@ export async function runCodexWorkflowParent({
   requireCondition(!signal?.aborted,'workflow_parent_aborted');
   requireCondition(path.isAbsolute(codex?.command??'')&&sha256.test(codex.command_sha256??'')
     &&hash(fs.readFileSync(codex.command))===codex.command_sha256,'workflow_parent_command_drift');
-  const auth=prepareCodexAuth(codexAuth,{codex});
+  const auth=prepareCodexAuth(codexAuth);
   requireCondition(auth,'workflow_parent_auth_required');
   requireCondition(typeof sourceDir==='string'&&path.isAbsolute(sourceDir),'workflow_parent_directory_invalid');
   const root=privateDir(runDir),source=fs.realpathSync(sourceDir);
@@ -137,8 +124,8 @@ export async function runCodexWorkflowParent({
   const directory=path.join(root,'workflow-agent');
   try{fs.mkdirSync(directory,{mode:0o700});}
   catch(error){if(error.code==='EEXIST')throw Error('workflow_parent_already_started');throw error;}
-  const frozen=path.join(directory,'frozen'),workspace=path.join(directory,'workspace'),sessionHome=path.join(directory,'session-auth');
-  for(const dir of [frozen,workspace,sessionHome])fs.mkdirSync(dir,{mode:0o700});
+  const frozen=path.join(directory,'frozen'),workspace=path.join(directory,'workspace');
+  for(const dir of [frozen,workspace])fs.mkdirSync(dir,{mode:0o700});
   for(const file of files){
     const target=path.join(frozen,file.path);
     fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
@@ -150,23 +137,16 @@ export async function runCodexWorkflowParent({
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
-    const authFile=fs.openSync(path.join(auth.auth.home,'auth.json'),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
-    try{
-      const stat=fs.fstatSync(authFile);
-      requireCondition(stat.isFile()&&stat.uid===process.getuid()&&(stat.mode&0o777)===0o600
-        &&stat.size<=65536,'codex_auth_unavailable');
-      fs.writeFileSync(path.join(sessionHome,'auth.json'),fs.readFileSync(authFile),{flag:'wx',mode:0o600});
-    }finally{fs.closeSync(authFile);}
     const env=codexAuthEnvironment(Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL','TERM']
-      .filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]])),{...auth.auth,home:sessionHome});
+      .filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]])),auth.auth);
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
-    const exit_code=await execute({spawnProcess,command:codex.command,args:launchArgs(auth,frozen,sessionHome),
+    const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,'--enable','multi_agent_v2',
+      'exec','--ephemeral','--skip-git-repo-check','--json','-'],
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal});
     return {exit_code,transcript_path:transcriptPath};
   }finally{
     if(stderr!==undefined)fs.closeSync(stderr);
     if(stdout!==undefined)fs.closeSync(stdout);
-    fs.rmSync(sessionHome,{recursive:true,force:true});
   }
 }

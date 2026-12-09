@@ -1,6 +1,8 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.439
+**Brain 版本**: 1.445.440
+
+Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
 
 委派工作流的 ADB 终态控制回执保存在该 Activity 声明的验收目录，按操作序号独立归档。
 
