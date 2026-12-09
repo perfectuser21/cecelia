@@ -60,6 +60,27 @@ test('timeout杀掉工具进程组，保留unknown且不重放',async t=>{
  await assert.rejects(caller.call(a),/host_tool_unknown/);for(const pid of JSON.parse(fs.readFileSync(path.join(cwd,'pids.json'))))await assertStopped(pid);
  await assert.rejects(caller.call(a),/host_tool_unknown/);
 });
+test('主 Agent 运行取消时，直接调用的宿主工具结束进程组并保留未知效果', async t => {
+ const { binding, cwd } = fixture(t, `import fs from 'node:fs';import {spawn} from 'node:child_process';const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)']);fs.writeFileSync('pids.json',JSON.stringify([process.pid,child.pid]));setInterval(()=>{},1000);`);
+ const controller = new AbortController();
+ const request = { kind:'phone', action_name:'abort-running', args:[] };
+ const caller = createHostToolCaller({ ...binding, timeout_ms:4000 });
+ const result = caller.call(request, { signal:controller.signal });
+ const marker = path.join(cwd,'pids.json');
+ const expires = Date.now()+2000;
+ while (!fs.existsSync(marker) && Date.now()<expires) await new Promise(resolve=>setTimeout(resolve,10));
+ assert(fs.existsSync(marker),'tool did not start');
+ controller.abort();
+ await Promise.race([
+  assert.rejects(result,/host_tool_unknown/),
+  new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('tool did not stop after abort')),1000);timer.unref();}),
+ ]);
+ for (const pid of JSON.parse(fs.readFileSync(marker))) await assertStopped(pid);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(binding.directory,'abort-running.json'))).state,'unknown');
+ await assert.rejects(caller.call(request),/host_tool_unknown/);
+ await assert.rejects(caller.call({ ...request, action_name:'abort-before' }, { signal:controller.signal }),/host_tool_stopping/);
+ assert(!fs.existsSync(path.join(binding.directory,'abort-before.json')));
+});
 test('stdio MCP只注册固定工具参数，不放开Codex认证配置',t=>{
  const {binding}=fixture(t),args=hostToolsArgs('/fixed/binding.json','a'.repeat(64),binding.directory,'/fixed/auth');
  assert(args.some(x=>x.startsWith('mcp_servers.commander_host_tools.command=')));
