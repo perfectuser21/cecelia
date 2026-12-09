@@ -5,6 +5,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../../db-config.js';
 import { withUnreservedToonflowRecovery } from '../../toonflow-recovery-lock.js';
 import { verifyLockedToonflowRecoveryRoute } from '../../toonflow-recovery-route.js';
+import { buildToonflowRecoveryQaBinding, signToonflowRecoveryQaProof } from '../../toonflow-recovery-qa-proof.js';
+import { createToonflowRecoveryQaSessions } from '../../toonflow-recovery-qa-session.js';
+import { readVerifiedToonflowRecoveryQaContext } from '../../toonflow-recovery-preflight.js';
 import { reserveToonflowShippingRecovery } from '../../toonflow-recovery-reservation.js';
 import { codingReceipt } from '../../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
@@ -166,8 +169,19 @@ async function recoveryFixture() {
     playbook: selection.playbook, source_revision: selection.source_revision, verdict: 'PASS',
     codex: { base: native('FAIL'), head: native('PASS') },
     evidence: [{ criterion: selection.acceptance[0], input_sha256: '3'.repeat(64), base: output('缺少标题'), head: output('出现标题') }] };
-  const envelope = (patch = {}) => {
-    const body = Buffer.from(JSON.stringify({ ...attestation, ...patch }));
+  const auth = { actor: 'fixture-release-owner', authorization_id: randomUUID() };
+  const issuedAt = Date.now();
+  const approval = { ...auth, session_id: randomUUID(), issued_at: issuedAt, expires_at: issuedAt + 120_000,
+    worker: { machine_id: 'us-mac-m4', account_id: 'team6', profile_id: 'managed-coding-toonflow-qa', qa_actor: attestation.qa_actor } };
+  const { rows: [taskRow] } = await pool.query('SELECT * FROM tasks WHERE id=$1', [ids.task_id]);
+  const identity = { ...ids, status: 'identity_verified', repo, pr, url, head, base, actor, branch, old_head: oldHead,
+    old_base: oldBase, frozen_pending_criteria: [] };
+  const scope = { status: 'change_scope_verified', identity, paths: ['CONTRIBUTING.md'] };
+  const binding = buildToonflowRecoveryQaBinding({ task: taskRow, identity, scope, routeId }, request);
+  const envelope = (patch = {}, approved = approval) =>
+    signToonflowRecoveryQaProof({ binding, approval: approved, claims: { ...attestation, ...patch } }, key.privateKey);
+  const ordinaryEnvelope = () => {
+    const body = Buffer.from(JSON.stringify(attestation));
     return { body: body.toString('base64url'), signature: sign(null, body, key.privateKey).toString('base64url') };
   };
 
@@ -184,12 +198,11 @@ async function recoveryFixture() {
     ] };
     throw Error('wrong scope');
   });
-  const auth = { actor: 'fixture-release-owner', authorization_id: randomUUID() };
   const deps = { authorization: vi.fn(async () => auth), verifyRoute: vi.fn(async () => routeId), publicKey: key.publicKey,
     inspectRun: vi.fn(async () => ({ ...worker, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 12, signal: null })),
     verifyPull: vi.fn(async () => true), readGitHub };
   const reserve = (proof = envelope(), next = request) => reserveToonflowShippingRecovery(pool, next, proof, deps);
-  return { ...ids, request, result, routeId, url, branch, deps, auth, attestation, envelope, deltas, reserve };
+  return { ...ids, request, result, routeId, url, branch, deps, auth, approval, attestation, envelope, ordinaryEnvelope, deltas, reserve, signingKey: key.privateKey };
 }
 
 describe('Toonflow 恢复动作回执真实写入', () => {
@@ -258,6 +271,12 @@ describe('Toonflow 恢复动作回执真实写入', () => {
   it.each([
     ['无签名', f => f.reserve(null), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
     ['错误签名', f => f.reserve({ ...f.envelope(), signature: 'A'.repeat(86) }), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['普通合并签名', f => f.reserve(f.ordinaryEnvelope()), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['签发许可过期', f => f.reserve(f.envelope({}, { ...f.approval, expires_at: f.approval.issued_at })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['同任务但预约授权 UUID 不同', f => {
+      f.deps.authorization.mockResolvedValue({ ...f.auth, authorization_id: randomUUID() });
+      return f.reserve();
+    }, 'TOONFLOW_RECOVERY_AUTHORIZATION_REQUIRED'],
     ['旧 HEAD 的真实签名', f => f.reserve(f.envelope({ head: f.request.head })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
     ['错旧 Run 的真实签名', f => f.reserve(f.envelope({ development_run_id: randomUUID() })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
     ['错冻结验收', f => f.reserve(f.envelope({ evidence: [] })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
@@ -334,4 +353,27 @@ describe('Toonflow 恢复核对并锁住原保护路由', () => {
     expect(f.deps.authorization).not.toHaveBeenCalled();
     expect(await receipts(f.task_id)).toHaveLength(0);
   });
+});
+
+
+it('签前从真实 PG 读取原路由，用一次性许可签发后才允许预约', async () => {
+  const f = await recoveryFixture();
+  const runQa = vi.fn(async () => f.attestation);
+  const worker = f.approval.worker;
+  const service = createToonflowRecoveryQaSessions({ worker, signingKey: f.signingKey, runQa,
+    authorize: async () => ({ ...f.auth, expires_at: f.approval.expires_at }),
+    resolveVerifiedContext: request => readVerifiedToonflowRecoveryQaContext(pool, request, f.deps),
+  });
+  await expect(service.create(f.request, f.auth.authorization_id, worker)).resolves.toMatchObject({ status: 'blocked' });
+  expect(runQa).not.toHaveBeenCalled();
+  await insertRoute(f);
+  const permit = await service.create(f.request, f.auth.authorization_id, worker);
+  expect(permit.status).toBe('ready');
+  const signed = await service.consume(permit.session_id, worker);
+  expect(signed.status).toBe('signed');
+  expect(await receipts(f.task_id)).toHaveLength(0);
+  f.deps.verifyRoute = verifyLockedToonflowRecoveryRoute;
+  await expect(f.reserve(signed.envelope)).resolves.toMatchObject({ status: 'reserved' });
+  await expect(receipts(f.task_id)).resolves.toMatchObject([{ evidence: { qa_session_id: permit.session_id } }]);
+  expect(runQa).toHaveBeenCalledTimes(1);
 });

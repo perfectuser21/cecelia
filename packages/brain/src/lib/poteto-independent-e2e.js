@@ -13,25 +13,31 @@ const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
 
-export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
-  const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;
-  if (!publicKey || identity.base === identity.head
-    || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
+export function readSignedIndependentBody(envelope, publicKey) {
+  if (!publicKey || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
     || typeof envelope.signature !== 'string' || envelope.signature.length !== 86 || !encoding.test(envelope.signature)) return null;
 
-  let proof;
   try {
     const key = publicKey.type === 'public' ? publicKey : createPublicKey(publicKey);
     const body = Buffer.from(envelope.body, 'base64url');
     if (key.asymmetricKeyType !== 'ed25519' || !verify(null, body, key, Buffer.from(envelope.signature, 'base64url'))) return null;
-    proof = JSON.parse(body.toString('utf8'));
+    return JSON.parse(body.toString('utf8'));
   } catch {
     return null;
   }
+}
 
+export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
+  const proof = readSignedIndependentBody(task.result.independent_e2e, publicKey);
+  return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending) : null;
+}
+
+export function verifyIndependentE2EClaims(task, identity, proof, stagePending = []) {
+  if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
+  const { coding_pathway_selection: selection } = task.result;
   const developmentRun = task.payload?.current_run_id ?? null;
   const developmentActor = task.result.ship_candidate.actor;
-  if (proof?.schema_version !== 'poteto-independent-e2e/v1' || proof.task_id !== task.id
+  if (proof.task_id !== task.id
     || proof.repo !== identity.repo || proof.pr !== identity.pr || proof.base !== identity.base || proof.head !== identity.head
     || proof.development_run_id !== developmentRun || (developmentRun !== null && !run(developmentRun))
     || (developmentRun === null && task.payload?.mode === 'headless') || proof.development_actor !== developmentActor

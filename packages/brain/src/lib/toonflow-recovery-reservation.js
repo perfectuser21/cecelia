@@ -1,26 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { verifyGitHubCandidate } from './managed-github-candidate.js';
-import { readIndependentE2E } from './poteto-independent-e2e.js';
-import { verifyToonflowRecoveryChangeScope } from './toonflow-recovery-change-scope.js';
+import { verifyIndependentE2EClaims } from './poteto-independent-e2e.js';
+import { TOONFLOW_RECOVERY_RESERVATION_KIND, withUnreservedToonflowRecovery } from './toonflow-recovery-lock.js';
+import { inspectToonflowRecoveryCandidate, sameToonflowRecoveryRows } from './toonflow-recovery-preflight.js';
 import {
-  hasToonflowRecoveryReservation, readToonflowRecoveryOriginal, TOONFLOW_RECOVERY_RESERVATION_KIND, withUnreservedToonflowRecovery,
-} from './toonflow-recovery-lock.js';
-import { isToonflowRecoveryRequest, verifyToonflowShippingRecovery } from './toonflow-shipping-recovery.js';
+  buildToonflowRecoveryQaBinding, readToonflowRecoveryQaProof, validToonflowRecoveryQaId,
+} from './toonflow-recovery-qa-proof.js';
+import { isToonflowRecoveryRequest } from './toonflow-shipping-recovery.js';
 
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const validId = value => typeof value === 'string' && UUID.test(value);
 const blocked = code => ({ status: 'blocked', code });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-
-function checkFrozenAcceptance(task, identity, envelope, publicKey) {
-  // The frozen candidate still points to the old head until a separate,
-  // protected restart. The new signature binds the same development run.
-  return readIndependentE2E({
-    ...task,
-    result: { ...task.result, independent_e2e: envelope },
-  }, identity, publicKey, identity.frozen_pending_criteria);
-}
 
 async function writeReservation(client, identity, evidence) {
   // Share the UUID with the receipt primary key, so every reservation gets a
@@ -45,7 +34,7 @@ async function writeReservation(client, identity, evidence) {
 // caller must supply protected authorization, a locked routing check and the
 // configured independent QA public key before considering an actual restart.
 export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvelope, {
-  authorization, verifyRoute, publicKey, inspectRun, verifyPull = verifyGitHubCandidate, readGitHub,
+  authorization, verifyRoute, publicKey, inspectRun, verifyPull, readGitHub, now = Date.now,
 } = {}) {
   if (!isToonflowRecoveryRequest(rawRequest)) return blocked('TOONFLOW_RECOVERY_REQUEST_INVALID');
   if (typeof authorization !== 'function' || typeof verifyRoute !== 'function' || !publicKey) {
@@ -54,38 +43,28 @@ export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvel
   const request = { ...rawRequest };
   const envelope = rawEnvelope && { body: rawEnvelope.body, signature: rawEnvelope.signature };
   if (!envelope?.body || !envelope.signature) return blocked('TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED');
-  const original = await readToonflowRecoveryOriginal(pool, request);
-  if (!original) return blocked('TOONFLOW_RECOVERY_DB_IDENTITY_CHANGED');
-  const alreadyReserved = await hasToonflowRecoveryReservation(pool, request.task_id);
-  if (alreadyReserved) return blocked('TOONFLOW_RECOVERY_ALREADY_RESERVED');
-
-  const identity = await verifyToonflowShippingRecovery({ pool, request, ...original, alreadyReserved },
-    { inspectRun, verifyPull, readGitHub });
-  if (identity.status !== 'identity_verified') return identity;
-  Object.freeze(identity.frozen_pending_criteria);
-  Object.freeze(identity);
-  const proof = checkFrozenAcceptance(original.task, identity, envelope, publicKey);
+  const candidate = await inspectToonflowRecoveryCandidate(pool, request, { inspectRun, verifyPull, readGitHub });
+  if (candidate.status !== 'candidate_verified') return candidate;
+  const { original, identity, scope } = candidate;
+  const binding = buildToonflowRecoveryQaBinding({
+    task: original.task, identity, scope, routeId: original.task.payload.routing_receipt_id,
+  }, request);
+  const signed = readToonflowRecoveryQaProof(envelope, binding, publicKey, now());
+  const proof = verifyIndependentE2EClaims(original.task, identity, signed?.claims, identity.frozen_pending_criteria);
   if (proof?.verdict !== 'PASS') return blocked('TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED');
-  const scope = await verifyToonflowRecoveryChangeScope(identity, { readGitHub });
-  if (scope.status !== 'change_scope_verified') return scope;
-  try {
-    const { repo, pr, base, head, url, branch } = identity;
-    if (!await verifyPull({ repo, pr, head, url }, base, branch)) return blocked('TOONFLOW_RECOVERY_GITHUB_MISMATCH');
-  } catch {
-    return blocked('TOONFLOW_RECOVERY_AUTHORITY_UNAVAILABLE');
-  }
 
   return withUnreservedToonflowRecovery(pool, request, async ({ client, task, oldRun }) => {
-    if (task.recovery_version !== original.task.recovery_version || oldRun.recovery_version !== original.oldRun.recovery_version) {
+    if (!sameToonflowRecoveryRows(original, { task, oldRun })) {
       return blocked('TOONFLOW_RECOVERY_DB_IDENTITY_CHANGED');
     }
     const route = await verifyRoute({ client, task: structuredClone(task), oldRun: structuredClone(oldRun), identity });
-    if (!validId(route) || route !== task.payload.routing_receipt_id) return blocked('TOONFLOW_RECOVERY_ROUTE_REQUIRED');
+    if (!validToonflowRecoveryQaId(route) || route !== task.payload.routing_receipt_id) return blocked('TOONFLOW_RECOVERY_ROUTE_REQUIRED');
     const grant = await authorization({
       task: structuredClone(task), oldRun: structuredClone(oldRun), identity,
-      routingReceiptId: route, qaRunId: proof.qa_run_id,
+      routingReceiptId: route, qaRunId: proof.qa_run_id, sessionId: signed.approval.session_id,
     });
-    if (!validId(grant?.authorization_id) || typeof grant.actor !== 'string' || !grant.actor.trim() || grant.actor.length > 200) {
+    if (!validToonflowRecoveryQaId(grant?.authorization_id) || grant.authorization_id !== signed.approval.authorization_id
+      || grant.actor !== signed.approval.actor || now() >= signed.approval.expires_at) {
       return blocked('TOONFLOW_RECOVERY_AUTHORIZATION_REQUIRED');
     }
     return writeReservation(client, identity, {
@@ -94,8 +73,9 @@ export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvel
       repo: identity.repo, pr: identity.pr, old_base: identity.old_base, old_head: identity.old_head,
       base: identity.base, head: identity.head, actor: identity.actor, routing_receipt_id: route,
       authorization_id: grant.authorization_id, authorized_actor: grant.actor, qa_run_id: proof.qa_run_id,
+      qa_session_id: signed.approval.session_id,
       signed_acceptance_sha256: digest(envelope), paths: scope.paths,
-      frozen_evidence_sha256: digest([task.result.coding_pathway_selection, task.result.coding_pathway_prep_prd]),
+      frozen_evidence_sha256: binding.frozen_evidence_sha256,
     });
   });
 }
