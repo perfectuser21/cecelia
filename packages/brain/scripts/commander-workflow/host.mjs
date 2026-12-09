@@ -18,6 +18,7 @@ import {isMainModule,databaseConfig,ownerKey,withWorkflowClient,assertStoredRun}
 import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
 import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
+import {bindWorkerAdb} from './activity-adb.mjs';
 import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
 import {readWorkflowResult} from './workflow-result.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -79,7 +80,8 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             const resourceProfile={...profile};
             delete resourceProfile.codex_auth;
             delete resourceProfile.commander;
-            channel=await openWorkflowResources({profile:resourceProfile,run:job,runDir,signal,verify});
+            const bindDevice=request=>bindWorkerAdb({...request,assertOwner:assertOwnership});
+            channel=await openWorkflowResources({profile:resourceProfile,run:job,runDir,signal,verify,bindDevice});
             if(!channel?.resources||typeof channel.close!=='function')throw Error('workflow_resource_channel_invalid');
             await verify();
           }

@@ -71,7 +71,7 @@ async function fixture(options = {}) {
     writeFileSync(path.join(dir,entry),provider,{mode:0o600});
     channel=await bindWorkerAdb({spec:{access:'control',entry},hostTools:{
       cwd:dir,files:{[entry]:createHash('sha256').update(provider).digest('hex')},deadline_ms:deadlineMs,
-    },identity,workDir});
+    },identity,workDir,assertOwner:options.assertOwner});
   }else{
     channel=await openActivityAdb({
       socketPath:path.join(dir,'adb.sock'),port:upstream.address().port,serial:device,deadlineMs,
@@ -295,4 +295,15 @@ test('只有尝试、缺少设备退出码时不发布稳定回执',async()=>{
   expect(current).toMatchObject({state:'attempted',sequence:1});
   expect(current).not.toHaveProperty('path');
   expect(existsSync(path.join(f.workDir,'native-adb-receipts','1.json'))).toBe(false);
+});
+
+
+test('Workflow Worker 失去运行所有权后拒绝向设备发出新指令', async () => {
+  let owned=true;
+  const f=await fixture({worker:true,assertOwner:async()=>{if(!owned)throw Error('ownership_lost');}});
+  expect(await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty')).toContain('<hierarchy>');
+  const count=f.seen.length;
+  owned=false;
+  expect(await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty')).not.toContain('<hierarchy>');
+  expect(f.seen).toHaveLength(count);
 });

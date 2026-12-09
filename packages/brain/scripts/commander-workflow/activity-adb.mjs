@@ -231,7 +231,7 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
 }
 
 
-export async function bindWorkerAdb({spec, hostTools, identity, context, workDir}) {
+export async function bindWorkerAdb({spec, hostTools, identity, context, workDir, assertOwner}) {
   if(!['observe','control'].includes(spec.access))throw Error('activity_adb_profile_invalid');
   const cwd=await realpath(hostTools.cwd);
   const source=await realpath(path.resolve(cwd,spec.entry));
@@ -240,8 +240,10 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
     throw Error('activity_adb_source_unfrozen');
   const {bindActivityAdb}=await import(pathToFileURL(source).href);
   if(typeof bindActivityAdb!=='function')throw Error('activity_adb_provider_invalid');
-  const {port,serial,authorize,captureObservation,recordControl,withOperation}=await bindActivityAdb({cwd,identity,context,deadlineMs:hostTools.deadline_ms,access:spec.access});
-  if(typeof authorize!=='function'||await authorize()!==true)throw Error('activity_adb_lease_unverified');
+  const {port,serial,authorize:checkDevice,captureObservation,recordControl,withOperation}=await bindActivityAdb({cwd,identity,context,deadlineMs:hostTools.deadline_ms,access:spec.access});
+  if(typeof checkDevice!=='function')throw Error('activity_adb_lease_unverified');
+  const authorize=async()=>{await assertOwner?.();return checkDevice();};
+  if(await authorize()!==true)throw Error('activity_adb_lease_unverified');
   if(spec.access==='control'&&[captureObservation,recordControl,withOperation].some(callback=>typeof callback!=='function'))
     throw Error('activity_adb_control_provider_invalid');
   const dir=await mkdtemp(path.join(await realpath(os.tmpdir()),'cadb-'));
