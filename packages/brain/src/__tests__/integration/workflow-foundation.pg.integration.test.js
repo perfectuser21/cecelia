@@ -79,7 +79,7 @@ it('认证API登记→冻结Release→幂等Task→真实Worker/DBOS/产物→�
  expect((await fixture.request(`/workflow-foundation/tasks/${taskId}/reconcile`,{machine_id:'fixture-host',run_id:run,status:'completed'})).status).toBe(400);
 },90000);
 
-it('无头 Codex 的退出回执只记录进程，Worker 不再领取同一单',async()=>{
+it.each([false,true])('无头 Codex 退出时按有无业务回执处理原单（%s）',async hasResult=>{
  fixture=await foundationHttpFixture();
  const {registration,release}=await fixture.publish();
  const {task}=await createFoundationTask(fixture.pool,{
@@ -93,16 +93,27 @@ it('无头 Codex 的退出回执只记录进程，Worker 不再领取同一单',
  await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('foundation_runner',$2::jsonb) WHERE id=$1",[task.id,JSON.stringify(prepared)]);
  const agent_process={exit_code:0,transcript_path:'/fixture/native.jsonl'};
  const receipt={task_id:task.id,run_id:job.run_id,status:'agent_exited',agent_process};
+ if(hasResult)receipt.workflow_result={task_id:task.id,run_id:job.run_id,status:'completed',
+  summary:'活动已提交真实产物',evidence:[{ref:'record:42'}]};
  const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
   status:'SUCCESS',input:[run,'native-parent'],output:receipt});
  const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});
- expect((await reconcile()).status).toBe('in_progress');
- expect((await reconcile()).status).toBe('in_progress');
+ const expected=hasResult?'completed':'in_progress';
+ expect((await reconcile()).status).toBe(expected);
+ expect((await reconcile()).status).toBe(expected);
  expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
  const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
- expect(saved.status).toBe('in_progress');
- expect(saved.result.foundation_agent_process).toEqual({run_id:job.run_id,...agent_process});
- expect(saved.result.foundation_reconciliation).toBeUndefined();
+ expect(saved.status).toBe(expected);
+ if(hasResult){
+  expect(saved.result).toMatchObject({summary:receipt.workflow_result.summary,
+   foundation_result:{workflow_result:receipt.workflow_result}});
+  expect(saved.result.evidence).toContainEqual({ref:'record:42'});
+  const {rows:runs}=await fixture.pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1',[job.run_id]);
+  expect(runs).toEqual([{status:'success',ended_at:expect.any(Date)}]);
+ }else{
+  expect(saved.result.foundation_agent_process).toEqual({run_id:job.run_id,...agent_process});
+  expect(saved.result.foundation_reconciliation).toBeUndefined();
+ }
 },30000);
 
 it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{

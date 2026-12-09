@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
+import {readWorkflowResult} from '../workflow-result.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
@@ -82,4 +83,19 @@ test('deadline ends the one process, and a failed process cannot be started agai
   const next={...launch,deadlineMs:Date.now()+10000};
   await assert.rejects(runCodexWorkflowParent(next,native),/workflow_parent_already_started/);
   assert.equal(native.invocations.length,1);
+});
+
+
+test('a result file is optional and cannot point outside the run workspace',async t=>{
+  const launch=fixture(t);
+  await runCodexWorkflowParent(launch,nativeFixture('process.exit(0)'));
+  const filename=path.join(launch.runDir,'workflow-agent','workspace','workflow-result.json');
+  assert.equal(readWorkflowResult(launch.runDir),undefined);
+  fs.symlinkSync(path.join(launch.codexAuth.home,'auth.json'),filename);
+  assert.throws(()=>readWorkflowResult(launch.runDir),{code:'ELOOP'});
+  fs.unlinkSync(filename);
+  const receipt={task_id:launch.taskId,run_id:launch.runId,status:'completed',
+    summary:'结果已核实',evidence:[{ref:'record:42'}]};
+  fs.writeFileSync(filename,JSON.stringify(receipt));
+  assert.deepEqual(readWorkflowResult(launch.runDir),receipt);
 });

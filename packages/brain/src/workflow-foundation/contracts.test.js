@@ -30,6 +30,19 @@ it('主 Codex 的退出回执只表明进程结束，不给业务任务结单',(
  expect(verifyFoundationObservation(job,observed)).toEqual({status:'agent_exited',result:observed.output});
  expect(()=>verifyFoundationObservation({...job,execution_mode:undefined},observed)).toThrow('foundation_dbos_identity_conflict');
 });
+it('原生结果必须由同一运行提交，并附上业务产物引用',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ const receipt={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已核对产物',evidence:[{ref:'record:42'}]};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result:receipt};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',workflow_status:'SUCCESS',result:observed.output});
+ for(const bad of [{run_id:id},{evidence:[]},{unknown:'unexpected'}]){
+  observed.output.workflow_result={...receipt,...bad};
+  expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+ }
+});
 import {buildTerminalUpdate} from '../lib/task-terminal.js';
 const activity=()=>({key:'report',order:1,budget:{max_duration_s:10,heartbeat_s:1},acceptance:{description:'结果为42'},failure:{empty_ok:[],retryable:[],fatal:['error'],needs_human:{cases:['unknown']}},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'work.mjs',argv:[],executor_kind:'code'}});
 function profileFixture(playbook){

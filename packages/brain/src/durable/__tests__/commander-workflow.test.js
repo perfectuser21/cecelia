@@ -32,6 +32,14 @@ test('主 Agent 只启动一次，进程退出只记录进程回执，不执行 
   await (await startCommanderWorkflow(value)).handle.getResult();
   expect(executeParent).toHaveBeenCalledTimes(1);
 });
+test('保留主 Agent 交付的同一运行结果，且不调度 Activity',async()=>{
+  const value=request();
+  const workflow_result={task_id:value.task_id,run_id:value.run_id,status:'completed',
+    summary:'已核对产物',evidence:[{ref:'record:42'}]};
+  env.executeParent=vi.fn(async()=>({exit_code:0,transcript_path:'/fixture/codex.jsonl',workflow_result}));
+  expect(await run(value)).toMatchObject({status:'agent_exited',workflow_result});
+  expect(env.executeActivity).not.toHaveBeenCalled();
+});
 test('模型文字或 Activity 自报成功不能代替进程回执',async()=>{
   env.executeParent=vi.fn(async()=>({status:'completed',business_pass:true,receipts:[]}));
   expect(await run()).toMatchObject({status:'needs_review',reason:'commander_native_execution_unknown'});

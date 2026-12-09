@@ -1,3 +1,4 @@
+import {validWorkflowResult} from '../../scripts/commander-workflow/workflow-result.mjs';
 import {DBOS} from '@dbos-inc/dbos-sdk';
 import {activityStatus,activityRoute} from '../orchestrator/activity-judgment.js';
 import {runSingleActivity} from '../orchestrator/activity-runtime.js';
@@ -164,9 +165,12 @@ const executeNativeParent = DBOS.registerStep(async run => {
     await env.verifySource();
     if(result?.exit_code!==0||typeof result.transcript_path!=='string'||!result.transcript_path)
       return review(run,'commander_native_execution_unknown');
+    if(result.workflow_result!==undefined&&!validWorkflowResult(result.workflow_result,run))
+      return env.actionStore.settle(identity,review(run,'foundation_workflow_receipt_invalid'));
     const output={
       task_id:run.task_id,run_id:run.run_id,status:'agent_exited',
       agent_process:{exit_code:result.exit_code,transcript_path:result.transcript_path},
+      ...(result.workflow_result===undefined?{}:{workflow_result:result.workflow_result}),
     };
     return await env.actionStore.settle(identity,output);
   } catch {
