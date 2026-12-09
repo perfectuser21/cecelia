@@ -67,15 +67,34 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       const pin=file=>({path:file,sha256:profile.files[file]});
       const executeParent=async(job,{deadlineMs})=>{
         const runDir=path.dirname(manifestPath);
-        const processReceipt=await runCodexWorkflowParent({
-          codex:{command:profile.commander.codexBin,command_sha256:profile.commander.codexBinSha256},
-          codexAuth:profile.codex_auth,sourceDir:profile.cwd,runDir,
-          taskId:job.task_id,runId:job.run_id,input:job.input,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
-          workflowSkill:pin(profile.workflow_agent.workflow_skill),
-          supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
-        });
-        const workflow_result=readWorkflowResult(runDir);
-        return workflow_result===undefined?processReceipt:{...processReceipt,workflow_result};
+        const resourceEntry=profile.workflow_agent.resource_provider;
+        let channel;
+        try {
+          if(resourceEntry!==undefined){
+            const file=fs.realpathSync(path.resolve(profile.cwd,resourceEntry));
+            if(!file.startsWith(profile.cwd+path.sep)||hash(fs.readFileSync(file))!==profile.files[resourceEntry])
+              throw Error('workflow_resource_provider_unfrozen');
+            const {openWorkflowResources}=await import(pathToFileURL(file).href);
+            if(typeof openWorkflowResources!=='function')throw Error('workflow_resource_provider_invalid');
+            const resourceProfile={...profile};
+            delete resourceProfile.codex_auth;
+            delete resourceProfile.commander;
+            channel=await openWorkflowResources({profile:resourceProfile,run:job,runDir,signal,verify});
+            if(!channel?.resources||typeof channel.close!=='function')throw Error('workflow_resource_channel_invalid');
+            await verify();
+          }
+          const processReceipt=await runCodexWorkflowParent({
+            codex:{command:profile.commander.codexBin,command_sha256:profile.commander.codexBinSha256},
+            codexAuth:profile.codex_auth,sourceDir:profile.cwd,runDir,
+            taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
+            workflowSkill:pin(profile.workflow_agent.workflow_skill),
+            supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
+          });
+          const workflow_result=readWorkflowResult(runDir);
+          return workflow_result===undefined?processReceipt:{...processReceipt,workflow_result};
+        } finally {
+          if(typeof channel?.close==='function')await channel.close();
+        }
       };
       configureCommanderWorkflow({executeParent,run,revision:run.runtime_revision,verifySource:verify,actionStore:createCommanderActionStore(pool)});
       DBOS.setConfig({name:'cecelia-commander-foundation',applicationVersion:run.runtime_revision,executorID:`commander-${run.run_id}`,

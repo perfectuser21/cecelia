@@ -157,6 +157,20 @@ it('主 Agent 绑定只需要冻结的 Workflow Skill 和资源文件', () => {
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
 
+it('Workflow 可声明已发布的通用资源提供方，拒绝把 Skill 或未发布入口当成提供方', () => {
+  const f=delegatedProfileFixture(), entry='work.mjs';
+  f.doc.profile.workflow_agent.resource_provider=entry;
+  expect(f.parse().profile.workflow_agent.resource_provider).toBe(entry);
+  const component=f.release.payload.components.find(item=>item.path===entry);
+  component.kind='skill';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+  component.kind='code';
+  f.doc.profile.workflow_agent.resource_provider='unpublished.mjs';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+  f.doc.profile.workflow_agent.resource_provider=f.doc.profile.workflow_agent.workflow_skill;
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
 it.each([
   f => { f.doc.profile.workflow_agent.support_files = [f.doc.profile.workflow_agent.workflow_skill]; },
   f => { f.doc.profile.workflow_agent.support_files = ['adapter.mjs']; },

@@ -109,7 +109,7 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
 }
 
 export async function runCodexWorkflowParent({
-  codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,deadlineMs,cleanupDeadlineMs,signal,
+  codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -123,6 +123,7 @@ export async function runCodexWorkflowParent({
   requireCondition(typeof sourceDir==='string'&&path.isAbsolute(sourceDir),'workflow_parent_directory_invalid');
   const root=privateDir(runDir),source=fs.realpathSync(sourceDir);
   const inputValue=projectWorkflowAgentInput(input);
+  const projectedResources=resources===undefined?undefined:projectWorkflowAgentInput(resources);
   const references=[workflowSkill,...supportFiles];
   requireCondition(!references.some(ref=>ref?.path==='workflow-run-input.json')
     &&new Set(references.map(ref=>ref?.path)).size===references.length,'workflow_parent_skill_path');
@@ -144,7 +145,7 @@ export async function runCodexWorkflowParent({
     fs.writeFileSync(target,file.bytes,{flag:'wx',mode:0o400});
   }
   const inputPath=path.join(frozen,'workflow-run-input.json');
-  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue}),{flag:'wx',mode:0o400});
+  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources}),{flag:'wx',mode:0o400});
   const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;

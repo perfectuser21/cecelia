@@ -40,6 +40,7 @@ function nativeFixture(source) {
 test('one headless Codex receives only the Workflow entry and task input',async t=>{
   const launch=fixture(t);
   launch.cleanupDeadlineMs=launch.deadlineMs+3000;
+  launch.resources={device:{connection:'localfilesystem:/tmp/read-only-device.sock'}};
   const native=nativeFixture(`
     const fs=require('node:fs');
     let prompt='';
@@ -66,6 +67,8 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   const input=JSON.parse(fs.readFileSync(path.join(options.cwd,'../frozen/workflow-run-input.json'),'utf8'));
   assert.equal(input.deadline_ms,launch.deadlineMs);
   assert.equal(input.cleanup_deadline_ms,launch.cleanupDeadlineMs);
+  assert.deepEqual(input.resources,launch.resources);
+  assert.deepEqual(input.input,launch.input);
   assert.doesNotMatch(prompt,/arbitrary-child|spawn_agent|activity_input|activity_deliver|fixture-credential/);
   assert.equal(fs.readFileSync(path.join(options.cwd,'../frozen/arbitrary-child/SKILL.md'),'utf8'),'The workflow owns this method');
   await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_already_started/);
@@ -78,6 +81,7 @@ test('unpublished paths, drift and private inputs fail before launch',async t=>{
   await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,path:'../auth/auth.json'}},native),/workflow_parent_skill_path/);
   await assert.rejects(runCodexWorkflowParent({...launch,input:{authorization:'fixture'}},native),/workflow_parent_input_private/);
   await assert.rejects(runCodexWorkflowParent({...launch,cleanupDeadlineMs:launch.deadlineMs-1},native),/workflow_parent_request_invalid/);
+  await assert.rejects(runCodexWorkflowParent({...launch,resources:{service:{token:'private',api_key:'private'}}},native),/workflow_parent_input_private/);
   assert.equal(native.invocations.length,0);
 });
 
