@@ -4,6 +4,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../../db-config.js';
 import { withUnreservedToonflowRecovery } from '../../toonflow-recovery-lock.js';
+import { verifyLockedToonflowRecoveryRoute } from '../../toonflow-recovery-route.js';
 import { reserveToonflowShippingRecovery } from '../../toonflow-recovery-reservation.js';
 import { codingReceipt } from '../../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
@@ -21,8 +22,15 @@ beforeAll(async () => {
   pool = new pg.Pool({ ...DB_DEFAULTS, max: 5, options: `-c search_path=${schema} -c statement_timeout=4000` });
   await pool.query(`CREATE TABLE tasks (
     id uuid PRIMARY KEY, status text, task_type text, executor_kind text, claimed_by text, payload jsonb, result jsonb
-  ); CREATE TABLE decisions(id uuid PRIMARY KEY); CREATE TABLE schema_version(version text PRIMARY KEY, description text);`);
-  for (const name of ['059_task_runs.sql', '315_action_receipts_and_decision_review.sql']) {
+  ); CREATE TABLE decisions(id uuid PRIMARY KEY);
+    CREATE TABLE schema_version(version text PRIMARY KEY, description text, applied_at timestamptz);
+    CREATE TABLE initiative_runs(current_task_id uuid, orchestrator_version text);
+    CREATE TABLE map_scope_repositories(scope_key text, repo text, adapter_config jsonb);
+    CREATE TABLE harness_attempts(id uuid PRIMARY KEY);
+    CREATE TABLE map_recovery_contracts(attempt_id uuid);`);
+  for (const name of ['059_task_runs.sql', '315_action_receipts_and_decision_review.sql',
+    '413_work_routing_receipts.sql', '417_work_routing_anchor_hardening.sql',
+    '426_map_repository_and_route_snapshot_authority.sql', '465_work_routing_receipt_supersession.sql']) {
     await pool.query(await readFile(new URL(`../../../../migrations/${name}`, import.meta.url), 'utf8'));
   }
 });
@@ -142,7 +150,7 @@ async function recoveryFixture() {
   result.ship_candidate = { schema_version: 1, task_id: ids.task_id, stage: 'candidate', actor, repo, pr_number: pr,
     head_sha: oldHead, pr_url: url, pr_state: 'OPEN', merged: false, evidence: [artifact] };
   result.coding_pathway_prep_prd = { schema_version: 1, ...ids, actor, prd: '保留冻结需求', next_steps: [] };
-  await pool.query("UPDATE tasks SET result=$2,payload=payload || jsonb_build_object('routing_receipt_id',$3::text) WHERE id=$1",
+  await pool.query("UPDATE tasks SET result=$2,payload=payload || jsonb_build_object('routing_receipt_id',$3::text,'change_kind','bugfix') WHERE id=$1",
     [ids.task_id, result, routeId]);
   const worker = { ...ids, machine_id: 'us-mac-m4', account_id: 'team6', repo, branch };
   await pool.query('UPDATE task_runs SET context=$2 WHERE run_id=$1', [
@@ -181,7 +189,7 @@ async function recoveryFixture() {
     inspectRun: vi.fn(async () => ({ ...worker, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 12, signal: null })),
     verifyPull: vi.fn(async () => true), readGitHub };
   const reserve = (proof = envelope(), next = request) => reserveToonflowShippingRecovery(pool, next, proof, deps);
-  return { ...ids, request, result, routeId, url, deps, auth, attestation, envelope, deltas, reserve };
+  return { ...ids, request, result, routeId, url, branch, deps, auth, attestation, envelope, deltas, reserve };
 }
 
 describe('Toonflow 恢复动作回执真实写入', () => {
@@ -261,6 +269,69 @@ describe('Toonflow 恢复动作回执真实写入', () => {
   ])('拒绝%s且不落库', async (_name, run, code) => {
     const f = await recoveryFixture();
     await expect(run(f)).resolves.toEqual({ status: 'blocked', code });
+    expect(await receipts(f.task_id)).toHaveLength(0);
+  });
+});
+
+
+async function insertRoute(fixture, {
+  routeId = fixture.routeId, branch = fixture.branch, generation = 1, supersedes = null,
+  orchestrator = 'codex-bridge', mapScope = ['toonflow_managed_coding'], sourceId = fixture.task_id,
+} = {}) {
+  await pool.query(`
+    INSERT INTO work_routing_receipts (id, task_id, source, source_id, work_kind, change_kind, pipeline,
+      canonical_task_type, default_execution_profile, repo, map_scope, orchestrator, router_version,
+      route_reason, evidence, anchor_generation, supersedes_receipt_id, map_scope_validation_version)
+    VALUES ($1,$2,'fixture',$3,'coding_mutation','bugfix','agent_development','codex_dev','hotfix-v1',
+      'zenithjoy-toonflow',$4,$5,'work-router-v1','fixture',$6,$7,$8,'active-business-node-v1')`,
+  [routeId, fixture.task_id, sourceId, JSON.stringify(mapScope), orchestrator,
+    { base_sha: fixture.request.base, base_ref: 'refs/heads/master', branch }, generation, supersedes]);
+}
+
+describe('Toonflow 恢复核对并锁住原保护路由', () => {
+  it('原路由当前有效且被锁，预约回执记录同一 routing receipt', async () => {
+    const f = await recoveryFixture();
+    await insertRoute(f);
+    f.deps.verifyRoute = async (...args) => {
+      const route = await verifyLockedToonflowRecoveryRoute(...args);
+      const observer = await pool.connect();
+      try {
+        await observer.query('BEGIN');
+        await expect(observer.query('SELECT id FROM work_routing_receipts WHERE id=$1 FOR KEY SHARE NOWAIT',
+          [f.routeId])).rejects.toMatchObject({ code: '55P03' });
+      } finally {
+        await observer.query('ROLLBACK');
+        observer.release();
+      }
+      return route;
+    };
+    await expect(f.reserve()).resolves.toMatchObject({ status: 'reserved' });
+    await expect(receipts(f.task_id)).resolves.toMatchObject([{ evidence: { routing_receipt_id: f.routeId } }]);
+  });
+
+  it.each([
+    ['缺路由', async () => {}],
+    ['错分支', f => insertRoute(f, { branch: 'cp-wrong' })],
+    ['错执行器', f => insertRoute(f, { orchestrator: 'headed-session' })],
+    ['错地图范围', f => insertRoute(f, { mapScope: ['other'] })],
+    ['已被接班', async f => {
+      await insertRoute(f);
+      await insertRoute(f, { routeId: randomUUID(), generation: 2, supersedes: f.routeId });
+    }],
+    ['原单另有未接班路由', async f => {
+      await insertRoute(f, { routeId: randomUUID(), sourceId: randomUUID() });
+      await insertRoute(f);
+    }],
+    ['同单另有 V2 执行', async f => {
+      await insertRoute(f);
+      await pool.query("INSERT INTO initiative_runs VALUES ($1,'v2')", [f.task_id]);
+    }],
+  ])('拒绝%s且未占位', async (_title, seed) => {
+    const f = await recoveryFixture();
+    f.deps.verifyRoute = verifyLockedToonflowRecoveryRoute;
+    await seed(f);
+    await expect(f.reserve()).resolves.toEqual({ status: 'blocked', code: 'TOONFLOW_RECOVERY_ROUTE_REQUIRED' });
+    expect(f.deps.authorization).not.toHaveBeenCalled();
     expect(await receipts(f.task_id)).toHaveLength(0);
   });
 });

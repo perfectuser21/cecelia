@@ -93,6 +93,20 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it('标准签发拒绝失败的 Toonflow 原单，且旧开发运行的凭证不能交给新运行', async () => {
+    const f = fixture(true, toonflow);
+    f.task.status = 'failed';
+    await expect(f.issue()).rejects.toThrow('poteto_qa_candidate_changed');
+    expect(f.host.runRevision).not.toHaveBeenCalled();
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+
+    f.task.status = 'in_progress';
+    await expect(f.issue()).resolves.toHaveProperty('signature');
+    expect(readIndependentE2E(f.task, f.pin, publicKey, f.criteria.slice(1))).toMatchObject({ verdict: 'PASS+NOTES' });
+    f.task.payload.current_run_id = randomUUID();
+    expect(readIndependentE2E(f.task, f.pin, publicKey, f.criteria.slice(1))).toBeNull();
+  });
+
   it.each([false, true])('无登记标题用例按原候选签名，错候选=%s', async wrongHead => {
     const criterion = '独立验收：README.md 新增可见标题「部署验证」';
     const f = fixture(true, 'perfectuser21/zenithjoy-workspace', criterion);
