@@ -21,6 +21,7 @@ import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
 import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
 import {readWorkflowResult} from './workflow-result.mjs';
+import {validNativeWorkflowVerification,validWorkflowResult} from '../../src/workflow-foundation/workflow-result.js';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-closeout.mjs','supervise.mjs','skill-adapter.mjs','activity-handoff.mjs','checker-evidence.mjs','checker-agent-protocol.mjs','skill-worker.mjs','activity-adb.mjs','skill-protocol.mjs','skill-tools-mcp.mjs','registered-image.mjs','session-group.mjs','../../src/orchestrator/activity-supervisor.js','../../src/orchestrator/activity-supervisor-state.cjs','host.mjs','../../src/durable/commander-workflow.js','../../src/durable/commander-action-store.js',
   '../../src/orchestrator/commander-usage-ledger.js','../../src/orchestrator/commander-usage-ledger-summary.js',
@@ -68,35 +69,54 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       const pin=file=>({path:file,sha256:profile.files[file]});
       const executeParent=async(job,{deadlineMs})=>{
         const runDir=path.dirname(manifestPath);
-        const resourceEntry=profile.workflow_agent.resource_provider;
-        let channel;
+        const {resource_provider:resourceEntry,result_verifier:verifierEntry}=profile.workflow_agent;
+        const {codex_auth:auth,commander,...publishedProfile}=profile;
+        const loadPublished=async entry=>{
+          const file=fs.realpathSync(path.resolve(profile.cwd,entry));
+          if(!file.startsWith(profile.cwd+path.sep)||hash(fs.readFileSync(file))!==profile.files[entry])
+            throw Error('workflow_hook_source_unfrozen');
+          return import(pathToFileURL(file).href);
+        };
+        let channel,processReceipt;
         try {
           if(resourceEntry!==undefined){
-            const file=fs.realpathSync(path.resolve(profile.cwd,resourceEntry));
-            if(!file.startsWith(profile.cwd+path.sep)||hash(fs.readFileSync(file))!==profile.files[resourceEntry])
-              throw Error('workflow_resource_provider_unfrozen');
-            const {openWorkflowResources}=await import(pathToFileURL(file).href);
+            const {openWorkflowResources}=await loadPublished(resourceEntry);
             if(typeof openWorkflowResources!=='function')throw Error('workflow_resource_provider_invalid');
-            const resourceProfile={...profile};
-            delete resourceProfile.codex_auth;
-            delete resourceProfile.commander;
             const bindDevice=request=>bindWorkerAdb({...request,assertOwner:assertOwnership});
-            channel=await openWorkflowResources({profile:resourceProfile,run:job,runDir,signal,verify,bindDevice});
+            channel=await openWorkflowResources({profile:publishedProfile,run:job,runDir,signal,verify,bindDevice});
             if(!channel?.resources||typeof channel.close!=='function')throw Error('workflow_resource_channel_invalid');
             await verify();
           }
-          const processReceipt=await runCodexWorkflowParent({
-            codex:{command:profile.commander.codexBin,command_sha256:profile.commander.codexBinSha256},
-            codexAuth:profile.codex_auth,sourceDir:profile.cwd,runDir,
+          processReceipt=await runCodexWorkflowParent({
+            codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
+            codexAuth:auth,sourceDir:profile.cwd,runDir,
             taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
             workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
           });
-          const workflow_result=readWorkflowResult(runDir);
-          return workflow_result===undefined?processReceipt:{...processReceipt,workflow_result};
         } finally {
           if(typeof channel?.close==='function')await channel.close();
         }
+        const workflow_result=readWorkflowResult(runDir);
+        if(workflow_result===undefined)return processReceipt;
+        const result={...processReceipt,workflow_result};
+        const remaining=deadlineMs-Date.now();
+        if(verifierEntry===undefined||remaining<=0||signal.aborted||workflow_result.status!=='completed'||!validWorkflowResult(workflow_result,job))
+          return result;
+        await verify();
+        try {
+          const {verifyWorkflowDelivery}=await loadPublished(verifierEntry);
+          const verificationSignal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);
+          const checked=await verifyWorkflowDelivery({profile:publishedProfile,run:job,runDir,
+            result:structuredClone(workflow_result),signal:verificationSignal});
+          const workflow_verification={verifier_sha256:profile.files[verifierEntry],definition_sha256:job.definition_sha256,
+            result_sha256:digest(workflow_result),evidence:checked?.evidence};
+          if(!verificationSignal.aborted&&checked?.verified===true&&
+            validNativeWorkflowVerification(workflow_verification,workflow_result,job,profile.files[verifierEntry]))
+            result.workflow_verification=workflow_verification;
+        } catch {/* Missing or unverified business evidence keeps the original delivery pending. */}
+        await verify();
+        return result;
       };
       configureCommanderWorkflow({executeParent,run,revision:run.runtime_revision,verifySource:verify,actionStore:createCommanderActionStore(pool)});
       DBOS.setConfig({name:'cecelia-commander-foundation',applicationVersion:run.runtime_revision,executorID:`commander-${run.run_id}`,

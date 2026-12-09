@@ -1,4 +1,4 @@
-import {validWorkflowResult} from './workflow-result.js';
+import {validNativeWorkflowVerification,validWorkflowResult} from './workflow-result.js';
 import {buildHandoff} from '../handoff.js';
 import {preflightDiagnostic,verifiedFoundationReceipts} from './receipts.js';
 import {withWorkflowClient} from '../../scripts/commander-workflow/runtime-support.mjs';
@@ -13,9 +13,11 @@ export async function readFoundationWorkflow(run,env=process.env){
  requireFoundation(/^[a-z][a-z0-9_]{0,62}$/.test(schema)&&typeof env.COMMANDER_DATABASE_URL==='string','foundation_dbos_unconfigured',503);
  return withWorkflowClient(env.COMMANDER_DATABASE_URL,schema,client=>client?client.getWorkflow(`commander-foundation:${run.run_id}`):null);
 }
-function verifyWorkflowResult(receipt,job){
+function verifyWorkflowResult(receipt,job,verification){
  requireFoundation(validWorkflowResult(receipt,job.run),'foundation_workflow_receipt_invalid');
  if(receipt.status==='completed'){
+  if(validNativeWorkflowVerification(verification,receipt,job.run,job.result_verifier_sha256))
+   return {status:'completed',workflow_status:'SUCCESS'};
   return {status:'blocked',reason:'foundation_workflow_verification_required',workflow_status:'SUCCESS'};
  }
  return {status:receipt.status==='needs_review'?'blocked':receipt.status,reason:receipt.summary,workflow_status:'SUCCESS'};
@@ -31,7 +33,7 @@ export function verifyFoundationObservation(job,observed){
   requireFoundation(job.execution_mode==='native-parent'&&result.task_id===job.task_id&&result.run_id===job.run_id
    &&result.agent_process?.exit_code===0&&typeof result.agent_process.transcript_path==='string'
    &&result.agent_process.transcript_path,'foundation_result_invalid');
-  if(result.workflow_result!==undefined)return {...verifyWorkflowResult(result.workflow_result,job),result};
+  if(result.workflow_result!==undefined)return {...verifyWorkflowResult(result.workflow_result,job,result.workflow_verification),result};
   return {status:'agent_exited',result};
  }
  requireFoundation(result?.task_id===job.task_id&&result.run_id===job.run_id&&['completed','failed','needs_review'].includes(result.status),'foundation_result_invalid');
@@ -63,7 +65,8 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
   const reconciliation={run_id:job.run_id,definition_sha256:job.run.definition_sha256,dbos_workflow_id:`commander-foundation:${job.run_id}`,dbos_status:proof.workflow_status,status:proof.status,result_sha256:digest(proof.result??null),verified_at:new Date().toISOString()};
   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_reconciliation',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(reconciliation)]);
   const workflowResult=proof.result?.workflow_result;
-  const evidence=[{ref:`dbos:commander-foundation:${job.run_id}`,run_id:job.run_id,definition_sha256:job.run.definition_sha256},...(workflowResult?.evidence??[])];
+  const evidence=[{ref:`dbos:commander-foundation:${job.run_id}`,run_id:job.run_id,definition_sha256:job.run.definition_sha256},...(workflowResult?.evidence??[]),
+   ...(proof.status==='completed'?proof.result?.workflow_verification?.evidence??[]:[])];
   const summary=proof.reason==='foundation_workflow_verification_required'?'Workflow 已交件，待独立业务验收':workflowResult?.summary;
   const merged={actor:workflowResult?'workflow-agent':'commander-foundation',summary:summary??(proof.status==='completed'?'固定Workflow已由DBOS与独立checker确认完成':'固定Workflow未通过，原运行保留待检查'),evidence,foundation_result:proof.result??null,handoff:buildHandoff({task_id:taskId,title:task.title,verdict:proof.status==='completed'?'PASS':'FAIL',done:['已核验原DBOS运行并保存冻结版本与结果'],not_done:proof.status==='completed'?[]:['业务未通过或执行状态未知'],next_steps:[],artifacts:{docs:evidence.map(e=>e.ref)}})};
   const diagnostic=preflightDiagnostic(proof.result?.diagnostic);

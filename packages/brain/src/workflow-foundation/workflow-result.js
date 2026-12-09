@@ -1,3 +1,11 @@
+import {digest} from '../orchestrator/commander-decision.js';
+
+const verifierFields=['verifier_sha256','definition_sha256','result_sha256','evidence'];
+const sha256=/^[a-f0-9]{64}$/;
+const text = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
+const validEvidence = items => Array.isArray(items) && items.length <= 24 && items.every(item =>
+  hasFields(item,['ref']) && text(item.ref,500));
+
 const fields = ['evidence', 'run_id', 'status', 'summary', 'task_id'];
 const hasFields = (value, expected) => value && Object.getPrototypeOf(value) === Object.prototype
   && Object.keys(value).length === expected.length && expected.every(field => Object.hasOwn(value, field));
@@ -12,7 +20,6 @@ function validDeliveries(deliveries, contract) {
 }
 
 export function validWorkflowResult(receipt, {task_id, run_id, contract}) {
-  const text = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
   const includesDeliveries = Object.hasOwn(receipt ?? {}, 'deliveries');
   return (includesDeliveries
     ? hasFields(receipt, [...fields, 'deliveries']) && validDeliveries(receipt.deliveries, contract)
@@ -20,7 +27,14 @@ export function validWorkflowResult(receipt, {task_id, run_id, contract}) {
     && receipt.task_id === task_id && receipt.run_id === run_id
     && ['completed', 'failed', 'needs_review'].includes(receipt.status)
     && text(receipt.summary, 2000)
-    && Array.isArray(receipt.evidence) && receipt.evidence.length <= 24
-    && (receipt.status !== 'completed' || receipt.evidence.length > 0)
-    && receipt.evidence.every(item => item && Object.keys(item).join(',') === 'ref' && text(item.ref, 500));
+    && validEvidence(receipt.evidence)
+    && (receipt.status !== 'completed' || receipt.evidence.length > 0);
+}
+
+
+export function validNativeWorkflowVerification(proof,receipt,run,verifierSha) {
+  return hasFields(proof,verifierFields) && sha256.test(verifierSha??'') && proof.verifier_sha256===verifierSha
+    && sha256.test(run.definition_sha256??'') && proof.definition_sha256===run.definition_sha256
+    && receipt?.status==='completed' && proof.result_sha256===digest(receipt)
+    && validEvidence(proof.evidence) && proof.evidence.length>0;
 }

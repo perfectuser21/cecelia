@@ -19,6 +19,7 @@ it('普通任务PATCH不可把foundation任务写为成功或改运行绑定',()
 
 import {validateFoundationRuntime,validateFoundationInput,byteHash,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
 import {verifyFoundationObservation} from './reconcile.js';
+import {digest} from '../orchestrator/commander-decision.js';
 
 it('主 Codex 的退出回执只表明进程结束，不给业务任务结单',()=>{
  const {job,observed}=observationFixture();
@@ -43,6 +44,25 @@ it('原生交件绑定同一次运行，无独立验收则保留待核',()=>{
   expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
  }
 });
+it('原生结果须由该运行登记的验收器核过原交件才能完成',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ job.result_verifier_sha256='c'.repeat(64);
+ observed.input.push('native-parent');
+ const workflow_result={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'现场交件',evidence:[{ref:'record:42'}]};
+ const evidence=[{ref:'store:readback:42'}];
+ const workflow_verification={verifier_sha256:job.result_verifier_sha256,definition_sha256:job.run.definition_sha256,
+  result_sha256:digest(workflow_result),evidence};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result,workflow_verification};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',workflow_status:'SUCCESS'});
+ expect(verifyFoundationObservation({...job,result_verifier_sha256:undefined},observed)).toMatchObject({status:'blocked'});
+ for(const changes of [{verifier_sha256:'d'.repeat(64)},{definition_sha256:'d'.repeat(64)},{result_sha256:'d'.repeat(64)},{evidence:[]}]){
+  observed.output.workflow_verification={...workflow_verification,...changes};
+  expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked'});
+ }
+});
+
 it('保留冻结 Activity 的业务交件，拒绝未知或重复 Activity',()=>{
  const {job,observed}=observationFixture();
  job.execution_mode='native-parent';
@@ -169,6 +189,15 @@ it('Workflow 可声明已发布的通用资源提供方，拒绝把 Skill 或未
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
   f.doc.profile.workflow_agent.resource_provider=f.doc.profile.workflow_agent.workflow_skill;
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it('原生 Workflow 独立验收器只接受同发布内冻结的代码组件',()=>{
+ const f=delegatedProfileFixture(),entry='work.mjs';
+ f.doc.profile.workflow_agent.result_verifier=entry;
+ expect(f.parse().profile.workflow_agent.result_verifier).toBe(entry);
+ const component=f.release.payload.components.find(item=>item.path===entry);
+ component.kind='skill';
+ expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
 
 it.each([

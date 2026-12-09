@@ -36,10 +36,9 @@ export function resolveAgentWorkflowSkills(profile, components, ref, playbook) {
  const config = profile.workflow_agent;
  if (config === undefined) return null;
  const requireBinding = ok => requireFoundation(ok, 'foundation_workflow_agent_binding_invalid', 400);
- requireBinding(object(config) && Object.keys(config).every(key => ['workflow_skill', 'support_files', 'resource_provider'].includes(key))
+ requireBinding(object(config) && Object.keys(config).every(key => ['workflow_skill', 'support_files', 'resource_provider', 'result_verifier'].includes(key))
   && profile.commander?.provider === 'codex' && playbook === undefined);
- if (config.resource_provider !== undefined) {
-  const file=config.resource_provider;
+ for (const file of [config.resource_provider,config.result_verifier].filter(value=>value!==undefined)) {
   requireBinding(relativePath(file)&&/\.mjs$/.test(file)&&HASH.test(profile.files[file]??'')
    &&components.some(component=>component.kind==='code'&&component.repo===ref.repo&&component.revision===ref.revision
     &&component.path===file&&component.digest==='sha256:'+profile.files[file]));

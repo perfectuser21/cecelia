@@ -171,6 +171,7 @@ const executeNativeParent = DBOS.registerStep(async run => {
       task_id:run.task_id,run_id:run.run_id,status:'agent_exited',
       agent_process:{exit_code:result.exit_code,transcript_path:result.transcript_path},
       ...(result.workflow_result===undefined?{}:{workflow_result:result.workflow_result}),
+      ...(result.workflow_verification===undefined?{}:{workflow_verification:result.workflow_verification}),
     };
     return await env.actionStore.settle(identity,output);
   } catch {

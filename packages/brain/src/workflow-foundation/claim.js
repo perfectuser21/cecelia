@@ -83,7 +83,9 @@ export async function prepareFoundationTask(pool,taskId,input){
   requireFoundation(run.definition_sha256===input.definition_sha256,'foundation_manifest_identity_conflict');
   if(job.run){requireFoundation(digest(job.run)===digest(run),'foundation_manifest_identity_conflict');return {run:job.run};}
   requireFoundation(Date.now()<job.deadline_ms,'foundation_deadline_exceeded');
+  const verifier=doc.profile.workflow_agent?.result_verifier;
   const next={...job,run,profile_sha256:job.runtime.profile_ref.digest,
+   ...(verifier===undefined?{}:{result_verifier_sha256:doc.profile.files[verifier]}),
    ...(doc.profile.workflow_agent===undefined?{}:{execution_mode:'native-parent'})};
   await db.query("UPDATE tasks SET result=jsonb_set(result,'{foundation_runner}',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(next)]);
   return {run};

@@ -79,7 +79,8 @@ it('认证API登记→冻结Release→幂等Task→真实Worker/DBOS/产物→�
  expect((await fixture.request(`/workflow-foundation/tasks/${taskId}/reconcile`,{machine_id:'fixture-host',run_id:run,status:'completed'})).status).toBe(400);
 },90000);
 
-it.each([false,true])('无头 Codex 退出时按有无业务回执处理原单（%s）',async hasResult=>{
+it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退出时按业务验收处理原单（%s）',async scenario=>{
+ const hasResult=scenario!=='process',hasVerification=['verified','wrong_verifier'].includes(scenario);
  fixture=await foundationHttpFixture();
  const {registration,release}=await fixture.publish();
  const {task}=await createFoundationTask(fixture.pool,{
@@ -89,23 +90,32 @@ it.each([false,true])('无头 Codex 退出时按有无业务回执处理原单�
  const {job}=await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id});
  const profile=JSON.parse(fixture.profileDocument);
  const run=preparedFoundationRun(job,profile.contract,'f'.repeat(64));
- const prepared={...job,run,execution_mode:'native-parent'};
+ const verifierDigest='c'.repeat(64);
+ const prepared={...job,run,execution_mode:'native-parent',...(hasVerification?{result_verifier_sha256:verifierDigest}:{})};
  await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('foundation_runner',$2::jsonb) WHERE id=$1",[task.id,JSON.stringify(prepared)]);
  const agent_process={exit_code:0,transcript_path:'/fixture/native.jsonl'};
  const receipt={task_id:task.id,run_id:job.run_id,status:'agent_exited',agent_process};
  if(hasResult)receipt.workflow_result={task_id:task.id,run_id:job.run_id,status:'completed',
   summary:'活动已提交真实产物',evidence:[{ref:'record:42'}],
   deliveries:[{activity_key:run.contract.activities[0].key,outputs:{Report:[{id:'record:42'}]}}]};
+ if(hasVerification)receipt.workflow_verification={verifier_sha256:scenario==='verified'?verifierDigest:'d'.repeat(64),
+  definition_sha256:run.definition_sha256,result_sha256:digest(receipt.workflow_result),evidence:[{ref:'store:readback:42'}]};
  const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
   status:'SUCCESS',input:[run,'native-parent'],output:receipt});
  const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});
- const expected=hasResult?'blocked':'in_progress';
+ const expected=scenario==='verified'?'completed':hasResult?'blocked':'in_progress';
  expect((await reconcile()).status).toBe(expected);
  expect((await reconcile()).status).toBe(expected);
  expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
  const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
  expect(saved.status).toBe(expected);
- if(hasResult){
+ if(scenario==='verified'){
+  expect(saved.result).toMatchObject({summary:'活动已提交真实产物',
+   foundation_reconciliation:{status:'completed',dbos_status:'SUCCESS'},foundation_result:{workflow_verification:receipt.workflow_verification}});
+  expect(saved.result.evidence).toContainEqual({ref:'store:readback:42'});
+  const {rows:runs}=await fixture.pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1',[job.run_id]);
+  expect(runs).toEqual([{status:'success',ended_at:expect.any(Date)}]);
+ }else if(hasResult){
   expect(saved.result).toMatchObject({summary:'Workflow 已交件，待独立业务验收',
    foundation_reconciliation:{status:'blocked',dbos_status:'SUCCESS'},foundation_result:{workflow_result:receipt.workflow_result}});
   expect(saved.result.evidence).toContainEqual({ref:'record:42'});
