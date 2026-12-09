@@ -16,10 +16,17 @@ export function verifyFoundationObservation(job,observed){
  if(!observed||!['SUCCESS','ERROR','CANCELLED','MAX_RECOVERY_ATTEMPTS_EXCEEDED'].includes(observed.status))return null;
  requireFoundation(job.run&&observed.input?.[0]&&digest(normalizeCommanderRun(observed.input[0]))===digest(job.run),'foundation_dbos_identity_conflict');
  requireFoundation(observed.workflowID===`commander-foundation:${job.run_id}`&&observed.applicationVersion===job.run.runtime_revision,'foundation_dbos_identity_conflict');
+ requireFoundation(observed.input?.[1]===job.execution_mode,'foundation_dbos_identity_conflict');
  if(observed.status!=='SUCCESS')return {status:'blocked',reason:'foundation_dbos_execution_unknown',workflow_status:observed.status};
  const result=observed.output;
+ if(result?.status==='agent_exited'){
+  requireFoundation(job.execution_mode==='native-parent'&&result.task_id===job.task_id&&result.run_id===job.run_id
+   &&result.agent_process?.exit_code===0&&typeof result.agent_process.transcript_path==='string'
+   &&result.agent_process.transcript_path,'foundation_result_invalid');
+  return {status:'agent_exited',result};
+ }
  requireFoundation(result?.task_id===job.task_id&&result.run_id===job.run_id&&['completed','failed','needs_review'].includes(result.status),'foundation_result_invalid');
- if(result.status==='completed')requireFoundation(result.business_pass===true&&verifiedFoundationReceipts(job.run.contract,result),'foundation_result_unverified');
+ if(result.status==='completed')requireFoundation(job.execution_mode===undefined&&result.business_pass===true&&verifiedFoundationReceipts(job.run.contract,result),'foundation_result_unverified');
  return {status:result.status==='needs_review'?'blocked':result.status,reason:result.reason??null,workflow_status:observed.status,result};
 }
 export async function reconcileFoundationTask(pool,taskId,input,services={}){
@@ -35,6 +42,11 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
   const {task,job}=await loadFoundationTask(db,taskId,input);
   requireFoundation(digest(job.run)===digest(before.job.run),'foundation_manifest_identity_conflict');
   if(task.status!=='in_progress')return {task_id:taskId,run_id:job.run_id,status:task.status};
+  if(proof.status==='agent_exited'){
+   const receipt={run_id:job.run_id,exit_code:proof.result.agent_process.exit_code,transcript_path:proof.result.agent_process.transcript_path};
+   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_agent_process',$2::jsonb),updated_at=NOW() WHERE id=$1 AND result->'foundation_agent_process' IS DISTINCT FROM $2::jsonb",[taskId,JSON.stringify(receipt)]);
+   return {task_id:taskId,run_id:job.run_id,status:'in_progress'};
+  }
   const finalRunStatus=proof.status==='completed'?'success':'failed';
   await finishRun({runId:job.run_id,status:finalRunStatus,error:proof.reason??undefined,result:{foundation_result:proof.result??null,dbos_status:proof.workflow_status},artifacts:[{ref:`dbos:commander-foundation:${job.run_id}`}]},{pool:db,strict:true,emit:async(...args)=>events.push(args)});
   const row=(await db.query('SELECT status,ended_at,task_id FROM task_runs WHERE run_id=$1',[job.run_id])).rows[0];

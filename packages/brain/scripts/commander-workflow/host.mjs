@@ -17,6 +17,8 @@ import {digest,normalizeCommanderRun} from '../../src/orchestrator/commander-dec
 import {isMainModule,databaseConfig,ownerKey,withWorkflowClient,assertStoredRun} from './runtime-support.mjs';
 import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
+import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
+import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-closeout.mjs','supervise.mjs','skill-adapter.mjs','activity-handoff.mjs','checker-evidence.mjs','checker-agent-protocol.mjs','skill-worker.mjs','activity-adb.mjs','skill-protocol.mjs','skill-tools-mcp.mjs','registered-image.mjs','session-group.mjs','../../src/orchestrator/activity-supervisor.js','../../src/orchestrator/activity-supervisor-state.cjs','host.mjs','../../src/durable/commander-workflow.js','../../src/durable/commander-action-store.js',
   '../../src/orchestrator/commander-usage-ledger.js','../../src/orchestrator/commander-usage-ledger-summary.js',
@@ -24,9 +26,10 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
+const nativeLaunchFiles = ['codex-workflow-parent.mjs','delegated-run-ownership.mjs'];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
-  if (!profile || !path.isAbsolute(profile.cwd) || typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter]
+  if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
     || !['codex','adapter'].includes(profile.commander?.provider)) throw Error('commander_profile_invalid');
   if(profile.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(profile.codex_auth,profile.commander.codexHome);
   const cwd = fs.realpathSync(profile.cwd);
@@ -37,15 +40,58 @@ export function loadCommanderManifest(filename) {
       if (!resolved.startsWith(cwd+path.sep) || hash(fs.readFileSync(resolved)) !== expected) throw Error('commander_source_drift');
     }
     if (Object.entries(kernel).some(([file,expected]) => hash(fs.readFileSync(new URL(file,import.meta.url))) !== expected)) throw Error('commander_runtime_source_drift');
-    if (manifest.run.contract.activities.some(a => !profile.files[a.runtime.entry])) throw Error('commander_source_unfrozen');
+    if (profile.workflow_agent===undefined&&manifest.run.contract.activities.some(a => !profile.files[a.runtime.entry])) throw Error('commander_source_unfrozen');
   }
   const providerDirectory = new URL('../coding-workflow/lib/',import.meta.url);
-  const implementationFiles = [...runtimeFiles,...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p)];
+  const implementationFiles = [
+    ...runtimeFiles,
+    ...(profile.workflow_agent === undefined ? [] : nativeLaunchFiles),
+    ...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p),
+  ];
   const kernel = Object.fromEntries(implementationFiles.map(p => [p,hash(fs.readFileSync(new URL(p,import.meta.url)))]));
   verifySource();
   const revision = digest({profile,kernel});
   return {profile:{...profile,cwd},verifySource,revision,run:{...manifest.run,runtime_revision:revision}};
 }
+async function runNativeCommanderHost({profile,verifySource,run,manifestPath,resultPath,url,schema,dbosSchema}) {
+  const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:run.definition_sha256});
+  const pool=new pg.Pool({...databaseConfig(url,{schema}),max:5});
+  try {
+    return await withDelegatedRunOwnership({runId:run.run_id,databaseUrl:url,execute:async({signal,assertOwnership})=>{
+      const verify=async()=>{await assertOwnership();verifySource();};
+      await verify();
+      await withWorkflowClient(url,dbosSchema,client=>assertStoredRun(client,run));
+      if((await pool.query('SELECT current_schema() AS schema')).rows[0].schema!==schema)
+        throw Error('commander_action_schema_mismatch');
+      const pin=file=>({path:file,sha256:profile.files[file]});
+      const executeParent=(job,{deadlineMs})=>runCodexWorkflowParent({
+        codex:{command:profile.commander.codexBin,command_sha256:profile.commander.codexBinSha256},
+        codexAuth:profile.codex_auth,sourceDir:profile.cwd,runDir:path.dirname(manifestPath),
+        taskId:job.task_id,runId:job.run_id,input:job.input,deadlineMs,signal,
+        workflowSkill:pin(profile.workflow_agent.workflow_skill),
+        supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
+      });
+      configureCommanderWorkflow({executeParent,run,revision:run.runtime_revision,verifySource:verify,actionStore:createCommanderActionStore(pool)});
+      DBOS.setConfig({name:'cecelia-commander-foundation',applicationVersion:run.runtime_revision,executorID:`commander-${run.run_id}`,
+        systemDatabaseUrl:url,systemDatabaseSchemaName:dbosSchema});
+      try {
+        await DBOS.launch();
+        const {workflow_id,handle}=await startCommanderWorkflow(run);
+        const result=await handle.getResult();
+        await verify();
+        const output={...result,workflow_id,runtime_revision:run.runtime_revision,definition_sha256:run.definition_sha256};
+        durableWrite(resultPath,output);
+        return output;
+      } finally {
+        if(DBOS.isInitialized()) await DBOS.shutdown();
+      }
+    }});
+  } finally {
+    stopHeartbeat();
+    await pool.end();
+  }
+}
+
 export async function runCommanderHost({manifestPath,resultPath}) {
   if (process.env.DBOS_DURABLE_ENABLED !== 'true') throw Error('commander_durable_unavailable');
   const {profile,verifySource,revision,run} = loadCommanderManifest(manifestPath);
@@ -54,6 +100,9 @@ export async function runCommanderHost({manifestPath,resultPath}) {
   const url = process.env.COMMANDER_DATABASE_URL;
   if (!url) throw Error('commander_database_required');
   const normalized=normalizeCommanderRun(run);
+  if(profile.workflow_agent!==undefined) return runNativeCommanderHost({
+    profile,verifySource,run:normalized,manifestPath,resultPath,url,schema,dbosSchema,
+  });
   const controlRoot=path.resolve(profile.cwd,profile.skill_runtime?.control_dir??'control');
   if(!controlRoot.startsWith(profile.cwd+path.sep))throw Error('commander_control_path_invalid');
   const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:normalized.definition_sha256});
@@ -108,5 +157,5 @@ if (isMainModule(import.meta.url)) {
   if (args.length !== 4 || args[0] !== '--manifest' || args[2] !== '--result') throw Error('usage: host.mjs --manifest FILE --result FILE');
   const output=await runCommanderHost({manifestPath:path.resolve(args[1]),resultPath:path.resolve(args[3])});
   console.log(JSON.stringify({status:output.status,run_id:output.run_id,result_path:path.resolve(args[3])}));
-  if(output.status!=='completed')process.exitCode=2;
+  if(!['completed','agent_exited'].includes(output.status))process.exitCode=2;
 }
