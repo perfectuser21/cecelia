@@ -86,7 +86,7 @@ if(request.host_tools){
   if(nativeAdb.controlReceipt)env.COMMANDER_ADB_CONTROL_RECEIPT=nativeAdb.controlReceipt;
   prompt+='\n\n本 Activity 获准使用原版 adb 操作当前唯一绑定设备。使用 adb shell uiautomator dump /sdcard/window.xml 成功刷新后，紧接着 adb exec-out cat /sdcard/window.xml 观察当前控件树。控件树无法读取时，将 adb exec-out screencap -p 的结果保存到 $COMMANDER_ADB_EVIDENCE_DIR，并用 view_image 查看当前截图。本轮 Skill 里的 phone_tree 和 phone_screenshot 使用这条原生观察通道，设备和端点由宿主配置。';
   if(nativeAdb.evidenceReceipt)prompt+=' 手机观察的宿主证据引用从 $COMMANDER_ADB_OBSERVATION_RECEIPT 读取，保留其中的原始 action_name、format 和 sha256。';
-  if(request.native_adb.access==='control')prompt+=' 本轮 Skill 里的 phone_tap、phone_swipe、phone_back 对应原生 adb shell input tap、swipe、keyevent 4。每次先取新画面，执行一个动作后从 $COMMANDER_ADB_CONTROL_RECEIPT 读回 action_name 和退出码，再重新观察。发现动作回执未知时保持现场，不重发。';
+  if(request.native_adb.access==='control')prompt+=' 本轮 Skill 里的 phone_tap、phone_swipe、phone_back 对应原生 adb shell input tap、swipe、keyevent 4。每次先取新画面，执行一个动作后从 $COMMANDER_ADB_CONTROL_RECEIPT 读回 action_name、退出码和该次终态回执的相对 path，再重新观察。交件引用该次实际动作返回的 path，不引用会更新的最新回执文件。发现动作回执未知时保持现场，不重发。';
  }
  argv.splice(mediated?argv.length-1:argv.indexOf('exec'),0,...hostToolsArgs(file,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),binding.directory,auth.auth.home,{mediated,registeredOnly,nativeAdbSocket:nativeAdb?.socketPath,nativeAdbEvidence}));
 }

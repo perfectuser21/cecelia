@@ -233,6 +233,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         await verifyFrozenSources();
         const manifest=archiveActivityHandoff({delivery,identity,proposal,cwd:profile.cwd,directory,
           config:specFor(activity).checker.evidence,deadlineMs,
+          allowNativeAdbControlReceipt:specFor(activity).native_adb?.access==='control',
           denied:[profile.codex_auth?.home,path.join(os.homedir(),'.credentials')].filter(Boolean)});
         const cwd=fs.realpathSync(profile.cwd);
         const parent=path.relative(cwd,path.join(fs.realpathSync(directory),'handoff'));
