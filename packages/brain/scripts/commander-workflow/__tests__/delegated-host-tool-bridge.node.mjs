@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { frozenNodeCommand } from '../../../src/orchestrator/__tests__/fixtures/frozen-node-command.js';
 import { createWorkflowScopedToolAuthority } from '../workflow-scoped-tool-authority.mjs';
 import { createDelegatedHostToolAuthority } from '../delegated-host-tool-bridge.mjs';
+import { hostToolsAreQuiescent } from '../skill-tools-mcp.mjs';
 
 const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG9sAAAAASUVORK5CYII=';
 
@@ -32,7 +33,7 @@ function fixture(t, { hang = false, image, assertOwnership } = {}) {
   const identity = { task_id: 'fixture-task', run_id: 'fixture-run', action_id: 'fixture-action', attempt: 1 };
   const key = 'collect';
   const inputFile = path.join(cwd, 'activity-input.json');
-  fs.writeFileSync(inputFile, JSON.stringify({ identity, activity_key: key }));
+  fs.writeFileSync(inputFile, JSON.stringify({ identity, activity_key: key }), {mode:0o600});
   const host = {
     config: { ...frozenNodeCommand(cwd), entry, kinds: ['read', 'hidden'], response_paths: image ? ['result.image_ref'] : ['data.value'], timeout_ms: 10000 },
     cwd, files: { [entry]: createHash('sha256').update(source).digest('hex') },
@@ -138,6 +139,16 @@ test('每次有效调用在真实执行前复核归属，归属失效时没有�
   await assert.rejects(authority.executeAuthorizedTool({ ...grant, callId: 'native-next' }, options), /fixture_lease_lost/);
   assert.deepEqual(checks, [options, options].map(scope => ({ ...scope, activityKey: grant.activityKey })));
   assert.equal(effects().length, 1);
+});
+
+test('原生子 Agent 的业务数据回执进入既有独立验收目录',async t=>{
+  const {cwd,host,setup,grant}=fixture(t);
+  const authority=createDelegatedHostToolAuthority({
+    ...setup,persistBinding:true,
+    activities:[{...setup.activities[0],host:{...host,directory:path.join(cwd,'host-tools')}}],
+  });
+  assert.equal((await authority.executeAuthorizedTool(grant)).success,true);
+  assert.equal(hostToolsAreQuiescent(cwd,host.identity,host.deadlineMs),true);
 });
 
 test('通过归属和哈希校验的截图作为原生图片返回', async t => {

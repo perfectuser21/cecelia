@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { durableWrite } from '../../src/orchestrator/activity-supervisor.js';
 import { createHostToolCaller, prepareHostTools } from './skill-tools-mcp.mjs';
 import { registeredImageContent } from './registered-image.mjs';
 
@@ -33,7 +35,7 @@ function validArgs(args) {
 
 // Accept only the grant from the launcher's native scope gate. Host paths, identity,
 // supported operations and ownership checks all come from the caller's trusted config.
-export function createDelegatedHostToolAuthority({ namespace, description, tools, activities, assertOwnership }) {
+export function createDelegatedHostToolAuthority({ namespace, description, tools, activities, assertOwnership, persistBinding=false }) {
   assertConfig(typeof namespace === 'string' && toolName.test(namespace) && nonempty(description)
     && Array.isArray(tools) && tools.length > 0 && tools.length <= 100
     && Array.isArray(activities) && activities.length > 0
@@ -55,7 +57,14 @@ export function createDelegatedHostToolAuthority({ namespace, description, tools
     const binding = pairs.length > 0 && object(activity.host)
       ? prepareHostTools({ ...structuredClone(activity.host), activityKey: key }) : null;
     assertConfig(pairs.length === 0 ? activity.host === undefined : binding !== null);
-    if (binding) assertConfig(binding.directory.startsWith(binding.cwd+path.sep));
+    if (binding) {
+      assertConfig(binding.directory.startsWith(binding.cwd+path.sep));
+      if(persistBinding) {
+        assertConfig(path.basename(binding.directory)==='host-tools');
+        fs.mkdirSync(binding.directory,{mode:0o700});
+        durableWrite(path.join(path.dirname(binding.directory),'host-tools-binding.json'),binding);
+      }
+    }
     for (const [name, kinds] of pairs) {
       assertConfig(specs.has(name) && Array.isArray(kinds) && kinds.length > 0
         && new Set(kinds).size === kinds.length && Array.from(kinds).every(kind => binding.kinds.includes(kind)));

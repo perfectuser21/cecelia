@@ -66,8 +66,12 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       await withWorkflowClient(url,dbosSchema,client=>assertStoredRun(client,run));
       if((await pool.query('SELECT current_schema() AS schema')).rows[0].schema!==schema)
         throw Error('commander_action_schema_mismatch');
+      const control=path.resolve(profile.cwd,profile.skill_runtime?.control_dir??'control');
+      if(!control.startsWith(profile.cwd+path.sep)) throw Error('commander_control_path_invalid');
+      const ledger=createRunLedger({directory:path.join(control,run.run_id,'ledger'),
+        identity:{task_id:run.task_id,run_id:run.run_id},policy:profile.usage_budget??{}});
       const adapter=await import(pathToFileURL(path.resolve(profile.cwd,profile.adapter)).href);
-      const runtime=await adapter.createRuntime({profile,pool,run,verifySource:verify});
+      const runtime=await adapter.createRuntime({profile,pool,run,verifySource:verify,ledger});
       const executeParent=createDelegatedWorkflowExecutor({
         profile,runDirectory:path.dirname(manifestPath),runtime,signal,verifySource:verify,
       });
