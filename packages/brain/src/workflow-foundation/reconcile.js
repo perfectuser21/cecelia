@@ -1,4 +1,4 @@
-import {validWorkflowResult} from '../../scripts/commander-workflow/workflow-result.mjs';
+import {validWorkflowResult} from './workflow-result.js';
 import {buildHandoff} from '../handoff.js';
 import {preflightDiagnostic,verifiedFoundationReceipts} from './receipts.js';
 import {withWorkflowClient} from '../../scripts/commander-workflow/runtime-support.mjs';

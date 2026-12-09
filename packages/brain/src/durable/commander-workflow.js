@@ -1,4 +1,4 @@
-import {validWorkflowResult} from '../../scripts/commander-workflow/workflow-result.mjs';
+import {validWorkflowResult} from '../workflow-foundation/workflow-result.js';
 import {DBOS} from '@dbos-inc/dbos-sdk';
 import {activityStatus,activityRoute} from '../orchestrator/activity-judgment.js';
 import {runSingleActivity} from '../orchestrator/activity-runtime.js';
