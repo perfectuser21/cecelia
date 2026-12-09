@@ -54,13 +54,13 @@ function originalWorker(oldRun, request, branch) {
   return confirmed && matches(launch, identity) ? identity : null;
 }
 
-async function readComparison(path) {
+export async function readToonflowRecoveryGitHub(path) {
   const token = await resolveGitHubToken();
   const response = await fetch(new URL(path, 'https://api.github.com'), {
     method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10_000),
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
   });
-  if (!response.ok) throw Error('Toonflow comparison unavailable');
+  if (!response.ok) throw Error('Toonflow GitHub evidence unavailable');
   return response.json();
 }
 
@@ -74,7 +74,7 @@ function isDescendant(comparison, ancestor) {
  * recovery, a protected writer must verify the unchanged change scope and obtain the
  * original frozen acceptance for the new HEAD, then recheck under a task/run/receipt lock. */
 export async function verifyToonflowShippingRecovery({ pool, task, oldRun, request, alreadyReserved }, {
-  inspectRun = inspectManagedCodingRun, verifyPull = verifyGitHubCandidate, readGitHub = readComparison,
+  inspectRun = inspectManagedCodingRun, verifyPull = verifyGitHubCandidate, readGitHub = readToonflowRecoveryGitHub,
 } = {}) {
   if (!validRequest(request)) return blocked('TOONFLOW_RECOVERY_REQUEST_INVALID');
   if (alreadyReserved !== false) return blocked('TOONFLOW_RECOVERY_RESERVATION_UNAVAILABLE');
