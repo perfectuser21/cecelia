@@ -177,8 +177,8 @@ export function readCheckerImageReceipt(binding,request){
  if(matches.some(row=>row.sha256!==matches[0].sha256))fail('checker_evidence_image_receipt_ambiguous');
  return matches[0];
 }
-export function isolatedCodexArgs({ephemeral=false}={}){
- return ['--ignore-rules',...(ephemeral?['--ephemeral']:[]),'--disable','shell_tool','--disable','unified_exec',
+export function isolatedCodexArgs({ephemeral=false, shell=false}={}){
+ return ['--ignore-rules',...(ephemeral?['--ephemeral']:[]),...(shell?['--enable','shell_tool','--enable','unified_exec']:['--disable','shell_tool','--disable','unified_exec']),
   ...['apps','plugins','hooks','browser_use','computer_use','standalone_web_search','image_generation','multi_agent','request_permissions_tool','skill_mcp_dependency_install'].flatMap(f=>['--disable',f]),
   '-c','approval_policy="never"','-c','web_search="disabled"'];
 }
