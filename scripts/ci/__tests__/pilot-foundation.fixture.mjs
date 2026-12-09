@@ -17,12 +17,24 @@ export function foundationFixture(t,options={}){
  const lock={version:1,repository:'perfectuser21/zenithjoy-skills',revision:central,profile:'zenithjoy',loader_sha256:'a'.repeat(64)};
  put(root,'.gitignore','.skills-source/\nservices/phone-adb-controller/skills/\noutput*/\n');put(root,'.skills-source.json',JSON.stringify(lock));put(root,host,'export const host = "A";\n');
  const profile={contract:{activities:[{key:'run'}]},profile:{files:{[host]:hash('export const host = "A";\n'),[skill]:hash(content)},skill_runtime:{activities:{run:{skill}}},leadgen:{method_repository:lock.repository,method_revision:central}}};
+ if(options.registered){
+  profile.schema_version=1;
+  profile.contract.workflow='demo';
+  const p=profile.profile;
+  delete p.leadgen;
+  p.adapter=host;
+  p.registered_activity={resource_scope:'demo-resource',binding_env_prefix:'DEMO',capabilities:{evidence:host}};
+  p.skill_runtime.tool_isolation='registered_only';
+  p.skill_source={repository:lock.repository,revision:central};
+ }
  options.profile?.(profile);const profileBytes=JSON.stringify(profile);put(root,profilePath,profileBytes);const A=commit(root);
  const profileRef={repo,path:profilePath,revision:A,digest:'sha256:'+hash(profileBytes)};
  const rawHost=[{kind:'code',...profileRef,purpose:'foundation_host'},...Object.entries(profile.profile.files).map(([path,digest])=>({kind:path===skill?'skill':'code',repo,revision:A,path,digest:'sha256:'+digest,purpose:'foundation_host'}))];
  const rawSkill={kind:'skill',repo,path:skill,revision:'contract'};
  const activityContract={key:'run',implementation_bindings:[...rawHost,rawSkill]};
- const contract={runtime:{kind:'commander-foundation-v1',profile_ref:profileRef},activities:[activityContract]};
+ const contract={runtime:{kind:'commander-foundation-v1',profile_ref:profileRef},activities:[activityContract],
+  ...(options.registered?{implementation:{foundation_registration:{protocol:'commander-foundation-v1',profile:profilePath,
+   binding_env_prefix:'DEMO',resource_scope:'demo-resource'}}}:{})};
  if(options.lock)put(root,'.skills-source.json',JSON.stringify(options.lock(structuredClone(lock))));put(root,'contract.json',JSON.stringify(contract));put(root,'scripts/smoke/pilot.sh','#!/bin/bash\nset -e\nprintf verified > output-regression\n');put(root,host,'export const host = "B must not replace A";\n');const B=commit(root);
  git(root,'remote','add','origin',`https://github.com/${repo}.git`);git(root,'update-ref','refs/remotes/origin/main',B);
  const normalized=(b,index)=>({...b,raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:source,revision:central}}:{})});

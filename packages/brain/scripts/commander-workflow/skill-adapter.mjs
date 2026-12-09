@@ -47,6 +47,12 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
     if(registeredOnly&&activity.runtime?.executor_kind==='code')throw Error('skill_tool_isolation_invalid');
     const spec=config.activities?.[activity.key],checker=spec?.checker;
     sessionGroup(spec?.session_group,activity.runtime?.executor_kind??'agent');
+    if(spec?.native_adb!==undefined){
+      const adb=spec.native_adb;
+      if(!registeredOnly||readOnlyEffects(activity)||activity.runtime?.executor_kind==='code'
+        ||!adb||Object.keys(adb).sort().join(',')!=='access,entry'
+        ||!['observe','control'].includes(adb.access)||!profile.files[adb.entry])throw Error('activity_adb_profile_invalid');
+    }
     const phasePolicy=checker?.phase_policy;
     if(phasePolicy!==undefined&&(!['completion_only','completion_with_inputs'].includes(phasePolicy)||checker.mode!=='agent'))throw Error('checker_profile_invalid');
     if(checker?.mode==='agent'){
@@ -204,8 +210,19 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
       status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},evidence:[],execution_stopped:transport.execution_stopped===true,
       external_effect:'unknown',reason_code:'skill_worker_unconfirmed'};
     if(transport.reason_code||transport.exit_code!==0){
-      let failure;try{const value=JSON.parse(transport.stdout);if(value.protocol==='skill-worker-failure/v1'&&value.execution_stopped===true&&value.dispatch_status==='not_started'&&/^usage_(?:(?:token|cost)_budget_(?:exceeded|unknown)|ledger_busy)$/.test(value.reason_code))failure=value;}catch{}
-      return {schema_version:1,run_tag:input.run_tag,...(input.line_key===undefined?{}:{line_key:input.line_key}),status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},evidence:[],execution_stopped:failure?true:transport.execution_stopped===true,reason_code:failure?.reason_code??transport.reason_code??'skill_worker_failed'};
+      let failure,nativeUnconfirmed;
+      try{
+        const value=JSON.parse(transport.stdout);
+        if(value.protocol==='skill-worker-failure/v1'){
+          if(value.execution_stopped===true&&value.dispatch_status==='not_started'&&/^usage_(?:(?:token|cost)_budget_(?:exceeded|unknown)|ledger_busy)$/.test(value.reason_code))failure=value;
+          if(specFor(activity).native_adb?.access==='control'&&value.dispatch_status==='dispatched'
+            &&value.reason_code==='activity_adb_control_unconfirmed'&&value.external_effect==='unknown')nativeUnconfirmed=value;
+        }
+      }catch{}
+      return {schema_version:1,run_tag:input.run_tag,...(input.line_key===undefined?{}:{line_key:input.line_key}),status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},evidence:[],
+        execution_stopped:nativeUnconfirmed?nativeUnconfirmed.execution_stopped===true:failure?true:transport.execution_stopped===true,
+        reason_code:nativeUnconfirmed?.reason_code??failure?.reason_code??transport.reason_code??'skill_worker_failed',
+        ...(nativeUnconfirmed?{external_effect:'unknown'}:{})};
     }
     let {proposal,thread_id}=JSON.parse(transport.stdout);
     let archiveRoot;
@@ -216,6 +233,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         await verifyFrozenSources();
         const manifest=archiveActivityHandoff({delivery,identity,proposal,cwd:profile.cwd,directory,
           config:specFor(activity).checker.evidence,deadlineMs,
+          allowNativeAdbControlReceipt:specFor(activity).native_adb?.access==='control',
           denied:[profile.codex_auth?.home,path.join(os.homedir(),'.credentials')].filter(Boolean)});
         const cwd=fs.realpathSync(profile.cwd);
         const parent=path.relative(cwd,path.join(fs.realpathSync(directory),'handoff'));
@@ -247,7 +265,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         verified=await readback(activity,input,'end',proposal,signal,deadlineMs,archiveRoot);
       }
       if(verified.outcome==='failed'||verified.outcome==='unknown'){
-        const retryable=verified.outcome==='failed'&&
+        const retryable=specFor(activity).native_adb?.access!=='control'&&verified.outcome==='failed'&&
           (readOnlyEffects(activity)||(mediatedEffects(activity)&&hostToolsDidNotDispatch(actionDir(identity),identity)))&&
           verified.checks.every(check=>check.status!=='unknown')&&typeof thread_id==='string'&&Boolean(thread_id.trim());
         const feedback={protocol:'checker-feedback/v1',activity_key:activity.key,attempt:input.execution_attempt??1,outcome:verified.outcome,
@@ -267,7 +285,7 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         protocol:'checker-feedback/v1',activity_key:activity.key,attempt:input.execution_attempt??1,
         failed_checks:failure.checks.filter(c=>c.status==='failed').map(({id,expected,actual,reason,evidence})=>({id,expected,actual,reason,evidence})),
         evidence_ref:error.evidenceFile,previous_proposal:proposal,thread_id,
-        retryable:failure.retryable===true&&['none','known'].includes(failure.external_effect)&&transport.execution_stopped!==false&&transport.external_effect!=='unknown',
+        retryable:specFor(activity).native_adb?.access!=='control'&&failure.retryable===true&&['none','known'].includes(failure.external_effect)&&transport.execution_stopped!==false&&transport.external_effect!=='unknown',
         external_effect:transport.external_effect==='unknown'?'unknown':failure.external_effect}:undefined;
       if(feedback)verifiedFeedback.set(feedback.evidence_ref,structuredClone(feedback));
       return {schema_version:1,run_tag:input.run_tag,...(input.line_key===undefined?{}:{line_key:input.line_key}),status:'needs_review',failure_class:'needs_human',outputs:{},metrics:{},
@@ -332,7 +350,8 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
       const transport=await startSupervisedActivity(directory,options.identity,workerActivity,{identity:options.identity,activity_key:activity.key,activity_contract:activityContract(activity),cwd:profile.cwd,
         codex:config.codex,codex_auth:profile.codex_auth,...(ledger?{ledger_directory:ledger.directory,ledger_policy:ledger.policy}:{}),thread_file:threadFile,...(group===undefined?{}:{session_group:group}),work_dir:directory,skill_text:fs.readFileSync(path.resolve(profile.cwd,spec.skill),'utf8'),
         ...(readOnlyEffects(activity)?{read_only_evidence:spec.checker.evidence,checker_files:profile.files,deadline_ms:options.deadlineMs}
-          :config.host_tools?{...(registeredOnly?{tool_isolation:'registered_only'}:{}),host_tools:{config:config.host_tools,cwd:profile.cwd,files:profile.files,deadline_ms:options.deadlineMs}}:{}),
+          :config.host_tools?{...(registeredOnly?{tool_isolation:'registered_only'}:{}),host_tools:{config:config.host_tools,cwd:profile.cwd,files:profile.files,deadline_ms:options.deadlineMs},
+              ...(spec.native_adb?{native_adb:spec.native_adb}:{})}:{}),
         tools_text:fs.readFileSync(path.resolve(profile.cwd,config.tools),'utf8'),context:{...run.input,...input}},options,options.deadlineMs);
       const result=await verifiedResult(activity,input,transport,options.signal,options.deadlineMs,options.identity);settleAttempt(attempt,result,transport,directory);
       return result;

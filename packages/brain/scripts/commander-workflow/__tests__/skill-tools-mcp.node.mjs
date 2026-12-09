@@ -152,3 +152,33 @@ test('原始 MCP 响应仅传回本轮被授权的原图，缓存重验摘要且
  assert.equal((await call('screen',ref)).error?.message,'host_tool_image_invalid');
  assert.equal(fs.readFileSync(path.join(cwd,'starts'),'utf8').split('\n').filter(v=>v==='screen').length,1);
 });
+
+for (const [label, reason, match] of [
+ ['已尝试重连', 'REGISTERED_PHONE_CONTROLLER_ADB_INSTANCE_VERIFIER_EPOCH_PREFLIGHT_RECOVERY_FAILED', true],
+ ['普通预检错误', 'REGISTERED_PHONE_CONTROLLER_FAILED', false],
+]) test(`预检断线诊断核验本动作零参数宿主终态：${label}`,async t=>{
+ const {readPreflightDiagnostic}=await import('../skill-tools-mcp.mjs');
+ const {cwd,options}=fixture(t,`const failed=process.argv[3]!=='recovered';console.log(JSON.stringify({result:failed?{status:'failed',reason:${JSON.stringify(reason)}}:{device:{}}}));process.exitCode=failed?1:0`);
+ const config={...options.config,kinds:['phone_preflight','other']},identity={...options.identity,activity_key:'collect'};
+ fs.writeFileSync(options.inputFile,JSON.stringify({identity,activity_key:'collect'}));fs.chmodSync(options.inputFile,0o600);
+ const binding=prepareHostTools({...options,identity,config,directory:path.join(cwd,'host-tools'),registeredOnly:true});
+ fs.writeFileSync(path.join(cwd,'host-tools-binding.json'),JSON.stringify(binding),{mode:0o600});
+ const expectedSource={config,cwd:fs.realpathSync(options.cwd),files:options.files};
+ const read=(id=identity,source=expectedSource)=>readPreflightDiagnostic(cwd,id,binding.deadline_ms,source);
+ const caller=createHostToolCaller(binding);await caller.call({kind:'other',args:[],action_name:'wrong_kind'});
+ await caller.call({kind:'phone_preflight',args:['invented'],action_name:'wrong_arg'});assert.equal(read(),null);
+ const native=await caller.call({kind:'phone_preflight',args:[],action_name:'disconnected'});
+ const expected={code:'device_preflight_reconnect_failed',activity_key:'collect',action_id:identity.action_id,receipt_sha256:hash(native.evidence_ref)};
+ if (!match) {
+  assert.equal(read(),null);
+  return;
+ }
+ assert.deepEqual(read(),expected);
+ for(const field of ['task_id','run_id','activity_key','action_id'])assert.equal(read({...identity,[field]:'foreign'}),null);
+ assert.equal(read(identity,{...expectedSource,files:{'tool.mjs':'0'.repeat(64)}}),null);
+ const receipt=fs.readFileSync(native.evidence_ref),original=JSON.parse(receipt);
+ fs.writeFileSync(native.evidence_ref,JSON.stringify({...original,state:'unknown'}));assert.equal(read(),null);
+ fs.writeFileSync(native.evidence_ref,receipt);
+ const stdout=native.evidence_ref+'.stdout',bytes=fs.readFileSync(stdout);fs.appendFileSync(stdout,'tamper');assert.equal(read(),null);fs.writeFileSync(stdout,bytes);
+ await caller.call({kind:'phone_preflight',args:[],action_name:'recovered'});assert.equal(read(),null);
+});

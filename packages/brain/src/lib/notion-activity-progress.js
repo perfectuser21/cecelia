@@ -1,7 +1,23 @@
-import { acceptsFoundationActivity } from '../workflow-foundation/receipts.js';
+import { digest } from '../orchestrator/commander-decision.js';
+import { acceptsFoundationActivity, preflightDiagnostic } from '../workflow-foundation/receipts.js';
 
 // 中英文页面使用同一份工作流活动定义和执行回执。
-export function activityProgressOf(task) {
+export function preflightBlockOf(task) {
+  if(task.status!=='blocked'||task.blocked_reason!=='foundation_needs_review')return '';
+  const detail=task.blocked_detail, reconciliation=task.result?.foundation_reconciliation;
+  const result=task.result?.foundation_result, diagnostic=preflightDiagnostic(detail?.diagnostic);
+  const original=preflightDiagnostic(result?.diagnostic);
+  if(!diagnostic||!original||!detail.run_id||reconciliation?.status!=='blocked'||reconciliation.dbos_status!=='SUCCESS'||
+     detail.run_id!==reconciliation.run_id||detail.run_id!==result.run_id||result.task_id!==task.id||
+     result.status!=='needs_review'||diagnostic.action_id!==original.action_id||diagnostic.activity_key!==original.activity_key||
+     diagnostic.receipt_sha256!==original.receipt_sha256)return '';
+  try{if(digest(result)!==reconciliation.result_sha256)return '';}catch{return '';}
+  return '设备预检已尝试自动重连一次，仍未能验证设备连接';
+}
+export function activityProgressOf(task, diagnostic=preflightBlockOf(task)) {
+  return [activityCountOf(task),diagnostic].filter(Boolean).join('\n');
+}
+function activityCountOf(task) {
   const activities = task.workflow_activities;
   const receipts = task.result?.foundation_result?.receipts;
   const live = task.foundation_activity_actions?.map(({ id, state, receipt }) => ({

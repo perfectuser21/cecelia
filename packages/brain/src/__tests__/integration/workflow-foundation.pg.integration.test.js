@@ -1,3 +1,4 @@
+import '../fixtures/foundation-device-diagnostic-case.js';
 import {afterAll,afterEach,it,expect,vi} from 'vitest';
 
 // 深度回归有两座隔离库。API 的私有 schema 与 DBOS 宿主必须使用同一座 scratch。

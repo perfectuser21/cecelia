@@ -1,5 +1,6 @@
 // 受信宿主stdio适配器；不是任意命令接口。response_paths只投影操作者审阅字段，不能识别任意脚本中的所有秘密。
 import fs from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
 import readline from 'node:readline';
 import {spawn} from 'node:child_process';
@@ -114,6 +115,30 @@ export function hostToolsDidNotDispatch(workDir,identity){
 }
 // 核对宿主调用是否已收束。外部业务结果仍由本轮独立探针核验。
 export function hostToolsAreQuiescent(workDir,identity,deadlineMs){
+ return inspectTerminalHostTools(workDir,identity,deadlineMs);
+}
+
+export function readPreflightDiagnostic(workDir,identity,deadlineMs,expected){
+ const failures=[];
+ let otherOutcome=false;
+ const settled=inspectTerminalHostTools(workDir,identity,deadlineMs,({binding,name,record,bytes,output})=>{
+   const request=sha(json({kind:'phone_preflight',action_name:name,args:[]}));
+   if(record.request_sha256!==request)return;
+   if(binding.registered_only!==true || binding.activity_key!==identity.activity_key || binding.cwd!==expected.cwd ||
+      !isDeepStrictEqual(binding.files,expected.files) || !binding.kinds.includes('phone_preflight') ||
+      Object.entries(expected.config).some(([key,value])=>!isDeepStrictEqual(binding[key],value)) ||
+      record.response.exit_code!==1 || output.result?.status!=='failed' ||
+      output.result.reason!=='REGISTERED_PHONE_CONTROLLER_ADB_INSTANCE_VERIFIER_EPOCH_PREFLIGHT_RECOVERY_FAILED'){
+     otherOutcome=true;
+     return;
+   }
+   failures.push({code:'device_preflight_reconnect_failed',activity_key:binding.activity_key,
+     action_id:identity.action_id,receipt_sha256:sha(bytes)});
+ });
+ return settled && !otherOutcome && failures.length===1 ? failures[0] : null;
+}
+
+function inspectTerminalHostTools(workDir,identity,deadlineMs,visit){
  try{
   const root=fs.realpathSync(workDir),directory=path.join(root,'host-tools');
   const bindingFile=path.join(root,'host-tools-binding.json'),inputFile=path.join(root,'activity-input.json');
@@ -138,25 +163,28 @@ export function hostToolsAreQuiescent(workDir,identity,deadlineMs){
   const bindingHash=sha(bindingBytes);
   const terminal=records.every(name=>{
    if(!safeName(name.slice(0,-5)))return false;
-   const file=path.join(directory,name),record=JSON.parse(read(file)),stdout=read(file+'.stdout');
+   const file=path.join(directory,name),bytes=read(file),record=JSON.parse(bytes),stdout=read(file+'.stdout');
    read(file+'.stderr');
-   const state=JSON.parse(stdout).state;
-   return record.binding_sha256===bindingHash&&/^[a-f0-9]{64}$/.test(record.request_sha256??'')
+   const output=JSON.parse(stdout),state=output.state;
+   const valid=record.binding_sha256===bindingHash&&/^[a-f0-9]{64}$/.test(record.request_sha256??'')
     &&record.state==='terminal'&&record.response?.state==='terminal'&&record.response.evidence_ref===file
     &&Number.isInteger(record.response.exit_code)&&record.response.stdout_sha256===sha(stdout)
     &&(state===undefined||state==='terminal');
+   if(valid&&visit)visit({binding,name:name.slice(0,-5),record,bytes,output});
+   return valid;
   });
   return terminal&&json(names)===json(fs.readdirSync(directory).sort());
  }catch{return false;}
 }
-export function hostToolsArgs(bindingFile,bindingHash,directory,authHome,{mediated=false,registeredOnly=false}={}){
+export function hostToolsArgs(bindingFile,bindingHash,directory,authHome,{mediated=false,registeredOnly=false,nativeAdbSocket,nativeAdbEvidence}={}){
  if(!path.isAbsolute(authHome??''))fail('host_tool_auth_required');
+ if(nativeAdbSocket!==undefined&&(!mediated||!registeredOnly||!path.isAbsolute(nativeAdbSocket)||!path.isAbsolute(nativeAdbEvidence??''))||nativeAdbEvidence!==undefined&&!nativeAdbSocket)fail('activity_adb_profile_invalid');
  const toml=v=>v&&typeof v==='object'&&!Array.isArray(v)?`{${Object.entries(v).map(([k,x])=>`${json(k)}=${toml(x)}`).join(',')}}`:json(v);
  // 与prepareCodexAuth相同的权限基线，只额外deny宿主回执；完整对象避免CLI把路径中的点拆成键。
  const permissions={commander_activity:{extends:mediated?':read-only':':workspace',
-  filesystem:{[authHome]:'deny',[path.join(process.env.HOME,'.credentials')]:'deny',[directory]:'deny'},network:{enabled:!mediated}}};
+  filesystem:{[authHome]:'deny',[path.join(process.env.HOME,'.credentials')]:'deny',[directory]:'deny',...(nativeAdbEvidence?{[nativeAdbEvidence]:'write'}:{})},network:nativeAdbSocket?{enabled:true,allow_local_binding:false,dangerously_allow_all_unix_sockets:false,unix_sockets:{[nativeAdbSocket]:'allow'},domains:{}}:{enabled:!mediated}}};
  const server=fileURLToPath(import.meta.url),prefix='mcp_servers.commander_host_tools';
- return [...(mediated?isolatedCodexArgs():[]),...(registeredOnly?['--disable','view_image','--disable','multi_agent_v2','--disable','goals']:[]),'-c',`${prefix}.command=${json(process.execPath)}`,'-c',`${prefix}.args=${json([server,bindingFile,bindingHash])}`,
+ return [...(mediated?isolatedCodexArgs({shell:Boolean(nativeAdbSocket)}):[]),...(nativeAdbSocket?['--enable','network_proxy']:[]),...(registeredOnly?[...(nativeAdbSocket?[]:['--disable','view_image']),'--disable','multi_agent_v2','--disable','goals']:[]),'-c',`${prefix}.command=${json(process.execPath)}`,'-c',`${prefix}.args=${json([server,bindingFile,bindingHash])}`,
   '-c',`${prefix}.enabled_tools=["invoke"]`,'-c',`${prefix}.tool_timeout_sec=430`,'-c',`${prefix}.tools.invoke.approval_mode="approve"`,
   '-c',`permissions=${toml(permissions)}`];
 }

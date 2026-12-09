@@ -1,3 +1,4 @@
+import {digest} from '../orchestrator/commander-decision.js';
 import { describe, expect, it, vi } from 'vitest';
 import { pushQiumiStatus, PUSH_QIUMI_QUERY } from '../notion-gtd-sync.js';
 
@@ -66,4 +67,47 @@ describe('员工任务阻断回执', () => {
     expect(stamp[0]).toMatch(/qiumi_pushed_receipt/);
     expect(stamp[1]).toContain('old-snapshot');
   });
+});
+
+function blockedRun(){
+ const diagnostic={code:'device_preflight_reconnect_failed',activity_key:'preflight',action_id:'a'.repeat(64),receipt_sha256:'b'.repeat(64)};
+ const result={task_id:'task',run_id:'run',status:'needs_review',diagnostic};
+ return {id:'task',status:'blocked',blocked_reason:'foundation_needs_review',blocked_detail:{reason:'commander_activity_unverified',run_id:'run',diagnostic},
+   result:{foundation_reconciliation:{run_id:'run',status:'blocked',dbos_status:'SUCCESS',result_sha256:digest(result)},foundation_result:result}};
+}
+
+it.each([true,false])('当前原运行的预检断线原因写入同值进度；覆盖配对与英文单页 %s',async paired=>{
+ const {pushQiumiStatus}=await import('../notion-gtd-sync.js');
+ const ZH='11111111-2222-3333-4444-555555555555',EN='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+ const row={...blockedRun(),title:'设备预检',source:'notion_foundation',zh_page_id:paired?ZH:null,en_page_id:EN,
+   workflow_activities:[{id:'preflight',label:'设备预检'}],foundation_activity_actions:[]};
+ const blocks=new Map(),writes=new Map();
+ const req=async(_token,route,method,payload)=>{
+  if(route===`/pages/${ZH}`&&method==='GET')return {properties:{状态:{status:{name:'进行中'}}}};
+  if(route===`/pages/${EN}`&&method==='GET')return {properties:{Status:{status:{name:'Delegated'}}}};
+  if(method==='PATCH'&&route.includes('/pages/'))writes.set(route,payload);
+  for(const id of [ZH,EN]){
+   if(method==='PATCH'&&route===`/blocks/${id}/children`){blocks.set(id,{...payload.children[0],id:'progress-'+id});return {};}
+   if(route.startsWith(`/blocks/${id}/children?`))return {results:blocks.has(id)?[blocks.get(id)]:[],has_more:false};
+   if(route.startsWith(`/blocks/progress-${id}/children?`))return {results:blocks.get(id).toggle.children,has_more:false};
+  }return {};
+ };
+ const query=vi.fn().mockResolvedValueOnce({rows:[row]}).mockResolvedValue({rows:[]});
+ expect((await pushQiumiStatus({query},'tok',{notionReq:req})).pushed).toBe(1);
+ const summary=id=>JSON.parse(blocks.get(id).toggle.children.at(-1).paragraph.rich_text[0].text.content).summary;
+ expect(summary(EN)).toContain('设备预检已尝试自动重连一次，仍未能验证设备连接');if(paired){
+  expect(summary(ZH)).toBe(summary(EN));expect(writes.get('/pages/'+ZH).properties['OpenClaw结果'].rich_text[0].text.content).toBe(summary(EN));
+ }
+});
+
+
+it('错运行、错原件、已恢复及任意消息保持原进度',async()=>{
+ const {activityProgressOf}=await import('../lib/notion-activity-progress.js');
+ const row=blockedRun(),diagnostic=row.blocked_detail.diagnostic;
+ for(const entry of [{...row,status:'completed'},
+   {...row,result:{...row.result,foundation_reconciliation:{...row.result.foundation_reconciliation,result_sha256:'tampered'}}},{...row,blocked_detail:{...row.blocked_detail,run_id:'another'}},
+   {...row,blocked_detail:{run_id:'run',diagnostic:{...diagnostic,receipt_sha256:'c'.repeat(64)}}},
+   {...row,blocked_detail:{run_id:'run',diagnostic:{...diagnostic,code:'arbitrary'}}}]){
+   expect(activityProgressOf(entry)).toBe('');
+ }
 });
