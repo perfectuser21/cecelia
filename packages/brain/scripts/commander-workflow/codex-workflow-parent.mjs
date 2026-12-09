@@ -109,10 +109,11 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
 }
 
 export async function runCodexWorkflowParent({
-  codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,deadlineMs,signal,
+  codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,deadlineMs,cleanupDeadlineMs,signal,
 },{spawnProcess=spawn}={}) {
+  const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
-    &&deadlineMs>Date.now()&&deadlineMs-Date.now()<=86400000
+    &&deadlineMs>now&&Number.isSafeInteger(stopDeadline)&&stopDeadline>=deadlineMs&&stopDeadline-now<=86400000
     &&Array.isArray(supportFiles)&&supportFiles.length<=200,'workflow_parent_request_invalid');
   requireCondition(!signal?.aborted,'workflow_parent_aborted');
   requireCondition(path.isAbsolute(codex?.command??'')&&sha256.test(codex.command_sha256??'')
@@ -143,8 +144,8 @@ export async function runCodexWorkflowParent({
     fs.writeFileSync(target,file.bytes,{flag:'wx',mode:0o400});
   }
   const inputPath=path.join(frozen,'workflow-run-input.json');
-  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,input:inputValue}),{flag:'wx',mode:0o400});
-  const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。\n`;
+  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue}),{flag:'wx',mode:0o400});
+  const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
@@ -160,7 +161,7 @@ export async function runCodexWorkflowParent({
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
     const exit_code=await execute({spawnProcess,command:codex.command,args:launchArgs(auth,frozen,sessionHome),
-      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs,signal});
+      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal});
     return {exit_code,transcript_path:transcriptPath};
   }finally{
     if(stderr!==undefined)fs.closeSync(stderr);

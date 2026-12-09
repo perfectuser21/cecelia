@@ -70,7 +70,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
         const processReceipt=await runCodexWorkflowParent({
           codex:{command:profile.commander.codexBin,command_sha256:profile.commander.codexBinSha256},
           codexAuth:profile.codex_auth,sourceDir:profile.cwd,runDir,
-          taskId:job.task_id,runId:job.run_id,input:job.input,deadlineMs,signal,
+          taskId:job.task_id,runId:job.run_id,input:job.input,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
           workflowSkill:pin(profile.workflow_agent.workflow_skill),
           supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
         });

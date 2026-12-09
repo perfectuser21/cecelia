@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.433
+**Brain 版本**: 1.445.434
 
 通用底座支持核验主 Codex 所用的冻结 Workflow Skill 和 Activity Skill。采用主 Agent 委派的发布配置在缺少受限运行权限时拒绝启动，防止按旧宿主模式执行。
 
