@@ -307,3 +307,24 @@ test('Workflow Worker 失去运行所有权后拒绝向设备发出新指令', a
   expect(await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty')).not.toContain('<hierarchy>');
   expect(f.seen).toHaveLength(count);
 });
+
+test('stock ADB paste is an explicitly granted single action after current observation', async () => {
+  const select='host:tport:serial:test-device';
+  const tree='shell,v2,raw:uiautomator dump /dev/tty';
+  const paste='shell,v2,raw:input keyevent 279';
+  const events=[];
+  const denied=await fixture({control:{record:async()=>{throw Error('must not dispatch');}}});
+  await denied.request(select,tree);
+  expect(await denied.request(select,paste)).toMatch(/FAIL/);
+  expect(denied.seen).not.toContain(paste);
+  const allowed=await fixture({control:{allowPaste:true,record:async event=>events.push(event)}});
+  await allowed.request(select,paste);
+  expect(allowed.seen).not.toContain(paste);
+  await allowed.request(select,tree);
+  await allowed.request(select,paste);
+  expect(events.map(({state,operation})=>[state,operation])).toEqual([
+    ['attempted','input keyevent 279'],['terminal','input keyevent 279'],
+  ]);
+  await allowed.request(select,paste);
+  expect(allowed.seen.filter(operation=>operation===paste)).toHaveLength(1);
+});

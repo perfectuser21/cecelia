@@ -19,12 +19,14 @@ const readServices = new Set([
   'uiautomator dump /dev/tty', 'uiautomator dump --compressed /dev/tty',
 ]);
 const inputOperation = /^input (?:tap [0-9]{1,4} [0-9]{1,4}|swipe [0-9]{1,4} [0-9]{1,4} [0-9]{1,4} [0-9]{1,4} (?:[1-9][0-9]{0,2}|1000)|keyevent (?:4|KEYCODE_BACK))$/;
+const pasteOperation=/^input keyevent (?:279|KEYCODE_PASTE)$/;
 function classify(operation) {
   const matched = operation.match(/^(exec|shell(?:,v2(?:,TERM=[A-Za-z0-9_-]{1,32})?,raw)?):(.+)$/);
   if (!matched) return null;
   const [,service,command]=matched;
   if(readServices.has(command))return {command,control:false,shellV2:service.startsWith('shell,v2')};
-  if(service.startsWith('shell,v2')&&inputOperation.test(command))return {command,control:true,shellV2:true};
+  if(service.startsWith('shell,v2')&&(inputOperation.test(command)||pasteOperation.test(command)))
+    return {command,control:true,paste:pasteOperation.test(command),shellV2:true};
   return null;
 }
 
@@ -131,7 +133,7 @@ export async function openActivityAdb({socketPath, port, serial, deadlineMs, aut
       return reject(client);
     if (running || !await allowed() || running) return reject(client);
     let operation, request;
-    const allowedOperation=()=>request&&(!request.control||control&&observed&&!unresolved)
+    const allowedOperation=()=>request&&(!request.control||control&&observed&&!unresolved&&(!request.paste||control.allowPaste===true))
       &&(!request.command.startsWith('cat ')||dumped);
     if (service === selected) {
       client.write('OKAY');
@@ -240,7 +242,7 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
     throw Error('activity_adb_source_unfrozen');
   const {bindActivityAdb}=await import(pathToFileURL(source).href);
   if(typeof bindActivityAdb!=='function')throw Error('activity_adb_provider_invalid');
-  const {port,serial,authorize:checkDevice,captureObservation,recordControl,withOperation}=await bindActivityAdb({cwd,identity,context,deadlineMs:hostTools.deadline_ms,access:spec.access});
+  const {port,serial,authorize:checkDevice,captureObservation,recordControl,withOperation,allowPaste}=await bindActivityAdb({cwd,identity,context,deadlineMs:hostTools.deadline_ms,access:spec.access});
   if(typeof checkDevice!=='function')throw Error('activity_adb_lease_unverified');
   const authorize=async()=>{await assertOwner?.();return checkDevice();};
   if(await authorize()!==true)throw Error('activity_adb_lease_unverified');
@@ -268,7 +270,7 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
       await file.close();
       const parent=await open(workDir,'r');
       try{await parent.sync();}finally{await parent.close();}
-      control={record:async event=>{
+      control={allowPaste:allowPaste===true,record:async event=>{
         const append=await open(journal,'a');
         try {
           await append.appendFile(JSON.stringify(event)+'\n');
@@ -298,7 +300,7 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
     throw error;
   }
   return {socketPath,serial,evidenceReceipt:recordObservation?evidenceReceipt:undefined,
-    controlReceipt:spec.access==='control'?controlReceipt:undefined,hasUnconfirmedControl:channel.hasUnconfirmedControl,async close(){
+    controlReceipt:spec.access==='control'?controlReceipt:undefined,allowPaste:spec.access==='control'&&allowPaste===true,hasUnconfirmedControl:channel.hasUnconfirmedControl,async close(){
     await channel.close();
     await rm(dir,{recursive:true,force:true});
   }};
