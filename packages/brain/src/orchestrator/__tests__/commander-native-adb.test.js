@@ -1,12 +1,14 @@
 import net from 'node:net';
 import {execFile} from 'node:child_process';
-import {existsSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync} from 'node:fs';
 import {promisify} from 'node:util';
+import {createHash} from 'node:crypto';
 import {mkdtemp, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {afterEach, expect, test} from 'vitest';
-import {openActivityAdb} from '../../../scripts/commander-workflow/activity-adb.mjs';
+import {bindWorkerAdb,openActivityAdb} from '../../../scripts/commander-workflow/activity-adb.mjs';
+import {archiveActivityHandoff} from '../../../scripts/commander-workflow/activity-handoff.mjs';
 
 const frame = text => Buffer.from(Buffer.byteLength(text).toString(16).padStart(4, '0') + text);
 const listeners = [];
@@ -21,7 +23,7 @@ afterEach(async () => {
 });
 
 async function fixture(options = {}) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'activity-adb-'));
+  const dir = realpathSync(await mkdtemp(path.join(os.tmpdir(), 'activity-adb-')));
   listeners.push(() => rm(dir, {recursive: true, force: true}));
   const device = 'test-device';
   const seen = [];
@@ -54,11 +56,29 @@ async function fixture(options = {}) {
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   listeners.push(() => new Promise(resolve => upstream.close(resolve)));
   let valid = true;
-  const socketPath = path.join(dir, 'adb.sock');
-  const channel = await openActivityAdb({
-    socketPath, port: upstream.address().port, serial: device,
-    deadlineMs: Date.now() + 15000, authorize: async () => valid, control: options.control, recordObservation: options.recordObservation, withOperation: options.withOperation,
-  });
+  const deadlineMs=Date.now()+15000;
+  const workDir=path.join(dir,'action');
+  const identity={task_id:'task',run_id:'run',activity_key:'activity',action_id:'current-action'};
+  let channel;
+  if(options.worker){
+    mkdirSync(workDir,{mode:0o700});
+    mkdirSync(path.join(dir,'evidence'),{mode:0o700});
+    const entry='native-provider.mjs';
+    const provider=`export async function bindActivityAdb(){return {
+      port:${upstream.address().port},serial:${JSON.stringify(device)},authorize:async()=>true,
+      captureObservation:async()=>({}),recordControl:async()=>{},withOperation:async operation=>operation(),
+    }}`;
+    writeFileSync(path.join(dir,entry),provider,{mode:0o600});
+    channel=await bindWorkerAdb({spec:{access:'control',entry},hostTools:{
+      cwd:dir,files:{[entry]:createHash('sha256').update(provider).digest('hex')},deadline_ms:deadlineMs,
+    },identity,workDir});
+  }else{
+    channel=await openActivityAdb({
+      socketPath:path.join(dir,'adb.sock'),port:upstream.address().port,serial:device,deadlineMs,
+      authorize:async()=>valid,control:options.control,recordObservation:options.recordObservation,withOperation:options.withOperation,
+    });
+  }
+  const socketPath=channel.socketPath??path.join(dir,'adb.sock');
   listeners.push(() => channel.close());
   function request(...services) {
     return new Promise((resolve, reject) => {
@@ -70,7 +90,7 @@ async function fixture(options = {}) {
       client.on('end', () => resolve(Buffer.concat(chunks).toString()));
     });
   }
-  return {request, seen, socketPath, reconnect:()=>{transportId++;}, revoke: () => { valid = false; }};
+  return {request, seen, socketPath,dir,workDir,identity,deadlineMs,channel,reconnect:()=>{transportId++;},revoke:()=>{valid=false;}};
 }
 
 test('原生 ADB 会话只把已锁设备上的单步操作交给真实上游', async () => {
@@ -217,4 +237,62 @@ test('主机能力查询回复前完成释放，连续读树请求不会撞上�
   expect(await f.request(feature)).toBe('OKAY0008shell_v2');
   expect(await f.request(select,tree)).toContain('<hierarchy>');
   expect(f.seen).toEqual([feature,select,tree]);
+});
+
+
+test('原生控制的每次终态有可归档的稳定引用，并只接纳当前动作的真回执',async()=>{
+  const f=await fixture({worker:true});
+  const select='host:tport:serial:test-device';
+  const tree='shell,v2,raw:uiautomator dump /dev/tty';
+  for(const operation of ['input tap 10 20','input tap 30 40']){
+    expect(await f.request(select,tree)).toContain('<hierarchy>');
+    expect(await f.request(select,'shell,v2,raw:'+operation)).toMatch(/^OKAY/);
+    const latest=JSON.parse(readFileSync(f.channel.controlReceipt));
+    expect(latest.path).toMatch(/^action\/native-adb-receipts\/[12]\.json$/);
+  }
+  await f.channel.close();
+  const root=path.join(f.workDir,'native-adb-receipts');
+  const firstRef='action/native-adb-receipts/1.json';
+  const secondRef='action/native-adb-receipts/2.json';
+  const firstFile=path.join(root,'1.json');
+  const first=JSON.parse(readFileSync(firstFile));
+  const latest=JSON.parse(readFileSync(f.channel.controlReceipt));
+  expect(latest).toMatchObject({sequence:2,path:secondRef,operation:'input tap 30 40'});
+  expect(first).toMatchObject({sequence:1,path:firstRef,operation:'input tap 10 20',state:'terminal',exit_code:0});
+  const args={delivery:{schema:{type:'object'}},cwd:f.dir,directory:f.workDir,deadlineMs:f.deadlineMs,
+    identity:f.identity,config:{roots:['evidence']},allowNativeAdbControlReceipt:true};
+  const makeProposal=source=>({outputs:{number:42},handoff:{run:{first:source}}});
+  expect(()=>archiveActivityHandoff({...args,allowNativeAdbControlReceipt:false,proposal:makeProposal(firstRef)})).toThrow();
+  expect(()=>archiveActivityHandoff({...args,identity:{...f.identity,action_id:'other'},proposal:makeProposal(firstRef)})).toThrow();
+  expect(()=>archiveActivityHandoff({...args,identity:{...f.identity,run_id:'other'},proposal:makeProposal(firstRef)})).toThrow();
+  expect(()=>archiveActivityHandoff({...args,proposal:makeProposal('other/native-adb-receipts/1.json')})).toThrow();
+  expect(()=>archiveActivityHandoff({...args,proposal:makeProposal('action/native-adb-receipts/../native-adb-last-control.json')})).toThrow();
+  expect(()=>archiveActivityHandoff({...args,proposal:makeProposal('action/native-adb-last-control.json')})).toThrow();
+  symlinkSync(firstFile,path.join(root,'3.json'));
+  expect(()=>archiveActivityHandoff({...args,proposal:makeProposal('action/native-adb-receipts/3.json')})).toThrow();
+  writeFileSync(path.join(root,'4.json'),JSON.stringify({...first,sequence:4,path:'action/native-adb-receipts/4.json',
+    action_name:'adb-control-current-action-4',state:'attempted'}),{mode:0o600});
+  expect(()=>archiveActivityHandoff({...args,proposal:makeProposal('action/native-adb-receipts/4.json')})).toThrow();
+  writeFileSync(firstFile,JSON.stringify({...first,operation:'input tap 99 99'}),{mode:0o600});
+  expect(()=>archiveActivityHandoff({...args,proposal:makeProposal(firstRef)})).toThrow();
+  writeFileSync(firstFile,JSON.stringify(first),{mode:0o600});
+  const proposal={outputs:{number:42},handoff:{run:{first:firstRef,second:secondRef}}};
+  const archived=archiveActivityHandoff({...args,proposal});
+  const read=role=>JSON.parse(readFileSync(path.join(f.workDir,'handoff',archived.evidence.run[role].file)));
+  expect(read('first')).toEqual(first);
+  expect(read('second')).toEqual(latest);
+},15000);
+
+
+test('只有尝试、缺少设备退出码时不发布稳定回执',async()=>{
+  const f=await fixture({worker:true,missingExit:true});
+  const select='host:tport:serial:test-device';
+  await f.request(select,'shell,v2,raw:uiautomator dump /dev/tty');
+  await f.request(select,'shell,v2,raw:input tap 10 20');
+  await f.channel.close();
+  expect(f.channel.hasUnconfirmedControl()).toBe(true);
+  const current=JSON.parse(readFileSync(f.channel.controlReceipt));
+  expect(current).toMatchObject({state:'attempted',sequence:1});
+  expect(current).not.toHaveProperty('path');
+  expect(existsSync(path.join(f.workDir,'native-adb-receipts','1.json'))).toBe(false);
 });

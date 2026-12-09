@@ -1,5 +1,5 @@
 import net from 'node:net';
-import {lstat, mkdtemp, open, readFile, realpath, rm, unlink} from 'node:fs/promises';
+import {lstat, mkdir, mkdtemp, open, readFile, realpath, rm, unlink} from 'node:fs/promises';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
@@ -10,6 +10,8 @@ import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
 const maxRequest = 1024;
 const maxResponse = 16 * 1024 * 1024;
 const dumpFile = '/sdcard/window.xml';
+export const nativeAdbReceiptDirectory='native-adb-receipts';
+export const nativeAdbControlJournal='native-adb-control.jsonl';
 const readServices = new Set([
   'screencap -p', "screencap '-p'",
   'cat ' + dumpFile, "cat '" + dumpFile + "'",
@@ -255,7 +257,11 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
   try {
     let control;
     if(spec.access==='control'){
-      const journal=path.join(workDir,'native-adb-control.jsonl');
+      const journal=path.join(workDir,nativeAdbControlJournal);
+      const receipts=path.join(await realpath(workDir),nativeAdbReceiptDirectory);
+      const references=path.relative(cwd,receipts);
+      if(path.isAbsolute(references)||references.split(path.sep).includes('..'))throw Error('activity_adb_receipt_scope');
+      await mkdir(receipts,{mode:0o700});
       const file=await open(journal,'wx',0o600);
       await file.close();
       const parent=await open(workDir,'r');
@@ -268,7 +274,20 @@ export async function bindWorkerAdb({spec, hostTools, identity, context, workDir
         }finally{await append.close();}
         const actionName='adb-control-'+identity.action_id+'-'+event.sequence;
         await recordControl?.({...event,actionName});
-        durableWrite(controlReceipt,{...event,action_name:actionName});
+        const receipt={...event,action_name:actionName};
+        if(event.state==='terminal'){
+          const filename=event.sequence+'.json';
+          receipt.path=path.join(references,filename);
+          receipt.identity=identity;
+          const terminal=await open(path.join(receipts,filename),'wx',0o600);
+          try{
+            await terminal.writeFile(JSON.stringify(receipt));
+            await terminal.sync();
+          }finally{await terminal.close();}
+          const directory=await open(receipts,'r');
+          try{await directory.sync();}finally{await directory.close();}
+        }
+        durableWrite(controlReceipt,receipt);
       }};
     }
     channel=await openActivityAdb({socketPath,port,serial,deadlineMs:hostTools.deadline_ms,authorize,control,recordObservation,withOperation});
