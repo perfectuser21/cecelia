@@ -2,27 +2,35 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 
 const { matchesToonflowCodingPayload } = managedRepositories;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const RESERVATION_KIND = 'toonflow_shipping_recovery_reservation';
+export const TOONFLOW_RECOVERY_RESERVATION_KIND = 'toonflow_shipping_recovery_reservation';
 const blocked = code => ({ status: 'blocked', code });
 const changed = () => blocked('TOONFLOW_RECOVERY_DB_IDENTITY_CHANGED');
 
-async function lockOriginalRows(client, taskId, runId) {
-  const { rows: [task] } = await client.query(`
-    SELECT * FROM tasks WHERE id=$1 AND status='failed' AND claimed_by IS NULL
+export async function readToonflowRecoveryOriginal(db, request, { lock = false } = {}) {
+  const { task_id: taskId, run_id: runId } = request ?? {};
+  if (typeof taskId !== 'string' || !UUID.test(taskId) || typeof runId !== 'string' || !UUID.test(runId)) return null;
+  const locking = lock ? ' FOR UPDATE NOWAIT' : '';
+  const { rows: [task] } = await db.query(`
+    SELECT *, xmin::text AS recovery_version FROM tasks WHERE id=$1 AND status='failed' AND claimed_by IS NULL
       AND task_type='codex_dev' AND executor_kind='external-worker'
-      AND payload->>'current_run_id'=$2
-    FOR UPDATE NOWAIT`, [taskId, runId]);
+      AND payload->>'current_run_id'=$2${locking}`, [taskId, runId]);
   if (!task || task.payload.work_kind !== 'coding_mutation' || !matchesToonflowCodingPayload(task.payload)
     || task.result?.ship_terminal) return null;
 
-  const { rows: [oldRun] } = await client.query(`
-    SELECT * FROM task_runs WHERE task_id=$1 AND run_id=$2
-      AND status IN ('failed', 'timeout') AND isfinite(ended_at)
-    FOR UPDATE NOWAIT`, [taskId, runId]);
+  const { rows: [oldRun] } = await db.query(`
+    SELECT *, xmin::text AS recovery_version FROM task_runs WHERE task_id=$1 AND run_id=$2
+      AND status IN ('failed', 'timeout') AND isfinite(ended_at)${locking}`, [taskId, runId]);
   return oldRun ? { task, oldRun } : null;
 }
 
-// Serializes inspection and any future protected reservation by task, across
+export async function hasToonflowRecoveryReservation(db, taskId) {
+  const { rowCount } = await db.query('SELECT 1 FROM action_receipts WHERE action_id=$1 AND kind=$2 LIMIT 1', [
+    taskId, TOONFLOW_RECOVERY_RESERVATION_KIND,
+  ]);
+  return rowCount === 1;
+}
+
+// Serializes inspection and protected reservation by task, across
 // all requested replacement heads. Only a trusted caller may supply proceed.
 // The caller must revalidate the locked receipt, scope, action authorization
 // and signed acceptance before it can write. This primitive performs no write.
@@ -34,13 +42,10 @@ export async function withUnreservedToonflowRecovery(pool, request, proceed) {
   let brokenClient;
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    const original = await lockOriginalRows(client, taskId, runId);
+    const original = await readToonflowRecoveryOriginal(client, request, { lock: true });
     let result = changed();
     if (original) {
-      const { rowCount } = await client.query('SELECT 1 FROM action_receipts WHERE action_id=$1 AND kind=$2 LIMIT 1', [
-        taskId, RESERVATION_KIND,
-      ]);
-      if (rowCount) {
+      if (await hasToonflowRecoveryReservation(client, taskId)) {
         result = blocked('TOONFLOW_RECOVERY_ALREADY_RESERVED');
       } else {
         entered = true;

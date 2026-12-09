@@ -11,7 +11,7 @@ const fields = 'base,head,next_base,next_head,pr,repo,run_id,task_id';
 const blocked = code => ({ status: 'blocked', code });
 const matches = (record, identity) => Object.entries(identity).every(([key, value]) => record?.[key] === value);
 
-function validRequest(request) {
+export function isToonflowRecoveryRequest(request) {
   return request && Object.keys(request).sort().join(',') === fields && request.repo === TOONFLOW.repo
     && typeof request.task_id === 'string' && UUID.test(request.task_id)
     && typeof request.run_id === 'string' && UUID.test(request.run_id)
@@ -37,8 +37,9 @@ function originalCandidate(task, request) {
   // Checks the historical candidate's frozen evidence under the actor who issued it.
   // This temporary view is used only for proof validation and is never saved or dispatched.
   const registered = { ...task, status: 'in_progress', claimed_by: candidate.actor };
-  if (!verifyCodingMergeCandidate(registered, { repo, pr, head, url })) return null;
-  return { actor: candidate.actor, url, branch: task.payload.branch };
+  const verification = verifyCodingMergeCandidate(registered, { repo, pr, head, url });
+  if (!verification) return null;
+  return { actor: candidate.actor, url, branch: task.payload.branch, pending: verification.pending_criteria ?? [] };
 }
 
 function originalWorker(oldRun, request, branch) {
@@ -76,7 +77,7 @@ function isDescendant(comparison, ancestor) {
 export async function verifyToonflowShippingRecovery({ pool, task, oldRun, request, alreadyReserved }, {
   inspectRun = inspectManagedCodingRun, verifyPull = verifyGitHubCandidate, readGitHub = readToonflowRecoveryGitHub,
 } = {}) {
-  if (!validRequest(request)) return blocked('TOONFLOW_RECOVERY_REQUEST_INVALID');
+  if (!isToonflowRecoveryRequest(request)) return blocked('TOONFLOW_RECOVERY_REQUEST_INVALID');
   if (alreadyReserved !== false) return blocked('TOONFLOW_RECOVERY_RESERVATION_UNAVAILABLE');
   const original = originalCandidate(task, request);
   if (!original) return blocked('TOONFLOW_RECOVERY_ORIGINAL_CANDIDATE_UNCONFIRMED');
@@ -103,6 +104,6 @@ export async function verifyToonflowShippingRecovery({ pool, task, oldRun, reque
   }
 
   return { status: 'identity_verified', task_id: task.id, run_id: request.run_id, old_head: request.head, old_base: request.base,
-    actor: original.actor, branch: original.branch, base, ...next,
+    actor: original.actor, branch: original.branch, base, ...next, frozen_pending_criteria: original.pending,
     required_before_recovery: ['same_change_scope', 'signed_frozen_acceptance_for_new_head', 'transactional_reservation'] };
 }

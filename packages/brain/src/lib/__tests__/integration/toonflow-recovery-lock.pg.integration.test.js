@@ -1,11 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../../db-config.js';
 import { withUnreservedToonflowRecovery } from '../../toonflow-recovery-lock.js';
+import { reserveToonflowShippingRecovery } from '../../toonflow-recovery-reservation.js';
+import { codingReceipt } from '../../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 const schema = `toonflow_recovery_${randomUUID().replaceAll('-', '')}`;
+const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 const kind = 'toonflow_shipping_recovery_reservation';
 let admin;
 let pool;
@@ -118,5 +121,146 @@ describe('Toonflow 恢复的 PostgreSQL 行锁', () => {
       await expect(withUnreservedToonflowRecovery(pool, invalid, callback)).resolves.toEqual({ status: 'blocked', code: 'TOONFLOW_RECOVERY_DB_IDENTITY_CHANGED' });
     }
     expect(callback).not.toHaveBeenCalled();
+  });
+});
+
+async function recoveryFixture() {
+  const ids = await fixture();
+  const repo = 'perfectuser21/zenithjoy-toonflow', pr = 417;
+  const actor = 'fixture-developer', routeId = randomUUID();
+  const oldBase = 'a'.repeat(40), oldHead = 'b'.repeat(40), base = 'c'.repeat(40), head = 'd'.repeat(40);
+  const url = `https://github.com/${repo}/pull/${pr}`;
+  const branch = 'cp-recovery-fixture';
+  const request = { ...ids, repo, pr, head: oldHead, base: oldBase, next_head: head, next_base: base };
+  const result = codingReceipt(ids.task_id);
+  const artifact = { path: '/fixture-evidence', sha256: 'f'.repeat(64) };
+  const selection = result.coding_pathway_selection;
+  selection.actor = actor;
+  selection.source_revision = POTETO_UPSTREAM_REVISION;
+  Object.assign(result.coding_pathway_verification, { actor, source_revision: selection.source_revision, pr_url: url,
+    head_sha: oldHead, evidence: [{ criterion: selection.acceptance[0], ref: artifact.path, sha256: artifact.sha256 }] });
+  result.ship_candidate = { schema_version: 1, task_id: ids.task_id, stage: 'candidate', actor, repo, pr_number: pr,
+    head_sha: oldHead, pr_url: url, pr_state: 'OPEN', merged: false, evidence: [artifact] };
+  result.coding_pathway_prep_prd = { schema_version: 1, ...ids, actor, prd: '保留冻结需求', next_steps: [] };
+  await pool.query("UPDATE tasks SET result=$2,payload=payload || jsonb_build_object('routing_receipt_id',$3::text) WHERE id=$1",
+    [ids.task_id, result, routeId]);
+  const worker = { ...ids, machine_id: 'us-mac-m4', account_id: 'team6', repo, branch };
+  await pool.query('UPDATE task_runs SET context=$2 WHERE run_id=$1', [
+    ids.run_id, { source: 'executor', executor: 'codex-bridge', task_type: 'codex_dev',
+      coding_launch: { ...worker, schema_version: 'fleet-coding-start/v1', status: 'accepted' } },
+  ]);
+
+  const key = generateKeyPairSync('ed25519');
+  const native = verdict => ({ thread_id: randomUUID(), events_sha256: '1'.repeat(64), verdict });
+  const output = observation => ({ observation, sha256: '2'.repeat(64) });
+  const attestation = { schema_version: 'poteto-independent-e2e/v1', task_id: ids.task_id, repo, pr, base, head,
+    development_run_id: ids.run_id, development_actor: actor, qa_run_id: randomUUID(), qa_actor: 'fixture-independent-qa',
+    playbook: selection.playbook, source_revision: selection.source_revision, verdict: 'PASS',
+    codex: { base: native('FAIL'), head: native('PASS') },
+    evidence: [{ criterion: selection.acceptance[0], input_sha256: '3'.repeat(64), base: output('缺少标题'), head: output('出现标题') }] };
+  const envelope = (patch = {}) => {
+    const body = Buffer.from(JSON.stringify({ ...attestation, ...patch }));
+    return { body: body.toString('base64url'), signature: sign(null, body, key.privateKey).toString('base64url') };
+  };
+
+  const revisions = [oldBase, oldHead, base, head];
+  const deltas = ['10', '11', '10', '11'];
+  const readGitHub = vi.fn(async path => {
+    const compare = revisions.find(revision => path.startsWith(`/repos/${repo}/compare/${revision}...`));
+    if (compare) return { status: 'ahead', ahead_by: 1, behind_by: 0, base_commit: { sha: compare }, merge_base_commit: { sha: compare } };
+    const revision = revisions.find(value => path === `/repos/${repo}/git/commits/${value}`);
+    if (revision) return { sha: revision, tree: { sha: '5'.repeat(39) + revisions.indexOf(revision) } };
+    const match = /trees\/(5{39}([0-3]))\?recursive=1$/.exec(path);
+    if (match) return { sha: match[1], truncated: false, tree: [
+      { path: 'CONTRIBUTING.md', type: 'blob', mode: '100644', sha: deltas[Number(match[2])].padStart(40, '0') },
+    ] };
+    throw Error('wrong scope');
+  });
+  const auth = { actor: 'fixture-release-owner', authorization_id: randomUUID() };
+  const deps = { authorization: vi.fn(async () => auth), verifyRoute: vi.fn(async () => routeId), publicKey: key.publicKey,
+    inspectRun: vi.fn(async () => ({ ...worker, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 12, signal: null })),
+    verifyPull: vi.fn(async () => true), readGitHub };
+  const reserve = (proof = envelope(), next = request) => reserveToonflowShippingRecovery(pool, next, proof, deps);
+  return { ...ids, request, result, routeId, url, deps, auth, attestation, envelope, deltas, reserve };
+}
+
+describe('Toonflow 恢复动作回执真实写入', () => {
+  it('按原任务和 PR 只登记 pending，占位 UUID 独一，原任务和旧 Run 保持字节一致', async () => {
+    const f = await recoveryFixture(), other = await recoveryFixture();
+    const snapshot = async () => (await pool.query(`SELECT to_jsonb(t) AS task, to_jsonb(r) AS run
+      FROM tasks t JOIN task_runs r ON r.task_id=t.id WHERE t.id=$1`, [f.task_id])).rows;
+    const original = await snapshot();
+    const saved = await f.reserve();
+    expect(saved).toMatchObject({ status: 'reserved', receipt_id: expect.stringMatching(/^[a-f0-9-]{36}$/) });
+    expect(saved.recovery_run_id).toBe(saved.receipt_id);
+    expect(saved.recovery_run_id).not.toBe(f.run_id);
+    expect((await other.reserve()).recovery_run_id).not.toBe(saved.recovery_run_id);
+    await expect(receipts(f.task_id)).resolves.toMatchObject([{
+      id: saved.receipt_id, action_id: f.task_id, target: f.url, receipt_status: 'pending',
+      evidence: { task_id: f.task_id, original_run_id: f.run_id, recovery_run_id: saved.recovery_run_id,
+        repo: f.request.repo, pr: f.request.pr, base: f.request.next_base, head: f.request.next_head,
+        routing_receipt_id: f.routeId, authorization_id: f.auth.authorization_id, authorized_actor: f.auth.actor,
+        qa_run_id: f.attestation.qa_run_id, frozen_evidence_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    }]);
+    expect(await snapshot()).toEqual(original);
+    await pool.query("UPDATE action_receipts SET receipt_status='timeout' WHERE action_id=$1", [f.task_id]);
+    await expect(f.reserve()).resolves.toMatchObject({ status: 'blocked', code: 'TOONFLOW_RECOVERY_ALREADY_RESERVED' });
+  });
+
+  it('并发碰撞只占一次，授权前后修改冻结事实会拒绝', async () => {
+    const f = await recoveryFixture();
+    let release, entered;
+    const available = new Promise(resolve => { release = resolve; });
+    const routed = new Promise(resolve => { entered = resolve; });
+    f.deps.verifyRoute.mockImplementationOnce(async () => { entered(); await available; return f.routeId; });
+    const first = f.reserve();
+    try {
+      await Promise.race([routed, first]);
+      await expect(f.reserve()).resolves.toMatchObject({ status: 'blocked', code: 'TOONFLOW_RECOVERY_BUSY' });
+    } finally {
+      release();
+    }
+    await expect(first).resolves.toMatchObject({ status: 'reserved' });
+    expect(await receipts(f.task_id)).toHaveLength(1);
+
+    const changed = await recoveryFixture();
+    changed.deps.verifyPull.mockImplementationOnce(async () => {
+      await pool.query("UPDATE tasks SET result=result || '{\"observer\":true}'::jsonb WHERE id=$1", [changed.task_id]);
+      return true;
+    });
+    await expect(changed.reserve()).resolves.toMatchObject({ status: 'blocked', code: 'TOONFLOW_RECOVERY_DB_IDENTITY_CHANGED' });
+    expect(await receipts(changed.task_id)).toHaveLength(0);
+  });
+
+  it('实际 INSERT 后的回执变更会使读回失败并回滚', async () => {
+    const f = await recoveryFixture();
+    await pool.query(`CREATE FUNCTION alter_recovery_reservation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN NEW.evidence=NEW.evidence || '{"unexpected":true}'::jsonb; RETURN NEW; END $$;
+      CREATE TRIGGER fixture_alter_reservation BEFORE INSERT ON action_receipts
+      FOR EACH ROW EXECUTE FUNCTION alter_recovery_reservation();`);
+    try {
+      await expect(f.reserve()).rejects.toThrow('TOONFLOW_RECOVERY_RESERVATION_READBACK_FAILED');
+      expect(await receipts(f.task_id)).toHaveLength(0);
+    } finally {
+      await pool.query('DROP TRIGGER fixture_alter_reservation ON action_receipts; DROP FUNCTION alter_recovery_reservation()');
+    }
+    await expect(f.reserve()).resolves.toMatchObject({ status: 'reserved' });
+  });
+
+  it.each([
+    ['无签名', f => f.reserve(null), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['错误签名', f => f.reserve({ ...f.envelope(), signature: 'A'.repeat(86) }), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['旧 HEAD 的真实签名', f => f.reserve(f.envelope({ head: f.request.head })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['错旧 Run 的真实签名', f => f.reserve(f.envelope({ development_run_id: randomUUID() })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['错冻结验收', f => f.reserve(f.envelope({ evidence: [] })), 'TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED'],
+    ['同路径补丁夹带', f => { f.deltas[3] = '12'; return f.reserve(); }, 'TOONFLOW_RECOVERY_CHANGE_SCOPE_MISMATCH'],
+    ['最终 GitHub PR 已前移', f => { f.deps.verifyPull.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false); return f.reserve(); }, 'TOONFLOW_RECOVERY_GITHUB_MISMATCH'],
+    ['授权未配置', f => { delete f.deps.authorization; return f.reserve(); }, 'TOONFLOW_RECOVERY_AUTHORITY_UNAVAILABLE'],
+    ['授权拒绝', f => { f.deps.authorization.mockResolvedValue(null); return f.reserve(); }, 'TOONFLOW_RECOVERY_AUTHORIZATION_REQUIRED'],
+    ['路由错绑', f => { f.deps.verifyRoute.mockResolvedValue(randomUUID()); return f.reserve(); }, 'TOONFLOW_RECOVERY_ROUTE_REQUIRED'],
+  ])('拒绝%s且不落库', async (_name, run, code) => {
+    const f = await recoveryFixture();
+    await expect(run(f)).resolves.toEqual({ status: 'blocked', code });
+    expect(await receipts(f.task_id)).toHaveLength(0);
   });
 });
