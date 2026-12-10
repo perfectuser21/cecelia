@@ -1,5 +1,50 @@
 import {describe,it,expect,vi} from 'vitest';
 import {verifyTaskCompletionPr} from '../task-completion-pr.js';
+
+it('保留已有受信后置声明的原单，直至同一合并提交获真实发布结算', async () => {
+  const repo = 'perfectuser21/cecelia', url = `https://github.com/${repo}/pull/41`;
+  const head = 'a'.repeat(40), merged = 'b'.repeat(40), base = 'c'.repeat(40);
+  const mergedAt = '2026-12-10T14:40:00.000Z';
+  const active = { status: 'idle', git_sha: merged, settled: true, settlement: {
+    git_sha: merged, version: '1.445.506', outcome: 'success',
+    confirmed_at: '2026-12-10T14:45:00.000Z', business_readback: { status: 'passed' },
+  } };
+  const task = { id: 'stage-bound-task', task_type: 'dev', payload: { branch: 'cp-original' }, result: {
+    coding_pathway_verification: { head_sha: head, pr_url: url },
+    coding_pathway_selection: { acceptance: ['合前测试','生产后置核验','原有后置核验'] },
+    coding_pathway_stage_verification: { pending_criteria: ['生产后置核验','原有后置核验'] },
+    ship_candidate: { repo, pr_url: url, pr_number: 41, head_sha: head },
+    independent_e2e: { signature: 'actual-signer' },
+    qa_stage_seal: { task_id: 'stage-bound-task', repo, pr_url: url, pr: 41, head, base,
+      approval_sha256: 'd'.repeat(64), signature: 'actual-signer', approved_criteria: ['生产后置核验'] },
+  } };
+  const readPr = async () => ({ url, state: 'MERGED', mergedAt, headRefOid: head, baseRefName: 'main',
+    headRefName: 'cp-original', isCrossRepository: false, mergeCommit: { oid: merged } });
+  const drifted = structuredClone(task);
+  drifted.result.qa_stage_seal.approved_criteria = ['合前测试'];
+  await expect(verifyTaskCompletionPr(drifted,{}, {readPr,readStageDeployment: async()=>active}))
+    .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  await expect(verifyTaskCompletionPr(task, {}, { readPr,
+    readStageDeployment: async () => ({ ...active, git_sha: base }) }))
+    .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
+  for (const status of ['idle', 'success', 'succeeded']) {
+    await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => ({ ...active, status }) }))
+      .resolves.toMatchObject({ url, mergedAt, headSha: head });
+  }
+  for (const status of ['running', 'rollback', 'failed']) {
+    await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => ({ ...active, status }) }))
+      .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
+  }
+  const successor = 'e'.repeat(40);
+  const readStageDeployment = async () => ({ ...active, git_sha: successor,
+    settlement: { ...active.settlement, git_sha: successor } });
+  await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment,
+    verifyStageSuccessor: async () => false })).rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
+  const verifyStageSuccessor = vi.fn(async () => true);
+  await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment, verifyStageSuccessor }))
+    .resolves.toMatchObject({ stageDeployment: { merge_sha: merged, release_sha: successor } });
+  expect(verifyStageSuccessor).toHaveBeenCalledWith(merged, successor);
+});
 const url='https://github.com/owned/repo/pull/1', mergedAt='2026-11-14T00:00:00Z';
 describe('完成任务的PR事实核验',()=>{
   it.each(['OPEN','CLOSED',null])('首次result上报%s不能用merged自述完成',async state=>{

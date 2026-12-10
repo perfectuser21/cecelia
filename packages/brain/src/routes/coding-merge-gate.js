@@ -1,10 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { TOONFLOW_QA_SEAL, REGISTERED_QA_SEAL } from '../lib/coding-pathway-completion.js';
-import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
+import { QA_STAGE_SEAL, readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { recordCodingQaFailure } from '../lib/coding-qa-failure.js';
@@ -147,22 +148,43 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
         const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
         if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        const approval = proof.stage_approval_sha256;
+        const approvedCriteria = proof.stage_approval_pending_criteria;
+        const priorStage = task.result?.[QA_STAGE_SEAL];
+        if (!writing && approval && (priorStage?.approval_sha256 !== approval
+          || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)
+          || priorStage.signature !== task.result?.independent_e2e?.signature
+          || priorStage.head !== identity.head || priorStage.base !== base || priorStage.task_id !== task.id)) {
+          return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        }
         if (writing) {
           const sealed = toonflow || registeredWorker;
-          const seal = sealed ? {
-            [toonflow ? TOONFLOW_QA_SEAL : REGISTERED_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
-              run_id: task.payload.current_run_id, signature: independent_e2e.signature },
-          } : null;
+          if ((approval && identity.repo !== 'perfectuser21/cecelia')
+            || (priorStage?.head === identity.head && priorStage.base === base
+              && (priorStage.approval_sha256 !== approval || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)))) {
+            return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+          }
+          const seal = {
+            ...(sealed && {
+              [toonflow ? TOONFLOW_QA_SEAL : REGISTERED_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
+                run_id: task.payload.current_run_id, signature: independent_e2e.signature },
+            }),
+            ...(approval && { [QA_STAGE_SEAL]: {
+              task_id: task.id, repo: identity.repo, pr_url: identity.url, pr: identity.pr, base, head: identity.head,
+              approval_sha256: approval, approved_criteria:approvedCriteria, signature: independent_e2e.signature,
+            } }),
+          };
+          const writeSeal = sealed || Boolean(approval);
           if (sealed && !UUID.test(task.payload.current_run_id ?? '')) {
             return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
           }
           const { rows: updated } = await pool.query(
-            `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure', '{independent_e2e}', $4::jsonb)
-               ${sealed ? '|| $6::jsonb' : ''}, updated_at = NOW()
+            `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure'${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
+               ${writeSeal ? '|| $6::jsonb' : ''}, updated_at = NOW()
              WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
                AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
              RETURNING result->'independent_e2e' AS independent_e2e`,
-            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(sealed ? [seal] : [])],
+            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(writeSeal ? [seal] : [])],
           );
           const saved = updated[0]?.independent_e2e;
           if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {

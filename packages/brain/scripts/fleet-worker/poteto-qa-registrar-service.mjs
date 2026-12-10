@@ -145,10 +145,11 @@ export function createProductionRegistration() {
   const fixtures=path.join(path.dirname(registryPath),'poteto-qa-reviewed-fixtures');
   fs.mkdirSync(fixtures,{recursive:true,mode:0o700});
   ownedAncestors(path.join(fixtures,'probe'));
+  const legacyFor = (repo, criterion) => repo !== CECELIA_QA_REPO && cfg.after_merge.includes(criterion);
   const save=entry=>{
     ensureActive();
     const {registration:r,case:c}=entry;
-    if (cfg.after_merge.includes(r.criterion)) throw Error('qa_registrar_post_merge_reserved');
+    if (legacyFor(r.repo,r.criterion)) throw Error('qa_registrar_post_merge_reserved');
     const fixture=path.join(fixtures,c.fixture_sha256+'.js');
     try{fs.writeFileSync(fixture,c.fixtureBytes,{flag:'wx',mode:0o600});}
     catch(e){if(e.code!=='EEXIST')throw e;}
@@ -159,7 +160,7 @@ export function createProductionRegistration() {
   const registerCases = envelope=>{
     ensureActive();
     return registerReviewedCases({envelope,key,ledger,save,replay:async r=>{
-      if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
+      if(r.proposals.some(p=>legacyFor(r.repo,p.criterion))) throw Error('qa_registrar_post_merge_reserved');
       if (r.repo === CECELIA_QA_REPO) {
         const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
         const stage = stageStore.read(liveQaStageContext(task, r, pull));

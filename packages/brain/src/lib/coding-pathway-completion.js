@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { CODING_QA_FAILURE } from './coding-qa-failure.js';
+import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
 
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -40,6 +41,9 @@ export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, QA_STAGE_SEAL)) {
+    return { code: 'CODING_QA_STAGE_RESERVED', error: '独立阶段和生产核验由受保护入口写入' };
+  }
   if (result != null && Object.hasOwn(result, REGISTERED_QA_SEAL)) {
     return {code:'REGISTERED_CODING_QA_RESERVED',error:'登记仓库的独立验收回执由受保护合并服务写入'};
   }
@@ -152,7 +156,8 @@ export function codingPathwayTerminalGateSql(statusExpression, urlParameter = nu
   const postMerge = durablePostMerge ? 'TRUE'
     : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}', false))`;
   return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
-    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}))`;
+    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
+    AND NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false)))`;
 }
 
 function selectionActor(selection) {
@@ -309,6 +314,9 @@ export function codingPathwayMutationError(task, patch, status) {
   }
 
   const old = task.result ?? {};
+  if (Object.hasOwn(patch, QA_STAGE_SEAL) || (old[QA_STAGE_SEAL] && Object.hasOwn(patch, 'independent_e2e'))) {
+    return { code: 'CODING_QA_STAGE_RESERVED', error: '独立验收和阶段回执由受保护签发服务写入' };
+  }
   if (old[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending'
     && ['handoff', 'ship_terminal'].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(patch[key], old[key]))) {
     return { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING', error: 'Toonflow 合并后正在交接已登记的原任务' };
