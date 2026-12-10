@@ -3,8 +3,12 @@ import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy
 import { RELEASE_STORAGE_SCOPE, readCanvasStoragePolicy } from './canvas-storage-policy.js';
 import { readCanvasStorageSource, verifyCanvasStorageCandidateAssertions } from './canvas-storage-source.js';
 
+export function isReleaseStoragePull(candidate) {
+  return candidate?.repo === CANVAS_SOURCE.source_repo && candidate.pr === 175;
+}
+
 export function matchesReleaseStorageCandidate(candidate, branch) {
-  if (candidate?.repo !== CANVAS_SOURCE.source_repo || candidate.pr !== 175) return false;
+  if (!isReleaseStoragePull(candidate)) return false;
   const policy = readCanvasStoragePolicy(undefined, RELEASE_STORAGE_SCOPE);
   return candidate.pr === policy.pull_request && candidate.head === policy.candidate.revision
     && candidate.base === policy.product.revision

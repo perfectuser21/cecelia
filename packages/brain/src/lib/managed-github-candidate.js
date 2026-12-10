@@ -5,7 +5,7 @@ import { CANVAS_STORAGE_SCOPE_NAMES, canvasStorageProfile } from './canvas-stora
 import {
   TOONFLOW_BOOTSTRAP_CONFIG_PATHS, TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS,
 } from './toonflow-coding-bootstrap.js';
-import { matchesReleaseStorageCandidate, verifyReleaseStorageAdmission } from './toonflow-release-storage-admission.js';
+import { isReleaseStoragePull, matchesReleaseStorageCandidate, verifyReleaseStorageAdmission } from './toonflow-release-storage-admission.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
@@ -86,7 +86,7 @@ const protectedToonflowPaths = new Set([
 
 export async function assertToonflowOrdinaryPaths(head, base, admission) {
   const paths = await readCanvasDiffPaths(head, {}, { identity: { repo: managedRepositories.TOONFLOW.repo, revision: base } });
-  if (admission?.candidate.repo === managedRepositories.TOONFLOW.repo && admission.candidate.pr === 175) {
+  if (isReleaseStoragePull(admission?.candidate)) {
     if (!matchesReleaseStorageCandidate(admission.candidate, admission.branch)) {
       throw canvasSourceFailure('TOONFLOW_CODING_PROTECTED_PATH');
     }
