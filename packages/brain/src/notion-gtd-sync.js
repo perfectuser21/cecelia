@@ -15,7 +15,7 @@ import { pullNotionTasks, fetchNotionPageContent } from './notion-push-sync.js';
 import {pushEnglishTask, readEnglishControls, acknowledgeEnglishControls, resultTextOf} from './lib/notion-english-task-sync.js';
 export {resultTextOf} from './lib/notion-english-task-sync.js';
 import { withBackoff } from './lib/notion-backoff.js';
-import { activityProgressOf, preflightBlockOf } from './lib/notion-activity-progress.js';
+import { activityProgressOf, preflightBlockOf, verifiedNativeResult } from './lib/notion-activity-progress.js';
 import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
 import { NOTION_FOUNDATION_SOURCE } from './workflow-foundation/registry.js';
@@ -187,7 +187,10 @@ function qiumiReceiptQuery(actionSchema) {
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
-             CASE WHEN live.actions IS NOT NULL
+             CASE WHEN status = 'completed' AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                       AND result#>'{foundation_result,workflow_verification}' IS NOT NULL
+                  THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, 'verified-native-progress-v1')::text)
+                  WHEN live.actions IS NOT NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
                   WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL})::text)
@@ -337,7 +340,9 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         reason: reasonTextOf(t), resultText: t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
     const diagnostic = preflightBlockOf(t);
-    const progress = activityProgressOf(t, diagnostic);
+    const nativeResult = verifiedNativeResult(t);
+    const progress = activityProgressOf(t, diagnostic, nativeResult);
+    const progressSummary = [progress, nativeResult?.summary].filter(Boolean).join('\n');
     const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
     if (write && !alreadyDiscarded) {
@@ -350,11 +355,11 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
       }
       await withBackoff(() => notionReq(token, `/pages/${t.zh_page_id}`, 'PATCH', write));
       if (progress) await syncTaskProgress(token, t.zh_page_id, {
-        title: t.title, status: map.zh, result: { summary: progress },
+        title: t.title, status: map.zh, result: { summary: progressSummary },
       }, notionReq);
     }
     if ((progress || deviceBlock) && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
-      title: t.title, status: enStatus, result: { summary: [progress, deviceBlock].filter(Boolean).join('\n') },
+      title: t.title, status: enStatus, result: { summary: [progressSummary, deviceBlock].filter(Boolean).join('\n') },
     }, notionReq);
     await patchEn();
   } catch (err) {
