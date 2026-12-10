@@ -187,7 +187,7 @@ async function createTask({ title, description, priority, project_id, area_id, g
       },
     }, null, typeof db.connect === 'function' && db.constructor?.name !== 'Client'
       ? { imageRetentionAuthority: internal.imageRetentionAuthority, appServerAuthority: internal.appServerAuthority, linuxPoolAuthority: internal.linuxPoolAuthority }
-      : { transaction: 'existing', imageRetentionAuthority: internal.imageRetentionAuthority, appServerAuthority: internal.appServerAuthority, linuxPoolAuthority: internal.linuxPoolAuthority });
+      : { transaction: 'existing', toonflowTargetScope: internal.toonflowTargetScope, imageRetentionAuthority: internal.imageRetentionAuthority, appServerAuthority: internal.appServerAuthority, linuxPoolAuthority: internal.linuxPoolAuthority });
 
     const task = routed.task;
     console.log(`[Action] Created task: ${task.id} - ${title} (type: ${task.task_type})`);

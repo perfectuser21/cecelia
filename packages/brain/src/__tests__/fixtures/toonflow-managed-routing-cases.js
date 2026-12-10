@@ -32,12 +32,31 @@ export async function verifyToonflowOrdinaryRouting({ pool, projectId, physicalR
     expect(() => assertDispatchRoutingReceipt({ ...task, payload: { ...task.payload, base_sha: 'c'.repeat(40) } }, receipt))
       .toThrow('route_violation');
 
-    fetch.mockRejectedValue(new Error('offline'));
+    const conversation = { ...request, source: 'conversation', source_id: randomUUID(), title: '文件范围读回 ' + randomUUID() };
+    const snapshot = { manifestVersionId: randomUUID(), projectionRunId: randomUUID(),
+      owners: [{ path: 'src/video.ts', nodeKey: 'batch_mashup' }] };
+    const withScope = (req, scope) => createRoutedTask(pool, req, null, { toonflowTargetScope: scope });
+    const target = await withScope(conversation, snapshot);
+    const readTarget = async id => (await pool.query(
+      'SELECT evidence FROM work_routing_receipts WHERE task_id=$1', [id])).rows[0].evidence;
+    expect((await readTarget(target.task_id)).toonflow_target_scope).toEqual(snapshot);
+    expect((await withScope(conversation, snapshot)).task_id).toBe(target.task_id);
+    await expect(withScope(conversation, { ...snapshot, projectionRunId: randomUUID() }))
+      .rejects.toMatchObject({ code: 'routing_map_scope_unresolved' });
+    expect((await readTarget(target.task_id)).toonflow_target_scope).toEqual(snapshot);
+    const oldConversation = { ...conversation, source_id: randomUUID(), title: '历史范围读回 ' + randomUUID() };
+    const historical = await createRoutedTask(pool, oldConversation);
+    expect((await withScope(oldConversation, snapshot)).task_id).toBe(historical.task_id);
+    expect((await readTarget(historical.task_id)).toonflow_target_scope).toBeUndefined();
+    await expect(withScope(request, snapshot)).rejects.toMatchObject({ code: 'routing_map_scope_unresolved' });
+
+    expect(fetch).toHaveBeenCalledTimes(3);
+    fetch.mockClear().mockRejectedValue(new Error('offline'));
     const replay = await createRoutedTask(pool, request);
     expect(replay).toMatchObject({ deduplicated: true, task_id: task.id, routing_receipt_id: receipt.id });
     await expect(createRoutedTask(pool, { ...request, base_sha: 'c'.repeat(40) }))
       .rejects.toMatchObject({ code: 'toonflow_coding_master_stale' });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
     await expect(createRoutedTask(pool, { ...request, source_id: randomUUID() }))
       .rejects.toMatchObject({ code: 'toonflow_coding_master_unavailable' });
     expect((await pool.query('SELECT id FROM tasks WHERE title=$1', [request.title])).rowCount).toBe(1);

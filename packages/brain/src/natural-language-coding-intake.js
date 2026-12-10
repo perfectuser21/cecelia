@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { extensionlessFilename, readToonflowTargetList, readToonflowTargetOwners } from './lib/toonflow-target-scope.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import pool from './db.js';
 import { createTask } from './actions.js';
@@ -24,7 +26,7 @@ const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修
 const awaitsApproval = /(?:(?:等(?:待)?|待)|先(?:跟|与|向|和))(?:我们?|主理人)(?:确认|批准|同意)|\b(?:wait for (?:my|our) (?:approval|confirmation)|check with (?:me|us) first)\b/iu;
 const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:建议|意见)|(?:只|仅)在(?:这[条次]|本次)?(?:答复|回复|回答)|(?:建议|意见|回复|回答)(?:即可|就好)|\b(?:(?:only|just)\s+(?:(?:give|provide|offer|list|show|share)\s+)?(?:me\s+)?(?:some\s+)?suggestions?|(?:answer|reply|response)\s+only|only\s+in\s+(?:(?:this|the|your)\s+)?(?:answer|reply|response))\b/iu;
 const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)|(?:只|仅)(?:想|需)?(?:分析|解释|排查|调查)|(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动|修改|实施|执行|动手)/u;
-const knownRepoName = /(?:^|[^-\w/])(?:toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
+const knownRepoName = /(?:^|[^-\w/])(?:perfectuser21\/zenithjoy-toonflow|toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
 const zenithJoyDisplayName = /(?<![-\w/.])zenithjoy(?:[ \t]{1,8}workspace)?(?![-.\w/])/iu;
 const bareWorkspaceName = /(?<![-\w/.])Workspace(?![-.\w/])/gu;
@@ -80,12 +82,11 @@ export function isWorkspaceRootAgentsIntent(input) {
   // Explicit names without extensions can be quoted, joined to the root file, or introduced as files.
   const before = command.slice(0, rootFile.index);
   const after = command.slice(rootFile.index + rootFile[0].length);
-  const extensionlessName = /\b(?:dockerfile|containerfile|makefile|justfile|procfile|jenkinsfile|gemfile|rakefile|codeowners|readme|license|notice|changelog|contributing)\b/iu;
   const quotedOrNamedFile = /`[\w-]+`|(?:文件|脚本)[ \t]*[`"'「“]?[\w-]/u;
   const additionalWriteTarget = /(?:另外|同时|另|再|并且|并)[ \t]*(?:修改|更新|编辑|修复|新增|创建|删除|移除|写入|移动)[ \t]*[`"'「“]?[\w-]/u;
   const precedingTarget = /[\w`"'」”][ \t]*(?:以及|还有|和|与|及|或|、|，|,)[ \t]*$/u;
   const followingTarget = /^[ \t]*(?:以及|还有|和|与|及|或|、|，|,)[ \t]*(?:根目录[ \t]*)?[`"'「“]?[\w-]/u;
-  return !extensionlessName.test(command) && !quotedOrNamedFile.test(command)
+  return !extensionlessFilename.test(command) && !quotedOrNamedFile.test(command)
     && !additionalWriteTarget.test(command) && !precedingTarget.test(before) && !followingTarget.test(after);
 }
 
@@ -140,15 +141,18 @@ export function recognizeCodingRequest(input, classification, options = {}) {
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
   const file = repoLead && repoLead.repoHint !== 'perfectuser21/' + workspaceRepo && writeRequested && !analysisOnly
     ? explicitFileTarget(command) : null;
+  const toonflow = repoLead ? repoLead.repoHint === TOONFLOW.repo : /(?<![\w/-])(?:perfectuser21\/zenithjoy-toonflow|(?:zenithjoy-)?toonflow)(?![\w/-])/iu.test(text);
+  const targets = toonflow && writeRequested && !analysisOnly ? readToonflowTargetList(command, file) : null;
   const clearTarget = repoLead
-    ? Boolean(file) || hasRepositoryCommandTarget(command)
-    : hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
+    ? Boolean(file || targets) || hasRepositoryCommandTarget(command)
+    : Boolean(targets) || hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
   return {
     write: writeRequested && !analysisOnly,
     changeKind: type,
     clearTarget,
     ...(repoLead && { repoHint: repoLead.repoHint }),
     ...(file && { file }),
+    ...targets,
   };
 }
 
@@ -228,6 +232,7 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
   const fact = hints[0] && hints.every(candidate => candidate?.repo === hints[0].repo) ? hints[0] : null;
   const repo = fact?.repo === TOONFLOW.registry ? TOONFLOW.repo : fact?.repo ?? null;
   const managedToonflow = repo === TOONFLOW.repo;
+  const targetPaths = managedToonflow && codingRequest.requestedPaths;
   const mapScope = options.mapScope ?? (managedToonflow ? [TOONFLOW.scope] : []);
   const changeKind = options.changeKind ?? codingRequest.changeKind;
   const missingContext = [];
@@ -244,12 +249,12 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
   const workspaceRoot = canInfer && repo === workspaceRepo && isWorkspaceRootAgentsIntent(originalInput);
   const sourceRepo = canInfer && repo !== workspaceRepo ? codingRequest.repoHint : null;
   const file = workspaceRoot ? 'AGENTS.md' : sourceRepo && codingRequest.file;
-  if (needsScope && !file) missingContext.push('map_scope');
+  if ((needsScope && !file) || (targetPaths && !codingRequest.requestedPathsComplete)) missingContext.push('map_scope');
   if (!CHANGE_KINDS.includes(changeKind)) missingContext.push('change_kind');
   const context = { originalInput, repo, missingContext };
   const created = { project: project ? { id: project.id, name: project.name, created: false } : null, tasks: [] };
   const result = status => {
-    const investigate = repo && repo !== workspaceRepo && !managedToonflow && codingRequest.repoHint && missingContext.includes('map_scope');
+    const investigate = repo && repo !== workspaceRepo && (!managedToonflow || targetPaths) && (codingRequest.repoHint || targetPaths) && missingContext.includes('map_scope');
     const nextStep = investigate ? { playbook: 'investigation', reason: 'unique_file_scope_required' } : null;
     return { parsed, created, codingIntake: { ...context, status, ...(nextStep && { nextStep }) } };
   };
@@ -259,7 +264,11 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
     return result('read_only');
   };
   if (options.createTasks === false) {
-    if (file) {
+    if (targetPaths) {
+      const targetScope = await readToonflowTargetOwners(pool, targetPaths);
+      if (!targetScope) return missingScope();
+      context.scopeEvidence = targetScope;
+    } else if (file) {
       const owner = await previewWorkspaceFileScope(pool, repo, file, sourceRepo);
       if (!owner) return missingScope();
       if (sourceRepo) context.scopeEvidence = {
@@ -277,7 +286,7 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
     changeKind, projectId, goalId, originalInput,
   ])).digest('hex');
 
-  async function persist(scope, db = pool) {
+  async function persist(scope, db = pool, toonflowTargetScope) {
     const { task } = await createTask({
       source: 'conversation',
       source_id: sourceIdFor(scope),
@@ -295,12 +304,12 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
       repo_hint: repo,
       map_scope_hint: scope,
       db,
-    });
+    }, { toonflowTargetScope });
     return task;
   }
 
   try {
-    if (!file) {
+    if (!file && !targetPaths) {
       created.tasks.push(await persist(mapScope));
       return result('accepted');
     }
@@ -312,36 +321,45 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
       // Serialize this original request independently of the current map owner.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
         [`${workspaceRoot ? 'workspace-root-agents' : 'registered-file-scope'}:${sourceIdFor([])}`]);
-      const owner = await locateWorkspaceFileScope(client, repo, file, sourceRepo);
-      const changedSincePreview = expectedScope && (expectedScope.file !== file || expectedScope.nodeKey !== owner?.node_key
-        || expectedScope.manifestVersionId !== owner?.manifest_version_id
-        || expectedScope.projectionRunId !== owner?.projection_run_id);
-      if (!owner || changedSincePreview) {
-        await client.query('COMMIT');
-        return missingScope();
+      if (targetPaths) {
+        const targetScope = await readToonflowTargetOwners(client, targetPaths, true);
+        if (!targetScope || (expectedScope && !isDeepStrictEqual(expectedScope, targetScope))) {
+          await client.query('COMMIT');
+          return missingScope();
+        }
+        task = await persist(mapScope, client, targetScope);
+      } else {
+        const owner = await locateWorkspaceFileScope(client, repo, file, sourceRepo);
+        const changedSincePreview = expectedScope && (expectedScope.file !== file || expectedScope.nodeKey !== owner?.node_key
+          || expectedScope.manifestVersionId !== owner?.manifest_version_id
+          || expectedScope.projectionRunId !== owner?.projection_run_id);
+        if (!owner || changedSincePreview) {
+          await client.query('COMMIT');
+          return missingScope();
+        }
+        const { rows } = await client.query(
+          `SELECT receipt.source_id, receipt.map_scope
+             FROM work_routing_receipts AS receipt
+             JOIN tasks AS task ON task.id = receipt.task_id
+            WHERE receipt.source = 'conversation' AND receipt.repo = $1
+              AND receipt.change_kind = $2 AND receipt.router_version = $3
+              AND receipt.canonical_task_type = 'codex_dev'
+              AND task.title = $4 AND task.description = $5
+              AND task.project_id IS NOT DISTINCT FROM $6::uuid AND task.goal_id IS NOT DISTINCT FROM $7::uuid
+            FOR SHARE OF receipt`,
+          [repo, changeKind, ROUTER_VERSION, title, originalInput, projectId, goalId],
+        );
+        const previous = rows.filter(row => Array.isArray(row.map_scope)
+          && row.map_scope.every(key => typeof key === 'string')
+          && row.source_id === sourceIdFor(row.map_scope));
+        const priorScope = previous[0]?.map_scope;
+        const ownershipChanged = sourceRepo && priorScope && (priorScope.length !== 1 || priorScope[0] !== owner.node_key);
+        if (previous.length > 1 || ownershipChanged) {
+          await client.query('COMMIT');
+          return missingScope();
+        }
+        task = await persist(previous[0]?.map_scope ?? [owner.node_key], client);
       }
-      const { rows } = await client.query(
-        `SELECT receipt.source_id, receipt.map_scope
-           FROM work_routing_receipts AS receipt
-           JOIN tasks AS task ON task.id = receipt.task_id
-          WHERE receipt.source = 'conversation' AND receipt.repo = $1
-            AND receipt.change_kind = $2 AND receipt.router_version = $3
-            AND receipt.canonical_task_type = 'codex_dev'
-            AND task.title = $4 AND task.description = $5
-            AND task.project_id IS NOT DISTINCT FROM $6::uuid AND task.goal_id IS NOT DISTINCT FROM $7::uuid
-          FOR SHARE OF receipt`,
-        [repo, changeKind, ROUTER_VERSION, title, originalInput, projectId, goalId],
-      );
-      const previous = rows.filter(row => Array.isArray(row.map_scope)
-        && row.map_scope.every(key => typeof key === 'string')
-        && row.source_id === sourceIdFor(row.map_scope));
-      const priorScope = previous[0]?.map_scope;
-      const ownershipChanged = sourceRepo && priorScope && (priorScope.length !== 1 || priorScope[0] !== owner.node_key);
-      if (previous.length > 1 || ownershipChanged) {
-        await client.query('COMMIT');
-        return missingScope();
-      }
-      task = await persist(previous[0]?.map_scope ?? [owner.node_key], client);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');

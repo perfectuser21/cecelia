@@ -31,7 +31,7 @@ export async function handleCodingChat(req, message) {
   const preview = await parseAndCreate(message, { createTasks: false }, parsed);
   const response = authorized ? await investigateCodingRequest(preview, {}) : null;
   const { created, codingIntake } = response ?? (authorized && preview.codingIntake.status === 'ready'
-    ? await parseAndCreate(message, { createTasks: true }, parsed) : preview);
+    ? await parseAndCreate(message, { createTasks: true }, parsed, preview.codingIntake.scopeEvidence) : preview);
   const result = { intent: parsed.intentType, routing_level: 0, codingIntake };
   if (created.tasks.length) {
     return { ...result, task_id: created.tasks[0].id, reply: codingIntake.status === 'investigating'

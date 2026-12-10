@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {authorizedAuthorRoute} from './lib/registered-qa-author-route.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { readRegisteredBase } from './execution-directory/registered-coding-repository.js';
@@ -282,12 +283,25 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
     }
+    const directTargets = options.toonflowTargetScope;
+    if (directTargets !== undefined) {
+      const publishedTargets = persistedReceipt?.evidence?.toonflow_target_scope;
+      if (!toonflowCoding || request.source !== 'conversation' || !directTargets
+          || (publishedTargets !== undefined && !isDeepStrictEqual(directTargets, publishedTargets))) {
+        throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
+      }
+      if (!persistedReceipt || publishedTargets !== undefined) {
+        decision.evidence = { ...decision.evidence, toonflow_target_scope: directTargets };
+      }
+    }
     if (continuation) {
       if (persistedReceipt && persistedReceipt.evidence?.coding_investigation_task_id !== request.parent_task_id) {
         throw new Error('invalid_coding_investigation_source');
       }
-      if (!persistedReceipt) await assertInvestigationMapOwnership(client, decision, continuation);
-      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id };
+      const targetScope = persistedReceipt?.evidence?.toonflow_target_scope
+        ?? (!persistedReceipt && await assertInvestigationMapOwnership(client, decision, continuation));
+      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id,
+        ...(targetScope && { toonflow_target_scope: targetScope }) };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），
