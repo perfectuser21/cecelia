@@ -187,7 +187,7 @@ class Host:
         return json.loads(raw)
 
     def combined_members_supported(self, plan, rev, pins):
-        if plan.get('member_schema') is None:
+        if 'member_schema' not in plan:
             return len(pins) == 7
         if plan['member_schema'] != 'poteto-combined-members/v1':
             return False

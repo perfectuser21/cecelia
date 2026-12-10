@@ -117,6 +117,16 @@ class RegistrarTest(unittest.TestCase):
         with patch.object(self.host,'attest_combined',return_value=att,create=True):
             self.assertEqual(self.host.authorized(R),['原发版后的验收'])
 
+    def test_combined_does_not_treat_a_malformed_schema_as_a_legacy_plan(self):
+        directory, att = self.combined()
+        plan_path = directory/'plan.json'
+        plan = json.loads(plan_path.read_bytes())
+        plan['member_schema'] = None
+        self.put(plan_path, plan)
+        with patch.object(self.host, 'attest_combined', return_value=att, create=True):
+            with self.assertRaisesRegex(ValueError, 'combined_members_changed'):
+                self.host.authorized(R)
+
     def test_combined_accepts_the_exact_declared_nine_member_plan(self):
         directory, att = self.combined()
         plan_path, tx_path = directory/'plan.json', directory/'transaction.json'
