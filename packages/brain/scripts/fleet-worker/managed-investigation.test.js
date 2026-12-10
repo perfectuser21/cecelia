@@ -252,6 +252,9 @@ test('空会话目录内同一新请求可签回等待；并行、非原文、�
     expect((await send({ ...request, deadline_ms: Date.now()+120000 })).receipt).toBeUndefined();
     const config = JSON.parse(fs.readFileSync(f.host.config_path));
     const directory = path.join(config.state_dir, request.run_id);
+    fs.symlinkSync(path.join(config.state_dir, 'dangling-session'), directory);
+    expect((await send(request)).receipt).toBeUndefined();
+    fs.unlinkSync(directory);
     fs.mkdirSync(directory, { mode: 0o700 });
     expect((await send(request)).receipt).toBeUndefined();
     expect(f.launches()).toEqual([]);

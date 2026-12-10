@@ -113,6 +113,40 @@ export function nativeInvestigationCapacityCases(state,createResearch,read) {
   expect(await f.rows()).toHaveLength(1);
  });
 
+ test('容量等待并发取消先于重送时只保留原任务停止意图',async()=>{
+  const f=await fixture();await f.run();
+  f.at((await read(f.task.id)).result.native_agent.capacity_wait.retry_at_ms+1);
+  let deliver,notify;const inspecting=new Promise(resolve=>{notify=resolve;});
+  f.respond(r=>new Promise(resolve=>{deliver=()=>resolve(missing(r));notify();}));
+  const observed=f.run();await inspecting;
+  expect(await requestNativeAgentCancellation(state.pool,f.task.id)).toEqual({matched:true});
+  deliver();await observed;
+  expect(f.calls.map(r=>r.action)).toEqual(['start','inspect']);
+  const bound=(await read(f.task.id)).result.native_agent;
+  expect(bound.cancel_requested).toBe(true);expect((await f.rows())[0].ended_at).toBeNull();
+ });
+
+ test('最初的容量等待回执与旧 inspect 交错时，较早观察不能越过取消重送',async()=>{
+  const f=await fixture();let allowWait,allowMissing,onStart,onInspect;
+  const started=new Promise(resolve=>{onStart=resolve;});const inspecting=new Promise(resolve=>{onInspect=resolve;});
+  f.respond(r=>new Promise(resolve=>{
+   if(r.action==='start'){allowWait=()=>resolve(wait(r));onStart();}
+   else{allowMissing=()=>resolve(missing(r));onInspect();}
+  }));
+  const original=f.run();await started;
+  const older=f.run();await inspecting;
+  allowWait();await original;await requestNativeAgentCancellation(state.pool,f.task.id);
+  f.respond(r=>running(r));allowMissing();await older;
+  expect(f.calls.map(r=>r.action)).toEqual(['start','inspect']);
+ });
+
+ test('容量等待过期后身份不符的未启动回执继续保留原运行',async()=>{
+  const f=await fixture();await f.run();const original=f.calls[0];f.at(original.deadline_ms+1);
+  f.respond(r=>r.action==='start'?{...expired(r),input_digest:'x'.repeat(64)}:missing(r));await f.reap();
+  expect((await read(f.task.id)).status).toBe('in_progress');
+  const [row]=await f.rows();expect(row.run_id).toBe(original.run_id);expect(row.ended_at).toBeNull();
+ });
+
  test('容量回执身份冲突保留原预约未知',async()=>{
   const f=await fixture();f.respond(r=>({...wait(r),request_nonce:'forged'}));
   expect(await f.run()).toMatchObject({dispatchUncertain:true});
