@@ -10,7 +10,8 @@ import { assertJanitorAuthority } from './janitor-authority.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { routeWork } from './work-router.js';
-import { investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
+import { assertInvestigationMapOwnership } from './lib/coding-investigation-relay.js';
+import { continuationSourcePrefix, trustedInvestigationContinuation, investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
 import {
   assertRouteSnapshotLaunchAuthority,
@@ -204,6 +205,12 @@ export function stripReanchorEvidence(evidence) {
 }
 
 export async function createRoutedTask(db, request, repositoryFacts = null, options = {}) {
+  const continuation = options[trustedInvestigationContinuation];
+  if (String(request.source_id ?? '').startsWith(continuationSourcePrefix) && !(continuation
+    && request.source === 'child' && request.source_id === continuationSourcePrefix + request.parent_task_id
+    && request.requested_task_type === 'codex_dev' && request.mutation_intent === 'write')) {
+    throw new Error('invalid_coding_investigation_source');
+  }
   const investigation = options[trustedCodingInvestigation];
   if (String(request.source_id ?? '').startsWith(investigationSourcePrefix) && !(investigation
     && request.source === 'conversation' && request.requested_task_type === 'research'
@@ -325,6 +332,13 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       decision = { ...decision, evidence: { ...decision.evidence, base_ref: TOONFLOW.baseRef } };
     } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
+    }
+    if (continuation) {
+      if (persistedReceipt && persistedReceipt.evidence?.coding_investigation_task_id !== request.parent_task_id) {
+        throw new Error('invalid_coding_investigation_source');
+      }
+      if (!persistedReceipt) await assertInvestigationMapOwnership(client, decision, continuation);
+      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），

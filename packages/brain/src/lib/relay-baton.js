@@ -20,6 +20,8 @@ import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING } from './toonflow-link-
  *       待拍板决策按 (source_ref, topic) 去重，pending_resume 按 handoff.created_at 去重。
  */
 import { assertCommanderImprovementDispatchAllowed,readCommanderDiagnosis } from './commander-improvement.js';
+import { trustedInvestigationContinuation } from './coding-investigation-contract.js';
+import { codingInvestigationReceipt, investigationContinuation } from './coding-investigation-relay.js';
 import { createRoutedTask } from '../work-routing-store.js';
 import { buildHandoff, saveHandoff } from '../handoff.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
@@ -87,6 +89,10 @@ export function classifyNextSteps(list, { headed = false } = {}) {
     }
     const step = { kind, title };
     if (obj) {
+      if (Object.hasOwn(obj, 'coding_investigation')) {
+        step.coding_investigation = obj.coding_investigation;
+        if (Object.hasOwn(obj, 'base_ref')) step.base_ref = obj.base_ref;
+      }
       if (obj.detail) step.detail = String(obj.detail).slice(0, 2000);
       if (obj.task_type) step.task_type = String(obj.task_type);
       if (obj.change_kind) step.change_kind = String(obj.change_kind);
@@ -163,10 +169,27 @@ function rootOf(task) {
  */
 export async function materializeNextSteps(pool, task, handoff, deps = {}) {
   // 唯一写入者清单（task-creation-inventory）按字面 createRoutedTask( 识别：测试可注入替身，生产走真函数
-  const create = (pool_, req) => (deps.createRoutedTask ? deps.createRoutedTask(pool_, req) : createRoutedTask(pool_, req));
+  const create = (pool_, req, options) => (deps.createRoutedTask
+    ? deps.createRoutedTask(pool_, req)
+    : createRoutedTask(pool_, req, null, options));
   const steps = normalizeNextSteps(handoff?.next_steps, { headed: isHeadedTask(task) });
   const out = { tasks: [], decisions: [], resume: [], skipped: [] };
   if (!steps.length) return out;
+  const receipt = await codingInvestigationReceipt(pool, task, steps.some(step => step.coding_investigation));
+  let continuation;
+  const investigation = receipt?.coding_investigation;
+  if (receipt) {
+    if (receipt.child_id) {
+      out.tasks.push({ id: receipt.child_id, title: receipt.child_title, reused: true });
+      return out;
+    }
+    try {
+      continuation = await investigationContinuation(task, investigation ?? {}, handoff, steps, deps);
+    } catch (error) {
+      out.skipped.push({ index: 0, kind: steps[0].kind, title: steps[0].title, error: error.code || error.message });
+      return out;
+    }
+  }
   const rootId = rootOf(task);
   const parentPayload = task.payload || {};
   // 棒1（决策 ee4842a6/3feeae3e）：task 挂了 project_id → 新子任务继承它，sequence_no 在该 project
@@ -212,6 +235,7 @@ export async function materializeNextSteps(pool, task, handoff, deps = {}) {
           map_scope_hint: coding ? (step.map_scope_hint??(Array.isArray(parentPayload.map_scope) ? parentPayload.map_scope : [])) : [],
           ...(coding&&step.base_sha?{base_sha:step.base_sha}:{}),
           parent_task_id: rootId,
+          ...continuation,
           metadata: { lane: 'AI', from_handoff: task.id, relay_step_index: i },
           task: {
             status: protectedLinkReview ? 'blocked' : 'queued',
@@ -219,8 +243,9 @@ export async function materializeNextSteps(pool, task, handoff, deps = {}) {
             priority: step.priority || task.priority || 'P2',
             trigger_source: 'child',
             ...(task.project_id ? { project_id: task.project_id, sequence_no: nextProjectSeq } : {}),
+            ...(investigation && { project_id: investigation.project_id, goal_id: investigation.goal_id }),
           },
-        });
+        }, investigation ? { [trustedInvestigationContinuation]: { origin: investigation, findings: step.coding_investigation } } : undefined);
         if (task.project_id) nextProjectSeq += 1;
         out.tasks.push({ id: routed.task.id, title: routed.task.title, reused: Boolean(routed.reused) });
       } catch (err) {
