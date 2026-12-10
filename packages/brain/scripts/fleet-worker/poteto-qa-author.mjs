@@ -23,7 +23,8 @@ export function authorFailureExitCode(error) {
 }
 
 function transportUnavailable(error) {
-  return ['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EPIPE','ENETUNREACH','EAI_AGAIN'].includes(
+  return ['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EPIPE','ENETUNREACH','EAI_AGAIN',
+    'UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT'].includes(
     error?.code ?? error?.cause?.code) || ['AbortError','TimeoutError'].includes(error?.name);
 }
 
