@@ -9,11 +9,11 @@ import {createNativeAgentHostFixture} from '../helpers/native-agent-host-fixture
 const state=vi.hoisted(()=>({pool:null}));
 vi.mock('../../db.js',()=>({default:{query:(...args)=>state.pool.query(...args),connect:(...args)=>state.pool.connect(...args)}}));
 import {dispatchQiumiTask} from '../../dispatcher.js';
-import {triggerNativeAgent} from '../../native-agent-executor.js';
+import {triggerNativeAgent,reapNativeAgentRuns} from '../../native-agent-executor.js';
 let fixture,host;
 beforeAll(async()=>{
  fixture=await createIntakeTestDatabase();state.pool=fixture.pool;host=createNativeAgentHostFixture();
- for(const name of ['task_runs','workflows','task_events','device_locks','task_leases','working_memory','ops_agents','phone_registry','pending_actions'])await state.pool.query(`CREATE TABLE ${fixture.schema}.${name} (LIKE public.${name} INCLUDING ALL)`);
+ for(const name of ['task_runs','workflows','task_events','device_locks','task_leases','working_memory','ops_agents','phone_registry','pending_actions','dispatch_events','action_receipts'])await state.pool.query(`CREATE TABLE ${fixture.schema}.${name} (LIKE public.${name} INCLUDING ALL)`);
 });
 afterAll(async()=>{host?.close();await fixture?.close();});
 const read=async id=>(await state.pool.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
@@ -280,4 +280,71 @@ test('正式只读服务尚未安装当前发行时原调查留在队列，未�
  expect((await read(task.id)).status).toBe('queued');
  expect(resolveHost).toHaveBeenCalledTimes(1);
  expect((await state.pool.query('SELECT count(*)::int n FROM task_runs WHERE task_id=$1',[task.id])).rows[0].n).toBe(0);
+});
+
+
+async function interruptedInvestigation(status) {
+ const {task,origin}=await createResearch();
+ const {id}=task, oldRun=randomUUID();
+ await state.pool.query(`INSERT INTO task_runs(task_id,run_id,status,started_at,ended_at)
+   VALUES($1,$2,'failed',NOW()-interval '2 hours',NOW()-interval '1 hour')`,[id,oldRun]);
+ const services={pool:state.pool,env:{QIUMI_MMV_CONCURRENCY:'100'},
+   collectMaterials:async()=>({...origin,files:[],method:[]}),
+   resolveHost:async()=>({machine_id:'us-mac-m4',transport:'fleet-investigation/v1',bundle_sha256:'a'.repeat(64)}),
+   transport:async()=>{throw Error('native_agent_transport_unconfirmed');}};
+ const started=await triggerNativeAgent(task,services);
+ expect(started).toMatchObject({dispatchUncertain:true});
+ const binding=(await read(id)).result.native_agent;
+ await state.pool.query(`UPDATE tasks SET status=$2, error_message=$3, updated_at=NOW(),
+   payload=payload||$4::jsonb WHERE id=$1`,[id,status,status==='failed'?'native_agent_control_owned':'requeued after brain restart',
+   {watchdog_retry_count:1,current_run_id:randomUUID()}]);
+ if(status==='failed')await state.pool.query("INSERT INTO dispatch_events(task_id,event_type,reason) VALUES($1,'failed_dispatch','dispatch_exception')",[id]);
+ const sent=[];
+ const reap=async(now=binding.request.deadline_ms+1)=>reapNativeAgentRuns(state.pool,{...services,now:()=>now,
+   transport:async(host,operation)=>{
+     if(operation.task_id===id)sent.push({host,operation});
+     throw Error('native_agent_transport_unconfirmed');
+   }});
+ return {id,binding,oldRun,sent,reap};
+}
+
+test.each(['failed','queued'])('启动误结算的 %s 调查由原生回收器按原运行核验',async status=>{
+ const {id,binding,oldRun,sent,reap}=await interruptedInvestigation(status);
+ await reap(binding.request.deadline_ms-1);
+ expect(await read(id)).toMatchObject({status});
+ expect(sent).toHaveLength(0);
+ await reap();
+ expect(await read(id)).toMatchObject({status:'in_progress',error_message:null,result:{native_agent:binding}});
+ expect(sent).toHaveLength(1);
+ expect(sent[0]).toMatchObject({host:binding.host,operation:{action:'inspect',run_id:binding.request.run_id,request_nonce:binding.request.request_nonce}});
+ await reap();
+ expect(sent.map(entry=>entry.operation.action)).toEqual(['inspect','inspect']);
+ const runs=await state.pool.query('SELECT run_id,status FROM task_runs WHERE task_id=$1 ORDER BY started_at',[id]);
+ expect(runs.rows).toEqual([{run_id:oldRun,status:'failed'},{run_id:binding.request.run_id,status:'running'}]);
+ expect((await state.pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[id])).rows).toEqual([]);
+ await state.pool.query("UPDATE tasks SET status='blocked' WHERE id=$1",[id]);
+});
+
+const disqualifyingEvidence={
+ '派发异常记录缺失':"DELETE FROM dispatch_events WHERE task_id=$1",
+ '后续人工终态':"UPDATE tasks SET status_history=jsonb_build_array(jsonb_build_object('to','failed','source','engine')) WHERE id=$1",
+ '来源收据不符':"UPDATE tasks SET payload=jsonb_set(payload,'{routing_receipt_id}',to_jsonb(gen_random_uuid()::text)) WHERE id=$1",
+ '已有人认领':"UPDATE tasks SET claimed_by='owner' WHERE id=$1",
+ '不同类型':"UPDATE tasks SET task_type='qiumi_task' WHERE id=$1",
+ '新运行已结束':"INSERT INTO task_runs(task_id,run_id,status,ended_at) VALUES($1,gen_random_uuid()::text,'success',NOW())",
+ '另有活动运行':"INSERT INTO task_runs(task_id,run_id) VALUES($1,gen_random_uuid()::text)",
+ '已交子单':"INSERT INTO tasks(title,parent_task_id) VALUES('开发子单',$1)",
+ '已占设备':"INSERT INTO device_locks(device_name,locked_by) VALUES(gen_random_uuid()::text,$1)",
+ '外部效果回执':"INSERT INTO action_receipts(action_id,kind) VALUES($1,'deploy')",
+ '运行已收到回执':"UPDATE tasks SET result=jsonb_set(result,'{native_agent,receipt}','{}') WHERE id=$1",
+ '冻结正文已改':"UPDATE tasks SET result=jsonb_set(result,'{native_agent,request,prompt}',to_jsonb('changed'::text)) WHERE id=$1",
+ '只读能力已改':"UPDATE tasks SET result=result#-'{native_agent,request,access}' WHERE id=$1",
+};
+test.each(Object.entries(disqualifyingEvidence))('启动误结算缺少独占证据时保留原状：%s',async(_name,statement)=>{
+ const {id,sent,reap}=await interruptedInvestigation('failed');
+ await state.pool.query(statement,[id]);
+ const before=await read(id);
+ await reap();
+ expect(sent).toHaveLength(0);
+ expect(await read(id)).toEqual(before);
 });
