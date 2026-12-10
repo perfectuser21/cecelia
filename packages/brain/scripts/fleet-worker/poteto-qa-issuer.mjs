@@ -192,7 +192,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   const stageApproval = await stageApprovalFor(binding);
   assert(stageApproval === null || matches(/^[a-f0-9]{64}$/, stageApproval.receipt_sha256), 'stage_receipt_invalid');
-  const pending = new Set([...afterMerge, ...(stageApproval?.pending_criteria ?? [])]);
+  const scopedPending = new Set(stageApproval?.pending_criteria ?? []);
+  const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
@@ -217,7 +218,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const { acceptance, stage_pending, candidate_recorded_at, ...development } = binding;
   let index = 0;
   const evidence = acceptance.map(criterion => {
-    if (pending.has(criterion)) return { criterion, pending: 'after_merge' };
+    if (pending.has(criterion)) return { criterion, pending: 'after_merge',
+      ...(scopedPending.has(criterion) && { stage_approval_sha256: stageApproval.receipt_sha256 }) };
     const offset = index++;
     checkProtectedCasePair(identity, base.observations[offset], head.observations[offset]);
     return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };

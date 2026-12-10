@@ -117,6 +117,11 @@ describe('受保护 Poteto QA 签发', () => {
     const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
     expect(proof.stage_approval_sha256).toBe(receiptSha);
     expect(proof.evidence.map(({ pending: phase }) => phase ?? null)).toEqual([null, 'after_merge', 'after_merge']);
+    expect(proof.evidence.map(item => item.stage_approval_sha256 ?? null))
+      .toEqual([null, receiptSha, legacy ? null : receiptSha]);
+    expect(readIndependentE2E(f.task, f.pin, publicKey, pending)).toMatchObject({
+      stage_approval_sha256:receiptSha, stage_approval_pending_criteria:legacy?[pending[0]]:pending,
+    });
     expect(f.host.runRevision).toHaveBeenCalledTimes(2);
   });
 
