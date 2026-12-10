@@ -117,6 +117,21 @@ it('Cecelia 交互式候选的分支与 GitHub 读回不一致时不登记',asyn
   expect(options.register).not.toHaveBeenCalled();
 });
 
+it('受管作者先读同一候选的独立阶段回执，再处理真正缺少的合前用例', async()=>{
+  const {pin,options,task,criterion}=fixture({headed:true});
+  const pending=task.result.coding_pathway_stage_verification.pending_criteria;
+  expect(pending.length).toBeGreaterThan(0);
+  options.afterMerge=[];
+  options.readStageApproval=vi.fn(async context=>{
+    expect(context.identity).toMatchObject({task_id:pin.task_id,repo:pin.repo,pr:pin.pr,base:pin.base,head:pin.head});
+    expect(context.stagePending).toEqual(pending);
+    return {pending_criteria:pending,receipt_sha256:'a'.repeat(64)};
+  });
+  await expect(authorMissingCases(pin,options)).resolves.toMatchObject({status:'registered',head:pin.head});
+  expect(options.readStageApproval).toHaveBeenCalled();
+  expect(JSON.parse(options.runJudge.mock.calls[0][0]).missing).toEqual([criterion]);
+});
+
 it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 双会话复核后在独立目录登记',async()=>{
   const {pin,options,root}=fixture();
   const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
