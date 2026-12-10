@@ -142,3 +142,23 @@ it('原生十项在第二项执行时两张 Notion 都显示相同上报进度',
  ]);
  expect(activityProgressOf({...row,result:{activity_events:all}})).toContain('100% · 10/10 已交接，待独立验收');
 });
+
+it('原生收尾实时可见，结束后保留失败位置，未执行项不计入交接',async()=>{
+ const {activityProgressOf}=await import('../lib/notion-activity-progress.js');
+ const workflow_activities=[{id:'a',label:'预检'},{id:'b',label:'处理'},{id:'c',label:'资源释放'}];
+ const render=(outcome,status,finalAction)=>activityProgressOf({status,workflow_activities,result:{activity_events:[
+  {id:'a',action:'start',source:'native_agent'}, {id:'a',action:outcome,source:'native_agent'},
+  {id:'c',action:'start',source:'native_agent',phase:'finalize'},
+  ...(finalAction?[{id:'c',action:finalAction,source:'native_agent',phase:'finalize'}]:[]),
+ ]}});
+ expect(render('fail','in_progress')).toContain('0% · 第 3/3 项：资源释放 执行中（已交接 0/3）');
+ expect(render('fail','in_progress')).toContain('第 1/3 项：预检 失败');
+ const blocked=render('fail','blocked','fail');
+ expect(blocked).toContain('0% · 第 1/3 项：预检 受阻（已交接 0/3）');
+ expect(blocked).toContain('第 3/3 项：资源释放 失败');
+ expect(blocked).toContain('1 项未执行');
+ const completed=render('delivered','completed','delivered');
+ expect(completed).toContain('66% · 第 3/3 项：资源释放 已交接（已交接 2/3）');
+ expect(completed).toContain('1 项未执行');
+ expect(completed).not.toContain('处理 待执行');
+});

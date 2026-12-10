@@ -59,6 +59,24 @@ function activityCountOf(task) {
   }
 
   const running = task.status === 'in_progress' ? [...outcomes].findLast(([, action]) => action === 'start')?.[0] : undefined;
+  const finalizer = events.findLast(event => event.source === 'native_agent' && event.phase === 'finalize');
+  if (finalizer) {
+    const finalIndex = activities.findIndex(activity => activity.id === finalizer.id);
+    const sourceActivities = activities.slice(0, finalIndex);
+    const failedIndex = sourceActivities.findIndex(activity => outcomes.get(activity.id) === 'fail');
+    const omitted = sourceActivities.filter(activity => !outcomes.has(activity.id)).length;
+    const describe = (index, state) => `第 ${index + 1}/${total} 项：${activities[index].label.trim().slice(0, 120)} ${state}`;
+    const finalState = { start: running === finalizer.id ? '执行中' : '未交接', delivered: '已交接', fail: '失败' }[finalizer.action];
+    const status = { failed: '失败', blocked: '受阻', cancelled: '已取消' }[task.status];
+    const finalDetail = describe(finalIndex, finalState);
+    const leadWithFinalizer = failedIndex === -1 || running === finalizer.id;
+    const current = leadWithFinalizer ? finalDetail : describe(failedIndex, status ?? '失败');
+    const details = [
+      leadWithFinalizer ? (failedIndex === -1 ? '' : describe(failedIndex, '失败')) : finalDetail,
+      omitted ? `${omitted} 项未执行` : '',
+    ].filter(Boolean);
+    return [`${preview} · ${current}（已交接 ${completed}/${total}）`, ...details].join(' · ');
+  }
   const nextIndex = running === undefined ? pendingIndex : activities.findIndex(activity => activity.id === running);
   const next = activities[nextIndex];
   const current = { failed: '失败', blocked: '受阻', cancelled: '已取消' }[task.status]

@@ -11,9 +11,9 @@ afterEach(async () => {
   fixture = undefined;
 });
 
-async function nativeRun() {
+async function nativeRun(options = {}) {
   const nativeActivityKeys = Array.from({ length: 10 }, (_, index) => 'activity_' + (index + 1));
-  fixture = await foundationHttpFixture({ nativeChallenge: true, nativeActivityKeys });
+  fixture = await foundationHttpFixture({ nativeChallenge: true, nativeActivityKeys, ...options });
   const { registration, release } = await fixture.publish();
   const submitted = await fixture.request('/workflow-foundation/tasks', {
     workflow_id: registration.workflow_id, release_id: release.id,
@@ -122,3 +122,27 @@ it('通用任务更新保护底座遥测，保留旧工作流的活动事件写�
   }
   expect(authoringMutationError({ payload: { commander_protocol: 'commander-v2' } }, patch)).toBeNull();
 });
+
+it.each(['fail', 'delivered'])('源活动 %s 后只允许冻结收尾，未执行活动不得补报', async outcome => {
+  const { job, read, report, ready } = await nativeRun({ nativeFinalizer: true });
+  await ready();
+  expect((await report('activity_10', 'start')).status).toBe(409);
+  expect((await report('activity_1', 'start')).status).toBe(200);
+  expect((await report('activity_10', 'start')).status).toBe(409);
+  expect((await report('activity_1', outcome)).status).toBe(200);
+  expect((await report('activity_4', 'start')).status).toBe(409);
+  expect((await report('activity_10', 'start', { run_id: randomUUID() })).status).toBe(409);
+  expect((await report('activity_10', 'start')).status).toBe(200);
+  expect((await report('activity_2', 'start')).status).toBe(409);
+  expect((await report('activity_10', 'delivered')).status).toBe(200);
+  expect((await report('activity_10', 'delivered')).body.replayed).toBe(true);
+  expect((await report('activity_2', 'start')).status).toBe(409);
+  expect((await read()).result.activity_events).toEqual([
+    { id: 'activity_1', action: 'start', source: 'native_agent' },
+    { id: 'activity_1', action: outcome, source: 'native_agent' },
+    { id: 'activity_10', action: 'start', source: 'native_agent', phase: 'finalize' },
+    { id: 'activity_10', action: 'delivered', source: 'native_agent', phase: 'finalize' },
+  ]);
+  await fixture.pool.query("UPDATE tasks SET status='blocked' WHERE id=$1", [job.task_id]);
+  expect((await report('activity_10', 'delivered')).status).toBe(409);
+}, 30000);

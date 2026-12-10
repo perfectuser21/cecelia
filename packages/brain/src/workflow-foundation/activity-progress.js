@@ -26,20 +26,31 @@ export async function reportFoundationActivityProgress(pool, taskId, input) {
     let index = 0;
     let active = false;
     let replayed = false;
+    const finalizer = activities.findIndex(activity => activity.runtime.phase === 'finalize');
+    const indexFor = (key, action) => {
+      if ((action === 'start') === active) return -1;
+      if (activities[index]?.key === key && typeof key === 'string') return index;
+      // The agent can end a source prefix and run the frozen finalizer. This is
+      // telemetry only: no inferred deliveries or verdict for skipped work.
+      if (!active && index > 0 && finalizer > index && activities[finalizer].key === key) return finalizer;
+      return -1;
+    };
     for (const event of events) {
+      const next = indexFor(event?.id, event?.action);
       requireFoundation(event?.source === source && actions.has(event.action)
-        && activities[index]?.key === event.id && (event.action === 'start') !== active,
+        && next !== -1 && (event.phase === undefined || next === finalizer && event.phase === 'finalize'),
         'foundation_activity_progress_conflict');
       if (event.id === id && event.action === action) replayed = true;
       active = event.action === 'start';
-      if (!active) index++;
+      index = next + (active ? 0 : 1);
     }
 
     if (!replayed) {
-      requireFoundation(activities[index]?.key === id && (action === 'start') !== active,
-        'foundation_activity_progress_out_of_order');
+      const next = indexFor(id, action);
+      requireFoundation(next !== -1, 'foundation_activity_progress_out_of_order');
+      const event = { id, action, source, ...(next === finalizer ? { phase: 'finalize' } : {}) };
       await db.query("UPDATE tasks SET result=jsonb_set(result,'{activity_events}',$2::jsonb),updated_at=NOW() WHERE id=$1",
-        [taskId, JSON.stringify([...events, { id, action, source }])]);
+        [taskId, JSON.stringify([...events, event])]);
     }
     return { task_id: taskId, run_id, id, action, replayed };
   });
