@@ -2,14 +2,21 @@ import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import actions from '../../routes/actions.js';
+import { registerTaskStatusRoutes } from '../../routes/tasks-status.js';
+import { buildHandoff } from '../../handoff.js';
 import chat from '../../routes/brain-meta.js';
 import { createRoutedTask } from '../../work-routing-store.js';
 
 const app = express();
 app.use(express.json());
-app.use('/api/brain', actions, chat);
+const lifecycle = express.Router();
+registerTaskStatusRoutes(lifecycle);
+app.use('/api/brain', actions, chat, lifecycle);
 const slug = 'perfectuser21/zenithjoy-workspace';
 const sha = '1'.repeat(40);
+const blob = '2'.repeat(40);
+const tree = '3'.repeat(40);
+const path = 'src/test/refresh.js';
 const input = '给 perfectuser21/zenithjoy-workspace 修复导入清单后刷新白屏的问题。';
 
 export function checkInvestigationIntake(getClient) {
@@ -22,6 +29,10 @@ export function checkInvestigationIntake(getClient) {
       const credential = 'investigation-intake-test';
       vi.stubEnv('CECELIA_INTERNAL_TOKEN', credential);
       vi.stubGlobal('fetch', async (url, options) => {
+        if (String(url) === 'https://api.github.com/repos/' + slug + '/git/commits/' + sha)
+          return Response.json({ tree: { sha: tree } });
+        if (String(url) === 'https://api.github.com/repos/' + slug + '/git/trees/' + tree + '?recursive=1')
+          return Response.json({ truncated: false, tree: [{ type: 'blob', mode: '100644', path, sha: blob }] });
         expect(String(url)).toBe('https://api.github.com/graphql');
         expect(JSON.parse(options.body).variables).toEqual({ owner: 'perfectuser21', name: 'zenithjoy-workspace' });
         remoteCalls++;
@@ -73,6 +84,28 @@ export function checkInvestigationIntake(getClient) {
         await expect(createRoutedTask(db, { source: 'conversation', source_id: rows[0].source_id,
           title: '伪造调查', mutation_intent: 'read_only', requested_task_type: 'research', declared_domain: 'research',
           metadata: { coding_investigation: frozen } })).rejects.toThrow(/investigation/);
+        const owner = 'intake_developer_documentation';
+        const node = await db.query(`UPDATE map_projection_nodes SET attributes=jsonb_build_object('exact_paths',$2::jsonb)
+          WHERE node_key=$1 RETURNING node_id`, [owner, JSON.stringify([path])]);
+        expect(node.rowCount).toBe(1);
+        const taskPath = '/api/brain/tasks/' + id;
+        const patch = body => request(app).patch(taskPath).set('X-Internal-Token', credential).send(body);
+        await patch({ status: 'in_progress' }).expect(200);
+        const handoff = buildHandoff({ task_id: id, title: '修复前调查', verdict: 'PASS',
+          done: ['已确认导入刷新后的出错文件'], next_steps: [{ kind: 'dispatch_headless', title: '按证据修复刷新',
+            map_scope_hint: [owner], coding_investigation: { intent: '让导入清单在刷新后可读', acceptance: ['刷新显示原清单'],
+              evidence: [{ path, blob_sha: blob }] } }] });
+        const complete = await patch({ status: 'completed', result: { handoff } });
+        expect(complete.status, JSON.stringify(complete.body)).toBe(200);
+        const children = () => db.query(`SELECT t.id,t.description,t.task_type,r.evidence,r.map_scope FROM tasks t
+          JOIN work_routing_receipts r ON r.task_id=t.id WHERE t.parent_task_id=$1`, [id]);
+        const first = (await children()).rows;
+        expect(first, JSON.stringify(complete.body.relay)).toEqual([expect.objectContaining({ task_type: 'codex_dev',
+          description: expect.stringContaining('刷新显示原清单'), map_scope: [owner], evidence: expect.objectContaining({ base_sha: sha }) })]);
+        await patch({ result: { handoff } }).expect(200);
+        expect((await children()).rows).toEqual(first);
+        expect((await post('orchestrator/chat', { message: input })).body.task_id).toBe(id);
+        expect(await count()).toBe(before + 2);
       } finally {
         vi.stubGlobal('fetch', originalFetch);
         vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
