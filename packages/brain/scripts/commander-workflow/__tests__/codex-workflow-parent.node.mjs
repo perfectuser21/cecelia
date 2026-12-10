@@ -78,6 +78,83 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert.equal(native.invocations.length,1);
 });
 
+test('two Workflow Skills register their own real child before prompt and revoke on completion or abort',async t=>{
+  for(const workflow of ['first','second']){
+    const launch=fixture(t);
+    fs.writeFileSync(path.join(launch.sourceDir,'workflow/SKILL.md'),workflow);
+    launch.workflowSkill.sha256=sha(workflow);
+    const abort=new AbortController(),marks=[];
+    launch.signal=abort.signal;
+    const marker=path.join(launch.runDir,'workflow-agent','workspace','received');
+    const native=nativeFixture(`
+      const fs=require('node:fs');
+      process.stdin.resume();
+      process.stdin.on('end',()=>{
+        fs.writeFileSync('received',String(process.pid));
+        if(${JSON.stringify(workflow)}==='second')setInterval(()=>{},1000);
+      });
+    `);
+    launch.registerAgentRoot=async pid=>{
+      marks.push(['register',pid]);
+      process.kill(pid,0);
+      await new Promise(resolve=>setTimeout(resolve,100));
+      assert(!fs.existsSync(marker),'prompt sent before registration');
+      if(workflow==='second'){
+        const watch=setInterval(()=>{
+          if(!fs.existsSync(marker))return;
+          clearInterval(watch);
+          abort.abort();
+        },5);
+        t.after(()=>clearInterval(watch));
+      }
+      return ()=>marks.push(['revoke',pid]);
+    };
+    if(workflow==='first')await runCodexWorkflowParent(launch,native);
+    else await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_aborted/);
+    const pid=Number(fs.readFileSync(marker,'utf8'));
+    assert.deepEqual(marks,[['register',pid],['revoke',pid]]);
+    assert.deepEqual(native.invocations.map(i=>i.options.stdio),[['pipe','pipe','pipe']]);
+  }
+});
+
+test('registered Codex inherits the local business address without the registration channel',async t=>{
+  const launch=fixture(t),native=nativeFixture('process.stdin.resume()');
+  const businessSocket='/private/tmp/foundation-business.sock';
+  const old=process.env.FOUNDATION_BUSINESS_SOCKET;
+  process.env.FOUNDATION_BUSINESS_SOCKET=businessSocket;
+  t.after(()=>{
+    if(old===undefined)delete process.env.FOUNDATION_BUSINESS_SOCKET;
+    else process.env.FOUNDATION_BUSINESS_SOCKET=old;
+  });
+  launch.registerAgentRoot=async()=>()=>{};
+  await runCodexWorkflowParent(launch,native);
+  const {env,stdio}=native.invocations[0].options;
+  assert.equal(env.FOUNDATION_BUSINESS_SOCKET,businessSocket);
+  assert.equal(env.FOUNDATION_AGENT_ROOT_CONTROL_FD,undefined);
+  assert.equal(env.COMMANDER_AGENT_ROOT_SCOPE,undefined);
+  assert.deepEqual(stdio,['pipe','pipe','pipe']);
+  const ordinary=fixture(t),unregistered=nativeFixture('process.stdin.resume()');
+  await runCodexWorkflowParent(ordinary,unregistered);
+  assert.equal(unregistered.invocations[0].options.env.FOUNDATION_BUSINESS_SOCKET,undefined);
+});
+
+test('a missing root acknowledgement stops Codex before delivering its prompt',async t=>{
+  const launch=fixture(t);
+  const native=nativeFixture(`
+    process.stdin.resume();
+    process.stdin.on('end',()=>require('node:fs').writeFileSync('unexpected','prompt'));
+  `);
+  let root;
+  launch.registerAgentRoot=async pid=>{
+    root=pid;
+    process.kill(pid,0);
+    throw Error('registrar_unavailable');
+  };
+  await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_registration_failed/);
+  assert(!fs.existsSync(path.join(native.invocations[0].options.cwd,'unexpected')));
+  assert.throws(()=>process.kill(root,0),{code:'ESRCH'});
+});
+
 test('unpublished paths, drift and private inputs fail before launch',async t=>{
   const launch=fixture(t),native=nativeFixture('process.exit(0)');
   await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,sha256:'0'.repeat(64)}},native),/workflow_parent_skill_drift/);
@@ -128,6 +205,20 @@ test('independent verifier refuses undeclared imports and checks frozen dependen
   assert.deepEqual(await verify(files),{verified:true,evidence:[{ref:'ledger:42'}]});
   fs.appendFileSync(path.join(root,helper),'// source drift');
   assert.equal(await verify(files),undefined);
+});
+
+test('frozen verifier receives an independent result without the Agent socket or control environment',async t=>{
+  const root=fixture(t).sourceDir,entry='verify.mjs';
+  const script=`export function verifyWorkflowDelivery({businessReadback}){
+    if(process.env.FOUNDATION_BUSINESS_SOCKET||process.env.FOUNDATION_AGENT_ROOT_CONTROL_FD||process.env.COMMANDER_AGENT_ROOT_SCOPE)
+      throw Error('agent_authority_leaked');
+    return {verified:businessReadback?.verified===true,evidence:businessReadback?.evidence};
+  }`;
+  fs.writeFileSync(path.join(root,entry),script);
+  const request={entry,profile:{cwd:root,files:{[entry]:sha(script)}},run:{},runDir:root,result:{},deadlineMs:Date.now()+4000};
+  const evidence=[{ref:'authenticated-readback'}];
+  assert.deepEqual(await runWorkflowVerifier({...request,businessReadback:{verified:true,evidence}}),{verified:true,evidence});
+  assert.equal(await runWorkflowVerifier(request),undefined);
 });
 
 test('independent verifier process terminates at the fixed deadline even if it never yields',async t=>{
