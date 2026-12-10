@@ -1,7 +1,10 @@
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { readToonflowTargetOwners } from './toonflow-target-scope.js';
 import { readInvestigationSource } from './coding-investigation-source.js';
 import { continuationSourcePrefix, investigationSourcePrefix } from './coding-investigation-contract.js';
 import { MAX_PATH_LENGTH, pathOwnedCapabilities } from '../map/path-ownership.js';
 
+const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
 const hasText = value => typeof value === 'string' && value.trim().length !== 0;
 
@@ -44,6 +47,15 @@ function checkFindings(findings) {
   }
 }
 
+function toonflowEvidencePaths(origin, findings, functionalScopes) {
+  if (origin.repo !== TOONFLOW.repo || origin.source_repo !== TOONFLOW.repo || origin.base_ref !== TOONFLOW.baseRef
+      || origin.requested_paths_complete !== true || !Array.isArray(origin.requested_paths)
+      || !Array.isArray(functionalScopes) || !functionalScopes.length || functionalScopes.includes(TOONFLOW.scope)) reject();
+  const paths = new Set(findings.evidence.map(item => item.path));
+  if (!origin.requested_paths.every(path => paths.has(path))) reject();
+  return [...paths];
+}
+
 export async function investigationContinuation(task, record, handoff, steps, deps) {
   const readSource = deps.readInvestigationSource ?? readInvestigationSource;
   const [step] = steps;
@@ -61,6 +73,8 @@ export async function investigationContinuation(task, record, handoff, steps, de
   if (current?.base_ref !== ref) reject();
   const findings = step.coding_investigation;
   checkFindings(findings);
+  const managed = repo === TOONFLOW.repo;
+  if (managed) toonflowEvidencePaths(record, findings, step.map_scope_hint);
   const resolvePath = deps.resolveInvestigationPath
     ?? (await import('../orchestrator/remote-exact-commit-blob-resolver.js')).defaultExactCommitPathResolver;
   for (const item of findings.evidence) {
@@ -75,13 +89,24 @@ export async function investigationContinuation(task, record, handoff, steps, de
     source_id: continuationSourcePrefix + task.id,
     title: record.original_input.trim().slice(0, 100), description, parent_task_id: task.id,
     requested_task_type: 'codex_dev', declared_domain: 'coding', mutation_intent: 'write',
-    declared_change_kind: change, repo_hint: repo, base_sha: head, map_scope_hint: step.map_scope_hint,
+    declared_change_kind: change, repo_hint: repo, base_sha: head, map_scope_hint: managed ? [TOONFLOW.scope] : step.map_scope_hint,
   };
 }
 
 // 与开发单插入共用 writer 的事务。复用影响分析对精确路径、最长前缀和并列归属的判定。
 export async function assertInvestigationMapOwnership(client, decision, contract) {
-  if (decision.repo !== contract.origin.repo || decision.pipeline !== 'agent_development') reject();
+  if (decision.pipeline !== 'agent_development') reject();
+  if (contract.origin.source_repo === TOONFLOW.repo) {
+    if (decision.repo !== TOONFLOW.registry || !hasToonflowCodingScope(decision.map_scope)) reject();
+    const paths = toonflowEvidencePaths(contract.origin, contract.findings, contract.functionalScopes);
+    const snapshot = await readToonflowTargetOwners(client, paths, true);
+    if (!snapshot) reject();
+    const owners = new Set(snapshot.owners.map(item => item.nodeKey));
+    const scopes = new Set(contract.functionalScopes);
+    if (owners.size !== scopes.size || [...scopes].some(key => !owners.has(key))) reject();
+    return snapshot;
+  }
+  if (decision.repo !== contract.origin.repo) reject();
   const { rows } = await client.query(
     `SELECT node.node_key, node.attributes FROM map_scope_repositories mapping
        JOIN map_projection_runs projection ON projection.scope_key = mapping.scope_key AND projection.status = 'active'

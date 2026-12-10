@@ -284,8 +284,10 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       if (persistedReceipt && persistedReceipt.evidence?.coding_investigation_task_id !== request.parent_task_id) {
         throw new Error('invalid_coding_investigation_source');
       }
-      if (!persistedReceipt) await assertInvestigationMapOwnership(client, decision, continuation);
-      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id };
+      const targetScope = persistedReceipt?.evidence?.toonflow_target_scope
+        ?? (!persistedReceipt && await assertInvestigationMapOwnership(client, decision, continuation));
+      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id,
+        ...(targetScope && { toonflow_target_scope: targetScope }) };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），

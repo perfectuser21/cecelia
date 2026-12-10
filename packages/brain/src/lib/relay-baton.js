@@ -246,7 +246,11 @@ export async function materializeNextSteps(pool, task, handoff, deps = {}) {
             ...(task.project_id ? { project_id: task.project_id, sequence_no: nextProjectSeq } : {}),
             ...(investigation && { project_id: investigation.project_id, goal_id: investigation.goal_id }),
           },
-        }, investigation ? { [trustedInvestigationContinuation]: { origin: investigation, findings: step.coding_investigation } } : undefined);
+        }, investigation ? {
+          [trustedInvestigationContinuation]: {
+            origin: investigation, findings: step.coding_investigation, functionalScopes: step.map_scope_hint,
+          },
+        } : undefined);
         if (task.project_id) nextProjectSeq += 1;
         out.tasks.push({ id: routed.task.id, title: routed.task.title, reused: Boolean(routed.reused) });
       } catch (err) {
