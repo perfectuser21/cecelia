@@ -89,12 +89,20 @@ export function isWorkspaceRootAgentsIntent(input) {
 
 function explicitFileTarget(command) {
   // Only one path and an optional short problem description; extra edit targets need an explicit scope.
-  const target = command.replace(changeRequest, '').trim();
-  const match = /^(?:(文件|根目录)\s*)?(?:`([A-Za-z0-9_.+@/-]+)`|([A-Za-z0-9_.+@/-]+))(?:[ \t]*(?:的|[ \t]+)([\p{Script=Han}]+))?[。！!]?$/u.exec(target);
-  if (!match || (match[4] && /[与和或并另及]|修改|删除|更新|移除|创建|新增|添加/u.test(match[4]))) return null;
-  const file = match[2] ?? match[3];
-  if (match[1] === '根目录' && file.includes('/')) return null;
-  return match[1] || match[2] || /[./]/u.test(file) ? file : null;
+  const target = command.replace(changeRequest, '').trim().replace(/[。！!]$/u, '');
+  const marker = /^(文件|根目录)/u.exec(target)?.[0];
+  const rest = target.slice(marker?.length ?? 0).trimStart();
+  const path = /^(?:`([A-Za-z0-9_.+@/-]+)`|([A-Za-z0-9_.+@/-]+))/u.exec(rest);
+  if (!path) return null;
+  const suffix = rest.slice(path[0].length);
+  if (suffix) {
+    if (!/^(?:的|[ \t])/u.test(suffix)) return null;
+    const description = suffix.trim().replace(/^的/u, '');
+    if (!/^[\p{Script=Han}]+$/u.test(description) || /[与和或并另及]|修改|删除|更新|移除|创建|新增|添加/u.test(description)) return null;
+  }
+  const file = path[1] ?? path[2];
+  if (marker === '根目录' && file.includes('/')) return null;
+  return marker || path[1] || /[./]/u.test(file) ? file : null;
 }
 
 function hasRepositoryCommandTarget(command) {
