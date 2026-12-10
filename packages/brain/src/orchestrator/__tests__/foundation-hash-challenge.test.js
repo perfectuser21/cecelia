@@ -18,6 +18,11 @@ it('注册定义指向真实 profile 和核验器，父子 Skill 均已冻结', 
   expect(definition.runtime.profile_ref.digest).toBe('sha256:' + sha(frozen));
   expect(contract.workflow).toBe(definition.key);
   expect(definition.activities.map(a => [a.key, a.executor_kind])).toEqual([['digest', 'agent']]);
+  const [activity] = definition.activities;
+  expect(activity.steps).toEqual([expect.objectContaining({
+    key: 'verify_digest', implementation: activity.implementation,
+    dod: expect.objectContaining({ readback: expect.objectContaining({ checker: result_verifier }) }),
+  })]);
   expect(profile.commander.provider).toBe('codex');
   expect(profile.adapter).toBeUndefined();
   expect(profile.files[result_verifier]).toBe(sha(await readFile(join(repo, result_verifier))));
