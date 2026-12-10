@@ -45,7 +45,9 @@ function runNativeCli(release, request, expired) {
   return new Promise((resolve, reject) => {
     // 过期的原始请求可由已签旧版 CLI 核对，Node 的只读权限禁止新建会话和启动子进程。
     const nodeOptions = expired ? readOnlyNodeOptions() : [];
-    const child = spawn(process.execPath, [...nodeOptions, release.cli_path, release.config_path, release.bundle_sha256], {
+    const args = [...nodeOptions,release.cli_path,release.config_path,release.bundle_sha256];
+    if(release.frozen_run_id===request.run_id)args.push('--existing-run');
+    const child = spawn(process.execPath, args, {
       cwd: '/', env: { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', LANG: 'C.UTF-8' },
       stdio: ['pipe', 'pipe', 'ignore'],
     });
@@ -78,7 +80,7 @@ function createManagedInvestigationRunner({admission, assertLocalResources, reso
     const start = request.action === 'start';
     if (start) { admission.assertCanLaunch(); await assertLocalResources(); }
     const expired = start && Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
-    const release = await resolveRelease(sha, start && !expired);
+    const release = await resolveRelease(sha, start && !expired, request.run_id);
     if (release.bundle_sha256 !== sha) throw Error('native_agent_release_unconfirmed');
     if (start) admission.assertCanLaunch();
     return runNativeCli(release, request, expired);
