@@ -75,6 +75,10 @@ test('原生 CLI 对缺失运行及未启动拒绝的非零退出仍交付同一
     const refusal = await nativeAgentTransport(selected,start,options);
     expect(refusal).toMatchObject({run_id:start.run_id,input_digest:start.input_digest,
       status:'rejected',launch_state:'not_started',execution_stopped:true,error:'native_agent_profile_mapping_required'});
+    // 旧运行在读取冻结配置后消失，原 start 重放只查原运行。
+    resolveRelease.mockResolvedValue({...fixture.host,frozen_run_id:start.run_id});
+    const vanished=await nativeAgentTransport(selected,start,options);
+    expect(vanished).toMatchObject({run_id:start.run_id,status:'unknown',error:'native_agent_run_not_found'});
     expect(fixture.launches()).toEqual([]);
   } finally {fixture.close();}
 });
@@ -130,7 +134,7 @@ test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用
     expect(assertLocalResources).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject({run_id:request.run_id,error:'native_agent_deadline_invalid',status:'rejected',
       launch_state:'not_started',execution_stopped:true});
-    expect(resolveRelease).toHaveBeenCalledWith(fixture.host.bundle_sha256,false);
+    expect(resolveRelease).toHaveBeenCalledWith(fixture.host.bundle_sha256,false,request.run_id);
     let activeAtCutover;
     resolveRelease.mockImplementationOnce(async () => {
       activeAtCutover=admission.snapshot().in_flight_launches;

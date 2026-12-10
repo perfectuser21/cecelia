@@ -583,9 +583,9 @@ function createFleetWorkerRuntime({
     investigationRunner: workerId === PRIMARY_CODING_WORKER ? createManagedInvestigationRunner({
       admission: launchAdmission,
       assertLocalResources: createLocalResourceAdmission({workerId,diskPaths:healthDiskPaths,...(runCommand?{runCommand}:{})}),
-      resolveRelease: (sha, start) => {
+      resolveRelease: (sha, start, runId) => {
         const releases = require('./managed-investigation-release.cjs');
-        return start ? releases.prepareManagedInvestigationRelease(sha) : releases.openManagedInvestigationRelease(sha);
+        return releases.resolveManagedInvestigationRun(sha,start,runId);
       },
       maintenance: () => require('./managed-investigation-release.cjs').managedInvestigationMaintenance(),
     }) : null,

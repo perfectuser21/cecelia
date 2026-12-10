@@ -116,4 +116,66 @@ function retryableAuthorOutcome(outcome) {
   return outcome != null && ['unavailable','model_unavailable','interrupted'].includes(outcome.category);
 }
 
-module.exports = { authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+const FEEDBACK_FIELDS = 'binding_sha256,criteria_sha256,criterion_sha256,kind,proposal_sha256,reason,round';
+const FEEDBACK_REASONS = Object.freeze({
+  repairable: ['missing_observation','wrong_entrypoint','weak_assertion','incomplete_coverage'],
+  product_decision: ['ambiguous_requirement'],
+  terminal: ['invalid_evidence','unrelated_scope'],
+  approved: ['accepted'],
+});
+// This schema goes directly to Codex exec. Keep schema choices and the
+// protected receipt parser on the same fixed reason vocabulary.
+const rejectionKinds=Object.keys(FEEDBACK_REASONS).filter(kind=>kind!=='approved');
+const decisionFields={kind:{type:'string',enum:rejectionKinds},
+  reason:{type:'string',enum:rejectionKinds.flatMap(kind=>FEEDBACK_REASONS[kind])},
+  criterion_sha256:{type:'string'},proposal_sha256:{type:'string'}};
+const reviewDecisionSchema={type:'object',additionalProperties:false,
+  required:['approved','proposals_sha256','feedback'],properties:{approved:{type:'boolean'},proposals_sha256:{type:'string'},
+    feedback:{anyOf:[{type:'null'},{type:'object',additionalProperties:false,required:Object.keys(decisionFields),properties:decisionFields}]}}};
+const FEEDBACK_SHA = /^[0-9a-f]{64}$/;
+
+function materialDecisionSchema(comparison) {
+  const names=['criterion_sha256','previous_proposal_sha256','proposal_sha256','reason'];
+  if (!names.slice(0,3).every(k=>typeof comparison[k]==='string' && FEEDBACK_SHA.test(comparison[k]))
+    || !FEEDBACK_REASONS.repairable.includes(comparison.reason)) throw Error('poteto_qa_material_binding_invalid');
+  const properties={material_change:{type:'boolean'}};
+  for (const name of names) properties[name]={type:'string',enum:[comparison[name]]};
+  return {type:'object',additionalProperties:false,required:Object.keys(properties),properties};
+}
+
+function authorFeedbackBinding(pin) {
+  return digest(['poteto-qa-author-feedback/v1', pin.task_id,pin.author_task_id,pin.run_id,
+    pin.development_run_id,pin.failed_qa_run_id,pin.repo,pin.pr,pin.base,pin.head,pin.criteria_sha256]);
+}
+
+function validFeedbackRow(pin,row) {
+  return row && typeof row === 'object' && !Array.isArray(row) && typeof row.kind === 'string' && Object.keys(row).sort().join(',') === FEEDBACK_FIELDS
+    && row.binding_sha256 === authorFeedbackBinding(pin) && row.criteria_sha256 === pin.criteria_sha256
+    && [row.criteria_sha256,row.criterion_sha256,row.proposal_sha256].every(v=>typeof v==='string' && FEEDBACK_SHA.test(v))
+    && Object.hasOwn(FEEDBACK_REASONS,row.kind) && FEEDBACK_REASONS[row.kind].includes(row.reason);
+}
+
+function validAuthorFeedback(pin, rows) {
+  if (pin?.phase!=='case-author' || !Array.isArray(rows) || rows.length<1 || rows.length>2) return false;
+  const [first,revision] = rows;
+  if (!validFeedbackRow(pin,first) || first.round!==0 || first.kind==='approved') return false;
+  return rows.length===1 || (first.kind==='repairable' && validFeedbackRow(pin,revision) && revision.round===1
+    && first.criterion_sha256===revision.criterion_sha256 && first.proposal_sha256!==revision.proposal_sha256);
+}
+
+// Review approval is an observation; only the registrar/QA process can return success.
+function feedbackMatchesState(pin,rows,status,exitCode) {
+  return validAuthorFeedback(pin,rows) && (status==='running'
+    || (status==='exited' && (exitCode!==0 || rows.at(-1).kind==='approved')));
+}
+
+function writeAuthorFeedback(pin, event) {
+  const row={...event,criteria_sha256:pin.criteria_sha256,binding_sha256:authorFeedbackBinding(pin)};
+  if (pin.phase!=='case-author' || ![0,1].includes(row.round) || !validFeedbackRow(pin,row)) {
+    throw Error('poteto_qa_author_feedback_invalid');
+  }
+  const bytes=Buffer.from(JSON.stringify(row)+'\n');
+  if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
+}
+
+module.exports = { materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
