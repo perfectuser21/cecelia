@@ -117,6 +117,46 @@ class RegistrarTest(unittest.TestCase):
         with patch.object(self.host,'attest_combined',return_value=att,create=True):
             self.assertEqual(self.host.authorized(R),['原发版后的验收'])
 
+    def test_combined_accepts_the_exact_declared_nine_member_plan(self):
+        directory, att = self.combined()
+        plan_path, tx_path = directory/'plan.json', directory/'transaction.json'
+        plan, tx = [json.loads(item.read_bytes()) for item in (plan_path, tx_path)]
+        host_lib = self.host.combined.parent
+        config = self.host.config
+        resources = host_lib/'fleet-worker'
+        targets = {
+            'codingHttp': resources/'coding-http.cjs', 'codingRunner': resources/'coding-runner.cjs',
+            'qaContract': resources/'qa-author-contract.cjs', 'investigation': resources/'managed-investigation.cjs',
+            'localResourceAdmission': resources/'local-resource-admission.cjs',
+            'launcher': config/'coding-launcher.json', 'runner': config/'poteto-runner.json',
+            'researchAdmission': host_lib/'managed-investigation-releases'/'admissions'/(R+'.json'),
+            'qa': config/'poteto-qa-launcher.json',
+        }
+        pins = {key: op.digest(str(path).encode()) for key,path in targets.items()}
+        pins['qa'] = att['pinnedMembers']['qa']
+        plan['member_schema'] = 'poteto-combined-members/v1'
+        plan['members'] = {key: {'after': pins[key], 'destination': str(path)} for key,path in targets.items()}
+        steps = {key: {'sha': value} for key,value in pins.items()}
+        steps['qa'] = tx['steps']['apply']['qa']
+        tx['after'], tx['steps']['apply'], att['pinnedMembers'] = pins, steps, pins
+        self.put(plan_path, plan)
+        self.put(tx_path, tx)
+        with patch.object(self.host, 'attest_combined', return_value=att, create=True):
+            self.assertEqual(self.host.authorized(R), ['原发版后的验收'])
+            for changed in ('missing', 'extra', 'replacement'):
+                altered = dict(pins)
+                if changed == 'missing': altered.pop('localResourceAdmission')
+                elif changed == 'extra': altered['other'] = 'e'*64
+                else: altered['localResourceAdmission'] = 'e'*64
+                att['pinnedMembers'] = altered
+                with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'combined_members_changed'):
+                    self.host.authorized(R)
+            att['pinnedMembers'] = pins
+            plan['members']['localResourceAdmission']['destination'] = str(resources/'foreign.cjs')
+            self.put(plan_path, plan)
+            with self.assertRaisesRegex(ValueError, 'combined_members_changed'):
+                self.host.authorized(R)
+
     def test_combined_rejects_unconfirmed_activation(self):
         directory,att=self.combined()
         with patch.object(self.host,'attest_combined',return_value=att,create=True):

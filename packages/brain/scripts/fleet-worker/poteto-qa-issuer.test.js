@@ -93,6 +93,33 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it('用独立正本的准确阶段签发，仍真实执行一个合并前用例', async () => {
+    const f = fixture();
+    const recordedAt = '2026-12-10T16:00:00.000Z';
+    f.task.result.ship_candidate.recorded_at = recordedAt;
+    f.input.afterMerge = [];
+    f.input.formatStageInput = pending => JSON.stringify({ after_merge: pending });
+    const pending = f.criteria.slice(1);
+    const receiptSha = sha256('由既有独立签名者的受保护登记正本');
+    f.host.readStageApproval = vi.fn(async context => {
+      expect(context.candidateRecordedAt).toBe(recordedAt);
+      expect(context.identity).toMatchObject(f.pin);
+      return { pending_criteria: pending, receipt_sha256: receiptSha };
+    });
+    f.host.runRevision.mockImplementation(async request => {
+      if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {
+        throw Error('poteto_qa_probe_coverage_missing');
+      }
+      expect(JSON.parse(request.stdin).after_merge).toEqual(pending);
+      return f.run(request);
+    });
+    const signed = await f.issue();
+    const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
+    expect(proof.stage_approval_sha256).toBe(receiptSha);
+    expect(proof.evidence.map(({ pending: phase }) => phase ?? null)).toEqual([null, 'after_merge', 'after_merge']);
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])('无登记标题用例按原候选签名，错候选=%s', async wrongHead => {
     const criterion = '独立验收：README.md 新增可见标题「部署验证」';
     const f = fixture(true, 'perfectuser21/zenithjoy-workspace', criterion);

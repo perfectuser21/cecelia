@@ -186,6 +186,33 @@ class Host:
                 check(entries==[(digest(data)+'  contract/'+name).encode()],'combined_qa_contract_changed')
         return json.loads(raw)
 
+    def combined_members_supported(self, plan, rev, pins):
+        if plan.get('member_schema') is None:
+            return len(pins) == 7
+        if plan['member_schema'] != 'poteto-combined-members/v1':
+            return False
+        lib = self.combined.parent
+        active = {
+            'qa': self.config/'poteto-qa-launcher.json',
+            'launcher': self.config/'coding-launcher.json',
+            'runner': self.config/'poteto-runner.json',
+            'researchAdmission': lib/'managed-investigation-releases'/'admissions'/(rev+'.json'),
+        }
+        fleet = {
+            'fleetWorker': 'fleet-worker.cjs',
+            'codingHttp': 'coding-http.cjs',
+            'codingRunner': 'coding-runner.cjs',
+            'codingPoteto': 'coding-poteto.cjs',
+            'qaContract': 'qa-author-contract.cjs',
+            'investigation': 'managed-investigation.cjs',
+            'investigationRelease': 'managed-investigation-release.cjs',
+            'localResourceAdmission': 'local-resource-admission.cjs',
+        }
+        targets = {**active, **{key: lib/'fleet-worker'/filename for key, filename in fleet.items()}}
+        members = plan['members']
+        return (set(active) <= set(members) <= set(targets) and bool(fleet.keys() & members.keys())
+                and all(member.get('destination') == str(targets[key]) for key, member in members.items()))
+
     def combined_activation(self, rev, source, active_bytes):
         directory=self.combined/rev
         journal=directory/'transaction.json'
@@ -205,7 +232,8 @@ class Host:
               and official['brainVersion']==official['version']==plan['version'] and official['version']
               and type(official['run']) is int and official['run']>0, 'combined_release_mismatch')
         pins=att['pinnedMembers']
-        check(len(pins)==7 and 'qa' in pins and all(re.fullmatch(r'[0-9a-f]{64}',v) for v in pins.values())
+        check(self.combined_members_supported(plan, rev, pins) and 'qa' in pins
+              and all(re.fullmatch(r'[0-9a-f]{64}',v) for v in pins.values())
               and pins==tx['after']=={k:m['after'] for k,m in plan['members'].items()}
               and pins=={k:m['sha'] for k,m in tx['steps']['apply'].items()}, 'combined_members_changed')
         pointer=self.config/'poteto-qa-launcher.json'
