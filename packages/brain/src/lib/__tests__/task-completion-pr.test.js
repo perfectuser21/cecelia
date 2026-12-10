@@ -21,8 +21,14 @@ it('保留已有受信后置声明的原单，直至同一合并提交获真实�
   await expect(verifyTaskCompletionPr(task, {}, { readPr,
     readStageDeployment: async () => ({ ...active, git_sha: base }) }))
     .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
-  await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => active }))
-    .resolves.toMatchObject({ url, mergedAt, headSha: head });
+  for (const status of ['idle', 'success', 'succeeded']) {
+    await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => ({ ...active, status }) }))
+      .resolves.toMatchObject({ url, mergedAt, headSha: head });
+  }
+  for (const status of ['running', 'rollback', 'failed']) {
+    await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => ({ ...active, status }) }))
+      .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
+  }
   const successor = 'e'.repeat(40);
   const readStageDeployment = async () => ({ ...active, git_sha: successor,
     settlement: { ...active.settlement, git_sha: successor } });

@@ -1,6 +1,7 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
+import { canReadDeploymentSettlement } from './deploy-retention-runtime.js';
 import {CODING_MUTATION_TASK_TYPES,RETIRED_DEVELOPMENT_TASK_TYPES} from './task-type-registry.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -31,7 +32,7 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
   try { deployment = await readDeployment(); } catch { refuse('PR_MERGE_UNVERIFIED', url); }
   const receipt = deployment?.settlement;
   const liveSha = deployment?.git_sha;
-  if (deployment?.status !== 'idle' || deployment?.settled !== true || !SHA.test(liveSha ?? '')
+  if (!canReadDeploymentSettlement(deployment?.status) || deployment?.settled !== true || !SHA.test(liveSha ?? '')
     || receipt?.git_sha !== liveSha || receipt.outcome !== 'success' || receipt.business_readback?.status !== 'passed'
     || !Number.isFinite(Date.parse(receipt.confirmed_at)) || Date.parse(receipt.confirmed_at) < Date.parse(pr.mergedAt)) {
     refuse('PR_MERGE_UNVERIFIED', url);

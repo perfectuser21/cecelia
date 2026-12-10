@@ -1,3 +1,7 @@
+export function canReadDeploymentSettlement(status) {
+  return ['idle', 'success', 'succeeded'].includes(status);
+}
+
 /** Load the same approved retention runtime in repository and flattened image layouts. */
 export async function loadDeploymentRetentionRuntime() {
   const repositoryRuntime = new URL('../../../../scripts/brain-image-retention/runtime.mjs', import.meta.url);
