@@ -56,11 +56,11 @@ function reviewTargets(proposals) {
     proposal_sha256:hash(p)}));
 }
 
-export function postReviewedCases(envelope, route = '/v1/register') {
+export function postReviewedCases(envelope) {
   const bytes = Buffer.from(JSON.stringify(envelope));
   return new Promise((resolve, reject) => {
     const request = http.request({ socketPath:'/usr/local/var/run/cecelia/poteto-qa-registration.sock',
-      method:'POST', path:route, headers:{'content-type':'application/json','content-length':bytes.length},
+      method:'POST', path:'/v1/register', headers:{'content-type':'application/json','content-length':bytes.length},
       signal:AbortSignal.timeout(600000) }, response => {
       const chunks = [];
       let size = 0;
@@ -105,16 +105,30 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       || new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]).size !== 5
       || codingPathwayCandidateVerification(task)?.actor !== task.claimed_by
       || !matchesAuthorPull(task,binding,pull)) fail(81,'identity');
-    const stage = readStageApproval ? await readStageApproval(liveQaStageContext(task, binding, pull)) : null;
-    return { binding, stage };
+    let stage = null;
+    if (readStageApproval) {
+      try {
+        stage = await readStageApproval(liveQaStageContext(task, binding, pull), task.result.coding_pathway_selection.intent);
+      } catch (error) {
+        const reason = error?.message;
+        if (transportUnavailable(error) || ['qa_stage_submit_unavailable','qa_stage_submit_registration_unconfirmed'].includes(reason)) {
+          fail(89,'register_unavailable');
+        }
+        if (['qa_stage_submit_rejected','poteto_qa_stage_registration_conflict'].includes(reason)) fail(90,'register_rejected');
+        if (['poteto_qa_codex_process_failed','poteto_qa_codex_stdin_failed'].includes(reason)) fail(86,'review_unavailable');
+        throw error;
+      }
+    }
+    return {binding,stage};
   };
   const initial = await readContext();
-  const { binding, stage } = initial;
+  const {binding,stage} = initial;
   const keyFor = criterion => ({repo:pin.repo,task_id:pin.task_id,criterion,candidate_revision:pin.head});
   const local = lookupRepo(pin.repo);
   if (local?.repo !== pin.repo) fail(81,'identity');
-  const deferred = stage?.pending_criteria ?? afterMerge;
-  const missing = binding.criteria.filter(criterion => !deferred.includes(criterion)
+  const deferred = new Set([...afterMerge, ...(stage?.pending_criteria ?? [])]);
+  if (stage && binding.criteria.every(criterion => deferred.has(criterion))) fail(81,'identity');
+  const missing = binding.criteria.filter(criterion => !deferred.has(criterion)
     && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
     && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion)));
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};

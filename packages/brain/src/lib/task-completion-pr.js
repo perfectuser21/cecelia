@@ -4,7 +4,7 @@ import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-productio
 import { canReadDeploymentSettlement } from './deploy-retention-runtime.js';
 import {CODING_MUTATION_TASK_TYPES,RETIRED_DEVELOPMENT_TASK_TYPES} from './task-type-registry.js';
 import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
+import {isDeepStrictEqual,promisify} from 'node:util';
 const run=promisify(execFile);
 const developmentTypes=new Set([...CODING_MUTATION_TASK_TYPES,...RETIRED_DEVELOPMENT_TASK_TYPES]);
 const PR=/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/;
@@ -21,11 +21,17 @@ async function readProductionStageDeployment() {
 
 async function requireStageDeployment(task, url, pr, readDeployment, verifySuccessor) {
   const { [QA_STAGE_SEAL]: seal, ship_candidate: candidate, independent_e2e: independent } = task.result;
+  const { approved_criteria: approvedCriteria } = seal;
+  const acceptance = task.result.coding_pathway_selection?.acceptance;
+  const stagePending = task.result.coding_pathway_stage_verification?.pending_criteria;
   const mergedSha = pr.mergeCommit?.oid;
   if (seal.task_id !== task.id || seal.repo !== 'perfectuser21/cecelia' || seal.repo !== candidate?.repo
     || seal.pr_url !== url || seal.pr_url !== candidate.pr_url || seal.pr !== candidate.pr_number
     || seal.head !== candidate.head_sha || seal.head !== pr.headRefOid || !SHA.test(seal.base ?? '')
     || seal.signature !== independent?.signature || !/^[a-f0-9]{64}$/.test(seal.approval_sha256 ?? '')
+    || !Array.isArray(acceptance) || !Array.isArray(stagePending) || !Array.isArray(approvedCriteria)
+    || !approvedCriteria.length || approvedCriteria.length >= acceptance.length
+    || !isDeepStrictEqual(acceptance.filter(criterion => stagePending.includes(criterion) && approvedCriteria.includes(criterion)),approvedCriteria)
     || pr.baseRefName !== 'main' || pr.headRefName !== task.payload?.branch || pr.isCrossRepository !== false
     || !SHA.test(mergedSha ?? '')) refuse('PR_MERGE_UNVERIFIED', url);
   let deployment;

@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -148,8 +149,10 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
         if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
         const approval = proof.stage_approval_sha256;
+        const approvedCriteria = proof.stage_approval_pending_criteria;
         const priorStage = task.result?.[QA_STAGE_SEAL];
         if (!writing && approval && (priorStage?.approval_sha256 !== approval
+          || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)
           || priorStage.signature !== task.result?.independent_e2e?.signature
           || priorStage.head !== identity.head || priorStage.base !== base || priorStage.task_id !== task.id)) {
           return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
@@ -158,7 +161,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
           const sealed = toonflow || registeredWorker;
           if ((approval && identity.repo !== 'perfectuser21/cecelia')
             || (priorStage?.head === identity.head && priorStage.base === base
-              && priorStage.approval_sha256 !== approval)) {
+              && (priorStage.approval_sha256 !== approval || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)))) {
             return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
           }
           const seal = {
@@ -168,7 +171,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
             }),
             ...(approval && { [QA_STAGE_SEAL]: {
               task_id: task.id, repo: identity.repo, pr_url: identity.url, pr: identity.pr, base, head: identity.head,
-              approval_sha256: approval, signature: independent_e2e.signature,
+              approval_sha256: approval, approved_criteria:approvedCriteria, signature: independent_e2e.signature,
             } }),
           };
           const writeSeal = sealed || Boolean(approval);

@@ -11,13 +11,19 @@ it('保留已有受信后置声明的原单，直至同一合并提交获真实�
   } };
   const task = { id: 'stage-bound-task', task_type: 'dev', payload: { branch: 'cp-original' }, result: {
     coding_pathway_verification: { head_sha: head, pr_url: url },
+    coding_pathway_selection: { acceptance: ['合前测试','生产后置核验','原有后置核验'] },
+    coding_pathway_stage_verification: { pending_criteria: ['生产后置核验','原有后置核验'] },
     ship_candidate: { repo, pr_url: url, pr_number: 41, head_sha: head },
     independent_e2e: { signature: 'actual-signer' },
     qa_stage_seal: { task_id: 'stage-bound-task', repo, pr_url: url, pr: 41, head, base,
-      approval_sha256: 'd'.repeat(64), signature: 'actual-signer' },
+      approval_sha256: 'd'.repeat(64), signature: 'actual-signer', approved_criteria: ['生产后置核验'] },
   } };
   const readPr = async () => ({ url, state: 'MERGED', mergedAt, headRefOid: head, baseRefName: 'main',
     headRefName: 'cp-original', isCrossRepository: false, mergeCommit: { oid: merged } });
+  const drifted = structuredClone(task);
+  drifted.result.qa_stage_seal.approved_criteria = ['合前测试'];
+  await expect(verifyTaskCompletionPr(drifted,{}, {readPr,readStageDeployment: async()=>active}))
+    .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   await expect(verifyTaskCompletionPr(task, {}, { readPr,
     readStageDeployment: async () => ({ ...active, git_sha: base }) }))
     .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });

@@ -117,6 +117,33 @@ it('Cecelia 交互式候选的分支与 GitHub 读回不一致时不登记',asyn
   expect(options.register).not.toHaveBeenCalled();
 });
 
+it.each([false,true])('受管作者先读同一候选的独立阶段回执，再处理真正缺少的合前用例（含现行后置：%s）', async legacy=>{
+  const {pin,options,task,criterion}=fixture({headed:true});
+  const pending=task.result.coding_pathway_stage_verification.pending_criteria;
+  expect(pending.length).toBeGreaterThan(0);
+  options.afterMerge=legacy?[pending[1]]:[];
+  options.readStageApproval=vi.fn(async context=>{
+    expect(context.identity).toMatchObject({task_id:pin.task_id,repo:pin.repo,pr:pin.pr,base:pin.base,head:pin.head});
+    expect(context.stagePending).toEqual(pending);
+    return {pending_criteria:legacy?[pending[0]]:pending,receipt_sha256:'a'.repeat(64)};
+  });
+  await expect(authorMissingCases(pin,options)).resolves.toMatchObject({status:'registered',head:pin.head});
+  expect(options.readStageApproval).toHaveBeenCalled();
+  expect(JSON.parse(options.runJudge.mock.calls[0][0]).missing).toEqual([criterion]);
+});
+
+it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态处理',async()=>{
+  const {pin,options}=fixture({headed:true});
+  for (const [reason,expected] of [['qa_stage_submit_unavailable',89],['qa_stage_submit_rejected',90]]) {
+    options.readStageApproval=async()=>{ throw Error(reason); };
+    let failure;
+    try { await authorMissingCases(pin,options); } catch (error) { failure=error; }
+    expect(authorFailureExitCode(failure)).toBe(expected);
+    expect(author.retryableAuthorOutcome(author.authorOutcome(expected,null,true))).toBe(expected===89);
+  }
+  expect(options.runJudge).not.toHaveBeenCalled();
+});
+
 it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 双会话复核后在独立目录登记',async()=>{
   const {pin,options,root}=fixture();
   const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,

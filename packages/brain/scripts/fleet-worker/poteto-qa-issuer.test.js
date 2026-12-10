@@ -93,15 +93,19 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
-  it('原候选的独立后置声明避免为实际只能发布后核对的判据返回缺例', async () => {
+  it.each([false,true])('用独立正本的准确阶段签发，仍真实执行一个合并前用例（含现行后置：%s）', async legacy => {
     const f = fixture();
-    f.input.afterMerge = [];
+    const recordedAt = '2026-12-10T16:00:00.000Z';
+    f.task.result.ship_candidate.recorded_at = recordedAt;
+    f.input.afterMerge = legacy ? [f.criteria[2]] : [];
     f.input.formatStageInput = pending => JSON.stringify({ after_merge: pending });
-    const stageReceipt = sha256('verified independent stage envelope');
     const pending = f.criteria.slice(1);
-    f.host.readStageApproval = vi.fn(async () => ({
-      pending_criteria: pending, receipt_sha256: stageReceipt,
-    }));
+    const receiptSha = sha256('由既有独立签名者的受保护登记正本');
+    f.host.readStageApproval = vi.fn(async context => {
+      expect(context.candidateRecordedAt).toBe(recordedAt);
+      expect(context.identity).toMatchObject(f.pin);
+      return { pending_criteria: legacy ? [f.criteria[1]] : pending, receipt_sha256: receiptSha };
+    });
     f.host.runRevision.mockImplementation(async request => {
       if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {
         throw Error('poteto_qa_probe_coverage_missing');
@@ -109,12 +113,15 @@ describe('受保护 Poteto QA 签发', () => {
       expect(JSON.parse(request.stdin).after_merge).toEqual(pending);
       return f.run(request);
     });
-
     const signed = await f.issue();
     const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
-    expect(proof.stage_approval_sha256).toBe(stageReceipt);
-    expect(proof.evidence.map(({ pending: phase }) => phase ?? null))
-      .toEqual([null, 'after_merge', 'after_merge']);
+    expect(proof.stage_approval_sha256).toBe(receiptSha);
+    expect(proof.evidence.map(({ pending: phase }) => phase ?? null)).toEqual([null, 'after_merge', 'after_merge']);
+    expect(proof.evidence.map(item => item.stage_approval_sha256 ?? null))
+      .toEqual([null, receiptSha, legacy ? null : receiptSha]);
+    expect(readIndependentE2E(f.task, f.pin, publicKey, pending)).toMatchObject({
+      stage_approval_sha256:receiptSha, stage_approval_pending_criteria:legacy?[pending[0]]:pending,
+    });
     expect(f.host.runRevision).toHaveBeenCalledTimes(2);
   });
 
