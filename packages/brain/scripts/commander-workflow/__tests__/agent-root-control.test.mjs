@@ -96,16 +96,18 @@ it('the host supervisor starts both sides on a connected unnamed socketpair',asy
   const directory=realpathSync(mkdtempSync(path.join(os.tmpdir(),'foundation-supervisor-')));
   cleanups.push(()=>rmSync(directory,{recursive:true,force:true}));
   const receipt=path.join(directory,'receipt'),config=path.join(directory,'config.json');
+  const address='/private/tmp/foundation-business.sock';
   const service='import os,socket,sys; s=socket.socket(fileno=int(sys.argv[-1])); '
-    +'assert s.getsockname()==s.getpeername()==""; data=s.recv(4096); s.sendall(data); s.recv(4096)';
+    +'assert s.getsockname()==s.getpeername()==""; assert sys.argv[-4]=="--socket"; '
+    +'assert "FOUNDATION_AGENT_ROOT_CONTROL_FD" not in os.environ; s.sendall(sys.argv[-3].encode()); s.recv(4096)';
   const worker='import os,socket,sys; s=socket.socket(fileno=int(os.environ["FOUNDATION_AGENT_ROOT_CONTROL_FD"])); '
-    +'s.sendall(b"host-registered"); data=s.recv(4096); open(sys.argv[1],"wb").write(data)';
+    +'data=s.recv(4096); assert data.decode()==os.environ["FOUNDATION_BUSINESS_SOCKET"]; open(sys.argv[1],"wb").write(data)';
   writeFileSync(config,JSON.stringify({worker:['/usr/bin/python3','-c',worker,receipt],
-    service:['/usr/bin/python3','-c',service]}),{mode:0o600});
+    service:['/usr/bin/python3','-c',service],business_socket:address}),{mode:0o600});
   const supervisor=fileURLToPath(new URL('../agent-root-supervisor.py',import.meta.url));
   const child=spawn('/usr/bin/python3',[supervisor,config],{stdio:['ignore','pipe','pipe']});
   let stderr='';
   child.stderr.on('data',data=>stderr+=data);
   expect((await once(child,'close'))[0],stderr).toBe(0);
-  expect(readFileSync(receipt,'utf8')).toBe('host-registered');
+  expect(readFileSync(receipt,'utf8')).toBe(address);
 });

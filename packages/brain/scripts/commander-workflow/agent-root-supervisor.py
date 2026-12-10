@@ -10,6 +10,7 @@ import sys
 import time
 
 CONTROL_FD = "FOUNDATION_AGENT_ROOT_CONTROL_FD"
+BUSINESS_SOCKET = "FOUNDATION_BUSINESS_SOCKET"
 BASE_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")
 
 
@@ -22,19 +23,32 @@ def read_config(filename):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 16384:
             raise ValueError("workflow_root_supervisor_config_invalid")
         config = json.load(source)
-    if not isinstance(config, dict) or set(config) != {"worker", "service"}:
+    required = {"worker", "service"}
+    if not isinstance(config, dict) or not required <= set(config) <= required | {"business_socket"}:
         raise ValueError("workflow_root_supervisor_config_invalid")
-    for command in config.values():
+    for command in (config["worker"], config["service"]):
         if not isinstance(command, list) or not command or not all(isinstance(arg, str) and "\0" not in arg for arg in command):
             raise ValueError("workflow_root_supervisor_config_invalid")
         if not os.path.isabs(command[0]) or not os.access(command[0], os.X_OK):
             raise ValueError("workflow_root_supervisor_command_invalid")
+    address = config.get("business_socket")
+    if "business_socket" in config and (
+            not isinstance(address, str) or not os.path.isabs(address) or os.path.normpath(address) != address
+            or len(address.encode("utf-8")) > 103 or any(ord(char) < 32 for char in address)
+            or any(arg == "--socket" or arg.startswith("--socket=") for arg in config["service"])):
+        raise ValueError("workflow_root_supervisor_socket_invalid")
     return config
 
 
 def run(config):
     worker_env = os.environ.copy()
     service_env = {key: os.environ[key] for key in BASE_ENV if key in os.environ}
+    service_command = config["service"]
+    worker_env.pop(BUSINESS_SOCKET, None)
+    if "business_socket" in config:
+        address = config["business_socket"]
+        worker_env[BUSINESS_SOCKET] = address
+        service_command = [*service_command, "--socket", address]
     processes = []
     stopping = False
 
@@ -48,7 +62,7 @@ def run(config):
         worker, service = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with worker, service:
             service_fd = service.fileno()
-            processes.append(subprocess.Popen([*config["service"], "--control-fd", str(service_fd)],
+            processes.append(subprocess.Popen([*service_command, "--control-fd", str(service_fd)],
                                               env=service_env, pass_fds=(service_fd,), start_new_session=True))
             worker_fd = worker.fileno()
             worker_env[CONTROL_FD] = str(worker_fd)

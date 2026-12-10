@@ -117,6 +117,27 @@ test('two Workflow Skills register their own real child before prompt and revoke
   }
 });
 
+test('registered Codex inherits the local business address without the registration channel',async t=>{
+  const launch=fixture(t),native=nativeFixture('process.stdin.resume()');
+  const businessSocket='/private/tmp/foundation-business.sock';
+  const old=process.env.FOUNDATION_BUSINESS_SOCKET;
+  process.env.FOUNDATION_BUSINESS_SOCKET=businessSocket;
+  t.after(()=>{
+    if(old===undefined)delete process.env.FOUNDATION_BUSINESS_SOCKET;
+    else process.env.FOUNDATION_BUSINESS_SOCKET=old;
+  });
+  launch.registerAgentRoot=async()=>()=>{};
+  await runCodexWorkflowParent(launch,native);
+  const {env,stdio}=native.invocations[0].options;
+  assert.equal(env.FOUNDATION_BUSINESS_SOCKET,businessSocket);
+  assert.equal(env.FOUNDATION_AGENT_ROOT_CONTROL_FD,undefined);
+  assert.equal(env.COMMANDER_AGENT_ROOT_SCOPE,undefined);
+  assert.deepEqual(stdio,['pipe','pipe','pipe']);
+  const ordinary=fixture(t),unregistered=nativeFixture('process.stdin.resume()');
+  await runCodexWorkflowParent(ordinary,unregistered);
+  assert.equal(unregistered.invocations[0].options.env.FOUNDATION_BUSINESS_SOCKET,undefined);
+});
+
 test('a missing root acknowledgement stops Codex before delivering its prompt',async t=>{
   const launch=fixture(t);
   const native=nativeFixture(`

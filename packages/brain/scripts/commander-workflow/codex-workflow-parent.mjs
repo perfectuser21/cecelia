@@ -154,6 +154,12 @@ export async function runCodexWorkflowParent({
   try{
     const env=codexAuthEnvironment(Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL','TERM']
       .filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]])),auth.auth);
+    const businessSocket=process.env.FOUNDATION_BUSINESS_SOCKET;
+    if(registerAgentRoot&&businessSocket!==undefined){
+      requireCondition(path.isAbsolute(businessSocket)&&!/[\x00-\x1f]/.test(businessSocket)
+        &&Buffer.byteLength(businessSocket)<=103,'workflow_parent_business_socket_invalid');
+      env.FOUNDATION_BUSINESS_SOCKET=businessSocket;
+    }
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
     const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,'--enable','multi_agent_v2',
