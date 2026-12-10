@@ -207,6 +207,10 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         profile.workspace_coding = value;
         writeFileSync(profileFile, JSON.stringify(profile));
       },
+      setWorkspaceShipping(options) {
+        const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
+        writeFileSync(profileFile, JSON.stringify({ ...profile, ...options }));
+      },
       setWorkspaceSkills(value) {
         const profile = JSON.parse(readFileSync(profileFile, 'utf8'));
         writeFileSync(profileFile, JSON.stringify({ ...profile, workspace_skills_repo: value }));
@@ -343,6 +347,36 @@ describe('正式 Poteto Launcher',()=>{
       expect(result.args.some(value=>value.includes(job.task_id))).toBe(true);
       expect(existsSync(join(worktrees,'.poteto-adapters',job.run_id,'.claude/skills/dev/SKILL.md'))).toBe(true);
     });
+  });
+
+  it('受保护的 Workspace 单仓配置可授权不同普通任务，无需逐任务白名单', async () => {
+    const taskIds = new Set();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await fixture(async ({ requestFile, options, modelOutput, job, setManaged, setWorkspaceShipping, setBinding, repo }) => {
+        setManaged(true);
+        setWorkspaceShipping({ workspace_shipping_proof: true });
+        const base = execFileSync('/usr/bin/git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+        setBinding({ base_repo: job.repo, branch: job.branch, base_sha: base });
+        taskIds.add(job.task_id);
+        expect(await launchPoteto(requestFile, options)).toBe(0);
+        const report = JSON.parse(readFileSync(modelOutput, 'utf8'));
+        expect(report.args).toContain('--output-last-message');
+        expect(report.args.at(-1)).toContain(`"task_id":"${job.task_id}","run_id":"${job.run_id}"`);
+        expect(report.args.at(-1)).toContain('"repo":"perfectuser21/zenithjoy-workspace"');
+      }, { workspace: true });
+    }
+    expect(taskIds.size).toBe(2);
+  });
+
+  it('Workspace 正式交付拒绝 Worker 的 checkout 与原单固定基线不同', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, job, repo, setManaged, setWorkspaceShipping, setBinding }) => {
+      setManaged(true);
+      setWorkspaceShipping({ workspace_shipping_proof: true });
+      setBinding({ base_repo: job.repo, branch: job.branch, base_sha: 'b'.repeat(40) });
+      const prepareProduct = () => ({ root: repo, repository: repo });
+      await expect(launchPoteto(requestFile, { ...options, prepareProduct })).rejects.toThrow('poteto_workspace_base_stale');
+      expect(existsSync(modelOutput)).toBe(false);
+    }, { workspace: true });
   });
 
   it('Workspace 的合并守卫标志会穿过受限 Codex shell 环境', async () => {
