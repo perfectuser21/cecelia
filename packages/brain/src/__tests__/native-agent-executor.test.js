@@ -129,3 +129,40 @@ test('服务端仍有同Task原生Run时，外部JSON抹绑定也不能重新启
  expect(await triggerNativeAgent(f.task,f.deps)).toMatchObject({success:false,dispatchUncertain:true,reason:'native_agent_binding_unconfirmed'});
  expect(f.requests).toHaveLength(1);expect(f.task.status).toBe('in_progress');
 });
+
+test('已授权官方调查原单跳过普通正文参数，接受当前只读执行并在同一个 run 取回真实 handoff',async()=>{
+ const f=setup();
+ Object.assign(f.task,{task_type:'research',tenant_id:null,payload:{},result:{}});
+ f.deps.env={};
+ const origin={original_input:'修复 PR 收尾',repo:'ci-templates',source_repo:'perfectuser21/ci-templates',change_kind:'bugfix',base_sha:'1'.repeat(40),
+   base_ref:'refs/heads/main',source_revision:'2f87c854fe3e2fcda44ca86b46ede35aad3c46b7'};
+ const originalQuery=f.pool.query.getMockImplementation();let consent=true;
+ f.pool.query.mockImplementation((sql,params)=>sql.includes('FROM work_routing_receipts parent')
+   ?Promise.resolve({rows:consent?[{coding_investigation:origin,receipt_id:f.task.id,source_id:"coding-investigation:"+sha}]:[]}):originalQuery(sql,params));
+ const files=[{path:'a.yml',blob_sha:'2'.repeat(40),scope:'ci',content:'name: 收尾'}];
+ f.deps.collectMaterials=async()=>({files,method:[],...origin});
+ const wire=f.deps.transport;
+ f.deps.transport=async(...args)=>{
+   const receipt=await wire(...args);
+   return {...receipt,frozen:{...receipt.frozen,access:'coding-investigation-read-only/v1',stdin_digest:receipt.input_digest}};
+ };
+ const start=await triggerNativeAgent(f.task,f.deps);
+ expect(start).toMatchObject({success:true});
+ expect(f.requests[0].request).toMatchObject({tenant:'default',department:'coding-investigation',role:'research',
+   access:'coding-investigation-read-only/v1',skill_ids:[]});
+ const final_text=JSON.stringify({decision:'continue',intent:'只补 CI 事件',acceptance:['顺序颠倒也收尾'],
+   evidence:[{path:files[0].path,blob_sha:files[0].blob_sha}]});
+ const first=f.deps.transport;
+ f.deps.transport=async(...args)=>({...await first(...args),status:'completed',execution_stopped:true,launch_state:'stopped',
+   result:{exit_code:0,child_exited:true,final_text,stdout:[{type:'turn.completed'},{type:'item.completed',item:{type:'agent_message',text:final_text}}].map(x=>JSON.stringify(x)).join('\n')}});
+ f.deps.finalizeTask=vi.fn(async()=>({rowCount:1}));
+ const end=await triggerNativeAgent(f.task,f.deps);
+ expect(end.success).toBe(true);
+ expect(f.requests.map(x=>x.request.action)).toEqual(['start','inspect']);
+ expect(f.deps.finalizeTask).toHaveBeenCalledWith(f.pool,f.task.id,'completed',expect.objectContaining({mergeResult:expect.objectContaining({
+   handoff:expect.objectContaining({verdict:'PASS',next_steps:[expect.objectContaining({map_scope_hint:['ci']})]})})}));
+ consent=false;
+ const count=f.requests.length;
+ expect((await triggerNativeAgent(f.task,f.deps)).success).toBe(false);
+ expect(f.requests).toHaveLength(count);
+});

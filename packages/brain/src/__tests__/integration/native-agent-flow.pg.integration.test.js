@@ -164,3 +164,39 @@ test('真TaskRun仍在途但Task JSON绑定丢失时不得重复建Run或启动�
  await state.pool.query("UPDATE tasks SET result=jsonb_set(result,'{native_agent}',$2::jsonb,true) WHERE id=$1",[id,original]);
  const {requestNativeAgentCancellation}=await import('../../native-agent-executor.js');await requestNativeAgentCancellation(state.pool,id);expect((await poll(id)).status).toBe('cancelled');
 });
+
+test('原调查收据在 PG 中绑定一次只读 run，领取重放读取相同输出，缺产品信息留在原单',async()=>{
+ const {createRoutedTask}=await import('../../work-routing-store.js');
+ const {trustedCodingInvestigation,investigationRevision}=await import('../../lib/coding-investigation-contract.js');
+ const {createHash}=await import('node:crypto');
+ const original_input='修复 CI 后 PR 收尾 '+randomUUID();
+ const origin={original_input,repo:'ci-templates',source_repo:'perfectuser21/ci-templates',base_ref:'refs/heads/main',base_sha:'a'.repeat(40),
+   change_kind:'bugfix',source_revision:investigationRevision,goal_id:null,project_id:null};
+ const key='coding-investigation:'+createHash('sha256').update(original_input).digest('hex');
+ const {task}=await createRoutedTask(state.pool,{source:'conversation',source_id:key,title:'调查 CI 原请求',requested_task_type:'research',
+   declared_domain:'research',mutation_intent:'read_only',metadata:{coding_investigation:origin}},null,{[trustedCodingInvestigation]:origin});
+ const hosts=[];let first;
+ const services={...deps(),collectMaterials:async()=>({...origin,files:[],method:[]}),
+   transport:async(h,r)=>{
+     hosts.push(r.action);
+     if(r.action==='start'){first=r;throw Error('transport acknowledgement lost');}
+     const frozen={source_digest:h.bundle_sha256,config_digest:'a'.repeat(64),profile_digest:'a'.repeat(64),command_digest:'a'.repeat(64),
+       skills_digest:'a'.repeat(64),auth_identity_sha256:'a'.repeat(64),stdin_digest:first.input_digest,codex_config_sha256:'a'.repeat(64),
+       permissions_digest:'a'.repeat(64),codex_config_present:false,access:first.access};
+     const final_text=JSON.stringify({decision:'clarify',question:'请确认该项目是否应当自动合并。'});
+     return {...first,actual_cli_model:'fixture-model',frozen,status:'completed',execution_stopped:true,launch_state:'stopped',summary:'调查结束',
+       result:{child_exited:true,exit_code:0,final_text,stdout:[{type:'item.completed',item:{type:'agent_message',text:final_text}},
+         {type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n')}};
+   }};
+ const start=await triggerNativeAgent(task,services);
+ expect(start,JSON.stringify(start)).toMatchObject({dispatchUncertain:true});
+ const observed=await triggerNativeAgent(await read(task.id),services);
+ expect(observed,JSON.stringify(observed)).toMatchObject({success:true,runId:start.runId});
+ const settled=await read(task.id);
+ expect(settled).toMatchObject({status:'completed',payload:{run_id:start.runId},
+   result:{handoff:{verdict:'NEEDS_INPUT',next_steps:[]},native_agent:{investigation:{origin,source_id:key}}}});
+ expect(hosts).toEqual(['start','inspect']);
+ expect((await state.pool.query('SELECT run_id,status FROM task_runs WHERE task_id=$1',[task.id])).rows)
+   .toEqual([{run_id:start.runId,status:'success'}]);
+ expect((await state.pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[task.id])).rows).toEqual([]);
+});

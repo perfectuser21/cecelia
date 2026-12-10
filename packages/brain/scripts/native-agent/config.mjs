@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { validateInvestigationAccess, investigationInvocation } from './investigation.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import {prepareCodexAuth,codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
@@ -26,10 +27,11 @@ export function context(file,expected){
  return {file,config,bundle,config_digest:digest(config)};
 }
 export function validateInput(r){
- const start=r?.action==='start';const allowed=['protocol','action',...commonKeys,...(start?['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms']:[])];
+ const start=r?.action==='start';const allowed=['protocol','action',...commonKeys,...(start?['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms','access']:[])];
  if(!r||r.protocol!=='native-agent/v1'||!['start','inspect','cancel'].includes(r.action)||Object.keys(r).some(k=>!allowed.includes(k))||commonKeys.some(k=>typeof r[k]!=='string'||!r[k]))throw Error('native_agent_request_invalid');
  if(![r.task_id,r.run_id,r.request_nonce].every(x=>uuid.test(x))||!hex.test(r.input_digest))throw Error('native_agent_request_invalid');
  if(start&&(typeof r.prompt!=='string'||sha256(r.prompt)!==r.input_digest||r.prompt.length>8*1024*1024||!Array.isArray(r.skill_ids)||new Set(r.skill_ids).size!==r.skill_ids.length||r.skill_ids.some(x=>typeof x!=='string'||!x)))throw Error('native_agent_input_digest_or_skills_invalid');
+ if(start)validateInvestigationAccess(r);
 }
 function codexConfigFor(p){
  const file=path.join(p.codex_home,'config.toml');let stat;
@@ -80,8 +82,11 @@ export function profileFor(ctx,r){
   const bytes=fs.readFileSync(actual);if(sha256(bytes)!==s.sha256)throw Error('native_agent_skill_drift');return {id,sha256:s.sha256,body:bytes.toString('utf8')};
  });
  const codexConfig=codexConfigFor(p);
- const auth=authFor(p);const policy=fixedAuthorityPolicy(ctx,p,auth);auth.args=policy.args;
+ const auth=authFor(p);
+ const invocation=r.access?investigationInvocation(ctx,p,r):null;
+ const policy=invocation?{permissions_digest:digest(invocation.args)}:fixedAuthorityPolicy(ctx,p,auth);
+ if(!invocation)auth.args=policy.args;
  const stdin=skills.map(s=>'[Bound Skill '+s.id+' sha256='+s.sha256+']\n'+s.body+'\n').join('')+r.prompt;
  const env=codexAuthEnvironment({HOME:p.home,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:'/tmp'},auth.auth);
- return {p,auth,env,skills,stdin,cli_model,frozen:{...codexConfig,permissions_digest:policy.permissions_digest,config_digest:ctx.config_digest,profile_digest:digest(p),command_digest:p.command_sha256,skills_digest:digest(skills.map(({id,sha256})=>({id,sha256}))),source_digest:ctx.bundle,stdin_digest:sha256(stdin),auth_identity_sha256:p.auth_identity_sha256}};
+ return {p,auth,env,skills,stdin,cli_model,invocation,frozen:{...(invocation?{access:r.access}:{}),...codexConfig,permissions_digest:policy.permissions_digest,config_digest:ctx.config_digest,profile_digest:digest(p),command_digest:p.command_sha256,skills_digest:digest(skills.map(({id,sha256})=>({id,sha256}))),source_digest:ctx.bundle,stdin_digest:sha256(stdin),auth_identity_sha256:p.auth_identity_sha256}};
 }

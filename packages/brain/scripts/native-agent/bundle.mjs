@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,scryptSync} from 'node:crypto';
-export const BUNDLE_FILES=Object.freeze(['scripts/native-agent/bundle.mjs','scripts/native-agent/config.mjs','scripts/native-agent/store.mjs','scripts/native-agent/process.mjs','scripts/native-agent/worker.mjs','scripts/native-agent/cli.mjs','scripts/coding-workflow/lib/codex-auth.mjs','src/orchestrator/activity-supervisor-state.cjs']);
+export const BUNDLE_FILES=Object.freeze(['scripts/native-agent/bundle.mjs','scripts/native-agent/config.mjs','scripts/native-agent/store.mjs','scripts/native-agent/process.mjs','scripts/native-agent/worker.mjs','scripts/native-agent/cli.mjs','scripts/native-agent/investigation.mjs','scripts/coding-workflow/lib/codex-auth.mjs','scripts/coding-workflow/lib/codex-session.mjs','scripts/coding-workflow/lib/provenance-path.mjs','scripts/coding-workflow/lib/preview-bridge.mjs','scripts/coding-workflow/lib/preview-browser.mjs','scripts/coding-workflow/lib/production-targets.mjs','src/orchestrator/activity-supervisor-state.cjs']);
 export const sha256=x=>createHash('sha256').update(x).digest('hex');
 export function computeBundleDigest(brainRoot){
  const root=fs.realpathSync(brainRoot);

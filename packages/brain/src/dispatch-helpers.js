@@ -81,9 +81,13 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
   let onlyTypesClause = '';
   if (Array.isArray(onlyTaskTypes) && onlyTaskTypes.length > 0) {
     queryParams.push(onlyTaskTypes);
-    onlyTypesClause = options.includeCommanderVerification
-      ? `AND (t.task_type = ANY($${queryParams.length}::text[]) OR ${verificationTaskSql('t')})`
-      : `AND t.task_type = ANY($${queryParams.length}::text[])`;
+    const permitted = [`t.task_type = ANY($${queryParams.length}::text[])`];
+    if (options.includeCommanderVerification) permitted.push(verificationTaskSql('t'));
+    if (options.includeCodingInvestigations) permitted.push(`(t.task_type='research' AND EXISTS (
+      SELECT 1 FROM work_routing_receipts ci WHERE ci.task_id=t.id AND ci.source='conversation'
+        AND ci.work_kind='research' AND ci.canonical_task_type='research'
+        AND ci.source_id ~ '^coding-investigation:[a-f0-9]{64}$' AND ci.evidence ? 'coding_investigation'))`);
+    onlyTypesClause = `AND (${permitted.join(' OR ')})`;
   }
   queryParams.push([...TICK_DISPATCH_EXCLUDED]);
   const excludedTypesIdx = queryParams.length;

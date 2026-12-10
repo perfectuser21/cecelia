@@ -2598,6 +2598,13 @@ async function triggerAdmittedCeceliaRun(task, toonflowClaim) {
   if (isRetiredDevelopmentTask(task)) {
     return { success: false, taskId: task?.id, reason: RETIRED_DEVELOPMENT_CODE, error: RETIRED_DEVELOPMENT_CODE, retiredBeforeStart: true };
   }
+  if (task.task_type === 'research') {
+    const { codingInvestigationReceipt } = await import('./lib/coding-investigation-relay.js');
+    if (await codingInvestigationReceipt(pool, task)) {
+      const { triggerNativeAgent } = await import('./native-agent-executor.js');
+      return triggerNativeAgent(task);
+    }
+  }
   if (isExternalWorkerTask(task)) {
     return { success: false, taskId: task?.id, reason: 'external_consumer_required' };
   }

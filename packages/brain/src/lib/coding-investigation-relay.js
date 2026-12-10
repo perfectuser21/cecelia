@@ -17,7 +17,7 @@ export async function codingInvestigationReceipt(pool, task, claimed = false) {
   const marked = Boolean(task.payload?.coding_investigation || claimed);
   if (task.task_type !== 'research' && !marked) return null;
   const { rows } = await pool.query(
-    `SELECT parent.evidence->'coding_investigation' AS coding_investigation,
+    `SELECT parent.id AS receipt_id,parent.source_id,parent.evidence->'coding_investigation' AS coding_investigation,
             child.id AS child_id, child.title AS child_title
        FROM work_routing_receipts parent
        LEFT JOIN work_routing_receipts delivery ON delivery.source = 'child'
