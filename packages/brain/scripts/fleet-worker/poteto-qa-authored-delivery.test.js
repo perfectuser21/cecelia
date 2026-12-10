@@ -199,3 +199,57 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
     await new Promise(resolve=>server.close(resolve));
   }
 });
+
+const digestJson = value => hash(JSON.stringify(value));
+function reviewRepair(mode) {
+  const f=fixture();
+  const submitted=[], feedback=[];
+  const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
+  const corrected={criterion:f.criterion,assertion:{...old.assertion,equals:'ready'}};
+  const same=JSON.parse(JSON.stringify(old)), target=hash(f.criterion);
+  const firstThread=randomUUID();
+  f.options.recordFeedback=(_,event)=>feedback.push(structuredClone(event));
+  f.options.runJudge=vi.fn(async(prompt,instructions)=>{
+    const input=JSON.parse(prompt);
+    submitted.push(input);
+    let response,thread=randomUUID();
+    if (instructions.includes('验收用例作者')) {
+      response={proposals:[input.previous_proposals ? (mode==='duplicate'?same:corrected) : old]};
+      if (!input.previous_proposals) thread=firstThread;
+    } else if (input.previous_proposal_sha256) {
+      response={material_change:mode!=='unrelated',criterion_sha256:target,
+        previous_proposal_sha256:input.previous_proposal_sha256,proposal_sha256:input.proposal_sha256,reason:'weak_assertion'};
+      if (mode==='same-reviewer') thread=firstThread;
+    } else {
+      const isFirst=input.proposals[0].assertion.equals==='incomplete';
+      const kind=mode==='decision'?'product_decision':mode==='terminal'?'terminal':'repairable';
+      const reason={repairable:'weak_assertion',product_decision:'ambiguous_requirement',terminal:'unrelated_scope'}[kind];
+      response={approved:!isFirst && mode!=='twice',proposals_sha256:input.proposals_sha256};
+      if (!response.approved) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
+        proposal_sha256:digestJson(input.proposals[0])};
+    }
+    return {stdin_sha256:hash(prompt),stdout:native(response,thread)};
+  });
+  return {...f,old,corrected,feedback,submitted,target};
+}
+
+it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，仍由真实双快照登记',async()=>{
+  const f=reviewRepair('corrected');
+  await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
+  expect(f.feedback).toEqual([
+    {round:0,kind:'repairable',reason:'weak_assertion',criterion_sha256:f.target,proposal_sha256:digestJson(f.old)},
+    {round:1,kind:'approved',reason:'accepted',criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)},
+  ]);
+  expect(f.options.runJudge).toHaveBeenCalledTimes(5);
+  expect(f.options.register).toHaveBeenCalledTimes(1);
+  expect(f.registry.read(f.keyFor()).registration.criterion).toBe(f.criterion);
+});
+
+it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['terminal',2],['foreign',2],['twice',5]])(
+  '反馈 %s 保留原拒绝，不继续注册或重复评审',async(mode,turns)=>{
+    const f=reviewRepair(mode);
+    await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow();
+    expect(f.options.runJudge).toHaveBeenCalledTimes(turns);
+    expect(f.feedback).toHaveLength(mode==='foreign'?0:mode==='twice'?2:1);
+    expect(f.options.register).not.toHaveBeenCalled();
+  });
