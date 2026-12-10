@@ -1,3 +1,4 @@
+import { checkInvestigationIntake } from './coding-investigation-intake-cases.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -500,3 +501,5 @@ describe('现役自然语言编码入口', () => {
     expect(await counts()).toEqual(before);
   });
 });
+
+checkInvestigationIntake(() => client);
