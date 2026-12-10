@@ -47,7 +47,13 @@ async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}
  const p=profile.profile;
  const definition=doc.implementation?.foundation_registration;
  if(Object.hasOwn(p,'workflow_agent')||Object.hasOwn(definition??{},'workflow_agent')){
-  return verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read});
+  const declared=definition?.workflow_agent;
+  need(declared&&p.workflow_agent&&same(declared,p.workflow_agent),'SKILL_ORIGIN');
+  if(!Object.hasOwn(declared,'resource_provider')&&!Object.hasOwn(declared,'result_verifier')){
+   return verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read});
+  }
+  // 旧发布在登记时明确冻结了宿主钩子，并仍使用原适配器合同。
+  resolveAgentWorkflowSkills(p,components,ref,profile.playbook);
  }
  const registered=p.registered_activity;
  if(!definition&&!Object.hasOwn(p,'registered_activity')&&!Object.hasOwn(p,'skill_source')){

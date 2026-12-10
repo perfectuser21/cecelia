@@ -91,3 +91,16 @@ for(const [name,mutate] of [
  const f=foundationFixture(t,{native:true,profile:doc=>mutate(doc.profile)});
  await assert.rejects(run(f));
 });
+
+test('已登记的混合主 Agent 仍按原适配器与冻结的钩子验收',async t=>{
+ const f=foundationFixture(t,{registered:true,hybrid:true});
+ assert.equal((await run(f)).receipt.verdict,'PASS');
+});
+test('冻结定义中的纯 Skill 不能靠在 profile 伪造旧钩子改走兼容分支',async t=>{
+ const f=foundationFixture(t,{native:true,profile:doc=>{doc.profile.workflow_agent.resource_provider='runtime.mjs';}});
+ await assert.rejects(run(f));
+});
+test('旧混合声明必须与 profile 的钩子完全一致',async t=>{
+ const f=foundationFixture(t,{registered:true,hybrid:true,profile:doc=>{delete doc.profile.workflow_agent.resource_provider;}});
+ await assert.rejects(run(f));
+});
