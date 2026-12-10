@@ -1,7 +1,9 @@
 import { createFoundationTask } from './workflow-foundation/registry.js';
+import { notionScopes, scopedFoundationBinding } from './workflow-foundation/notion-scope.js';
 import { UUID, foundationError } from './workflow-foundation/contracts.js';
 import { ENGLISH_TASKS_DB, explicitLeadgenStages } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER } from './notion-bilibili-dispatch.js';
+import { readNotionPhoneSelection } from './lib/notion-phone-selection.js';
 import { parseZhPage } from './notion-gtd-sync.js';
 
 const invalid = (code) => foundationError(code, 400);
@@ -27,7 +29,20 @@ export function notionFoundationSelection(description) {
   };
 }
 
-export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId, zhDb, workflowKey, readPage }) {
+export async function selectedDirectoryWorkflow(pool, zh) {
+  const ids = zh.agentWorkflowIds;
+  if (!ids.length && !zh.hasMoreAgentWorkflows) return null;
+  if (ids.length !== 1 || zh.hasMoreAgentWorkflows || !UUID.test(ids[0])) {
+    return { reason: 'Workflow 未派发：请只选一个正式目录中的 Workflow。' };
+  }
+  const { rows } = await pool.query(`SELECT w.key FROM projection_links l JOIN workflows w ON w.id=l.entity_id
+    WHERE l.target='notion-directory' AND l.entity_type='workflows'
+    AND replace(lower(l.external_id),'-','')=replace(lower($1),'-','')`, [ids[0]]);
+  if (rows.length !== 1) return { reason: 'Workflow 未派发：所选页面没有正式 Workflow 登记。请清除该选择，并在备注填入 [workflow:正式键]。' };
+  return { key: rows[0].key };
+}
+
+export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId, zhDb, workflowKey, readPage, resolveRelation }) {
   if (!en.zhId32) return {};
   const markers = en.description.match(/\[zh:[0-9a-f]{32}\]/g);
   if (markers?.length !== 1 || sourceDatabaseId !== ENGLISH_TASKS_DB) {
@@ -55,16 +70,21 @@ export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId
     const taskId = rows[0]?.id;
     if (taskId && (zh.taskNo === expectedLink || zh.taskNo === `brain:${taskId}`)) return { existingTaskId: taskId };
   }
+  const marker = notionFoundationSelection(zh.remark);
+  const selected = resolveRelation ? await selectedDirectoryWorkflow(pool, zh) : null;
+  if (selected?.reason) return selected;
   if (zh.status !== '委派' || zh.taskNo !== expectedLink
-    || notionFoundationSelection(zh.remark)?.key !== workflowKey
+    || (selected && selected.key !== workflowKey) || (marker ? marker.key !== workflowKey : selected?.key !== workflowKey)
     || explicitLeadgenStages(zh.remark).length || zh.remark.includes(BILIBILI_VERIFY_MARKER)) {
     return { reason: 'Workflow 未派发：请核对中文原任务的委派、镜像与 Workflow。' };
   }
-  return { zhPageId };
+  const phone = resolveRelation ? await readNotionPhoneSelection(zh, readPage) : null;
+  if (phone?.error) return { reason: phone.error };
+  return { zhPageId, ...(phone ? { phone } : {}) };
 }
 
 export async function dispatchNotionFoundation(pool, {
-  key, pageId, zhPageId, title, sourceDatabaseId, sourceTenantId, body, bindingJson,
+  key, pageId, zhPageId, title, sourceDatabaseId, originDatabaseId, sourceTenantId, body, bindingJson, scopesJson, phone,
 }, { createTask = createFoundationTask } = {}) {
   if (!key || sourceDatabaseId !== ENGLISH_TASKS_DB || !UUID.test(pageId ?? '')
     || (zhPageId !== undefined && (!UUID.test(zhPageId) || zhPageId === pageId))) {
@@ -73,21 +93,36 @@ export async function dispatchNotionFoundation(pool, {
   let bindings, input;
   try { bindings = JSON.parse(bindingJson ?? '{}'); }
   catch { throw invalid('notion_foundation_binding_unavailable'); }
-  const binding = object(bindings) && Object.hasOwn(bindings, key) ? bindings[key] : null;
-  if (!object(binding) || !permitsSourceTenant(binding, sourceTenantId)
-    || !UUID.test(binding.workflow_id ?? '') || !UUID.test(binding.release_id ?? '')
-    || typeof binding.tenant_id !== 'string' || !binding.tenant_id
-    || (binding.fixed_input !== undefined && !object(binding.fixed_input))) {
+  const scopes = notionScopes(scopesJson, originDatabaseId ?? sourceDatabaseId, sourceTenantId);
+  const legacy = object(bindings) && Object.hasOwn(bindings, key) ? bindings[key] : undefined;
+  if (legacy !== undefined && (!object(legacy) || !permitsSourceTenant(legacy, sourceTenantId)
+    || !UUID.test(legacy.workflow_id ?? '') || !UUID.test(legacy.release_id ?? '')
+    || !(typeof legacy.tenant_id === 'string' && legacy.tenant_id.length) || (legacy.fixed_input !== undefined && !object(legacy.fixed_input)))) {
     throw invalid('notion_foundation_binding_unavailable');
   }
+  let binding = legacy;
+  if (scopes.length) {
+    const current = await scopedFoundationBinding(pool, key, scopes, phone);
+    if (legacy && (legacy.workflow_id !== current.workflow_id || legacy.tenant_id !== current.tenant_id)) {
+      throw invalid('notion_foundation_binding_unavailable');
+    }
+    if (legacy && Object.entries(legacy.fixed_input ?? {}).some(([field, value]) =>
+      Object.hasOwn(current.fixed_input, field) && current.fixed_input[field] !== value)) {
+      throw invalid('notion_foundation_binding_unavailable');
+    }
+    binding = { ...current, fixed_input: { ...current.fixed_input, ...legacy?.fixed_input },
+      reserved_fields: [...current.reserved_fields, ...Object.keys(legacy?.fixed_input ?? {})] };
+  }
+  if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
   try { input = JSON.parse(body); }
   catch { throw invalid('notion_foundation_input_invalid'); }
-  if (!object(input) || Object.keys(binding.fixed_input ?? {}).some(field => Object.hasOwn(input, field))) {
+  if (!object(input) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
     throw invalid('notion_foundation_input_invalid');
   }
   const { task } = await createTask(pool, {
     workflow_id: binding.workflow_id, release_id: binding.release_id,
     input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,
-  }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key } });
+  }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key,
+    ...(binding.native_scope ? { nativeScope: binding.native_scope } : {}) } });
   return { taskId: task.id, kind: 'workflow_dispatch' };
 }

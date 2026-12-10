@@ -71,6 +71,7 @@ export function parseZhPage(page) {
     createdById: page?.created_by?.id ?? null,
     channel: p['执行通道']?.select?.name ?? null,
     agentWorkflowIds: rel(p['执行 Agent / Workflow']),
+    hasMoreAgentWorkflows: p['执行 Agent / Workflow']?.has_more === true,
     deviceIds: rel(p['设备']),
     hasMoreDevices: p['设备']?.has_more === true,
     platformAccount: plain(p['使用账号']?.rich_text),

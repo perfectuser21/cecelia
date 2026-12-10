@@ -1,6 +1,6 @@
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
-import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror } from './notion-foundation-dispatch.js';
+import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
@@ -538,6 +538,14 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
     zhPage = await findZhPageByEnMark(token, en.id32);
   }
   const zh = zhPage ? parseZhPage(zhPage) : null;
+  if (zh && env.NOTION_FOUNDATION_SCOPES && (zh.agentWorkflowIds.length || zh.hasMoreAgentWorkflows)) {
+    const selected = await selectedDirectoryWorkflow(pool, zh);
+    if (selected.reason) {
+      await writeStatusReceipt(token, page, en.description, selected.reason, 'Blocked');
+      return { taskId: null, kind: 'blocked' };
+    }
+    return ingestFoundationNotion(pool, token, page, en, selected, { env, now });
+  }
   const zhBody = zh ? await fetchNotionPageContent(token, zh.id, { requireComplete: true }) : '';
   const phoneSelection = await readNotionPhoneSelection(zh, id => notionReq(token, `/pages/${id}`, 'GET'));
   const title = (zh?.title || en.name.replace(/^\[P[0-3]\]\s*/, '')).trim();
@@ -626,7 +634,7 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   const sourceDatabaseId = page.parent?.type === 'database_id' ? page.parent.database_id : undefined;
   const zhDb = env.NOTION_GTD_DB_ID || GTD_DB_ID;
   const mirror = await resolveNotionFoundationMirror(pool, {
-    en, sourceDatabaseId, zhDb, workflowKey: selection.key,
+    en, sourceDatabaseId, zhDb, workflowKey: selection.key, resolveRelation: Boolean(env.NOTION_FOUNDATION_SCOPES),
     readPage: async id => {
       try { return await notionReq(token, `/pages/${id}`, 'GET'); }
       catch (error) {
@@ -647,7 +655,8 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   try {
     result = await dispatchNotionFoundation(pool, {
       key: selection.key, pageId: page.id, zhPageId, title: en.name, sourceDatabaseId,
-      sourceTenantId: tenantFor(env, zhPageId ? zhDb : NOTION_TASKS_DB), body, bindingJson: env.NOTION_FOUNDATION_BINDINGS,
+      sourceTenantId: tenantFor(env, zhPageId ? zhDb : NOTION_TASKS_DB), originDatabaseId: zhPageId ? zhDb : NOTION_TASKS_DB,
+      body, phone: mirror.phone, bindingJson: env.NOTION_FOUNDATION_BINDINGS, scopesJson: env.NOTION_FOUNDATION_SCOPES,
     }, { createTask: opts.createFoundationTask });
   } catch (error) {
     if (error.status !== 400 && error.status !== 404 && error.status !== 409) throw error;

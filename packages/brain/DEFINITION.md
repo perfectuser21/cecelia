@@ -1,6 +1,10 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.442
+**Brain 版本**: 1.445.443
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
+
+`NOTION_FOUNDATION_SCOPES` 为组织级接入数组。每项须有 `source_database_id`、`source_tenant_id`、`tenant_id`、`machine_id` 和 `repo`。可选 `fixed_input` 用于所有同范围任务的受信业务参数，按所选输入契约注入。有设备选择时，`phone_registry_host` 须匹配启用设备的台账主机，Skill 输入须声明 `phone_selection`。中文备注支持 `[workflow:正式键]`，工作流关系按正式目录投影页 ID 解析。
 
 中央调度核验已登记的 Toonflow 普通候选与同提交的官方 CI，随后使用同一原任务接力到受保护独立 QA。
 

@@ -1,6 +1,8 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.442
+**Brain 版本**: 1.445.443
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
 
 Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
 
