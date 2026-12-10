@@ -24,7 +24,7 @@ import { handleTaskFailure } from './quarantine.js';
 import { shouldBypassBackpressure } from './slot-allocator.js';
 import { CODING_TASK_TYPES, TICK_DISPATCH_EXCLUDED } from './lib/task-type-registry.js';
 
-const { TOONFLOW } = managedRepositories;
+const { TOONFLOW, WORKSPACE_REPO } = managedRepositories;
 
 function toonflowManagedCandidateSql(alias) {
   return `COALESCE((${alias}.task_type = 'codex_dev'
@@ -89,8 +89,11 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
   const excludedTypesIdx = queryParams.length;
   const managedToonflow = toonflowManagedCandidateSql('t');
   // 普通受管 Toonflow 单只与同项目同范围的在途编码互斥，仍须验证正式路由。
+  const scopedCandidate = `t.project_id IS NOT NULL AND t.task_type = 'codex_dev'
+    AND (t.payload->'registered_coding' = 'true'::jsonb OR t.payload->>'base_repo' = '${WORKSPACE_REPO}')`;
   const projectGate = `AND (
         t.project_id IS NULL
+        OR (${scopedCandidate})
         OR NOT EXISTS (
           SELECT 1 FROM tasks t2
           WHERE t2.project_id = t.project_id
@@ -102,7 +105,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
   const result = await pool.query(`
     SELECT t.id, t.title, t.description, t.prd_content, t.status, t.priority, t.started_at, t.updated_at, t.payload,
            t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id
-           ${codeOnly ? '' : `, ${managedToonflow} AS needs_toonflow_route`}
+           ${codeOnly ? '' : `, ${managedToonflow} AS needs_toonflow_route, (${scopedCandidate}) AS needs_scoped_route`}
     FROM tasks t
     WHERE ${goalCondition}
       AND t.status = 'queued'
@@ -160,7 +163,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
   // This allows dynamic adjustment (wait time, retry count, task type) without changing SQL
   const weightedTasks = sortTasksByWeight(result.rows);
 
-  for (const { needs_toonflow_route: needsToonflowRoute, ...task } of weightedTasks) {
+  for (const { needs_toonflow_route: needsToonflowRoute, needs_scoped_route: needsScopedRoute, ...task } of weightedTasks) {
     // Skip tasks not matching quota guard priority filter
     if (priorityFilter && !priorityFilter.includes(task.priority)) {
       tickLog(`[tick] Skipping ${task.priority} task ${task.id} (quota guard: only ${priorityFilter.join('/')} allowed)`);
@@ -182,6 +185,11 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
     // NOTE: task_dependencies 表依赖检查已在主 SELECT 的 WHERE 子句
     // （NOT EXISTS + from_task_id 子查询）完成，见 harness-dag.js:nextRunnableTask
     // 的同款做法。本循环此处只需处理 payload.depends_on 的软依赖。
+
+    if (needsScopedRoute) {
+      const { canDispatchManagedProjectTask } = await import('./lib/managed-project-dispatch.js');
+      if (!await canDispatchManagedProjectTask(pool, task)) continue;
+    }
 
     if (needsToonflowRoute) {
       const { assertManagedToonflowRoute } = await import('./lib/canvas-batch-source.js');
