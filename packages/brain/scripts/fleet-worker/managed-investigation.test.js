@@ -7,6 +7,7 @@ import {nativeAgentTransport} from '../../src/lib/native-agent-transport.js';
 import {createNativeAgentHostFixture} from '../../src/__tests__/helpers/native-agent-host-fixture.js';
 const require = createRequire(import.meta.url);
 const {createManagedInvestigationRunner} = require('./managed-investigation.cjs');
+const {createLocalResourceAdmission, createLocalLaunchAdmission} = require('./local-resource-admission.cjs');
 const {createFleetWorkerServer} = require('./fleet-worker.cjs');
 const token = 'isolated-investigation-transport-fixture';
 const host = {transport:'fleet-investigation/v1',machine_id:'us-mac-m4',bundle_sha256:'e'.repeat(64)};
@@ -83,7 +84,20 @@ test('原生 CLI 对缺失运行及未启动拒绝的非零退出仍交付同一
 });
 
 
-test('过期原预约在被冻结的历史执行包中只读复核，从未启动时禁止创建会话', async () => {
+// 重放现场压力采样，但仍用真实容量判定、HTTP 签名和受限 CLI。
+function pressuredAdmission(pressure) {
+  const samples = {
+    'sysctl -n hw.ncpu':'18', 'sysctl -n hw.memsize':String(128 * 1024 ** 3),
+    'sysctl -n vm.loadavg':pressure === 'CPU' ? '{ 43 20 18 }' : '{ 2 2 2 }',
+    'memory_pressure -Q':'System-wide memory free percentage: 82%',
+    'docker info --format {{json .}}':JSON.stringify({NCPU:6, MemTotal:8 * 1024 ** 3}),
+    'df -kP /state':'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 2000000000 1800000000 139000000 ' + (pressure === '磁盘' ? '93%' : '40%') + ' /state',
+  };
+  const runCommand = async (file,args) => ({stdout:samples[[file,...args].join(' ')]});
+  return createLocalResourceAdmission({workerId:'us-mac-m4', platform:'darwin', diskPaths:['/state'],runCommand});
+}
+
+test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用被冻结的历史执行包只读复核', async pressure => {
   const fixture = createNativeAgentHostFixture();
   try {
     const config = JSON.parse(fs.readFileSync(fixture.host.config_path, 'utf8'));
@@ -94,16 +108,45 @@ test('过期原预约在被冻结的历史执行包中只读复核，从未启�
       if (requiresCurrentAdmission) throw new Error('该包已由新版接替');
       return fixture.host;
     });
-    const runner=createManagedInvestigationRunner({admission:{assertCanLaunch() {},track:async f=>f()},
-      assertLocalResources:async()=>{},resolveRelease});
+    const drainMarker=path.join(fixture.root,'drain');
+    const admission=createLocalLaunchAdmission({markerPath:drainMarker});
+    const assertLocalResources=vi.fn(pressuredAdmission(pressure));
+    await expect(pressuredAdmission('正常')()).resolves.toBeUndefined();
+    await expect(pressuredAdmission(pressure)()).rejects.toMatchObject({statusCode:429});
+    const runner=createManagedInvestigationRunner({admission,assertLocalResources,resolveRelease});
     const endpoint=await service(runner);
     const prompt='验证已到期的原绑定', request={...operation,action:'start',prompt,
       model:'gpt-6.2-sol',thinking:'medium',skill_ids:[],timeout_ms:60000,deadline_ms:Date.now()-1000,
       access:'coding-investigation-read-only/v1',input_digest:createHash('sha256').update(prompt).digest('hex')};
-    const result=await nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},request,{token,resolveWorker:()=>endpoint});
+    const httpStatuses=[];
+    const fetchFn=async (...args) => {
+      const response=await fetch(...args);
+      httpStatuses.push(response.status);
+      return response;
+    };
+    const send = input => nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},input,{token,resolveWorker:()=>endpoint,fetchFn});
+    await expect(send({...request,deadline_ms:Date.now()+30000})).rejects.toThrow('native_agent_transport_unconfirmed');
+    await expect(send({...request,input_digest:'0'.repeat(64)})).rejects.toThrow('native_agent_transport_unconfirmed');
+    await expect(send({...request,timeout_ms:0})).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(assertLocalResources).toHaveBeenCalledTimes(3);
+    expect(resolveRelease).not.toHaveBeenCalled();
+    const result=await send(request);
+    expect(assertLocalResources).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject({run_id:request.run_id,error:'native_agent_deadline_invalid',status:'rejected',
       launch_state:'not_started',execution_stopped:true});
     expect(resolveRelease).toHaveBeenCalledWith(fixture.host.bundle_sha256,false,request.run_id);
+    let activeAtCutover;
+    resolveRelease.mockImplementationOnce(async () => {
+      activeAtCutover=admission.snapshot().in_flight_launches;
+      fs.writeFileSync(drainMarker,'');
+      return fixture.host;
+    });
+    await expect(send(request)).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(activeAtCutover).toBe(1);
+    expect(admission.snapshot()).toMatchObject({draining:true,in_flight_launches:0});
+    await expect(send(request)).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(resolveRelease).toHaveBeenCalledTimes(2);
+    expect(httpStatuses).toEqual([429,429,429,200,429,429]);
     expect(fs.existsSync(path.join(config.state_dir,request.run_id))).toBe(false);
     expect(fixture.launches()).toEqual([]);
   } finally {fixture.close();}
