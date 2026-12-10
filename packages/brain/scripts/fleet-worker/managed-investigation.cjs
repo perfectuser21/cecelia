@@ -108,7 +108,12 @@ function createManagedInvestigationRunner({admission, assertLocalResources, reso
     const start = request.action === 'start';
     if (!start) return runNativeCli(await releaseFor(sha, false, request.run_id), request, false);
     admission.assertCanLaunch();
-    const pastDeadline = () => Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
+    let expired = false;
+    function pastDeadline() {
+      // 本次已进入历史复核的请求始终使用只读 CLI，包括核验发行期间时钟回拨。
+      expired ||= Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
+      return expired;
+    }
     const bound = validOperation(request) && Number.isSafeInteger(request.timeout_ms)
       && request.timeout_ms > 0 && Number.isSafeInteger(request.deadline_ms) && request.deadline_ms > request.timeout_ms
       && createHash('sha256').update(request.prompt).digest('hex') === request.input_digest;

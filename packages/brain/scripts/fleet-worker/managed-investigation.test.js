@@ -87,6 +87,14 @@ test('原生 CLI 对缺失运行及未启动拒绝的非零退出仍交付同一
 });
 
 
+function bindInvestigationProfile(fixture) {
+  const config = JSON.parse(fs.readFileSync(fixture.host.config_path));
+  Object.assign(config.profiles[0], {tenant:'default', department:'coding-investigation', role:'research',
+    account_ref:'brain-default', models:['gpt-6.2-sol'], model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'}});
+  fs.writeFileSync(fixture.host.config_path, JSON.stringify(config));
+  return config;
+}
+
 // 重放现场压力采样，但仍用真实容量判定、HTTP 签名和受限 CLI。
 function pressuredAdmission(pressure) {
   const samples = {
@@ -103,10 +111,7 @@ function pressuredAdmission(pressure) {
 test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用被冻结的历史执行包只读复核', async pressure => {
   const fixture = createNativeAgentHostFixture();
   try {
-    const config = JSON.parse(fs.readFileSync(fixture.host.config_path, 'utf8'));
-    Object.assign(config.profiles[0],{tenant:'default',department:'coding-investigation',
-      role:'research',account_ref:'brain-default',models:['gpt-6.2-sol'],model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'}});
-    fs.writeFileSync(fixture.host.config_path,JSON.stringify(config));
+    const config = bindInvestigationProfile(fixture);
     const resolveRelease = vi.fn(async (sha,requiresCurrentAdmission) => {
       if (requiresCurrentAdmission) throw new Error('该包已由新版接替');
       return fixture.host;
@@ -128,13 +133,18 @@ test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用
       return response;
     };
     const send = input => nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},input,{token,resolveWorker:()=>endpoint,fetchFn});
-    await expect(send({...request,deadline_ms:Date.now()+30000})).rejects.toThrow('native_agent_transport_unconfirmed');
     await expect(send({...request,input_digest:'0'.repeat(64)})).rejects.toThrow('native_agent_transport_unconfirmed');
     await expect(send({...request,timeout_ms:0})).rejects.toThrow('native_agent_transport_unconfirmed');
-    expect(assertLocalResources).toHaveBeenCalledTimes(3);
+    expect(resolveRelease).not.toHaveBeenCalled();
+    const fresh = {...request,deadline_ms:Date.now()+30000};
+    await expect(send(fresh)).rejects.toThrow('native_agent_transport_unconfirmed');
     expect(resolveRelease.mock.calls).toEqual([[fixture.host.bundle_sha256,true,request.run_id]]);
+    resolveRelease.mockResolvedValueOnce(fixture.host);
+    await expect(send(fresh)).resolves.toEqual(expectedStartWait(fresh));
+    expect(fs.existsSync(path.join(config.state_dir,request.run_id))).toBe(false);
+    expect(assertLocalResources).toHaveBeenCalledTimes(4);
     const result=await send(request);
-    expect(assertLocalResources).toHaveBeenCalledTimes(3);
+    expect(assertLocalResources).toHaveBeenCalledTimes(4);
     expect(result).toMatchObject({run_id:request.run_id,error:'native_agent_deadline_invalid',status:'rejected',
       launch_state:'not_started',execution_stopped:true});
     expect(resolveRelease).toHaveBeenCalledWith(fixture.host.bundle_sha256,false,request.run_id);
@@ -148,8 +158,8 @@ test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用
     expect(activeAtCutover).toBe(1);
     expect(admission.snapshot()).toMatchObject({draining:true,in_flight_launches:0});
     await expect(send(request)).rejects.toThrow('native_agent_transport_unconfirmed');
-    expect(resolveRelease).toHaveBeenCalledTimes(3);
-    expect(httpStatuses).toEqual([429,429,429,200,429,429]);
+    expect(resolveRelease).toHaveBeenCalledTimes(4);
+    expect(httpStatuses).toEqual([429,429,429,429,200,429,429]);
     expect(fs.existsSync(path.join(config.state_dir,request.run_id))).toBe(false);
     expect(fixture.launches()).toEqual([]);
   } finally {fixture.close();}
@@ -271,10 +281,7 @@ test('空会话目录内同一新请求可签回等待；并行、非原文、�
 test('同一请求等待后恢复，真实会话只启动一次；压力再现时，晚到的重送不能签为未启动', async () => {
   const f = createNativeAgentHostFixture();
   try {
-    const config = JSON.parse(fs.readFileSync(f.host.config_path));
-    Object.assign(config.profiles[0], { tenant:'default', department:'coding-investigation',
-      role:'research', account_ref:'brain-default', models:['gpt-6.2-sol'], model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'} });
-    fs.writeFileSync(f.host.config_path, JSON.stringify(config));
+    const config = bindInvestigationProfile(f);
     let pressure = 'CPU';
     const send = await capacityHttp(f, () => pressuredAdmission(pressure)());
     const request = freshInvestigation();
@@ -314,5 +321,26 @@ test('容量采样期间进入维护或越过截止时间时，回执保留维�
     const expired = await send(request);
     expect(expired).toMatchObject({status:200, receipt:{status:'rejected',execution_stopped:true}});
     expect(fs.existsSync(path.join(f.root,'state',request.run_id))).toBe(false);
+  } finally { f.close(); }
+});
+
+
+test('历史复核在解析发行前已到期，时钟回拨也保持只读', async () => {
+  const f = createNativeAgentHostFixture();
+  try {
+    const config = bindInvestigationProfile(f);
+    const request = freshInvestigation();
+    const resolveRelease = vi.fn(async () => { clock.mockRestore(); return f.host; });
+    const guard = vi.fn(pressuredAdmission('CPU'));
+    const runner = createManagedInvestigationRunner({admission:{assertCanLaunch() {},track:async f=>f()},
+      assertLocalResources:guard, resolveRelease});
+    const endpoint = await service(runner);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(request.deadline_ms + 1);
+    try {
+      await nativeAgentTransport({...host,bundle_sha256:f.host.bundle_sha256},request,{token,resolveWorker:()=>endpoint});
+      expect(guard).not.toHaveBeenCalled();
+      expect(resolveRelease.mock.calls).toEqual([[f.host.bundle_sha256,false,request.run_id]]);
+      expect(fs.existsSync(path.join(config.state_dir,request.run_id))).toBe(false);
+    } finally { clock.mockRestore(); }
   } finally { f.close(); }
 });

@@ -89,7 +89,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     const task = taskResult.rows[0];
-    const authoringError = authoringMutationError(task, { status });
+    const authoringError = authoringMutationError(task, { status, result });
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
