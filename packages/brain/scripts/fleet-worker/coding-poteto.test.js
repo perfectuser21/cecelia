@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -219,6 +219,46 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         const profile = JSON.parse(readFileSync(profileFile));
         writeFileSync(profileFile, JSON.stringify({ ...profile, toonflow_skills_repo:value }));
       },
+      createPinnedSkillsFamily({ alternate = 'valid', fixed = 'new' } = {}) {
+        const family = join(root, 'pinned-product-skills');
+        mkdirSync(family, { mode: 0o700 });
+        const source = toonflow ? toonflowSkills : skills;
+        const oldRevision = git(source, ['rev-parse', 'HEAD']);
+        const old = join(family, 'skills-checkout-' + oldRevision);
+        git(family, ['clone', '-q', '--no-local', source, old]);
+        const checkout = join(family, 'staged');
+        git(family, ['clone', '-q', '--no-local', old, checkout]);
+        const selectedFile = 'engine-ship/SKILL.md';
+        const skill = 'newly pinned product ship receipt';
+        writeFileSync(join(checkout, selectedFile), skill);
+        const catalogPath = join(checkout, 'distribution/catalog.json');
+        const catalog = JSON.parse(readFileSync(catalogPath));
+        const entry = catalog.profiles.coding.files.find(item => item.source === selectedFile);
+        entry.sha256 = sum(alternate === 'corrupt-catalog' ? 'other bytes' : skill);
+        writeFileSync(catalogPath, JSON.stringify(catalog));
+        git(checkout, ['add', '.']);
+        git(checkout, ['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid',
+          'commit','-qm','pinned product successor']);
+        const revision = git(checkout, ['rev-parse', 'HEAD']);
+        const selected = join(family, 'skills-checkout-' + revision);
+        if (alternate === 'symlink') symlinkSync(checkout, selected);
+        else if (alternate !== 'missing') {
+          git(family, ['clone', '-q', '--no-local', checkout, selected]);
+          if (alternate === 'writable') chmodSync(selected, 0o777);
+        }
+        const file = toonflow ? toonflowLock : workspaceLock;
+        const lockPath = join(repo, file);
+        const lock = JSON.parse(readFileSync(lockPath));
+        const oldBase = git(repo, ['rev-parse', 'HEAD']);
+        writeFileSync(lockPath, JSON.stringify({ ...lock, revision }));
+        git(repo, ['add', '--', file]);
+        git(repo, ['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid',
+          'commit','-qm','pin successor Skills']);
+        const newBase = git(repo, ['rev-parse', 'HEAD']);
+        if (fixed === 'old' && !toonflow) git(repo, ['reset', '--hard', oldBase]);
+        binding = { ...binding, base_sha: fixed === 'old' ? oldBase : newBase };
+        return { old, oldRevision, selected, revision };
+      },
       separateWorkspaceSkills() {
         const checkout = join(root, 'workspace-skills');
         git(root, ['clone', '-q', '--no-local', skills, checkout]);
@@ -273,6 +313,47 @@ describe('正式 Poteto Launcher',()=>{
       expect(model.args.join(' ')).toContain(skills);
       expect(model.workspaceManaged).toBeUndefined();
     },{toonflow:true});
+  });
+
+  it.each([['workspace', 'old'], ['workspace', 'new'], ['toonflow', 'old'], ['toonflow', 'new']])(
+    '%s 从并存的发行中准备原任务锁定的 %s 版本', async (product, fixed) => {
+      const toonflow = product === 'toonflow';
+      await fixture(async ({ requestFile, options, repo, worktrees, modelOutput, setManaged, setWorkspaceSkills,
+        setWorkspaceShipping, setToonflowSkills, createPinnedSkillsFamily }) => {
+        const pinned = createPinnedSkillsFamily({ fixed });
+        if (toonflow) setToonflowSkills(pinned.old);
+        else {
+          setManaged(true);
+          setWorkspaceShipping({ workspace_shipping_proof: true });
+          setWorkspaceSkills(pinned.old);
+        }
+        const prepareProduct = () => ({ root: worktrees, repository: repo });
+        expect(await launchPoteto(requestFile, { ...options, prepareProduct })).toBe(0);
+        const model = JSON.parse(readFileSync(modelOutput));
+        const expected = fixed === 'old' ? pinned.oldRevision : pinned.revision;
+        const source = fixed === 'old' ? pinned.old : pinned.selected;
+        expect(model.bootstrapStatus).toBe(0);
+        expect(readFileSync(join(model.skillsSource, '.git/HEAD'), 'utf8').trim()).toBe(expected);
+        expect(model.args.find(arg => arg.startsWith('permissions='))).toContain(`${JSON.stringify(source)}="deny"`);
+        for (const [checkout, revision] of [[pinned.old, pinned.oldRevision], [pinned.selected, pinned.revision]]) {
+          expect(execFileSync('/usr/bin/git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim())
+            .toBe(revision);
+        }
+      }, { toonflow, workspace: !toonflow });
+    });
+
+
+  it.each(['missing', 'symlink', 'writable', 'corrupt-catalog'])('拒绝不完整或失实的已命名发行 (%s)', async (alternate) => {
+    await fixture(async ({ requestFile, options, repo, worktrees, modelOutput, setManaged, setWorkspaceSkills,
+      createPinnedSkillsFamily }) => {
+      const pinned = createPinnedSkillsFamily({ alternate });
+      setManaged(true);
+      setWorkspaceSkills(pinned.old);
+      const prepareProduct = () => ({ root: worktrees, repository: repo });
+      await expect(launchPoteto(requestFile, { ...options, prepareProduct }))
+        .rejects.toThrow('poteto_workspace_skills_source_unverified');
+      expect(existsSync(modelOutput)).toBe(false);
+    }, { workspace: true });
   });
 
   it('Toonflow 技能源与产品固定提交不符时在启动模型前拒绝', async () => {
