@@ -156,7 +156,8 @@ export function codingPathwayTerminalGateSql(statusExpression, urlParameter = nu
   const postMerge = durablePostMerge ? 'TRUE'
     : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}', false))`;
   return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
-    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}))`;
+    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
+    AND NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false)))`;
 }
 
 function selectionActor(selection) {
