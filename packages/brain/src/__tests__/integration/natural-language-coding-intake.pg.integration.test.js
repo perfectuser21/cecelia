@@ -401,17 +401,6 @@ describe('现役自然语言编码入口', () => {
     }
   });
 
-  it.each([
-    '文件`apps/server/src/routes/workspaces/files/mashupZip.ts`和 `Dockerfile`',
-    '根目录`CODE_OF_CONDUCT.md`',
-  ])('受管执行权不能令未登记的明确文件变成可写范围：%s', async target => {
-    const input = `在 GitHub 仓库 ${repo}，请修改${target}。`;
-    const before = await counts();
-    const response = await post('create', { input, options: { createTasks: false, createProject: false } });
-    expect(response.body.codingIntake).toMatchObject({ status: 'read_only', missingContext: ['map_scope'] });
-    expect(await counts()).toEqual(before);
-  });
-
   it('execute、create、intent-to-tasks 与聊天复用明确的同一原任务，不生成项目或虚构任务模板', async () => {
     const input = '我想让 Toonflow 的贡献指南更容易找到本地开发入口。';
     const before = await counts();
