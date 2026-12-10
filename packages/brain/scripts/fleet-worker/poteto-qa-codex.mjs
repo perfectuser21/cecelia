@@ -28,12 +28,12 @@ function runCodex(session, cwd, env, timeout) {
  * 不接受任务覆盖。探针读回必须认证隔离执行器，不允许读取候选写入的凭证或在本进程执行候选。
  * 探针返回固定 repo/revision/qa_run_id/stdin_sha256 及有序 observations；只有通过位和摘要进入 Codex。
  */
-export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, scratchRoot,
-  readIsolatedEvidence, timeoutMs = 120000 }) {
+export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scratchRoot,
+  timeoutMs = 120000 }) {
   const auth = normalizeCodexAuth(codexAuth);
   if (!auth || typeof actor !== 'string' || !actor.trim() || actor !== actor.trim()
     || !path.isAbsolute(codexBin ?? '') || !path.isAbsolute(scratchRoot ?? '')
-    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(model ?? '') || typeof readIsolatedEvidence !== 'function'
+    || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(model ?? '')
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) throw new Error('poteto_qa_codex_config_invalid');
   const root = fs.realpathSync(scratchRoot);
   const rootStat = fs.statSync(root);
@@ -43,6 +43,30 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
   const bin = fs.realpathSync(codexBin);
   if (!fs.statSync(bin).isFile()) throw new Error('poteto_qa_codex_config_invalid');
   fs.accessSync(bin, fs.constants.X_OK);
+  return async (stdin, instructions) => {
+    const sessionRoot = fs.mkdtempSync(path.join(root, 'poteto-qa-'));
+    try {
+      const cwd = path.join(sessionRoot, 'work'), home = path.join(sessionRoot, 'home');
+      fs.mkdirSync(cwd, { mode: 0o700 });
+      fs.mkdirSync(home, { mode: 0o700 });
+      const nodeBin = path.dirname(fs.realpathSync(process.execPath));
+      const env = { HOME: home, PATH: `${nodeBin}:/usr/bin:/bin`, LANG: 'C.UTF-8', TMPDIR: home };
+      const session = prepareCodexSession({ cwd,
+        env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
+        args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
+      });
+      session.args.splice(-1, 0, '-c', `developer_instructions=${JSON.stringify(instructions)}`);
+      return await runCodex(session, cwd, { ...env, ...session.env }, timeoutMs);
+    } finally {
+      fs.rmSync(sessionRoot, { recursive: true, force: true });
+    }
+  };
+}
+
+export function createPotetoQaRunRevision(options) {
+  const {actor, readIsolatedEvidence} = options;
+  if (typeof readIsolatedEvidence !== 'function') throw new Error('poteto_qa_codex_config_invalid');
+  const runJudge = createReadOnlyQaSession(options);
   return async ({ repo, task_id, revision, candidate_revision, qa_run_id, qa_actor, stdin, criteria }) => {
     if (qa_actor !== actor) throw new Error('poteto_qa_codex_actor_mismatch');
     const stdin_sha256 = sha256(stdin);
@@ -66,27 +90,12 @@ export function createPotetoQaRunRevision({ actor, codexBin, codexAuth, model, s
         passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation,
         ...(item.recipe && { recipe: item.recipe }) };
     });
-    const sessionRoot = fs.mkdtempSync(path.join(root, 'poteto-qa-'));
-    try {
-      const cwd = path.join(sessionRoot, 'work'), home = path.join(sessionRoot, 'home');
-      fs.mkdirSync(cwd, { mode: 0o700 });
-      fs.mkdirSync(home, { mode: 0o700 });
-      const nodeBin = path.dirname(fs.realpathSync(process.execPath));
-      const env = { HOME: home, PATH: `${nodeBin}:/usr/bin:/bin`, LANG: 'C.UTF-8', TMPDIR: home };
-      const session = prepareCodexSession({ cwd,
-        env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
-        args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
-      });
-      const binding = { actor, repo, revision, qa_run_id, stdin_sha256, observations };
-      const manifest = { evidence_sha256: potetoQaObservationDigest(binding), checks: observations.map(item => item.passed) };
-      const instructions = `Review the protected probe results in frozen criterion order. Do not use any tools. `
+    const binding = { actor, repo, revision, qa_run_id, stdin_sha256, observations };
+    const manifest = { evidence_sha256: potetoQaObservationDigest(binding), checks: observations.map(item => item.passed) };
+    const instructions = `Review the protected probe results in frozen criterion order. Do not use any tools. `
         + `Return only JSON with verdict (PASS, PASS+NOTES or FAIL), evidence_sha256 copied from the probe, `
         + `and notes if applicable. Probe: ${JSON.stringify(manifest)}`;
-      session.args.splice(-1, 0, '-c', `developer_instructions=${JSON.stringify(instructions)}`);
-      const processProof = await runCodex(session, cwd, { ...env, ...session.env }, timeoutMs);
-      return { ...binding, ...processProof, provider: 'codex', code: 0 };
-    } finally {
-      fs.rmSync(sessionRoot, { recursive: true, force: true });
-    }
+    const proof = await runJudge(stdin, instructions);
+    return { ...binding, ...proof, provider:'codex', code:0 };
   };
 }

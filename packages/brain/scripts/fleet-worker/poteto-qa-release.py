@@ -60,7 +60,8 @@ def source_tree(repo, revision, out, cache):
         return git(repo, 'show', revision + ':' + name)
 
     check(git(repo, 'rev-parse', revision + '^{commit}').decode().strip() == revision, '提交不符')
-    pending = [MODULES + name for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs')]
+    pending = [MODULES + name for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs',
+        'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs')]
     files = {}
     while pending:
         name = pending.pop()
@@ -71,6 +72,8 @@ def source_tree(repo, revision, out, cache):
         files[name] = data
         pending.extend(posixpath.normpath(posixpath.join(posixpath.dirname(name), dependency))
                        for dependency in SOURCE_REF.findall(data.decode()))
+    installer = MODULES + 'install-poteto-qa-registrar.py'
+    files[installer] = blob(installer)
     files['packages/brain/package.json'] = blob('packages/brain/package.json')
     for name, data in files.items():
         put(out / name, data)

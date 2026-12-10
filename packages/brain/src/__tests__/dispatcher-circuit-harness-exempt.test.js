@@ -11,6 +11,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { canonicalRoutingReceipt, routedCodingPayload } from './helpers/routing-receipt-fixture.js';
 
 const mockQuery = vi.fn();
+const scopedAuthority = vi.hoisted(() => vi.fn());
+vi.mock('../lib/managed-project-dispatch.js', async original => ({
+  ...await original(), hasScopedManagedCodingAuthority: scopedAuthority,
+}));
 vi.mock('../db.js', () => ({
   default: { query: (...args) => mockQuery(...args) }
 }));
@@ -132,6 +136,48 @@ describe('dispatcher circuit-breaker通用拒绝与队头阻塞恢复', () => {
       pid: 12345,
       runId: '11111111-1111-4111-8111-111111111111',
     });
+  });
+
+  it.each([true, false])('已授权 Fleet 请求不计入旧桥的成功或失败，Worker 成功=%s', async success => {
+    const id = '70000000-0000-4000-8000-000000000001';
+    const task = {
+      id,
+      task_type: 'codex_dev',
+      status: 'queued',
+      title: '登记仓开发',
+      payload: routedCodingPayload(id, {
+        registered_coding: true,
+        repo: 'example-product',
+        base_repo: 'perfectuser21/example-product',
+        base_ref: 'refs/heads/main',
+        base_sha: 'a'.repeat(40),
+        branch: 'cp-fixture-fleet',
+        orchestrator: 'codex-bridge',
+        routing_receipt_id: '70000000-0000-4000-8000-000000000002',
+      }),
+    };
+    mockSelectNextDispatchableTask.mockReset().mockResolvedValueOnce(task).mockResolvedValue(null);
+    mockQuery.mockImplementation(async sql => {
+      if (sql.includes('UPDATE tasks SET claimed_by')) return { rows: [{ id }], rowCount: 1 };
+      if (sql.includes('SELECT * FROM tasks WHERE id')) return { rows: [{ ...task, status: 'in_progress' }] };
+      if (sql.includes('FROM work_routing_receipts receipt')) {
+        return { rows: [{ ...canonicalRoutingReceipt(task), pipeline: 'agent_development',
+          orchestrator: 'codex-bridge', impact_contract_required: false }] };
+      }
+      return { rows: [] };
+    });
+    scopedAuthority.mockResolvedValue(true);
+    mockIsAllowed.mockReturnValue(false);
+    mockTriggerCeceliaRun.mockResolvedValue({ success, executor: 'external-worker', runId: id,
+      ...(success ? {} : { error: 'coding_worker_unavailable' }) });
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    const result = await dispatchNextTask([]);
+    expect(mockTriggerCeceliaRun).toHaveBeenCalledTimes(1);
+    expect(result.dispatched).toBe(success);
+    expect(mockIsAllowed).not.toHaveBeenCalledWith('cecelia-run');
+    const breaker = await import('../circuit-breaker.js');
+    expect(breaker.recordFailure).not.toHaveBeenCalledWith('cecelia-run');
+    expect(breaker.recordSuccess).not.toHaveBeenCalledWith('cecelia-run');
   });
 
   it('case 2: dev task + 熔断 OPEN → circuit_breaker_open', async () => {

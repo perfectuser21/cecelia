@@ -1,0 +1,184 @@
+import {createHash, randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {privateFixtureDatabase} from '../fixtures/private-fixture-db.js';
+import {directory} from '../../execution-directory/directory.js';
+import {dispatchNextTask} from '../../dispatcher.js';
+import {drainTick, cancelDrain} from '../../drain.js';
+import {FAILURE_THRESHOLD, getState, recordFailure, reset} from '../../circuit-breaker.js';
+
+const harness = vi.hoisted(() => ({pool:null,budgetAvailable:true}));
+vi.mock('../../db.js', () => ({ default: {
+  query:(...args) => harness.pool.query(...args), connect:(...args) => harness.pool.connect(...args),
+}}));
+// 外部容量与远程配额使用固定可用值；选单、任务归属、数据库授权和 Fleet 服务都使用正式代码。
+vi.mock('../../slot-allocator.js', async actual => ({...await actual(), calculateSlotBudget:async () => ({
+  dispatchAllowed:true,managedCoding:{available:harness.budgetAvailable,running:1,max:1},user:{mode:'normal'}, taskPool:{budget:1},
+})}));
+vi.mock('../../pre-flight-check.js', async actual => ({...await actual(),preFlightCheck:async () => ({passed:true})}));
+vi.mock('../../alerting.js', async actual => ({...await actual(),raise:async () => {}}));
+vi.mock('../../incident-reporter.js',async actual=>({...await actual(),reportIncident:async () => {}}));
+vi.mock('../../event-bus.js', () => ({emit:vi.fn(),on:vi.fn()}));
+vi.mock('../../lib/resource-health-gate.js', () => ({resourceHealthGate:async () => ({blocked:false})}));
+vi.mock('../../lib/managed-coding-pause.js', async actual => ({...await actual(),recoverPausedManagedCodingTask:async () => null}));
+vi.mock('../../runtime-safety.js', async actual => ({...await actual(),assertExternalExecutionAllowed:() => {}}));
+vi.mock('../../github-credentials.js', () => ({resolveGitHubToken:async () => 'local-fixture-only'}));
+vi.mock('../../dispatch-stats.js', async actual => ({...await actual(),recordDispatchResult:vi.fn()}));
+vi.mock('../../executor.js', async actual => ({...await actual(), getBillingPause:() => ({active:false})}));
+
+const require=createRequire(import.meta.url);
+const {createFleetWorkerServer}=require('../../../scripts/fleet-worker/fleet-worker.cjs');
+const runnerModule=require('../../../scripts/fleet-worker/coding-runner.cjs');
+const repo='perfectuser21/zenithjoy-skills', ws='perfectuser21/zenithjoy-workspace';
+const version=randomUUID(), machine='ed3555dc-4777-446c-bdf0-d928d6a08ef1';
+const base='b'.repeat(40), branch='cp-fleet-bridge';
+let fixture, root, server, hits, endpoint;
+const key='local-fixture-token-' + randomUUID();
+const profileNames=slug=>slug===repo?['managed-coding-registered','managed-coding-registered-qa']:['managed-coding-workspace','managed-coding-qa'];
+
+beforeEach(async () => {
+  harness.budgetAvailable=true;
+  const realFetch=globalThis.fetch;
+  root=fs.mkdtempSync(path.join(process.getuid()===0?os.homedir():os.tmpdir(),'fleet-dispatch-'));
+  const launcher=path.join(root,'model'), script='#!/bin/sh\ncp "$1" ./model-input.json\n';
+  fs.writeFileSync(launcher,script,{mode:0o700});
+  const worker=runnerModule.createCodingRunner({stateRoot:path.join(root,'runs'),launcher,
+    launcherSha256:createHash('sha256').update(script).digest('hex')});
+  const authority='/usr/local/etc/cecelia/poteto-runner.json', local=path.join(root,'runner.json');
+  fs.writeFileSync(local, JSON.stringify({repositories:{[repo]:path.join(root,'checkout')},
+    registered_products:{[repo]:{base_branch:'main',github_credential:'worker'}}}),{mode:0o600});
+  // 仅映射 Worker 的系统配置读取；CI 无生产主机的 root 配置或单仓凭据。
+  const protectedParent=runnerModule.requireProtectedParents;
+  vi.spyOn(runnerModule,'requireProtectedParents').mockImplementation((file,...args)=>
+    file===authority?undefined:protectedParent(file,...args));
+  const open=fs.openSync.bind(fs), stat=fs.fstatSync.bind(fs), localStat=fs.statSync(local);
+  vi.spyOn(fs,'openSync').mockImplementation((file,...args)=>open(file===authority?local:file,...args));
+  vi.spyOn(fs,'fstatSync').mockImplementation((fd,...args)=>{
+    const value=stat(fd,...args);
+    if(value.dev===localStat.dev && value.ino===localStat.ino)value.uid=0;
+    return value;
+  });
+  hits=[];
+  server=createFleetWorkerServer({machineId:'us-mac-m4',attemptToken:key,codingRunner:worker});
+  server.on('request',request => hits.push(request.url));
+  await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
+  endpoint='http://127.0.0.1:'+server.address().port;
+  vi.stubEnv('HOME',root);
+  vi.stubEnv('GH_TOKEN','');
+  vi.stubEnv('GITHUB_TOKEN','');
+  vi.stubEnv('KERNEL_FLEET_BRIDGE_TOKEN',key);
+  vi.stubGlobal('fetch',(url,options)=>{
+    if (String(url).startsWith(endpoint+'/')) return realFetch(url,options);
+    if (String(url)==='https://api.github.com/repos/'+ws+'/git/ref/heads/main') {
+      return Promise.resolve(Response.json({ref:'refs/heads/main',object:{type:'commit',sha:base}}));
+    }
+    throw Error('fixture_network_unexpected: '+new URL(url).pathname);
+  });
+  fixture=await privateFixtureDatabase('fleetdispatch',async db=>{
+    // 复制已经迁移的正式列；所有数据和写入均留在本例的独立 schema。
+    for (const table of ['tasks','work_routing_receipts','task_dependencies','harness_gap_dependencies','initiative_runs',
+      'map_scope_repositories','execution_nodes','execution_node_versions','system_registry','execution_grants','task_runs',
+      'working_memory','circuit_breaker_states','decision_log','task_events','device_locks','cecelia_events','workflows','harness_attempts']) {
+      await db.query('CREATE TABLE '+table+' AS TABLE public.'+table+' WITH NO DATA');
+    }
+    await db.query('CREATE UNIQUE INDEX ON working_memory(key); CREATE UNIQUE INDEX ON circuit_breaker_states(key); CREATE UNIQUE INDEX ON task_runs(run_id)');
+    await db.query("INSERT INTO system_registry(id,type,name,status,metadata) VALUES ($1,'machine','M4','active','{}')",[machine]);
+    await db.query("INSERT INTO execution_nodes(machine_registry_id,canonical_id,current_version_id) VALUES ($1,'us-mac-m4',$2)",[machine,version]);
+    await db.query("INSERT INTO execution_node_versions(id,machine_registry_id,state,platform,endpoints) VALUES ($1,$2,'active','darwin',$3)",[version,machine,{worker:endpoint}]);
+  });
+  harness.pool=fixture.createPool(6);
+  reset('cecelia-run');
+  for(let i=0;i<FAILURE_THRESHOLD;i++) await recordFailure('cecelia-run');
+  expect(getState('cecelia-run').state).toBe('OPEN');
+});
+
+afterEach(async()=>{
+  server?.closeAllConnections();
+  if(server) await new Promise(ok=>server.close(ok));
+  reset('cecelia-run');
+  await fixture?.close();
+  vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
+  fs.rmSync(root,{force:true,recursive:true});
+});
+
+async function enqueue(physical,{forge=false,revoke=false,wide=false}={}) {
+  const slug=physical.split('/')[1], id=randomUUID(), route=randomUUID(), project=randomUUID();
+  const registered=physical===repo;
+  const scope=[registered?'skill_distribution':'customer_first_success'];
+  const evidence={branch,base_sha:base,...(registered?{registered_coding:true,base_repo:physical,base_ref:'refs/heads/main'}:{})};
+  const payload={...evidence,base_repo:physical,repo:slug,work_kind:'coding_mutation',change_kind:'bugfix',routing_receipt_id:route,
+    map_scope:scope,orchestrator:'codex-bridge'};
+  const p=harness.pool;
+  await p.query('INSERT INTO map_scope_repositories(repo,adapter_config) VALUES ($1,$2)',[slug,{source_repo:physical}]);
+  for (const [i,profile] of profileNames(physical).entries()) {
+    await p.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,repo_scope,profile_id,state)
+      VALUES ($1,$2,'harness','codex','team6',$3,$4,$5)`,[randomUUID(),version,wide&&i===1?[physical,'perfectuser21/unrelated']:[physical],profile,revoke&&i===1?'revoked':'active']);
+  }
+  await p.query(`INSERT INTO tasks(id,title,description,prd_content,task_type,status,priority,payload,project_id,metadata,execution_attempts,created_at,queued_at,updated_at)
+    VALUES($1,$2,'修复已登记的编程路径','按原任务验证运行回执','codex_dev','queued','P1',$3,$4,'{}',0,now(),now(),now())`,[id,'独立回归 '+id,payload,project]);
+  await p.query(`INSERT INTO work_routing_receipts(id,task_id,anchor_generation,created_at,router_version,work_kind,change_kind,
+    repo,map_scope,impact_contract_required,canonical_task_type,pipeline,orchestrator,map_scope_validation_version,evidence)
+    VALUES($1,$2,1,now(),'work-router-v1','coding_mutation','bugfix',$3,$4,false,'codex_dev','agent_development','codex-bridge',
+    'active-business-node-v1',$5)`,[route,id,slug,JSON.stringify(scope),{...evidence,branch:forge?'cp-unrelated':branch}]);
+  await directory.refresh({pool:p});
+  return id;
+}
+
+it.each([repo,ws])('旧桥 OPEN 时，%s 在一个 tick 被正式主 Worker 接受',async physical=>{
+  const id=await enqueue(physical);
+  const result=await dispatchNextTask(null);
+  expect(result,JSON.stringify(result)).toMatchObject({dispatched:true,task_id:id});
+  expect(hits).toContain('/coding/runs/start');
+  const row=(await harness.pool.query('SELECT status,claimed_by,payload FROM tasks WHERE id=$1',[id])).rows[0];
+  expect(row).toMatchObject({status:'in_progress',payload:{current_run_id:result.run_id}});
+  expect(row.claimed_by).toBeTruthy();
+  const {rows:runs}=await harness.pool.query('SELECT task_id,run_id,status,context FROM task_runs WHERE task_id=$1',[id]);
+  expect(runs).toHaveLength(1);
+  expect(runs[0]).toMatchObject({run_id:result.run_id,status:'running',
+    context:{coding_launch:{status:'accepted',schema_version:'fleet-coding-start/v1',repo:physical}}});
+  const workerInput=path.join(root,'runs',id,result.run_id,'model-input.json');
+  await vi.waitFor(()=>expect(fs.existsSync(workerInput)).toBe(true));
+  expect(JSON.parse(fs.readFileSync(workerInput))).toMatchObject({task_id:id,run_id:result.run_id,repo:physical,account_id:'team6'});
+  expect(getState('cecelia-run').state).toBe('OPEN');
+});
+
+async function expectNoWorkerRun(id) {
+  expect(hits).toEqual([]);
+  const {rows:[row]}=await harness.pool.query('SELECT claimed_by,claimed_at,status,payload FROM tasks WHERE id=$1',[id]);
+  expect(row).toMatchObject({claimed_by:null,claimed_at:null,status:'queued'});
+  expect(row.payload.current_run_id).toBeUndefined();
+  expect((await harness.pool.query('SELECT run_id FROM task_runs WHERE task_id=$1',[id])).rowCount).toBe(0);
+  expect(fs.existsSync(path.join(root,'runs',id))).toBe(false);
+}
+
+it.each([
+  [repo,{forge:true}],[repo,{revoke:true}],[ws,{revoke:true}],[ws,{wide:true}],
+])('%s 使用错误分支、已撤销授权或越界授权时无法启动 Worker',async (physical,alteration)=>{
+  const id=await enqueue(physical,alteration);
+  await dispatchNextTask(null);
+  await expectNoWorkerRun(id);
+});
+
+it('登记仓 P0 任务在编程配额满时留在队列，归还本轮认领',async ()=>{
+  const id=await enqueue(repo);
+  await harness.pool.query("UPDATE tasks SET priority='P0' WHERE id=$1",[id]);
+  harness.budgetAvailable=false;
+  expect(await dispatchNextTask(null)).toMatchObject({dispatched:false,reason:'codex_pool_full',task_id:id});
+  await expectNoWorkerRun(id);
+});
+
+it('全局 drain 阻止已获得双授权的 Workspace 候选进入 Fleet',async ()=>{
+  const id=await enqueue(ws);
+  const drained=await drainTick();
+  try {
+    expect(drained.success).toBe(true);
+    expect(await dispatchNextTask(null)).toMatchObject({dispatched:false,reason:'draining'});
+    await expectNoWorkerRun(id);
+  } finally {
+    const restored=await cancelDrain(drained.drain_id);
+    expect(restored.success).toBe(true);
+  }
+});
