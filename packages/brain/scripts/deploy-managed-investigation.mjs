@@ -73,7 +73,7 @@ export async function stageManagedInvestigation(opts=defaults,sourceFile) {
     const configPath=path.join(tmp,'operator.json'),investigationProfilePath=path.join(tmp,'role.json');
     await put(configPath,JSON.stringify({protocol:'native-agent-config/v1',state_dir:state,profiles:[]}),0o600);
     await put(investigationProfilePath,JSON.stringify(profile),0o600);
-    const staged=await installNativeBundle({root:path.join(tmp,'stage'),files,sha256,configPath,investigationProfilePath});
+    const staged=await installNativeBundle({root:path.join(tmp,'stage'),files,sha256,configPath,investigationProfilePath,managedInvestigation:true});
     const cert={protocol:'managed-investigation-release/v1',bundle_sha256:sha256,
       files:files.map(f=>[f.path,f.sha256]),config_sha256:digest(await fs.readFile(staged.config_path))};
     await put(path.join(staged.directory,'release-certificate.json'),JSON.stringify(cert),0o444);
