@@ -23,7 +23,11 @@ export function context(file,expected){
  if(!path.isAbsolute(file)||!hex.test(expected||''))throw Error('native_agent_trusted_transport_required');
  const managedRoot=path.join(managedRelease.defaults.releaseRoot,expected);
  const service=brainRoot===managedRoot;
- if(service && file!==path.join(managedRoot,'operator-config.json'))throw Error('native_agent_profile_mapping_required');
+ if(service && file!==path.join(managedRoot,'operator-config.json')){
+  const pin=path.basename(path.dirname(file));
+  if(!hex.test(pin) || file!==managedRelease.profileFile(managedRoot,pin)
+    || digest(JSON.parse(managedRelease.protectedBytes(file,managedRelease.defaults)))!==pin)throw Error('native_agent_profile_mapping_required');
+ }
  const config=service?JSON.parse(managedRelease.protectedBytes(file,managedRelease.defaults)):protectedRead(file);
  const bundle=computeBundleDigest(brainRoot);configShape(config);
  if(service && (config.profiles.length!==1 || config.profiles[0].tenant!=='default' || config.profiles[0].department!=='coding-investigation'

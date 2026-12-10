@@ -52,7 +52,9 @@ function runNativeCli(release, request, expired) {
   return new Promise((resolve, reject) => {
     // 过期的原始请求可由已签旧版 CLI 核对，Node 的只读权限禁止新建会话和启动子进程。
     const nodeOptions = expired ? readOnlyNodeOptions() : [];
-    const child = spawn(process.execPath, [...nodeOptions, release.cli_path, release.config_path, release.bundle_sha256], {
+    const args = [...nodeOptions,release.cli_path,release.config_path,release.bundle_sha256];
+    if(release.frozen_run_id===request.run_id)args.push('--existing-run');
+    const child = spawn(process.execPath, args, {
       cwd: '/', env: { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', LANG: 'C.UTF-8' },
       stdio: ['pipe', 'pipe', 'ignore'],
     });
@@ -97,14 +99,14 @@ function createManagedInvestigationRunner({admission, assertLocalResources, reso
       throw error;
     }
   }
-  async function releaseFor(sha, current) {
-    const release = await resolveRelease(sha, current);
+  async function releaseFor(sha, current, runId) {
+    const release = await resolveRelease(sha, current, runId);
     if (release.bundle_sha256 !== sha) throw Error('native_agent_release_unconfirmed');
     return release;
   }
   const execute = async (sha, request) => {
     const start = request.action === 'start';
-    if (!start) return runNativeCli(await releaseFor(sha, false), request, false);
+    if (!start) return runNativeCli(await releaseFor(sha, false, request.run_id), request, false);
     admission.assertCanLaunch();
     const pastDeadline = () => Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
     const bound = validOperation(request) && Number.isSafeInteger(request.timeout_ms)
@@ -113,10 +115,12 @@ function createManagedInvestigationRunner({admission, assertLocalResources, reso
     const limited = pastDeadline() && bound ? null : await measureCapacityFailure();
     if (limited && (!bound || request.deadline_ms - Date.now() > request.timeout_ms)) throw limited;
     let release;
-    try { release = await releaseFor(sha, !pastDeadline()); }
+    try { release = await releaseFor(sha, !pastDeadline(), request.run_id); }
     catch (error) { throw limited || error; }
     admission.assertCanLaunch();
     if (limited && !pastDeadline()) {
+      // 注册仓解析器已见过冻结会话，随后目录消失也不能证明该预约从未启动。
+      if (release.frozen_run_id === request.run_id) throw limited;
       // 首次请求和重送走同一入口；本次拒绝前须由原包只读核实同一身份尚无会话。
       const common = Object.fromEntries(identity.filter(key => key !== 'action').map(key => [key, request[key]]));
       const inspect = {...common, action:'inspect'};

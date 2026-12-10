@@ -15,7 +15,7 @@ try{
    const original={...run.request.input};if(digest(original)!==digest({...input,action:'start'}))throw Error('native_agent_run_binding_conflict');
   }
  }else{
-  if(input.action!=='start')throw Error('native_agent_run_not_found');
+  if(input.action!=='start' || process.argv[4]==='--existing-run')throw Error('native_agent_run_not_found');
   launchState='not_started';
   const profile=profileFor(ctx,input);
   launchState='unknown';
