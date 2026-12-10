@@ -243,8 +243,10 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
         const selected = join(family, 'skills-checkout-' + revision);
         if (alternate === 'symlink') symlinkSync(checkout, selected);
         else if (alternate !== 'missing') {
-          git(family, ['clone', '-q', '--no-local', checkout, selected]);
+          const selectedSource = alternate === 'wrong-head' ? old : checkout;
+          git(family, ['clone', '-q', '--no-local', selectedSource, selected]);
           if (alternate === 'writable') chmodSync(selected, 0o777);
+          if (alternate === 'family-writable') chmodSync(family, 0o777);
         }
         const file = toonflow ? toonflowLock : workspaceLock;
         const lockPath = join(repo, file);
@@ -343,7 +345,7 @@ describe('正式 Poteto Launcher',()=>{
     });
 
 
-  it.each(['missing', 'symlink', 'writable', 'corrupt-catalog'])('拒绝不完整或失实的已命名发行 (%s)', async (alternate) => {
+  it.each(['missing', 'symlink', 'writable', 'family-writable', 'wrong-head', 'corrupt-catalog'])('拒绝不完整或失实的已命名发行 (%s)', async (alternate) => {
     await fixture(async ({ requestFile, options, repo, worktrees, modelOutput, setManaged, setWorkspaceSkills,
       createPinnedSkillsFamily }) => {
       const pinned = createPinnedSkillsFamily({ alternate });
