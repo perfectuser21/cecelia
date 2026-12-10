@@ -11,12 +11,24 @@ function isExactRepositoryPath(file) {
 }
 
 /**
- * Locate one published Workspace capability that explicitly owns the given path.
+ * Locate one published capability that explicitly owns the given path.
  * The caller supplies its existing transaction client and keeps the locks through
  * the routing receipt and task insert.
  */
-async function queryWorkspaceFileScope(client, repo, file, lockClause) {
-  if (!WORKSPACE_REPOSITORIES.has(repo) || !isExactRepositoryPath(file)) return null;
+async function queryFileScope(client, repo, file, lockClause, sourceRepo) {
+  if (!isExactRepositoryPath(file)) return null;
+  let binding = 'mapping.scope_key = $1';
+  let args = [WORKSPACE, file];
+  if (sourceRepo == null) {
+    if (!WORKSPACE_REPOSITORIES.has(repo)) return null;
+  } else {
+    const slug = sourceRepo.toLowerCase();
+    if (!/^[\w.-]+\/[\w.-]+$/u.test(slug) || ![slug, slug.split('/')[1]].includes(repo.toLowerCase())) return null;
+    binding = `(lower(mapping.adapter_config->>'source_repo') = $3 OR (
+      mapping.adapter_config->>'source_repo' IS NULL AND mapping.scope_key = mapping.repo
+      AND mapping.adapter_config->'aliases' @> jsonb_build_array($3::text)))`;
+    args = [repo, file, slug];
+  }
 
   const { rows } = await client.query(
     `SELECT mapping.scope_key, node.node_key, manifest.id AS manifest_version_id,
@@ -29,19 +41,19 @@ async function queryWorkspaceFileScope(client, repo, file, lockClause) {
         AND manifest.scope_key = mapping.scope_key AND manifest.status = 'active'
        JOIN map_projection_nodes AS node
          ON node.run_id = projection.id AND node.node_type = 'capability'
-      WHERE mapping.repo = $1 AND mapping.scope_key = $1
+      WHERE mapping.repo = $1 AND ${binding}
         AND jsonb_typeof(node.attributes->'exact_paths') = 'array'
         AND node.attributes->'exact_paths' @> jsonb_build_array($2::text)
       ${lockClause}`,
-    [WORKSPACE, file],
+    args,
   );
   return rows.length === 1 ? rows[0] : null;
 }
 
-export function locateWorkspaceFileScope(client, repo, file) {
-  return queryWorkspaceFileScope(client, repo, file, 'FOR SHARE OF mapping, projection, manifest, node');
+export function locateWorkspaceFileScope(client, repo, file, sourceRepo) {
+  return queryFileScope(client, repo, file, 'FOR SHARE OF mapping, projection, manifest, node', sourceRepo);
 }
 
-export function previewWorkspaceFileScope(client, repo, file) {
-  return queryWorkspaceFileScope(client, repo, file, '');
+export function previewWorkspaceFileScope(client, repo, file, sourceRepo) {
+  return queryFileScope(client, repo, file, '', sourceRepo);
 }

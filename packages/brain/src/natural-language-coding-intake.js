@@ -87,6 +87,24 @@ export function isWorkspaceRootAgentsIntent(input) {
     && !additionalWriteTarget.test(command) && !precedingTarget.test(before) && !followingTarget.test(after);
 }
 
+function explicitFileTarget(command) {
+  // Only one path and an optional short problem description; extra edit targets need an explicit scope.
+  const target = command.replace(changeRequest, '').trim().replace(/[。！!]$/u, '');
+  const marker = /^(文件|根目录)/u.exec(target)?.[0];
+  const rest = target.slice(marker?.length ?? 0).trimStart();
+  const path = /^(?:`([A-Za-z0-9_.+@/-]+)`|([A-Za-z0-9_.+@/-]+))/u.exec(rest);
+  if (!path) return null;
+  const suffix = rest.slice(path[0].length);
+  if (suffix) {
+    if (!/^(?:的|[ \t])/u.test(suffix)) return null;
+    const description = suffix.trim().replace(/^的/u, '');
+    if (!/^[\p{Script=Han}]+$/u.test(description) || /[与和或并另及]|修改|删除|更新|移除|创建|新增|添加/u.test(description)) return null;
+  }
+  const file = path[1] ?? path[2];
+  if (marker === '根目录' && file.includes('/')) return null;
+  return marker || path[1] || /[./]/u.test(file) ? file : null;
+}
+
 function hasRepositoryCommandTarget(command) {
   const target = command.replace(changeRequest, '');
   return codingDocumentation.test(target) || sourceFileTarget.test(target) || /白屏|崩溃|无响应|异常退出/u.test(target)
@@ -118,10 +136,18 @@ export function recognizeCodingRequest(input, classification, options = {}) {
   const type = !repair && knownRepo && hasCodingDocumentation
     ? 'capability_change'
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
+  const file = repoLead && repoLead.repoHint !== 'perfectuser21/' + workspaceRepo && writeRequested && !analysisOnly
+    ? explicitFileTarget(command) : null;
   const clearTarget = repoLead
-    ? hasRepositoryCommandTarget(command)
+    ? Boolean(file) || hasRepositoryCommandTarget(command)
     : hasCodingSubject || ['fix_bug', 'refactor', 'create_feature'].includes(classification.type);
-  return { write: writeRequested && !analysisOnly, changeKind: type, clearTarget, ...(repoLead && { repoHint: repoLead.repoHint }) };
+  return {
+    write: writeRequested && !analysisOnly,
+    changeKind: type,
+    clearTarget,
+    ...(repoLead && { repoHint: repoLead.repoHint }),
+    ...(file && { file }),
+  };
 }
 
 function aliasesFor(fact) {
@@ -189,7 +215,7 @@ async function findProject(projectId, fact) {
   return rows.length === 1 ? rows[0] : null;
 }
 
-export async function intakeCodingRequest(parsed, options) {
+export async function intakeCodingRequest(parsed, options, expectedScope) {
   const { originalInput, codingRequest } = parsed;
   const facts = await loadRepositoryFacts(pool);
   const hints = mentionedRepositories(originalInput, facts);
@@ -211,23 +237,34 @@ export async function intakeCodingRequest(parsed, options) {
   const needsScope = repo && (!Array.isArray(mapScope) || !mapScope.length
     || mapScope.some(scope => typeof scope !== 'string' || !scope.trim())
     || (managedToonflow && !hasToonflowCodingScope(mapScope)));
-  const inferRootScope = needsScope && repo === workspaceRepo && missingContext.length === 0
-    && CHANGE_KINDS.includes(changeKind) && options.mapScope === undefined
-    && options.repoHint === undefined && options.sourceIdPrefix === undefined
-    && isWorkspaceRootAgentsIntent(originalInput);
-  if (needsScope && !inferRootScope) missingContext.push('map_scope');
+  const canInfer = needsScope && missingContext.length === 0 && CHANGE_KINDS.includes(changeKind)
+    && options.mapScope === undefined && options.repoHint === undefined && options.sourceIdPrefix === undefined;
+  const workspaceRoot = canInfer && repo === workspaceRepo && isWorkspaceRootAgentsIntent(originalInput);
+  const sourceRepo = canInfer && repo !== workspaceRepo ? codingRequest.repoHint : null;
+  const file = workspaceRoot ? 'AGENTS.md' : sourceRepo && codingRequest.file;
+  if (needsScope && !file) missingContext.push('map_scope');
   if (!CHANGE_KINDS.includes(changeKind)) missingContext.push('change_kind');
   const context = { originalInput, repo, missingContext };
   const created = { project: project ? { id: project.id, name: project.name, created: false } : null, tasks: [] };
-  const result = status => ({ parsed, created, codingIntake: { ...context, status } });
+  const result = status => {
+    const investigate = repo && repo !== workspaceRepo && !managedToonflow && codingRequest.repoHint && missingContext.includes('map_scope');
+    const nextStep = investigate ? { playbook: 'investigation', reason: 'unique_file_scope_required' } : null;
+    return { parsed, created, codingIntake: { ...context, status, ...(nextStep && { nextStep }) } };
+  };
   if (missingContext.length) return result('read_only');
   const missingScope = () => {
     missingContext.push('map_scope');
     return result('read_only');
   };
   if (options.createTasks === false) {
-    return inferRootScope && !await previewWorkspaceFileScope(pool, repo, 'AGENTS.md')
-      ? missingScope() : result('ready');
+    if (file) {
+      const owner = await previewWorkspaceFileScope(pool, repo, file, sourceRepo);
+      if (!owner) return missingScope();
+      if (sourceRepo) context.scopeEvidence = {
+        file, nodeKey: owner.node_key, manifestVersionId: owner.manifest_version_id, projectionRunId: owner.projection_run_id,
+      };
+    }
+    return result('ready');
   }
 
   const title = originalInput.trim().slice(0, 100);
@@ -261,7 +298,7 @@ export async function intakeCodingRequest(parsed, options) {
   }
 
   try {
-    if (!inferRootScope) {
+    if (!file) {
       created.tasks.push(await persist(mapScope));
       return result('accepted');
     }
@@ -272,9 +309,12 @@ export async function intakeCodingRequest(parsed, options) {
       await client.query('BEGIN');
       // Serialize this original request independently of the current map owner.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-        [`workspace-root-agents:${sourceIdFor([])}`]);
-      const owner = await locateWorkspaceFileScope(client, repo, 'AGENTS.md');
-      if (!owner) {
+        [`${workspaceRoot ? 'workspace-root-agents' : 'registered-file-scope'}:${sourceIdFor([])}`]);
+      const owner = await locateWorkspaceFileScope(client, repo, file, sourceRepo);
+      const changedSincePreview = expectedScope && (expectedScope.file !== file || expectedScope.nodeKey !== owner?.node_key
+        || expectedScope.manifestVersionId !== owner?.manifest_version_id
+        || expectedScope.projectionRunId !== owner?.projection_run_id);
+      if (!owner || changedSincePreview) {
         await client.query('COMMIT');
         return missingScope();
       }
@@ -293,7 +333,9 @@ export async function intakeCodingRequest(parsed, options) {
       const previous = rows.filter(row => Array.isArray(row.map_scope)
         && row.map_scope.every(key => typeof key === 'string')
         && row.source_id === sourceIdFor(row.map_scope));
-      if (previous.length > 1) {
+      const priorScope = previous[0]?.map_scope;
+      const ownershipChanged = sourceRepo && priorScope && (priorScope.length !== 1 || priorScope[0] !== owner.node_key);
+      if (previous.length > 1 || ownershipChanged) {
         await client.query('COMMIT');
         return missingScope();
       }
@@ -310,7 +352,7 @@ export async function intakeCodingRequest(parsed, options) {
     return result('accepted');
   } catch (error) {
     const reason = error.code ?? error.message;
-    if (inferRootScope && reason === 'work_route_idempotency_conflict') return missingScope();
+    if (file && reason === 'work_route_idempotency_conflict') return missingScope();
     const field = missingFieldsByRouteError.get(reason);
     if (!field) throw error;
     missingContext.push(field);
