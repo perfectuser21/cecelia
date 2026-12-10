@@ -1,0 +1,83 @@
+import {expect} from 'vitest';
+
+// 和 watchdog 的 record_full_proof 一致，候选的身份与原登记保留，完整验收单列。
+export async function verifyBootstrapTerminal({taskId, update, candidate, pull, diff, urls, setMaster, master, pool, withPriorFull}) {
+  const revision='2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+  const actor=candidate.actor;
+  const criteria=['验证候选的改动路径','验证合并后从默认分支安装'];
+  const selection={actor,playbook:'bug-fix',source_revision:revision,intent:'更新锁定的技能发行',acceptance:criteria};
+  const evidence=criteria.map((criterion,index)=>({criterion,ref:'/evidence/'+index,sha256:String(index+1).repeat(64)}));
+  const artifacts=evidence.map(e=>({path:e.ref,sha256:e.sha256,command:'读取实际安装',result:'通过'}));
+  const proof={actor,task_id:taskId,head_sha:candidate.head_sha,pr_url:candidate.pr_url,
+    source_revision:revision,playbook:selection.playbook};
+  const staged={...proof,stage:'candidate',verdict:'recorded',evidence:evidence.slice(0,1),pending_criteria:criteria.slice(1)};
+  const first={...candidate,evidence:artifacts.slice(0,1),facts:['原候选检查通过']};
+  const complete={...proof,verdict:'pass',evidence};
+  const next={...first,evidence:artifacts};
+  const patch=(change={})=>({result:{ship_candidate:next,coding_pathway_verification:complete,...change}});
+  const query=async()=> (await pool.query('SELECT result FROM tasks WHERE id=$1',[taskId])).rows[0].result;
+  expect((await update({result:{coding_pathway_selection:selection}})).status).toBe(200);
+  const previousHead = 'b'.repeat(40);
+  if (withPriorFull) {
+    const comparison = 'https://api.github.com/repos/'+candidate.repo+'/compare/'+master+'...'+previousHead+'?per_page=100';
+    urls.set(comparison, {...diff, commits:[{sha:previousHead}]});
+    pull.head.sha = previousHead;
+    const previous = await update({result:{
+      ship_candidate:{...next,head_sha:previousHead},
+      coding_pathway_verification:{...complete,head_sha:previousHead},
+    }});
+    expect(previous.status, JSON.stringify(previous.body)).toBe(200);
+    pull.head.sha = candidate.head_sha;
+  }
+  expect((await update({result:{ship_candidate:first,coding_pathway_stage_verification:staged}})).status).toBe(200);
+  const before=await query();
+  if (withPriorFull) expect(before.coding_pathway_verification.head_sha).toBe(previousHead);
+  const merge='d'.repeat(40), tip='e'.repeat(40);
+  const compare=(base,head,n)=>'https://api.github.com/repos/'+candidate.repo+'/compare/'+base+'...'+head+'?per_page='+n;
+  const mergeDiff={...diff,commits:[{sha:merge}]};
+  const history={status:'ahead',base_commit:{sha:merge},merge_base_commit:{sha:merge},
+    ahead_by:1,behind_by:0,total_commits:1,commits:[{sha:tip}]};
+  urls.set(compare(master,merge,100),mergeDiff);
+  urls.set(compare(merge,tip,1),history);
+  Object.assign(pull,{state:'closed',merged:true,merged_at:'2026-12-10T01:00:00Z',merge_commit_sha:merge});
+  pull.base.repo.default_branch='master';
+  setMaster(tip);
+  for(const changed of [{facts:['不同事实']},{recorded_at:'改写旧时间'},{evidence:[{...artifacts[0],command:'改写旧证明'},artifacts[1]]}]) {
+    expect((await update(patch({ship_candidate:{...next,...changed}}))).status).toBeGreaterThanOrEqual(400);
+  }
+  expect((await update({result:{ship_candidate:next}})).status).toBe(409);
+  const replacedCriterion={...evidence[1],criterion:criteria[0]};
+  expect((await update(patch({coding_pathway_verification:{...complete,evidence:[replacedCriterion,evidence[1]]}}))).status).toBe(409);
+  for(const field of ['head','base']) {
+    const original=pull[field].ref;
+    pull[field].ref='other';
+    expect((await update(patch())).status).toBe(409);
+    pull[field].ref=original;
+  }
+  const originalClosed=pull.merged;
+  pull.merged=false;
+  expect((await update(patch())).status).toBe(409);
+  pull.merged=originalClosed;
+  history.merge_base_commit={sha:tip};
+  expect((await update(patch())).status).toBeGreaterThanOrEqual(400);
+  history.merge_base_commit={sha:merge};
+  const allowed=mergeDiff.files;
+  mergeDiff.files=[{filename:'src/unrelated.js',status:'added'}];
+  expect((await update(patch())).status).toBeGreaterThanOrEqual(400);
+  mergeDiff.files=allowed;
+  pull.base.repo.default_branch='different';
+  expect((await update(patch())).status).toBeGreaterThanOrEqual(400);
+  pull.base.repo.default_branch='master';
+  expect(await query()).toEqual(before);
+  for(const currentMaster of [merge,tip]){
+    setMaster(currentMaster);
+    const accepted=await update(patch());
+    expect(accepted.status,JSON.stringify(accepted.body)).toBe(200);
+  }
+  expect(await query()).toMatchObject({ship_candidate:next,coding_pathway_stage_verification:staged,coding_pathway_verification:complete});
+  const alteredArtifacts = [...artifacts, {...artifacts[1], path:'/evidence/late'}];
+  const alteredProof = {...complete, evidence:[evidence[0], {...evidence[1], ref:'/evidence/late'}]};
+  expect((await update(patch({ship_candidate:{...next,evidence:alteredArtifacts},coding_pathway_verification:alteredProof}))).status).toBe(409);
+  setMaster(master);
+  Object.assign(pull,{state:'open',merged:false});
+}
