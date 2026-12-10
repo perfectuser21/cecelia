@@ -942,13 +942,13 @@ async function parseIntent(input, options = {}) {
  * @param {Object} options - Options for resource creation
  * @returns {Promise<Object>} - Created resources
  */
-async function parseAndCreate(input, options = {}, parsed = null) {
+async function parseAndCreate(input, options = {}, parsed = null, expectedScope) {
   options ??= {};
   const { createProject = true, createTasks = true, goalId = null, projectId = null } = options;
 
   // Parse the intent
   const parsedIntent = parsed ?? await parseIntent(input, options);
-  if (parsedIntent.codingRequest) return intakeCodingRequest(parsedIntent, options);
+  if (parsedIntent.codingRequest) return intakeCodingRequest(parsedIntent, options, expectedScope);
 
   const result = {
     parsed: parsedIntent,
