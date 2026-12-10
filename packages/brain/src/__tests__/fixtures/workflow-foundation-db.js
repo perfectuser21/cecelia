@@ -42,7 +42,7 @@ async function addFoundationTaskSchema(db){
 
 /** 隔离协议夹具：定义来源/CI报告是合成的，执行产物、PG、DBOS和宿主是真实的。 */
 export async function workflowFoundationDatabase({scenario='healthy',playbook,workflowKey,directInput,readonlyVerification=false,
- verificationStep='verify_private_playback',nativeChallenge=false,managedBinding=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
+ verificationStep='verify_private_playback',nativeChallenge=false,nativeActivityKeys=['digest'],managedBinding=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
  const base=sharedDatabase ? {db:sharedDatabase.pool,schema:sharedDatabase.schema,close:async()=>{}} : await releaseEvidenceDatabase(),f={...base,pool:base.db},root=fs.mkdtempSync(path.join(os.tmpdir(),'foundation-registration-'));
  const repo=readonlyVerification?'perfectuser21/zenithjoy-workspace':FOUNDATION_FIXTURE_REPO;
  const dbosSchema=`foundation_dbos_${randomUUID().replaceAll('-','')}`;
@@ -79,7 +79,7 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    }
    sourceFiles[verifier]=fs.readFileSync(path.resolve(brain,'../..',verifier),'utf8');
    contract.goal='根据任务的挑战值交出摘要';
-   contract.activities=[{...activity('digest',1),acceptance:{description:'独立读回本次挑战的 SHA-256'},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'codex-workflow-parent.mjs',executor_kind:'agent'}}];
+   contract.activities=nativeActivityKeys.map((key,index)=>({...activity(key,index+1),acceptance:{description:'独立读回本次挑战的 SHA-256'},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'codex-workflow-parent.mjs',executor_kind:'agent'}}));
    inputSchema.properties={challenge:{type:'string'}};
    inputSchema.required=['challenge'];
   }
@@ -99,9 +99,9 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
   if(nativeChallenge){
    const skill=randomUUID();
    await f.pool.query("INSERT INTO skill_registry(id,name,status,location) VALUES($1,$2,'active',$3)",[skill,key+'-digest',digestSkill]);
-   definition.activities=[{key:'digest',name:'计算摘要',executor_kind:'agent',acceptance:[contract.activities[0].acceptance.description],
+   definition.activities=contract.activities.map(({key,acceptance},index)=>({key,name:key==='digest'?'计算摘要':key,executor_kind:'agent',acceptance:[acceptance.description],
     implementation:{kind:'skill',skill_id:skill,version:'1.0.0',repo,ref:digestSkill,path:digestSkill,revision:'contract'},
-    implementation_bindings:[workflowSkill,digestSkill,verifier,'profile.json'].map(name=>({...binding(name),kind:name.endsWith('/SKILL.md')?'skill':'code'}))}];
+    ...(index===0?{implementation_bindings:[workflowSkill,digestSkill,verifier,'profile.json'].map(name=>({...binding(name),kind:name.endsWith('/SKILL.md')?'skill':'code'}))}:{})}));
   }
   if(readonlyVerification){
    const skill=randomUUID(),provider='services/phone-adb-controller/standalone-bilibili-verify.mjs';

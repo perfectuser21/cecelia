@@ -179,20 +179,27 @@ test('从正常领单入口启动单个 Workflow Skill，新模式无需 Activit
   expect(prepared.manifest.profile.commander.codexBinSha256).toBe(hash(fs.readFileSync(fs.realpathSync(process.execPath))));
   expect(prepared.manifest.profile.workflow_agent.support_files).toEqual([childSkill]);
   expect(prepared.manifest.profile.adapter).toBeUndefined();
-  const request = vi.fn(async route => route === '/claim' ? {job:f.job}
+  const request = vi.fn(async (route,body) => route === '/claim' ? {job:f.job}
     : route.endsWith('/ready') ? {run:prepared.manifest.run}
+    : route.endsWith('/activity-progress') ? {task_id:f.job.task_id,run_id:f.job.run_id,id:body.id,action:body.action,replayed:false}
     : {status:'blocked',task_id:f.job.task_id,run_id:f.job.run_id});
-  const launch = vi.fn();
+  const launch = vi.fn(async (_prepared,{onActivityProgress}) => {
+    for(const event of [{id:'unknown',action:'start'},{id:'work',action:'start',run_id:randomUUID()},
+      {id:'work',action:'start'},{id:'work',action:'delivered',task_id:randomUUID()}])onActivityProgress(event);
+  });
   const result = await runFoundationWorkerOnce(f.config,{request,launch,agentRootFd:45});
   expect(result.status).toBe('blocked');
   expect(launch).toHaveBeenCalledTimes(1);
-  expect(launch).toHaveBeenCalledWith(prepared);
-  expect(request.mock.calls.map(([route])=>route)).toEqual(['/claim',`/tasks/${f.job.task_id}/ready`,`/tasks/${f.job.task_id}/reconcile`]);
+  expect(launch).toHaveBeenCalledWith(prepared,{onActivityProgress:expect.any(Function)});
+  const start=`/tasks/${f.job.task_id}`;
+  expect(request.mock.calls.map(([route])=>route)).toEqual(['/claim',start+'/ready',start+'/activity-progress',start+'/activity-progress',start+'/reconcile']);
+  expect(request.mock.calls.filter(([route])=>route.endsWith('/activity-progress')).map(([,body])=>body)).toEqual(
+    ['start','delivered'].map(action=>({machine_id:f.config.machine_id,run_id:f.job.run_id,id:'work',action})));
   const assignedTenant=randomUUID();
   f.job.tenant_id=assignedTenant;
   const privilegedLaunch=vi.fn();
   await runFoundationWorkerOnce(f.config,{request,launch:privilegedLaunch,agentRootFd:45});
-  expect(privilegedLaunch).toHaveBeenCalledWith(prepared,{agentRootControl:{fd:45,scope:{
+  expect(privilegedLaunch).toHaveBeenCalledWith(prepared,{onActivityProgress:expect.any(Function),agentRootControl:{fd:45,scope:{
     task_id:f.job.task_id,run_id:f.job.run_id,tenant_id:assignedTenant,machine_id:f.config.machine_id,
   }}});
   expect(prepared.manifest.run.input).not.toHaveProperty('tenant_id');

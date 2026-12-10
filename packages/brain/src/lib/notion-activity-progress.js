@@ -39,22 +39,29 @@ function activityCountOf(task) {
   }
   const outcomes = new Map();
   for (const event of events) {
-    if (!ids.has(event?.id) || !['start', 'pass', 'fail'].includes(event.action)) return '';
+    if (!ids.has(event?.id) || !['start', 'pass', 'fail', 'delivered'].includes(event.action)
+      || (event.action === 'delivered' && event.source !== 'native_agent')) return '';
     outcomes.set(event.id, event.action);
   }
 
   const total = activities.length;
-  const completed = activities.filter(activity => outcomes.get(activity.id) === 'pass').length;
+  const native = events.some(event => event.source === 'native_agent');
+  const delivered = id => ['pass', 'delivered'].includes(outcomes.get(id));
+  const completed = activities.filter(activity => delivered(activity.id)).length;
   const percent = Math.floor(completed * 100 / total);
   const filled = Math.floor(completed * 10 / total);
   const preview = '█'.repeat(filled) + '░'.repeat(10 - filled) + ` ${percent}%`;
-  const pendingIndex = activities.findIndex(activity => outcomes.get(activity.id) !== 'pass');
-  if (pendingIndex === -1) return `${preview} · ${total}/${total} 已完成`;
+  const pendingIndex = activities.findIndex(activity => !delivered(activity.id));
+  if (pendingIndex === -1) {
+    const status = {failed:'失败',blocked:'受阻',cancelled:'已取消'}[task.status] ?? '待独立验收';
+    const completion = native && task.status !== 'completed' ? `已交接，${status}` : '已完成';
+    return `${preview} · ${total}/${total} ${completion}`;
+  }
 
   const running = task.status === 'in_progress' ? [...outcomes].findLast(([, action]) => action === 'start')?.[0] : undefined;
   const nextIndex = running === undefined ? pendingIndex : activities.findIndex(activity => activity.id === running);
   const next = activities[nextIndex];
   const current = { failed: '失败', blocked: '受阻', cancelled: '已取消' }[task.status]
     ?? { start: '执行中', fail: '失败' }[outcomes.get(next.id)] ?? '待执行';
-  return `${preview} · 第 ${nextIndex + 1}/${total} 项：${next.label.trim().slice(0, 120)} ${current}（已完成 ${completed}/${total}）`;
+  return `${preview} · 第 ${nextIndex + 1}/${total} 项：${next.label.trim().slice(0, 120)} ${current}（${native ? '已交接' : '已完成'} ${completed}/${total}）`;
 }

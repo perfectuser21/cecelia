@@ -12,7 +12,8 @@ afterEach(async () => {
 });
 
 async function nativeRun() {
-  fixture = await foundationHttpFixture({ nativeChallenge: true });
+  const nativeActivityKeys = Array.from({ length: 10 }, (_, index) => 'activity_' + (index + 1));
+  fixture = await foundationHttpFixture({ nativeChallenge: true, nativeActivityKeys });
   const { registration, release } = await fixture.publish();
   const submitted = await fixture.request('/workflow-foundation/tasks', {
     workflow_id: registration.workflow_id, release_id: release.id,
@@ -31,13 +32,14 @@ async function nativeRun() {
     fixture.request('/workflow-foundation/tasks/' + target + '/activity-progress',
       { machine_id, run_id: job.run_id, id, action, ...body }, options);
   async function ready() {
-    const template = JSON.parse(fixture.profileDocument).contract;
-    const activities = Array.from({ length: 10 }, (_, index) => ({
-      ...template.activities[0], key: 'activity_' + (index + 1), order: index + 1,
-    }));
-    const run = preparedFoundationRun(job, { ...template, activities }, 'f'.repeat(64));
-    await fixture.pool.query(`UPDATE tasks SET result = result || $2::jsonb WHERE id = $1`,
-      [taskId, { foundation_runner: { ...job, run, execution_mode: 'native-parent' }, unrelated: 'keep' }]);
+    const runtime_revision = 'f'.repeat(64);
+    const run = preparedFoundationRun(job, JSON.parse(fixture.profileDocument).contract, runtime_revision);
+    const prepared = await fixture.request('/workflow-foundation/tasks/' + taskId + '/ready', {
+      machine_id, run_id: job.run_id, profile_document: fixture.profileDocument, runtime_revision,
+      definition_sha256: run.definition_sha256,
+    });
+    expect(prepared).toMatchObject({ status: 200, body: { run } });
+    await fixture.pool.query("UPDATE tasks SET result = result || '{\"unrelated\":\"keep\"}'::jsonb WHERE id = $1", [taskId]);
   }
   return { taskId, job, read, report, ready };
 }

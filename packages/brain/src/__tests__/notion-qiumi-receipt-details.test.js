@@ -126,7 +126,7 @@ it('原生十项在第二项执行时两张 Notion 都显示相同上报进度',
   if(route===`/pages/${EN}`&&method==='GET')return {properties:{Status:{status:{name:'Delegated'}}}};
   for(const id of [ZH,EN]){
    if(method==='PATCH'&&route===`/blocks/${id}/children`){blocks.set(id,{...payload.children[0],id:'native-'+id});return {};}
-   if(route.startsWith(`/blocks/${id}/children?`))return {results:[],has_more:false};
+   if(route.startsWith(`/blocks/${id}/children?`))return {results:blocks.has(id)?[blocks.get(id)]:[],has_more:false};
    if(route.startsWith(`/blocks/native-${id}/children?`))return {results:blocks.get(id).toggle.children,has_more:false};
   }
   return {};

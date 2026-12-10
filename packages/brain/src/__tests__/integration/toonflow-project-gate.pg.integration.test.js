@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
+import { dispatchOwnerFixtureSql, privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
 
 const bridge = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('../../db.js', () => ({ default: { query: (...args) => bridge.query(...args) } }));
@@ -27,6 +27,7 @@ beforeEach(async () => {
       CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, anchor_generation integer DEFAULT 1,
         created_at timestamptz DEFAULT now(), repo text, pipeline text, map_scope jsonb,
         impact_contract_required boolean, evidence jsonb, source text, source_id text, work_kind text, canonical_task_type text);
+      ${dispatchOwnerFixtureSql}
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
       CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);`);
   });
