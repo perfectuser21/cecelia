@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
 import {prepareCodexAuth, codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
+import {activityProgressMcpArgs, progressServer, readActivityProgress} from './activity-progress-mcp.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const sha256 = /^[a-f0-9]{64}$/;
@@ -62,27 +63,16 @@ function stopGroup(child) {
 
 function activityOutput(keys, report) {
   const decoder=new StringDecoder('utf8'), valid=new Set(keys);
-  // Codex may prepend an elapsed-time probe. Match its command and stdout
-  // together so a UI dump or unrelated program cannot supply a marker.
-  const progressCommand=/^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:sh|bash|zsh) -l?c "(date \+%s(?:\n|; ))?printf 'FOUNDATION_ACTIVITY %s %s\\\\n' (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)"$/;
   let pending='';
   return chunk=>{
     const lines=(pending+decoder.write(chunk)).split('\n');
     pending=lines.pop();
     for(const line of lines){
-      if(!line.includes('FOUNDATION_ACTIVITY '))continue;
+      if(!line.includes('mcp_tool_call'))continue;
       let event;
       try{event=JSON.parse(line);}catch{continue;}
-      const item=event?.item;
-      if(event?.type!=='item.completed'||item?.type!=='command_execution'||item.exit_code!==0
-        ||typeof item.command!=='string'||typeof item.aggregated_output!=='string')continue;
-      const match=progressCommand.exec(item.command);
-      if(!match)continue;
-      const [, timestamped, action, id]=match;
-      if(!valid.has(id)||timestamped&&!/^\d{1,20}\n/.test(item.aggregated_output))continue;
-      const output=timestamped?item.aggregated_output.replace(/^\d{1,20}\n/,''):item.aggregated_output;
-      const marker=`FOUNDATION_ACTIVITY ${action} ${id}`;
-      if(output===marker||output===marker+'\n')report({id,action});
+      const progress=readActivityProgress(event,valid);
+      if(progress)report(progress);
     }
   };
 }
@@ -178,7 +168,7 @@ export async function runCodexWorkflowParent({
   const inputPath=path.join(frozen,'workflow-run-input.json');
   fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources}),{flag:'wx',mode:0o400});
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
-    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
+    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。主 Agent 在每项实际派给子 Agent 或亲自执行前调用 ${progressServer}.report，参数为 {id:该项 ID, action:"start"}。收到该项交接后上报 "delivered"，该项失败上报 "fail"。随后继续按 Skill 执行。此工具只上报进度。\n`
     : '';
   const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}`;
   const transcriptPath=path.join(directory,'native.jsonl');
@@ -195,6 +185,7 @@ export async function runCodexWorkflowParent({
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
     const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,'--enable','multi_agent_v2',
+      ...(progress?activityProgressMcpArgs(activityKeys):[]),
       'exec','--ephemeral','--skip-git-repo-check','--json','-'],
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
       onStdout:progress?activityOutput(activityKeys,onActivityProgress):undefined});
