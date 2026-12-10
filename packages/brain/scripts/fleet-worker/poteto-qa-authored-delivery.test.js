@@ -154,3 +154,27 @@ it('受控重放要求基线红、候选绿；空断言重放不产生登记',as
   await expect(authorMissingCases(pin,options)).rejects.toThrow('replay_failed');
   expect(fs.readdirSync(path.join(root,'registry'))).toEqual([]);
 });
+
+
+it.each([
+  ['empty_proposal',85],['invalid_proposal',92],['author_unavailable',83],['author_invalid',84],
+  ['review_unavailable',86],['review_invalid',87],['review_rejected',88],['registration_rejected',90],
+  ['registration_unavailable',89],['unconfirmed_receipt',91],
+])('作者在可信调用位置分类 %s 的退出状态',async(problem,exitCode)=>{
+  const {pin,options}=fixture(), original=options.runJudge;
+  options.runJudge=async(prompt,instructions)=>{
+    const isAuthor=instructions.includes('验收用例作者');
+    if ((isAuthor && problem==='author_unavailable') || (!isAuthor && problem==='review_unavailable'))
+      throw Error('poteto_qa_codex_process_failed');
+    if ((isAuthor && problem==='author_invalid') || (!isAuthor && problem==='review_invalid'))
+      return {stdout:'secret-model-output',stdin_sha256:hash(prompt)};
+    const answer=problem==='empty_proposal' && isAuthor ? {proposals:[]}
+      : problem==='invalid_proposal' && isAuthor ? {proposals:[{criterion:JSON.parse(prompt).missing[0],assertion:null}]}
+      : problem==='review_rejected' && !isAuthor ? {approved:false,proposals_sha256:JSON.parse(prompt).proposals_sha256} : null;
+    return answer ? {stdin_sha256:hash(prompt),stdout:native(answer)} : original(prompt,instructions);
+  };
+  if (problem==='registration_rejected') options.register=async()=>{throw Error('poteto_qa_case_author_register_rejected');};
+  if (problem==='registration_unavailable') options.register=async()=>{throw Error('poteto_qa_case_author_register_unavailable');};
+  if (problem==='unconfirmed_receipt') options.register=async()=>({status:'registered'});
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:exitCode});
+});

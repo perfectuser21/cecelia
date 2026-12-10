@@ -1,4 +1,7 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -217,4 +220,38 @@ it('Cecelia 交互式候选的独立补件请求携带真实空开发运行和�
   }
   expect(runner.start).toHaveBeenCalledTimes(1);
   expect(runner.inspect).toHaveBeenCalledTimes(1);
+});
+
+
+it('真实作者启动、退出及重启后的签名检查只传固定失败类别', async () => {
+  const { createCodingRunner } = require('./coding-runner.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'author-http-outcome-'));
+  const launcher = path.join(root, 'launcher');
+  const source = '#!' + process.execPath + '\nprocess.stderr.write("secret-model-message"); process.stdout.write("fake-success"); process.exit(88);';
+  fs.writeFileSync(launcher, source, { mode:0o700 });
+  const config = { stateRoot:path.join(root,'runs'), launcher, launcherSha256:createHash('sha256').update(source).digest('hex') };
+  const pin = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(), machine_id:primary,
+    repo:'perfectuser21/cecelia', pr:41, head:'b'.repeat(40), base:'a'.repeat(40), phase:'case-author',
+    author_task_id:randomUUID(), failed_qa_run_id:randomUUID(), development_run_id:null, criteria_sha256:'c'.repeat(64) };
+  const inspect = call => call({...pin,request_nonce:randomUUID()},token,'/coding/qa/inspect').then(r=>r.json());
+  try {
+    await withServer({potetoQaRunner:createCodingRunner(config)}, async call=>{
+      expect((await call(pin,token,'/coding/qa/start')).status).toBe(202);
+      await vi.waitFor(async()=>expect((await inspect(call)).receipt.status).toBe('exited'),{timeout:5000,interval:30});
+    });
+    await withServer({potetoQaRunner:createCodingRunner(config)}, async call=>{
+      const {receipt,signature}=await inspect(call);
+      expect(receipt).toMatchObject({exit_code:88,author_outcome:{stage:'review',category:'rejected'}});
+      expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+      expect(JSON.stringify(receipt)).not.toMatch(/secret-model-message|fake-success/);
+      const stateFile=path.join(config.stateRoot,pin.task_id,pin.run_id,'state.json');
+      expect(fs.readFileSync(stateFile,'utf8')).not.toMatch(/secret-model-message|fake-success/);
+      for (const [state,category] of [[{author_protocol:1},'incompatible_launcher'],[{},'unclassified']]) {
+        fs.writeFileSync(stateFile,JSON.stringify({...state,status:'exited',exit_code:1,signal:null}));
+        expect((await inspect(call)).receipt.author_outcome).toEqual({stage:'launcher',category});
+      }
+      const forged=await call({...pin,author_outcome:{stage:'review',category:'rejected'}},token,'/coding/qa/inspect');
+      expect(forged.status).toBe(400);
+    });
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
