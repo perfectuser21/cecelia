@@ -1,7 +1,7 @@
 import {resolveStandaloneRelease,validateStandaloneInput} from './standalone-release.js';
 import {standaloneWorkflows} from './standalone-source.js';
 import {createRoutedTask} from '../work-routing-store.js';
-import {getRelease,getReleaseGate} from '../lib/release-index.js';
+import {getRelease,getReleaseGate,lockReleaseTarget} from '../lib/release-index.js';
 import {digest} from '../orchestrator/commander-decision.js';
 import {FOUNDATION_PROTOCOL,UUID,onlyKeys,requireFoundation,validateFoundationRuntime,validateFoundationInput,assertProfileComponent} from './contracts.js';
 export const NOTION_FOUNDATION_SOURCE = 'notion_foundation';
@@ -62,11 +62,16 @@ export async function createFoundationTask(pool,input,services={}){
    &&(!directNotion||existing.payload.source===NOTION_FOUNDATION_SOURCE&&existing.payload.workflow_key===notionWorkflowKey
     &&existing.payload.notion_zh_page_id===notionZhPageId),'foundation_idempotency_conflict');return {task:existing,created:false};}
   if(notionPageId&&!directNotion)requireFoundation(notionStage,'foundation_notion_workflow_invalid',400);
+  const nativeScope=directNotion?.nativeScope;
+  if(nativeScope)await lockReleaseTarget(db,'production',nativeScope.machine_id+'/'+notionWorkflowKey);
   const standalone=Boolean(notionPageId&&!directNotion);
   const fixed=standalone?await resolveStandaloneRelease(db,input,notionWorkflowKey):await resolveFoundationRelease(db,input);
+  if(nativeScope)requireFoundation(fixed.release.environment==='production'&&fixed.machine_id===nativeScope.machine_id
+   &&fixed.runtime.profile_ref.repo===nativeScope.repo,'foundation_notion_scope_mismatch');
   if(directNotion)requireFoundation(fixed.row.key===notionWorkflowKey,'foundation_notion_workflow_invalid',400);
   if(standalone)validateStandaloneInput(input.input,notionStage);else validateFoundationInput(fixed.runtime,input.input);
   const metadata={commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
+   ...(nativeScope?{requires_native_agent:true}:{}),
    ...(directNotion?{workflow_activities:fixed.workflow.payload.activities.map(ref=>({id:ref.slot_key,label:ref.slot_key}))}:{}),
    ...(notionPageId?{notion_page_id:notionPageId,tenant_id:notionTenantId,source:standalone?`notion_leadgen_${notionStage}`:NOTION_FOUNDATION_SOURCE}:{}),
    ...(notionZhPageId?{notion_zh_page_id:notionZhPageId}:{})};
