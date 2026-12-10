@@ -17,5 +17,5 @@ export function investigationInvocation(ctx, profile, request) {
     args:['-p', request.prompt, '--disallowedTools','Bash'],
     env:{HOME:profile.home,CODING_WF_CODEX_BIN:profile.command,CODING_WF_CODEX_MODEL:profile.model_aliases[request.model]},
     nativeOptions:{access:'judge',outputLastMessage:output,codexAuth:{mode:profile.auth_mode,home:profile.codex_home}}});
-  return {cwd, args:[...session.args.slice(0,-1), '-c','model_reasoning_effort='+JSON.stringify(request.thinking),'-']};
+  return {cwd, args:[...session.args.slice(0,-1), '--disable','code_mode_host','--disable','code_mode','-c','model_reasoning_effort='+JSON.stringify(request.thinking),'-']};
 }

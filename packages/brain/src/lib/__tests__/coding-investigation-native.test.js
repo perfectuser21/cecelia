@@ -22,6 +22,25 @@ describe('正式原生执行器的专用调查合同',()=>{
     expect(investigationHandoff(r.task_id,files,result(output)).next_steps[0].map_scope_hint).toEqual(['ci']);
     expect(()=>investigationHandoff(r.task_id,files,result({...output,evidence:[{path:'elsewhere',blob_sha}]}))).toThrow();
     expect(()=>investigationHandoff(r.task_id,files,result(output,[{type:'item.completed',item:{type:'command_execution'}}]))).toThrow();
+    expect(()=>investigationHandoff(r.task_id,files,result(output,[{type:'item.completed',item:{type:'error',message:'Code Mode is unavailable'}}]))).toThrow();
     expect(investigationHandoff(r.task_id,files,result({decision:'clarify',question:'请确认发布分支'})).next_steps).toEqual([]);
   });
+});
+
+it('专用 Codex 调查在原生 argv 明确关闭可执行 Code Mode，保留只读与禁工具约束',async()=>{
+  const {mkdtemp,mkdir,writeFile,rm,realpath}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {investigationInvocation}=await import('../../../scripts/native-agent/investigation.mjs');
+  const root=await realpath(await mkdtemp(join(tmpdir(),'investigation-cli-test-')));
+  try{
+    const home=join(root,'auth');
+    await mkdir(home,{mode:0o700});
+    await writeFile(join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'fixture-only'}),{mode:0o600});
+    const {args}=investigationInvocation({config:{state_dir:root}},{home:root,codex_home:home,auth_mode:'api-only',
+      command:'/test/codex',model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'}},r);
+    const disabled=args.filter((_,i)=>i&&args[i-1]==='--disable');
+    expect(disabled).toEqual(expect.arrayContaining(['code_mode_host','code_mode','shell_tool','unified_exec']));
+    expect(args.join(' ')).toContain(':read-only');
+  } finally {await rm(root,{recursive:true,force:true});}
 });
