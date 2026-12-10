@@ -63,6 +63,13 @@ export async function stageManagedInvestigation(opts=defaults,sourceFile) {
     command:policy.command,command_sha256:policy.command_sha256,home:'/private/var/empty',cwd,
     models:['gpt-6.2-sol'],model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'},thinking:['medium'],timeout_ms:1800000,
     skill_roots:[],skills:{}};
+  if(runner.worktree_root!==undefined){
+    const root=runner.worktree_root;
+    check(root===path.join(path.dirname(authHome),'worktrees') && await fs.realpath(root)===root && (await fs.stat(root)).isDirectory());
+    const registered=Object.keys(runner.registered_products??{}).sort();
+    check(registered.every(repo=>/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/i.test(repo)));
+    profile.managed_product_worktrees={root,registered};
+  }
   await serviceDirectory(opts.serviceRoot,opts.owner,process.getgid(),opts===defaults?0o755:0o700);
   await serviceDirectory(state,authStat.uid,authStat.gid,0o700);
   await serviceDirectory(cwd,authStat.uid,authStat.gid,0o700);
