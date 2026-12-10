@@ -11,6 +11,7 @@ export const TASK_CREATION_INVENTORY = Object.freeze([
   { module: 'linux-pool/onboarding-flow.js', source: 'scheduler', creates_executable_task: false, migration_status: 'routed' },
   { module: 'linux-pool/runtime-service.js', source: 'scheduler', creates_executable_task: false, migration_status: 'routed' },
   { module: 'node-onboarding/service.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
+  { module: 'lib/registered-qa-author.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   { module: 'actions.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
   // 公共Runner按固定Activity创建独立子运行；同API路由边界，父回执不得代替子执行。
   { module: 'invocations/activity-worker.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },

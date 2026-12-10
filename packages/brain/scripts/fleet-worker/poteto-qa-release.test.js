@@ -67,7 +67,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, alias in [('package-lock.json', 'packages/brain'), ('packages/brain/package-lock.json', '')]:
         r.put(repo / name, r.packed({'packages':{alias: version,'node_modules/marked':marked}}))
     r.put(repo / 'packages/brain/package.json', r.packed(version))
-    for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs'):
+    for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs',
+                 'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs', 'install-poteto-qa-registrar.py'):
         r.put(repo / r.MODULES / name, b'export const version = 1;')
     def git(*args):
         return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()

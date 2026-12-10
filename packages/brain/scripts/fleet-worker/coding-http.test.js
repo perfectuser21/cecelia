@@ -172,6 +172,17 @@ it('登记仓 QA 要求独立运行与开发运行分别绑定，按原身份回
     expect(body.signature).toBe(createHmac('sha256',token).update(JSON.stringify(body.receipt)).digest('hex'));
     expect(runner[action]).toHaveBeenCalledWith(identity);
   }
+  const author={...identity,phase:'case-author',author_task_id:randomUUID(),failed_qa_run_id:randomUUID(),criteria_sha256:'c'.repeat(64)};
+  for (const action of ['start','inspect']) {
+    const {body,status}=await call(author,action);
+    expect(status).toBe(action==='start'?202:200);
+    expect(body.receipt).toMatchObject(author);
+    expect(body.signature).toBe(createHmac('sha256',token).update(JSON.stringify(body.receipt)).digest('hex'));
+  }
+  for(const change of [{criteria_sha256:undefined},{repo:'perfectuser21/cecelia'},
+    {failed_qa_run_id:identity.task_id},{author_task_id:identity.run_id},{development_run_id:author.author_task_id}]) {
+    expect((await call({...author,...change})).status).toBe(400);
+  }
   const {development_run_id,...oldPin}=identity;
   for(const pin of [oldPin,{...identity,development_run_id:identity.run_id},{...identity,development_run_id:'invalid'},
     {...identity,repo:'perfectuser21/not-enrolled'},...['cecelia','zenithjoy-workspace','zenithjoy-toonflow'].map(name=>({...identity,repo:'perfectuser21/'+name}))]){
