@@ -1,3 +1,5 @@
+import {createHmac,randomUUID} from 'node:crypto';
+import {callManagedInvestigation} from '../../../lib/managed-investigation-transport.js';
 import {expect,test} from 'vitest';
 import {NATIVE_COMMON_KEYS} from '../../../lib/native-agent-protocol.js';
 import {requestNativeAgentCancellation,triggerNativeAgent,reapNativeAgentRuns} from '../../../native-agent-executor.js';
@@ -145,6 +147,58 @@ export function nativeInvestigationCapacityCases(state,createResearch,read) {
   f.respond(r=>r.action==='start'?{...expired(r),input_digest:'x'.repeat(64)}:missing(r));await f.reap();
   expect((await read(f.task.id)).status).toBe('in_progress');
   const [row]=await f.rows();expect(row.run_id).toBe(original.run_id);expect(row.ended_at).toBeNull();
+ });
+
+ async function cancelBeforeWait(){
+  const f=await fixture(),token=randomUUID();
+  let release,started;
+  const issued=new Promise(resolve=>{started=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  f.respond(r=>callManagedInvestigation(host,r,{token,resolveWorker:()=>'http://127.0.0.1:5222',
+   fetchFn:async(_url,options)=>{
+    const {challenge,bundle_sha256,request}=JSON.parse(options.body);
+    started();await gate;
+    const evidence={challenge,bundle_sha256,action:request.action,receipt:wait(request)};
+    const signature=createHmac('sha256',token).update(JSON.stringify(evidence)).digest('hex');
+    return Response.json({evidence,signature},{status:429});
+   }}));
+  const first=f.run();await issued;
+  expect(await requestNativeAgentCancellation(state.pool,f.task.id)).toEqual({matched:true});
+  return {f,release,first,original:f.calls[0]};
+ }
+
+ test('先取消后收到首次签名容量回执，原运行只在过期未启动核验后释放',async()=>{
+  const {f,release,first,original}=await cancelBeforeWait();
+  release();expect(await first).toMatchObject({wait:true,runId:original.run_id});
+  expect((await read(f.task.id)).result.native_agent).toMatchObject({
+   cancel_requested:true,capacity_wait:{receipt:wait(original)},request:original});
+  f.respond(missing);await f.reap();
+  expect(f.calls.map(r=>r.action)).toEqual(['start','cancel']);
+  expect((await f.rows())[0].ended_at).toBeNull();
+  f.at(original.deadline_ms+1);
+  f.respond(r=>r.action==='start'?expired(r):missing(r));
+  await f.reap();await f.reap();
+  expect(f.calls.map(r=>r.action)).toEqual(['start','cancel','cancel','start']);
+  expect(f.calls.at(-1)).toEqual(original);
+  expect((await read(f.task.id)).status).toBe('cancelled');
+  const rows=await f.rows();expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({run_id:original.run_id,status:'cancelled',result:{
+   native_agent_capacity_wait:wait(original),native_agent_preflight_receipt:expired(original)}});
+  expect(rows[0].ended_at).toBeTruthy();
+  expect((await state.pool.query('SELECT task_id FROM task_leases WHERE task_id=$1 AND released_at IS NULL',[f.task.id])).rows).toEqual([]);
+  expect((await state.pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[f.task.id])).rows).toEqual([]);
+ });
+
+ test.each([
+  ['任务已终止',"UPDATE tasks SET status='cancelled' WHERE id=$1"],
+  ['运行已终止',"UPDATE task_runs SET status='cancelled',ended_at=NOW() WHERE task_id=$1"],
+  ['冻结请求已换单',"UPDATE tasks SET result=jsonb_set(result,'{native_agent,request,task_id}',to_jsonb(gen_random_uuid()::text)) WHERE id=$1"],
+ ])('先取消后收到首次签名容量回执，%s 时保留原状态',async(_label,sql)=>{
+  const {f,release,first}=await cancelBeforeWait();
+  await state.pool.query(sql,[f.task.id]);const before=await read(f.task.id);
+  release();expect(await first).toMatchObject({dispatchUncertain:true});
+  expect((await read(f.task.id)).result).toEqual(before.result);
+  expect((await read(f.task.id)).status).toEqual(before.status);
  });
 
  test('容量回执身份冲突保留原预约未知',async()=>{
