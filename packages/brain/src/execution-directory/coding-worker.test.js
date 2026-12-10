@@ -242,3 +242,20 @@ describe('Brain 校验编码启动回执', () => {
     await expect(launch(async () => { throw Error('fixture_disconnect'); })).rejects.toMatchObject({ dispatchUncertain: true });
   });
 });
+
+it('Brain 只接纳精确作者运行的受保护失败枚举，拒绝不同阶段或额外属性',async()=>{
+  const identity={ ...payload(),phase:'case-author'};
+  async function read(outcome, {authorized=true,code=88,badSignature=false}={}) {
+    const receipt={...identity,schema_version:authorized?'fleet-coding-qa-inspect/v1':'fleet-coding-inspect/v1',
+      status:'exited',exit_code:code,signal:null,author_outcome:outcome};
+    const signature=badSignature?'0'.repeat(64):createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex');
+    const fetchFn=async()=>new Response(JSON.stringify({receipt,signature}),{status:200});
+    return inspectCodingLaunch({endpoint:'https://worker.fixture',identity,qa:authorized,token,fetchFn});
+  }
+  const rejected={stage:'review',category:'rejected'};
+  await expect(read(rejected)).resolves.toMatchObject({author_outcome:rejected});
+  await expect(read({...rejected,details:'untrusted'})).rejects.toThrow('coding_worker_receipt_unconfirmed');
+  await expect(read(rejected,{code:0})).rejects.toThrow('coding_worker_receipt_unconfirmed');
+  await expect(read(rejected,{badSignature:true})).rejects.toThrow('coding_worker_receipt_unconfirmed');
+  await expect(read(rejected,{authorized:false})).rejects.toThrow('coding_worker_receipt_unconfirmed');
+});
