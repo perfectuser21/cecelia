@@ -236,13 +236,20 @@ test('native progress forwards separate identified tool receipts while Codex is 
   const launch=fixture(t),events=[];
   launch.activityKeys=['prepare','inspect'];
   launch.onActivityProgress=event=>events.push(event);
+  const progressCommand=step=>`printf 'FOUNDATION_ACTIVITY %s %s\\\\n' ${step}`;
+  const cliShell=program=>`/bin/zsh -lc "${program}"`;
+  const completedCommand=(command,aggregated_output)=>({type:'item.completed',item:{type:'command_execution',exit_code:0,command,aggregated_output}});
   const lines=[
     {type:'item.started',item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY start inspect\n'}},
     {type:'item.completed',item:{type:'agent_message',text:'FOUNDATION_ACTIVITY start preflight'}},
     {type:'item.completed',item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY start unknown\n'}},
     {type:'item.completed',item:{type:'command_execution',exit_code:1,aggregated_output:'FOUNDATION_ACTIVITY fail prepare\n'}},
-    ...['start prepare','delivered prepare','start inspect'].map(step=>({type:'item.completed',
-      item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY '+step+'\n'}})),
+    completedCommand(cliShell('adb shell uiautomator dump'), 'FOUNDATION_ACTIVITY start inspect\n'),
+    completedCommand(cliShell(`cat evidence.txt\n${progressCommand('start inspect')}`), 'FOUNDATION_ACTIVITY start inspect\n'),
+    completedCommand(cliShell(progressCommand('start inspect')), 'FOUNDATION_ACTIVITY start prepare\n'),
+    completedCommand(cliShell(progressCommand('start prepare')), 'FOUNDATION_ACTIVITY start prepare\nFOUNDATION_ACTIVITY start inspect\n'),
+    completedCommand(cliShell(`date +%s\n${progressCommand('start prepare')}`), '1796911967\nFOUNDATION_ACTIVITY start prepare\n'),
+    ...['delivered prepare','start inspect'].map(step=>completedCommand(cliShell(progressCommand(step)), 'FOUNDATION_ACTIVITY '+step+'\n')),
   ];
   const native=nativeFixture(`
     process.stdin.resume();

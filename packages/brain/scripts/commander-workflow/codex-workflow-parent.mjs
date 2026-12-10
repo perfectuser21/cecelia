@@ -62,6 +62,9 @@ function stopGroup(child) {
 
 function activityOutput(keys, report) {
   const decoder=new StringDecoder('utf8'), valid=new Set(keys);
+  // Codex may prepend an elapsed-time probe. Match its command and stdout
+  // together so a UI dump or unrelated program cannot supply a marker.
+  const progressCommand=/^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:sh|bash|zsh) -l?c "(date \+%s\n)?printf 'FOUNDATION_ACTIVITY %s %s\\\\n' (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)"$/;
   let pending='';
   return chunk=>{
     const lines=(pending+decoder.write(chunk)).split('\n');
@@ -72,9 +75,14 @@ function activityOutput(keys, report) {
       try{event=JSON.parse(line);}catch{continue;}
       const item=event?.item;
       if(event?.type!=='item.completed'||item?.type!=='command_execution'||item.exit_code!==0
-        ||typeof item.aggregated_output!=='string')continue;
-      const match=/^FOUNDATION_ACTIVITY (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)\n?$/.exec(item.aggregated_output);
-      if(match&&valid.has(match[2]))report({id:match[2],action:match[1]});
+        ||typeof item.command!=='string'||typeof item.aggregated_output!=='string')continue;
+      const match=progressCommand.exec(item.command);
+      if(!match)continue;
+      const [, timestamped, action, id]=match;
+      if(!valid.has(id)||timestamped&&!/^\d{1,20}\n/.test(item.aggregated_output))continue;
+      const output=timestamped?item.aggregated_output.replace(/^\d{1,20}\n/,''):item.aggregated_output;
+      const marker=`FOUNDATION_ACTIVITY ${action} ${id}`;
+      if(output===marker||output===marker+'\n')report({id,action});
     }
   };
 }
