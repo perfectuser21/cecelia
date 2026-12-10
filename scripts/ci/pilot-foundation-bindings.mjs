@@ -1,6 +1,8 @@
 /** 可信发布入口验证已声明固定宿主全集；不执行被测仓库自己的校验代码。 */
+import yaml from 'js-yaml';
 import {createHash} from 'node:crypto';
 import {readFixedImplementationBinding} from '../../packages/brain/src/workflow-authoring/fixed-git-source.js';
+import {resolveAgentWorkflowSkills} from '../../packages/brain/src/workflow-foundation/contracts.js';
 import {pilotPlanHash} from '../../packages/brain/src/lib/pilot-release-verification.js';
 const REPO='perfectuser21/zenithjoy-workspace',SKILLS='services/phone-adb-controller/skills/';
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -15,9 +17,38 @@ function declaration(b){
  need(!b.resolved_source||b.kind==='skill','DECLARATION');
  return b;
 }
-function verifySkillOrigin({doc,ref,profile,workflow,lock}){
+async function verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read}){
+ const p=profile.profile,agent=p.workflow_agent;
+ need(profile.schema_version===1&&profile.contract?.workflow===workflow
+  &&definition?.protocol==='commander-foundation-v1'&&definition.profile===ref.path
+  &&same(agent,definition.workflow_agent??null)&&agent&&typeof agent==='object'
+  &&Object.keys(agent).every(k=>['workflow_skill','support_files'].includes(k))
+  &&Object.keys(p).every(k=>['commander','workflow_agent','skill_runtime','skill_source','files'].includes(k))
+  &&same(p.skill_source??null,{repository:lock.repository,revision:lock.revision})
+  &&same(Object.keys(p.skill_runtime).sort(),['activities']),'SKILL_ORIGIN');
+ const activities=Object.values(p.skill_runtime.activities);
+ need(activities.every(a=>a&&same(Object.keys(a),['skill'])&&safe(a.skill)&&a.skill.endsWith('/SKILL.md')),'SKILL_ORIGIN');
+ const skills=[agent.workflow_skill,...activities.map(a=>a.skill)];
+ const declared=new Set([...skills,...(agent.support_files??[])]);
+ for(const file of new Set(skills)){
+  const binding=components.find(b=>b.path===file&&b.kind==='skill');
+  need(binding&&binding.resolved_source?.repo===lock.repository&&binding.resolved_source.revision===lock.revision,'SKILL_ORIGIN');
+  const bytes=await read(binding);
+  const front=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(bytes.toString('utf8'));
+  const support=front?yaml.load(front[1],{schema:yaml.JSON_SCHEMA})?.metadata?.support_files??[]:[];
+  need(Array.isArray(support)&&support.every(path=>safe(path)&&/\.(?:json|md)$/.test(path)),'SKILL_ORIGIN');
+  for(const path of support)declared.add(path);
+ }
+ need(components.filter(c=>c.kind==='skill').every(c=>c.resolved_source?.repo===lock.repository&&c.resolved_source.revision===lock.revision),'SKILL_ORIGIN');
+ need([...declared].every(path=>safe(path)&&path.startsWith(SKILLS))&&same([...declared].sort(),Object.keys(p.files).sort()),'SKILL_ORIGIN');
+ resolveAgentWorkflowSkills(p,components,ref,profile.playbook);
+}
+async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}){
  const p=profile.profile;
  const definition=doc.implementation?.foundation_registration;
+ if(Object.hasOwn(p,'workflow_agent')||Object.hasOwn(definition??{},'workflow_agent')){
+  return verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read});
+ }
  const registered=p.registered_activity;
  if(!definition&&!Object.hasOwn(p,'registered_activity')&&!Object.hasOwn(p,'skill_source')){
   need(p.leadgen?.method_repository===lock.repository&&p.leadgen?.method_revision===lock.revision,'SKILL_ORIGIN');
@@ -82,7 +113,7 @@ export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
   const lock=async revision=>JSON.parse(await read({kind:'code',repo:REPO,revision,path:'.skills-source.json'}));
   const old=await lock(ref.revision),current=await lock(snapshot.revision);
   need(['version','repository','revision','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k]),'SKILL_ORIGIN');
-  verifySkillOrigin({doc,ref,profile,workflow:workflow.payload.key,lock:old});
+  await verifySkillOrigin({doc,ref,profile,workflow:workflow.payload.key,lock:old,components:collected,read});
   for(const b of collected)approved.add(b);
  }
  for(const a of activities)for(const b of a.payload.implementation_bindings??[])

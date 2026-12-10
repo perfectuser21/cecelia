@@ -12,8 +12,13 @@ export function foundationFixture(t,options={}){
  const put=(cwd,p,b)=>{mkdirSync(dirname(join(cwd,p)),{recursive:true});writeFileSync(join(cwd,p),b);};
  const init=cwd=>{mkdirSync(cwd,{recursive:true});git(cwd,'init','-q','-b','cp-fixture');git(cwd,'config','core.hooksPath','/dev/null');};
  const commit=cwd=>{git(cwd,'add','.');git(cwd,'-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');return git(cwd,'rev-parse','HEAD');};
- const repo='perfectuser21/zenithjoy-workspace',cache=join(root,'.skills-source'),skill='services/phone-adb-controller/skills/demo/SKILL.md',source='business-skills/demo/SKILL.md',content='fixed central skill\n',host='services/phone-adb-controller/host.mjs',profilePath='services/phone-adb-controller/profiles/demo.json';
- init(root);init(cache);put(cache,source,content);put(cache,'distribution/catalog.json',JSON.stringify({version:1,profiles:{zenithjoy:{files:[{path:skill,source,sha256:hash(content)}]}}}));const central=commit(cache);
+ const repo='perfectuser21/zenithjoy-workspace',cache=join(root,'.skills-source'),skill='services/phone-adb-controller/skills/demo/SKILL.md',source='business-skills/demo/SKILL.md',host='services/phone-adb-controller/host.mjs',profilePath='services/phone-adb-controller/profiles/demo.json';
+ const parentSkill=skill.replace('/demo/','/demo-parent/'),parentSource='business-skills/demo-parent/SKILL.md';
+ const support=skill.replace('SKILL.md','references/method.md'),supportSource='business-skills/demo/references/method.md';
+ const content=options.native?'---\nmetadata:\n  support_files:\n    - '+support+'\n---\nmethod':'fixed central skill\n';
+ init(root);init(cache);put(cache,source,content);put(cache,parentSource,'parent');put(cache,supportSource,'reference');
+ const entries=[{path:skill,source,sha256:hash(content)},{path:parentSkill,source:parentSource,sha256:hash('parent')},{path:support,source:supportSource,sha256:hash('reference')}];
+ put(cache,'distribution/catalog.json',JSON.stringify({version:1,profiles:{zenithjoy:{files:entries}}}));const central=commit(cache);
  const lock={version:1,repository:'perfectuser21/zenithjoy-skills',revision:central,profile:'zenithjoy',loader_sha256:'a'.repeat(64)};
  put(root,'.gitignore','.skills-source/\nservices/phone-adb-controller/skills/\noutput*/\n');put(root,'.skills-source.json',JSON.stringify(lock));put(root,host,'export const host = "A";\n');
  const profile={contract:{activities:[{key:'run'}]},profile:{files:{[host]:hash('export const host = "A";\n'),[skill]:hash(content)},skill_runtime:{activities:{run:{skill}}},leadgen:{method_repository:lock.repository,method_revision:central}}};
@@ -27,17 +32,24 @@ export function foundationFixture(t,options={}){
   p.skill_runtime.tool_isolation='registered_only';
   p.skill_source={repository:lock.repository,revision:central};
  }
+ if(options.native){
+  const p=profile.profile;
+  profile.schema_version=1;profile.contract.workflow='demo';
+  delete p.leadgen;delete p.files[host];
+  p.commander={provider:'codex'};p.workflow_agent={workflow_skill:parentSkill};
+  p.skill_source={repository:lock.repository,revision:central};p.files[parentSkill]=hash('parent');p.files[support]=hash('reference');
+ }
  options.profile?.(profile);const profileBytes=JSON.stringify(profile);put(root,profilePath,profileBytes);const A=commit(root);
  const profileRef={repo,path:profilePath,revision:A,digest:'sha256:'+hash(profileBytes)};
- const rawHost=[{kind:'code',...profileRef,purpose:'foundation_host'},...Object.entries(profile.profile.files).map(([path,digest])=>({kind:path===skill?'skill':'code',repo,revision:A,path,digest:'sha256:'+digest,purpose:'foundation_host'}))];
+ const rawHost=[{kind:'code',...profileRef,purpose:'foundation_host'},...Object.entries(profile.profile.files).map(([path,digest])=>({kind:entries.some(item=>item.path===path)?'skill':'code',repo,revision:A,path,digest:'sha256:'+digest,purpose:'foundation_host'}))];
  const rawSkill={kind:'skill',repo,path:skill,revision:'contract'};
  const activityContract={key:'run',implementation_bindings:[...rawHost,rawSkill]};
  const contract={runtime:{kind:'commander-foundation-v1',profile_ref:profileRef},activities:[activityContract],
-  ...(options.registered?{implementation:{foundation_registration:{protocol:'commander-foundation-v1',profile:profilePath,
-   binding_env_prefix:'DEMO',resource_scope:'demo-resource'}}}:{})};
+  ...(options.registered||options.native?{implementation:{foundation_registration:{protocol:'commander-foundation-v1',profile:profilePath,
+   binding_env_prefix:'DEMO',resource_scope:'demo-resource',...(options.native?{workflow_agent:{workflow_skill:parentSkill}}:{})}}}:{})};
  if(options.lock)put(root,'.skills-source.json',JSON.stringify(options.lock(structuredClone(lock))));put(root,'contract.json',JSON.stringify(contract));put(root,'scripts/smoke/pilot.sh','#!/bin/bash\nset -e\nprintf verified > output-regression\n');put(root,host,'export const host = "B must not replace A";\n');const B=commit(root);
  git(root,'remote','add','origin',`https://github.com/${repo}.git`);git(root,'update-ref','refs/remotes/origin/main',B);
- const normalized=(b,index)=>({...b,raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:source,revision:central}}:{})});
+ const normalized=(b,index)=>({...b,raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:entries.find(item=>item.path===b.path)?.source??source,revision:central}}:{})});
  const row=(n,payload,identity)=>({id:id(n),...identity,source_repo:repo,source_path:'contract.json',source_commit:B,payload,payload_sha256:pilotPlanHash({source:{repo,path:'contract.json',commit:B},payload})});
  const activity=row(2,{activity_id:id(3),definition_key:'demo.run',contract:activityContract,steps:[{step_id:id(4),locator:{activity_id:id(3),step_key:'verify'}}],implementation_bindings:[...rawHost,rawSkill].map(normalized)},{activity_id:id(3)});
  const workflow=row(1,{workflow_id:id(5),key:'demo',capability_id:id(6),contract,activities:[{slot_key:'run',source_ref:null,sequence_no:1,reference_id:id(7),activity_id:id(3),activity_version_id:id(2)}]},{workflow_id:id(5)});
