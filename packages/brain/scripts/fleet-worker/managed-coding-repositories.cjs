@@ -1,6 +1,6 @@
 'use strict';
 
-const { FLEET_REPOSITORIES } = require('./workspace-manager.cjs');
+const ordinaryCodingRepos = new Set(['perfectuser21/cecelia', 'perfectuser21/zenithjoy-workspace']);
 
 const TOONFLOW = Object.freeze({
   repo: 'perfectuser21/zenithjoy-toonflow',
@@ -12,9 +12,14 @@ const TOONFLOW = Object.freeze({
   qaProfile: 'managed-coding-toonflow-qa',
 });
 
+function supportsOrdinaryManagedCoding(registryRepo) {
+  if (typeof registryRepo !== 'string') return false;
+  return ordinaryCodingRepos.has(registryRepo.includes('/') ? registryRepo : `perfectuser21/${registryRepo}`);
+}
+
 function codingBaseBranch(repo) {
   if (repo === TOONFLOW.repo) return TOONFLOW.branch;
-  return Object.hasOwn(FLEET_REPOSITORIES, repo) ? 'main' : null;
+  return ordinaryCodingRepos.has(repo) ? 'main' : null;
 }
 
 function hasToonflowCodingScope(scope) {
@@ -38,4 +43,4 @@ function matchesToonflowCodingRoute(route) {
     && route.evidence?.branch === identity.branch;
 }
 
-module.exports = { TOONFLOW, codingBaseBranch, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };
+module.exports = { TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };
