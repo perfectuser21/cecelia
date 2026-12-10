@@ -29,8 +29,13 @@ export async function recordCapacityWait(db,task,binding,receipt,now) {
   const wait={receipt,retry_at_ms:Math.min(now+retryMs,binding.request.deadline_ms)};
   const saved=await db.query(`UPDATE tasks SET result=jsonb_set(result,'{native_agent,capacity_wait}',$4::jsonb),updated_at=NOW()
     WHERE id=$1 AND status='in_progress' AND result#>'{native_agent,request}'=$2::jsonb
-      AND result#>'{native_agent,host}'=$3::jsonb AND result#>'{native_agent,cancel_requested}'='false'
-      AND NOT ((result->'native_agent') ?| ARRAY['receipt','frozen','actual_cli_model'])`,[task.id,binding.request,binding.host,wait]);
+      AND result#>'{native_agent,host}'=$3::jsonb AND jsonb_typeof(result#>'{native_agent,cancel_requested}')='boolean'
+      AND NOT ((result->'native_agent') ?| ARRAY['receipt','frozen','actual_cli_model'])
+      AND EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id AND r.run_id=$2::jsonb->>'run_id'
+        AND r.status='running' AND r.ended_at IS NULL AND r.context->>'source'='native-agent'
+        AND r.context#>'{native_agent,host}'=$3::jsonb
+        AND r.context#>>'{native_agent,request_nonce}'=$2::jsonb->>'request_nonce'
+        AND r.context#>>'{native_agent,input_digest}'=$2::jsonb->>'input_digest')`,[task.id,binding.request,binding.host,wait]);
   if(saved.rowCount!==1)throw uncertain();
   return capacityWaitResult(task.id,binding.request.run_id);
 }

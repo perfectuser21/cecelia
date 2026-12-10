@@ -92,16 +92,6 @@ export function nativeInvestigationCapacityCases(state,createResearch,read) {
   expect((await f.rows())[0].ended_at).toBeNull();
  });
 
- test('二十条尚未到期的容量等待不阻塞真实运行的观察',async()=>{
-  const ids=[];
-  for(let i=0;i<20;i++){const held=await fixture();await held.run();ids.push(held.task.id);}
-  await state.pool.query("UPDATE tasks SET updated_at=NOW()-interval '2 days' WHERE id=ANY($1::uuid[])",[ids]);
-  const f=await fixture();f.respond(r=>running(r));await f.run();
-  await state.pool.query("UPDATE tasks SET updated_at=NOW()-interval '1 day' WHERE id=$1",[f.task.id]);
-  f.respond(()=>running(f.calls[0]));await f.reap();
-  expect(f.calls.map(r=>r.action)).toEqual(['start','inspect']);
- });
-
  test('迟到的签名容量等待不能覆盖并发读取的真实运行',async()=>{
   const f=await fixture();let deliver,dispatched;
   const pending=new Promise(resolve=>{dispatched=resolve;});
@@ -189,6 +179,15 @@ export function nativeInvestigationCapacityCases(state,createResearch,read) {
   expect((await state.pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[f.task.id])).rows).toEqual([]);
  });
 
+ test('先取消后收到首次签名容量回执，已观察到运行时保留宿主运行证据',async()=>{
+  const {f,release,first,original}=await cancelBeforeWait();
+  f.respond(()=>running(original));await f.run();
+  release();expect(await first).toMatchObject({dispatchUncertain:true});
+  const bound=(await read(f.task.id)).result.native_agent;
+  expect(bound.cancel_requested).toBe(true);expect(bound.receipt).toEqual(running(original));
+  expect(bound).not.toHaveProperty('capacity_wait');
+ });
+
  test.each([
   ['任务已终止',"UPDATE tasks SET status='cancelled' WHERE id=$1"],
   ['运行已终止',"UPDATE task_runs SET status='cancelled',ended_at=NOW() WHERE task_id=$1"],
@@ -207,4 +206,14 @@ export function nativeInvestigationCapacityCases(state,createResearch,read) {
   expect((await read(f.task.id)).result.native_agent).not.toHaveProperty('capacity_wait');
   expect((await f.rows())[0].ended_at).toBeNull();
  });
+ test('二十条尚未到期的容量等待不阻塞真实运行的观察',async()=>{
+  const ids=[];
+  for(let i=0;i<20;i++){const held=await fixture();await held.run();ids.push(held.task.id);}
+  await state.pool.query("UPDATE tasks SET updated_at=NOW()-interval '2 days' WHERE id=ANY($1::uuid[])",[ids]);
+  const f=await fixture();f.respond(r=>running(r));await f.run();
+  await state.pool.query("UPDATE tasks SET updated_at=NOW()-interval '1 day' WHERE id=$1",[f.task.id]);
+  f.respond(()=>running(f.calls[0]));await f.reap();
+  expect(f.calls.map(r=>r.action)).toEqual(['start','inspect']);
+ });
+
 }
