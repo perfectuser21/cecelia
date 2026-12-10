@@ -17,7 +17,7 @@ describe('正式原生执行器的专用调查合同',()=>{
     const path='a.yml', blob_sha='1'.repeat(40);
     const files=[{path,blob_sha,scope:'ci'}];
     const output={decision:'continue',intent:'CI 通过后继续跟进',acceptance:['CI 通过时跟进'],evidence:[{path,blob_sha}]};
-    const result=(v,events=[])=>({final_text:JSON.stringify(v),stdout:[...events,
+    const result=(v,events=[])=>({final_text:JSON.stringify(v),stdout:[{type:'thread.started'},{type:'turn.started'},...events,
       {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(v)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n')});
     expect(investigationHandoff(r.task_id,files,result(output)).next_steps[0].map_scope_hint).toEqual(['ci']);
     expect(()=>investigationHandoff(r.task_id,files,result({...output,evidence:[{path:'elsewhere',blob_sha}]}))).toThrow();
@@ -54,7 +54,7 @@ it('原提交的只读上下文与实际改动文件分别引用，不能充当�
     evidence:[target],context_evidence:[context]};
   function handoff(changes={},origin={}) {
     const final_text=JSON.stringify({...output,...changes});
-    const stdout=[{type:'item.completed',item:{type:'agent_message',text:final_text}},
+    const stdout=[{type:'thread.started'},{type:'turn.started'},{type:'item.completed',item:{type:'agent_message',text:final_text}},
       {type:'turn.completed'}].map(row=>JSON.stringify(row)).join('\n');
     return investigationHandoff(r.task_id,files,{stdout,final_text},origin);
   }
@@ -67,4 +67,25 @@ it('原提交的只读上下文与实际改动文件分别引用，不能充当�
     expect(()=>handoff({context_evidence})).toThrow();
   }
   expect(()=>handoff({evidence:[target,target]})).toThrow();
+});
+
+it('仅豁免真实 CLI 在 turn 前发出的唯一禁用 Code Mode 通告，错误与混乱时序保持拒绝',async()=>{
+  const {investigationHandoff}=await import('../coding-investigation-native.js');
+  const thread={type:'thread.started',thread_id:'fixture'},start={type:'turn.started'},completed={type:'turn.completed'};
+  const notice={type:'item.completed',item:{id:'item_0',type:'error',
+    message:'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.'}};
+  const final_text=JSON.stringify({decision:'clarify',question:'请确认交付范围。'});
+  const answer={type:'item.completed',item:{id:'item_1',type:'agent_message',text:final_text}};
+  const read=events=>investigationHandoff(r.task_id,[],{final_text,stdout:events.map(e=>JSON.stringify(e)).join('\n')});
+  expect(read([thread,notice,start,answer,completed]).verdict).toBe('NEEDS_INPUT');
+  expect(read([thread,start,answer,completed]).verdict).toBe('NEEDS_INPUT');
+  const notInstalled={...notice,item:{...notice.item,message:'Code Mode is unavailable because codex-code-mode-host was not found.'}};
+  for(const events of [[thread,start,notice,answer,completed],[thread,notice,notice,start,answer,completed],
+    [notice,thread,start,answer,completed],[thread,notInstalled,start,answer,completed],
+    [thread,{...notice,item:{...notice.item,extra:'unverified'}},start,answer,completed],
+    [thread,{...notice,item:{...notice.item,message:notice.item.message+' '}},start,answer,completed],
+    [thread,notice,start,{type:'item.completed',item:{type:'command_execution'}},answer,completed],
+    [thread,notice,start,answer,{type:'turn.failed'},completed],[thread,notice,completed,start,answer],
+    [thread,notice,start,completed,answer],[thread,notice,start,answer,completed,completed],
+    [thread,notice,start,start,answer,completed]])expect(()=>read(events)).toThrow();
 });

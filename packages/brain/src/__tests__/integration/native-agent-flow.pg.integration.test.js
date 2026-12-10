@@ -185,7 +185,7 @@ test('原调查收据在 PG 中绑定一次只读 run，领取重放读取相同
        permissions_digest:'a'.repeat(64),codex_config_present:false,access:first.access};
      const final_text=JSON.stringify({decision:'clarify',question:'请确认该项目是否应当自动合并。'});
      return {...first,actual_cli_model:'fixture-model',frozen,status:'completed',execution_stopped:true,launch_state:'stopped',summary:'调查结束',
-       result:{child_exited:true,exit_code:0,final_text,stdout:[{type:'item.completed',item:{type:'agent_message',text:final_text}},
+       result:{child_exited:true,exit_code:0,final_text,stdout:[{type:'thread.started'},{type:'turn.started'},{type:'item.completed',item:{type:'agent_message',text:final_text}},
          {type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n')}};
    }};
  const start=await triggerNativeAgent(task,services);

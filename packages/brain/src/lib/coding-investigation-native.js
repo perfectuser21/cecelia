@@ -38,10 +38,16 @@ export function investigationHandoff(taskId, files, result, origin = {}) {
   const final = result?.final_text;
   if (!text(final) || typeof result.stdout !== 'string') reject();
   const rows = result.stdout.trim().split('\n').map(line => JSON.parse(line));
-  if (rows.some(r => r.type === 'turn.failed' || r.type === 'error'
-    || /^item\./.test(r.type) && !['reasoning','agent_message'].includes(r.item?.type))
-    || rows.filter(r=>r.type==='turn.completed').length!==1
-    || !rows.some(r=>r.type==='item.completed'&&r.item?.type==='agent_message'&&r.item.text?.trim()===final.trim())) reject();
+  // Codex 0.175.0 在工具已禁用时，于回合开始前报告这一固定通告。
+  const disabledHost = {type:'item.completed',item:{id:'item_0',type:'error',
+    message:'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.'}};
+  const start = isDeepStrictEqual(rows[1],disabledHost) ? 2 : 1;
+  if (rows[0]?.type!=='thread.started' || rows[start]?.type!=='turn.started' || rows.at(-1)?.type!=='turn.completed') reject();
+  const items = rows.slice(start+1,-1);
+  if (items.some(row => !['item.started','item.updated','item.completed'].includes(row.type)
+    || !['reasoning','agent_message'].includes(row.item?.type))) reject();
+  const message = items.at(-1);
+  if (message?.type!=='item.completed' || message.item.type!=='agent_message' || message.item.text?.trim()!==final.trim()) reject();
   const output = JSON.parse(final);
   const seen = new Set();
   function matchFiles(refs) {

@@ -154,7 +154,7 @@ test('已授权官方调查原单跳过普通正文参数，接受当前只读�
    evidence:[{path:files[0].path,blob_sha:files[0].blob_sha}]});
  const first=f.deps.transport;
  f.deps.transport=async(...args)=>({...await first(...args),status:'completed',execution_stopped:true,launch_state:'stopped',
-   result:{exit_code:0,child_exited:true,final_text,stdout:[{type:'turn.completed'},{type:'item.completed',item:{type:'agent_message',text:final_text}}].map(x=>JSON.stringify(x)).join('\n')}});
+   result:{exit_code:0,child_exited:true,final_text,stdout:[{type:'thread.started'},{type:'turn.started'},{type:'item.completed',item:{type:'agent_message',text:final_text}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n')}});
  f.deps.finalizeTask=vi.fn(async()=>({rowCount:1}));
  const end=await triggerNativeAgent(f.task,f.deps);
  expect(end.success).toBe(true);
