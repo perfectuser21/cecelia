@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""从同一 Git commit 组装 M4 双层独立 QA 发行。stage 生成原生受保护发行包，安装、drain、切换和回退沿用逐 SHA 的现役事务。"""
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import posixpath
+import re
+import shutil
+import subprocess
+import tarfile
+
+RELEASES = Path('/usr/local/libexec/cecelia/poteto-qa-releases')
+ACTIVE = Path('/usr/local/etc/cecelia/poteto-qa-launcher.json')
+AUTHORITY = Path('/usr/local/libexec/cecelia/pstack-qa-rollout')
+MODULES = 'packages/brain/scripts/fleet-worker/'
+PROFILE_FILES = ('run-poteto-qa', 'poteto-qa-cases.json', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs')
+SOURCE_REF = re.compile(r'''(?:from\s+|import\s*\(?\s*|require\(\s*|URL\(\s*)['"](\.{1,2}/[^'"]+)['"]''')
+SHA = re.compile(r'[a-f0-9]{40}')
+DIGEST = re.compile(r'[a-f0-9]{64}')
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def packed(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
+
+
+def put(file, data, mode=0o640):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open('xb') as stream:
+        os.fchmod(stream.fileno(), mode)
+        stream.write(data)
+
+
+def live(file):
+    try:
+        return file.read_bytes()
+    except PermissionError:
+        return subprocess.check_output(['/usr/bin/sudo', '-n', '/bin/cat', str(file)])
+
+
+def git(repo, *args):
+    return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', '-c',
+                                   'safe.directory=' + str(repo), '-C', str(repo), *args])
+
+
+def source_tree(repo, revision, out, cache):
+    def blob(name):
+        return git(repo, 'show', revision + ':' + name)
+
+    check(git(repo, 'rev-parse', revision + '^{commit}').decode().strip() == revision, '提交不符')
+    pending = [MODULES + name for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs')]
+    files = {}
+    while pending:
+        name = pending.pop()
+        if name in files:
+            continue
+        check(name.startswith('packages/brain/') and '..' not in Path(name).parts, '源路径越界')
+        data = blob(name)
+        files[name] = data
+        pending.extend(posixpath.normpath(posixpath.join(posixpath.dirname(name), dependency))
+                       for dependency in SOURCE_REF.findall(data.decode()))
+    files['packages/brain/package.json'] = blob('packages/brain/package.json')
+    for name, data in files.items():
+        put(out / name, data)
+    # QA 的运行时外部包仅有 marked，验证两个锁文件的 npm SRI，再解出实际入口。
+    root_lock = json.loads(blob('package-lock.json'))['packages']
+    brain_lock = json.loads(blob('packages/brain/package-lock.json'))['packages']
+    locked = brain_lock['node_modules/marked']
+    other = root_lock['node_modules/marked']
+    check(locked['integrity'] == other['integrity'] and locked['version'] == other['version']
+          and all(pkg['dependencies']['marked'] == locked['version'] for pkg in (
+              root_lock['packages/brain'], brain_lock[''], json.loads(files['packages/brain/package.json']))),
+          'marked 锁文件不一致')
+    algo, encoded = locked['integrity'].split('-', 1)
+    check(algo == 'sha512', 'marked 摘要算法不符')
+    expected = base64.b64decode(encoded, validate=True)
+    key = expected.hex()
+    archive = (cache / '_cacache/content-v2/sha512' / key[:2] / key[2:4] / key[4:]).read_bytes()
+    check(hashlib.sha512(archive).digest() == expected, 'marked 包摘要不符')
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as package:
+        for filename in ('package.json', 'LICENSE.md', 'lib/marked.esm.js'):
+            entry = package.getmember('package/' + filename)
+            check(entry.isfile(), 'marked 文件类型不符')
+            put(out / 'packages/brain/node_modules/marked' / filename, package.extractfile(entry).read())
+    return files, locked['integrity']
+
+
+def check_profile(profile, lane, read):
+    check(set(profile) == {'release', 'launcher', 'sha256', 'artifacts'}
+          and profile['release'] == str(lane) and profile['launcher'] == str(lane / 'run-poteto-qa')
+          and set(profile['artifacts']) == set(PROFILE_FILES), '四文件 profile 不符')
+    data = {name: read(lane / name) for name in PROFILE_FILES}
+    actual = {name: digest(contents) for name, contents in data.items()}
+    check(actual == profile['artifacts'] and profile['sha256'] == actual['run-poteto-qa'], '受保护发行摘要不符')
+    return data
+
+
+def incumbent(active):
+    profile = json.loads(active)
+    lane = Path(profile['release'])
+    old = lane.parent
+    check(old.parent == RELEASES and SHA.fullmatch(old.name) and lane.name == 'launcher', '现役发行路径不符')
+    check(live(old / 'SOURCE_REVISION').decode().strip() == old.name, '现役提交不符')
+    return old
+
+
+def stage(repo, revision, cache, out):
+    active = live(ACTIVE)
+    old = incumbent(active)
+    final = RELEASES / revision
+    check(old != final, '候选已生效')
+    release = out / 'release'
+    contract = out / 'contract'
+    files, integrity = source_tree(repo, revision, release, cache)
+    frozen = {ACTIVE: active}
+    for path in (old / 'staging/probe.json', old / 'staging/issuer.json',
+                 old / 'probe/workspace-cases.json', ACTIVE.parent / 'poteto-qa-toonflow-cases.json'):
+        frozen[path] = live(path)
+    issuer = json.loads(frozen[old / 'staging/issuer.json'])
+    check(issuer['probe_profile'] == str(old / 'staging/probe.json')
+          and issuer['github_token_file'] == '/usr/local/etc/cecelia/poteto-qa-github-token', '独立签发设置不符')
+    for lane in ('launcher', 'probe'):
+        previous = json.loads(active if lane == 'launcher' else frozen[old / 'staging/probe.json'])
+        inputs = check_profile(previous, old / lane, live)
+        hashes = {}
+        for name, data in inputs.items():
+            if name == 'run-poteto-qa':
+                check(str(old).encode() in data, '启动器未绑定现役发行')
+                data = data.replace(str(old).encode(), str(final).encode())
+            elif name.endswith('.mjs'):
+                data = files[MODULES + name]
+            put(release / lane / name, data, 0o750 if name == 'run-poteto-qa' else 0o640)
+            hashes[name] = digest(data)
+        put(contract / ('expected-' + lane + '-profile.json'), packed({'artifacts': hashes,
+            'release': str(final / lane), 'launcher': str(final / lane / 'run-poteto-qa'), 'sha256': hashes['run-poteto-qa']}))
+    put(release / 'probe/workspace-cases.json', frozen[old / 'probe/workspace-cases.json'])
+    put(release / 'SOURCE_REVISION', (revision + '\n').encode())
+    source_paths = sorted(set(files) | {'package-lock.json', 'packages/brain/package-lock.json'})
+    source = git(repo, 'archive', '--format=tar', revision, '--', *source_paths)
+    put(out / 'source.tar', source, 0o600)
+    check(all(live(path) == data for path, data in frozen.items()), '组装期间现役设置已变化')
+    put(contract / 'source-and-incumbent.json', packed({
+        'revision':revision, 'tree':git(repo, 'rev-parse', revision + '^{tree}').decode().strip(),
+        'source_archive_sha256':digest(source), 'marked_sri':integrity,
+        'source_sha256_by_path':{name:digest(git(repo, 'show', revision + ':' + name)) for name in source_paths},
+        'preserved_input_sha256':{str(path):digest(data) for path, data in frozen.items()},
+        'registry_root':'/usr/local/var/cecelia/poteto-qa-registrations',
+        'issuer': {'incumbent':str(old / 'staging/issuer.json'), 'target':str(final / 'staging/issuer.json'),
+                   'replace_only':{'probe_profile':str(final / 'staging/probe.json')}, 'mode':'0600','owner':'_cecelia:_cecelia'},
+        'release_directories_mode':'0750','release_owner':'root:_cecelia',
+    }))
+    inventory = ''.join(f'{digest(path.read_bytes())}  {path.relative_to(out)}\n'
+                        for path in sorted(out.rglob('*')) if path.is_file()).encode()
+    put(out / 'SHA256SUMS', inventory, 0o600)
+    return digest(active)
+
+
+def verify(root, revision):
+    inventory = (root / 'SHA256SUMS').read_bytes()
+    names = set()
+    for line in inventory.decode().splitlines():
+        match = re.fullmatch(r'([a-f0-9]{64})  ([a-zA-Z0-9_./-]+)', line)
+        check(match, '发行目录格式不符')
+        checksum, name = match.groups()
+        relative = Path(name)
+        check(name not in names and not relative.is_absolute() and '..' not in relative.parts
+              and relative.as_posix() == name, '发行路径不符')
+        names.add(name)
+        file = root / relative
+        check(not file.is_symlink() and digest(file.read_bytes()) == checksum, '发行内容已变化')
+    paths = list(root.rglob('*'))
+    check(all(not path.is_symlink() for path in paths) and names == {
+        str(path.relative_to(root)) for path in paths if path.is_file() and path.name != 'SHA256SUMS'}, '发行清单不完整')
+    contract = json.loads((root / 'contract/source-and-incumbent.json').read_bytes())
+    check(contract['revision'] == revision and contract['source_archive_sha256'] == digest((root / 'source.tar').read_bytes())
+          and (root / 'release/SOURCE_REVISION').read_bytes() == (revision + '\n').encode(), '发行版本不符')
+    final = RELEASES / revision
+    for lane in ('launcher', 'probe'):
+        profile = json.loads((root / 'contract' / ('expected-' + lane + '-profile.json')).read_bytes())
+        check_profile(profile, final / lane, lambda p: (root / 'release' / p.relative_to(final)).read_bytes())
+    return digest(inventory)
+
+
+def cutover_command(revision, operation):
+    allowed = {'status', 'staged', 'preflight', 'hold', 'apply', 'rollback', 'resume', 'attest'}
+    check(SHA.fullmatch(revision) and operation in allowed, '需要逐 SHA 的原生发布操作')
+    return ['/opt/homebrew/bin/node', str(AUTHORITY / revision / 'qa-cutover.cjs'), operation, revision]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='operation', required=True)
+    build = commands.add_parser('stage')
+    build.add_argument('revision')
+    build.add_argument('repo', type=Path)
+    build.add_argument('output', type=Path)
+    build.add_argument('--npm-cache', type=Path, required=True)
+    prepare = commands.add_parser('prepare')
+    prepare.add_argument('revision')
+    prepare.add_argument('bundle', type=Path)
+    prepare.add_argument('approved_bundle_sha256')
+    cutover = commands.add_parser('cutover')
+    cutover.add_argument('revision')
+    cutover.add_argument('action')
+    args = parser.parse_args()
+    os.umask(0o027)
+    check(SHA.fullmatch(args.revision), '需要完整提交')
+    if args.operation == 'stage':
+        out = args.output.resolve()
+        check(not any(out.is_relative_to(path) for path in (RELEASES, ACTIVE.parent, AUTHORITY)), 'stage 需要隔离目录')
+        out.mkdir(mode=0o700)
+        try:
+            previous = stage(args.repo.resolve(), args.revision, args.npm_cache, out)
+            result = verify(out, args.revision)
+            # 用现役只读验包命令验证交接格式。生产安装只能调用新 SHA 的受保护入口。
+            old = incumbent(live(ACTIVE))
+            subprocess.run(['/usr/bin/python3', '-B', str(AUTHORITY/old.name/'inactive-install.py'),
+                            str(out), args.revision, result, '--verify-only'], check=True)
+        except Exception:
+            shutil.rmtree(out)
+            raise
+        print(json.dumps({'revision':args.revision, 'bundle_sha256':result, 'expected_active':previous}))
+    elif args.operation == 'prepare':
+        check(DIGEST.fullmatch(args.approved_bundle_sha256), '缺少受保护发行摘要')
+        subprocess.run(['/usr/bin/python3','-B',str(AUTHORITY/args.revision/'inactive-install.py'),
+                        str(args.bundle.resolve()), args.revision, args.approved_bundle_sha256,'--install-inactive'], check=True)
+    else:
+        subprocess.run(cutover_command(args.revision, args.action), check=True)
+
+
+if __name__ == '__main__':
+    main()

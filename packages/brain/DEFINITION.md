@@ -1,6 +1,6 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.457
+**Brain 版本**: 1.445.460
 
 Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
 
