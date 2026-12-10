@@ -384,9 +384,9 @@ async function retainedInvestigation() {
  await pool.query("UPDATE task_runs SET started_at=$2::timestamptz-interval '2 hours',ended_at=$2::timestamptz-interval '1 hour' WHERE run_id=$1",[oldRun,issued]);
  binding.request.deadline_ms=issued.getTime()+binding.request.timeout_ms;
  binding.dispatch_issued_at=issued.toISOString();
- await pool.query("UPDATE tasks SET result=jsonb_build_object('native_agent',$2::jsonb),updated_at=$3 WHERE id=$1",[id,binding,new Date(epoch+1000)]);
+ await pool.query("UPDATE tasks SET result=jsonb_build_object('native_agent',$2::jsonb),updated_at=$3::timestamptz WHERE id=$1",[id,binding,new Date(epoch+1000)]);
  await pool.query("UPDATE dispatch_events SET created_at=$2 WHERE task_id=$1",[id,new Date(epoch+1001)]);
- await pool.query("UPDATE task_events SET created_at=$2 WHERE task_id=$1",[id,new Date(epoch+100)]);
+ await pool.query("UPDATE task_events SET created_at=$2,payload=payload||'{\"action\":\"inspect\"}' WHERE task_id=$1",[id,new Date(epoch+100)]);
  await pool.query(`UPDATE task_leases SET claimed_at=$2,extend_count=4,
    lease_until=$2::timestamptz+interval '108 minutes' WHERE task_id=$1`,[id,new Date(epoch)]);
  await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
@@ -408,6 +408,13 @@ test('同代五条租约续留经原生观察归还同一运行，租约写入�
    await reap();
    expect((await read(id)).status).toBe('failed');
  }finally{await locker.query('ROLLBACK');locker.release();}
+ // 租约事务先提交，末条官方事件后写；这段间隙不应消费恢复。
+ const {rows:[last]}=await state.pool.query(`DELETE FROM task_events WHERE id=(SELECT id FROM task_events
+   WHERE task_id=$1 AND event_type='native_agent_lease_retained_unsettled' ORDER BY created_at DESC LIMIT 1)
+   RETURNING event_type,payload,created_at::text AS recorded`,[id]);
+ await reap();
+ expect((await read(id)).status).toBe('failed');
+ await state.pool.query('INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,$2,$3,$4)',[id,last.event_type,last.payload,last.recorded]);
  await Promise.all([reap(),reap()]);
  expect((await read(id)).status).toBe('in_progress');
  expect(sent.length).toBeGreaterThan(0);
@@ -421,11 +428,18 @@ const leaseConflicts={
  '换成人工认领':"UPDATE task_leases SET source='claim',claimer='operator' WHERE task_id=$1",
  '续留后已释放':"UPDATE task_leases SET released_at=NOW() WHERE task_id=$1",
  '换代后无原运行观察':"UPDATE task_leases SET claimed_at=claimed_at+interval '500 milliseconds' WHERE task_id=$1",
+ '新租约冒用首次预约观察':"UPDATE task_events SET payload=payload||'{\"action\":\"start\"}' WHERE task_id=$1 AND event_type='native_agent_observation_unknown'",
  '归属早于原运行':"UPDATE task_leases SET claimed_at=claimed_at-interval '1 hour' WHERE task_id=$1",
  '同代计数缺失':"UPDATE task_leases SET extend_count=extend_count-1 WHERE task_id=$1",
  '续留尚未记事件':"UPDATE task_leases SET extend_count=extend_count+1 WHERE task_id=$1",
  '冒用相同事件名':"UPDATE task_events SET payload=payload||'{\"actor\":\"manual\"}' WHERE task_id=$1 AND event_type='native_agent_lease_retained_unsettled'",
  '重复的续留时刻':"UPDATE task_events SET created_at=(SELECT max(created_at) FROM task_events WHERE task_id=$1) WHERE task_id=$1 AND event_type='native_agent_lease_retained_unsettled'",
+ '原运行另有取消观察':`INSERT INTO task_events(task_id,event_type,payload) SELECT task_id,event_type,
+   payload||'{"action":"cancel"}' FROM task_events WHERE task_id=$1 AND event_type='native_agent_observation_unknown'`,
+ '原运行报告不同错误':`INSERT INTO task_events(task_id,event_type,payload) SELECT task_id,event_type,
+   payload||'{"reason":"native_agent_receipt_identity"}' FROM task_events WHERE task_id=$1 AND event_type='native_agent_observation_unknown'`,
+ '原观察附带人工处置':`INSERT INTO task_events(task_id,event_type,payload) SELECT task_id,event_type,
+   payload||'{"actor":"operator"}' FROM task_events WHERE task_id=$1 AND event_type='native_agent_observation_unknown'`,
  '外部来源事件':"INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'lease_extended_alive','{\"source\":\"brain\"}')",
  '已有人工终态':"UPDATE tasks SET status_history=jsonb_build_array(jsonb_build_object('to','failed','source','engine')) WHERE id=$1",
 };
