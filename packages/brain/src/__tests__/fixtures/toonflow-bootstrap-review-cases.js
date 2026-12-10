@@ -125,9 +125,9 @@ async function verifyBootstrapScope({
     expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
     const { rows: [saved] } = await pool.query('SELECT result FROM tasks WHERE id=$1', [task.id]);
     expect(saved.result.ship_candidate).toEqual(candidate);
-    if (scope===configV2Scope) {
+    if (scope === configScope || scope === configV2Scope) {
       await verifyBootstrapTerminal({taskId:task.id, update, candidate, pull, diff, urls, master, pool,
-        setMaster:sha=>{liveRef={ref:'refs/heads/master',object:{type:'commit',sha}};}});
+        withPriorFull: scope === configV2Scope, setMaster:sha=>{liveRef={ref:'refs/heads/master',object:{type:'commit',sha}};}});
     }
     for (const overrides of [
       { map_scope_hint: [scope, node] },
