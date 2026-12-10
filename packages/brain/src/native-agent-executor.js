@@ -12,6 +12,7 @@ import {nativeHasResources,nativeAssistantText,holdNativeReview} from './lib/nat
 import {recordTaskEventSafe} from './lib/task-event-log.js';
 import {NATIVE_COMMON_KEYS,nativeAgentStartRequest,nativeAgentOperation,nativeAgentReceipt} from './lib/native-agent-protocol.js';
 import {resolveNativeAgentHost,nativeAgentTransport} from './lib/native-agent-transport.js';
+import {investigationTransport} from './lib/managed-investigation-transport.js';
 const errorCode=e=>/^native_agent_[a-z_]+$/.test(e?.message??'')?e.message:'native_agent_unconfirmed';
 const boundRun=t=>t.result?.native_agent?.request?.run_id;
 async function poolOf(deps){return deps.pool??(await import('./db.js')).default;}
@@ -123,10 +124,14 @@ async function observe(pool,plan,deps){
  try{
   const send=deps.transport??nativeAgentTransport;
   let observation=await send(binding.host,request);
-  // 预约已入账、首次发送前 Brain 中断。仅原宿主明确找不到、且从未收到启动回执时重送原始幂等请求。
+  // Fleet 对已到期的原预约只允许只读核验。旧传输只在有效期内重送。
   if(binding.investigation&&action==='inspect'&&!binding.receipt&&observation?.protocol==='native-agent/v1'
-   &&observation.error==='native_agent_run_not_found'&&NATIVE_COMMON_KEYS.every(k=>observation[k]===binding.request[k])
-   &&binding.request.deadline_ms>(deps.now??Date.now)())observation=await send(binding.host,binding.request);
+   &&observation.error==='native_agent_run_not_found'&&observation.status==='unknown'
+   &&observation.launch_state==='unknown'&&observation.execution_stopped===false
+   &&NATIVE_COMMON_KEYS.every(k=>observation[k]===binding.request[k])
+   &&(binding.host.transport===investigationTransport||binding.request.deadline_ms>(deps.now??Date.now)())){
+   observation=await send(binding.host,binding.request);
+  }
   receipt=nativeAgentReceipt(binding,observation);
  }
  catch(error){

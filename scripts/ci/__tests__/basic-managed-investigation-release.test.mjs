@@ -23,7 +23,9 @@ test('正式发行按本地受保护政策校验单一研究身份，普通账�
   const command=path.join(dir,'codex');
   await fs.writeFile(command,'signed-test-tool',{mode:0o555});
   const revision='1'.repeat(40);
-  const fleet={release_commit:revision,accounts:{team6:{mode:'subscription',home:authHome}}};
+  const worktrees=path.join(dir,'worktrees');await fs.mkdir(worktrees,{mode:0o700});
+  const fleet={release_commit:revision,accounts:{team6:{mode:'subscription',home:authHome}},
+    worktree_root:worktrees,registered_products:{'actual/repo':{}}};
   const policy={protocol:'managed-coding-investigation-policy/v1',auth_identity_sha256:'a'.repeat(64),command,
     command_sha256:hash('signed-test-tool'),codex_config_sha256:hash(''),codex_config_present:false};
   await fs.writeFile(opts.runnerFile,JSON.stringify(fleet),{mode:0o644});
@@ -41,6 +43,7 @@ test('正式发行按本地受保护政策校验单一研究身份，普通账�
   assert.equal(config.profiles.length,1);
   assert.equal(config.profiles[0].department,'coding-investigation');
   assert.equal(config.profiles[0].auth_mode,'subscription');
+  assert.deepEqual(config.profiles[0].managed_product_worktrees,{root:worktrees,registered:['actual/repo']});
   assert.equal(config.profiles[0].codex_home,authHome);
   assert.equal(config.profiles[0].auth_identity_sha256,policy.auth_identity_sha256);
   assert.equal(config.profiles[0].command_sha256,policy.command_sha256);
