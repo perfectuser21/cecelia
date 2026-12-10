@@ -1,5 +1,6 @@
 import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { assertRegisteredCodingRoute } from '../execution-directory/registered-coding-repository.js';
+import { assertHeadedQaRoute } from './managed-github-candidate.js';
 
 const permits = new WeakMap();
 const prefix = 'poteto-qa-case-author:';
@@ -10,7 +11,9 @@ export async function prepareAuthorRoute(db, observed) {
     [observed.id,observed.claimed_by,observed.payload,observed.result]);
   const binding = author.authorBinding(parent);
   if (!binding) return null;
-  const route = await assertRegisteredCodingRoute(db,parent,binding.repo);
+  const route = binding.development_run_id === null
+    ? await assertHeadedQaRoute(db, parent)
+    : await assertRegisteredCodingRoute(db, parent, binding.repo);
   const request = {source:'child',source_id:prefix+binding.author_task_id,mutation_intent:'read_only',
     requested_task_type:'codex_test_gen', title:`独立 QA 补齐 ${binding.repo} #${binding.pr} · ${binding.author_task_id}`,
     description:binding.criteria.join('\n'),map_scope_hint:route.map_scope,

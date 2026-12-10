@@ -10,6 +10,8 @@ import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
+import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './dispatch-receipt-authority.js';
+import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
@@ -87,6 +89,27 @@ export async function verifyRegisteredHeadedCandidate(pool, task, identity, base
   );
   if (rows.length !== 1) return false;
   return verifyPullRefs(identity, base, payload.branch);
+}
+
+export async function assertHeadedQaRoute(db, task) {
+  const payload = task?.payload;
+  if (!author.headedAuthorTask(task) || !SHA.test(payload.base_sha ?? '') || !isCanonicalTaskBranch(payload.branch)) {
+    throw Error('headed_qa_route_mismatch');
+  }
+  const route = await readDispatchRoutingReceipt(db, task, { latest: true });
+  assertDispatchRoutingReceipt(task, route, { hasV2Run: route?.has_v2_run === true });
+  if (route.evidence?.base_sha !== payload.base_sha || route.evidence?.branch !== payload.branch) {
+    throw Error('headed_qa_route_mismatch');
+  }
+  return route;
+}
+
+export async function verifyHeadedQaCandidate(pool, task, identity, base) {
+  if (identity.repo !== author.CECELIA_REPO || !author.headedAuthorTask(task)
+    || task.result?.ship_candidate?.actor !== task.claimed_by
+    || task.result.ship_candidate.task_id !== task.id) return false;
+  await assertHeadedQaRoute(pool, task);
+  return verifyGitHubCandidate(identity, base, task.payload.branch);
 }
 
 async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, managedBranch) {

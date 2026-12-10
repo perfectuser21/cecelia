@@ -18,10 +18,11 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture() {
+function fixture({ headed = false } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
-  const repo='perfectuser21/zenithjoy-skills', id=randomUUID(), base='b'.repeat(40), development=randomUUID();
+  const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
+  const id=randomUUID(), base='b'.repeat(40), development=headed ? null : randomUUID();
   const result=codingStageReceipt(id), candidate=result.ship_candidate;
   const criterion='配置文件 config.json 的 state 读取为 ready';
   const assertion={kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
@@ -29,16 +30,22 @@ function fixture() {
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
   result.coding_pathway_selection.acceptance[0]=criterion;
-  const task={id,task_type:'codex_dev',status:'in_progress',executor_kind:'external-worker',claimed_by:candidate.actor,result,
-    payload:{registered_coding:true,work_kind:'coding_mutation',base_repo:repo,repo:'zenithjoy-skills',
-      base_sha:base,base_ref:'refs/heads/main',mode:'headless',current_run_id:development}};
+  const branch='cp-headed-delivery';
+  const task={id,task_type:headed ? 'dev' : 'codex_dev',status:'in_progress',
+    executor_kind:headed ? 'headed-session' : 'external-worker',claimed_by:candidate.actor,result,
+    payload:headed
+      ? {repo:'cecelia',work_kind:'coding_mutation',mode:'headed',headed_manual:'true',
+        base_sha:'c'.repeat(40),branch,routing_receipt_id:randomUUID()}
+      : {registered_coding:true,work_kind:'coding_mutation',base_repo:repo,repo:'zenithjoy-skills',
+        base_sha:base,base_ref:'refs/heads/main',mode:'headless',current_run_id:development}};
   result.coding_pathway_qa_failure={code:'CODING_MERGE_INDEPENDENT_CASE_MISSING',exit_code:78,repo,pr:candidate.pr_number,
     base,head:candidate.head_sha,development_run_id:development,run_id:randomUUID(),
     criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)};
   const binding=author.authorBinding(task);
   const child={id:binding.author_task_id,parent_task_id:id,status:'in_progress',executor_kind:'external-worker',
     task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:binding}};
-  const pull={repo,pr:binding.pr,base,head:binding.head,state:'OPEN',merged:false,base_ref:'refs/heads/main'};
+  const pull={repo,pr:binding.pr,base,head:binding.head,state:'OPEN',merged:false,base_ref:'refs/heads/main',
+    ...(headed && {head_ref:branch})};
   const ledger={readTask:async key=>structuredClone(key===id?task:child),readPullRequest:async()=>({...pull}),
     readGitHub:async()=>[{filename:'config.json',patch:'state changed from draft to ready'}]};
   const {criteria,...wire}=binding;
@@ -71,11 +78,11 @@ function fixture() {
     }}));
   const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:criteria.slice(1),readCase,
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
-  return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child};
+  return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
 
-it('从冻结缺项，经独立双会话和受控双快照登记，直到原候选 Ed25519 独立验收回执',async()=>{
-  const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture();
+it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
+  const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture(mode);
   const registered=await authorMissingCases(pin,options);
   expect(registered.registrations[0]).toMatchObject({criterion,case_id:expect.stringMatching(/^reviewed-/)});
   expect(options.runJudge).toHaveBeenCalledTimes(2);
@@ -99,6 +106,14 @@ it('从冻结缺项，经独立双会话和受控双快照登记，直到原候�
   expect(verify(null,Buffer.from(proof.body,'base64url'),keys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(true);
   expect(verify(null,Buffer.from(proof.body,'base64url'),reviewKeys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(false);
   expect(JSON.parse(Buffer.from(proof.body,'base64url'))).toMatchObject({qa_run_id:qaRun,development_run_id:pin.development_run_id,head:pin.head,repo:pin.repo});
+});
+
+it('Cecelia 交互式候选的分支与 GitHub 读回不一致时不登记',async()=>{
+  const {pin,options,pull}=fixture({headed:true});
+  pull.head_ref='cp-wrong-branch';
+  await expect(authorMissingCases(pin,options)).rejects.toThrow('identity');
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
 });
 
 it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 双会话复核后在独立目录登记',async()=>{
