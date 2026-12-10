@@ -68,6 +68,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
           'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
           'src/__tests__/integration/task-ability-compatibility.pg.integration.test.js',
+          'src/__tests__/integration/repository-onboarding.pg.integration.test.js',
           'src/__tests__/integration/reasoning-governance-contract.pg.integration.test.js', '--reporter=dot'), ciScratchDatabase: true },
         step('.', 'node', 'scripts/ci/run-debt-pg.mjs', '--file', 'packages/brain/src/__tests__/execution-strategy-session-kr-link.test.js'),
         step('.', 'node', '--test', 'scripts/ci/__tests__/runtime-signal.integration.test.mjs'),
