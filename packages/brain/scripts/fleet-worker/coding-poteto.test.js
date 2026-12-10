@@ -159,7 +159,7 @@ else:
     git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','--allow-empty','-qm','workspace fixture']);
     git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
     if (registered) binding = { ...binding, repo: job.repo.split('/')[1], base_ref: 'refs/heads/release/active',
-      base_sha: git(repo, ['rev-parse','HEAD']), routing_receipt_id: randomUUID(), work_kind:'coding_mutation', orchestrator:'codex-bridge' };
+      base_sha: git(repo, ['rev-parse','HEAD']), routing_receipt_id: randomUUID(), registered_coding:true, work_kind:'coding_mutation', orchestrator:'codex-bridge' };
     if (toonflow) {
       binding = { ...binding, repo: 'zenithjoy-toonflow', base_ref: 'refs/heads/master',
         base_sha: git(repo, ['rev-parse', 'HEAD']), map_scope: ['toonflow_managed_coding'] };

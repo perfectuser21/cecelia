@@ -239,7 +239,7 @@ function registeredProject(worktrees, job, base, branch, token, transport) {
 }
 
 function registeredTaskMatches(job, payload, branch) {
-  return payload.base_repo === job.repo && [job.repo, job.repo.split('/')[1]].includes(payload.repo)
+  return payload.registered_coding === true && payload.base_repo === job.repo && [job.repo, job.repo.split('/')[1]].includes(payload.repo)
     && payload.base_ref === `refs/heads/${branch}` && REVISION.test(payload.base_sha ?? '')
     && payload.work_kind === 'coding_mutation' && payload.orchestrator === 'codex-bridge'
     && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(payload.routing_receipt_id ?? '');

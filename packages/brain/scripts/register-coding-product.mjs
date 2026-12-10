@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { applyRegisteredGrants } from './registered-coding/grants.mjs';
@@ -11,7 +12,7 @@ const help = `登记单个仓库的 M4 开发与独立 QA。
   node scripts/register-coding-product.mjs worker --dry-run /安全目录/plan.json
   node scripts/register-coding-product.mjs worker --apply /安全目录/plan.json
 
-将第二条命令输出的 JSON 保存为 receipt.json，由可信运维渠道交给 Brain 发布机。
+将预览的 JSON 由可信运维渠道交给 Brain 发布机作 grants 预览。正式 grants 需要在 M4 应用后输出的新 receipt.json。
   node scripts/register-coding-product.mjs grants --dry-run /安全目录/plan.json /安全目录/receipt.json
   node scripts/register-coding-product.mjs grants --apply /安全目录/plan.json /安全目录/receipt.json
 
@@ -42,12 +43,20 @@ os.execv(sys.argv[2],sys.argv[2:])`;
     if (child.error || child.status!==0) process.exitCode=child.status || 1;
     return;
   }
+  if (command==='worker') {
+    const fd=Number(process.env.PSTACK_OPERATOR_LOCK_FD);
+    const directory=fs.statSync(configDirectory), lock=fs.fstatSync(fd);
+    if (!Number.isInteger(fd) || lock.dev!==directory.dev || lock.ino!==directory.ino) throw Error('registered_coding_operator_lock_invalid');
+  }
   const plan=readOperatorFile(planFile,process.getuid());
   if(command==='worker') {
     console.log(JSON.stringify(prepareRegisteredWorker(plan,{apply})));
     return;
   }
   const receipt=readOperatorFile(receiptFile,process.getuid());
+  const {readRegisteredBase}=await import('../src/execution-directory/registered-coding-repository.js');
+  const upstream=await readRegisteredBase(plan.repo);
+  if (upstream.base_ref!=='refs/heads/'+plan.base_branch) throw Error('registered_coding_default_branch_mismatch');
   const {DB_DEFAULTS}=await import('../src/db-config.js');
   const {default:pg}=await import('pg');
   const pool=new pg.Pool(DB_DEFAULTS);

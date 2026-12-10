@@ -143,3 +143,20 @@ describe('Mac Studio 受管编码 Launcher', () => {
     } finally { rmSync(root,{recursive:true,force:true}); }
   });
 });
+
+it('独立 QA 重启后按原开发 run 去重，将完整 pin 原样交给 issuer', async () => {
+  const {root,options,result}=fixture(output=>`require('node:fs').copyFileSync(process.argv[2],${JSON.stringify(output)})`);
+  try {
+    const identity={task_id:randomUUID(),run_id:randomUUID(),development_run_id:randomUUID(),request_nonce:randomUUID(),
+      machine_id:'us-mac-m4',repo:'perfectuser21/zenithjoy-skills',pr:22,base:'a'.repeat(40),head:'b'.repeat(40)};
+    const runner=createCodingRunner(options);
+    expect(await runner.start(identity)).toEqual({status:'accepted'});
+    expect(await waitForExit(runner,identity)).toMatchObject({status:'exited',exit_code:0});
+    expect(JSON.parse(readFileSync(result,'utf8'))).toEqual(identity);
+    const restarted=createCodingRunner(options);
+    expect(await restarted.start({...identity,request_nonce:randomUUID()})).toEqual({status:'already_accepted'});
+    const rotated={...identity,development_run_id:randomUUID()};
+    expect(()=>restarted.inspect(rotated)).toThrow('coding_run_identity_conflict');
+    await expect(restarted.start(rotated)).rejects.toThrow('coding_run_identity_conflict');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

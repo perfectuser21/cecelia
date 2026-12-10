@@ -174,11 +174,14 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   }, async ({ node, grant }, db) => {
     requireScopedGrant(repo, grant, 'qa');
     if (registeredProfile(repo,'qa')) {
-      if (task.payload?.base_sha !== base) throw fail('registered_coding_identity_mismatch');
+      if (task.payload?.base_sha !== base || !UUID.test(task.payload.current_run_id ?? '') || task.payload.current_run_id === run_id) {
+        throw fail('registered_coding_identity_mismatch');
+      }
       await assertRegisteredCodingRoute(db,task,repo);
     }
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head, ...postMerge } });
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
+        ...(registeredProfile(repo,'qa') && {development_run_id:task.payload.current_run_id}), ...postMerge } });
   });
 }
 

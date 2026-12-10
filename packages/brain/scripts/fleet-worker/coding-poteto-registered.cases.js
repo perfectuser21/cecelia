@@ -70,7 +70,7 @@ export function registeredProductCases(fixture, launchPoteto) {
     await fixture(async ({ job, requestFile, modelOutput, repo, options, setBinding, getBinding, setRunId }) => {
       const registered = { ...options, registeredTransport: () => repo };
       const base = getBinding();
-      for (const update of [{repo:'cecelia'},{base_repo:'perfectuser21/cecelia'},{branch:'cp-other'},
+      for (const update of [{registered_coding:false},{registered_coding:undefined},{repo:'cecelia'},{base_repo:'perfectuser21/cecelia'},{branch:'cp-other'},
         {base_ref:'refs/heads/main'},{base_sha:'a'.repeat(40)},{routing_receipt_id:''},
         {orchestrator:'headed-session'},{work_kind:'coding_review'}]) {
         setBinding({ ...base, ...update });

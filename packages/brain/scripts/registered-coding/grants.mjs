@@ -37,7 +37,7 @@ export async function applyRegisteredGrants(pool, plan, receipt, {apply=false}={
   check(receipt?.schema_version === 'pstack-worker-enrollment/v1' && receipt.plan_sha256 === digest
     && (receipt.status === 'applied' || !apply && receipt.status === 'planned')
     && typeof receipt.operator === 'string' && !!receipt.operator.trim(), 'host_receipt_invalid');
-  return baselineTransaction(pool,Date.now()+30_000, async db=>{
+  const outcome=await baselineTransaction(pool,Date.now()+30_000, async db=>{
     const {rows:[task]}=await db.query('SELECT id,status,claimed_by,result FROM tasks WHERE id=$1 FOR UPDATE',[plan.task_id]);
     check(task?.claimed_by === plan.actor && task.status === 'in_progress', 'task_mismatch');
     await db.query(MACHINE_CAPACITY_LOCK_SQL,[machine]);
@@ -92,4 +92,14 @@ export async function applyRegisteredGrants(pool, plan, receipt, {apply=false}={
     }
     return {status:'active',...event};
   });
+  if (!apply) return outcome;
+  if (outcome.requires_reconciliation) return {...outcome,status:'unconfirmed'};
+  const {rows}=await pool.query(`SELECT g.id,g.profile_id FROM execution_grants g
+    JOIN execution_nodes n ON n.current_version_id=g.node_version_id
+    JOIN tasks t ON t.id=$1 AND t.result->'registered_coding_operations' @> jsonb_build_array($2::jsonb)
+    WHERE n.canonical_id=$3 AND n.current_version_id=$4 AND g.id=ANY($5::uuid[])
+      AND g.repo_scope=ARRAY[$6::text] AND g.state='active' AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp())`,
+  [plan.task_id,{plan_sha256:digest,grant_ids:outcome.grant_ids},machine,plan.node_version_id,Object.values(outcome.grant_ids),plan.repo]);
+  check(rows.length===2 && rows.every(row=>outcome.grant_ids[row.profile_id]===row.id),'post_commit_unconfirmed');
+  return outcome;
 }

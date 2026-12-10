@@ -49,6 +49,10 @@ function checkoutIdentity(repo,expected) {
   check(fs.realpathSync(repo)===repo && fs.statSync(repo).isDirectory(),'checkout_invalid');
   const url=git(repo,'config','--local','--get','remote.origin.url').toString().trim();
   check([`https://github.com/${expected}`,`https://github.com/${expected}.git`,`git@github.com:${expected}.git`].includes(url),'checkout_origin_mismatch');
+  return commonGitDirectory(repo);
+}
+
+function commonGitDirectory(repo) {
   return fs.realpathSync(git(repo,'rev-parse','--path-format=absolute','--git-common-dir').toString().trim());
 }
 
@@ -59,10 +63,12 @@ function verifyActiveRelease(cfg,plan) {
   for (const launcher of [actual,qa]) {
     check(launcher && sha(fs.readFileSync(launcher.launcher))===launcher.launcherSha256,'launcher_unverified');
   }
-  const runtime=path.dirname(actual.launcher);
+  const runtime='/usr/local/libexec/cecelia/fleet-worker';
   const fleet=['coding-poteto.cjs','coding-http.cjs','coding-runner.cjs','managed-coding-repositories.cjs','poteto-qa-probe.mjs','poteto-qa-cases.mjs'];
-  for(const file of fleet) {
-    const installed=path.join(runtime,file);
+  const launcherDir=path.dirname(actual.launcher);
+  const required=[...fleet.map(file=>[runtime,file]),...fleet.slice(0,4).map(file=>[launcherDir,file])];
+  for(const [dir,file] of required) {
+    const installed=path.join(dir,file);
     runner.requireProtectedParents(installed);
     const stat=fs.lstatSync(installed);
     check(stat.isFile() && stat.uid===0 && !(stat.mode & 0o022) && fs.readFileSync(installed).equals(source(file)),'fleet_release_mismatch');
@@ -70,6 +76,7 @@ function verifyActiveRelease(cfg,plan) {
   for(const file of ['poteto-qa-probe.mjs','poteto-qa-cases.mjs']) {
     check(fs.readFileSync(path.join(path.dirname(qa.launcher),file)).equals(source(file)),'qa_release_mismatch');
   }
+  return [runtime,launcherDir,path.dirname(qa.launcher)];
 }
 
 export function prepareRegisteredWorker(plan,{apply=false,files=defaults,ownerUid=0,verifyRelease=verifyActiveRelease}={}) {
@@ -89,23 +96,32 @@ export function prepareRegisteredWorker(plan,{apply=false,files=defaults,ownerUi
   check(!currentQa || isDeepStrictEqual(currentQa,qaProduct),'qa_config_conflict');
   check(!Object.hasOwn(cfg.repositories,plan.repo) || cfg.repositories[plan.repo]===plan.checkout,'checkout_conflict');
   check(!Object.hasOwn(base,plan.repo) || isDeepStrictEqual(base[plan.repo],product),'runner_config_conflict');
-  const productGit=checkoutIdentity(plan.checkout,plan.repo);
-  check(checkoutIdentity(plan.qa_checkout,plan.repo)!==productGit,'checkout_not_independent');
-  const existing=[cfg.release_repo,cfg.skills_repo,cfg.worktree_root,...Object.values(cfg.accounts).map(a=>a.home),
+  const selected=[plan.checkout,plan.qa_checkout];
+  const gitDirs=selected.map(repo=>checkoutIdentity(repo,plan.repo));
+  check(!overlap(gitDirs[0],gitDirs[1]),'checkout_not_independent');
+  const releaseRoots=verifyRelease(cfg,plan) ?? [];
+  const sourceDirectories=[cfg.release_repo,cfg.skills_repo,cfg.workspace_skills_repo,cfg.toonflow_skills_repo,
     ...Object.entries(cfg.repositories).filter(([repo])=>repo!==plan.repo).map(([,dir])=>dir),
-    ...profiles.repositories.filter(r=>r.repo!==plan.repo).map(r=>r.repository),path.dirname(files.runner)];
-  for (const dir of existing.filter(Boolean)) {
-    // Repository identities are checked at their physical locations.
-    const real=fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir);
-    check(![plan.checkout,plan.qa_checkout].some(repo=>overlap(real,repo)),'checkout_overlaps_authority');
+    ...profiles.repositories.filter(row=>row.repo!==plan.repo).map(row=>row.repository)].filter(Boolean);
+  const releaseAndSources=[...sourceDirectories,...releaseRoots,cfg.worktree_root].map(dir=>
+    fs.existsSync(dir) ? fs.realpathSync(dir) : path.resolve(dir));
+  const sourceGitDirs=sourceDirectories.filter(dir=>fs.existsSync(path.join(dir,'.git'))
+    || fs.existsSync(path.join(dir,'HEAD')) && fs.existsSync(path.join(dir,'objects'))).map(commonGitDirectory);
+  const protectedPaths=[...releaseAndSources,...sourceGitDirs,path.dirname(files.runner),...Object.values(cfg.accounts).map(a=>fs.realpathSync(a.home))];
+  check(!gitDirs.some(dir=>protectedPaths.some(other=>overlap(dir,other))),'checkout_not_independent');
+  check(!selected.some(dir=>protectedPaths.some(other=>overlap(dir,other))),'checkout_overlaps_authority');
+  const credentialPaths=[...Object.values(base).map(entry=>entry.github_credential_file),plan.github_credential_file].filter(Boolean);
+  for (const file of credentialPaths) {
+    const target=fs.realpathSync(file);
+    check(![...selected,...gitDirs,...releaseAndSources,...sourceGitDirs].some(dir=>overlap(target,dir)),'credential_overlaps_checkout');
   }
   if(plan.github_credential_file) {
     if (ownerUid===0) runner.requireProtectedParents(plan.github_credential_file);
+    check(fs.realpathSync(plan.github_credential_file)===plan.github_credential_file,'credential_invalid');
     const scoped=readOperatorFile(plan.github_credential_file,ownerUid,16384);
     check(!(fs.lstatSync(plan.github_credential_file).mode & 0o037) && scoped.repository===plan.repo
       && typeof scoped.token==='string' && /^\S+$/.test(scoped.token),'credential_invalid');
   }
-  verifyRelease(cfg,plan);
   const next={...cfg,registered_products:{...base,[plan.repo]:product},repositories:{...cfg.repositories,[plan.repo]:plan.checkout}};
   const qaNext=currentQa ? profiles : {...profiles,repositories:[...profiles.repositories,qaProduct]};
   check(registry.resolveRegisteredWorkerBaseBranch(next,plan.repo)===plan.base_branch

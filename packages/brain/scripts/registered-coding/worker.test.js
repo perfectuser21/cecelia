@@ -22,6 +22,10 @@ beforeEach(()=>{
     git(repo,'init','-q','-b',plan.base_branch);
     git(repo,'remote','add','origin','https://github.com/'+plan.repo+'.git');
   }
+  for (const source of [cfg.release_repo,cfg.skills_repo]) {
+    git(source,'init','-q'); git(source,'remote','add','origin','https://github.com/'+plan.repo+'.git');
+    git(source,'-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','release');
+  }
   save(files.runner,cfg);
   options={files,ownerUid:process.getuid(),verifyRelease:()=>{}};
 });
@@ -53,4 +57,29 @@ it.each(['wrong-origin','shared-checkout','release-drift','settings-conflict','u
   const initial=read(files.runner);
   expect(()=>prepareRegisteredWorker(plan,{...options,apply:true})).toThrow();
   expect(read(files.runner)).toEqual(initial);
+});
+
+it.each(['release_repo','skills_repo'])('拒绝与 %s 共享 Git 元数据的产品 linked worktree', key=>{
+  fs.rmSync(plan.checkout,{recursive:true,force:true});
+  git(cfg[key],'worktree','add','--detach',plan.checkout,'HEAD');
+  expect(()=>prepareRegisteredWorker(plan,{...options,apply:true})).toThrow('checkout_not_independent');
+  expect(read(files.runner)).toEqual(cfg);
+});
+it.each(['product','qa','prior-product','prior-qa','runtime'])('拒绝在 %s 中保存单仓凭据', location=>{
+  const prior=mkdir('old-checkout');
+  const places={product:plan.checkout,qa:plan.qa_checkout,'prior-product':prior,'prior-qa':prior,runtime:cfg.release_repo};
+  if(location==='prior-product')save(files.runner,{...cfg,repositories:{...cfg.repositories,'other/project':prior}});
+  if(location==='prior-qa')save(files.qa,{schema_version:'poteto-qa-repositories/v1',
+    repositories:[{repo:'other/project',base_branch:'main',repository:prior,image:plan.qa_image}]});
+  delete plan.github_credential;
+  plan.github_credential_file=path.join(places[location],'secret.json');
+  save(plan.github_credential_file,{repository:plan.repo,token:'synthetic-scope'});
+  expect(()=>prepareRegisteredWorker(plan,{...options,apply:true})).toThrow('credential_overlaps_checkout');
+});
+it('原有产品凭据也不能落在新登记的仓库内',()=>{
+  const old='other/product';
+  const credential=path.join(plan.checkout,'existing-credential.json');
+  save(credential,{repository:old,token:'synthetic-existing'});
+  save(files.runner,{...cfg,registered_products:{[old]:{base_branch:'main',github_credential_file:credential}}});
+  expect(()=>prepareRegisteredWorker(plan,{...options,apply:true})).toThrow('credential_overlaps_checkout');
 });

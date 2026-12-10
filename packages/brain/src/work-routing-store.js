@@ -1,5 +1,5 @@
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { registeredPhysicalRepo, readRegisteredBase } from './execution-directory/registered-coding-repository.js';
+import { readRegisteredBase } from './execution-directory/registered-coding-repository.js';
 import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
 import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
 import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
@@ -8,8 +8,7 @@ import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertGpuExecutionSupported} from './lib/gpu-execution-contract.js';
 import {assertAppServerAuthority} from './app-server/task-authority.js';
 import { assertJanitorAuthority } from './janitor-authority.js';
-import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { GIT_SHA_PATTERN, loadRepositoryFacts, resolveCanonicalRoutingEvidence } from './work-routing-repository.js';
 import { routeWork } from './work-router.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
 import {
@@ -28,7 +27,7 @@ import {
 import { addTaskDependencies } from './lib/task-dependencies.js';
 
 const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
-const GIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
+export { loadRepositoryFacts, resolveCanonicalRoutingEvidence };
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return value.map(canonicalJson);
@@ -69,74 +68,6 @@ function normalizeDirectContractSeed(request, decision) {
     objective,
     execution_profile: executionProfile,
   });
-}
-
-function repositoryRoot(repo, repositoryFacts) {
-  const fact = repositoryFacts.find((candidate) => candidate.repo === repo);
-  if (repo === 'cecelia' && process.env.REPO_ROOT) return process.env.REPO_ROOT;
-  if (repo === 'zenithjoy-workspace' && process.env.REPO_ROOT_ZENITHJOY) {
-    return process.env.REPO_ROOT_ZENITHJOY;
-  }
-  if (repo === 'zenithjoy-skills' && process.env.REPO_ROOT_ZENITHJOY_SKILLS) return process.env.REPO_ROOT_ZENITHJOY_SKILLS;
-  return fact?.path || process.cwd();
-}
-
-export async function resolveCanonicalRoutingEvidence(request, repositoryFacts) {
-  let branch = request.branch;
-  if (branch == null) {
-    const suffix = createHash('sha256').update(`${request.source}:${request.source_id}`).digest('hex').slice(0, 8);
-    if (['zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace'].includes(request.repo)) {
-      const utcTimestamp = new Date().toISOString().slice(5, 16).replace(/\D/g, '');
-      branch = `cp-${utcTimestamp}-route-${suffix}`;
-    } else {
-      branch = `cp-route-${request.source}-${suffix}`;
-    }
-  }
-  let baseSha = request.base_sha ?? null;
-  if (!baseSha) {
-    try {
-      baseSha = execFileSync(
-        'git',
-        ['rev-parse', '--verify', 'origin/main^{commit}'],
-        {
-          cwd: repositoryRoot(request.repo, repositoryFacts),
-          encoding: 'utf8',
-          timeout: 10_000,
-          maxBuffer: 1024 * 1024,
-        },
-      ).trim();
-    } catch {
-      const error = new Error('routing_evidence_unavailable');
-      error.code = 'routing_evidence_unavailable';
-      throw error;
-    }
-  }
-  if (!isCanonicalTaskBranch(branch) || !GIT_SHA_PATTERN.test(baseSha)) {
-    const error = new Error('routing_evidence_invalid');
-    error.code = 'routing_evidence_invalid';
-    throw error;
-  }
-  return Object.freeze({ branch, base_sha: baseSha });
-}
-
-export async function loadRepositoryFacts(client) {
-  const result = await client.query(
-    `SELECT scope_key, repo, adapter_config
-       FROM map_scope_repositories
-      ORDER BY scope_key, repo`,
-  );
-  return result.rows.map((row) => ({
-    scope_key: row.scope_key,
-    repo: row.repo,
-    path: row.adapter_config?.path ?? null,
-    ...(registeredPhysicalRepo(row) && {managed_coding_repo: row.adapter_config.source_repo}),
-    aliases: [...new Set([...(Array.isArray(row.adapter_config?.aliases) ? row.adapter_config.aliases : []),
-      ...(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.adapter_config?.source_repo || '')
-        // 来源投影只引用物理仓；不能自动占用物理仓的调用别名。
-        && [row.adapter_config.source_repo, row.adapter_config.source_repo.split('/')[1]].includes(row.repo)
-        ? [row.adapter_config.source_repo, row.adapter_config.source_repo.split('/')[1], `https://github.com/${row.adapter_config.source_repo}.git`, `git@github.com:${row.adapter_config.source_repo}.git`] : []),
-    ])],
-  }));
 }
 
 async function assertMutationMapScopeResolvable(client, decision) {

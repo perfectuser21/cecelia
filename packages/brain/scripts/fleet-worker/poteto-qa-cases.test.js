@@ -217,7 +217,7 @@ describe('Poteto 独立用例登记', () => {
   });
 
   it('只把同一 release 的 launcher、probe、manifest 和管理命令原子切换为 active', () => {
-    const { root } = setup(process.getuid, process.cwd());
+    const { root } = setup(process.getuid, os.homedir());
     const release = path.join(root, 'release-v1');
     fs.mkdirSync(release, { mode: 0o700 });
     for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {

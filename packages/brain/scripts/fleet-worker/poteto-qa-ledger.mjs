@@ -48,6 +48,7 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       if ((!builtIn && currentBase !== pull.base?.sha) || pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
       if ((repo === managedRepositories.TOONFLOW.repo || !builtIn) && pull.draft !== false) return null;
       return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha,
+        ...(!builtIn && { base_ref: `refs/heads/${baseBranch}` }),
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };
     },
     readTask(taskId) {

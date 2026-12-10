@@ -114,7 +114,7 @@ describe('按受保护登记扩展独立 QA', () => {
     } }));
     const ledger = createPotetoQaLedger({ brainUrl: 'http://localhost', brainToken: 'test', githubToken: 'test',
       fetchFn, lookupRegisteredRepo: slug => slug === repo ? profile : null });
-    expect(await ledger.readPullRequest(repo, 7)).toMatchObject({ repo, pr: 7, state: 'OPEN', base: pull.base.sha, head: pull.head.sha });
+    expect(await ledger.readPullRequest(repo, 7)).toMatchObject({ repo, pr: 7, state: 'OPEN', base_ref: 'refs/heads/stable/v2', base: pull.base.sha, head: pull.head.sha });
     expect(fetchFn.mock.calls.map(([url]) => String(url))).toContain('https://api.github.com/repos/perfectuser21/zenithjoy-skills/pulls/7');
     pull.base.ref = 'main';
     expect(await ledger.readPullRequest(repo, 7)).toBeNull();

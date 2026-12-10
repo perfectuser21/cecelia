@@ -38,8 +38,12 @@ function validCodingQa(input, registeredBaseBranch) {
   const postMerge = fields === 'base,head,machine_id,merge_sha,merge_tree,phase,pr,repo,request_nonce,run_id,task_id'
     && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
     && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
-  return (fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id' || postMerge)
-    && Boolean(codingBaseBranch(input.repo) || registeredBaseBranch) && Number.isSafeInteger(input.pr) && input.pr > 0
+  const registered = Boolean(registeredBaseBranch) && !codingBaseBranch(input.repo)
+    && fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+    && typeof input.development_run_id === 'string' && CODING_UUID.test(input.development_run_id)
+    && input.development_run_id !== input.run_id;
+  const original = Boolean(codingBaseBranch(input.repo)) && fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id';
+  return (original || registered || postMerge) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
@@ -55,7 +59,13 @@ function validCodingShipping(input) {
 }
 
 // The Fleet server authenticates the caller before this handler reads a body.
-async function handleCodingRequest(request, response, { readJson, writeJson, token, machineId, runner, action, qa = false }) {
+async function registeredQaBranch(repo) {
+  const { readRegisteredQaRepository } = await import('./poteto-qa-probe.mjs');
+  return readRegisteredQaRepository(repo)?.base_branch;
+}
+
+async function handleCodingRequest(request, response, { readJson, writeJson, token, machineId, runner, action,
+  qa = false, readQaBranch = registeredQaBranch }) {
   if (request.method !== 'POST') {
     writeJson(response, 405, { error: 'method_not_allowed' });
     return;
@@ -67,11 +77,7 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
   try {
     const identity = await readJson(request, 4096);
-    let qaBranch;
-    if (qa && identity && !codingBaseBranch(identity.repo)) {
-      const { readRegisteredQaRepository } = await import('./poteto-qa-probe.mjs');
-      qaBranch = readRegisteredQaRepository(identity.repo)?.base_branch;
-    }
+    const qaBranch = qa && identity && !codingBaseBranch(identity.repo) ? await readQaBranch(identity.repo) : null;
     const valid = action === 'shipping' ? validCodingShipping(identity) : qa ? validCodingQa(identity, qaBranch) : validCodingStart(identity);
     if (!valid) {
       writeJson(response, 400, { error: 'coding_identity_invalid' });
