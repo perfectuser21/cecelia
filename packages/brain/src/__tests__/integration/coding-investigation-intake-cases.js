@@ -21,6 +21,16 @@ const input = '给 perfectuser21/zenithjoy-workspace 修复导入清单后刷新
 
 export function checkInvestigationIntake(getClient) {
   describe('受信原请求的 P-Stack 调查接力', () => {
+    it('带仓库位置助词的原始报障沿普通只读预览核实归属', async () => {
+      const repo = 'ci-templates';
+      const input = '请修复 perfectuser21/ci-templates 里，评审先通过、CI 后通过，PR 就没有人继续跟进收尾的问题。';
+      await getClient().query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
+        VALUES($1,$1,'legacy-ledger-v1',$2) ON CONFLICT DO NOTHING`, [repo, { source_repo: 'perfectuser21/' + repo }]);
+      const response = await request(app).post('/api/brain/intent/create').send({ input, options: { createTasks: false } }).expect(200);
+      expect(response.body).toMatchObject({ parsed: { originalInput: input, intentType: 'coding_change', codingRequest: { write: true } },
+        codingIntake: { repo, status: 'read_only' }, created: { tasks: [] } });
+    });
+
     it('只读调查绑定真实仓和默认版本，聊天、流式与执行重放复用原单', async () => {
       const db = getClient();
       const originalFetch = globalThis.fetch;
