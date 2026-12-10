@@ -27,7 +27,7 @@ beforeEach(()=>{
     git(source,'-c','user.name=fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','release');
   }
   save(files.runner,cfg);
-  options={files,ownerUid:process.getuid(),verifyRelease:()=>{}};
+  options={files,ownerUid:process.getuid(),verifyRelease:()=>{},research:{releases:path.join(root,'research-releases')}};
 });
 afterEach(()=>fs.rmSync(root,{recursive:true,force:true}));
 it('预览不改文件，签收前逐仓读回两个登记并且可重复执行',()=>{
