@@ -90,12 +90,12 @@
     "sha256": "0e442a44b042a8ce790e74eb421e074b01808d3498fbe320b931a2790921a1bb"
   },
   "witness": {
-    "revision": "89b064abfb8b44954f3133b5bd88dbe02f2f2e91",
-    "tree": "a64981f59e174e65deb0cd392f1047aae85162df",
+    "revision": "088520c91519d58bc7a74c761be9c4a7b84bb394",
+    "tree": "e7fac6d5a423e3855e44a9afc4616b7424d66b56",
     "blobs": {
       "packages/brain/canvas-storage-witness/test_release_storage_preflight_retention.py": {
-        "blob_sha": "41fd9f7e5512face0b17a5f700f0baddcb65252a",
-        "sha256": "138332844ae7b8eca2a3888d1e71a65172abdcee56d2e16bbb954bf55c7f0b47"
+        "blob_sha": "151166a49fbaa41790ed6c64a096ff9803641548",
+        "sha256": "4ea7e5c461834e44f0727d186a959fa209bf357044001575f15afa0c5dbc4701"
       }
     }
   }
