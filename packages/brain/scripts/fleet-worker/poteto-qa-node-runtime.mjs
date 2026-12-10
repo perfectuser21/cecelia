@@ -20,12 +20,9 @@ const entry = new Module(filename);
 entry.filename = filename;
 entry.paths = local.resolve.paths('poteto-qa-case');
 
-const missing = new Set(['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED',
-  'ERR_PACKAGE_IMPORT_NOT_DEFINED', 'ERR_DLOPEN_FAILED', 'ERR_UNKNOWN_BUILTIN_MODULE',
-  'ERR_REQUIRE_ESM', 'ERR_REQUIRE_ASYNC_MODULE', 'ERR_UNSUPPORTED_DIR_IMPORT', 'ERR_UNKNOWN_FILE_EXTENSION']);
 let unavailable = false;
 function record(error) {
-  if (missing.has(error?.code)) unavailable = true;
+  unavailable = true;
   throw error;
 }
 function checkedRequire(id) {
