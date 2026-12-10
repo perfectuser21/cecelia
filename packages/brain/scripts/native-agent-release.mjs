@@ -9,7 +9,7 @@ export async function installNativeBundle(request){
  const fs=await import('node:fs/promises'),path=await import('node:path'),crypto=await import('node:crypto');
  const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
  const fail=reason=>{throw Error('native_agent_release_'+reason);};
- const {root,configPath,files,sha256}=request;
+ const {root,configPath,investigationProfilePath,files,sha256}=request;
  if(![root,configPath].every(p=>typeof p==='string'&&path.isAbsolute(p)&&!p.includes('\0'))
    ||!Array.isArray(files)||!files.length||files.length>32||!/^[a-f0-9]{64}$/.test(sha256))fail('bundle_invalid');
  const seen=new Set();let total=0;
@@ -26,10 +26,30 @@ export async function installNativeBundle(request){
   try{const s=await handle.stat();if(!s.isFile()||s.uid!==process.getuid()||(s.mode&0o077)||s.nlink!==1||s.size>1048576)fail('config_unprotected');return await handle.readFile('utf8');}
   finally{await handle.close();}
  }
- const parent=await fs.lstat(path.dirname(configPath));
- if(!parent.isDirectory()||parent.isSymbolicLink()||parent.uid!==process.getuid()||(parent.mode&0o077)||await fs.realpath(configPath)!==path.resolve(configPath))fail('config_directory_unprotected');
- const source=JSON.parse(await protectedFile(configPath));
+ async function readOperatorFile(file){
+  const parent=await fs.lstat(path.dirname(file));
+  if(!parent.isDirectory()||parent.isSymbolicLink()||parent.uid!==process.getuid()||(parent.mode&0o077)
+    ||await fs.realpath(file)!==path.resolve(file))fail('config_directory_unprotected');
+  return JSON.parse(await protectedFile(file));
+ }
+ const source=await readOperatorFile(configPath);
  if(!source||typeof source!=='object'||Array.isArray(source))fail('config_invalid');
+ if(seen.has('scripts/native-agent/investigation.mjs')){
+  if(typeof investigationProfilePath!=='string'||!path.isAbsolute(investigationProfilePath)
+    ||investigationProfilePath.includes('\0'))fail('investigation_profile_required');
+  let profile;
+  try{profile=await readOperatorFile(investigationProfilePath);}
+  catch(error){if(error.code==='ENOENT')fail('investigation_profile_required');throw error;}
+  const fields=['tenant','department','role','account_ref'];
+  const key=p=>JSON.stringify(fields.map(field=>p?.[field]));
+  if(key(profile)!==JSON.stringify(['default','coding-investigation','research','brain-default'])
+    ||!profile.skills||typeof profile.skills!=='object'||Array.isArray(profile.skills)||Object.keys(profile.skills).length
+    ||!Array.isArray(profile.skill_roots)||profile.skill_roots.length)fail('investigation_profile_invalid');
+  if(source.protocol!=='native-agent-config/v1'||!Array.isArray(source.profiles))fail('config_invalid');
+  const merged=[...source.profiles,profile];
+  if(new Set(merged.map(key)).size!==merged.length)fail('profile_conflict');
+  source.profiles=merged;
+ }
  const config=JSON.stringify({...source,bundle_sha256:sha256})+'\n';
  await fs.mkdir(root,{recursive:true,mode:0o700});const owner=await fs.lstat(root);
  if(!owner.isDirectory()||owner.isSymbolicLink()||owner.uid!==process.getuid()||(owner.mode&0o077)
@@ -71,7 +91,7 @@ export async function publishNativeAgentRelease({brainRoot,env=process.env,trans
  const {sshWithStdin}=await import('../src/lib/ssh-exec.js');
  const {SSH_BASE_ARGS}=await import('../src/lib/ssh-args.js');
  const bundle=await collectNativeBundle(brainRoot);
- const program=`const install=(${installNativeBundle.toString()});console.log(JSON.stringify(await install(${JSON.stringify({root,configPath,...bundle})})));`;
+ const program=`const install=(${installNativeBundle.toString()});console.log(JSON.stringify(await install(${JSON.stringify({root,configPath,investigationProfilePath:settings.investigation_profile,...bundle})})));`;
  const invoke=transport??((target,body)=>sshWithStdin(spawnFn,[...SSH_BASE_ARGS,target,'node --input-type=module -'],body,30000));
  const raw=await invoke(sshTargetFor(machine),program),output=typeof raw==='string'?raw:raw.stdout;
  const result=JSON.parse(output);

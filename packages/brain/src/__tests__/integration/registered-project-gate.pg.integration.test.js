@@ -32,7 +32,7 @@ beforeEach(async () => {
         router_version text DEFAULT 'work-router-v1', work_kind text DEFAULT 'coding_mutation',
         canonical_task_type text DEFAULT 'codex_dev', orchestrator text DEFAULT 'codex-bridge',
         impact_contract_required boolean DEFAULT false, change_kind text DEFAULT 'bugfix',
-        map_scope_validation_version text DEFAULT 'active-business-node-v1', supersedes_receipt_id uuid, evidence jsonb);
+        map_scope_validation_version text DEFAULT 'active-business-node-v1', supersedes_receipt_id uuid, evidence jsonb, source text, source_id text);
       CREATE TABLE system_registry(id uuid PRIMARY KEY,name text,metadata jsonb,status text);
       CREATE TABLE execution_nodes(machine_registry_id uuid PRIMARY KEY,canonical_id text,current_version_id uuid);
       CREATE TABLE execution_node_versions(id uuid PRIMARY KEY,state text,endpoints jsonb);
