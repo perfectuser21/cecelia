@@ -231,3 +231,36 @@ test('independent verifier process terminates at the fixed deadline even if it n
   assert.equal(reply,undefined);
   assert(Date.now()-now<3000);
 });
+
+test('native progress forwards separate identified tool receipts while Codex is still running',async t=>{
+  const launch=fixture(t),events=[];
+  launch.activityKeys=['prepare','inspect'];
+  launch.onActivityProgress=event=>events.push(event);
+  const lines=[
+    {type:'item.started',item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY start inspect\n'}},
+    {type:'item.completed',item:{type:'agent_message',text:'FOUNDATION_ACTIVITY start preflight'}},
+    {type:'item.completed',item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY start unknown\n'}},
+    {type:'item.completed',item:{type:'command_execution',exit_code:1,aggregated_output:'FOUNDATION_ACTIVITY fail prepare\n'}},
+    ...['start prepare','delivered prepare','start inspect'].map(step=>({type:'item.completed',
+      item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY '+step+'\n'}})),
+  ];
+  const native=nativeFixture(`
+    process.stdin.resume();
+    process.stdin.on('end',()=>{
+      const lines=${JSON.stringify(lines)};
+      const payload=lines.map(item=>JSON.stringify(item)+'\\n').join('');
+      process.stdout.write(payload.slice(0,payload.length-46));
+      setTimeout(()=>process.stdout.write(payload.slice(-46)),5);
+      setTimeout(()=>{},300);
+    });
+  `);
+  let ended=false;
+  const completed=runCodexWorkflowParent(launch,native).then(()=>{ended=true;});
+  for(let attempt=0;attempt<200&&events.length<3&&!ended;attempt++)
+    await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(ended,false);
+  assert.deepEqual(events,[{id:'prepare',action:'start'},{id:'prepare',action:'delivered'},{id:'inspect',action:'start'}]);
+  await completed;
+  assert.equal(native.invocations[0].options.env.CECELIA_INTERNAL_TOKEN,undefined);
+  assert.deepEqual(native.invocations[0].options.stdio,['pipe','pipe','pipe']);
+});

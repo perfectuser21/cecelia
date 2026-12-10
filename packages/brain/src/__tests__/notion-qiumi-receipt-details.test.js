@@ -111,3 +111,34 @@ it('错运行、错原件、已恢复及任意消息保持原进度',async()=>{
    expect(activityProgressOf(entry)).toBe('');
  }
 });
+
+it('原生十项在第二项执行时两张 Notion 都显示相同上报进度',async()=>{
+ const ZH='11111111-2222-3333-4444-555555555555',EN='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+ const row={id:'task',title:'通用原生十项',status:'in_progress',source:'notion_foundation',zh_page_id:ZH,en_page_id:EN,
+   workflow_activities:Array.from({length:10},(_,index)=>({id:'step'+(index+1),label:'活动 '+(index+1)})),
+   result:{activity_events:[
+     {id:'step1',action:'start',source:'native_agent'},{id:'step1',action:'delivered',source:'native_agent'},
+     {id:'step2',action:'start',source:'native_agent'},
+   ]}};
+ const blocks=new Map();
+ const req=async(_token,route,method,payload)=>{
+  if(route===`/pages/${ZH}`&&method==='GET')return {properties:{状态:{status:{name:'进行中'}}}};
+  if(route===`/pages/${EN}`&&method==='GET')return {properties:{Status:{status:{name:'Delegated'}}}};
+  for(const id of [ZH,EN]){
+   if(method==='PATCH'&&route===`/blocks/${id}/children`){blocks.set(id,{...payload.children[0],id:'native-'+id});return {};}
+   if(route.startsWith(`/blocks/${id}/children?`))return {results:[],has_more:false};
+   if(route.startsWith(`/blocks/native-${id}/children?`))return {results:blocks.get(id).toggle.children,has_more:false};
+  }
+  return {};
+ };
+ const query=vi.fn().mockResolvedValueOnce({rows:[row]}).mockResolvedValue({rows:[]});
+ expect((await pushQiumiStatus({query},'tok',{notionReq:req})).pushed).toBe(1);
+ const summary=id=>JSON.parse(blocks.get(id).toggle.children.at(-1).paragraph.rich_text[0].text.content).summary;
+ expect(summary(ZH)).toContain('10% · 第 2/10 项：活动 2 执行中（已交接 1/10）');
+ expect(summary(EN)).toBe(summary(ZH));
+ const {activityProgressOf}=await import('../lib/notion-activity-progress.js');
+ const all=row.workflow_activities.flatMap(({id})=>[
+   {id,action:'start',source:'native_agent'},{id,action:'delivered',source:'native_agent'},
+ ]);
+ expect(activityProgressOf({...row,result:{activity_events:all}})).toContain('100% · 10/10 已交接，待独立验收');
+});
