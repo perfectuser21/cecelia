@@ -109,7 +109,7 @@ describe('dispatchNextTask — claim leak on mid-flight exception (fabf6bd6)', (
     mockQuery.mockImplementation((sql, params) => {
       if (/UPDATE tasks SET claimed_by\s*=\s*\$1/.test(sql)) {
         // atomic claim succeeds
-        return Promise.resolve({ rows: [{ id: TASK_ID }] });
+        return Promise.resolve({ rows: [{ id: TASK_ID, claim_stamp: '2026-12-10T00:00:00.123456Z' }] });
       }
       if (/SELECT \* FROM tasks WHERE id/.test(sql)) {
         // this is the query dispatchNextTask runs right after claim — force it to blow up
@@ -122,6 +122,8 @@ describe('dispatchNextTask — claim leak on mid-flight exception (fabf6bd6)', (
       // 只认针对本任务的终态标记（lib/task-terminal.js：id 恒为 $1）；tick 开头的 retired 批量 drain 也是 failed 写入，不算
       if (/UPDATE tasks SET status\s*=\s*'failed'/.test(sql) && params?.[0] === TASK_ID) {
         markedFailed = true;
+        releasedClaim = /claimed_by = NULL, claimed_at = NULL/.test(sql);
+        expect(params).toContain('2026-12-10T00:00:00.123456Z');
         expect(params.join(' ')).toContain(TASK_ID);
         return Promise.resolve({ rows: [] });
       }

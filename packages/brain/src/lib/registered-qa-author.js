@@ -74,30 +74,71 @@ async function ensureChild(pool, task, binding) {
 
 }
 
+const MAX_AUTHOR_RETRIES = 2;
+
+// A deployment can diagnose an old terminal receipt once. The new Worker must re-attest
+// the same run after the normal parent/route checks. Old or incompatible Workers cannot opt in.
+function legacyFailure(child, task, binding, attempt) {
+  if (child.status !== 'failed' || child.result?.qa_author_legacy_recheck
+    || child.result?.actor !== author.OWNER || attempt >= MAX_AUTHOR_RETRIES) return null;
+  const receipt = child.result.evidence?.worker_receipt;
+  const expected = {
+    schema_version:'fleet-coding-qa-inspect/v1', phase:'case-author', status:'exited', exit_code:1, signal:null,
+    run_id:author.authorRunId(task,binding,attempt), task_id:binding.task_id, author_task_id:binding.author_task_id,
+    failed_qa_run_id:binding.failed_qa_run_id, development_run_id:binding.development_run_id, repo:binding.repo,
+    pr:binding.pr, base:binding.base, head:binding.head, criteria_sha256:binding.criteria_sha256,
+  };
+  if (!receipt || receipt.author_outcome != null || !receipt.machine_id
+    || !Object.entries(expected).every(([key,value]) => receipt[key] === value)) return null;
+  return {...expected,machine_id:receipt.machine_id};
+}
+
+async function recheckLegacyFailure(pool, child, task, expected, observed, attempt) {
+  if (!Object.entries(expected).every(([key,value]) => observed[key] === value)
+    || observed.author_outcome?.stage !== 'launcher' || observed.author_outcome.category !== 'unclassified'
+    || !author.validAuthorOutcome(observed.exit_code, observed.signal, observed.author_outcome)) return false;
+  const patch = {
+    qa_author_retry:{attempt:attempt+1,next_at:0,run_id:observed.run_id,exit_code:observed.exit_code},
+    qa_author_legacy_recheck:{run_id:observed.run_id,author_outcome:observed.author_outcome},
+  };
+  await pool.query(`UPDATE tasks c SET status='in_progress',completed_at=NULL,updated_at=NOW(),
+    result=c.result || $3::jsonb FROM tasks p
+    WHERE c.id=$1 AND c.status='failed' AND c.payload=$2::jsonb AND c.claimed_by=$4
+      AND c.result=$7::jsonb AND p.id=c.parent_task_id AND p.status='in_progress'
+      AND p.payload=$5::jsonb AND p.result=$6::jsonb`,
+    [child.id,child.payload,patch,author.OWNER,task.payload,task.result,child.result]);
+  return false;
+}
+
 export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch, ensure=ensureChild, now=Date.now}) {
   const binding = author.authorBinding(task);
   if (!binding) return null;
   if (!['repo','pr','base','head'].every(key=>candidate?.[key]===binding[key])
     || candidate.url!==task.result.ship_candidate.pr_url) return false;
   const child = await ensure(pool, task, binding);
-  if (!child || !['in_progress','completed'].includes(child.status)) return false;
+  if (!child || !['in_progress','completed','failed'].includes(child.status)) return false;
   const previous = child.result?.qa_author_retry;
   const attempt = previous?.attempt ?? 0;
   if (!Number.isSafeInteger(attempt) || attempt < 0 || (previous && (!Number.isFinite(previous.next_at)
     || previous.next_at > now()))) return false;
+  const previousFailure = legacyFailure(child, task, binding, attempt);
+  if (child.status === 'failed' && !previousFailure) return false;
   const authorCandidate = { ...candidate, phase:'case-author', author_task_id:binding.author_task_id,
     failed_qa_run_id:binding.failed_qa_run_id, criteria_sha256:binding.criteria_sha256, author_attempt:attempt };
   const invoke = (candidate, action) => dispatch({pool,task,candidate,action});
   const observed = await invoke(authorCandidate, 'inspect');
+  if (previousFailure) return recheckLegacyFailure(pool,child,task,previousFailure,observed,attempt);
   if (observed.status === 'not_found' && child.status === 'in_progress') {
     await invoke(authorCandidate, 'start');
     return true;
   }
   if (observed.status !== 'exited') return false;
-  const retryable = observed.exit_code === 75 || observed.exit_code === null || observed.signal != null;
-  if (retryable && child.status === 'in_progress') {
+  const outcome = observed.author_outcome;
+  const retryable = outcome ? author.retryableAuthorOutcome(outcome)
+    : observed.exit_code === 75 || observed.exit_code === null || observed.signal != null;
+  if (retryable && attempt < MAX_AUTHOR_RETRIES && child.status === 'in_progress') {
     const retry = {attempt:attempt+1, next_at:now()+Math.min(300000,15000 * 2 ** Math.min(attempt,5)),
-      run_id:observed.run_id,exit_code:observed.exit_code};
+      run_id:observed.run_id,exit_code:observed.exit_code,...(outcome && {author_outcome:outcome})};
     await pool.query(`UPDATE tasks c SET updated_at=NOW(), result=COALESCE(c.result,'{}'::jsonb) || $3::jsonb
       FROM tasks p WHERE c.id=$1 AND c.status='in_progress' AND c.payload=$2::jsonb AND c.claimed_by=$4
         AND c.result IS NOT DISTINCT FROM $7::jsonb AND p.id=c.parent_task_id AND p.status='in_progress'
