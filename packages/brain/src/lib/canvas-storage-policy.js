@@ -57,6 +57,21 @@ export const CANVAS_MASHUP_OUTPUT_ACTIONS_BASE = 'e15cdd6373804ba7edcc0ad1d0b386
 export const CANVAS_FAILED_BACKUP_RETENTION_SCOPE = 'toonflow-failed-backup-retention';
 export const CANVAS_FAILED_BACKUP_RETENTION_BASE = '7f6e88e4971ffa1f67728f1e83b2aa98611ac618';
 
+export const RELEASE_STORAGE_SCOPE = 'toonflow-release-storage-preflight-retention';
+export const RELEASE_STORAGE_BASE = 'b54e25a45d97b93a1858015107273c2ef1d14f96';
+const releaseStorageCandidatePaths = Object.freeze([
+  STORAGE_REGRESSION_PATH,
+  'Dockerfile',
+  'deploy/delivery/readme.md',
+  'deploy/delivery/releaseHost.py',
+  'deploy/delivery/releaseImageRetention.py',
+  'deploy/delivery/releaseReadiness.py',
+  'deploy/delivery/stagingBackupArchive.py',
+  'deploy/delivery/stagingBackupRetention.py',
+  'deploy/delivery/volumeSnapshot.py',
+]);
+const releaseStorageWitness = 'packages/brain/canvas-storage-witness/test_release_storage_preflight_retention.py';
+
 const failedBackupRetentionPaths = Object.freeze([
   STORAGE_REGRESSION_PATH,
   'deploy/delivery/backupVolume.py',
@@ -319,6 +334,25 @@ const storageScopeProfiles = Object.freeze({
     approval: () => require('./canvas-mashup-output-actions-approval.json'),
     candidateSuccessor: Object.freeze(require('./canvas-mashup-output-actions-successor.json')),
   }),
+  [RELEASE_STORAGE_SCOPE]: Object.freeze({
+    scope: RELEASE_STORAGE_SCOPE,
+    adapter: 'canvas-release-storage-preflight-retention-v1',
+    name: '双站发布容量和退役镜像',
+    reason: '主理人批准单一发布控制器候选的容量预检与归档回收',
+    revision: RELEASE_STORAGE_BASE,
+    nodeKey: CANVAS_LIVE_CAPACITY_NODE,
+    paths: releaseStorageCandidatePaths,
+    baselinePaths: Object.freeze(releaseStorageCandidatePaths.filter(path => path !== 'deploy/delivery/releaseImageRetention.py')),
+    candidatePaths: releaseStorageCandidatePaths,
+    externalWitness: true,
+    cases: Object.freeze([Object.freeze({
+      caseId: 'release-storage-preflight-retention',
+      assertionKey: 'canvas_release_storage_preflight_retention',
+      witnessPath: releaseStorageWitness,
+      assertionPath: releaseStorageWitness,
+    })]),
+    approval: () => require('./canvas-release-storage-approval.json'),
+  }),
   [CANVAS_FAILED_BACKUP_RETENTION_SCOPE]: Object.freeze({
     scope: CANVAS_FAILED_BACKUP_RETENTION_SCOPE,
     adapter: 'canvas-failed-backup-retention-v1',
@@ -379,11 +413,16 @@ export function readCanvasStoragePolicy(record, scope = CANVAS_STORAGE_SCOPE) {
   const fields = ['status', 'decision_id', 'value_stream_id', 'capability_id', 'product', 'witness', 'native_regression'];
   if (profile.externalWitness) fields.push('candidate_tree');
   if (profile.candidateTestPath) fields.push('candidate_test');
+  if (scope === RELEASE_STORAGE_SCOPE) fields.push('pull_request', 'candidate');
   if (!exactFields(record, fields)
     || (profile.externalWitness && !GIT_SHA.test(record.candidate_tree ?? ''))
     || record.status !== 'approved' || !UUID.test(record.decision_id ?? '')
     || record.value_stream_id !== CANVAS_SOURCE.stream_id || record.capability_id !== CANVAS_SOURCE.capability_id
-    || !validatePinset(record.product, profile.paths)
+    || (scope === RELEASE_STORAGE_SCOPE && (
+      record.pull_request !== 175 || !validatePinset(record.candidate, profile.candidatePaths)
+      || record.candidate.tree !== record.candidate_tree
+      || !isDeepStrictEqual(record.candidate.blobs[STORAGE_REGRESSION_PATH], record.native_regression)))
+    || !validatePinset(record.product, profile.baselinePaths ?? profile.paths)
     || (profile.revision && record.product.revision !== profile.revision)
     || !validatePinset(record.witness, profile.cases.map(item => item.witnessPath))
     || (profile.candidateTestPath && !validBlobPin(record.candidate_test))

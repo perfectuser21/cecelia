@@ -159,7 +159,9 @@ export async function verifyCanvasStorageCandidateAssertions(db, head, gitOption
     candidateTest = successor.test;
   }
   const options = { ...gitOptions, gitSession: createFixedGitReadSession({ reuseBlobs: true }), deadline: Date.now() + 60000 };
+  if (policy.candidate && head !== policy.candidate.revision) throw canvasSourceFailure('canvas_storage_candidate_assertion_mismatch');
   const blobs = {
+    ...policy.candidate?.blobs,
     [STORAGE_REGRESSION_PATH]: policy.native_regression,
     ...Object.fromEntries((policy.profile.externalWitness ? [] : policy.profile.cases).map(
       ({ assertionPath, witnessPath }) => [assertionPath, policy.witness.blobs[witnessPath]],

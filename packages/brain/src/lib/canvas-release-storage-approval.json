@@ -1,0 +1,102 @@
+{
+  "status": "approved",
+  "decision_id": "1a3f0fb9-10fc-47c4-9fe4-cc0e944151e1",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "pull_request": 175,
+  "candidate_tree": "69fc0902c0daebf78ce23e346276418ef1878f1f",
+  "product": {
+    "revision": "b54e25a45d97b93a1858015107273c2ef1d14f96",
+    "tree": "ee829b1545285259ee64706a86d45b12d6b725e7",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "f449d62a62061f864e557feaf18a14dd870c7efa",
+        "sha256": "5f940de46a4b6fa0b8dbf40e7ff2615318efadcb806c15f6bbddb351b7bd98b1"
+      },
+      "Dockerfile": {
+        "blob_sha": "d0a211b4f4053ff3af785edcef2fbb8c174226a6",
+        "sha256": "b3b56893cc3cd6c396f59224fbb2f835f65e7cc89916c31fb735ddd53e09018a"
+      },
+      "deploy/delivery/readme.md": {
+        "blob_sha": "1ac818ff5cd5f7ef92c66487d731a7f9e28d8cd7",
+        "sha256": "e372c977d372d2530880dafbea90aa6dfbec7e45fe40a94aede33607ba334109"
+      },
+      "deploy/delivery/releaseHost.py": {
+        "blob_sha": "4d55ea2ef5d37ac3560dbe9ecd3f7a3f40863477",
+        "sha256": "5aa6186cdb3d3de8f5eac882a7af78574ec374a6368e8e7cd048f4b3d94fc788"
+      },
+      "deploy/delivery/releaseReadiness.py": {
+        "blob_sha": "449b8687101e0586022ff47f03182bea7e7a4067",
+        "sha256": "55284219323e99266eb69e46e0344c5a41074233f21885c6bdf6736dbff6cdfe"
+      },
+      "deploy/delivery/stagingBackupArchive.py": {
+        "blob_sha": "16093e4b27056d74f7aa3d6d1ba7b7684b5eb65e",
+        "sha256": "d79a06fb81caaa9e119e61a9cd9ef7d737ff32f6883ab0aa6428a318fd6932fe"
+      },
+      "deploy/delivery/stagingBackupRetention.py": {
+        "blob_sha": "62c8702ce55c0e6ce473d77bb591647c98a9d6d1",
+        "sha256": "fbde38b7419ee34799592e842d9facd7f0ff80488dbe4e1e007475762aca73fb"
+      },
+      "deploy/delivery/volumeSnapshot.py": {
+        "blob_sha": "0154dd432b1a57831cc71d597ccefbef5fdbc287",
+        "sha256": "3021e1cd473e4f8eaa2df95f28ce113941bf5e94a12ff061ebb30cf465387cee"
+      }
+    }
+  },
+  "candidate": {
+    "revision": "2e6eff43a048f7e814c35da703f24c46eaa759f6",
+    "tree": "69fc0902c0daebf78ce23e346276418ef1878f1f",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "316e44e569fbca075b426be67c45da357f476a51",
+        "sha256": "0e442a44b042a8ce790e74eb421e074b01808d3498fbe320b931a2790921a1bb"
+      },
+      "Dockerfile": {
+        "blob_sha": "f872ab8f491eabe66acda0361b65175881ad2989",
+        "sha256": "d613e5db93f9c7e77072456c78834b7295fd4be2ed9a996aa8791331b0f611c9"
+      },
+      "deploy/delivery/readme.md": {
+        "blob_sha": "74c83b9852959500a23e590747d7f85d936ffd0b",
+        "sha256": "8a63bce6739489d980593a85576c69ef6a1adf7d7773dc787f630d219c3a56ce"
+      },
+      "deploy/delivery/releaseHost.py": {
+        "blob_sha": "f1bf16efe6b2b1bc12930e0aa090d64732c93a22",
+        "sha256": "a7bf6168402f36aa821c0794815d2265b528b0f76b5e10fec433276cfd724e06"
+      },
+      "deploy/delivery/releaseImageRetention.py": {
+        "blob_sha": "4a6598a4b3300d130e649d6c7a006f93205e6afe",
+        "sha256": "71410637957fc8a0d9d0ee443abd8a03cfebec4786944f6b4a6ab3e638312ed5"
+      },
+      "deploy/delivery/releaseReadiness.py": {
+        "blob_sha": "8a05f1a5cca4f72d6aa83cd701f3c98815d26a0c",
+        "sha256": "64eb9b865a88f7e7597cba1e40d8d2584fb56554fc8b8165f1974fa93c2ebb9c"
+      },
+      "deploy/delivery/stagingBackupArchive.py": {
+        "blob_sha": "6315cd75912aa9af16db98771f5aadf5006fb8af",
+        "sha256": "4d765b4d4cf965db13bf0cbf7ecb6d53e0f797c3ca7dbde492c7757a3fc2282b"
+      },
+      "deploy/delivery/stagingBackupRetention.py": {
+        "blob_sha": "158e12072d38f6fc7c1fa15474c0b26762b9933c",
+        "sha256": "6ae93dfb24056605caa44c9ec5eb63798e983d97475558130e14f71faba41065"
+      },
+      "deploy/delivery/volumeSnapshot.py": {
+        "blob_sha": "d365a404ffcb85dc896499a9009ed45a6c793d3b",
+        "sha256": "5a98f8d8327bab30e0810114897c433e1f0bdd534ba4152fbfeef9c0ce04132b"
+      }
+    }
+  },
+  "native_regression": {
+    "blob_sha": "316e44e569fbca075b426be67c45da357f476a51",
+    "sha256": "0e442a44b042a8ce790e74eb421e074b01808d3498fbe320b931a2790921a1bb"
+  },
+  "witness": {
+    "revision": "89b064abfb8b44954f3133b5bd88dbe02f2f2e91",
+    "tree": "a64981f59e174e65deb0cd392f1047aae85162df",
+    "blobs": {
+      "packages/brain/canvas-storage-witness/test_release_storage_preflight_retention.py": {
+        "blob_sha": "41fd9f7e5512face0b17a5f700f0baddcb65252a",
+        "sha256": "138332844ae7b8eca2a3888d1e71a65172abdcee56d2e16bbb954bf55c7f0b47"
+      }
+    }
+  }
+}
