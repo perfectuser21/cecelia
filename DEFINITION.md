@@ -2,6 +2,10 @@
 
 **Brain 版本**: 1.445.473
 
+Brain 每小时对照 GitHub 所有者的非归档仓库，调用已有登记服务补齐新仓的物理身份。
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
+
 Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
 
 委派工作流的 ADB 终态控制回执保存在该 Activity 声明的验收目录，按操作序号独立归档。
