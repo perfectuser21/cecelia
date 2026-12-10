@@ -1,4 +1,5 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { readIndependentE2E } from './poteto-independent-e2e.js';
 import {CODING_MUTATION_TASK_TYPES,RETIRED_DEVELOPMENT_TASK_TYPES} from './task-type-registry.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -28,12 +29,25 @@ export async function verifyTaskCompletionPr(task, request={}, {readPr=async url
   const url=urls[0];
   const toonflow = managedRepositories.hasToonflowCodingScope(task.payload?.map_scope);
   const { TOONFLOW } = managedRepositories;
+  const registered = managedRepositories.isRegisteredCodingTask(task);
+  if (registered) {
+    const candidate = task.result?.ship_candidate;
+    const repo = task.payload.base_repo;
+    if (!candidate || !expectedHead || !task.payload?.base_ref?.startsWith('refs/heads/')
+      || candidate.repo !== repo || candidate.pr_url !== url || candidate.head_sha !== expectedHead
+      || !readIndependentE2E(task,{repo,pr:candidate.pr_number,base:task.payload.base_sha,head:expectedHead},
+        process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,task.result.coding_pathway_stage_verification?.pending_criteria ?? [])) {
+      refuse('PR_MERGE_UNVERIFIED');
+    }
+  }
   if (toonflow && (!managedRepositories.matchesToonflowCodingPayload(task.payload)
     || !url.startsWith(`https://github.com/${TOONFLOW.repo}/pull/`) || expectedHead == null)) refuse('PR_MERGE_UNVERIFIED');
   if(expectedHead==null && task.pr_url===url && task.pr_merged_at && Number.isFinite(Date.parse(task.pr_merged_at)))return {url,mergedAt:task.pr_merged_at};
   let pr;
   try{pr=await readPr(url);}catch{refuse('PR_MERGE_UNVERIFIED');}
   if(pr?.url!==url)refuse('PR_MERGE_UNVERIFIED');
+  if (registered && (pr.baseRefName !== task.payload.base_ref.slice(11) || pr.headRefName !== task.payload.branch
+    || pr.isCrossRepository !== false)) refuse('PR_MERGE_UNVERIFIED');
   if (toonflow && (pr.baseRefName !== TOONFLOW.branch || pr.headRefName !== task.payload.branch
     || pr.isCrossRepository !== false)) refuse('PR_MERGE_UNVERIFIED');
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
