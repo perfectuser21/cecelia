@@ -56,13 +56,14 @@ function finiteInt(raw, { fallback, floor, field, taskId }) {
  * @param {Object} args.task 已加锁的 task 行（需含 id / payload / metadata）
  * @param {Object} args.receipt 当前生效的路由收据
  * @param {Object} [args.map] 地图快照（freshness + projection_run_id）
- * @param {Object} [args.verifiedToonflowMaster] 派发预检已在锁内复核的 GitHub 快进（previous/current）
+ * @param {Object} [args.verifiedToonflowMaster] 加锁后复核的 Toonflow master 快进
+ * @param {Object} [args.verifiedWorkspaceMain] 加锁后复核、与同仓地图一致的 Workspace main 快进
  * @returns {Promise<Object|null>} 接班收据（含新 base_sha）；不满足快进条件返回 null
  * @throws {Error} code ∈ receipt_task_mismatch / receipt_superseded / task_metadata_missing /
  *   needs_rebase / map_thrash
  */
 export async function reanchorReceiptIfEmptyBranch(client, {
-  task, receipt, map, verifiedToonflowMaster, now = new Date(), createdSource = null,
+  task, receipt, map, verifiedToonflowMaster, verifiedWorkspaceMain, now = new Date(), createdSource = null,
 }) {
   if (receipt?.task_id && receipt.task_id !== task?.id) {
     throw reanchorError('receipt_task_mismatch', {
@@ -80,17 +81,23 @@ export async function reanchorReceiptIfEmptyBranch(client, {
 
   const oldBaseSha = receipt?.evidence?.base_sha;
   const repoFreshness = map?.freshness?.repos?.[receipt?.repo];
-  const github = verifiedToonflowMaster !== undefined;
-  const targetSha = github ? verifiedToonflowMaster?.current : repoFreshness?.source_revision;
+  const verifiedHead = verifiedToonflowMaster ?? verifiedWorkspaceMain;
+  const github = verifiedToonflowMaster !== undefined || verifiedWorkspaceMain !== undefined;
+  const targetSha = github ? verifiedHead?.current : repoFreshness?.source_revision;
   if (!SHA_PATTERN.test(oldBaseSha ?? '') || !SHA_PATTERN.test(targetSha ?? '')) return null;
-  if (github) {
+  if (verifiedToonflowMaster) {
     if (task?.task_type !== 'codex_dev' || task.status !== 'queued' || task.claimed_by != null
       || !matchesToonflowCodingPayload(task.payload) || receipt.repo !== TOONFLOW.registry
       || receipt.id !== task.payload.routing_receipt_id || oldBaseSha !== task.payload.base_sha
       || receipt.evidence.branch !== task.payload.branch || receipt.evidence.base_ref !== TOONFLOW.baseRef
       || verifiedToonflowMaster.previous !== oldBaseSha) return null;
-  } else if (map?.freshness?.status !== 'fresh' || repoFreshness?.status !== 'fresh') {
-    return null;
+  } else {
+    if (map?.freshness?.status !== 'fresh' || repoFreshness?.status !== 'fresh') return null;
+    if (verifiedWorkspaceMain && (map.overall !== 'healthy' || repoFreshness.source_revision !== targetSha
+      || task?.task_type !== 'codex_dev' || task.status !== 'queued' || task.claimed_by != null
+      || receipt.repo !== 'zenithjoy-workspace' || task.payload?.base_repo !== 'perfectuser21/zenithjoy-workspace'
+      || receipt.id !== task.payload.routing_receipt_id || oldBaseSha !== task.payload.base_sha
+      || receipt.evidence.branch !== task.payload.branch || verifiedWorkspaceMain.previous !== oldBaseSha)) return null;
   }
   if (targetSha === oldBaseSha) return null;
   if (receipt.work_kind !== 'coding_mutation') return null;
@@ -138,7 +145,7 @@ export async function reanchorReceiptIfEmptyBranch(client, {
     base_sha: targetSha,
     prev_base_sha: oldBaseSha,
     resigned_at: now.toISOString(),
-    reanchor_reason: github ? 'github_master_advanced' : 'map_revision_advanced',
+    reanchor_reason: verifiedWorkspaceMain ? 'github_main_advanced' : github ? 'github_master_advanced' : 'map_revision_advanced',
   };
   const { rows: inserted } = await client.query(
     `INSERT INTO work_routing_receipts (

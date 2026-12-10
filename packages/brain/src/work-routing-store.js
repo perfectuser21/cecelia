@@ -72,7 +72,7 @@ function normalizeDirectContractSeed(request, decision) {
   });
 }
 
-async function assertMutationMapScopeResolvable(client, decision) {
+export async function assertMutationMapScopeResolvable(client, decision) {
   if (decision.work_kind !== 'coding_mutation' || isCanvasRepository(decision.repo)) return;
   if (!Array.isArray(decision.map_scope) || decision.map_scope.length === 0) {
     const error = new Error('routing_map_scope_unresolved');
