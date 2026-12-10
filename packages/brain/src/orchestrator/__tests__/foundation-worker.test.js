@@ -44,7 +44,7 @@ test('发布包复制到每run独立目录，身份与截止时间由Brain固定
  expect(p.readyBody.profile_document).toBe(f.text);expect(p.readyBody.definition_sha256).toMatch(/^[a-f0-9]{64}$/);
  const nextId=randomUUID(),other=prepareFoundationJob({...f.job,run_id:nextId,input:{run_tag:nextId}},f.config);expect(other.manifest.profile.cwd).not.toBe(p.manifest.profile.cwd);
 });
-test('原生启动的运行版本绑定启动器和所有权，旧模式不受这些文件漂移影响',()=>{
+test('原生启动的运行版本绑定启动器、进度与所有权，旧模式不受这些文件漂移影响',()=>{
  const f=fixture(),prepared=prepareFoundationJob(f.job,f.config);
  const native=structuredClone(prepared.manifest);
  native.profile.workflow_agent={workflow_skill:'workflow/SKILL.md'};
@@ -58,7 +58,7 @@ test('原生启动的运行版本绑定启动器和所有权，旧模式不受�
   const bytes=read(file,...args);
   return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
  });
- for(const file of ['codex-workflow-parent.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
+ for(const file of ['codex-workflow-parent.mjs','activity-progress-mcp.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
   changed=file;
   expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
   expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
