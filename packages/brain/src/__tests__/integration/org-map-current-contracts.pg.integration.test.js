@@ -20,6 +20,8 @@ async function setup() {
     CREATE TABLE key_results(LIKE objectives INCLUDING ALL);
     ALTER TABLE key_results ADD COLUMN progress numeric,ADD COLUMN priority text;
     CREATE TABLE tasks(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),title text,description text,prd_content text,status text,priority text,started_at timestamptz,updated_at timestamptz,payload jsonb DEFAULT '{}',queued_at timestamptz,task_type text,created_at timestamptz DEFAULT now(),metadata jsonb,project_id uuid,goal_id uuid,claimed_by text);
+    CREATE TABLE work_routing_receipts(
+      task_id uuid, source text, source_id text, work_kind text, canonical_task_type text, evidence jsonb);
     CREATE TABLE task_dependencies(from_task_id uuid,to_task_id uuid,edge_type text);
     CREATE TABLE harness_gap_dependencies(source_task_id uuid,status text);
   `));

@@ -21,6 +21,8 @@ beforeEach(async () => {
       payload jsonb DEFAULT '{}', task_type text, metadata jsonb DEFAULT '{}', project_id uuid, goal_id uuid, claimed_by text,
       kind text, notion_id text, notion_props jsonb DEFAULT '{}', result jsonb DEFAULT '{}', parent_task_id uuid);
       CREATE TABLE projects(id uuid PRIMARY KEY, notion_props jsonb DEFAULT '{}');
+      CREATE TABLE work_routing_receipts(
+        task_id uuid, source text, source_id text, work_kind text, canonical_task_type text, evidence jsonb);
       CREATE TABLE task_dependencies(from_task_id uuid, to_task_id uuid, edge_type text, gap_id uuid);
       CREATE TABLE harness_gap_dependencies(source_task_id uuid, status text);`);
     await db.query(migration);
