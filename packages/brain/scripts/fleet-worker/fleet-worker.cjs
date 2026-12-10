@@ -38,6 +38,7 @@ const {loadAppServerProfiles}=require('./app-server-profile.cjs');
 const { createScriptRunner, loadProtectedScriptProfiles } = require('./script-runner.cjs');
 const { createScriptDockerAdapter } = require('./script-docker.cjs');
 const { handleCodingRequest, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
+const { createManagedInvestigationRunner, serveManagedInvestigation } = require('./managed-investigation.cjs');
 const { createCodingRunner, loadCodingLauncher } = require('./coding-runner.cjs');
 
 const MAX_STRING_LENGTH = 1_024;
@@ -579,6 +580,15 @@ function createFleetWorkerRuntime({
     baselineProbe,
     attemptAbsenceProbe:createAttemptAbsenceProbe({roots,...(runCommand?{runCommand}:{})}),
     codingRunner,
+    investigationRunner: workerId === PRIMARY_CODING_WORKER ? createManagedInvestigationRunner({
+      admission: launchAdmission,
+      assertLocalResources: createLocalResourceAdmission({workerId,diskPaths:healthDiskPaths,...(runCommand?{runCommand}:{})}),
+      resolveRelease: (sha, start) => {
+        const releases = require('./managed-investigation-release.cjs');
+        return start ? releases.prepareManagedInvestigationRelease(sha) : releases.openManagedInvestigationRelease(sha);
+      },
+      maintenance: () => require('./managed-investigation-release.cjs').managedInvestigationMaintenance(),
+    }) : null,
     potetoQaRunner,
     workflowRunner,
     workflowProfileCatalog:profileId=>{
@@ -721,6 +731,11 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
+    if (request.url === '/coding/investigation/native') {
+      if (!validBearer(request, attemptToken)) return writeJson(response, 401, {error:'unauthorized'});
+      return serveManagedInvestigation(request, response, {runner:options.investigationRunner,
+        token:attemptToken,machine:machineId,readJson,writeJson});
+    }
     if (['/coding/runs/start', '/coding/runs/inspect', '/coding/runs/shipping', '/coding/qa/start', '/coding/qa/inspect'].includes(request.url)) {
       if (!validBearer(request, attemptToken)) {
         writeJson(response, 401, { error: 'unauthorized' });
@@ -817,6 +832,7 @@ function createFleetWorkerServer(options = {}) {
         const attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
         if([attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending].some(n=>n!==0))throw Error('worker_baseline_unconfirmed');
         if(options.workflowRunner&&(await options.workflowRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
+        if(options.investigationRunner && (await options.investigationRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
         if([options.codingRunner,options.potetoQaRunner].some(runner=>runner&&runner.maintenance().pending!==0))throw Error('worker_baseline_unconfirmed');
         const receipt=await options.baselineProbe[request.url.endsWith('cleanup')?'cleanup':'run'](body);writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_baseline_unconfirmed'});}
@@ -832,15 +848,17 @@ function createFleetWorkerServer(options = {}) {
         const gate=options.launchAdmission;
         if(!gate||[attemptRunner,options.scriptRunner,options.orchestratorRunner,...(options.appServerRunner?[options.appServerRunner]:[])].some(r=>typeof r?.maintenance!=='function'))throw Error('maintenance_unconfigured');
         const configBefore=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
-        const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0},after=gate.snapshot();
-        const configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
-        const coding={pending:(options.codingRunner?.maintenance().pending??0)+(options.potetoQaRunner?.maintenance().pending??0)};
+        const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
+        const investigation=options.investigationRunner?await options.investigationRunner.maintenance():{pending:0};
+        if(!Number.isSafeInteger(investigation.pending)||investigation.pending<0)throw Error('maintenance_unknown');
+        const coding={pending:(options.codingRunner?.maintenance().pending??0)+(options.potetoQaRunner?.maintenance().pending??0)+investigation.pending};
         const workflows=options.workflowRunner?await options.workflowRunner.maintenance():{pending:0};
+        const after=gate.snapshot(),configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
         const stable=before.activity_revision===after.activity_revision&&configBefore===configAfter;
         const counts=[after.maintenance_pending??0,attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending,workflows.pending,coding.pending];
         if(!counts.every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('maintenance_unknown');
         const receipt={schema_version:'fleet-maintenance/v1',machine_id:machineId,...after,observed_at:new Date().toISOString(),request_nonce:body.request_nonce,config_digest:configAfter,
-          in_flight_launches:Math.max(before.in_flight_launches,after.in_flight_launches),observation_stable:stable,attempts,scripts,orchestrators,app_servers:appServers,workflows,...(options.codingRunner?{coding}:{}),
+          in_flight_launches:Math.max(before.in_flight_launches,after.in_flight_launches),observation_stable:stable,attempts,scripts,orchestrators,app_servers:appServers,workflows,...(options.codingRunner||options.investigationRunner?{coding}:{}),
           quiescent:stable&&before.draining&&after.draining&&before.in_flight_launches===0&&after.in_flight_launches===0&&counts.every(n=>n===0)};
         writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_maintenance_unconfirmed'});}
@@ -1083,6 +1101,7 @@ function main(env = process.env) {
     launchAdmission: runtime.launchAdmission,
     scriptRunner: runtime.scriptRunner,
     codingRunner: runtime.codingRunner,
+    investigationRunner: runtime.investigationRunner,
     potetoQaRunner: runtime.potetoQaRunner,
     workflowRunner: runtime.workflowRunner,
     workflowProfileCatalog:runtime.workflowProfileCatalog,
