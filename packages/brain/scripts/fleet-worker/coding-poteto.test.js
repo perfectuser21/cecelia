@@ -368,6 +368,17 @@ describe('正式 Poteto Launcher',()=>{
     expect(taskIds.size).toBe(2);
   });
 
+  it('Workspace 正式交付拒绝 Worker 的 checkout 与原单固定基线不同', async () => {
+    await fixture(async ({ requestFile, options, modelOutput, job, repo, setManaged, setWorkspaceShipping, setBinding }) => {
+      setManaged(true);
+      setWorkspaceShipping({ workspace_shipping_proof: true });
+      setBinding({ base_repo: job.repo, branch: job.branch, base_sha: 'b'.repeat(40) });
+      const prepareProduct = () => ({ root: repo, repository: repo });
+      await expect(launchPoteto(requestFile, { ...options, prepareProduct })).rejects.toThrow('poteto_workspace_base_stale');
+      expect(existsSync(modelOutput)).toBe(false);
+    }, { workspace: true });
+  });
+
   it('Workspace 的合并守卫标志会穿过受限 Codex shell 环境', async () => {
     vi.stubEnv('GH_TOKEN', 'fixture-github-credential');
     try {
