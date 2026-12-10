@@ -1,6 +1,8 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.465
+**Brain 版本**: 1.445.467
+
+Brain 每小时对照 GitHub 所有者的非归档仓库，调用已有登记服务补齐新仓的物理身份。
 
 Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
 
