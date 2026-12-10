@@ -45,24 +45,31 @@ async function privateConnection(reply) {
   return {fd:socket._handle.fd,observed};
 }
 
-it('matches register and revoke over an inherited Unix socket and rejects a mismatched response',async()=>{
+it('allows a single private readback only after root revocation, and rejects a mismatched response',async()=>{
   const generation=randomUUID();
   let wrong=false;
   const {fd,observed}=await privateConnection(request=>({
     protocol,request_id:wrong?randomUUID():request.request_id,ok:true,
     ...(request.op==='register'?{generation}:{}),
+    ...(request.op==='readback'?{data:{task_id:request.task_id,run_id:request.run_id,verified:true,evidence:[{ref:'fixture'}]}}:{}),
   }));
   const scope={task_id:randomUUID(),run_id:randomUUID(),tenant_id:'fixture-tenant',machine_id:'fixture-host'};
   const source=`
     import {openAgentRootControl} from ${JSON.stringify(moduleUrl)};
     import {spawn} from 'node:child_process';
+    import assert from 'node:assert/strict';
     const scope=JSON.parse(process.argv[1]), root=spawn(process.execPath,['-e','setInterval(()=>{},9999)'],{stdio:'ignore'});
     const options=process.platform==='darwin'?{}:{startOf:()=>'1234567890'};
     const control=openAgentRootControl(JSON.stringify(scope),scope,options);
     try{
       const revoke=await control.registerAgentRoot(root.pid);
+      await assert.rejects(control.readback(Date.now()+1000),/readback_unavailable/);
       process.stdout.write(String(root.pid));
       await revoke();
+      assert.deepEqual(await control.readback(Date.now()+2000),{
+        task_id:scope.task_id,run_id:scope.run_id,verified:true,evidence:[{ref:'fixture'}],
+      });
+      await assert.rejects(control.readback(Date.now()+1000),/readback_unavailable/);
     }finally{
       root.kill();
       control.close();
@@ -77,18 +84,19 @@ it('matches register and revoke over an inherited Unix socket and rejects a mism
   }
   const first=runChild(),result=await first.read();
   expect(result).toMatchObject({code:0,stderr:''});
-  expect(observed).toHaveLength(2);
+  expect(observed).toHaveLength(3);
   expect(observed[0]).toMatchObject({...scope,protocol,op:'register',
     native_host_pid:first.child.pid,native_host_birth:expect.stringMatching(/^\d+$/),
     root_pid:Number(result.stdout),root_birth:expect.stringMatching(/^\d+$/)});
   expect(observed[1]).toMatchObject({protocol,op:'revoke',generation,run_id:scope.run_id});
-  expect(observed[0].request_id).not.toBe(observed[1].request_id);
+  expect(observed[2]).toMatchObject({protocol,op:'readback',generation,task_id:scope.task_id,run_id:scope.run_id});
+  expect(new Set(observed.map(x=>x.request_id)).size).toBe(3);
 
   wrong=true;
   const failed=await runChild().read();
   expect(failed).toMatchObject({code:1,stdout:''});
   expect(failed.stderr).toMatch(/workflow_agent_root_control_invalid/);
-  expect(observed).toHaveLength(3);
+  expect(observed).toHaveLength(4);
 },10000);
 
 

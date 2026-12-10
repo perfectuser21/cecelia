@@ -207,6 +207,20 @@ test('independent verifier refuses undeclared imports and checks frozen dependen
   assert.equal(await verify(files),undefined);
 });
 
+test('frozen verifier receives an independent result without the Agent socket or control environment',async t=>{
+  const root=fixture(t).sourceDir,entry='verify.mjs';
+  const script=`export function verifyWorkflowDelivery({businessReadback}){
+    if(process.env.FOUNDATION_BUSINESS_SOCKET||process.env.FOUNDATION_AGENT_ROOT_CONTROL_FD||process.env.COMMANDER_AGENT_ROOT_SCOPE)
+      throw Error('agent_authority_leaked');
+    return {verified:businessReadback?.verified===true,evidence:businessReadback?.evidence};
+  }`;
+  fs.writeFileSync(path.join(root,entry),script);
+  const request={entry,profile:{cwd:root,files:{[entry]:sha(script)}},run:{},runDir:root,result:{},deadlineMs:Date.now()+4000};
+  const evidence=[{ref:'authenticated-readback'}];
+  assert.deepEqual(await runWorkflowVerifier({...request,businessReadback:{verified:true,evidence}}),{verified:true,evidence});
+  assert.equal(await runWorkflowVerifier(request),undefined);
+});
+
 test('independent verifier process terminates at the fixed deadline even if it never yields',async t=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-verify-')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

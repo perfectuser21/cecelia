@@ -2,6 +2,7 @@
 """Start a local worker and its resource host on one private Unix connection."""
 import json
 import os
+import re
 import signal
 import socket
 import stat
@@ -11,6 +12,7 @@ import time
 
 CONTROL_FD = "FOUNDATION_AGENT_ROOT_CONTROL_FD"
 BUSINESS_SOCKET = "FOUNDATION_BUSINESS_SOCKET"
+READBACK_VERIFIER = "FOUNDATION_READBACK_VERIFIER_SHA256"
 BASE_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")
 
 
@@ -24,7 +26,7 @@ def read_config(filename):
             raise ValueError("workflow_root_supervisor_config_invalid")
         config = json.load(source)
     required = {"worker", "service"}
-    if not isinstance(config, dict) or not required <= set(config) <= required | {"business_socket"}:
+    if not isinstance(config, dict) or not required <= set(config) <= required | {"business_socket", "readback_verifier_sha256"}:
         raise ValueError("workflow_root_supervisor_config_invalid")
     for command in (config["worker"], config["service"]):
         if not isinstance(command, list) or not command or not all(isinstance(arg, str) and "\0" not in arg for arg in command):
@@ -37,6 +39,9 @@ def read_config(filename):
             or len(address.encode("utf-8")) > 103 or any(ord(char) < 32 for char in address)
             or any(arg == "--socket" or arg.startswith("--socket=") for arg in config["service"])):
         raise ValueError("workflow_root_supervisor_socket_invalid")
+    digest = config.get("readback_verifier_sha256")
+    if "readback_verifier_sha256" in config and (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ValueError("workflow_root_supervisor_readback_verifier_invalid")
     return config
 
 
@@ -45,6 +50,9 @@ def run(config):
     service_env = {key: os.environ[key] for key in BASE_ENV if key in os.environ}
     service_command = config["service"]
     worker_env.pop(BUSINESS_SOCKET, None)
+    worker_env.pop(READBACK_VERIFIER, None)
+    if "readback_verifier_sha256" in config:
+        worker_env[READBACK_VERIFIER] = config["readback_verifier_sha256"]
     if "business_socket" in config:
         address = config["business_socket"]
         worker_env[BUSINESS_SOCKET] = address

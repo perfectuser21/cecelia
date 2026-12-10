@@ -60,7 +60,9 @@ export function loadCommanderManifest(filename) {
 }
 async function runNativeCommanderHost({profile,verifySource,run,manifestPath,resultPath,url,schema,dbosSchema}) {
   const agentRoot=openAgentRootControl(process.env.COMMANDER_AGENT_ROOT_SCOPE,run);
+  const readbackVerifier=process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
   delete process.env.COMMANDER_AGENT_ROOT_SCOPE;
+  delete process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
   const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:run.definition_sha256});
   const pool=new pg.Pool({...databaseConfig(url,{schema}),max:5});
   try {
@@ -116,8 +118,15 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           return result;
         await verify();
         try {
+          let businessReadback;
+          if(readbackVerifier!==undefined&&readbackVerifier===profile.files[verifierEntry]){
+            if(!agentRoot)throw Error('workflow_agent_root_readback_unavailable');
+            businessReadback=await agentRoot.readback(deadlineMs);
+            await verify();
+          }
           const checked=await runWorkflowVerifier({entry:verifierEntry,profile:publishedProfile,
-            run:job,runDir,result:workflow_result,deadlineMs},{signal});
+            run:job,runDir,result:workflow_result,deadlineMs,
+            ...(businessReadback===undefined?{}:{businessReadback})},{signal});
           const workflow_verification={verifier_sha256:profile.files[verifierEntry],definition_sha256:job.definition_sha256,
             result_sha256:digest(workflow_result),evidence:checked?.evidence};
           if(!signal.aborted&&Date.now()<deadlineMs&&checked?.verified===true&&

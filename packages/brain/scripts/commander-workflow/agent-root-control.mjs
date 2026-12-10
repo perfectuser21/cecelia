@@ -18,12 +18,13 @@ function processStart(pid) {
   return (BigInt(match[1])*1000000n+BigInt(match[2])).toString();
 }
 
-function sendRequest(socket,op,data) {
+function sendRequest(socket,op,data,timeoutMs=3000) {
+  const replyLimit=op==='readback'?32768:maxReply;
   const request_id=randomUUID();
   return new Promise((resolve,reject)=>{
     let payload=Buffer.alloc(0);
     let settled=false;
-    const timer=setTimeout(()=>finish(invalid('workflow_agent_root_control_timeout')),3000);
+    const timer=setTimeout(()=>finish(invalid('workflow_agent_root_control_timeout')),timeoutMs);
     const onClose=()=>finish(invalid('workflow_agent_root_control_closed'));
     function finish(error,result) {
       if(settled)return;
@@ -36,7 +37,7 @@ function sendRequest(socket,op,data) {
       else resolve(result);
     }
     function onData(chunk) {
-      if(payload.length+chunk.length>maxReply)return finish(invalid());
+      if(payload.length+chunk.length>replyLimit)return finish(invalid());
       payload=Buffer.concat([payload,chunk]);
       const newline=payload.indexOf(10);
       if(newline<0)return;
@@ -74,13 +75,28 @@ export function openAgentRootControl(rawScope,run,{fd=3,startOf=processStart}={}
     socket.destroy();
     throw invalid();
   }
+  let releasedGeneration;
   return {
     async registerAgentRoot(root_pid) {
       const root_birth=startOf(root_pid);
       const {generation}=await sendRequest(socket,'register',{
         task_id,run_id,tenant_id,machine_id,native_host_pid,native_host_birth,root_pid,root_birth,
       });
-      return async()=>{await sendRequest(socket,'revoke',{run_id,generation});};
+      return async()=>{
+        await sendRequest(socket,'revoke',{run_id,generation});
+        releasedGeneration=generation;
+      };
+    },
+    async readback(deadlineMs) {
+      const remaining=deadlineMs-Date.now();
+      if(!releasedGeneration||!Number.isSafeInteger(remaining)||remaining<=0)
+        throw invalid('workflow_agent_root_readback_unavailable');
+      const generation=releasedGeneration;
+      releasedGeneration=undefined;
+      const {data}=await sendRequest(socket,'readback',{task_id,run_id,generation},Math.min(remaining,15000));
+      if(data?.task_id!==task_id||data.run_id!==run_id||data.verified!==true||!Array.isArray(data.evidence))
+        throw invalid('workflow_agent_root_readback_invalid');
+      return data;
     },
     close:()=>socket.destroy(),
   };
