@@ -60,7 +60,8 @@ def source_tree(repo, revision, out, cache):
         return git(repo, 'show', revision + ':' + name)
 
     check(git(repo, 'rev-parse', revision + '^{commit}').decode().strip() == revision, '提交不符')
-    pending = [MODULES + name for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs')]
+    pending = [MODULES + name for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs',
+        'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs')]
     files = {}
     while pending:
         name = pending.pop()

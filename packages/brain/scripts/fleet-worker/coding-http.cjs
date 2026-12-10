@@ -38,8 +38,14 @@ function validCodingQa(input, registeredBaseBranch) {
   const postMerge = fields === 'base,head,machine_id,merge_sha,merge_tree,phase,pr,repo,request_nonce,run_id,task_id'
     && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
     && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
+  const authorIdentity = input.phase === 'case-author' && CODING_UUID.test(input.author_task_id ?? '')
+    && CODING_UUID.test(input.failed_qa_run_id ?? '')
+    && new Set([input.task_id,input.author_task_id,input.failed_qa_run_id,input.run_id,input.development_run_id]).size === 5;
+  const hashed = /^[a-f0-9]{64}$/.test(input.criteria_sha256 ?? '');
   const registered = Boolean(registeredBaseBranch) && !codingBaseBranch(input.repo)
-    && fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+    && (fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+      || (hashed && fields === 'base,criteria_sha256,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id')
+      || (hashed && authorIdentity && fields === 'author_task_id,base,criteria_sha256,development_run_id,failed_qa_run_id,head,machine_id,phase,pr,repo,request_nonce,run_id,task_id'))
     && typeof input.development_run_id === 'string' && CODING_UUID.test(input.development_run_id)
     && input.development_run_id !== input.run_id;
   const original = Boolean(codingBaseBranch(input.repo)) && fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id';
