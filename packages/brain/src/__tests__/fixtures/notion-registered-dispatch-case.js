@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
+import { preparedFoundationRun } from '../../workflow-foundation/contracts.js';
 import { dispatchNotionFoundation } from '../../notion-foundation-dispatch.js';
 import { ENGLISH_TASKS_DB } from '../../notion-leadgen-dispatch.js';
 import { foundationHttpFixture } from './workflow-foundation-http.js';
@@ -19,7 +20,7 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
   const keys = ['checksum_', 'word_count_'].map(prefix => prefix + randomUUID().slice(0, 8));
   const fixtures = [];
   try {
-    fixtures.push(await foundationHttpFixture({ workflowKey: keys[0] }));
+    fixtures.push(await foundationHttpFixture({ workflowKey: keys[0], nativeChallenge: true }));
     const published = [await fixtures[0].publish({ environment: 'production' })];
     fixtures.push(await foundationHttpFixture({
       workflowKey: keys[1], sharedDatabase: fixtures[0], revision: 'c'.repeat(40),
@@ -30,11 +31,12 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
       const { registration, release } = published[index];
       const pageId = randomUUID();
       const zhPageId = randomUUID();
-      const challenge = randomUUID();
+      const challenge = randomUUID().replaceAll('-', '');
+      const input = index === 0 ? { challenge } : { label: challenge };
       const order = {
         key, pageId, zhPageId, title: '随机挑战 ' + key, scopesJson,
         sourceDatabaseId: ENGLISH_TASKS_DB, originDatabaseId, sourceTenantId: 'fixture-source',
-        body: JSON.stringify({ label: challenge }),
+        body: JSON.stringify(input),
       };
       const dispatch = extra => dispatchNotionFoundation(fixture.pool, { ...order, ...extra });
       await expect(dispatch({ sourceTenantId: 'another-tenant' })).rejects.toThrow();
@@ -48,13 +50,30 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
         id: first.taskId, tenant_id: 'fixture-operator',
         payload: {
           notion_page_id: pageId, notion_zh_page_id: zhPageId, workflow_key: key, requires_native_agent: true,
-          workflow_input: { label: challenge },
+          workflow_input: input,
           workflow_definition: { workflow_id: registration.workflow_id, release_id: release.id },
           foundation_request: { machine_id: 'fixture-host' },
         },
       });
-      if (index === 1) {
-        // 这两个注册样本只有旧 adapter；动态范围可以接单，真正的 Worker 必须在启动前拒绝它。
+      if (index === 0) {
+        const api = fixtures[1];
+        const machine_id = 'fixture-host';
+        const claimed = await api.request('/workflow-foundation/claim', { machine_id, task_id: first.taskId });
+        expect(claimed.status, JSON.stringify(claimed.body)).toBe(200);
+        const { job } = claimed.body;
+        const runtime_revision = 'f'.repeat(64);
+        const contract = JSON.parse(fixture.profileDocument).contract;
+        const { definition_sha256 } = preparedFoundationRun(job, contract, runtime_revision);
+        const ready = await api.request('/workflow-foundation/tasks/' + first.taskId + '/ready', {
+          machine_id, run_id: job.run_id, profile_document: fixture.profileDocument, runtime_revision, definition_sha256,
+        });
+        expect(ready.status, JSON.stringify(ready.body)).toBe(200);
+        const stored = (await fixture.pool.query('SELECT result FROM tasks WHERE id=$1', [first.taskId])).rows[0];
+        expect(stored.result.foundation_runner).toMatchObject({
+          execution_mode: 'native-parent', run: { definition_sha256 },
+        });
+      } else {
+        // 旧 adapter 收到同一入口的任务后，必须在运行前拒绝它。
         const execution = await fixtures[index].worker(first.taskId).done;
         expect(execution, JSON.stringify(execution)).toMatchObject({ code: 0 });
         const reread = (await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1', [first.taskId])).rows[0];

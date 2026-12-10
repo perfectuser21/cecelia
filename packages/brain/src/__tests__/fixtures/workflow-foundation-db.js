@@ -42,7 +42,7 @@ async function addFoundationTaskSchema(db){
 
 /** 隔离协议夹具：定义来源/CI报告是合成的，执行产物、PG、DBOS和宿主是真实的。 */
 export async function workflowFoundationDatabase({scenario='healthy',playbook,workflowKey,directInput,readonlyVerification=false,
- verificationStep='verify_private_playback',sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
+ verificationStep='verify_private_playback',nativeChallenge=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
  const base=sharedDatabase ? {db:sharedDatabase.pool,schema:sharedDatabase.schema,close:async()=>{}} : await releaseEvidenceDatabase(),f={...base,pool:base.db},root=fs.mkdtempSync(path.join(os.tmpdir(),'foundation-registration-'));
  const repo=readonlyVerification?'perfectuser21/zenithjoy-workspace':FOUNDATION_FIXTURE_REPO;
  const dbosSchema=`foundation_dbos_${randomUUID().replaceAll('-','')}`;
@@ -68,7 +68,21 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    runtime:{phase:'source',protocol:'json-stdio-v1',entry:'work.mjs',argv:[key],executor_kind:'code'}});
   const contract={workflow:key,goal:'先写base=21，再交answer=42，逐项真实读回',activities:[activity('prepare',1),activity('double',2)]};
   const sourceFiles=Object.fromEntries(['adapter.mjs','work.mjs','commander.mjs','skill.txt'].map(name=>[name,fs.readFileSync(path.join(fixtureDir,name),'utf8')]));
-  const profileDocument=JSON.stringify({schema_version:1,contract,...(playbook===undefined?{}:{playbook}),profile:{adapter:'adapter.mjs',files:Object.fromEntries(Object.entries(sourceFiles).map(([name,text])=>[name,hash(text)])),commander:{provider:'adapter'},scenario,realAgent:false}});
+  const sampleDir='tests/fixtures/foundation-hash-challenge';
+  const workflowSkill=sampleDir+'/workflow/SKILL.md',digestSkill=sampleDir+'/digest/SKILL.md';
+  const verifier=sampleDir+'/verify.mjs';
+  if(nativeChallenge){
+   for(const name of Object.keys(sourceFiles)) delete sourceFiles[name];
+   for(const name of [workflowSkill,digestSkill,verifier]) sourceFiles[name]=fs.readFileSync(path.resolve(brain,'../..',name),'utf8');
+   contract.goal='根据任务的挑战值交出摘要';
+   contract.activities=[{...activity('digest',1),acceptance:{description:'独立读回本次挑战的 SHA-256'},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'codex-workflow-parent.mjs',executor_kind:'agent'}}];
+   inputSchema.properties={challenge:{type:'string'}};
+   inputSchema.required=['challenge'];
+  }
+  const files=Object.fromEntries(Object.entries(sourceFiles).map(([name,text])=>[name,hash(text)]));
+  const profileDocument=nativeChallenge?JSON.stringify({schema_version:1,contract,profile:{
+   commander:{provider:'codex'},files,workflow_agent:{workflow_skill:workflowSkill,support_files:[digestSkill],result_verifier:verifier},
+  }}):JSON.stringify({schema_version:1,contract,...(playbook===undefined?{}:{playbook}),profile:{adapter:'adapter.mjs',files,commander:{provider:'adapter'},scenario,realAgent:false}});
   sourceFiles['profile.json']=profileDocument;
   const runtime={kind:'commander-foundation-v1',profile_ref:{repo,path:'profile.json',revision:revision,digest:`sha256:${hash(profileDocument)}`},timeout_ms:45000,input_schema:inputSchema};
   const binding=name=>({kind:'code',repo,path:name,revision:'contract'});
@@ -77,6 +91,13 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    activities:contract.activities.map((a,index)=>({key:a.key,name:a.key,executor_kind:'code',acceptance:[a.acceptance.description],
     implementation:{...binding('work.mjs'),ref:'work.mjs',version:'1.0.0'},
     ...(index===0?{implementation_bindings:Object.keys(sourceFiles).filter(name=>name!=='work.mjs').map(binding)}:{})}))};
+  if(nativeChallenge){
+   const skill=randomUUID();
+   await f.pool.query("INSERT INTO skill_registry(id,name,status,location) VALUES($1,$2,'active',$3)",[skill,key+'-digest',digestSkill]);
+   definition.activities=[{key:'digest',name:'计算摘要',executor_kind:'agent',acceptance:[contract.activities[0].acceptance.description],
+    implementation:{kind:'skill',skill_id:skill,version:'1.0.0',repo,ref:digestSkill,path:digestSkill,revision:'contract'},
+    implementation_bindings:[workflowSkill,digestSkill,verifier,'profile.json'].map(name=>({...binding(name),kind:name.endsWith('/SKILL.md')?'skill':'code'}))}];
+  }
   if(readonlyVerification){
    const skill=randomUUID(),provider='services/phone-adb-controller/standalone-bilibili-verify.mjs';
    await f.pool.query("INSERT INTO skill_registry(id,name,status,location) VALUES($1,'android-bilibili-verify-existing','active',$2)",[skill,provider]);
@@ -114,7 +135,7 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
   async function releaseSpec(receipt){
    const workflow=(await f.pool.query('SELECT * FROM workflow_definition_versions WHERE id=$1',[receipt.current_definition_version_id])).rows[0];
    const activities=(await f.pool.query('SELECT * FROM activity_definition_versions WHERE id=ANY($1::uuid[])',[workflow.payload.activities.map(r=>r.activity_version_id)])).rows;
-   const components=[{kind:'repo',repo,revision:revision},...Object.entries(sourceFiles).map(([name,text])=>({kind:'code',repo,revision:revision,path:name,digest:`sha256:${hash(text)}`}))];
+   const components=[{kind:'repo',repo,revision:revision},...Object.entries(sourceFiles).map(([name,text])=>({kind:name.endsWith('/SKILL.md')?'skill':'code',repo,revision:revision,path:name,digest:`sha256:${hash(text)}`}))];
    const report=syntheticCiReport(workflow,activities,cap,repo,revision),ciReceipt={schema_version:1,actor:'implementation_ci_gate',source:report.source,report_sha256:hash(JSON.stringify(report)),verdict:'PASS',scope:'regression_tests',business_runtime_status:'not_evaluated',assertions:report.required_assertions.map(a=>({assertion_ref:a.assertion_ref,source_repo:repo,source_revision:revision,source_bindings:a.source_bindings,test_sha256:'f'.repeat(64),exit_code:0,error:null,signal:null}))};
    return {release_key:`foundation-fixture-${randomUUID()}`,environment:'scratch',target:`fixture-host/${key}`,actor:'test:foundation',workflows:[{workflow_definition_version_id:workflow.id,payload_sha256:workflow.payload_sha256}],components,ci_evidence:[{report,receipt:ciReceipt,evidence_ref:'fixture:synthetic-ci-protocol-not-production-evidence'}]};
   }

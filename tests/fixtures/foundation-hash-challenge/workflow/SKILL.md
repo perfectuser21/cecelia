@@ -1,3 +1,7 @@
+---
+name: foundation-hash-challenge
+version: 1.0.0
+---
 # 验证通用任务执行
 
 读取同一冻结目录中的 `workflow-run-input.json`。本次目标是计算 `input.challenge` 原样 UTF-8 字节的 SHA-256，并把本次任务及执行证据交回。
