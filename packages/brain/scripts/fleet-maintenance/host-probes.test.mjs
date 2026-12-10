@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { HOST_IDS, probeFleet, probeHost } from './host-probes.mjs';
 
 const LOCAL_OUTPUT = new Map([

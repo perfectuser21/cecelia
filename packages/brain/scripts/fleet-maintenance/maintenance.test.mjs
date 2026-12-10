@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import { afterEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { applyApprovedFileAction } from './file-actions.mjs';
 import { consumeFleetSchedule, runFleetTask } from './run.mjs';
@@ -10,9 +10,14 @@ import { consumeFleetSchedule, runFleetTask } from './run.mjs';
 const ID = '09aab3a0-9d31-48a8-9cd1-513bf75613b3';
 const digest = content => createHash('sha256').update(content).digest('hex');
 
-async function fixture(t) {
+const fixtureDirs = [];
+afterEach(async () => {
+  for (const dir of fixtureDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+async function fixture() {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'fleet-maintenance-test-')));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  fixtureDirs.push(dir);
   const sourceRoot = join(dir, 'source');
   const archiveRoot = join(dir, 'archive');
   await mkdir(sourceRoot, { mode: 0o700 });
@@ -20,8 +25,8 @@ async function fixture(t) {
   return { sourceRoot, archiveRoot, file: 'build.tar', sha256: digest('fixture') };
 }
 
-test('归档读回血缘摘要后删除源，重试复用原副本', async t => {
-  const approval = await fixture(t);
+test('归档读回血缘摘要后删除源，重试复用原副本', async () => {
+  const approval = await fixture();
   const source = join(approval.sourceRoot, approval.file);
   await writeFile(source, 'fixture');
   const archive = () => applyApprovedFileAction({ ...approval, kind: 'archive' });
@@ -33,8 +38,8 @@ test('归档读回血缘摘要后删除源，重试复用原副本', async t => 
   });
 });
 
-test('摘要不符、软链接和不同内容的旧归档都被拒绝', async t => {
-  const approval = await fixture(t);
+test('摘要不符、软链接和不同内容的旧归档都被拒绝', async () => {
+  const approval = await fixture();
   const source = join(approval.sourceRoot, approval.file);
   await writeFile(source, 'touched');
   await assert.rejects(applyApprovedFileAction({ ...approval, kind: 'cleanup' }), /摘要/);
