@@ -5,11 +5,12 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { supportsProtectedShipping } = require('./managed-coding-repositories.cjs');
+const { supportsProtectedShipping, WORKSPACE_REPO } = require('./managed-coding-repositories.cjs');
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const LIVE = new Set(['reserved', 'submitted', 'running']);
+const WORKSPACE_SHIPPING_WINDOW_MS = 10 * 60_000;
 const failure = (code, statusCode = 409) => Object.assign(new Error(code), { statusCode });
 
 function readJson(file) {
@@ -172,8 +173,11 @@ function createCodingRunner({
     try {
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       const stat = fs.fstatSync(fd);
+      const age = Date.now() - Math.trunc(stat.mtimeMs);
       if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077)
-        || stat.size > 1024) throw failure('coding_shipping_unconfirmed');
+        || stat.size > 1024 || (launch.repo === WORKSPACE_REPO && (age < 0 || age >= WORKSPACE_SHIPPING_WINDOW_MS))) {
+        throw failure('coding_shipping_unconfirmed');
+      }
       const declaration = JSON.parse(fs.readFileSync(fd, 'utf8'));
       const expected = { action: 'request_merge', task_id: launch.task_id, run_id: launch.run_id, repo: launch.repo, pr, head, base };
       if (!declaration || Object.keys(declaration).length !== Object.keys(expected).length

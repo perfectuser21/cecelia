@@ -258,6 +258,8 @@ async function launchPoteto(requestFile, {
   const root = directory(path.dirname(requestFile));
   if (path.basename(root) !== job.run_id || path.basename(path.dirname(root)) !== job.task_id) throw Error('poteto_request_binding_invalid');
   const workspace = job.repo === WORKSPACE;
+  const workspaceShipping = workspace && (Object.hasOwn(cfg, 'workspace_shipping_task_id')
+    ? cfg.workspace_shipping_task_id === job.task_id : cfg.workspace_shipping_proof === true);
   const toonflow = job.repo === TOONFLOW.repo;
   const isolatedProduct = workspace || toonflow || Boolean(registeredBranch);
   if (registeredBranch && job.account_id !== 'team6') throw Error('poteto_registered_coding_disabled');
@@ -405,7 +407,7 @@ async function launchPoteto(requestFile, {
         ...(registeredBranch ? { POTETO_REGISTERED_BASE_REF: task.payload.base_ref, POTETO_REGISTERED_BASE_SHA: task.payload.base_sha } : {}),
         ...(toonflow ? { POTETO_TOONFLOW_MANAGED_BASE: task.payload.base_sha } : {}),
         ...(toonflow && cfg.toonflow_shipping_proof === true ? { POTETO_TOONFLOW_SHIPPING_RUN_ROOT: root } : {}),
-        ...(workspace && cfg.workspace_shipping_task_id === job.task_id && REVISION.test(task.payload.base_sha ?? '')
+        ...(workspaceShipping && REVISION.test(task.payload.base_sha ?? '')
           ? { POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: task.payload.base_sha } : {}),
         ...(productSkills ? { CODING_SKILLS_SOURCE_DIR: productSkills } : {}),
         ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1' } : {}),
