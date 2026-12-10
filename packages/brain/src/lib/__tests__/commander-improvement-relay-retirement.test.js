@@ -24,6 +24,7 @@ function fixture({ improvement=chain, next=step, existing=false }={}) {
  const created=[],events=[],decisions=[];
  const pool={createTask:async request=>{const child={id:'child-'+created.length,title:request.title,task_type:request.requested_task_type};created.push({...child,request});return {task:child};},query:async(sql,params)=>{
   if(sql.startsWith('SELECT id, title, status'))return {rows:[task]};
+  if(sql.includes('FROM work_routing_receipts parent'))return {rows:[]};
   if(sql.includes('UPDATE tasks')&&sql.includes('handoff_log')){task.result.handoff=JSON.parse(params[1]);return {rows:[],rowCount:1};}
   if(sql.includes('INSERT INTO task_events')){events.push({task_id:params[0],type:params[1],payload:JSON.parse(params[2])});return {rows:[],rowCount:1};}
   if(sql.includes('SELECT id FROM decisions'))return {rows:[]};
