@@ -85,8 +85,8 @@ test('从业务版本各自的锁取得中央提交，并补齐浅检出缺失�
  const work=join(dir,'work'),history=join(dir,'history'),skills=join(dir,'skills');
  const central='perfectuser21/zenithjoy-skills';
  const git=(root,...args)=>execFileSync('git',['-C',root,'-c','user.name=CI','-c','user.email=test@localhost',
-   '-c','commit.gpgsign=false',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
- for(const root of [work,history,skills]){mkdirSync(root);git(root,'init','--quiet');}
+   '-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ for(const root of [work,history,skills]){mkdirSync(root);git(root,'init','--quiet','-b','cp-1210-source-fixture');}
  function commit(root,name,value){
    writeFileSync(join(root,name),value);git(root,'add',name);git(root,'commit','-qm','test');return git(root,'rev-parse','HEAD');
  }
@@ -99,7 +99,7 @@ test('从业务版本各自的锁取得中央提交，并补齐浅检出缺失�
  const loadCommit=(root,repository,revision)=>{
    try{if(git(root,'rev-parse','--verify',revision+'^{commit}')===revision)return;}catch{}
    fetched.push([repository,revision]);
-   git(root,'fetch','--quiet','--no-tags',repository===central?skills:history,revision);
+   git(root,'fetch','--quiet','--no-tags','--depth=1',repository===central?skills:history,revision);
  };
  prepareFoundationSources(work,record,{loadCommit});
  assert.deepEqual(fetched,[[repo,old],[central,newSkill],[central,oldSkill]]);
