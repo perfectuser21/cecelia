@@ -1,5 +1,6 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
+import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
 import {CODING_MUTATION_TASK_TYPES,RETIRED_DEVELOPMENT_TASK_TYPES} from './task-type-registry.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -17,7 +18,7 @@ async function readProductionStageDeployment() {
   return response.json();
 }
 
-async function requireStageDeployment(task, url, pr, readDeployment) {
+async function requireStageDeployment(task, url, pr, readDeployment, verifySuccessor) {
   const { [QA_STAGE_SEAL]: seal, ship_candidate: candidate, independent_e2e: independent } = task.result;
   const mergedSha = pr.mergeCommit?.oid;
   if (seal.task_id !== task.id || seal.repo !== 'perfectuser21/cecelia' || seal.repo !== candidate?.repo
@@ -29,16 +30,24 @@ async function requireStageDeployment(task, url, pr, readDeployment) {
   let deployment;
   try { deployment = await readDeployment(); } catch { refuse('PR_MERGE_UNVERIFIED', url); }
   const receipt = deployment?.settlement;
-  if (deployment?.status !== 'idle' || deployment?.settled !== true || deployment.git_sha !== mergedSha
-    || receipt?.git_sha !== mergedSha || receipt.outcome !== 'success' || receipt.business_readback?.status !== 'passed'
+  const liveSha = deployment?.git_sha;
+  if (deployment?.status !== 'idle' || deployment?.settled !== true || !SHA.test(liveSha ?? '')
+    || receipt?.git_sha !== liveSha || receipt.outcome !== 'success' || receipt.business_readback?.status !== 'passed'
     || !Number.isFinite(Date.parse(receipt.confirmed_at)) || Date.parse(receipt.confirmed_at) < Date.parse(pr.mergedAt)) {
     refuse('PR_MERGE_UNVERIFIED', url);
   }
+  if (liveSha !== mergedSha) {
+    let preserved = false;
+    try { preserved = await verifySuccessor(mergedSha, liveSha); } catch { /* No closure proof. */ }
+    if (preserved !== true) refuse('PR_MERGE_UNVERIFIED', url);
+  }
+  return { merge_sha: mergedSha, release_sha: liveSha, confirmed_at: receipt.confirmed_at };
 }
 
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
-export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment, readPr=async url=>{
+export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
+  verifyStageSuccessor = readVerifiedSuccessor, readPr=async url=>{
   const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout:10000,maxBuffer:65536});
   return JSON.parse(stdout);
 }}={}) {
@@ -82,6 +91,9 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
     || pr.isCrossRepository !== false)) refuse('PR_MERGE_UNVERIFIED');
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
-  if (stageSeal) await requireStageDeployment(task, url, pr, readStageDeployment);
-  return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid})};
+  const stageDeployment = stageSeal
+    ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor)
+    : null;
+  return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid}),
+    ...(stageDeployment && { stageDeployment })};
 }
