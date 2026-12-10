@@ -25,6 +25,15 @@ it('Toonflow 独立 QA 接力进入现有完成后调度循环', () => {
   expect(schedulerJobsModule.SERIAL_JOBS).not.toContain(job);
 });
 describe('scheduler-jobs 注册表', () => {
+  it('定时任务派到仓库发现实际 handler', async () => {
+    const { runRepositoryDiscovery } = await import('../cron/repository-discovery.js');
+    const job = JOBS.find(item => item.name === 'owned-repository-discovery');
+    expect(job).toMatchObject({needsPool: true, cadence: {everySec: 3600}});
+    const pool = makePool();
+    await runSchedulerJobsOnce(pool, [job]);
+    expect(runRepositoryDiscovery).toHaveBeenCalledWith(pool);
+  });
+
   it('实际默认轮仅保留镜像Janitor，不访问退役缓存HTTP入口', async () => {
     const { runImageRetentionJanitor } = await import('../image-retention-scheduler.js');
     const pool = makePool();
