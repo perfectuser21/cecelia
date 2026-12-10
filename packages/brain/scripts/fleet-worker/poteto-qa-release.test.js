@@ -4,26 +4,21 @@ import { expect, it } from 'vitest';
 
 const script = fileURLToPath(new URL('./poteto-qa-release.py', import.meta.url));
 
-it('隔离发行的原子切换可恢复旧指针，摘要变化在切换前拒绝', () => {
+it('生产切换仅交给该 SHA 的原生 drain 事务', () => {
   const result = spawnSync('python3', ['-B', '-c', `
-import hashlib, importlib.util, json, pathlib, tempfile
-spec = importlib.util.spec_from_file_location('qa_release', __import__('sys').argv[1])
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
-with tempfile.TemporaryDirectory() as tmp:
-    root = pathlib.Path(tmp)
-    pointer = root / 'profile.json'
-    pointer.write_bytes(b'old')
-    old = release.digest(b'old')
-    release.switch_pointer(pointer, old, b'new', uid=__import__('os').getuid(), gid=__import__('os').getgid())
-    assert pointer.read_bytes() == b'new'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('qa_release', sys.argv[1])
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+sha = 'b' * 40
+for action in ['preflight','hold','apply','rollback','resume','attest']:
+    assert r.cutover_command(sha, action) == ['/opt/homebrew/bin/node',
+        '/usr/local/libexec/cecelia/pstack-qa-rollout/'+sha+'/qa-cutover.cjs', action, sha]
+for action in ['activate','force','--admin']:
     try:
-        release.switch_pointer(pointer, old, b'wrong', uid=__import__('os').getuid(), gid=__import__('os').getgid())
-        raise AssertionError('stale writer')
-    except ValueError:
-        assert pointer.read_bytes() == b'new'
-    release.switch_pointer(pointer, release.digest(b'new'), b'old', uid=__import__('os').getuid(), gid=__import__('os').getgid())
-    assert pointer.read_bytes() == b'old'
+        r.cutover_command(sha, action)
+        raise AssertionError('unsupported operation')
+    except ValueError: pass
 `, script], { encoding: 'utf8' });
   expect(result.status, result.stderr).toBe(0);
 });
@@ -37,7 +32,8 @@ spec.loader.exec_module(r)
 with tempfile.TemporaryDirectory() as tmp:
     root = pathlib.Path(tmp)
     r.RELEASES = root / 'runtime'
-    r.ACTIVE = root / 'active.json'
+    r.ACTIVE = root / 'config' / 'active.json'
+    r.put(r.ACTIVE.parent/'poteto-qa-toonflow-cases.json', b'toonflow')
     old_sha = 'a' * 40
     old = r.RELEASES / old_sha
     r.put(old / 'SOURCE_REVISION', old_sha.encode())
@@ -84,11 +80,12 @@ with tempfile.TemporaryDirectory() as tmp:
     out.mkdir()
     r.stage(repo, revision, cache, out)
     r.verify(out, revision)
-    assert (out / 'probe/poteto-qa-probe.mjs').read_bytes() == b'export const version = 1;'
-    assert (out / 'probe/workspace-cases.json').read_bytes() == b'workspace'
-    assert json.loads((out / 'staging/issuer.json').read_bytes())['probe_profile'] == str(r.RELEASES/revision/'staging/probe.json')
-    assert (out/'staging/previous-profile.json').read_bytes() == r.ACTIVE.read_bytes()
-    (out/'probe/poteto-qa-cases.mjs').write_bytes(b'drift')
+    assert (out / 'release/probe/poteto-qa-probe.mjs').read_bytes() == b'export const version = 1;'
+    assert (out / 'release/probe/workspace-cases.json').read_bytes() == b'workspace'
+    contract = json.loads((out / 'contract/source-and-incumbent.json').read_bytes())
+    assert contract['issuer']['replace_only']['probe_profile'] == str(r.RELEASES/revision/'staging/probe.json')
+    assert contract['preserved_input_sha256'][str(r.ACTIVE)] == r.digest(r.ACTIVE.read_bytes())
+    (out/'release/probe/poteto-qa-cases.mjs').write_bytes(b'drift')
     try:
         r.verify(out, revision)
         raise AssertionError('accepted modified bundle')
