@@ -20,6 +20,18 @@ const path = 'src/test/refresh.js';
 const input = '给 perfectuser21/zenithjoy-workspace 修复导入清单后刷新白屏的问题。';
 
 export function checkInvestigationIntake(getClient) {
+  it.each([
+    '在 GitHub 仓库 perfectuser21/zenithjoy-toonflow，请修改文件`apps/server/src/routes/workspaces/files/mashupZip.ts`和 `Dockerfile`。',
+    '在 GitHub 仓库 perfectuser21/zenithjoy-toonflow，请修改根目录`CODE_OF_CONDUCT.md`。',
+    '请修复 Toonflow 的 Dockerfile。',
+    '在 GitHub 仓库 perfectuser21/zenithjoy-toonflow，请修复 Dockerfile 的构建脚本报错。',
+    '请修改 perfectuser21/zenithjoy-toonflow 的文件 `Dockerfile`。',
+  ])('已授予仓级执行权仍需核实点名文件的实际归属：%s', async input => {
+    const response = await request(app).post('/api/brain/intent/create').send({ input, options: { createTasks: false, createProject: false } });
+    expect(response.body.created).toEqual({ project: null, tasks: [] });
+    expect(response.body.codingIntake).toMatchObject({ status: 'read_only', missingContext: expect.arrayContaining(['map_scope']) });
+  });
+
   describe('受信原请求的 P-Stack 调查接力', () => {
     it('带仓库位置助词的原始报障沿普通只读预览核实归属', async () => {
       const repo = 'ci-templates';

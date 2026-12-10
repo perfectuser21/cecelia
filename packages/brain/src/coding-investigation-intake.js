@@ -1,3 +1,4 @@
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { createHash } from 'node:crypto';
 import pool from './db.js';
 import { HANDOFF_SCHEMA_VERSION } from './handoff.js';
@@ -37,13 +38,17 @@ export async function investigateCodingRequest(preview, options) {
 
   const source = await readInvestigationSource(slug);
   if (!source) return preview;
+  const managed = slug === managedRepositories.TOONFLOW.repo;
   const contract = { original_input: originalInput, repo, source_repo: slug, ...source,
+    ...(managed && { requested_paths: parsed.codingRequest.requestedPaths ?? [],
+      requested_paths_complete: parsed.codingRequest.requestedPathsComplete ?? (parsed.codingRequest.requestedPaths === undefined) }),
     change_kind: parsed.codingRequest.changeKind, source_revision: investigationRevision, project_id: projectId, goal_id: goalId };
   const { task } = await createRoutedTask(pool, {
     source: 'conversation', source_id: sourceId, title: '调查编码请求：' + originalInput.slice(0, 82),
     description: [
       '通过团队 /dev 固定读取器读取 Poteto Mode 与 investigation 原稿（' + investigationRevision + '），只读调查本次编码请求。',
       '用户原话：' + originalInput,
+      ...(managed ? ['调查证据须覆盖用户点名的每个目标。map_scope_hint 填这些文件在活动地图中的功能节点。'] : []),
       '从 ' + slug + ' 的 ' + source.base_ref + ' 和提交 ' + source.base_sha + ' 复查行为、映射归属和需求。记录来源、意图及可证伪的验收条件。',
       '原请求、执行权和证据均充足时，把一个开发步骤交回原单。用 buildHandoff 或正式任务 PATCH 创建 result.handoff；'
         + 'schema_version=' + HANDOFF_SCHEMA_VERSION + '，task_id 为本调查 ID，verdict=PASS，done 为已证实的事实。'
