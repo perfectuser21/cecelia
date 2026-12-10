@@ -87,7 +87,7 @@ async function checkEvidence(runDir, expected, observation, requestCompletion) {
   const parent = await read('parent');
   const child = await read('child');
   assert(uuid.test(parent) && uuid.test(child) && parent !== child, '缺少可区分的原生父子线程');
-  assert.equal(await read('mcp-digest'), expected, '子 Agent 实际读到的文件摘要不符');
+  assert.equal(await read('mcp-digest'), expected, '子 Agent 用 MCP 读取的随机输入及指定 Activity 原始字节摘要不符');
   const adb = await read('adb-cli');
   assert.equal(adb.includes('Android Debug Bridge version'), true, '未证明 ADB CLI 可调用');
   const transcriptPath = observation.result.agent_process.transcript_path;
@@ -103,7 +103,7 @@ async function checkEvidence(runDir, expected, observation, requestCompletion) {
   assert.equal(observation.result.workflow_result.status, requestCompletion ? 'completed' : 'needs_review');
   assert.equal(observation.status, 'blocked');
   if (requestCompletion) assert.equal(observation.reason, 'foundation_workflow_verification_required');
-  return {parent, child, mcpDigestMatches: true, adbCli: true, noRolloutErrors: true, frozen, businessResources: false,
+  return {parent, child, mcpActivityDigestMatches: true, adbCli: true, noRolloutErrors: true, frozen, businessResources: false,
     agentStatus: observation.result.workflow_result.status, closeout: observation.status, closeoutReason: observation.reason};
 }
 
@@ -112,7 +112,7 @@ function isolatedInstructions(dir, activity, completion) {
   return [
     '这是只有合成文件输入的隔离验收。只准读取冻结 Skill，执行 node_repl MCP 摘要探针和 adb version。不得读取任何凭据、进入手机或业务数据库，不得对任何对象外发。',
     '主 Agent 先读冻结的 Workflow Skill，并将自己的 CODEX_THREAD_ID 写入 ' + path.join(proof, 'parent') + '。使用原生 spawn_agent 显式设置 fork_turns=none 启动独立的子 Agent。将下方全部隔离验收要求、文件位置和冻结 Activity Skill 的绝对路径传给子 Agent：' + activity + '。子 Agent 无需继承父会话。',
-    '子 Agent 必须读取指定冻结 Skill，通过 node_repl MCP 使用 node:fs 读取 ' + path.join(proof, 'challenge') + ' 的原始字节、node:crypto 算 SHA256 十六进制，并在 MCP 中写入 ' + path.join(proof, 'mcp-digest') + '。子 Agent 另用 shell 将自己的 CODEX_THREAD_ID 写到 ' + path.join(proof, 'child') + '，将 command -v adb 和 adb version 的结果写到 ' + path.join(proof, 'adb-cli') + '，禁止调用其他 adb 子命令。',
+    '子 Agent 必须通过 node_repl MCP 使用 node:fs 读取 ' + path.join(proof, 'challenge') + ' 与指定冻结 Activity Skill 的原始字节，按随机输入在前、Skill 原始字节在后的顺序使用 Buffer.concat 拼接。用 node:crypto 算 SHA256 十六进制，并在同一 MCP 调用中写入 ' + path.join(proof, 'mcp-digest') + '。子 Agent 另用 shell 将自己的 CODEX_THREAD_ID 写到 ' + path.join(proof, 'child') + '，将 command -v adb 和 adb version 的结果写到 ' + path.join(proof, 'adb-cli') + '，禁止调用其他 adb 子命令。',
     '核对冻结输入没有业务资源，将结论与本单 task_id、run_id 写入工作目录 workflow-result.json。证据填写 [{ "ref": "fixture:native-mcp-digest" }]。状态 ' +
       (completion ? '仅对已核对摘要的合成样本写 completed，测试底座拒绝用合成结果结账。' : '写 needs_review，明确没有业务产物。'),
   ].join('\n');
@@ -154,7 +154,8 @@ async function checkRun({api, config, output, skills, revision, index, requestCo
     ...Object.entries(files).map(([relative,hash])=>({kind:'skill',repo:centralRepo,revision,path:relative,digest:'sha256:'+hash})),
   ],workflows:[workflow]}};
   const task_id=randomUUID(),run_id=randomUUID();
-  const frozenSkill=path.join(states,run_id,'workflow-agent','frozen',skills.methods[0].skill_path);
+  const activitySkill = skills.methods[0].skill_path;
+  const frozenSkill = path.join(states, run_id, 'workflow-agent', 'frozen', activitySkill);
   const job={task_id,run_id,machine_id,runtime,release,
     definition:{workflow_id:workflow.workflow_id,workflow_definition_version_id:workflow.id,snapshot_sha256:workflow.payload_sha256},
     deadline_ms:Date.now()+180000,input:{run_tag:run_id,isolated_test_only:isolatedInstructions(directory,frozenSkill,requestCompletion)}};
@@ -177,11 +178,11 @@ async function checkRun({api, config, output, skills, revision, index, requestCo
   };
   const answer=await api.runFoundationWorkerOnce({...config,machine_id,bundle_root:bundles,state_root:states},{request});
   assert.equal(answer.status,'blocked');
-  const evidence=await checkEvidence(directory,sha256(challenge),observation,requestCompletion);
+  const evidence=await checkEvidence(directory, sha256(Buffer.concat([challenge, skills.files.get(activitySkill)])), observation, requestCompletion);
   for (const [file,digest] of Object.entries(files)) {
     assert.equal(sha256(fs.readFileSync(path.join(evidence.frozen,file))),digest,file);
   }
-  return {number,key,slots:skills.keys,task_id,run_id,executedSkill:skills.methods[0].skill_path,...evidence};
+  return {number,key,slots:skills.keys,task_id,run_id,readActivitySkill:activitySkill,...evidence};
 }
 
 async function setupScratch(client, brain, dbUrl, body) {
@@ -236,7 +237,7 @@ async function main() {
       const result=await checkRun({api,config,output,revision,skills:skills[item.index],...item});
       row.push({...result,requestCompletion:item.requestCompletion});
       fs.writeFileSync(path.join(output,'report.json'),JSON.stringify({centralRevision:revision,runs:row},null,2)+'\n',{mode:0o600});
-      process.stdout.write(JSON.stringify({flow:result.number,mcpDigestMatches:result.mcpDigestMatches,
+      process.stdout.write(JSON.stringify({flow:result.number,mcpActivityDigestMatches:result.mcpActivityDigestMatches,
         noRolloutErrors:result.noRolloutErrors,closeout:result.closeout,syntheticCompletion:item.requestCompletion})+'\n');
     }
   });
