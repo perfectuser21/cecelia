@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { readRegisteredBase } from './execution-directory/registered-coding-repository.js';
 import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
@@ -279,6 +280,17 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       decision = { ...decision, evidence: { ...decision.evidence, base_ref: TOONFLOW.baseRef } };
     } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
+    }
+    const directTargets = options.toonflowTargetScope;
+    if (directTargets !== undefined) {
+      const publishedTargets = persistedReceipt?.evidence?.toonflow_target_scope;
+      if (!toonflowCoding || request.source !== 'conversation' || !directTargets
+          || (publishedTargets !== undefined && !isDeepStrictEqual(directTargets, publishedTargets))) {
+        throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
+      }
+      if (!persistedReceipt || publishedTargets !== undefined) {
+        decision.evidence = { ...decision.evidence, toonflow_target_scope: directTargets };
+      }
     }
     if (continuation) {
       if (persistedReceipt && persistedReceipt.evidence?.coding_investigation_task_id !== request.parent_task_id) {
