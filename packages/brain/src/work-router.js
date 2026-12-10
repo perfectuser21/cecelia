@@ -121,8 +121,6 @@ export function isHeadedLedgerRequest(request = {}) {
   return request.task?.executor_kind === 'headed-session';
 }
 
-const AGENT_DEVELOPMENT_REPOS = new Set(['cecelia', 'perfectuser21/cecelia', 'zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace']);
-
 export function selectPipeline(input) {
   const axes = {
     artifact_kind: input.artifact_kind ?? 'code',
@@ -190,11 +188,11 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
   const codingCode = work_kind === 'coding_mutation' && artifact_kind === 'code';
   const repo = codingCode ? resolveRepo(request, repositoryFacts) : null;
   const headed = codingCode && isHeadedLedgerRequest(input);
-  const { TOONFLOW, hasToonflowCodingScope } = managedRepositories;
+  const { TOONFLOW, hasToonflowCodingScope, supportsOrdinaryManagedCoding } = managedRepositories;
   const toonflow = repo === TOONFLOW.registry && request.repo_hint === TOONFLOW.repo
     && hasToonflowCodingScope(input.map_scope_hint);
   if ((request.map_scope_hint.includes(TOONFLOW.scope) && (!codingCode || headed || !toonflow))
-    || (codingCode && !headed && !AGENT_DEVELOPMENT_REPOS.has(repo) && !toonflow)) {
+    || (codingCode && !headed && !supportsOrdinaryManagedCoding(repo) && !toonflow)) {
     const error = new Error('agent_repo_unsupported');
     error.code = 'agent_repo_unsupported';error.repo = repo;throw error;
   }

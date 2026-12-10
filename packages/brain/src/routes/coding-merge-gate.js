@@ -16,11 +16,12 @@ import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { createToonflowRecoveryRouter } from './toonflow-recovery.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
-import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate } from '../lib/managed-github-candidate.js';
+import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyRegisteredHeadedCandidate } from '../lib/managed-github-candidate.js';
 
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
 const SHA = /^[a-f0-9]{40}$/;
+const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 const toonflowPotetoHeader = 'x-toonflow-poteto-brain-token';
@@ -48,9 +49,10 @@ function toonflowCandidateAuth(method, path) {
   };
 }
 
-function mergeIdentity(query) {
+function mergeIdentity(query, allowRegistered = false) {
   const { repo, pr, head } = query;
-  if (typeof repo !== 'string' || !codingBaseBranch(repo)
+  if (typeof repo !== 'string'
+    || (!codingBaseBranch(repo) && !(allowRegistered && GITHUB_REPO.test(repo)))
     || typeof pr !== 'string' || !/^[1-9][0-9]{0,8}$/.test(pr)
     || typeof head !== 'string' || !SHA.test(head)) return null;
   return { repo, pr: Number(pr), head, url: `https://github.com/${repo}/pull/${pr}` };
@@ -91,7 +93,8 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.use('/toonflow-recovery', createToonflowRecoveryRouter({ pool, publicKey: independentPublicKey }));
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const identity = mergeIdentity(req.query);
+    const identity = mergeIdentity(req.query, !independent && req.query.base !== undefined);
+    const registeredHeaded = identity && !codingBaseBranch(identity.repo);
     const { base, retry } = req.query;
     const toonflow = identity?.repo === TOONFLOW.repo;
     const verifyBase = !independent && (base !== undefined || toonflow);
@@ -121,7 +124,8 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       const verifyGitHub = verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
       if ((toonflow && (rows[0].task_type !== 'codex_dev'
           || !matchesToonflowCodingPayload(payload) || payload.base_sha !== base))
-        || (verifyGitHub && !await verifyGitHubCandidate(identity, base, toonflow ? payload.branch : undefined))) {
+        || (registeredHeaded && !await verifyRegisteredHeadedCandidate(pool, rows[0], identity, base))
+        || (!registeredHeaded && verifyGitHub && !await verifyGitHubCandidate(identity, base, toonflow ? payload.branch : undefined))) {
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
       }
       if (action) {

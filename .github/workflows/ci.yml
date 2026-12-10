@@ -144,6 +144,11 @@ jobs:
           src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js
           src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js
           --maxWorkers=1 --minWorkers=1
+      - name: 登记仓库有头候选的数据库回归
+        working-directory: packages/brain
+        env:
+          TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch
+        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-headed-candidate.pg.integration.test.js --maxWorkers=1 --minWorkers=1
       - name: Verify real process recovery without replay
         env:
           TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch
