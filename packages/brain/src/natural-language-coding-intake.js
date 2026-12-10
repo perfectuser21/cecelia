@@ -97,8 +97,8 @@ function hasRepositoryCommandTarget(command) {
 
 // 只把明确放在修复动词或介词之后的 owner/repo 当作仓库；目标中的文件路径不参与推断。
 function readNamedRepositoryRepair(text) {
-  const lead = /^(?:(?:请|帮我|麻烦)[ \t]*)?(修复|给|为)[ \t]*(`?)([\w.-]{1,100}\/[\w.-]{1,100})\2[ \t]*(的|修复)/u.exec(text);
-  if (!lead || (lead[1] === '修复') !== (lead[4] === '的')) return null;
+  const lead = /^(?:(?:请|帮我|麻烦)[ \t]*)?(修复|给|为)[ \t]*(`?)([\w.-]{1,100}\/[\w.-]{1,100})\2[ \t]*(的|[里中](?:的|[ \t]*[，,])|修复)/u.exec(text);
+  if (!lead || (lead[1] === '修复') === (lead[4] === '修复')) return null;
   const target = text.slice(lead[0].length).trimStart();
   return { repoHint: normalizeRepoHint(lead[3]), command: '修复' + target };
 }
