@@ -12,6 +12,12 @@ const TOONFLOW = Object.freeze({
   qaProfile: 'managed-coding-toonflow-qa',
 });
 
+const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
+
+function supportsProtectedShipping(repo) {
+  return repo === TOONFLOW.repo || repo === WORKSPACE_REPO;
+}
+
 function supportsOrdinaryManagedCoding(registryRepo) {
   if (typeof registryRepo !== 'string') return false;
   return ordinaryCodingRepos.has(registryRepo.includes('/') ? registryRepo : `perfectuser21/${registryRepo}`);
@@ -67,4 +73,4 @@ function resolveRegisteredWorkerBaseBranch(cfg, repo) {
   return commonCredential || scopedCredential ? product.base_branch : null;
 }
 
-module.exports = { isRegisteredCodingTask, REGISTERED_PROFILES, FULL_REPO, validBaseBranch, resolveRegisteredWorkerBaseBranch, TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };
+module.exports = { WORKSPACE_REPO, supportsProtectedShipping, isRegisteredCodingTask, REGISTERED_PROFILES, FULL_REPO, validBaseBranch, resolveRegisteredWorkerBaseBranch, TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification, MANAGED_CI_RECOVERY_RESULT_KEY as markerKey } from './coding-pathway-completion.js';
-import { startRun } from './task-run.js';
+import { recordManagedRecoveryCodingLaunch, startRun } from './task-run.js';
 import { transaction } from '../execution-directory/store.js';
 import { dispatchCodingLaunch, inspectManagedCodingRun } from '../execution-directory/coding-worker.js';
 
@@ -25,19 +25,25 @@ function matchesCandidate(task, observed) {
     && task.payload?.branch === observed.branch && uuid.test(task.payload?.current_run_id ?? '');
 }
 
-function workerIdentity(task, observed) {
-  const worker = task.coding_launch;
+function matchesWorkerReceipt(worker, { taskId, runId, repo, branch, accountId }) {
   const acceptedStart = worker?.schema_version === 'fleet-coding-start/v1'
     && ['accepted', 'already_accepted'].includes(worker.status);
   const inspectedStart = worker?.schema_version === 'fleet-coding-inspect/v1'
     && ['submitted', 'running', 'exited'].includes(worker.status);
-  if ((!acceptedStart && !inspectedStart) ||
-    worker.task_id !== task.id || worker.run_id !== task.payload.current_run_id ||
-    worker.repo !== observed.repo || worker.branch !== observed.branch ||
-    worker.machine_id !== 'us-mac-m4' || !/^team[1-6]$/.test(worker.account_id ?? '')) {
-    reject('MANAGED_CI_RECOVERY_INELIGIBLE');
-  }
+  return (acceptedStart || inspectedStart) && worker.task_id === taskId && worker.run_id === runId
+    && worker.repo === repo && worker.branch === branch && worker.machine_id === 'us-mac-m4'
+    && /^team[1-6]$/.test(worker.account_id ?? '') && (accountId === undefined || worker.account_id === accountId);
+}
+
+function workerIdentity(task, observed) {
+  const worker = task.coding_launch;
+  if (!matchesWorkerReceipt(worker, { taskId: task.id, runId: task.payload.current_run_id,
+    repo: observed.repo, branch: observed.branch })) reject('MANAGED_CI_RECOVERY_INELIGIBLE');
   return worker;
+}
+
+function replacementIdentity(task, marker) {
+  return { taskId: task.id, runId: marker.run_id, repo: marker.repo, branch: marker.branch, accountId: marker.worker.account_id };
 }
 
 async function loadCandidate(pool, observed) {
@@ -86,18 +92,28 @@ async function claimRecovery(pool, task, marker, beginRun) {
   });
 }
 
-async function markLaunched(pool, task, marker) {
-  const next = { ...marker, status: 'launched' };
-  const result = await pool.query(`
-    UPDATE tasks
-       SET result = jsonb_set(result, '{managed_ci_recovery}', $3::jsonb), updated_at = NOW()
-     WHERE id = $1 AND status = 'in_progress' AND executor_kind = 'external-worker'
-       AND payload->>'current_run_id' = $2 AND result->'managed_ci_recovery' = $4::jsonb
-       AND claimed_by = $5 AND claimed_at = $6::timestamptz
-       AND result->'coding_pathway_selection' = $7::jsonb AND result->'ship_candidate' = $8::jsonb`,
-  [task.id, marker.run_id, JSON.stringify(next), JSON.stringify(marker), task.claimed_by, task.claimed_at,
-    JSON.stringify(task.result.coding_pathway_selection), JSON.stringify(task.result.ship_candidate)]);
-  return result.rowCount === 1 ? next : marker;
+async function markLaunched(pool, task, marker, receipt) {
+  const identity = replacementIdentity(task, marker);
+  if (!matchesWorkerReceipt(receipt, identity)) reject('MANAGED_CI_RECOVERY_NEW_RUN_UNCONFIRMED');
+  if (marker.status === 'launched' && matchesWorkerReceipt(task.coding_launch, identity)) return marker;
+
+  return transaction(pool, async db => {
+    const next = { ...marker, status: 'launched' };
+    const result = await db.query(`
+      UPDATE tasks
+         SET result = jsonb_set(result, '{managed_ci_recovery}', $3::jsonb), updated_at = NOW()
+       WHERE id = $1 AND status = 'in_progress' AND executor_kind = 'external-worker'
+         AND payload->>'current_run_id' = $2 AND result->'managed_ci_recovery' = $4::jsonb
+         AND claimed_by = $5 AND claimed_at = $6::timestamptz
+         AND result->'coding_pathway_selection' = $7::jsonb AND result->'ship_candidate' = $8::jsonb`,
+    [task.id, marker.run_id, JSON.stringify(next), JSON.stringify(marker), task.claimed_by, task.claimed_at,
+      JSON.stringify(task.result.coding_pathway_selection), JSON.stringify(task.result.ship_candidate)]);
+    if (result.rowCount !== 1) return marker;
+    const saved = await recordManagedRecoveryCodingLaunch({ taskId: task.id, runId: marker.run_id, receipt,
+      reservation: { ...marker, status: 'reserved' } }, { transactionClient: db });
+    if (!matchesWorkerReceipt(saved, identity)) reject('MANAGED_CI_RECOVERY_NEW_RUN_UNCONFIRMED');
+    return next;
+  });
 }
 
 export async function recoverManagedCiRun({ pool, observed }, {
@@ -117,7 +133,7 @@ export async function recoverManagedCiRun({ pool, observed }, {
       || !['reserved', 'launched'].includes(marker.status)) reject('MANAGED_CI_RECOVERY_ALREADY_RESERVED');
     const existing = await inspect({ pool, ...marker.worker, run_id: marker.run_id });
     if (['submitted', 'running', 'exited'].includes(existing?.status)) {
-      return marker.status === 'launched' ? marker : markLaunched(pool, task, marker);
+      return markLaunched(pool, task, marker, existing);
     }
     if (marker.status !== 'reserved' || existing?.status !== 'not_found') reject('MANAGED_CI_RECOVERY_NEW_RUN_UNCONFIRMED');
   } else {
@@ -140,9 +156,5 @@ export async function recoverManagedCiRun({ pool, observed }, {
   };
   const receipt = await launch({ task, taskId: task.id, runId: marker.run_id,
     branch: observed.branch, accountId: marker.worker.account_id, confirmReservation });
-  if (receipt?.run_id !== marker.run_id || receipt?.account_id !== marker.worker.account_id ||
-    !['accepted', 'already_accepted', 'running', 'submitted', 'exited'].includes(receipt?.status)) {
-    reject('MANAGED_CI_RECOVERY_NEW_RUN_UNCONFIRMED');
-  }
-  return markLaunched(pool, task, marker);
+  return markLaunched(pool, task, marker, receipt);
 }

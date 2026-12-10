@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { codingBaseBranch, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
@@ -49,7 +49,7 @@ function validCodingQa(input, registeredBaseBranch) {
 function validCodingShipping(input) {
   if (!input) return false;
   const { pr, head, base, ...launch } = input;
-  return launch.repo === TOONFLOW.repo && launch.account_id === 'team6' && validCodingStart(launch)
+  return supportsProtectedShipping(launch.repo) && launch.account_id === 'team6' && validCodingStart(launch)
     && [base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
     && base !== head && Number.isSafeInteger(pr) && pr > 0;
 }

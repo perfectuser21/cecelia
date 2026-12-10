@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { TOONFLOW } = require('./managed-coding-repositories.cjs');
+const { supportsProtectedShipping } = require('./managed-coding-repositories.cjs');
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
@@ -160,7 +160,7 @@ function createCodingRunner({
 
   function inspectShipping(identity) {
     const { pr, head, base, ...launch } = identity;
-    if (launch.repo !== TOONFLOW.repo || launch.account_id !== 'team6') throw failure('coding_shipping_unconfirmed');
+    if (!supportsProtectedShipping(launch.repo) || launch.account_id !== 'team6') throw failure('coding_shipping_unconfirmed');
     const run = files(launch);
     if (readJson(run.owner)?.run_id !== launch.run_id || readJson(run.submitted)?.run_id !== launch.run_id
       || inspect(launch).status !== 'running') throw failure('coding_shipping_unconfirmed');
