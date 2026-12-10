@@ -46,8 +46,28 @@ export function createIsolatedProbe(profile, policy = launcherPolicy) {
   };
 }
 
+async function launchRecoveryQa(pin, profile) {
+  if (typeof profile.recovery_token_file !== 'string' || !profile.recovery_token_file) {
+    throw Error('poteto_qa_recovery_config_invalid');
+  }
+  const { runManagedToonflowRecoveryQa } = await import('./poteto-qa-recovery.mjs');
+  const { createPotetoQaRunRevision } = await import('./poteto-qa-codex.mjs');
+  return runManagedToonflowRecoveryQa(pin, {
+    brainUrl: profile.recovery_brain_url ?? profile.brain_url,
+    workerToken: protectedFile(profile.recovery_token_file).trim(),
+    actor: profile.actor,
+    signingKey: createPrivateKey(protectedFile(profile.signing_key_file)),
+    runRevision: createPotetoQaRunRevision({
+      actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
+      model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: createIsolatedProbe(profile.probe_profile),
+    }),
+  });
+}
+
 export async function launchPotetoQa(pin, profileFile) {
+  if (pin?.phase === 'recovery-preflight' && process.getuid() !== 0) throw Error('poteto_qa_recovery_root_required');
   const profile = JSON.parse(protectedFile(profileFile));
+  if (pin?.phase === 'recovery-preflight') return launchRecoveryQa(pin, profile);
   const ledger = { brainUrl: profile.brain_url, brainToken: protectedFile(profile.brain_token_file).trim(),
     githubToken: protectedFile(profile.github_token_file).trim() };
   const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));

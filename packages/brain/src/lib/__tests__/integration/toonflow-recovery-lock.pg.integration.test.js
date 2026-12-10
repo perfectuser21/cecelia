@@ -8,6 +8,7 @@ import { verifyLockedToonflowRecoveryRoute } from '../../toonflow-recovery-route
 import { buildToonflowRecoveryQaBinding, signToonflowRecoveryQaProof } from '../../toonflow-recovery-qa-proof.js';
 import { createToonflowRecoveryQaSessions } from '../../toonflow-recovery-qa-session.js';
 import { readVerifiedToonflowRecoveryQaContext } from '../../toonflow-recovery-preflight.js';
+import { createToonflowRecoveryQaService } from '../../toonflow-recovery-qa-store.js';
 import { reserveToonflowShippingRecovery } from '../../toonflow-recovery-reservation.js';
 import { codingReceipt } from '../../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
@@ -376,4 +377,25 @@ it('签前从真实 PG 读取原路由，用一次性许可签发后才允许预
   await expect(f.reserve(signed.envelope)).resolves.toMatchObject({ status: 'reserved' });
   await expect(receipts(f.task_id)).resolves.toMatchObject([{ evidence: { qa_session_id: permit.session_id } }]);
   expect(runQa).toHaveBeenCalledTimes(1);
+});
+
+
+it('受保护许可跨服务重启仅能领取一次，签发前后原任务仍为 failed', async () => {
+  const f = await recoveryFixture();
+  await insertRoute(f);
+  const settings = { ...f.deps, worker: f.approval.worker, operator: f.auth.actor, verifyWorker: async () => true };
+  const createService = () => createToonflowRecoveryQaService(pool, settings);
+  const issued = await createService().open({ request: f.request, authorization_id: f.auth.authorization_id });
+  expect(issued).toMatchObject({ status: 'ready', authorization_id: f.auth.authorization_id });
+  const pin = { session_id: issued.session_id, authorization_id: issued.authorization_id };
+  const claims = await Promise.all([createService().consume(pin), createService().consume(pin)]);
+  expect(claims.map(item => item.status).sort()).toEqual(['blocked', 'claimed']);
+  const claimed = claims.find(item => item.status === 'claimed');
+  await expect(createService().revalidate(pin)).resolves.toMatchObject({ status: 'current', approval: claimed.approval });
+  await expect(createService().consume(pin)).resolves.toMatchObject({ status: 'blocked' });
+  const envelope = signToonflowRecoveryQaProof({ ...claimed, claims: f.attestation }, f.signingKey);
+  await expect(createService().result({ ...pin, envelope })).resolves.toMatchObject({ status: 'reserved', ...pin });
+  await expect(createService().result({ ...pin, envelope })).resolves.toMatchObject({ status: 'blocked' });
+  await expect(pool.query('SELECT status FROM tasks WHERE id=$1', [f.task_id])).resolves.toMatchObject({ rows: [{ status: 'failed' }] });
+  expect(await receipts(f.task_id)).toHaveLength(1);
 });

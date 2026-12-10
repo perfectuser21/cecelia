@@ -60,6 +60,7 @@ export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvel
     const route = await verifyRoute({ client, task: structuredClone(task), oldRun: structuredClone(oldRun), identity });
     if (!validToonflowRecoveryQaId(route) || route !== task.payload.routing_receipt_id) return blocked('TOONFLOW_RECOVERY_ROUTE_REQUIRED');
     const grant = await authorization({
+      client,
       task: structuredClone(task), oldRun: structuredClone(oldRun), identity,
       routingReceiptId: route, qaRunId: proof.qa_run_id, sessionId: signed.approval.session_id,
     });

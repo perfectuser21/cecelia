@@ -129,6 +129,19 @@ export function authorizedToonflowPostMergeRetry(task, candidate) {
     && Object.entries(identity).every(([key, value]) => retry[key] === value && original[key] === value);
 }
 
+export async function authorizeToonflowRecoveryQaWorker(pool, worker) {
+  const machineId = resolvePrimaryWorkerId();
+  if (worker?.machine_id !== machineId || machineId !== 'us-mac-m4'
+    || worker.account_id !== 'team6' || worker.profile_id !== TOONFLOW.qaProfile) return false;
+  return authorize(pool, {
+    snapshotVersion: directory.current()?.version, machineId, surface: 'harness',
+    provider: 'codex', account: worker.account_id, profileId: TOONFLOW.qaProfile, repo: TOONFLOW.repo,
+  }, ({ grant }) => {
+    requireScopedGrant(TOONFLOW.repo, grant, 'qa');
+    return true;
+  });
+}
+
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
