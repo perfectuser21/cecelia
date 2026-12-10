@@ -1,3 +1,4 @@
+import { validNativeWorkflowVerification, validWorkflowResult } from '../workflow-foundation/workflow-result.js';
 import { digest } from '../orchestrator/commander-decision.js';
 import { acceptsFoundationActivity, preflightDiagnostic } from '../workflow-foundation/receipts.js';
 
@@ -14,10 +15,35 @@ export function preflightBlockOf(task) {
   try{if(digest(result)!==reconciliation.result_sha256)return '';}catch{return '';}
   return '设备预检已尝试自动重连一次，仍未能验证设备连接';
 }
-export function activityProgressOf(task, diagnostic=preflightBlockOf(task)) {
-  return [activityCountOf(task),diagnostic].filter(Boolean).join('\n');
+export function verifiedNativeResult(task) {
+  if (task.status !== 'completed') return null;
+  const { foundation_runner: job, foundation_reconciliation: reconciliation, foundation_result: result } = task.result ?? {};
+  const run = job?.run;
+  if (job?.execution_mode !== 'native-parent' || !run || !run.run_id || !task.id
+      || job.task_id !== task.id || run.task_id !== task.id || result?.task_id !== task.id
+      || job.run_id !== run.run_id || result.run_id !== run.run_id || result.status !== 'agent_exited'
+      || reconciliation?.run_id !== run.run_id || reconciliation.status !== 'completed'
+      || reconciliation.dbos_status !== 'SUCCESS' || reconciliation.dbos_workflow_id !== `commander-foundation:${run.run_id}`
+      || reconciliation.definition_sha256 !== run.definition_sha256) return null;
+
+  const activities = run.contract?.activities;
+  if (!Array.isArray(activities) || !activities.length || !Array.isArray(task.workflow_activities)
+      || activities.length !== task.workflow_activities.length
+      || !activities.every((a, index) => a?.key && a.key === task.workflow_activities[index]?.id)) return null;
+  const { definition_sha256, ...definition } = run;
+  const receipt = result.workflow_result;
+  try {
+    if (digest(definition) === definition_sha256 && digest(result) === reconciliation.result_sha256
+        && validWorkflowResult(receipt, run)
+        && validNativeWorkflowVerification(result.workflow_verification, receipt, run, job.result_verifier_sha256)) return receipt;
+  } catch { /* 冻结结果不完整时保留活动回执。 */ }
+  return null;
 }
-function activityCountOf(task) {
+
+export function activityProgressOf(task, diagnostic=preflightBlockOf(task), nativeResult=verifiedNativeResult(task)) {
+  return [activityCountOf(task, nativeResult),diagnostic].filter(Boolean).join('\n');
+}
+function activityCountOf(task, nativeResult) {
   const activities = task.workflow_activities;
   const receipts = task.result?.foundation_result?.receipts;
   const live = task.foundation_activity_actions?.map(({ id, state, receipt }) => ({
@@ -37,6 +63,7 @@ function activityCountOf(task) {
       || typeof activity.label !== 'string' || !activity.label.trim()) return '';
     ids.add(activity.id);
   }
+  if (nativeResult) return `██████████ 100% · ${activities.length}/${activities.length} 已完成`;
   const outcomes = new Map();
   for (const event of events) {
     if (!ids.has(event?.id) || !['start', 'pass', 'fail'].includes(event.action)) return '';
