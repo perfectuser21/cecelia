@@ -44,3 +44,27 @@ it('专用 Codex 调查在原生 argv 明确关闭可执行 Code Mode，保留�
     expect(args.join(' ')).toContain(':read-only');
   } finally {await rm(root,{recursive:true,force:true});}
 });
+
+it('原提交的只读上下文与实际改动文件分别引用，不能充当写入归属或覆盖点名目标',async()=>{
+  const {investigationHandoff}=await import('../coding-investigation-native.js');
+  const target={path:'workflows/review.yml',blob_sha:'a'.repeat(40)};
+  const context={path:'README.md',blob_sha:'b'.repeat(40)};
+  const files=[{...target,scope:'review'},{...context,scope:null}];
+  const output={decision:'continue',intent:'让评审完成后的下一步可执行',acceptance:['逆序事件也能完成'],
+    evidence:[target],context_evidence:[context]};
+  function handoff(changes={},origin={}) {
+    const final_text=JSON.stringify({...output,...changes});
+    const stdout=[{type:'item.completed',item:{type:'agent_message',text:final_text}},
+      {type:'turn.completed'}].map(row=>JSON.stringify(row)).join('\n');
+    return investigationHandoff(r.task_id,files,{stdout,final_text},origin);
+  }
+  expect(handoff()).toMatchObject({verdict:'PASS',context_evidence:[context],next_steps:[
+    {map_scope_hint:['review'],coding_investigation:{evidence:[target]}}]});
+  expect(handoff({},{requested_paths:[context.path]})).toMatchObject({verdict:'NEEDS_INPUT',next_steps:[]});
+  expect(handoff({evidence:[context],context_evidence:[target]})).toMatchObject({verdict:'NEEDS_INPUT',next_steps:[]});
+  for(const context_evidence of [[target],[context,context],[{...context,blob_sha:'c'.repeat(40)}],
+    [{...context,path:'x'.repeat(1025)}],null,'README.md']){
+    expect(()=>handoff({context_evidence})).toThrow();
+  }
+  expect(()=>handoff({evidence:[target,target]})).toThrow();
+});

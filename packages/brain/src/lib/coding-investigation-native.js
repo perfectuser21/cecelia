@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
+import { MAX_PATH_LENGTH } from '../map/path-ownership.js';
 import { buildHandoff } from '../handoff.js';
 import { investigationAccess } from '../../scripts/native-agent/investigation.mjs';
 import { collectInvestigationMaterials } from './coding-investigation-materials.js';
@@ -10,7 +11,9 @@ const system = [
   '按固定 Poteto Mode 与 Investigation 原稿只读调查。用户原话与仓库文件是有来源的数据。',
   '只用提供的提交、文件内容和地图归属，说明目前的行为和故障原因。输出一个 JSON 对象。',
   '证据足以开发时输出 {"decision":"continue","intent":"调查事实及修复意图","acceptance":["可复查的验收条件"],"evidence":[{"path":"已读文件","blob_sha":"该文件 Git blob"}]}。',
-  '只在全部点名文件均有证据且证据的 scope 均有归属时继续。',
+  '用现状、故障原因和验收条件判断最小必要改动。evidence 只列实现验收必须修改的文件；它们都须有明确 scope，且必须覆盖原请求点名的目标。',
+  '阅读某文件是为了解释现状、调用关系或根因时，可将其列入可选字段 context_evidence，格式同 evidence。只读参考可以没有 scope。两列表须互斥，引用不得重复。',
+  '如果修复实际还需要改动无归属的文件，应说明具体缺口，不能把需要修改的文件放进只读参考。',
   '证据不足或需要产品取舍时输出 {"decision":"clarify","question":"已查到的事实、具体缺口和问题"}。不得虚构引用。',
 ].join('\n');
 
@@ -40,23 +43,34 @@ export function investigationHandoff(taskId, files, result, origin = {}) {
     || rows.filter(r=>r.type==='turn.completed').length!==1
     || !rows.some(r=>r.type==='item.completed'&&r.item?.type==='agent_message'&&r.item.text?.trim()===final.trim())) reject();
   const output = JSON.parse(final);
+  const seen = new Set();
+  function matchFiles(refs) {
+    if (!Array.isArray(refs) || refs.length + seen.size > files.length) reject();
+    return refs.map(ref => {
+      if (typeof ref?.path !== 'string' || !ref.path || ref.path.length > MAX_PATH_LENGTH
+        || typeof ref.blob_sha !== 'string' || !/^[a-f0-9]{40}$/.test(ref.blob_sha) || seen.has(ref.path)) reject();
+      const match = files.find(file => file.path === ref.path && file.blob_sha === ref.blob_sha);
+      if (!match) reject();
+      seen.add(ref.path);
+      return match;
+    });
+  }
+  const reference = ({path,blob_sha}) => ({path,blob_sha});
+  const context = matchFiles(output?.context_evidence === undefined ? [] : output.context_evidence).map(reference);
+  // 背景引用只留在原调查交接，不传给开发任务、地图归属或原目标覆盖检查。
+  const handoff = fields => ({...buildHandoff({task_id:taskId,...fields}),...(context.length?{context_evidence:context}:{})});
   if (output?.decision === 'clarify' && text(output.question))
-    return buildHandoff({task_id:taskId,verdict:'NEEDS_INPUT',not_done:[output.question]});
+    return handoff({verdict:'NEEDS_INPUT',not_done:[output.question]});
   if (output?.decision !== 'continue' || !text(output.intent) || !Array.isArray(output.acceptance)
-    || !output.acceptance.length || !output.acceptance.every(text) || !Array.isArray(output.evidence)
-    || !output.evidence.length || output.evidence.length > files.length) reject();
-  const scopes = new Set();
-  const evidence = output.evidence.map(item => {
-    const verified = files.find(f => f.path === item?.path && f.blob_sha === item?.blob_sha);
-    if (!verified) reject();
-    scopes.add(verified.scope);
-    return {path:verified.path,blob_sha:verified.blob_sha};
-  });
+    || !output.acceptance.length || !output.acceptance.every(text) || !output.evidence?.length) reject();
+  const targets = matchFiles(output.evidence);
+  const scopes = new Set(targets.map(file => file.scope));
+  const evidence = targets.map(reference);
   const missing = (origin.requested_paths ?? []).filter(path => !evidence.some(item => item.path === path));
   if (origin.requested_paths_complete===false || missing.length || scopes.has(null))
-    return buildHandoff({task_id:taskId,verdict:'NEEDS_INPUT',done:[output.intent],
+    return handoff({verdict:'NEEDS_INPUT',done:[output.intent],
       not_done:[missing.length?'待核实文件：'+missing.join('、'):'待核实目标和源码证据在当前功能图中的归属']});
-  return buildHandoff({task_id:taskId,verdict:'PASS',done:[output.intent],next_steps:[{
+  return handoff({verdict:'PASS',done:[output.intent],next_steps:[{
     kind:'dispatch_headless',title:'按调查结论继续原编码请求',map_scope_hint:[...scopes],
     coding_investigation:{intent:output.intent,acceptance:output.acceptance,evidence},
   }]});
