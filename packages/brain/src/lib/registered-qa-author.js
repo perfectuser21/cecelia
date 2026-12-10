@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {createRoutedTask} from '../work-routing-store.js';
 import {prepareAuthorRoute} from './registered-qa-author-route.js';
 import {buildHandoff} from '../handoff.js';
@@ -56,12 +58,19 @@ async function ensureChild(pool, task, binding) {
         result=result || jsonb_build_object('qa_author_retry',jsonb_build_object(
           'attempt',COALESCE((result #>> '{qa_author_retry,attempt}')::bigint,0)+1,'next_at',0))
         WHERE id=$1 AND parent_task_id=$3 AND claimed_by=$4 AND executor_kind='external-worker' AND task_type='codex_test_gen'
+          AND NOT (COALESCE(result #> '{evidence,worker_receipt}','{}'::jsonb) ? 'author_feedback')
           AND (payload->'registered_qa_author') - 'failed_qa_run_id' = $2::jsonb - 'failed_qa_run_id'
           AND ((status='cancelled' AND result ? 'qa_author_superseded') OR
             (status IN ('completed','failed') AND payload->'registered_qa_author' IS DISTINCT FROM $2::jsonb))`,
         [routed.task_id,binding,task.id,author.OWNER]);
     }
     const {rows:[child]}=await db.query('SELECT * FROM tasks WHERE id=$1',[routed.task_id]);
+    if (!author.matchesChild(child,binding) && child?.result?.evidence?.worker_receipt?.author_feedback
+      && child.payload?.routing_receipt_id===routed.routing_receipt_id
+      && isDeepStrictEqual({...child.payload.registered_qa_author,failed_qa_run_id:binding.failed_qa_run_id},binding)) {
+      await db.query('COMMIT');
+      return null;
+    }
     if (!author.matchesChild(child,binding) || child.payload.routing_receipt_id!==routed.routing_receipt_id) {
       throw Error('registered_qa_author_receipt_mismatch');
     }
@@ -72,6 +81,37 @@ async function ensureChild(pool, task, binding) {
     throw error;
   } finally { if (db!==pool) db.release(); }
 
+}
+
+function feedbackFor(task, binding, attempt, receipt) {
+  if (!receipt?.author_feedback) return null;
+  const {criteria,...identity}=binding;
+  const pin={...identity,phase:'case-author',run_id:author.authorRunId(task,binding,attempt)};
+  const criterionByHash=new Map(criteria.map(c=>[createHash('sha256').update(c).digest('hex'),c]));
+  if (!pin.run_id || !Object.entries(pin).every(([k,v])=>receipt[k]===v)
+    || !author.feedbackMatchesState(pin,receipt.author_feedback,receipt.status,receipt.exit_code)
+    || !receipt.author_feedback.every(row=>criterionByHash.has(row.criterion_sha256))) return null;
+  return {task_id:task.id,author_task_id:binding.author_task_id,run_id:pin.run_id,head:pin.head,
+    feedback:receipt.author_feedback.map(row=>({...row,criterion:criterionByHash.get(row.criterion_sha256)}))};
+}
+
+// Return the protected child's observations through its original task. Recheck both
+// snapshots together in the receipt join so a candidate change cannot publish stale feedback.
+export async function readRegisteredQaAuthorFeedback(pool, id) {
+  const {rows:[task]}=await pool.query('SELECT * FROM tasks WHERE id=$1',[id]);
+  const binding=author.authorBinding(task);
+  if (!binding) return null;
+  const {rows:[child]}=await pool.query(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parent_task_id
+    JOIN work_routing_receipts r ON r.task_id=c.id AND r.id::text=c.payload->>'routing_receipt_id'
+    WHERE c.id=$1 AND p.id=$2 AND p.status='in_progress' AND p.payload=$3::jsonb AND p.result=$4::jsonb
+      AND r.source='child' AND r.source_id=$5 AND r.evidence->>'owner'=$6`,
+    [binding.author_task_id,id,task.payload,task.result,'poteto-qa-case-author:'+binding.author_task_id,author.OWNER]);
+  if (!child || !isDeepStrictEqual({...child.payload?.registered_qa_author,failed_qa_run_id:binding.failed_qa_run_id},binding)) return null;
+  const recorded=child.payload.registered_qa_author;
+  if (!author.matchesChild(child,recorded)) return null;
+  const taskAtFailure={...task,result:{...task.result,coding_pathway_qa_failure:{
+    ...task.result.coding_pathway_qa_failure,run_id:recorded.failed_qa_run_id}}};
+  return feedbackFor(taskAtFailure,recorded,child.result?.qa_author_retry?.attempt ?? 0,child.result?.evidence?.worker_receipt);
 }
 
 const MAX_AUTHOR_RETRIES = 2;
@@ -132,11 +172,24 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
     await invoke(authorCandidate, 'start');
     return true;
   }
+  const prior=child.result?.evidence?.worker_receipt;
+  const priorFeedback=feedbackFor(task,binding,attempt,prior);
+  const feedback=feedbackFor(task,binding,attempt,observed);
+  if (observed.author_feedback!==undefined && !feedback) return false;
+  if (priorFeedback && (!feedback || !isDeepStrictEqual(prior.author_feedback,
+    observed.author_feedback.slice(0,prior.author_feedback.length)))) return false;
+  if (observed.status==='running' && feedback && !isDeepStrictEqual(observed.author_feedback,prior?.author_feedback)) {
+    await pool.query(`UPDATE tasks c SET updated_at=NOW(),result=COALESCE(c.result,'{}'::jsonb) || $3::jsonb
+      FROM tasks p WHERE c.id=$1 AND c.status='in_progress' AND c.payload=$2::jsonb AND c.claimed_by=$4
+        AND c.result IS NOT DISTINCT FROM $7::jsonb AND p.id=c.parent_task_id AND p.status='in_progress'
+        AND p.payload=$5::jsonb AND p.result=$6::jsonb`,
+      [child.id,child.payload,{evidence:{worker_receipt:observed}},author.OWNER,task.payload,task.result,child.result]);
+  }
   if (observed.status !== 'exited') return false;
   const outcome = observed.author_outcome;
   const retryable = outcome ? author.retryableAuthorOutcome(outcome)
     : observed.exit_code === 75 || observed.exit_code === null || observed.signal != null;
-  if (retryable && attempt < MAX_AUTHOR_RETRIES && child.status === 'in_progress') {
+  if (retryable && !feedback && attempt < MAX_AUTHOR_RETRIES && child.status === 'in_progress') {
     const retry = {attempt:attempt+1, next_at:now()+Math.min(300000,15000 * 2 ** Math.min(attempt,5)),
       run_id:observed.run_id,exit_code:observed.exit_code,...(outcome && {author_outcome:outcome})};
     await pool.query(`UPDATE tasks c SET updated_at=NOW(), result=COALESCE(c.result,'{}'::jsonb) || $3::jsonb
