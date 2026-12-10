@@ -33,6 +33,7 @@ import { runFactoryCycle } from './lib/factory-cycle.js';
 import { runDiskGuard } from './cron/disk-guard.js';
 import { LINUX_ROOT_DISK_INTERVAL_SEC, runLinuxRootDisk } from './cron/linux-root-disk.js';
 import { runPromiseMapNightly } from './promise-map-nightly.js';
+import { runRepositoryDiscovery } from './cron/repository-discovery.js';
 import { runRescanStalenessPatrol } from './cron/rescan-staleness-patrol.js';
 import { sampleMachineVitals } from './machine-vitals.js';
 import { runCaptureAging } from './capture-aging.js';
@@ -116,6 +117,7 @@ export const JOBS = [
   { name: 'us-linux-root-disk', cadence: { everySec: LINUX_ROOT_DISK_INTERVAL_SEC }, needsPool: false, timeoutMs: 15_000, handler: runLinuxRootDisk, description: 'US Linux 根卷只读观测（生产部署挂载，80% P2 / 90% P1）' },
   { name: 'disk-guard', cadence: { everySec: 900 }, needsPool: false, timeoutMs: 120_000, handler: runDiskGuard, description: '磁盘哨兵（15min自gate，宿主SSH逃逸df检测，80/85/90%三级响应，[disk_check]日志）' },
   { name: 'promise-map-nightly', cadence: { cron: '0 2 * * *', tz: 'UTC' }, needsPool: false, timeoutMs: DEFAULT_TIMEOUT_MS, handler: runPromiseMapNightly, description: 'MJ5 S4 承诺地图保鲜对账（每日 UTC 02:00，4 条断言，失败 Bark，刀4）' },
+  { name: 'owned-repository-discovery', cadence: { everySec: 3600 }, needsPool: true, timeoutMs: 60_000, handler: runRepositoryDiscovery, description: '按 GitHub owner 仓库清单补登记新的编程仓库身份' },
   { name: 'rescan-staleness-patrol', cadence: { everySec: 300 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => runRescanStalenessPatrol(pool), description: '地图照相层 rescan 停滞哨兵（自带5min gate，fact_snapshot_headers 账龄>30min即 P1+晨报AMBER，与派发闸账龄预算同源，P0 9dfd873a 案）' },
   { name: 'capture-aging', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 30_000, handler: runCaptureAging, description: '账龄哨兵：超7天告警+llm_failed重试(≤3次)+超限转parked' },
 

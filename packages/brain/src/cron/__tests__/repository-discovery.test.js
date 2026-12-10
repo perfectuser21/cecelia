@@ -32,7 +32,7 @@ function fixture(pages, facts = []) {
 
 describe('GitHub 仓库身份发现', () => {
   it('真实 owner 的新仓仅登记物理身份，保留既有映射并支持重复运行', async () => {
-    const existing = { repo: 'cecelia', aliases: [], scope_key: 'cecelia' };
+    const existing = { repo: 'cecelia', aliases: ['perfectuser21/cecelia'], scope_key: 'cecelia' };
     const items = [repository('cecelia', 1), repository('new-repo', 2, { fork: true }),
       repository('archived-repo', 3, { archived: true }), repository('other', 4, { owner: { login: 'other' } })];
     const { options, writes } = fixture([items], [existing]);
@@ -52,6 +52,13 @@ describe('GitHub 仓库身份发现', () => {
     expect(new Set(f.writes.map(row => row.scope_key)).size).toBe(3);
     expect(f.writes[2].scope_key).not.toBe('new');
     expect(f.requests.filter(request => request.pathname === '/user/repos')).toHaveLength(2);
+  });
+
+  it('拒绝仅短名吻合的异源绑定，并继续发现其他新仓', async () => {
+    const f = fixture([[repository('same', 8), repository('good', 9)]],
+      [{repo: 'same', scope_key: 'same', aliases: ['somebody/same']}]);
+    await expect(reconcileOwnedRepositories({}, f.options)).rejects.toThrow(/ambiguous_identity/);
+    expect(f.writes.map(input => input.repo)).toEqual(['good']);
   });
 
   it('凭据主体错或分页读取失败时拒绝登记', async () => {

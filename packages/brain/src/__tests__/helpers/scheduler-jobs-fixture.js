@@ -2,6 +2,7 @@
 vi.mock('../../gp-shelf-life.js', () => ({ runGpShelfLife: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../map-projection-refresh.js', () => ({ maybeRefreshMapProjections: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../lib/factory-cycle.js', () => ({ runFactoryCycle: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
+vi.mock('../../cron/repository-discovery.js', () => ({ runRepositoryDiscovery: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../cron/rescan-staleness-patrol.js', () => ({ runRescanStalenessPatrol: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../projection/key-results.js', () => ({ runNotionKrProjection: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../credential-freshness.js', () => ({ maybeRunCredentialFreshness: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
