@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { validateInvestigationAccess, investigationInvocation } from './investigation.mjs';
 import path from 'node:path';
+import managedRelease from '../fleet-worker/managed-investigation-release.cjs';
 import os from 'node:os';
 import {prepareCodexAuth,codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
 import {computeBundleDigest,sha256,apiKeyIdentityFingerprint} from './bundle.mjs';
@@ -20,7 +21,14 @@ function configShape(c){
 }
 export function context(file,expected){
  if(!path.isAbsolute(file)||!hex.test(expected||''))throw Error('native_agent_trusted_transport_required');
- const config=protectedRead(file),bundle=computeBundleDigest(brainRoot);configShape(config);
+ const managedRoot=path.join(managedRelease.defaults.releaseRoot,expected);
+ const service=brainRoot===managedRoot;
+ if(service && file!==path.join(managedRoot,'operator-config.json'))throw Error('native_agent_profile_mapping_required');
+ const config=service?JSON.parse(managedRelease.protectedBytes(file,managedRelease.defaults)):protectedRead(file);
+ const bundle=computeBundleDigest(brainRoot);configShape(config);
+ if(service && (config.profiles.length!==1 || config.profiles[0].tenant!=='default' || config.profiles[0].department!=='coding-investigation'
+   || config.profiles[0].role!=='research' || config.profiles[0].account_ref!=='brain-default' || config.profiles[0].auth_mode!=='subscription'
+   || config.state_dir!==path.join(managedRelease.defaults.serviceRoot,'sessions')))throw Error('native_agent_profile_mapping_required');
  if(config.protocol!=='native-agent-config/v1'||config.bundle_sha256!==expected||bundle!==expected)throw Error('native_agent_bundle_mismatch');
  if(!path.isAbsolute(config.state_dir||'')||!Array.isArray(config.profiles))throw Error('native_agent_config_invalid');
  privateDir(config.state_dir,true);

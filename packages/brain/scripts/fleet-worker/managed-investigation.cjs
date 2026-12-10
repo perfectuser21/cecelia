@@ -1,0 +1,93 @@
+'use strict';
+
+const { createHmac } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const digest = /^[a-f0-9]{64}$/;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const identity = ['protocol','action','tenant','department','role','account_ref','task_id','run_id','request_nonce','input_digest'];
+const startFields = ['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms','access'];
+const exact = (object, keys) => object && typeof object === 'object' && !Array.isArray(object)
+  && Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key));
+
+function validOperation(request) {
+  const start = request?.action === 'start';
+  return exact(request, start ? [...identity, ...startFields] : identity)
+    && ['start','inspect','cancel'].includes(request.action) && request.protocol === 'native-agent/v1'
+    && request.tenant === 'default' && request.department === 'coding-investigation'
+    && request.role === 'research' && request.account_ref === 'brain-default'
+    && [request.task_id, request.run_id, request.request_nonce].every(id => typeof id === 'string' && uuid.test(id))
+    && typeof request.input_digest === 'string' && digest.test(request.input_digest)
+    && (!start || (request.access === 'coding-investigation-read-only/v1' && Array.isArray(request.skill_ids)
+      && request.skill_ids.length === 0 && request.model === 'gpt-6.2-sol' && request.thinking === 'medium'
+      && typeof request.prompt === 'string' && Buffer.byteLength(request.prompt) <= 1024 * 1024));
+}
+
+function runNativeCli(release, request) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [release.cli_path, release.config_path, release.bundle_sha256], {
+      cwd: '/', env: { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', LANG: 'C.UTF-8' },
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const unknown = () => reject(Error('native_agent_transport_unconfirmed'));
+    const timeout = setTimeout(() => { child.kill(); unknown(); }, 15000);
+    const chunks = [];
+    let bytes = 0;
+    child.stdout.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes <= 4 * 1024 * 1024) chunks.push(chunk);
+      else { child.kill(); unknown(); }
+    });
+    child.once('error', () => { clearTimeout(timeout); unknown(); });
+    child.once('close', code => {
+      clearTimeout(timeout);
+      try {
+        if (code !== 0 || bytes > 4 * 1024 * 1024) throw Error();
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch { unknown(); }
+    });
+    child.stdin.on('error', unknown);
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+function createManagedInvestigationRunner({admission, assertLocalResources, resolveRelease, maintenance}) {
+  const execute = async (sha, request) => {
+    const start = request.action === 'start';
+    if (start) { admission.assertCanLaunch(); await assertLocalResources(); }
+    const release = await resolveRelease(sha, start);
+    if (release.bundle_sha256 !== sha) throw Error('native_agent_release_unconfirmed');
+    if (start) admission.assertCanLaunch();
+    return runNativeCli(release, request);
+  };
+  return {
+    start: (sha, request) => admission.track(() => execute(sha, request)),
+    inspect: execute, cancel: execute, maintenance,
+    ready: async sha => {
+      admission.assertCanLaunch();
+      const release = await resolveRelease(sha, true);
+      return {bundle_sha256:release.bundle_sha256, ready:release.bundle_sha256 === sha};
+    },
+  };
+}
+
+async function serveManagedInvestigation(req, res, {runner, machine, token, readJson, writeJson}) {
+  if (req.method !== 'POST') return writeJson(res, 405, {error:'method_not_allowed'});
+  if (machine !== 'us-mac-m4' || !runner) return writeJson(res, 503, {error:'native_agent_unavailable'});
+  try {
+    const body = await readJson(req, 2 * 1024 * 1024);
+    const preflight = exact(body?.request,['action']) && body.request.action === 'ready';
+    if (!exact(body,['bundle_sha256','challenge','request']) || typeof body.bundle_sha256 !== 'string'
+      || !digest.test(body.bundle_sha256) || typeof body.challenge !== 'string'
+      || !uuid.test(body.challenge) || (!preflight && !validOperation(body.request))) return writeJson(res, 400, {error:'native_agent_invalid'});
+    const action = body.request.action;
+    const receipt = preflight ? await runner.ready(body.bundle_sha256) : await runner[action](body.bundle_sha256, body.request);
+    const evidence = {bundle_sha256:body.bundle_sha256,challenge:body.challenge,action,receipt};
+    const signature = createHmac('sha256', token).update(JSON.stringify(evidence)).digest('hex');
+    writeJson(res, 200, {evidence, signature});
+  } catch (error) {
+    writeJson(res, error.statusCode === 429 ? 429 : 409, {error:'native_agent_transport_unconfirmed'});
+  }
+}
+
+module.exports = {createManagedInvestigationRunner, serveManagedInvestigation};

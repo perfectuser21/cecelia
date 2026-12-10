@@ -267,7 +267,9 @@ export async function blockTask(taskId, { reason, detail = null, until = null } 
  */
 export async function unblockTask(taskId, { db = pool } = {}) {
   try {
-    const result = await withNativeAgentMutationGuard(db,taskId,client=>client.query(`
+    const task = await withNativeAgentMutationGuard(db,taskId,async client=>{
+      const result = await client.query(`
+      WITH previous AS MATERIALIZED (SELECT blocked_reason FROM tasks WHERE id=$1)
       UPDATE tasks
       SET status = 'queued',
           claimed_by = NULL,
@@ -295,14 +297,16 @@ export async function unblockTask(taskId, { db = pool } = {}) {
             AND edge_type = 'hard'
             AND status = 'pending'
         )
-      RETURNING *
-    `, [taskId]));
-
-    if (result.rows.length === 0) {
-      throw new Error(`Task ${taskId} not found or not in blocked state`);
-    }
-
-    const task = result.rows[0];
+      RETURNING *, (SELECT blocked_reason FROM previous) AS previous_blocked_reason
+    `, [taskId]);
+      if (!result.rows.length) throw new Error(`Task ${taskId} not found or not in blocked state`);
+      const {previous_blocked_reason,...queued}=result.rows[0];
+      if (previous_blocked_reason==='native_agent_preflight_rejected' && queued.task_type==='research') {
+        const {releaseRejectedInvestigation}=await import('./lib/coding-investigation-retry.js');
+        return releaseRejectedInvestigation(client,queued);
+      }
+      return queued;
+    });
 
     // 解除阻塞后关闭该任务未决的「等你拍板」待办（不留过期待办；失败只记日志）
     await closeOwnerDecisionPendingAction(db, taskId).catch((paErr) => {
