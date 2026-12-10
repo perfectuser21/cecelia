@@ -14,6 +14,8 @@ vi.mock('../../slot-allocator.js', () => ({ shouldBypassBackpressure:() => false
 const aggregate = 'ce131cc2-1a0a-47e3-b6b8-08ad9ec4199f';
 const repo = 'perfectuser21/zenithjoy-skills';
 const otherRepo = 'perfectuser21/other-product';
+const machine = 'ed3555dc-4777-446c-bdf0-d928d6a08ef1';
+const nodeVersion = randomUUID();
 const profiles = ['managed-coding-registered', 'managed-coding-registered-qa'];
 const grants = profiles.map(profile_id => ({profile_id,repo_scope:[repo],surface:'harness',
   provider:'codex',account_id:'team6',state:'active'}));
@@ -31,10 +33,18 @@ beforeEach(async () => {
         canonical_task_type text DEFAULT 'codex_dev', orchestrator text DEFAULT 'codex-bridge',
         impact_contract_required boolean DEFAULT false, change_kind text DEFAULT 'bugfix',
         map_scope_validation_version text DEFAULT 'active-business-node-v1', supersedes_receipt_id uuid, evidence jsonb);
+      CREATE TABLE system_registry(id uuid PRIMARY KEY,name text,metadata jsonb,status text);
+      CREATE TABLE execution_nodes(machine_registry_id uuid PRIMARY KEY,canonical_id text,current_version_id uuid);
+      CREATE TABLE execution_node_versions(id uuid PRIMARY KEY,state text,endpoints jsonb);
+      CREATE TABLE execution_grants(id uuid PRIMARY KEY,node_version_id uuid,surface text,provider text,account_id text,
+        repo_scope text[],profile_id text,state text,expires_at timestamptz,evidence_task_id uuid);
       CREATE TABLE initiative_runs(current_task_id uuid, orchestrator_version text);
       CREATE TABLE map_scope_repositories(repo text,adapter_config jsonb);
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
       CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);`);
+    await db.query("INSERT INTO system_registry VALUES ($1,'M4','{}','active')",[machine]);
+    await db.query("INSERT INTO execution_nodes VALUES ($1,'us-mac-m4',$2)",[machine,nodeVersion]);
+    await db.query("INSERT INTO execution_node_versions VALUES ($1,'active',$2)",[nodeVersion,{worker:'http://localhost:5231/'}]);
     for (const physical of [repo, otherRepo]) {
       await db.query('INSERT INTO map_scope_repositories VALUES ($1,$2)',[physical.split('/')[1],{source_repo:physical}]);
     }
@@ -46,10 +56,20 @@ afterEach(async () => {
   await fixture?.close();
 });
 
-function select(permissions=grants) {
-  const snapshot={version:'test',expiresAt:Date.now()+30_000,nodes:[{canonical_id:'us-mac-m4',state:'active',
-    machine_status:'active',endpoints:{worker:'http://localhost:5231/'},grants:permissions}]};
-  return directory.withSnapshot(snapshot,() => selectNextDispatchableTask(null));
+async function select(permissions=grants, revokeProfile=null) {
+  for (const grant of permissions) {
+    await fixture.client.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,
+      repo_scope,profile_id,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [randomUUID(),nodeVersion,grant.surface,
+      grant.provider,grant.account_id,grant.repo_scope,grant.profile_id,grant.state]);
+  }
+  const snapshot = await directory.refresh({pool:fixture.db});
+  return directory.withSnapshot(snapshot, async () => {
+    if (revokeProfile) {
+      const updated = await fixture.client.query("UPDATE execution_grants SET state='revoked' WHERE profile_id=$1",[revokeProfile]);
+      expect(updated.rowCount).toBe(1);
+    }
+    return selectNextDispatchableTask(null);
+  });
 }
 
 async function task({project=aggregate,status='queued',type='codex_dev',payload={}}={}) {
@@ -149,4 +169,64 @@ it('登记仓仍受未完成的任务依赖约束',async () => {
   const id=await registered();
   await fixture.client.query('INSERT INTO task_dependencies VALUES($1,$2,$3)',[id,dependency,'hard']);
   expect(await select()).toBeNull();
+});
+
+const workspace = 'perfectuser21/zenithjoy-workspace';
+const workspaceGrants = ['managed-coding-workspace', 'managed-coding-qa'].map(profile_id => ({
+  profile_id, repo_scope: [workspace], surface: 'harness', provider: 'codex', account_id: 'team6', state: 'active',
+}));
+
+async function workspaceTask({ status = 'queued', receiptBranch = 'cp-workspace-product' } = {}) {
+  const receiptId = randomUUID();
+  const payload = {
+    repo: 'zenithjoy-workspace', base_repo: workspace, base_sha: 'd'.repeat(40), branch: 'cp-workspace-product',
+    work_kind: 'coding_mutation', change_kind: 'bugfix', map_scope: ['customer_first_success'], routing_receipt_id: receiptId,
+  };
+  const id = await task({ status, payload });
+  await fixture.client.query(`INSERT INTO work_routing_receipts
+    (id,task_id,repo,map_scope,evidence,pipeline,orchestrator)
+    VALUES($1,$2,$3,$4,$5,'agent_development','codex-bridge')`, [
+    receiptId, id, payload.repo, JSON.stringify(payload.map_scope),
+    { branch: receiptBranch, base_sha: payload.base_sha },
+  ]);
+  return id;
+}
+
+it('Workspace 历史收据没有 base_ref 时凭本仓双授权可与其他仓并行', async () => {
+  await otherProjectWork();
+  const id = await workspaceTask();
+  expect((await select(workspaceGrants))?.id).toBe(id);
+});
+
+it('同一 Workspace 的另一张在途原单保持互斥', async () => {
+  await workspaceTask({status: 'in_progress'});
+  await workspaceTask();
+  expect(await select(workspaceGrants)).toBeNull();
+});
+
+it.each([
+  ['缺 QA', workspaceGrants.slice(0, 1)],
+  ['开发及 QA 借用登记仓 profile', grants.map(g => ({...g, repo_scope: [workspace]}))],
+  ['QA 范围超过单仓', [workspaceGrants[0], {...workspaceGrants[1], repo_scope: [workspace, repo]}]],
+])('Workspace 不接受 %s 的授权', async (_name, permissions) => {
+  await otherProjectWork();
+  await workspaceTask();
+  expect(await select(permissions)).toBeNull();
+});
+
+it('Workspace 收据冻结的分支与候选不一致时拒绝', async () => {
+  await otherProjectWork();
+  await workspaceTask({receiptBranch: 'cp-another-workspace-product'});
+  expect(await select(workspaceGrants)).toBeNull();
+});
+
+it.each([
+  ['登记仓开发',registered,grants,profiles[0]],
+  ['登记仓 QA',registered,grants,profiles[1]],
+  ['Workspace 开发',workspaceTask,workspaceGrants,workspaceGrants[0].profile_id],
+  ['Workspace QA',workspaceTask,workspaceGrants,workspaceGrants[1].profile_id],
+])('%s 权限已撤销时不沿用尚未过期的旧快照', async (_name,candidate,permissions,revokeProfile) => {
+  await otherProjectWork();
+  await candidate();
+  expect(await select(permissions,revokeProfile)).toBeNull();
 });
