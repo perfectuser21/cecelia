@@ -34,10 +34,17 @@ function isBoundCliError(receipt, request) {
       && receipt.launch_state === 'not_started' && receipt.execution_stopped === true);
 }
 
+function readOnlyNodeOptions() {
+  const flags = process.allowedNodeEnvironmentFlags;
+  const permission = ['--permission','--experimental-permission'].find(flag => flags.has(flag));
+  if (!permission || !flags.has('--allow-fs-read')) throw Error('native_agent_read_only_runtime_unavailable');
+  return [permission,'--allow-fs-read=*'];
+}
+
 function runNativeCli(release, request, expired) {
   return new Promise((resolve, reject) => {
     // 过期的原始请求可由已签旧版 CLI 核对，Node 的只读权限禁止新建会话和启动子进程。
-    const nodeOptions = expired ? ['--permission','--allow-fs-read=*'] : [];
+    const nodeOptions = expired ? readOnlyNodeOptions() : [];
     const child = spawn(process.execPath, [...nodeOptions, release.cli_path, release.config_path, release.bundle_sha256], {
       cwd: '/', env: { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', LANG: 'C.UTF-8' },
       stdio: ['pipe', 'pipe', 'ignore'],
