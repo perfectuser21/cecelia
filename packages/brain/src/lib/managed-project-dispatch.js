@@ -34,6 +34,10 @@ function hasWorkspaceGrants(repo) {
   });
 }
 
+function matchesRouteScope(route, payload) {
+  return Array.isArray(payload.map_scope) && payload.map_scope.length > 0 && isDeepStrictEqual(route.map_scope, payload.map_scope);
+}
+
 async function hasWorkspaceRoute(db, task) {
   const p = task.payload;
   if (p.registered_coding != null || p.repo !== 'zenithjoy-workspace' || p.work_kind !== 'coding_mutation'
@@ -44,7 +48,7 @@ async function hasWorkspaceRoute(db, task) {
   const e = route?.evidence;
   return e?.branch === p.branch && e.base_sha === p.base_sha && (e.base_ref == null || e.base_ref === 'refs/heads/main')
     && (e.base_repo == null || e.base_repo === managed.WORKSPACE_REPO)
-    && Array.isArray(p.map_scope) && p.map_scope.length > 0 && isDeepStrictEqual(route.map_scope,p.map_scope);
+    && matchesRouteScope(route, p);
 }
 
 export async function canDispatchManagedProjectTask(db, task) {
@@ -58,7 +62,8 @@ export async function canDispatchManagedProjectTask(db, task) {
     if (workspace) {
       if (!await hasWorkspaceRoute(db, task)) return false;
     } else {
-      await assertRegisteredCodingRoute(db, task, repo);
+      const route = await assertRegisteredCodingRoute(db, task, repo);
+      if (!matchesRouteScope(route, task.payload)) return false;
     }
   } catch (error) {
     if (error.message === 'route_violation' || error.code === 'registered_coding_identity_mismatch') return false;

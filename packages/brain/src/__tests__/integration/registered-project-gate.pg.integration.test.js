@@ -146,6 +146,14 @@ it('已证实只读的同仓评审不占用开发范围', async () => {
   expect((await select())?.id).toBe(id);
 });
 
+it('登记仓不能使用与受保护路由收据不同的业务范围', async () => {
+  await otherProjectWork();
+  const id=await registered();
+  await fixture.client.query("UPDATE tasks SET payload=jsonb_set(payload,'{map_scope}',$2) WHERE id=$1",
+    [id,JSON.stringify(['another_scope'])]);
+  expect(await select()).toBeNull();
+});
+
 it.each(['missing','mismatch','superseded'])('拒绝 %s 的路由收据',async receipt => {
   await otherProjectWork();
   await registered({receipt});
