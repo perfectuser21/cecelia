@@ -52,7 +52,9 @@ export function checkInvestigationIntake(getClient) {
         await post('intent/create', { input, options: { mapScope: [] } }).expect(200);
         await post('orchestrator/chat', { message: input + '只分析，不要修改。' }).expect(200);
         expect(await count()).toBe(before);
-        await post('orchestrator/chat', { message: input + '等我确认后再动手。' }).expect(200);
+        for (const consent of ['等我确认后再动手。', '请先跟我确认，再开始修改。']) {
+          await post('orchestrator/chat', { message: input + consent }).expect(200);
+        }
         expect(await count()).toBe(before);
         expect(remoteCalls).toBe(0);
         for (const denied of [{ viewerPermission: 'READ' }, { isArchived: true }, { nameWithOwner: 'unrelated/repo' }]) {
