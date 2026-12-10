@@ -283,3 +283,18 @@ describe('Poteto 独立用例登记', () => {
       .case.id).toMatch(/^case-(first|second)$/);
   });
 });
+
+it('独立登记端按受保护仓身份写入并读回四元组，撤销仓身份后停止提供用例', () => {
+  const { request, root } = setup();
+  const repo = 'perfectuser21/zenithjoy-skills';
+  const enrolled = new Map([[repo, { repo }]]);
+  const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'),
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false,
+    lookupRegisteredRepo: name => enrolled.get(name) });
+  const key = { repo, task_id: request.task_id, criterion: request.criterion, candidate_revision: request.candidate_revision };
+  const entry = registry.register({ ...request, repo });
+  expect(registry.read(key)).toEqual(entry);
+  expect(() => registry.register({ ...request, repo: 'other/skills' })).toThrow('request_invalid');
+  enrolled.clear();
+  expect(() => registry.read(key)).toThrow('request_invalid');
+});

@@ -137,3 +137,18 @@ describe('编码派单经现有 Fleet Worker 认证入口', () => {
     });
   });
 });
+
+it('新仓开发入口同时要求受保护的显式单仓工作区和 Team6', () => {
+  const { validCodingStart } = require('./coding-http.cjs');
+  const { resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+  const repo = 'perfectuser21/zenithjoy-skills';
+  const profile = { repositories: { [repo]: '/var/lib/products/skills' },
+    registered_products: { [repo]: {base_branch: 'release/online', github_credential: 'worker'} } };
+  const resolve = slug => resolveRegisteredWorkerBaseBranch(profile, slug);
+  const job = {...request(), repo, account_id:'team6'};
+  expect(validCodingStart(job, resolve)).toBe(true);
+  expect(validCodingStart({...job, account_id:'team1'}, resolve)).toBe(false);
+  expect(validCodingStart({...job, repo:'third/zenithjoy-skills'}, resolve)).toBe(false);
+  expect(resolveRegisteredWorkerBaseBranch({repositories:{}, registered_products:profile.registered_products},repo)).toBeNull();
+  expect(resolveRegisteredWorkerBaseBranch({...profile,registered_products:{[repo]:{base_branch:'../bad', github_credential:'worker'}}},repo)).toBeNull();
+});

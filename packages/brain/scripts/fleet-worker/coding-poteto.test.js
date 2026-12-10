@@ -9,6 +9,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
+import { registeredProductCases } from './coding-poteto-registered.cases.js';
+
 const require = createRequire(import.meta.url);
 const { launchPoteto } = require('./coding-poteto.cjs');
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -32,16 +34,18 @@ target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes((root / entry['source']).read_bytes())
 `;
 
-async function fixture(run, { workspace = false, toonflow = false } = {}) {
+async function fixture(run, { workspace = false, toonflow = false, registered = null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'poteto-production-launcher-')));
   const release = join(root,'release'), repo = join(root,'implementation'), worktrees = join(root,'worktrees');
   const account = join(root,'auth'), skills = join(root,'skills'), home = join(root,'home'), config = join(root,'authority');
   const toonflowSkills = join(root,'toonflow-skills');
   const job = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(),
-    account_id:workspace || toonflow ? 'team6' : 'team1', branch:'cp-poteto-launcher',
-    repo:toonflow ? 'perfectuser21/zenithjoy-toonflow' : workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia', machine_id:'us-mac-m4' };
+    account_id:workspace || toonflow || registered ? 'team6' : 'team1', branch:'cp-poteto-launcher',
+    repo:registered ?? (toonflow ? 'perfectuser21/zenithjoy-toonflow' : workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia'), machine_id:'us-mac-m4' };
   const runDir = join(root,'state',job.task_id,job.run_id), requestFile = join(runDir,'request.json');
-  const modelOutput=join(repo,'model.json');
+  const modelOutput = registered
+    ? join(worktrees, 'registered-products', ...job.repo.split('/'), job.task_id, job.run_id, 'repository', 'model.json')
+    : join(repo,'model.json');
   const done = () => existsSync(modelOutput);
   const select = {playbook:'bug-fix', source_revision:'a'.repeat(40)};
   let currentRunId=job.run_id;
@@ -64,7 +68,7 @@ async function fixture(run, { workspace = false, toonflow = false } = {}) {
     const git = (cwd,args) => execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
     const skillFiles = ['dev/SKILL.md', 'engine-ship/SKILL.md', 'engine-pr-watchdog/SKILL.md'];
     let toonflowPin;
-    if (toonflow) {
+    if (toonflow || registered) {
       const writeSkillSource = (checkout, profile, marker) => {
         mkdirSync(join(checkout, 'distribution'), { recursive: true });
         git(checkout, ['init', '-q', '-b', 'main']);
@@ -107,7 +111,7 @@ else:
         return { version:1, repository:'perfectuser21/zenithjoy-skills', profile,
           revision:git(checkout,['rev-parse','HEAD']), loader_sha256:sum(loader) };
       };
-      toonflowPin = writeSkillSource(toonflowSkills,'coding','toonflow-locked');
+      if (toonflow) toonflowPin = writeSkillSource(toonflowSkills,'coding','toonflow-locked');
       files['.skills-source.json'] = JSON.stringify(writeSkillSource(skills,'cecelia','central-old'));
       for (const file of ['scripts/ensure-skills-source.sh', 'scripts/skills-source.py']) {
         files[file] = readFileSync(join(source,file));
@@ -121,8 +125,13 @@ else:
     git(release,['add','.']);
     git(release,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','-qm','fixture']);
     const commit=git(release,['rev-parse','HEAD']);
-    git(repo,['init','-q','-b', toonflow ? 'master' : 'main']);
+    git(repo,['init','-q','-b', registered ? 'release/active' : toonflow ? 'master' : 'main']);
     let skillsRevision;
+    if (registered) {
+      mkdirSync(join(repo,'.claude/skills/dev'),{recursive:true});
+      writeFileSync(join(repo,'.claude/skills/dev/SKILL.md'),'product-controlled dev');
+      git(repo,['add','.']);
+    }
     if (workspace) {
       git(skills,['init','-q','-b','main']);
       mkdirSync(join(skills,'distribution'));
@@ -149,6 +158,8 @@ else:
     }
     git(repo,['-c','user.name=Poteto Fixture','-c','user.email=poteto-fixture@example.invalid','commit','--allow-empty','-qm','workspace fixture']);
     git(repo,['remote','add','origin',`https://github.com/${job.repo}.git`]);
+    if (registered) binding = { ...binding, repo: job.repo.split('/')[1], base_ref: 'refs/heads/release/active',
+      base_sha: git(repo, ['rev-parse','HEAD']), routing_receipt_id: randomUUID(), work_kind:'coding_mutation', orchestrator:'codex-bridge' };
     if (toonflow) {
       binding = { ...binding, repo: 'zenithjoy-toonflow', base_ref: 'refs/heads/master',
         base_sha: git(repo, ['rev-parse', 'HEAD']), map_scope: ['toonflow_managed_coding'] };
@@ -178,8 +189,11 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
     writeFileSync(requestFile,JSON.stringify(job),{mode:0o600});
     await new Promise(r=>brain.listen(0,'127.0.0.1',r));
     const profileFile=join(config,'profile.json');
+    const credential = join(config, 'github.json');
+    if (registered) writeFileSync(credential, JSON.stringify({repository:registered,token:'fixture-github-credential'}),{mode:0o600});
     writeFileSync(profileFile,JSON.stringify({release_repo:release,release_commit:commit,skills_repo:skills,
       home,codex:cli,model:'fixture-model',worktree_root:worktrees,brain_url:`http://127.0.0.1:${brain.address().port}`,
+      ...(registered ? {registered_products:{[job.repo]:{base_branch:'release/active',github_credential_file:credential}}} : {}),
       ...(toonflow ? {toonflow_coding:true,toonflow_skills_repo:toonflowSkills} : {}),
       repositories:{[job.repo]:repo},accounts:{[job.account_id]:{mode:'api-only',home:account}}}),{mode:0o600});
     await run({requestFile,repo,options:{profileFile,profileUid:process.getuid()},modelOutput,worktrees,job,skills,skillsRevision,skillFiles,
@@ -215,7 +229,7 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
           'commit','-qm','distinct Workspace lock']);
         return { checkout, revision };
       },
-      setBinding(value) { binding = value; },
+      getBinding() { return { ...binding }; }, setBinding(value) { binding = value; },
       setTask(value) { task = value; },
       useBareSkills() {
         const bare = join(root, 'bare-skills');
@@ -243,6 +257,7 @@ if (process.env.GH_TOKEN) console.log(process.env.GH_TOKEN);
 }
 
 describe('正式 Poteto Launcher',()=>{
+  registeredProductCases(fixture, launchPoteto);
   it('Toonflow 正式 Shell 首轮使用产品锁的 dev、ship 和 Watchdog，子 shell 能验证隔离源', async () => {
     await fixture(async ({requestFile,options,repo,worktrees,modelOutput,skills,skillFiles}) => {
       const prepareProduct = () => ({ root:worktrees, repository:repo });

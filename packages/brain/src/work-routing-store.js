@@ -1,4 +1,5 @@
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { registeredPhysicalRepo, readRegisteredBase } from './execution-directory/registered-coding-repository.js';
 import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
 import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
 import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
@@ -128,6 +129,7 @@ export async function loadRepositoryFacts(client) {
     scope_key: row.scope_key,
     repo: row.repo,
     path: row.adapter_config?.path ?? null,
+    ...(registeredPhysicalRepo(row) && {managed_coding_repo: row.adapter_config.source_repo}),
     aliases: [...new Set([...(Array.isArray(row.adapter_config?.aliases) ? row.adapter_config.aliases : []),
       ...(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.adapter_config?.source_repo || '')
         // 来源投影只引用物理仓；不能自动占用物理仓的调用别名。
@@ -248,7 +250,19 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
     const toonflowCoding = decision.repo === TOONFLOW.registry && decision.pipeline === 'agent_development'
       && hasToonflowCodingScope(decision.map_scope);
-    if (toonflowBootstrap) {
+    const registeredRepo = decision.pipeline === 'agent_development'
+      && facts.find(fact => fact.repo === decision.repo)?.managed_coding_repo;
+    let registeredBase;
+    if (registeredRepo) {
+      registeredBase = persistedReceipt?.evidence ?? await readRegisteredBase(registeredRepo);
+      const suppliedRef = routedRequest.metadata?.base_ref;
+      if (registeredBase.base_repo !== registeredRepo || !registeredBase.base_ref?.startsWith('refs/heads/')
+        || (suppliedRef && suppliedRef !== registeredBase.base_ref)
+        || (routedRequest.base_sha && routedRequest.base_sha !== registeredBase.base_sha)) {
+        throw Object.assign(new Error('routing_evidence_invalid'), {code:'routing_evidence_invalid'});
+      }
+      routedRequest = {...routedRequest, base_sha:registeredBase.base_sha};
+    } else if (toonflowBootstrap) {
       const baseSha = await resolveToonflowBootstrapBase(routedRequest, decision, persistedReceipt);
       routedRequest = { ...routedRequest, base_sha: baseSha };
     } else if (toonflowCoding) {
@@ -304,7 +318,9 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
     }
     const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap && !toonflowCoding;
-    if (toonflowBootstrap) {
+    if (registeredRepo) {
+      decision = {...decision, evidence:{...decision.evidence, base_repo:registeredRepo, base_ref:registeredBase.base_ref, registered_coding:true}};
+    } else if (toonflowBootstrap) {
       decision = toonflowBootstrapRoutingEvidence(routedRequest, decision);
     } else if (toonflowCoding) {
       const identity = { ...decision.evidence, repo: decision.repo, base_repo: TOONFLOW.repo,
@@ -349,8 +365,10 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       ...(toonflowCoding ? { base_ref: TOONFLOW.baseRef } : {}),
       ...(decision.pipeline === 'headed_development' ? {headed_manual:'true',orchestrator:'headed-session'} : {}),
       ...(decision.pipeline === 'agent_development' ? { orchestrator: 'codex-bridge',
-        base_repo: decision.repo.includes('/') ? decision.repo : `perfectuser21/${decision.repo}` } : {}),
+        base_repo: registeredRepo || (decision.repo.includes('/') ? decision.repo : `perfectuser21/${decision.repo}`),
+        ...(registeredRepo && {base_ref:registeredBase.base_ref,registered_coding:true}) } : {}),
     };
+    if (!registeredRepo) delete payload.registered_coding;
     // 调用方沿用旧 kernel 元数据（如 GP 签字 metadata）时不把 kernel-v1 标记带进现役开发单
     delete payload.harness_runtime;
     delete payload.harness_mode;

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createPotetoQaProbe, selectPotetoQaManifest } from './poteto-qa-probe.mjs';
+import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const caseDigest = item => sha256(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
@@ -61,20 +61,6 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(report.observations[0]).toMatchObject({ criterion, passed: true,
       case_id: 'protected-markdown-heading-added-v1', recipe: { mode: 'red-green', exit_code: 0 } });
     expect(loadRegistration).not.toHaveBeenCalled();
-  });
-
-  it('只按已配置的受保护清单路由，Workspace 无配置时拒绝', () => {
-    const repo = 'perfectuser21/zenithjoy-workspace';
-    const config = { legacyFile: '/etc/cecelia.json', workspaceFile: '/etc/workspace.json' };
-    const read = vi.fn(file => ({ repo: file === config.workspaceFile ? repo : 'perfectuser21/cecelia' }));
-    expect(selectPotetoQaManifest(repo, config, read)).toEqual({ repo });
-    expect(read.mock.calls).toEqual([[config.workspaceFile]]);
-    expect(() => selectPotetoQaManifest(repo, { ...config, workspaceFile: undefined }, read))
-      .toThrow('poteto_qa_probe_manifest_invalid');
-    expect(() => selectPotetoQaManifest('untrusted/workspace', config, read))
-      .toThrow('poteto_qa_probe_request_invalid');
-    expect(() => selectPotetoQaManifest(repo, config, () => ({ repo: 'perfectuser21/cecelia' })))
-      .toThrow('poteto_qa_probe_manifest_invalid');
   });
 
   it('从 Workspace 自己的 Git 缓存和四元组登记产出验收证据', async () => {

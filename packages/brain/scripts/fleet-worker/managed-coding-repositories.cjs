@@ -43,4 +43,28 @@ function matchesToonflowCodingRoute(route) {
     && route.evidence?.branch === identity.branch;
 }
 
-module.exports = { TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };
+const REGISTERED_PROFILES = Object.freeze({coding: 'managed-coding-registered', qa: 'managed-coding-registered-qa'});
+const FULL_REPO = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+function isRegisteredCodingTask(task) {
+  const payload = task?.payload;
+  return task?.task_type === 'codex_dev' && payload?.registered_coding === true && FULL_REPO.test(payload?.base_repo) && !codingBaseBranch(payload.base_repo)
+    && payload?.work_kind === 'coding_mutation' && typeof payload.base_ref === 'string' && payload.base_ref.startsWith('refs/heads/');
+}
+function validBaseBranch(value) {
+  return typeof value === 'string' && value.length <= 255 && !value.startsWith('-') && value !== '@'
+    && !value.includes('..') && !value.includes('@{') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(value)
+    && value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock'));
+}
+function resolveRegisteredWorkerBaseBranch(cfg, repo) {
+  if (!FULL_REPO.test(repo) || codingBaseBranch(repo) || !Object.hasOwn(cfg?.repositories ?? {}, repo)
+    || !Object.hasOwn(cfg?.registered_products ?? {}, repo)) return null;
+  const product = cfg.registered_products[repo];
+  const location = cfg.repositories[repo];
+  if (typeof location !== 'string' || !require('node:path').isAbsolute(location) || !validBaseBranch(product?.base_branch)) return null;
+  const commonCredential = product.github_credential === 'worker' && product.github_credential_file === undefined;
+  const scopedCredential = product.github_credential === undefined && typeof product.github_credential_file === 'string'
+    && require('node:path').isAbsolute(product.github_credential_file);
+  return commonCredential || scopedCredential ? product.base_branch : null;
+}
+
+module.exports = { isRegisteredCodingTask, REGISTERED_PROFILES, FULL_REPO, validBaseBranch, resolveRegisteredWorkerBaseBranch, TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };

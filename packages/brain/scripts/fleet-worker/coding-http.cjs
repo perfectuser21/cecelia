@@ -1,23 +1,37 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { codingBaseBranch, TOONFLOW } = require('./managed-coding-repositories.cjs');
+const { codingBaseBranch, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
 const CODING_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
-function validCodingStart(input) {
+function readRegisteredWorkerBaseBranch(repo) {
+  const fs = require('node:fs');
+  const file = '/usr/local/etc/cecelia/poteto-runner.json';
+  try {
+    require('./coding-runner.cjs').requireProtectedParents(file);
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.uid !== 0 || (stat.mode & 0o022) || stat.nlink !== 1 || stat.size > 16384) return null;
+      return resolveRegisteredWorkerBaseBranch(JSON.parse(fs.readFileSync(fd,'utf8')), repo);
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+}
+
+function validCodingStart(input, registeredBaseBranch = readRegisteredWorkerBaseBranch) {
   return Object.keys(input).sort().join(',') === CODING_START_FIELDS
     && Object.values(input).every(value => typeof value === 'string')
     && input.machine_id === PRIMARY_CODING_WORKER
-    && Boolean(codingBaseBranch(input.repo))
+    && Boolean(codingBaseBranch(input.repo) || (input.account_id === 'team6' && registeredBaseBranch(input.repo)))
     && /^cp-[A-Za-z0-9_-]{1,120}$/.test(input.branch)
     && /^team[1-6]$/.test(input.account_id)
     && [input.task_id, input.run_id, input.request_nonce].every(value => CODING_UUID.test(value));
 }
 
-function validCodingQa(input) {
+function validCodingQa(input, registeredBaseBranch) {
   if (!input) return false;
   const sha = /^[a-f0-9]{40}$/;
   const fields = Object.keys(input).sort().join(',');
@@ -25,7 +39,7 @@ function validCodingQa(input) {
     && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
     && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
   return (fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id' || postMerge)
-    && Boolean(codingBaseBranch(input.repo)) && Number.isSafeInteger(input.pr) && input.pr > 0
+    && Boolean(codingBaseBranch(input.repo) || registeredBaseBranch) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
@@ -53,7 +67,13 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
   }
   try {
     const identity = await readJson(request, 4096);
-    if (!(action === 'shipping' ? validCodingShipping : qa ? validCodingQa : validCodingStart)(identity)) {
+    let qaBranch;
+    if (qa && identity && !codingBaseBranch(identity.repo)) {
+      const { readRegisteredQaRepository } = await import('./poteto-qa-probe.mjs');
+      qaBranch = readRegisteredQaRepository(identity.repo)?.base_branch;
+    }
+    const valid = action === 'shipping' ? validCodingShipping(identity) : qa ? validCodingQa(identity, qaBranch) : validCodingStart(identity);
+    if (!valid) {
       writeJson(response, 400, { error: 'coding_identity_invalid' });
       return;
     }

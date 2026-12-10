@@ -190,6 +190,9 @@ coding_pathway_context() {
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
         echo '如果原始需求明确要求在根目录 AGENTS.md、CONTRIBUTING.md 或 README.md 新增一个确定的普通 Markdown 标题，且该验收项未被原需求逐字指定，可将这条合并前验收冻结为「独立验收：README.md 新增可见标题「标题原文」」格式。用真实文件名和标题，保留其余验收项。该项由独立端用固定模板验证基线缺失、候选出现。'
+        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
+            printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。登记候选后由原负责人持续 Babysit。Brain 对此候选自动启动独立验收。交付前读回原任务同一基线、候选、运行的 registered_coding_qa_verified，核对 CI、评审和最新主干，再按 Shipping 合并、结单、回收本任务分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
+        fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "${POTETO_TOONFLOW_MANAGED_BASE:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf 'Toonflow 原单的固定 master 基线为 %s。以该提交创建原分支，PR 目标为 master。候选登记后须核对当前完整 HEAD 的独立签名，再按原单结单。
 ' "$POTETO_TOONFLOW_MANAGED_BASE"

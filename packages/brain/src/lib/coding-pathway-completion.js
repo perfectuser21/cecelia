@@ -28,6 +28,7 @@ const verificationKey = 'coding_pathway_verification';
 const stageKey = 'coding_pathway_stage_verification';
 export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 
+export const REGISTERED_QA_SEAL = 'registered_coding_qa_verified';
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
 export const TOONFLOW_POST_MERGE_RECEIPT = 'toonflow_post_merge_verification';
 export const TOONFLOW_POST_MERGE_FAILURE = 'toonflow_post_merge_qa_failure';
@@ -35,6 +36,9 @@ export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, REGISTERED_QA_SEAL)) {
+    return {code:'REGISTERED_CODING_QA_RESERVED',error:'登记仓库的独立验收回执由受保护合并服务写入'};
+  }
   if (result != null && Object.hasOwn(result, CODING_QA_FAILURE)) {
     return { code: 'CODING_QA_FAILURE_RESULT_RESERVED', error: '独立验收执行失败回执由受保护验收服务写入' };
   }
@@ -108,6 +112,11 @@ export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = n
 
 const toonflowScope = `'["${managedRepositories.TOONFLOW.scope}"]'::jsonb`;
 const seal = `tasks.result->'${TOONFLOW_QA_SEAL}'`;
+const registeredSeal = `tasks.result->'${REGISTERED_QA_SEAL}'`;
+const registeredCompletionSql = `(tasks.payload->'registered_coding' IS DISTINCT FROM 'true'::jsonb OR COALESCE((${registeredSeal}->>'task_id'=tasks.id::text AND ${registeredSeal}->>'repo'=tasks.payload->>'base_repo'
+  AND ${registeredSeal}->>'pr_url'=candidate->>'pr_url' AND ${registeredSeal}->>'base'=tasks.payload->>'base_sha'
+  AND ${registeredSeal}->>'head'=candidate->>'head_sha' AND ${registeredSeal}->>'run_id'=tasks.payload->>'current_run_id'
+  AND ${registeredSeal}->>'signature'=tasks.result#>>'{independent_e2e,signature}'),FALSE))`;
 const toonflowCompletionSql = `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR COALESCE((
   ${seal}->>'task_id' = tasks.id::text
   AND ${seal}->>'repo' = tasks.payload->>'base_repo'
@@ -126,7 +135,7 @@ export const CODING_PATHWAY_COMPLETION_SQL = `(
                           tasks.result->'${verificationKey}' AS verification,
                           tasks.result->'${stageKey}' AS stage_verification,
                           tasks.result->'ship_candidate' AS candidate) AS selection
-    WHERE ${selectionSql} AND ${verificationSql} AND ${toonflowCompletionSql}
+    WHERE ${selectionSql} AND ${verificationSql} AND ${toonflowCompletionSql} AND ${registeredCompletionSql}
   )
 )`;
 
@@ -235,6 +244,14 @@ export function codingPathwayCompletionError(task, status, { durablePostMerge = 
   if (!validFullVerification(task)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }
+  if (managedRepositories.isRegisteredCodingTask(task)) {
+    const seal=task.result?.[REGISTERED_QA_SEAL], candidate=task.result?.ship_candidate;
+    if (status !== 'completed' || !seal?.signature || seal.signature !== task.result?.independent_e2e?.signature
+      || seal.task_id !== task.id || seal.repo !== task.payload.base_repo || seal.pr_url !== candidate?.pr_url
+      || seal.base !== task.payload.base_sha || seal.head !== candidate?.head_sha || seal.run_id !== task.payload.current_run_id) {
+      return {code:'REGISTERED_CODING_QA_REQUIRED',error:'本仓结单须有绑定同一基线、候选与运行的独立验收回执'};
+    }
+  }
   if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
     if (status === 'completed' && task.result?.[TOONFLOW_POST_MERGE_RECEIPT] && !durablePostMerge) {
       return { code: 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED', error: 'Toonflow 合并后由受保护结单写入原任务的待接棒凭证' };
@@ -261,6 +278,9 @@ export function codingPathwayMutationError(task, patch, status) {
   if (!patch || !CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
 
+  if (managedRepositories.isRegisteredCodingTask(task) && Object.hasOwn(patch,'independent_e2e')) {
+    return {code:'REGISTERED_CODING_QA_RESERVED',error:'登记仓库的独立签名由合并服务写入'};
+  }
   if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope) && Object.hasOwn(patch, 'independent_e2e')) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立签名由合并准入服务写入' };
   }
