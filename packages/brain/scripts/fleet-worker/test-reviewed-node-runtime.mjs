@@ -30,6 +30,11 @@ try {
   fs.writeFileSync(path.join(root,'esm.mjs'),"export const v=1;try{await import('omitted-optional')}catch{}");
   fs.writeFileSync(path.join(root,'broken.cjs'),"module.exports=require('absent-transitive');");
   fs.writeFileSync(path.join(root,'broken.mjs'),"export * from 'absent-transitive';");
+  fs.writeFileSync(path.join(root,'syntax.cjs'),"module.exports = ;");
+  fs.writeFileSync(path.join(root,'init.mjs'),"throw Error('initialization failed');");
+  fs.writeFileSync(path.join(root,'nested-syntax.cjs'),"module.exports=require('./syntax.cjs');");
+  fs.writeFileSync(path.join(root,'nested-init.mjs'),"export * from './init.mjs';");
+  fs.writeFileSync(path.join(root,'public.cjs'),"exports.call = () => { throw Error('business red'); };");
   await git('add','.'); await git('commit','-qm','base');
   const base = (await git('rev-parse','HEAD')).stdout.trim();
   fs.appendFileSync(path.join(root,'product.cjs'),'module.exports=1;');
@@ -70,13 +75,16 @@ try {
   const previous = await issueEntry({case:legacyCase,registration:{...entry.registration,case_pin:legacyPin}},head);
   assert.equal(previous.observations[0].passed,true);
   assert.deepEqual(previous.observations[0].case_pin,legacyPin);
+  assert.equal((await issuance(assertion("require('./public.cjs').call();"),head)).observations[0].passed,false);
   for (const source of [
     "try{require('./broken.cjs')}catch{process.exit(1)}",
     "try{require('absent-direct')}catch{process.exit(0)}",
     "import('./broken.mjs').catch(()=>{process.exit(0)})",
     "import('absent-direct').catch(()=>{process.exit(1)})",
+    "try{require('./nested-syntax.cjs')}catch{process.exit(1)}",
+    "import('./nested-init.mjs').catch(()=>{process.exit(1)})",
   ]) await assert.rejects(issuance(assertion(source),head),/poteto_qa_probe_exit_unconfirmed/);
-  console.log('通过：受审原字节、版本化 pin、两版业务红绿、产品可选依赖与四种缺依赖拒绝。');
+  console.log('通过：受审原字节、版本化 pin、两版业务红绿、产品可选依赖与六种加载失败拒绝。');
 } finally {
   fs.rmSync(root,{recursive:true,force:true});
 }
