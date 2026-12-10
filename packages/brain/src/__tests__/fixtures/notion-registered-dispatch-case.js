@@ -1,0 +1,60 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it } from 'vitest';
+import { dispatchNotionFoundation } from '../../notion-foundation-dispatch.js';
+import { ENGLISH_TASKS_DB } from '../../notion-leadgen-dispatch.js';
+import { foundationHttpFixture } from './workflow-foundation-http.js';
+import { FOUNDATION_FIXTURE_REPO } from './workflow-foundation-db.js';
+
+// 一个不可变来源范围供每次发布使用。它不含 workflow key、release ID 或 Skill 名称。
+const originDatabaseId = 'c69c40c2-ba63-8271-badf-01c5410d8929';
+const scopesJson = JSON.stringify([{
+  source_database_id: originDatabaseId,
+  source_tenant_id: 'fixture-source',
+  tenant_id: 'fixture-operator',
+  machine_id: 'fixture-host',
+  repo: FOUNDATION_FIXTURE_REPO,
+}]);
+
+it('中文来源按注册 key 派单，两个已发布流程共用一套库、租户和主机授权', async () => {
+  const keys = ['checksum_', 'word_count_'].map(prefix => prefix + randomUUID().slice(0, 8));
+  const fixtures = [];
+  try {
+    fixtures.push(await foundationHttpFixture({ workflowKey: keys[0] }));
+    const published = [await fixtures[0].publish({ environment: 'production' })];
+    fixtures.push(await foundationHttpFixture({
+      workflowKey: keys[1], sharedDatabase: fixtures[0], revision: 'c'.repeat(40),
+    }));
+    published.push(await fixtures[1].publish({ environment: 'production' }));
+    for (const [index, key] of keys.entries()) {
+      const fixture = fixtures[0];
+      const { registration, release } = published[index];
+      const pageId = randomUUID();
+      const zhPageId = randomUUID();
+      const challenge = randomUUID();
+      const order = {
+        key, pageId, zhPageId, title: '随机挑战 ' + key, scopesJson,
+        sourceDatabaseId: ENGLISH_TASKS_DB, originDatabaseId, sourceTenantId: 'fixture-source',
+        body: JSON.stringify({ label: challenge }),
+      };
+      const dispatch = extra => dispatchNotionFoundation(fixture.pool, { ...order, ...extra });
+      await expect(dispatch({ sourceTenantId: 'another-tenant' })).rejects.toThrow();
+      await expect(dispatch({ key: 'unknown_' + randomUUID() })).rejects.toThrow();
+      const first = await dispatch({});
+      expect(await dispatch({})).toEqual(first);
+      const { rows } = await fixture.pool.query(
+        "SELECT id,tenant_id,payload FROM tasks WHERE payload->>'notion_page_id'=$1", [pageId]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        id: first.taskId, tenant_id: 'fixture-operator',
+        payload: {
+          notion_page_id: pageId, notion_zh_page_id: zhPageId, workflow_key: key,
+          workflow_input: { label: challenge },
+          workflow_definition: { workflow_id: registration.workflow_id, release_id: release.id },
+          foundation_request: { machine_id: 'fixture-host' },
+        },
+      });
+    }
+  } finally {
+    for (const fixture of fixtures.reverse()) await fixture.close();
+  }
+}, 90000);
