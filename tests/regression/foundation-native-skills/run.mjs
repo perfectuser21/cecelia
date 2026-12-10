@@ -90,14 +90,20 @@ async function checkEvidence(runDir, expected, observation, requestCompletion) {
   assert.equal(await read('mcp-digest'), expected, '子 Agent 实际读到的文件摘要不符');
   const adb = await read('adb-cli');
   assert.equal(adb.includes('Android Debug Bridge version'), true, '未证明 ADB CLI 可调用');
-  const frozen = path.join(path.dirname(observation.result.agent_process.transcript_path), 'frozen');
+  const transcriptPath = observation.result.agent_process.transcript_path;
+  const agentDir = path.dirname(transcriptPath);
+  const transcript = fs.readFileSync(transcriptPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(transcript.find(event => event.type === 'thread.started')?.thread_id, parent);
+  const stderr = fs.readFileSync(path.join(agentDir, 'stderr.log'), 'utf8');
+  assert.doesNotMatch(stderr, /no rollout found/i, '原生子 Agent 于当前次启动时未取得父线程 rollout');
+  const frozen = path.join(agentDir, 'frozen');
   const input = parseJson(path.join(frozen, 'workflow-run-input.json'));
   assert.deepEqual(input.resources ?? {}, {});
   assert.equal(observation.result.agent_process.exit_code, 0);
   assert.equal(observation.result.workflow_result.status, requestCompletion ? 'completed' : 'needs_review');
   assert.equal(observation.status, 'blocked');
   if (requestCompletion) assert.equal(observation.reason, 'foundation_workflow_verification_required');
-  return {parent, child, mcpDigestMatches: true, adbCli: true, frozen, businessResources: false,
+  return {parent, child, mcpDigestMatches: true, adbCli: true, noRolloutErrors: true, frozen, businessResources: false,
     agentStatus: observation.result.workflow_result.status, closeout: observation.status, closeoutReason: observation.reason};
 }
 
@@ -105,7 +111,7 @@ function isolatedInstructions(dir, activity, completion) {
   const proof = path.join(dir, 'proof');
   return [
     '这是只有合成文件输入的隔离验收。只准读取冻结 Skill，执行 node_repl MCP 摘要探针和 adb version。不得读取任何凭据、进入手机或业务数据库，不得对任何对象外发。',
-    '主 Agent 将自己的 CODEX_THREAD_ID 写入 ' + path.join(proof, 'parent') + '。真实启动一个 Codex 子 Agent，给它指定冻结 Activity Skill 的绝对路径：' + activity + '。若首次启动报告 no rollout found，可使用原生工具再尝试一次。',
+    '主 Agent 先读冻结的 Workflow Skill，并将自己的 CODEX_THREAD_ID 写入 ' + path.join(proof, 'parent') + '。使用原生 spawn_agent 显式设置 fork_turns=none 启动独立的子 Agent。将下方全部隔离验收要求、文件位置和冻结 Activity Skill 的绝对路径传给子 Agent：' + activity + '。子 Agent 无需继承父会话。',
     '子 Agent 必须读取指定冻结 Skill，通过 node_repl MCP 使用 node:fs 读取 ' + path.join(proof, 'challenge') + ' 的原始字节、node:crypto 算 SHA256 十六进制，并在 MCP 中写入 ' + path.join(proof, 'mcp-digest') + '。子 Agent 另用 shell 将自己的 CODEX_THREAD_ID 写到 ' + path.join(proof, 'child') + '，将 command -v adb 和 adb version 的结果写到 ' + path.join(proof, 'adb-cli') + '，禁止调用其他 adb 子命令。',
     '核对冻结输入没有业务资源，将结论与本单 task_id、run_id 写入工作目录 workflow-result.json。证据填写 [{ "ref": "fixture:native-mcp-digest" }]。状态 ' +
       (completion ? '仅对已核对摘要的合成样本写 completed，测试底座拒绝用合成结果结账。' : '写 needs_review，明确没有业务产物。'),
@@ -231,7 +237,7 @@ async function main() {
       row.push({...result,requestCompletion:item.requestCompletion});
       fs.writeFileSync(path.join(output,'report.json'),JSON.stringify({centralRevision:revision,runs:row},null,2)+'\n',{mode:0o600});
       process.stdout.write(JSON.stringify({flow:result.number,mcpDigestMatches:result.mcpDigestMatches,
-        closeout:result.closeout,syntheticCompletion:item.requestCompletion})+'\n');
+        noRolloutErrors:result.noRolloutErrors,closeout:result.closeout,syntheticCompletion:item.requestCompletion})+'\n');
     }
   });
 }
