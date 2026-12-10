@@ -191,8 +191,10 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
   const { TOONFLOW, hasToonflowCodingScope, supportsOrdinaryManagedCoding } = managedRepositories;
   const toonflow = repo === TOONFLOW.registry && request.repo_hint === TOONFLOW.repo
     && hasToonflowCodingScope(input.map_scope_hint);
+  const registered = repositoryFacts.some(fact => fact.repo === repo && typeof fact.managed_coding_repo === 'string'
+    && [fact.managed_coding_repo, fact.managed_coding_repo.split('/')[1]].includes(repo));
   if ((request.map_scope_hint.includes(TOONFLOW.scope) && (!codingCode || headed || !toonflow))
-    || (codingCode && !headed && !supportsOrdinaryManagedCoding(repo) && !toonflow)) {
+    || (codingCode && !headed && !supportsOrdinaryManagedCoding(repo) && !toonflow && !registered)) {
     const error = new Error('agent_repo_unsupported');
     error.code = 'agent_repo_unsupported';error.repo = repo;throw error;
   }

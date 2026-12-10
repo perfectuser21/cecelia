@@ -1,10 +1,11 @@
 import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
+import managedRepositories from './managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
 import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from '../../src/lib/toonflow-post-merge-context.js';
-import { casePin, isBoundProtectedCriterion, protectedCaseDefinition, selectProtectedCase } from './poteto-qa-cases.mjs';
+import { casePin, isBuiltInQaRepository, isBoundProtectedCriterion, protectedCaseDefinition, selectProtectedCase } from './poteto-qa-cases.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -50,13 +51,20 @@ function checkPull(actual, pin) {
     && actual?.head === pin.head && actual?.state === 'OPEN' && actual?.merged === false, 'pull_changed');
 }
 
-function taskBinding(task, pin) {
+function taskBinding(task, pin, baseRef, developmentRun) {
   const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
     && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
     && candidate.head_sha === pin.head && candidate.pr_state === 'OPEN' && candidate.merged === false
     && candidate.pr_url === `https://github.com/${pin.repo}/pull/${pin.pr}`, 'candidate_changed');
+  if (!isBuiltInQaRepository(pin.repo)) {
+    const payload = task.payload ?? {};
+    assert(managedRepositories.isRegisteredCodingTask(task) && payload.base_repo === pin.repo
+      && [pin.repo, pin.repo.split('/')[1]].includes(payload.repo) && payload.base_sha === pin.base
+      && payload.base_ref === baseRef && managedRepositories.validBaseBranch(baseRef?.slice(11))
+      && matches(uuid, developmentRun) && developmentRun === payload.current_run_id, 'registered_task_mismatch');
+  }
   const verification = codingPathwayCandidateVerification(task);
   assert(verification?.actor === candidate.actor && text(candidate.actor), 'candidate_unverified');
   const run = task.payload?.current_run_id ?? null;
@@ -141,9 +149,11 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
   const pending = new Set(afterMerge);
   assert(afterMerge.every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
-  const readPull = async () => checkPull(await readPullRequest(identity.repo, identity.pr), identity);
-  const readBinding = async () => taskBinding(await readTask(identity.task_id), identity);
-  await readPull();
+  const readBinding = async () => {
+    const pull = await readPullRequest(identity.repo, identity.pr);
+    checkPull(pull, identity);
+    return taskBinding(await readTask(identity.task_id), identity, pull.base_ref, pin.development_run_id);
+  };
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
@@ -160,7 +170,6 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const base = await execute(identity.base, false);
   const head = await execute(identity.head, true);
   assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
-  await readPull();
   assert(isDeepStrictEqual(await readBinding(), binding), 'task_changed');
 
   const { acceptance, stage_pending, ...development } = binding;

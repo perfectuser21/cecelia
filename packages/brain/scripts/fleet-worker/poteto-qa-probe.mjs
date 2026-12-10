@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectProtectedCase,
-  protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
+  isBuiltInQaRepository, protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -69,10 +69,11 @@ async function systemStreamArchive({ sourceBin, sourceArgs, targetBin, targetArg
   });
 }
 
-function validateManifest(manifest) {
+function validateManifest(manifest, lookupRegisteredRepo) {
   const v1 = manifest?.schema_version === 'poteto-qa-cases/v1';
   const v3 = manifest?.schema_version === 'poteto-qa-cases/v3';
-  const registrationOnly = [WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(manifest?.repo);
+  const registered = !isBuiltInQaRepository(manifest?.repo) && lookupRegisteredRepo(manifest?.repo);
+  const registrationOnly = manifest?.repo !== CECELIA_QA_REPO;
   const validCase = item => item && !Object.hasOwn(item, 'runtime')
     && (v1 ? item.id === undefined || CASE_ID.test(item.id) : CASE_ID.test(item.id ?? ''))
     && typeof item.criterion === 'string' && item.criterion.trim() === item.criterion && item.criterion.length > 0
@@ -90,7 +91,8 @@ function validateManifest(manifest) {
   const registrationKeys = v3 && Array.isArray(registrations)
     ? registrations.map(item => [item.repo, item.task_id, item.criterion, item.candidate_revision].join('\0')) : [];
   if (!['poteto-qa-cases/v1', 'poteto-qa-cases/v2', 'poteto-qa-cases/v3'].includes(manifest?.schema_version)
-    || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(manifest.repo)
+    || (!isBuiltInQaRepository(manifest.repo) && (!registered || registered.repo !== manifest.repo
+      || registered.image !== manifest.image || registered.repository !== manifest.repository))
     || (registrationOnly && (!v3 || manifest.cases?.length !== 0 || registrations?.length !== 0))
     || typeof manifest.repository !== 'string' || !manifest.repository.startsWith('/')
     || !/^sha256:[a-f0-9]{64}$/.test(manifest.image ?? '')
@@ -117,8 +119,46 @@ function protectedManifest(file) {
   try { return JSON.parse(bytes); } catch { fail('manifest_invalid'); }
 }
 
+const REGISTERED_PROFILES = '/usr/local/etc/cecelia/poteto-qa-repositories.json';
+const REPO = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\/[a-z0-9][a-z0-9._-]*$/i;
+
+function validBranch(value) {
+  return typeof value === 'string' && value.length <= 255 && !value.startsWith('-') && value !== '@'
+    && !value.includes('..') && !value.includes('@{') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(value)
+    && value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock'));
+}
+
+export function readRegisteredQaRepository(repo, readProfile = protectedManifest) {
+  if (typeof repo !== 'string' || !REPO.test(repo) || isBuiltInQaRepository(repo)) return null;
+  let directory;
+  try { directory = readProfile(REGISTERED_PROFILES); } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!directory || Object.keys(directory).sort().join(',') !== 'repositories,schema_version'
+    || directory.schema_version !== 'poteto-qa-repositories/v1' || !Array.isArray(directory.repositories)) fail('manifest_invalid');
+  const names = new Set();
+  const checkouts = new Set();
+  for (const row of directory.repositories) {
+    if (!row || Object.keys(row).sort().join(',') !== 'base_branch,image,repo,repository'
+      || typeof row.repo !== 'string' || !REPO.test(row.repo) || isBuiltInQaRepository(row.repo.toLowerCase())
+      || names.has(row.repo.toLowerCase()) || !validBranch(row.base_branch)
+      || typeof row.repository !== 'string' || !path.isAbsolute(row.repository) || row.repository === '/'
+      || row.repository.endsWith('/') || path.normalize(row.repository) !== row.repository || row.repository.includes('\0')
+      || checkouts.has(row.repository) || (typeof row.image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(row.image))) fail('manifest_invalid');
+    names.add(row.repo.toLowerCase());
+    checkouts.add(row.repository);
+  }
+  return directory.repositories.find(row => row.repo === repo) ?? null;
+}
+
 export function selectPotetoQaManifest(repo, { legacyFile, workspaceFile, toonflowFile }, readManifest = protectedManifest) {
-  if (![CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(repo)) fail('request_invalid');
+  if (!isBuiltInQaRepository(repo)) {
+    const registered = readRegisteredQaRepository(repo, readManifest);
+    if (!registered) fail('request_invalid');
+    return { schema_version: 'poteto-qa-cases/v3', repo, repository: registered.repository,
+      image: registered.image, cases: [], registrations: [] };
+  }
   const file = { [WORKSPACE_QA_REPO]: workspaceFile, [TOONFLOW_QA_REPO]: toonflowFile, [CECELIA_QA_REPO]: legacyFile }[repo];
   if (typeof file !== 'string' || !path.isAbsolute(file)) fail('manifest_invalid');
   const manifest = readManifest(file);
@@ -139,7 +179,7 @@ async function main() {
   manifest.cases?.forEach(item => requireRootProtected(item.fixture));
   const registrationRoot = process.env.CECELIA_POTETO_QA_REGISTRATIONS;
   const loadRegistration = registrationRoot
-    ? createPotetoQaCaseRegistry({ root: registrationRoot }).read : undefined;
+    ? createPotetoQaCaseRegistry({ root: registrationRoot, lookupRegisteredRepo: readRegisteredQaRepository }).read : undefined;
   const report = await createPotetoQaProbe({ manifest, loadRegistration })(request);
   process.stdout.write(JSON.stringify({ ...report,
     observations: report.observations.map(item => ({ ...item, bytes: item.bytes.toString('base64') })) }));
@@ -148,7 +188,7 @@ async function main() {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch(error => {
     const code = String(error?.message ?? '').split(':', 1)[0];
-    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|fixture_changed|registration_unavailable|recipe_observation_unconfirmed|runtime_oom|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
+    const safe = /^poteto_qa_probe_(?:coverage_missing|manifest_invalid|credential_unavailable|fixture_changed|registration_unavailable|recipe_observation_unconfirmed|runtime_oom|repository_origin_untrusted|revision_sync_failed|revision_unavailable)$/.test(code)
       ? code : 'poteto_qa_probe_unconfirmed';
     process.stderr.write(`${safe}\n`);
     process.exitCode = 1;
@@ -181,11 +221,12 @@ function validateRequest(input, manifest, loadRegistration) {
       }
       if (entry) {
         const { registration, case: testCase } = entry;
-        if ([WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(input.repo) && (registration?.repo !== input.repo
+        if (input.repo !== CECELIA_QA_REPO && (registration?.repo !== input.repo
           || registration.task_id !== input.task_id || registration.criterion !== criterion
           || registration.candidate_revision !== input.candidate_revision || !testCase
           || registration.case_id !== testCase.id || registration.case_pin?.kind !== 'sha256'
-          || registration.case_pin.value !== casePin(testCase))) fail('registration_mismatch');
+          || registration.case_pin.value !== casePin(testCase)
+          || (!isBuiltInQaRepository(input.repo) && testCase.runtime && testCase.runtime.image !== manifest.image))) fail('registration_mismatch');
         return { ...testCase, criterion, registration };
       }
     }
@@ -205,10 +246,44 @@ function validateRequest(input, manifest, loadRegistration) {
   });
 }
 
+const QA_GITHUB_TOKEN_FILE = '/usr/local/etc/cecelia/poteto-qa-github-token';
+
+export function registeredQaFetchEnvironment(baseEnv, repo, tokenFile) {
+  if (!REPO.test(repo) || !path.isAbsolute(tokenFile) || /[\0\r\n']/.test(tokenFile)) fail('credential_unavailable');
+  // Git 在管道内取得票据，进程参数和环境只引用固定的凭据文件。
+  const helper = [
+    '!f() { [ "$1" = get ] || return 0;',
+    'protocol= host= target=; while IFS= read -r line && [ -n "$line" ]; do case "$line" in',
+    'protocol=*) protocol=${line#protocol=} ;; host=*) host=${line#host=} ;; path=*) target=${line#path=} ;; esac; done;',
+    `[ "$protocol" = https ] && [ "$host" = github.com ] && [ "$target" = '${repo}.git' ] || return 0;`,
+    `printf 'username=x-access-token\\npassword='; /bin/cat '${tokenFile}'; printf '\\n'; }; f`,
+  ].join(' ');
+  const entries = [
+    ['credential.helper', ''], ['credential.useHttpPath', 'true'],
+    [`credential.https://github.com/${repo}.git.helper`, helper],
+    ['http.followRedirects', 'false'], ['http.sslVerify', 'true'], ['core.hooksPath', '/dev/null'],
+  ];
+  const env = { ...baseEnv, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+function managedFetchEnvironment(env, repo) {
+  requireRootProtected(path.dirname(QA_GITHUB_TOKEN_FILE));
+  const stat = fs.lstatSync(QA_GITHUB_TOKEN_FILE);
+  if (!stat.isFile() || ![0, process.getuid()].includes(stat.uid) || stat.mode & 0o077) fail('credential_unavailable');
+  return registeredQaFetchEnvironment(env, repo, QA_GITHUB_TOKEN_FILE);
+}
+
 export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
-  readFile = fs.readFileSync, loadRegistration,
+  readFile = fs.readFileSync, loadRegistration, lookupRegisteredRepo = readRegisteredQaRepository,
+  registeredFetchEnv = managedFetchEnvironment,
   git = '/usr/bin/git', docker = '/opt/homebrew/bin/docker' }) {
-  validateManifest(manifest);
+  validateManifest(manifest, lookupRegisteredRepo);
   return async input => {
     const cases = validateRequest(input, manifest, loadRegistration);
     const gitEnv = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', GIT_TERMINAL_PROMPT: '0',
@@ -219,8 +294,9 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
     const trustedOrigins = new Set([canonicalOrigin, canonicalOrigin.slice(0, -4),
       `git@github.com:${manifest.repo}.git`, `git@github.com:${manifest.repo}`]);
     if (origin.code !== 0 || !trustedOrigins.has(originText)) fail('repository_origin_untrusted');
+    const fetchEnv = isBuiltInQaRepository(input.repo) ? gitEnv : registeredFetchEnv(gitEnv, input.repo);
     const fetched = await command(git, ['-C', manifest.repository, 'fetch', '--no-tags', '--force',
-      canonicalOrigin, input.revision], { env: gitEnv });
+      canonicalOrigin, input.revision], { env: fetchEnv });
     if (fetched.code !== 0) fail('revision_sync_failed');
     const fixtures = cases.map(item => {
       const bytes = item.fixtureBytes ?? readFile(item.fixture);

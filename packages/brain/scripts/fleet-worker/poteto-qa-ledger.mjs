@@ -1,8 +1,11 @@
 import managedRepositories from './managed-coding-repositories.cjs';
+import { isBuiltInQaRepository } from './poteto-qa-cases.mjs';
+import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa, issueToonflowPostMerge } from './poteto-qa-issuer.mjs';
 
-export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchFn = globalThis.fetch }) {
+export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchFn = globalThis.fetch,
+  lookupRegisteredRepo = readRegisteredQaRepository }) {
   const brain = new URL(brainUrl);
   if (!['https:', 'http:'].includes(brain.protocol) || brain.username || brain.password
     || !brainToken || !githubToken) throw new Error('poteto_qa_ledger_config_invalid');
@@ -24,15 +27,28 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       return checked(new URL(path, 'https://api.github.com/'), { authorization: `Bearer ${githubToken}` });
     },
     async readPullRequest(repo, pr) {
-      const baseBranch = managedRepositories.codingBaseBranch(repo);
+      const builtIn = isBuiltInQaRepository(repo);
+      const baseBranch = builtIn
+        ? managedRepositories.codingBaseBranch(repo) : lookupRegisteredRepo(repo)?.base_branch;
       if (!baseBranch || !Number.isSafeInteger(pr) || pr <= 0) {
         throw new Error('poteto_qa_pull_invalid');
       }
+      const headers = { authorization: `Bearer ${githubToken}` };
+      let currentBase;
+      if (!builtIn) {
+        const metadata = await checked(new URL(`/repos/${repo}`, 'https://api.github.com'), headers);
+        if (metadata.full_name !== repo || metadata.default_branch !== baseBranch) return null;
+        const branchPath = baseBranch.split('/').map(encodeURIComponent).join('/');
+        const ref = await checked(new URL(`/repos/${repo}/git/ref/heads/${branchPath}`, 'https://api.github.com'), headers);
+        if (ref.ref !== `refs/heads/${baseBranch}` || ref.object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(ref.object.sha)) return null;
+        currentBase = ref.object.sha;
+      }
       const github = new URL(`/repos/${repo}/pulls/${pr}`, 'https://api.github.com');
-      const pull = await checked(github, { authorization: `Bearer ${githubToken}` });
-      if (pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
-      if (repo === managedRepositories.TOONFLOW.repo && pull.draft !== false) return null;
+      const pull = await checked(github, headers);
+      if ((!builtIn && currentBase !== pull.base?.sha) || pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
+      if ((repo === managedRepositories.TOONFLOW.repo || !builtIn) && pull.draft !== false) return null;
       return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha,
+        ...(!builtIn && { base_ref: `refs/heads/${baseBranch}` }),
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };
     },
     readTask(taskId) {

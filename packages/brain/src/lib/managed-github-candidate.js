@@ -1,4 +1,5 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { assertRegisteredCodingRoute, hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { CANVAS_SOURCE_VERSIONS, canvasSourceFailure } from './canvas-batch-source-policy.js';
 import { CANVAS_STORAGE_SCOPE_NAMES, canvasStorageProfile } from './canvas-storage-policy.js';
@@ -50,6 +51,16 @@ export async function verifyGitHubCandidate(identity, base, expectedBranch) {
   const managedBranch = codingBaseBranch(identity.repo);
   if (!managedBranch) return false;
   return verifyPullRefs(identity, base, expectedBranch, managedBranch);
+}
+
+export async function verifyRegisteredWorkerCandidate(pool, task, identity, base) {
+  const {payload, result} = task;
+  if (task.task_type !== 'codex_dev' || task.executor_kind !== 'external-worker' || !task.claimed_by
+    || result?.ship_candidate?.actor !== task.claimed_by || result.ship_candidate.task_id !== task.id
+    || payload?.base_sha !== base || !isCanonicalTaskBranch(payload?.branch)
+    || !hasRegisteredGrants(identity.repo)) return false;
+  await assertRegisteredCodingRoute(pool,task,identity.repo);
+  return verifyPullRefs(identity, base, payload.branch, payload.base_ref.slice(11));
 }
 
 export async function verifyRegisteredHeadedCandidate(pool, task, identity, base) {
