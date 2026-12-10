@@ -44,20 +44,24 @@ export function createFoundationRequest(config,{env=process.env,fetchFn=globalTh
   return data;
  };
 }
-export async function launchFoundationSupervisor(prepared,{env=process.env}={}){
+export async function launchFoundationSupervisor(prepared,{env=process.env,agentRootControl}={}){
  if(env.DBOS_DURABLE_ENABLED!=='true'||!env.COMMANDER_DATABASE_URL)fail('database_configuration_required');
  // Brain内部令牌只供此调度客户端，不下传给业务宿主和其子进程。
- const childEnv={...env};delete childEnv.CECELIA_INTERNAL_TOKEN;
+ const childEnv={...env};
+ delete childEnv.CECELIA_INTERNAL_TOKEN;
+ delete childEnv.COMMANDER_AGENT_ROOT_SCOPE;
+ delete childEnv.FOUNDATION_AGENT_ROOT_CONTROL_FD;
+ if(agentRootControl)childEnv.COMMANDER_AGENT_ROOT_SCOPE=JSON.stringify(agentRootControl.scope);
  const log=fs.openSync(path.join(prepared.runDirectory,'worker-supervisor.log'),'a',0o600);
  try{
   return await new Promise((resolve,reject)=>{
    const entry=prepared.agentWorkflow?'./host.mjs':'./supervise.mjs';
-   const child=spawn(process.execPath,[fileURLToPath(new URL(entry,import.meta.url)),'--manifest',prepared.manifestPath,'--result',prepared.resultPath],{stdio:['ignore',log,log],env:childEnv});
+   const child=spawn(process.execPath,[fileURLToPath(new URL(entry,import.meta.url)),'--manifest',prepared.manifestPath,'--result',prepared.resultPath],{stdio:['ignore',log,log,...(agentRootControl?[agentRootControl.fd]:[])],env:childEnv});
    child.once('error',reject);child.once('exit',(code,signal)=>resolve({code,signal}));
   });
  }finally{fs.closeSync(log);}
 }
-export async function runFoundationWorkerOnce(config,{request=createFoundationRequest(config),launch=launchFoundationSupervisor,taskId}={}){
+export async function runFoundationWorkerOnce(config,{request=createFoundationRequest(config),launch=launchFoundationSupervisor,taskId,agentRootFd}={}){
  if(taskId!==undefined&&!UUID.test(taskId))fail('task_id_invalid');
  const claim=await request('/claim',{machine_id:config.machine_id,...(taskId===undefined?{}:{task_id:taskId})});
  if(!claim||!Object.hasOwn(claim,'job'))fail('claim_invalid');if(claim.job===null)return {status:'idle'};
@@ -76,11 +80,24 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
   throw error;
  }
  if(!ready?.run||digest(ready.run)!==digest(prepared.manifest.run))fail('ready_identity_conflict');
- let error;try{await launch(prepared);}catch(e){error=e;}
+ let error;try{
+  const scope={task_id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,machine_id:config.machine_id};
+  if(prepared.agentWorkflow&&agentRootFd!==undefined&&job.tenant_id)await launch(prepared,{agentRootControl:{fd:agentRootFd,scope}});
+  else await launch(prepared);
+ }catch(e){error=e;}
  const result=await request(`/tasks/${job.task_id}/reconcile`,{machine_id:config.machine_id,run_id:job.run_id});
  if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['in_progress','completed','failed','blocked'].includes(result.status))fail('reconcile_identity_conflict');
  if(error&&result.status==='in_progress')throw error;
  return result;
+}
+export function inheritedAgentRootFd(env=process.env) {
+ const value=env.FOUNDATION_AGENT_ROOT_CONTROL_FD;
+ if(value===undefined)return undefined;
+ const fd=Number(value);
+ if(!/^\d+$/.test(value)||!Number.isSafeInteger(fd)||fd<3)fail('agent_root_control_invalid');
+ try{if(!fs.fstatSync(fd).isSocket())fail('agent_root_control_invalid');}
+ catch{fail('agent_root_control_invalid');}
+ return fd;
 }
 async function main(){
  const args=process.argv.slice(2),mode=args.includes('--once')?'once':args.includes('--loop')?'loop':null;
@@ -90,10 +107,11 @@ async function main(){
   if(args[i]==='--once'||args[i]==='--loop')continue;
   if(args[i]==='--config')filename=args[++i];else if(args[i]==='--task-id')taskId=args[++i];else fail('usage');
  }
- if(!filename)fail('usage');const config=readWorkerConfig(filename),request=createFoundationRequest(config);let stopped=false;
+ if(!filename)fail('usage');const config=readWorkerConfig(filename),request=createFoundationRequest(config);
+ const agentRootFd=inheritedAgentRootFd();let stopped=false;
  process.once('SIGINT',()=>{stopped=true;});process.once('SIGTERM',()=>{stopped=true;});
  do{
-  try{const result=await runFoundationWorkerOnce(config,{request,taskId});console.log(JSON.stringify({status:result.status,task_id:result.task_id,run_id:result.run_id}));}
+  try{const result=await runFoundationWorkerOnce(config,{request,taskId,agentRootFd});console.log(JSON.stringify({status:result.status,task_id:result.task_id,run_id:result.run_id}));}
   catch(error){console.error(JSON.stringify({error:reasonCode(error)}));if(mode==='once'){process.exitCode=1;return;}}
   if(mode==='once'||stopped)return;await new Promise(resolve=>setTimeout(resolve,config.poll_ms??2000));
  }while(!stopped);
