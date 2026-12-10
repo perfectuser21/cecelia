@@ -13,7 +13,7 @@ import { createRegistrarHandler, createStageDecisionRegistration, createStageReg
 import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
 import { createStageDecisionJournal } from './poteto-qa-stage-decision.mjs';
-import { sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
+import { readApplicableStage, sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
 import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-submit.mjs';
 import author from './qa-author-contract.cjs';
 
@@ -81,11 +81,11 @@ async function withJournaledSocket(f, body) {
     ensureActive() {}, reviewer: f.review.reviewer };
   const handle = createRegistrarHandler(null, createStageRegistration({ ...registration, store: f.store }),
     createStageDecisionRegistration(registration));
-  let drop = true;
+  let drop = 2;
   const socket = path.join(f.directory, 'registrar.sock');
   const server = http.createServer((req, res) => {
-    if (drop && req.url === '/v1/stage-decision') {
-      drop = false;
+    if (drop > 0 && req.url === '/v1/stage-decision') {
+      drop -= 1;
       res.end = () => res.destroy();
     }
     void handle(req, res);
@@ -97,7 +97,7 @@ async function withJournaledSocket(f, body) {
   } finally { await new Promise(resolve => server.close(resolve)); }
 }
 
-it('真实 Unix 丢领取回执仍只由一个受控签发者实跑，空决定保留并由新增真实用例解锁', async () => {
+it('真实 Unix 丢失全部领取回执仍只由原受控签发者实跑，空决定保留，新增合前用例使旧后置凭证失效', async () => {
   const f = fixture();
   await withJournaledSocket(f, async ({ registeredCriteria, ...ctl }) => {
     const runJudge = vi.fn(async prompt => {
@@ -108,8 +108,7 @@ it('真实 Unix 丢领取回执仍只由一个受控签发者实跑，空决定�
         pending_criteria: approved ? input.eligible : [] }) };
     });
     const options = { ...f.review, ...ctl, runJudge };
-    expect(await Promise.all([sampleProtectedStage(f.context, options), sampleProtectedStage(f.context, options)]))
-      .toEqual([null, null]);
+    expect(await sampleProtectedStage(f.context, options)).toBeNull();
     expect(ctl.journal.read(f.context)?.decision?.pending_criteria).toEqual([]);
     expect(f.store.read(f.context)).toBeNull();
     expect(await sampleProtectedStage(f.context, options)).toBeNull();
@@ -118,11 +117,27 @@ it('真实 Unix 丢领取回执仍只由一个受控签发者实跑，空决定�
     registeredCriteria.add(f.acceptance[1]);
     const approval = await sampleProtectedStage(f.context, options);
     expect(approval.pending_criteria).toEqual(f.acceptance.slice(2));
-    expect(approval.receipt_sha256).toBe(f.store.read(f.context).receipt_sha256);
+    expect(approval.receipt_sha256).toBe(ctl.journal.read(f.context).decision.receipt_sha256);
     expect(runJudge).toHaveBeenCalledTimes(2);
     await expect(sampleProtectedStage(f.context, options)).resolves.toEqual(approval);
     expect(runJudge).toHaveBeenCalledTimes(2);
+    registeredCriteria.add(f.acceptance[2]);
+    expect(readApplicableStage(f.context, options)).toBeNull();
+    await expect(sampleProtectedStage(f.context, options)).resolves.toBeNull();
+    expect(runJudge).toHaveBeenCalledTimes(2);
+    expect(ctl.journal.read(f.context).decision.receipt_sha256).toBe(approval.receipt_sha256);
   });
+});
+
+it('历史 v1 正本只在未获得当前合前用例时继续适用，新增登记不覆盖历史文件', async () => {
+  const f = fixture();
+  const legacy = await reviewQaStage(f.context, f.review);
+  const current = { journal: { read: () => null }, readStageApproval: f.store.read, readCase: f.readCase };
+  expect(readApplicableStage(f.context, current)).toMatchObject(legacy);
+  const registered = key => key.criterion === legacy.pending_criteria[0]
+    ? { ...key, case_pin: {kind:'sha256',value:sha(key.criterion)} } : f.readCase(key);
+  expect(readApplicableStage(f.context, { ...current, readCase: registered })).toBeNull();
+  expect(f.store.read(f.context)).toMatchObject(legacy);
 });
 
 it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {

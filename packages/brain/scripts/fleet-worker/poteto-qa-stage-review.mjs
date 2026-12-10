@@ -43,13 +43,13 @@ export async function judgeQaStage(context, { intent, runJudge, readCase, materi
   return { pending_criteria: pending, review_thread_id: reviewThreadId };
 }
 
-export async function publishQaStage(context, decision, { reviewer, reviewKey, now = Date.now, registerStage }) {
+async function publishQaStage(context, decision, { reviewer, reviewKey, now = Date.now, registerStage }) {
   const { identity, developmentActor, developmentRunId } = context;
   const { pending_criteria: pending, review_thread_id: reviewThreadId } = decision;
   const body = Buffer.from(JSON.stringify({ schema_version: stageReviewSchema, ...identity,
     development_actor: developmentActor, development_run_id: developmentRunId,
     pending_criteria: pending, review_thread_id: reviewThreadId, reviewer,
-    issued_at: decision.issued_at ?? new Date(now()).toISOString(),
+    issued_at: new Date(now()).toISOString(),
   }));
   const envelope = { body: body.toString('base64url'), signature: sign(null, body, reviewKey).toString('base64url') };
   const registered = await registerStage(envelope);

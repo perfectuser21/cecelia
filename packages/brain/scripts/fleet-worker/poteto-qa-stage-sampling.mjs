@@ -1,6 +1,6 @@
 import { createHash, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { eligibleQaStageCriteria, judgeQaStage, publishQaStage } from './poteto-qa-stage-review.mjs';
+import { eligibleQaStageCriteria, judgeQaStage } from './poteto-qa-stage-review.mjs';
 import { stageDecisionJournalSchema } from './poteto-qa-stage-decision.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -39,22 +39,24 @@ async function submitDecision(payload, context, { reviewKey, submit, journal }) 
     if (payload.action === 'claim' && readback?.state === 'decided'
       && isDeepStrictEqual(readback.decision.materials, payload.materials)) return readback;
   }
+  if (payload.action === 'claim') {
+    const held = journal.confirmOwnedClaim(context, submitted);
+    if (held) return held;
+  }
   throw Error('qa_stage_submit_registration_unconfirmed');
 }
 
-async function readPublishedStage(context, decision, options) {
+function approvedStage(context, decision, readCase) {
   if (!decision?.pending_criteria.length) return null;
-  const { registerStage, readStageApproval } = options;
-  let wanted;
-  try {
-    await publishQaStage(context, decision, { ...options, registerStage: envelope => {
-      wanted = digest(Buffer.from(envelope.body, 'base64url'));
-      return registerStage(envelope);
-    } });
-  } catch (error) { if (!wanted || !recoverable(error)) throw error; }
-  const stored = readStageApproval(context);
-  if (stored?.receipt_sha256 !== wanted) throw Error('qa_stage_submit_registration_unconfirmed');
-  return stored;
+  const eligible = eligibleQaStageCriteria(context, readCase);
+  if (!decision.pending_criteria.every(criterion => eligible.includes(criterion))) return null;
+  return { receipt_sha256: decision.receipt_sha256, pending_criteria: decision.pending_criteria };
+}
+
+export function readApplicableStage(context, { readCase, journal, readStageApproval }) {
+  if (!context.stagePending.length) return null;
+  const current = Number.isFinite(Date.parse(context.candidateRecordedAt)) ? journal.read(context) : null;
+  return approvedStage(context, current ? current.decision : readStageApproval(context), readCase);
 }
 
 export async function sampleProtectedStage(context, options) {
@@ -64,16 +66,13 @@ export async function sampleProtectedStage(context, options) {
   if (reviewer === developmentActor || reviewKey?.asymmetricKeyType !== 'ed25519') {
     throw Error('poteto_qa_stage_reviewer_invalid');
   }
-  const stored = readStageApproval(context);
-  if (stored) return stored;
   if (!Number.isFinite(Date.parse(context.candidateRecordedAt))) return null;
   const previous = journal.read(context);
   if (previous?.state === 'in_progress') return null;
+  const historical = previous?.decision ?? readStageApproval(context);
+  const stillApplicable = approvedStage(context, historical, readCase);
+  if (stillApplicable) return stillApplicable;
   const materials = collectStageMaterials(context, readCase);
-  const previousPending = previous?.decision?.pending_criteria ?? [];
-  if (previousPending.length && !materials.some(({ criterion }) => previousPending.includes(criterion))) {
-    return readPublishedStage(context, previous.decision, options);
-  }
   if ((!materials.length && !allowInitialEmpty) || !eligibleQaStageCriteria(context, readCase).length) return null;
   if (previous && isDeepStrictEqual(previous.decision.materials, materials)) return null;
 
@@ -82,10 +81,10 @@ export async function sampleProtectedStage(context, options) {
     reviewer, claim_id: randomUUID(), materials, previous_receipt_sha256: previous?.decision?.receipt_sha256 ?? null };
   const claim = { ...common, action: 'claim', issued_at: new Date(now()).toISOString() };
   const reserved = await submitDecision(claim, context, options);
-  if (reserved?.state === 'decided') return readPublishedStage(context, reserved.decision, options);
+  if (reserved?.state === 'decided') return approvedStage(context, reserved.decision, readCase);
   if (reserved?.claim?.claim_id !== common.claim_id) return null;
-  const prior = previous ? { receipt_sha256: previous.decision.receipt_sha256,
-    pending_criteria: previous.decision.pending_criteria, materials: previous.decision.materials } : null;
+  const prior = historical ? { receipt_sha256: historical.receipt_sha256,
+    pending_criteria: historical.pending_criteria, materials: historical.materials ?? [] } : null;
   const decision = await judgeQaStage(context, { intent, runJudge, readCase, materials, previous: prior });
   if (!decision) return null;
   const completed = { ...common, ...decision, action: 'complete', issued_at: new Date(now()).toISOString() };
@@ -93,5 +92,5 @@ export async function sampleProtectedStage(context, options) {
   if (confirmed?.state !== 'decided' || confirmed.decision.claim_id !== common.claim_id) {
     throw Error('qa_stage_submit_registration_unconfirmed');
   }
-  return readPublishedStage(context, confirmed.decision, options);
+  return approvedStage(context, confirmed.decision, readCase);
 }

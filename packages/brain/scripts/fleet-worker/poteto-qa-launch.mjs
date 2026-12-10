@@ -5,12 +5,13 @@ import { pathToFileURL } from 'node:url';
 import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
+import { manifestHasQaCase, readCaseAuthorQaManifest } from './poteto-qa-probe.mjs';
 import launcherPolicy from './coding-runner.cjs';
 import { createPotetoQaLedger, runManagedPotetoQa, runManagedToonflowPostMerge } from './poteto-qa-ledger.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY } from './poteto-qa-stage-store.mjs';
 import { createStageDecisionJournal, POTETO_QA_STAGE_DECISION_ROOT } from './poteto-qa-stage-decision.mjs';
-import { sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
-import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-submit.mjs';
+import { readApplicableStage, sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
+import { submitStageDecision } from './poteto-qa-stage-submit.mjs';
 
 const reviewKeyFile = '/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
 
@@ -72,15 +73,18 @@ export async function launchPotetoQa(pin, profileFile) {
   const stageReader = (reviewKey, runJudge, intent) => {
     let reviewAttempted = false;
     return scoped ? async (context, authorIntent) => {
-      const previous = readStoredStage(context);
-      if (previous || reviewAttempted || !context.stagePending.length) return previous;
+      if (!context.stagePending.length) return null;
+      const local = readCaseAuthorQaManifest(pin.repo);
+      const readCase = key => readCaseRegistration(key) ?? manifestHasQaCase(local, key);
+      const options = { readCase, readStageApproval: readStoredStage,
+        journal: createStageDecisionJournal({ root: POTETO_QA_STAGE_DECISION_ROOT, publicKey: stageKey() }) };
+      const previous = readApplicableStage(context, options);
+      if (previous || reviewAttempted) return previous;
       reviewAttempted = true;
       return sampleProtectedStage(context, {
+        ...options,
         intent: authorIntent ?? intent, reviewer: codex.actor, reviewKey: reviewKey ?? createPrivateKey(protectedFile(reviewKeyFile)),
-        runJudge: runJudge ?? createReadOnlyQaSession(codex), readCase: readCaseRegistration,
-        journal: createStageDecisionJournal({ root: POTETO_QA_STAGE_DECISION_ROOT, publicKey: stageKey() }),
-        allowInitialEmpty: pin.phase === 'case-author', readStageApproval: readStoredStage,
-        registerStage: submitStageApproval, submit: submitStageDecision,
+        runJudge: runJudge ?? createReadOnlyQaSession(codex), allowInitialEmpty: pin.phase === 'case-author', submit: submitStageDecision,
       });
     } : undefined;
   };

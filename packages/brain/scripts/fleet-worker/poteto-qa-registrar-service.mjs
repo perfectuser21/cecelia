@@ -12,7 +12,7 @@ import { liveQaStageContext } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
 import { createStageDecisionJournal, verifyStageDecisionEnvelope, POTETO_QA_STAGE_DECISION_ROOT } from './poteto-qa-stage-decision.mjs';
-import { collectStageMaterials } from './poteto-qa-stage-sampling.mjs';
+import { collectStageMaterials, readApplicableStage } from './poteto-qa-stage-sampling.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const config='/usr/local/etc/cecelia';
@@ -188,7 +188,7 @@ export function createProductionRegistration() {
       if(r.proposals.some(p=>legacyFor(r.repo, p.criterion))) throw Error('qa_registrar_post_merge_reserved');
       if (r.repo === CECELIA_QA_REPO) {
         const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
-        const stage = stageStore.read(liveQaStageContext(task, r, pull));
+        const stage = readApplicableStage(liveQaStageContext(task, r, pull), { journal, readCase, readStageApproval: stageStore.read });
         if (r.proposals.some(p => stage?.pending_criteria.includes(p.criterion))) {
           throw Error('qa_registrar_post_merge_reserved');
         }

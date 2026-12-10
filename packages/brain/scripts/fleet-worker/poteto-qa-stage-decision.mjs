@@ -246,6 +246,17 @@ export function createStageDecisionJournal({ root, publicKey, ownerUid = 0, read
     return current(context, value => validateForCandidate(value, context, recorded, time));
   }
 
+  function confirmOwnedClaim(context, exactDigest) {
+    const latest = read(context);
+    if (latest?.state !== 'in_progress' || latest.claim.receipt_sha256 !== exactDigest) return null;
+    // A Worker can sync the verified directories through read-only descriptors.
+    // This also closes the registrar's rename-to-sync window after all replies are lost.
+    syncDirectory(root);
+    syncDirectory(path.dirname(root));
+    const confirmed = read(context);
+    return confirmed?.state === 'in_progress' && confirmed.claim.receipt_sha256 === exactDigest ? confirmed : null;
+  }
+
   function accept(envelope, context, materials, reviewer) {
     if (getuid() !== ownerUid) fail('unauthorized');
     const recorded = candidateTime(context);
@@ -303,5 +314,5 @@ export function createStageDecisionJournal({ root, publicKey, ownerUid = 0, read
     return verdict('in_progress', currentClaim);
   }
 
-  return Object.freeze({ read, accept });
+  return Object.freeze({ read, accept, confirmOwnedClaim });
 }
