@@ -82,6 +82,25 @@ function readProductCodingLock(repo, revision, product) {
   throw Error(`poteto_${product}_skills_lock_invalid`);
 }
 
+function productSkillsCheckout(lock, configured, checkout, ownerUid, product) {
+  const pinned = /^skills-checkout-([a-f0-9]{40})$/.exec(path.basename(checkout));
+  if (configured !== checkout || !pinned || pinned[1] === lock.revision) return checkout;
+
+  // Only the canonical checkout family under the protected profile's own path
+  // can supply another release. The product lock contributes a commit, never a path.
+  try {
+    const parent = path.dirname(checkout);
+    const stat = fs.lstatSync(parent);
+    if (!stat.isDirectory() || stat.uid !== ownerUid || stat.mode & 0o022) throw Error('family');
+    if (ownerUid === 0) requireProtectedParents(checkout);
+    const selected = path.join(parent, 'skills-checkout-' + lock.revision);
+    if (fs.realpathSync(selected) !== selected) throw Error('checkout');
+    return selected;
+  } catch {
+    throw Error(`poteto_${product}_skills_source_unverified`);
+  }
+}
+
 function stageProductCodingSkills(lock, skills, adapter, ownerUid, product) {
   const metadata = path.join(skills, '.git');
   try {
@@ -307,8 +326,9 @@ async function launchPoteto(requestFile, {
   if (workspaceSkillsCheckout !== skills) privateRoots.push(workspaceSkillsCheckout);
   if (toonflowSkillsCheckout) privateRoots.push(toonflowSkillsCheckout);
   const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
+  const writableRoots = [repo, worktrees];
   if (registeredBranch && overlaps(repo, worktrees)) throw Error('poteto_workspace_overlaps_authority');
-  if ([repo, worktrees].some(workspace => [...privateRoots].some(authority => overlaps(workspace, authority)))) {
+  if (writableRoots.some(workspace => privateRoots.some(authority => overlaps(workspace, authority)))) {
     throw Error('poteto_workspace_overlaps_authority');
   }
   const remote = execFileSync('/usr/bin/git', ['-C', repo, 'config', '--get', 'remote.origin.url'], {
@@ -359,9 +379,17 @@ async function launchPoteto(requestFile, {
   fs.mkdirSync(adapter, { mode: 0o700 });
   const product = toonflow ? 'toonflow' : 'workspace';
   const productLock = workspace || toonflow ? readProductCodingLock(repo, toonflow || workspaceShipping ? task.payload.base_sha : 'HEAD', product) : null;
-  const productSkills = productLock
-    ? stageProductCodingSkills(productLock.lock, toonflow ? toonflowSkillsCheckout : workspaceSkillsCheckout,
-      adapter, profileUid, product) : null;
+  let productSkills = null;
+  if (productLock) {
+    const configured = toonflow ? cfg.toonflow_skills_repo : cfg.workspace_skills_repo;
+    const checkout = toonflow ? toonflowSkillsCheckout : workspaceSkillsCheckout;
+    const selected = productSkillsCheckout(productLock.lock, configured, checkout, profileUid, product);
+    if ([...writableRoots, repo, worktrees].some(workspace => overlaps(workspace, selected))) {
+      throw Error('poteto_workspace_overlaps_authority');
+    }
+    if (!privateRoots.includes(selected)) privateRoots.push(selected);
+    productSkills = stageProductCodingSkills(productLock.lock, selected, adapter, profileUid, product);
+  }
   if (toonflow) {
     const skillRoot = path.join(adapter, '.claude/skills');
     fs.mkdirSync(skillRoot, { recursive: true, mode: 0o700 });
