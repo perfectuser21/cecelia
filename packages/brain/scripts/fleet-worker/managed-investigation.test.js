@@ -1,8 +1,12 @@
-import {createHmac, randomUUID} from 'node:crypto';
+import {createHash, createHmac, randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import {afterEach, expect, test, vi} from 'vitest';
 import {nativeAgentTransport} from '../../src/lib/native-agent-transport.js';
+import {createNativeAgentHostFixture} from '../../src/__tests__/helpers/native-agent-host-fixture.js';
 const require = createRequire(import.meta.url);
+const {createManagedInvestigationRunner} = require('./managed-investigation.cjs');
 const {createFleetWorkerServer} = require('./fleet-worker.cjs');
 const token = 'isolated-investigation-transport-fixture';
 const host = {transport:'fleet-investigation/v1',machine_id:'us-mac-m4',bundle_sha256:'e'.repeat(64)};
@@ -47,4 +51,81 @@ test('新运行预约前读回已签发行的可用性，预检本身不启动�
     .resolves.toEqual({bundle_sha256:host.bundle_sha256,ready:true});
   expect(ready).toHaveBeenCalledWith(host.bundle_sha256);
   expect(start).not.toHaveBeenCalled();
+});
+
+test('原生 CLI 对缺失运行及未启动拒绝的非零退出仍交付同一请求的真实回执', async () => {
+  const fixture = createNativeAgentHostFixture();
+  try {
+    const selected = {...host, bundle_sha256:fixture.host.bundle_sha256};
+    const resolveRelease = vi.fn(async () => fixture.host);
+    const runner = createManagedInvestigationRunner({
+      admission:{assertCanLaunch() {},track:async f => f()},
+      assertLocalResources:async () => {},resolveRelease,
+    });
+    const endpoint = await service(runner);
+    const options = {resolveWorker:() => endpoint,token};
+    const absent = await nativeAgentTransport(selected,operation,options);
+    expect(absent).toMatchObject({task_id:operation.task_id,run_id:operation.run_id,
+      request_nonce:operation.request_nonce,error:'native_agent_run_not_found',status:'unknown'});
+    const prompt = '核对原已授权请求';
+    const start = {...operation, action:'start',prompt,model:'gpt-6.2-sol',thinking:'medium',skill_ids:[],
+      timeout_ms:60000,deadline_ms:Date.now()+60000,access:'coding-investigation-read-only/v1',
+      input_digest:createHash('sha256').update(prompt).digest('hex')};
+    const refusal = await nativeAgentTransport(selected,start,options);
+    expect(refusal).toMatchObject({run_id:start.run_id,input_digest:start.input_digest,
+      status:'rejected',launch_state:'not_started',execution_stopped:true,error:'native_agent_profile_mapping_required'});
+    expect(fixture.launches()).toEqual([]);
+  } finally {fixture.close();}
+});
+
+
+test('过期原预约在被冻结的历史执行包中只读复核，从未启动时禁止创建会话', async () => {
+  const fixture = createNativeAgentHostFixture();
+  try {
+    const config = JSON.parse(fs.readFileSync(fixture.host.config_path, 'utf8'));
+    Object.assign(config.profiles[0],{tenant:'default',department:'coding-investigation',
+      role:'research',account_ref:'brain-default',models:['gpt-6.2-sol'],model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'}});
+    fs.writeFileSync(fixture.host.config_path,JSON.stringify(config));
+    const resolveRelease = vi.fn(async (sha,requiresCurrentAdmission) => {
+      if (requiresCurrentAdmission) throw new Error('该包已由新版接替');
+      return fixture.host;
+    });
+    const runner=createManagedInvestigationRunner({admission:{assertCanLaunch() {},track:async f=>f()},
+      assertLocalResources:async()=>{},resolveRelease});
+    const endpoint=await service(runner);
+    const prompt='验证已到期的原绑定', request={...operation,action:'start',prompt,
+      model:'gpt-6.2-sol',thinking:'medium',skill_ids:[],timeout_ms:60000,deadline_ms:Date.now()-1000,
+      access:'coding-investigation-read-only/v1',input_digest:createHash('sha256').update(prompt).digest('hex')};
+    const result=await nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},request,{token,resolveWorker:()=>endpoint});
+    expect(result).toMatchObject({run_id:request.run_id,error:'native_agent_deadline_invalid',status:'rejected',
+      launch_state:'not_started',execution_stopped:true});
+    expect(resolveRelease).toHaveBeenCalledWith(fixture.host.bundle_sha256,false);
+    expect(fs.existsSync(path.join(config.state_dir,request.run_id))).toBe(false);
+    expect(fixture.launches()).toEqual([]);
+  } finally {fixture.close();}
+});
+
+test('非零进程不能用另一运行或伪成功声明签回，过期核对不能落新文件',async()=>{
+  const fixture=createNativeAgentHostFixture();
+  try {
+    const cli=path.join(fixture.root,'probe.cjs'), marker=path.join(fixture.root,'attempted-write');
+    const runner=createManagedInvestigationRunner({admission:{assertCanLaunch() {},track:async f=>f()},
+      assertLocalResources:async()=>{},resolveRelease:async()=>({...fixture.host,cli_path:cli})});
+    const endpoint=await service(runner);
+    const send=request=>nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},request,
+      {token,resolveWorker:()=>endpoint});
+    const failed={...operation,status:'unknown',launch_state:'unknown',execution_stopped:false,
+      error:'native_agent_run_not_found',summary:'未确认'};
+    delete failed.action;
+    for(const response of [{...failed,run_id:randomUUID()},{...failed,status:'completed'}]) {
+      fs.writeFileSync(cli,'process.stdin.resume();process.stdin.on("end",()=>{console.log('+JSON.stringify(JSON.stringify(response))+');process.exitCode=1;});');
+      await expect(send(operation)).rejects.toThrow('native_agent_transport_unconfirmed');
+    }
+    fs.writeFileSync(cli,'require("node:fs").writeFileSync('+JSON.stringify(marker)+',"new");');
+    const prompt='过期核对';
+    await expect(send({...operation,action:'start',prompt,model:'gpt-6.2-sol',thinking:'medium',
+      skill_ids:[],timeout_ms:1000,deadline_ms:Date.now()-1,access:'coding-investigation-read-only/v1',
+      input_digest:createHash('sha256').update(prompt).digest('hex')})).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(fs.existsSync(marker)).toBe(false);
+  } finally {fixture.close();}
 });

@@ -23,9 +23,29 @@ function validOperation(request) {
       && typeof request.prompt === 'string' && Buffer.byteLength(request.prompt) <= 1024 * 1024));
 }
 
-function runNativeCli(release, request) {
+function isBoundCliError(receipt, request) {
+  const fields = identity.filter(key => key !== 'action');
+  if (!exact(receipt, [...fields,'status','launch_state','execution_stopped','error','summary'])
+    || fields.some(key => receipt[key] !== request[key])
+    || typeof receipt.error !== 'string' || !/^(native_agent_|codex_auth_|activity_state_)[a-z_]+$/.test(receipt.error)
+    || typeof receipt.summary !== 'string') return false;
+  return (receipt.status === 'unknown' && receipt.launch_state === 'unknown' && receipt.execution_stopped === false)
+    || (request.action === 'start' && receipt.status === 'rejected'
+      && receipt.launch_state === 'not_started' && receipt.execution_stopped === true);
+}
+
+function readOnlyNodeOptions() {
+  const flags = process.allowedNodeEnvironmentFlags;
+  const permission = ['--permission','--experimental-permission'].find(flag => flags.has(flag));
+  if (!permission || !flags.has('--allow-fs-read')) throw Error('native_agent_read_only_runtime_unavailable');
+  return [permission,'--allow-fs-read=*'];
+}
+
+function runNativeCli(release, request, expired) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [release.cli_path, release.config_path, release.bundle_sha256], {
+    // 过期的原始请求可由已签旧版 CLI 核对，Node 的只读权限禁止新建会话和启动子进程。
+    const nodeOptions = expired ? readOnlyNodeOptions() : [];
+    const child = spawn(process.execPath, [...nodeOptions, release.cli_path, release.config_path, release.bundle_sha256], {
       cwd: '/', env: { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', LANG: 'C.UTF-8' },
       stdio: ['pipe', 'pipe', 'ignore'],
     });
@@ -42,8 +62,10 @@ function runNativeCli(release, request) {
     child.once('close', code => {
       clearTimeout(timeout);
       try {
-        if (code !== 0 || bytes > 4 * 1024 * 1024) throw Error();
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (bytes > 4 * 1024 * 1024) throw Error();
+        const receipt = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (code !== 0 && (code !== 1 || !isBoundCliError(receipt, request))) throw Error();
+        resolve(receipt);
       } catch { unknown(); }
     });
     child.stdin.on('error', unknown);
@@ -55,10 +77,11 @@ function createManagedInvestigationRunner({admission, assertLocalResources, reso
   const execute = async (sha, request) => {
     const start = request.action === 'start';
     if (start) { admission.assertCanLaunch(); await assertLocalResources(); }
-    const release = await resolveRelease(sha, start);
+    const expired = start && Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
+    const release = await resolveRelease(sha, start && !expired);
     if (release.bundle_sha256 !== sha) throw Error('native_agent_release_unconfirmed');
     if (start) admission.assertCanLaunch();
-    return runNativeCli(release, request);
+    return runNativeCli(release, request, expired);
   };
   return {
     start: (sha, request) => admission.track(() => execute(sha, request)),
