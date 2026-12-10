@@ -1,0 +1,99 @@
+{
+  "key": "foundation_hash_challenge",
+  "name": "通用底座随机摘要验收",
+  "capability_id": "2fa4d085-1451-4f3f-8fa1-b6d4bacdb1b6",
+  "channel": "internal",
+  "form": "commander_foundation",
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "challenge": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+      }
+    },
+    "required": [
+      "challenge"
+    ],
+    "additionalProperties": false
+  },
+  "runtime": {
+    "kind": "commander-foundation-v1",
+    "profile_ref": {
+      "repo": "perfectuser21/cecelia",
+      "path": "packages/brain/scripts/commander-workflow/operations/hash-challenge/profile.json",
+      "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+      "digest": "sha256:7c3b00e90b0225d89aca3cee2b355839ac393aa395ed8c68f3176deeac320949"
+    },
+    "timeout_ms": 300000,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "challenge": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "challenge"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "activities": [
+    {
+      "key": "digest",
+      "name": "计算并读回本单摘要",
+      "order": 1,
+      "executor_kind": "agent",
+      "acceptance": [
+        "独立读回真实父子线程与随机挑战摘要，验证任务和运行身份。"
+      ],
+      "implementation": {
+        "kind": "skill",
+        "repo": "perfectuser21/cecelia",
+        "path": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+        "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+        "digest": "sha256:ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484",
+        "ref": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+        "version": "1.0.0",
+        "skill_id": "b911efae-785a-4321-ab64-094aa4fa8cdd"
+      },
+      "implementation_bindings": [
+        {
+          "kind": "skill",
+          "repo": "perfectuser21/cecelia",
+          "path": ".claude/skills/foundation-hash-challenge/SKILL.md",
+          "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+          "digest": "sha256:2ff1dd3fc7fc834655261823a56c9fc88ee7bad227c7605dbc58214f020c34ec",
+          "purpose": "foundation_host"
+        },
+        {
+          "kind": "skill",
+          "repo": "perfectuser21/cecelia",
+          "path": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+          "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+          "digest": "sha256:ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484",
+          "purpose": "foundation_host"
+        },
+        {
+          "kind": "code",
+          "repo": "perfectuser21/cecelia",
+          "path": "tests/fixtures/foundation-hash-challenge/verify.mjs",
+          "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+          "digest": "sha256:caac95002773103655b0c26e7af49714dea13211b626cc398ea6c7cbbb4d56d7",
+          "purpose": "foundation_host"
+        },
+        {
+          "kind": "code",
+          "repo": "perfectuser21/cecelia",
+          "path": "packages/brain/scripts/commander-workflow/operations/hash-challenge/profile.json",
+          "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+          "digest": "sha256:7c3b00e90b0225d89aca3cee2b355839ac393aa395ed8c68f3176deeac320949",
+          "purpose": "foundation_host"
+        }
+      ]
+    }
+  ]
+}
