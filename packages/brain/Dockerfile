@@ -99,7 +99,8 @@ COPY docs/instruction-book/ ./docs/instruction-book/
 ENV INSTRUCTION_BOOK_DOCS_ROOT=/app/docs/instruction-book
 COPY packages/brain/scripts/fleet-worker/ ./scripts/fleet-worker/
 COPY packages/brain/scripts/register-coding-product.mjs ./scripts/
-COPY packages/brain/scripts/registered-coding/grants.mjs packages/brain/scripts/registered-coding/worker.mjs ./scripts/registered-coding/
+COPY packages/brain/scripts/registered-coding/grants.mjs ./scripts/registered-coding/
+COPY packages/brain/scripts/registered-coding/worker.mjs ./scripts/registered-coding/
 # 底座回执路由读取已有 DBOS 运行；只打包读取助手，执行器仍由外部 Worker 承担。
 COPY packages/brain/scripts/commander-workflow/runtime-support.mjs ./scripts/commander-workflow/
 # 封印闸 contract-test-paths-seal.js 与 CI 共用同一条 Test Contract 解析链（同一把尺子）。
