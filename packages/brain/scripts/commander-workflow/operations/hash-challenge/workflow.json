@@ -93,6 +93,39 @@
           "digest": "sha256:7c3b00e90b0225d89aca3cee2b355839ac393aa395ed8c68f3176deeac320949",
           "purpose": "foundation_host"
         }
+      ],
+      "steps": [
+        {
+          "key": "verify_digest",
+          "name": "核对本单摘要与主子线程回执",
+          "order": 1,
+          "reads": [
+            "challenge"
+          ],
+          "implementation": {
+            "kind": "skill",
+            "repo": "perfectuser21/cecelia",
+            "path": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+            "revision": "7134c483284f8f936aa0b3730bc3bec0f763258a",
+            "digest": "sha256:ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484",
+            "ref": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+            "version": "1.0.0",
+            "skill_id": "b911efae-785a-4321-ab64-094aa4fa8cdd"
+          },
+          "on_fail": "abort",
+          "dod": {
+            "mode": "checkpoint",
+            "readback": {
+              "type": "file",
+              "checker": "tests/fixtures/foundation-hash-challenge/verify.mjs",
+              "checks": [
+                "sha256",
+                "native_agent_wait",
+                "task_and_run"
+              ]
+            }
+          }
+        }
       ]
     }
   ]
