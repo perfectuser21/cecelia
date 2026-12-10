@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {prepareFoundationJob} from './foundation-worker-bundle.mjs';
 import {isMainModule} from './runtime-support.mjs';
@@ -94,21 +95,27 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  const progressController=new AbortController();
  const progressOptions={timeoutMs:3000,signal:progressController.signal};
  const onActivityProgress=({id,action})=>{
-  if(!keys.has(id)||!['start','delivered','fail'].includes(action)||seen.has(id+':'+action))return;
-  seen.add(id+':'+action);
+  const key=id+':'+action;
+  if(!keys.has(id)||!['start','delivered','fail'].includes(action)||seen.has(key))return;
+  seen.add(key);
   progress=progress.then(async()=>{
-   if(progressController.signal.aborted)return;
    const route=`/tasks/${job.task_id}/activity-progress`,body={...identity,id,action};
-   let response;
-   try{response=await request(route,body,progressOptions);}
-   catch(error){
-    if(progressController.signal.aborted)return;
-    if(error.status&&error.status<500)throw error;
-    response=await request(route,body,progressOptions);
+   while(!progressController.signal.aborted){
+    let response;
+    try{response=await request(route,body,progressOptions);}
+    catch(error){
+     if(error.status&&error.status<500&&![408,429].includes(error.status))throw error;
+     await delay(750,undefined,{signal:progressController.signal});
+     continue;
+    }
+    if(response?.task_id!==job.task_id||response.run_id!==job.run_id
+      ||response.id!==id||response.action!==action||typeof response.replayed!=='boolean')fail('activity_progress_receipt_invalid');
+    return;
    }
-   if(response?.task_id!==job.task_id||response.run_id!==job.run_id
-     ||response.id!==id||response.action!==action||typeof response.replayed!=='boolean')fail('activity_progress_receipt_invalid');
-  }).catch(error=>{console.error(JSON.stringify({event:'foundation_activity_progress_rejected',error:reasonCode(error)}));});
+  }).catch(error=>{
+   seen.delete(key);
+   if(!progressController.signal.aborted)console.error(JSON.stringify({event:'foundation_activity_progress_rejected',error:reasonCode(error)}));
+  });
  };
  let error;try{
   const scope={task_id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,machine_id:config.machine_id};
