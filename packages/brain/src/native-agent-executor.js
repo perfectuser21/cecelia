@@ -1,3 +1,4 @@
+import {recoverInterruptedInvestigations} from './lib/coding-investigation-startup-recovery.js';
 import {codingInvestigationReceipt} from './lib/coding-investigation-relay.js';
 import {createInvestigationLaunch,investigationHandoff,recoverInvestigationDeliveries,recordInvestigationDelivery} from './lib/coding-investigation-native.js';
 import {isDeepStrictEqual} from 'node:util';
@@ -195,6 +196,7 @@ export async function triggerNativeAgent(task,deps={}){
  catch(error){return {success:false,dispatchUncertain:true,reason:errorCode(error),runId:plan.binding.request.run_id,executor:'native-agent'};}
 }
 export async function reapNativeAgentRuns(pool,deps={}){
+ await recoverInterruptedInvestigations(pool,(deps.now??Date.now)());
  const rows=(await pool.query("SELECT * FROM tasks WHERE status='in_progress' AND executor_kind='external-worker' AND result->'native_agent'->'request'->>'run_id' IS NOT NULL ORDER BY updated_at LIMIT 20")).rows;
  const out={observed:0,unknown:0};
  for(const task of rows){const r=await triggerNativeAgent(task,{...deps,pool});out.observed++;if(r.dispatchUncertain)out.unknown++;}

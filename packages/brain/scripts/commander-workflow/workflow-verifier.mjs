@@ -19,7 +19,7 @@ function resolveFrozen(cwd,files,url){
   return source;
 }
 
-async function verifyInChild({entry,profile,run,runDir,result,deadlineMs}){
+async function verifyInChild({entry,profile,run,runDir,result,deadlineMs,businessReadback}){
   const cwd=fs.realpathSync(profile.cwd);
   const {files}=profile;
   const hooks=registerHooks({
@@ -39,7 +39,8 @@ async function verifyInChild({entry,profile,run,runDir,result,deadlineMs}){
     const {verifyWorkflowDelivery}=await import(pathToFileURL(path.resolve(cwd,entry)).href);
     const remaining=deadlineMs-Date.now();
     if(remaining<=0)return;
-    const checked=await verifyWorkflowDelivery({profile,run,runDir,result,signal:AbortSignal.timeout(remaining)});
+    const checked=await verifyWorkflowDelivery({profile,run,runDir,result,
+      ...(businessReadback===undefined?{}:{businessReadback}),signal:AbortSignal.timeout(remaining)});
     if(Date.now()<deadlineMs&&checked?.verified===true&&JSON.stringify(checked).length<=32768)
       await new Promise((resolve,reject)=>process.send(checked,error=>error?reject(error):resolve()));
   }finally{hooks.deregister();}

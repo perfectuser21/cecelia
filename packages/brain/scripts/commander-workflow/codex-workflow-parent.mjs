@@ -59,10 +59,10 @@ function stopGroup(child) {
   catch(error){if(error.code!=='ESRCH')throw error;}
 }
 
-function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlineMs,signal}) {
+function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlineMs,signal,registerAgentRoot}) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
-    let reason,logBytes=0;
+    let reason,logBytes=0,closed=false;
     function stop(code) {
       reason??=code;
       try{stopGroup(child);}
@@ -82,21 +82,36 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
     const abort=()=>stop('workflow_parent_aborted');
     const timer=setTimeout(()=>stop('workflow_parent_deadline'),Math.max(0,deadlineMs-Date.now()));
     signal?.addEventListener('abort',abort,{once:true});
-    child.once('close',(code,exitSignal)=>{
+    const registration=registerAgentRoot?new Promise((ready,rejectSpawn)=>{
+      child.once('spawn',ready);
+      child.once('error',rejectSpawn);
+    }).then(async()=>{
+      if(reason||closed)return;
+      const revoke=await registerAgentRoot(child.pid);
+      requireCondition(typeof revoke==='function','workflow_parent_registration_failed');
+      return revoke;
+    }):Promise.resolve();
+    child.once('close',async(code,exitSignal)=>{
+      closed=true;
       clearTimeout(timer);
       signal?.removeEventListener('abort',abort);
       try{stopGroup(child);}
       catch{reason='workflow_parent_stop_unconfirmed';}
+      const revoke=await registration.catch(()=>{reason??='workflow_parent_registration_failed';});
+      try{await revoke?.();}
+      catch{reason??='workflow_parent_revocation_failed';}
       if(reason||code!==0||exitSignal)reject(Error(reason??'workflow_parent_process_failed'));
       else resolve(code);
     });
     if(signal?.aborted)abort();
-    else child.stdin.end(prompt);
+    registration.then(()=>{
+      if(!reason&&!closed)child.stdin.end(prompt);
+    },()=>stop('workflow_parent_registration_failed'));
   });
 }
 
 export async function runCodexWorkflowParent({
-  codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,
+  codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,registerAgentRoot,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -139,11 +154,17 @@ export async function runCodexWorkflowParent({
   try{
     const env=codexAuthEnvironment(Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL','TERM']
       .filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]])),auth.auth);
+    const businessSocket=process.env.FOUNDATION_BUSINESS_SOCKET;
+    if(registerAgentRoot&&businessSocket!==undefined){
+      requireCondition(path.isAbsolute(businessSocket)&&!/[\x00-\x1f]/.test(businessSocket)
+        &&Buffer.byteLength(businessSocket)<=103,'workflow_parent_business_socket_invalid');
+      env.FOUNDATION_BUSINESS_SOCKET=businessSocket;
+    }
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
     const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,'--enable','multi_agent_v2',
       'exec','--ephemeral','--skip-git-repo-check','--json','-'],
-      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal});
+      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot});
     return {exit_code,transcript_path:transcriptPath};
   }finally{
     if(stderr!==undefined)fs.closeSync(stderr);

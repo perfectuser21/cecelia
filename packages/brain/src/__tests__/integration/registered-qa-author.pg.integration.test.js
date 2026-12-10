@@ -215,3 +215,72 @@ it('普通来源不能伪造独立作者路由；原单缺合法收据也不能�
     .rejects.toThrow('route_violation');
   expect((await pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[id])).rowCount).toBe(0);
 });
+
+it('旧版失败必须经新版正式回读才获一次重新诊断，并发保持同一子单及固定运行身份',async()=>{
+  const f=await fixture(), bound=author.authorBinding(f.task);
+  const history={schema_version:'fleet-coding-qa-inspect/v1',status:'exited',phase:'case-author',exit_code:1,
+    signal:null,repo:bound.repo,pr:bound.pr,base:bound.base,head:bound.head,task_id:f.id,author_task_id:bound.author_task_id,
+    criteria_sha256:bound.criteria_sha256,failed_qa_run_id:bound.failed_qa_run_id,development_run_id:bound.development_run_id,
+    machine_id:'us-mac-m4',run_id:author.authorRunId(f.task,bound,0),request_nonce:randomUUID()};
+  let current=history;
+  const calls=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,
+    dispatch:async({action,candidate})=>{
+      calls.push([action,candidate.author_attempt]);
+      return candidate.author_attempt===0 ? current : {status:'running'};
+    }});
+  const read=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[bound.author_task_id])).rows[0];
+  await invoke();
+  expect((await read()).status).toBe('failed');
+  current={...history,request_nonce:randomUUID()};
+  await invoke();
+  expect((await read()).status).toBe('failed');
+  const known={...current,author_outcome:{stage:'launcher',category:'unclassified'}};
+  current={...known,run_id:randomUUID()};
+  await invoke();
+  expect((await read()).status).toBe('failed');
+  current=known;
+  await Promise.all(Array.from({length:4},invoke));
+  const recovered=await read();
+  expect(recovered).toMatchObject({status:'in_progress',result:{qa_author_retry:{attempt:1},
+    qa_author_legacy_recheck:{run_id:history.run_id},evidence:{worker_receipt:history}}});
+  await invoke();
+  expect(calls.at(-1)).toEqual(['inspect',1]);
+});
+
+it('基础设施失败超过两次正规接续后持久保存失败，重复轮询不会重新派单',async()=>{
+  const f=await fixture();let t=1000;
+  const seen=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,now:()=>t,
+    dispatch:async({candidate})=>{
+      seen.push(candidate.author_attempt);
+      return {status:'exited',exit_code:75,signal:null,run_id:author.authorRunId(f.task,author.authorBinding(f.task),candidate.author_attempt)};
+    }});
+  for(let i=0;i<5;i++){await invoke();t+=300001;}
+  expect(seen).toEqual([0,1,2]);
+  const {rows:[child]}=await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id]);
+  expect(child).toMatchObject({status:'failed',result:{qa_author_retry:{attempt:2},handoff:{verdict:'FAIL'}}});
+});
+
+it('复核驳回保持终态，每次可恢复的登记端失败在原作者子单保留固定诊断',async()=>{
+  const f=await fixture();
+  let now=1000;
+  const attempts=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,now:()=>now,
+    dispatch:async({candidate:{author_attempt:attempt}})=>{
+      attempts.push(attempt);
+      return {status:'exited',signal:null,run_id:author.authorRunId(f.task,author.authorBinding(f.task),attempt),
+        ...(attempt===0 ? {exit_code:89,author_outcome:{stage:'registrar',category:'unavailable'}}
+          : {exit_code:88,author_outcome:{stage:'review',category:'rejected'}})};
+    }});
+  const read=async()=>(await pool.query('SELECT status,result FROM tasks WHERE parent_task_id=$1',[f.id])).rows[0];
+  await invoke();
+  expect(await read()).toMatchObject({status:'in_progress',result:{qa_author_retry:{attempt:1,
+    author_outcome:{stage:'registrar',category:'unavailable'}}}});
+  now+=300001;
+  await invoke();
+  await invoke();
+  expect(attempts).toEqual([0,1]);
+  expect(await read()).toMatchObject({status:'failed',result:{evidence:{worker_receipt:{
+    author_outcome:{stage:'review',category:'rejected'}}},handoff:{verdict:'FAIL'}}});
+});

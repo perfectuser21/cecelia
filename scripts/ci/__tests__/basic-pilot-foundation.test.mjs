@@ -104,3 +104,21 @@ test('旧混合声明必须与 profile 的钩子完全一致',async t=>{
  const f=foundationFixture(t,{registered:true,hybrid:true,profile:doc=>{delete doc.profile.workflow_agent.resource_provider;}});
  await assert.rejects(run(f));
 });
+
+const sharedReadback='services/phone-adb-controller/registered-activity/business-readback-verifier.mjs';
+test('固定的共享结单核验器原文作为唯一代码组件随原生 Skill 发布',async t=>{
+ const f=foundationFixture(t,{native:true,nativeVerifier:sharedReadback});
+ assert.equal((await run(f)).receipt.verdict,'PASS');
+});
+for(const [label,file,mutate] of [
+ ['其他核验代码', 'services/phone-adb-controller/registered-activity/other.mjs'],
+ ['错误核验代码摘要',sharedReadback,p=>{p.files[sharedReadback]='f'.repeat(64);}],
+ ['夹带适配器',sharedReadback,p=>{p.adapter=sharedReadback;}],
+ ['夹带活动执行器',sharedReadback,p=>{p.skill_runtime.activities.run.executor=sharedReadback;}],
+ ['夹带执行提供者',sharedReadback,p=>{p.workflow_agent.resource_provider=sharedReadback;}],
+]){
+ test('原生结单来源拒绝'+label,async t=>{
+  const f=foundationFixture(t,{native:true,nativeVerifier:file,profile:doc=>mutate?.(doc.profile)});
+  await assert.rejects(run(f));
+ });
+}

@@ -273,9 +273,11 @@ async function supervise(root, launcher, digest, uid) {
   try {
     verifiedLauncher(launcher, digest, uid);
     writeJson(state, { status: 'running' });
-    const child = spawn(launcher, [path.join(root, 'request.json')], { cwd: root, stdio: 'ignore' });
+    const requestFile = path.join(root, 'request.json');
+    const authorProtocol = readJson(requestFile)?.phase === 'case-author' ? { author_protocol: 1 } : {};
+    const child = spawn(launcher, [requestFile], { cwd: root, stdio: 'ignore' });
     const [exitCode, signal] = await once(child, 'exit');
-    writeJson(state, { status: 'exited', exit_code: exitCode, signal });
+    writeJson(state, { status: 'exited', exit_code: exitCode, signal, ...authorProtocol });
   } catch {
     writeJson(state, { status: 'exited', exit_code: null, error: 'coding_launcher_failed' });
   }
