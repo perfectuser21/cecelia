@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -8,9 +9,13 @@ import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
-import { createStageRegistration } from './poteto-qa-registrar-service.mjs';
+import { createRegistrarHandler, createStageDecisionRegistration, createStageRegistration } from './poteto-qa-registrar-service.mjs';
 import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
+import { createStageDecisionJournal } from './poteto-qa-stage-decision.mjs';
+import { createStageDecisionOutbox } from './poteto-qa-stage-outbox.mjs';
+import { readApplicableStage, sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
+import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-submit.mjs';
 import author from './qa-author-contract.cjs';
 
 const directories = [];
@@ -26,6 +31,7 @@ function fixture(productionCriterion) {
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const candidate = result.ship_candidate;
+  candidate.recorded_at = new Date(Date.now() - 1000).toISOString();
   const stage = result.coding_pathway_stage_verification;
   const { acceptance } = result.coding_pathway_selection;
   if (productionCriterion) acceptance[2] = productionCriterion;
@@ -61,11 +67,127 @@ function fixture(productionCriterion) {
       stdout: events({ input_sha256: input.input_sha256, pending_criteria: input.eligible }) };
   });
   const { criteria, ...wire } = binding;
-  return { task, identity, context, ledger, store, readCase, registerStage, runJudge, acceptance,
+  return { task, identity, context, ledger, store, readCase, registerStage, runJudge, acceptance, keys, directory,
     authorPin: { ...wire, phase: 'case-author', run_id: author.authorRunId(task, binding, 0) },
     review: { reviewer, reviewKey: keys.privateKey,
       intent: result.coding_pathway_selection.intent, runJudge, registerStage, readCase } };
 }
+
+async function withJournaledSocket(f, body) {
+  const journal = createStageDecisionJournal({ root: path.join(f.directory, 'journal'), publicKey: f.keys.publicKey,
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
+  const registeredCriteria = new Set([f.acceptance[0]]);
+  const readCase = key => registeredCriteria.has(key.criterion) ? { ...key, case_pin: {kind:'sha256',value:sha(key.criterion)} } : null;
+  const registration = { ledger: f.ledger, publicKey: f.keys.publicKey, journal, readCase,
+    ensureActive() {}, reviewer: f.review.reviewer };
+  const outboxRoot = path.join(f.directory, 'outbox');
+  fs.mkdirSync(outboxRoot, { mode: 0o700 });
+  const openOutbox = () => createStageDecisionOutbox({ root: outboxRoot, publicKey: f.keys.publicKey,
+    protectParents: false });
+  let release;
+  let started;
+  const occupied = new Promise(resolve => { release = resolve; });
+  const active = new Promise(resolve => { started = resolve; });
+  const handle = createRegistrarHandler(async () => { started(); await occupied; return {}; },
+    createStageRegistration({ ...registration, store: f.store }),
+    createStageDecisionRegistration(registration));
+  let drop = 2;
+  const socket = path.join(f.directory, 'registrar.sock');
+  const server = http.createServer((req, res) => {
+    if (drop > 0 && req.url === '/v1/stage-decision') {
+      drop -= 1;
+      res.end = () => res.destroy();
+    }
+    void handle(req, res);
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(socket, resolve));
+  try {
+    const occupy = () => {
+      const done = new Promise((resolve, reject) => {
+        const req = http.request({ socketPath: socket, path: '/v1/register', method: 'POST' }, res => {
+          res.resume();
+          res.once('end', resolve);
+        });
+        req.once('error', reject);
+        req.end('{}');
+      });
+      return { active, done, release };
+    };
+    return await body({ journal, registeredCriteria, readCase, outbox: openOutbox(), openOutbox, occupy,
+      readStageApproval: f.store.read,
+      submit: envelope => submitStageDecision(envelope, socket), registerStage: envelope => submitStageApproval(envelope, socket) });
+  } finally { release(); await new Promise(resolve => server.close(resolve)); }
+}
+
+it('真实 Unix 丢失全部领取回执仍只由原受控签发者实跑，空决定保留，新增合前用例使旧后置凭证失效', async () => {
+  const f = fixture();
+  await withJournaledSocket(f, async ({ registeredCriteria, ...ctl }) => {
+    const runJudge = vi.fn(async prompt => {
+      const input = JSON.parse(prompt);
+      const approved = input.independently_registered_cases.length > 1;
+      if (approved) expect(input.previous_stage_decision.pending_criteria).toEqual([]);
+      return { stdin_sha256: sha(prompt), stdout: events({ input_sha256: input.input_sha256,
+        pending_criteria: approved ? input.eligible : [] }) };
+    });
+    const options = { ...f.review, ...ctl, runJudge };
+    expect(await sampleProtectedStage(f.context, options)).toBeNull();
+    expect(ctl.journal.read(f.context)?.decision?.pending_criteria).toEqual([]);
+    expect(f.store.read(f.context)).toBeNull();
+    expect(await sampleProtectedStage(f.context, options)).toBeNull();
+    expect(runJudge).toHaveBeenCalledTimes(1);
+
+    registeredCriteria.add(f.acceptance[1]);
+    const approval = await sampleProtectedStage(f.context, options);
+    expect(approval.pending_criteria).toEqual(f.acceptance.slice(2));
+    expect(approval.receipt_sha256).toBe(ctl.journal.read(f.context).decision.receipt_sha256);
+    expect(runJudge).toHaveBeenCalledTimes(2);
+    await expect(sampleProtectedStage(f.context, options)).resolves.toEqual(approval);
+    expect(runJudge).toHaveBeenCalledTimes(2);
+    registeredCriteria.add(f.acceptance[2]);
+    expect(readApplicableStage(f.context, options)).toBeNull();
+    await expect(sampleProtectedStage(f.context, options)).resolves.toBeNull();
+    expect(runJudge).toHaveBeenCalledTimes(2);
+    expect(ctl.journal.read(f.context).decision.receipt_sha256).toBe(approval.receipt_sha256);
+  });
+});
+
+it('独立裁决生成后登记器连续忙碌，另一入口只重送已签结果，模型始终只判断一次', async () => {
+  const f = fixture();
+  await withJournaledSocket(f, async ({ openOutbox, occupy, ...ctl }) => {
+    let busy;
+    const runJudge = vi.fn(async input => {
+      const result = await f.runJudge(input);
+      busy = occupy();
+      await busy.active;
+      return result;
+    });
+    const options = { ...f.review, ...ctl, runJudge };
+    await expect(sampleProtectedStage(f.context, options)).rejects.toThrow('qa_stage_submit_registration_unconfirmed');
+    const pending = ctl.journal.read(f.context);
+    expect(pending.state).toBe('in_progress');
+    const saved = openOutbox().read(f.context, pending.claim);
+    expect(saved?.receipt_sha256).toMatch(/^[a-f0-9]{64}$/u);
+    busy.release();
+    await busy.done;
+
+    await expect(sampleProtectedStage(f.context, { ...options, outbox: openOutbox() })).resolves.toEqual({
+      pending_criteria: f.acceptance.slice(2), receipt_sha256: saved.receipt_sha256,
+    });
+    expect(runJudge).toHaveBeenCalledTimes(1);
+    expect(ctl.journal.read(f.context).decision.receipt_sha256).toBe(saved.receipt_sha256);
+  });
+});
+
+it('历史 v1 正本只在未获得当前合前用例时继续适用，新增登记不覆盖历史文件', async () => {
+  const f = fixture();
+  const legacy = await reviewQaStage(f.context, f.review);
+  const current = { journal: { read: () => null }, readStageApproval: f.store.read, readCase: f.readCase };
+  expect(readApplicableStage(f.context, current)).toMatchObject(legacy);
+  const registered = key => key.criterion === legacy.pending_criteria[0]
+    ? { ...key, case_pin: {kind:'sha256',value:sha(key.criterion)} } : f.readCase(key);
+  expect(readApplicableStage(f.context, { ...current, readCase: registered })).toBeNull();
+  expect(f.store.read(f.context)).toMatchObject(legacy);
+});
 
 it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {
   const f = fixture();

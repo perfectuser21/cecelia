@@ -11,6 +11,9 @@ import { registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { liveQaStageContext } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
+import { createStageDecisionJournal, verifyStageDecisionEnvelope, POTETO_QA_STAGE_DECISION_ROOT } from './poteto-qa-stage-decision.mjs';
+import { collectStageMaterials, readApplicableStage } from './poteto-qa-stage-sampling.mjs';
+import { isDeepStrictEqual } from 'node:util';
 
 const config='/usr/local/etc/cecelia';
 const registryPath='/usr/local/var/cecelia/poteto-qa-registrations';
@@ -62,12 +65,12 @@ function runAsQa(binding) {
   });
 }
 
-export function createRegistrarHandler(registerCases, registerStage) {
+export function createRegistrarHandler(registerCases, registerStage, registerDecision) {
   let active=false;
   return async (req,res)=>{
     const send=(status,response)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(response));};
     const operation = req.url === '/v1/register' ? registerCases
-      : req.url === '/v1/stage' ? registerStage : null;
+      : req.url === '/v1/stage' ? registerStage : req.url === '/v1/stage-decision' ? registerDecision : null;
     if (req.method !== 'POST' || typeof operation !== 'function') return send(404,{error:'not_found'});
     if (active) return send(429,{error:'qa_registrar_busy'});
     active=true;
@@ -91,7 +94,7 @@ export function createRegistrarHandler(registerCases, registerStage) {
   };
 }
 
-export function createStageRegistration({ ledger, publicKey, store, readCase, ensureActive, reviewer }) {
+export function createStageRegistration({ ledger, publicKey, store, journal, readCase, ensureActive, reviewer }) {
   return async envelope => {
     ensureActive();
     const review = verifiedStageEnvelope(envelope, publicKey);
@@ -100,6 +103,11 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
     if (review.reviewer !== reviewer) throw Error('qa_registrar_stage_reviewer_invalid');
     const [task, pull] = await Promise.all([ledger.readTask(task_id), ledger.readPullRequest(repo, pr)]);
     const context = liveQaStageContext(task, { task_id, repo, pr, base, head, criteria_sha256 }, pull);
+    if (journal) {
+      const decision = journal.read(context)?.decision;
+      if (!decision || !['reviewer', 'review_thread_id', 'issued_at', 'pending_criteria'].every(key =>
+        isDeepStrictEqual(decision[key], review[key]))) throw Error('qa_registrar_stage_decision_missing');
+    }
     if (review.pending_criteria.some(criterion => {
       const key = { repo, task_id, criterion, candidate_revision: head };
       return selectProtectedCase(repo, criterion, null, key) || readCase(key);
@@ -107,6 +115,21 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
     ensureActive();
     const { receipt_sha256 } = store.register(envelope, context);
     return { receipt_sha256 };
+  };
+}
+
+export function createStageDecisionRegistration({ ledger, publicKey, journal, readCase, ensureActive, reviewer }) {
+  return async envelope => {
+    ensureActive();
+    const review = verifyStageDecisionEnvelope(envelope, publicKey);
+    const { task_id, repo, pr, base, head, criteria_sha256 } = review;
+    if (repo !== CECELIA_QA_REPO || review.reviewer !== reviewer) throw Error('qa_registrar_stage_reviewer_invalid');
+    const [task, pull] = await Promise.all([ledger.readTask(task_id), ledger.readPullRequest(repo, pr)]);
+    const context = liveQaStageContext(task, { task_id, repo, pr, base, head, criteria_sha256 }, pull);
+    ensureActive();
+    const current = collectStageMaterials(context, readCase);
+    const result = journal.accept(envelope, context, current, reviewer);
+    return { receipt_sha256: result.receipt_sha256 };
   };
 }
 
@@ -133,22 +156,25 @@ export function createProductionRegistration() {
     githubToken:protectedFile(path.join(config,'poteto-qa-github-token'),{secret:true}).toString().trim()});
   const registry=createPotetoQaCaseRegistry({root:registryPath,lookupRegisteredRepo:readRegisteredQaRepository});
   const stageStore = createPotetoQaStageStore({ root: POTETO_QA_STAGE_ROOT, publicKey: key });
+  const journal = createStageDecisionJournal({ root: POTETO_QA_STAGE_DECISION_ROOT, publicKey: key });
   const stageReviewer = JSON.parse(protectedFile(path.join(releaseRoot, 'staging', 'issuer.json'), { secret: true })).actor;
-  const readCase = request => {
-    if (manifestHasQaCase(readCaseAuthorQaManifest(request.repo), request)) return true;
+  const readRegisteredCase = request => {
     try { return registry.read(request).registration; }
     catch (error) {
       if (error.message === 'poteto_qa_case_unknown') return null;
       throw error;
     }
   };
+  const readCase = request => manifestHasQaCase(readCaseAuthorQaManifest(request.repo), request)
+    || readRegisteredCase(request);
   const fixtures=path.join(path.dirname(registryPath),'poteto-qa-reviewed-fixtures');
   fs.mkdirSync(fixtures,{recursive:true,mode:0o700});
   ownedAncestors(path.join(fixtures,'probe'));
+  const legacyFor = (repo, criterion) => repo !== CECELIA_QA_REPO && cfg.after_merge.includes(criterion);
   const save=entry=>{
     ensureActive();
     const {registration:r,case:c}=entry;
-    if (cfg.after_merge.includes(r.criterion)) throw Error('qa_registrar_post_merge_reserved');
+    if (legacyFor(r.repo, r.criterion)) throw Error('qa_registrar_post_merge_reserved');
     const fixture=path.join(fixtures,c.fixture_sha256+'.js');
     try{fs.writeFileSync(fixture,c.fixtureBytes,{flag:'wx',mode:0o600});}
     catch(e){if(e.code!=='EEXIST')throw e;}
@@ -159,10 +185,10 @@ export function createProductionRegistration() {
   const registerCases = envelope=>{
     ensureActive();
     return registerReviewedCases({envelope,key,ledger,save,replay:async r=>{
-      if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
+      if(r.proposals.some(p=>legacyFor(r.repo, p.criterion))) throw Error('qa_registrar_post_merge_reserved');
       if (r.repo === CECELIA_QA_REPO) {
         const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
-        const stage = stageStore.read(liveQaStageContext(task, r, pull));
+        const stage = readApplicableStage(liveQaStageContext(task, r, pull), { journal, readCase, readStageApproval: stageStore.read });
         if (r.proposals.some(p => stage?.pending_criteria.includes(p.criterion))) {
           throw Error('qa_registrar_post_merge_reserved');
         }
@@ -171,12 +197,14 @@ export function createProductionRegistration() {
     }});
   };
   return { registerCases, registerStage: createStageRegistration({
-    ledger, publicKey: key, store: stageStore, ensureActive, readCase, reviewer: stageReviewer,
+    ledger, publicKey: key, store: stageStore, journal, ensureActive, readCase, reviewer: stageReviewer,
+  }), registerDecision: createStageDecisionRegistration({
+    ledger, publicKey:key, journal, ensureActive, readCase:readRegisteredCase, reviewer:stageReviewer,
   }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
-  const { registerCases, registerStage } = createProductionRegistration();
+  const { registerCases, registerStage, registerDecision } = createProductionRegistration();
   ownedAncestors(socket);
   if(fs.existsSync(socket)) {
     const stat=fs.lstatSync(socket);
@@ -192,7 +220,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
     fs.unlinkSync(socket);
   }
   process.umask(0o077);
-  const server=http.createServer({requestTimeout:300000,headersTimeout:10000},createRegistrarHandler(registerCases, registerStage));
+  const server=http.createServer({requestTimeout:300000,headersTimeout:10000},createRegistrarHandler(registerCases, registerStage, registerDecision));
   server.listen(socket,()=>{
     const gid=Number(execFileSync('/usr/bin/id',['-g','_cecelia'],{encoding:'utf8'}).trim());
     fs.chownSync(socket,0,gid);fs.chmodSync(socket,0o660);
