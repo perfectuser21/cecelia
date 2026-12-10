@@ -85,6 +85,7 @@ function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, develo
     source_revision: selection.source_revision,
     acceptance: [...selection.acceptance],
     stage_pending: stagePending,
+    candidate_recorded_at: candidate.recorded_at,
   };
 }
 
@@ -96,6 +97,7 @@ function stageContext(identity, binding) {
     stagePending: binding.stage_pending,
     developmentActor: binding.development_actor,
     developmentRunId: binding.development_run_id,
+    candidateRecordedAt: binding.candidate_recorded_at,
   };
 }
 
@@ -212,7 +214,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   assert(isDeepStrictEqual(currentBinding, binding), 'task_changed');
   assert(isDeepStrictEqual(await stageApprovalFor(currentBinding), stageApproval), 'stage_receipt_changed');
 
-  const { acceptance, stage_pending, ...development } = binding;
+  const { acceptance, stage_pending, candidate_recorded_at, ...development } = binding;
   let index = 0;
   const evidence = acceptance.map(criterion => {
     if (pending.has(criterion)) return { criterion, pending: 'after_merge' };

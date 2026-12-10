@@ -115,6 +115,21 @@ it('拒绝开发身份自行核准，也拒绝将现有合前用例改为后置'
   expect(f.store.read(f.context)).toBeNull();
 });
 
+it('受保护登记和作者都拒绝早于当前候选登记时间的阶段授权', async () => {
+  const f = fixture();
+  const now = Date.now();
+  const candidate = f.task.result.ship_candidate;
+  candidate.recorded_at = new Date(now - 10_000).toISOString();
+  await expect(reviewQaStage(f.context, { ...f.review, now: () => now - 30_000 }))
+    .rejects.toThrow('poteto_qa_stage_expired');
+  candidate.recorded_at = new Date(now - 60_000).toISOString();
+  await expect(reviewQaStage(f.context, { ...f.review, now: () => now - 30_000 })).resolves.toBeTruthy();
+  candidate.recorded_at = new Date(now - 10_000).toISOString();
+  await expect(authorMissingCases(f.authorPin, { ledger: f.ledger, runJudge: vi.fn(), reviewKey: f.review.reviewKey,
+    lookupRepo: () => ({ repo: f.identity.repo }), readCase: f.readCase, readStageApproval: f.store.read }))
+    .rejects.toThrow('poteto_qa_stage_expired');
+});
+
 it('独立审查可以拒绝将实际合前的缺失证据挪到合并后', async () => {
   const f = fixture('在隔离候选数据库读回配置值');
   const runJudge = vi.fn(async prompt => {
