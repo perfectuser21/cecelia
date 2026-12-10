@@ -33,6 +33,7 @@ const T = (surface, coding, pr, executor, watchdog, push, tick, cleanup, db, tag
   Object.freeze({ surface, coding, pr, executor, watchdog, push_to_notion: push, tick_dispatchable: tick, cleanup_class: cleanup, db, tags: Object.freeze([...tags]), kind: 'agent' });
 const workflow = (entry) => Object.freeze({ ...entry, kind: 'workflow' });
 
+const PROJECT_REVIEW = 'project_read_only_review'; // 正式 code_review 路由下可与产品编码并行的只读任务
 const V = 'router_valid';            // task-router VALID_TASK_TYPES
 const SYS = 'system_no_prd';         // pre-flight SYSTEM_TASK_TYPES
 const ANC = 'anchor_exempt';         // anchor-check ANCHOR_EXEMPT_TASK_TYPES
@@ -84,18 +85,18 @@ export const TASK_TYPE_REGISTRY = Object.freeze({
   review:              T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, DEVDASH]),
   talk:                T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR]),
   data:                T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC]),
-  research:            T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR, CX, NOGOAL, ASYNCCB]),
+  research:            T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR, CX, NOGOAL, ASYNCCB, PROJECT_REVIEW]),
   exploratory:         T('none', false, false, null, 'none', true, false, 'none', true, []),
   explore:             T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR, ASYNCCB]),
   knowledge:           T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, FR]),
-  qa:                  T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV]),
+  qa:                  T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, PROJECT_REVIEW]),
   audit:               T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV]),
   decomp_review:       T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, REVIEWISO]),
   codex_qa:            T('codex-review', false, false, null, 'kernel', true, true, 'recurring', true, [V, SYS, ANC, CODEX, FV, RECUR]),
   codex_dev:           T('codex-bridge', true,  true,  null, 'kernel', true, true, 'none', true, [V, ANC, CODEX, CM, FK, RECMUT]),
   codex_test_gen:      T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, ANC, CODEX, FV]),
   pr_review:           T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV]),
-  code_review:         T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO]),
+  code_review:         T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO, PROJECT_REVIEW]),
   initiative_plan:     T('none', false, false, null, 'none', true, true, 'protected', true, [V, SYS, ANC, FR, PROT, REVIEWISO]),
   initiative_verify:   T('codex-review', false, false, null, 'none', true, true, 'protected', true, [V, SYS, ANC, FV, PROT, REVIEWISO]),
   initiative_execute:  T('none', true,  true,  null, 'kernel', true, true, 'none', true, [V, CM, FK, RECMUT]),
@@ -176,6 +177,7 @@ export const LAYER_RETIRED_TASK_TYPES = Object.freeze([
 ]);
 export const RESEARCH_TASK_TYPES = tagged(FR);
 export const REVIEW_TASK_TYPES = tagged(FV);
+export const PROJECT_READ_ONLY_REVIEW_TYPES = tagged(PROJECT_REVIEW);
 export const REVIEW_SKILL_BINDING_TASK_TYPES = tagged(REVIEW_SKILL);
 export const CODING_TASK_TYPES = tagged(FK);
 export const CODING_MUTATION_TASK_TYPES = tagged(CM);

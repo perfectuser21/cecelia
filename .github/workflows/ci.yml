@@ -16,6 +16,10 @@ name: CI
         description: 验证已正式登记的发布就绪报告Workflow
         type: boolean
         default: false
+      foundation_release_scope:
+        description: 已在 Brain 登记的正式发布范围
+        type: string
+        default: foundation-release-readiness
   schedule:
     - cron: 0 3 * * 1
 permissions:
@@ -245,8 +249,12 @@ jobs:
         uses: tailscale/github-action@v2
         with: {authkey: '${{ secrets.TS_AUTHKEY }}'}
       - name: 获取本次main的正式Workflow快照
-        env: {CECELIA_INTERNAL_TOKEN: '${{ secrets.CECELIA_INTERNAL_TOKEN }}'}
+        env:
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+          FOUNDATION_RELEASE_SCOPE: ${{ inputs.foundation_release_scope }}
         run: node scripts/ci/foundation-release-snapshot.mjs "$GITHUB_SHA" "$RUNNER_TEMP/foundation-release/snapshot.json"
+      - name: 准备快照固定的实现与中央 Skill 源码
+        run: node scripts/ci/prepare-foundation-sources.mjs "$RUNNER_TEMP/foundation-release/snapshot.json"
       - name: 执行全部已登记发布回归
         run: node scripts/ci/pilot-release-verification.mjs --repo-root . --snapshot "$RUNNER_TEMP/foundation-release/snapshot.json" --output-dir "$RUNNER_TEMP/foundation-release/proof" --event workflow_dispatch --ref refs/heads/main
       - name: 保留原始发布报告与失败证据

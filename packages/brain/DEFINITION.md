@@ -1,12 +1,16 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.472
+**Brain 版本**: 1.445.477
+
+登记仓和 Workspace 的普通编码任务按各自正式路由与当前开发、QA 双授权判断能否并行。同项目中的异仓写入可以并行，同仓写入、身份不明及未完成的依赖继续阻挡派发。
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
+
+`NOTION_FOUNDATION_SCOPES` 为组织级接入数组。每项须有 `source_database_id`、`source_tenant_id`、`tenant_id`、`machine_id` 和 `repo`。可选 `fixed_input` 用于所有同范围任务的受信业务参数，按所选输入契约注入。有设备选择时，`phone_registry_host` 须匹配启用设备的台账主机，Skill 输入须声明 `phone_selection`。中文备注支持 `[workflow:正式键]`，工作流关系按正式目录投影页 ID 解析。
 
 中央调度核验已登记的 Toonflow 普通候选与同提交的官方 CI，随后使用同一原任务接力到受保护独立 QA。
 
 Workspace 独立验收采用单独的受管 QA 授权，按仓库核验并派发固定候选。受管开发和通用 Harness 独立授权。
-
-Workspace 的受保护交付按仓授权。Worker 从受保护配置启用原运行的合并请求。Brain 核验当前任务、运行、精确候选、独立签名及 GitHub 原生门禁后才发起合并。请求撤回或过期后只读已发生的合并。
 
 Workspace 受管编码失败观察核验同仓 PR 当前提交、与基线相同的固定 L3 工作流及已失败的 Dashboard 或 API 代码检查步骤。依赖安装、安全审计和汇总结果不能单独触发续跑。
 
