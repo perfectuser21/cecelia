@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
+import { verifyBootstrapTerminal } from './toonflow-bootstrap-terminal-cases.js';
 import { createRoutedTask } from '../../work-routing-store.js';
 
 const configScope = 'toonflow_coding_bootstrap';
@@ -48,6 +49,7 @@ async function verifyBootstrapScope({
   const originalToken = process.env.GITHUB_TOKEN;
   process.env.GITHUB_TOKEN = 'isolated-toonflow-fixture';
   let liveRef = { ref: 'refs/heads/master', object: { type: 'commit', sha: master } };
+  const urls = new Map();
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     expect(options.redirect).toBe('error');
     if (String(url) === `https://api.github.com/repos/${physicalRepo}/git/ref/heads/master`) {
@@ -61,6 +63,7 @@ async function verifyBootstrapScope({
       return Response.json(pull);
     }
     if (url === `https://api.github.com/repos/${physicalRepo}/compare/${master}...${head}?per_page=100`) return Response.json(diff);
+    if (urls.has(String(url))) return Response.json(urls.get(String(url)));
     throw new Error('unexpected isolated GitHub request');
   });
   try {
@@ -122,6 +125,10 @@ async function verifyBootstrapScope({
     expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
     const { rows: [saved] } = await pool.query('SELECT result FROM tasks WHERE id=$1', [task.id]);
     expect(saved.result.ship_candidate).toEqual(candidate);
+    if (scope === configScope || scope === configV2Scope) {
+      await verifyBootstrapTerminal({taskId:task.id, update, candidate, pull, diff, urls, master, pool,
+        withPriorFull: scope === configV2Scope, setMaster:sha=>{liveRef={ref:'refs/heads/master',object:{type:'commit',sha}};}});
+    }
     for (const overrides of [
       { map_scope_hint: [scope, node] },
       ...otherProfiles.map(([other]) => ({ map_scope_hint: [scope, other] })),

@@ -199,11 +199,26 @@ function matchesArtifact(item, candidate) {
     && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
 }
 
+function coversFrozenAcceptance(task, proof) {
+  const selection = task.result?.[selectionKey];
+  return matchesSelection(task, proof) && proof.verdict === 'pass' && Array.isArray(proof.evidence)
+    && proof.evidence.length === selection.acceptance.length
+    && proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index]);
+}
+
+function isEarlierCandidateHead(task, candidate, proof) {
+  return proof?.task_id === task.id && proof.pr_url === candidate.pr_url && proof.actor === candidate.actor
+    && typeof proof.head_sha === 'string' && revision.test(proof.head_sha) && proof.head_sha !== candidate.head_sha;
+}
+
+export function hasEarlierCodingPathwayVerification(task, candidate) {
+  const proof = task.result?.[verificationKey];
+  return isEarlierCandidateHead(task, candidate, proof) && coversFrozenAcceptance(task, proof);
+}
+
 function validFullVerification(task) {
   const { [verificationKey]: proof, [selectionKey]: selection, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
-  if (!matchesSelection(task, proof) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
-    || proof.evidence.length !== selection.acceptance.length
-    || !proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index])) return false;
+  if (!coversFrozenAcceptance(task, proof)) return false;
   if (candidate == null) return stage == null && (!Object.hasOwn(selection,'executor') || proof.actor === selectionActor(selection));
   return matchesCandidate(task, proof) && proof.evidence.every(item => matchesArtifact(item, candidate));
 }
@@ -343,9 +358,7 @@ export function codingPathwayMutationError(task, patch, status) {
   const previousFull = old[verificationKey];
   if (!touchesFull && !(touchesCandidate && previousFull != null)) return null;
   // 换头后保留原完整凭证供追溯。结单和合并校验仍按当前候选核对。
-  if (!touchesFull && validStageVerification(updatedTask)
-    && previousFull.task_id === task.id && previousFull.pr_url === candidate.pr_url && previousFull.actor === candidate.actor
-    && typeof previousFull.head_sha === 'string' && revision.test(previousFull.head_sha) && previousFull.head_sha !== candidate.head_sha) {
+  if (!touchesFull && validStageVerification(updatedTask) && isEarlierCandidateHead(task, candidate, previousFull)) {
     return null;
   }
 
