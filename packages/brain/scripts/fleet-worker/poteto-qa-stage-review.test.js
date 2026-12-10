@@ -114,11 +114,26 @@ it('拒绝开发身份自行核准，也拒绝将现有合前用例改为后置'
   expect(f.store.read(f.context)).toBeNull();
 });
 
-it('普通缺失用例没有发布后要求时不唤起阶段审查者', async () => {
-  const f = fixture();
-  await expect(reviewQaStage({ ...f.context, stagePending: [f.acceptance[0]] }, f.review))
+it('独立审查可以拒绝将实际合前的缺失证据挪到合并后', async () => {
+  const f = fixture('在隔离候选数据库读回配置值');
+  const runJudge = vi.fn(async prompt => {
+    const input = JSON.parse(prompt);
+    expect(input.eligible).toEqual([f.acceptance[2]]);
+    return { stdin_sha256: sha(prompt),
+      stdout: events({ input_sha256: input.input_sha256, pending_criteria: [] }) };
+  });
+  await expect(reviewQaStage(f.context, { ...f.review, runJudge }))
     .resolves.toBeNull();
-  expect(f.runJudge).not.toHaveBeenCalled();
+  expect(runJudge).toHaveBeenCalledOnce();
+  expect(f.store.read(f.context)).toBeNull();
+});
+
+it('普通咨询任务不能经受保护阶段登记取得审批', async () => {
+  const f = fixture();
+  f.task.task_type = 'research';
+  f.task.payload.work_kind = 'coding_review';
+  await expect(reviewQaStage(f.context, f.review)).rejects.toThrow('poteto_qa_candidate_changed');
+  expect(f.store.read(f.context)).toBeNull();
 });
 
 it('原调查的生产终态回执可进入独立审查，仍需受保护登记', async () => {

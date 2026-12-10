@@ -83,6 +83,8 @@ export async function launchPotetoQa(pin, profileFile) {
     } catch (error) {
       const concurrent = store.read(context);
       if (concurrent) return concurrent;
+      if (error?.authorExitCode === 89
+        || ['poteto_qa_codex_process_failed', 'poteto_qa_codex_stdin_failed'].includes(error?.message)) return null;
       throw error;
     }
     const readback = store.read(context);
