@@ -2,13 +2,14 @@ import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import author from './qa-author-contract.cjs';
 import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
-import { authorMissingCases } from './poteto-qa-author.mjs';
+import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
@@ -177,4 +178,24 @@ it.each([
   if (problem==='registration_unavailable') options.register=async()=>{throw Error('poteto_qa_case_author_register_unavailable');};
   if (problem==='unconfirmed_receipt') options.register=async()=>({status:'registered'});
   await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:exitCode});
+});
+
+it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重试',async()=>{
+  const server=createServer((req)=>req.socket.destroy());
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const {pin,options}=fixture();
+    const url='http://127.0.0.1:'+server.address().port;
+    const disconnected=await fetch(url).catch(error=>error);
+    expect(disconnected.cause?.code).toBe('UND_ERR_SOCKET');
+    const timeout=new TypeError('fetch failed',{cause:Object.assign(new Error(),{code:'UND_ERR_CONNECT_TIMEOUT'})});
+    for (const error of [disconnected,timeout]) {
+      options.ledger.readTask=async()=>{throw error;};
+      const result=await authorMissingCases(pin,options).catch(authorFailureExitCode);
+      expect(result).toBe(82);
+      expect(author.retryableAuthorOutcome(author.authorOutcome(result,null,true))).toBe(true);
+    }
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+  }
 });
