@@ -22,6 +22,7 @@ import { normalizeBrief, applyBriefDelta, sanitizeBriefDelta } from './project-b
 import { createRoutedTask } from '../work-routing-store.js';
 import { TERMINAL_STATUSES } from './task-status-transitions.js';
 import { enqueueDangerousAction } from '../decision-executor.js';
+import { codingInvestigationReceipt } from './coding-investigation-relay.js';
 import { sendBark } from '../notifier.js';
 
 export const ESCALATE_CANCEL_THRESHOLD = 3;
@@ -247,6 +248,7 @@ export async function applyProjectBriefDelta(pool, { projectId, rawDelta, taskId
 /** relay-baton 专用入口：task 需含 id/project_id；无 project_id 或 handoff 无 brief_delta → 直接返回 null（不查库）。 */
 export async function applyHandoffBriefDelta(pool, task, handoff) {
   if (!task?.project_id || !handoff?.brief_delta) return null;
+  if (await codingInvestigationReceipt(pool, task)) return null;
   return applyProjectBriefDelta(pool, { projectId: task.project_id, rawDelta: handoff.brief_delta, taskId: task.id });
 }
 
