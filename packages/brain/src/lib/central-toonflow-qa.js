@@ -177,7 +177,7 @@ async function currentCandidate(db, task, expected, { verifyRoute }, { lock = fa
   await verifyRoute(db, current);
   if (isReleaseStoragePull(actual.candidate)) {
     if (!matchesReleaseStorageCandidate(actual.candidate, actual.branch)) return null;
-    await readCanvasStorageSource(db, RELEASE_STORAGE_SCOPE);
+    await readCanvasStorageSource(db, RELEASE_STORAGE_SCOPE, undefined, { lock });
   }
   return current;
 }

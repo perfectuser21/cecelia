@@ -41,7 +41,7 @@ function storageManifestFor(policy) {
 
 const assertionRef = item => item.assertionRef ?? `manual:python3 -m pytest ${item.assertionPath}`;
 
-async function readStorageAssertions(db, policy, ids) {
+async function readStorageAssertions(db, policy, ids, lock) {
   const caseIds = policy.profile.cases.map(item => item.caseId);
   if (!exactFields(ids, caseIds)) throw canvasSourceFailure('canvas_storage_source_unavailable');
   const { rows } = await db.query(
@@ -51,7 +51,8 @@ async function readStorageAssertions(db, policy, ids) {
          AND a.capability_key=$5 AND a.status IN ('planned','in_progress','done')
        JOIN steps st ON st.id=c.step_id_ref AND st.activity_id=a.id AND st.active AND st.key=c.cell_key
       WHERE c.id=ANY($1::uuid[]) AND c.journey_id=$2 AND c.cell_level='step' AND c.status <> 'skipped'
-        AND c.assertion_source_repo=$3 AND c.assertion_source_commit=$4 AND c.assertion_revision=1`,
+        AND c.assertion_source_repo=$3 AND c.assertion_source_commit=$4 AND c.assertion_revision=1
+      ${lock ? 'FOR SHARE OF c, a, st' : ''}`,
     [Object.values(ids), policy.capability_id, policy.profile.witnessRepo ?? WITNESS_REPO,
       policy.witness.revision, CANVAS_SOURCE.capability_code],
   );
@@ -97,7 +98,7 @@ async function createStorageAssertions(db, policy) {
   return ids;
 }
 
-export async function readCanvasStorageSource(db, scope, policy = readCanvasStoragePolicy(undefined, scope)) {
+export async function readCanvasStorageSource(db, scope, policy = readCanvasStoragePolicy(undefined, scope), { lock = false } = {}) {
   const profile = policy.profile;
   const manifest = storageManifestFor(policy);
   const manifestDigest = digestMapManifest(manifest);
@@ -106,7 +107,7 @@ export async function readCanvasStorageSource(db, scope, policy = readCanvasStor
             p.projection_digest, p.fact_revisions, n.name, n.attributes, r.adapter_config
        FROM map_scope_repositories r
        JOIN map_manifest_versions m ON m.scope_key=r.scope_key AND m.status='active'
-       JOIN decisions d ON d.id=m.source_decision_id AND d.status='active'
+       JOIN decisions d ON d.id=m.source_decision_id AND d.id=$8 AND d.status='active'
        JOIN map_projection_runs p ON p.manifest_version_id=m.id AND p.scope_key=r.scope_key
          AND p.manifest_digest=m.digest AND p.status='active'
        JOIN map_projection_nodes n ON n.run_id=p.id AND n.node_type='capability' AND n.node_key=$3
@@ -115,9 +116,10 @@ export async function readCanvasStorageSource(db, scope, policy = readCanvasStor
        JOIN graph_snapshot_versions g ON g.repo=r.repo AND g.source_revision=$6 AND g.row_count=0 AND g.scanner_version=$2
        JOIN fact_snapshot_headers h ON h.repo=r.repo AND h.kind='graph' AND h.source_revision=g.source_revision
          AND h.row_count=g.row_count AND h.scanner_version=g.scanner_version
-      WHERE r.scope_key=$1 AND r.repo=$1 AND r.adapter_key=$2`,
+      WHERE r.scope_key=$1 AND r.repo=$1 AND r.adapter_key=$2
+      ${lock ? 'FOR SHARE OF r, m, d, p, n, c, s, g, h' : ''}`,
     [profile.scope, profile.adapter, canvasStorageNode(profile.scope),
-      policy.capability_id, policy.value_stream_id, policy.product.revision, CANVAS_SOURCE.capability_code],
+      policy.capability_id, policy.value_stream_id, policy.product.revision, CANVAS_SOURCE.capability_code, policy.decision_id],
   );
   const { assertion_cell_ids: assertionIds, ...adapterConfig } = row?.adapter_config ?? {};
   if (!row || row.manifest_digest !== manifestDigest || digestMapManifest(row.manifest) !== manifestDigest
@@ -132,7 +134,7 @@ export async function readCanvasStorageSource(db, scope, policy = readCanvasStor
     scope_key: policy.profile.scope, source_revision: policy.product.revision, source_tree: policy.product.tree,
     policy_sha256: policy.policy_digest, manifest_digest: row.manifest_digest, manifest_version: row.manifest_version,
     projection_digest: row.projection_digest, name: row.name,
-    required_assertions: await readStorageAssertions(db, policy, assertionIds),
+    required_assertions: await readStorageAssertions(db, policy, assertionIds, lock),
   };
 }
 

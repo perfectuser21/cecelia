@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { readCanvasStorageSource } from '../../lib/canvas-storage-source.js';
 import {
   RELEASE_STORAGE_SCOPE, CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
   STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO, canvasStorageNode, canvasStorageProfile,
@@ -43,6 +44,33 @@ function fixtureApproval(productRepo, streamId, capabilityId, profile = canvasSt
         profile.cases.map(item => item.witnessPath)),
     },
   };
+}
+
+async function verifyDecisionRevocationOrdering(pool, decisionId) {
+  const merge = await pool.connect();
+  const revoke = await pool.connect();
+  let pending;
+  try {
+    await merge.query('BEGIN');
+    await readCanvasStorageSource(merge, RELEASE_STORAGE_SCOPE, undefined, { lock: true });
+    pending = revoke.query("UPDATE decisions SET status='pending' WHERE id=$1", [decisionId]);
+    await vi.waitFor(async () => {
+      const { rows: [row] } = await pool.query('SELECT $1=ANY(pg_blocking_pids($2)) AS blocked',
+        [merge.processID, revoke.processID]);
+      expect(row.blocked).toBe(true);
+    });
+    await merge.query('COMMIT');
+    expect((await pending).rowCount).toBe(1);
+    await merge.query('BEGIN');
+    await expect(readCanvasStorageSource(merge, RELEASE_STORAGE_SCOPE, undefined, { lock: true }))
+      .rejects.toMatchObject({ code: 'canvas_storage_source_unavailable' });
+  } finally {
+    await merge.query('ROLLBACK');
+    await pending;
+    await revoke.query("UPDATE decisions SET status='active' WHERE id=$1", [decisionId]);
+    revoke.release();
+    merge.release();
+  }
 }
 
 async function verifyOutputSuccessor({ db, post, fixture, profile, comparison, radius, diff, contractPath, registered, sourcePath, payload, entries, head }) {
@@ -364,6 +392,7 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         }, 409);
         const registered = await post(sourcePath, payload, 201);
         expect(registered.source).toMatchObject({ scope_key: scope, source_revision: base });
+        if (scope === RELEASE_STORAGE_SCOPE) await verifyDecisionRevocationOrdering(db(), approval.decision_id);
         expect((await post(sourcePath, payload, 200)).source).toEqual(registered.source);
         await Promise.all(priorInputs.map(async (input, index) => {
           expect(await post('/map/radius', input, 200)).toMatchObject({
