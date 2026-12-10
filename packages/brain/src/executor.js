@@ -3322,19 +3322,24 @@ async function syncOrphanTasksOnStartup() {
     console.log('[startup-sync] Skip orphan recovery on deployment canary; task ownership belongs to primary');
     return { orphans_found: 0, orphans_fixed: 0, requeued: 0, rebuilt: 0, external_skipped: 0 };
   }
+  const localOrphan = `status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')}`;
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by
+    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by,
+           xmin::text AS task_version, ${nativeAgentOwnerSql('tasks.id')} AS native_owned
     FROM tasks
     WHERE status = 'in_progress'
   `);
 
-  let orphansFound = 0;
   let externalSkipped = 0;
   let orphansFixed = 0;
   let requeued = 0;
   let rebuilt = 0;
 
   for (const task of result.rows) {
+    if (task.native_owned) {
+      externalSkipped++;
+      continue;
+    }
     if (isRetiredDevelopmentTask(task)) continue;
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
@@ -3382,23 +3387,21 @@ async function syncOrphanTasksOnStartup() {
         console.log(`[startup-sync] Rebuilt activeProcess for task=${task.id} runId=${runId}`);
       }
     } else {
-      // No matching process — this is an orphan
-      orphansFound++;
-
       // Tasks with run_id = null never spawned a real process — they are inline
       // inline orchestration markers. On Brain restart these
       // should always be requeued rather than quarantined, because no process
       // actually died; the task was simply running inline when Brain stopped.
       if (!runId) {
-        await pool.query(
+        const updated = await pool.query(
           `UPDATE tasks SET
             status = 'queued',
             error_message = NULL,
             payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb,
             updated_at = NOW()
-          WHERE id = $1`,
-          [task.id, JSON.stringify({ watchdog_retry_count: 0 })]
+          WHERE id = $1 AND ${localOrphan} AND xmin::text = $3`,
+          [task.id, JSON.stringify({ watchdog_retry_count: 0 }), task.task_version]
         );
+        if (updated.rowCount === 0) continue;
         requeued++;
         console.log(`[startup-sync] Inline task requeued (no process): task=${task.id} title="${task.title}"`);
         continue;
@@ -3413,19 +3416,20 @@ async function syncOrphanTasksOnStartup() {
       if (canRetry) {
         // Brain restart interrupted the task — requeue for another attempt
         const newRetryCount = watchdogRetryCount + 1;
-        await pool.query(
+        const updated = await pool.query(
           `UPDATE tasks SET
             status = 'queued',
             error_message = $2,
             payload = COALESCE(payload, '{}'::jsonb) || $3::jsonb,
             updated_at = NOW()
-          WHERE id = $1`,
+          WHERE id = $1 AND ${localOrphan} AND xmin::text = $4`,
           [
             task.id,
             'requeued after brain restart',
-            JSON.stringify({ watchdog_retry_count: newRetryCount }),
+            JSON.stringify({ watchdog_retry_count: newRetryCount }), task.task_version,
           ]
         );
+        if (updated.rowCount === 0) continue;
         requeued++;
         console.log(`[startup-sync] Orphan requeued: task=${task.id} title="${task.title}" watchdog_retry_count=${newRetryCount}`);
       } else {
@@ -3441,10 +3445,13 @@ async function syncOrphanTasksOnStartup() {
           diagnostic_info: diagnostic_info,
         };
 
-        await finalizeTask(pool, task.id, 'failed', {
+        const updated = await finalizeTask(pool, task.id, 'failed', {
+          where: { sql: `${localOrphan} AND xmin::text = $1`, params: [task.task_version] },
           set: { error_message: `[orphan_detected] reason=${reason} at ${new Date().toISOString()}` },
           mergePayload: { error_details: errorDetails },
         });
+
+        if (updated.rowCount === 0) continue;
 
         // Fire-and-forget auto-learning（orphan 路径无 execution-callback，需在此补充）
         import('./auto-learning.js').then(({ processExecutionAutoLearning }) =>
@@ -3460,6 +3467,7 @@ async function syncOrphanTasksOnStartup() {
     }
   }
 
+  const orphansFound = requeued + orphansFixed;
   console.log(`[startup-sync] Complete: orphans_found=${orphansFound} orphans_fixed=${orphansFixed} requeued=${requeued} rebuilt=${rebuilt} external_skipped=${externalSkipped}`);
   return { orphans_found: orphansFound, orphans_fixed: orphansFixed, requeued, rebuilt, external_skipped: externalSkipped };
 }
