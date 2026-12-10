@@ -1,3 +1,4 @@
+import {capacityReason,capacityWaitResult,deferInvestigation,isCapacityReceipt,recordCapacityWait,retryManagedInvestigation,settleExpiredCapacity} from './lib/native-investigation-capacity.js';
 import {recoverInterruptedInvestigations} from './lib/coding-investigation-startup-recovery.js';
 import {codingInvestigationReceipt} from './lib/coding-investigation-relay.js';
 import {createInvestigationLaunch,investigationHandoff,recoverInvestigationDeliveries,recordInvestigationDelivery} from './lib/coding-investigation-native.js';
@@ -51,15 +52,27 @@ async function reserve(pool,task,deps){
       ||binding.investigation?.receipt_id!==receipt.receipt_id||binding.investigation.source_id!==receipt.source_id
       ||!isDeepStrictEqual(receipt.coding_investigation,binding.investigation.origin))throw Error('native_agent_binding_unconfirmed');
    }
+   if(!binding.cancel_requested && binding.capacity_wait?.retry_at_ms>(deps.now??Date.now)())
+    return {boundWait:binding.request.run_id};
    return {task:current,binding:current.result.native_agent,action:current.result.native_agent.cancel_requested?'cancel':'inspect'};
   }
   if(await hasNativeAgentOwner(db,task.id))throw Error('native_agent_binding_unconfirmed');
   if(!['queued','in_progress'].includes(current.status))throw Error('native_agent_task_not_runnable');
   if(current.executor_kind==='openclaw-agent'&&current.payload?.run_id)throw Error('native_agent_legacy_run_requires_review');
   if(current.payload?.headed_manual===true||current.payload?.headed_takeover)throw Error('native_agent_task_owned');
+  const now=(deps.now??Date.now)();
+  if(investigation && current.error_message===capacityReason && Date.parse(current.payload?.next_run_at)>now){
+   if(current.status==='in_progress'||current.claimed_by)
+    await db.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL,updated_at=NOW() WHERE id=$1",[task.id]);
+   return {retryReason:capacityReason};
+  }
   let host;
   try{host=await(deps.resolveHost??resolveNativeAgentHost)(deps.env??process.env,{investigation});}
   catch(error){
+   if(investigation && error.message===capacityReason){
+    await deferInvestigation(db,task.id,now);
+    return {retryReason:capacityReason};
+   }
    if(!investigation||error.message!=='native_agent_investigation_service_unavailable')throw error;
    await db.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL,error_message=$2,updated_at=NOW() WHERE id=$1",[task.id,error.message]);
    return {retryReason:error.message};
@@ -99,6 +112,8 @@ async function reserve(pool,task,deps){
   const started=await(deps.startRun??startRun)({taskId:task.id,runId:request.run_id,source:'native-agent',context:{native_agent:{task_id:task.id,run_id:request.run_id,input_digest:request.input_digest,request_nonce:request.request_nonce,host,account_ref:request.account_ref,resource_bound:nativeHasResources(binding),...(launch?{investigation:launch.investigation}:{})}}},{pool:db,transactionClient:db,strict:true});
   if(!started?.id||investigation&&started.created!==true)throw Error('native_agent_run_unrecorded');
   await save(db,task.id,binding);
+  if(investigation && current.error_message===capacityReason)
+   await db.query("UPDATE tasks SET error_message=NULL,payload=payload-'next_run_at' WHERE id=$1",[task.id]);
   await db.query(`UPDATE tasks SET status='in_progress',executor_kind='external-worker',started_at=COALESCE(started_at,NOW()),
    payload=COALESCE(payload,'{}'::jsonb)||jsonb_build_object('native_agent_run_id',$2::text,'run_id',$2::text,'provider','native-agent'),updated_at=NOW() WHERE id=$1`,[task.id,request.run_id]);
   return {task:current,binding,action:'start'};
@@ -108,7 +123,9 @@ async function saveReceipt(pool,task,binding,receipt){
  return transaction(pool,async db=>{
   const current=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[task.id])).rows[0];
   if(boundRun(current)!==binding.request.run_id||!isDeepStrictEqual(current.result.native_agent.request,binding.request)||!isDeepStrictEqual(current.result.native_agent.host,binding.host))throw Error('native_agent_binding_changed');
-  await save(db,task.id,{...current.result.native_agent,...(receipt.frozen?{frozen:receipt.frozen}:{}),...(receipt.actual_cli_model?{actual_cli_model:receipt.actual_cli_model}:{}),receipt});
+  const updated={...current.result.native_agent};
+  delete updated.capacity_wait;
+  await save(db,task.id,{...updated,...(receipt.frozen?{frozen:receipt.frozen}:{}),...(receipt.actual_cli_model?{actual_cli_model:receipt.actual_cli_model}:{}),receipt});
  });
 }
 async function finishNativeRun(pool,task,binding,input,deps){
@@ -121,24 +138,31 @@ async function finishNativeRun(pool,task,binding,input,deps){
 }
 async function observe(pool,plan,deps){
  const {binding,task,action}=plan,request=action==='start'?binding.request:nativeAgentOperation(binding,action);
- let receipt;
+ let receipt,sentStart=action==='start';
  try{
   const send=deps.transport??nativeAgentTransport;
   let observation=await send(binding.host,request);
   // Fleet 对已到期的原预约只允许只读核验。旧传输只在有效期内重送。
-  if(binding.investigation&&action==='inspect'&&!binding.receipt&&observation?.protocol==='native-agent/v1'
+  const now=(deps.now??Date.now)();
+  const verifyCancelled=action==='cancel' && binding.capacity_wait && binding.request.deadline_ms<=now;
+  if(binding.investigation&&(action==='inspect'||verifyCancelled)&&!binding.receipt&&observation?.protocol==='native-agent/v1'
    &&observation.error==='native_agent_run_not_found'&&observation.status==='unknown'
    &&observation.launch_state==='unknown'&&observation.execution_stopped===false
    &&NATIVE_COMMON_KEYS.every(k=>observation[k]===binding.request[k])
    &&(binding.host.transport===investigationTransport||binding.request.deadline_ms>(deps.now??Date.now)())){
-   observation=await send(binding.host,binding.request);
+   sentStart=true;
+   observation=binding.host.transport===investigationTransport?await retryManagedInvestigation(pool,task,binding,send,now):await send(binding.host,binding.request);
   }
+  if(sentStart && isCapacityReceipt(binding,observation))return await recordCapacityWait(pool,task,binding,observation,now);
   receipt=nativeAgentReceipt(binding,observation);
  }
  catch(error){
   await(deps.recordEvent??recordTaskEventSafe)(pool,task.id,'native_agent_observation_unknown',{run_id:binding.request.run_id,reason:errorCode(error),action});
   return {success:false,dispatchUncertain:true,taskId:task.id,runId:binding.request.run_id,executor:'native-agent',reason:errorCode(error)};
  }
+ if(sentStart && binding.capacity_wait && receipt.status==='rejected' && receipt.launch_state==='not_started'
+   && receipt.error==='native_agent_deadline_invalid' && binding.request.deadline_ms<=(deps.now??Date.now)())
+  return settleExpiredCapacity(pool,task,binding,receipt,(deps.now??Date.now)());
  await saveReceipt(pool,task,binding,receipt);
  if(receipt.status==='rejected'&&receipt.launch_state==='not_started'){
   const devices=(await pool.query('SELECT device_name,xmin::text AS acquisition_version FROM device_locks WHERE locked_by=$1 ORDER BY device_name',[task.id])).rows;
@@ -187,17 +211,20 @@ export async function triggerNativeAgent(task,deps={}){
   if(task.result?.native_agent||errorCode(error)==='native_agent_binding_unconfirmed')return {success:false,dispatchUncertain:true,reason:errorCode(error),runId:boundRun(task),executor:'native-agent'};
   return blockPreflight(pool,task,errorCode(error));
  }
+ if(plan.boundWait)return capacityWaitResult(task.id,plan.boundWait);
  if(plan.retryReason)return {success:false,wait:true,taskStateHandled:true,reason:plan.retryReason,execution_state:'not_started',taskId:task.id};
  if(plan.capacity)return {success:false,wait:true,nativeCapacityWait:true,taskStateHandled:true,reason:'native_agent_capacity',execution_state:'not_started',taskId:task.id};
  try{
-  if(plan.action!=='start')await(deps.setLease??setBrainLease)(pool,task.id,Math.ceil(plan.binding.request.timeout_ms/1000)+900);
+  if(plan.action!=='start'&&!plan.binding.capacity_wait)await(deps.setLease??setBrainLease)(pool,task.id,Math.ceil(plan.binding.request.timeout_ms/1000)+900);
   return await observe(pool,plan,deps);
  }
  catch(error){return {success:false,dispatchUncertain:true,reason:errorCode(error),runId:plan.binding.request.run_id,executor:'native-agent'};}
 }
 export async function reapNativeAgentRuns(pool,deps={}){
  await recoverInterruptedInvestigations(pool,(deps.now??Date.now)());
- const rows=(await pool.query("SELECT * FROM tasks WHERE status='in_progress' AND executor_kind='external-worker' AND result->'native_agent'->'request'->>'run_id' IS NOT NULL ORDER BY updated_at LIMIT 20")).rows;
+ const rows=(await pool.query(`SELECT * FROM tasks WHERE status='in_progress' AND executor_kind='external-worker'
+  AND result#>>'{native_agent,request,run_id}' IS NOT NULL AND (result#>'{native_agent,cancel_requested}'='true'
+   OR NOT COALESCE(result#>'{native_agent,capacity_wait,retry_at_ms}'>to_jsonb($1::bigint),false)) ORDER BY updated_at LIMIT 20`,[(deps.now??Date.now)()])).rows;
  const out={observed:0,unknown:0};
  for(const task of rows){const r=await triggerNativeAgent(task,{...deps,pool});out.observed++;if(r.dispatchUncertain)out.unknown++;}
  await recoverInvestigationDeliveries(pool);
