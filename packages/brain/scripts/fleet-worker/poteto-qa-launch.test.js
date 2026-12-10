@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { createIsolatedProbe } from './poteto-qa-launch.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import launcherPolicy from './coding-runner.cjs';
+import { createIsolatedProbe, launchPotetoQa } from './poteto-qa-launch.mjs';
 
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
@@ -22,4 +23,30 @@ describe('Poteto QA protected launcher', () => {
     await expect(createIsolatedProbe('fixture-profile', policy)({ criterion: 'fixture' }))
       .rejects.toThrow('poteto_qa_probe_revision_sync_failed');
   });
+});
+
+it('作者阶段只打开专用复核私钥，不能打开最终验收签发私钥', async () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-review-key-'));
+  roots.push(root);
+  const fixture=(name, value)=>{
+    const file=path.join(root,name);
+    fs.writeFileSync(file,value,{mode:0o600});
+    return file;
+  };
+  const finalKey=path.join(root,'final-key'), reviewKey='/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
+  const profile=fixture('profile',JSON.stringify({brain_token_file:fixture('brain','b'),
+    github_token_file:fixture('git','g'),signing_key_file:finalKey,case_review_key_file:finalKey}));
+  const opened=[];
+  const open=fs.openSync;
+  const spy=vi.spyOn(fs,'openSync').mockImplementation((file,...args)=>{
+    opened.push(file);
+    if (file===reviewKey) throw Error('隔离夹具读到专用钥匙');
+    return open(file,...args);
+  });
+  const policy=vi.spyOn(launcherPolicy,'requireProtectedParents').mockImplementation(()=>{});
+  try {
+    await expect(launchPotetoQa({phase:'case-author'},profile)).rejects.toThrow('隔离夹具读到专用钥匙');
+    expect(opened).toContain(reviewKey);
+    expect(opened).not.toContain(finalKey);
+  } finally {spy.mockRestore(); policy.mockRestore();}
 });

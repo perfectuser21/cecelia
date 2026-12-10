@@ -1,5 +1,9 @@
 /** 六活动的服务端状态只能由 authoring store 写入，通用任务接口不能代写。 */
 export function authoringMutationError(task, { status, result } = {}) {
+  if ((result && Object.hasOwn(result,'qa_author_retry'))
+    || (task?.payload?.registered_qa_author && (status !== undefined || result !== undefined))) {
+    return {success:false,code:'REGISTERED_QA_AUTHOR_OWNED',error:'独立补件原单由受保护验收运行更新'};
+  }
   if (result && ['standalone_outreach_order','standalone_outreach_approval'].some(key=>Object.hasOwn(result,key))) {
     return {success:false,code:'STANDALONE_OUTREACH_AUTHORITY_RESERVED',error:'104 原订单与发送批准只能由内部授权接口登记'};
   }
@@ -23,7 +27,7 @@ export function authoringMutationError(task, { status, result } = {}) {
 export async function assertAuthoringCompletion(db, status, where, params) {
   if (status === undefined) return;
   const { rows } = await db.query(`SELECT id, payload, result FROM tasks WHERE (${where})
-    AND (payload->'workflow_authoring' = 'true'::jsonb OR result ? 'workflow_authoring' OR result ? 'foundation_runner' OR payload->>'commander_protocol' IN ('commander-v2','commander-foundation-v1'))`, params);
+    AND (payload ? 'registered_qa_author' OR payload->'workflow_authoring' = 'true'::jsonb OR result ? 'workflow_authoring' OR result ? 'foundation_runner' OR payload->>'commander_protocol' IN ('commander-v2','commander-foundation-v1'))`, params);
   for (const task of rows) {
     const error = authoringMutationError(task, { status });
     if (error) throw Object.assign(new Error(error.error), { ...error, status: 409, statusCode: 409 });

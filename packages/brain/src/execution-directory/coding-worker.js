@@ -1,7 +1,8 @@
 import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from '../lib/managed-project-dispatch.js';
+import authorContract from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
 import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/coding-pathway-completion.js';
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
 import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile, isExactRegisteredGrant } from './registered-coding-repository.js';
@@ -149,8 +150,15 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   const { pr, base, head, retry, phase, merge_sha, merge_tree } = candidate;
   const shipped = task.result?.ship_candidate;
   const terminal = task.result?.ship_terminal;
-  let postMerge = {};
-  if (phase !== undefined || merge_sha !== undefined || merge_tree !== undefined) {
+  let postMerge = {}, authorRun;
+  if (phase === 'case-author') {
+    const binding = authorContract.authorBinding(task);
+    authorRun = authorContract.authorRunId(task,binding,candidate.author_attempt);
+    if (!authorRun || candidate.author_task_id !== binding.author_task_id || candidate.failed_qa_run_id !== binding.failed_qa_run_id
+      || candidate.criteria_sha256 !== binding.criteria_sha256 || binding.repo !== repo || binding.pr !== pr
+      || binding.base !== base || binding.head !== head || retry !== undefined) throw fail('registered_qa_author_mismatch');
+    postMerge = { phase, author_task_id:binding.author_task_id, failed_qa_run_id:binding.failed_qa_run_id };
+  } else if (phase !== undefined || merge_sha !== undefined || merge_tree !== undefined) {
     if (phase !== 'post-merge' || repo !== TOONFLOW.repo || task.task_type !== 'codex_dev'
       || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
       || (retry !== undefined && (retry !== '1' || !authorizedToonflowPostMergeRetry(task, candidate)))
@@ -166,10 +174,13 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     postMerge = { phase, merge_sha, merge_tree };
   }
   const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
+  const registered = registeredProfile(repo,'qa');
+  const criteriaHash = registered && authorContract.criteriaDigest(task.result?.coding_pathway_selection?.acceptance);
+  if (registered && !criteriaHash) throw fail('registered_coding_identity_mismatch');
+  if (registered) seed.push(criteriaHash);
   if (phase === 'post-merge') seed.push(phase, merge_sha);
   if (retry !== undefined) seed.push(retry);
-  const hash = createHash('sha256').update(JSON.stringify(seed)).digest('hex');
-  const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
+  const run_id = authorRun ?? authorContract.qaRunId(seed);
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
   }, async ({ node, grant }, db) => {
@@ -182,7 +193,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     }
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
       identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
-        ...(registeredProfile(repo,'qa') && {development_run_id:task.payload.current_run_id}), ...postMerge } });
+        ...(registered && {development_run_id:task.payload.current_run_id,criteria_sha256:criteriaHash}), ...postMerge } });
   });
 }
 
