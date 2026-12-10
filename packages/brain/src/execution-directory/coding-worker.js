@@ -1,3 +1,4 @@
+import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from '../lib/managed-project-dispatch.js';
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
 import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/coding-pathway-completion.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -219,9 +220,12 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   }, async (authority, db) => {
     requireScopedGrant(repo, authority.grant, 'coding');
     if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
-    if (registeredProfile(repo,'coding')) {
-      if (payload.branch !== branch) throw fail('registered_coding_identity_mismatch');
-      await assertRegisteredCodingRoute(db,task,repo);
+    if (requestsScopedFleetCoding(task)) {
+      if (repo !== payload.base_repo || payload.branch !== branch || !await hasScopedManagedCodingAuthority(db, task)) {
+        throw fail('managed_coding_authority_unavailable');
+      }
+    } else if (registeredProfile(repo, 'coding')) {
+      throw fail('registered_coding_identity_mismatch');
     }
     return operation({ ...authority, machineId, repo, accountId: target.account }, db);
   });
