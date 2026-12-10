@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
+const { CECELIA_REPO } = require('./qa-author-contract.cjs');
 const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
@@ -42,14 +43,15 @@ function validCodingQa(input, registeredBaseBranch) {
     && CODING_UUID.test(input.failed_qa_run_id ?? '')
     && new Set([input.task_id,input.author_task_id,input.failed_qa_run_id,input.run_id,input.development_run_id]).size === 5;
   const hashed = /^[a-f0-9]{64}$/.test(input.criteria_sha256 ?? '');
+  const pinned = hashed && (fields === 'base,criteria_sha256,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+    || (authorIdentity && fields === 'author_task_id,base,criteria_sha256,development_run_id,failed_qa_run_id,head,machine_id,phase,pr,repo,request_nonce,run_id,task_id'));
   const registered = Boolean(registeredBaseBranch) && !codingBaseBranch(input.repo)
-    && (fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
-      || (hashed && fields === 'base,criteria_sha256,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id')
-      || (hashed && authorIdentity && fields === 'author_task_id,base,criteria_sha256,development_run_id,failed_qa_run_id,head,machine_id,phase,pr,repo,request_nonce,run_id,task_id'))
+    && (fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id' || pinned)
     && typeof input.development_run_id === 'string' && CODING_UUID.test(input.development_run_id)
     && input.development_run_id !== input.run_id;
+  const headed = input.repo === CECELIA_REPO && input.development_run_id === null && pinned;
   const original = Boolean(codingBaseBranch(input.repo)) && fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id';
-  return (original || registered || postMerge) && Number.isSafeInteger(input.pr) && input.pr > 0
+  return (original || registered || headed || postMerge) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))

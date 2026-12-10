@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectProtectedCase,
   isBuiltInQaRepository, protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
@@ -11,6 +11,7 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
+export const POTETO_QA_REGISTRY_ROOT = '/usr/local/var/cecelia/poteto-qa-registrations';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
@@ -166,6 +167,19 @@ export function selectPotetoQaManifest(repo, { legacyFile, workspaceFile, toonfl
   return manifest;
 }
 
+export function readCaseAuthorQaManifest(repo) {
+  const release = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+  return selectPotetoQaManifest(repo, { legacyFile: path.join(release, 'probe', 'poteto-qa-cases.json') });
+}
+
+export function manifestHasQaCase(manifest, key) {
+  if (manifest.schema_version === 'poteto-qa-cases/v3') {
+    return manifest.registrations?.some(item => item.repo === key.repo && item.task_id === key.task_id
+      && item.criterion === key.criterion && item.candidate_revision === key.candidate_revision);
+  }
+  return manifest.cases?.some(item => item.criterion === key.criterion);
+}
+
 async function main() {
   const input = fs.readFileSync(0, { encoding: 'utf8', flag: 'r' });
   if (Buffer.byteLength(input) > 1024 * 1024) fail('request_invalid');
@@ -177,7 +191,9 @@ async function main() {
     toonflowFile: '/usr/local/etc/cecelia/poteto-qa-toonflow-cases.json',
   });
   manifest.cases?.forEach(item => requireRootProtected(item.fixture));
-  const registrationRoot = process.env.CECELIA_POTETO_QA_REGISTRATIONS;
+  const builtInRegistry = manifest.repo === CECELIA_QA_REPO && fs.existsSync(POTETO_QA_REGISTRY_ROOT)
+    ? POTETO_QA_REGISTRY_ROOT : undefined;
+  const registrationRoot = process.env.CECELIA_POTETO_QA_REGISTRATIONS ?? builtInRegistry;
   const loadRegistration = registrationRoot
     ? createPotetoQaCaseRegistry({ root: registrationRoot, lookupRegisteredRepo: readRegisteredQaRepository }).read : undefined;
   const report = await createPotetoQaProbe({ manifest, loadRegistration })(request);

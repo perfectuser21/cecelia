@@ -34,6 +34,8 @@ beforeAll(async () => {
   }
   await pool.query("INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config) VALUES('qa','zenithjoy-skills','git-v1',jsonb_build_object('source_repo','perfectuser21/zenithjoy-skills')) ON CONFLICT DO NOTHING");
   await seedActiveF1(pool,'qa','F1');
+  await pool.query("INSERT INTO map_scope_repositories(scope_key,repo,adapter_key) VALUES('cecelia','cecelia','legacy-ledger-v1') ON CONFLICT DO NOTHING");
+  await seedActiveF1(pool,'cecelia','F1');
 });
 afterAll(async () => {
   await pool?.end();
@@ -87,6 +89,48 @@ it('同一签名缺项并发只入一张子单、一次作者运行，受控登�
   expect(proof).toMatchObject({status:'completed',result:{actor:author.OWNER,evidence:{worker_receipt:{exit_code:0}}}});
   expect(calls.at(-1)).toMatchObject({action:'start',phase:'qa',candidate:{...f.candidate,retry:'1'}});
   expect(runs.size).toBe(2);
+});
+
+it('Cecelia 前台原单变基后按实际 QA 基线登记同一子单，并复验同一候选', async () => {
+  const repo = 'perfectuser21/cecelia', pr = 37, base = 'd'.repeat(40), head = 'e'.repeat(40);
+  const startingBase = 'a'.repeat(40);
+  const sourceId = randomUUID();
+  const criteria = ['读回应用实际配置'];
+  const created = await createRoutedTask(pool, {
+    source: 'api', source_id: sourceId, title: '前台独立验收夹具 ' + sourceId,
+    mutation_intent: 'write', declared_change_kind: 'new_capability', repo_hint: repo, map_scope_hint: ['F1'],
+    branch: 'cp-headed-qa-' + sourceId, base_sha: startingBase, metadata: { headed_manual: 'true', mode: 'headed' },
+    task: { executor_kind: 'headed-session' },
+  }, [{ repo: 'cecelia', aliases: [repo] }]);
+  const id = created.task_id;
+  const get = async () => (await pool.query('SELECT * FROM tasks WHERE id=$1', [id])).rows[0];
+  const candidate = { repo, pr, base, head, url: `https://github.com/${repo}/pull/${pr}` };
+  const result = {
+    coding_pathway_selection: { acceptance: criteria },
+    ship_candidate: { task_id: id, pr_state: 'OPEN', actor: 'headed-coder',
+      merged: false, pr_number: pr, pr_url: candidate.url, head_sha: head, repo },
+  };
+  await pool.query("UPDATE tasks SET status='in_progress',claimed_by='headed-coder',result=$2 WHERE id=$1", [id, result]);
+  await recordCodingQaFailure(pool, await get(), { ...candidate, retry: '25' }, {
+    repo, development_run_id: null, run_id: randomUUID(), criteria_sha256: author.criteriaDigest(criteria),
+    status: 'exited', exit_code: 78, signal: null,
+  });
+  const task = await get();
+  expect(task.payload.base_sha).toBe(startingBase);
+  const dispatch = vi.fn(async ({candidate: requested, action}) => requested.phase === 'case-author'
+    ? { status: 'exited', exit_code: 0, signal: null, run_id: randomUUID() }
+    : { status: action === 'inspect' ? 'not_found' : 'accepted' });
+  const invoke = () => advanceRegisteredQaAuthor({pool, task, candidate, dispatch});
+  await invoke();
+  await invoke();
+
+  const {rows: [child, duplicate]} = await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1', [id]);
+  expect(duplicate).toBeUndefined();
+  expect(child).toMatchObject({
+    status: 'completed', claimed_by: author.OWNER,
+    payload: { registered_qa_author: { repo, base, head, development_run_id: null } },
+  });
+  expect(dispatch).toHaveBeenCalledWith({pool, task, candidate: { ...candidate, retry: '26' }, action: 'start'});
 });
 
 it('原单在查询后换头，拒绝旧补件并保持原单和开发 run',async()=>{
