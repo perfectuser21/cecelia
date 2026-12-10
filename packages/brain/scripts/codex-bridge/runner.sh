@@ -185,6 +185,22 @@ EOF
     rm -f "$DEV_MODE_FILE.init.lock" 2>/dev/null || true
 fi
 
+SHIPPING_REPO=""
+SHIPPING_BASE_REF=""
+SHIPPING_BASE=""
+SHIPPING_RUN_ROOT=""
+if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
+    SHIPPING_REPO=perfectuser21/zenithjoy-toonflow
+    SHIPPING_BASE_REF=refs/heads/master
+    SHIPPING_BASE="$POTETO_TOONFLOW_MANAGED_BASE"
+    SHIPPING_RUN_ROOT="$POTETO_TOONFLOW_SHIPPING_RUN_ROOT"
+elif [[ -n "${POTETO_WORKSPACE_SHIPPING_RUN_ROOT:-}" && "${POTETO_WORKSPACE_SHIPPING_BASE:-}" =~ ^[a-f0-9]{40}$ ]]; then
+    SHIPPING_REPO=perfectuser21/zenithjoy-workspace
+    SHIPPING_BASE_REF=refs/heads/main
+    SHIPPING_BASE="$POTETO_WORKSPACE_SHIPPING_BASE"
+    SHIPPING_RUN_ROOT="$POTETO_WORKSPACE_SHIPPING_RUN_ROOT"
+fi
+
 coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
@@ -200,8 +216,13 @@ coding_pathway_context() {
 开始改代码前 PATCH 同一个地址，Content-Type: application/json，只写 {"result":{"coding_pathway_prep_prd":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","prd":"写明目标、范围、约束和可验证的验收","next_steps":[]}}}。随后 GET 读回原单确认。已有 PrepPRD 时沿用。
 仅在原需求明确要求登记下一棒或后续任务时，按授权内容在 next_steps 记录可直接执行的复核工作，格式为 {"kind":"dispatch_headless","title":"具体复核标题","detail":"原需求授权的复核内容与交付物"}。如果用户要求复核 CONTRIBUTING.md 中的仓库内章节链接并交报告，在该下一棒对象额外写 "link_review":{"labels":["链接的可见标题"]}，只列原需求要求核对的标题，最多 12 项。普通验收仍走本单 DoD。交付原 PR 前再次读回 PrepPRD 和下一棒，Brain 合并后负责登记子任务。
 PREPARATION
-            printf '仅在你明确交付此候选且已读回原单阶段凭证时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"perfectuser21/zenithjoy-toonflow","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并继续后置验收。本轮不等待合并。\n' \
-                "$TASK_ID" "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT##*/}" "$POTETO_TOONFLOW_MANAGED_BASE"
+        fi
+        if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
+            if [[ "$SHIPPING_REPO" == perfectuser21/zenithjoy-workspace ]]; then
+                echo '先按 Babysit drive 核对指定候选的当前 HEAD 和审查。确认 MERGE_READY、原单和交付范围后，由你决定是否请求受保护合并。'
+            fi
+            printf '仅在你明确交付此候选且已读回原单阶段凭证时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
+                "$TASK_ID" "${SHIPPING_RUN_ROOT##*/}" "$SHIPPING_REPO" "$SHIPPING_BASE"
         fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]]; then
             echo '这是 Workspace 受管首轮。登记候选后跟进 CI，只在可信 L3 的 Dashboard Lint/Typecheck 或 API Typecheck 真实失败时保留原候选并结束会话，由宿主交给可信失败续跑；其余结果继续现有 watchdog。'
@@ -300,24 +321,26 @@ finish_workspace_handoff() {
     exit 0
 }
 
-read_toonflow_shipping_request() {
+read_managed_shipping_request() {
     local output="$1" declaration
     [[ -f "$output" && ! -L "$output" ]] || return 1
     declaration=$(head -c 1025 "$output") || return 1
     [[ "${#declaration}" -le 1024 ]] || return 1
     jq -ces --arg id "$TASK_ID" --arg branch "$BRANCH" \
-        --arg run "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT##*/}" --arg base "$POTETO_TOONFLOW_MANAGED_BASE" \
-        --argjson task "$TASK_SNAPSHOT" '
+        --arg run "${SHIPPING_RUN_ROOT##*/}" --arg base "$SHIPPING_BASE" \
+        --arg repo "$SHIPPING_REPO" --arg base_ref "$SHIPPING_BASE_REF" --argjson task "$TASK_SNAPSHOT" '
         select(length == 1) | .[0] | . as $request |
         $task.result.ship_candidate as $candidate |
         ($task.result.coding_pathway_stage_verification // $task.result.coding_pathway_verification) as $phase |
         select((keys | join(",")) == "action,base,head,pr,repo,run_id,task_id"
           and .action == "request_merge" and .task_id == $id and .run_id == $run and .base == $base
-          and .repo == "perfectuser21/zenithjoy-toonflow" and .repo == $candidate.repo
+          and .repo == $repo and .repo == $candidate.repo
           and .pr == $candidate.pr_number and .head == $candidate.head_sha
           and $task.id == $id and $task.status == "in_progress"
           and $task.payload.current_run_id == $run and $task.payload.branch == $branch
-          and $task.payload.base_sha == $base and $task.payload.base_ref == "refs/heads/master"
+          and $task.payload.base_sha == $base
+          and ($task.payload.base_ref == $base_ref
+            or ($repo == "perfectuser21/zenithjoy-workspace" and $task.payload.base_ref == null))
           and $candidate.task_id == $id and $candidate.actor == $task.claimed_by
           and $candidate.pr_state == "OPEN" and $candidate.merged == false
           and $phase.task_id == $id and $phase.pr_url == $candidate.pr_url and $phase.head_sha == .head
@@ -325,22 +348,22 @@ read_toonflow_shipping_request() {
         | $request' <<< "$declaration" 2>/dev/null
 }
 
-record_toonflow_shipping() {
+record_managed_shipping() {
     local turn="$1" output="$2" declaration state step
-    declaration=$(read_toonflow_shipping_request "$output") || return 0
+    declaration=$(read_managed_shipping_request "$output") || return 0
     state=$(managed_pr_context OPEN state) && [[ "$state" == OPEN ]] || return 0
     (umask 077; printf '%s\n' "$declaration" > "$turn/approved.json") || return 1
-    mv -f "$turn/approved.json" "$POTETO_TOONFLOW_SHIPPING_RUN_ROOT/shipping-request.json" || return 1
+    mv -f "$turn/approved.json" "$SHIPPING_RUN_ROOT/shipping-request.json" || return 1
 
     # Keep the original supervisor live while Brain obtains same-head independent QA.
     for ((step=0; step<120; step++)); do
         sleep 5
         TASK_SNAPSHOT=$(read_task || true)
         [[ -n "$TASK_SNAPSHOT" ]] || continue
-        if ! read_toonflow_shipping_request "$output" >/dev/null; then break; fi
+        if ! read_managed_shipping_request "$output" >/dev/null; then break; fi
         if state=$(managed_pr_context "" state) && [[ "$state" == MERGED || "$state" == CLOSED ]]; then break; fi
     done
-    rm -f "$POTETO_TOONFLOW_SHIPPING_RUN_ROOT/shipping-request.json"
+    rm -f "$SHIPPING_RUN_ROOT/shipping-request.json"
 }
 
 finish_verified_task() {
@@ -554,8 +577,8 @@ while true; do
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""
     CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
-    if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
-        SHIPPING_TURN=$(mktemp -d "$POTETO_TOONFLOW_SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
+    if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
+        SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
     fi
     CODEX_OUTPUT=$(cd "$PROJECT_ROOT" && CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec \
@@ -574,7 +597,7 @@ while true; do
     fi
     if [[ -n "$SHIPPING_TURN" ]]; then
         if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then
-            record_toonflow_shipping "$SHIPPING_TURN" "$SHIPPING_TURN/final.json"
+            record_managed_shipping "$SHIPPING_TURN" "$SHIPPING_TURN/final.json"
         fi
         rm -f "$SHIPPING_TURN/final.json"
         rmdir "$SHIPPING_TURN"
