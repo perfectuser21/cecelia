@@ -41,6 +41,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/task-lease-device-pool.pg.integration.test.js',
           'src/__tests__/integration/native-agent-resource-lease.pg.integration.test.js',
           'src/__tests__/integration/native-agent-api-control.pg.integration.test.js',
+          'src/__tests__/integration/startup-native-owner.pg.integration.test.js',
           'src/__tests__/integration/native-agent-flow.pg.integration.test.js',
           'src/__tests__/integration/native-agent-notion-flow.pg.integration.test.js',
           'src/__tests__/integration/task-intake.pg.integration.test.js',
