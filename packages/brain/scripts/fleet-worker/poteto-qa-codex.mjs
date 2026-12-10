@@ -6,6 +6,7 @@ import { normalizeCodexAuth } from '../coding-workflow/lib/codex-auth.mjs';
 import { prepareCodexSession } from '../coding-workflow/lib/codex-session.mjs';
 import authorContract from './qa-author-contract.cjs';
 import { potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
+import { stageDecisionSchema } from './poteto-qa-stage-review.mjs';
 
 const sha256 = input => createHash('sha256').update(input).digest('hex');
 
@@ -56,9 +57,10 @@ export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scr
         env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
         args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
       });
-      if (responseFormat==='case-review' || responseFormat==='case-material') {
+      if (responseFormat==='case-review' || responseFormat==='case-material' || responseFormat==='stage-review') {
         const decision=responseFormat==='case-review' ? authorContract.reviewDecisionSchema
-          : authorContract.materialDecisionSchema(JSON.parse(stdin));
+          : responseFormat==='case-material' ? authorContract.materialDecisionSchema(JSON.parse(stdin))
+          : stageDecisionSchema(JSON.parse(stdin));
         const schema=path.join(sessionRoot,'decision-schema.json');
         fs.writeFileSync(schema,JSON.stringify(decision),{mode:0o600,flag:'wx'});
         session.args.splice(-1,0,'--output-schema',schema);

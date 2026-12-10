@@ -84,7 +84,7 @@ function createLocalResourceAdmission({
     .profiles.find((profile) => profile.machine_id === workerId),
 } = {}) {
   return async function assertLocalResources() {
-    let timer;
+    let timer, exceeded = false;
     try {
       const profile = loadProfile();
       if (platform !== 'darwin' || !validProfile(profile, workerId)
@@ -116,25 +116,28 @@ function createLocalResourceAdmission({
       const free = pressureText.match(/System-wide memory free percentage:\s*(-?\d+(?:\.\d+)?)%/i);
       const memoryFreePercent = free ? Number(free[1]) : NaN;
       const docker = JSON.parse(dockerText);
-      if (!Number.isInteger(cpus) || cpus < limits.cpu_cores
-        || !Number.isFinite(memory) || memory < limits.memory_gib * GIB
-        || !load || Number(load[1]) / cpus * 100 > limits.cpu_pressure_max_percent
+      if (!Number.isInteger(cpus) || cpus <= 0 || !Number.isFinite(memory) || memory <= 0
+        || !load || !Number.isFinite(Number(load[1]))
         || !Number.isFinite(memoryFreePercent) || memoryFreePercent < 0 || memoryFreePercent > 100
-        || 100 - memoryFreePercent > limits.memory_pressure_max_percent
         || !Number.isInteger(docker?.NCPU) || docker.NCPU <= 0
         || !Number.isFinite(docker?.MemTotal) || docker.MemTotal <= 0) throw unavailable();
+      exceeded = cpus < limits.cpu_cores || memory < limits.memory_gib * GIB
+        || Number(load[1]) / cpus * 100 > limits.cpu_pressure_max_percent
+        || 100 - memoryFreePercent > limits.memory_pressure_max_percent;
       for (const diskText of disks) {
         const lines = diskText.trim().split(/\r?\n/);
         const fields = lines.at(-1).trim().split(/\s+/);
         const available = numeric(fields[3]);
         const used = /^\d+(?:\.\d+)?%$/.test(fields[4] ?? '') ? numeric(fields[4].slice(0, -1)) : NaN;
-        if (lines.length < 2 || !Number.isFinite(available) || available * 1024 < limits.disk_min_free_gib * GIB
-          || !Number.isFinite(used) || used > limits.disk_max_used_percent) throw unavailable();
+        if (lines.length < 2 || !Number.isFinite(available * 1024)
+          || !Number.isFinite(used) || used > 100) throw unavailable();
+        exceeded ||= available * 1024 < limits.disk_min_free_gib * GIB || used > limits.disk_max_used_percent;
       }
     } catch {
       // Command output can contain credentials or paths; return only a stable code.
       throw unavailable();
     } finally { clearTimeout(timer); }
+    if (exceeded) throw Object.assign(unavailable(), { code: 'attempt_local_capacity_exhausted' });
   };
 }
 
