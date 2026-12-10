@@ -1,6 +1,6 @@
 import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { assertRegisteredCodingRoute } from '../execution-directory/registered-coding-repository.js';
-import { assertHeadedQaRoute } from './managed-github-candidate.js';
+import { assertHeadedQaRoute } from './dispatch-receipt-authority.js';
 
 const permits = new WeakMap();
 const prefix = 'poteto-qa-case-author:';

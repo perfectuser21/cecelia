@@ -8,7 +8,7 @@ import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROF
 import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile, isExactRegisteredGrant } from './registered-coding-repository.js';
 import { authorize } from './store.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { assertHeadedQaRoute } from '../lib/managed-github-candidate.js';
+import { assertHeadedQaRoute } from '../lib/dispatch-receipt-authority.js';
 
 const { TOONFLOW, WORKSPACE_REPO, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const MAX_RECEIPT_BYTES = 4096;
