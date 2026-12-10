@@ -8,12 +8,11 @@ export function isReleaseStoragePull(candidate) {
 }
 
 export function matchesReleaseStorageCandidate(candidate, branch) {
-  if (!isReleaseStoragePull(candidate)) return false;
+  if (!isReleaseStoragePull(candidate) || branch !== 'cp-12100640-toonflow-release-storage') return false;
   const policy = readCanvasStoragePolicy(undefined, RELEASE_STORAGE_SCOPE);
   return candidate.pr === policy.pull_request && candidate.head === policy.candidate.revision
     && candidate.base === policy.product.revision
-    && candidate.url === `https://github.com/${candidate.repo}/pull/${policy.pull_request}`
-    && branch === 'cp-12100640-toonflow-release-storage';
+    && candidate.url === `https://github.com/${candidate.repo}/pull/${policy.pull_request}`;
 }
 
 export async function verifyReleaseStorageAdmission(db, candidate, paths) {

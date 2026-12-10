@@ -66,6 +66,14 @@ export async function verifyToonflowOrdinaryPathProtection(physicalRepo) {
   });
   try {
     await assertToonflowOrdinaryPaths(head, master);
+    const unrelatedPull = { candidate: { repo: physicalRepo, pr: 176, head, base: master } };
+    for (const filename of ['Dockerfile', 'deploy/delivery/releaseImageRetention.py']) {
+      diff.files = [{ filename, status: 'modified' }];
+      await assertToonflowOrdinaryPaths(head, master, unrelatedPull);
+      const changedPull = { candidate: { ...unrelatedPull.candidate, pr: 175 } };
+      await expect(assertToonflowOrdinaryPaths(head, master, changedPull))
+        .rejects.toMatchObject({ code: 'TOONFLOW_CODING_PROTECTED_PATH' });
+    }
     for (const protectedPath of [
       '.claude/skills/.skills-source.json', '.claude/skills/skillsSource.json',
       'scripts/skillsSource.py', 'scripts/skillsSource.ts', '.github/workflows/toonflow-poteto-qa.yml',
