@@ -1,6 +1,5 @@
 import shared from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { directory } from './directory.js';
-import { resolveGitHubToken } from '../github-credentials.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from '../lib/dispatch-receipt-authority.js';
 
 const { FULL_REPO, REGISTERED_PROFILES, codingBaseBranch, validBaseBranch } = shared;
@@ -35,6 +34,7 @@ export function hasRegisteredGrants(repo, executionDirectory = directory) {
 
 export async function readRegisteredBase(repo, read = fetch) {
   if (!registeredProfile(repo,'coding')) throw fail('routing_evidence_invalid');
+  const { resolveGitHubToken } = await import('../github-credentials.js');
   const token = await resolveGitHubToken();
   const options = { redirect:'error', signal:AbortSignal.timeout(10000),
     headers:{Accept:'application/vnd.github+json', Authorization:`Bearer ${token}` } };
