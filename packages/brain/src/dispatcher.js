@@ -29,7 +29,8 @@ import {
 } from './executor.js';
 import { calculateSlotBudget } from './slot-allocator.js';
 import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
-import { isQueuedToonflowCandidate, prepareQueuedToonflowCandidate } from './lib/toonflow-queued-base.js';
+import { isQueuedToonflowCandidate, isQueuedWorkspaceCandidate, prepareQueuedToonflowCandidate,
+  prepareQueuedWorkspaceCandidate } from './lib/toonflow-queued-base.js';
 import { restoreUnstartedToonflowTask, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
 import { getCurrentResponseLevel } from './alertness/escalation.js';
 import { OPENCLAW_PASSTHROUGH_TASK_TYPES, LAYER_RETIRED_TASK_TYPES, getTaskType } from './lib/task-type-registry.js';
@@ -659,8 +660,10 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     }
 
     const toonflow = isQueuedToonflowCandidate(candidate);
-    if (toonflow) {
-      const prepared = await prepareQueuedToonflowCandidate(pool, candidate);
+    const workspace = isQueuedWorkspaceCandidate(candidate);
+    if (toonflow || workspace) {
+      const prepare = toonflow ? prepareQueuedToonflowCandidate : prepareQueuedWorkspaceCandidate;
+      const prepared = await prepare(pool, candidate);
       if (!prepared.payload) {
         await recordDispatchResult(pool, false, prepared.reason, undefined, candidate.id);
         resourceSkipIds.push(candidate.id);
@@ -677,9 +680,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     //      让 UPDATE...WHERE claimed_by IS NULL 的原子性承担"同一 task 只能派给一个 runner"的保证。
     const claimResult = await pool.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
-       WHERE id = $2 AND claimed_by IS NULL${toonflow ? " AND status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb" : ''}
+       WHERE id = $2 AND claimed_by IS NULL${toonflow || workspace ? " AND status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb" : ''}
        RETURNING id, claimed_at::text AS claim_stamp`,
-      [claimerId, candidate.id, ...(toonflow ? [candidate.payload] : [])]
+      [claimerId, candidate.id, ...(toonflow || workspace ? [candidate.payload] : [])]
     );
     if (claimResult.rows.length === 0) {
       tickLog(`[dispatch] task ${candidate.id} already claimed by another runner, skipping`);
