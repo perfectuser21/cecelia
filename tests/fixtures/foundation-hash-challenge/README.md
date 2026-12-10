@@ -10,13 +10,15 @@
 | 4 | Mac Studio Worker 启动无头 Codex | Worker 的任务号、运行号和已发布版本吻合，实际读取主 Skill 和 Activity Skill，主子线程可区分。 |
 | 5 | 核验结果及双表 | 从本次运行产物独立复算。Brain 记录实际结果，中英文原页均达到对应终态且回执指向本次运行。 |
 
-**可重复的独立样本。** 本目录的 Workflow Skill 要求主 Agent 派一个子 Agent，Activity Skill 要求用工具计算随机字符串的摘要。运行以下命令可在有生产同款 Codex 的 Mac 上验证第 4 步及第 5 步的产物核对。该命令为本机样本分配新的编号和私有临时目录，不向线上 Notion 或 Brain 派单。Worker 配置由调用方提供，使用其中现有的 Codex 和登录方式。
+**可重复的独立样本。** 中央仓的 foundation-hash-challenge Workflow Skill 要求主 Agent 派一个子 Agent，Activity Skill 要求用工具计算随机字符串的摘要。运行以下命令可在有生产同款 Codex 的 Mac 上验证第 4 步及第 5 步的产物核对。该命令为本机样本分配新的编号和私有临时目录，不向线上 Notion 或 Brain 派单。Worker 配置由调用方提供，使用其中现有的 Codex 和登录方式。
 
 ```sh
-node tests/fixtures/foundation-hash-challenge/run.mjs /绝对路径/foundation-worker.json
+python3 "$消费仓/scripts/skills-source.py" install --workspace "$消费仓"
+python3 "$消费仓/scripts/skills-source.py" verify --workspace "$消费仓"
+node tests/fixtures/foundation-hash-challenge/run.mjs /绝对路径/foundation-worker.json "$消费仓"
 ```
 
-成功时打印随机输入、SHA-256、主子线程标识和本轮证据目录。验收器核对进程日志中的主线程、协作工具回执、子 Agent 写回的身份和摘要，以及原始 Task/Run。可用输出的原始 challenge 自行复算：
+消费仓使用包含这两份 Skill 的中央来源锁。成功时打印随机输入、SHA-256、主子线程标识和本轮证据目录。验收器核对进程日志中的主线程、协作工具回执、子 Agent 写回的身份和摘要，以及原始 Task/Run。可用输出的原始 challenge 自行复算：
 
 ```sh
 printf %s "$challenge" | shasum -a 256

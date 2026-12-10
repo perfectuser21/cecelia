@@ -69,11 +69,15 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
   const contract={workflow:key,goal:'先写base=21，再交answer=42，逐项真实读回',activities:[activity('prepare',1),activity('double',2)]};
   const sourceFiles=Object.fromEntries(['adapter.mjs','work.mjs','commander.mjs','skill.txt'].map(name=>[name,fs.readFileSync(path.join(fixtureDir,name),'utf8')]));
   const sampleDir='tests/fixtures/foundation-hash-challenge';
-  const workflowSkill=sampleDir+'/workflow/SKILL.md',digestSkill=sampleDir+'/digest/SKILL.md';
+  const workflowSkill='fixture/workflow/SKILL.md',digestSkill='fixture/activity/SKILL.md';
   const verifier=sampleDir+'/verify.mjs';
   if(nativeChallenge){
    for(const name of Object.keys(sourceFiles)) delete sourceFiles[name];
-   for(const name of [workflowSkill,digestSkill,verifier]) sourceFiles[name]=fs.readFileSync(path.resolve(brain,'../..',name),'utf8');
+   // 这两段为注册协议的合成输入。真实主子执行单独读取中央仓已验证的投影。
+   for(const [file,name] of [[workflowSkill,'workflow'],[digestSkill,'activity']]){
+    sourceFiles[file]=['---','name: fixture-'+name,'version: 1.0.0','---','协议输入 '+key+'/'+name].join('\n');
+   }
+   sourceFiles[verifier]=fs.readFileSync(path.resolve(brain,'../..',verifier),'utf8');
    contract.goal='根据任务的挑战值交出摘要';
    contract.activities=[{...activity('digest',1),acceptance:{description:'独立读回本次挑战的 SHA-256'},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'codex-workflow-parent.mjs',executor_kind:'agent'}}];
    inputSchema.properties={challenge:{type:'string'}};
