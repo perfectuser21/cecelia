@@ -189,3 +189,32 @@ it('登记仓 QA 要求独立运行与开发运行分别绑定，按原身份回
     expect((await call(pin)).status).toBe(400);
   }
 });
+
+it('Cecelia 交互式候选的独立补件请求携带真实空开发运行和冻结验收摘要', async () => {
+  const { handleCodingRequest } = require('./coding-http.cjs');
+  const identity = { task_id: randomUUID(), run_id: randomUUID(), request_nonce: randomUUID(),
+    machine_id: primary, repo: 'perfectuser21/cecelia', pr: 41, base: 'a'.repeat(40), head: 'b'.repeat(40),
+    development_run_id: null, criteria_sha256: 'c'.repeat(64) };
+  const author = { ...identity, phase: 'case-author', author_task_id: randomUUID(), failed_qa_run_id: randomUUID() };
+  const runner = { start: vi.fn(async () => ({ status: 'accepted' })), inspect: vi.fn(async () => ({ status: 'exited', exit_code: 78 })) };
+  async function call(pin, action) {
+    const response = {};
+    await handleCodingRequest({ method: 'POST' }, response, { readJson: async () => pin,
+      writeJson: (_, status, body) => Object.assign(response, { status, body }),
+      machineId: primary, token, runner, action, qa: true, readQaBranch: async () => null });
+    return response;
+  }
+  const started = await call(author, 'start');
+  expect(started.status).toBe(202);
+  expect(started.body.receipt).toMatchObject(author);
+  expect(started.body.signature).toBe(createHmac('sha256', token).update(JSON.stringify(started.body.receipt)).digest('hex'));
+  const inspected = await call(identity, 'inspect');
+  expect(inspected.status).toBe(200);
+  expect(inspected.body.receipt).toMatchObject({ ...identity, status: 'exited', exit_code: 78 });
+  for (const change of [{ repo: 'perfectuser21/zenithjoy-workspace' }, { development_run_id: randomUUID() },
+    { author_task_id: author.task_id }, { failed_qa_run_id: author.run_id }, { criteria_sha256: undefined }]) {
+    expect((await call({ ...author, ...change }, 'start')).status).toBe(400);
+  }
+  expect(runner.start).toHaveBeenCalledTimes(1);
+  expect(runner.inspect).toHaveBeenCalledTimes(1);
+});

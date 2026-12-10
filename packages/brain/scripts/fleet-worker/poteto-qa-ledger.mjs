@@ -1,5 +1,5 @@
 import managedRepositories from './managed-coding-repositories.cjs';
-import { isBuiltInQaRepository } from './poteto-qa-cases.mjs';
+import { CECELIA_QA_REPO, isBuiltInQaRepository } from './poteto-qa-cases.mjs';
 import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa, issueToonflowPostMerge } from './poteto-qa-issuer.mjs';
@@ -47,8 +47,10 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       const pull = await checked(github, headers);
       if ((!builtIn && currentBase !== pull.base?.sha) || pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
       if ((repo === managedRepositories.TOONFLOW.repo || !builtIn) && pull.draft !== false) return null;
+      const cecelia = repo === CECELIA_QA_REPO;
       return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha,
-        ...(!builtIn && { base_ref: `refs/heads/${baseBranch}` }),
+        ...((!builtIn || cecelia) && { base_ref: `refs/heads/${baseBranch}` }),
+        ...(cecelia && { head_ref: pull.head.ref }),
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };
     },
     readTask(taskId) {

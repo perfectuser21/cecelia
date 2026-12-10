@@ -10,6 +10,8 @@ import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
+import { assertHeadedQaRoute } from './dispatch-receipt-authority.js';
+import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
@@ -87,6 +89,14 @@ export async function verifyRegisteredHeadedCandidate(pool, task, identity, base
   );
   if (rows.length !== 1) return false;
   return verifyPullRefs(identity, base, payload.branch);
+}
+
+export async function verifyHeadedQaCandidate(pool, task, identity, base) {
+  if (identity.repo !== author.CECELIA_REPO || !author.headedAuthorTask(task)
+    || task.result?.ship_candidate?.actor !== task.claimed_by
+    || task.result.ship_candidate.task_id !== task.id) return false;
+  await assertHeadedQaRoute(pool, task);
+  return verifyGitHubCandidate(identity, base, task.payload.branch);
 }
 
 async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, managedBranch) {

@@ -51,9 +51,12 @@ export function readReviewedEnvelope(envelope, key) {
   const bytes=Buffer.from(envelope.body,'base64url');
   requireFact(bytes.toString('base64url')===envelope.body && verify(null,bytes,key,Buffer.from(envelope.signature,'base64url')),'review_invalid');
   const r=JSON.parse(bytes.toString('utf8'));
-  requireFact(fields(r,'schema_version,task_id,author_task_id,repo,pr,base,head,development_run_id,failed_qa_run_id,criteria_sha256,criteria,author_run_id,author_thread_id,review_thread_id,proposals') && r.schema_version===reviewSchema
-    && [r.task_id,r.author_task_id,r.development_run_id,r.failed_qa_run_id,r.author_run_id,r.author_thread_id,r.review_thread_id].every(value=>uuid.test(value ?? ''))
-    && new Set([r.task_id,r.author_task_id,r.development_run_id,r.failed_qa_run_id,r.author_run_id,r.author_thread_id,r.review_thread_id]).size===7
+  requireFact(fields(r,'schema_version,task_id,author_task_id,repo,pr,base,head,development_run_id,failed_qa_run_id,criteria_sha256,criteria,author_run_id,author_thread_id,review_thread_id,proposals')
+    && r.schema_version===reviewSchema,'binding_invalid');
+  const identities = [r.task_id,r.author_task_id,r.failed_qa_run_id,r.author_run_id,r.author_thread_id,r.review_thread_id];
+  const headed = r.repo === authority.CECELIA_REPO && r.development_run_id === null;
+  if (!headed) identities.push(r.development_run_id);
+  requireFact(identities.every(value=>uuid.test(value ?? '')) && new Set(identities).size===identities.length
     && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(r.repo)
     && Number.isSafeInteger(r.pr) && r.pr>0 && sha.test(r.base ?? '') && sha.test(r.head ?? '') && r.base!==r.head
     && authority.criteriaDigest(r.criteria)===r.criteria_sha256 && /^[a-f0-9]{64}$/.test(r.criteria_sha256 ?? '')
@@ -66,14 +69,20 @@ export function readReviewedEnvelope(envelope, key) {
   return r;
 }
 
+export function matchesAuthorPull(task, binding, pull) {
+  const headed = authority.headedAuthorTask(task);
+  return pull?.repo === binding.repo && pull.pr === binding.pr && pull.base === binding.base
+    && pull.head === binding.head && pull.state === 'OPEN' && pull.merged === false
+    && pull.base_ref === (headed ? 'refs/heads/main' : task.payload.base_ref)
+    && (!headed || pull.head_ref === task.payload.branch);
+}
+
 export async function assertLiveReview(ledger,r) {
   const [parent,child,pr]=await Promise.all([ledger.readTask(r.task_id),ledger.readTask(r.author_task_id),ledger.readPullRequest(r.repo,r.pr)]);
   const { schema_version,author_run_id,author_thread_id,review_thread_id,proposals,...binding }=r;
   requireFact(isDeepStrictEqual(authority.authorBinding(parent),binding) && authority.matchesChild(child,binding)
     && child.status==='in_progress' && authority.authorRunId(parent,binding,child.result?.qa_author_retry?.attempt ?? 0)===author_run_id
-    && pr?.repo===r.repo && pr.pr===r.pr
-    && pr.base===r.base && pr.head===r.head && pr.state==='OPEN' && pr.merged===false
-    && pr.base_ref===parent.payload.base_ref,'authority_changed');
+    && matchesAuthorPull(parent,binding,pr),'authority_changed');
 }
 
 export function proposedCase(r,p) {

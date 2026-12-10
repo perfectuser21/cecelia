@@ -17,7 +17,9 @@ export async function retireSupersededQaAuthors(pool, parentId=null) {
       AND (p.status IN ('completed','completed_no_pr','failed','cancelled','canceled','archived')
         OR (p.status='in_progress' AND (
           p.payload->>'current_run_id' IS DISTINCT FROM c.payload #>> '{registered_qa_author,development_run_id}'
-          OR p.payload->>'base_sha' IS DISTINCT FROM c.payload #>> '{registered_qa_author,base}'
+          OR (CASE WHEN c.payload #>> '{registered_qa_author,development_run_id}' IS NULL
+                THEN COALESCE(p.result #>> '{coding_pathway_qa_failure,base}', c.payload #>> '{registered_qa_author,base}')
+                ELSE p.payload->>'base_sha' END) IS DISTINCT FROM c.payload #>> '{registered_qa_author,base}'
           OR p.result #>> '{ship_candidate,repo}' IS DISTINCT FROM c.payload #>> '{registered_qa_author,repo}'
           OR p.result #>> '{ship_candidate,pr_number}' IS DISTINCT FROM c.payload #>> '{registered_qa_author,pr}'
           OR p.result #>> '{ship_candidate,head_sha}' IS DISTINCT FROM c.payload #>> '{registered_qa_author,head}'

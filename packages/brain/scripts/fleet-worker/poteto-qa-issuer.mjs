@@ -52,7 +52,7 @@ function checkPull(actual, pin) {
     && actual?.head === pin.head && actual?.state === 'OPEN' && actual?.merged === false, 'pull_changed');
 }
 
-function taskBinding(task, pin, baseRef, developmentRun, criteriaHash) {
+function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, developmentRun, criteriaHash) {
   const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
@@ -66,6 +66,11 @@ function taskBinding(task, pin, baseRef, developmentRun, criteriaHash) {
       && payload.base_ref === baseRef && managedRepositories.validBaseBranch(baseRef?.slice(11))
       && (criteriaHash === undefined || criteriaHash === authorContract.criteriaDigest(selection?.acceptance))
       && matches(uuid, developmentRun) && developmentRun === payload.current_run_id, 'registered_task_mismatch');
+  } else if (developmentRun !== undefined || criteriaHash !== undefined) {
+    assert(pin.repo === authorContract.CECELIA_REPO && authorContract.headedAuthorTask(task)
+      && baseRef === 'refs/heads/main' && headRef === task.payload.branch
+      && developmentRun === null && matches(/^[a-f0-9]{64}$/, criteriaHash)
+      && criteriaHash === authorContract.criteriaDigest(selection?.acceptance), 'headed_task_mismatch');
   }
   const verification = codingPathwayCandidateVerification(task);
   assert(verification?.actor === candidate.actor && text(candidate.actor), 'candidate_unverified');
@@ -159,7 +164,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const readBinding = async () => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
-    return taskBinding(await readTask(identity.task_id), identity, pull.base_ref, pin.development_run_id, pin.criteria_sha256);
+    return taskBinding(await readTask(identity.task_id), identity, pull, pin.development_run_id, pin.criteria_sha256);
   };
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
