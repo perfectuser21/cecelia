@@ -71,7 +71,7 @@ async function fixture(options = {}) {
     writeFileSync(path.join(dir,entry),provider,{mode:0o600});
     channel=await bindWorkerAdb({spec:{access:'control',entry},hostTools:{
       cwd:dir,files:{[entry]:createHash('sha256').update(provider).digest('hex')},deadline_ms:deadlineMs,
-    },identity,workDir});
+    },identity,workDir,controlEvidenceRoot:options.controlEvidenceRoot,assertOwner:options.assertOwner});
   }else{
     channel=await openActivityAdb({
       socketPath:path.join(dir,'adb.sock'),port:upstream.address().port,serial:device,deadlineMs,
@@ -295,4 +295,55 @@ test('只有尝试、缺少设备退出码时不发布稳定回执',async()=>{
   expect(current).toMatchObject({state:'attempted',sequence:1});
   expect(current).not.toHaveProperty('path');
   expect(existsSync(path.join(f.workDir,'native-adb-receipts','1.json'))).toBe(false);
+});
+
+
+test('Workflow Worker 失去运行所有权后拒绝向设备发出新指令', async () => {
+  let owned=true;
+  const f=await fixture({worker:true,assertOwner:async()=>{if(!owned)throw Error('ownership_lost');}});
+  expect(await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty')).toContain('<hierarchy>');
+  const count=f.seen.length;
+  owned=false;
+  expect(await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty')).not.toContain('<hierarchy>');
+  expect(f.seen).toHaveLength(count);
+});
+
+test('stock ADB paste is an explicitly granted single action after current observation', async () => {
+  const select='host:tport:serial:test-device';
+  const tree='shell,v2,raw:uiautomator dump /dev/tty';
+  const paste='shell,v2,raw:input keyevent 279';
+  const events=[];
+  const denied=await fixture({control:{record:async()=>{throw Error('must not dispatch');}}});
+  await denied.request(select,tree);
+  expect(await denied.request(select,paste)).toMatch(/FAIL/);
+  expect(denied.seen).not.toContain(paste);
+  const allowed=await fixture({control:{allowPaste:true,record:async event=>events.push(event)}});
+  await allowed.request(select,paste);
+  expect(allowed.seen).not.toContain(paste);
+  await allowed.request(select,tree);
+  await allowed.request(select,paste);
+  expect(events.map(({state,operation})=>[state,operation])).toEqual([
+    ['attempted','input keyevent 279'],['terminal','input keyevent 279'],
+  ]);
+  await allowed.request(select,paste);
+  expect(allowed.seen.filter(operation=>operation===paste)).toHaveLength(1);
+});
+
+test('委派父 Agent 的连续操作终态可由注册根目录的真实验收器分别读回',async()=>{
+  const {prepareCheckerEvidence,readCheckerEvidence}=await import('../../../scripts/commander-workflow/checker-evidence.mjs');
+  const f=await fixture({worker:true,controlEvidenceRoot:'evidence'});
+  const reader=prepareCheckerEvidence({cwd:f.dir,config:{roots:['evidence']},request:{nonce:'probe'},
+    directory:path.join(f.dir,'reads'),deadlineMs:f.deadlineMs});
+  const paths=[];
+  for(const op of ['input tap 10 20','input tap 30 40']){
+    await f.request('host:tport:serial:test-device','shell,v2,raw:uiautomator dump /dev/tty');
+    expect(await f.request('host:tport:serial:test-device','shell,v2,raw:'+op)).toMatch(/^OKAY/);
+    paths.push(JSON.parse(readFileSync(f.channel.controlReceipt)).path);
+  }
+  expect(paths[0]).not.toBe(paths[1]);
+  for(const [i,ref] of paths.entries()){
+    const {bytes}=readCheckerEvidence(reader,{path:ref},{includeBytes:true});
+    expect(JSON.parse(bytes)).toMatchObject({state:'terminal',sequence:i+1,identity:f.identity,path:ref});
+  }
+  expect(()=>readCheckerEvidence(reader,{path:path.relative(f.dir,f.channel.controlReceipt)})).toThrow('checker_evidence_path_invalid');
 });
