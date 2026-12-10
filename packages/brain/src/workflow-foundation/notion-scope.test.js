@@ -27,6 +27,10 @@ describe('组织的 Notion Skill 接入', () => {
     await expect(scopedFoundationBinding(results([release]),'flow',[scope,scope])).rejects.toThrow();
     await expect(scopedFoundationBinding(results([release]),'flow',[{...scope,repo:'other/repo'}])).rejects.toThrow();
   });
+  it('无候选时仅给已有有效旧绑定让路，多个候选仍拒绝', async () => {
+    expect(await scopedFoundationBinding(results([]),'flow',[scope],null,true)).toBeNull();
+    await expect(scopedFoundationBinding(results([release]),'flow',[scope,scope],null,true)).rejects.toThrow();
+  });
   it('仅在选择设备时查询设备主机和校验工作流输入', async () => {
     const phone = {serial:'sample-device',device_page_id:'test'};
     const pool = {query: async sql => ({rows: sql.includes('FROM phone_registry') ? [{host:'physical-host'}] : [release]})};

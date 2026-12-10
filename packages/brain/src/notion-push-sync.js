@@ -1,5 +1,6 @@
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
+import { notionScopes } from './workflow-foundation/notion-scope.js';
 import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
@@ -538,7 +539,8 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
     zhPage = await findZhPageByEnMark(token, en.id32);
   }
   const zh = zhPage ? parseZhPage(zhPage) : null;
-  if (zh && env.NOTION_FOUNDATION_SCOPES && (zh.agentWorkflowIds.length || zh.hasMoreAgentWorkflows)) {
+  if (zh && (zh.agentWorkflowIds.length || zh.hasMoreAgentWorkflows)
+    && hasFoundationScope(env, env.NOTION_GTD_DB_ID || GTD_DB_ID)) {
     const selected = await selectedDirectoryWorkflow(pool, zh);
     if (selected.reason) {
       await writeStatusReceipt(token, page, en.description, selected.reason, 'Blocked');
@@ -617,6 +619,10 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
   return { taskId, kind: 'qiumi_task' };
 }
 
+function hasFoundationScope(env, databaseId) {
+  return notionScopes(env.NOTION_FOUNDATION_SCOPES, databaseId, tenantFor(env, databaseId)).length > 0;
+}
+
 async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   const { description } = en;
   const blocked = async message => {
@@ -634,7 +640,7 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   const sourceDatabaseId = page.parent?.type === 'database_id' ? page.parent.database_id : undefined;
   const zhDb = env.NOTION_GTD_DB_ID || GTD_DB_ID;
   const mirror = await resolveNotionFoundationMirror(pool, {
-    en, sourceDatabaseId, zhDb, workflowKey: selection.key, resolveRelation: Boolean(env.NOTION_FOUNDATION_SCOPES),
+    en, sourceDatabaseId, zhDb, workflowKey: selection.key, resolveRelation: en.zhId32 && hasFoundationScope(env, zhDb),
     readPage: async id => {
       try { return await notionReq(token, `/pages/${id}`, 'GET'); }
       catch (error) {

@@ -101,8 +101,9 @@ export async function dispatchNotionFoundation(pool, {
     throw invalid('notion_foundation_binding_unavailable');
   }
   let binding = legacy;
-  if (scopes.length) {
-    const current = await scopedFoundationBinding(pool, key, scopes, phone);
+  const current = scopes.length
+    ? await scopedFoundationBinding(pool, key, scopes, phone, Boolean(legacy && !phone)) : null;
+  if (current) {
     if (legacy && (legacy.workflow_id !== current.workflow_id || legacy.tenant_id !== current.tenant_id)) {
       throw invalid('notion_foundation_binding_unavailable');
     }

@@ -20,7 +20,7 @@ export function notionScopes(config, database, sourceTenant) {
     && scope.source_tenant_id === sourceTenant);
 }
 
-export async function scopedFoundationBinding(pool, key, scopes, phone) {
+export async function scopedFoundationBinding(pool, key, scopes, phone, allowMissing = false) {
   if (phone) {
     const device = await pool.query('SELECT host FROM phone_registry WHERE enabled AND serial=$1', [phone.serial]);
     if (device.rows.length !== 1) throw invalid();
@@ -44,6 +44,7 @@ export async function scopedFoundationBinding(pool, key, scopes, phone) {
     AND definition#>>'{payload,contract,runtime,kind}'=$3`, [targets, key, FOUNDATION_PROTOCOL]);
   const matches = rows.flatMap(row => scopes.filter(scope => row.target === scope.machine_id + '/' + key
     && row.runtime?.profile_ref?.repo === scope.repo).map(scope => ({ row, scope })));
+  if (!matches.length && allowMissing) return null;
   if (matches.length !== 1) throw invalid();
   const [{ row, scope }] = matches;
   const fixed = { ...scope.fixed_input, tenant_id: scope.tenant_id };
