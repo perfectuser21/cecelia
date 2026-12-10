@@ -1,8 +1,8 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.445
+**Brain 版本**: 1.445.453
 
-Brain 每小时对照 GitHub 所有者的非归档仓库，调用已有登记服务补齐新仓的物理身份。
+Brain 每小时对照 GitHub 所有者的非归档仓库，调用已有登记服务补齐新仓的物理身份，并将缺少现役地图的仓库交给只读 P-Stack 调查。
 
 Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
 
