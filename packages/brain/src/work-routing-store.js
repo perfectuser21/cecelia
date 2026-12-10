@@ -11,6 +11,8 @@ import {assertAppServerAuthority} from './app-server/task-authority.js';
 import { assertJanitorAuthority } from './janitor-authority.js';
 import { GIT_SHA_PATTERN, loadRepositoryFacts, resolveCanonicalRoutingEvidence } from './work-routing-repository.js';
 import { routeWork } from './work-router.js';
+import { assertInvestigationMapOwnership } from './lib/coding-investigation-relay.js';
+import { continuationSourcePrefix, trustedInvestigationContinuation, investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
 import {
   assertRouteSnapshotLaunchAuthority,
@@ -138,6 +140,18 @@ export function stripReanchorEvidence(evidence) {
 
 export async function createRoutedTask(db, request, repositoryFacts = null, options = {}) {
   const qaAuthor = authorizedAuthorRoute(request,options,db);
+  const continuation = options[trustedInvestigationContinuation];
+  if (String(request.source_id ?? '').startsWith(continuationSourcePrefix) && !(continuation
+    && request.source === 'child' && request.source_id === continuationSourcePrefix + request.parent_task_id
+    && request.requested_task_type === 'codex_dev' && request.mutation_intent === 'write')) {
+    throw new Error('invalid_coding_investigation_source');
+  }
+  const investigation = options[trustedCodingInvestigation];
+  if (String(request.source_id ?? '').startsWith(investigationSourcePrefix) && !(investigation
+    && request.source === 'conversation' && request.requested_task_type === 'research'
+    && request.mutation_intent === 'read_only' && investigation === request.metadata?.coding_investigation)) {
+    throw new Error('invalid_coding_investigation_source');
+  }
   assertGpuExecutionSupported(request.metadata);
   assertActiveDevelopmentTask({kernel_continuation: request.kernel_continuation, task_type: request.requested_task_type ?? request.task?.task_type, payload:{...(request.metadata || {}), ...(request.task?.payload || {})}});
   assertGpuExecutionSupported(request.task?.payload);
@@ -180,6 +194,9 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       [request.source, request.source_id, decision.router_version],
     );
     const persistedReceipt = existing.rows[0]?.persisted_receipt;
+    if (investigation) {
+      decision.evidence = { ...decision.evidence, coding_investigation: persistedReceipt?.evidence?.coding_investigation ?? investigation };
+    }
     const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
     const toonflowCoding = decision.repo === TOONFLOW.registry && decision.pipeline === 'agent_development'
       && hasToonflowCodingScope(decision.map_scope);
@@ -264,6 +281,13 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       decision = { ...decision, evidence: { ...decision.evidence, base_ref: TOONFLOW.baseRef } };
     } else if (canvasRepo) {
       decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
+    }
+    if (continuation) {
+      if (persistedReceipt && persistedReceipt.evidence?.coding_investigation_task_id !== request.parent_task_id) {
+        throw new Error('invalid_coding_investigation_source');
+      }
+      if (!persistedReceipt) await assertInvestigationMapOwnership(client, decision, continuation);
+      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），
