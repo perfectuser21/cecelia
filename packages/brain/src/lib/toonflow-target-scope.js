@@ -35,7 +35,7 @@ export function readToonflowTargetList(command, singleFile) {
   const target = restAfterVerb.replace(/^(?:(?:https?:\/\/github\.com\/|git@github\.com:)?perfectuser21\/zenithjoy-toonflow(?:\.git|\/blob\/[^\s，。`]+)?|(?:zenithjoy-)?toonflow)\s*的\s*/iu, '');
   const atom = /^(?:文件|脚本|根目录)?\s*(?:`([^`\n]+)`|([\w.@+/-]+))/u;
   const separator = /^\s*(?:以及|还有|和|与|及|、|，|,|\band\b)\s*/iu;
-  const explicit = /(?:文件|脚本|根目录)\s*[`\w./-]|`[^`]+`|[\w@+-]+[./][\w@+./-]+/u;
+  const explicit = /(?:文件|脚本|根目录)\s*[`\w./-]|`[^`]+`|[\w@+-][./][\w@+./-]/u;
   if (!explicit.test(target) && !extensionlessFilename.test(target)) return null;
   let rest = target;
   const paths = [];
