@@ -1,3 +1,4 @@
+import { MAX_PATH_LENGTH, pathOwnedCapabilities } from './path-ownership.js';
 import { resolveCanvasImpactRadius } from '../lib/canvas-batch-source.js';
 import { CANVAS_STORAGE_SCOPE_NAMES, WITNESS_REPO, canvasStorageAssertionKeys } from '../lib/canvas-storage-policy.js';
 import { CANVAS_SOURCE, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
@@ -19,7 +20,6 @@ import { TREE_NODES_SQL } from '../lib/tree-nodes-sql.js';
 
 const GIT_SHA = /^[0-9a-f]{40}$/i;
 const MAX_CHANGED_FILES = 1000;
-const MAX_PATH_LENGTH = 1024;
 // 毕业机械步（controller SKILL 2.7.0 graduate-sprint-tests.mjs）的目标池：设计内
 // 全局目录，无 per-capability 锚，unclaimed 判定豁免（前缀精确到带斜杠，防
 // tests/regression-fake/ 类相似前缀蹭豁免）。
@@ -101,24 +101,6 @@ function baseFreshness({ factHealth, actualRevision, expectedRevision }) {
     return { status: 'stale', reason_code: 'projection_revision_mismatch' };
   }
   return { status: 'fresh', reason_code: null };
-}
-
-function pathOwnedCapabilities(file, projectionCapabilities) {
-  const candidates = [];
-  for (const node of projectionCapabilities) {
-    const attributes = node.attributes && typeof node.attributes === 'object'
-      ? node.attributes : {};
-    const exactPaths = Array.isArray(attributes.exact_paths) ? attributes.exact_paths : [];
-    const prefixes = Array.isArray(attributes.path_prefixes) ? attributes.path_prefixes : [];
-    if (exactPaths.includes(file)) candidates.push({ node, score: MAX_PATH_LENGTH + 1 });
-    for (const prefix of prefixes) {
-      if (typeof prefix === 'string' && prefix && file.startsWith(prefix)) {
-        candidates.push({ node, score: prefix.length });
-      }
-    }
-  }
-  const best = Math.max(0, ...candidates.map(item => item.score));
-  return candidates.filter(item => item.score === best).map(item => item.node);
 }
 
 function requiredAssertions(rows, capabilityIds) {
