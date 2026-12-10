@@ -17,8 +17,8 @@ function readOptions() {
   if (values.help) {
     console.log('用法：node tests/regression/foundation-native-skills/stage.mjs ' +
       required.map(name => `--${name} <值>`).join(' '));
-    console.log('从本地 origin/main 的固定 Git SHA 暂存 Mac Worker。输出目录须新建。' +
-      '成功后该目录包含 candidate/ 和 ready.json，发行方可据此决定是否激活。');
+    console.log('从本地 origin/main 的固定 Git SHA 暂存 Mac Worker。输出目录须新建。\n' +
+      '此命令只负责暂存和回归。发行方须读回 ready.json 并核对 Worker、Skill 和报告身份后决定是否激活。');
     return null;
   }
   if (required.some(name => !values[name])) throw Error('options_missing');
@@ -82,14 +82,16 @@ function stage(values) {
   const npm = spawnSync('npm', ['--version'], { encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'], env: install, timeout: minutes });
   if (npm.status !== 0 || npm.stdout.trim() !== values['npm-version']) throw Error('npm_version_mismatch');
-  const output = path.resolve(values['output-dir']);
+  const requestedOutput = path.resolve(values['output-dir']);
+  const output = path.join(fs.realpathSync(path.dirname(requestedOutput)), path.basename(requestedOutput));
   fs.mkdirSync(output, { mode: 0o700 });
   const candidate = path.join(output, 'candidate');
   const regressionOutput = path.join(output, 'regression');
   const archive = path.join(output, 'candidate.tar');
   const stages = [];
   const start = Date.now();
-  const identity = { worker_sha: workerSha, skills_sha: skillsSha, runner_blob: runnerBlob,
+  const identity = { phase: 'pre_activation', activation_performed: false,
+    worker_sha: workerSha, skills_sha: skillsSha, runner_blob: runnerBlob,
     node_version: process.versions.node, npm_version: npm.stdout.trim() };
   const log = fs.openSync(path.join(output, 'stage.log'), 'wx', 0o600);
 
