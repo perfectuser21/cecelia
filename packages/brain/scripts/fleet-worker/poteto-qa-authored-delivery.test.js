@@ -2,13 +2,14 @@ import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import author from './qa-author-contract.cjs';
 import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
-import { authorMissingCases } from './poteto-qa-author.mjs';
+import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
@@ -153,4 +154,48 @@ it('受控重放要求基线红、候选绿；空断言重放不产生登记',as
   fs.writeFileSync(path.join(root,pin.base,'config.json'),JSON.stringify({state:'ready'}));
   await expect(authorMissingCases(pin,options)).rejects.toThrow('replay_failed');
   expect(fs.readdirSync(path.join(root,'registry'))).toEqual([]);
+});
+
+
+it.each([
+  ['empty_proposal',85],['invalid_proposal',92],['author_unavailable',83],['author_invalid',84],
+  ['review_unavailable',86],['review_invalid',87],['review_rejected',88],['registration_rejected',90],
+  ['registration_unavailable',89],['unconfirmed_receipt',91],
+])('作者在可信调用位置分类 %s 的退出状态',async(problem,exitCode)=>{
+  const {pin,options}=fixture(), original=options.runJudge;
+  options.runJudge=async(prompt,instructions)=>{
+    const isAuthor=instructions.includes('验收用例作者');
+    if ((isAuthor && problem==='author_unavailable') || (!isAuthor && problem==='review_unavailable'))
+      throw Error('poteto_qa_codex_process_failed');
+    if ((isAuthor && problem==='author_invalid') || (!isAuthor && problem==='review_invalid'))
+      return {stdout:'secret-model-output',stdin_sha256:hash(prompt)};
+    const answer=problem==='empty_proposal' && isAuthor ? {proposals:[]}
+      : problem==='invalid_proposal' && isAuthor ? {proposals:[{criterion:JSON.parse(prompt).missing[0],assertion:null}]}
+      : problem==='review_rejected' && !isAuthor ? {approved:false,proposals_sha256:JSON.parse(prompt).proposals_sha256} : null;
+    return answer ? {stdin_sha256:hash(prompt),stdout:native(answer)} : original(prompt,instructions);
+  };
+  if (problem==='registration_rejected') options.register=async()=>{throw Error('poteto_qa_case_author_register_rejected');};
+  if (problem==='registration_unavailable') options.register=async()=>{throw Error('poteto_qa_case_author_register_unavailable');};
+  if (problem==='unconfirmed_receipt') options.register=async()=>({status:'registered'});
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:exitCode});
+});
+
+it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重试',async()=>{
+  const server=createServer((req)=>req.socket.destroy());
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const {pin,options}=fixture();
+    const url='http://127.0.0.1:'+server.address().port;
+    const disconnected=await fetch(url).catch(error=>error);
+    expect(disconnected.cause?.code).toBe('UND_ERR_SOCKET');
+    const timeout=new TypeError('fetch failed',{cause:Object.assign(new Error(),{code:'UND_ERR_CONNECT_TIMEOUT'})});
+    for (const error of [disconnected,timeout]) {
+      options.ledger.readTask=async()=>{throw error;};
+      const result=await authorMissingCases(pin,options).catch(authorFailureExitCode);
+      expect(result).toBe(82);
+      expect(author.retryableAuthorOutcome(author.authorOutcome(result,null,true))).toBe(true);
+    }
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+  }
 });
