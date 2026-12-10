@@ -88,24 +88,34 @@ export function isWorkspaceRootAgentsIntent(input) {
 
 function hasRepositoryCommandTarget(command) {
   const target = command.replace(changeRequest, '');
-  return codingDocumentation.test(target) || sourceFileTarget.test(target)
+  return codingDocumentation.test(target) || sourceFileTarget.test(target) || /白屏|崩溃|无响应|异常退出/u.test(target)
     || codingSubject.test(target.replace(repositoryTerms, ''));
+}
+
+// 只把明确放在修复动词或介词之后的 owner/repo 当作仓库；目标中的文件路径不参与推断。
+function readNamedRepositoryRepair(text) {
+  const lead = /^(?:(?:请|帮我|麻烦)[ \t]*)?(修复|给|为)[ \t]*(`?)([\w.-]{1,100}\/[\w.-]{1,100})\2[ \t]*(的|修复)/u.exec(text);
+  if (!lead || (lead[1] === '修复') !== (lead[4] === '的')) return null;
+  const target = text.slice(lead[0].length).trimStart();
+  if (/^(?:建议|意见|方案)/u.test(target)) return null;
+  return { repoHint: normalizeRepoHint(lead[3]), command: '修复' + target };
 }
 
 export function recognizeCodingRequest(input, classification, options = {}) {
   const text = input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, '');
-  const repoLead = readRepositoryLead(text);
+  const repair = readNamedRepositoryRepair(text);
+  const repoLead = repair ?? readRepositoryLead(text);
   const command = repoLead?.command ?? text;
   const knownRepo = Boolean(repoLead) || knownRepoName.test(text) || mentionsWorkspaceDisplayName(text);
   const hasCodingDocumentation = codingDocumentation.test(text);
   const hasCodingSubject = hasCodingDocumentation || codingSubject.test(text);
   const coding = hasCodingSubject || knownRepo || options.repoHint || options.mapScope;
   const writeRequested = changeRequest.test(command) || directedChangeRequest.test(command);
-  const analysisOnly = readOnly.test(text) || adviceOrAnswerOnly.test(text);
+  const analysisOnly = readOnly.test(text) || adviceOrAnswerOnly.test(text) || (repair != null && /[？?]$/u.test(text));
   if (!coding || ['query_status', 'create_goal'].includes(classification.type)
     || (!writeRequested && !analysisOnly && !analysisRequest.test(command) && !(knownRepo && hasCodingSubject))) return null;
 
-  const type = knownRepo && hasCodingDocumentation
+  const type = !repair && knownRepo && hasCodingDocumentation
     ? 'capability_change'
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
   const clearTarget = repoLead

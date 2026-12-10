@@ -354,6 +354,7 @@ describe('现役自然语言编码入口', () => {
     }
     for (const [input, missing] of [
       [fileRepair + '只给建议。', 'write_authorization'],
+      [pageRepair.replace(classroom, skills).replace('。', '是什么意思？'), 'write_authorization'],
       ['给 ' + skills + ' 修复一下。', 'change_target'],
     ]) {
       expect((await preview(input)).body.codingIntake).toMatchObject({
@@ -364,8 +365,25 @@ describe('现役自然语言编码入口', () => {
       repoHint: workspaceRepo, createProject: false, createTasks: false,
     } });
     expect(conflicting.body.codingIntake).toMatchObject({ status: 'read_only', repo: null, missingContext: ['repo'] });
+    expect((await preview('给 ' + skills + ' 修复建议，涉及登录页面。')).body.parsed.codingRequest?.write).not.toBe(true);
     expect((await preview('给客服提几个改善客户体验的建议。')).body.parsed.codingRequest).toBeUndefined();
     expect(await counts()).toEqual(before);
+    const registeredRepair = pageRepair.replace(classroom, 'perfectuser21/' + workspaceRepo);
+    const body = { input: registeredRepair, options: { mapScope: [workspaceMapNode], createProject: false } };
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'registered-repair-fixture');
+    try {
+      expect((await post('create', body)).status).toBe(401);
+      expect(await counts()).toEqual(before);
+      const authorized = await request(app).post('/api/brain/intent/create')
+        .set('X-Internal-Token', 'registered-repair-fixture').send(body);
+      expect(authorized.body).toMatchObject({
+        codingIntake: { status: 'accepted', repo: workspaceRepo },
+        created: { tasks: [expect.objectContaining({ description: registeredRepair, task_type: 'codex_dev' })] },
+      });
+      expect(await counts()).toEqual({ ...before, tasks: before.tasks + 1 });
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+    }
   });
 
   it('execute、create、intent-to-tasks 与聊天复用明确的同一原任务，不生成项目或虚构任务模板', async () => {
