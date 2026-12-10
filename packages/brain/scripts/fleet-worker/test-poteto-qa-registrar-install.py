@@ -94,6 +94,24 @@ class RegistrarTest(unittest.TestCase):
             self.assertEqual(self.host.authorized(R),['原发版后的验收'])
             attest.assert_called_once_with(directory)
 
+    def test_combined_only_invokes_readonly_attestation(self):
+        directory,att=self.combined()
+        (directory/'rollout.cjs').unlink()
+        self.put(directory/'rollout.cjs',
+            ("const assert=require('node:assert/strict');"
+             "assert.deepEqual(process.argv.slice(2),['attest']);"
+             "assert(process.execArgv.includes('--no-addons'));"
+             "assert(process.execArgv.includes('--no-global-search-paths'));"
+             "console.log("+json.dumps(json.dumps(att))+");").encode(),0o444)
+        with patch.object(self.host,'install_node') as runtime:
+            self.assertEqual(self.host.authorized(R),['原发版后的验收'])
+            runtime.assert_called_once_with()
+            (directory/'rollout.cjs').unlink()
+            self.put(directory/'rollout.cjs',b'process.exit(1)',0o444)
+            with self.assertRaises(subprocess.CalledProcessError):self.host.authorized(R)
+            (directory/'rollout.cjs').chmod(0o666)
+            with self.assertRaisesRegex(ValueError,'file_unprotected'):self.host.authorized(R)
+
     def test_combined_previous_member_set(self):
         _,att=self.combined('fleetRepositories')
         with patch.object(self.host,'attest_combined',return_value=att,create=True):

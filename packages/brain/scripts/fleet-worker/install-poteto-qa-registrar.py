@@ -125,6 +125,7 @@ class Host:
         self.state = lib/'poteto-qa-registrar'
         self.releases = lib/'poteto-qa-releases'
         self.authority = lib/'pstack-qa-rollout'
+        self.combined = lib/'pstack-combined-rollout'
         self.node = self.state/('node-'+NODE_SHA)
         self.config = root/'usr/local/etc/cecelia'
         self.settings = self.config/'poteto-qa-case-registration.json'
@@ -162,26 +163,85 @@ class Host:
                   and not s.st_mode & (0o077 if private else 0o022), 'file_unprotected')
             return read_fd(stream,limit)
 
-    def authorized(self, rev):
-        check(bool(SAFE_SHA.fullmatch(rev)), 'revision_invalid')
-        release, proof = self.releases/rev, self.authority/rev
-        active_bytes = self.read(self.config/'poteto-qa-launcher.json')
-        active = json.loads(active_bytes)
+    def attest_combined(self, directory):
+        for name in ('rollout','ports','transaction','cas','stage-contract','identity'):
+            self.read(directory/(name+'.cjs'))
+        self.install_node()
+        result = subprocess.check_output([str(self.node),'--no-addons','--no-global-search-paths',
+            str(directory/'rollout.cjs'),'attest'],cwd='/',env=ENV,timeout=120,stderr=subprocess.DEVNULL)
+        return json.loads(result)
+
+    def source_manifest(self, rev):
+        proof=self.authority/rev
+        raw=self.read(proof/'source-and-incumbent.json')
+        if os.path.lexists(self.combined/rev):
+            plan=json.loads(self.read(self.combined/rev/'plan.json'))
+            sums=self.read(proof/'SHA256SUMS')
+            bundle=digest(sums)
+            check(plan.get('qaBundle')==bundle==self.read(proof/'APPROVED-SHA256SUMS').decode().strip(),
+                  'combined_qa_inventory_changed')
+            for name,data in [('source-and-incumbent.json',raw),
+                              ('expected-launcher-profile.json',self.read(proof/'expected-launcher-profile.json'))]:
+                entries=[line for line in sums.splitlines() if line.endswith(b'  contract/'+name.encode())]
+                check(entries==[(digest(data)+'  contract/'+name).encode()],'combined_qa_contract_changed')
+        return json.loads(raw)
+
+    def combined_activation(self, rev, source, active_bytes):
+        directory=self.combined/rev
+        journal=directory/'transaction.json'
+        raw=self.read(journal,private=True)
+        tx=json.loads(raw)
+        plan=json.loads(self.read(directory/'plan.json'))
+        att=self.attest_combined(directory)
+        official=att['source']
+        check(att.get('phase')==tx.get('phase')=='candidate_active' and tx.get('resumeFrom')=='candidate_held'
+              and att.get('draining') is False and att['owner']==tx['owner'] and tx['owner']
+              and att['heldBoot']==tx['heldBoot'] and att['activeBoot']==tx['activeBoot']
+              and all(tx[k] for k in ('initialBoot','heldBoot','activeBoot'))
+              and len({tx['initialBoot'],tx['heldBoot'],tx['activeBoot']})==3,'combined_activation_unconfirmed')
+        check(plan['scope']=='APPROVED-EXACT-MAIN' and official==tx['source']
+              and official['release']==official['brainSha']==plan['revision']==source['revision']==rev
+              and SAFE_SHA.fullmatch(official['tree']) and official['tree']==plan['tree']==source['tree']
+              and official['brainVersion']==official['version']==plan['version'] and official['version']
+              and type(official['run']) is int and official['run']>0, 'combined_release_mismatch')
+        pins=att['pinnedMembers']
+        check(len(pins)==7 and 'qa' in pins and all(re.fullmatch(r'[0-9a-f]{64}',v) for v in pins.values())
+              and pins==tx['after']=={k:m['after'] for k,m in plan['members'].items()}
+              and pins=={k:m['sha'] for k,m in tx['steps']['apply'].items()}, 'combined_members_changed')
+        pointer=self.config/'poteto-qa-launcher.json'
+        st=pointer.lstat()
+        stamp={'device':st.st_dev,'inode':st.st_ino,'uid':st.st_uid,'gid':st.st_gid,'mode':st.st_mode}
+        check(plan['members']['qa']['destination']==str(pointer) and stamp==tx['steps']['apply']['qa']['stamp']
+              and digest(active_bytes)==pins['qa'] and self.read(pointer)==active_bytes
+              and self.read(journal,private=True)==raw, 'active_pointer_changed')
+
+    def single_activation(self, rev, active_bytes):
+        proof=self.authority/rev
         tx = json.loads(self.read(proof/'transaction.json'))
         identity = json.loads(self.read(proof/'IDENTITY.json'))
         check(identity.get('revision') == rev and type(identity.get('pr')) is int and identity['pr']>0
               and type(identity.get('run')) is int and identity['run']>0
               and tx.get('phase')=='candidate_active' and tx.get('revision')==rev and tx.get('resumeFrom')=='candidate_held'
               and tx.get('restartIntent',{}).get('rollback') is False and tx.get('heldBoot') and tx.get('resumedBoot')
-              and tx['heldBoot']!=tx['resumedBoot'] and tx.get('target',{}).get('sha')==digest(active_bytes)
-              and active.get('release')==str(release/'launcher') and active.get('launcher')==str(release/'launcher/run-poteto-qa')
-              and active==json.loads(self.read(proof/'expected-launcher-profile.json'))
-              and self.read(release/'SOURCE_REVISION').decode().strip()==rev, 'native_activation_unconfirmed')
+              and tx['heldBoot']!=tx['resumedBoot'] and tx.get('target',{}).get('sha')==digest(active_bytes), 'native_activation_unconfirmed')
         live_stat=(self.config/'poteto-qa-launcher.json').lstat()
         written=tx.get('written',{})
         check((written.get('dev'),written.get('inode'),written.get('gid')) ==
               (live_stat.st_dev,live_stat.st_ino,live_stat.st_gid),'active_pointer_changed')
-        source = json.loads(self.read(proof/'source-and-incumbent.json'))
+
+    def authorized(self, rev):
+        check(bool(SAFE_SHA.fullmatch(rev)), 'revision_invalid')
+        release, proof = self.releases/rev, self.authority/rev
+        active_bytes=self.read(self.config/'poteto-qa-launcher.json')
+        active=json.loads(active_bytes)
+        source=self.source_manifest(rev)
+        check(active.get('release')==str(release/'launcher') and active.get('launcher')==str(release/'launcher/run-poteto-qa')
+              and active==json.loads(self.read(proof/'expected-launcher-profile.json'))
+              and self.read(release/'SOURCE_REVISION').decode().strip()==rev, 'native_activation_unconfirmed')
+        if os.path.lexists(self.combined/rev):
+            self.combined_activation(rev,source,active_bytes)
+        else:
+            self.single_activation(rev,active_bytes)
         hashes = source['source_sha256_by_path']
         check(source['revision']==rev and all(MODULE+n in hashes for n in
               ('poteto-qa-registrar-service.mjs','poteto-qa-registrar-replay.mjs')), 'registrar_missing_from_release')
@@ -367,7 +427,7 @@ def main():
     check(bool(SAFE_SHA.fullmatch(args.revision)),'revision_invalid')
     if args.action!='status':
         signed_path=MODULE+'install-poteto-qa-registrar.py'
-        manifest=json.loads(host.read(host.authority/args.revision/'source-and-incumbent.json'))
+        manifest=host.source_manifest(args.revision)
         check(manifest['revision']==args.revision and manifest['source_sha256_by_path'].get(signed_path)==digest(operator)
               and host.read(host.releases/args.revision/signed_path)==operator,'operator_release_mismatch')
     check(args.action=='apply' or not (args.node_source or args.review_key_stdin),'unexpected_provisioning')
@@ -376,7 +436,8 @@ def main():
                           'ready':host.ctl.ready(host,args.revision) if host.ctl.loaded() else False}))
         return
     if args.action=='apply':
-        host.authorized(args.revision)
+        if not os.path.lexists(host.combined/args.revision):
+            host.authorized(args.revision)
         host.layout()
     host.directory(host.state)
     fd=os.open(host.state,os.O_RDONLY|os.O_NOFOLLOW)
@@ -386,8 +447,8 @@ def main():
             host.install_node()
             host.rollback(args.revision)
         else:
-            host.authorized(args.revision)
             host.install_node(args.node_source)
+            host.authorized(args.revision)
             host.map_key(read_fd(sys.stdin.buffer,16384) if args.review_key_stdin else None)
             if args.action=='apply':
                 host.deploy(args.revision)
