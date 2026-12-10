@@ -19,6 +19,8 @@
  * 也可经 deps.pool 注入（openclaw-agent-executor 等已持有 pool 的调用方）。
  */
 import {FAILURE_STATUSES,sanitizeWorkflowFailure} from './workflow-failure.js';
+import {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt} from './task-run-fields.js';
+export {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt, detectBareRuns} from './task-run-fields.js';
 import {commonRunnerExecutionContext,commonRunnerLaunch} from './common-runner-identity.js';
 /** 原adapter首次创建的未启动标记只消费一次；调用方必须持原授权事务。 */
 export async function reserveCommonRunnerWorkerRoute({taskId,runId,route,identity,nonce},{transactionClient:db}={}) {
@@ -79,115 +81,37 @@ export async function recordWorkspaceShippingAuthority({ taskId, runId, authoriz
   return saved.authorization;
 }
 
-const RUN_STATUS_MAP = Object.freeze({
-  running: 'running',
-  completed: 'success',
-  completed_no_pr: 'success',
-  succeeded: 'success',
-  success: 'success',
-  failed: 'failed',
-  quota_exhausted: 'failed',
-  timeout: 'timeout',
-  cancelled: 'cancelled',
-  canceled: 'cancelled',
-});
+/** 已结算且从未启动的只读调查，保留原运行回执。调用方须持其 Task 行锁。 */
+export async function recordRejectedInvestigationPreflight({taskId, request, host, investigation, receipt}, {transactionClient:db}={}) {
+  if (!db?.query || !taskId || request?.task_id!==taskId || !request.run_id
+      || receipt?.run_id!==request.run_id || receipt.status!=='rejected' || receipt.launch_state!=='not_started') {
+    throw Error('native_agent_investigation_retry_unconfirmed');
+  }
+  const expected={task_id:taskId,run_id:request.run_id,input_digest:request.input_digest,
+    request_nonce:request.request_nonce,host};
+  const context={...expected,resource_bound:false,account_ref:request.account_ref,investigation};
+  const settlement={...expected,protocol:'native-agent-resource-settlement/v1',basis:'not-started',devices:[]};
+  const saved=await db.query(`
+    UPDATE task_runs AS prior SET result=prior.result||jsonb_build_object('native_agent_preflight_receipt',$3::jsonb),updated_at=NOW()
+     WHERE prior.task_id=$1 AND prior.run_id=$2 AND prior.status='failed' AND prior.ended_at IS NOT NULL
+       AND prior.context->>'source'='native-agent' AND prior.context->'native_agent'=$4::jsonb
+       AND prior.result->>'actor'='native-agent' AND prior.result->'native_agent_resource_settlement'=$5::jsonb
+       AND prior.error_message=$6 AND NOT (prior.result ? 'native_agent_preflight_receipt')
+       AND NOT EXISTS (SELECT 1 FROM device_locks WHERE locked_by=prior.task_id::text)
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE parent_task_id=prior.task_id)
+       AND NOT EXISTS (SELECT 1 FROM task_runs other WHERE other.task_id=prior.task_id AND other.id<>prior.id
+         AND (other.ended_at IS NULL OR (other.context->>'source'='native-agent'
+           AND NOT COALESCE(other.result ? 'native_agent_preflight_receipt',false))))
+    RETURNING prior.id`,[taskId,request.run_id,JSON.stringify(receipt),context,settlement,receipt.error??'native_agent_preflight_rejected']);
+  return saved.rowCount===1;
+}
+
 /** 回执里 status 的松散写法（'AI Done' 等）→ normalizeRunStatus 认识的词。 */
 const CALLBACK_STATUS_ALIASES = Object.freeze({
   'AI Done': 'completed',
   'AI Failed': 'failed',
   'AI Quota Exhausted': 'quota_exhausted',
 });
-
-/**
- * 回调/执行状态 → task_runs 状态枚举。未知状态抛错（禁止静默落入非法枚举）。
- * @param {string} status
- * @returns {'running'|'success'|'failed'|'timeout'|'cancelled'}
- */
-export function normalizeRunStatus(status) {
-  const key = typeof status === 'string' ? status.trim() : '';
-  const hit = Object.prototype.hasOwnProperty.call(RUN_STATUS_MAP, key) ? RUN_STATUS_MAP[key] : undefined;
-  if (!hit) throw new Error(`unknown run status: ${JSON.stringify(status)}`);
-  return hit;
-}
-
-/**
- * 执行路径必经留痕：source 必填（缺失 = 留痕不可归因，无法定位裸跑来源），剔除 undefined 字段。
- * @param {{source: string, [k: string]: any}} input
- */
-export function buildRunContext(input = {}) {
-  const { source, ...rest } = input || {};
-  if (typeof source !== 'string' || source.trim() === '') {
-    throw new Error('run context requires non-empty source');
-  }
-  const ctx = { source: source.trim() };
-  for (const [k, v] of Object.entries(rest)) {
-    if (v !== undefined) ctx[k] = v;
-  }
-  return ctx;
-}
-
-/**
- * exit code + 产物引用 → result jsonb 片段。产物只存引用（路径/URL/ID），不落大 blob。
- * @returns {{exit_code: number|null, artifacts: any[]}}
- */
-export function buildRunResult({ exitCode, artifacts } = {}) {
-  const code = exitCode === undefined || exitCode === null || exitCode === '' ? null : Number(exitCode);
-  let refs = [];
-  if (Array.isArray(artifacts)) refs = artifacts.filter((a) => a !== undefined && a !== null);
-  else if (artifacts !== undefined && artifacts !== null) refs = [artifacts];
-  return { exit_code: Number.isFinite(code) ? code : null, artifacts: refs };
-}
-
-const RECEIPT_SCALAR_KEYS = Object.freeze(['stage', 'stage_status']);
-const RECEIPT_REF_KEYS = Object.freeze(['ref', 'url', 'path', 'name', 'key', 'observed', 'probed_at', 'error']);
-
-/** 引用形态：字符串（路径/URL/名字）原样；对象只留引用键；其余（数字/大 blob）丢弃。 */
-function toReference(item) {
-  if (typeof item === 'string') return item;
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-  const ref = {};
-  for (const k of RECEIPT_REF_KEYS) {
-    if (item[k] === undefined || item[k] === null) continue;
-    ref[k] = typeof item[k] === 'string' ? item[k] : String(item[k]);
-  }
-  return Object.keys(ref).length ? ref : null;
-}
-
-/**
- * 回执 result → 账本字段（纯函数）：只取存在的 stage / stage_status / metrics / evidence / probes；
- * evidence / probes 只留引用形态，不落大 blob。无命中返回 {}。
- * @param {any} result
- * @returns {{stage?: string, stage_status?: string, metrics?: object, evidence?: any[], probes?: any[]}}
- */
-export function extractStageReceipt(result) {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) return {};
-  const out = {};
-  for (const k of RECEIPT_SCALAR_KEYS) {
-    if (result[k] !== undefined && result[k] !== null) out[k] = String(result[k]);
-  }
-  if (result.metrics && typeof result.metrics === 'object' && !Array.isArray(result.metrics)) out.metrics = result.metrics;
-  for (const k of ['evidence', 'probes']) {
-    if (result[k] === undefined || result[k] === null) continue;
-    const refs = [].concat(result[k]).map(toReference).filter((r) => r !== null);
-    if (refs.length) out[k] = refs;
-  }
-  return out;
-}
-
-/**
- * 裸跑检测（纯集合差）：被派发但没有任何 run 记录的 task_id，去重。
- * @param {string[]} dispatchedTaskIds
- * @param {string[]} runTaskIds
- * @returns {string[]}
- */
-export function detectBareRuns(dispatchedTaskIds = [], runTaskIds = []) {
-  const withRun = new Set(runTaskIds);
-  const bare = new Set();
-  for (const id of dispatchedTaskIds) {
-    if (!withRun.has(id)) bare.add(id);
-  }
-  return [...bare];
-}
 
 async function resolvePool(deps) {
   if (deps?.pool) return deps.pool;
