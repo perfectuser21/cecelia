@@ -18,6 +18,8 @@ import { getFleetStatus } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
 import { validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
+import { nativeAgentOwnerSql } from './lib/native-agent-authority.js';
+import { transaction } from './execution-directory/store.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './lib/dispatch-receipt-authority.js';
 import { isGlobalQuotaCooling, getQuotaCoolingState } from './quota-cooling.js';
 import { isDraining, getDrainStartedAt, beginBrainLaunch, finishBrainLaunch } from './drain.js';
@@ -501,13 +503,22 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
             await releaseDeviceLockIfHeld(nextTask);
           }
         } else {
-          await pool.query(
-            `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-            [nextTask.id]
-          );
-          await releaseDeviceLockIfHeld(nextTask);
-          await finalizeTask(pool, nextTask.id, 'failed', {
-            set: { error_message: String(err.message || 'dispatch_exception').slice(0, 500) },
+          // 单语句快照中的 xmin 在等行锁后仍是旧值，可拦住刚提交的原生预约。
+          // 终态与放锁共用事务，新认领不能在两步之间继承锁。
+          await transaction(pool, async db => {
+            const failed = await finalizeTask(db, nextTask.id, 'failed', {
+              onlyIfStatus: ['queued', 'in_progress'],
+              where: {
+                sql: `claimed_by = $1 AND claimed_at = $2::timestamptz
+                  AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $3)
+                  AND NOT ${nativeAgentOwnerSql('tasks.id')}`,
+                params: [claimerId, claimStamp, nextTask.id],
+              },
+              set: { error_message: String(err.message || 'dispatch_exception').slice(0, 500) },
+            });
+            if (failed.rowCount === 1 && nextTask.payload?.device_serial) {
+              await releaseDeviceLocksHeldBy(nextTask.id, db);
+            }
           });
         }
       } catch (cleanupErr) {
@@ -680,10 +691,12 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
     // 3c'. C1 Atomic claim: 确保没被其他 runner（如外部 autonomous agent）抢先 claim
     //      放在 pre-flight / initiative lock 之后、mark in_progress 之前，
-    //      让 UPDATE...WHERE claimed_by IS NULL 的原子性承担"同一 task 只能派给一个 runner"的保证。
+    //      原生预约在同一事务中写 TaskRun 和任务行；等行锁时变更的 xmin 也让本次认领失效。
     const claimResult = await pool.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
-       WHERE id = $2 AND claimed_by IS NULL${toonflow || workspace ? " AND status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb" : ''}
+       WHERE id = $2 AND claimed_by IS NULL AND status = 'queued'${toonflow || workspace ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
+         AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)
+         AND NOT ${nativeAgentOwnerSql('tasks.id')}
        RETURNING id, claimed_at::text AS claim_stamp`,
       [claimerId, candidate.id, ...(toonflow || workspace ? [candidate.payload] : [])]
     );
@@ -1117,7 +1130,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     try {
       parked = await parkClaimedRetiredDecomposition(pool, taskToDispatch, claimerId, claimStamp);
     } catch (error) {
-      // 不能进入通用 post-claim 清理：后者按 id 释放，可能破坏新认领。
+      // 停放结果未知，保留当前认领供重查。
       console.error(`[dispatch] retired decomposition parking failed: ${error.message}`);
       return { dispatched: false, reason: RETIRED_DECOMPOSITION, task_id: nextTask.id, parked: false, stateUnknown: true, actions };
     }

@@ -300,9 +300,12 @@ async function interruptedInvestigation(status) {
    {watchdog_retry_count:1,current_run_id:randomUUID()}]);
  if(status==='failed')await state.pool.query("INSERT INTO dispatch_events(task_id,event_type,reason) VALUES($1,'failed_dispatch','dispatch_exception')",[id]);
  const sent=[];
- const reap=async(now=binding.request.deadline_ms+1)=>reapNativeAgentRuns(state.pool,{...services,now:()=>now,
+ const reap=async(now=binding.request.deadline_ms+1,reply)=>reapNativeAgentRuns(state.pool,{...services,now:()=>now,
    transport:async(host,operation)=>{
-     if(operation.task_id===id)sent.push({host,operation});
+     if(operation.task_id===id){
+       sent.push({host,operation});
+       if(reply)return reply(operation);
+     }
      throw Error('native_agent_transport_unconfirmed');
    }});
  return {id,binding,oldRun,sent,reap};
@@ -322,11 +325,13 @@ test.each(['failed','queued'])('启动误结算的 %s 调查由原生回收器�
  const runs=await state.pool.query('SELECT run_id,status FROM task_runs WHERE task_id=$1 ORDER BY started_at',[id]);
  expect(runs.rows).toEqual([{run_id:oldRun,status:'failed'},{run_id:binding.request.run_id,status:'running'}]);
  expect((await state.pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[id])).rows).toEqual([]);
- await state.pool.query("UPDATE tasks SET status='blocked' WHERE id=$1",[id]);
+
 });
 
 const disqualifyingEvidence={
  '派发异常记录缺失':"DELETE FROM dispatch_events WHERE task_id=$1",
+ '久后的无关异常':"UPDATE dispatch_events SET created_at=created_at+interval '1 month' WHERE task_id=$1",
+ '原运行有待办':"INSERT INTO pending_actions(action_type,params) SELECT 'owner_decision',jsonb_build_object('run_id',payload->>'run_id') FROM tasks WHERE id=$1",
  '后续人工终态':"UPDATE tasks SET status_history=jsonb_build_array(jsonb_build_object('to','failed','source','engine')) WHERE id=$1",
  '来源收据不符':"UPDATE tasks SET payload=jsonb_set(payload,'{routing_receipt_id}',to_jsonb(gen_random_uuid()::text)) WHERE id=$1",
  '已有人认领':"UPDATE tasks SET claimed_by='owner' WHERE id=$1",
@@ -347,4 +352,23 @@ test.each(Object.entries(disqualifyingEvidence))('启动误结算缺少独占证
  await reap();
  expect(sent).toHaveLength(0);
  expect(await read(id)).toEqual(before);
+});
+
+
+test('启动误结算归还后由原宿主回执结算过期请求，只终结原运行',async()=>{
+ const {id,binding,oldRun,sent,reap}=await interruptedInvestigation('failed');
+ await reap(binding.request.deadline_ms+1,operation=>operation.action==='inspect'
+   ? {...operation,error:'native_agent_run_not_found',status:'unknown',launch_state:'unknown',execution_stopped:false}
+   : {...operation,error:'native_agent_deadline_invalid',status:'rejected',launch_state:'not_started',execution_stopped:true});
+ expect(sent.map(row=>row.operation.action)).toEqual(['inspect','start']);
+ expect(sent[1]).toEqual({host:binding.host,operation:binding.request});
+ expect(await read(id)).toMatchObject({status:'blocked',blocked_reason:'native_agent_preflight_rejected',
+   error_message:'native_agent_deadline_invalid',result:{native_agent:{request:binding.request}}});
+ const runs=(await state.pool.query('SELECT run_id,status,result FROM task_runs WHERE task_id=$1 ORDER BY started_at',[id])).rows;
+ expect(runs).toEqual([{run_id:oldRun,status:'failed',result:{}},
+   {run_id:binding.request.run_id,status:'failed',result:expect.objectContaining({native_agent_resource_settlement:expect.objectContaining({basis:'not-started'})})}]);
+ await reap();
+ expect(sent).toHaveLength(2);
+ expect((await state.pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='native_agent_startup_recovered'",[id])).rows)
+   .toEqual([{payload:{run_id:binding.request.run_id,previous_status:'failed',previous_error:'native_agent_control_owned'}}]);
 });

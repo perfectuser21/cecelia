@@ -10,12 +10,8 @@ vi.mock('../../slot-allocator.js', () => ({ calculateSlotBudget: async () => ({ 
 vi.mock('../../dispatch-helpers.js', () => ({ selectNextDispatchableTask: vi.fn(), processCortexTask: vi.fn() }));
 vi.mock('../../dispatch-stats.js', () => ({ recordDispatchResult: vi.fn() }));
 vi.mock('../../pre-flight-check.js', () => ({ preFlightCheck: async () => ({ passed: true }), alertOnPreFlightFail: vi.fn() }));
-vi.mock('../../dispatch-dedup.js', () => ({ findDuplicateSibling: async () => null }));
 vi.mock('../../lib/resource-health-gate.js', () => ({ resourceHealthGate: async () => ({ blocked: false }) }));
 vi.mock('../../actions.js', () => ({ updateTask: vi.fn() }));
-vi.mock('../../device-lock-helpers.js', async original => ({
-  ...await original(), acquireDeviceLock: async () => ({ result: 'acquired' }),
-}));
 
 import { syncOrphanTasksOnStartup } from '../../executor.js';
 import { dispatchNextTask } from '../../dispatcher.js';
@@ -27,14 +23,15 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture = await taskLeaseFixture();
   pool = fixture.pool;
-  await pool.query('ALTER TABLE tasks ADD COLUMN created_at timestamptz DEFAULT now()');
+  await pool.query(`ALTER TABLE tasks ADD COLUMN created_at timestamptz DEFAULT now();
+    CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text)`);
   database.query.mockImplementation(pool.query.bind(pool));
   database.connect.mockImplementation(pool.connect.bind(pool));
 });
 afterEach(async () => { await fixture?.close(); });
 
-async function bindRun(id, resourceReview = false) {
-  await pool.query(`INSERT INTO task_runs(task_id,run_id,context,status,ended_at)
+async function bindRun(id, resourceReview = false, db = pool) {
+  await db.query(`INSERT INTO task_runs(task_id,run_id,context,status,ended_at)
     VALUES($1,$2,$3,CASE WHEN $4 THEN 'failed' ELSE 'running' END,CASE WHEN $4 THEN now() END)`,
     [id, randomUUID(), { source: 'native-agent', native_agent: { resource_bound: resourceReview } }, resourceReview]);
 }
@@ -86,6 +83,32 @@ describe('派发原子认领和异常收口', () => {
     expect(await dispatchNextTask([], { nativeOnly: true })).toMatchObject({ dispatched: false, reason: 'already_claimed' });
     expect(await read(task.id)).toEqual(task);
     expect(updateTask).not.toHaveBeenCalled();
+  });
+
+  it('认领等待任务行锁期间提交原生运行后，即使任务仍 queued 也保留原认领', async () => {
+    const task = await candidate();
+    const writer = await pool.connect();
+    let pending;
+    try {
+      await writer.query('BEGIN');
+      await writer.query('UPDATE tasks SET updated_at=now() WHERE id=$1', [task.id]);
+      await bindRun(task.id, false, writer);
+      pending = dispatchNextTask([], { nativeOnly: true });
+      await vi.waitFor(async () => {
+        const { rows } = await pool.query(
+          'SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS waiting',
+          [writer.processID]);
+        expect(rows[0].waiting).toBe(true);
+      });
+      await writer.query('COMMIT');
+      expect(await pending).toMatchObject({ dispatched: false, reason: 'already_claimed' });
+      expect(await read(task.id)).toMatchObject({ status: 'queued', claimed_by: null });
+      expect(updateTask).not.toHaveBeenCalled();
+    } finally {
+      await writer.query('ROLLBACK');
+      writer.release();
+      await pending;
+    }
   });
 
   it.each(['当前认领', '同执行者的新认领', '原生运行'])('派发异常只清理当前认领，场景 %s', async scenario => {
