@@ -2,7 +2,8 @@ import { verifyGitHubCandidate } from './managed-github-candidate.js';
 import { verifyToonflowRecoveryChangeScope } from './toonflow-recovery-change-scope.js';
 import { hasToonflowRecoveryReservation, readToonflowRecoveryOriginal, withUnreservedToonflowRecovery } from './toonflow-recovery-lock.js';
 import { verifyLockedToonflowRecoveryRoute } from './toonflow-recovery-route.js';
-import { isToonflowRecoveryRequest, verifyToonflowShippingRecovery } from './toonflow-shipping-recovery.js';
+import { isToonflowRecoveryRequest } from './toonflow-recovery-identity.js';
+import { verifyToonflowShippingRecovery } from './toonflow-shipping-recovery.js';
 
 const blocked = code => ({ status: 'blocked', code });
 

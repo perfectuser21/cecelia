@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isToonflowRecoveryRequest } from '../../src/lib/toonflow-shipping-recovery.js';
+import { isToonflowRecoveryRequest } from '../../src/lib/toonflow-recovery-identity.js';
 import {
   signToonflowRecoveryQaProof, TOONFLOW_RECOVERY_QA_MAX_MS, validToonflowRecoveryQaActor,
   validToonflowRecoveryQaId, validToonflowRecoveryQaWorker,
@@ -60,7 +60,7 @@ export async function runManagedToonflowRecoveryQa(pin, {
     throw Error('poteto_qa_recovery_pin_invalid');
   }
   const brain = recoveryEndpoint(brainUrl);
-  if (typeof workerToken !== 'string' || !/^[A-Za-z0-9._~+/-]{32,4096}={0,2}$/.test(workerToken)
+  if (typeof workerToken !== 'string' || !/^[A-Za-z0-9._~+/-]{32,512}={0,2}$/.test(workerToken)
     || !validToonflowRecoveryQaActor(actor) || signingKey?.type !== 'private' || signingKey.asymmetricKeyType !== 'ed25519'
     || typeof runRevision !== 'function' || typeof fetchFn !== 'function') throw Error('poteto_qa_recovery_config_invalid');
   const permit = { session_id: pin.session_id, authorization_id: pin.authorization_id };

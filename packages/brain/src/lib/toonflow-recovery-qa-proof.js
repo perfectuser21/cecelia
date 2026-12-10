@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { readSignedIndependentBody } from './poteto-independent-e2e.js';
 import { canonicalJson } from './step-probe-spec.js';
-import { isToonflowRecoveryRequest } from './toonflow-shipping-recovery.js';
+import { isToonflowRecoveryRequest } from './toonflow-recovery-identity.js';
 
 const { TOONFLOW } = managedRepositories;
 const purpose = 'toonflow-shipping-recovery-qa/v1';

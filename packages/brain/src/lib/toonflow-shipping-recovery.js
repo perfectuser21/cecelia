@@ -2,24 +2,12 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 import { inspectManagedCodingRun } from '../execution-directory/coding-worker.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { verifyCodingMergeCandidate, verifyGitHubCandidate } from './managed-github-candidate.js';
+import { isToonflowRecoveryRequest } from './toonflow-recovery-identity.js';
 import { readToonflowPreparation } from './toonflow-preparation.js';
 
 const { TOONFLOW, matchesToonflowCodingPayload } = managedRepositories;
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const SHA = /^[a-f0-9]{40}$/;
-const fields = 'base,head,next_base,next_head,pr,repo,run_id,task_id';
 const blocked = code => ({ status: 'blocked', code });
 const matches = (record, identity) => Object.entries(identity).every(([key, value]) => record?.[key] === value);
-
-export function isToonflowRecoveryRequest(request) {
-  return request && Object.keys(request).sort().join(',') === fields && request.repo === TOONFLOW.repo
-    && typeof request.task_id === 'string' && UUID.test(request.task_id)
-    && typeof request.run_id === 'string' && UUID.test(request.run_id)
-    && Number.isSafeInteger(request.pr) && request.pr > 0
-    && [request.base, request.head, request.next_base, request.next_head].every(value => typeof value === 'string' && SHA.test(value))
-    && request.head !== request.base && request.base !== request.next_base && request.head !== request.next_base
-    && request.head !== request.next_head && request.next_head !== request.next_base;
-}
 
 function originalCandidate(task, request) {
   if (task?.id !== request.task_id || task.status !== 'failed' || task.claimed_by !== null

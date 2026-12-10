@@ -7,7 +7,7 @@ import { validToonflowRecoveryQaActor, validToonflowRecoveryQaWorker } from '../
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 
-const validToken = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.test(value);
+const validToken = value => typeof value === 'string' && /^[A-Za-z0-9._~+/-]{32,512}={0,2}$/.test(value);
 
 function tokenMatches(supplied, expected) {
   if (typeof supplied !== 'string' || !supplied.startsWith('Bearer ')) return false;
@@ -32,7 +32,7 @@ export function createToonflowRecoveryRouter({
     && !existing.includes(operatorToken) && !existing.includes(workerToken)
     && validToonflowRecoveryQaActor(operator) && validToonflowRecoveryQaWorker(worker) && operator !== worker.qa_actor);
   const service = enabled ? makeService(pool, {
-    operator, worker, publicKey, verifyWorker: pin => authorizeToonflowRecoveryQaWorker(pool, pin),
+    operator, worker, publicKey, authorizeWorker: authorizeToonflowRecoveryQaWorker,
   }) : null;
   const serve = (method, token) => async (req, res) => {
     res.set('Cache-Control', 'no-store');

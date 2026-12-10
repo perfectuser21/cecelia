@@ -6,7 +6,7 @@ import { inspectToonflowRecoveryCandidate, sameToonflowRecoveryRows } from './to
 import {
   buildToonflowRecoveryQaBinding, readToonflowRecoveryQaProof, validToonflowRecoveryQaId,
 } from './toonflow-recovery-qa-proof.js';
-import { isToonflowRecoveryRequest } from './toonflow-shipping-recovery.js';
+import { isToonflowRecoveryRequest } from './toonflow-recovery-identity.js';
 
 const blocked = code => ({ status: 'blocked', code });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -34,7 +34,7 @@ async function writeReservation(client, identity, evidence) {
 // caller must supply protected authorization, a locked routing check and the
 // configured independent QA public key before considering an actual restart.
 export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvelope, {
-  authorization, verifyRoute, publicKey, inspectRun, verifyPull, readGitHub, now = Date.now,
+  authorization, verifyRoute, publicKey, inspectRun, verifyPull, readGitHub, now = Date.now, protectReservation = operation => operation(pool),
 } = {}) {
   if (!isToonflowRecoveryRequest(rawRequest)) return blocked('TOONFLOW_RECOVERY_REQUEST_INVALID');
   if (typeof authorization !== 'function' || typeof verifyRoute !== 'function' || !publicKey) {
@@ -53,7 +53,7 @@ export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvel
   const proof = verifyIndependentE2EClaims(original.task, identity, signed?.claims, identity.frozen_pending_criteria);
   if (proof?.verdict !== 'PASS') return blocked('TOONFLOW_RECOVERY_ACCEPTANCE_REQUIRED');
 
-  return withUnreservedToonflowRecovery(pool, request, async ({ client, task, oldRun }) => {
+  return protectReservation(db => withUnreservedToonflowRecovery(db, request, async ({ client, task, oldRun }) => {
     if (!sameToonflowRecoveryRows(original, { task, oldRun })) {
       return blocked('TOONFLOW_RECOVERY_DB_IDENTITY_CHANGED');
     }
@@ -78,5 +78,5 @@ export async function reserveToonflowShippingRecovery(pool, rawRequest, rawEnvel
       signed_acceptance_sha256: digest(envelope), paths: scope.paths,
       frozen_evidence_sha256: binding.frozen_evidence_sha256,
     });
-  });
+  }));
 }

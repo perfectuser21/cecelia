@@ -30,28 +30,26 @@ export async function hasToonflowRecoveryReservation(db, taskId) {
   return rowCount === 1;
 }
 
-// Serializes inspection and protected reservation by task, across
-// all requested replacement heads. Only a trusted caller may supply proceed.
-// The caller must revalidate the locked receipt, scope, action authorization
-// and signed acceptance before it can write. This primitive performs no write.
-export async function withUnreservedToonflowRecovery(pool, request, proceed) {
-  const { task_id: taskId, run_id: runId } = request ?? {};
-  if (typeof taskId !== 'string' || !UUID.test(taskId) || typeof runId !== 'string' || !UUID.test(runId)) return changed();
-  const client = await pool.connect();
+async function underRecoveryLocks(client, request, proceed) {
+  const original = await readToonflowRecoveryOriginal(client, request, { lock: true });
+  if (!original) return changed();
+  if (await hasToonflowRecoveryReservation(client, request.task_id)) return blocked('TOONFLOW_RECOVERY_ALREADY_RESERVED');
+  return proceed({ client, ...original });
+}
+
+// A pool starts its own transaction. A PoolClient joins the caller's existing
+// transaction, which can hold the machine authorization lock first.
+export async function withUnreservedToonflowRecovery(db, request, proceed) {
+  if (typeof db.release === 'function') return underRecoveryLocks(db, request, proceed);
+  const client = await db.connect();
   let entered = false;
   let brokenClient;
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    const original = await readToonflowRecoveryOriginal(client, request, { lock: true });
-    let result = changed();
-    if (original) {
-      if (await hasToonflowRecoveryReservation(client, taskId)) {
-        result = blocked('TOONFLOW_RECOVERY_ALREADY_RESERVED');
-      } else {
-        entered = true;
-        result = await proceed({ client, ...original });
-      }
-    }
+    const result = await underRecoveryLocks(client, request, async context => {
+      entered = true;
+      return proceed(context);
+    });
     await client.query('COMMIT');
     return result;
   } catch (error) {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { verifyIndependentE2EClaims } from './poteto-independent-e2e.js';
-import { isToonflowRecoveryRequest } from './toonflow-shipping-recovery.js';
+import { isToonflowRecoveryRequest } from './toonflow-recovery-identity.js';
 import {
   buildToonflowRecoveryQaBinding, signToonflowRecoveryQaProof, TOONFLOW_RECOVERY_QA_MAX_MS,
   validToonflowRecoveryQaActor, validToonflowRecoveryQaId, validToonflowRecoveryQaWorker,
