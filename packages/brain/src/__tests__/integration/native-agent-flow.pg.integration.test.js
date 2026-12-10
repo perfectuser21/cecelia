@@ -372,3 +372,67 @@ test('启动误结算归还后由原宿主回执结算过期请求，只终结�
  expect((await state.pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='native_agent_startup_recovered'",[id])).rows)
    .toEqual([{payload:{run_id:binding.request.run_id,previous_status:'failed',previous_error:'native_agent_control_owned'}}]);
 });
+
+async function retainedInvestigation() {
+ const row=await interruptedInvestigation('failed'), {id,binding,oldRun}=row;
+ const pool=state.pool;
+ const run=binding.request.run_id;
+ // 将已预约的隔离夹具回拨到两小时前，保留原始身份，最后一次续留走正式租约收割器。
+ const epoch=Date.now()-2*3600_000;
+ const issued=new Date(epoch-60_000);
+ await pool.query("UPDATE task_runs SET started_at=$2::timestamptz-interval '1 second' WHERE run_id=$1",[run,issued]);
+ await pool.query("UPDATE task_runs SET started_at=$2::timestamptz-interval '2 hours',ended_at=$2::timestamptz-interval '1 hour' WHERE run_id=$1",[oldRun,issued]);
+ binding.request.deadline_ms=issued.getTime()+binding.request.timeout_ms;
+ binding.dispatch_issued_at=issued.toISOString();
+ await pool.query("UPDATE tasks SET result=jsonb_build_object('native_agent',$2::jsonb),updated_at=$3 WHERE id=$1",[id,binding,new Date(epoch+1000)]);
+ await pool.query("UPDATE dispatch_events SET created_at=$2 WHERE task_id=$1",[id,new Date(epoch+1001)]);
+ await pool.query("UPDATE task_events SET created_at=$2 WHERE task_id=$1",[id,new Date(epoch+100)]);
+ await pool.query(`UPDATE task_leases SET claimed_at=$2,extend_count=4,
+   lease_until=$2::timestamptz+interval '108 minutes' WHERE task_id=$1`,[id,new Date(epoch)]);
+ await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+   SELECT $1,'native_agent_lease_retained_unsettled','{"source":"brain"}',
+     $2::timestamptz+(45+n*16)*interval '1 minute'+interval '100 milliseconds' FROM generate_series(0,3) n`,[id,new Date(epoch)]);
+ const {reapExpiredLeases}=await import('../../lib/task-lease.js');
+ await reapExpiredLeases(pool);
+ expect((await pool.query("SELECT extend_count FROM task_leases WHERE task_id=$1",[id])).rows[0].extend_count).toBe(5);
+ expect((await pool.query("SELECT count(*)::int n FROM task_events WHERE task_id=$1 AND event_type='native_agent_lease_retained_unsettled'",[id])).rows[0].n).toBe(5);
+ return row;
+}
+
+test('同代五条租约续留经原生观察归还同一运行，租约写入期间留待下一轮',async()=>{
+ const {id,binding,sent,reap}=await retainedInvestigation();
+ const locker=await state.pool.connect();
+ try{
+   await locker.query('BEGIN');
+   await locker.query('SELECT task_id FROM task_leases WHERE task_id=$1 FOR UPDATE',[id]);
+   await reap();
+   expect((await read(id)).status).toBe('failed');
+ }finally{await locker.query('ROLLBACK');locker.release();}
+ await Promise.all([reap(),reap()]);
+ expect((await read(id)).status).toBe('in_progress');
+ expect(sent.length).toBeGreaterThan(0);
+ for(const {operation} of sent)expect(operation).toMatchObject({action:'inspect',run_id:binding.request.run_id});
+ expect((await state.pool.query("SELECT count(*)::int n FROM task_events WHERE task_id=$1 AND event_type='native_agent_startup_recovered'",[id])).rows[0].n).toBe(1);
+ expect((await state.pool.query('SELECT run_id FROM task_runs WHERE task_id=$1 AND ended_at IS NULL',[id])).rows).toEqual([{run_id:binding.request.run_id}]);
+});
+
+const leaseConflicts={
+ '无租约':"DELETE FROM task_leases WHERE task_id=$1",
+ '换成人工认领':"UPDATE task_leases SET source='claim',claimer='operator' WHERE task_id=$1",
+ '续留后已释放':"UPDATE task_leases SET released_at=NOW() WHERE task_id=$1",
+ '换代后无原运行观察':"UPDATE task_leases SET claimed_at=claimed_at+interval '500 milliseconds' WHERE task_id=$1",
+ '归属早于原运行':"UPDATE task_leases SET claimed_at=claimed_at-interval '1 hour' WHERE task_id=$1",
+ '同代计数缺失':"UPDATE task_leases SET extend_count=extend_count-1 WHERE task_id=$1",
+ '续留尚未记事件':"UPDATE task_leases SET extend_count=extend_count+1 WHERE task_id=$1",
+ '冒用相同事件名':"UPDATE task_events SET payload=payload||'{\"actor\":\"manual\"}' WHERE task_id=$1 AND event_type='native_agent_lease_retained_unsettled'",
+ '重复的续留时刻':"UPDATE task_events SET created_at=(SELECT max(created_at) FROM task_events WHERE task_id=$1) WHERE task_id=$1 AND event_type='native_agent_lease_retained_unsettled'",
+ '外部来源事件':"INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'lease_extended_alive','{\"source\":\"brain\"}')",
+ '已有人工终态':"UPDATE tasks SET status_history=jsonb_build_array(jsonb_build_object('to','failed','source','engine')) WHERE id=$1",
+};
+test.each(Object.entries(leaseConflicts))('存在冲突的租约续留保留原状：%s',async(_name,sql)=>{
+ const {id,sent,reap}=await retainedInvestigation();
+ await state.pool.query(sql,[id]);
+ await reap();
+ expect((await read(id)).status).toBe('failed');
+ expect(sent).toHaveLength(0);
+});
