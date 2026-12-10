@@ -53,24 +53,30 @@ async function ensureChild(pool, task, binding) {
       await db.query(`UPDATE tasks SET claimed_by=$2,claimed_at=NOW(),started_at=NOW()
         WHERE id=$1 AND claimed_by IS NULL AND status='in_progress'`,[routed.task_id,author.OWNER]);
     } else {
+      // A fresh missing-case notification can have a new run ID for the same
+      // candidate. Its uniqueness slot must not grant a second review of a rejected draft.
+      const {rows:[prior]}=await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[routed.task_id]);
+      const previous=prior?.result?.evidence?.worker_receipt;
+      if (previous && (previous.author_feedback
+        || (previous.exit_code===88 && previous.author_outcome?.category==='rejected'))
+        && prior.payload.routing_receipt_id===routed.routing_receipt_id
+        && author.matchesChild(prior,prior.payload.registered_qa_author)
+        && prior.payload.registered_qa_author.failed_qa_run_id!==binding.failed_qa_run_id
+        && isDeepStrictEqual({...prior.payload.registered_qa_author,failed_qa_run_id:binding.failed_qa_run_id},binding)) {
+        await db.query('COMMIT');
+        return null;
+      }
       await db.query(`UPDATE tasks SET status='in_progress',completed_at=NULL,updated_at=NOW(),
         payload=jsonb_set(payload,'{registered_qa_author}',$2::jsonb),
         result=result || jsonb_build_object('qa_author_retry',jsonb_build_object(
           'attempt',COALESCE((result #>> '{qa_author_retry,attempt}')::bigint,0)+1,'next_at',0))
         WHERE id=$1 AND parent_task_id=$3 AND claimed_by=$4 AND executor_kind='external-worker' AND task_type='codex_test_gen'
-          AND NOT (COALESCE(result #> '{evidence,worker_receipt}','{}'::jsonb) ? 'author_feedback')
           AND (payload->'registered_qa_author') - 'failed_qa_run_id' = $2::jsonb - 'failed_qa_run_id'
           AND ((status='cancelled' AND result ? 'qa_author_superseded') OR
             (status IN ('completed','failed') AND payload->'registered_qa_author' IS DISTINCT FROM $2::jsonb))`,
         [routed.task_id,binding,task.id,author.OWNER]);
     }
     const {rows:[child]}=await db.query('SELECT * FROM tasks WHERE id=$1',[routed.task_id]);
-    if (!author.matchesChild(child,binding) && child?.result?.evidence?.worker_receipt?.author_feedback
-      && child.payload?.routing_receipt_id===routed.routing_receipt_id
-      && isDeepStrictEqual({...child.payload.registered_qa_author,failed_qa_run_id:binding.failed_qa_run_id},binding)) {
-      await db.query('COMMIT');
-      return null;
-    }
     if (!author.matchesChild(child,binding) || child.payload.routing_receipt_id!==routed.routing_receipt_id) {
       throw Error('registered_qa_author_receipt_mismatch');
     }

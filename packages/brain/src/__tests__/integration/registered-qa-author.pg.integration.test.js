@@ -283,6 +283,12 @@ it('复核驳回保持终态，每次可恢复的登记端失败在原作者子�
   expect(attempts).toEqual([0,1]);
   expect(await read()).toMatchObject({status:'failed',result:{evidence:{worker_receipt:{
     author_outcome:{stage:'review',category:'rejected'}}},handoff:{verdict:'FAIL'}}});
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{coding_pathway_qa_failure,run_id}',to_jsonb($2::text)) WHERE id=$1",[f.id,randomUUID()]);
+  const dispatch=vi.fn(async()=>({status:'running'}));
+  await advanceRegisteredQaAuthor({pool,task:await f.get(),candidate:f.candidate,dispatch});
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await read()).status).toBe('failed');
+
 });
 
 it('原负责人从同一父单读回首轮和终态签名判断，重启不能重复发起修订',async()=>{
