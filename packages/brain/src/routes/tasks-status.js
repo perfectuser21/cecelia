@@ -127,7 +127,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
         }
         if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
           if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });
-          await assertToonflowBootstrapCandidate(task, route, result.ship_candidate);
+          await assertToonflowBootstrapCandidate(task, route, result.ship_candidate, {
+            verificationPatch: Object.keys(req.body).length === 1 ? result : undefined,
+          });
         }
       } catch (error) {
         if (!error.status) throw error;
