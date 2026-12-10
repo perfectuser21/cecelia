@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
+  RELEASE_STORAGE_SCOPE, CANVAS_SHARED_ASSETS_BASE, CANVAS_SHARED_ASSETS_SCOPE, CANVAS_STORAGE_NODE, CANVAS_STORAGE_SCOPE,
   STORAGE_CASES, STORAGE_CANDIDATE_PATHS, STORAGE_PATHS, STORAGE_REGRESSION_PATH, WITNESS_REPO, canvasStorageNode, canvasStorageProfile,
 } from '../../lib/canvas-storage-policy.js';
 import { canonicalizeMapManifest } from '../../lib/map-manifest-schema.js';
@@ -30,11 +30,15 @@ function fixtureApproval(productRepo, streamId, capabilityId, profile = canvasSt
     github,
     approval: {
       native_regression: nativeRegression.blobs[STORAGE_REGRESSION_PATH],
+      ...(profile.scope === RELEASE_STORAGE_SCOPE ? {
+        pull_request: 175,
+        candidate: pinset(productRepo, '7'.repeat(40), '6'.repeat(40), profile.candidatePaths),
+      } : {}),
       ...(candidateTest ? { candidate_test: candidateTest } : {}),
       ...(profile.externalWitness ? { candidate_tree: '6'.repeat(40) } : {}),
       status: 'approved', decision_id: randomUUID(), value_stream_id: streamId, capability_id: capabilityId,
       product: pinset(productRepo, profile.revision ?? '99266784d44accf2c8c6b6f95e555eb49570781f',
-        profile.revision ? '8'.repeat(40) : 'cbfe484d07fb7ebdf0abc9dcb5537c4e82f967c2', profile.paths),
+        profile.revision ? '8'.repeat(40) : 'cbfe484d07fb7ebdf0abc9dcb5537c4e82f967c2', profile.baselinePaths ?? profile.paths),
       witness: pinset(profile.witnessRepo ?? WITNESS_REPO, 'a'.repeat(40), 'b'.repeat(40),
         profile.cases.map(item => item.witnessPath)),
     },
@@ -231,6 +235,8 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         'f8833f683c00d435ccba748be157187fcd2d1233', 'canvas-live-capacity'],
       ['live capacity hotfix v2', 'toonflow-live-capacity-v2',
         '2db20d185150baed191f85ad0398abd321124e7e', 'canvas-live-capacity-v2'],
+      ['release storage', RELEASE_STORAGE_SCOPE,
+        'b54e25a45d97b93a1858015107273c2ef1d14f96', 'canvas-release-storage-preflight-retention'],
       ['failed backup retention', 'toonflow-failed-backup-retention',
         '7f6e88e4971ffa1f67728f1e83b2aa98611ac618', 'canvas-failed-backup-retention'],
       ['mashup output actions', 'toonflow-mashup-output-actions',
@@ -389,7 +395,7 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         const candidateTreePath = `${repoApi}/git/trees/${candidateTree}?recursive=1`;
         const comparePath = `${repoApi}/compare/${base}...${head}?per_page=100`;
         const { blob_sha: workflowSha } = approval.native_regression;
-        const entries = [{ path: STORAGE_REGRESSION_PATH, sha: workflowSha, mode: '100644', type: 'blob',
+        const entries = approval.candidate ? github[candidateTreePath].tree : [{ path: STORAGE_REGRESSION_PATH, sha: workflowSha, mode: '100644', type: 'blob',
           size: github[`${repoApi}/git/blobs/${workflowSha}`].size }];
         if (approval.candidate_test) {
           const { blob_sha: sha } = approval.candidate_test;
@@ -401,12 +407,23 @@ export function canvasStorageReviewCases({ db, post, http, token, physicalRepo, 
         const comparison = {
           status: 'ahead', base_commit: { sha: base }, merge_base_commit: { sha: base },
           ahead_by: 1, behind_by: 0, total_commits: 1, commits: [{ sha: head }],
-          files: profile.candidatePaths.map(filename => ({ filename, status: profile.paths.includes(filename) ? 'modified' : 'added' })),
+          files: profile.candidatePaths.map(filename => ({ filename, status: (profile.baselinePaths ?? profile.paths).includes(filename) ? 'modified' : 'added' })),
         };
         github[comparePath] = comparison;
         const radius = { repo: physicalRepo, scope, base_revision: base, head_revision: head,
           changed_files: [], capability_ids: [nodeKey] };
         expect((await post('/map/radius', radius, 200)).changed_files).toEqual(profile.candidatePaths);
+        if (name === 'release storage') {
+          const drifted = '3'.repeat(40);
+          github[comparePath.replace(head, drifted)] = { ...comparison, commits: [{ sha: drifted }] };
+          github[`${repoApi}/git/commits/${drifted}`] = { sha: drifted, tree: { sha: candidateTree } };
+          expect((await post('/map/radius', { ...radius, head_revision: drifted }, 409)).code)
+            .toBe('canvas_storage_candidate_assertion_mismatch');
+          github[candidateTreePath].tree = entries.map(entry => entry.path === 'Dockerfile'
+            ? { ...entry, sha: '5'.repeat(40) } : entry);
+          expect((await post('/map/radius', radius, 409)).code).toBe('canvas_storage_candidate_assertion_mismatch');
+          github[candidateTreePath].tree = entries;
+        }
         if (name === 'fifteen mashup slots') {
           expect(registered.source.required_assertions[0]).toMatchObject({
             covers_capability_ids: ['batch_mashup'],
