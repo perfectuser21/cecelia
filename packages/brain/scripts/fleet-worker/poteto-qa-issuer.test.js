@@ -93,6 +93,29 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it('原候选的独立后置声明避免为实际只能发布后核对的判据返回缺例', async () => {
+    const f = fixture();
+    f.input.afterMerge = [];
+    const stageReceipt = sha256('verified independent stage envelope');
+    const pending = f.criteria.slice(1);
+    f.host.readStageApproval = vi.fn(async () => ({
+      pending_criteria: pending, receipt_sha256: stageReceipt,
+    }));
+    f.host.runRevision.mockImplementation(async request => {
+      if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {
+        throw Error('poteto_qa_probe_coverage_missing');
+      }
+      return f.run(request);
+    });
+
+    const signed = await f.issue();
+    const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
+    expect(proof.stage_approval_sha256).toBe(stageReceipt);
+    expect(proof.evidence.map(({ pending: phase }) => phase ?? null))
+      .toEqual([null, 'after_merge', 'after_merge']);
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])('无登记标题用例按原候选签名，错候选=%s', async wrongHead => {
     const criterion = '独立验收：README.md 新增可见标题「部署验证」';
     const f = fixture(true, 'perfectuser21/zenithjoy-workspace', criterion);
