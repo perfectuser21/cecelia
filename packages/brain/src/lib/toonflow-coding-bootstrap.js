@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
-import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence } from './coding-pathway-completion.js';
+import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, hasEarlierCodingPathwayVerification } from './coding-pathway-completion.js';
 import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy.js';
 
 const repo = CANVAS_SOURCE.source_repo;
@@ -139,7 +139,8 @@ function assertBootstrapProofAppend(task, candidate, patch) {
   const staged = codingPathwayCandidateVerification({ ...task, result: { ...saved, coding_pathway_verification: undefined } });
   if (!staged || !hasCompleteCodingPathwayEvidence({ ...task, result: { ...saved, ...patch } })
     || !staged.evidence.every(item => proof.evidence.some(binding => isDeepStrictEqual(binding, item)))) reject();
-  if (saved.coding_pathway_verification && (!isDeepStrictEqual(proof, saved.coding_pathway_verification)
+  if (saved.coding_pathway_verification != null && !hasEarlierCodingPathwayVerification(task, candidate)
+    && (!isDeepStrictEqual(proof, saved.coding_pathway_verification)
     || !isDeepStrictEqual(candidate, previous))) reject();
 }
 
