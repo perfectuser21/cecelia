@@ -5,21 +5,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
-import { inspectManagedToonflowShipping } from '../../src/execution-directory/coding-worker.js';
+import { inspectManagedToonflowShipping, inspectManagedWorkspaceShipping } from '../../src/execution-directory/coding-worker.js';
 import { directory } from '../../src/execution-directory/directory.js';
 
 const require = createRequire(import.meta.url);
 const { createCodingRunner } = require('./coding-runner.cjs');
 const { createFleetWorkerServer } = require('./fleet-worker.cjs');
 const token = 'isolated-coding-shipping-hmac-fixture';
-const start = () => ({ task_id: randomUUID(), run_id: randomUUID(), request_nonce: randomUUID(),
-  machine_id: 'us-mac-m4', account_id: 'team6', repo: 'perfectuser21/zenithjoy-toonflow', branch: 'cp-coding-fixture' });
+const start = repo => ({ task_id: randomUUID(), run_id: randomUUID(), request_nonce: randomUUID(),
+  machine_id: 'us-mac-m4', account_id: 'team6', repo, branch: 'cp-coding-fixture' });
 
-it('只对原任务的实时 Worker 运行与精确候选签发，按 nonce 校验重读', async () => {
+it.each(['perfectuser21/zenithjoy-toonflow', 'perfectuser21/zenithjoy-workspace'])(
+  '%s 只对原任务的实时 Worker 运行与精确候选签发，按 nonce 校验重读', async repo => {
   const root = mkdtempSync(join(tmpdir(), 'coding-shipping-proof-'));
   const launcher = join(root, 'launcher');
   const stateRoot = join(root, 'state');
-  const identity = start();
+  const identity = start(repo);
   const candidate = { pr: 197, base: 'a'.repeat(40), head: 'b'.repeat(40) };
   const signedRequest = { ...identity, ...candidate };
   const declaration = { action: 'request_merge', task_id: identity.task_id, run_id: identity.run_id,
@@ -66,12 +67,14 @@ const wait = setInterval(() => {
     }
     expect((await (await call({ ...signedRequest, request_nonce: randomUUID() })).json()).signature).not.toBe(signature);
     const grant = { id: 'fixture-grant', state: 'active', surface: 'harness', provider: 'codex',
-      account_id: 'team6', profile_id: 'managed-coding-toonflow', repo_scope: [identity.repo] };
+      account_id: 'team6', profile_id: repo.endsWith('/zenithjoy-toonflow') ? 'managed-coding-toonflow' : 'managed-coding-workspace', repo_scope: [repo] };
     const node = { id: 'fixture-node', canonical_id: identity.machine_id, state: 'active', machine_status: 'active',
       endpoints: { worker: `http://127.0.0.1:${server.address().port}` }, grants: [grant] };
     const task = { id: identity.task_id, status: 'in_progress', task_type: 'codex_dev', executor_kind: 'external-worker',
-      claimed_by: 'fixture-coder', payload: { repo: 'zenithjoy-toonflow', base_repo: identity.repo, branch: identity.branch,
-        base_ref: 'refs/heads/master', base_sha: candidate.base, current_run_id: identity.run_id, map_scope: ['toonflow_managed_coding'] },
+      claimed_by: 'fixture-coder', payload: { repo: repo.split('/')[1], base_repo: repo, branch: identity.branch,
+        base_ref: repo.endsWith('/zenithjoy-toonflow') ? 'refs/heads/master' : 'refs/heads/main',
+        base_sha: candidate.base, current_run_id: identity.run_id,
+        map_scope: repo.endsWith('/zenithjoy-toonflow') ? ['toonflow_managed_coding'] : ['skill_acceptance'] },
       result: { ship_candidate: { task_id: identity.task_id, repo: identity.repo, pr_number: candidate.pr,
         head_sha: candidate.head, actor: 'fixture-coder' } } };
     const route = { repo: task.payload.repo, payload_repo: task.payload.repo, payload_base_sha: candidate.base,
@@ -82,9 +85,10 @@ const wait = setInterval(() => {
     const pool = { query: async (sql) => ({ rows: sql.includes('FROM execution_nodes') ? [node]
       : sql.includes('FROM execution_grants') ? [grant] : sql.includes('FROM tasks t LEFT JOIN LATERAL') ? [route] : [] }) };
     await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
-      const trusted = await inspectManagedToonflowShipping({ pool, task, token });
+      const inspectShipping = repo.endsWith('/zenithjoy-toonflow') ? inspectManagedToonflowShipping : inspectManagedWorkspaceShipping;
+      const trusted = await inspectShipping({ pool, task, token });
       expect(trusted).toMatchObject({ ...candidate, task_id: identity.task_id, run_id: identity.run_id, status: 'requested' });
-      await expect(inspectManagedToonflowShipping({ pool, task, token,
+      await expect(inspectShipping({ pool, task, token,
         fetchFn: async () => Response.json({ receipt, signature }) })).rejects.toThrow('coding_worker_receipt_unconfirmed');
     });
     const { supervisor_pid } = JSON.parse(readFileSync(join(path, 'submitted.json'), 'utf8'));

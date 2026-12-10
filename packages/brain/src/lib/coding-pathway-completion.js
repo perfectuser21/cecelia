@@ -28,6 +28,10 @@ const verificationKey = 'coding_pathway_verification';
 const stageKey = 'coding_pathway_stage_verification';
 export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 
+export const WORKSPACE_POST_MERGE_RECEIPT = 'workspace_post_merge_verification';
+export const WORKSPACE_DELIVERY_RECEIPT = 'workspace_protected_delivery';
+export const WORKSPACE_DELIVERY_FAILURE = 'workspace_protected_delivery_failure';
+
 export const TOONFLOW_QA_SEAL = 'toonflow_coding_qa_verified';
 export const TOONFLOW_POST_MERGE_RECEIPT = 'toonflow_post_merge_verification';
 export const TOONFLOW_POST_MERGE_FAILURE = 'toonflow_post_merge_qa_failure';
@@ -44,6 +48,10 @@ export function managedCiRecoveryMutationError(result) {
   if (result != null && [TOONFLOW_QA_SEAL, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY, TOONFLOW_POST_MERGE_RELAY]
     .some(key => Object.hasOwn(result, key))) {
     return { code: 'TOONFLOW_CODING_QA_RESERVED', error: 'Toonflow 独立验签记录由合并准入服务写入' };
+  }
+  if (result != null && [WORKSPACE_POST_MERGE_RECEIPT, WORKSPACE_DELIVERY_RECEIPT, WORKSPACE_DELIVERY_FAILURE]
+    .some(key => Object.hasOwn(result, key))) {
+    return { code: 'WORKSPACE_PROTECTED_DELIVERY_RESULT_RESERVED', error: 'Workspace 原运行合并与后置验收由受保护入口写入' };
   }
   if (result != null && Object.hasOwn(result, MANAGED_CI_RECOVERY_RESULT_KEY)) {
     return { code: 'MANAGED_CI_RECOVERY_RESULT_RESERVED', error: '续跑记录由受管 CI 恢复入口写入' };
