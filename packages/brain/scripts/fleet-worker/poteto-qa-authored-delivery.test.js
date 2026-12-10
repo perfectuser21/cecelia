@@ -253,3 +253,31 @@ it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['te
     expect(f.feedback).toHaveLength(mode==='foreign'?0:mode==='twice'?2:1);
     expect(f.options.register).not.toHaveBeenCalled();
   });
+
+it('独立复核调用原生模型的有限字段 schema，保留无工具隔离和真实拒绝原因',async()=>{
+  const f=reviewRepair('decision'), stub=f.options.runJudge;
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'qa-schema-')); work.push(root);
+  const authHome=path.join(root,'auth'),bin=path.join(root,'judge');
+  fs.mkdirSync(authHome,{mode:0o700});
+  fs.writeFileSync(path.join(authHome,'auth.json'),'{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-only"}',{mode:0o600});
+  fs.writeFileSync(bin,`#!/usr/bin/env node
+const fs=require('node:fs'), assert=require('node:assert/strict'), args=process.argv;
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const i=args.indexOf('--output-schema'); assert(i>0);
+const schema=JSON.parse(fs.readFileSync(args[i+1],'utf8'));
+const rejected=schema.properties.feedback.anyOf.find(x=>x.type==='object');
+assert.equal(schema.additionalProperties,false); assert.equal(rejected.additionalProperties,false);
+assert(rejected.properties.kind.enum.includes('product_decision'));
+assert(rejected.properties.reason.enum.includes('ambiguous_requirement'));
+assert(!rejected.properties.reason.enum.includes('arbitrary model text')); assert(args.includes('shell_tool'));
+const decision={approved:false,proposals_sha256:input.proposals_sha256,
+feedback:{kind:'product_decision',reason:'ambiguous_requirement',...input.targets[0]}};
+process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
+{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(decision)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
+`,{mode:0o700});
+  const session=createReadOnlyQaSession({actor:'fixture:qa',codexBin:bin,codexAuth:{mode:'api-only',home:authHome},
+    scratchRoot:root,model:'fixture'});
+  f.options.runJudge=(prompt,instructions,...rest)=>instructions.includes('验收用例作者')?stub(prompt,instructions):session(prompt,instructions,...rest);
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
+  expect(f.feedback[0]?.reason).toBe('ambiguous_requirement');
+});

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeCodexAuth } from '../coding-workflow/lib/codex-auth.mjs';
 import { prepareCodexSession } from '../coding-workflow/lib/codex-session.mjs';
+import authorContract from './qa-author-contract.cjs';
 import { potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
 const sha256 = input => createHash('sha256').update(input).digest('hex');
@@ -43,7 +44,7 @@ export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scr
   const bin = fs.realpathSync(codexBin);
   if (!fs.statSync(bin).isFile()) throw new Error('poteto_qa_codex_config_invalid');
   fs.accessSync(bin, fs.constants.X_OK);
-  return async (stdin, instructions) => {
+  return async (stdin, instructions, responseFormat) => {
     const sessionRoot = fs.mkdtempSync(path.join(root, 'poteto-qa-'));
     try {
       const cwd = path.join(sessionRoot, 'work'), home = path.join(sessionRoot, 'home');
@@ -55,6 +56,11 @@ export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scr
         env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
         args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
       });
+      if (responseFormat==='case-review') {
+        const schema=path.join(sessionRoot,'decision-schema.json');
+        fs.writeFileSync(schema,JSON.stringify(authorContract.reviewDecisionSchema),{mode:0o600,flag:'wx'});
+        session.args.splice(-1,0,'--output-schema',schema);
+      }
       session.args.splice(-1, 0, '-c', `developer_instructions=${JSON.stringify(instructions)}`);
       return await runCodex(session, cwd, { ...env, ...session.env }, timeoutMs);
     } finally {

@@ -123,6 +123,15 @@ const FEEDBACK_REASONS = Object.freeze({
   terminal: ['invalid_evidence','unrelated_scope'],
   approved: ['accepted'],
 });
+// This schema goes directly to Codex exec. Keep schema choices and the
+// protected receipt parser on the same fixed reason vocabulary.
+const rejectionKinds=Object.keys(FEEDBACK_REASONS).filter(kind=>kind!=='approved');
+const decisionFields={kind:{type:'string',enum:rejectionKinds},
+  reason:{type:'string',enum:rejectionKinds.flatMap(kind=>FEEDBACK_REASONS[kind])},
+  criterion_sha256:{type:'string'},proposal_sha256:{type:'string'}};
+const reviewDecisionSchema={type:'object',additionalProperties:false,
+  required:['approved','proposals_sha256','feedback'],properties:{approved:{type:'boolean'},proposals_sha256:{type:'string'},
+    feedback:{anyOf:[{type:'null'},{type:'object',additionalProperties:false,required:Object.keys(decisionFields),properties:decisionFields}]}}};
 const FEEDBACK_SHA = /^[0-9a-f]{64}$/;
 
 function authorFeedbackBinding(pin) {
@@ -160,4 +169,4 @@ function writeAuthorFeedback(pin, event) {
   if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
 }
 
-module.exports = { authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+module.exports = { reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
