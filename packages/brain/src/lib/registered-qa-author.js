@@ -1,3 +1,7 @@
+import {createRoutedTask} from '../work-routing-store.js';
+import {prepareAuthorRoute} from './registered-qa-author-route.js';
+import {buildHandoff} from '../handoff.js';
+import {afterTerminalTransition} from './task-terminal.js';
 import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { recordCodingQaFailure } from './coding-qa-failure.js';
 
@@ -31,35 +35,48 @@ export async function retireSupersededQaAuthors(pool, parentId=null) {
 
 async function ensureChild(pool, task, binding) {
   await retireSupersededQaAuthors(pool,task.id);
-  const payload = { registered_qa_author:binding };
-  await pool.query(`INSERT INTO tasks(id, parent_task_id, project_id, title, description, task_type, status,
-      priority, claimed_by, claimed_at, started_at, executor_kind, payload)
-    SELECT $1, p.id, p.project_id, '独立 QA 补齐 ' || $7::text || ' #' || $8::integer || ' · ' || $1::uuid::text, $9, 'codex_test_gen',
-      'in_progress', p.priority, $6, NOW(), NOW(), 'external-worker', $5::jsonb
-    FROM (SELECT id, project_id, priority FROM tasks WHERE id=$2 AND status='in_progress'
-          AND claimed_by=$10 AND payload=$3::jsonb AND result=$4::jsonb FOR SHARE) p
-    ON CONFLICT (id) DO UPDATE SET status='in_progress',completed_at=NULL,updated_at=NOW(),
-      payload=EXCLUDED.payload,
-      result=tasks.result || jsonb_build_object('qa_author_retry',jsonb_build_object(
-        'attempt',COALESCE((tasks.result #>> '{qa_author_retry,attempt}')::bigint,0)+1,'next_at',0))
-    WHERE tasks.parent_task_id=EXCLUDED.parent_task_id AND tasks.claimed_by=EXCLUDED.claimed_by
-      AND tasks.executor_kind=EXCLUDED.executor_kind AND tasks.task_type=EXCLUDED.task_type
-      AND (tasks.payload->'registered_qa_author') - 'failed_qa_run_id' =
-          (EXCLUDED.payload->'registered_qa_author') - 'failed_qa_run_id'
-      AND ((tasks.status='cancelled' AND tasks.result ? 'qa_author_superseded')
-        OR (tasks.status IN ('completed','failed') AND tasks.payload IS DISTINCT FROM EXCLUDED.payload))`,
-    [binding.author_task_id, task.id, task.payload, task.result, payload, author.OWNER,
-      binding.repo, binding.pr, binding.criteria.join('\n'), task.claimed_by]);
-  const { rows } = await pool.query(`SELECT c.id,c.parent_task_id,c.task_type,c.status,c.claimed_by,c.executor_kind,c.payload,c.result
-    FROM tasks c JOIN tasks p ON p.id=c.parent_task_id WHERE c.id=$1 AND p.id=$2 AND p.status='in_progress'
-      AND p.claimed_by=$3 AND p.payload=$4::jsonb AND p.result=$5::jsonb`,
-    [binding.author_task_id,task.id,task.claimed_by,task.payload,task.result]);
-  return author.matchesChild(rows[0], binding) ? rows[0] : null;
+  const db = typeof pool.connect==='function' && !pool.connection ? await pool.connect() : pool;
+  try {
+    await db.query('BEGIN');
+    const approved=await prepareAuthorRoute(db,task);
+    if (!approved) {
+      await db.query('ROLLBACK');
+      return null;
+    }
+    const routed=await createRoutedTask(db,approved.request,[],approved.options);
+    if (routed.task_id!==binding.author_task_id || !routed.routing_receipt_id) throw Error('registered_qa_author_receipt_mismatch');
+    if (!routed.deduplicated) {
+      await db.query(`UPDATE tasks SET claimed_by=$2,claimed_at=NOW(),started_at=NOW()
+        WHERE id=$1 AND claimed_by IS NULL AND status='in_progress'`,[routed.task_id,author.OWNER]);
+    } else {
+      await db.query(`UPDATE tasks SET status='in_progress',completed_at=NULL,updated_at=NOW(),
+        payload=jsonb_set(payload,'{registered_qa_author}',$2::jsonb),
+        result=result || jsonb_build_object('qa_author_retry',jsonb_build_object(
+          'attempt',COALESCE((result #>> '{qa_author_retry,attempt}')::bigint,0)+1,'next_at',0))
+        WHERE id=$1 AND parent_task_id=$3 AND claimed_by=$4 AND executor_kind='external-worker' AND task_type='codex_test_gen'
+          AND (payload->'registered_qa_author') - 'failed_qa_run_id' = $2::jsonb - 'failed_qa_run_id'
+          AND ((status='cancelled' AND result ? 'qa_author_superseded') OR
+            (status IN ('completed','failed') AND payload->'registered_qa_author' IS DISTINCT FROM $2::jsonb))`,
+        [routed.task_id,binding,task.id,author.OWNER]);
+    }
+    const {rows:[child]}=await db.query('SELECT * FROM tasks WHERE id=$1',[routed.task_id]);
+    if (!author.matchesChild(child,binding) || child.payload.routing_receipt_id!==routed.routing_receipt_id) {
+      throw Error('registered_qa_author_receipt_mismatch');
+    }
+    await db.query('COMMIT');
+    return child;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally { if (db!==pool) db.release(); }
+
 }
 
 export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch, ensure=ensureChild, now=Date.now}) {
   const binding = author.authorBinding(task);
   if (!binding) return null;
+  if (!['repo','pr','base','head'].every(key=>candidate?.[key]===binding[key])
+    || candidate.url!==task.result.ship_candidate.pr_url) return false;
   const child = await ensure(pool, task, binding);
   if (!child || !['in_progress','completed'].includes(child.status)) return false;
   const previous = child.result?.qa_author_retry;
@@ -88,9 +105,11 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
   }
   const registered = observed.exit_code === 0 && observed.signal === null;
   if (child.status === 'in_progress') {
-    const outcome = { fact:registered ? '独立作者、复核与受控用例登记完成' : '独立补件未获受控登记',
+    const fact=registered ? '独立作者、复核与受控用例登记完成' : '独立补件未获受控登记';
+    const outcome = { fact,
       actor:author.OWNER, evidence:{worker_receipt:observed},
-      handoff:{summary:'同一冻结候选的独立验收补件',next_steps:[]} };
+      handoff:buildHandoff({task_id:child.id,title:child.title,verdict:registered ? 'PASS' : 'FAIL',
+        done:registered ? [fact] : [],not_done:registered ? [] : [fact],next_steps:[]}) };
     const changed = await pool.query(`UPDATE tasks c SET status=$3, completed_at=NOW(), updated_at=NOW(),
       result=COALESCE(c.result,'{}'::jsonb) || $4::jsonb
       FROM tasks p WHERE c.id=$1 AND c.status='in_progress' AND c.claimed_by=$5 AND c.payload=$2::jsonb
@@ -98,6 +117,7 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
         AND p.id=c.parent_task_id AND p.status='in_progress' AND p.payload=$6::jsonb AND p.result=$7::jsonb RETURNING c.id`,
       [child.id,child.payload,registered ? 'completed' : 'failed',outcome,author.OWNER,task.payload,task.result,child.result]);
     if (changed.rowCount !== 1) return false;
+    await afterTerminalTransition(pool,child.id,registered ? 'completed' : 'failed');
   }
   if (!registered) return false;
   const retry = (BigInt(task.result.coding_pathway_qa_failure.retry ?? 0) + 1n).toString();

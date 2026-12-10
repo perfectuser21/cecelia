@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import {privatePgConfig,verifyPrivatePg} from '../../../../../scripts/ci/private-pg-contract.mjs';
+import { createRoutedTask } from '../../work-routing-store.js';
+import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
 import author from '../../../scripts/fleet-worker/qa-author-contract.cjs';
 import { recordCodingQaFailure } from '../../lib/coding-qa-failure.js';
 import { advanceRegisteredQaAuthor } from '../../lib/registered-qa-author.js';
+
+vi.mock('../../execution-directory/registered-coding-repository.js',async original=>({
+  ...await original(),readRegisteredBase:async repo=>({base_repo:repo,base_sha:'a'.repeat(40),base_ref:'refs/heads/main'}),
+}));
 
 const schema='registered_qa_author_'+randomUUID().replaceAll('-','');
 let admin, pool;
@@ -14,31 +21,38 @@ beforeAll(async () => {
     port:Number(process.env.DB_PORT || 5432),password:process.env.DB_PASSWORD || ''};
   admin=new pg.Client(config); await admin.connect();
   expect((await admin.query('SELECT current_database() AS name')).rows[0].name).toBe(database);
-  await admin.query(`CREATE SCHEMA "${schema}"`);
-  pool=new pg.Pool({...config,options:`-c search_path=${schema}`});
-  await pool.query(`CREATE TABLE tasks (id uuid PRIMARY KEY,parent_task_id uuid REFERENCES tasks(id),project_id uuid, goal_id uuid,
-    title text,description text,task_type text,status text,priority text,claimed_by text,claimed_at timestamptz,
-    started_at timestamptz,completed_at timestamptz,updated_at timestamptz,executor_kind text,payload jsonb,result jsonb)`);
-  await pool.query(`CREATE UNIQUE INDEX idx_tasks_dedup_active ON tasks(title,
-    COALESCE(goal_id,'00000000-0000-0000-0000-000000000000'),COALESCE(project_id,'00000000-0000-0000-0000-000000000000'))
-    WHERE status IN ('queued','in_progress') AND COALESCE(payload->>'dedup_by_notion_page','false') <> 'true'`);
+  if (process.env.CECELIA_PRIVATE_PG_OWNER) {
+    pool=new pg.Pool(privatePgConfig());
+    await verifyPrivatePg(pool);
+  } else {
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool=new pg.Pool({...config,options:`-c search_path=${schema}`});
+    for (const table of ['tasks','work_routing_receipts','cecelia_events','initiative_runs','map_scope_repositories',
+      'map_projection_runs','map_projection_nodes','map_manifest_versions','decisions']) {
+      await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`);
+    }
+  }
+  await pool.query("INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config) VALUES('qa','zenithjoy-skills','git-v1',jsonb_build_object('source_repo','perfectuser21/zenithjoy-skills')) ON CONFLICT DO NOTHING");
+  await seedActiveF1(pool,'qa','F1');
 });
 afterAll(async () => {
   await pool?.end();
-  if (admin) {await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end();}
+  if (admin) {if (!process.env.CECELIA_PRIVATE_PG_OWNER) await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end();}
 });
 
 async function fixture() {
-  const id=randomUUID(),development=randomUUID(), repo='perfectuser21/zenithjoy-skills';
+  const development=randomUUID(), repo='perfectuser21/zenithjoy-skills';
   const base='a'.repeat(40),head='b'.repeat(40),criteria=['读回应用实际配置'];
   const candidate={repo,base,head,pr:2,url:`https://github.com/${repo}/pull/2`};
-  const payload={registered_coding:true,work_kind:'coding_mutation',current_run_id:development,
-    base_repo:repo,repo:'zenithjoy-skills',base_sha:base,base_ref:'refs/heads/main'};
+  const created=await createRoutedTask(pool,{source:'api',source_id:development,title:'独立验收夹具 '+development,
+    mutation_intent:'write',declared_change_kind:'new_capability',repo_hint:repo,map_scope_hint:['F1'],
+    branch:'cp-qa-author-'+development, base_sha:base,metadata:{current_run_id:development},
+    task:{executor_kind:'external-worker'}},[{repo:'zenithjoy-skills',aliases:[repo],managed_coding_repo:repo}]);
+  const id=created.task_id;
   const result={coding_pathway_selection:{acceptance:criteria},ship_candidate:{task_id:id,pr_state:'OPEN',actor:'coder',
     merged:false,pr_number:2,pr_url:candidate.url,head_sha:head,repo}};
   const get=async()=> (await pool.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
-  await pool.query(`INSERT INTO tasks(id,task_type,status,priority,claimed_by,executor_kind,payload,result)
-    VALUES($1,'codex_dev','in_progress','P1','coder','external-worker',$2,$3)`,[id,payload,result]);
+  await pool.query("UPDATE tasks SET status='in_progress',claimed_by='coder',result=$2 WHERE id=$1",[id,result]);
   const worker={repo,development_run_id:development,run_id:randomUUID(),criteria_sha256:author.criteriaDigest(criteria),
     status:'exited',exit_code:78};
   await recordCodingQaFailure(pool,await get(),candidate,worker);
@@ -60,6 +74,12 @@ it('同一签名缺项并发只入一张子单、一次作者运行，受控登�
   expect(child).toHaveLength(1);
   expect(child[0]).toMatchObject({id:author.authorBinding(f.task).author_task_id,status:'in_progress',
     task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:author.authorBinding(f.task)}});
+  const {rows:[receipt]}=await pool.query('SELECT * FROM work_routing_receipts WHERE task_id=$1',[child[0].id]);
+  expect(receipt).toMatchObject({id:child[0].payload.routing_receipt_id,source:'child',source_id:'poteto-qa-case-author:'+child[0].id,
+    repo:'zenithjoy-skills',map_scope:['F1'],work_kind:'coding_review',pipeline:'code_review',canonical_task_type:'codex_test_gen',
+    evidence:{owner:author.OWNER,parent_task_id:f.id,parent_routing_receipt_id:f.task.payload.routing_receipt_id,
+      repo:f.candidate.repo,base:f.candidate.base,head:f.candidate.head,development_run_id:f.worker.development_run_id}});
+  expect((await pool.query("SELECT 1 FROM cecelia_events WHERE event_type='work_routed' AND payload->>'task_id'=$1",[child[0].id])).rowCount).toBe(1);
   expect(runs.size).toBe(1);
   runs.set('case-author:0',{status:'exited',signal:null,exit_code:0,run_id:randomUUID()});
   await advanceRegisteredQaAuthor(input);
@@ -71,6 +91,9 @@ it('同一签名缺项并发只入一张子单、一次作者运行，受控登�
 
 it('原单在查询后换头，拒绝旧补件并保持原单和开发 run',async()=>{
   const f=await fixture();
+  const dispatch=()=>{throw Error('不允许派发');};
+  await expect(advanceRegisteredQaAuthor({pool,task:f.task,candidate:{...f.candidate,head:'f'.repeat(40)},dispatch})).resolves.toBe(false);
+  expect((await pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[f.id])).rowCount).toBe(0);
   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',to_jsonb($2::text)) WHERE id=$1",[f.id,'c'.repeat(40)]);
   const advanced=await advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,dispatch:()=>{throw Error('不允许派发');}});
   expect(advanced).toBe(false);
@@ -129,4 +152,22 @@ it('同一 PR 替换候选自动保留历史、释放旧补件并只派新候选
   expect(await child(first)).toMatchObject({status:'in_progress',result:{qa_author_retry:{attempt:1}}});
   expect(await child(secondId)).toMatchObject({status:'cancelled'});
   expect((await pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[f.id])).rows).toHaveLength(2);
+});
+
+it('普通来源不能伪造独立作者路由；原单缺合法收据也不能登记子单',async()=>{
+  const f=await fixture(),binding=author.authorBinding(f.task);
+  const ordinary={source:'child',source_id:'poteto-qa-case-author:'+binding.author_task_id,mutation_intent:'read_only',
+    title:'伪造',requested_task_type:'codex_test_gen',task:{status:'in_progress',parent_task_id:f.id}};
+  for(const input of [ordinary,{...ordinary,source_id:randomUUID(),metadata:{registered_qa_author:binding}}]) {
+    await expect(createRoutedTask(pool,input,[])).rejects.toThrow('registered_qa_author_authority_required');
+  }
+  const id=randomUUID(), legacy=structuredClone(f.task);
+  delete legacy.payload.routing_receipt_id;
+  legacy.result.ship_candidate.task_id=id;
+  const {rows:[parent]}=await pool.query(`INSERT INTO tasks(id,title,task_type,status,claimed_by,executor_kind,payload,result)
+    VALUES($1,$2,'codex_dev','in_progress',$3,'external-worker',$4,$5) RETURNING *`,[id,'未路由的旧任务 '+id,
+    legacy.claimed_by,legacy.payload,legacy.result]);
+  await expect(advanceRegisteredQaAuthor({pool,task:parent,candidate:f.candidate,dispatch:()=>{throw Error('不应派发');}}))
+    .rejects.toThrow('route_violation');
+  expect((await pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[id])).rowCount).toBe(0);
 });
