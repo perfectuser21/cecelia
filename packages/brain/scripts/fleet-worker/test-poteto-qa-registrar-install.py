@@ -88,6 +88,23 @@ class RegistrarTest(unittest.TestCase):
         att={k:tx[k] for k in ('phase','source','owner','heldBoot','activeBoot')}
         return directory, {**att,'draining':False,'pinnedMembers':pins}
 
+    def test_stage_outbox_preserves_signed_completions_and_refuses_unprotected_paths(self):
+        self.host.stage_outbox_directory(create=True)
+        self.assertEqual(self.host.stage_outbox.stat().st_uid, self.host.qa)
+        self.assertEqual(self.host.stage_outbox.stat().st_mode & 0o777, 0o700)
+        entry = self.host.stage_outbox/'record'
+        entry.write_bytes(b'original signed bytes')
+        self.host.stage_outbox_directory(create=True)
+        self.host.stage_outbox_directory()
+        self.assertEqual(entry.read_bytes(), b'original signed bytes')
+        self.host.stage_outbox.chmod(0o770)
+        with self.assertRaisesRegex(ValueError, 'stage_outbox_unprotected'):
+            self.host.stage_outbox_directory(create=True)
+        self.host.stage_outbox.rename(self.host.stage_outbox.with_name('real-outbox'))
+        self.host.stage_outbox.symlink_to(self.host.stage_outbox.with_name('real-outbox'))
+        with self.assertRaises(OSError):
+            self.host.stage_outbox_directory(create=True)
+
     def test_combined_without_single_qa_transaction(self):
         directory,att=self.combined()
         with patch.object(self.host,'attest_combined',return_value=att,create=True) as attest:

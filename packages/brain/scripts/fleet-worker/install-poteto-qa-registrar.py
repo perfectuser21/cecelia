@@ -134,6 +134,7 @@ class Host:
         self.final_key = self.config/'poteto-qa-signing-key.pem'
         self.plist = root/'Library/LaunchDaemons'/(LABEL+'.plist')
         self.sock = root/'usr/local/var/run/cecelia/poteto-qa-registration.sock'
+        self.stage_outbox = root/'usr/local/var/cecelia/poteto-qa-stage-outbox'
         self.ctl = Launchd()
 
     def directory(self, target, create=False):
@@ -153,6 +154,32 @@ class Host:
     def layout(self):
         self.directory(self.state, True)
         self.directory(self.sock.parent, True)
+
+    def stage_outbox_directory(self, create=False):
+        self.directory(self.stage_outbox.parent, create)
+        created = False
+        if create:
+            try:
+                self.stage_outbox.mkdir(mode=0o700)
+                created = True
+            except FileExistsError:
+                pass
+        fd = os.open(self.stage_outbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if created:
+                os.fchown(fd, self.qa, -1)
+                os.fchmod(fd, 0o700)
+                os.fsync(fd)
+            info = os.fstat(fd)
+            check(info.st_uid == self.qa and stat.S_IMODE(info.st_mode) == 0o700, 'stage_outbox_unprotected')
+        finally:
+            os.close(fd)
+        if created:
+            fd = os.open(self.stage_outbox.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     def read(self, file, *, issuer=False, private=False, limit=4*1024*1024):
         self.directory(file.parent)
@@ -478,6 +505,7 @@ def main():
             host.install_node(args.node_source)
             host.authorized(args.revision)
             host.map_key(read_fd(sys.stdin.buffer,16384) if args.review_key_stdin else None)
+            host.stage_outbox_directory(create=args.action=='apply')
             if args.action=='apply':
                 host.deploy(args.revision)
         print(json.dumps({'operation':args.action,'revision':args.revision,'confirmed':True}))

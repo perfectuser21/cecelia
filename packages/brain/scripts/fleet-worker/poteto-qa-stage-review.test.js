@@ -13,6 +13,7 @@ import { createRegistrarHandler, createStageDecisionRegistration, createStageReg
 import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
 import { createStageDecisionJournal } from './poteto-qa-stage-decision.mjs';
+import { createStageDecisionOutbox } from './poteto-qa-stage-outbox.mjs';
 import { readApplicableStage, sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
 import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-submit.mjs';
 import author from './qa-author-contract.cjs';
@@ -79,7 +80,16 @@ async function withJournaledSocket(f, body) {
   const readCase = key => registeredCriteria.has(key.criterion) ? { ...key, case_pin: {kind:'sha256',value:sha(key.criterion)} } : null;
   const registration = { ledger: f.ledger, publicKey: f.keys.publicKey, journal, readCase,
     ensureActive() {}, reviewer: f.review.reviewer };
-  const handle = createRegistrarHandler(null, createStageRegistration({ ...registration, store: f.store }),
+  const outboxRoot = path.join(f.directory, 'outbox');
+  fs.mkdirSync(outboxRoot, { mode: 0o700 });
+  const openOutbox = () => createStageDecisionOutbox({ root: outboxRoot, publicKey: f.keys.publicKey,
+    protectParents: false });
+  let release;
+  let started;
+  const occupied = new Promise(resolve => { release = resolve; });
+  const active = new Promise(resolve => { started = resolve; });
+  const handle = createRegistrarHandler(async () => { started(); await occupied; return {}; },
+    createStageRegistration({ ...registration, store: f.store }),
     createStageDecisionRegistration(registration));
   let drop = 2;
   const socket = path.join(f.directory, 'registrar.sock');
@@ -92,9 +102,21 @@ async function withJournaledSocket(f, body) {
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(socket, resolve));
   try {
-    return await body({ journal, registeredCriteria, readCase, readStageApproval: f.store.read,
+    const occupy = () => {
+      const done = new Promise((resolve, reject) => {
+        const req = http.request({ socketPath: socket, path: '/v1/register', method: 'POST' }, res => {
+          res.resume();
+          res.once('end', resolve);
+        });
+        req.once('error', reject);
+        req.end('{}');
+      });
+      return { active, done, release };
+    };
+    return await body({ journal, registeredCriteria, readCase, outbox: openOutbox(), openOutbox, occupy,
+      readStageApproval: f.store.read,
       submit: envelope => submitStageDecision(envelope, socket), registerStage: envelope => submitStageApproval(envelope, socket) });
-  } finally { await new Promise(resolve => server.close(resolve)); }
+  } finally { release(); await new Promise(resolve => server.close(resolve)); }
 }
 
 it('真实 Unix 丢失全部领取回执仍只由原受控签发者实跑，空决定保留，新增合前用例使旧后置凭证失效', async () => {
@@ -126,6 +148,33 @@ it('真实 Unix 丢失全部领取回执仍只由原受控签发者实跑，空�
     await expect(sampleProtectedStage(f.context, options)).resolves.toBeNull();
     expect(runJudge).toHaveBeenCalledTimes(2);
     expect(ctl.journal.read(f.context).decision.receipt_sha256).toBe(approval.receipt_sha256);
+  });
+});
+
+it('独立裁决生成后登记器连续忙碌，另一入口只重送已签结果，模型始终只判断一次', async () => {
+  const f = fixture();
+  await withJournaledSocket(f, async ({ openOutbox, occupy, ...ctl }) => {
+    let busy;
+    const runJudge = vi.fn(async input => {
+      const result = await f.runJudge(input);
+      busy = occupy();
+      await busy.active;
+      return result;
+    });
+    const options = { ...f.review, ...ctl, runJudge };
+    await expect(sampleProtectedStage(f.context, options)).rejects.toThrow('qa_stage_submit_registration_unconfirmed');
+    const pending = ctl.journal.read(f.context);
+    expect(pending.state).toBe('in_progress');
+    const saved = openOutbox().read(f.context, pending.claim);
+    expect(saved?.receipt_sha256).toMatch(/^[a-f0-9]{64}$/u);
+    busy.release();
+    await busy.done;
+
+    await expect(sampleProtectedStage(f.context, { ...options, outbox: openOutbox() })).resolves.toEqual({
+      pending_criteria: f.acceptance.slice(2), receipt_sha256: saved.receipt_sha256,
+    });
+    expect(runJudge).toHaveBeenCalledTimes(1);
+    expect(ctl.journal.read(f.context).decision.receipt_sha256).toBe(saved.receipt_sha256);
   });
 });
 

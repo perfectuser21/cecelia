@@ -10,6 +10,7 @@ import launcherPolicy from './coding-runner.cjs';
 import { createPotetoQaLedger, runManagedPotetoQa, runManagedToonflowPostMerge } from './poteto-qa-ledger.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY } from './poteto-qa-stage-store.mjs';
 import { createStageDecisionJournal, POTETO_QA_STAGE_DECISION_ROOT } from './poteto-qa-stage-decision.mjs';
+import { createStageDecisionOutbox } from './poteto-qa-stage-outbox.mjs';
 import { readApplicableStage, sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
 import { submitStageDecision } from './poteto-qa-stage-submit.mjs';
 
@@ -82,7 +83,7 @@ export async function launchPotetoQa(pin, profileFile) {
       if (previous || reviewAttempted) return previous;
       reviewAttempted = true;
       return sampleProtectedStage(context, {
-        ...options,
+        ...options, outbox: createStageDecisionOutbox({ publicKey: stageKey() }),
         intent: authorIntent ?? intent, reviewer: codex.actor, reviewKey: reviewKey ?? createPrivateKey(protectedFile(reviewKeyFile)),
         runJudge: runJudge ?? createReadOnlyQaSession(codex), allowInitialEmpty: pin.phase === 'case-author', submit: submitStageDecision,
       });
