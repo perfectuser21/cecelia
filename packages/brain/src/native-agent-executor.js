@@ -55,7 +55,13 @@ async function reserve(pool,task,deps){
   if(!['queued','in_progress'].includes(current.status))throw Error('native_agent_task_not_runnable');
   if(current.executor_kind==='openclaw-agent'&&current.payload?.run_id)throw Error('native_agent_legacy_run_requires_review');
   if(current.payload?.headed_manual===true||current.payload?.headed_takeover)throw Error('native_agent_task_owned');
-  const host=await(deps.resolveHost??resolveNativeAgentHost)(deps.env??process.env);
+  let host;
+  try{host=await(deps.resolveHost??resolveNativeAgentHost)(deps.env??process.env,{investigation});}
+  catch(error){
+   if(!investigation||error.message!=='native_agent_investigation_service_unavailable')throw error;
+   await db.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL,error_message=$2,updated_at=NOW() WHERE id=$1",[task.id,error.message]);
+   return {retryReason:error.message};
+  }
   if(investigation&&(current.payload?.device_serial||current.payload?.qiumi_route?.device_hint))throw Error('native_agent_investigation_resource_invalid');
   let launch;
   if(investigation){
@@ -65,7 +71,7 @@ async function reserve(pool,task,deps){
    catch(error){
     if(error.status!==503)throw error;
     await db.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL,error_message='coding_investigation_source_unavailable',updated_at=NOW() WHERE id=$1",[task.id]);
-    return {sourceUnavailable:true};
+    return {retryReason:'coding_investigation_source_unavailable'};
    }
   }
   if(launch)Object.assign(launch.investigation,{receipt_id:receipt.receipt_id,source_id:receipt.source_id});
@@ -175,7 +181,7 @@ export async function triggerNativeAgent(task,deps={}){
   if(task.result?.native_agent||errorCode(error)==='native_agent_binding_unconfirmed')return {success:false,dispatchUncertain:true,reason:errorCode(error),runId:boundRun(task),executor:'native-agent'};
   return blockPreflight(pool,task,errorCode(error));
  }
- if(plan.sourceUnavailable)return {success:false,wait:true,taskStateHandled:true,reason:'coding_investigation_source_unavailable',execution_state:'not_started',taskId:task.id};
+ if(plan.retryReason)return {success:false,wait:true,taskStateHandled:true,reason:plan.retryReason,execution_state:'not_started',taskId:task.id};
  if(plan.capacity)return {success:false,wait:true,nativeCapacityWait:true,taskStateHandled:true,reason:'native_agent_capacity',execution_state:'not_started',taskId:task.id};
  try{
   if(plan.action!=='start')await(deps.setLease??setBrainLease)(pool,task.id,Math.ceil(plan.binding.request.timeout_ms/1000)+900);
