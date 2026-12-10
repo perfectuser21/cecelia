@@ -11,6 +11,9 @@ import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST
 import { mergeProtectedToonflowCandidate, readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
 import { readToonflowPreparation } from './toonflow-preparation.js';
+import { isReleaseStoragePull, matchesReleaseStorageCandidate } from './toonflow-release-storage-admission.js';
+import { readCanvasStoragePolicy, RELEASE_STORAGE_SCOPE } from './canvas-storage-policy.js';
+import { readCanvasStorageSource } from './canvas-storage-source.js';
 import { toonflowPostMergeContext } from './toonflow-post-merge-context.js';
 import { finishToonflowPostMerge, replayToonflowPostMergeRelay } from './toonflow-post-merge.js';
 
@@ -71,12 +74,19 @@ async function verifyUniqueCurrentPull({ pr, head, base }, branch, readGitHub) {
     && pull.base?.ref === TOONFLOW.branch && pull.base?.sha === base && pull.base.repo?.full_name === TOONFLOW.repo;
 }
 
-async function verifyWorkflowTree({ base, head }, readGitHub) {
+export async function verifyWorkflowTree(candidate, branch, readGitHub) {
+  const { base, head } = candidate;
   const pathAt = revision => `${REPOSITORY}/contents/${WORKFLOW_PATH}?ref=${revision}`;
   const verifiedFile = (file, revision) => file?.type === 'file' && file.path === WORKFLOW_PATH && SHA.test(file.sha)
     && file.url === `${API}/${pathAt(revision)}` && file.html_url === `${HOSTED}/blob/${revision}/${WORKFLOW_PATH}`;
   const [baseFile, headFile] = await Promise.all([readGitHub(pathAt(base)), readGitHub(pathAt(head))]);
-  return verifiedFile(baseFile, base) && verifiedFile(headFile, head) && baseFile.sha === headFile.sha;
+  if (!verifiedFile(baseFile, base) || !verifiedFile(headFile, head)) return false;
+  if (isReleaseStoragePull(candidate)) {
+    if (!matchesReleaseStorageCandidate(candidate, branch)) return false;
+    const policy = readCanvasStoragePolicy(undefined, RELEASE_STORAGE_SCOPE);
+    return baseFile.sha === policy.product.blobs[WORKFLOW_PATH].blob_sha && headFile.sha === policy.native_regression.blob_sha;
+  }
+  return baseFile.sha === headFile.sha;
 }
 
 function validNativeRun(run, candidate, branch) {
@@ -112,7 +122,7 @@ export async function verifyToonflowNativeRegression(candidate, branch, readGitH
   const [check, current, trustedWorkflow] = await Promise.all([
     readGitHub(`${REPOSITORY}/check-runs/${job.id}`),
     latestNativeRun(candidate, branch, readGitHub),
-    verifyWorkflowTree(candidate, readGitHub),
+    verifyWorkflowTree(candidate, branch, readGitHub),
   ]);
   if (!trustedWorkflow || check?.id !== job.id || check.name !== CHECK_NAME || check.head_sha !== candidate.head
     || check.app?.id !== CHECK_APP || check.status !== 'completed' || check.conclusion !== 'success'
@@ -165,6 +175,10 @@ async function currentCandidate(db, task, expected, { verifyRoute }, { lock = fa
   const actual = approvedCandidate(current);
   if (!actual || !isDeepStrictEqual(actual, expected)) return null;
   await verifyRoute(db, current);
+  if (isReleaseStoragePull(actual.candidate)) {
+    if (!matchesReleaseStorageCandidate(actual.candidate, actual.branch)) return null;
+    await readCanvasStorageSource(db, RELEASE_STORAGE_SCOPE);
+  }
   return current;
 }
 

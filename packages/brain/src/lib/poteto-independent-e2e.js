@@ -1,5 +1,10 @@
 import { createPublicKey, verify } from 'node:crypto';
 
+import { casePin } from '../../scripts/fleet-worker/poteto-qa-cases.mjs';
+import { isReleaseStoragePull, matchesReleaseStorageCandidate } from './toonflow-release-storage-admission.js';
+import { readCanvasStoragePolicy, RELEASE_STORAGE_SCOPE } from './canvas-storage-policy.js';
+
+const storageCriterion = '独立验收：导入候选镜像前验证双站备份容量，按不可变摘要保护裁剪镜像，并在远端归档完整读回后回收旧镜像。';
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const encoding = /^[A-Za-z0-9_-]+$/;
@@ -58,6 +63,15 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
     }
   }
   if (pending.length === proof.evidence.length) return null;
+  if (isReleaseStoragePull(identity)) {
+    if (!matchesReleaseStorageCandidate({ ...identity, url: task.result.ship_candidate.pr_url }, task.payload?.branch)) return null;
+    const policy = readCanvasStoragePolicy(undefined, RELEASE_STORAGE_SCOPE);
+    const [{ caseId, witnessPath }] = policy.profile.cases;
+    const pin = casePin({ id: caseId, argv: ['python3', '-I', '-B', '/poteto-qa-case'], fixture_sha256: policy.witness.blobs[witnessPath].sha256 });
+    const witnessed = proof.evidence.find(item => item.criterion === storageCriterion);
+    if (!witnessed || witnessed.base?.observation !== 'exit=1' || witnessed.head?.observation !== 'exit=0'
+      || witnessed.head.case_id !== caseId || witnessed.head.case_pin?.value !== pin) return null;
+  }
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
     base: proof.base, head: proof.head, pending_criteria: pending };
