@@ -62,13 +62,15 @@ export async function launchPotetoQa(pin, profileFile) {
     model: profile.model, scratchRoot: profile.scratch_root };
   const taskLedger = createPotetoQaLedger(ledger);
   const runJudge = createReadOnlyQaSession(codex);
+  const scopedStages = pin.repo === CECELIA_QA_REPO;
+  const legacyAfterMerge = scopedStages ? [] : profile.after_merge ?? [];
   let reviewed = false;
   const readStageApproval = async context => {
+    if (!scopedStages || !context.stagePending.length) return null;
     const publicKey = createPublicKey(protectedFile(POTETO_QA_STAGE_PUBLIC_KEY, { publicRead: true }));
     const store = createPotetoQaStageStore({ root: POTETO_QA_STAGE_ROOT, publicKey });
     const saved = store.read(context);
-    if (saved || reviewed || pin.repo !== CECELIA_QA_REPO || !context.stagePending.length
-      || (profile.after_merge ?? []).some(criterion => context.acceptance.includes(criterion))) return saved;
+    if (saved || reviewed) return saved;
     reviewed = true;
     const task = await taskLedger.readTask(pin.task_id);
     let approved;
@@ -96,7 +98,7 @@ export async function launchPotetoQa(pin, profileFile) {
   if (pin.phase === 'case-author') {
     const reviewKey = createPrivateKey(protectedFile(reviewKeyFile));
     return authorMissingCases(pin, {ledger:taskLedger,runJudge,
-      reviewKey,afterMerge:profile.after_merge ?? [],readStageApproval});
+      reviewKey,afterMerge:legacyAfterMerge,readStageApproval});
   }
   if (pin.phase !== undefined && pin.phase !== 'post-merge') throw new Error('poteto_qa_phase_invalid');
   const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
@@ -107,7 +109,7 @@ export async function launchPotetoQa(pin, profileFile) {
   }
   const task = await taskLedger.readTask(pin.task_id);
   const { acceptance, intent } = task.result.coding_pathway_selection;
-  const afterMerge = (profile.after_merge ?? []).filter(criterion => acceptance.includes(criterion));
+  const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
     { ledger, signingKey, codex, readStageApproval });
