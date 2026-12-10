@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {StringDecoder} from 'node:string_decoder';
 import {prepareCodexAuth, codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -59,7 +60,34 @@ function stopGroup(child) {
   catch(error){if(error.code!=='ESRCH')throw error;}
 }
 
-function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlineMs,signal,registerAgentRoot}) {
+function activityOutput(keys, report) {
+  const decoder=new StringDecoder('utf8'), valid=new Set(keys);
+  // Codex may prepend an elapsed-time probe. Match its command and stdout
+  // together so a UI dump or unrelated program cannot supply a marker.
+  const progressCommand=/^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:sh|bash|zsh) -l?c "(date \+%s(?:\n|; ))?printf 'FOUNDATION_ACTIVITY %s %s\\\\n' (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)"$/;
+  let pending='';
+  return chunk=>{
+    const lines=(pending+decoder.write(chunk)).split('\n');
+    pending=lines.pop();
+    for(const line of lines){
+      if(!line.includes('FOUNDATION_ACTIVITY '))continue;
+      let event;
+      try{event=JSON.parse(line);}catch{continue;}
+      const item=event?.item;
+      if(event?.type!=='item.completed'||item?.type!=='command_execution'||item.exit_code!==0
+        ||typeof item.command!=='string'||typeof item.aggregated_output!=='string')continue;
+      const match=progressCommand.exec(item.command);
+      if(!match)continue;
+      const [, timestamped, action, id]=match;
+      if(!valid.has(id)||timestamped&&!/^\d{1,20}\n/.test(item.aggregated_output))continue;
+      const output=timestamped?item.aggregated_output.replace(/^\d{1,20}\n/,''):item.aggregated_output;
+      const marker=`FOUNDATION_ACTIVITY ${action} ${id}`;
+      if(output===marker||output===marker+'\n')report({id,action});
+    }
+  };
+}
+
+function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlineMs,signal,registerAgentRoot,onStdout}) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
     let reason,logBytes=0,closed=false;
@@ -68,14 +96,14 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
       try{stopGroup(child);}
       catch{reason='workflow_parent_stop_unconfirmed';}
     }
-    const output=file=>chunk=>{
+    const output=(file,consume)=>chunk=>{
       if(reason)return;
       logBytes+=chunk.length;
       if(logBytes>maxLogBytes){stop('workflow_parent_log_limit');return;}
-      try{fs.writeFileSync(file,chunk);}
+      try{fs.writeFileSync(file,chunk);consume?.(chunk);}
       catch{stop('workflow_parent_log_failed');}
     };
-    child.stdout.on('data',output(stdout));
+    child.stdout.on('data',output(stdout,onStdout));
     child.stderr.on('data',output(stderr));
     child.stdin.on('error',()=>stop('workflow_parent_input_delivery_failed'));
     child.once('error',()=>stop('workflow_parent_spawn_failed'));
@@ -112,6 +140,7 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
 
 export async function runCodexWorkflowParent({
   codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,registerAgentRoot,
+  activityKeys=[],onActivityProgress,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -148,7 +177,10 @@ export async function runCodexWorkflowParent({
   }
   const inputPath=path.join(frozen,'workflow-run-input.json');
   fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources}),{flag:'wx',mode:0o400});
-  const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n`;
+  const progress = typeof onActivityProgress==='function'&&activityKeys.length
+    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
+    : '';
+  const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
@@ -164,7 +196,8 @@ export async function runCodexWorkflowParent({
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
     const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,'--enable','multi_agent_v2',
       'exec','--ephemeral','--skip-git-repo-check','--json','-'],
-      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot});
+      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
+      onStdout:progress?activityOutput(activityKeys,onActivityProgress):undefined});
     return {exit_code,transcript_path:transcriptPath};
   }finally{
     if(stderr!==undefined)fs.closeSync(stderr);

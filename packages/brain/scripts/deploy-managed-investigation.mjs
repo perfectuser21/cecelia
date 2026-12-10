@@ -4,7 +4,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {collectNativeBundle,installNativeBundle} from './native-agent-release.mjs';
 import releases from './fleet-worker/managed-investigation-release.cjs';
-const {defaults,protectedBytes,protectedDirectory,digest,check,createManagedReleaseReader}=releases;
+const {defaults,protectedBytes,protectedDirectory,digest,check,createManagedReleaseReader,registeredWorktrees,profileConfig,profileFile}=releases;
 const brainRoot=fileURLToPath(new URL('../',import.meta.url));
 const hex=/^[a-f0-9]{64}$/;
 const put=(file,bytes,mode)=>fs.writeFile(file,bytes,{mode,flag:'wx'});
@@ -63,13 +63,8 @@ export async function stageManagedInvestigation(opts=defaults,sourceFile) {
     command:policy.command,command_sha256:policy.command_sha256,home:'/private/var/empty',cwd,
     models:['gpt-6.2-sol'],model_aliases:{'gpt-6.2-sol':'gpt-6.2-sol'},thinking:['medium'],timeout_ms:1800000,
     skill_roots:[],skills:{}};
-  if(runner.worktree_root!==undefined){
-    const root=runner.worktree_root;
-    check(root===path.join(path.dirname(authHome),'worktrees') && await fs.realpath(root)===root && (await fs.stat(root)).isDirectory());
-    const registered=Object.keys(runner.registered_products??{}).sort();
-    check(registered.every(repo=>/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/i.test(repo)));
-    profile.managed_product_worktrees={root,registered};
-  }
+  const worktrees=registeredWorktrees(runner);
+  if(worktrees)profile.managed_product_worktrees=worktrees;
   await serviceDirectory(opts.serviceRoot,opts.owner,process.getgid(),opts===defaults?0o755:0o700);
   await serviceDirectory(state,authStat.uid,authStat.gid,0o700);
   await serviceDirectory(cwd,authStat.uid,authStat.gid,0o700);
@@ -94,9 +89,20 @@ export async function stageManagedInvestigation(opts=defaults,sourceFile) {
       if(!['ENOTEMPTY','EEXIST'].includes(error.code))throw error;
     }
     const saved=JSON.parse(protectedBytes(path.join(finalDir,'release-certificate.json'),opts));
-    check(saved.config_sha256===cert.config_sha256);
     const reader=createManagedReleaseReader(opts);
-    await reader.openManagedInvestigationRelease(sha256);
+    const original=await reader.openManagedInvestigationRelease(sha256);
+    if(saved.config_sha256!==cert.config_sha256) {
+      const selected=profileConfig(JSON.parse(protectedBytes(original.config_path,opts)),runner);
+      const bytes=Buffer.from(JSON.stringify(selected)+'\n');
+      check(digest(bytes)===cert.config_sha256);
+      const target=profileFile(finalDir,digest(JSON.stringify(selected)));
+      const profiles=path.dirname(path.dirname(target));
+      await fs.mkdir(profiles,{recursive:true,mode:0o755});protectedDirectory(profiles,opts);
+      const pending=path.join(tmp,'profile');await fs.mkdir(pending,{mode:0o755});
+      await put(path.join(pending,'operator-config.json'),bytes,0o444);
+      try{await fs.rename(pending,path.dirname(target));}catch(error){if(!['ENOTEMPTY','EEXIST'].includes(error.code))throw error;}
+      check(protectedBytes(target,opts).equals(bytes));
+    }
     const admissions=path.join(opts.releaseRoot,'admissions');
     await fs.mkdir(admissions,{recursive:true,mode:0o755});protectedDirectory(admissions,opts);
     const file=path.join(admissions,runner.release_commit+'.json');

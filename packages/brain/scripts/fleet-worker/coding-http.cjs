@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { CECELIA_REPO, authorOutcome } = require('./qa-author-contract.cjs');
+const { CECELIA_REPO, authorOutcome, feedbackMatchesState } = require('./qa-author-contract.cjs');
 const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
@@ -112,10 +112,16 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
         && exit_code === null && signal == null && result.error === 'coding_supervisor_lost';
       const outcome = qa && identity.phase === 'case-author' && status === 'exited'
         ? authorOutcome(exit_code,signal ?? null,result.author_protocol !== undefined) : null;
+      const feedback = result?.author_feedback;
+      if (feedback !== undefined && !(qa && feedbackMatchesState(identity,feedback,status,exit_code))) {
+        writeJson(response,409,{error:'coding_inspect_unconfirmed'});
+        return;
+      }
       const receipt = { schema_version: qa ? 'fleet-coding-qa-inspect/v1' : 'fleet-coding-inspect/v1', ...identity, status,
         ...(status === 'exited' ? { exit_code: Number.isInteger(exit_code) ? exit_code : null,
           signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}),
         ...(outcome && { author_outcome: outcome }),
+        ...(feedback !== undefined && {author_feedback:feedback}),
         ...(interrupted && { interruption: 'supervisor_lost' }) };
       const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
       writeJson(response, 200, { receipt, signature });

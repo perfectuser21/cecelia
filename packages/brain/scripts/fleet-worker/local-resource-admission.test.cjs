@@ -126,3 +126,17 @@ describe('本机即时资源准入', () => {
     }
   });
 });
+
+it('只有完整有效的测量越过容量阈值时才标记容量不足', async () => {
+  const high = { 'sysctl -n vm.loadavg': '{ 100.00 2.00 1.00 }' };
+  await expect(fixture(high).guard()).rejects.toMatchObject({ message: 'attempt_local_resources_unavailable', statusCode: 429, code: 'attempt_local_capacity_exhausted' });
+  for (const overrides of [
+    { ...high, 'df -kP /controlled': 'invalid' },
+    { ...high, 'docker info --format {{json .}}': '{' },
+    { 'memory_pressure -Q': new Error('probe failed') },
+  ]) {
+    const error = await fixture(overrides).guard().catch(e => e);
+    expect(error.statusCode).toBe(429);
+    expect(error.code).toBeUndefined();
+  }
+});

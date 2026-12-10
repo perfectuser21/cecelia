@@ -213,3 +213,18 @@ it.each([
   change(f);
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
+
+it('原生未交件的失败和待复核保留原状态及说明，完成仍拒绝显式空交件',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ const result={task_id:job.task_id,run_id:job.run_id,status:'needs_review',summary:'原始检查不足',evidence:[],deliveries:[]};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result:result};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked',reason:result.summary,result:{workflow_result:result}});
+ const failed={...result,status:'failed'};
+ observed.output.workflow_result=failed;
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'failed',result:{workflow_result:failed}});
+ observed.output.workflow_result={...result,status:'completed',evidence:[{ref:'evidence:1'}]};
+ expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+});

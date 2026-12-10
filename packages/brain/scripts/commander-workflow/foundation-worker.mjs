@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {prepareFoundationJob} from './foundation-worker-bundle.mjs';
 import {isMainModule} from './runtime-support.mjs';
@@ -36,15 +37,17 @@ export function readWorkerConfig(filename){
 }
 export function createFoundationRequest(config,{env=process.env,fetchFn=globalThis.fetch}={}){
  const token=env.CECELIA_INTERNAL_TOKEN;if(typeof token!=='string'||!token.trim())fail('internal_token_required');
- return async(route,body)=>{
-  const response=await fetchFn(new URL('/api/brain/workflow-foundation'+route,config.brain_url),{method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),headers:{'Content-Type':'application/json','X-Internal-Token':token},body:JSON.stringify(body)});
+ return async(route,body,{timeoutMs=30000,signal}={})=>{
+  const timeout=AbortSignal.timeout(timeoutMs);
+  const response=await fetchFn(new URL('/api/brain/workflow-foundation'+route,config.brain_url),{method:'POST',redirect:'error',
+   signal:signal?AbortSignal.any([timeout,signal]):timeout,headers:{'Content-Type':'application/json','X-Internal-Token':token},body:JSON.stringify(body)});
   const bytes=await response.text();if(Buffer.byteLength(bytes)>8*1024*1024)fail('response_oversized');
   let data;try{data=JSON.parse(bytes);}catch{fail('response_invalid');}
   if(!response.ok){const code=typeof data?.error==='string'?data.error:data?.error?.code??data?.code;throw Object.assign(Error(typeof code==='string'&&/^[A-Za-z0-9_.-]{1,100}$/.test(code)?code:'foundation_worker_api_rejected'),{status:response.status});}
   return data;
  };
 }
-export async function launchFoundationSupervisor(prepared,{env=process.env,agentRootControl}={}){
+export async function launchFoundationSupervisor(prepared,{env=process.env,agentRootControl,onActivityProgress}={}){
  if(env.DBOS_DURABLE_ENABLED!=='true'||!env.COMMANDER_DATABASE_URL)fail('database_configuration_required');
  // Brain内部令牌只供此调度客户端，不下传给业务宿主和其子进程。
  const childEnv={...env};
@@ -56,8 +59,14 @@ export async function launchFoundationSupervisor(prepared,{env=process.env,agent
  try{
   return await new Promise((resolve,reject)=>{
    const entry=prepared.agentWorkflow?'./host.mjs':'./supervise.mjs';
-   const child=spawn(process.execPath,[fileURLToPath(new URL(entry,import.meta.url)),'--manifest',prepared.manifestPath,'--result',prepared.resultPath],{stdio:['ignore',log,log,...(agentRootControl?[agentRootControl.fd]:[])],env:childEnv});
-   child.once('error',reject);child.once('exit',(code,signal)=>resolve({code,signal}));
+   const stdio=['ignore',log,log];
+   if(onActivityProgress)stdio.push(agentRootControl?.fd??'ignore','ipc');
+   else if(agentRootControl)stdio.push(agentRootControl.fd);
+   const child=spawn(process.execPath,[fileURLToPath(new URL(entry,import.meta.url)),'--manifest',prepared.manifestPath,'--result',prepared.resultPath],{stdio,env:childEnv});
+   if(onActivityProgress)child.on('message',message=>{
+    if(message?.type==='foundation_activity_progress')onActivityProgress(message);
+   });
+   child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
   });
  }finally{fs.closeSync(log);}
 }
@@ -80,12 +89,44 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
   throw error;
  }
  if(!ready?.run||digest(ready.run)!==digest(prepared.manifest.run))fail('ready_identity_conflict');
+ let progress=Promise.resolve();
+ const seen=new Set(),keys=new Set(ready.run.contract.activities.map(activity=>activity.key));
+ const identity={machine_id:config.machine_id,run_id:job.run_id};
+ const progressController=new AbortController();
+ const progressOptions={timeoutMs:3000,signal:progressController.signal};
+ const onActivityProgress=({id,action})=>{
+  const key=id+':'+action;
+  if(!keys.has(id)||!['start','delivered','fail'].includes(action)||seen.has(key))return;
+  seen.add(key);
+  progress=progress.then(async()=>{
+   const route=`/tasks/${job.task_id}/activity-progress`,body={...identity,id,action};
+   while(!progressController.signal.aborted){
+    let response;
+    try{response=await request(route,body,progressOptions);}
+    catch(error){
+     if(error.status&&error.status<500&&![408,429].includes(error.status))throw error;
+     await delay(750,undefined,{signal:progressController.signal});
+     continue;
+    }
+    if(response?.task_id!==job.task_id||response.run_id!==job.run_id
+      ||response.id!==id||response.action!==action||typeof response.replayed!=='boolean')fail('activity_progress_receipt_invalid');
+    return;
+   }
+  }).catch(error=>{
+   seen.delete(key);
+   if(!progressController.signal.aborted)console.error(JSON.stringify({event:'foundation_activity_progress_rejected',error:reasonCode(error)}));
+  });
+ };
  let error;try{
   const scope={task_id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,machine_id:config.machine_id};
-  if(prepared.agentWorkflow&&agentRootFd!==undefined&&job.tenant_id)await launch(prepared,{agentRootControl:{fd:agentRootFd,scope}});
+  if(prepared.agentWorkflow)await launch(prepared,{onActivityProgress,
+   ...(agentRootFd!==undefined&&job.tenant_id?{agentRootControl:{fd:agentRootFd,scope}}:{})});
   else await launch(prepared);
  }catch(e){error=e;}
- const result=await request(`/tasks/${job.task_id}/reconcile`,{machine_id:config.machine_id,run_id:job.run_id});
+ let closeProgress;
+ try{await Promise.race([progress,new Promise(resolve=>{closeProgress=setTimeout(resolve,3500);})]);}
+ finally{clearTimeout(closeProgress);progressController.abort();}
+ const result=await request(`/tasks/${job.task_id}/reconcile`,identity);
  if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['in_progress','completed','failed','blocked'].includes(result.status))fail('reconcile_identity_conflict');
  if(error&&result.status==='in_progress')throw error;
  return result;
