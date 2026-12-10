@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {projectManagedBinding} from './managed-resource-binding.mjs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -52,7 +53,7 @@ function ensureDirectory(root,relative){
 function rejectTemplateAuthority(value){
  if(!object(value)&&!Array.isArray(value))return;
  for(const [key,item] of Object.entries(value)){
-  if(/^(cwd|runtimeRoot|codex_auth|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
+  if(/^(managed_resource_assignment|cwd|runtimeRoot|codex_auth|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
   if(key==='command'&&!['@node','@codex'].includes(item))fail('profile_command_rejected');
   rejectTemplateAuthority(item);
  }
@@ -128,6 +129,9 @@ export function prepareFoundationJob(job,config){
   ...(job.cleanup_deadline_ms===undefined?{}:{cleanup_deadline_ms:job.cleanup_deadline_ms})};
  const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd)};
  if(agentWorkflow) manifest.profile.workflow_agent.support_files=agentWorkflow.supportFiles.map(file=>file.path);
+ if(agentWorkflow && profile.workflow_agent.resource_provider===undefined && job.managed_binding!==undefined){
+  manifest.profile.managed_resource_assignment=projectManagedBinding(job,config);
+ }
  const candidate=path.join(runDirectory,randomUUID()+'.preflight.json');
  try{
   fs.writeFileSync(candidate,JSON.stringify(manifest),{flag:'wx',mode:0o600});

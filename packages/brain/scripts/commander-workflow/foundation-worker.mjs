@@ -21,7 +21,7 @@ export function readWorkerConfig(filename){
   const stat=fs.fstatSync(fd);if(!stat.isFile()||(stat.mode&0o077)!==0||stat.uid!==process.getuid()||stat.size>65536)fail('config_unprotected');
   config=JSON.parse(fs.readFileSync(fd,'utf8'));
  }finally{fs.closeSync(fd);}
- if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_command','poll_ms'].includes(k))
+ if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_command','poll_ms','managed_resource_source'].includes(k))
   ||typeof config.machine_id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(config.machine_id))fail('config_invalid');
  let url;try{url=new URL(config.brain_url);}catch{fail('url_invalid');}
  if(url.username||url.password||url.search||url.hash||url.pathname!=='/'||!(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))fail('url_invalid');

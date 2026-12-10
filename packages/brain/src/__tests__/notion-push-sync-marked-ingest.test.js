@@ -600,7 +600,7 @@ describe('Notion 通用 Workflow 入账', () => {
     })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
     expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
       workflow_id: workflowId, release_id: release, input: { binding_key: 'team-route', business: { label: '只读验收' } },
-    }), { notionFoundation: { pageId, tenantId: targetTenant, workflowKey: key } });
+    }), { notionFoundation: { pageId, tenantId: targetTenant, workflowKey: key, managedBindingKey:'team-route' } });
     expect(mockNotionReq.mock.calls[1][3].properties.Description.rich_text[0].text.content).toContain(`brain:${workflowId}`);
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
   });
@@ -644,7 +644,7 @@ describe('Notion 通用 Workflow 入账', () => {
     expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
       workflow_id: workflowId, release_id: release,
       input: { binding_key: 'team-route', business: { label: '中文原页' } },
-    }), { notionFoundation: { pageId, zhPageId: sourcePage.id, tenantId: targetTenant, workflowKey: key } });
+    }), { notionFoundation: { pageId, zhPageId: sourcePage.id, tenantId: targetTenant, workflowKey: key, managedBindingKey:'team-route' } });
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
   });
 
