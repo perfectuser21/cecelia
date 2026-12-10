@@ -2583,13 +2583,13 @@ async function triggerCeceliaRun(task, options = {}) {
   const admission = borrowed ? options.drainAdmission : beginBrainLaunch(task?.id);
   if (!admission) return { success: false, reason: 'draining', error: 'draining', admissionRejected: true };
   try {
-    return await triggerAdmittedCeceliaRun(task, options.toonflowDispatchClaim);
+    return await triggerAdmittedCeceliaRun(task, options.toonflowDispatchClaim, options.selectedInvestigation);
   } finally {
     if (!borrowed) finishBrainLaunch(admission);
   }
 }
 
-async function triggerAdmittedCeceliaRun(task, toonflowClaim) {
+async function triggerAdmittedCeceliaRun(task, toonflowClaim, selectedInvestigation) {
   assertExternalExecutionAllowed();
   // 必须早于所有桥接、技能覆盖与运行账写入；旧任务不会产生假 run。
   if (isRetiredDecomposition(task)) {
@@ -2598,9 +2598,9 @@ async function triggerAdmittedCeceliaRun(task, toonflowClaim) {
   if (isRetiredDevelopmentTask(task)) {
     return { success: false, taskId: task?.id, reason: RETIRED_DEVELOPMENT_CODE, error: RETIRED_DEVELOPMENT_CODE, retiredBeforeStart: true };
   }
-  if (task.task_type === 'research') {
+  if (task.task_type === 'research' && selectedInvestigation !== false) {
     const { codingInvestigationReceipt } = await import('./lib/coding-investigation-relay.js');
-    if (await codingInvestigationReceipt(pool, task)) {
+    if (selectedInvestigation === true || await codingInvestigationReceipt(pool, task)) {
       const { triggerNativeAgent } = await import('./native-agent-executor.js');
       return triggerNativeAgent(task);
     }

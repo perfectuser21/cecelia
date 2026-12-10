@@ -11,7 +11,6 @@
  * 保持原 [tick]/[dispatch] 日志前缀不变。
  */
 
-import { codingInvestigationReceipt } from './lib/coding-investigation-relay.js';
 import { isCommanderVerification } from './lib/commander-verification-transport.js';
 import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredDecomposition, parkClaimedRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import pool from './db.js';
@@ -934,7 +933,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
   // 5. Check executor availability and trigger
   scopedFleet = requestsScopedFleetCoding(nextTask);
-  investigation = nextTask.task_type === 'research' && await codingInvestigationReceipt(pool,nextTask);
+  investigation = nextTask.task_type === 'research' && nextTask.coding_investigation_selected === true;
   const needsBridgeCheck = !investigation && !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
     && !isScriptSurface(nextTask.task_type);
 
@@ -1086,7 +1085,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   } else {
     workerDispatchEntered = true;
     execResult = await triggerCeceliaRun(taskToDispatch, {
-      drainAdmission: options.drainAdmission, ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
+      drainAdmission: options.drainAdmission,
+      ...(taskToDispatch.task_type==='research' && typeof nextTask.coding_investigation_selected==='boolean'
+        ? {selectedInvestigation:investigation} : {}), ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
     });
   }
   if (toonflowClaim && !execResult.success) {

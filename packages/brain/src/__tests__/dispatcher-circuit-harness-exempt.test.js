@@ -140,12 +140,10 @@ describe('dispatcher circuit-breaker通用拒绝与队头阻塞恢复', () => {
 
   it.each([true,false])('真实调查有服务端收据=%s，旧桥熔断时仅正式调查可进入原生执行', async authorized => {
     const id='70000000-0000-4000-8000-000000000005';
-    const task={id,task_type:'research',status:'queued',title:'调查原请求',payload:{}};
+    const task={id,task_type:'research',status:'queued',title:'调查原请求',coding_investigation_selected:authorized,payload:{}};
     mockSelectNextDispatchableTask.mockReset().mockResolvedValueOnce(task).mockResolvedValue(null);
     mockQuery.mockImplementation(async sql=>{
       if(sql.includes('UPDATE tasks SET claimed_by'))return {rows:[{id}],rowCount:1};
-      if(sql.includes('FROM work_routing_receipts parent'))return {rows:authorized?
-        [{receipt_id:id,source_id:'coding-investigation:'+'a'.repeat(64),coding_investigation:{}}]:[]};
       if(sql.includes('SELECT * FROM tasks WHERE id'))return {rows:[{...task,status:'in_progress'}]};
       return {rows:[]};
     });
