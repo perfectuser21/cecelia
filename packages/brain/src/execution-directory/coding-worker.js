@@ -1,3 +1,4 @@
+import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from '../lib/managed-project-dispatch.js';
 import authorContract from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
 import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/coding-pathway-completion.js';
@@ -204,7 +205,7 @@ function codingRepository(value) {
   return repo;
 }
 
-export async function withManagedCodingAuthority({ pool, task, branch, accountId,
+export async function withManagedCodingAuthority({ pool, task, branch, accountId, starting = false,
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }, operation) {
   const machineId = resolvePrimaryWorkerId();
   const payload = task.payload ?? {};
@@ -230,9 +231,13 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   }, async (authority, db) => {
     requireScopedGrant(repo, authority.grant, 'coding');
     if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
-    if (registeredProfile(repo,'coding')) {
+    if (starting && requestsScopedFleetCoding(task)) {
+      if (repo !== payload.base_repo || payload.branch !== branch || !await hasScopedManagedCodingAuthority(db, task)) {
+        throw fail('managed_coding_authority_unavailable');
+      }
+    } else if (registeredProfile(repo, 'coding')) {
       if (payload.branch !== branch) throw fail('registered_coding_identity_mismatch');
-      await assertRegisteredCodingRoute(db,task,repo);
+      await assertRegisteredCodingRoute(db, task, repo);
     }
     return operation({ ...authority, machineId, repo, accountId: target.account }, db);
   });
@@ -264,7 +269,7 @@ export const inspectManagedWorkspaceShipping = options => inspectManagedShipping
 
 export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN, fetchFn = globalThis.fetch }) {
-  return withManagedCodingAuthority({ pool, task, branch, accountId, token }, async ({ node, machineId, repo, accountId }) => {
+  return withManagedCodingAuthority({ pool, task, branch, accountId, token, starting: true }, async ({ node, machineId, repo, accountId }) => {
     await beforeStart();
     const options = {
       endpoint: node.endpoints.worker,
