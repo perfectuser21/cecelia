@@ -1,5 +1,6 @@
 import { resolveGitHubToken } from '../github-credentials.js';
 import { registerImplementationRepository } from '../lib/implementation-ci-snapshot.js';
+import { queueRepositoryOnboarding } from './repository-onboarding.js';
 import { loadRepositoryFacts } from '../work-routing-store.js';
 
 const OWNER = 'perfectuser21';
@@ -36,12 +37,13 @@ async function listOwnedRepositories(fetchFn, token) {
 
 export async function reconcileOwnedRepositories(pool, {
   fetchFn = fetch, getToken = resolveGitHubToken, readFacts = loadRepositoryFacts,
-  register = registerImplementationRepository,
+  register = registerImplementationRepository, followUp,
 } = {}) {
   const repos = await listOwnedRepositories(fetchFn, await getToken());
   const facts = await readFacts(pool);
   const scopes = new Set(facts.map(fact => fact.scope_key));
   const failures = [];
+  const verified = [];
   let created = 0;
   for (const repo of repos) {
     const name = repo.name.toLowerCase();
@@ -49,7 +51,10 @@ export async function reconcileOwnedRepositories(pool, {
     const matches = facts.filter(fact => [fact.repo, ...fact.aliases]
       .some(alias => [name, slug].includes(alias.toLowerCase())));
     if (matches.length === 1 && [matches[0].repo, ...matches[0].aliases]
-      .some(alias => alias.toLowerCase() === slug)) continue;
+      .some(alias => alias.toLowerCase() === slug)) {
+      verified.push({id: repo.id, source: repo.full_name, scope: matches[0].scope_key});
+      continue;
+    }
     if (matches.length) {
       failures.push(repo.full_name + ' ambiguous_identity');
       continue;
@@ -68,17 +73,19 @@ export async function reconcileOwnedRepositories(pool, {
       });
       if (result.created) created++;
       scopes.add(scope);
+      verified.push({id: repo.id, source: repo.full_name, scope});
     } catch (error) {
       failures.push(repo.full_name + ' ' + (error.code || 'registration_failed'));
     }
   }
+  const investigations = followUp ? await followUp(pool, verified) : undefined;
   if (failures.length) throw Error('repository_discovery_failed: ' + failures.join(', '));
-  return { owned: repos.length, created };
+  return { owned: repos.length, created, ...(followUp && { investigations }) };
 }
 
 export async function runRepositoryDiscovery(pool) {
   const now = Date.now();
   if (now < nextCheckAt) return { skipped: true, reason: 'interval_gate' };
   nextCheckAt = now + HOUR_MS;
-  return reconcileOwnedRepositories(pool);
+  return reconcileOwnedRepositories(pool, {followUp: queueRepositoryOnboarding});
 }
