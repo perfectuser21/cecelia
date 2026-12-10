@@ -21,6 +21,7 @@ const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)
 const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
 const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:建议|意见)|(?:只|仅)在(?:这[条次]|本次)?(?:答复|回复|回答)|(?:建议|意见|回复|回答)(?:即可|就好)|\b(?:(?:only|just)\s+(?:(?:give|provide|offer|list|show|share)\s+)?(?:me\s+)?(?:some\s+)?suggestions?|(?:answer|reply|response)\s+only|only\s+in\s+(?:(?:this|the|your)\s+)?(?:answer|reply|response))\b/iu;
+const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)|(?:只|仅)(?:想|需)?(?:分析|解释|排查|调查)|(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动|修改|实施|执行|动手)/u;
 const knownRepoName = /(?:^|[^-\w/])(?:toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
 const zenithJoyDisplayName = /(?<![-\w/.])zenithjoy(?:[ \t]{1,8}workspace)?(?![-.\w/])/iu;
@@ -98,24 +99,33 @@ function explicitFileTarget(command) {
 
 function hasRepositoryCommandTarget(command) {
   const target = command.replace(changeRequest, '');
-  return codingDocumentation.test(target) || sourceFileTarget.test(target)
+  return codingDocumentation.test(target) || sourceFileTarget.test(target) || /白屏|崩溃|无响应|异常退出/u.test(target)
     || codingSubject.test(target.replace(repositoryTerms, ''));
+}
+
+// 只把明确放在修复动词或介词之后的 owner/repo 当作仓库；目标中的文件路径不参与推断。
+function readNamedRepositoryRepair(text) {
+  const lead = /^(?:(?:请|帮我|麻烦)[ \t]*)?(修复|给|为)[ \t]*(`?)([\w.-]{1,100}\/[\w.-]{1,100})\2[ \t]*(的|修复)/u.exec(text);
+  if (!lead || (lead[1] === '修复') !== (lead[4] === '的')) return null;
+  const target = text.slice(lead[0].length).trimStart();
+  return { repoHint: normalizeRepoHint(lead[3]), command: '修复' + target };
 }
 
 export function recognizeCodingRequest(input, classification, options = {}) {
   const text = input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, '');
-  const repoLead = readRepositoryLead(text);
+  const repair = readNamedRepositoryRepair(text);
+  const repoLead = repair ?? readRepositoryLead(text);
   const command = repoLead?.command ?? text;
   const knownRepo = Boolean(repoLead) || knownRepoName.test(text) || mentionsWorkspaceDisplayName(text);
   const hasCodingDocumentation = codingDocumentation.test(text);
   const hasCodingSubject = hasCodingDocumentation || codingSubject.test(text);
   const coding = hasCodingSubject || knownRepo || options.repoHint || options.mapScope;
   const writeRequested = changeRequest.test(command) || directedChangeRequest.test(command);
-  const analysisOnly = readOnly.test(text) || adviceOrAnswerOnly.test(text);
+  const analysisOnly = readOnly.test(text) || adviceOrAnswerOnly.test(text) || (repair != null && repairInquiry.test(text));
   if (!coding || ['query_status', 'create_goal'].includes(classification.type)
     || (!writeRequested && !analysisOnly && !analysisRequest.test(command) && !(knownRepo && hasCodingSubject))) return null;
 
-  const type = knownRepo && hasCodingDocumentation
+  const type = !repair && knownRepo && hasCodingDocumentation
     ? 'capability_change'
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
   const file = repoLead && repoLead.repoHint !== 'perfectuser21/' + workspaceRepo && writeRequested && !analysisOnly

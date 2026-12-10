@@ -331,6 +331,75 @@ describe('Workspace 自然语言编码入口', () => {
 });
 
 describe('现役自然语言编码入口', () => {
+  it('直接指名仓库的中文修复命令沿编码入口核对仓库与授权', async () => {
+    const before = await counts();
+    const skills = 'perfectuser21/zenithjoy-skills';
+    const classroom = 'perfectuser21/classroom-exam-platform';
+    const fileRepair = '请修复 ' + skills + ' 的 dev/scripts/read-poteto-play.sh 离线读取失败。';
+    const pageRepair = '给 ' + classroom + ' 修复登录后刷新白屏的问题。';
+    await client.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
+      VALUES('zenithjoy-skills','zenithjoy-skills','legacy-ledger-v1',$1)
+      ON CONFLICT (scope_key,repo) DO UPDATE SET adapter_config=EXCLUDED.adapter_config`,
+    [{ source_repo: skills }]);
+
+    const preview = input => post('create', { input, options: { createProject: false, createTasks: false } });
+    for (const [input, repoHint, expectedRepo, missing] of [
+      [fileRepair, skills, 'zenithjoy-skills', 'map_scope'],
+      [pageRepair, classroom, null, 'repo'],
+    ]) {
+      const response = await preview(input);
+      expect(response.body).toMatchObject({
+        parsed: { originalInput: input, intentType: 'coding_change', prdDraft: null,
+          codingRequest: { write: true, clearTarget: true, changeKind: 'bugfix', repoHint } },
+        codingIntake: { status: 'read_only', repo: expectedRepo, missingContext: [missing] },
+        created: { project: null, tasks: [] },
+      });
+    }
+    for (const [input, missing] of [
+      [fileRepair + '只给建议。', 'write_authorization'],
+      [pageRepair.replace(classroom, skills).replace('。', '是什么意思？'), 'write_authorization'],
+      ['给 ' + skills + ' 修复一下。', 'change_target'],
+    ]) {
+      expect((await preview(input)).body.codingIntake).toMatchObject({
+        status: 'read_only', missingContext: expect.arrayContaining([missing]),
+      });
+    }
+    const conflicting = await post('create', { input: fileRepair, options: {
+      repoHint: workspaceRepo, createProject: false, createTasks: false,
+    } });
+    expect(conflicting.body.codingIntake).toMatchObject({ status: 'read_only', repo: null, missingContext: ['repo'] });
+    expect((await preview('给 ' + skills + ' 修复建议，涉及登录页面。')).body.parsed.codingRequest?.write).not.toBe(true);
+    expect((await preview('给客服提几个改善客户体验的建议。')).body.parsed.codingRequest).toBeUndefined();
+    expect(await counts()).toEqual(before);
+    const registeredRepair = pageRepair.replace(classroom, 'perfectuser21/' + workspaceRepo);
+    const body = { input: registeredRepair, options: { mapScope: [workspaceMapNode], createProject: false } };
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'registered-repair-fixture');
+    try {
+      for (const input of [
+        '给 perfectuser21/zenithjoy-workspace 修复刷新白屏的建议。',
+        '请修复 perfectuser21/zenithjoy-workspace 的刷新白屏问题，只分析原因，不要修复。',
+      ]) {
+        const response = await request(app).post('/api/brain/intent/create')
+          .set('X-Internal-Token', 'registered-repair-fixture').send({ ...body, input });
+        expect(response.body.codingIntake, input).toMatchObject({
+          status: 'read_only', missingContext: expect.arrayContaining(['write_authorization']),
+        });
+        expect(await counts()).toEqual(before);
+      }
+      expect((await post('create', body)).status).toBe(401);
+      expect(await counts()).toEqual(before);
+      const authorized = await request(app).post('/api/brain/intent/create')
+        .set('X-Internal-Token', 'registered-repair-fixture').send(body);
+      expect(authorized.body).toMatchObject({
+        codingIntake: { status: 'accepted', repo: workspaceRepo },
+        created: { tasks: [expect.objectContaining({ description: registeredRepair, task_type: 'codex_dev' })] },
+      });
+      expect(await counts()).toEqual({ ...before, tasks: before.tasks + 1 });
+    } finally {
+      vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
+    }
+  });
+
   it('execute、create、intent-to-tasks 与聊天复用明确的同一原任务，不生成项目或虚构任务模板', async () => {
     const input = '我想让 Toonflow 的贡献指南更容易找到本地开发入口。';
     const before = await counts();
