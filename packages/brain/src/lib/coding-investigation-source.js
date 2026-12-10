@@ -1,5 +1,3 @@
-import { resolveGitHubToken } from '../github-credentials.js';
-
 const sourceQuery = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   nameWithOwner isArchived viewerPermission defaultBranchRef{name target{oid}}}}`;
 const permittedToWrite = new Set(['ADMIN', 'MAINTAIN', 'WRITE']);
@@ -7,6 +5,7 @@ const permittedToWrite = new Set(['ADMIN', 'MAINTAIN', 'WRITE']);
 export async function readInvestigationSource(repo) {
   const [owner, name] = repo.split('/');
   try {
+    const { resolveGitHubToken } = await import('../github-credentials.js');
     const token = await resolveGitHubToken();
     const response = await fetch('https://api.github.com/graphql', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),

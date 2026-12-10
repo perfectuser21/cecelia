@@ -1,7 +1,6 @@
 import { readInvestigationSource } from './coding-investigation-source.js';
 import { continuationSourcePrefix, investigationSourcePrefix } from './coding-investigation-contract.js';
 import { MAX_PATH_LENGTH, pathOwnedCapabilities } from '../map/path-ownership.js';
-import { defaultExactCommitPathResolver } from '../orchestrator/remote-exact-commit-blob-resolver.js';
 
 const SHA = /^[a-f0-9]{40}$/;
 const hasText = value => typeof value === 'string' && value.trim().length !== 0;
@@ -46,7 +45,6 @@ function checkFindings(findings) {
 }
 
 export async function investigationContinuation(task, record, handoff, steps, deps) {
-  const resolvePath = deps.resolveInvestigationPath ?? defaultExactCommitPathResolver;
   const readSource = deps.readInvestigationSource ?? readInvestigationSource;
   const [step] = steps;
   const { source_repo: repo, base_sha: head, base_ref: ref, change_kind: change } = record;
@@ -63,6 +61,8 @@ export async function investigationContinuation(task, record, handoff, steps, de
   if (current?.base_ref !== ref) reject();
   const findings = step.coding_investigation;
   checkFindings(findings);
+  const resolvePath = deps.resolveInvestigationPath
+    ?? (await import('../orchestrator/remote-exact-commit-blob-resolver.js')).defaultExactCommitPathResolver;
   for (const item of findings.evidence) {
     const entry = await resolvePath({ repo, headSha: head, path: item.path });
     if (entry?.type !== 'blob' || !['100644', '100755'].includes(entry.mode) || entry.sha !== item.blob_sha) reject();
