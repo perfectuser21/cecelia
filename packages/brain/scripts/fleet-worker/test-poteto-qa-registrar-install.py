@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 module = importlib.util.spec_from_file_location('registrar', Path(__file__).with_name('install-poteto-qa-registrar.py'))
@@ -56,6 +57,71 @@ class RegistrarTest(unittest.TestCase):
         snapshot=(self.config/'poteto-qa-launcher.json').stat()
         self.put(proof/'transaction.json',{'written':{'inode':snapshot.st_ino,'dev':snapshot.st_dev,'gid':snapshot.st_gid},'revision':rev,'phase':'candidate_active','target':{'sha':op.digest((self.config/'poteto-qa-launcher.json').read_bytes())},
               'resumeFrom':'candidate_held','restartIntent':{'rollback':False},'heldBoot':'one','resumedBoot':'two'})
+    def combined(self, role='fleetQaCases'):
+        qa=self.host.authority/R
+        for name in ('transaction.json','IDENTITY.json'):
+            (qa/name).unlink()
+        directory=qa.parent.parent/'pstack-combined-rollout'/R
+        for name in ('rollout','ports','transaction','cas','stage-contract','stage-pins','identity'):
+            self.put(directory/(name+'.cjs'), b'// trusted transaction module', 0o444)
+        profile=self.config/'poteto-qa-launcher.json'
+        stamp=profile.stat()
+        source={'release':R,'version':'1.445.483','brainSha':R,'brainVersion':'1.445.483','tree':'c'*40,'run':123}
+        contract=qa/'source-and-incumbent.json'
+        self.put(contract,{**json.loads(contract.read_bytes()),'tree':source['tree']})
+        checks=('source-and-incumbent.json','expected-launcher-profile.json')
+        inventory=''.join(op.digest((qa/name).read_bytes())+'  contract/'+name+'\n' for name in checks).encode()
+        self.put(qa/'SHA256SUMS',inventory)
+        bundle=op.digest(inventory)
+        self.put(qa/'APPROVED-SHA256SUMS',(bundle+'\n').encode())
+        pins={k:op.digest(k.encode()) for k in ['codingHttp','codingRunner','codingPoteto',role,'launcher','runner']}
+        pins['qa']=op.digest(profile.read_bytes())
+        plan={'revision':R,'version':source['version'],'tree':source['tree'],'scope':'APPROVED-EXACT-MAIN','qaBundle':bundle,
+              'members':{k:{'after':v} for k,v in pins.items()}}
+        plan['members']['qa']['destination']=str(profile)
+        self.put(directory/'plan.json',plan)
+        steps={k:{'sha':v} for k,v in pins.items()}
+        steps['qa']['stamp']={'inode':stamp.st_ino,'device':stamp.st_dev,'uid':stamp.st_uid,'gid':stamp.st_gid,'mode':stamp.st_mode}
+        tx={'phase':'candidate_active','resumeFrom':'candidate_held','source':source,'after':pins,'steps':{'apply':steps},
+            **{k:str(uuid.uuid4()) for k in ('owner','initialBoot','heldBoot','activeBoot')}}
+        self.put(directory/'transaction.json',tx)
+        att={k:tx[k] for k in ('phase','source','owner','heldBoot','activeBoot')}
+        return directory, {**att,'draining':False,'pinnedMembers':pins}
+
+    def test_combined_without_single_qa_transaction(self):
+        directory,att=self.combined()
+        with patch.object(self.host,'attest_combined',return_value=att,create=True) as attest:
+            self.assertEqual(self.host.authorized(R),['原发版后的验收'])
+            attest.assert_called_once_with(directory)
+
+    def test_combined_previous_member_set(self):
+        _,att=self.combined('fleetRepositories')
+        with patch.object(self.host,'attest_combined',return_value=att,create=True):
+            self.assertEqual(self.host.authorized(R),['原发版后的验收'])
+
+    def test_combined_rejects_unconfirmed_activation(self):
+        directory,att=self.combined()
+        with patch.object(self.host,'attest_combined',return_value=att,create=True):
+            txfile=directory/'transaction.json'
+            tx=json.loads(txfile.read_bytes())
+            for path,value in [(('phase',),'candidate_held'),(('source','brainSha'),OLD),
+                               (('steps','apply','qa','stamp','inode'),1),(('after','codingHttp'),'0'*64)]:
+                changed=json.loads(json.dumps(tx));target=changed
+                for name in path[:-1]:target=target[name]
+                target[path[-1]]=value
+                self.put(txfile,changed)
+                with self.subTest(path=path),self.assertRaises(ValueError):
+                    self.host.authorized(R)
+            self.put(txfile,tx)
+            for key,value in [('draining',True),('activeBoot',tx['heldBoot']),('pinnedMembers',{'qa':tx['after']['qa']})]:
+                original=att[key];att[key]=value
+                with self.subTest(key=key),self.assertRaises(ValueError):
+                    self.host.authorized(R)
+                att[key]=original
+            manifest=self.host.authority/R/'source-and-incumbent.json'
+            self.put(manifest,manifest.read_bytes()+b' ')
+            with self.assertRaises(ValueError):self.host.authorized(R)
+
     def test_install_rollback(self):
         self.assertEqual(self.host.authorized(R),['原发版后的验收'])
         self.host.deploy(R)
