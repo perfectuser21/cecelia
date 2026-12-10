@@ -12,6 +12,7 @@ const run = value => typeof value === 'string' && runId.test(value);
 const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
+export const QA_STAGE_SEAL = 'qa_stage_seal';
 
 export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
   const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;
@@ -57,8 +58,10 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
         || item.base.case_pin.value !== item.head.case_pin.value)) return null;
     }
   }
-  if (pending.length === proof.evidence.length) return null;
+  if (pending.length === proof.evidence.length
+    || (proof.stage_approval_sha256 !== undefined && (!hash(proof.stage_approval_sha256) || !pending.length))) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
-    base: proof.base, head: proof.head, pending_criteria: pending };
+    base: proof.base, head: proof.head, pending_criteria: pending,
+    ...(proof.stage_approval_sha256 && { stage_approval_sha256: proof.stage_approval_sha256 }) };
 }

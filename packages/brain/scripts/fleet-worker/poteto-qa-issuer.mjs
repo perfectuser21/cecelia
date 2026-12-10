@@ -88,6 +88,27 @@ function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, develo
   };
 }
 
+function stageContext(identity, binding) {
+  const { task_id, repo, pr, base, head } = identity;
+  return {
+    identity: { task_id, repo, pr, base, head, criteria_sha256: authorContract.criteriaDigest(binding.acceptance) },
+    acceptance: binding.acceptance,
+    stagePending: binding.stage_pending,
+    developmentActor: binding.development_actor,
+    developmentRunId: binding.development_run_id,
+  };
+}
+
+export function liveQaStageContext(task, identity, pull) {
+  checkPull(pull, identity);
+  const explicitBinding = !isBuiltInQaRepository(identity.repo) || authorContract.headedAuthorTask(task);
+  const developmentRun = explicitBinding ? task.payload?.current_run_id ?? null : undefined;
+  const criteriaHash = explicitBinding ? identity.criteria_sha256 : undefined;
+  const binding = taskBinding(task, identity, pull, developmentRun, criteriaHash);
+  assert(binding.development_actor === task.claimed_by, 'actor_changed');
+  return stageContext(identity, binding);
+}
+
 export function readQaNativeTurn(stdout) {
   assert(text(stdout) && Buffer.byteLength(stdout) <= 4 * 1024 * 1024, 'native_stream_invalid');
   let rows;
@@ -150,7 +171,7 @@ function checkExecution(result, request, inputHash, isHead) {
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
   assert(matches(uuid, identity.task_id) && matches(repoName, identity.repo) && Number.isSafeInteger(identity.pr)
@@ -159,15 +180,18 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
     && Array.isArray(afterMerge), 'input_invalid');
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
-  const pending = new Set(afterMerge);
-  assert(afterMerge.every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   const readBinding = async () => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
     return taskBinding(await readTask(identity.task_id), identity, pull, pin.development_run_id, pin.criteria_sha256);
   };
+  const stageApprovalFor = binding => readStageApproval?.(stageContext(identity, binding)) ?? null;
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
+  const stageApproval = await stageApprovalFor(binding);
+  assert(stageApproval === null || matches(/^[a-f0-9]{64}$/, stageApproval.receipt_sha256), 'stage_receipt_invalid');
+  const pending = new Set(stageApproval?.pending_criteria ?? afterMerge);
+  assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
   assert(criteria.length > 0, 'no_actual_criterion');
@@ -182,7 +206,9 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const base = await execute(identity.base, false);
   const head = await execute(identity.head, true);
   assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
-  assert(isDeepStrictEqual(await readBinding(), binding), 'task_changed');
+  const currentBinding = await readBinding();
+  assert(isDeepStrictEqual(currentBinding, binding), 'task_changed');
+  assert(isDeepStrictEqual(await stageApprovalFor(currentBinding), stageApproval), 'stage_receipt_changed');
 
   const { acceptance, stage_pending, ...development } = binding;
   let index = 0;
@@ -195,6 +221,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const proof = {
     schema_version: 'poteto-independent-e2e/v1', ...identity, ...development,
     qa_run_id: qaRun, qa_actor: qaActor, verdict: head.native.verdict,
+    ...(stageApproval && { stage_approval_sha256: stageApproval.receipt_sha256 }),
     ...(head.native.notes ? { notes: head.native.notes } : {}), evidence,
     codex: { base: base.native, head: head.native },
   };

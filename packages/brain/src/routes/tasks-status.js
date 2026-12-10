@@ -93,7 +93,8 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
-    if (proofMutationError && (!isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
+    if (proofMutationError && (proofMutationError.code === 'CODING_QA_STAGE_RESERVED'
+      || !isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
       return res.status(422).json({ success: false, ...proofMutationError });
     }
     if (result && Object.hasOwn(result, TOONFLOW_PREPARATION) && !task.result?.[TOONFLOW_PREPARATION]) {

@@ -423,6 +423,32 @@ describe('独立合并验收入口', () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
+  it('只允许独立服务写入精确后置印章，缺印章或同头换授权不能读取或重新签发', async () => {
+    const row = accepted();
+    row.result = codingStageReceipt(id);
+    row.result.coding_pathway_selection.source_revision = poteto;
+    const stage = row.result.coding_pathway_stage_verification;
+    stage.source_revision = poteto;
+    const approval = '9'.repeat(64);
+    const receiptWith = digest => proof => ({
+      ...proof, stage_approval_sha256: digest,
+      evidence: [...proof.evidence, ...stage.pending_criteria.map(criterion => ({ criterion, pending: 'after_merge' }))],
+    });
+    expect((await check(receiptWith(approval), { row, headed: true })).status).toBe(409);
+    const query = vi.fn(async (task, sql, params) => {
+      if (!sql.includes('UPDATE tasks')) return { rows: [task] };
+      const signed = params[3];
+      expect(params[5].qa_stage_seal).toEqual({ task_id: id, repo, pr_url: url, pr: number, base, head,
+        signature: signed.signature, approval_sha256: approval });
+      task.result = { ...task.result, ...params[5], independent_e2e: signed };
+      return { rows: [{ independent_e2e: signed }] };
+    });
+    expect((await check(receiptWith(approval), { row, headed: true, write: true, query })).body)
+      .toMatchObject({ verdict: 'pass', independent: { stage_approval_sha256: approval } });
+    expect((await check(receiptWith(approval), { row, headed: true })).status).toBe(200);
+    expect((await check(receiptWith('8'.repeat(64)), { row, headed: true, write: true, query })).status).toBe(409);
+  });
+
   it.each([
     ['get', '/candidate/independent'],
     ['post', '/candidate/independent/start'],
