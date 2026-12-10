@@ -19,7 +19,7 @@ const events = assessment => [{ type: 'thread.started', thread_id: randomUUID() 
   { type: 'turn.completed' }].map(event => JSON.stringify(event)).join('\n');
 afterEach(() => directories.splice(0).forEach(directory => fs.rmSync(directory, { recursive: true, force: true })));
 
-function fixture() {
+function fixture(productionCriterion) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-phase-review-')));
   directories.push(directory);
   const taskId = randomUUID();
@@ -27,6 +27,7 @@ function fixture() {
   const candidate = result.ship_candidate;
   const stage = result.coding_pathway_stage_verification;
   const { acceptance } = result.coding_pathway_selection;
+  if (productionCriterion) acceptance[2] = productionCriterion;
   stage.evidence.push({ ...stage.evidence[0], criterion: acceptance[1] });
   stage.pending_criteria = acceptance.slice(2);
   const task = { id: taskId, status: 'in_progress', task_type: 'dev', executor_kind: 'headed-session',
@@ -118,4 +119,13 @@ it('普通缺失用例没有发布后要求时不唤起阶段审查者', async (
   await expect(reviewQaStage({ ...f.context, stagePending: [f.acceptance[0]] }, f.review))
     .resolves.toBeNull();
   expect(f.runJudge).not.toHaveBeenCalled();
+});
+
+it('原调查的生产终态回执可进入独立审查，仍需受保护登记', async () => {
+  const criterion = '生产原调查任务 78c1d4af 与原冻结 run 01365281 自然收到准确终态回执并结清历史预约，不另发业务请求或启动该旧模型。';
+  const f = fixture(criterion);
+  await expect(reviewQaStage(f.context, f.review)).resolves.toMatchObject({
+    pending_criteria: [criterion],
+  });
+  expect(f.runJudge).toHaveBeenCalledTimes(1);
 });
