@@ -49,7 +49,8 @@ describe('Toonflow 交付恢复只读核验', () => {
     await expect(f.run()).resolves.toMatchObject({ status: 'identity_verified', task_id: taskId, run_id: runId, old_head: oldHead,
       old_base: oldBase, actor, repo, pr: 52, branch, head, base,
       required_before_recovery: ['same_change_scope', 'signed_frozen_acceptance_for_new_head', 'transactional_reservation'] });
-    expect(f.inspectRun).toHaveBeenCalledExactlyOnceWith({ pool: f.pool, ...identity });
+    expect(f.inspectRun).toHaveBeenCalledTimes(1);
+    expect(f.inspectRun).toHaveBeenCalledWith({ pool: f.pool, ...identity });
     expect(f.verifyPull).toHaveBeenCalledTimes(2);
     expect(f.verifyPull).toHaveBeenCalledWith({ repo, pr: 52, head, url }, base, branch);
     expect(f.readGitHub).toHaveBeenCalledTimes(2);

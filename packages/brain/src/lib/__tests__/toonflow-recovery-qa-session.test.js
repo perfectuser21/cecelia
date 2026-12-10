@@ -47,7 +47,8 @@ describe('Toonflow 恢复签发许可', () => {
     const competing = await Promise.all([service.consume(permit.session_id, f.worker), service.consume(permit.session_id, f.worker)]);
     const signed = competing.find(result => result.status === 'signed');
     expect(competing).toContainEqual({ status: 'blocked', code: 'TOONFLOW_RECOVERY_QA_SESSION_UNAVAILABLE' });
-    expect(f.deps.runQa).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...f.request,
+    expect(f.deps.runQa).toHaveBeenCalledTimes(1);
+    expect(f.deps.runQa).toHaveBeenCalledWith(expect.objectContaining({ ...f.request,
       routing_receipt_id: f.context.routeId, acceptance: f.context.task.result.coding_pathway_selection.acceptance }));
     expect(f.deps.resolveVerifiedContext).toHaveBeenCalledTimes(3);
     const binding = buildToonflowRecoveryQaBinding(f.context, f.request);
