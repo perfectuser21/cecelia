@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
+import { replayReviewedCases } from './poteto-qa-registrar-replay.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const caseDigest = item => sha256(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
@@ -50,6 +51,30 @@ function fixture(repo = 'perfectuser21/cecelia') {
 }
 
 describe('Poteto 受保护隔离证据探针', () => {
+  it('独立登记对 Cecelia 使用完整受保护清单，并分别复跑基线和候选', async () => {
+    const f = fixture();
+    const base = 'b'.repeat(40), head = 'd'.repeat(40);
+    const proposal = { criterion: '当前候选实际暴露受审验收行为',
+      assertion: { kind: 'node_behavior', source: 'console.log("qa-fixture");' } };
+    let exitCode = 0;
+    const command = async (bin, args, options) => args[0] === 'inspect'
+      ? { code: 0, stdout: Buffer.from(JSON.stringify({ Status: 'exited', ExitCode: exitCode })) }
+      : f.command(bin, args, options);
+    const streamArchive = vi.fn(async ({ sourceArgs }) => {
+      exitCode = sourceArgs.at(-1) === base ? 1 : 0;
+      return { sourceCode: 0, code: exitCode, stdout: Buffer.from('qa-fixture\n'), stderr: Buffer.alloc(0) };
+    });
+    const readManifest = vi.fn(() => f.manifest);
+    const result = await replayReviewedCases({ task_id: TASK_ID, repo: f.manifest.repo,
+      base, head, proposals: [proposal], author_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f' }, {
+      readManifest, probeFactory: options => createPotetoQaProbe({ ...options, command, streamArchive }),
+    });
+    expect(readManifest).toHaveBeenCalledWith(f.manifest.repo);
+    expect(streamArchive.mock.calls.map(([{ sourceArgs }]) => sourceArgs.at(-1))).toEqual([base, head]);
+    expect(result).toEqual([{ criterion: proposal.criterion, fixture_sha256: sha256(proposal.assertion.source),
+      base_revision: base, head_revision: head, base_exit: 1, head_exit: 0 }]);
+  });
+
   it('新任务的冻结标题通过固定模板执行，无需查询人工登记', async () => {
     const f = fixture();
     const criterion = '独立验收：README.md 新增可见标题「部署验证」';

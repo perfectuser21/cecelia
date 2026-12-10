@@ -3,9 +3,9 @@ import http from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import author from './qa-author-contract.cjs';
 import { selectProtectedCase, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
-import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
+import { manifestHasQaCase, POTETO_QA_REGISTRY_ROOT, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { readQaNativeTurn } from './poteto-qa-issuer.mjs';
-import { proposedCase, reviewSchema } from './poteto-qa-registrar.mjs';
+import { matchesAuthorPull, proposedCase, reviewSchema } from './poteto-qa-registrar.mjs';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -42,7 +42,7 @@ export function postReviewedCases(envelope) {
 }
 
 export function readCaseRegistration(key) {
-  const registry = createPotetoQaCaseRegistry({root:'/usr/local/var/cecelia/poteto-qa-registrations',
+  const registry = createPotetoQaCaseRegistry({root:POTETO_QA_REGISTRY_ROOT,
     lookupRegisteredRepo:readRegisteredQaRepository});
   try { return registry.read(key).registration; } catch (error) {
     if (error.message !== 'poteto_qa_case_unknown') throw error;
@@ -51,7 +51,7 @@ export function readCaseRegistration(key) {
 }
 
 export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afterMerge=[], readCase=readCaseRegistration,
-  lookupRepo=readRegisteredQaRepository, register=postReviewedCases}) {
+  lookupRepo=readCaseAuthorQaManifest, register=postReviewedCases}) {
   if (pin?.phase !== 'case-author' || !uuid.test(pin.run_id ?? '') || reviewKey?.asymmetricKeyType !== 'ed25519') fail('identity');
   const readContext = async () => {
     const [task, child, pull] = await Promise.all([ledger.readTask(pin.task_id), ledger.readTask(pin.author_task_id),
@@ -61,16 +61,17 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       || !author.matchesChild(child,binding) || child.status !== 'in_progress'
       || author.authorRunId(task,binding,child.result?.qa_author_retry?.attempt ?? 0) !== pin.run_id
       || new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]).size !== 5
-      || codingPathwayCandidateVerification(task)?.actor !== task.claimed_by || pull?.state !== 'OPEN' || pull.merged !== false
-      || pull.repo !== pin.repo || pull.pr !== pin.pr || pull.base !== pin.base || pull.head !== pin.head || pull.base_ref !== task.payload.base_ref) fail('identity');
+      || codingPathwayCandidateVerification(task)?.actor !== task.claimed_by
+      || !matchesAuthorPull(task,binding,pull)) fail('identity');
     return binding;
   };
   const binding = await readContext();
   const keyFor = criterion => ({repo:pin.repo,task_id:pin.task_id,criterion,candidate_revision:pin.head});
   const local = lookupRepo(pin.repo);
-  if (!local) fail('identity');
+  if (local?.repo !== pin.repo) fail('identity');
   const missing = binding.criteria.filter(criterion => !afterMerge.includes(criterion)
-    && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion)) && !readCase(keyFor(criterion)));
+    && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
+    && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion)));
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
   const files = await ledger.readGitHub(`/repos/${binding.repo}/pulls/${binding.pr}/files?per_page=30`);
   if (!Array.isArray(files)) fail('changes_unavailable');

@@ -10,11 +10,12 @@ export async function recordCodingQaFailure(pool, task, candidate, worker) {
   if (worker.status !== 'exited' || worker.exit_code === 0 || worker.exit_code === undefined) return;
   const { pr, head, base, retry } = candidate;
   const developmentRunId = task.payload?.current_run_id ?? null;
+  const expectedRepo = author.headedAuthorTask(task) ? author.CECELIA_REPO : task.payload?.base_repo;
   const failure = {
     code: failureCodes.get(worker.exit_code) ?? 'CODING_MERGE_INDEPENDENT_RUN_FAILED',
     pr, head, base, development_run_id: developmentRunId, run_id: worker.run_id,
     exit_code: worker.exit_code, retry: retry ?? null,
-    ...(worker.repo === task.payload?.base_repo && worker.development_run_id === developmentRunId
+    ...(worker.repo === expectedRepo && worker.development_run_id === developmentRunId
       && worker.criteria_sha256 && worker.criteria_sha256 === author.criteriaDigest(task.result?.coding_pathway_selection?.acceptance)
       && { repo:worker.repo, criteria_sha256:worker.criteria_sha256 }),
   };
