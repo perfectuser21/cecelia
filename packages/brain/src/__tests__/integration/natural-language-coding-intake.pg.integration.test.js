@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import pool from '../../db.js';
 import router from '../../routes/actions.js';
 import { detectAndExecuteAction } from '../../chat-action-dispatcher.js';
+import { verifyRegisteredFileIntake } from '../helpers/registered-file-intake.js';
 import { verifyDebt02Scratch } from '../helpers/debt-02-scratch.js';
 
 vi.mock('../../github-credentials.js', () => ({ resolveGitHubToken: async () => 'isolated-fixture' }));
@@ -95,6 +96,8 @@ async function seedWorkspaceScope() {
   await client.query(`INSERT INTO map_projection_nodes(run_id,node_id,node_type,node_key,name)
     VALUES($1,$2,'capability',$3,'开发文档')`, [runId, randomUUID().replaceAll('-', '').repeat(2), workspaceMapNode]);
 }
+
+verifyRegisteredFileIntake({ getClient: () => client, post, counts, app });
 
 describe('Workspace 自然语言编码入口', () => {
   it.each(['ZenithJoy Workspace', 'ZenithJoy', 'Workspace', 'zenithjoy-workspace'])(
