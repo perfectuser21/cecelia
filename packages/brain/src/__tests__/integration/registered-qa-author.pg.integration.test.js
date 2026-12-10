@@ -261,3 +261,26 @@ it('基础设施失败超过两次正规接续后持久保存失败，重复轮�
   const {rows:[child]}=await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id]);
   expect(child).toMatchObject({status:'failed',result:{qa_author_retry:{attempt:2},handoff:{verdict:'FAIL'}}});
 });
+
+it('复核驳回保持终态，每次可恢复的登记端失败在原作者子单保留固定诊断',async()=>{
+  const f=await fixture();
+  let now=1000;
+  const attempts=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,now:()=>now,
+    dispatch:async({candidate:{author_attempt:attempt}})=>{
+      attempts.push(attempt);
+      return {status:'exited',signal:null,run_id:author.authorRunId(f.task,author.authorBinding(f.task),attempt),
+        ...(attempt===0 ? {exit_code:89,author_outcome:{stage:'registrar',category:'unavailable'}}
+          : {exit_code:88,author_outcome:{stage:'review',category:'rejected'}})};
+    }});
+  const read=async()=>(await pool.query('SELECT status,result FROM tasks WHERE parent_task_id=$1',[f.id])).rows[0];
+  await invoke();
+  expect(await read()).toMatchObject({status:'in_progress',result:{qa_author_retry:{attempt:1,
+    author_outcome:{stage:'registrar',category:'unavailable'}}}});
+  now+=300001;
+  await invoke();
+  await invoke();
+  expect(attempts).toEqual([0,1]);
+  expect(await read()).toMatchObject({status:'failed',result:{evidence:{worker_receipt:{
+    author_outcome:{stage:'review',category:'rejected'}}},handoff:{verdict:'FAIL'}}});
+});

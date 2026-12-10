@@ -245,6 +245,7 @@ it('真实作者启动、退出及重启后的签名检查只传固定失败类�
       expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
       expect(JSON.stringify(receipt)).not.toMatch(/secret-model-message|fake-success/);
       const stateFile=path.join(config.stateRoot,pin.task_id,pin.run_id,'state.json');
+      expect(JSON.parse(fs.readFileSync(stateFile,'utf8')).author_protocol).toBe(1);
       expect(fs.readFileSync(stateFile,'utf8')).not.toMatch(/secret-model-message|fake-success/);
       for (const [state,category] of [[{author_protocol:1},'incompatible_launcher'],[{},'unclassified']]) {
         fs.writeFileSync(stateFile,JSON.stringify({...state,status:'exited',exit_code:1,signal:null}));
@@ -254,4 +255,31 @@ it('真实作者启动、退出及重启后的签名检查只传固定失败类�
       expect(forged.status).toBe(400);
     });
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+
+it('真实受保护 QA 启动程序的初始化错误经 Worker HTTP 保持为固定失败', async () => {
+  const { createCodingRunner } = require('./coding-runner.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'qa-author-launch-'));
+  try {
+    const launcher = path.join(root,'run-poteto-qa');
+    const program = require.resolve('./poteto-qa-launch.mjs');
+    // The release launcher execs Node and preserves its code. This profile is deliberately absent.
+    const source = '#!/bin/sh\nexec "' + process.execPath + '" "' + program + '" "' + root + '/absent-profile" "$1"\n';
+    fs.writeFileSync(launcher,source,{mode:0o700});
+    const runner = createCodingRunner({stateRoot:path.join(root,'runs'), launcher,
+      launcherSha256:createHash('sha256').update(source).digest('hex')});
+    const identity = {task_id:randomUUID(),run_id:randomUUID(),request_nonce:randomUUID(),machine_id:primary,
+      repo:'perfectuser21/cecelia',pr:41,head:'b'.repeat(40),base:'a'.repeat(40),phase:'case-author',
+      author_task_id:randomUUID(),failed_qa_run_id:randomUUID(),development_run_id:null,criteria_sha256:'c'.repeat(64)};
+    await withServer({potetoQaRunner:runner},async call=>{
+      expect((await call(identity,token,'/coding/qa/start')).status).toBe(202);
+      await vi.waitFor(async()=>{
+        const {receipt,signature}=await call({...identity,request_nonce:randomUUID()},token,'/coding/qa/inspect').then(r=>r.json());
+        expect(receipt).toMatchObject({status:'exited',exit_code:80,author_outcome:{stage:'launcher',category:'internal_failure'}});
+        expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+        expect(JSON.stringify(receipt)).not.toContain(root);
+      },{timeout:5000,interval:30});
+    });
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
