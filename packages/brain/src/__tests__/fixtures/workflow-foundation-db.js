@@ -42,7 +42,7 @@ async function addFoundationTaskSchema(db){
 
 /** 隔离协议夹具：定义来源/CI报告是合成的，执行产物、PG、DBOS和宿主是真实的。 */
 export async function workflowFoundationDatabase({scenario='healthy',playbook,workflowKey,directInput,readonlyVerification=false,
- verificationStep='verify_private_playback',nativeChallenge=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
+ verificationStep='verify_private_playback',nativeChallenge=false,managedBinding=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
  const base=sharedDatabase ? {db:sharedDatabase.pool,schema:sharedDatabase.schema,close:async()=>{}} : await releaseEvidenceDatabase(),f={...base,pool:base.db},root=fs.mkdtempSync(path.join(os.tmpdir(),'foundation-registration-'));
  const repo=readonlyVerification?'perfectuser21/zenithjoy-workspace':FOUNDATION_FIXTURE_REPO;
  const dbosSchema=`foundation_dbos_${randomUUID().replaceAll('-','')}`;
@@ -83,6 +83,7 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    inputSchema.properties={challenge:{type:'string'}};
    inputSchema.required=['challenge'];
   }
+  if(managedBinding)inputSchema.properties.binding_key={type:'string'};
   const files=Object.fromEntries(Object.entries(sourceFiles).map(([name,text])=>[name,hash(text)]));
   const profileDocument=nativeChallenge?JSON.stringify({schema_version:1,contract,profile:{
    commander:{provider:'codex'},files,workflow_agent:{workflow_skill:workflowSkill,support_files:[digestSkill],result_verifier:verifier},

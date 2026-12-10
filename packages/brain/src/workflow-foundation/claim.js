@@ -3,7 +3,7 @@ import {startRun} from '../lib/task-run.js';
 import {getRelease} from '../lib/release-index.js';
 import {digest} from '../orchestrator/commander-decision.js';
 import {FOUNDATION_PROTOCOL,UUID,onlyKeys,requireFoundation,validateFoundationInput,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
-import {foundationTransaction,resolveFoundationRelease} from './registry.js';
+import {foundationTransaction,resolveFoundationRelease,NOTION_FOUNDATION_SOURCE} from './registry.js';
 import {standaloneWorkerSourceList} from './standalone-source.js';
 export function validateMachineRequest(input,keys){onlyKeys(input,keys);requireFoundation(typeof input.machine_id==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(input.machine_id),'foundation_machine_invalid',400);}
 export async function loadFoundationTask(db,taskId,input){
@@ -33,7 +33,14 @@ export async function claimFoundationTask(pool,input,services={}){
   validateFoundationInput(fixed.runtime,row.payload.workflow_input);
   const runId=randomUUID(),now=(services.now??Date.now)();
   const definition={...fixed.definition,attempt_key:`${row.id}:1`,actor:'commander-foundation'};
-  const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
+  let assignment;
+  if(row.payload.managed_binding_key!==undefined){
+   requireFoundation(row.payload.source===NOTION_FOUNDATION_SOURCE && UUID.test(row.payload.notion_page_id)
+    && row.tenant_id && row.tenant_id===row.payload.tenant_id
+    && row.payload.managed_binding_key===row.payload.workflow_input.binding_key,'foundation_managed_binding_conflict');
+   assignment={key:row.payload.managed_binding_key,tenant_id:row.tenant_id};
+  }
+  const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,...(assignment?{managed_binding:assignment}:{}),runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
   const registered=await (services.startRun??startRun)({taskId:row.id,runId,source:'commander-foundation',definition,context:{workflow_key:row.payload.workflow_key}},{pool,transactionClient:db});
   requireFoundation(registered?.binding?.run_id===runId,'foundation_run_registration_failed');
   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_runner',$2::jsonb),status='in_progress',claimed_by=$3,claimed_at=NOW(),executor_kind='script',started_at=COALESCE(started_at,NOW()),updated_at=NOW() WHERE id=$1",[row.id,JSON.stringify(job),'foundation:'+input.machine_id]);

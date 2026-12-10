@@ -1,6 +1,7 @@
 import {describe, it, expect} from 'vitest';
 import {notionScopes, scopedFoundationBinding} from './notion-scope.js';
-import {selectedDirectoryWorkflow} from '../notion-foundation-dispatch.js';
+import {ENGLISH_TASKS_DB} from '../notion-leadgen-dispatch.js';
+import {dispatchNotionFoundation,selectedDirectoryWorkflow} from '../notion-foundation-dispatch.js';
 
 const db = '12345678123442348234123456789abc';
 const scope = {source_database_id: db, source_tenant_id: 'team', tenant_id: 'tenant', machine_id: 'studio',
@@ -44,4 +45,18 @@ describe('组织的 Notion Skill 接入', () => {
     expect((await selectedDirectoryWorkflow(results([]),zh)).reason).toContain('[workflow:正式键]');
     expect((await selectedDirectoryWorkflow(results([]),{...zh,hasMoreAgentWorkflows:true})).reason).toContain('只选一个');
   });
+});
+
+it('宽松输入契约也不能从 Notion 正文注入主 Agent 的设备身份与发送授权', async () => {
+  const uuid='12345678-1234-4234-8234-123456789abc';
+  const bindingJson=JSON.stringify({flow:{workflow_id:uuid,release_id:uuid,source_tenant_id:'team',
+    tenant_id:'tenant',fixed_input:{binding_key:'owned'}}});
+  const order={key:'flow',pageId:uuid,title:'资源样本',sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'team',bindingJson};
+  const createTask=async()=>({task:{id:uuid}});
+  for (const field of ['resources','managed_binding','managed_resource_assignment','device_binding','authorization_intent','account']) {
+    await expect(dispatchNotionFoundation({}, {...order,body:JSON.stringify({[field]:'other'})}, {createTask}))
+      .rejects.toThrow('notion_foundation_input_invalid');
+  }
+  await expect(dispatchNotionFoundation({}, {...order,body:'{"business":{"subject":"例行工作"}}'}, {createTask}))
+    .resolves.toEqual({taskId:uuid,kind:'workflow_dispatch'});
 });

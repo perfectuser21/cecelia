@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.487
+**Brain 版本**: 1.445.490
 
 登记仓和 Workspace 的普通编码任务按各自正式路由与当前开发、QA 双授权判断能否并行。同项目中的异仓写入可以并行，同仓写入、身份不明及未完成的依赖继续阻挡派发。
 
@@ -8,7 +8,7 @@ Brain 每小时对照 GitHub 所有者的非归档仓库，调用已有登记服
 
 Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
 
-Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
+Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。任务入口固定资源绑定时，受管 Worker 将本单匹配的设备与账号标识交给主 Agent，租约需实际领取。
 
 委派工作流的 ADB 终态控制回执保存在该 Activity 声明的验收目录，按操作序号独立归档。
 
