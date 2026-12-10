@@ -19,6 +19,67 @@ it('普通任务PATCH不可把foundation任务写为成功或改运行绑定',()
 
 import {validateFoundationRuntime,validateFoundationInput,byteHash,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
 import {verifyFoundationObservation} from './reconcile.js';
+import {digest} from '../orchestrator/commander-decision.js';
+
+it('主 Codex 的退出回执只表明进程结束，不给业务任务结单',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_result_unverified');
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'}};
+ expect(verifyFoundationObservation(job,observed)).toEqual({status:'agent_exited',result:observed.output});
+ expect(()=>verifyFoundationObservation({...job,execution_mode:undefined},observed)).toThrow('foundation_dbos_identity_conflict');
+});
+it('原生交件绑定同一次运行，无独立验收则保留待核',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ const receipt={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已核对产物',evidence:[{ref:'record:42'}]};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result:receipt};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked',reason:'foundation_workflow_verification_required',workflow_status:'SUCCESS',result:observed.output});
+ for(const bad of [{run_id:id},{evidence:[]},{unknown:'unexpected'}]){
+  observed.output.workflow_result={...receipt,...bad};
+  expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+ }
+});
+it('原生结果须由该运行登记的验收器核过原交件才能完成',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ job.result_verifier_sha256='c'.repeat(64);
+ observed.input.push('native-parent');
+ const workflow_result={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'现场交件',evidence:[{ref:'record:42'}]};
+ const evidence=[{ref:'store:readback:42'}];
+ const workflow_verification={verifier_sha256:job.result_verifier_sha256,definition_sha256:job.run.definition_sha256,
+  result_sha256:digest(workflow_result),evidence};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result,workflow_verification};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',workflow_status:'SUCCESS'});
+ expect(verifyFoundationObservation({...job,result_verifier_sha256:undefined},observed)).toMatchObject({status:'blocked'});
+ for(const changes of [{verifier_sha256:'d'.repeat(64)},{definition_sha256:'d'.repeat(64)},{result_sha256:'d'.repeat(64)},{evidence:[]}]){
+  observed.output.workflow_verification={...workflow_verification,...changes};
+  expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked'});
+ }
+});
+
+it('保留冻结 Activity 的业务交件，拒绝未知或重复 Activity',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ observed.input.push('native-parent');
+ const delivery={activity_key:'report',outputs:{Report:[{id:'record:42'}]}};
+ const workflow_result={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已核对原报告',
+  evidence:[{ref:'record:42'}],deliveries:[delivery]};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked',result:{workflow_result}});
+ let deep={end:true};
+ for(let i=0;i<45;i++)deep={nested:deep};
+ for(const deliveries of [[{...delivery,activity_key:'unknown'}],[delivery,delivery],[{...delivery,outputs:[]}],[{...delivery,outputs:deep}]]) {
+  observed.output.workflow_result={...workflow_result,deliveries};
+  expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+ }
+});
 import {buildTerminalUpdate} from '../lib/task-terminal.js';
 const activity=()=>({key:'report',order:1,budget:{max_duration_s:10,heartbeat_s:1},acceptance:{description:'结果为42'},failure:{empty_ok:[],retryable:[],fatal:['error'],needs_human:{cases:['unknown']}},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'work.mjs',argv:[],executor_kind:'code'}});
 function profileFixture(playbook){
@@ -88,4 +149,67 @@ it('Playbook正文是发布原文，不按路径解释或混入契约',()=>{
  const playbook={schema_version:1,content:'/业务知识/说明：只核对本流程\r\n'};const f=profileFixture(playbook);
  const parsed=parseFoundationProfile(f.text,f.r,f.release,f.workflow);expect(parsed.playbook).toEqual(playbook);expect(parsed.contract.playbook).toBeUndefined();
  expect(parseFoundationProfile(profileFixture().text,profileFixture().r,profileFixture().release,profileFixture().workflow).playbook).toBeUndefined();
+});
+
+function delegatedProfileFixture() {
+  const f = profileFixture();
+  const { profile } = f.doc;
+  profile.commander = { provider: 'codex' };
+  profile.workflow_agent = { workflow_skill: 'skills/report/SKILL.md', support_files: ['skills/report/references/methods.json'] };
+  delete profile.adapter;
+  delete profile.files['adapter.mjs'];
+  for (const path of [profile.workflow_agent.workflow_skill, ...profile.workflow_agent.support_files, 'skills/create-report/SKILL.md']) {
+    const digest = byteHash(path);
+    profile.files[path] = digest;
+    f.release.payload.components.push({ kind: 'skill', ...f.r.profile_ref, path, digest: 'sha256:' + digest });
+  }
+  const parse = () => {
+    const text = JSON.stringify(f.doc);
+    f.r.profile_ref.digest = 'sha256:' + byteHash(text);
+    f.release.payload.components[0].digest = f.r.profile_ref.digest;
+    return parseFoundationProfile(text, f.r, f.release, f.workflow);
+  };
+  return { ...f, parse, deployment: () => [JSON.stringify(f.doc), f.r, f.release, f.workflow] };
+}
+
+it('主 Agent 绑定只需要冻结的 Workflow Skill 和资源文件', () => {
+  const f = delegatedProfileFixture();
+  expect(f.parse().profile.workflow_agent).toEqual(f.doc.profile.workflow_agent);
+  f.doc.profile.workflow_agent.workflow_skill = 'skills/unpublished/SKILL.md';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it('Workflow 可声明已发布的通用资源提供方，拒绝把 Skill 或未发布入口当成提供方', () => {
+  const f=delegatedProfileFixture(), entry='work.mjs';
+  f.doc.profile.workflow_agent.resource_provider=entry;
+  expect(f.parse().profile.workflow_agent.resource_provider).toBe(entry);
+  const component=f.release.payload.components.find(item=>item.path===entry);
+  component.kind='skill';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+  component.kind='code';
+  f.doc.profile.workflow_agent.resource_provider='unpublished.mjs';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+  f.doc.profile.workflow_agent.resource_provider=f.doc.profile.workflow_agent.workflow_skill;
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it('原生 Workflow 独立验收器只接受同发布内冻结的代码组件',()=>{
+ const f=delegatedProfileFixture(),entry='work.mjs';
+ f.doc.profile.workflow_agent.result_verifier=entry;
+ expect(f.parse().profile.workflow_agent.result_verifier).toBe(entry);
+ const component=f.release.payload.components.find(item=>item.path===entry);
+ component.kind='skill';
+ expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it.each([
+  f => { f.doc.profile.workflow_agent.support_files = [f.doc.profile.workflow_agent.workflow_skill]; },
+  f => { f.doc.profile.workflow_agent.support_files = ['adapter.mjs']; },
+  f => { f.doc.profile.commander.provider = 'adapter'; },
+  f => { f.doc.playbook = { schema_version: 1, content: '另一个预制调度方法' }; },
+  f => { f.release.payload.components.find(entry => entry.path === f.doc.profile.workflow_agent.workflow_skill).kind = 'code'; },
+])('主 Agent 模式拒绝重复文件、混用 Playbook 或错误的 Skill 类型', change => {
+  const f = delegatedProfileFixture();
+  change(f);
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
