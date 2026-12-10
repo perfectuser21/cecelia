@@ -81,7 +81,7 @@ function readSkills(root, revision, number, index) {
   return {workflowPath, files, keys, methods};
 }
 
-async function checkEvidence(runDir, expected, observation, requestCompletion) {
+async function checkEvidence(runDir, expected, observation) {
   const proof = path.join(runDir, 'proof');
   async function read(name) { return (await fs.promises.readFile(path.join(proof, name), 'utf8')).trim(); }
   const parent = await read('parent');
@@ -100,28 +100,47 @@ async function checkEvidence(runDir, expected, observation, requestCompletion) {
   const input = parseJson(path.join(frozen, 'workflow-run-input.json'));
   assert.deepEqual(input.resources ?? {}, {});
   assert.equal(observation.result.agent_process.exit_code, 0);
-  assert.equal(observation.result.workflow_result.status, requestCompletion ? 'completed' : 'needs_review');
+  assert.equal(observation.result.workflow_result.status, 'needs_review');
   assert.equal(observation.status, 'blocked');
-  if (requestCompletion) assert.equal(observation.reason, 'foundation_workflow_verification_required');
+  assert.equal(observation.reason, observation.result.workflow_result.summary);
   return {parent, child, mcpActivityDigestMatches: true, adbCli: true, noRolloutErrors: true, frozen, businessResources: false,
     agentStatus: observation.result.workflow_result.status, closeout: observation.status, closeoutReason: observation.reason};
 }
 
-function isolatedInstructions(dir, activity, completion) {
+function isolatedInstructions(dir, activity) {
   const proof = path.join(dir, 'proof');
   return [
     '这是只有合成文件输入的隔离验收。只准读取冻结 Skill，执行 node_repl MCP 摘要探针和 adb version。不得读取任何凭据、进入手机或业务数据库，不得对任何对象外发。',
     '主 Agent 先读冻结的 Workflow Skill，并将自己的 CODEX_THREAD_ID 写入 ' + path.join(proof, 'parent') + '。使用原生 spawn_agent 显式设置 fork_turns=none 启动独立的子 Agent。将下方全部隔离验收要求、文件位置和冻结 Activity Skill 的绝对路径传给子 Agent：' + activity + '。子 Agent 无需继承父会话。',
     '子 Agent 必须通过 node_repl MCP 使用 node:fs 读取 ' + path.join(proof, 'challenge') + ' 与指定冻结 Activity Skill 的原始字节，按随机输入在前、Skill 原始字节在后的顺序使用 Buffer.concat 拼接。用 node:crypto 算 SHA256 十六进制，并在同一 MCP 调用中写入 ' + path.join(proof, 'mcp-digest') + '。子 Agent 另用 shell 将自己的 CODEX_THREAD_ID 写到 ' + path.join(proof, 'child') + '，将 command -v adb 和 adb version 的结果写到 ' + path.join(proof, 'adb-cli') + '，禁止调用其他 adb 子命令。',
-    '核对冻结输入没有业务资源，将结论与本单 task_id、run_id 写入工作目录 workflow-result.json。证据填写 [{ "ref": "fixture:native-mcp-digest" }]。状态 ' +
-      (completion ? '仅对已核对摘要的合成样本写 completed，测试底座拒绝用合成结果结账。' : '写 needs_review，明确没有业务产物。'),
+    '核对冻结输入没有业务资源，将结论与本单 task_id、run_id 写入工作目录 workflow-result.json。证据填写 [{ "ref": "fixture:native-mcp-digest" }]。状态写 needs_review，明确没有业务产物。',
   ].join('\n');
 }
 
-async function checkRun({api, config, output, skills, revision, index, requestCompletion}) {
+function checkUnverifiedCloseout(api, job, observed, observation) {
+  const syntheticResult = { ...observed.output, workflow_result: {
+    task_id: job.task_id, run_id: job.run_id, status: 'completed',
+    summary: '隔离负例的合成完成回执', evidence: [{ ref: 'fixture:unverified-workflow-closeout' }],
+  } };
+  delete syntheticResult.workflow_verification;
+  const proof = api.verifyFoundationObservation(job, { ...observed, output: syntheticResult });
+  assert.equal(proof.status, 'blocked', '生产结单函数未拒绝无独立凭证的 completed');
+  assert.equal(proof.reason, 'foundation_workflow_verification_required');
+  assert.equal(proof.workflow_status, 'SUCCESS');
+  return {
+    task_id: job.task_id, run_id: job.run_id,
+    agent_reported_status: observation.result.workflow_result.status,
+    agent_reconciled_status: observation.status,
+    synthetic_reported_status: syntheticResult.workflow_result.status,
+    synthetic_reconciled_status: proof.status,
+    synthetic_reconciliation_reason: proof.reason,
+  };
+}
+
+async function checkRun({api, config, output, skills, revision, index}) {
   const number = 101 + index;
   const key = workflows[index];
-  const directory = path.join(output, requestCompletion ? '102-closeout' : String(number));
+  const directory = path.join(output, String(number));
   const bundles = path.join(directory, 'bundles');
   const states = path.join(directory, 'states');
   const installed = path.join(bundles, centralRepo, revision);
@@ -158,7 +177,8 @@ async function checkRun({api, config, output, skills, revision, index, requestCo
   const frozenSkill = path.join(states, run_id, 'workflow-agent', 'frozen', activitySkill);
   const job={task_id,run_id,machine_id,runtime,release,
     definition:{workflow_id:workflow.workflow_id,workflow_definition_version_id:workflow.id,snapshot_sha256:workflow.payload_sha256},
-    deadline_ms:Date.now()+180000,input:{run_tag:run_id,isolated_test_only:isolatedInstructions(directory,frozenSkill,requestCompletion)}};
+    deadline_ms:Date.now()+180000,input:{run_tag:run_id,isolated_test_only:isolatedInstructions(directory,frozenSkill)}};
+  let observed;
   let observation;
   const request=async (route,body)=>{
     if(route==='/claim')return {job};
@@ -172,17 +192,21 @@ async function checkRun({api, config, output, skills, revision, index, requestCo
       return {run:job.run};
     }
     assert(route.endsWith('/reconcile'),route);
-    observation=api.verifyFoundationObservation(job,await api.readFoundationWorkflow(job.run));
+    observed = await api.readFoundationWorkflow(job.run);
+    observation = api.verifyFoundationObservation(job, observed);
     fs.writeFileSync(path.join(directory,'observation.json'),JSON.stringify(observation,null,2)+'\n',{mode:0o600});
     return {task_id,run_id,status:observation.status};
   };
   const answer=await api.runFoundationWorkerOnce({...config,machine_id,bundle_root:bundles,state_root:states},{request});
   assert.equal(answer.status,'blocked');
-  const evidence=await checkEvidence(directory, sha256(Buffer.concat([challenge, skills.files.get(activitySkill)])), observation, requestCompletion);
+  const evidence=await checkEvidence(directory, sha256(Buffer.concat([challenge, skills.files.get(activitySkill)])), observation);
   for (const [file,digest] of Object.entries(files)) {
     assert.equal(sha256(fs.readFileSync(path.join(evidence.frozen,file))),digest,file);
   }
-  return {number,key,slots:skills.keys,task_id,run_id,readActivitySkill:activitySkill,...evidence};
+  return {
+    evidence: {number,key,slots:skills.keys,task_id,run_id,readActivitySkill:activitySkill,...evidence},
+    closeoutProbe: number === 102 ? checkUnverifiedCloseout(api, job, observed, observation) : undefined,
+  };
 }
 
 async function setupScratch(client, brain, dbUrl, body) {
@@ -230,16 +254,17 @@ async function main() {
   fs.mkdirSync(output,{mode:0o700});
   const client=new Client({connectionString:dbUrl});
   await client.connect();
-  const row=[];
-  await setupScratch(client,brain,dbUrl,async ()=>{
-    const patterns=[...workflows.map((_,index)=>({index,requestCompletion:false})),{index:1,requestCompletion:true}];
-    for (const item of patterns) {
-      const result=await checkRun({api,config,output,revision,skills:skills[item.index],...item});
-      row.push({...result,requestCompletion:item.requestCompletion});
-      fs.writeFileSync(path.join(output,'report.json'),JSON.stringify({centralRevision:revision,runs:row},null,2)+'\n',{mode:0o600});
-      process.stdout.write(JSON.stringify({flow:result.number,mcpActivityDigestMatches:result.mcpActivityDigestMatches,
-        noRolloutErrors:result.noRolloutErrors,closeout:result.closeout,syntheticCompletion:item.requestCompletion})+'\n');
+  const report = { centralRevision: revision, runs: [] };
+  await setupScratch(client, brain, dbUrl, async () => {
+    for (const [index, workflowSkills] of skills.entries()) {
+      const { evidence, closeoutProbe } = await checkRun({api,config,output,revision,skills:workflowSkills,index});
+      report.runs.push(evidence);
+      if (closeoutProbe) report.closeoutProbe = closeoutProbe;
+      fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n', {mode:0o600});
+      process.stdout.write(JSON.stringify({flow:evidence.number,mcpActivityDigestMatches:evidence.mcpActivityDigestMatches,
+        noRolloutErrors:evidence.noRolloutErrors,closeout:evidence.closeout})+'\n');
     }
+    assert(report.closeoutProbe, '缺少独立的 102 结单负例');
   });
 }
 
