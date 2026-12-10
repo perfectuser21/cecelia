@@ -18,6 +18,7 @@ export function checkInvestigationIntake(getClient) {
       const db = getClient();
       const originalFetch = globalThis.fetch;
       let remoteCalls = 0;
+      let remoteRepo = {};
       const credential = 'investigation-intake-test';
       vi.stubEnv('CECELIA_INTERNAL_TOKEN', credential);
       vi.stubGlobal('fetch', async (url, options) => {
@@ -25,7 +26,7 @@ export function checkInvestigationIntake(getClient) {
         expect(JSON.parse(options.body).variables).toEqual({ owner: 'perfectuser21', name: 'zenithjoy-workspace' });
         remoteCalls++;
         return Response.json({ data: { repository: { nameWithOwner: slug, isArchived: false,
-          viewerPermission: 'WRITE', defaultBranchRef: { name: 'main', target: { oid: sha } } } } });
+          viewerPermission: 'WRITE', defaultBranchRef: { name: 'main', target: { oid: sha } }, ...remoteRepo } } });
       });
       const post = (url, body, trusted = true) => {
         const req = request(app).post('/api/brain/' + url);
@@ -40,7 +41,17 @@ export function checkInvestigationIntake(getClient) {
         await post('intent/create', { input, options: { mapScope: [] } }).expect(200);
         await post('orchestrator/chat', { message: input + '只分析，不要修改。' }).expect(200);
         expect(await count()).toBe(before);
+        await post('orchestrator/chat', { message: input + '等我确认后再动手。' }).expect(200);
+        expect(await count()).toBe(before);
         expect(remoteCalls).toBe(0);
+        for (const denied of [{ viewerPermission: 'READ' }, { isArchived: true }, { nameWithOwner: 'unrelated/repo' }]) {
+          remoteRepo = denied;
+          const unavailable = await post('intent/create', { input }).expect(200);
+          expect(unavailable.body.codingIntake.status).toBe('read_only');
+          expect(await count()).toBe(before);
+        }
+        remoteRepo = {};
+        const initialRemoteCalls = remoteCalls;
         const chatResult = (await post('orchestrator/chat', { message: input }).expect(200)).body;
         expect(chatResult).toMatchObject({ intent: 'coding_change', codingIntake: { status: 'investigating' },
           task_id: expect.any(String), reply: expect.stringContaining('调查') });
@@ -58,7 +69,7 @@ export function checkInvestigationIntake(getClient) {
         const stream = await post('orchestrator/chat/stream', { message: input }).expect(200);
         expect(stream.text).toContain(id);
         expect(await count()).toBe(before + 1);
-        expect(remoteCalls).toBe(1);
+        expect(remoteCalls - initialRemoteCalls).toBe(1);
         await expect(createRoutedTask(db, { source: 'conversation', source_id: rows[0].source_id,
           title: '伪造调查', mutation_intent: 'read_only', requested_task_type: 'research', declared_domain: 'research',
           metadata: { coding_investigation: frozen } })).rejects.toThrow(/investigation/);

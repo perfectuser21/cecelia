@@ -10,6 +10,7 @@ import { assertJanitorAuthority } from './janitor-authority.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { routeWork } from './work-router.js';
+import { investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
 import {
   assertRouteSnapshotLaunchAuthority,
@@ -203,6 +204,12 @@ export function stripReanchorEvidence(evidence) {
 }
 
 export async function createRoutedTask(db, request, repositoryFacts = null, options = {}) {
+  const investigation = options[trustedCodingInvestigation];
+  if (String(request.source_id ?? '').startsWith(investigationSourcePrefix) && !(investigation
+    && request.source === 'conversation' && request.requested_task_type === 'research'
+    && request.mutation_intent === 'read_only' && investigation === request.metadata?.coding_investigation)) {
+    throw new Error('invalid_coding_investigation_source');
+  }
   assertGpuExecutionSupported(request.metadata);
   assertActiveDevelopmentTask({kernel_continuation: request.kernel_continuation, task_type: request.requested_task_type ?? request.task?.task_type, payload:{...(request.metadata || {}), ...(request.task?.payload || {})}});
   assertGpuExecutionSupported(request.task?.payload);
@@ -245,6 +252,9 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       [request.source, request.source_id, decision.router_version],
     );
     const persistedReceipt = existing.rows[0]?.persisted_receipt;
+    if (investigation) {
+      decision.evidence = { ...decision.evidence, coding_investigation: persistedReceipt?.evidence?.coding_investigation ?? investigation };
+    }
     const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
     const toonflowCoding = decision.repo === TOONFLOW.registry && decision.pipeline === 'agent_development'
       && hasToonflowCodingScope(decision.map_scope);
