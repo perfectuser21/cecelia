@@ -21,7 +21,7 @@ const taskPrefix = /^(?:帮我)?(?:创建|记录|记一个|记个|新建|添加)
 const analysisRequest = /^(?:(?:请|帮我|我想)\s*)?(?:先|只|只想|仅)?(?:看|查|分析|了解|调研|评估|解释|如何|怎么|为什么|investigate\b|analyze\b|review\b|how\b|why\b)/iu;
 const readOnly = /(?:只读|仅分析|先分析|先评估|仅调研|不要(?:修?改|动|提交|写|派)|别(?:修?改|动|提交|写|派)|不(?:修改|改代码|写代码)|read.only|do not (?:change|modify|write)|don.t (?:change|modify|write))/iu;
 // 明确把开工留到主理人确认之后时，当前消息只提供上下文。
-const awaitsApproval = /(?:等(?:待)?|待)(?:我|我们|主理人)(?:确认|批准|同意)(?:后|再|之后)|\bwait for (?:my|our) (?:approval|confirmation)\b/iu;
+const awaitsApproval = /(?:(?:等(?:待)?|待)|先(?:跟|与|向|和))(?:我们?|主理人)(?:确认|批准|同意)|\b(?:wait for (?:my|our) (?:approval|confirmation)|check with (?:me|us) first)\b/iu;
 const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:建议|意见)|(?:只|仅)在(?:这[条次]|本次)?(?:答复|回复|回答)|(?:建议|意见|回复|回答)(?:即可|就好)|\b(?:(?:only|just)\s+(?:(?:give|provide|offer|list|show|share)\s+)?(?:me\s+)?(?:some\s+)?suggestions?|(?:answer|reply|response)\s+only|only\s+in\s+(?:(?:this|the|your)\s+)?(?:answer|reply|response))\b/iu;
 const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)|(?:只|仅)(?:想|需)?(?:分析|解释|排查|调查)|(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动|修改|实施|执行|动手)/u;
 const knownRepoName = /(?:^|[^-\w/])(?:toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
