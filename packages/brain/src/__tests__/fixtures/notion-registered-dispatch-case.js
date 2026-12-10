@@ -13,6 +13,7 @@ const scopesJson = JSON.stringify([{
   source_tenant_id: 'fixture-source',
   tenant_id: 'fixture-operator',
   machine_id: 'fixture-host',
+  fixed_input: {binding_key:'pooled-device'},
   repo: FOUNDATION_FIXTURE_REPO,
 }]);
 
@@ -20,7 +21,7 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
   const keys = ['checksum_', 'word_count_'].map(prefix => prefix + randomUUID().slice(0, 8));
   const fixtures = [];
   try {
-    fixtures.push(await foundationHttpFixture({ workflowKey: keys[0], nativeChallenge: true }));
+    fixtures.push(await foundationHttpFixture({ workflowKey: keys[0], nativeChallenge: true, managedBinding: true }));
     const published = [await fixtures[0].publish({ environment: 'production' })];
     fixtures.push(await foundationHttpFixture({
       workflowKey: keys[1], sharedDatabase: fixtures[0], revision: 'c'.repeat(40),
@@ -41,6 +42,8 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
       const dispatch = extra => dispatchNotionFoundation(fixture.pool, { ...order, ...extra });
       await expect(dispatch({ sourceTenantId: 'another-tenant' })).rejects.toThrow();
       await expect(dispatch({ key: 'unknown_' + randomUUID() })).rejects.toThrow();
+      await expect(dispatch({body:JSON.stringify({...input,binding_key:'other-device'})})).rejects.toThrow();
+      if(index===0)await expect(dispatch({body:JSON.stringify({...input,device_binding:{device_name:'forged'}})})).rejects.toThrow();
       const first = await dispatch({});
       expect(await dispatch({})).toEqual(first);
       const { rows } = await fixture.pool.query(
@@ -61,6 +64,8 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
         const claimed = await api.request('/workflow-foundation/claim', { machine_id, task_id: first.taskId });
         expect(claimed.status, JSON.stringify(claimed.body)).toBe(200);
         const { job } = claimed.body;
+        expect(job.managed_binding).toEqual({key:'pooled-device',tenant_id:'fixture-operator'});
+        expect(job.input.binding_key).toBe('pooled-device');
         const runtime_revision = 'f'.repeat(64);
         const contract = JSON.parse(fixture.profileDocument).contract;
         const { definition_sha256 } = preparedFoundationRun(job, contract, runtime_revision);

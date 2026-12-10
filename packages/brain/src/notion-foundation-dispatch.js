@@ -117,13 +117,14 @@ export async function dispatchNotionFoundation(pool, {
   if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
   try { input = JSON.parse(body); }
   catch { throw invalid('notion_foundation_input_invalid'); }
-  if (!object(input) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
+  if (!object(input) || (binding.fixed_input?.binding_key && Object.hasOwn(input,'device_binding')) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
     throw invalid('notion_foundation_input_invalid');
   }
   const { task } = await createTask(pool, {
     workflow_id: binding.workflow_id, release_id: binding.release_id,
     input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,
   }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key,
+    ...(binding.fixed_input?.binding_key ? { managedBindingKey: binding.fixed_input.binding_key } : {}),
     ...(binding.native_scope ? { nativeScope: binding.native_scope } : {}) } });
   return { taskId: task.id, kind: 'workflow_dispatch' };
 }

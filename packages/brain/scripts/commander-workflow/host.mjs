@@ -94,7 +94,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           processReceipt=await runCodexWorkflowParent({
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
             codexAuth:auth,sourceDir:profile.cwd,runDir,
-            taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
+            taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
             workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
           });
