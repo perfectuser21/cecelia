@@ -10,6 +10,7 @@ import {claimFoundationTask,prepareFoundationTask} from '../workflow-foundation/
 import {attestStandaloneNotionTask,authorizeStandaloneOutreach,claimStandaloneNotionTask,finishStandaloneNotionTask} from '../workflow-foundation/standalone-notion.js';
 import {attestBilibiliVerification,createBilibiliVerificationTask} from '../workflow-foundation/standalone-bilibili.js';
 import {reconcileFoundationTask} from '../workflow-foundation/reconcile.js';
+import {reportFoundationActivityProgress} from '../workflow-foundation/activity-progress.js';
 export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}){
  const router=Router();router.use(rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS),internalAuthOrLoopback,json({limit:'2mb'}));
  const handle=fn=>async(req,res)=>{try{const result=await fn(req);res.status(result.created?201:200).json(result);}catch(error){res.status(error.status??500).json({error:error.code??'foundation_unavailable'});}};
@@ -28,6 +29,9 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
  router.post('/standalone/attest-bilibili-verify-existing',operator,handle(req=>attestBilibiliVerification(pool,req.body)));
  router.post('/claim',handle(req=>claimFoundationTask(pool,req.body,services)));
  router.post('/tasks/:id/ready',handle(req=>prepareFoundationTask(pool,req.params.id,req.body)));
+ router.post('/tasks/:id/activity-progress',
+  (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'foundation_activity_progress_auth_unconfigured'}),
+  handle(req=>reportFoundationActivityProgress(pool,req.params.id,req.body)));
  router.post('/tasks/:id/preflight-failed',handle(req=>failFoundationPreflight(pool,req.params.id,req.body)));
  router.post('/tasks/:id/reconcile',handle(req=>reconcileFoundationTask(pool,req.params.id,req.body,services)));
  return router;

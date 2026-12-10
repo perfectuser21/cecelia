@@ -106,6 +106,10 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             }:undefined,
             workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
+            activityKeys:job.contract.activities.map(activity=>activity.key),
+            onActivityProgress:process.connected?event=>{
+              if(process.connected)process.send({type:'foundation_activity_progress',...event},()=>{});
+            }:undefined,
           });
         } finally {
           if(typeof channel?.close==='function')await channel.close();
