@@ -9,6 +9,12 @@ import { parseZhPage } from './notion-gtd-sync.js';
 const invalid = (code) => foundationError(code, 400);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+const hostResourceFields = [
+  'resources','managed_binding','managed_binding_key','managed_resource_assignment','managed_resource_source',
+  'device_binding','device_name','adb_serial','adb_port','account','company_id','tenant_id','machine_id',
+  'host','profile','source_sha256','authorization','authorization_intent','authorization_asset',
+];
+
 function permitsSourceTenant(binding, tenantId) {
   if (typeof tenantId !== 'string' || !tenantId) return false;
   if (!Object.hasOwn(binding, 'source_tenant_ids')) return binding.source_tenant_id === tenantId;
@@ -117,13 +123,14 @@ export async function dispatchNotionFoundation(pool, {
   if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
   try { input = JSON.parse(body); }
   catch { throw invalid('notion_foundation_input_invalid'); }
-  if (!object(input) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
+  if (!object(input) || (binding.fixed_input?.binding_key && hostResourceFields.some(field => Object.hasOwn(input,field))) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
     throw invalid('notion_foundation_input_invalid');
   }
   const { task } = await createTask(pool, {
     workflow_id: binding.workflow_id, release_id: binding.release_id,
     input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,
   }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key,
+    ...(binding.fixed_input?.binding_key ? { managedBindingKey: binding.fixed_input.binding_key } : {}),
     ...(binding.native_scope ? { nativeScope: binding.native_scope } : {}) } });
   return { taskId: task.id, kind: 'workflow_dispatch' };
 }
