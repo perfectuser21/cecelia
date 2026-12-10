@@ -56,9 +56,11 @@ export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scr
         env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
         args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
       });
-      if (responseFormat==='case-review') {
+      if (responseFormat==='case-review' || responseFormat==='case-material') {
+        const decision=responseFormat==='case-review' ? authorContract.reviewDecisionSchema
+          : authorContract.materialDecisionSchema(JSON.parse(stdin));
         const schema=path.join(sessionRoot,'decision-schema.json');
-        fs.writeFileSync(schema,JSON.stringify(authorContract.reviewDecisionSchema),{mode:0o600,flag:'wx'});
+        fs.writeFileSync(schema,JSON.stringify(decision),{mode:0o600,flag:'wx'});
         session.args.splice(-1,0,'--output-schema',schema);
       }
       session.args.splice(-1, 0, '-c', `developer_instructions=${JSON.stringify(instructions)}`);

@@ -254,14 +254,19 @@ it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['te
     expect(f.options.register).not.toHaveBeenCalled();
   });
 
-it('独立复核调用原生模型的有限字段 schema，保留无工具隔离和真实拒绝原因',async()=>{
-  const f=reviewRepair('decision'), stub=f.options.runJudge;
+function schemaSession(script) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'qa-schema-')); work.push(root);
   const authHome=path.join(root,'auth'),bin=path.join(root,'judge');
   fs.mkdirSync(authHome,{mode:0o700});
   fs.writeFileSync(path.join(authHome,'auth.json'),'{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-only"}',{mode:0o600});
-  fs.writeFileSync(bin,`#!/usr/bin/env node
-const fs=require('node:fs'), assert=require('node:assert/strict'), args=process.argv;
+  fs.writeFileSync(bin,'#!/usr/bin/env node\n'+script,{mode:0o700});
+  return createReadOnlyQaSession({actor:'fixture:qa',codexBin:bin,codexAuth:{mode:'api-only',home:authHome},
+    scratchRoot:root,model:'fixture'});
+}
+
+it('独立复核调用原生模型的有限字段 schema，保留无工具隔离和真实拒绝原因',async()=>{
+  const f=reviewRepair('decision'), stub=f.options.runJudge;
+  const session=schemaSession(`const fs=require('node:fs'), assert=require('node:assert/strict'), args=process.argv;
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
 const i=args.indexOf('--output-schema'); assert(i>0);
 const schema=JSON.parse(fs.readFileSync(args[i+1],'utf8'));
@@ -274,10 +279,27 @@ const decision={approved:false,proposals_sha256:input.proposals_sha256,
 feedback:{kind:'product_decision',reason:'ambiguous_requirement',...input.targets[0]}};
 process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
 {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(decision)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
-`,{mode:0o700});
-  const session=createReadOnlyQaSession({actor:'fixture:qa',codexBin:bin,codexAuth:{mode:'api-only',home:authHome},
-    scratchRoot:root,model:'fixture'});
+`);
   f.options.runJudge=(prompt,instructions,...rest)=>instructions.includes('验收用例作者')?stub(prompt,instructions):session(prompt,instructions,...rest);
   await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
   expect(f.feedback[0]?.reason).toBe('ambiguous_requirement');
+});
+
+it('核差模型以原输入同一摘要和原因作答，保留独立判断实质变更的自由',async()=>{
+  const f=reviewRepair('corrected'), stub=f.options.runJudge;
+  const session=schemaSession(`const fs=require('node:fs'),assert=require('node:assert/strict'),args=process.argv;
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const schema=JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'));
+const reply={material_change:true};
+assert.deepEqual(schema.properties.material_change,{type:'boolean'});
+for(const name of ['criterion_sha256','previous_proposal_sha256','proposal_sha256','reason']){
+  assert.deepEqual(schema.properties[name].enum,[input[name]]); reply[name]=input[name];
+}
+process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
+{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(reply)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
+`);
+  f.options.runJudge=(prompt,instructions,...options)=>JSON.parse(prompt).previous_proposal_sha256?
+    session(prompt,instructions,...options):stub(prompt,instructions);
+  await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
+  expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
 });

@@ -130,7 +130,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const proposing = role === 'author';
     let result;
     try { result = await runJudge(prompt, proposing ? authorInstructions : role === 'material' ? materialInstructions : reviewInstructions,
-      role === 'review' ? 'case-review' : undefined); }
+      role === 'review' ? 'case-review' : role === 'material' ? 'case-material' : undefined); }
     catch (error) {
       if (['poteto_qa_codex_process_failed','poteto_qa_codex_stdin_failed'].includes(error?.message))
         fail(proposing ? 83 : 86, 'model_unavailable');

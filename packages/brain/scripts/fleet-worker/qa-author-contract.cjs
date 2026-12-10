@@ -134,6 +134,15 @@ const reviewDecisionSchema={type:'object',additionalProperties:false,
     feedback:{anyOf:[{type:'null'},{type:'object',additionalProperties:false,required:Object.keys(decisionFields),properties:decisionFields}]}}};
 const FEEDBACK_SHA = /^[0-9a-f]{64}$/;
 
+function materialDecisionSchema(comparison) {
+  const names=['criterion_sha256','previous_proposal_sha256','proposal_sha256','reason'];
+  if (!names.slice(0,3).every(k=>typeof comparison[k]==='string' && FEEDBACK_SHA.test(comparison[k]))
+    || !FEEDBACK_REASONS.repairable.includes(comparison.reason)) throw Error('poteto_qa_material_binding_invalid');
+  const properties={material_change:{type:'boolean'}};
+  for (const name of names) properties[name]={type:'string',enum:[comparison[name]]};
+  return {type:'object',additionalProperties:false,required:Object.keys(properties),properties};
+}
+
 function authorFeedbackBinding(pin) {
   return digest(['poteto-qa-author-feedback/v1', pin.task_id,pin.author_task_id,pin.run_id,
     pin.development_run_id,pin.failed_qa_run_id,pin.repo,pin.pr,pin.base,pin.head,pin.criteria_sha256]);
@@ -169,4 +178,4 @@ function writeAuthorFeedback(pin, event) {
   if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
 }
 
-module.exports = { reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+module.exports = { materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
