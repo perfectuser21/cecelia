@@ -95,5 +95,6 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
     ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor)
     : null;
   return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid}),
-    ...(stageDeployment && { stageDeployment })};
+    ...(stageDeployment && { stageDeployment, stageResult: { [QA_STAGE_SEAL]: { ...stageSeal,
+      deployment: stageDeployment } } })};
 }

@@ -41,6 +41,9 @@ export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, QA_STAGE_SEAL)) {
+    return { code: 'CODING_QA_STAGE_RESERVED', error: '独立阶段和生产核验由受保护入口写入' };
+  }
   if (result != null && Object.hasOwn(result, REGISTERED_QA_SEAL)) {
     return {code:'REGISTERED_CODING_QA_RESERVED',error:'登记仓库的独立验收回执由受保护合并服务写入'};
   }

@@ -234,7 +234,8 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       }
 
     }
-    if (status === 'completed' && !isStatusNoop) await verifyTaskCompletionPr(task,req.body);
+    const stageResult = status === 'completed' && !isStatusNoop
+      ? (await verifyTaskCompletionPr(task, req.body))?.stageResult : null;
 
     if (isRelayTerminalStatus(status) && !isStatusNoop) {
       const codingError = codingPathwayCompletionError(task, status);
@@ -286,9 +287,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       setClauses.push('completed_at = COALESCE(completed_at, NOW())');
     }
 
-    if (result !== undefined) {
+    if (result !== undefined || stageResult) {
       setClauses.push(`result = COALESCE(result, '{}'::jsonb) || $${paramIdx++}::jsonb`);
-      params.push(JSON.stringify(result));
+      params.push(JSON.stringify(stageResult ? { ...result, ...stageResult } : result));
     }
 
     params.push(task_id);
