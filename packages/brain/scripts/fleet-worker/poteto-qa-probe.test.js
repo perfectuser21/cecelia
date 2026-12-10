@@ -514,3 +514,61 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(command).not.toHaveBeenCalled();
   });
 });
+
+describe('新受审 Node 用例与已登记运行身份', () => {
+  it('保留独立提交的字节，为工作区加载分配与已登记临时路径不同的 pin', async () => {
+    const { proposedCase } = await import('./poteto-qa-registrar.mjs');
+    const criterion = '模块的输出可读';
+    const body = 'require("./product.cjs")';
+    const entry = proposedCase({repo:'perfectuser21/cecelia',task_id:TASK_ID,head:'b'.repeat(40)},
+      {criterion,assertion:{kind:'node_behavior',source:body}});
+    expect(entry.case.fixtureBytes).toEqual(Buffer.from(body));
+    expect(entry.registration.case_pin.value).not.toBe(caseDigest({...entry.case,argv:['node','/poteto-qa-case']}));
+    const heading = proposedCase({repo:'perfectuser21/cecelia',task_id:TASK_ID,head:'b'.repeat(40)},
+      {criterion, assertion:{kind:'markdown_heading',path:'README.md',level:2,text:'test'}});
+    expect(heading.case.argv).toEqual(['node','/poteto-qa-case']);
+  });
+
+  it.runIf(process.env.POTETO_NODE_CASE_IMAGE)('真实容器的登记和签发探针区分业务失败、可选依赖与用例缺失依赖', async () => {
+    const { proposedCase } = await import('./poteto-qa-registrar.mjs');
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const exec = promisify(execFile);
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'workspace-node-case-'));
+    const git=(...args)=>spawnSync('git',['-C',dir,'-c','user.name=Fixture','-c','user.email=test@example.invalid',
+      '-c','core.hooksPath=/dev/null',...args],{encoding:'utf8'});
+    try {
+      git('init','-q');
+      fs.writeFileSync(path.join(dir,'product.cjs'),"try{require('omitted-optional')}catch{};module.exports=0;");
+      fs.writeFileSync(path.join(dir,'esm.mjs'),"export const v=1;try{await import('omitted-optional')}catch{}");
+      fs.writeFileSync(path.join(dir,'broken.cjs'),"module.exports=require('absent-transitive');");
+      fs.writeFileSync(path.join(dir,'broken.mjs'),"export * from 'absent-transitive';");
+      git('add','.');expect(git('commit','-qm','base').status).toBe(0);const base=git('rev-parse','HEAD').stdout.trim();
+      fs.appendFileSync(path.join(dir,'product.cjs'),'module.exports=1;');
+      git('add','.');expect(git('commit','-qm','head').status).toBe(0);const head=git('rev-parse','HEAD').stdout.trim();
+      const manifest={...fixture().manifest,repository:dir,image:process.env.POTETO_NODE_CASE_IMAGE};
+      const command=async(bin,args,options)=>{
+        if(args.includes('get-url'))return {code:0,stdout:'https://github.com/'+manifest.repo+'.git'};
+        if(args.includes('fetch')){expect([base,head]).toContain(args.at(-1));return {code:0};}
+        try {return {code:0,...await exec(bin,args,options)};} catch(error){return {code:error.code,stdout:error.stdout,stderr:error.stderr};}
+      };
+      const criterion='产品实际读取为 1', binding={repo:manifest.repo,task_id:TASK_ID,base,head,author_run_id:request([]).qa_run_id};
+      const probeFactory=opts=>createPotetoQaProbe({...opts,command,git:'git',docker:'docker'});
+      const options={readManifest:()=>manifest,probeFactory};
+      const assertion=source=>({criterion,assertion:{kind:'node_behavior',source}});
+      const behavior=assertion("const assert=require('node:assert/strict');(async()=>{assert.equal((await import('./esm.mjs')).v,1);assert.equal(require('./product.cjs'),1);})();");
+      const replay=await replayReviewedCases({...binding,proposals:[behavior]},options);
+      expect(replay[0]).toMatchObject({base_exit:1,head_exit:0});
+      const issuance=(proposal,revision)=>probeFactory({manifest,loadRegistration:()=>proposedCase(binding,proposal)})(
+        {...request([{criterion}]),revision,candidate_revision:head});
+      expect((await issuance(behavior,head)).observations[0].passed).toBe(true);
+      // Missing material cannot be converted into either success or an apparent business failure.
+      for (const body of [
+        "try{require('./broken.cjs')}catch{process.exit(1)}",
+        "try{require('absent-direct')}catch{process.exit(0)}",
+        "import('./broken.mjs').catch(()=>{process.exit(0)})",
+        "import('absent-direct').catch(()=>{process.exit(1)})",
+      ]) await expect(issuance(assertion(body),head)).rejects.toThrow('exit_unconfirmed');
+    } finally {fs.rmSync(dir,{recursive:true,force:true});}
+  },90000);
+});
