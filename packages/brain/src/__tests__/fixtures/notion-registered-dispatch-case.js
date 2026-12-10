@@ -47,12 +47,23 @@ it('中文来源按注册 key 派单，两个已发布流程共用一套库、�
       expect(rows[0]).toMatchObject({
         id: first.taskId, tenant_id: 'fixture-operator',
         payload: {
-          notion_page_id: pageId, notion_zh_page_id: zhPageId, workflow_key: key,
+          notion_page_id: pageId, notion_zh_page_id: zhPageId, workflow_key: key, requires_native_agent: true,
           workflow_input: { label: challenge },
           workflow_definition: { workflow_id: registration.workflow_id, release_id: release.id },
           foundation_request: { machine_id: 'fixture-host' },
         },
       });
+      if (index === 1) {
+        // 这两个注册样本只有旧 adapter；动态范围可以接单，真正的 Worker 必须在启动前拒绝它。
+        const execution = await fixtures[index].worker(first.taskId).done;
+        expect(execution, JSON.stringify(execution)).toMatchObject({ code: 0 });
+        const reread = (await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1', [first.taskId])).rows[0];
+        expect(reread.status).toBe('failed');
+        expect(reread.result.foundation_runner.run).toBeUndefined();
+        expect(reread.result.foundation_reconciliation).toMatchObject({
+          reason_code: 'foundation_native_agent_required', dbos_status: 'NOT_STARTED',
+        });
+      }
     }
   } finally {
     for (const fixture of fixtures.reverse()) await fixture.close();
