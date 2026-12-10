@@ -28,6 +28,7 @@ import {
   getBillingPause,
 } from './executor.js';
 import { calculateSlotBudget } from './slot-allocator.js';
+import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from './lib/managed-project-dispatch.js';
 import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
 import { isQueuedToonflowCandidate, isQueuedWorkspaceCandidate, prepareQueuedToonflowCandidate,
   prepareQueuedWorkspaceCandidate } from './lib/toonflow-queued-base.js';
@@ -473,6 +474,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   const duplicateSkipIds = []; // IDs skipped due to duplicate-title sibling already queued/in_progress
   const resourceSkipIds = [];  // IDs skipped because a referenced resource is offline/restricted（不计入 HOL 上限）
   let nextTask = null;
+  let scopedFleet;
   let claimStamp = null;
 
   const resourceSkipCapped = async () => {
@@ -929,7 +931,8 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   });
 
   // 5. Check executor availability and trigger
-  const needsBridgeCheck = !toonflowClaim && !isOpenclawSurface(nextTask)
+  scopedFleet = requestsScopedFleetCoding(nextTask);
+  const needsBridgeCheck = !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
     && !isScriptSurface(nextTask.task_type);
 
   // 注意：此检查在 atomic claim 和 mark in_progress 之后，
@@ -951,9 +954,16 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   }
 
   // 按候选任务判定：经桥接拉起 claude 的路径已退役（任务 76a160b3）→ no_executor 跳过
-  const ceceliaAvailable = needsBridgeCheck
-    ? await checkCeceliaRunAvailable(nextTask)
-    : { available: true };
+  let ceceliaAvailable = { available: true };
+  if (scopedFleet) {
+    const available = await hasScopedManagedCodingAuthority(pool, nextTask).catch(error => {
+      console.warn(`[dispatch] 无法核验 Fleet 编程授权 task=${nextTask.id}: ${error.message}`);
+      return false;
+    });
+    ceceliaAvailable = { available, error: 'managed_coding_authority_unavailable' };
+  } else if (needsBridgeCheck) {
+    ceceliaAvailable = await checkCeceliaRunAvailable(nextTask);
+  }
   if (!ceceliaAvailable.available) {
     // Revert task to queued so it can be retried next tick
     await updateTask({ task_id: nextTask.id, status: 'queued' });
@@ -963,11 +973,11 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       [nextTask.id]
     );
     await releaseDeviceLockIfHeld(nextTask);
+    const warning = scopedFleet ? 'Fleet 编程授权不可用，任务已回队' : 'cecelia-run not available, task reverted to queued';
     await logTickDecision(
-      'tick',
-      `cecelia-run not available, task reverted to queued`,
+      'tick', warning,
       { action: 'no-executor', task_id: nextTask.id, reason: ceceliaAvailable.error },
-      { success: false, warning: 'cecelia-run not available, task reverted to queued' }
+      { success: false, warning }
     );
     await recordDispatchResult(pool, false, 'no_executor', undefined, nextTask.id);
 
@@ -997,6 +1007,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   }
 
   let taskToDispatch = fullTaskResult.rows[0];
+  if (scopedFleet && (!requestsScopedFleetCoding(taskToDispatch)
+    || taskToDispatch.payload.routing_receipt_id !== nextTask.payload.routing_receipt_id
+    || taskToDispatch.payload.base_repo !== nextTask.payload.base_repo)) throw Error('route_violation');
   if (toonflowClaim) toonflowDispatchSnapshot = taskToDispatch;
   try {
     const budgetState = slotBudget?.budgetState?.state || 'abundant';
@@ -1232,7 +1245,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       console.warn(`[dispatch] spawn_deduplicated detected — skipping cecelia-run breaker count`);
 
     } else {
-      await recordFailure(isOpenclawSurface(nextTask) ? 'openclaw-agent' : isScriptSurface(nextTask.task_type) ? SCRIPT_BREAKER_KEY : 'cecelia-run');
+      if (!scopedFleet) {
+        await recordFailure(isOpenclawSurface(nextTask) ? 'openclaw-agent' : isScriptSurface(nextTask.task_type) ? SCRIPT_BREAKER_KEY : 'cecelia-run');
+      }
 
       // dispatch-fail-autoblock：连续失败计数 + 自动隔离
       // configError / spawn_deduplicated 已在上方 early-return，此处只处理真实执行失败。

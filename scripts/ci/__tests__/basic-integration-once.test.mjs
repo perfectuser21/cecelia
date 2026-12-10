@@ -48,10 +48,11 @@ function inspect(mode){
 test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,30);
+ assert.equal(pr.length,31);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/repository-onboarding.pg.integration.test.js').length,1,'新仓调查真实路由只由必需 CI 执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/base-sha-reanchor.pg.integration.test.js').length,1,'同一原单重锚的实际 PostgreSQL 原子回归必须由必需 CI 执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/registered-project-gate.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/registered-fleet-dispatch.pg.integration.test.js').length,1);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/toonflow-project-gate.pg.integration.test.js').length,1,'Toonflow 普通编码队列回归必须由必需 CI 执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-coding-pause.pg.integration.test.js').length,1,'受管编码容量恢复的并发 PG 回归必须由必需 CI 执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-ci-recovery.pg.integration.test.js').length,1,'原任务受管续跑的并发PG回归必须由必需CI执行一次');
