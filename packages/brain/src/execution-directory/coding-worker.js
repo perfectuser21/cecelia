@@ -3,6 +3,7 @@ import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/c
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
+import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile, isExactRegisteredGrant } from './registered-coding-repository.js';
 import { authorize } from './store.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
@@ -90,9 +91,13 @@ const repoGrants = new Map([
   [WORKSPACE_REPO, { coding: WORKSPACE_CODING_PROFILE, qa: WORKSPACE_CODING_QA_PROFILE }],
   [TOONFLOW.repo, { coding: TOONFLOW.codingProfile, qa: TOONFLOW.qaProfile }],
 ]);
-const profileFor = (repo, lane) => repoGrants.get(repo)?.[lane] ?? MANAGED_CODING_PROFILE;
+const profileFor = (repo, lane) => repoGrants.get(repo)?.[lane] ?? registeredProfile(repo, lane) ?? MANAGED_CODING_PROFILE;
 
 function requireScopedGrant(repo, grant, lane) {
+  if (registeredProfile(repo,lane)) {
+    if (!isExactRegisteredGrant(grant,repo,lane)) throw fail('registered_coding_grant_denied');
+    return;
+  }
   if ((!repoGrants.has(repo) || (repo === WORKSPACE_REPO && lane === 'qa'))) return;
   if (grant?.account_id !== 'team6' || grant.profile_id !== profileFor(repo, lane)
     || grant.evidence_task_id != null || grant.repo_scope?.length !== 1 || grant.repo_scope[0] !== repo) {
@@ -150,7 +155,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   }
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && (!repoGrants.has(repo) || entry.account === 'team6')
+    && ((!repoGrants.has(repo) && !registeredProfile(repo,'coding')) || entry.account === 'team6')
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
   const { pr, base, head, retry, phase, merge_sha, merge_tree } = candidate;
@@ -179,10 +184,17 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   const run_id = `${hash.slice(0,8)}-${hash.slice(8,12)}-${hash.slice(12,16)}-${hash.slice(16,20)}-${hash.slice(20,32)}`;
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
-  }, ({ node, grant }) => {
+  }, async ({ node, grant }, db) => {
     requireScopedGrant(repo, grant, 'qa');
+    if (registeredProfile(repo,'qa')) {
+      if (task.payload?.base_sha !== base || !UUID.test(task.payload.current_run_id ?? '') || task.payload.current_run_id === run_id) {
+        throw fail('registered_coding_identity_mismatch');
+      }
+      await assertRegisteredCodingRoute(db,task,repo);
+    }
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head, ...postMerge } });
+      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
+        ...(registeredProfile(repo,'qa') && {development_run_id:task.payload.current_run_id}), ...postMerge } });
   });
 }
 
@@ -190,7 +202,7 @@ function codingRepository(value) {
   const slug = String(value ?? 'perfectuser21/cecelia')
     .replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
   const repo = slug.includes('/') ? slug : `perfectuser21/${slug}`;
-  if (!codingBaseBranch(repo)) throw fail('coding_repository_unavailable');
+  if (!codingBaseBranch(repo) && !hasRegisteredGrants(repo)) throw fail('coding_repository_unavailable');
   return repo;
 }
 
@@ -207,7 +219,7 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   const profileId = profileFor(repo, 'coding');
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && (!repoGrants.has(repo) || entry.account === 'team6')
+    && ((!repoGrants.has(repo) && !registeredProfile(repo,'coding')) || entry.account === 'team6')
     && (accountId === undefined || entry.account === accountId)
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
@@ -220,6 +232,10 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   }, async (authority, db) => {
     requireScopedGrant(repo, authority.grant, 'coding');
     if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
+    if (registeredProfile(repo,'coding')) {
+      if (payload.branch !== branch) throw fail('registered_coding_identity_mismatch');
+      await assertRegisteredCodingRoute(db,task,repo);
+    }
     return operation({ ...authority, machineId, repo, accountId: target.account }, db);
   });
 }

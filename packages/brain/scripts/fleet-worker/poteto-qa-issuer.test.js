@@ -357,3 +357,52 @@ process.stdout.write((${nativeEvents.toString()})(require('node:crypto').randomU
     }
   });
 });
+
+describe('登记仓签发绑定受管原单和开发运行', () => {
+  function enrolled() {
+    const repo = 'perfectuser21/zenithjoy-skills';
+    const f = fixture(true, repo);
+    f.task.task_type = 'codex_dev';
+    f.pull.base_ref = 'refs/heads/release/live';
+    Object.assign(f.task.payload, { registered_coding: true, work_kind: 'coding_mutation', repo: 'zenithjoy-skills',
+      base_repo: repo, base_ref: f.pull.base_ref, base_sha: f.pin.base });
+    f.pin.development_run_id = f.task.payload.current_run_id;
+    f.pin.run_id = randomUUID();
+    return f;
+  }
+
+  it('同任务双版本验收签名区分独立 QA 与原开发 run', async () => {
+    const f = enrolled();
+    const signed = await f.issue();
+    const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
+    expect(proof).toMatchObject({ repo: f.pin.repo, development_run_id: f.pin.development_run_id, qa_run_id: f.pin.run_id });
+  });
+
+  it.each([
+    ['未登记', f => { delete f.task.payload.registered_coding; }],
+    ['文本标志', f => { f.task.payload.registered_coding = 'true'; }],
+    ['旧有头任务', f => { f.task.task_type = 'dev'; }],
+    ['他仓实际身份', f => { f.task.payload.base_repo = 'another/zenithjoy-skills'; }],
+    ['错误任务仓', f => { f.task.payload.repo = 'another/skills'; }],
+    ['基线漂移', f => { f.task.payload.base_sha = '3'.repeat(40); }],
+    ['默认分支漂移', f => { f.pull.base_ref = 'refs/heads/main'; }],
+    ['缺开发运行', f => { delete f.pin.development_run_id; }],
+    ['开发运行轮转', f => { f.task.payload.current_run_id = randomUUID(); }],
+  ])('拒绝%s，签发器和容器均未启动', async (_, change) => {
+    const f = enrolled();
+    change(f);
+    await expect(f.issue()).rejects.toThrow('registered_task_mismatch');
+    expect(f.host.runRevision).not.toHaveBeenCalled();
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('第二次原单读回已撤销登记时拒绝签发', async () => {
+    const f = enrolled();
+    const current = structuredClone(f.task);
+    f.host.readTask.mockResolvedValueOnce(current);
+    f.task.payload.registered_coding = false;
+    await expect(f.issue()).rejects.toThrow('registered_task_mismatch');
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+});

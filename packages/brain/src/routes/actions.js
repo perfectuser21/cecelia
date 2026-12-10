@@ -824,7 +824,7 @@ router.post('/intent/execute', intentMutationRateLimit, async (req, res) => {
 
     // Dry run may resolve routing, but never enters the mutation path.
     if (dry_run) {
-      const preview = parsed.codingRequest && isWorkspaceRootAgentsIntent(input)
+      const preview = parsed.codingRequest && (parsed.codingRequest.repoHint || isWorkspaceRootAgentsIntent(input))
         ? await parseAndCreate(input, { ...options, createTasks: false }, parsed)
         : null;
       return res.json({

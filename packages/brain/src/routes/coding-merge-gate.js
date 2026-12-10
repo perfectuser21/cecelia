@@ -3,8 +3,9 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
-import { TOONFLOW_QA_SEAL } from '../lib/coding-pathway-completion.js';
+import { TOONFLOW_QA_SEAL, REGISTERED_QA_SEAL } from '../lib/coding-pathway-completion.js';
 import { readIndependentE2E } from '../lib/poteto-independent-e2e.js';
+import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { recordCodingQaFailure } from '../lib/coding-qa-failure.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
@@ -16,7 +17,7 @@ import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { createToonflowRecoveryRouter } from './toonflow-recovery.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
-import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyRegisteredHeadedCandidate } from '../lib/managed-github-candidate.js';
+import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyRegisteredHeadedCandidate, verifyRegisteredWorkerCandidate } from '../lib/managed-github-candidate.js';
 
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
@@ -93,8 +94,8 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.use('/toonflow-recovery', createToonflowRecoveryRouter({ pool, publicKey: independentPublicKey }));
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const identity = mergeIdentity(req.query, !independent && req.query.base !== undefined);
-    const registeredHeaded = identity && !codingBaseBranch(identity.repo);
+    const identity = mergeIdentity(req.query, req.query.base !== undefined && (!independent || hasRegisteredGrants(req.query.repo)));
+    const registeredRepo = identity && !codingBaseBranch(identity.repo);
     const { base, retry } = req.query;
     const toonflow = identity?.repo === TOONFLOW.repo;
     const verifyBase = !independent && (base !== undefined || toonflow);
@@ -122,10 +123,13 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       const payload = rows[0].payload;
       const verifyGitHub = verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
-      if ((toonflow && (rows[0].task_type !== 'codex_dev'
+      const registeredWorker = registeredRepo && rows[0].task_type === 'codex_dev';
+      if ((registeredRepo && independent && !registeredWorker)
+        || (toonflow && (rows[0].task_type !== 'codex_dev'
           || !matchesToonflowCodingPayload(payload) || payload.base_sha !== base))
-        || (registeredHeaded && !await verifyRegisteredHeadedCandidate(pool, rows[0], identity, base))
-        || (!registeredHeaded && verifyGitHub && !await verifyGitHubCandidate(identity, base, toonflow ? payload.branch : undefined))) {
+        || (registeredWorker && !await verifyRegisteredWorkerCandidate(pool, rows[0], identity, base))
+        || (registeredRepo && !registeredWorker && !await verifyRegisteredHeadedCandidate(pool, rows[0], identity, base))
+        || (!registeredRepo && verifyGitHub && !await verifyGitHubCandidate(identity, base, toonflow ? payload.branch : undefined))) {
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
       }
       if (action) {
@@ -146,20 +150,21 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
         if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
         if (writing) {
-          const seal = toonflow ? {
-            [TOONFLOW_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
+          const sealed = toonflow || registeredWorker;
+          const seal = sealed ? {
+            [toonflow ? TOONFLOW_QA_SEAL : REGISTERED_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
               run_id: task.payload.current_run_id, signature: independent_e2e.signature },
           } : null;
-          if (toonflow && !UUID.test(task.payload.current_run_id ?? '')) {
+          if (sealed && !UUID.test(task.payload.current_run_id ?? '')) {
             return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
           }
           const { rows: updated } = await pool.query(
             `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure', '{independent_e2e}', $4::jsonb)
-               ${toonflow ? '|| $6::jsonb' : ''}, updated_at = NOW()
+               ${sealed ? '|| $6::jsonb' : ''}, updated_at = NOW()
              WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
                AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
              RETURNING result->'independent_e2e' AS independent_e2e`,
-            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(toonflow ? [seal] : [])],
+            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(sealed ? [seal] : [])],
           );
           const saved = updated[0]?.independent_e2e;
           if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {
