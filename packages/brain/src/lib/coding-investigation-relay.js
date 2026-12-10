@@ -1,7 +1,6 @@
 import { readInvestigationSource } from './coding-investigation-source.js';
 import { continuationSourcePrefix, investigationSourcePrefix } from './coding-investigation-contract.js';
 import { MAX_PATH_LENGTH, pathOwnedCapabilities } from '../map/path-ownership.js';
-import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { defaultExactCommitPathResolver } from '../orchestrator/remote-exact-commit-blob-resolver.js';
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -51,11 +50,10 @@ export async function investigationContinuation(task, record, handoff, steps, de
   const readSource = deps.readInvestigationSource ?? readInvestigationSource;
   const [step] = steps;
   const { source_repo: repo, base_sha: head, base_ref: ref, change_kind: change } = record;
-  const branch = managedRepositories.codingBaseBranch(repo);
   if (task.task_type !== 'research' || task.status !== 'completed' || handoff.verdict !== 'PASS'
       || handoff.synthesized || handoff.brief_delta || handoff.not_done?.length
       || !matchesIfGiven(handoff.task_id, task.id) || steps.length !== 1 || step.kind !== 'dispatch_headless'
-      || !branch || ref !== 'refs/heads/' + branch || !SHA.test(head) || !hasText(record.original_input)
+      || typeof ref !== 'string' || !/^refs\/heads\/.+$/u.test(ref) || !SHA.test(head) || !hasText(record.original_input)
       || !matchesIfGiven(step.repo_hint, repo) || !matchesIfGiven(step.base_sha, head)
       || !matchesIfGiven(step.base_ref, ref) || !matchesIfGiven(step.change_kind, change)
       || !matchesIfGiven(step.task_type, 'codex_dev') || !matchesIfGiven(step.domain, 'coding')

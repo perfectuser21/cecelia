@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { routeWork } from '../../work-router.js';
 import { createRoutedTask } from '../../work-routing-store.js';
 import { assertInvestigationMapOwnership } from '../coding-investigation-relay.js';
 import { applyHandoffBriefDelta } from '../project-brief-apply.js';
@@ -40,6 +41,18 @@ describe('只读编码调查从原请求接力', () => {
     expect(req.description).toContain(findings.intent);
     expect(req.description).toContain(findings.acceptance[0]);
     expect(req.description).toContain(blobSha);
+  });
+  it('普通仓按冻结的默认分支交给现役 writer 决定写权', async () => {
+    const slug = 'perfectuser21/classroom-exam-platform';
+    const original = { ...frozen, repo: 'classroom-exam-platform', source_repo: slug,
+      original_input: '修复 classroom-exam-platform 的登录刷新白屏', base_ref: 'refs/heads/trunk' };
+    const source = { base_sha: sha, base_ref: original.base_ref };
+    const { create, resolvePath } = await replay([step], { original, source });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(resolvePath).toHaveBeenCalledWith({ repo: slug, headSha: sha, path: 'src/login.js' });
+    const candidate = create.mock.calls[0][1];
+    expect(candidate).toMatchObject({ repo_hint: slug, base_sha: sha, metadata: { base_ref: 'refs/heads/trunk' } });
+    expect(() => routeWork(candidate, [{ repo: original.repo, aliases: [slug] }])).toThrow('agent_repo_unsupported');
   });
   it.each([
     ['切换仓库', [{ ...step, repo_hint: 'perfectuser21/cecelia' }]],

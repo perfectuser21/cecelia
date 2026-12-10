@@ -236,7 +236,8 @@ export async function materializeNextSteps(pool, task, handoff, deps = {}) {
           ...(coding&&step.base_sha?{base_sha:step.base_sha}:{}),
           parent_task_id: rootId,
           ...continuation,
-          metadata: { lane: 'AI', from_handoff: task.id, relay_step_index: i },
+          metadata: { lane: 'AI', from_handoff: task.id, relay_step_index: i,
+            ...(investigation && { base_ref: investigation.base_ref }) },
           task: {
             status: protectedLinkReview ? 'blocked' : 'queued',
             ...(protectedLinkReview && { blocked_reason: TOONFLOW_LINK_REVIEW_PENDING, blocked_at: new Date().toISOString() }),
