@@ -1,0 +1,87 @@
+import fs from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {Socket} from 'node:net';
+import processState from '../../src/orchestrator/activity-supervisor-state.cjs';
+
+const protocol='foundation-agent-root/v1';
+const maxReply=4096;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const birthPattern=/^darwin:(\d+):(\d+)$/;
+
+function invalid(message='workflow_agent_root_control_invalid') {
+  return Error(message);
+}
+
+function processStart(pid) {
+  const match=birthPattern.exec(processState.processBirth(pid)??'');
+  if(!match)throw invalid('workflow_agent_root_identity_unavailable');
+  return (BigInt(match[1])*1000000n+BigInt(match[2])).toString();
+}
+
+function sendRequest(socket,op,data) {
+  const request_id=randomUUID();
+  return new Promise((resolve,reject)=>{
+    let payload=Buffer.alloc(0);
+    let settled=false;
+    const timer=setTimeout(()=>finish(invalid('workflow_agent_root_control_timeout')),3000);
+    const onClose=()=>finish(invalid('workflow_agent_root_control_closed'));
+    function finish(error,result) {
+      if(settled)return;
+      settled=true;
+      clearTimeout(timer);
+      socket.pause();
+      socket.removeListener('close',onClose);
+      socket.removeListener('data',onData);
+      if(error){socket.destroy();reject(error);}
+      else resolve(result);
+    }
+    function onData(chunk) {
+      if(payload.length+chunk.length>maxReply)return finish(invalid());
+      payload=Buffer.concat([payload,chunk]);
+      const newline=payload.indexOf(10);
+      if(newline<0)return;
+      let reply;
+      try{reply=JSON.parse(payload.subarray(0,newline).toString('utf8'));}
+      catch{return finish(invalid());}
+      if(newline!==payload.length-1||reply?.protocol!==protocol||reply.request_id!==request_id||reply.ok!==true
+        ||op==='register'&&(typeof reply.generation!=='string'||!uuid.test(reply.generation)))return finish(invalid());
+      return finish(undefined,reply);
+    }
+    socket.once('close',onClose);
+    socket.on('data',onData);
+    socket.resume();
+    socket.write(JSON.stringify({protocol,op,request_id,...data})+'\n',error=>{
+      if(error)finish(invalid('workflow_agent_root_control_closed'));
+    });
+  });
+}
+
+export function openAgentRootControl(rawScope,run,{fd=3,startOf=processStart}={}) {
+  if(rawScope===undefined)return undefined;
+  let scope;
+  try{scope=JSON.parse(rawScope);}
+  catch{throw invalid();}
+  const {task_id,run_id,tenant_id,machine_id}=scope??{};
+  if(typeof task_id!=='string'||!uuid.test(task_id)||task_id!==run.task_id
+    ||typeof run_id!=='string'||!uuid.test(run_id)||run_id!==run.run_id
+    ||typeof tenant_id!=='string'||!tenant_id.trim()||tenant_id.length>200
+    ||typeof machine_id!=='string'||!/^[\w.-]{1,100}$/.test(machine_id)
+    ||!fs.fstatSync(fd).isSocket())throw invalid();
+  const native_host_pid=process.pid,native_host_birth=startOf(native_host_pid);
+  const socket=new Socket({fd,readable:true,writable:true});
+  socket.on('error',()=>socket.destroy());
+  if(socket.remoteFamily!==undefined||socket.localFamily!==undefined){
+    socket.destroy();
+    throw invalid();
+  }
+  return {
+    async registerAgentRoot(root_pid) {
+      const root_birth=startOf(root_pid);
+      const {generation}=await sendRequest(socket,'register',{
+        task_id,run_id,tenant_id,machine_id,native_host_pid,native_host_birth,root_pid,root_birth,
+      });
+      return async()=>{await sendRequest(socket,'revoke',{run_id,generation});};
+    },
+    close:()=>socket.destroy(),
+  };
+}
