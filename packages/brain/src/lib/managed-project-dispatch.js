@@ -1,5 +1,6 @@
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
+import { PROJECT_READ_ONLY_REVIEW_TYPES } from './task-type-registry.js';
 import { directory, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from '../execution-directory/directory.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './dispatch-receipt-authority.js';
@@ -12,7 +13,7 @@ function independentPeer(peer, repo) {
     || peer.receipt_id !== peer.pinned || peer.canonical_task_type !== peer.task_type) return false;
   if (peer.work_kind === 'coding_review') {
     return peer.pipeline === 'code_review' && peer.orchestrator === 'code_review'
-      && ['code_review', 'research', 'qa'].includes(peer.task_type);
+      && PROJECT_READ_ONLY_REVIEW_TYPES.includes(peer.task_type);
   }
   if (peer.work_kind === 'operations') {
     return peer.pipeline === 'operations' && peer.orchestrator === 'operations' && peer.task_type === 'data';
