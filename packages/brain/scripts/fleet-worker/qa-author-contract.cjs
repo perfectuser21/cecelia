@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const { isRegisteredCodingTask, validBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const OWNER = 'poteto:independent-qa-author';
+const CECELIA_REPO = 'perfectuser21/cecelia';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -20,29 +21,43 @@ function childId(parts) {
   return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-${((parseInt(hash[16],16)&3)|8).toString(16)}${hash.slice(17,20)}-${hash.slice(20,32)}`;
 }
 
+function headedAuthorTask(task) {
+  const payload = task?.payload;
+  return task?.task_type === 'dev' && task.executor_kind === 'headed-session'
+    && payload?.repo === 'cecelia' && payload.work_kind === 'coding_mutation'
+    && payload.headed_manual === 'true' && (payload.mode == null || payload.mode === 'headed')
+    && payload.current_run_id == null && UUID.test(payload.routing_receipt_id ?? '')
+    && SHA.test(payload.base_sha ?? '') && /^cp-[a-z0-9][a-z0-9_-]{0,119}$/.test(payload.branch ?? '');
+}
+
 function authorBinding(task) {
   const payload = task?.payload;
   const candidate = task?.result?.ship_candidate;
   const failure = task?.result?.coding_pathway_qa_failure;
   const criteria = task?.result?.coding_pathway_selection?.acceptance;
   const checksum = criteriaDigest(criteria);
-  if (!isRegisteredCodingTask(task) || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
-    || !UUID.test(task.id) || !UUID.test(payload.current_run_id) || !checksum || !candidate
+  const headed = headedAuthorTask(task);
+  const registered = isRegisteredCodingTask(task) && task.executor_kind === 'external-worker'
+    && UUID.test(payload.current_run_id) && validBaseBranch(payload.base_ref.slice(11))
+    && [payload.base_repo,payload.base_repo.split('/')[1]].includes(payload.repo);
+  if ((!headed && !registered) || task.status !== 'in_progress' || !UUID.test(task.id)
+    || !checksum || !candidate
     || criteria.length > 64 || !criteria.every(c => Buffer.byteLength(c) <= 4096)
-    || !validBaseBranch(payload.base_ref.slice(11)) || ![payload.base_repo,payload.base_repo.split('/')[1]].includes(payload.repo)
     || candidate.task_id !== task.id || !task.claimed_by || candidate.actor !== task.claimed_by
-    || candidate.repo !== payload.base_repo || !Number.isSafeInteger(candidate.pr_number) || candidate.pr_number <= 0
+    || candidate.repo !== (headed ? CECELIA_REPO : payload.base_repo)
+    || !Number.isSafeInteger(candidate.pr_number) || candidate.pr_number <= 0
     || candidate.pr_state !== 'OPEN' || candidate.merged !== false
-    || candidate.pr_url !== `https://github.com/${candidate.repo}/pull/${candidate.pr_number}`
-    || !SHA.test(payload.base_sha) || !SHA.test(candidate.head_sha) || candidate.head_sha === payload.base_sha
+    || candidate.pr_url !== `https://github.com/${candidate.repo}/pull/${candidate.pr_number}`) return null;
+  const base = headed ? failure?.base : payload.base_sha;
+  const developmentRun = headed ? null : payload.current_run_id;
+  if (!SHA.test(base ?? '') || !SHA.test(candidate.head_sha) || candidate.head_sha === base
     || failure?.code !== 'CODING_MERGE_INDEPENDENT_CASE_MISSING' || failure.exit_code !== 78
-    || failure.repo !== candidate.repo || failure.pr !== candidate.pr_number || failure.base !== payload.base_sha
-    || failure.head !== candidate.head_sha || failure.development_run_id !== payload.current_run_id
-    || !UUID.test(failure.run_id) || failure.run_id === payload.current_run_id || failure.criteria_sha256 !== checksum) return null;
-  const authorTask = childId([task.id, payload.current_run_id, candidate.repo,
-    candidate.pr_number, payload.base_sha, candidate.head_sha, checksum]);
+    || failure.repo !== candidate.repo || failure.pr !== candidate.pr_number || failure.base !== base
+    || failure.head !== candidate.head_sha || failure.development_run_id !== developmentRun
+    || !UUID.test(failure.run_id) || failure.run_id === developmentRun || failure.criteria_sha256 !== checksum) return null;
+  const authorTask = childId([task.id, developmentRun, candidate.repo, candidate.pr_number, base, candidate.head_sha, checksum]);
   return { task_id:task.id, author_task_id:authorTask, repo:candidate.repo, pr:candidate.pr_number,
-    base:payload.base_sha, head:candidate.head_sha, development_run_id:payload.current_run_id,
+    base, head:candidate.head_sha, development_run_id:developmentRun,
     failed_qa_run_id:failure.run_id, criteria_sha256:checksum, criteria:[...criteria] };
 }
 
@@ -65,4 +80,4 @@ function matchesChild(child, binding) {
     && child.claimed_by === OWNER && isDeepStrictEqual(child.payload?.registered_qa_author, binding);
 }
 
-module.exports = { OWNER, criteriaDigest, authorBinding, qaRunId, authorRunId, matchesChild };
+module.exports = { OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };

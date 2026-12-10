@@ -14,6 +14,40 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
+  it('Cecelia 交互式 PR 的普通独立验收继续发送现役 Worker 可读的旧格式', async () => {
+    const repo = 'perfectuser21/cecelia';
+    const candidate = { repo, pr: 21, base: 'b'.repeat(40), head: 'a'.repeat(40) };
+    const task = {
+      id: randomUUID(), task_type: 'dev', executor_kind: 'headed-session',
+      payload: { repo: 'cecelia', branch: 'cp-qa-head', base_sha: candidate.base, headed_manual: 'true',
+        work_kind: 'coding_mutation', routing_receipt_id: randomUUID() },
+      result: { ship_candidate: { actor: 'fixture' }, coding_pathway_selection: { acceptance: ['读取结果'] } },
+    };
+    const start = vi.fn(async () => ({ status: 'accepted' }));
+    const server = createFleetWorkerServer({ machineId: machine, attemptToken: token, potetoQaRunner: { start } });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const grant = { id: 'qa-grant', state: 'active', surface: 'harness', provider: 'codex',
+      account_id: 'team6', profile_id: 'managed-coding', repo_scope: [repo] };
+    const node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
+      endpoints: { worker: `http://127.0.0.1:${server.address().port}` }, grants: [grant] };
+    const pool = { query: vi.fn(async sql => ({ rows: sql.includes('FROM execution_nodes') ? [node]
+      : sql.includes('FROM execution_grants') ? [grant] : [] })) };
+    try {
+      await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
+        await expect(dispatchCodingQa({ pool, task, candidate, action: 'start', token }))
+          .resolves.toMatchObject({ ...candidate, status: 'accepted' });
+        expect(start.mock.calls[0][0]).not.toHaveProperty('criteria_sha256');
+        expect(start.mock.calls[0][0]).not.toHaveProperty('development_run_id');
+        await expect(dispatchCodingQa({ pool, task, candidate: { ...candidate, headedCaseRepair: true }, action: 'start', token }))
+          .rejects.toThrow();
+        expect(start).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
   it('Workspace 的普通任务只使用独立正式仓库授权', async () => {
     const repo = 'perfectuser21/zenithjoy-workspace';
     const task = { id: randomUUID(), payload: { repo, branch: 'cp-workspace-ordinary' } };
