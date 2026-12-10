@@ -6,6 +6,7 @@ import {
   TOONFLOW_BOOTSTRAP_CONFIG_PATHS, TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS,
 } from './toonflow-coding-bootstrap.js';
 import { isReleaseStoragePull, matchesReleaseStorageCandidate, verifyReleaseStorageAdmission } from './toonflow-release-storage-admission.js';
+import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
@@ -46,9 +47,40 @@ export function verifyCodingMergeCandidate(task, identity) {
   };
 }
 
-export async function verifyGitHubCandidate({ repo, pr, head, url }, base, expectedBranch) {
-  const baseBranch = codingBaseBranch(repo);
-  if (!baseBranch || !Number.isSafeInteger(pr) || pr <= 0
+export async function verifyGitHubCandidate(identity, base, expectedBranch) {
+  const managedBranch = codingBaseBranch(identity.repo);
+  if (!managedBranch) return false;
+  return verifyPullRefs(identity, base, expectedBranch, managedBranch);
+}
+
+export async function verifyRegisteredHeadedCandidate(pool, task, identity, base) {
+  const { payload, claimed_by: owner, result } = task;
+  if (task.task_type !== 'dev' || task.executor_kind !== 'headed-session' || !owner
+    || owner !== result.ship_candidate.actor || result.ship_candidate.task_id !== task.id
+    || payload?.base_sha !== base || !isCanonicalTaskBranch(payload.branch)) return false;
+
+  const { rows } = await pool.query(
+    `SELECT r.id
+       FROM work_routing_receipts r
+       JOIN map_scope_repositories m ON m.repo = r.repo
+       JOIN tasks t ON t.id = r.task_id
+      WHERE t.status = 'in_progress' AND t.executor_kind = 'headed-session'
+        AND t.claimed_by = $7 AND t.result = $8::jsonb AND t.payload = $9::jsonb
+        AND r.task_id = $1 AND r.id::text = $2
+        AND r.work_kind = 'coding_mutation' AND r.pipeline = 'headed_development'
+        AND r.canonical_task_type = 'dev' AND r.repo = $3
+        AND r.evidence->>'base_sha' = $4 AND r.evidence->>'branch' = $5
+        AND m.adapter_config->>'source_repo' = $6
+        AND m.repo IN ($6, split_part($6, '/', 2))
+      LIMIT 2`,
+    [task.id, payload.routing_receipt_id, payload.repo, base, payload.branch, identity.repo, owner, result, payload],
+  );
+  if (rows.length !== 1) return false;
+  return verifyPullRefs(identity, base, payload.branch);
+}
+
+async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, managedBranch) {
+  if (!Number.isSafeInteger(pr) || pr <= 0
     || typeof head !== 'string' || !SHA.test(head) || typeof base !== 'string' || !SHA.test(base)) return false;
   const token = await resolveGitHubToken();
   const signal = AbortSignal.timeout(10_000);
@@ -65,6 +97,8 @@ export async function verifyGitHubCandidate({ repo, pr, head, url }, base, expec
   const pullUrl = new URL('https://api.github.com');
   pullUrl.pathname = `/repos/${repo}/pulls/${encodeURIComponent(String(pr))}`;
   const pull = await read(pullUrl);
+  const baseBranch = managedBranch ?? pull?.base?.repo?.default_branch;
+  if (typeof baseBranch !== 'string' || !baseBranch || baseBranch.split('/').some(part => !part || part === '.' || part === '..')) return false;
   const samePull = pull?.number === pr && pull.html_url === url && pull.state === 'open'
     && pull.draft === false && pull.merged === false && pull.head?.repo?.full_name === repo
     && pull.head.sha === head && (!expectedBranch || pull.head.ref === expectedBranch)
@@ -72,7 +106,7 @@ export async function verifyGitHubCandidate({ repo, pr, head, url }, base, expec
     && pull.base.ref === baseBranch && pull.base.sha === base;
   if (!samePull) return false;
   const branchUrl = new URL('https://api.github.com');
-  branchUrl.pathname = `/repos/${repo}/git/ref/heads/${baseBranch}`;
+  branchUrl.pathname = `/repos/${repo}/git/ref/heads/${baseBranch.split('/').map(encodeURIComponent).join('/')}`;
   const branch = await read(branchUrl);
   return branch?.ref === `refs/heads/${baseBranch}` && branch.object?.type === 'commit' && branch.object.sha === base;
 }
