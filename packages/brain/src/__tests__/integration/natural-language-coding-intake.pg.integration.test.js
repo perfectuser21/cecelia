@@ -372,6 +372,17 @@ describe('现役自然语言编码入口', () => {
     const body = { input: registeredRepair, options: { mapScope: [workspaceMapNode], createProject: false } };
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'registered-repair-fixture');
     try {
+      for (const input of [
+        '给 perfectuser21/zenithjoy-workspace 修复刷新白屏的建议。',
+        '请修复 perfectuser21/zenithjoy-workspace 的刷新白屏问题，只分析原因，不要修复。',
+      ]) {
+        const response = await request(app).post('/api/brain/intent/create')
+          .set('X-Internal-Token', 'registered-repair-fixture').send({ ...body, input });
+        expect(response.body.codingIntake, input).toMatchObject({
+          status: 'read_only', missingContext: expect.arrayContaining(['write_authorization']),
+        });
+        expect(await counts()).toEqual(before);
+      }
       expect((await post('create', body)).status).toBe(401);
       expect(await counts()).toEqual(before);
       const authorized = await request(app).post('/api/brain/intent/create')
