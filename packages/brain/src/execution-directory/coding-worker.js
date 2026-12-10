@@ -67,6 +67,9 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
   const { receipt, signature } = envelope ?? {};
   const isExit = action === 'inspect' && receipt?.status === 'exited';
   const hasInterruption = receipt?.interruption !== undefined;
+  const hasAuthorFeedback = receipt?.author_feedback !== undefined;
+  const validAuthorFeedback = hasAuthorFeedback && qa && action === 'inspect'
+    && authorContract.feedbackMatchesState(identity,receipt.author_feedback,receipt.status,receipt.exit_code);
   const hasAuthorOutcome = receipt?.author_outcome !== undefined;
   const validAuthorOutcome = hasAuthorOutcome && qa && identity.phase === 'case-author' && isExit
     && authorContract.validAuthorOutcome(receipt.exit_code, receipt.signal, receipt.author_outcome);
@@ -82,8 +85,8 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
-    || (hasInterruption && !validInterruption) || (hasAuthorOutcome && !validAuthorOutcome)
-    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption) + Number(hasAuthorOutcome)
+    || (hasInterruption && !validInterruption) || (hasAuthorOutcome && !validAuthorOutcome) || (hasAuthorFeedback && !validAuthorFeedback)
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption) + Number(hasAuthorOutcome) + Number(hasAuthorFeedback)
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }

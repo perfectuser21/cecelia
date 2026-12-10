@@ -2,11 +2,21 @@ import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { workspaceWatchdogReceipt } from './coding-merge-gate.js';
 import pool from '../db.js';
+import {readRegisteredQaAuthorFeedback} from '../lib/registered-qa-author.js';
 
 export function registerTaskInspectionRoutes(router, { receiptPool = pool, independentPublicKey } = {}) {
 
 router.get('/tasks/:taskId/coding-merge-receipt', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS),
   workspaceWatchdogReceipt({ pool: receiptPool, independentPublicKey }));
+
+router.get('/tasks/:taskId/qa-author-feedback', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), async (req,res,next) => {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(req.params.taskId)) return res.sendStatus(400);
+  try {
+    const feedback=await readRegisteredQaAuthorFeedback(receiptPool,req.params.taskId);
+    if (!feedback) return res.sendStatus(404);
+    return res.json(feedback);
+  } catch(error) { return next(error); }
+});
 
 // ==================== Execution Logs API ====================
 

@@ -283,3 +283,72 @@ it('真实受保护 QA 启动程序的初始化错误经 Worker HTTP 保持为�
     });
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
+
+describe('受保护作者反馈 fd3',()=>{
+  const makePin=()=>({machine_id:primary,repo:'perfectuser21/cecelia',pr:42,task_id:randomUUID(),
+    author_task_id:randomUUID(),run_id:randomUUID(),failed_qa_run_id:randomUUID(),development_run_id:null,
+    request_nonce:randomUUID(),phase:'case-author',criteria_sha256:'a'.repeat(64),base:'c'.repeat(40),head:'d'.repeat(40)});
+  function rows(pin) {
+    const parts=['task_id','author_task_id','run_id','development_run_id','failed_qa_run_id','repo','pr','base','head','criteria_sha256'];
+    const binding_sha256=createHash('sha256').update(JSON.stringify(['poteto-qa-author-feedback/v1',...parts.map(k=>pin[k])])).digest('hex');
+    const initial={round:0,binding_sha256,criteria_sha256:pin.criteria_sha256,criterion_sha256:'d'.repeat(64),
+      proposal_sha256:'e'.repeat(64),kind:'repairable',reason:'weak_assertion'};
+    return [initial,{...initial,round:1,proposal_sha256:'f'.repeat(64),kind:'approved',reason:'accepted'}];
+  }
+  async function execute(pin,source,expected,code,observeFirst=false) {
+    const { createCodingRunner }=require('./coding-runner.cjs');
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-author-feedback-'));
+    try {
+      const launcher=path.join(root,'launcher'),bytes='#!'+process.execPath+'\n'+source;
+      fs.writeFileSync(launcher,bytes,{mode:0o700});
+      const config={stateRoot:path.join(root,'runs'),launcher,launcherSha256:createHash('sha256').update(bytes).digest('hex')};
+      const inspect=call=>call({...pin,request_nonce:randomUUID()},token,'/coding/qa/inspect').then(r=>r.json());
+      await withServer({potetoQaRunner:createCodingRunner(config)},async call=>{
+        expect((await call(pin,token,'/coding/qa/start')).status).toBe(202);
+        if (observeFirst) {
+          await vi.waitFor(async()=>{
+            const {receipt,signature}=await inspect(call);
+            expect(receipt).toMatchObject({status:'running',author_feedback:[expected[0]]});
+            expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+          },{timeout:6000,interval:25});
+          fs.writeFileSync(path.join(config.stateRoot,pin.task_id,pin.run_id,'continue'),'');
+        }
+        await vi.waitFor(async()=>expect((await inspect(call)).receipt.status).toBe('exited'),{timeout:6000,interval:25});
+      });
+      await withServer({potetoQaRunner:createCodingRunner(config)},async call=>{
+        const {receipt,signature}=await inspect(call);
+        expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+        expect(receipt.exit_code).toBe(code);
+        expect(receipt.author_feedback).toEqual(expected);
+        expect(JSON.stringify(receipt)).not.toContain('SECRET_RAW_CONTENT');
+      });
+      const saved=fs.readFileSync(path.join(config.stateRoot,pin.task_id,pin.run_id,'state.json'),'utf8');
+      expect(saved).not.toContain('SECRET_RAW_CONTENT');
+    } finally {fs.rmSync(root,{recursive:true,force:true});}
+  }
+  const write = value=>'fs.writeSync(3,'+JSON.stringify(typeof value==='string'?value:JSON.stringify(value)+'\n')+');';
+  const start='const fs=require("node:fs");';
+  it('首轮与修订独立事实只从专用描述符读回；模型子进程、标准输出及标准错误均无法添加事件',async()=>{
+    const pin=makePin(),events=rows(pin);
+    const child='try { require("fs").writeSync(3,"SECRET_RAW_CONTENT"); process.exit(1); } catch {process.exit(0)}';
+    const producer=require.resolve('./qa-author-contract.cjs');
+    const source=start+'const send=require('+JSON.stringify(producer)+').writeAuthorFeedback;'+
+      'const pin=JSON.parse(fs.readFileSync(process.argv[2]));const events='+JSON.stringify(events)+';'+
+      'const run=require("node:child_process").spawnSync(process.execPath,["-e",'+JSON.stringify(child)+']);if(run.status!==0)process.exit(81);'+
+      'process.stderr.write("SECRET_RAW_CONTENT"); process.stdout.write("SECRET_RAW_CONTENT");send(pin,events[0]);'+
+      'const timer=setInterval(()=>{if(fs.existsSync("continue")){clearInterval(timer);send(pin,events[1]);}},10);';
+    await execute(pin,source,events,0,true);
+  });
+  it.each(['extra','wrong-pin','criteria-drift','oversized','duplicate','wrong-target','same-proposal','order','truncated','signal','early-success','first-approved'])(
+    '无效、不完整或敏感的 %s 不能成为成功依据',async mode=>{
+      const pin=makePin(),[first,last]=rows(pin);
+      const second=mode==='duplicate'?first:mode==='wrong-target'?{...last,criterion_sha256:'c'.repeat(64)}:
+        mode==='same-proposal'?{...last,proposal_sha256:first.proposal_sha256}:last;
+      const lines=mode==='first-approved'?[{...last,round:0}]:mode==='extra'?[{...first,note:'SECRET_RAW_CONTENT'}]:mode==='wrong-pin'?[{...first,binding_sha256:'0'.repeat(64)}]:
+        mode==='criteria-drift'?[{...first,criteria_sha256:'0'.repeat(64)}]:mode==='order'?[last]:mode==='oversized'?[first,' '.repeat(4097)]:
+        mode==='truncated'?[first,'{']:mode==='signal'||mode==='early-success'?[first]:[first,second];
+      const goodFirst=['oversized','duplicate','wrong-target','same-proposal','truncated','signal','early-success'].includes(mode);
+      await execute(pin,start+lines.map(write).join('')+(mode==='signal'?';process.kill(process.pid,"SIGTERM");':''),
+        goodFirst?[first]:undefined,mode==='signal'?null:87);
+    });
+});

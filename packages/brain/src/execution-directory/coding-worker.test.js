@@ -259,3 +259,23 @@ it('Brain 只接纳精确作者运行的受保护失败枚举，拒绝不同阶�
   await expect(read(rejected,{badSignature:true})).rejects.toThrow('coding_worker_receipt_unconfirmed');
   await expect(read(rejected,{authorized:false})).rejects.toThrow('coding_worker_receipt_unconfirmed');
 });
+
+it('签名客户端拒绝错运行、额外文本和重放阶段，只接受本次作者的反馈',async()=>{
+  const {createHash}=await import('node:crypto');
+  const pin={...payload(),phase:'case-author',author_task_id:randomUUID(),development_run_id:null,failed_qa_run_id:randomUUID(),
+    pr:32,base:'a'.repeat(40),head:'b'.repeat(40),criteria_sha256:'c'.repeat(64)};
+  const names=['task_id','author_task_id','run_id','development_run_id','failed_qa_run_id','repo','pr','base','head','criteria_sha256'];
+  const binding_sha256=createHash('sha256').update(JSON.stringify(['poteto-qa-author-feedback/v1',...names.map(k=>pin[k])])).digest('hex');
+  const event={round:0,binding_sha256,criteria_sha256:pin.criteria_sha256,criterion_sha256:'d'.repeat(64),
+    proposal_sha256:'e'.repeat(64),kind:'terminal',reason:'invalid_evidence'};
+  const read=(feedback,code=88,qa=true)=>inspectCodingLaunch({endpoint:'https://worker.fixture',identity:pin,token,qa,fetchFn:async()=>{
+    const receipt={...pin,schema_version:qa?'fleet-coding-qa-inspect/v1':'fleet-coding-inspect/v1',status:'exited',
+      exit_code:code,signal:null,author_feedback:feedback};
+    return Response.json({receipt,signature:createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex')});
+  }});
+  await expect(read([event])).resolves.toMatchObject({author_feedback:[event]});
+  for (const bad of [[{...event,binding_sha256:'d'.repeat(64)}],[event,event],[{...event,note:'SECRET'}],[]])
+    await expect(read(bad)).rejects.toThrow('coding_worker_receipt_unconfirmed');
+  await expect(read([event],0)).rejects.toThrow('coding_worker_receipt_unconfirmed');
+  await expect(read([event],88,false)).rejects.toThrow('coding_worker_receipt_unconfirmed');
+});
