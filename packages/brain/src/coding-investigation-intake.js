@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import pool from './db.js';
+import { HANDOFF_SCHEMA_VERSION } from './handoff.js';
 import { readInvestigationSource } from './lib/coding-investigation-source.js';
 import { createRoutedTask } from './work-routing-store.js';
 import { investigationRevision, investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
@@ -44,7 +45,10 @@ export async function investigateCodingRequest(preview, options) {
       '通过团队 /dev 固定读取器读取 Poteto Mode 与 investigation 原稿（' + investigationRevision + '），只读调查本次编码请求。',
       '用户原话：' + originalInput,
       '从 ' + slug + ' 的 ' + source.base_ref + ' 和提交 ' + source.base_sha + ' 复查行为、映射归属和需求。记录来源、意图及可证伪的验收条件。',
-      '只有原请求已覆盖、现有权限允许且证据足够时才把一个开发步骤交回原单。将真实结论写入 handoff，verdict 为 PASS；next_steps 中该步骤用 kind=dispatch_headless，map_scope_hint 为本仓查实节点，coding_investigation 为 {intent,acceptance:[验收条件],evidence:[{path,blob_sha}]}。',
+      '原请求、执行权和证据均充足时，把一个开发步骤交回原单。用 buildHandoff 或正式任务 PATCH 创建 result.handoff；'
+        + 'schema_version=' + HANDOFF_SCHEMA_VERSION + '，task_id 为本调查 ID，verdict=PASS，done 为已证实的事实。'
+        + 'next_steps 中唯一一步为 {kind:"dispatch_headless",title:"按调查结果继续",map_scope_hint:[本仓已发布的归属节点],'
+        + 'coding_investigation:{intent,acceptance:[验收条件],evidence:[{path,blob_sha}]}}。将调查状态转为 completed 并核对承接结果。',
       '证据不足或需要产品取舍时把事实、待决定事项交回原单；调查本身不修改仓库。',
     ].join('\n'),
     requested_task_type: 'research', declared_domain: 'research', mutation_intent: 'read_only',
