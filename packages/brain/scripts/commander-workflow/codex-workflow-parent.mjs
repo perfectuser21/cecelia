@@ -64,7 +64,7 @@ function activityOutput(keys, report) {
   const decoder=new StringDecoder('utf8'), valid=new Set(keys);
   // Codex may prepend an elapsed-time probe. Match its command and stdout
   // together so a UI dump or unrelated program cannot supply a marker.
-  const progressCommand=/^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:sh|bash|zsh) -l?c "(date \+%s\n)?printf 'FOUNDATION_ACTIVITY %s %s\\\\n' (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)"$/;
+  const progressCommand=/^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:sh|bash|zsh) -l?c "(date \+%s(?:\n|; ))?printf 'FOUNDATION_ACTIVITY %s %s\\\\n' (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)"$/;
   let pending='';
   return chunk=>{
     const lines=(pending+decoder.write(chunk)).split('\n');

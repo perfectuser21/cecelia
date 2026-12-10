@@ -246,10 +246,12 @@ test('native progress forwards separate identified tool receipts while Codex is 
     {type:'item.completed',item:{type:'command_execution',exit_code:1,aggregated_output:'FOUNDATION_ACTIVITY fail prepare\n'}},
     completedCommand(cliShell('adb shell uiautomator dump'), 'FOUNDATION_ACTIVITY start inspect\n'),
     completedCommand(cliShell(`cat evidence.txt\n${progressCommand('start inspect')}`), 'FOUNDATION_ACTIVITY start inspect\n'),
+    completedCommand(cliShell(`date +%s; cat evidence.txt; ${progressCommand('start inspect')}`), '1796911967\nFOUNDATION_ACTIVITY start inspect\n'),
     completedCommand(cliShell(progressCommand('start inspect')), 'FOUNDATION_ACTIVITY start prepare\n'),
     completedCommand(cliShell(progressCommand('start prepare')), 'FOUNDATION_ACTIVITY start prepare\nFOUNDATION_ACTIVITY start inspect\n'),
     completedCommand(cliShell(`date +%s\n${progressCommand('start prepare')}`), '1796911967\nFOUNDATION_ACTIVITY start prepare\n'),
-    ...['delivered prepare','start inspect'].map(step=>completedCommand(cliShell(progressCommand(step)), 'FOUNDATION_ACTIVITY '+step+'\n')),
+    completedCommand(cliShell(`date +%s; ${progressCommand('delivered prepare')}`), '1796911968\nFOUNDATION_ACTIVITY delivered prepare\n'),
+    completedCommand(cliShell(progressCommand('start inspect')), 'FOUNDATION_ACTIVITY start inspect\n'),
   ];
   const native=nativeFixture(`
     process.stdin.resume();
