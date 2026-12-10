@@ -6,8 +6,7 @@ import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROF
 import { authorize } from './store.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
-const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
-const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
+const { TOONFLOW, WORKSPACE_REPO, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const MAX_RECEIPT_BYTES = 4096;
 const SHA = /^[a-f0-9]{40}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -227,13 +226,16 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
 
 // Read-only transport. The caller must preserve the locked candidate and verify native CI and QA
 // separately before doing anything with this request.
-export async function inspectManagedToonflowShipping({ pool, task, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,
+async function inspectManagedShipping(expectedRepo, { pool, task, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,
   fetchFn = globalThis.fetch }) {
   const payload = task.payload ?? {};
   const candidate = task.result?.ship_candidate;
-  if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !matchesToonflowCodingPayload(payload)
-    || candidate?.repo !== TOONFLOW.repo || candidate.task_id !== task.id || candidate.actor !== task.claimed_by) {
-    throw fail('toonflow_coding_identity_mismatch');
+  const validPayload = expectedRepo === TOONFLOW.repo ? matchesToonflowCodingPayload(payload)
+    : payload.base_repo === WORKSPACE_REPO && payload.repo === 'zenithjoy-workspace'
+      && (payload.base_ref == null || payload.base_ref === 'refs/heads/main');
+  if (task.status !== 'in_progress' || task.task_type !== 'codex_dev' || task.executor_kind !== 'external-worker'
+    || !validPayload || candidate?.repo !== expectedRepo || candidate.task_id !== task.id || candidate.actor !== task.claimed_by) {
+    throw fail(expectedRepo === TOONFLOW.repo ? 'toonflow_coding_identity_mismatch' : 'workspace_coding_identity_mismatch');
   }
   const { branch, current_run_id: run_id, base_sha: base } = payload;
   const { pr_number: pr, head_sha: head } = candidate;
@@ -242,6 +244,9 @@ export async function inspectManagedToonflowShipping({ pool, task, token = proce
       identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId,
         repo, account_id: accountId, branch, pr, head, base } }));
 }
+
+export const inspectManagedToonflowShipping = options => inspectManagedShipping(TOONFLOW.repo, options);
+export const inspectManagedWorkspaceShipping = options => inspectManagedShipping(WORKSPACE_REPO, options);
 
 export async function dispatchCodingLaunch({ pool, task, runId, branch, beforeStart, accountId,
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN, fetchFn = globalThis.fetch }) {

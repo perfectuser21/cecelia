@@ -59,6 +59,18 @@ describe('合并前原单校验入口', () => {
     vi.unstubAllGlobals();
   });
 
+  it('Workspace 后置凭证入口先鉴权并在输入或签名缺失时拒绝写入', async () => {
+    const route = '/candidate/independent/workspace/post-merge';
+    const postApp = express();
+    postApp.use(express.json(), createCodingMergeGateRouter({ pool }));
+    await request(postApp).post(route).send({ task_id: id }).expect(401);
+    await request(postApp).post(route).set('Authorization', `Bearer ${token}`).send({ task_id: 'invalid' })
+      .expect(400, { code: 'WORKSPACE_POST_MERGE_INPUT_INVALID' });
+    await request(postApp).post(route).set('Authorization', `Bearer ${token}`).send({ task_id: id })
+      .expect(409, { code: 'WORKSPACE_POST_MERGE_UNVERIFIED' });
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('认证通过才查原单，返回不含验收文件正文的精确通过回执', async () => {
     await request(app).get(path).query(match).expect(401);
     expect(pool.query).not.toHaveBeenCalled();
