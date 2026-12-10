@@ -110,7 +110,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
       )`;
   const result = await pool.query(`
     SELECT t.id, t.title, t.description, t.prd_content, t.status, t.priority, t.started_at, t.updated_at, t.payload,
-           t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id
+           t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id, t.xmin::text AS task_version
            ${codeOnly ? '' : `, ${managedToonflow} AS needs_toonflow_route, (${scopedCandidate}) AS needs_scoped_route, ${investigationRoute} AS coding_investigation_selected`}
     FROM tasks t
     WHERE ${goalCondition}

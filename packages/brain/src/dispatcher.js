@@ -604,47 +604,28 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     if (!checkResult.passed) {
       const currentStrikes = (candidate.metadata?.pre_flight_fail_count ?? 0);
       const newStrikes = currentStrikes + 1;
-      const PRE_FLIGHT_MAX_STRIKES = 3;
-
-      console.warn(`[dispatch] Pre-flight check failed for task ${candidate.id} (strike ${newStrikes}/${PRE_FLIGHT_MAX_STRIKES}):`, checkResult.issues);
-
-      if (newStrikes >= PRE_FLIGHT_MAX_STRIKES) {
-        // 三振出局：置 blocked，告警一次后因 blocked 不再入候选，自然止血
-        const blockedDetail = {
-          issues: checkResult.issues,
-          suggestions: checkResult.suggestions,
-          strikes: newStrikes,
-        };
-        await pool.query(
-          `UPDATE tasks
-           SET status = 'blocked',
-               blocked_reason = 'pre_flight_rejected',
-               blocked_at = NOW(),
-               blocked_detail = $2::jsonb,
-               metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb
-           WHERE id = $1`,
-          [
-            candidate.id,
-            JSON.stringify(blockedDetail),
-            JSON.stringify({ pre_flight_fail_count: newStrikes, pre_flight_issues: checkResult.issues }),
-          ]
-        );
-        await alertOnPreFlightFail(pool, candidate, { ...checkResult, strikes: newStrikes, blocked: true });
-      } else {
-        // 尚未三振：累加计数，继续跳过
-        await pool.query(
-          `UPDATE tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE id = $1`,
-          [candidate.id, JSON.stringify({
-            pre_flight_fail_count: newStrikes,
-            pre_flight_failed: true,
-            pre_flight_issues: checkResult.issues,
-            pre_flight_suggestions: checkResult.suggestions,
-            failed_at: new Date().toISOString()
-          })]
-        );
-        await alertOnPreFlightFail(pool, candidate, checkResult);
+      const blocked = newStrikes >= 3;
+      const metadata = { pre_flight_fail_count: newStrikes, pre_flight_issues: checkResult.issues };
+      if (!blocked) {
+        metadata.pre_flight_failed = true;
+        metadata.pre_flight_suggestions = checkResult.suggestions;
+        metadata.failed_at = new Date().toISOString();
       }
-
+      const args = [candidate.id, JSON.stringify(metadata), candidate.task_version];
+      if (blocked) {
+        args.push(JSON.stringify({ issues: checkResult.issues, suggestions: checkResult.suggestions, strikes: newStrikes }));
+      }
+      const changed = await pool.query(
+        `UPDATE tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+          ${blocked ? ", status = 'blocked', blocked_reason = 'pre_flight_rejected', blocked_at = NOW(), blocked_detail = $4::jsonb" : ''}
+         WHERE id = $1 AND xmin::text = $3 AND status = 'queued' AND claimed_by IS NULL
+           AND NOT ${nativeAgentOwnerSql('tasks.id')}`, args,
+      );
+      if (changed.rowCount !== 1) {
+        return { dispatched: false, reason: 'candidate_changed', task_id: candidate.id, actions };
+      }
+      console.warn(`[dispatch] Pre-flight check failed for task ${candidate.id} (strike ${newStrikes}/3):`, checkResult.issues);
+      await alertOnPreFlightFail(pool, candidate, blocked ? { ...checkResult, strikes: newStrikes, blocked: true } : checkResult);
       await recordDispatchResult(pool, false, 'pre_flight_check_failed');
       preFlightFailedIds.push(candidate.id);
       continue;

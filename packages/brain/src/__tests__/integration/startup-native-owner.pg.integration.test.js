@@ -6,10 +6,10 @@ const database = vi.hoisted(() => ({ query: vi.fn(), connect: vi.fn() }));
 vi.mock('../../db.js', () => ({ default: database }));
 vi.mock('child_process', async original => ({ ...await original(), execSync: () => '0' }));
 vi.mock('../../auto-learning.js', () => ({ processExecutionAutoLearning: vi.fn() }));
-vi.mock('../../slot-allocator.js', () => ({ calculateSlotBudget: async () => ({ dispatchAllowed: true }) }));
+vi.mock('../../slot-allocator.js', () => ({ calculateSlotBudget: async () => ({ dispatchAllowed: true }), shouldBypassBackpressure: () => false }));
 vi.mock('../../dispatch-helpers.js', () => ({ selectNextDispatchableTask: vi.fn(), processCortexTask: vi.fn() }));
 vi.mock('../../dispatch-stats.js', () => ({ recordDispatchResult: vi.fn() }));
-vi.mock('../../pre-flight-check.js', () => ({ preFlightCheck: async () => ({ passed: true }), alertOnPreFlightFail: vi.fn() }));
+vi.mock('../../pre-flight-check.js', () => ({ preFlightCheck: vi.fn(async () => ({ passed: true })), alertOnPreFlightFail: vi.fn() }));
 vi.mock('../../lib/resource-health-gate.js', () => ({ resourceHealthGate: async () => ({ blocked: false }) }));
 vi.mock('../../actions.js', () => ({ updateTask: vi.fn() }));
 
@@ -17,6 +17,8 @@ import { syncOrphanTasksOnStartup } from '../../executor.js';
 import { dispatchNextTask } from '../../dispatcher.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
 import { updateTask } from '../../actions.js';
+import { preFlightCheck, alertOnPreFlightFail } from '../../pre-flight-check.js';
+import { recordDispatchResult } from '../../dispatch-stats.js';
 
 let fixture, pool;
 beforeEach(async () => {
@@ -131,5 +133,89 @@ describe('派发原子认领和异常收口', () => {
       expect(await read(id)).toEqual(atError);
       expect(lock.locked_by).toBe(id);
     }
+  });
+});
+
+describe('预检拒绝只处理选中时仍由普通队列持有的同一行', () => {
+  const rejected = { passed: false, issues: ['缺说明'], suggestions: ['补充说明'] };
+  beforeEach(async () => {
+    // 此处走正式选单与派发事件写入，仅替换预检判定和外部告警。
+    const selector = await vi.importActual('../../dispatch-helpers.js');
+    const stats = await vi.importActual('../../dispatch-stats.js');
+    selectNextDispatchableTask.mockImplementation(selector.selectNextDispatchableTask);
+    preFlightCheck.mockResolvedValue(rejected);
+    recordDispatchResult.mockImplementation(stats.recordDispatchResult);
+    await pool.query(`
+      ALTER TABLE tasks ADD COLUMN description text, ADD COLUMN prd_content text, ADD COLUMN queued_at timestamptz,
+        ADD COLUMN project_id uuid, ADD COLUMN goal_id uuid, ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz;
+      ALTER TABLE work_routing_receipts ADD COLUMN work_kind text, ADD COLUMN canonical_task_type text, ADD COLUMN evidence jsonb;
+      CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
+      CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);
+      CREATE TABLE dispatch_events (LIKE public.dispatch_events INCLUDING ALL);
+      CREATE TABLE working_memory (LIKE public.working_memory INCLUDING ALL)`);
+  });
+
+  async function queued(strikes) {
+    const id = await seedTask(pool, { task_type: 'research' });
+    await pool.query('UPDATE tasks SET metadata=$2 WHERE id=$1', [id, { pre_flight_fail_count: strikes }]);
+    return id;
+  }
+
+  async function reports() {
+    const events = await pool.query('SELECT reason FROM dispatch_events');
+    const stats = await pool.query("SELECT value_json FROM working_memory WHERE key='dispatch_stats'");
+    return { events: events.rows.map(row => row.reason), metrics: stats.rows[0]?.value_json?.events.length ?? 0 };
+  }
+
+  it.each([0, 1, 2])('普通任务已有 %i 次拒绝时按原规则记录一次', async strikes => {
+    const id = await queued(strikes);
+    await dispatchNextTask(null);
+    expect(await read(id)).toMatchObject({
+      status: strikes === 2 ? 'blocked' : 'queued',
+      metadata: { pre_flight_fail_count: strikes + 1 },
+    });
+    expect(alertOnPreFlightFail).toHaveBeenCalledTimes(1);
+    expect(await reports()).toEqual({ events: ['pre_flight_check_failed'], metrics: 1 });
+  });
+
+  it.each([0, 1, 2])('已有 %i 次拒绝，预检落笔等行锁期间原生运行接管', async strikes => {
+    const id = await queued(strikes);
+    const writer = await pool.connect();
+    let pending;
+    try {
+      await writer.query('BEGIN');
+      await writer.query("UPDATE tasks SET status='in_progress' WHERE id=$1", [id]);
+      await bindRun(id, false, writer);
+      pending = dispatchNextTask(null);
+      await vi.waitFor(async () => {
+        const { rows } = await pool.query(
+          'SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS waiting',
+          [writer.processID]);
+        expect(rows[0].waiting).toBe(true);
+      });
+      await writer.query('COMMIT');
+      await pending;
+      expect(await read(id)).toMatchObject({ status: 'in_progress', metadata: { pre_flight_fail_count: strikes } });
+      expect(alertOnPreFlightFail).not.toHaveBeenCalled();
+      expect(await reports()).toEqual({ events: [], metrics: 0 });
+    } finally {
+      await writer.query('ROLLBACK');
+      writer.release();
+      await pending;
+    }
+  });
+
+  it.each(['运行权', '任务版本', '认领'])('预检期间仅%s变化也不写旧拒绝', async change => {
+    const id = await queued(2);
+    preFlightCheck.mockImplementationOnce(async () => {
+      if (change === '运行权') await bindRun(id);
+      if (change === '任务版本') await pool.query("UPDATE tasks SET description='修正后的说明' WHERE id=$1", [id]);
+      if (change === '认领') await pool.query("UPDATE tasks SET claimed_by='new-owner' WHERE id=$1", [id]);
+      return rejected;
+    });
+    await dispatchNextTask(null);
+    expect(await read(id)).toMatchObject({ status: 'queued', metadata: { pre_flight_fail_count: 2 } });
+    expect(alertOnPreFlightFail).not.toHaveBeenCalled();
+    expect(await reports()).toEqual({ events: [], metrics: 0 });
   });
 });
