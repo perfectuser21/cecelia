@@ -137,3 +137,44 @@ describe('编码派单经现有 Fleet Worker 认证入口', () => {
     });
   });
 });
+
+it('新仓开发入口同时要求受保护的显式单仓工作区和 Team6', () => {
+  const { validCodingStart } = require('./coding-http.cjs');
+  const { resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+  const repo = 'perfectuser21/zenithjoy-skills';
+  const profile = { repositories: { [repo]: '/var/lib/products/skills' },
+    registered_products: { [repo]: {base_branch: 'release/online', github_credential: 'worker'} } };
+  const resolve = slug => resolveRegisteredWorkerBaseBranch(profile, slug);
+  const job = {...request(), repo, account_id:'team6'};
+  expect(validCodingStart(job, resolve)).toBe(true);
+  expect(validCodingStart({...job, account_id:'team1'}, resolve)).toBe(false);
+  expect(validCodingStart({...job, repo:'third/zenithjoy-skills'}, resolve)).toBe(false);
+  expect(resolveRegisteredWorkerBaseBranch({repositories:{}, registered_products:profile.registered_products},repo)).toBeNull();
+  expect(resolveRegisteredWorkerBaseBranch({...profile,registered_products:{[repo]:{base_branch:'../bad', github_credential:'worker'}}},repo)).toBeNull();
+});
+
+it('登记仓 QA 要求独立运行与开发运行分别绑定，按原身份回签并拒绝旧格式混入', async () => {
+  const {handleCodingRequest}=require('./coding-http.cjs');
+  const repo='perfectuser21/zenithjoy-skills';
+  const identity={task_id:randomUUID(),run_id:randomUUID(),development_run_id:randomUUID(),request_nonce:randomUUID(),
+    machine_id:primary,repo,pr:22,base:'a'.repeat(40),head:'b'.repeat(40)};
+  const runner={start:vi.fn(async()=>({status:'accepted'})),inspect:vi.fn(async()=>({status:'running'}))};
+  async function call(pin,action='start') {
+    const response={};
+    await handleCodingRequest({method:'POST'},response,{readJson:async()=>pin,writeJson:(_,status,body)=>Object.assign(response,{status,body}),
+      machineId:primary,token,runner,action,qa:true,readQaBranch:async slug=>slug===repo?'main':null});
+    return response;
+  }
+  for (const action of ['start','inspect']) {
+    const {status,body}=await call(identity,action);
+    expect(status).toBe(action==='start'?202:200);
+    expect(body.receipt).toMatchObject(identity);
+    expect(body.signature).toBe(createHmac('sha256',token).update(JSON.stringify(body.receipt)).digest('hex'));
+    expect(runner[action]).toHaveBeenCalledWith(identity);
+  }
+  const {development_run_id,...oldPin}=identity;
+  for(const pin of [oldPin,{...identity,development_run_id:identity.run_id},{...identity,development_run_id:'invalid'},
+    {...identity,repo:'perfectuser21/not-enrolled'},...['cecelia','zenithjoy-workspace','zenithjoy-toonflow'].map(name=>({...identity,repo:'perfectuser21/'+name}))]){
+    expect((await call(pin)).status).toBe(400);
+  }
+});

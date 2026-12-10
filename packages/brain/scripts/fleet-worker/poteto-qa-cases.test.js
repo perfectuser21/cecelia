@@ -217,7 +217,7 @@ describe('Poteto 独立用例登记', () => {
   });
 
   it('只把同一 release 的 launcher、probe、manifest 和管理命令原子切换为 active', () => {
-    const { root } = setup(process.getuid, process.cwd());
+    const { root } = setup(process.getuid, os.homedir());
     const release = path.join(root, 'release-v1');
     fs.mkdirSync(release, { mode: 0o700 });
     for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
@@ -282,4 +282,19 @@ describe('Poteto 独立用例登记', () => {
     expect(registry.read({ repo: request.repo, task_id: taskId, criterion, candidate_revision: candidateRevision })
       .case.id).toMatch(/^case-(first|second)$/);
   });
+});
+
+it('独立登记端按受保护仓身份写入并读回四元组，撤销仓身份后停止提供用例', () => {
+  const { request, root } = setup();
+  const repo = 'perfectuser21/zenithjoy-skills';
+  const enrolled = new Map([[repo, { repo }]]);
+  const registry = createPotetoQaCaseRegistry({ root: path.join(root, 'registrations'),
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false,
+    lookupRegisteredRepo: name => enrolled.get(name) });
+  const key = { repo, task_id: request.task_id, criterion: request.criterion, candidate_revision: request.candidate_revision };
+  const entry = registry.register({ ...request, repo });
+  expect(registry.read(key)).toEqual(entry);
+  expect(() => registry.register({ ...request, repo: 'other/skills' })).toThrow('request_invalid');
+  enrolled.clear();
+  expect(() => registry.read(key)).toThrow('request_invalid');
 });

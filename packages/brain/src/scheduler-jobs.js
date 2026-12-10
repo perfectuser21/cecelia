@@ -72,6 +72,7 @@ import { runNodeOnboardingJob, runNodeExecutionOnboardingJob } from './node-onbo
 import { reapLegacyScriptRuns, reapManagedScriptRuns } from './script-executor.js';
 import { reconcileDelegatedDeviceJobs } from './routing/device-delegation.js';
 import { syncCodingEvidence } from './crystal/coding-evidence.js';
+import { createRegisteredCodingQaJob } from './lib/registered-coding-qa.js';
 import { createCentralToonflowQaJob } from './lib/central-toonflow-qa.js';
 import { createWorkspaceProtectedDelivery } from './lib/workspace-protected-delivery.js';
 import { runOwnerDecisionDeadline } from './owner-decision-deadline.js';
@@ -173,6 +174,8 @@ export const JOBS = [
   // 顺序要紧：先把编码线格子成败搬进判官口粮，再让判官判——反过来判的是上一轮的旧账
   { name: 'crystal-coding-evidence', cadence: { everySec: 600 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => syncCodingEvidence({ dbPool: pool }), description: '编码线九格证据同步（10min自gate，harness_attempts+sequencer_ledger→crystal_run_evidence，只补账不代判，判官口粮第二铲）' },
   { name: 'crystal-judge', cadence: { cron: '0 5 * * *', tz: BJ_TZ }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => maybeRunCrystalJudge(pool), description: '每日结晶判官（北京05:00窗口+当日去重，OpenClaw 八格六指标聚合→三态判决→每日结晶报告落库，Crystal 第4件）' },
+  { name: 'registered-coding-qa', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 90_000,
+    completionCadenceMs: 30_000, handler: createRegisteredCodingQaJob(), description: '对单仓授权的原候选自动启动独立验收' },
   { name: 'toonflow-managed-qa', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 90_000,
     completionCadenceMs: 30_000, handler: createCentralToonflowQaJob(),
     description: '核对 Toonflow 原候选官方 CI，接续独立 QA 和受保护合并' },

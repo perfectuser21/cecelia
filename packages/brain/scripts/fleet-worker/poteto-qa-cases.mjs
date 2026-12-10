@@ -208,8 +208,13 @@ export function selectProtectedCase(repo, criterion, image, binding) {
     fixture_sha256: hash(fixtureBytes), recipe: { mode, image } };
 }
 
-function validateKey(value) {
-  if (!exactFields(value, READ_FIELDS) || ![CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(value.repo)
+export function isBuiltInQaRepository(repo) {
+  return [CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(repo);
+}
+
+function validateKey(value, lookupRegisteredRepo) {
+  if (!exactFields(value, READ_FIELDS) || typeof value.repo !== 'string'
+    || (!isBuiltInQaRepository(value.repo) && lookupRegisteredRepo?.(value.repo)?.repo !== value.repo)
     || !UUID.test(value.task_id ?? '') || !SHA.test(value.candidate_revision ?? '')
     || typeof value.criterion !== 'string' || value.criterion.length === 0
     || value.criterion.trim() !== value.criterion) fail('request_invalid');
@@ -219,11 +224,11 @@ function validateKey(value) {
 const validRuntime = value => exactFields(value, 'image,profile') && value.profile === POSTGRES_PROFILE
   && typeof value.image === 'string' && /^sha256:[a-f0-9]{64}$/.test(value.image);
 
-function validateRegistration(value) {
+function validateRegistration(value, lookupRegisteredRepo) {
   const runtimeRequest = exactFields(value, REGISTER_RUNTIME_FIELDS) && validRuntime(value.runtime);
   if (!exactFields(value, REGISTER_FIELDS) && !runtimeRequest) fail('request_invalid');
   validateKey({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
-    candidate_revision: value.candidate_revision });
+    candidate_revision: value.candidate_revision }, lookupRegisteredRepo);
   if (!CASE_ID.test(value.case_id ?? '') || !Array.isArray(value.argv) || value.argv.length === 0
     || value.argv.some(item => typeof item !== 'string' || item.length === 0 || item.includes('\0'))
     || typeof value.fixture !== 'string' || !path.isAbsolute(value.fixture)) fail('request_invalid');
@@ -323,7 +328,7 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
 }
 
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
-  readerGid = WORKER_GID,
+  readerGid = WORKER_GID, lookupRegisteredRepo,
   onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
   wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
   protectParents = true }) {
@@ -343,7 +348,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
   }
 
   function read(keyInput) {
-    const key = validateKey(keyInput);
+    const key = validateKey(keyInput, lookupRegisteredRepo);
     const resolvedRoot = assertProtected(root, ownerUid);
     if (protectParents) assertProtectedParents(resolvedRoot, ownerUid);
     const name = keyFor(key);
@@ -395,7 +400,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
 
   function register(input) {
     authorize();
-    const value = validateRegistration(input);
+    const value = validateRegistration(input, lookupRegisteredRepo);
     const fixture = readFixture(value.fixture);
     const resolvedRoot = ensureRoot();
     const key = keyFor(value);
@@ -465,15 +470,17 @@ function cliInput(file) {
   try { return JSON.parse(bytes); } catch { fail('request_invalid'); }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+async function main() {
   try {
     if (process.argv.length !== 5 || !['activate', 'register', 'read'].includes(process.argv[2])) fail('request_invalid');
     const input = cliInput(process.argv[4]);
+    const lookupRegisteredRepo = process.argv[2] !== 'activate' && !isBuiltInQaRepository(input.repo)
+      ? (await import('./poteto-qa-probe.mjs')).readRegisteredQaRepository : undefined;
     const result = process.argv[2] === 'activate'
       ? (exactFields(input, 'release') && typeof input.release === 'string'
         ? activatePotetoQaRelease({ release: input.release, profile: process.argv[3] })
         : fail('request_invalid'))
-      : createPotetoQaCaseRegistry({ root: process.argv[3] })[process.argv[2]](input);
+      : createPotetoQaCaseRegistry({ root: process.argv[3], lookupRegisteredRepo })[process.argv[2]](input);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     const reason = String(error?.message ?? '');
@@ -481,3 +488,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main();
