@@ -35,9 +35,30 @@ function protectedBytes(file, options, max=2*1024*1024) {
     return fs.readFileSync(fd);
   } finally {fs.closeSync(fd);}
 }
+// 正式只读角色只能从 root 的仓库登记更新产品列表，角色、账号和所有其他路径保持原发行身份。
+function registeredWorktrees(runner) {
+  if(runner.worktree_root===undefined)return undefined;
+  const root=runner.worktree_root,products=runner.registered_products??{};
+  check(root===path.join(path.dirname(runner.accounts.team6.home),'worktrees') && fs.realpathSync(root)===root
+    && fs.statSync(root).isDirectory() && typeof products==='object' && !Array.isArray(products));
+  const registered=Object.keys(products).sort();
+  check(registered.every(repo=>/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/i.test(repo)));
+  return {root,registered};
+}
+function profileConfig(original,runner) {
+  const worktrees=registeredWorktrees(runner);
+  const config=structuredClone(original);
+  check(config.profiles.length===1 && config.profiles[0].managed_product_worktrees?.root===worktrees?.root);
+  if(worktrees)config.profiles[0].managed_product_worktrees=worktrees;
+  return config;
+}
+function profileFile(directory,pin) {
+  check(typeof pin==='string' && hex.test(pin));
+  return path.join(directory,'profiles',pin,'operator-config.json');
+}
 function createManagedReleaseReader(opts=defaults) {
   const read=file=>JSON.parse(protectedBytes(file,opts));
-  async function openManagedInvestigationRelease(expected) {
+  async function openManagedInvestigationRelease(expected,configDigest) {
     check(hex.test(expected));
     const dir=path.join(opts.releaseRoot,expected);
     const cert=read(path.join(dir,'release-certificate.json'));
@@ -51,13 +72,19 @@ function createManagedReleaseReader(opts=defaults) {
       check(digest(protectedBytes(path.join(dir,name),opts))===sha); paths.add(name);
     }
     check(digest(JSON.stringify(cert.files))===expected && paths.has('scripts/native-agent/cli.mjs'));
-    const config_path=path.join(dir,'operator-config.json');
-    check(digest(protectedBytes(config_path,opts))===cert.config_sha256);
+    let config_path=path.join(dir,'operator-config.json');
+    const bytes=protectedBytes(config_path,opts);
+    check(digest(bytes)===cert.config_sha256);
+    if(configDigest!==undefined && configDigest!==digest(JSON.stringify(JSON.parse(bytes)))) {
+      config_path=profileFile(dir,configDigest);
+      check(digest(JSON.stringify(read(config_path)))===configDigest);
+    }
     return {bundle_sha256:expected,cli_path:path.join(dir,'scripts/native-agent/cli.mjs'),config_path};
   }
   async function prepareManagedInvestigationRelease(expected) {
     check(hex.test(expected));
-    const {release_commit,release_repo}=read(opts.runnerFile);
+    const runner=read(opts.runnerFile);
+    const {release_commit,release_repo}=runner;
     check(commit.test(release_commit));
     const admissionFile=path.join(opts.releaseRoot,'admissions',release_commit+'.json');
     try {
@@ -78,7 +105,46 @@ function createManagedReleaseReader(opts=defaults) {
         check(digest(blob)===hash);
       }
     }
-    return openManagedInvestigationRelease(expected);
+    const release=await openManagedInvestigationRelease(expected);
+    const original=read(release.config_path), selected=profileConfig(original,runner);
+    const pin=digest(JSON.stringify(selected));
+    const current=pin===digest(JSON.stringify(original))?release:await openManagedInvestigationRelease(expected,pin);
+    // 登记和撤仓会原子替换 runner。签发期间身份有变，交回给下一次正常预检。
+    const latest=read(opts.runnerFile);
+    check(latest.release_commit===release_commit && latest.release_repo===release_repo
+      && JSON.stringify(registeredWorktrees(latest))===JSON.stringify(registeredWorktrees(runner)));
+    return current;
+  }
+  function frozenRun(state,runId) {
+    check(UUID.test(runId));
+    protectedDirectory(opts.serviceRoot,opts);
+    const dir=path.join(state,runId);
+    for(const directory of [state,dir]) {
+      const stat=fs.lstatSync(directory);
+      check(stat.isDirectory() && stat.uid===process.getuid() && !(stat.mode&0o077));
+    }
+    const fd=fs.openSync(path.join(dir,'request.json'),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+    try {
+      const stat=fs.fstatSync(fd);
+      check(stat.isFile() && stat.uid===process.getuid() && !(stat.mode&0o077) && stat.nlink===1 && stat.size<12*1024*1024);
+      const request=JSON.parse(fs.readFileSync(fd));
+      check(request.input?.run_id===runId && request.input?.access==='coding-investigation-read-only/v1'
+        && hex.test(request.frozen?.config_digest) && hex.test(request.frozen?.source_digest));
+      return request.frozen;
+    } finally {fs.closeSync(fd);}
+  }
+  async function resolveManagedInvestigationRun(expected,current,runId) {
+    const state=path.join(opts.serviceRoot,'sessions');
+    if(runId!==undefined) {
+      check(UUID.test(runId));
+      const dir=path.join(state,runId);
+      if(fs.lstatSync(dir,{throwIfNoEntry:false})) {
+        const frozen=frozenRun(state,runId);
+        check(frozen.source_digest===expected);
+        return {...await openManagedInvestigationRelease(expected,frozen.config_digest),frozen_run_id:runId};
+      }
+    }
+    return current?prepareManagedInvestigationRelease(expected):openManagedInvestigationRelease(expected);
   }
   async function managedInvestigationMaintenance() {
     const state=path.join(opts.serviceRoot,'sessions');
@@ -99,16 +165,11 @@ function createManagedReleaseReader(opts=defaults) {
     let pending=0;
     for(const entry of entries) {
       check(entry.isDirectory() && UUID.test(entry.name));
-      const dir=path.join(state,entry.name),ds=fs.lstatSync(dir);
-      check(ds.isDirectory() && ds.uid===process.getuid() && !(ds.mode&0o077));
-      // 只使用子目录中记录的摘要定位既有受保护发行。
-      const fd=fs.openSync(path.join(dir,'request.json'),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
-      let sha;
-      try {const s=fs.fstatSync(fd);check(s.isFile() && s.uid===process.getuid() && !(s.mode&0o077) && s.nlink===1 && s.size<12*1024*1024);
-        sha=JSON.parse(fs.readFileSync(fd)).frozen?.source_digest;} finally{fs.closeSync(fd);}
-      if(!verified.has(sha))verified.set(sha,await openManagedInvestigationRelease(sha));
-      const release=verified.get(sha);
-      const root=path.dirname(release.config_path);
+      const {source_digest:sha,config_digest:pin}=frozenRun(state,entry.name);
+      const key=sha+'/'+pin;
+      if(!verified.has(key))verified.set(key,await openManagedInvestigationRelease(sha,pin));
+      const release=verified.get(key);
+      const root=path.join(opts.releaseRoot,sha);
       const {loadRun,stateOf}=await import(pathToFileURL(path.join(root,'scripts/native-agent/store.mjs')));
       const config=read(release.config_path);
       check(config.state_dir===state);
@@ -119,6 +180,6 @@ function createManagedReleaseReader(opts=defaults) {
     }
     return {pending};
   }
-  return {openManagedInvestigationRelease,prepareManagedInvestigationRelease,managedInvestigationMaintenance};
+  return {openManagedInvestigationRelease,prepareManagedInvestigationRelease,resolveManagedInvestigationRun,managedInvestigationMaintenance};
 }
-module.exports={...createManagedReleaseReader(),createManagedReleaseReader,defaults,protectedBytes,protectedDirectory,digest,check};
+module.exports={...createManagedReleaseReader(),createManagedReleaseReader,defaults,protectedBytes,protectedDirectory,digest,check,profileFile,profileConfig,registeredWorktrees};
