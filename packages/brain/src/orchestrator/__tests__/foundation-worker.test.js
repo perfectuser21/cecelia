@@ -5,7 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,expect,test,vi} from 'vitest';
 import {prepareFoundationJob} from '../../../scripts/commander-workflow/foundation-worker-bundle.mjs';
 import {loadCommanderManifest} from '../../../scripts/commander-workflow/host.mjs';
-import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest} from '../../../scripts/commander-workflow/foundation-worker.mjs';
+import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest,inheritedAgentRootFd} from '../../../scripts/commander-workflow/foundation-worker.mjs';
 import {parseFoundationProfile,preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 const roots=[];const hash=data=>createHash('sha256').update(data).digest('hex');
 function fixture(){
@@ -58,7 +58,7 @@ test('原生启动的运行版本绑定启动器和所有权，旧模式不受�
   const bytes=read(file,...args);
   return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
  });
- for(const file of ['codex-workflow-parent.mjs','delegated-run-ownership.mjs']){
+ for(const file of ['codex-workflow-parent.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
   changed=file;
   expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
   expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
@@ -101,6 +101,9 @@ test('配置拒绝远程明文URL、他人可写文件和任意command',()=>{
  fs.chmodSync(file,0o666);expect(()=>readWorkerConfig(file)).toThrow(/config/);fs.chmodSync(file,0o600);
  fs.writeFileSync(file,JSON.stringify({...f.config,brain_url:'http://example.com'}));expect(()=>readWorkerConfig(file)).toThrow(/url/);
  fs.writeFileSync(file,JSON.stringify({...f.config,command:'sh'}));expect(()=>readWorkerConfig(file)).toThrow(/config/);
+ expect(inheritedAgentRootFd({})).toBeUndefined();
+ for(const candidate of ['2','3junk','405586'])
+  expect(()=>inheritedAgentRootFd({FOUNDATION_AGENT_ROOT_CONTROL_FD:candidate})).toThrow(/agent_root_control/);
 });
 
 test('源码预检失败回写明确原因且不启动；已ready任务由服务端保留blocked',async()=>{
@@ -180,9 +183,17 @@ test('从正常领单入口启动单个 Workflow Skill，新模式无需 Activit
     : route.endsWith('/ready') ? {run:prepared.manifest.run}
     : {status:'blocked',task_id:f.job.task_id,run_id:f.job.run_id});
   const launch = vi.fn();
-  const result = await runFoundationWorkerOnce(f.config,{request,launch});
+  const result = await runFoundationWorkerOnce(f.config,{request,launch,agentRootFd:45});
   expect(result.status).toBe('blocked');
   expect(launch).toHaveBeenCalledTimes(1);
   expect(launch).toHaveBeenCalledWith(prepared);
   expect(request.mock.calls.map(([route])=>route)).toEqual(['/claim',`/tasks/${f.job.task_id}/ready`,`/tasks/${f.job.task_id}/reconcile`]);
+  const assignedTenant=randomUUID();
+  f.job.tenant_id=assignedTenant;
+  const privilegedLaunch=vi.fn();
+  await runFoundationWorkerOnce(f.config,{request,launch:privilegedLaunch,agentRootFd:45});
+  expect(privilegedLaunch).toHaveBeenCalledWith(prepared,{agentRootControl:{fd:45,scope:{
+    task_id:f.job.task_id,run_id:f.job.run_id,tenant_id:assignedTenant,machine_id:f.config.machine_id,
+  }}});
+  expect(prepared.manifest.run.input).not.toHaveProperty('tenant_id');
 });
