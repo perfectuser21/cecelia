@@ -94,7 +94,7 @@ it('阶段登记 socket 只接受现役独立评审人对当前候选且尚无�
       const acknowledged = signed();
       await expect(post(socketPath, '/v1/stage', acknowledged)).resolves.toMatchObject({ status: 409 });
       await expect(submitStageApproval(acknowledged, socketPath))
-        .rejects.toThrow('qa_stage_submit_registration_unconfirmed');
+        .rejects.toThrow('qa_stage_submit_rejected');
       hasPreMergeCase = false;
       for (const invalid of [
         signed({}, outsider.privateKey), signed({ reviewer: candidate.actor }),
@@ -119,5 +119,22 @@ it('送件客户端拒绝与所发封包不同的回执摘要', async () => {
     await expect(submitStageApproval({
       body: Buffer.from('{}').toString('base64url'), signature: 'a'.repeat(86),
     }, socketPath)).rejects.toThrow('qa_stage_submit_registration_unconfirmed');
+  });
+});
+
+it('真实 Unix 登记服务忙时向阶段作者返回可有界重试的错误', async () => {
+  let entered, release;
+  const active = new Promise(resolve => { entered = resolve; });
+  const finish = new Promise(resolve => { release = resolve; });
+  await withRegistrar(async () => { entered(); await finish; return {}; }, () => {
+    throw Error('busy request must not run');
+  }, async socketPath => {
+    const other = post(socketPath, '/v1/register', {});
+    try {
+      await active;
+      await expect(submitStageApproval({
+        body: Buffer.from('{}').toString('base64url'), signature: 'a'.repeat(86),
+      }, socketPath)).rejects.toThrow('qa_stage_submit_unavailable');
+    } finally { release(); await other; }
   });
 });

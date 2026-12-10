@@ -9,7 +9,7 @@ import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 import { createStageRegistration } from './poteto-qa-registrar-service.mjs';
-import { reviewQaStage } from './poteto-qa-stage-review.mjs';
+import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
 import author from './qa-author-contract.cjs';
 
@@ -104,6 +104,26 @@ it('独立复核登记同一候选，首次签发和补件都只取合并前的�
     .toBe(stage.receipt_sha256);
   expect(readIndependentE2E(f.task, f.identity, signing.publicKey, stage.pending_criteria))
     .toMatchObject({ verdict: 'PASS', pending_criteria: f.acceptance.slice(2) });
+});
+
+it.each(['same','absent','different'])('写后无法确认时以当前候选受保护正本的摘要判断 %s', async outcome => {
+  const f = fixture();
+  const registerStage = vi.fn(async envelope => {
+    if (outcome !== 'absent') await f.registerStage(envelope);
+    throw Error('qa_stage_submit_unavailable');
+  });
+  const readStageApproval = context => {
+    const record = f.store.read(context);
+    return outcome === 'different' ? { ...record,receipt_sha256:'0'.repeat(64) } : record;
+  };
+  const result = reviewAndReadQaStage(f.context,{ ...f.review,registerStage,readStageApproval });
+  if (outcome === 'same') {
+    await expect(result).resolves.toMatchObject({pending_criteria:f.context.stagePending});
+  } else {
+    await expect(result).rejects.toThrow(outcome === 'different'
+      ? 'poteto_qa_stage_registration_conflict' : 'qa_stage_submit_unavailable');
+  }
+  expect(registerStage).toHaveBeenCalledTimes(1);
 });
 
 it('拒绝开发身份自行核准，也拒绝将现有合前用例改为后置', async () => {

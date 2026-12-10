@@ -93,18 +93,18 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
-  it('用独立正本的准确阶段签发，仍真实执行一个合并前用例', async () => {
+  it.each([false,true])('用独立正本的准确阶段签发，仍真实执行一个合并前用例（含现行后置：%s）', async legacy => {
     const f = fixture();
     const recordedAt = '2026-12-10T16:00:00.000Z';
     f.task.result.ship_candidate.recorded_at = recordedAt;
-    f.input.afterMerge = [];
+    f.input.afterMerge = legacy ? [f.criteria[2]] : [];
     f.input.formatStageInput = pending => JSON.stringify({ after_merge: pending });
     const pending = f.criteria.slice(1);
     const receiptSha = sha256('由既有独立签名者的受保护登记正本');
     f.host.readStageApproval = vi.fn(async context => {
       expect(context.candidateRecordedAt).toBe(recordedAt);
       expect(context.identity).toMatchObject(f.pin);
-      return { pending_criteria: pending, receipt_sha256: receiptSha };
+      return { pending_criteria: legacy ? [f.criteria[1]] : pending, receipt_sha256: receiptSha };
     });
     f.host.runRevision.mockImplementation(async request => {
       if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {

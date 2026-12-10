@@ -26,17 +26,22 @@ export async function submitStageApproval(envelope, socketPath = registrarSocket
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(requestBody) },
     }, response => {
       if (response.statusCode !== 200) {
-        request.destroy(Error('qa_stage_submit_registration_unconfirmed'));
+        const unavailable = response.statusCode === 429 || response.statusCode >= 500;
+        reject(Error(unavailable ? 'qa_stage_submit_unavailable' : 'qa_stage_submit_rejected'));
+        request.destroy();
         return;
       }
       const chunks = [];
       let length = 0;
       response.on('data', chunk => {
         length += chunk.length;
-        if (length > responseLimit) request.destroy(Error('qa_stage_submit_registration_unconfirmed'));
+        if (length > responseLimit) {
+          reject(Error('qa_stage_submit_registration_unconfirmed'));
+          request.destroy();
+        }
         else chunks.push(chunk);
       });
-      response.once('error', reject);
+      response.once('error', () => reject(Error('qa_stage_submit_unavailable')));
       response.once('end', () => {
         try {
           const result = JSON.parse(Buffer.concat(chunks));
@@ -45,9 +50,9 @@ export async function submitStageApproval(envelope, socketPath = registrarSocket
         } catch { reject(Error('qa_stage_submit_registration_unconfirmed')); }
       });
     });
-    const timer = setTimeout(() => request.destroy(Error('qa_stage_submit_registration_unconfirmed')), requestTimeoutMs);
+    const timer = setTimeout(() => request.destroy(Error('qa_stage_submit_unavailable')), requestTimeoutMs);
     request.once('close', () => clearTimeout(timer));
-    request.once('error', reject);
+    request.once('error', () => reject(Error('qa_stage_submit_unavailable')));
     request.end(requestBody);
   });
 }

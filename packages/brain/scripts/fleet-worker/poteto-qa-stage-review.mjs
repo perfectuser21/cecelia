@@ -53,3 +53,26 @@ export async function reviewQaStage(context, { intent, reviewer, reviewKey, runJ
   }
   return { ...registered, pending_criteria: pending };
 }
+
+export async function reviewAndReadQaStage(context, {readStageApproval, registerStage, ...options}) {
+  let sentDigest;
+  let approved;
+  try {
+    approved = await reviewQaStage(context, { ...options, registerStage: envelope => {
+      sentDigest = digest(Buffer.from(envelope.body, 'base64url'));
+      return registerStage(envelope);
+    } });
+  } catch (error) {
+    if (!sentDigest || !['qa_stage_submit_unavailable', 'qa_stage_submit_registration_unconfirmed',
+      'poteto_qa_stage_registration_unconfirmed'].includes(error?.message)) throw error;
+    const recorded = readStageApproval(context);
+    if (!recorded) throw error;
+    if (recorded.receipt_sha256 !== sentDigest) throw Error('poteto_qa_stage_registration_conflict');
+    return recorded;
+  }
+  const recorded = readStageApproval(context);
+  if (approved && approved.receipt_sha256 !== recorded?.receipt_sha256) {
+    throw Error(recorded ? 'poteto_qa_stage_registration_conflict' : 'qa_stage_submit_registration_unconfirmed');
+  }
+  return recorded;
+}
