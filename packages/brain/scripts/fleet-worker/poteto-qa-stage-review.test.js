@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
 import { authorMissingCases } from './poteto-qa-author.mjs';
+import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 import { createStageRegistration } from './poteto-qa-registrar-service.mjs';
 import { reviewQaStage } from './poteto-qa-stage-review.mjs';
@@ -143,4 +144,33 @@ it('原调查的生产终态回执可进入独立审查，仍需受保护登记'
     pending_criteria: [criterion],
   });
   expect(f.runJudge).toHaveBeenCalledTimes(1);
+});
+
+it('阶段审查的运行边界只允许原输入摘要和候选待验项', async () => {
+  const f = fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-stage-schema-'));
+  directories.push(root);
+  const home = path.join(root, 'auth');
+  const bin = path.join(root, 'judge');
+  fs.mkdirSync(home, { mode: 0o700 });
+  fs.writeFileSync(path.join(home, 'auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-only"}',
+    { mode: 0o600 });
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs=require('node:fs'), assert=require('node:assert/strict'), args=process.argv;
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+assert(args.includes('shell_tool'));
+const schema=JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'));
+assert.deepEqual(schema.required,['input_sha256','pending_criteria']);
+assert.equal(schema.additionalProperties,false);
+assert.deepEqual(schema.properties.input_sha256.enum,[input.input_sha256]);
+assert.deepEqual(schema.properties.pending_criteria.items.enum,input.eligible);
+const decision={input_sha256:input.input_sha256,pending_criteria:input.eligible};
+process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
+{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(decision)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
+`, { mode: 0o700 });
+  const runJudge = createReadOnlyQaSession({ actor: f.review.reviewer, codexBin: bin, model: 'fixture',
+    scratchRoot: root, codexAuth: { mode: 'api-only', home } });
+  await expect(reviewQaStage(f.context, { ...f.review, runJudge })).resolves.toMatchObject({
+    pending_criteria: f.acceptance.slice(2),
+  });
 });
