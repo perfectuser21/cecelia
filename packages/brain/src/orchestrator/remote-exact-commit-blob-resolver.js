@@ -152,7 +152,7 @@ export async function defaultExactCommitDiffResolver({ repo, baseSha, headSha })
   };
 }
 
-export async function defaultExactCommitPathResolver({ repo, headSha, path }) {
+export async function defaultExactCommitTreeReader({ repo, headSha }) {
   const commit = await githubJson(
     `https://api.github.com/repos/${repo}/git/commits/${headSha}`,
   );
@@ -166,7 +166,12 @@ export async function defaultExactCommitPathResolver({ repo, headSha, path }) {
   if (tree?.truncated === true || !Array.isArray(tree?.tree)) {
     throw recoveryError('planner_recovery_git_object_invalid');
   }
-  const entry = tree.tree.find((candidate) => candidate?.path === path);
+  return tree.tree;
+}
+
+export async function defaultExactCommitPathResolver({ repo, headSha, path }) {
+  const tree = await defaultExactCommitTreeReader({ repo, headSha });
+  const entry = tree.find((candidate) => candidate?.path === path);
   if (!entry) throw recoveryError('planner_recovery_git_object_not_found');
   return { sha: entry.sha, type: entry.type, mode: entry.mode };
 }

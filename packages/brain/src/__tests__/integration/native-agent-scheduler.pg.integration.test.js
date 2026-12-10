@@ -106,3 +106,23 @@ test('无KR独立派发仍受原生宿主容量约束，满额的下一单不启
  }
  expect((await read(ids[0])).status).toBe('cancelled');
 });
+
+test('原生选单由持久 conversation 收据判定，无 payload 标记的旧调查仍可领取，伪造标记的普通单不会穿透',async()=>{
+ const {selectNextDispatchableTask}=await import('../../dispatch-helpers.js');
+ const {createRoutedTask}=await import('../../work-routing-store.js');
+ const {trustedCodingInvestigation,investigationRevision}=await import('../../lib/coding-investigation-contract.js');
+ const origin={original_input:'修复评审后的 CI 通知',source_repo:'perfectuser21/ci-templates',repo:'ci-templates',
+   base_ref:'refs/heads/main',base_sha:'a'.repeat(40),change_kind:'bugfix',source_revision:investigationRevision,goal_id:null,project_id:null};
+ const {task}=await createRoutedTask(state.pool,{source:'conversation',source_id:'coding-investigation:'+'a'.repeat(64),
+   title:origin.original_input,requested_task_type:'research',declared_domain:'research',mutation_intent:'read_only',
+   metadata:{coding_investigation:origin}},null,{[trustedCodingInvestigation]:origin});
+ await state.pool.query("UPDATE tasks SET payload=payload-'coding_investigation' WHERE id=$1",[task.id]);
+ const forged=randomUUID();
+ await state.pool.query("INSERT INTO tasks(id,title,task_type,status,priority,payload) VALUES($1,'伪造调查','research','queued','P0',$2)",
+   [forged,{coding_investigation:origin}]);
+ const excluded=(await state.pool.query('SELECT id FROM tasks WHERE id != ALL($1::uuid[])',[[task.id,forged]])).rows.map(row=>row.id);
+ const native={onlyTaskTypes:['qiumi_task'],includeCodingInvestigations:true};
+ expect(await selectNextDispatchableTask(null,excluded,native)).toMatchObject({id:task.id,coding_investigation_selected:true});
+ expect(await selectNextDispatchableTask(null,[...excluded,task.id],native)).toBeNull();
+ expect(await selectNextDispatchableTask(null,[...excluded,task.id])).toMatchObject({id:forged,coding_investigation_selected:false});
+});

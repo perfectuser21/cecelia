@@ -46,10 +46,11 @@ test('宽权限源配置、漂移的已发布字节或配置均拒绝，不修�
  assert.equal(await fs.readFile(path.join(installed.directory,f.files[0].path),'utf8'),'tampered');
 });
 test('默认SSH stdin路径实际运行安装程序，传输不把包源码拼进命令参数',async t=>{
- const module=await import('../../../packages/brain/scripts/native-agent-release.mjs'),f=await fixture(t),{spawn}=await import('node:child_process');
- const result=await module.publishNativeAgentRelease({brainRoot:path.resolve('packages/brain'),env:{BRAIN_NATIVE_AGENT_MACHINE_ID:'us-mac-m4',BRAIN_NATIVE_AGENT_RELEASE_ROOT:f.root,BRAIN_NATIVE_AGENT_OPERATOR_CONFIG:f.configPath},spawnFn:(_command,_args,options)=>spawn(process.execPath,['--input-type=module','-'],options)});
+ const module=await import('../../../packages/brain/scripts/native-agent-release.mjs'),{next:f,profiles}=await investigationFixture(t),{spawn}=await import('node:child_process');
+ const result=await module.publishNativeAgentRelease({brainRoot:path.resolve('packages/brain'),env:{BRAIN_NATIVE_AGENT_MACHINE_ID:'us-mac-m4',BRAIN_NATIVE_AGENT_RELEASE_ROOT:f.root,
+   BRAIN_NATIVE_AGENT_OPERATOR_CONFIG:f.configPath,BRAIN_NATIVE_AGENT_INVESTIGATION_PROFILE:f.investigationProfilePath},spawnFn:(_command,_args,options)=>spawn(process.execPath,['--input-type=module','-'],options)});
  const snapshot=JSON.parse(await fs.readFile(result.config_path,'utf8'));
- assert.equal(snapshot.profiles.main?.account_ref,'fixed-account','必须使用本次fixture配置，不能落回真实operator');
+ assert.deepEqual(snapshot.profiles,[...profiles,identity]);
  assert.equal(snapshot.bundle_sha256,result.bundle_sha256);
  assert.equal(await fs.readFile(path.join(result.directory,'scripts/native-agent/cli.mjs'),'utf8'),await fs.readFile('packages/brain/scripts/native-agent/cli.mjs','utf8'));
 });
@@ -60,4 +61,47 @@ test('共享可写目录中的配置不能成为原生账号权限真身',async 
 test('旧未知配置覆盖项明确拒绝，不静默使用宿主默认operator',async t=>{
  const module=await import('../../../packages/brain/scripts/native-agent-release.mjs'),f=await fixture(t);
  await assert.rejects(module.publishNativeAgentRelease({brainRoot:path.resolve('packages/brain'),env:{BRAIN_NATIVE_AGENT_MACHINE_ID:'us-mac-m4',BRAIN_NATIVE_AGENT_RELEASE_ROOT:f.root,BRAIN_NATIVE_AGENT_CONFIG_PATH:f.configPath},transport:async()=>{throw Error('must_not_transport');}}),/native_agent_config_override_unknown/);
+});
+
+const identity={tenant:'default',department:'coding-investigation',role:'research',account_ref:'brain-default',skills:{},skill_roots:[]};
+async function investigationFixture(t){
+ const original=await fixture(t);
+ const profiles=Array.from({length:6},(_,i)=>({tenant:'default',department:'team'+i,role:'agent',account_ref:'brain-default'}));
+ await fs.writeFile(original.configPath,JSON.stringify({protocol:'native-agent-config/v1',profiles}));
+ const investigationProfilePath=path.join(path.dirname(original.configPath),'coding-investigation-profile.json');
+ await fs.writeFile(investigationProfilePath,JSON.stringify(identity),{mode:0o600});
+ const bytes=Buffer.from('export const investigation = true;\n');
+ const files=[...original.files,{path:'scripts/native-agent/investigation.mjs',sha256:hash(bytes),content_base64:bytes.toString('base64')}];
+ const next={...original,files,sha256:hash(JSON.stringify(files.map(x=>[x.path,x.sha256]))),investigationProfilePath};
+ return {original,next,profiles};
+}
+test('同一宿主先安装旧包、加入专用调查角色、回滚验证旧包，各自仍精确读回',async t=>{
+ const install=await api(),{original,next,profiles}=await investigationFixture(t);
+ const old=await install(original);const oldBytes=await fs.readFile(old.config_path);
+ const fresh=await install(next);
+ assert.deepEqual(JSON.parse(await fs.readFile(fresh.config_path)).profiles,[...profiles,identity]);
+ assert.deepEqual(JSON.parse(await fs.readFile(original.configPath)).profiles,profiles);
+ assert.equal((await install(original)).directory,old.directory);
+ assert.deepEqual(await fs.readFile(old.config_path),oldBytes);
+ assert.equal((await install(next)).directory,fresh.directory);
+});
+test('研究包缺正式配置、错身份、技能、重名或配置目录暴露均拒绝发布',async t=>{
+ const install=await api(),{next,profiles}=await investigationFixture(t);
+ const {investigationProfilePath,...missing}=next;
+ await assert.rejects(install(missing),/investigation_profile_required/);
+ for(const patch of [{tenant:'other'},{department:'dev'},{role:'agent'},{account_ref:'other'},{skills:{dev:{}}},{skill_roots:['/elsewhere']}]){
+   await fs.writeFile(investigationProfilePath,JSON.stringify({...identity,...patch}));
+   await assert.rejects(install(next),/investigation_profile_invalid/);
+ }
+ await fs.writeFile(investigationProfilePath,JSON.stringify(identity));
+ await fs.writeFile(next.configPath,JSON.stringify({protocol:'native-agent-config/v1',profiles:[...profiles,identity]}));
+ await assert.rejects(install(next),/profile_conflict/);
+ await fs.writeFile(next.configPath,JSON.stringify({protocol:'native-agent-config/v1',profiles}));
+ await fs.chmod(investigationProfilePath,0o644);await assert.rejects(install(next),/unprotected/);
+ await fs.unlink(investigationProfilePath);await assert.rejects(install(next),/investigation_profile_required/);
+ const elsewhere=path.join(path.dirname(investigationProfilePath),'loose');
+ await fs.mkdir(elsewhere,{mode:0o755});
+ const unsafe=path.join(elsewhere,'profile.json');await fs.writeFile(unsafe,JSON.stringify(identity),{mode:0o600});
+ await assert.rejects(install({...next,investigationProfilePath:unsafe}),/unprotected/);
+ await assert.rejects(fs.stat(path.join(next.root,next.sha256)),{code:'ENOENT'});
 });

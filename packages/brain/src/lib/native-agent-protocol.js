@@ -50,6 +50,8 @@ export function nativeAgentReceipt(binding,value){
  const keys=['config_digest','profile_digest','command_digest','skills_digest','source_digest','auth_identity_sha256','stdin_digest','codex_config_sha256','permissions_digest'];
  if(!value.frozen||keys.some(k=>!/^([a-f0-9]{64})$/.test(value.frozen[k]??'')))reject('native_agent_receipt_frozen');
  if(typeof value.frozen.codex_config_present!=='boolean')reject('native_agent_receipt_frozen');
+ if(request.access&&(value.frozen.access!==request.access||value.frozen.stdin_digest!==request.input_digest))
+  reject('native_agent_investigation_input_unverified');
  if(binding.actual_cli_model&&binding.actual_cli_model!==value.actual_cli_model)reject('native_agent_receipt_parameters');
  if(typeof value.actual_cli_model!=='string'||!value.actual_cli_model)reject('native_agent_receipt_parameters');
  if(binding.frozen&&Object.keys(binding.frozen).some(k=>binding.frozen[k]!==value.frozen[k]))reject('native_agent_receipt_profile_changed');
