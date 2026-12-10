@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.444
+**Brain 版本**: 1.445.450
 
 Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。
 
