@@ -57,6 +57,7 @@ test('image没有宿主依赖消费者，其余核心矩阵必须先安装根锁
   assert.ok(job.steps.indexOf(install)<job.steps.findIndex(step=>step.name==='Run actual checks'));
   assert.deepEqual(commandsFor('image').map(({command,args})=>({command,args})),[
     {command:'docker',args:['build','-f','packages/brain/Dockerfile','-t','cecelia-brain:ci-basic','.']},
+    {command:'node',args:['packages/brain/scripts/fleet-worker/test-reviewed-node-runtime.mjs','cecelia-brain:ci-basic']},
     {command:'bash',args:['scripts/ci/check-registered-coding-image.sh','cecelia-brain:ci-basic']},
     {command:'docker',args:['run','--rm','--network','none','-e',`EXPECTED_NODE_MAJOR=${process.versions.node.split('.')[0]}`,'--entrypoint','node','cecelia-brain:ci-basic','--input-type=module','-e','import assert from "node:assert/strict";assert.equal(Number(process.versions.node.split(".")[0]),Number(process.env.EXPECTED_NODE_MAJOR),"Brain image Node major must match CI")']},
     {command:'docker',args:['run','--rm','--entrypoint','docker','cecelia-brain:ci-basic','buildx','version']},

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
 import { casePin, markdownHeadingFixture } from './poteto-qa-cases.mjs';
 import authority from './qa-author-contract.cjs';
+import { nodeBehaviorArgv } from './poteto-qa-node-runtime.mjs';
 
 export const reviewSchema = 'poteto-qa-case-review/v1';
 export const digest = value => createHash('sha256').update(value).digest('hex');
@@ -87,7 +88,8 @@ export async function assertLiveReview(ledger,r) {
 
 export function proposedCase(r,p) {
   const bytes=compileAssertion(p.assertion);
-  const item={id:'reviewed-'+digest(p.criterion).slice(0,24),argv:['node','/poteto-qa-case'],fixtureBytes:bytes,fixture_sha256:digest(bytes)};
+  const argv = p.assertion.kind === 'node_behavior' ? nodeBehaviorArgv() : ['node','/poteto-qa-case'];
+  const item={id:'reviewed-'+digest(p.criterion).slice(0,24),argv,fixtureBytes:bytes,fixture_sha256:digest(bytes)};
   return {case:item,registration:{repo:r.repo,task_id:r.task_id,criterion:p.criterion,candidate_revision:r.head,
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
