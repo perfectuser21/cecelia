@@ -330,3 +330,18 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
   await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
   expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
 });
+
+it('首次作者与另一个复核会话从可信输入读到同一 Node 用例执行合同',async()=>{
+  const f=fixture();
+  const original=f.options.runJudge;
+  const seen=[];
+  f.options.runJudge=async(prompt,instructions,...rest)=>{
+    const input=JSON.parse(prompt);
+    seen.push({runtime:input.node_behavior_runtime,review:Array.isArray(input.proposals)});
+    return original(prompt,instructions,...rest);
+  };
+  await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
+  expect(seen.map(item=>item.review)).toEqual([false,true]);
+  const runtime={snapshot:'/workspace',fixture:'/tmp/poteto-qa-case',module_base:'/workspace',format:'commonjs',network:false};
+  for(const item of seen) expect(item.runtime).toMatchObject(runtime);
+});
