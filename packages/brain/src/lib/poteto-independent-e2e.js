@@ -44,8 +44,15 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
     || !Array.isArray(proof.evidence) || proof.evidence.length !== selection.acceptance.length) return null;
 
   const pending = [];
+  const independentlyApproved = [];
+  const approvalHash = proof.stage_approval_sha256;
+  if (approvalHash !== undefined && !hash(approvalHash)) return null;
   for (const [index, item] of proof.evidence.entries()) {
     if (item?.criterion !== selection.acceptance[index]) return null;
+    if (item.stage_approval_sha256 !== undefined) {
+      if (item.pending !== 'after_merge' || item.stage_approval_sha256 !== approvalHash) return null;
+      independentlyApproved.push(item.criterion);
+    }
     if (item.pending === 'after_merge' && stagePending.includes(item.criterion)) pending.push(item.criterion);
     else if (item.pending !== undefined || !hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
     else {
@@ -57,8 +64,10 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
         || item.base.case_pin.value !== item.head.case_pin.value)) return null;
     }
   }
-  if (pending.length === proof.evidence.length) return null;
+  if (pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
-    base: proof.base, head: proof.head, pending_criteria: pending };
+    base: proof.base, head: proof.head, pending_criteria: pending,
+    ...(approvalHash && { stage_approval_sha256: approvalHash,
+      stage_approval_pending_criteria: independentlyApproved }) };
 }

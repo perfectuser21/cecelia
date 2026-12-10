@@ -1,0 +1,216 @@
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
+import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { authorMissingCases } from './poteto-qa-author.mjs';
+import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
+import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
+import { createStageRegistration } from './poteto-qa-registrar-service.mjs';
+import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
+import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
+import author from './qa-author-contract.cjs';
+
+const directories = [];
+const sha = value => createHash('sha256').update(value).digest('hex');
+const events = assessment => [{ type: 'thread.started', thread_id: randomUUID() }, { type: 'turn.started' },
+  { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(assessment) } },
+  { type: 'turn.completed' }].map(event => JSON.stringify(event)).join('\n');
+afterEach(() => directories.splice(0).forEach(directory => fs.rmSync(directory, { recursive: true, force: true })));
+
+function fixture(productionCriterion) {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-phase-review-')));
+  directories.push(directory);
+  const taskId = randomUUID();
+  const result = codingStageReceipt(taskId);
+  const candidate = result.ship_candidate;
+  const stage = result.coding_pathway_stage_verification;
+  const { acceptance } = result.coding_pathway_selection;
+  if (productionCriterion) acceptance[2] = productionCriterion;
+  stage.evidence.push({ ...stage.evidence[0], criterion: acceptance[1] });
+  stage.pending_criteria = acceptance.slice(2);
+  const task = { id: taskId, status: 'in_progress', task_type: 'dev', executor_kind: 'headed-session',
+    claimed_by: candidate.actor, payload: { repo: 'cecelia', headed_manual: 'true', work_kind: 'coding_mutation',
+      branch: 'cp-original', routing_receipt_id: randomUUID(), base_sha: 'f'.repeat(40) }, result };
+  const identity = { task_id: taskId, repo: candidate.repo, pr: candidate.pr_number, base: 'b'.repeat(40),
+    head: candidate.head_sha, criteria_sha256: author.criteriaDigest(acceptance) };
+  const pull = { ...identity, state: 'OPEN', merged: false, base_ref: 'refs/heads/main', head_ref: task.payload.branch };
+  Object.assign(result, { coding_pathway_qa_failure: { code: 'CODING_MERGE_INDEPENDENT_CASE_MISSING', exit_code: 78,
+    repo: identity.repo, pr: identity.pr, base: identity.base, head: identity.head, development_run_id: null,
+    run_id: randomUUID(), criteria_sha256: identity.criteria_sha256 } });
+  const binding = author.authorBinding(task);
+  const child = { id: binding.author_task_id, parent_task_id: task.id, status: 'in_progress',
+    task_type: 'codex_test_gen', executor_kind: 'external-worker', claimed_by: author.OWNER,
+    payload: { registered_qa_author: binding } };
+  const ledger = { readTask: async id => structuredClone(id === taskId ? task : child),
+    readPullRequest: async () => ({ ...pull }) };
+  const keys = generateKeyPairSync('ed25519');
+  const store = createPotetoQaStageStore({ root: path.join(directory, 'stage'), publicKey: keys.publicKey,
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
+  const readCase = ({ criterion }) => acceptance.slice(0, 2).includes(criterion) ? { criterion } : null;
+  const reviewer = 'poteto:independent-reviewer';
+  const registerStage = createStageRegistration({
+    ledger, publicKey: keys.publicKey, store, readCase, ensureActive() {}, reviewer,
+  });
+  const context = liveQaStageContext(task, identity, pull);
+  const runJudge = vi.fn(async prompt => {
+    const input = JSON.parse(prompt);
+    return { stdin_sha256: sha(prompt),
+      stdout: events({ input_sha256: input.input_sha256, pending_criteria: input.eligible }) };
+  });
+  const { criteria, ...wire } = binding;
+  return { task, identity, context, ledger, store, readCase, registerStage, runJudge, acceptance,
+    authorPin: { ...wire, phase: 'case-author', run_id: author.authorRunId(task, binding, 0) },
+    review: { reviewer, reviewKey: keys.privateKey,
+      intent: result.coding_pathway_selection.intent, runJudge, registerStage, readCase } };
+}
+
+it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {
+  const f = fixture();
+  const judge = vi.fn();
+  const review = vi.fn(async (context,intent) => {
+    await reviewQaStage(context, { ...f.review,intent });
+    return f.store.read(context);
+  });
+  await expect(authorMissingCases(f.authorPin, { ledger: f.ledger, runJudge: judge, reviewKey: f.review.reviewKey,
+    lookupRepo: () => ({ repo: f.identity.repo }), readCase: f.readCase, readStageApproval: review }))
+    .resolves.toMatchObject({ status: 'registered' });
+  expect(judge).not.toHaveBeenCalled();
+  expect(review).toHaveBeenCalledTimes(1);
+  const stage = f.store.read(f.context);
+  expect(stage.pending_criteria).toEqual(f.acceptance.slice(2));
+
+  const signing = generateKeyPairSync('ed25519');
+  const runRevision = vi.fn(async req => {
+    expect(req.criteria.map(item => item.criterion)).toEqual(f.acceptance.slice(0, 2));
+    const passed = req.revision === f.identity.head;
+    const result = { actor: req.qa_actor, repo: req.repo, revision: req.revision,
+      qa_run_id: req.qa_run_id, stdin_sha256: sha(req.stdin), code: 0, provider: 'codex',
+      observations: req.criteria.map(({ criterion }) => ({ criterion, case_id: 'runtime-tested',
+        case_pin: { kind: 'sha256', value: sha(criterion) }, observation: 'exit=' + (passed ? 0 : 1),
+        bytes: Buffer.from('case output ' + (passed ? 0 : 1)), passed })),
+    };
+    return { ...result, stdout: events({ verdict: passed ? 'PASS' : 'FAIL',
+      evidence_sha256: potetoQaObservationDigest(result) }) };
+  });
+  await issuePotetoQa({ pin: { ...f.identity, development_run_id: null },
+    qaActor: 'poteto:independent-issuer', stdin: '同输入' },
+    { ...f.ledger, signingKey: signing.privateKey, readStageApproval: f.store.read, runRevision,
+      writeProof: async ({ independent_e2e }) => { f.task.result.independent_e2e = independent_e2e; return true; } });
+  expect(runRevision).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(Buffer.from(f.task.result.independent_e2e.body,'base64url')).stage_approval_sha256)
+    .toBe(stage.receipt_sha256);
+  expect(readIndependentE2E(f.task, f.identity, signing.publicKey, stage.pending_criteria))
+    .toMatchObject({ verdict: 'PASS', pending_criteria: f.acceptance.slice(2) });
+});
+
+it.each(['same','absent','different'])('写后无法确认时以当前候选受保护正本的摘要判断 %s', async outcome => {
+  const f = fixture();
+  const registerStage = vi.fn(async envelope => {
+    if (outcome !== 'absent') await f.registerStage(envelope);
+    throw Error('qa_stage_submit_unavailable');
+  });
+  const readStageApproval = context => {
+    const record = f.store.read(context);
+    return outcome === 'different' ? { ...record,receipt_sha256:'0'.repeat(64) } : record;
+  };
+  const result = reviewAndReadQaStage(f.context,{ ...f.review,registerStage,readStageApproval });
+  if (outcome === 'same') {
+    await expect(result).resolves.toMatchObject({pending_criteria:f.context.stagePending});
+  } else {
+    await expect(result).rejects.toThrow(outcome === 'different'
+      ? 'poteto_qa_stage_registration_conflict' : 'qa_stage_submit_unavailable');
+  }
+  expect(registerStage).toHaveBeenCalledTimes(1);
+});
+
+it('拒绝开发身份自行核准，也拒绝将现有合前用例改为后置', async () => {
+  const f = fixture();
+  await expect(reviewQaStage(f.context, { ...f.review, reviewer: f.task.claimed_by }))
+    .rejects.toThrow('poteto_qa_stage_reviewer_invalid');
+  expect(f.runJudge).not.toHaveBeenCalled();
+  await expect(reviewQaStage(f.context, { ...f.review, readCase: () => null,
+    registerStage: async envelope => createStageRegistration({
+      ledger: f.ledger, publicKey: f.review.reviewKey, store: f.store,
+      readCase: () => ({ existing: true }), ensureActive() {}, reviewer: f.review.reviewer,
+    })(envelope),
+  })).rejects.toThrow('qa_registrar_pre_merge_case_present');
+  expect(f.store.read(f.context)).toBeNull();
+});
+
+it('受保护登记和作者都拒绝早于当前候选登记时间的阶段授权', async () => {
+  const f = fixture();
+  const now = Date.now();
+  const candidate = f.task.result.ship_candidate;
+  candidate.recorded_at = new Date(now - 10_000).toISOString();
+  await expect(reviewQaStage(f.context, { ...f.review, now: () => now - 30_000 }))
+    .rejects.toThrow('poteto_qa_stage_expired');
+  candidate.recorded_at = new Date(now - 60_000).toISOString();
+  await expect(reviewQaStage(f.context, { ...f.review, now: () => now - 30_000 })).resolves.toBeTruthy();
+  candidate.recorded_at = new Date(now - 10_000).toISOString();
+  await expect(authorMissingCases(f.authorPin, { ledger: f.ledger, runJudge: vi.fn(), reviewKey: f.review.reviewKey,
+    lookupRepo: () => ({ repo: f.identity.repo }), readCase: f.readCase, readStageApproval: f.store.read }))
+    .rejects.toThrow('poteto_qa_stage_expired');
+});
+
+it('独立审查可以拒绝将实际合前的缺失证据挪到合并后', async () => {
+  const f = fixture('在隔离候选数据库读回配置值');
+  const runJudge = vi.fn(async prompt => {
+    const input = JSON.parse(prompt);
+    expect(input.eligible).toEqual([f.acceptance[2]]);
+    return { stdin_sha256: sha(prompt),
+      stdout: events({ input_sha256: input.input_sha256, pending_criteria: [] }) };
+  });
+  await expect(reviewQaStage(f.context, { ...f.review, runJudge }))
+    .resolves.toBeNull();
+  expect(runJudge).toHaveBeenCalledOnce();
+  expect(f.store.read(f.context)).toBeNull();
+});
+
+it('普通咨询任务不能经受保护阶段登记取得审批', async () => {
+  const f = fixture();
+  f.task.task_type = 'research';
+  f.task.payload.work_kind = 'coding_review';
+  await expect(reviewQaStage(f.context, f.review)).rejects.toThrow('poteto_qa_candidate_changed');
+  expect(f.store.read(f.context)).toBeNull();
+});
+
+it('原调查的生产终态回执可进入独立审查，仍需受保护登记', async () => {
+  const criterion = '生产原调查任务 78c1d4af 与原冻结 run 01365281 自然收到准确终态回执并结清历史预约，不另发业务请求或启动该旧模型。';
+  const f = fixture(criterion);
+  await expect(reviewQaStage(f.context, f.review)).resolves.toMatchObject({
+    pending_criteria: [criterion],
+  });
+  expect(f.runJudge).toHaveBeenCalledTimes(1);
+});
+
+it('阶段审查的运行边界只允许原输入摘要和候选待验项', async () => {
+  const f = fixture();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-stage-schema-'));
+  directories.push(root);
+  const home = path.join(root, 'auth');
+  const bin = path.join(root, 'judge');
+  fs.mkdirSync(home, { mode: 0o700 });
+  fs.writeFileSync(path.join(home, 'auth.json'), '{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-only"}',
+    { mode: 0o600 });
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const fs=require('node:fs'), assert=require('node:assert/strict'), args=process.argv;
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+assert(args.includes('shell_tool'));
+const schema=JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'));
+assert.deepEqual(schema.required,['input_sha256','pending_criteria']);
+assert.equal(schema.additionalProperties,false);
+assert.deepEqual(schema.properties.input_sha256.enum,[input.input_sha256]);
+assert.deepEqual(schema.properties.pending_criteria.items.enum,input.eligible);
+const decision={input_sha256:input.input_sha256,pending_criteria:input.eligible};
+process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
+{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(decision)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
+`, { mode: 0o700 });
+  const runJudge = createReadOnlyQaSession({ actor: f.review.reviewer, codexBin: bin, model: 'fixture',
+    scratchRoot: root, codexAuth: { mode: 'api-only', home } });
+  await expect(reviewQaStage(f.context, { ...f.review, runJudge })).resolves.toMatchObject({
+    pending_criteria: f.acceptance.slice(2),
+  });
+});
