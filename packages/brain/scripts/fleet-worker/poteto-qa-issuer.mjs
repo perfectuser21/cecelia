@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
+import authorContract from './qa-author-contract.cjs';
 import managedRepositories from './managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
@@ -51,7 +52,7 @@ function checkPull(actual, pin) {
     && actual?.head === pin.head && actual?.state === 'OPEN' && actual?.merged === false, 'pull_changed');
 }
 
-function taskBinding(task, pin, baseRef, developmentRun) {
+function taskBinding(task, pin, baseRef, developmentRun, criteriaHash) {
   const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
@@ -63,6 +64,7 @@ function taskBinding(task, pin, baseRef, developmentRun) {
     assert(managedRepositories.isRegisteredCodingTask(task) && payload.base_repo === pin.repo
       && [pin.repo, pin.repo.split('/')[1]].includes(payload.repo) && payload.base_sha === pin.base
       && payload.base_ref === baseRef && managedRepositories.validBaseBranch(baseRef?.slice(11))
+      && (criteriaHash === undefined || criteriaHash === authorContract.criteriaDigest(selection?.acceptance))
       && matches(uuid, developmentRun) && developmentRun === payload.current_run_id, 'registered_task_mismatch');
   }
   const verification = codingPathwayCandidateVerification(task);
@@ -81,7 +83,7 @@ function taskBinding(task, pin, baseRef, developmentRun) {
   };
 }
 
-function codexVerdict(stdout) {
+export function readQaNativeTurn(stdout) {
   assert(text(stdout) && Buffer.byteLength(stdout) <= 4 * 1024 * 1024, 'native_stream_invalid');
   let rows;
   try { rows = stdout.trim().split('\n').map(line => JSON.parse(line)); }
@@ -100,9 +102,14 @@ function codexVerdict(stdout) {
   let assessment;
   try { assessment = JSON.parse(final?.item.text); }
   catch { throw new Error('poteto_qa_native_verdict_invalid'); }
+  return { thread_id:thread.thread_id, events_sha256:hash(stdout), assessment };
+}
+
+function codexVerdict(stdout) {
+  const {thread_id,events_sha256,assessment} = readQaNativeTurn(stdout);
   assert(['PASS', 'PASS+NOTES', 'FAIL'].includes(assessment?.verdict)
     && (assessment.verdict !== 'PASS+NOTES' || text(assessment.notes)), 'native_verdict_invalid');
-  return { thread_id: thread.thread_id, events_sha256: hash(stdout), verdict: assessment.verdict,
+  return { thread_id, events_sha256, verdict: assessment.verdict,
     evidence_sha256: assessment.evidence_sha256,
     ...(assessment.verdict === 'PASS+NOTES' ? { notes: assessment.notes } : {}) };
 }
@@ -152,7 +159,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const readBinding = async () => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
-    return taskBinding(await readTask(identity.task_id), identity, pull.base_ref, pin.development_run_id);
+    return taskBinding(await readTask(identity.task_id), identity, pull.base_ref, pin.development_run_id, pin.criteria_sha256);
   };
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
