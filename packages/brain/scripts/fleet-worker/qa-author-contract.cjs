@@ -80,4 +80,40 @@ function matchesChild(child, binding) {
     && child.claimed_by === OWNER && isDeepStrictEqual(child.payload?.registered_qa_author, binding);
 }
 
-module.exports = { OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+// These codes are emitted by the protected launcher, never by its model subprocess.
+const AUTHOR_FAILURES = Object.freeze({
+  75: ['launcher', 'unavailable'], // older launcher's temporary-failure exit
+  80: ['launcher', 'internal_failure'],
+  81: ['admission', 'identity_mismatch'],
+  82: ['context', 'unavailable'],
+  83: ['author', 'model_unavailable'],
+  84: ['author', 'invalid_response'],
+  85: ['author', 'insufficient_proposals'],
+  86: ['review', 'model_unavailable'],
+  87: ['review', 'invalid_response'],
+  88: ['review', 'rejected'],
+  89: ['registrar', 'unavailable'],
+  90: ['registrar', 'rejected'],
+  91: ['registrar', 'unconfirmed'],
+  92: ['author', 'invalid_proposal'],
+});
+
+function authorOutcome(exitCode, signal, currentProtocol = false) {
+  if (exitCode === 0 && signal === null) return null;
+  if (exitCode === null || signal != null) return {stage:'launcher', category:'interrupted'};
+  if (exitCode === 1) return {stage:'launcher', category:currentProtocol ? 'incompatible_launcher' : 'unclassified'};
+  const [stage, category] = AUTHOR_FAILURES[exitCode] ?? AUTHOR_FAILURES[80];
+  return {stage, category};
+}
+
+function validAuthorOutcome(exitCode, signal, outcome) {
+  if (!outcome || (exitCode === 0 && signal === null)) return false;
+  return isDeepStrictEqual(outcome,authorOutcome(exitCode,signal,true))
+    || (exitCode === 1 && signal === null && isDeepStrictEqual(outcome,authorOutcome(1,null,false)));
+}
+
+function retryableAuthorOutcome(outcome) {
+  return outcome != null && ['unavailable','model_unavailable','interrupted'].includes(outcome.category);
+}
+
+module.exports = { authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };

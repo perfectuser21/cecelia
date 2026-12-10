@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createPrivateKey } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { authorMissingCases } from './poteto-qa-author.mjs';
+import { authorMissingCases, authorFailureExitCode } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import launcherPolicy from './coding-runner.cjs';
 import { createPotetoQaLedger, runManagedPotetoQa, runManagedToonflowPostMerge } from './poteto-qa-ledger.mjs';
@@ -88,9 +88,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     process.stderr.write(`${/^poteto_qa_(?:probe_[a-z_]+|coverage_missing|pending_not_approved)$/.test(reason)
       ? reason : 'poteto_qa_not_verified'}\n`);
     // The managed worker signs the exit code in its independent-run receipt.
-    const transient = /(?:unavailable|process_failed|stdin_failed)$/.test(reason)
-      || ['ENOENT','ECONNREFUSED','ECONNRESET','ETIMEDOUT','EPIPE','ABORT_ERR'].includes(error?.code)
-      || ['AbortError','TimeoutError','TypeError'].includes(error?.name);
-    process.exitCode = authorPhase && transient ? 75 : reason === 'poteto_qa_probe_coverage_missing' ? 78 : 1;
+    process.exitCode = authorPhase ? authorFailureExitCode(error) : reason === 'poteto_qa_probe_coverage_missing' ? 78 : 1;
   }
 }
