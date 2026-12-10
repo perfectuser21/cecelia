@@ -104,7 +104,8 @@ test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用
       if (requiresCurrentAdmission) throw new Error('该包已由新版接替');
       return fixture.host;
     });
-    const admission=createLocalLaunchAdmission({markerPath:path.join(fixture.root,'drain')});
+    const drainMarker=path.join(fixture.root,'drain');
+    const admission=createLocalLaunchAdmission({markerPath:drainMarker});
     const assertLocalResources=vi.fn(pressuredAdmission(pressure));
     await expect(pressuredAdmission('正常')()).resolves.toBeUndefined();
     await expect(pressuredAdmission(pressure)()).rejects.toMatchObject({statusCode:429});
@@ -113,16 +114,35 @@ test.each(['CPU','磁盘'])('%s 压力阻止新启动时，过期原预约仍用
     const prompt='验证已到期的原绑定', request={...operation,action:'start',prompt,
       model:'gpt-6.2-sol',thinking:'medium',skill_ids:[],timeout_ms:60000,deadline_ms:Date.now()-1000,
       access:'coding-investigation-read-only/v1',input_digest:createHash('sha256').update(prompt).digest('hex')};
-    const send = input => nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},input,{token,resolveWorker:()=>endpoint});
+    const httpStatuses=[];
+    const fetchFn=async (...args) => {
+      const response=await fetch(...args);
+      httpStatuses.push(response.status);
+      return response;
+    };
+    const send = input => nativeAgentTransport({...host,bundle_sha256:fixture.host.bundle_sha256},input,{token,resolveWorker:()=>endpoint,fetchFn});
     await expect(send({...request,deadline_ms:Date.now()+30000})).rejects.toThrow('native_agent_transport_unconfirmed');
     await expect(send({...request,input_digest:'0'.repeat(64)})).rejects.toThrow('native_agent_transport_unconfirmed');
-    expect(assertLocalResources).toHaveBeenCalledTimes(2);
+    await expect(send({...request,timeout_ms:0})).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(assertLocalResources).toHaveBeenCalledTimes(3);
     expect(resolveRelease).not.toHaveBeenCalled();
     const result=await send(request);
-    expect(assertLocalResources).toHaveBeenCalledTimes(2);
+    expect(assertLocalResources).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject({run_id:request.run_id,error:'native_agent_deadline_invalid',status:'rejected',
       launch_state:'not_started',execution_stopped:true});
     expect(resolveRelease).toHaveBeenCalledWith(fixture.host.bundle_sha256,false);
+    let activeAtCutover;
+    resolveRelease.mockImplementationOnce(async () => {
+      activeAtCutover=admission.snapshot().in_flight_launches;
+      fs.writeFileSync(drainMarker,'');
+      return fixture.host;
+    });
+    await expect(send(request)).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(activeAtCutover).toBe(1);
+    expect(admission.snapshot()).toMatchObject({draining:true,in_flight_launches:0});
+    await expect(send(request)).rejects.toThrow('native_agent_transport_unconfirmed');
+    expect(resolveRelease).toHaveBeenCalledTimes(2);
+    expect(httpStatuses).toEqual([429,429,429,200,429,429]);
     expect(fs.existsSync(path.join(config.state_dir,request.run_id))).toBe(false);
     expect(fixture.launches()).toEqual([]);
   } finally {fixture.close();}

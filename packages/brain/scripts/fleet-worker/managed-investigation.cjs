@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHmac } = require('node:crypto');
+const { createHash, createHmac } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const digest = /^[a-f0-9]{64}$/;
@@ -76,8 +76,19 @@ function runNativeCli(release, request, expired) {
 function createManagedInvestigationRunner({admission, assertLocalResources, resolveRelease, maintenance}) {
   const execute = async (sha, request) => {
     const start = request.action === 'start';
-    if (start) { admission.assertCanLaunch(); await assertLocalResources(); }
-    const expired = start && Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
+    const pastDeadline = () => Number.isSafeInteger(request.deadline_ms) && request.deadline_ms <= Date.now();
+    let expired = start && pastDeadline();
+    if (start) {
+      admission.assertCanLaunch();
+      // 已过期、正文与绑定一致的预约只在只读 Node 中核历史，仍计入切换中的活动。
+      const historical = expired && validOperation(request) && Number.isSafeInteger(request.timeout_ms)
+        && request.timeout_ms > 0 && request.deadline_ms > request.timeout_ms
+        && createHash('sha256').update(request.prompt).digest('hex') === request.input_digest;
+      if (!historical) {
+        await assertLocalResources();
+        expired ||= pastDeadline();
+      }
+    }
     const release = await resolveRelease(sha, start && !expired);
     if (release.bundle_sha256 !== sha) throw Error('native_agent_release_unconfirmed');
     if (start) admission.assertCanLaunch();
