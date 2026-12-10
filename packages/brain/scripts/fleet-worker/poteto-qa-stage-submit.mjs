@@ -9,7 +9,7 @@ const responseLimit = 4096;
 const requestTimeoutMs = 10000;
 const base64url = /^[A-Za-z0-9_-]+$/u;
 
-export async function submitStageApproval(envelope, socketPath = registrarSocket) {
+async function submitStageEnvelope(envelope, socketPath, endpoint, mustEcho) {
   if (typeof envelope?.body !== 'string' || envelope.body.length > requestLimit
     || typeof envelope.signature !== 'string' || envelope.signature.length !== 86
     || !base64url.test(envelope.body) || !base64url.test(envelope.signature)
@@ -22,7 +22,7 @@ export async function submitStageApproval(envelope, socketPath = registrarSocket
 
   return new Promise((resolve, reject) => {
     const request = http.request({
-      socketPath, path: '/v1/stage', method: 'POST', agent: false,
+      socketPath, path: endpoint, method: 'POST', agent: false,
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(requestBody) },
     }, response => {
       if (response.statusCode !== 200) {
@@ -45,8 +45,9 @@ export async function submitStageApproval(envelope, socketPath = registrarSocket
       response.once('end', () => {
         try {
           const result = JSON.parse(Buffer.concat(chunks));
-          if (result?.receipt_sha256 !== expected) throw Error('receipt mismatch');
-          resolve({ receipt_sha256: expected });
+          const receipt = result?.receipt_sha256;
+          if (!/^[a-f0-9]{64}$/.test(receipt ?? '') || (mustEcho && receipt !== expected)) throw Error('receipt mismatch');
+          resolve({ receipt_sha256: receipt });
         } catch { reject(Error('qa_stage_submit_registration_unconfirmed')); }
       });
     });
@@ -56,6 +57,12 @@ export async function submitStageApproval(envelope, socketPath = registrarSocket
     request.end(requestBody);
   });
 }
+
+export const submitStageApproval = (envelope, socketPath = registrarSocket) =>
+  submitStageEnvelope(envelope, socketPath, '/v1/stage', true);
+
+export const submitStageDecision = (envelope, socketPath = registrarSocket) =>
+  submitStageEnvelope(envelope, socketPath, '/v1/stage-decision', false);
 
 async function main() {
   if (process.argv.length !== 2) throw Error('qa_stage_submit_arguments');

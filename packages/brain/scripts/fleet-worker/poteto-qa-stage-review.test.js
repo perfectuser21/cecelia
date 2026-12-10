@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -8,9 +9,12 @@ import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
-import { createStageRegistration } from './poteto-qa-registrar-service.mjs';
+import { createRegistrarHandler, createStageDecisionRegistration, createStageRegistration } from './poteto-qa-registrar-service.mjs';
 import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
+import { createStageDecisionJournal } from './poteto-qa-stage-decision.mjs';
+import { sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
+import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-submit.mjs';
 import author from './qa-author-contract.cjs';
 
 const directories = [];
@@ -26,6 +30,7 @@ function fixture(productionCriterion) {
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const candidate = result.ship_candidate;
+  candidate.recorded_at = new Date(Date.now() - 1000).toISOString();
   const stage = result.coding_pathway_stage_verification;
   const { acceptance } = result.coding_pathway_selection;
   if (productionCriterion) acceptance[2] = productionCriterion;
@@ -61,11 +66,64 @@ function fixture(productionCriterion) {
       stdout: events({ input_sha256: input.input_sha256, pending_criteria: input.eligible }) };
   });
   const { criteria, ...wire } = binding;
-  return { task, identity, context, ledger, store, readCase, registerStage, runJudge, acceptance,
+  return { task, identity, context, ledger, store, readCase, registerStage, runJudge, acceptance, keys, directory,
     authorPin: { ...wire, phase: 'case-author', run_id: author.authorRunId(task, binding, 0) },
     review: { reviewer, reviewKey: keys.privateKey,
       intent: result.coding_pathway_selection.intent, runJudge, registerStage, readCase } };
 }
+
+async function withJournaledSocket(f, body) {
+  const journal = createStageDecisionJournal({ root: path.join(f.directory, 'journal'), publicKey: f.keys.publicKey,
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
+  const registeredCriteria = new Set([f.acceptance[0]]);
+  const readCase = key => registeredCriteria.has(key.criterion) ? { ...key, case_pin: {kind:'sha256',value:sha(key.criterion)} } : null;
+  const registration = { ledger: f.ledger, publicKey: f.keys.publicKey, journal, readCase,
+    ensureActive() {}, reviewer: f.review.reviewer };
+  const handle = createRegistrarHandler(null, createStageRegistration({ ...registration, store: f.store }),
+    createStageDecisionRegistration(registration));
+  let drop = true;
+  const socket = path.join(f.directory, 'registrar.sock');
+  const server = http.createServer((req, res) => {
+    if (drop && req.url === '/v1/stage-decision') {
+      drop = false;
+      res.end = () => res.destroy();
+    }
+    void handle(req, res);
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(socket, resolve));
+  try {
+    return await body({ journal, registeredCriteria, readCase, readStageApproval: f.store.read,
+      submit: envelope => submitStageDecision(envelope, socket), registerStage: envelope => submitStageApproval(envelope, socket) });
+  } finally { await new Promise(resolve => server.close(resolve)); }
+}
+
+it('真实 Unix 丢领取回执仍只由一个受控签发者实跑，空决定保留并由新增真实用例解锁', async () => {
+  const f = fixture();
+  await withJournaledSocket(f, async ({ registeredCriteria, ...ctl }) => {
+    const runJudge = vi.fn(async prompt => {
+      const input = JSON.parse(prompt);
+      const approved = input.independently_registered_cases.length > 1;
+      if (approved) expect(input.previous_stage_decision.pending_criteria).toEqual([]);
+      return { stdin_sha256: sha(prompt), stdout: events({ input_sha256: input.input_sha256,
+        pending_criteria: approved ? input.eligible : [] }) };
+    });
+    const options = { ...f.review, ...ctl, runJudge };
+    expect(await Promise.all([sampleProtectedStage(f.context, options), sampleProtectedStage(f.context, options)]))
+      .toEqual([null, null]);
+    expect(ctl.journal.read(f.context)?.decision?.pending_criteria).toEqual([]);
+    expect(f.store.read(f.context)).toBeNull();
+    expect(await sampleProtectedStage(f.context, options)).toBeNull();
+    expect(runJudge).toHaveBeenCalledTimes(1);
+
+    registeredCriteria.add(f.acceptance[1]);
+    const approval = await sampleProtectedStage(f.context, options);
+    expect(approval.pending_criteria).toEqual(f.acceptance.slice(2));
+    expect(approval.receipt_sha256).toBe(f.store.read(f.context).receipt_sha256);
+    expect(runJudge).toHaveBeenCalledTimes(2);
+    await expect(sampleProtectedStage(f.context, options)).resolves.toEqual(approval);
+    expect(runJudge).toHaveBeenCalledTimes(2);
+  });
+});
 
 it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {
   const f = fixture();
