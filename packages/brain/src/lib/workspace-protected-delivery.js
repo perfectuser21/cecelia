@@ -25,6 +25,7 @@ const ACTOR = 'brain-workspace-protected-delivery';
 const postMergeFormat = { schema: 'poteto-workspace-post-merge/v1', receiptKey: WORKSPACE_POST_MERGE_RECEIPT };
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{40}$/;
+const MAX_PER_PASS = 4;
 
 async function createGitHubReader() {
   const token = await resolveGitHubToken();
@@ -63,7 +64,7 @@ function candidateIdentity(task, allowedHead) {
     || payload?.repo !== 'zenithjoy-workspace' || payload.base_repo !== REPO
     || (payload.base_ref != null && payload.base_ref !== BASE) || payload.work_kind !== 'coding_mutation'
     || !UUID.test(payload.current_run_id ?? '') || !UUID.test(payload.routing_receipt_id ?? '')
-    || !SHA.test(payload.base_sha ?? '') || payload.base_sha === allowedHead || !isCanonicalTaskBranch(payload.branch)
+    || !SHA.test(allowedHead ?? '') || !SHA.test(payload.base_sha ?? '') || payload.base_sha === allowedHead || !isCanonicalTaskBranch(payload.branch)
     || !task.claimed_by || !Number.isFinite(Date.parse(claimedAt)) || candidate?.actor !== task.claimed_by || candidate.task_id !== task.id
     || candidate.repo !== REPO || candidate.head_sha !== allowedHead
     || !Number.isSafeInteger(candidate.pr_number) || candidate.pr_number <= 0
@@ -279,17 +280,37 @@ function matchesOwnerRequest(request, taskId, target) {
     && UUID.test(request.request_nonce ?? '');
 }
 
-function pilotEnabled(env, taskId, publicKey) {
-  return !isIsolatedRuntime(env) && publicKey && UUID.test(taskId ?? '')
-    && env.POTETO_WORKSPACE_DELIVERY_TASK_ID === taskId && SHA.test(env.POTETO_WORKSPACE_DELIVERY_HEAD ?? '');
+function deliveryPolicy(env, publicKey) {
+  if (isIsolatedRuntime(env) || !publicKey) return null;
+  const taskId = env.POTETO_WORKSPACE_DELIVERY_TASK_ID;
+  const head = env.POTETO_WORKSPACE_DELIVERY_HEAD;
+  if (taskId === undefined && head === undefined) return {};
+  return UUID.test(taskId ?? '') && SHA.test(head ?? '') ? { taskId, head } : null;
+}
+
+async function listCandidates(pool, cursor) {
+  const { rows } = await pool.query(`
+    SELECT t.id FROM tasks t
+    JOIN task_runs r ON r.task_id = t.id AND r.run_id = t.payload->>'current_run_id'
+    WHERE t.status = 'in_progress' AND t.task_type = 'codex_dev'
+      AND t.executor_kind = 'external-worker' AND t.claimed_by IS NOT NULL
+      AND t.payload->>'base_repo' = $1 AND t.result #>> '{ship_candidate,repo}' = $1
+      AND (t.result->'independent_e2e') ? 'signature' AND NOT (t.result ? $2)
+      AND ((r.status = 'running' AND r.ended_at IS NULL) OR r.context ? 'workspace_shipping_authority')
+      AND (NOT (t.result ? 'ship_terminal') OR t.result ? $3)
+    ORDER BY CASE WHEN $4::uuid IS NULL OR t.id > $4::uuid THEN 0 ELSE 1 END, t.id
+    LIMIT $5
+  `, [REPO, FAILURE, WORKSPACE_POST_MERGE_RECEIPT, cursor, MAX_PER_PASS]);
+  return rows;
 }
 
 export async function saveWorkspacePostMerge({ pool, taskId, envelope, publicKey, env = process.env, readGitHub }) {
   if (typeof taskId !== 'string' || !UUID.test(taskId)) throw new TypeError('invalid task');
-  if (!pilotEnabled(env, taskId, publicKey) || !readSignedPostMergeProof(envelope, publicKey)) return null;
+  const policy = deliveryPolicy(env, publicKey);
+  if (!policy || (policy.taskId && policy.taskId !== taskId) || !readSignedPostMergeProof(envelope, publicKey)) return null;
   return transaction(pool, async db => {
     const task = await readAuthorizedTask(db, taskId, true);
-    const target = candidateIdentity(task, env.POTETO_WORKSPACE_DELIVERY_HEAD);
+    const target = candidateIdentity(task, policy.head ?? task?.result?.ship_candidate?.head_sha);
     if (!target || task.result[FAILURE] || !task.result[RECEIPT] || !task.result.ship_terminal) return null;
     const assessment = signedAssessment(task, target, { verifyCandidate: verifyCodingMergeCandidate,
       verifyIndependent: readIndependentE2E, fullEvidence: hasCompleteCodingPathwayEvidence, publicKey });
@@ -321,12 +342,11 @@ export function createWorkspaceProtectedDelivery({
   fullEvidence = hasCompleteCodingPathwayEvidence, finalize = finalizeTask, terminalHook = afterTerminalTransition,
 } = {}) {
   const dependencies = { verifyCandidate, verifyIndependent, fullEvidence, publicKey };
-  return async pool => {
-    const { POTETO_WORKSPACE_DELIVERY_TASK_ID: taskId, POTETO_WORKSPACE_DELIVERY_HEAD: head } = env;
-    if (!pilotEnabled(env, taskId, publicKey)) return 'disabled';
-
+  let cursor = null;
+  async function advance(pool, taskId, pinnedHead) {
     const initial = await readAuthorizedTask(pool, taskId);
     if (initial?.id !== taskId) return 'held';
+    const head = pinnedHead ?? initial.result?.ship_candidate?.head_sha;
     const expected = candidateIdentity(initial, head);
     const assessment = expected && signedAssessment(initial, expected, dependencies);
     if (!assessment) return 'held';
@@ -344,14 +364,18 @@ export function createWorkspaceProtectedDelivery({
     };
 
     let authority = initial.shipping_authority;
-    if (authority != null) {
-      if (!isDeepStrictEqual(authority, authorizationReceipt(initial, expected, assessment, authority.request_nonce))) return 'held';
-    } else {
-      if (!hasLiveRun(initial)) return 'held';
-      // Fleet inspection takes its machine admission lock. Read it before taking a task row lock.
-      let ownerRequest;
-      try { ownerRequest = await inspectShipping({ pool, task: initial }); } catch { return 'held'; }
-      if (!matchesOwnerRequest(ownerRequest, taskId, expected)) return 'held';
+    if (authority && !isDeepStrictEqual(authority, authorizationReceipt(initial, expected, assessment, authority.request_nonce))) {
+      return 'held';
+    }
+    // Read the current Worker request before a task row lock. A durable authorization
+    // can reconcile a closed PR but never authorizes a new merge after the owner withdraws.
+    let ownerRequest;
+    if (hasLiveRun(initial) && !initial.result.ship_terminal) {
+      try { ownerRequest = await inspectShipping({ pool, task: initial }); } catch { /* no live approval */ }
+    }
+    const liveApproval = matchesOwnerRequest(ownerRequest, taskId, expected);
+    if (!authority) {
+      if (!liveApproval) return 'held';
       authority = authorizationReceipt(initial, expected, assessment, ownerRequest.request_nonce);
       const saved = await transaction(pool, async db => {
         const task = await reload(db);
@@ -370,12 +394,27 @@ export function createWorkspaceProtectedDelivery({
       if (!task || !isDeepStrictEqual(task.shipping_authority, authority)) return 'held';
       if (task.result[FAILURE]) return 'merge_unconfirmed';
       const read = readGitHub ?? await createGitHubReader();
-      const observed = await observeMerge(expected, read, { existingOnly: Boolean(task.result.ship_terminal) });
+      const existingOnly = !liveApproval || !hasLiveRun(task) || Boolean(task.result.ship_terminal);
+      const observed = await observeMerge(expected, read, { existingOnly });
       if (!observed) return 'held';
       if (observed.code) return recordUnconfirmedMerge(db, task, expected, observed, authority);
       return settle(db, task, expected, observed, authority, assessment, { publicKey, finalize });
     });
     if (outcome === 'completed') await terminalHook(pool, taskId, 'completed', { sessionId: ACTOR });
     return outcome;
+  }
+
+  return async pool => {
+    const policy = deliveryPolicy(env, publicKey);
+    if (!policy) return 'disabled';
+    if (policy.taskId) return advance(pool, policy.taskId, policy.head);
+    const rows = await listCandidates(pool, cursor);
+    if (rows.length) cursor = rows.at(-1).id;
+    // Different candidates retain independent task locks. The protected base and head still gate each merge.
+    const outcomes = await Promise.allSettled(rows.map(({ id }) => advance(pool, id)));
+    return { evaluated: rows.length,
+      completed: outcomes.filter(item => item.value === 'completed').length,
+      pending: outcomes.filter(item => item.value === 'merged_pending').length,
+      unavailable: outcomes.filter(item => item.status === 'rejected' || item.value === 'merge_unconfirmed').length };
   };
 }
