@@ -431,7 +431,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       if (slotBudget.user.mode !== 'team' && slotBudget.managedCoding?.available) eligibleTypes.push('codex_dev');
       try {
         const poolProbe = await selectNextDispatchableTask(goalIds, [], {
-          priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true,
+          priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true, includeCodingInvestigations: true,
         });
         if (poolProbe) {
           tickLog(`[tick] 通用池已满，任务 ${poolProbe.id} 由独立执行容量准入`);
@@ -475,6 +475,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   const resourceSkipIds = [];  // IDs skipped because a referenced resource is offline/restricted（不计入 HOL 上限）
   let nextTask = null;
   let scopedFleet;
+  let investigation;
   let claimStamp = null;
 
   const resourceSkipCapped = async () => {
@@ -529,8 +530,8 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     let candidate = await selectNextDispatchableTask(goalIds, skipIds, {
       priorityFilter: null,
       ...(codeOnly ? {codeOnly:true} : {}),
-      ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'] } : {}),
-      ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true } : {}),
+      ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'], includeCodingInvestigations: true } : {}),
+      ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true, includeCodingInvestigations: true } : {}),
     });
     if (!candidate) {
       if (breakerSkipIds.length > 0 && noExecutorSkipIds.length === 0) {
@@ -932,7 +933,8 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
   // 5. Check executor availability and trigger
   scopedFleet = requestsScopedFleetCoding(nextTask);
-  const needsBridgeCheck = !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
+  investigation = nextTask.task_type === 'research' && nextTask.coding_investigation_selected === true;
+  const needsBridgeCheck = !investigation && !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
     && !isScriptSurface(nextTask.task_type);
 
   // 注意：此检查在 atomic claim 和 mark in_progress 之后，
@@ -1083,7 +1085,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   } else {
     workerDispatchEntered = true;
     execResult = await triggerCeceliaRun(taskToDispatch, {
-      drainAdmission: options.drainAdmission, ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
+      drainAdmission: options.drainAdmission,
+      ...(taskToDispatch.task_type==='research' && typeof nextTask.coding_investigation_selected==='boolean'
+        ? {selectedInvestigation:investigation} : {}), ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
     });
   }
   if (toonflowClaim && !execResult.success) {
@@ -1098,7 +1102,10 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     return { dispatched: false, reason, task_id: nextTask.id, actions };
   }
 
-  if(taskToDispatch.task_type==='qiumi_task'){
+  if(taskToDispatch.task_type==='qiumi_task'||investigation){
+    if(investigation && execResult.admissionRejected)await pool.query(
+      "UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL,updated_at=NOW() WHERE id=$1 AND status='in_progress' AND claimed_by=$2 AND claimed_at=$3::timestamptz AND result->'native_agent' IS NULL",
+      [nextTask.id,claimerId,claimStamp]);
     try{await recordDispatchResult(pool,execResult.success===true,execResult.reason??'native_agent_'+(execResult.status??'accepted'),undefined,nextTask.id);}
     catch(error){console.warn(`[dispatch] native observation stats unavailable: ${error.message}`);}
     return {dispatched:execResult.success===true,reason:execResult.reason??null,task_id:nextTask.id,run_id:execResult.runId??null,execution_unknown:execResult.dispatchUncertain===true,needs_review:execResult.needs_review===true,actions};

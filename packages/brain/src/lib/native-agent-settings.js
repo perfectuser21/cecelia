@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 const DEFAULT_CONFIG=new URL('../../config/native-agent.json',import.meta.url);
-const FIELDS=['machine_role','machine_id','release_root','operator_config','default_account_ref','default_model','default_thinking','default_timeout_sec','default_department','default_role'];
+const FIELDS=['machine_role','machine_id','release_root','operator_config','investigation_profile','default_account_ref','default_model','default_thinking','default_timeout_sec','default_department','default_role'];
 export function loadNativeAgentSettings(env=process.env,{configPath=DEFAULT_CONFIG}={}){
  let config;
  try{config=JSON.parse(readFileSync(configPath,'utf8'));}catch{throw Error('native_agent_deployment_invalid');}
