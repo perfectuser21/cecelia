@@ -1,7 +1,7 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
 import { CANVAS_SOURCE_VERSIONS, canvasSourceFailure } from './canvas-batch-source-policy.js';
-import { CANVAS_STORAGE_SCOPE_NAMES, RELEASE_STORAGE_SCOPE, canvasStorageProfile } from './canvas-storage-policy.js';
+import { CANVAS_STORAGE_SCOPE_NAMES, canvasStorageProfile } from './canvas-storage-policy.js';
 import {
   TOONFLOW_BOOTSTRAP_CONFIG_PATHS, TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS,
 } from './toonflow-coding-bootstrap.js';
@@ -81,12 +81,15 @@ const protectedToonflowPaths = new Set([
   ...TOONFLOW_BOOTSTRAP_CONFIG_PATHS,
   ...TOONFLOW_BOOTSTRAP_CONFIG_V2_PATHS,
   ...CANVAS_SOURCE_VERSIONS.flatMap(version => Object.keys(version.policy.blobs)),
-  ...CANVAS_STORAGE_SCOPE_NAMES.filter(scope => scope !== RELEASE_STORAGE_SCOPE).flatMap(scope => canvasStorageProfile(scope).candidatePaths),
+  ...CANVAS_STORAGE_SCOPE_NAMES.flatMap(scope => canvasStorageProfile(scope).candidatePaths),
 ]);
 
 export async function assertToonflowOrdinaryPaths(head, base, admission) {
   const paths = await readCanvasDiffPaths(head, {}, { identity: { repo: managedRepositories.TOONFLOW.repo, revision: base } });
-  if (admission && matchesReleaseStorageCandidate(admission.candidate, admission.branch)) {
+  if (admission?.candidate.repo === managedRepositories.TOONFLOW.repo && admission.candidate.pr === 175) {
+    if (!matchesReleaseStorageCandidate(admission.candidate, admission.branch)) {
+      throw canvasSourceFailure('TOONFLOW_CODING_PROTECTED_PATH');
+    }
     return verifyReleaseStorageAdmission(admission.db, admission.candidate, paths);
   }
   if (paths.some(path => protectedToonflowPaths.has(path) || path.startsWith('.github/'))) {
