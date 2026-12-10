@@ -1,6 +1,13 @@
 import pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {DB_DEFAULTS} from '../../db-config.js';
+// 正式选单会核对原生运行及清场记录。仅复制迁移后的表结构到夹具的私有 schema。
+export const dispatchOwnerFixtureSql = `
+  CREATE TABLE task_runs (LIKE public.task_runs INCLUDING ALL);
+  CREATE TABLE task_events (LIKE public.task_events INCLUDING ALL);
+  CREATE TABLE device_locks (LIKE public.device_locks INCLUDING ALL);
+`;
+
 export function assertPrivateFixtureTarget() {
  const ci=process.env.CI==='true';
  if(DB_DEFAULTS.database!=='cecelia_scratch'&&!(ci&&DB_DEFAULTS.database==='cecelia_test'))throw Error('仅允许scratch/CI测试库');

@@ -125,4 +125,8 @@ test('原生选单由持久 conversation 收据判定，无 payload 标记的旧
  expect(await selectNextDispatchableTask(null,excluded,native)).toMatchObject({id:task.id,coding_investigation_selected:true});
  expect(await selectNextDispatchableTask(null,[...excluded,task.id],native)).toBeNull();
  expect(await selectNextDispatchableTask(null,[...excluded,task.id])).toMatchObject({id:forged,coding_investigation_selected:false});
+ await state.pool.query("INSERT INTO task_runs(task_id,run_id,context) VALUES($1,$2,$3)",[task.id,randomUUID(),{source:'native-agent'}]);
+ expect(await selectNextDispatchableTask(null,excluded,native)).toBeNull();
+ expect(await selectNextDispatchableTask(null,excluded)).toMatchObject({id:forged});
+
 });
