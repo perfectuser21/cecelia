@@ -56,8 +56,9 @@ it('日常独立验收缺用例时重新鉴定已有回执，将变基后的 Cec
   await directory.withSnapshot(snapshot, async () => {
     await expect(job(pool)).resolves.toMatchObject({ started: 1, unavailable: 0 });
     expect(verifyHeadedCandidate).toHaveBeenCalledWith(pool, task, { repo, pr, base, head, url }, base);
-    expect(dispatch).toHaveBeenCalledWith({ pool, task, candidate: { repo, pr, base, head, url, retry: '1234' }, action: 'inspect' });
-    expect(advanceAuthor).toHaveBeenCalledWith({ pool, task, candidate: { repo, pr, base, head, url }, dispatch });
+    const repairCandidate = { repo, pr, base, head, url, headedCaseRepair: true };
+    expect(dispatch).toHaveBeenCalledWith({ pool, task, candidate: { ...repairCandidate, retry: '1234' }, action: 'inspect' });
+    expect(advanceAuthor).toHaveBeenCalledWith({ pool, task, candidate: repairCandidate, dispatch });
 
     verifyHeadedCandidate.mockResolvedValue(false);
     dispatch.mockClear();

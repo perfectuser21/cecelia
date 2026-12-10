@@ -17,7 +17,8 @@ async function advanceHeadedAuthor({pool, task, candidate, dispatch, advanceAuth
   if (failure?.code !== missingCase || failure.head !== candidate.head || failure.base !== candidate.base) return false;
   const retry = failure.retry;
   if (retry != null && (typeof retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(retry))) return false;
-  const prior = { ...candidate, ...(retry != null && { retry }) };
+  const repairCandidate = { ...candidate, headedCaseRepair: true };
+  const prior = { ...repairCandidate, ...(retry != null && { retry }) };
   const worker = await dispatch({ pool, task, candidate: prior, action: 'inspect' });
   if (worker.status === 'not_found') {
     await dispatch({pool, task, candidate: prior, action: 'start'});
@@ -32,7 +33,7 @@ async function advanceHeadedAuthor({pool, task, candidate, dispatch, advanceAuth
   if (worker.exit_code !== 78 || worker.signal !== null || worker.run_id !== bound.failed_qa_run_id
     || worker.repo !== bound.repo || worker.development_run_id !== null
     || worker.criteria_sha256 !== bound.criteria_sha256) throw Error('headed_qa_failure_receipt_mismatch');
-  return advanceAuthor({pool, task, candidate, dispatch});
+  return advanceAuthor({pool, task, candidate:repairCandidate, dispatch});
 }
 
 // Eligible repositories come from the current instance's grants. Candidate reads and the Worker both recheck them.
