@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
+import { dispatchOwnerFixtureSql, privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
 
 const bridge = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('../../db.js', () => ({ default: { query: (...args) => bridge.query(...args) } }));
@@ -23,6 +23,7 @@ beforeEach(async () => {
       CREATE TABLE projects(id uuid PRIMARY KEY, notion_props jsonb DEFAULT '{}');
       CREATE TABLE work_routing_receipts(
         task_id uuid, source text, source_id text, work_kind text, canonical_task_type text, evidence jsonb);
+      ${dispatchOwnerFixtureSql}
       CREATE TABLE task_dependencies(from_task_id uuid, to_task_id uuid, edge_type text, gap_id uuid);
       CREATE TABLE harness_gap_dependencies(source_task_id uuid, status text);`);
     await db.query(migration);

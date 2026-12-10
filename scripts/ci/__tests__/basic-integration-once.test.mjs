@@ -48,7 +48,8 @@ function inspect(mode){
 test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,33);
+ assert.equal(pr.length,34);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/startup-native-owner.pg.integration.test.js').length,1,'原生执行权竞态必须在 PR 上执行一次');
  for (const name of ['registered-product-grants','registered-qa-author']) {
   const path = 'src/__tests__/integration/'+name+'.pg.integration.test.js';
   assert.equal(pr.filter(file=>file===path).length,1,'登记仓独立授权与缺项补件各运行一次');
