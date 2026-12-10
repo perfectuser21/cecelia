@@ -1,0 +1,84 @@
+import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { isDeepStrictEqual } from 'node:util';
+import { PROJECT_READ_ONLY_REVIEW_TYPES } from './task-type-registry.js';
+import { directory, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from '../execution-directory/directory.js';
+import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
+import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './dispatch-receipt-authority.js';
+import { assertRegisteredCodingRoute, hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+function independentPeer(peer, repo) {
+  if (peer.router_version !== 'work-router-v1' || peer.superseded
+    || peer.receipt_id !== peer.pinned || peer.canonical_task_type !== peer.task_type) return false;
+  if (peer.work_kind === 'coding_review') {
+    return peer.pipeline === 'code_review' && peer.orchestrator === 'code_review'
+      && PROJECT_READ_ONLY_REVIEW_TYPES.includes(peer.task_type);
+  }
+  if (peer.work_kind === 'operations') {
+    return peer.pipeline === 'operations' && peer.orchestrator === 'operations' && peer.task_type === 'data';
+  }
+  if (peer.work_kind !== 'coding_mutation' || !peer.repo) return false;
+
+  // 旧的中央仓和 Workspace 在正式路由中使用 registry 短名；新仓从登记表解析物理身份。
+  const canonical = peer.repo.includes('/') ? peer.repo : 'perfectuser21/' + peer.repo;
+  const physical = peer.source_repo ?? (managed.codingBaseBranch(canonical) ? canonical : null);
+  return managed.FULL_REPO.test(physical) && [physical, physical.split('/')[1]].includes(peer.repo)
+    && (!peer.evidence_repo || peer.evidence_repo === physical) && physical !== repo;
+}
+
+function hasWorkspaceGrants(repo) {
+  return [WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE].every(profileId => {
+    const { grant } = directory.matches({machineId:'us-mac-m4',surface:'harness',provider:'codex',
+      account:'team6',profileId,repo}) ?? {};
+    return grant?.evidence_task_id == null && grant?.repo_scope?.length === 1 && grant.repo_scope[0] === repo;
+  });
+}
+
+function matchesRouteScope(route, payload) {
+  return Array.isArray(payload.map_scope) && payload.map_scope.length > 0 && isDeepStrictEqual(route.map_scope, payload.map_scope);
+}
+
+async function hasWorkspaceRoute(db, task) {
+  const p = task.payload;
+  if (p.registered_coding != null || p.repo !== 'zenithjoy-workspace' || p.work_kind !== 'coding_mutation'
+    || !isCanonicalTaskBranch(p.branch) || !/^[a-f0-9]{40}$/.test(p.base_sha)
+    || (p.base_ref != null && p.base_ref !== 'refs/heads/main')) return false;
+  const route = await readDispatchRoutingReceipt(db, task, {latest:true});
+  assertDispatchRoutingReceipt(task, route);
+  const e = route?.evidence;
+  return e?.branch === p.branch && e.base_sha === p.base_sha && (e.base_ref == null || e.base_ref === 'refs/heads/main')
+    && (e.base_repo == null || e.base_repo === managed.WORKSPACE_REPO)
+    && matchesRouteScope(route, p);
+}
+
+export async function canDispatchManagedProjectTask(db, task) {
+  const repo = task.payload?.base_repo;
+  const workspace = repo === managed.WORKSPACE_REPO;
+  if (!uuid.test(task.payload?.routing_receipt_id) || (!workspace && !managed.isRegisteredCodingTask(task))) return false;
+  // 选择时重新读取当前两份授权，外层 tick 持有的旧快照不能恢复已经撤销的权限。
+  const fresh = await directory.refresh({pool:db});
+  if (!directory.withSnapshot(fresh,() => workspace ? hasWorkspaceGrants(repo) : hasRegisteredGrants(repo))) return false;
+  try {
+    if (workspace) {
+      if (!await hasWorkspaceRoute(db, task)) return false;
+    } else {
+      const route = await assertRegisteredCodingRoute(db, task, repo);
+      if (!matchesRouteScope(route, task.payload)) return false;
+    }
+  } catch (error) {
+    if (error.message === 'route_violation' || error.code === 'registered_coding_identity_mismatch') return false;
+    throw error;
+  }
+  // 仅正式路由可以证明在途任务与当前仓独立。缺少收据或失去当前归属时沿用项目互斥。
+  const {rows} = await db.query(`SELECT t.task_type, t.payload->>'routing_receipt_id' AS pinned,
+      r.id::text AS receipt_id, r.canonical_task_type, r.router_version, r.work_kind, r.pipeline, r.orchestrator, r.repo,
+      r.evidence->>'base_repo' AS evidence_repo, m.adapter_config->>'source_repo' AS source_repo,
+      EXISTS (SELECT 1 FROM work_routing_receipts successor WHERE successor.supersedes_receipt_id = r.id) AS superseded
+    FROM tasks t
+    LEFT JOIN LATERAL (SELECT * FROM work_routing_receipts WHERE task_id = t.id
+      ORDER BY anchor_generation DESC, created_at DESC LIMIT 1) r ON true
+    LEFT JOIN map_scope_repositories m ON m.repo = r.repo
+    WHERE t.project_id = $1 AND t.status = 'in_progress' AND t.id <> $2`, [task.project_id,task.id]);
+  return rows.every(peer => independentPeer(peer, repo));
+}
