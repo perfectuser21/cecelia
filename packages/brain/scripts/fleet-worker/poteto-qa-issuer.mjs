@@ -170,7 +170,7 @@ function checkExecution(result, request, inputHash, isHead) {
  * stdin 是两次运行完全相同的验收输入；运行版本通过隔离上下文提供，不得把 SHA 拼进 stdin。
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
-export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
+export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
   readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
@@ -195,12 +195,14 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
   assert(criteria.length > 0, 'no_actual_criterion');
+  const input = stageApproval && formatStageInput ? formatStageInput([...pending]) : stdin;
+  assert(text(input) && Buffer.byteLength(input) <= 1024 * 1024, 'input_invalid');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
-  const inputHash = hash(stdin);
+  const inputHash = hash(input);
   const execute = async (revision, isHead) => {
     const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
-      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
+      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin: input, criteria });
     return checkExecution(await runRevision(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);

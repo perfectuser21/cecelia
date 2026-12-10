@@ -96,6 +96,7 @@ describe('受保护 Poteto QA 签发', () => {
   it('原候选的独立后置声明避免为实际只能发布后核对的判据返回缺例', async () => {
     const f = fixture();
     f.input.afterMerge = [];
+    f.input.formatStageInput = pending => JSON.stringify({ after_merge: pending });
     const stageReceipt = sha256('verified independent stage envelope');
     const pending = f.criteria.slice(1);
     f.host.readStageApproval = vi.fn(async () => ({
@@ -105,6 +106,7 @@ describe('受保护 Poteto QA 签发', () => {
       if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {
         throw Error('poteto_qa_probe_coverage_missing');
       }
+      expect(JSON.parse(request.stdin).after_merge).toEqual(pending);
       return f.run(request);
     });
 

@@ -106,8 +106,9 @@ export async function launchPotetoQa(pin, profileFile) {
   const task = await taskLedger.readTask(pin.task_id);
   const { acceptance, intent } = task.result.coding_pathway_selection;
   const afterMerge = (profile.after_merge ?? []).filter(criterion => acceptance.includes(criterion));
-  const stdin = JSON.stringify({ intent, acceptance, after_merge: afterMerge });
-  await runManagedPotetoQa({ pin, stdin, afterMerge }, { ledger, signingKey, codex, readStageApproval });
+  const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
+  await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
+    { ledger, signingKey, codex, readStageApproval });
   return { status: 'recorded', ...pin };
 }
 
