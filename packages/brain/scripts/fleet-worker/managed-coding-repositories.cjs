@@ -12,6 +12,12 @@ const TOONFLOW = Object.freeze({
   qaProfile: 'managed-coding-toonflow-qa',
 });
 
+const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
+
+function supportsProtectedShipping(repo) {
+  return repo === TOONFLOW.repo || repo === WORKSPACE_REPO;
+}
+
 function codingBaseBranch(repo) {
   if (repo === TOONFLOW.repo) return TOONFLOW.branch;
   return Object.hasOwn(FLEET_REPOSITORIES, repo) ? 'main' : null;
@@ -38,4 +44,4 @@ function matchesToonflowCodingRoute(route) {
     && route.evidence?.branch === identity.branch;
 }
 
-module.exports = { TOONFLOW, codingBaseBranch, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };
+module.exports = { TOONFLOW, WORKSPACE_REPO, supportsProtectedShipping, codingBaseBranch, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };

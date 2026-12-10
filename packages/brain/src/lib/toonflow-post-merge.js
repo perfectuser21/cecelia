@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { readToonflowMergedRevision } from './central-toonflow-merge.js';
@@ -10,53 +10,12 @@ import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING, verifyToonflowLinks } f
 import { buildHandoff } from '../handoff.js';
 import { transaction } from '../execution-directory/store.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from './toonflow-post-merge-context.js';
+import { buildPostMergeEvidence, readSignedPostMergeProof } from './poteto-post-merge-proof.js';
+
+const proofFormat = { schema: TOONFLOW_POST_MERGE_SCHEMA, receiptKey: TOONFLOW_POST_MERGE_RECEIPT };
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const DIGEST = /^[a-f0-9]{64}$/;
-const ENCODING = /^[A-Za-z0-9_-]+$/;
-const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const text = value => typeof value === 'string' && value.trim().length > 0;
-
-function readSignedProof(envelope, publicKey) {
-  if (typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !ENCODING.test(envelope.body)
-    || typeof envelope.signature !== 'string' || envelope.signature.length !== 86 || !ENCODING.test(envelope.signature)) return null;
-  try {
-    const key = publicKey.type === 'public' ? publicKey : createPublicKey(publicKey);
-    const bytes = Buffer.from(envelope.body, 'base64url');
-    if (key.asymmetricKeyType !== 'ed25519' || !verify(null, bytes, key, Buffer.from(envelope.signature, 'base64url'))) return null;
-    return JSON.parse(bytes.toString('utf8'));
-  } catch { return null; }
-}
-
-function checkPostMergeProof(proof, expected, context) {
-  const { binding, pending, preRun } = context;
-  return proof?.schema_version === TOONFLOW_POST_MERGE_SCHEMA && Object.entries(binding).every(([key, value]) => proof[key] === value)
-    && proof.merge_sha === expected.merge_sha && proof.merge_tree === expected.merge_tree
-    && UUID.test(proof.qa_run_id ?? '') && proof.qa_run_id !== preRun && proof.qa_run_id !== binding.development_run_id
-    && text(proof.qa_actor) && proof.qa_actor.trim() === proof.qa_actor && proof.qa_actor !== binding.development_actor
-    && DIGEST.test(proof.input_sha256 ?? '') && proof.codex?.verdict === 'PASS'
-    && UUID.test(proof.codex.thread_id ?? '') && DIGEST.test(proof.codex.events_sha256 ?? '')
-    && Array.isArray(proof.evidence) && proof.evidence.length === pending.length
-    && proof.evidence.every((item, index) => item?.criterion === pending[index] && text(item.observation)
-      && DIGEST.test(item.sha256 ?? '') && CASE_ID.test(item.case_id ?? '') && item.case_pin?.kind === 'sha256'
-      && DIGEST.test(item.case_pin.value ?? ''));
-}
-
-function buildPostMergeFields(task, context, merged, envelope, proof) {
-  if (!checkPostMergeProof(proof, merged, context)) return null;
-  const refs = proof.evidence.map(({ criterion, sha256 }, index) => ({ criterion, sha256,
-    ref: `urn:cecelia:poteto-post-merge:${task.id}:${merged.merge_sha}:${index + 1}` }));
-  const evidence = new Map([...context.stage.evidence, ...refs].map(item => [item.criterion, item]));
-  const { actor, pr_url, head_sha, task_id, playbook, source_revision } = context.stage;
-  const next = {
-    [TOONFLOW_POST_MERGE_RECEIPT]: envelope,
-    ship_candidate: { ...context.candidate, evidence: [...context.candidate.evidence,
-      ...refs.map(({ ref, sha256 }) => ({ path: ref, sha256 }))] },
-    coding_pathway_verification: { actor, pr_url, head_sha, task_id, playbook, source_revision,
-      verdict: 'pass', evidence: context.selection.acceptance.map(criterion => evidence.get(criterion)) },
-  };
-  return hasCompleteCodingPathwayEvidence({ ...task, result: { ...task.result, ...next } }) ? next : null;
-}
 
 async function readGitHub(path) {
   const token = await resolveGitHubToken();
@@ -73,7 +32,7 @@ export async function saveToonflowPostMerge({ pool, taskId, envelope, publicKey 
     'SELECT id, status, executor_kind, claimed_by, task_type, description, payload, result FROM tasks WHERE id = $1', [taskId],
   );
   const context = toonflowPostMergeContext(task, publicKey);
-  const proof = context && readSignedProof(envelope, publicKey);
+  const proof = context && readSignedPostMergeProof(envelope, publicKey);
   if (!proof) return null;
   const observed = await readToonflowMergedRevision(context.identity, context.branch, readGitHub, context.mergeSha);
   if (!observed) return null;
@@ -81,7 +40,7 @@ export async function saveToonflowPostMerge({ pool, taskId, envelope, publicKey 
   if (prior || task.result.coding_pathway_verification) {
     return isDeepStrictEqual(prior, envelope) && hasCompleteCodingPathwayEvidence(task) ? observed : null;
   }
-  const patch = buildPostMergeFields(task, context, observed, envelope, proof);
+  const patch = buildPostMergeEvidence(task, context, observed, envelope, proof, proofFormat);
   if (!patch) return null;
   const { rows: [saved] } = await pool.query(
     `UPDATE tasks SET result = result || $2::jsonb, updated_at = NOW()
@@ -131,12 +90,12 @@ export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHu
   const context = toonflowPostMergeContext(task, publicKey);
   if (!context || codingPathwayCompletionError(task, 'completed', { durablePostMerge: true })) return false;
   const envelope = task.result[TOONFLOW_POST_MERGE_RECEIPT];
-  const proof = readSignedProof(envelope, publicKey);
+  const proof = readSignedPostMergeProof(envelope, publicKey);
   if (!proof) return false;
   const observed = await readToonflowMergedRevision(context.identity, context.branch, readGitHub,
     context.mergeSha, { includePull: true });
   if (!observed) return false;
-  const expected = buildPostMergeFields(task, context, observed, envelope, proof);
+  const expected = buildPostMergeEvidence(task, context, observed, envelope, proof, proofFormat);
   if (!expected || !isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification)) return false;
 
   const { pull } = observed;
@@ -188,8 +147,8 @@ function authorizedRelay(task, marker, publicKey) {
   const context = toonflowPostMergeContext(frozen, publicKey);
   if (!context || codingPathwayCompletionError(frozen, 'completed', { durablePostMerge: true })
     || !Object.entries(context.binding).every(([key, value]) => marker[key] === value)) return false;
-  const proof = readSignedProof(envelope, publicKey);
-  const expected = buildPostMergeFields(frozen, context, marker, envelope, proof);
+  const proof = readSignedPostMergeProof(envelope, publicKey);
+  const expected = buildPostMergeEvidence(frozen, context, marker, envelope, proof, proofFormat);
   return Boolean(expected && isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification));
 }
 
