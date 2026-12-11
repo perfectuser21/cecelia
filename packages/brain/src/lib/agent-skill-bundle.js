@@ -14,7 +14,7 @@ const fail = () => { throw new Error('技能包无效或不可读取'); };
 
 function validPath(value) {
   return typeof value === 'string' && value.length <= 1024
-    && !/[\\\x00-\x1f\x7f]/.test(value)
+    && ![...value].some(char => char === '\\' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
     && decoder.decode(Buffer.from(value, 'utf8')) === value
     && value.split('/').every(part => part && part !== '.' && part !== '..');
 }

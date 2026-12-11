@@ -20,7 +20,7 @@ function skillEnvironment(skill) {
     if (!file || typeof file !== 'object' || Array.isArray(file)
         || Object.keys(file).some(key => !['path', 'content'].includes(key))
         || typeof file.path !== 'string' || file.path.length > 1024
-        || typeof file.content !== 'string' || /[\\\x00-\x1f\x7f]/.test(file.path)
+        || typeof file.content !== 'string' || [...file.path].some(char => char === '\\' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
         || file.path.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
       throw new TypeError('无效的 Skill 文件');
     }
