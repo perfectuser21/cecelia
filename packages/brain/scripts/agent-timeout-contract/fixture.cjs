@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 
 (async () => {
   const { runOpenAIAgent } = await import(process.cwd() + '/packages/brain/src/lib/openai-agents-client.js');
-  for (const cancelOk of [true, false]) {
+  for (const scenario of ['success', 'cancel_rejected', 'wrong_delete_id']) {
+    const cancelOk = scenario !== 'cancel_rejected';
     const calls = [];
     let cancelled = false;
     const fetchImpl = async (url, init) => {
@@ -25,7 +26,7 @@ const assert = require('node:assert/strict');
         return Response.json({ id: 'turn_fixture', session_id: 'sess_fixture', subagent_id: null, status: 'cancelled' });
       }
       if (url.endsWith('/sess_fixture') && init.method === 'DELETE') {
-        return cancelled ? Response.json({ id: 'sess_fixture', object: 'agent.session.deleted', deleted: true })
+        return cancelled ? Response.json({ id: scenario === 'wrong_delete_id' ? 'sess_other' : 'sess_fixture', object: 'agent.session.deleted', deleted: true })
           : new Response(null, { status: 409 });
       }
       throw Error('unexpected_fixture_request');
@@ -33,11 +34,12 @@ const assert = require('node:assert/strict');
     const hold = setTimeout(() => {}, 2000);
     try {
       await assert.rejects(runOpenAIAgent({ apiKey: 'fixture', model: 'fixture', prompt: 'fixture', timeoutMs: 30, fetchImpl }),
-        e => e.code === 'AGENTS_TIMEOUT' && e.cleanupStatus === (cancelOk ? 'deleted' : 'unconfirmed'));
+        e => e.code === 'AGENTS_TIMEOUT' && e.cleanupStatus === (scenario === 'success' ? 'deleted' : 'unconfirmed'));
     } finally { clearTimeout(hold); }
-    assert.equal(calls.some(call => call.endsWith('/events')), true);
-    assert.equal(calls.some(call => call.startsWith('DELETE ')), cancelOk);
-    if (cancelOk) assert.equal(calls.some(call => call.endsWith('/turns/turn_fixture')), true);
+    const root = 'https://api.openai.com/v1/agents/sessions';
+    const expected = [`POST ${root}`, `POST ${root}/sess_fixture/events`];
+    if (cancelOk) expected.push(`GET ${root}/sess_fixture/turns/turn_fixture`, `DELETE ${root}/sess_fixture`);
+    assert.deepEqual(calls, expected);
   }
   console.log('timeout_contract_ok');
 })().catch(() => { console.error('timeout_contract_failed'); process.exitCode = 1; });
