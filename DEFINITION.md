@@ -140,6 +140,8 @@ Cecelia 负责登记、调度和核对工作；具体执行交给有授权的外
 
 历史日报读取仍由 [nightly-tick.js](packages/brain/src/nightly-tick.js) 的 getDailyReports 和 [goals.js](packages/brain/src/routes/goals.js) 的只读 daily-reports 路由提供；这不是创建新日报的入口，也不要求恢复旧日报生产者。
 
+[Agents API 内部入口](packages/brain/src/routes/openai-agents.js) 在 `POST /api/brain/llm-service/agents/run` 启动单次托管 Agent。部署用 `OPENAI_AGENTS_API_KEY` 供应专用项目密钥，`OPENAI_AGENTS_MODEL` 可指定模型。通过内部鉴权的调用方提供任务文本和可选时限。回执包含会话 ID、最终结果与会话清理状态。
+
 ## 后台开关与运行证据
 
 旧夜间任务标记调度器的模块与启动接线已清退；`status/full` 保留停用兼容封套。普通任务派发与历史日报读取保留各自现役入口。
