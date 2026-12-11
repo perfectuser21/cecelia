@@ -59,6 +59,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/base-sha-reanchor.pg.integration.test.js',
           'src/__tests__/integration/registered-product-grants.pg.integration.test.js',
           'src/__tests__/integration/registered-qa-author.pg.integration.test.js',
+          'src/__tests__/integration/qa-author-chain.pg.integration.test.js',
           'src/__tests__/integration/qa-author-liveness.pg.integration.test.js',
           'src/__tests__/integration/qa-author-watchdog-race.pg.integration.test.js',
           'src/__tests__/integration/qa-author-locking.pg.integration.test.js',
