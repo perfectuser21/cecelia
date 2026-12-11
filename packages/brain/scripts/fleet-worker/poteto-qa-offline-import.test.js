@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
 it.each([
-  ['无依赖归档可以导入实际独立作者入口', 'qa-author-archive-example.cjs'],
-  ['隔离未使用依赖后，后页源码进入作者上下文', 'qa-author-pagination-example.cjs'],
-  ['隔离未使用依赖后，超限、缺页和不可读补丁被拒绝', 'qa-author-rejection-example.cjs'],
-  ['隔离外部边界后，CLI 启动作者并读到后页源码', 'qa-author-cli-preload.cjs'],
-  ['分页时文件数改变，CLI 在调用模型前拒绝', 'qa-author-cli-preload.cjs', 'count-drift'],
+  ['无依赖导入作者', 'qa-author-archive-example.cjs'],
+  ['分页读取后页', 'qa-author-pagination-example.cjs'],
+  ['拒绝不完整输入', 'qa-author-rejection-example.cjs'],
+  ['CLI 读取后页', 'qa-author-cli-preload.cjs'],
+  ['CLI 拒绝文件数漂移', 'qa-author-cli-preload.cjs', 'count-drift'],
+  ['CLI 字节预算', 'qa-author-cli-preload.cjs', 'budget'],
 ])('%s', (_title, fixtureName, mode) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
   const scratch = mkdtempSync(join(tmpdir(), 'qa-offline-'));
@@ -22,8 +23,8 @@ it.each([
     expect(archive.status, String(archive.stderr)).toBe(0);
     const unpack = spawnSync('tar', ['-xf', '-', '-C', scratch], { input: archive.stdout });
     expect(unpack.status, String(unpack.stderr)).toBe(0);
-    // 覆盖工作树中的候选文件，测试未提交和 CI 已提交的代码采用同一入口。
-    for (const name of ['toonflow-preparation.js', 'toonflow-link-review.js', 'toonflow-link-labels.js']) {
+    // 同时覆盖未提交的候选源码。
+    for (const name of ['toonflow-preparation.js', 'toonflow-link-review.js']) {
       const source = join(root, lib, name);
       if (existsSync(source)) cpSync(source, join(scratch, lib, name));
     }
@@ -43,9 +44,16 @@ it.each([
         expect(result.status, result.stderr).toBe(81);
         expect(result.stdout.trim()).toBe('PAGES:[1,2]');
       } else {
-        // 模型桩在收到上下文后故意终止；80 仅是该测试哨兵，绝非签发通过。
+        // 80 是模型桩哨兵，不代表签发通过。
         expect(result.status, result.stderr).toBe(80);
-        expect(result.stdout.trim().split('\n')).toEqual(['OBS:{"found":true,"count":101}', 'PAGES:[1,2]']);
+        const [observation, pages] = result.stdout.trim().split('\n');
+        expect(observation.startsWith('OBS:')).toBe(true);
+        if (mode === 'budget') {
+          expect(JSON.parse(observation.slice(4))).toEqual({found:true,count:102,sourceFirst:true,
+            sourceComplete:true,heavyTruncated:true,validUtf8:true,allFlags:true,
+            maxBytes:16384,totalBytes:256000,emptyTruncated:true});
+        } else expect(JSON.parse(observation.slice(4))).toEqual({found:true,count:101});
+        expect(pages).toBe('PAGES:[1,2]');
       }
     } else if (fixtureName === 'qa-author-rejection-example.cjs') {
       expect(result.status, result.stderr).toBe(0);

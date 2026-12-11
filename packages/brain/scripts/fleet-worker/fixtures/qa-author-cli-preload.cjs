@@ -13,7 +13,7 @@ require('./qa-author-cli-boundaries.cjs')(work, root);
  const binding=author.authorBinding(task);if(!binding)throw Error('fixture-binding');
  const child={id:binding.author_task_id,parent_task_id:id,status:'in_progress',executor_kind:'external-worker',task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:binding}};
  const {criteria,...wire}=binding;const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
- const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'late source'}];let pages=[],count=101;
+ const files=require('./qa-author-cli-data.cjs')();let pages=[],count=files.length;
  globalThis.fetch=async input=>{const url=new URL(input);if(url.hostname==='brain.invalid')return Response.json(url.pathname.endsWith('/'+id)?task:child);
  if(url.hostname!=='api.github.com')throw Error('fixture-network-denied');const p=url.pathname;
  if(p===`/repos/${repo}`)return Response.json({full_name:repo,default_branch:'main'});
