@@ -23,7 +23,7 @@ beforeAll(async()=>{
  pool=new pg.Pool({...config,max:6,options:`-c search_path=${schema} -c statement_timeout=5000`});
  await pool.query(`CREATE TABLE task_runs (id text PRIMARY KEY, status text, updated_at timestamptz NOT NULL, notion_id text, notion_digest text, notion_synced_at timestamptz,
    task_id text, run_id text, workflow_id text, context jsonb, started_at timestamptz);
-   CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, payload jsonb, result jsonb);
+   CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, tenant_id text, payload jsonb, result jsonb);
    CREATE TABLE run_definition_bindings (run_id text, workflow_id text, workflow_definition_version_id text);
    CREATE TABLE workflow_definition_versions (id text, workflow_id text, payload jsonb, source_commit text);
    CREATE TABLE projection_links (target text, entity_type text, entity_id text, external_id text)`);
