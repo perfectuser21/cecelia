@@ -63,6 +63,29 @@ it('原生结果须由该运行登记的验收器核过原交件才能完成',()
  }
 });
 
+it('纯 Skill 可凭本次冻结运行的完整 Activity 交件结单',()=>{
+ const {job,observed}=observationFixture();
+ job.execution_mode='native-parent';
+ job.completion_mode='skill-deliveries-v1';
+ const second={...activity(),key:'second',order:2};
+ job.run=preparedFoundationRun(job,{workflow:'example_report',activities:[activity(),second]},'e'.repeat(64));
+ observed.input=[job.run,'native-parent'];
+ const workflow_result={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已按 Skill 核对交付',
+  evidence:[{ref:'report:42'}],deliveries:[
+   {activity_key:'report',outputs:{report:'report:42'}},
+   {activity_key:'second',outputs:{readback:'report:42'}},
+  ]};
+ observed.output={task_id:job.task_id,run_id:job.run_id,status:'agent_exited',
+  agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'completed',workflow_status:'SUCCESS'});
+ expect(verifyFoundationObservation({...job,completion_mode:undefined},observed)).toMatchObject({status:'blocked'});
+ expect(verifyFoundationObservation({...job,result_verifier_sha256:'c'.repeat(64)},observed)).toMatchObject({status:'blocked'});
+ observed.output.workflow_result={...workflow_result,deliveries:workflow_result.deliveries.slice(0,1)};
+ expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'blocked'});
+ observed.output.workflow_result={...workflow_result,run_id:id};
+ expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+});
+
 it('保留冻结 Activity 的业务交件，拒绝未知或重复 Activity',()=>{
  const {job,observed}=observationFixture();
  job.execution_mode='native-parent';
