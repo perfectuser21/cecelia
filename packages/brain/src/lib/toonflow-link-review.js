@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { marked } from 'marked';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+export { reviewLinkLabels } from './toonflow-link-labels.js';
 
 export const TOONFLOW_LINK_REVIEW_PENDING = 'toonflow_link_review_pending';
 const { TOONFLOW } = managedRepositories;
@@ -8,13 +9,6 @@ const DOC = 'CONTRIBUTING.md';
 const ROOT_DOC = /^[A-Za-z0-9_-]{1,100}\.md$/u;
 const SHA = /^[a-f0-9]{40}$/u;
 const ACTOR = 'brain-toonflow-link-review';
-
-export function reviewLinkLabels(value) {
-  const labels = value?.labels;
-  return Object.keys(value ?? {}).length === 1 && Array.isArray(labels) && labels.length > 0 && labels.length <= 12
-    && new Set(labels).size === labels.length && labels.every(label => typeof label === 'string' && label.trim() === label
-      && label.length > 0 && label.length <= 100 && !/[[\]\r\n]/u.test(label)) ? labels : null;
-}
 
 async function readDocument(readGitHub, commit, path, expectedSha) {
   const file = await readGitHub(`repos/${TOONFLOW.repo}/contents/${path}?ref=${commit}`);
