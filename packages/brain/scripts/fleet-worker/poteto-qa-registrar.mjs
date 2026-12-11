@@ -92,12 +92,17 @@ export function proposedCase(r,p) {
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
 
-export async function registerReviewedCases({envelope,key,ledger,replay,save}) {
+export async function registerReviewedCases({envelope,key,ledger,replay,save,stage=()=>{}}) {
+  stage('REVIEW_ENVELOPE');
   const r=readReviewedEnvelope(envelope,key);
+  stage('LIVE_AUTHORITY');
   await assertLiveReview(ledger,r);
+  stage('CASE_BUILD');
   const entries=r.proposals.map(p=>proposedCase(r,p));
   // Check every proposal before authorizing the first persistent registration.
+  stage('REPLAY');
   const results=await replay(r,entries);
+  stage('RESULT_VERIFY');
   requireFact(Array.isArray(results) && results.length===entries.length && entries.every(({registration,case:item},i)=>{
     const pair=results[i];
     return pair?.criterion===registration.criterion && pair.fixture_sha256===item.fixture_sha256
@@ -105,7 +110,9 @@ export async function registerReviewedCases({envelope,key,ledger,replay,save}) {
   }),'replay_failed');
   const registrations=[];
   for(const entry of entries) {
+    stage('LIVE_AUTHORITY');
     await assertLiveReview(ledger,r);
+    stage('SAVE');
     const saved=await save(entry);
     requireFact(isDeepStrictEqual(saved.registration,entry.registration),'registration_unconfirmed');
     registrations.push({criterion:saved.registration.criterion,case_id:saved.registration.case_id,case_pin:saved.registration.case_pin});

@@ -1,4 +1,4 @@
-import { reviewLinkLabels } from './toonflow-link-labels.js';
+import { reviewLinkLabels } from './toonflow-link-review.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
