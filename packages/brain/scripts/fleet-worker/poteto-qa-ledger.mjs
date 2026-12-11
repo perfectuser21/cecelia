@@ -23,8 +23,22 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 
   return {
-    readGitHub(path) {
-      return checked(new URL(path, 'https://api.github.com/'), { authorization: `Bearer ${githubToken}` });
+    async readGitHub(path) {
+      if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\'))
+        throw new Error('poteto_qa_ledger_read_unavailable');
+      const url = new URL(path, 'https://api.github.com/');
+      if (url.origin !== 'https://api.github.com') throw new Error('poteto_qa_ledger_read_unavailable');
+      const response = await request(url, { authorization: `Bearer ${githubToken}` });
+      if (!response.ok || !response.body) throw new Error('poteto_qa_ledger_read_unavailable');
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > 4 * 1024 * 1024) throw new Error('poteto_qa_ledger_read_unavailable');
+        chunks.push(chunk);
+      }
+      try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch { throw new Error('poteto_qa_ledger_read_unavailable'); }
     },
     async readPullRequest(repo, pr) {
       const builtIn = isBuiltInQaRepository(repo);
@@ -48,7 +62,7 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       if ((!builtIn && currentBase !== pull.base?.sha) || pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
       if ((repo === managedRepositories.TOONFLOW.repo || !builtIn) && pull.draft !== false) return null;
       const cecelia = repo === CECELIA_QA_REPO;
-      return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha,
+      return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha, changed_files: pull.changed_files,
         ...((!builtIn || cecelia) && { base_ref: `refs/heads/${baseBranch}` }),
         ...(cecelia && { head_ref: pull.head.ref }),
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };

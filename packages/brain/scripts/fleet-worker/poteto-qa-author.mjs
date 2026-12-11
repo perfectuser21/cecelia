@@ -119,7 +119,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
         throw error;
       }
     }
-    return {binding,stage};
+    return {binding,stage,pullChangedFiles:pull.changed_files};
   };
   const initial = await readContext();
   const {binding,stage} = initial;
@@ -132,10 +132,35 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
     && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion)));
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
-  const files = await readContextData(() => ledger.readGitHub(`/repos/${binding.repo}/pulls/${binding.pr}/files?per_page=30`));
-  if (!Array.isArray(files)) fail(82,'changes_unavailable');
-  const changes = files.slice(0,30).map(file => ({path:String(file.filename).slice(0,512),
-    patch:typeof file.patch === 'string' ? file.patch.slice(0,4096) : null}));
+  const count = initial.pullChangedFiles;
+  if (!Number.isSafeInteger(count) || count < 1 || count > 1000
+    || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(binding.repo)
+    || !Number.isSafeInteger(binding.pr) || binding.pr < 1) fail(82,'changes_unavailable');
+  const files = [], names = new Set();
+  const validPath = name => typeof name === 'string' && Buffer.byteLength(name) <= 512 && !!name && !name.startsWith('/')
+    && !name.includes('\\') && !name.split('/').some(part => !part || part === '.' || part === '..')
+    && !/(^|\/)(\.env(?:\.|$)|[^/]+\.(?:pem|key|p12|pfx)$)/i.test(name);
+  for (let page = 1; files.length < count; page++) {
+    const batch = await readContextData(() => ledger.readGitHub(`/repos/${binding.repo}/pulls/${binding.pr}/files?per_page=100&page=${page}`));
+    if (!Array.isArray(batch) || batch.length !== Math.min(100,count-files.length)) fail(82,'changes_unavailable');
+    for (const file of batch) {
+      const name = file?.filename;
+      if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
+        || names.has(name) || typeof file.patch !== 'string') fail(82,'changes_unavailable');
+      names.add(name);
+      files.push({path:name,patch:file.patch});
+    }
+  }
+  files.sort((a,b) => Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(a.path))
+    - Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(b.path)));
+  let remaining = 256000;
+  const changes = files.map(({path,patch}) => {
+    const bytes = Buffer.from(patch), take = Math.min(bytes.length,16384,remaining);
+    const excerpt = new TextDecoder().decode(bytes.subarray(0,take),{stream:true});
+    const used = Buffer.byteLength(excerpt);
+    remaining -= used;
+    return {path,patch:excerpt,truncated:used < bytes.length};
+  });
   const context = {criteria:binding.criteria,missing,changes};
   const threads = new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]);
   const assertCurrent = async () => {
