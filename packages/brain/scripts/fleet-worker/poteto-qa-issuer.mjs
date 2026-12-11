@@ -173,7 +173,7 @@ function checkExecution(result, request, inputHash, isHead) {
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, prepareRunRevision,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
   assert(matches(uuid, identity.task_id) && matches(repoName, identity.repo) && Number.isSafeInteger(identity.pr)
@@ -202,11 +202,15 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   assert(text(input) && Buffer.byteLength(input) <= 1024 * 1024, 'input_invalid');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
+  const run = prepareRunRevision
+    ? await prepareRunRevision({ identity, criteria, acceptance: [...binding.acceptance], qaRun, candidateRecordedAt: binding.candidate_recorded_at })
+    : runRevision;
+  assert(typeof run === 'function', 'execution_binding_invalid');
   const inputHash = hash(input);
   const execute = async (revision, isHead) => {
     const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
       candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin: input, criteria });
-    return checkExecution(await runRevision(request), request, inputHash, isHead);
+    return checkExecution(await run(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);
   const head = await execute(identity.head, true);

@@ -11,6 +11,8 @@ import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_
 import { reviewAndReadQaStage } from './poteto-qa-stage-review.mjs';
 import { submitStageApproval } from './poteto-qa-stage-submit.mjs';
 
+const LIVE_AGENTS_PUBLIC_KEY = '/usr/local/etc/cecelia/poteto-qa-live-agents-public.pem';
+
 function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   launcherPolicy.requireProtectedParents(file);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -24,7 +26,7 @@ function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   } finally { fs.closeSync(fd); }
 }
 
-export function createIsolatedProbe(profile, policy = launcherPolicy) {
+function createProtectedProbe(profile, policy, { timeout, parse }) {
   const launcher = policy.loadCodingLauncher(profile, { requireRelease: true });
   if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
   return async request => {
@@ -33,7 +35,7 @@ export function createIsolatedProbe(profile, policy = launcherPolicy) {
     return new Promise((resolve, reject) => {
       const child = execFile(launcher.launcher, [], {
         env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
-        timeout: 90000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
+        timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
       }, (error, stdout, stderr) => {
         if (error) {
           const reason = String(stderr ?? '').trim();
@@ -42,9 +44,7 @@ export function createIsolatedProbe(profile, policy = launcherPolicy) {
           return;
         }
         try {
-          const report = JSON.parse(stdout);
-          report.observations = report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') }));
-          resolve(report);
+          resolve(parse(JSON.parse(stdout)));
         } catch { reject(new Error('poteto_qa_probe_unconfirmed')); }
       });
       child.stdin.once('error', () => reject(new Error('poteto_qa_probe_input_failed')));
@@ -53,12 +53,33 @@ export function createIsolatedProbe(profile, policy = launcherPolicy) {
   };
 }
 
+export function createIsolatedProbe(profile, policy = launcherPolicy) {
+  return createProtectedProbe(profile, policy, { timeout: 90000, parse: report => ({
+    ...report, observations: report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') })),
+  }) });
+}
+
+export function createLiveAgentsRunner(profile, policy = launcherPolicy) {
+  return createProtectedProbe(profile, policy, { timeout: 240000, parse: report => {
+    if (!report || Object.keys(report).sort().join(',') !== 'challengeDigest,envelope'
+      || typeof report.challengeDigest !== 'string' || !/^[a-f0-9]{64}$/.test(report.challengeDigest)
+      || typeof report.envelope?.body !== 'string' || typeof report.envelope?.signature !== 'string') {
+      throw Error('poteto_qa_live_agents_report_invalid');
+    }
+    return report;
+  } });
+}
+
 export async function launchPotetoQa(pin, profileFile) {
   const profile = JSON.parse(protectedFile(profileFile));
   const ledger = { brainUrl: profile.brain_url, brainToken: protectedFile(profile.brain_token_file).trim(),
     githubToken: protectedFile(profile.github_token_file).trim() };
   const codex = { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
     model: profile.model, scratchRoot: profile.scratch_root };
+  const liveAgentsVerifier = pin.repo === CECELIA_QA_REPO && profile.live_agents_profile
+    ? { run: createLiveAgentsRunner(profile.live_agents_profile),
+      publicKey: createPublicKey(protectedFile(LIVE_AGENTS_PUBLIC_KEY, { publicRead: true })) }
+    : undefined;
   const readStoredStage = context => {
     if (!context.stagePending.length) return null;
     const publicKey = createPublicKey(protectedFile(POTETO_QA_STAGE_PUBLIC_KEY, { publicRead: true }));
@@ -78,7 +99,8 @@ export async function launchPotetoQa(pin, profileFile) {
       });
     } : undefined;
     return authorMissingCases(pin, {ledger:createPotetoQaLedger(ledger),runJudge,
-      reviewKey,afterMerge:profile.after_merge ?? [],readStageApproval});
+      reviewKey,afterMerge:profile.after_merge ?? [],readStageApproval,
+      managedLiveAgents: Boolean(liveAgentsVerifier) });
   }
   if (pin.phase !== undefined && pin.phase !== 'post-merge') throw new Error('poteto_qa_phase_invalid');
   const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
@@ -93,7 +115,7 @@ export async function launchPotetoQa(pin, profileFile) {
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   const readStageApproval = pin.repo === CECELIA_QA_REPO ? readStoredStage : undefined;
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
-    { ledger, signingKey, codex, readStageApproval });
+    { ledger, signingKey, codex, readStageApproval, liveAgentsVerifier });
   return { status: 'recorded', ...pin };
 }
 

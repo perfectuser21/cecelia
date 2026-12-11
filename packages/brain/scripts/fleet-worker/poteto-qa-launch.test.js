@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import launcherPolicy from './coding-runner.cjs';
-import { createIsolatedProbe, launchPotetoQa } from './poteto-qa-launch.mjs';
+import { createIsolatedProbe, createLiveAgentsRunner, launchPotetoQa } from './poteto-qa-launch.mjs';
 
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
@@ -49,4 +49,24 @@ it('作者阶段只打开专用复核私钥，不能打开最终验收签发私�
     expect(opened).toContain(reviewKey);
     expect(opened).not.toContain(finalKey);
   } finally {spy.mockRestore(); policy.mockRestore();}
+});
+
+it('联网探针仅接收固定发布的签名信封形状', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-live-probe-'));
+  roots.push(root);
+  const launcher = path.join(root, 'probe.sh');
+  const result = { challengeDigest: 'd'.repeat(64), envelope: { body: 'test', signature: 'test' } };
+  const write = value => fs.writeFileSync(launcher,
+    "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + JSON.stringify(value) + "'\n", { mode: 0o700 });
+  const policy = {
+    loadCodingLauncher: vi.fn(() => ({ launcher, launcherSha256: 'fixture', launcherUid: process.getuid() })),
+    verifiedLauncher: vi.fn(),
+  };
+  write(result);
+  const run = createLiveAgentsRunner('fixture-profile', policy);
+  await expect(run({ context: {} })).resolves.toEqual(result);
+  expect(policy.loadCodingLauncher).toHaveBeenCalledWith('fixture-profile', { requireRelease: true });
+  expect(policy.verifiedLauncher).toHaveBeenCalledOnce();
+  write({ ...result, observations: [] });
+  await expect(run({ context: {} })).rejects.toThrow('poteto_qa_probe_unconfirmed');
 });

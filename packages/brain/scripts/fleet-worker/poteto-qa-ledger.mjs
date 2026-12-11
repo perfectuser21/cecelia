@@ -3,6 +3,7 @@ import { CECELIA_QA_REPO, isBuiltInQaRepository } from './poteto-qa-cases.mjs';
 import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa, issueToonflowPostMerge } from './poteto-qa-issuer.mjs';
+import { createLiveAgentsProbe, liveAgentsCriterion, liveAgentsCriterionDigest } from './poteto-qa-live-agents-probe.mjs';
 
 export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchFn = globalThis.fetch,
   lookupRegisteredRepo = readRegisteredQaRepository }) {
@@ -77,9 +78,25 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval }) {
+export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, liveAgentsVerifier }) {
+  const runRevision = createPotetoQaRunRevision(codex);
+  const prepareRunRevision = liveAgentsVerifier && (async ({ identity, criteria, acceptance, qaRun, candidateRecordedAt }) => {
+    if (identity.repo !== CECELIA_QA_REPO || !acceptance.includes(liveAgentsCriterion)) {
+      return runRevision;
+    }
+    if (!criteria.some(({ criterion }) => criterion === liveAgentsCriterion)) {
+      throw Error('poteto_qa_live_agents_missing_criterion');
+    }
+    const context = Object.freeze({ ...identity, qa_run_id: qaRun, criterion_sha256: liveAgentsCriterionDigest });
+    const { envelope, challengeDigest } = await liveAgentsVerifier.run({ context, candidateRecordedAt });
+    return createPotetoQaRunRevision({
+      ...codex,
+      readIsolatedEvidence: createLiveAgentsProbe({ envelope, context, challengeDigest, candidateRecordedAt,
+        publicKey: liveAgentsVerifier.publicKey, offline: codex.readIsolatedEvidence }),
+    });
+  });
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
-    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval,
+    ...createPotetoQaLedger(ledger), runRevision, signingKey, readStageApproval, prepareRunRevision,
   });
 }
 

@@ -1,4 +1,5 @@
 import { createHash, sign } from 'node:crypto';
+import { liveAgentsCriterion } from './poteto-qa-live-agents-probe.mjs';
 import http from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import author from './qa-author-contract.cjs';
@@ -93,7 +94,7 @@ export function readCaseRegistration(key) {
 }
 
 export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afterMerge=[], readStageApproval, readCase=readCaseRegistration,
-  lookupRepo=readCaseAuthorQaManifest, register=postReviewedCases, recordFeedback=author.writeAuthorFeedback}) {
+  lookupRepo=readCaseAuthorQaManifest, register=postReviewedCases, recordFeedback=author.writeAuthorFeedback, managedLiveAgents=false}) {
   if (pin?.phase !== 'case-author' || !uuid.test(pin.run_id ?? '') || reviewKey?.asymmetricKeyType !== 'ed25519') fail(81,'identity');
   const readContext = async () => {
     const [task, child, pull] = await readContextData(() => Promise.all([ledger.readTask(pin.task_id),
@@ -129,6 +130,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   const deferred = new Set([...afterMerge, ...(stage?.pending_criteria ?? [])]);
   if (stage && binding.criteria.every(criterion => deferred.has(criterion))) fail(81,'identity');
   const missing = binding.criteria.filter(criterion => !deferred.has(criterion)
+    && !(managedLiveAgents && pin.repo === author.CECELIA_REPO && criterion === liveAgentsCriterion)
     && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
     && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion)));
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
