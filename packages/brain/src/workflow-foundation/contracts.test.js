@@ -67,8 +67,11 @@ it('纯 Skill 可凭本次冻结运行的完整 Activity 交件结单',()=>{
  const {job,observed}=observationFixture();
  job.execution_mode='native-parent';
  job.completion_mode='skill-deliveries-v1';
- const second={...activity(),key:'second',order:2};
- job.run=preparedFoundationRun(job,{workflow:'example_report',activities:[activity(),second]},'e'.repeat(64));
+ job.profile_sha256=job.runtime.profile_ref.digest;
+ const report=activity();
+ report.runtime.executor_kind='agent';
+ const second={...report,key:'second',order:2};
+ job.run=preparedFoundationRun(job,{workflow:'example_report',activities:[report,second]},'e'.repeat(64));
  observed.input=[job.run,'native-parent'];
  const workflow_result={task_id:job.task_id,run_id:job.run_id,status:'completed',summary:'已按 Skill 核对交付',
   evidence:[{ref:'report:42'}],deliveries:[

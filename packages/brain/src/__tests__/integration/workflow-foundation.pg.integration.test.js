@@ -128,6 +128,45 @@ it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退
  }
 },30000);
 
+it('发布的纯 Skill 按通用回执结单，且真实数据库保留本次运行的交件',async()=>{
+ fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false,
+  nativeActivityKeys:['digest','review']});
+ const {registration,release}=await fixture.publish();
+ const submitted=await fixture.request('/workflow-foundation/tasks',{
+  workflow_id:registration.workflow_id,release_id:release.id,input:{challenge:'回执验收'},idempotency_key:randomUUID(),
+ });
+ expect(submitted.status).toBe(201);
+ const taskId=submitted.body.task.id,machine_id='fixture-host';
+ const claim=await fixture.request('/workflow-foundation/claim',{machine_id,task_id:taskId});
+ expect(claim.status).toBe(200);
+ const {job}=claim.body,profile=JSON.parse(fixture.profileDocument),runtime_revision='f'.repeat(64);
+ const run=preparedFoundationRun(job,profile.contract,runtime_revision);
+ const ready=await fixture.request(`/workflow-foundation/tasks/${taskId}/ready`,{
+  machine_id,run_id:job.run_id,profile_document:fixture.profileDocument,runtime_revision,
+  definition_sha256:run.definition_sha256,
+ });
+ expect(ready).toMatchObject({status:200,body:{run}});
+ const original=(await fixture.pool.query('SELECT result FROM tasks WHERE id=$1',[taskId])).rows[0];
+ expect(original.result.foundation_runner).toMatchObject({completion_mode:'skill-deliveries-v1'});
+ expect(original.result.foundation_runner).not.toHaveProperty('result_verifier_sha256');
+ const workflow_result={task_id:taskId,run_id:job.run_id,status:'completed',summary:'按 Activity 读回摘要',
+  evidence:[{ref:'fixture:challenge-digest'}],
+  deliveries:run.contract.activities.map(({key})=>({activity_key:key,outputs:{ref:'fixture:challenge-digest'}}))};
+ const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
+  status:'SUCCESS',input:[run,'native-parent'],output:{task_id:taskId,run_id:job.run_id,status:'agent_exited',
+   agent_process:{exit_code:0,transcript_path:'/fixture/native.jsonl'},workflow_result}});
+ const reconcile=()=>reconcileFoundationTask(fixture.pool,taskId,{machine_id,run_id:job.run_id},{readWorkflow});
+ expect((await reconcile()).status).toBe('completed');
+ expect((await reconcile()).status).toBe('completed');
+ const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId]);
+ expect(saved).toMatchObject({status:'completed',result:{
+  foundation_reconciliation:{status:'completed',dbos_status:'SUCCESS'},foundation_result:{workflow_result},
+ }});
+ expect(saved.result.foundation_result).not.toHaveProperty('workflow_verification');
+ const {rows}=await fixture.pool.query('SELECT status FROM task_runs WHERE task_id=$1',[taskId]);
+ expect(rows).toEqual([{status:'success'}]);
+},30000);
+
 it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{
  fixture=await foundationHttpFixture({workflowKey});
  const {registration,release}=await fixture.publish();
