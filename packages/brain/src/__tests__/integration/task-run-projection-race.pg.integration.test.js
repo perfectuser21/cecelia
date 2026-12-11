@@ -8,6 +8,7 @@ import { buildTaskRunNotionProperties } from '../../notion-push-sync.js';
 import { saveTaskNotionPage } from '../../lib/task-run.js';
 vi.mock('../../notion-capture-ingest.js',()=>({notionRequest:vi.fn(async()=>({id:'inbox-page'})),getNotionInboxConfig:()=>({token:'fake',dbId:'inbox-db'})}));
 import { pushProductToNotionInbox } from '../../notion-inbox-push.js';
+import { syncNotionEntity } from '../../projection/notion.js';
 let admin, pool, schema;
 const v1='2020-01-01 00:00:00.123456+00', v2='2020-01-01 00:00:00.123457+00';
 beforeAll(async()=>{
@@ -28,14 +29,16 @@ beforeAll(async()=>{
  pool=new pg.Pool({...config,max:6,options:`-c search_path=${schema} -c statement_timeout=5000`});
  await pool.query(`CREATE TABLE task_runs (id text PRIMARY KEY, status text, updated_at timestamptz NOT NULL, notion_id text, notion_digest text, notion_synced_at timestamptz,
    task_id text, run_id text, workflow_id text, context jsonb, started_at timestamptz);
-   CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, tenant_id text, payload jsonb, result jsonb, updated_at timestamptz, notion_synced_at timestamptz, notion_props jsonb);
+   CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, tenant_id text, payload jsonb, result jsonb, updated_at timestamptz, notion_synced_at timestamptz, notion_props jsonb, project_id text, okr_initiative_id text, okr_scope_id text);
    CREATE TABLE run_definition_bindings (run_id text, workflow_id text, workflow_definition_version_id text);
    CREATE TABLE workflow_definition_versions (id text, workflow_id text, payload jsonb, source_commit text);
    CREATE TABLE captures (id serial primary key, content text, source text, nature text, ref_task_id text, dedupe_key text unique, notion_page_id text, status text, destination_type text, destination_id text, updated_at timestamptz);
-   CREATE TABLE projection_links (target text, entity_type text, entity_id text, external_id text)`);
+   CREATE TABLE projection_links (target text, entity_type text, entity_id text, external_id text, last_synced_at timestamptz, updated_at timestamptz, UNIQUE(target,entity_type,entity_id));
+   CREATE TABLE projection_targets(target text,enabled boolean,config jsonb);
+   CREATE TABLE okr_initiatives(id text,project_id text,scope_id text); CREATE TABLE okr_scopes(id text,project_id text)`);
 });
 afterAll(async()=>{if(pool)await pool.end();if(admin){if(schema)await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}});
-beforeEach(async()=>{await pool.query('TRUNCATE task_runs, tasks, run_definition_bindings, workflow_definition_versions, projection_links, captures');});
+beforeEach(async()=>{await pool.query('TRUNCATE task_runs, tasks, run_definition_bindings, workflow_definition_versions, projection_links, projection_targets, captures');});
 const snapshot=async()=>(await pool.query('SELECT *,updated_at::text AS snapshot_updated_at FROM task_runs')).rows[0];
 const push=(row,notionReq,syncBody=async()=>{})=>pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows:[row],buildProps:r=>({status:r.status}),notionReq,syncBody,snapshotGuard:true});
 it('真实 PG：Inbox 产物留独立幂等锚且不覆盖 Tasks 库页面身份',async()=>{
@@ -47,6 +50,20 @@ it('真实 PG：Inbox 产物留独立幂等锚且不覆盖 Tasks 库页面身份
  expect((await pool.query("SELECT notion_id FROM tasks WHERE id='task'")).rows[0].notion_id).toBe('english-task-page');
  expect((await pool.query('SELECT notion_page_id FROM captures')).rows[0].notion_page_id).toBe('inbox-page');
  expect((await pushProductToNotionInbox(pool,product)).reason).toBe('already_pushed');
+});
+it.each(['foreign','english'])('真实 PG：目录投影 %s 库身份独立且英文页变化唤醒运行',async target=>{
+ const english='d5bc40c2-ba63-82ef-965a-8153b7ad81a0';
+ const taskDbId=target==='english'?english:'11111111-1111-1111-1111-111111111111';
+ await pool.query('INSERT INTO projection_targets VALUES ($1,true,$2)', ['notion',JSON.stringify({task_db_id:taskDbId,project_db_id:'project-db'})]);
+ await pool.query("INSERT INTO tasks (id,title,notion_id,notion_synced_at) VALUES ('task','task','english-task-page','2021-01-01')");
+ await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,notion_synced_at,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','2021-01-01','task','{}','2020-01-01')");
+ const old=process.env.NOTION_API_KEY;process.env.NOTION_API_KEY='fake';
+ try{await syncNotionEntity(pool,{target:'notion',entity_type:'tasks',entity_id:'task'});}finally{if(old===undefined)delete process.env.NOTION_API_KEY;else process.env.NOTION_API_KEY=old;}
+ const task=(await pool.query("SELECT notion_id FROM tasks WHERE id='task'")).rows[0];
+ const run=await snapshot();const link=(await pool.query('SELECT external_id FROM projection_links')).rows[0];
+ expect(link.external_id).toBe('inbox-page');
+ expect(task.notion_id).toBe(target==='english'?'inbox-page':'english-task-page');
+ if(target==='english')expect(run.notion_synced_at).toBeNull();else expect(run.notion_synced_at).not.toBeNull();
 });
 it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新关联',async()=>{
  const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
@@ -192,7 +209,7 @@ it('真实 PG：关联 Workflow 的历史运行完成同步后让出前 100 条'
  const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
  const select=source.match(/`(SELECT r\.\*, r\.updated_at::text AS snapshot_updated_at,[\s\S]*?LIMIT 100)`/);
  expect(select).not.toBeNull();
- await pool.query("INSERT INTO tasks (id,payload,result) VALUES ('task','{}','{}'); INSERT INTO projection_links VALUES ('notion-directory','workflows','wf','workflow-page')");
+ await pool.query("INSERT INTO tasks (id,payload,result) VALUES ('task','{}','{}'); INSERT INTO projection_links (target,entity_type,entity_id,external_id) VALUES ('notion-directory','workflows','wf','workflow-page')");
  await pool.query(`INSERT INTO task_runs (id,status,updated_at,notion_id,notion_digest,notion_synced_at,task_id,workflow_id,context,started_at)
    SELECT 'run-'||n, 'running', '2020-01-01', 'page-'||n, $1,
      CASE WHEN n <= 100 THEN '2021-01-01'::timestamptz ELSE '2022-01-01'::timestamptz END,
