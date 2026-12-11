@@ -1,4 +1,4 @@
-import {validNativeWorkflowVerification,validWorkflowResult} from './workflow-result.js';
+import {SKILL_DELIVERIES_MODE,validNativeWorkflowVerification,validWorkflowResult} from './workflow-result.js';
 import {buildHandoff} from '../handoff.js';
 import {preflightDiagnostic,verifiedFoundationReceipts} from './receipts.js';
 import {withWorkflowClient} from '../../scripts/commander-workflow/runtime-support.mjs';
@@ -6,7 +6,7 @@ import {normalizeCommanderRun,digest} from '../orchestrator/commander-decision.j
 import {finishRun} from '../lib/task-run.js';
 import {finalizeTask,afterTerminalTransition} from '../lib/task-terminal.js';
 import {foundationTransaction} from './registry.js';
-import {loadFoundationTask,validateMachineRequest} from './claim.js';
+import {allAgentActivities,loadFoundationTask,validateMachineRequest} from './claim.js';
 import {requireFoundation} from './contracts.js';
 export async function readFoundationWorkflow(run,env=process.env){
  const schema=env.COMMANDER_DBOS_SCHEMA??'commander_workflow_dbos';
@@ -18,6 +18,11 @@ function verifyWorkflowResult(receipt,job,verification){
  if(receipt.status==='completed'){
   if(validNativeWorkflowVerification(verification,receipt,job.run,job.result_verifier_sha256))
    return {status:'completed',workflow_status:'SUCCESS'};
+  // validWorkflowResult already requires distinct, known Activity keys and valid outputs.
+  if(job.completion_mode===SKILL_DELIVERIES_MODE&&!Object.hasOwn(job,'result_verifier_sha256')&&verification===undefined
+   &&typeof job.profile_sha256==='string'&&job.profile_sha256===job.runtime?.profile_ref?.digest
+   &&allAgentActivities(job.run.contract)&&receipt.deliveries?.length===job.run.contract.activities.length)
+   return {status:'completed',workflow_status:'SUCCESS',completion_mode:SKILL_DELIVERIES_MODE};
   return {status:'blocked',reason:'foundation_workflow_verification_required',workflow_status:'SUCCESS'};
  }
  return {status:receipt.status==='needs_review'?'blocked':receipt.status,reason:receipt.summary,workflow_status:'SUCCESS'};
@@ -51,7 +56,10 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
  const events=[];
  const out=await foundationTransaction(pool,'foundation-task:'+taskId,async db=>{
   const {task,job}=await loadFoundationTask(db,taskId,input);
-  requireFoundation(digest(job.run)===digest(before.job.run),'foundation_manifest_identity_conflict');
+  requireFoundation(digest(job.run)===digest(before.job.run)&&job.execution_mode===before.job.execution_mode
+   &&job.completion_mode===before.job.completion_mode&&job.result_verifier_sha256===before.job.result_verifier_sha256
+   &&job.profile_sha256===before.job.profile_sha256&&job.runtime?.profile_ref?.digest===before.job.runtime?.profile_ref?.digest,
+   'foundation_manifest_identity_conflict');
   if(task.status!=='in_progress')return {task_id:taskId,run_id:job.run_id,status:task.status};
   if(proof.status==='agent_exited'){
    const receipt={run_id:job.run_id,exit_code:proof.result.agent_process.exit_code,transcript_path:proof.result.agent_process.transcript_path};
@@ -62,7 +70,8 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
   await finishRun({runId:job.run_id,status:finalRunStatus,error:proof.reason??undefined,result:{foundation_result:proof.result??null,dbos_status:proof.workflow_status},artifacts:[{ref:`dbos:commander-foundation:${job.run_id}`}]},{pool:db,strict:true,emit:async(...args)=>events.push(args)});
   const row=(await db.query('SELECT status,ended_at,task_id FROM task_runs WHERE run_id=$1',[job.run_id])).rows[0];
   requireFoundation(row?.task_id===taskId&&row.status===finalRunStatus&&row.ended_at,'foundation_run_closeout_unconfirmed');
-  const reconciliation={run_id:job.run_id,definition_sha256:job.run.definition_sha256,dbos_workflow_id:`commander-foundation:${job.run_id}`,dbos_status:proof.workflow_status,status:proof.status,result_sha256:digest(proof.result??null),verified_at:new Date().toISOString()};
+  const reconciliation={run_id:job.run_id,definition_sha256:job.run.definition_sha256,dbos_workflow_id:`commander-foundation:${job.run_id}`,dbos_status:proof.workflow_status,status:proof.status,result_sha256:digest(proof.result??null),verified_at:new Date().toISOString(),
+   ...(proof.completion_mode===undefined?{}:{completion_mode:proof.completion_mode})};
   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_reconciliation',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(reconciliation)]);
   const workflowResult=proof.result?.workflow_result;
   const evidence=[{ref:`dbos:commander-foundation:${job.run_id}`,run_id:job.run_id,definition_sha256:job.run.definition_sha256},...(workflowResult?.evidence??[]),
