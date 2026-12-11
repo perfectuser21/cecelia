@@ -1,5 +1,6 @@
 import { digest } from '../orchestrator/commander-decision.js';
 import { acceptsFoundationActivity, preflightDiagnostic } from '../workflow-foundation/receipts.js';
+import { SKILL_DELIVERIES_MODE } from '../workflow-foundation/workflow-result.js';
 
 // 中英文页面使用同一份工作流活动定义和执行回执。
 export function preflightBlockOf(task) {
@@ -29,7 +30,7 @@ function activityCountOf(task) {
       const verdict = receipt.activities[0]?.validator_verdict?.verdict;
       return verdict === 'pass' || verdict === 'fail' ? [{ id: receipt.activity_key, action: verdict }] : [];
     });
-  if (!Array.isArray(activities) || activities.length === 0 || !Array.isArray(events)) return '';
+  if (!Array.isArray(activities) || activities.length === 0) return '';
 
   const ids = new Set();
   for (const activity of activities) {
@@ -37,6 +38,17 @@ function activityCountOf(task) {
       || typeof activity.label !== 'string' || !activity.label.trim()) return '';
     ids.add(activity.id);
   }
+  const reconciliation = task.result?.foundation_reconciliation;
+  const receipt = task.result?.foundation_result?.workflow_result;
+  if (task.status === 'completed' && reconciliation?.status === 'completed'
+    && reconciliation.completion_mode === SKILL_DELIVERIES_MODE && reconciliation.dbos_status === 'SUCCESS'
+    && receipt?.task_id === task.id && receipt.run_id === reconciliation.run_id && receipt.status === 'completed'
+    && Array.isArray(receipt.deliveries) && receipt.deliveries.length === ids.size
+    && new Set(receipt.deliveries.map(delivery => delivery?.activity_key)).size === ids.size
+    && receipt.deliveries.every(delivery => ids.has(delivery?.activity_key))) {
+    return `██████████ 100% · ${ids.size}/${ids.size} 已完成`;
+  }
+  if (!Array.isArray(events)) return '';
   const outcomes = new Map();
   for (const event of events) {
     if (!ids.has(event?.id) || !['start', 'pass', 'fail', 'delivered'].includes(event.action)

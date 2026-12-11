@@ -1,6 +1,6 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.512
+**Brain 版本**: 1.445.513
 
 英文 Notion Tasks 的 `Delegated` 任务可通过 Description 中的 `[agent-api-skill:<名称>]` 选择已登记的 Agent API Skill，以页面正文为输入。Brain 固定登记版本与摘要，独立后台执行，并将运行结果记入 `task_runs`、同步至 Notion 运行页；该能力默认关闭，真实生产链仍待验收。
 
