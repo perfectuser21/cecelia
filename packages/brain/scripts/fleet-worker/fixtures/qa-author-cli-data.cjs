@@ -4,6 +4,6 @@ module.exports = () => {
   const docs = Array.from({length:100}, (_, i) => ({filename:`docs/${i}.md`,
     patch:budget ? 'x'.repeat(16383) + '😀'.repeat(1000) : 'doc'}));
   return [...docs,
-    {filename:'src/late.js', patch:budget ? 'late source: 真实源码完整' : 'late source'},
-    ...(budget ? [{filename:'src/heavy.js', patch:'H'.repeat(20000)}] : [])];
+    {filename:'src/late.js', patch:budget ? ['@@ -0,0 +1,1 @@', '+export const note = \"真实源码完整\";', ''].join('\n') : 'late source'},
+    ...(budget ? [{filename:'src/heavy.js', patch:['@@ -0,0 +1,1 @@', '+export const heavy = \"' + 'H'.repeat(20000) + '\";', ''].join('\n')}] : [])];
 };
