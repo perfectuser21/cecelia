@@ -27,7 +27,7 @@ it('超时后取消已确认的回合，确认终态并核验删除', async () =
       return Response.json({}, { status: 202 });
     }
     if (url === `${root}/${session}/turns/${turn}` && init.method === 'GET') {
-      return Response.json({ id: turn, session_id: session, status: cancelled ? 'cancelled' : 'in_progress' });
+      return Response.json({ id: turn, session_id: session, subagent_id: null, status: cancelled ? 'cancelled' : 'in_progress' });
     }
     if (url === `${root}/${session}` && init.method === 'DELETE') {
       return cancelled ? Response.json({ id: session, object: 'agent.session.deleted', deleted: true })
