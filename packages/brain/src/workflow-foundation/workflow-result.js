@@ -1,5 +1,6 @@
 import {digest} from '../orchestrator/commander-decision.js';
 
+export const SKILL_DELIVERIES_MODE='skill-deliveries-v1';
 const verifierFields=['verifier_sha256','definition_sha256','result_sha256','evidence'];
 const sha256=/^[a-f0-9]{64}$/;
 const text = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;

@@ -5,6 +5,8 @@ import {digest} from '../orchestrator/commander-decision.js';
 import {FOUNDATION_PROTOCOL,UUID,onlyKeys,requireFoundation,validateFoundationInput,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
 import {foundationTransaction,resolveFoundationRelease,NOTION_FOUNDATION_SOURCE} from './registry.js';
 import {standaloneWorkerSourceList} from './standalone-source.js';
+import {SKILL_DELIVERIES_MODE} from './workflow-result.js';
+export const allAgentActivities=contract=>contract.activities.every(activity=>activity.runtime.executor_kind==='agent');
 export function validateMachineRequest(input,keys){onlyKeys(input,keys);requireFoundation(typeof input.machine_id==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(input.machine_id),'foundation_machine_invalid',400);}
 export async function loadFoundationTask(db,taskId,input){
  requireFoundation(UUID.test(taskId??'')&&UUID.test(input.run_id??''),'foundation_identity_invalid',400);
@@ -92,10 +94,13 @@ export async function prepareFoundationTask(pool,taskId,input){
   requireFoundation(run.definition_sha256===input.definition_sha256,'foundation_manifest_identity_conflict');
   if(job.run){requireFoundation(digest(job.run)===digest(run),'foundation_manifest_identity_conflict');return {run:job.run};}
   requireFoundation(Date.now()<job.deadline_ms,'foundation_deadline_exceeded');
-  const verifier=doc.profile.workflow_agent?.result_verifier;
+  const agent=doc.profile.workflow_agent,verifier=agent?.result_verifier;
+  const skillOnly=agent!==undefined&&doc.profile.adapter===undefined&&verifier===undefined
+   &&agent.resource_provider===undefined&&allAgentActivities(run.contract);
   const next={...job,run,profile_sha256:job.runtime.profile_ref.digest,
    ...(verifier===undefined?{}:{result_verifier_sha256:doc.profile.files[verifier]}),
-   ...(doc.profile.workflow_agent===undefined?{}:{execution_mode:'native-parent'})};
+   ...(agent===undefined?{}:{execution_mode:'native-parent'}),
+   ...(skillOnly?{completion_mode:SKILL_DELIVERIES_MODE}:{})};
   await db.query("UPDATE tasks SET result=jsonb_set(result,'{foundation_runner}',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(next)]);
   return {run};
  });

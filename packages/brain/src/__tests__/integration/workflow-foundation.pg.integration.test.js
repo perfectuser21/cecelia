@@ -163,6 +163,9 @@ it('发布的纯 Skill 按通用回执结单，且真实数据库保留本次运
   foundation_reconciliation:{status:'completed',dbos_status:'SUCCESS'},foundation_result:{workflow_result},
  }});
  expect(saved.result.foundation_result).not.toHaveProperty('workflow_verification');
+ expect(activityProgressOf({...saved,id:taskId,
+  workflow_activities:run.contract.activities.map(({key})=>({id:key,label:key})),
+ })).toBe('██████████ 100% · 2/2 已完成');
  const {rows}=await fixture.pool.query('SELECT status FROM task_runs WHERE task_id=$1',[taskId]);
  expect(rows).toEqual([{status:'success'}]);
 },30000);
