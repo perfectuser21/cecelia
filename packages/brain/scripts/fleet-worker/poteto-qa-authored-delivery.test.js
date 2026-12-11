@@ -19,7 +19,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false } = {}) {
+function fixture({ headed = false, authorize } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
@@ -70,7 +70,7 @@ function fixture({ headed = false } = {}) {
     const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
     return spawnSync(process.execPath,[filename],{cwd:path.join(root,revision),encoding:'utf8',env:{PATH:'/usr/bin:/bin'}}).status;
   }
-  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,
+  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,authorize,
     replay:async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
       base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
     save:async({registration,case:item})=>{
@@ -81,6 +81,19 @@ function fixture({ headed = false } = {}) {
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
+
+it('补件登记在完成重放后复核同一签名身份的路由授权', async () => {
+  const sent = [];
+  const authorize = binding => {
+    sent.push({ repo: binding.repo, task_id: binding.task_id, pr: binding.pr, base: binding.base, head: binding.head });
+    if (sent.length === 2) throw Error('qa_registrar_scope_denied');
+  };
+  const { pin, options, keyFor } = fixture({ headed: true, authorize });
+  await expect(authorMissingCases(pin, options)).rejects.toThrow('poteto_qa_case_author_registration_unconfirmed');
+  const pinned = { repo: pin.repo, task_id: pin.task_id, pr: pin.pr, base: pin.base, head: pin.head };
+  expect(sent).toEqual([pinned, pinned]);
+  expect(options.readCase(keyFor())).toBeNull();
+});
 
 it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
   const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture(mode);

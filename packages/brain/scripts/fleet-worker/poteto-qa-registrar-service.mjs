@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import { CECELIA_QA_REPO, createPotetoQaCaseRegistry, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { manifestHasQaCase, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
-import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { digest, registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { liveQaStageContext } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
@@ -91,10 +91,77 @@ export function createRegistrarHandler(registerCases, registerStage) {
   };
 }
 
+const scopeSchema = 'poteto-qa-registrar-scope/v1';
+const scopeIdentity = ['repo', 'task_id', 'pr', 'base', 'head'];
+const scopeFields = ['schema_version', 'registrar_revision', 'issuer_sha256',
+  'launcher_release', 'launcher_sha256', 'operations', 'not_before', 'expires_at', ...scopeIdentity];
+const scopeOperations = ['/v1/register', '/v1/stage'];
+const maxScopeMs = 24 * 60 * 60 * 1000;
+const revision = /^[a-f0-9]{40}$/u;
+const checksum = /^[a-f0-9]{64}$/u;
+const taskId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const decisionRelease = /^decision-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[A-Za-z0-9._-]{1,80}$/u;
+const isText = (pattern, value) => typeof value === 'string' && pattern.test(value);
+const exactTime = value => {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isSafeInteger(ms) && new Date(ms).toISOString() === value ? ms : NaN;
+};
+
+export function createRegistrarRouteGuard({
+  releaseRoot, activePath, scopePath, issuerPath, issuerSha256, readProtected, readIssuer, now = Date.now,
+}) {
+  return (operation, binding) => {
+    const unavailable = () => { throw Error('qa_registrar_maintenance'); };
+    let profile;
+    try { profile = JSON.parse(readProtected(activePath)); }
+    catch { unavailable(); }
+    const launcherRelease = profile?.release;
+    if (launcherRelease === path.join(releaseRoot, 'launcher')
+      && profile.launcher === path.join(launcherRelease, 'run-poteto-qa')) return;
+
+    let scope;
+    try { scope = JSON.parse(readProtected(scopePath)); }
+    catch { unavailable(); }
+    const activeAt = now();
+    const starts = exactTime(scope?.not_before);
+    const expires = exactTime(scope?.expires_at);
+    if (!scope || typeof scope !== 'object' || Array.isArray(scope)
+      || Object.keys(scope).length !== scopeFields.length
+      || !scopeFields.every(field => Object.hasOwn(scope, field))
+      || scope.schema_version !== scopeSchema || scope.registrar_revision !== path.basename(releaseRoot)
+      || typeof launcherRelease !== 'string' || scope.launcher_release !== launcherRelease
+      || path.normalize(launcherRelease) !== launcherRelease || path.basename(launcherRelease) !== 'launcher'
+      || path.dirname(path.dirname(launcherRelease)) !== path.dirname(releaseRoot)
+      || !decisionRelease.test(path.basename(path.dirname(launcherRelease)))
+      || profile.launcher !== path.join(launcherRelease, 'run-poteto-qa')
+      || scope.issuer_sha256 !== issuerSha256 || !isText(checksum, scope.issuer_sha256)
+      || !isText(checksum, scope.launcher_sha256) || profile.sha256 !== scope.launcher_sha256
+      || profile.artifacts?.['run-poteto-qa'] !== scope.launcher_sha256
+      || !(Number.isSafeInteger(activeAt) && starts <= activeAt && activeAt < expires && expires - starts <= maxScopeMs)
+      || !Array.isArray(scope.operations) || scope.operations.length === 0
+      || scope.operations.length > scopeOperations.length
+      || new Set(scope.operations).size !== scope.operations.length
+      || !scope.operations.every(route => scopeOperations.includes(route))
+      || scope.repo !== CECELIA_QA_REPO || !isText(taskId, scope.task_id)
+      || !Number.isSafeInteger(scope.pr) || scope.pr < 1
+      || !isText(revision, scope.base) || !isText(revision, scope.head) || scope.base === scope.head) unavailable();
+
+    let intact;
+    try {
+      intact = digest(readProtected(profile.launcher)) === scope.launcher_sha256
+        && digest(readIssuer(issuerPath)) === scope.issuer_sha256;
+    } catch { unavailable(); }
+    if (!intact) unavailable();
+    if (!scope.operations.includes(operation) || !scopeIdentity.every(field => binding?.[field] === scope[field])) {
+      throw Error('qa_registrar_scope_denied');
+    }
+  };
+}
+
 export function createStageRegistration({ ledger, publicKey, store, readCase, ensureActive, reviewer }) {
   return async envelope => {
-    ensureActive();
     const review = verifiedStageEnvelope(envelope, publicKey);
+    ensureActive(review);
     const { task_id, repo, pr, base, head, criteria_sha256 } = review;
     if (repo !== CECELIA_QA_REPO) throw Error('qa_registrar_stage_delivery_unsupported');
     if (review.reviewer !== reviewer) throw Error('qa_registrar_stage_reviewer_invalid');
@@ -104,7 +171,7 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
       const key = { repo, task_id, criterion, candidate_revision: head };
       return selectProtectedCase(repo, criterion, null, key) || readCase(key);
     })) throw Error('qa_registrar_pre_merge_case_present');
-    ensureActive();
+    ensureActive(review);
     const { receipt_sha256 } = store.register(envelope, context);
     return { receipt_sha256 };
   };
@@ -119,10 +186,6 @@ export function createProductionRegistration() {
   if (path.dirname(releaseRoot)+'/'!==expected || !/^[a-f0-9]{40}$/.test(path.basename(releaseRoot))) {
     throw Error('qa_registrar_release_invalid');
   }
-  const ensureActive=()=>{
-    const profile=JSON.parse(protectedFile(activePath));
-    if (profile.release!==path.join(releaseRoot,'launcher')) throw Error('qa_registrar_maintenance');
-  };
   const cfg=JSON.parse(protectedFile(path.join(config,'poteto-qa-case-registration.json')));
   if (!Array.isArray(cfg.after_merge) || !cfg.after_merge.every(v=>typeof v==='string') || cfg.release!==path.basename(releaseRoot)) {
     throw Error('qa_registrar_config_invalid');
@@ -133,7 +196,16 @@ export function createProductionRegistration() {
     githubToken:protectedFile(path.join(config,'poteto-qa-github-token'),{secret:true}).toString().trim()});
   const registry=createPotetoQaCaseRegistry({root:registryPath,lookupRegisteredRepo:readRegisteredQaRepository});
   const stageStore = createPotetoQaStageStore({ root: POTETO_QA_STAGE_ROOT, publicKey: key });
-  const stageReviewer = JSON.parse(protectedFile(path.join(releaseRoot, 'staging', 'issuer.json'), { secret: true })).actor;
+  const issuerPath = path.join(releaseRoot, 'staging', 'issuer.json');
+  const readIssuer = file => protectedFile(file, { secret: true });
+  const issuer = readIssuer(issuerPath);
+  const stageReviewer = JSON.parse(issuer).actor;
+  const ensureActive = createRegistrarRouteGuard({ releaseRoot, activePath, issuerPath,
+    scopePath: path.join(config, 'poteto-qa-registrar-scope.json'), issuerSha256: digest(issuer),
+    readProtected: protectedFile, readIssuer,
+  });
+  const authorizeCases = binding => ensureActive('/v1/register', binding);
+  const authorizeStage = binding => ensureActive('/v1/stage', binding);
   const readCase = request => {
     if (manifestHasQaCase(readCaseAuthorQaManifest(request.repo), request)) return true;
     try { return registry.read(request).registration; }
@@ -146,7 +218,6 @@ export function createProductionRegistration() {
   fs.mkdirSync(fixtures,{recursive:true,mode:0o700});
   ownedAncestors(path.join(fixtures,'probe'));
   const save=entry=>{
-    ensureActive();
     const {registration:r,case:c}=entry;
     if (cfg.after_merge.includes(r.criterion)) throw Error('qa_registrar_post_merge_reserved');
     const fixture=path.join(fixtures,c.fixture_sha256+'.js');
@@ -157,8 +228,7 @@ export function createProductionRegistration() {
       case_id:c.id,argv:c.argv,fixture});
   };
   const registerCases = envelope=>{
-    ensureActive();
-    return registerReviewedCases({envelope,key,ledger,save,replay:async r=>{
+    return registerReviewedCases({envelope,key,ledger,save,authorize:authorizeCases,replay:async r=>{
       if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
       if (r.repo === CECELIA_QA_REPO) {
         const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
@@ -167,11 +237,12 @@ export function createProductionRegistration() {
           throw Error('qa_registrar_post_merge_reserved');
         }
       }
+      authorizeCases(r);
       return runAsQa(r);
     }});
   };
   return { registerCases, registerStage: createStageRegistration({
-    ledger, publicKey: key, store: stageStore, ensureActive, readCase, reviewer: stageReviewer,
+    ledger, publicKey: key, store: stageStore, ensureActive: authorizeStage, readCase, reviewer: stageReviewer,
   }) };
 }
 

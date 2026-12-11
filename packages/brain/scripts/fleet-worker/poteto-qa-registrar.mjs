@@ -92,8 +92,9 @@ export function proposedCase(r,p) {
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
 
-export async function registerReviewedCases({envelope,key,ledger,replay,save}) {
+export async function registerReviewedCases({envelope,key,ledger,replay,save,authorize}) {
   const r=readReviewedEnvelope(envelope,key);
+  authorize?.(r);
   await assertLiveReview(ledger,r);
   const entries=r.proposals.map(p=>proposedCase(r,p));
   // Check every proposal before authorizing the first persistent registration.
@@ -106,6 +107,7 @@ export async function registerReviewedCases({envelope,key,ledger,replay,save}) {
   const registrations=[];
   for(const entry of entries) {
     await assertLiveReview(ledger,r);
+    authorize?.(r);
     const saved=await save(entry);
     requireFact(isDeepStrictEqual(saved.registration,entry.registration),'registration_unconfirmed');
     registrations.push({criterion:saved.registration.criterion,case_id:saved.registration.case_id,case_pin:saved.registration.case_pin});

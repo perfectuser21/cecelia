@@ -7,7 +7,8 @@ import { expect, it } from 'vitest';
 import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import authority from './qa-author-contract.cjs';
 import { liveQaStageContext } from './poteto-qa-issuer.mjs';
-import { createRegistrarHandler, createStageRegistration } from './poteto-qa-registrar-service.mjs';
+import { digest } from './poteto-qa-registrar.mjs';
+import { createRegistrarHandler, createRegistrarRouteGuard, createStageRegistration } from './poteto-qa-registrar-service.mjs';
 import { createPotetoQaStageStore, stageReviewSchema } from './poteto-qa-stage-store.mjs';
 import { submitStageApproval } from './poteto-qa-stage-submit.mjs';
 
@@ -44,6 +45,86 @@ function post(socketPath, route, input) {
   });
 }
 
+function routeFixture(identity, timestamp, { scoped = true, operations = ['/v1/stage'] } = {}) {
+  const root = '/usr/local/libexec/cecelia/poteto-qa-releases';
+  const registrarRevision = 'f'.repeat(40);
+  const releaseRoot = path.join(root, registrarRevision);
+  const launcherRelease = path.join(root, scoped ? 'decision-' + randomUUID() + '-limited' : registrarRevision, 'launcher');
+  const launcher = path.join(launcherRelease, 'run-poteto-qa');
+  const launcherBytes = Buffer.from('trusted wrapper');
+  const issuerBytes = Buffer.from('trusted issuer');
+  const issuerPath = path.join(releaseRoot, 'staging', 'issuer.json');
+  const activePath = '/usr/local/etc/cecelia/poteto-qa-launcher.json';
+  const scopePath = '/usr/local/etc/cecelia/poteto-qa-registrar-scope.json';
+  const profile = { release: launcherRelease, launcher, sha256: digest(launcherBytes),
+    artifacts: { 'run-poteto-qa': digest(launcherBytes) } };
+  const { repo, task_id, pr, base, head } = identity;
+  const scope = { schema_version: 'poteto-qa-registrar-scope/v1', registrar_revision: registrarRevision,
+    launcher_release: launcherRelease, launcher_sha256: digest(launcherBytes), issuer_sha256: digest(issuerBytes),
+    operations, repo, task_id, pr, base, head, not_before: new Date(timestamp - 10000).toISOString(),
+    expires_at: new Date(timestamp + 10000).toISOString() };
+  const files = new Map([[launcher, launcherBytes], [issuerPath, issuerBytes]]);
+  const set = (file, entry) => files.set(file, Buffer.from(JSON.stringify(entry)));
+  set(activePath, profile);
+  if (scoped) set(scopePath, scope);
+  const readProtected = file => {
+    if (!files.has(file)) throw Error('not protected');
+    return files.get(file);
+  };
+  const guard = createRegistrarRouteGuard({ releaseRoot, activePath, scopePath, issuerPath,
+    issuerSha256: digest(issuerBytes), readProtected, readIssuer: readProtected, now: () => timestamp });
+  return { guard, files, profile, scope, set, activePath, scopePath, issuerPath };
+}
+
+it('限定路由只接受当前受保护的发行、签发器、操作、身份和有效窗口', () => {
+  const identity = { repo: 'perfectuser21/cecelia', task_id: randomUUID(), pr: 7231,
+    base: 'a'.repeat(40), head: 'b'.repeat(40) };
+  const now = Date.now();
+  const fixture = routeFixture(identity, now);
+  const { guard, files, profile, scope, set, activePath, scopePath, issuerPath } = fixture;
+  const stage = binding => guard('/v1/stage', binding);
+  expect(() => stage(identity)).not.toThrow();
+  expect(() => guard('/v1/register', identity)).toThrow('qa_registrar_scope_denied');
+  for (const [key, value] of Object.entries({ repo: 'perfectuser21/other', task_id: randomUUID(), pr: 7232,
+    base: 'c'.repeat(40), head: 'd'.repeat(40) })) {
+    expect(() => stage({ ...identity, [key]: value })).toThrow('qa_registrar_scope_denied');
+  }
+  const invalidScopes = [
+    { registrar_revision: '2'.repeat(40) }, { launcher_release: profile.release + '/..' },
+    { issuer_sha256: '3'.repeat(64) }, { launcher_sha256: '4'.repeat(64) },
+    { not_before: new Date(now + 1).toISOString() }, { not_before: new Date(now - 86400000).toISOString() },
+    { expires_at: new Date(now).toISOString() }, { expires_at: new Date(now + 10000).toISOString().slice(0, -1) },
+    { operation: '/v1/stage' }, { operations: ['/v1/stage', '/v1/stage'] }, { operations: ['/v1/other'] },
+  ];
+  for (const fields of invalidScopes) {
+    set(scopePath, { ...scope, ...fields });
+    expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+  }
+  files.delete(scopePath);
+  expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+  set(scopePath, scope);
+  for (const field of ['launcher', 'sha256']) {
+    set(activePath, { ...profile, [field]: 'wrong' });
+    expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+  }
+  const foreignRelease = profile.release.replace(/decision-[^/]+/, '7'.repeat(40));
+  set(activePath, { ...profile, release: foreignRelease, launcher: path.join(foreignRelease, 'run-poteto-qa') });
+  set(scopePath, { ...scope, launcher_release: foreignRelease });
+  files.set(path.join(foreignRelease, 'run-poteto-qa'), files.get(profile.launcher));
+  expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+  set(activePath, profile);
+  set(scopePath, scope);
+  for (const file of [profile.launcher, issuerPath]) {
+    const original = files.get(file);
+    files.set(file, Buffer.from('changed bytes'));
+    expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+    files.delete(file);
+    expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+    files.set(file, original);
+  }
+  expect(() => stage(identity)).not.toThrow();
+});
+
 it('在现有 Unix 登记 socket 上将评审封包交给阶段登记，并保留补件路由', async () => {
   await withRegistrar(
     input => ({ case: input }),
@@ -58,7 +139,7 @@ it('在现有 Unix 登记 socket 上将评审封包交给阶段登记，并保�
   );
 });
 
-it('阶段登记 socket 只接受现役独立评审人对当前候选且尚无合前用例的签名', async () => {
+it.each([false, true])('阶段登记签名和重放验证适用限定路由（%s）', async scoped => {
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const { ship_candidate: candidate, coding_pathway_selection: selection,
@@ -88,8 +169,13 @@ it('阶段登记 socket 只接受现役独立评审人对当前候选且尚无�
       ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false, now: () => now });
     const context = liveQaStageContext(task, identity, pull);
     let hasPreMergeCase = true;
+    const route = routeFixture(identity, now, { scoped });
+    let revokeDuringRead = false;
     const operation = createStageRegistration({ ledger, publicKey: keys.publicKey, store, reviewer,
-      ensureActive() {}, readCase: () => hasPreMergeCase });
+      ensureActive: binding => route.guard('/v1/stage', binding), readCase: () => {
+        if (revokeDuringRead) route.files.delete(route.scopePath);
+        return hasPreMergeCase;
+      } });
     await withRegistrar(undefined, operation, async socketPath => {
       const acknowledged = signed();
       await expect(post(socketPath, '/v1/stage', acknowledged)).resolves.toMatchObject({ status: 409 });
@@ -105,11 +191,20 @@ it('阶段登记 socket 只接受现役独立评审人对当前候选且尚无�
         await expect(post(socketPath, '/v1/stage', invalid)).resolves.toMatchObject({ status: 409 });
       }
       expect(store.read(context)).toBeNull();
+      if (scoped) {
+        revokeDuringRead = true;
+        await expect(post(socketPath, '/v1/stage', acknowledged)).resolves.toMatchObject({ status: 503 });
+        expect(store.read(context)).toBeNull();
+        revokeDuringRead = false;
+        route.set(route.scopePath, route.scope);
+      }
       const receipt = await submitStageApproval(acknowledged, socketPath);
       expect(store.read(context)).toMatchObject({ ...receipt, pending_criteria: stage.pending_criteria });
       await expect(submitStageApproval(acknowledged, socketPath)).resolves.toEqual(receipt);
       await expect(post(socketPath, '/v1/stage', signed({ review_thread_id: randomUUID() })))
         .resolves.toMatchObject({ status: 409 });
+      route.files.delete(route.scopePath);
+      await expect(post(socketPath, '/v1/stage', acknowledged)).resolves.toMatchObject({ status: scoped ? 503 : 200 });
     });
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
