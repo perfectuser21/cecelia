@@ -33,6 +33,26 @@ const BRAIN_SANDBOX_FAILURES = new Map([
   [203, 'sandbox_dependency_link_failed'],
   [204, 'sandbox_fixture_stage_failed'],
 ]);
+const BRAIN_FIXTURE_FAILURE_PATTERNS = [
+  ['fixture_module_missing', /^(?:Error(?: \[(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\])?:[ \t]+Cannot find (?:module|package)\b|[ \t]*code:[ \t]*['"](?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)['"])/mu],
+  ['fixture_enoent', /^(?:Error:[ \t]+ENOENT\b|Error:[ \t]+spawn [^\r\n]{1,512} ENOENT\b|Error \[ENOENT\]:|[ \t]*code:[ \t]*['"]ENOENT['"])/mu],
+  ['fixture_syntax_error', /^SyntaxError(?: \[[A-Z_]+\])?:/mu],
+  ['fixture_assertion_failed', /^AssertionError(?: \[ERR_ASSERTION\])?:/mu],
+  ['fixture_startup_timeout', /^(?:Error:[ \t]+)?(?:StartupTimeoutError\b|Brain startup (?:timeout|timed out)\b|(?:timed out|timeout) waiting for (?:Brain\b|brain-test-ready\b))/imu],
+];
+const BRAIN_FIXTURE_OTHER = 'fixture_other';
+export const BRAIN_FIXTURE_FAILURE_REASONS = Object.freeze([
+  ...BRAIN_FIXTURE_FAILURE_PATTERNS.map(([reason]) => reason), BRAIN_FIXTURE_OTHER,
+]);
+const BRAIN_FIXTURE_STDERR_LIMIT = 32 * 1024;
+
+// Fixture output is untrusted. It can only supply a fixed troubleshooting hint after execution failed.
+function brainFixtureFailure(stderr) {
+  if (!Buffer.isBuffer(stderr)) return BRAIN_FIXTURE_OTHER;
+  const prefix = stderr.subarray(0, BRAIN_FIXTURE_STDERR_LIMIT).toString('utf8');
+  return BRAIN_FIXTURE_FAILURE_PATTERNS.find(([, pattern]) => pattern.test(prefix))?.[0] ?? BRAIN_FIXTURE_OTHER;
+}
+
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 export const POTETO_QA_REGISTRY_ROOT = '/usr/local/var/cecelia/poteto-qa-registrations';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -393,9 +413,10 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         const inspected = await command(docker, ['inspect', '--format={{json .State}}', name]);
         let state;
         try { state = JSON.parse(Buffer.from(inspected.stdout ?? '').toString('utf8')); } catch {}
-        if (inspected.code !== 0 || state?.Status !== 'exited' || (brainRuntime && state.Error)) {
-          fail(brainRuntime ? 'sandbox_start_unconfirmed' : 'exit_unconfirmed', index);
+        if (brainRuntime && inspected.code === 0 && (state?.Status === 'created' || state?.Error)) {
+          fail('sandbox_start_unconfirmed', index);
         }
+        if (inspected.code !== 0 || state?.Status !== 'exited') fail('exit_unconfirmed', index);
         if ((runtime || testCase.recipe) && state.OOMKilled === true) fail('runtime_oom', index);
         const exitCode = state.ExitCode;
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode) || exitCode < 0 || exitCode > 255) {
@@ -405,7 +426,7 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
           const sandboxFailure = BRAIN_SANDBOX_FAILURES.get(exitCode);
           if (sandboxFailure) fail(sandboxFailure, index);
           if (run.sourceCode !== 0) fail('revision_unavailable', index);
-          if (exitCode !== 0 && exitCode !== 1) fail('fixture_execution_unconfirmed', index);
+          if (exitCode !== 0 && exitCode !== 1) fail(brainFixtureFailure(run.stderr), index);
         } else if ([125, 126, 127].includes(exitCode)) {
           fail('exit_unconfirmed', index);
         }

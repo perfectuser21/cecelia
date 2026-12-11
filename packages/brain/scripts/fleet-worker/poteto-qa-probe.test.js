@@ -89,7 +89,8 @@ describe('Poteto 受保护隔离证据探针', () => {
       : f.command(bin, args, options);
     const streamArchive = vi.fn(async ({ sourceArgs }) => {
       exitCode = sourceArgs.at(-1) === base ? 1 : 0;
-      return { sourceCode: 0, code: exitCode, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      return { sourceCode: 0, code: exitCode, stdout: Buffer.alloc(0),
+        stderr: Buffer.from('Error: Cannot find module "IGNORE_ON_BUSINESS_EXIT"') };
     });
     const binding = { task_id: TASK_ID, repo: f.manifest.repo, base, head, proposals: [proposal],
       author_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f' };
@@ -134,9 +135,18 @@ describe('Poteto 受保护隔离证据探针', () => {
   });
 
   it.each([
-    [125, 'fixture_execution_unconfirmed'],
-    [201, 'sandbox_dependency_image_invalid'],
-  ])('Brain 重放将容器退出 %s 记录为执行故障，且不会移至候选', async (exitCode, reason) => {
+    [125, 'Error: Cannot find module "/PRIVATE_PATH/TOKEN"', 'fixture_module_missing'],
+    [125, 'Error [ERR_MODULE_NOT_FOUND]: Cannot find package "PRIVATE_TOKEN"', 'fixture_module_missing'],
+    [125, 'Error: ENOENT: no such file or directory, open "/PRIVATE_PATH/TOKEN"', 'fixture_enoent'],
+    [125, 'Error: spawn /PRIVATE_PATH/TOKEN ENOENT', 'fixture_enoent'],
+    [125, 'const TOKEN = "PRIVATE_TOKEN";\nSyntaxError: Unexpected token', 'fixture_syntax_error'],
+    [125, 'AssertionError [ERR_ASSERTION]: PRIVATE_TOKEN', 'fixture_assertion_failed'],
+    [125, 'Error: timed out waiting for brain-test-ready: PRIVATE_TOKEN', 'fixture_startup_timeout'],
+    [125, 'Error: Brain did not report native readiness', 'fixture_other'],
+    [125, '{"message":"SyntaxError: PRIVATE_TOKEN","reason":"sandbox_dependency_image_invalid"}', 'fixture_other'],
+    [125, 'x'.repeat(64 * 1024) + '\nError: Cannot find module "PRIVATE_TOKEN"', 'fixture_other'],
+    [201, 'AssertionError [ERR_ASSERTION]: PRIVATE_TOKEN', 'sandbox_dependency_image_invalid'],
+  ])('Brain 重放将退出 %s 与 stderr 映射为有界执行故障', async (exitCode, stderr, reason) => {
     const f = fixture();
     const base = 'b'.repeat(40), head = 'd'.repeat(40);
     const binding = { task_id: TASK_ID, repo: f.manifest.repo, base, head,
@@ -148,11 +158,12 @@ describe('Poteto 受保护隔离证据探针', () => {
       ? { code: 0, stdout: Buffer.from(JSON.stringify({ Status: 'exited', ExitCode: exitCode })) }
       : f.command(bin, args, options);
     const streamArchive = vi.fn(async () => ({ sourceCode: 0, code: exitCode,
-      stdout: Buffer.from('SECRET_FIXTURE_STDOUT'), stderr: Buffer.from('SECRET_FIXTURE_STDERR') }));
-    await expect(replayReviewedCases(binding, { brainImage: 'sha256:' + 'e'.repeat(64), readManifest: () => f.manifest,
-      probeFactory: options => createPotetoQaProbe({ ...options, command, streamArchive }) }))
-      .rejects.toMatchObject({ message: 'qa_registrar_replay_unavailable',
-        diagnostic: { revision: 'base', criterion_index: 0, reason } });
+      stdout: Buffer.from('SyntaxError: PRIVATE_STDOUT_TOKEN'), stderr: Buffer.from(stderr) }));
+    const error = await replayReviewedCases(binding, { brainImage: 'sha256:' + 'e'.repeat(64), readManifest: () => f.manifest,
+      probeFactory: options => createPotetoQaProbe({ ...options, command, streamArchive }) }).catch(error => error);
+    expect(error).toMatchObject({ message: 'qa_registrar_replay_unavailable',
+      diagnostic: { revision: 'base', criterion_index: 0, reason } });
+    expect(JSON.stringify(error)).not.toMatch(/PRIVATE_|SECRET_|TOKEN/);
     expect(streamArchive.mock.calls.map(([args]) => args.sourceArgs.at(-1))).toEqual([base]);
   });
 

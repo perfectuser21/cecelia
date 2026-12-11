@@ -63,7 +63,7 @@ it('受保护登记只落有界执行枚举，125 走 503 且业务拒绝保持 
   const file = path.join(root, 'last-replay.json');
   const runId = randomUUID();
   const record = diagnostic => persistReplayDiagnostic(file, runId, diagnostic, { protect: () => {} });
-  const safe = { revision:'base', criterion_index:0, reason:'fixture_execution_unconfirmed' };
+  const safe = { revision:'base', criterion_index:0, reason:'fixture_module_missing' };
   const server = http.createServer(createRegistrarHandler(input =>
     registrarReplayResult(input.status, JSON.stringify(input.observation), record)));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -76,6 +76,7 @@ it('受保护登记只落有界执行枚举，125 走 503 且业务拒绝保持 
     const original = fs.readFileSync(file, 'utf8');
     expect(JSON.parse(original)).toEqual({ author_run_id:runId, recorded_at:expect.any(String), ...safe });
     expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(original).not.toContain('SECRET_BODY');
     for (const observation of [{ ...safe, stderr:'SECRET_BODY' }, { ...safe, reason:'SECRET_BODY' },
       { ...safe, criterion_index:99 }, { ...safe, reason:'x'.repeat(300) }]) {
       expect((await send(75, observation)).status).toBe(503);

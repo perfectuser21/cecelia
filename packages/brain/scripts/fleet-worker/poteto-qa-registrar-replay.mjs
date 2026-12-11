@@ -1,6 +1,6 @@
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createPotetoQaProbe, readCaseAuthorQaManifest } from './poteto-qa-probe.mjs';
+import { BRAIN_FIXTURE_FAILURE_REASONS, createPotetoQaProbe, readCaseAuthorQaManifest } from './poteto-qa-probe.mjs';
 import { digest, proposedCase } from './poteto-qa-registrar.mjs';
 
 const unavailableReasons = new Set([
@@ -8,6 +8,7 @@ const unavailableReasons = new Set([
   'cleanup_unconfirmed', 'credential_unavailable', 'exit_unconfirmed', 'fixture_execution_unconfirmed',
   'sandbox_start_unconfirmed', 'sandbox_archive_unconfirmed', 'sandbox_dependency_image_invalid',
   'sandbox_source_layout_invalid', 'sandbox_dependency_link_failed', 'sandbox_fixture_stage_failed',
+  ...BRAIN_FIXTURE_FAILURE_REASONS,
 ]);
 
 export function readReplayDiagnostic(value) {
