@@ -24,9 +24,9 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
 
   return {
     async readGitHub(path) {
-      if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\'))
+      if (typeof path !== 'string' || !(path.startsWith('/') || path.startsWith('repos/')) || path.startsWith('//') || path.includes('\\'))
         throw new Error('poteto_qa_ledger_read_unavailable');
-      const url = new URL(path, 'https://api.github.com/');
+      const url = new URL(path.startsWith('/') ? path : `/${path}`, 'https://api.github.com/');
       if (url.origin !== 'https://api.github.com') throw new Error('poteto_qa_ledger_read_unavailable');
       const response = await request(url, { authorization: `Bearer ${githubToken}` });
       if (!response.ok || !response.body) throw new Error('poteto_qa_ledger_read_unavailable');

@@ -428,9 +428,20 @@ it.each([
 it('账本拒绝跨域地址和超限响应，认证信息只发送到固定 GitHub 主机',async()=>{
   const fetchFn=vi.fn(async()=>new Response('x'.repeat(4*1024*1024+1)));
   const ledger=createPotetoQaLedger({brainUrl:'http://localhost:5221',brainToken:'test',githubToken:'test',fetchFn});
-  for (const url of ['https://example.com/steal','//example.com/steal','/\\example.com/steal'])
+  for (const url of ['https://example.com/steal','//example.com/steal','/\\example.com/steal',
+    'repos/\\example.com/steal','https://user:pass@api.github.com/repos/a/b','user'])
     await expect(ledger.readGitHub(url)).rejects.toThrow();
   expect(fetchFn).not.toHaveBeenCalled();
   await expect(ledger.readGitHub('/repos/a/b/pulls/1/files?per_page=100&page=1')).rejects.toThrow();
   expect(fetchFn.mock.calls[0][0].origin).toBe('https://api.github.com');
+  await expect(ledger.readGitHub('repos/a/b/pulls/1')).rejects.toThrow();
+  expect(fetchFn.mock.calls[1][0].origin).toBe('https://api.github.com');
+});
+
+it('账本不跟随携带认证信息的重定向', async()=>{
+  const fetchFn=vi.fn(async()=>new Response(null,{status:302,headers:{location:'https://example.com/steal'}}));
+  const ledger=createPotetoQaLedger({brainUrl:'http://localhost:5221',brainToken:'test',githubToken:'test',fetchFn});
+  await expect(ledger.readGitHub('repos/a/b/pulls/1')).rejects.toThrow();
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(fetchFn.mock.calls[0][1].redirect).toBe('error');
 });

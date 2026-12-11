@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { codingPathwayMutationError, hasCompleteCodingPathwayEvidence, managedCiRecoveryMutationError } from '../../lib/coding-pathway-completion.js';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
 import { issueToonflowPostMerge, potetoQaObservationDigest } from '../../../scripts/fleet-worker/poteto-qa-issuer.mjs';
+import { createPotetoQaLedger } from '../../../scripts/fleet-worker/poteto-qa-ledger.mjs';
+import { readToonflowMergedRevision } from '../../lib/central-toonflow-merge.js';
 import { codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -74,6 +76,22 @@ describe('Toonflow 受保护的合并后验收写回', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it('通过真实账本读取合并后的 PR 和提交', async () => {
+    const f = fixture();
+    const fetchFn = vi.fn(async url => Response.json(url.pathname.endsWith(`/pulls/${pr}`) ? f.pull : f.commit));
+    const ledger = createPotetoQaLedger({ brainUrl: 'http://localhost:5221', brainToken: 'test', githubToken: 'test', fetchFn });
+    await expect(readToonflowMergedRevision({ repo, pr, base, head }, branch, ledger.readGitHub, merge_sha))
+      .resolves.toEqual({ merge_sha, merge_tree });
+    expect(fetchFn.mock.calls.map(([url]) => url.href)).toEqual([
+      `https://api.github.com/repos/${repo}/pulls/${pr}`,
+      `https://api.github.com/repos/${repo}/git/commits/${merge_sha}`,
+    ]);
+    for (const [, options] of fetchFn.mock.calls) {
+      expect(options.redirect).toBe('error');
+      expect(options.headers.authorization).toBe('Bearer test');
+    }
   });
 
   function setup(f, { race = false } = {}) {
