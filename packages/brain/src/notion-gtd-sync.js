@@ -187,6 +187,9 @@ function qiumiReceiptQuery(actionSchema) {
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
+             -- 新版终态文案通过原指纹扫描重投，仍由原有人工态守卫和写回去重。
+             CASE WHEN status IN ('failed', 'blocked') AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                  THEN 'foundation-terminal-v2:' ELSE '' END ||
              CASE WHEN live.actions IS NOT NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
                   WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
