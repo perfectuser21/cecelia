@@ -43,7 +43,7 @@ import { isCommanderVerification } from './lib/commander-verification-transport.
 import { resolveExecutor } from './routing/resolve-executor.js';
 import { loadCache as _loadCache, getCachedLocation, getCachedConfig, refreshCache as _refreshCache } from './task-type-config-cache.js';
 import { updateTaskStatus } from './task-updater.js';
-import { finalizeTask } from './lib/task-terminal.js';
+import { finalizeWithQaGuard } from './lib/qa-author-mutation.js';
 import { loadSkillContent } from './execution-shared.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import {
@@ -67,6 +67,8 @@ const EXTERNAL_CLAIM_GRACE_MS = Number(process.env.EXTERNAL_CLAIM_GRACE_MS || 45
 import { classifyCodexFailure } from './lib/codex-fatal-patterns.js';
 import { raise } from './alerting.js';
 import { EXECUTOR_KIND_FOR, isExternallyExecuted, assessTaskLiveness } from './executor-contracts.js';
+import { hasBoundQaAuthor } from './lib/qa-author-liveness.js';
+import { queryWithQaGuard } from './lib/qa-author-mutation.js';
 import {
   isExternalRunMirror,
   externalActivityAgeMs,
@@ -2858,7 +2860,7 @@ async function probeTaskLiveness() {
 
   // Get all in_progress tasks from DB
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, task_type, executor_kind, error_message, claimed_by, claimed_at, updated_at, xmin::text AS task_version,
+    SELECT id, title, payload, started_at, task_type, executor_kind, error_message, claimed_by, claimed_at, updated_at, parent_task_id, xmin::text AS task_version,
            ${EXTERNAL_ACTIVITY_AGE_SQL} AS external_activity_age_sec
     FROM tasks
     WHERE status = 'in_progress'
@@ -2871,6 +2873,10 @@ async function probeTaskLiveness() {
       continue;
     }
     if (isRetiredDevelopmentTask(task)) continue;
+    if (await hasBoundQaAuthor(pool, task)) {
+      suspectProcesses.delete(task.id);
+      continue;
+    }
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
       suspectProcesses.delete(task.id);continue;
@@ -3052,9 +3058,10 @@ async function probeTaskLiveness() {
     }
     const isHeadedManual =
       task.payload?.headed_manual === true || task.payload?.headed_manual === 'true';
-    if (!hasSpawnEvidence) {
+    const qaAuthorCandidate = task.task_type === 'codex_test_gen' && Boolean(task.payload?.registered_qa_author);
+    if (!hasSpawnEvidence || qaAuthorCandidate) {
       const safeEventType = isHeadedManual ? 'watchdog_headed_requeue' : 'watchdog_safe_requeue';
-      const safeUpdate = await pool.query(
+      const safeUpdate = await queryWithQaGuard(pool, task,
         `UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_at = NULL, started_at = NULL
          WHERE id = $1 AND status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')} AND xmin::text = $2`,
         [task.id, task.task_version]
@@ -3064,14 +3071,14 @@ async function probeTaskLiveness() {
         continue;
       }
       await recordTaskEventSafe(pool, task.id, safeEventType, {
-        reason: 'no_spawn_evidence',
+        reason: hasSpawnEvidence ? 'qa_author_binding_unconfirmed' : 'no_spawn_evidence',
         headed_manual: isHeadedManual,
         suspect_since: suspect.firstSeen,
         probe_ticks: suspect.tickCount + 1,
-        evidence: { active_process: false, process_log: false, dispatch_receipt: false },
+        evidence: hasSpawnEvidence ? { binding_unconfirmed: true } : { active_process: false, process_log: false, dispatch_receipt: false },
       });
       console.log(
-        `[liveness] Task ${task.id} 零 spawn 证据（无进程条目/无日志/无派发回执）→ 安全回队不 kill（headed_manual=${isHeadedManual}, requeued=${safeUpdate.rowCount > 0}）`
+        `[liveness] Task ${task.id} 安全回队不 kill（headed_manual=${isHeadedManual}, requeued=${safeUpdate.rowCount > 0}）`
       );
       actions.push({
         action: 'liveness_safe_requeue',
@@ -3324,7 +3331,7 @@ async function syncOrphanTasksOnStartup() {
   }
   const localOrphan = `status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')}`;
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by,
+    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by, parent_task_id,
            xmin::text AS task_version, ${nativeAgentOwnerSql('tasks.id')} AS native_owned
     FROM tasks
     WHERE status = 'in_progress'
@@ -3341,6 +3348,7 @@ async function syncOrphanTasksOnStartup() {
       continue;
     }
     if (isRetiredDevelopmentTask(task)) continue;
+    if (await hasBoundQaAuthor(pool, task)) { externalSkipped++; continue; }
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
       externalSkipped++;continue;
@@ -3392,7 +3400,7 @@ async function syncOrphanTasksOnStartup() {
       // should always be requeued rather than quarantined, because no process
       // actually died; the task was simply running inline when Brain stopped.
       if (!runId) {
-        const updated = await pool.query(
+        const updated = await queryWithQaGuard(pool, task,
           `UPDATE tasks SET
             status = 'queued',
             error_message = NULL,
@@ -3416,7 +3424,7 @@ async function syncOrphanTasksOnStartup() {
       if (canRetry) {
         // Brain restart interrupted the task — requeue for another attempt
         const newRetryCount = watchdogRetryCount + 1;
-        const updated = await pool.query(
+        const updated = await queryWithQaGuard(pool, task,
           `UPDATE tasks SET
             status = 'queued',
             error_message = $2,
@@ -3445,7 +3453,7 @@ async function syncOrphanTasksOnStartup() {
           diagnostic_info: diagnostic_info,
         };
 
-        const updated = await finalizeTask(pool, task.id, 'failed', {
+        const updated = await finalizeWithQaGuard(pool, task, 'failed', {
           where: { sql: `${localOrphan} AND xmin::text = $1`, params: [task.task_version] },
           set: { error_message: `[orphan_detected] reason=${reason} at ${new Date().toISOString()}` },
           mergePayload: { error_details: errorDetails },
