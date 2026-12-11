@@ -1,13 +1,16 @@
 /** 为单行投影持有会话锁，确保旧快照不能重复创建页面或标记新状态已同步。 */
 export function projectionSnapshot(pool, table, row) {
   const key = `notion-projection:${table}:${row.id}`;
-  let client, locked = false;
+  let client, locked = false, lockUncertain = false;
   return {
     get db() { return client; },
     async acquire() {
       client = await pool.connect();
+      lockUncertain = true;
       const lock = await client.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key]);
-      locked = lock.rows[0]?.locked === true;
+      if (typeof lock.rows[0]?.locked !== 'boolean') throw new Error('projection advisory lock result is uncertain');
+      locked = lock.rows[0].locked;
+      lockUncertain = false;
       if (!locked) return false;
       const current = await client.query(
         `SELECT id FROM ${table} WHERE id=$1 AND updated_at=$2::timestamptz AND notion_id IS NOT DISTINCT FROM $3 AND notion_digest IS NOT DISTINCT FROM $4`,
@@ -20,7 +23,7 @@ export function projectionSnapshot(pool, table, row) {
     },
     async release() {
       if (!client) return;
-      let error;
+      let error = lockUncertain ? new Error('projection advisory lock result is uncertain') : undefined;
       if (locked) {
         try {
           const result = await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked', [key]);

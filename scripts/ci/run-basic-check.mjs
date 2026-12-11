@@ -68,6 +68,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/org-map-current-contracts.pg.integration.test.js',
           'src/__tests__/integration/directory-projection.pg.integration.test.js',
           'src/__tests__/integration/task-run-projection-race.pg.integration.test.js',
+          'src/__tests__/integration/task-run-projection-lock.pg.integration.test.js',
           'src/__tests__/integration/task-run-projection-stale.pg.integration.test.js',
           'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
           'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
