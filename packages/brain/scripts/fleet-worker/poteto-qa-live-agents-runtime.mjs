@@ -175,11 +175,15 @@ export async function runLiveAgentsOnDocker(request, { docker, releaseBrain, ima
     const sharedSource = await mkdtemp(path.join(await realpath(tmpdir()), 'poteto-live-agents-'));
     cleanup.push(() => rm(sharedSource, { recursive: true }));
     await chmod(sharedSource, 0o755);
+    for (const relative of ['src', 'src/lib', 'scripts', 'scripts/fleet-worker']) {
+      const directory = path.join(sharedSource, relative);
+      await mkdir(directory);
+      await chmod(directory, 0o755);
+    }
     const modules = ['package.json', 'src/lib/openai-agents-client.js',
       ...['broker', 'preload', 'upstream', 'wire'].map(name => 'scripts/fleet-worker/poteto-qa-live-agents-' + name + '.mjs')];
     for (const relative of modules) {
       const target = path.join(sharedSource, relative);
-      await mkdir(path.dirname(target), { recursive: true, mode: 0o755 });
       await copyFile(path.join(releaseBrain, relative), target);
       await chmod(target, 0o644);
     }
