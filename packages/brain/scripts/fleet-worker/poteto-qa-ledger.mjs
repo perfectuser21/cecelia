@@ -78,7 +78,7 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, liveAgentsVerifier }) {
+export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, liveAgentsVerifier, authorize }) {
   const runRevision = createPotetoQaRunRevision(codex);
   const prepareRunRevision = liveAgentsVerifier && (async ({ identity, criteria, acceptance, qaRun, candidateRecordedAt }) => {
     if (identity.repo !== CECELIA_QA_REPO || !acceptance.includes(liveAgentsCriterion)) {
@@ -88,6 +88,7 @@ export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageAp
       throw Error('poteto_qa_live_agents_missing_criterion');
     }
     const context = Object.freeze({ ...identity, qa_run_id: qaRun, criterion_sha256: liveAgentsCriterionDigest });
+    authorize?.();
     const { envelope, challengeDigest } = await liveAgentsVerifier.run({ context, candidateRecordedAt });
     return createPotetoQaRunRevision({
       ...codex,
@@ -95,8 +96,13 @@ export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageAp
         publicKey: liveAgentsVerifier.publicKey, offline: codex.readIsolatedEvidence }),
     });
   });
+  const authority = createPotetoQaLedger(ledger);
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
-    ...createPotetoQaLedger(ledger), runRevision, signingKey, readStageApproval, prepareRunRevision,
+    ...authority, runRevision, signingKey, readStageApproval, prepareRunRevision,
+    writeProof: input => {
+      authorize?.();
+      return authority.writeProof(input);
+    },
   });
 }
 
