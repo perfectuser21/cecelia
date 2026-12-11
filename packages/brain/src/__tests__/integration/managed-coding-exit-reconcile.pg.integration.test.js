@@ -1,0 +1,79 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
+
+const schema = `coding_exit_${randomUUID().replaceAll('-', '')}`;
+const taskId = randomUUID(), runId = randomUUID();
+const identity = { task_id: taskId, run_id: runId, repo: 'perfectuser21/zenithjoy-toonflow',
+  branch: 'cp-exit-fixture', machine_id: 'us-mac-m4', account_id: 'team6' };
+const launch = { ...identity, schema_version: 'fleet-coding-start/v1', status: 'accepted' };
+let admin, pool;
+
+beforeAll(async () => {
+  const database = process.env.DB_NAME || 'cecelia_scratch';
+  if (database !== 'cecelia_scratch' && !(process.env.CI === 'true' && database === 'cecelia_test')) throw Error('requires scratch or CI test');
+  const config = { database, host: process.env.DB_HOST || '/tmp', user: process.env.DB_USER || process.env.USER,
+    port: Number(process.env.DB_PORT || 5432), password: process.env.DB_PASSWORD || '' };
+  admin = new pg.Client(config);
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  pool = new pg.Pool({ ...config, options: `-c search_path=${schema}` });
+  await pool.query(`CREATE TABLE tasks(id uuid PRIMARY KEY,task_type text,status text,executor_kind text,claimed_by text,
+    claimed_at timestamptz,completed_at timestamptz,updated_at timestamptz,error_message text,payload jsonb,result jsonb);
+    CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text UNIQUE,status text,
+      ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
+    CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb)`);
+  await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
+    VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
+  [taskId, { base_repo: identity.repo, branch: identity.branch, current_run_id: runId }]);
+  await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,'{}')`,
+    [taskId, runId, { coding_launch: launch }]);
+});
+
+afterAll(async () => {
+  if (pool) await pool.end();
+  if (admin) { await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end(); }
+});
+
+it('并发对账同一已退出运行，仅提交一次终态和回执', async () => {
+  let inspected = 0, release;
+  const ready = new Promise(resolve => { release = resolve; });
+  const inspect = vi.fn(async () => {
+    if (++inspected === 2) release();
+    await ready;
+    return { ...identity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1, signal: null };
+  });
+  const emit = vi.fn();
+  const outputs = await Promise.all([
+    reconcileManagedCodingExit({ pool, taskId }, { inspect, emit }),
+    reconcileManagedCodingExit({ pool, taskId }, { inspect, emit }),
+  ]);
+  expect(outputs.filter(x => x.status === 'failed')).toHaveLength(1);
+  const task = (await pool.query('SELECT status,result,claimed_by FROM tasks WHERE id=$1', [taskId])).rows[0];
+  expect(task).toMatchObject({ status: 'failed', claimed_by: null,
+    result: { managed_coding_exit: { task_id: taskId, run_id: runId, exit_code: 1, claimed_by: 'owner' } } });
+  const run = (await pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1', [runId])).rows[0];
+  expect(run.status).toBe('failed');
+  expect(run.ended_at).not.toBeNull();
+  expect((await pool.query('SELECT count(*)::int AS n FROM task_events WHERE task_id=$1', [taskId])).rows[0].n).toBe(1);
+  expect(emit).toHaveBeenCalledTimes(1);
+});
+
+it('远端核验期间任务已换运行时，不能终结旧运行或当前任务', async () => {
+  const id = randomUUID(), oldRun = randomUUID(), nextRun = randomUUID();
+  const oldIdentity = { ...identity, task_id: id, run_id: oldRun };
+  await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
+    VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
+  [id, { base_repo: identity.repo, branch: identity.branch, current_run_id: oldRun }]);
+  await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,'{}')`,
+    [id, oldRun, { coding_launch: { ...launch, ...oldIdentity } }]);
+  const inspect = async () => {
+    await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{current_run_id}',to_jsonb($2::text)) WHERE id=$1", [id, nextRun]);
+    return { ...oldIdentity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1, signal: null };
+  };
+  expect(await reconcileManagedCodingExit({ pool, taskId: id }, { inspect, emit: vi.fn() })).toEqual({ status: 'changed' });
+  expect((await pool.query('SELECT status FROM tasks WHERE id=$1', [id])).rows[0].status).toBe('in_progress');
+  expect((await pool.query('SELECT status FROM task_runs WHERE run_id=$1', [oldRun])).rows[0].status).toBe('running');
+  expect((await pool.query('SELECT count(*)::int AS n FROM task_events WHERE task_id=$1', [id])).rows[0].n).toBe(0);
+});
