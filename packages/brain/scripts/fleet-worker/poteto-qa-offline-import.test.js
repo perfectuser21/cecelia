@@ -5,7 +5,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
-it('无依赖的仓库归档可运行实际独立作者入口', () => {
+it.each([
+  ['无依赖归档可以导入实际独立作者入口', 'qa-author-archive-example.cjs'],
+  ['隔离未使用依赖后，后页源码进入作者上下文', 'qa-author-pagination-example.cjs'],
+])('%s', (_title, fixtureName) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
   const scratch = mkdtempSync(join(tmpdir(), 'qa-offline-'));
   const worker = 'packages/brain/scripts/fleet-worker';
@@ -22,7 +25,7 @@ it('无依赖的仓库归档可运行实际独立作者入口', () => {
       if (existsSync(source)) cpSync(source, join(scratch, lib, name));
     }
     expect(existsSync(join(scratch, 'node_modules'))).toBe(false);
-    const fixture = join(root, worker, 'fixtures/qa-author-archive-example.cjs');
+    const fixture = join(root, worker, 'fixtures', fixtureName);
     const result = spawnSync(process.execPath, [fixture], {
       cwd: scratch, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: scratch, LANG: 'C.UTF-8' },
     });
