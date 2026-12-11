@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { deviceLockFixture } from '../helpers/headed-device-pg-fixture.js';
 import { diagnoseProblem } from '../../alertness/diagnosis.js';
 import { claimTaskWithLease } from '../../lib/task-lease.js';
@@ -16,6 +17,11 @@ describe.sequential('告警队列口径', () => {
   });
   afterEach(async () => {
     vi.doUnmock('../../db.js');
+    vi.doUnmock('../../event-bus.js');
+    vi.doUnmock('../../events/taskEvents.js');
+    vi.doUnmock('../../alertness/escalation.js');
+    vi.doUnmock('../../alertness/healing.js');
+    vi.useRealTimers();
     if (fixture) await fixture.close();
   });
 
@@ -108,6 +114,71 @@ describe.sequential('告警队列口径', () => {
       }
     }
     expect((await collectMetrics()).queueDepth).toMatchObject({ value: expected, total: 27 });
+  });
+
+  it('未结算原生所有权与真实启动领取一致受到保护', async () => {
+    const id = randomUUID(), runId = randomUUID();
+    const request = { task_id: id, run_id: runId, input_digest: 'a'.repeat(64), request_nonce: randomUUID() };
+    const host = { machine_id: 'fixture' };
+    await fixture.pool.query(`INSERT INTO tasks (id,title,status,task_type,payload,result)
+      VALUES ($1,'native','queued','research','{}',$2)`, [id, { native_agent: { request, host } }]);
+    await fixture.pool.query(`INSERT INTO task_runs (task_id,run_id,status,context)
+      VALUES ($1,$2,'running',$3)`, [id, runId, { source: 'native-agent', native_agent: { ...request, host, resource_bound: true } }]);
+    expect((await collectMetrics()).queueDepth).toMatchObject({ value: 0, total: 1 });
+    expect((await claimTaskWithLease(fixture.pool, { taskId: id, claimer: 'test', start: true, leaseSeconds: 60 })).status).toBe(409);
+  });
+
+  it('队列拥塞和高严重度信号通过实际保护链执行紧急制动', async () => {
+    await fixture.pool.query(`ALTER TABLE tasks ADD COLUMN priority text, ADD COLUMN trigger_source text, ADD COLUMN error_message text;
+      CREATE TABLE alertness_escalations (id uuid PRIMARY KEY, timestamp timestamptz, from_level text, to_level text, trigger_reason text, response_level text, actions_taken jsonb)`);
+    await fixture.pool.query(`INSERT INTO tasks (id,title,status,task_type,payload,priority,trigger_source)
+      SELECT gen_random_uuid(),'load','queued','research','{}','P1','manual' FROM generate_series(1,65)`);
+    const { rows } = await fixture.pool.query(`INSERT INTO tasks (id,title,status,task_type,payload,priority,trigger_source)
+      VALUES (gen_random_uuid(),'auto','queued','data','{}','P1','api') RETURNING id`);
+    const metrics = await collectMetrics();
+    metrics.errorRate = { value: 100, status: 'danger' };
+    const history = Array.from({ length: 4 }, () => ({ metrics: { queueDepth: metrics.queueDepth, errorRate: { value: 0 } } }));
+    const diagnosis = await diagnoseProblem(metrics, history);
+    expect(diagnosis.issues).toEqual(expect.arrayContaining(['queue_blockage', 'error_spike']));
+    expect(diagnosis.severity).toBe('high');
+    const emit = vi.fn();
+    vi.doMock('../../event-bus.js', () => ({ emit }));
+    const { escalateResponse, executeResponse } = await import('../../alertness/escalation.js');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    await escalateResponse(3, diagnosis);
+    vi.setSystemTime(new Date('2026-01-01T00:02:01Z'));
+    const response = await escalateResponse(3, diagnosis);
+    expect(response.level).toBe('emergency_brake');
+    const actions = await executeResponse(response);
+    expect(actions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'stop_dispatch', success: true }),
+      expect.objectContaining({ action: 'cancel_pending', success: true, result: { canceled: 1 } }),
+      expect.objectContaining({ action: 'enable_safe_mode', success: true }),
+    ]));
+    expect(emit).toHaveBeenCalledWith('escalation:stop_dispatch');
+    expect(emit).toHaveBeenCalledWith('escalation:safe_mode', { enabled: true });
+    const row = await fixture.pool.query('SELECT status,error_message FROM tasks WHERE id=$1', [rows[0].id]);
+    expect(row.rows[0]).toEqual({ status: 'paused', error_message: 'escalation_emergency_brake' });
+  });
+
+  it('真实评估将历史总量与启动候选分别写入数据库', async () => {
+    await fixture.pool.query(`CREATE TABLE alertness_metrics (id uuid, timestamp timestamptz, metric_type text, metric_value numeric, threshold_status text, alertness_level integer);
+      INSERT INTO tasks (id,title,status,task_type,payload)
+      SELECT gen_random_uuid(),'retired','queued','harness_initiative','{}' FROM generate_series(1,65);
+      INSERT INTO tasks (id,title,status,task_type,payload) VALUES (gen_random_uuid(),'ready','queued','research','{}')`);
+    vi.doMock('../../event-bus.js', () => ({ emit: vi.fn() }));
+    vi.doMock('../../events/taskEvents.js', () => ({ publishAlertnessChanged: vi.fn() }));
+    vi.doMock('../../alertness/escalation.js', () => ({ escalateResponse: vi.fn(async () => null), executeResponse: vi.fn(), getCurrentResponseLevel: vi.fn() }));
+    vi.doMock('../../alertness/healing.js', () => ({ applySelfHealing: vi.fn(), getRecoveryStatus: vi.fn(), startRecovery: vi.fn() }));
+    const { evaluateAlertness } = await import('../../alertness/index.js');
+    await evaluateAlertness();
+    const result = await fixture.pool.query(`SELECT metric_type, metric_value::int AS value, threshold_status
+      FROM alertness_metrics WHERE metric_type IN ('queueDepth','queueStartCandidates') ORDER BY metric_type`);
+    expect(result.rows).toEqual([
+      { metric_type: 'queueDepth', value: 66, threshold_status: 'danger' },
+      { metric_type: 'queueStartCandidates', value: 1, threshold_status: 'normal' },
+    ]);
   });
 
 });
