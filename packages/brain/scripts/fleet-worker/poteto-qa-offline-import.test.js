@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 it.each([
   ['无依赖归档可以导入实际独立作者入口', 'qa-author-archive-example.cjs'],
   ['隔离未使用依赖后，后页源码进入作者上下文', 'qa-author-pagination-example.cjs'],
+  ['隔离未使用依赖后，超限、缺页和不可读补丁被拒绝', 'qa-author-rejection-example.cjs'],
 ])('%s', (_title, fixtureName) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
   const scratch = mkdtempSync(join(tmpdir(), 'qa-offline-'));
@@ -30,7 +31,10 @@ it.each([
       cwd: scratch, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: scratch, LANG: 'C.UTF-8' },
     });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe('pass');
+    if (fixtureName === 'qa-author-rejection-example.cjs') {
+      expect(JSON.parse(result.stdout)).toEqual(['oversized', 'missing-page', 'missing-patch']
+        .map(mode => ({ mode, code: 82, modelCalls: 0 })));
+    } else expect(result.stdout.trim()).toBe('pass');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
