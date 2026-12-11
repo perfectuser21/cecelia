@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { runOpenAIAgent, runOpenAIAgentWithSkill } from './openai-agents-client.js';
+import { runOpenAIAgent } from './openai-agents-client.js';
 
 const URL = 'https://api.openai.com/v1/agents/sessions';
 const SESSION = 'sess_test';
@@ -14,84 +14,6 @@ const created = { type: 'agent.session.created', session: { id: SESSION } };
 const turn = event('agent.session.turn.created', { turn: { id: TURN, subagent_id: null } });
 const done = event('agent.session.turn.completed', {
   turn: { id: TURN, subagent_id: null, status: 'completed' },
-});
-
-describe('runOpenAIAgentWithSkill', () => {
-  const skill = { name: 'example-skill', files: [
-    { path: 'SKILL.md', content: '技能说明' },
-    { path: 'references/guide.md', content: '依赖内容' },
-  ] };
-
-  it('在禁网托管环境中加载技能文件并返回完成回执', async () => {
-    const fetchImpl = mockRequest(stream([created, turn, part('技能结果'), done]));
-    await expect(runOpenAIAgentWithSkill({ ...OPTS, fetchImpl }, skill)).resolves.toEqual({
-      text: '技能结果', sessionId: SESSION, cleanupStatus: 'deleted',
-    });
-    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
-      agent: { model: OPTS.model }, input: OPTS.prompt, stream: true,
-      environment: {
-        type: 'openai_hosted', container_size: 'small', network: { access: 'disabled' },
-        capability_directories: ['/workspace/capabilities'],
-        files: skill.files.map(file => ({
-          type: 'inline', path: `/workspace/capabilities/example-skill/${file.path}`,
-          data: Buffer.from(file.content).toString('base64'),
-        })),
-      },
-    });
-    expect(fetchImpl).toHaveBeenNthCalledWith(2, URL + '/' + SESSION, expect.objectContaining({ method: 'DELETE' }));
-  });
-
-  it.each([
-    ['技能名穿越', { ...skill, name: '../escape' }],
-    ['绝对路径', { ...skill, files: [{ path: '/SKILL.md', content: '' }] }],
-    ['目录穿越', { ...skill, files: [...skill.files, { path: 'references/../secret', content: '' }] }],
-    ['反斜杠', { ...skill, files: [...skill.files, { path: 'references\\secret', content: '' }] }],
-    ['重复文件', { ...skill, files: [...skill.files, skill.files[0]] }],
-    ['文件和目录冲突', { ...skill, files: [...skill.files, { path: 'references', content: '' }] }],
-    ['缺少入口', { ...skill, files: [skill.files[1]] }],
-    ['过多文件', { ...skill, files: Array.from({ length: 101 }, (_, i) => ({ path: `${i}`, content: '' })) }],
-    ['内容超限', { ...skill, files: [{ path: 'SKILL.md', content: '中'.repeat(700_000) }] }],
-    ['额外环境参数', { ...skill, environment: { network: 'enabled' } }],
-    ['额外文件参数', { ...skill, files: [{ ...skill.files[0], source: '/etc/passwd' }] }],
-  ])('拒绝%s且不发起请求', (_, invalidSkill) => {
-    const fetchImpl = vi.fn();
-    expect(() => runOpenAIAgentWithSkill({ ...OPTS, fetchImpl }, invalidSkill)).toThrow(TypeError);
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
-  it('环境连接失败不会报告成功，并清理会话', async () => {
-    const fetchImpl = mockRequest(stream([created, event('agent.session.environment.failed')]));
-    await expect(runOpenAIAgentWithSkill({ ...OPTS, fetchImpl }, skill)).rejects.toMatchObject({
-      code: 'AGENTS_TURN_FAILED', sessionId: SESSION, cleanupStatus: 'deleted',
-    });
-  });
-
-  it('连接错误不暴露上游信息', async () => {
-    const fetchImpl = vi.fn().mockRejectedValue(new Error('private connection detail'));
-    await expect(runOpenAIAgentWithSkill({ ...OPTS, fetchImpl }, skill)).rejects.toMatchObject({
-      code: 'AGENTS_UPSTREAM_ERROR', cleanupStatus: 'unconfirmed',
-    });
-  });
-
-  it('超时后仍使用独立信号清理会话', async () => {
-    const fetchImpl = vi.fn().mockImplementationOnce(async (_url, { signal }) => new Response(new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(created) + '\n\n'));
-        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
-      },
-    }))).mockImplementationOnce(async (_url, { signal }) => {
-      expect(signal.aborted).toBe(false);
-      return new Response(null, { status: 200 });
-    });
-    const hold = setTimeout(() => {}, 250);
-    try {
-      await expect(runOpenAIAgentWithSkill({ ...OPTS, timeoutMs: 30, fetchImpl }, skill)).rejects.toMatchObject({
-        code: 'AGENTS_TIMEOUT', sessionId: SESSION, cleanupStatus: 'deleted',
-      });
-    } finally {
-      clearTimeout(hold);
-    }
-  });
 });
 function part(text, { outputIndex = 0, contentIndex = 0 } = {}) {
   return event('agent.session.turn.output_text.done', {

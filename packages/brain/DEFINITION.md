@@ -1,6 +1,8 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.513
+**Brain 版本**: 1.445.516
+
+提供固定来源和摘要校验的 Skill 包读取与显式 Agent API 调用；不自动启用调度或 Notion 入口。
 
 英文 Notion Tasks 的 `Delegated` 页面可在 Description 中使用 `[agent-api-skill:<名称>]`，以标题和非空页面正文作为输入。服务端按登记的固定提交和摘要读取管理员发布的 Skill 包，OpenAI hosted 执行环境禁用网络；调度器独立后台执行，结果写入 Brain `task_runs` 并投影到 Notion 运行页。
 
