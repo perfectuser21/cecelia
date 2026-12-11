@@ -99,7 +99,7 @@ export async function pushRegisteredRows(pool, token, o) {
         if (!current.rows.length) continue;
       }
       const synced = snapshotGuard ? `CASE WHEN updated_at = $SNAP::timestamptz THEN NOW() ELSE NULL END` : 'NOW()';
-      const finish = (sql, params) => {
+      const finish = async (sql, params) => {
         let expression = synced.replaceAll('$SNAP', `$${params.length + 1}`);
         const values = snapshotGuard ? [...params, r.snapshot_updated_at] : [...params];
         if (snapshotGuard && snapshotTaskRelation) {
@@ -107,7 +107,19 @@ export async function pushRegisteredRows(pool, token, o) {
           expression = expression.replace(' THEN NOW()', ` AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_runs.task_id AND t.notion_id IS NOT DISTINCT FROM $${offset + 1} AND t.tenant_id IS NOT DISTINCT FROM $${offset + 2} AND t.payload IS NOT DISTINCT FROM $${offset + 3}::jsonb) THEN NOW()`);
           values.push(r.task_page_id ?? null, r.task_tenant_id ?? null, r.task_payload == null ? null : JSON.stringify(r.task_payload));
         }
-        return db.query(sql.replace('NOW()', expression), values);
+        if (!snapshotGuard || !snapshotTaskRelation) return db.query(sql.replace('NOW()', expression), values);
+        // 等待关联身份写入事务释放 Run 行锁后，再以新的语句快照核对 Task；
+        // 否则 UPDATE 在行锁等待前取到的旧快照会漏看已提交的身份变化。
+        await db.query('BEGIN');
+        try {
+          await db.query(`SELECT id FROM ${tableFor(r)} WHERE id=$1 FOR UPDATE`, [r.id]);
+          const result = await db.query(sql.replace('NOW()', expression), values);
+          await db.query('COMMIT');
+          return result;
+        } catch (error) {
+          await db.query('ROLLBACK').catch(() => {});
+          throw error;
+        }
       };
       properties = buildProps(r);
       const digest = propsDigest(properties);
