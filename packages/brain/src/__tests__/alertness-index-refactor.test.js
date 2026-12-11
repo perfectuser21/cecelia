@@ -284,3 +284,32 @@ describe('executeConditionalResponse — 条件响应执行', () => {
     expect(startRecovery).not.toHaveBeenCalled();
   });
 });
+
+describe('队列历史口径', () => {
+  it('采集连接失败时真实评估维持警觉', async () => {
+    vi.resetModules();
+    const { collectMetrics } = await import('../alertness/metrics.js');
+    collectMetrics.mockRejectedValueOnce(new Error('DB unavailable'));
+    const { evaluateAlertness, getCurrentAlertness, ALERTNESS_LEVELS } = await import('../alertness/index.js');
+    await expect(evaluateAlertness()).rejects.toThrow('DB unavailable');
+    expect(getCurrentAlertness().level).toBeGreaterThanOrEqual(ALERTNESS_LEVELS.AWARE);
+  });
+
+  it('原队列总量与可启动候选分两条历史写入', async () => {
+    vi.resetModules();
+    const { collectMetrics } = await import('../alertness/metrics.js');
+    collectMetrics.mockResolvedValueOnce({
+      queueDepth: { value: 1, status: 'normal', total: 67, totalStatus: 'danger' },
+    });
+    const { evaluateAlertness } = await import('../alertness/index.js');
+    const db = (await import('../db.js')).default;
+    const client = await db.connect();
+    client.query.mockClear();
+    await evaluateAlertness();
+    const inserts = client.query.mock.calls.filter(([sql]) => sql.includes('INSERT INTO alertness_metrics'));
+    expect(inserts.map(([, args]) => args.slice(0, 3))).toEqual(expect.arrayContaining([
+      ['queueDepth', 67, 'danger'],
+      ['queueStartCandidates', 1, 'normal'],
+    ]));
+  });
+});

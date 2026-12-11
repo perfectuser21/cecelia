@@ -39,7 +39,7 @@ describe('alertness/metrics', () => {
     vi.clearAllMocks();
 
     mockRelease.mockImplementation(() => {});
-    mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+    mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
     mockConnect.mockResolvedValue({
       query: mockClientQuery,
       release: mockRelease
@@ -76,7 +76,7 @@ describe('alertness/metrics', () => {
 
   describe('collectMetrics', () => {
     it('返回包含5种指标的对象', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       const metrics = await collectMetrics();
       expect(metrics).toHaveProperty('memory');
       expect(metrics).toHaveProperty('cpu');
@@ -86,7 +86,7 @@ describe('alertness/metrics', () => {
     });
 
     it('每个指标包含 value/status/unit/timestamp', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       const metrics = await collectMetrics();
       for (const [key, metric] of Object.entries(metrics)) {
         expect(metric).toHaveProperty('value');
@@ -97,7 +97,7 @@ describe('alertness/metrics', () => {
     });
 
     it('内存指标 value 为正数（RSS MB）', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       const metrics = await collectMetrics();
       expect(typeof metrics.memory.value).toBe('number');
       expect(metrics.memory.value).toBeGreaterThanOrEqual(0);
@@ -105,7 +105,7 @@ describe('alertness/metrics', () => {
     });
 
     it('CPU 指标单位为 %', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       const metrics = await collectMetrics();
       expect(metrics.cpu.unit).toBe('%');
       expect(typeof metrics.cpu.value).toBe('number');
@@ -115,14 +115,13 @@ describe('alertness/metrics', () => {
       // 首次自身 CPU 采样保守取 0；全机 loadavg 仅保留为压力观测。
       mockLoadavg.mockReturnValue([0.4]);
       mockCpus.mockReturnValue([1, 2, 3, 4]);
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       const metrics = await collectMetrics();
       expect(metrics.cpu.status).toBe('normal');
     });
 
     it('队列深度来自 DB 查询', async () => {
-      mockClientQuery
-        .mockResolvedValueOnce({ rows: [{ count: '25' }], rowCount: 1 }); // getQueueDepth
+      mockClientQuery.mockResolvedValueOnce({ rows: [{ total: '25', groups: [{ task_type: 'research', count: '25' }] }] });
       const metrics = await collectMetrics();
       expect(metrics.queueDepth.value).toBe(25);
     });
@@ -137,8 +136,20 @@ describe('alertness/metrics', () => {
       expect(metrics.queueDepth.value).toBe(0);
     });
 
+    it('采集故障时保留上次队列压力，不把故障当成恢复', async () => {
+      mockClientQuery.mockResolvedValueOnce({ rows: [{ total: '65', groups: [{ task_type: 'research', count: '65' }] }] });
+      expect((await collectMetrics()).queueDepth.status).toBe('danger');
+      mockClientQuery.mockRejectedValueOnce(new Error('query unavailable'));
+      expect((await collectMetrics()).queueDepth).toMatchObject({ value: 65, total: 65, status: 'danger' });
+    });
+
+    it('数据库连接失败向告警评估抛出异常', async () => {
+      mockConnect.mockRejectedValueOnce(new Error('DB unavailable'));
+      await expect(collectMetrics()).rejects.toThrow('DB unavailable');
+    });
+
     it('错误率基于 operationHistory', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       // 先记录一些操作
       recordOperation(true, 'op1');
       recordOperation(false, 'op2');
@@ -151,13 +162,13 @@ describe('alertness/metrics', () => {
     });
 
     it('无操作历史时错误率为 0', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       const metrics = await collectMetrics();
       expect(metrics.errorRate.value).toBe(0);
     });
 
     it('更新缓存（getRecentMetrics 返回最新值）', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '5' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '5', groups: [{ task_type: 'research', count: '5' }] }], rowCount: 1 });
       await collectMetrics();
       const cached = getRecentMetrics();
       expect(cached).toHaveProperty('memory');
@@ -183,7 +194,7 @@ describe('alertness/metrics', () => {
     });
 
     it('超过上限时移除旧记录（不无限增长）', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       // 添加 15 个操作（上限 10）
       for (let i = 0; i < 15; i++) {
         recordOperation(i % 2 === 0);
@@ -204,7 +215,7 @@ describe('alertness/metrics', () => {
     });
 
     it('超过上限时移除旧记录', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       // 添加 15 个 tick 时间（上限 10）
       for (let i = 0; i < 15; i++) {
         recordTickTime(1000 + i * 100);
@@ -214,7 +225,7 @@ describe('alertness/metrics', () => {
     });
 
     it('多次记录后响应时间为平均值', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       recordTickTime(1000);
       recordTickTime(3000);
       const metrics = await collectMetrics();
@@ -303,7 +314,7 @@ describe('alertness/metrics', () => {
     });
 
     it('collectMetrics 后缓存被更新', async () => {
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '42' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '42', groups: [{ task_type: 'research', count: '42' }] }], rowCount: 1 });
       await collectMetrics();
       const cached = getRecentMetrics();
       expect(cached).toHaveProperty('queueDepth');
@@ -346,7 +357,7 @@ describe('alertness/metrics', () => {
     it.each([[199, 'normal'], [200, 'warning'], [299, 'warning'], [300, 'danger']])(
       'RSS=%sMB 经 collectMetrics 判为 %s', async (rss, expected) => {
         vi.spyOn(process, 'memoryUsage').mockReturnValue({ rss: rss * 1024 * 1024, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0 });
-        mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+        mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
         const metrics = await collectMetrics();
         expect(metrics.memory).toMatchObject({ value: rss, status: expected, unit: 'MB' });
       },
@@ -358,7 +369,7 @@ describe('alertness/metrics', () => {
         vi.setSystemTime(new Date('2026-11-01T00:00:00Z'));
         let user = 0;
         vi.spyOn(process, 'cpuUsage').mockImplementation(() => ({ user, system: 0 }));
-        mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+        mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
         await collectMetrics(); // 首采样只建立增量基线
         let metrics;
         for (let sample = 0; sample < 3; sample++) {
@@ -374,7 +385,7 @@ describe('alertness/metrics', () => {
       recordOperation(false, 'limited', { statusCode: 429 });
       recordOperation(true, 'success');
       recordOperation(false, 'failed', { statusCode: 500 });
-      mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
+      mockClientQuery.mockResolvedValue({ rows: [{ total: '0', groups: [] }], rowCount: 1 });
       expect((await collectMetrics()).errorRate).toMatchObject({ total: 2, failed: 1, value: 50 });
     });
   });

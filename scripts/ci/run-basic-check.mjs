@@ -39,6 +39,7 @@ export function commandsFor(component, shard) {
         step('packages/brain', 'node', 'src/migrate.js'),
         { ...step('packages/brain', 'npx', '--no-install', 'vitest', 'run', '--config', '../../scripts/ci/deep-integration.config.mjs',
           'src/__tests__/integration/task-lease-device-pool.pg.integration.test.js',
+          'src/__tests__/integration/alertness-claimable-queue.pg.integration.test.js',
           'src/__tests__/integration/native-agent-resource-lease.pg.integration.test.js',
           'src/__tests__/integration/native-agent-api-control.pg.integration.test.js',
           'src/__tests__/integration/startup-native-owner.pg.integration.test.js',
