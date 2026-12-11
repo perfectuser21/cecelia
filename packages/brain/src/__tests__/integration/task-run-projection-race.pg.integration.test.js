@@ -5,7 +5,7 @@ import pg from 'pg';
 import { propsDigest, pushRegisteredRows } from '../../lib/notion-projection-engine.js';
 import { taskRunProjectionPageId } from '../../lib/notion-agent-api-selection.js';
 import { buildTaskRunNotionProperties } from '../../notion-push-sync.js';
-import { saveTaskNotionPage } from '../../lib/task-run.js';
+import { saveTaskNotionPage, saveProjectedTaskNotionPage, clearTaskNotionPage } from '../../lib/task-run.js';
 vi.mock('../../notion-capture-ingest.js',()=>({notionRequest:vi.fn(async()=>({id:'inbox-page'})),getNotionInboxConfig:()=>({token:'fake',dbId:'inbox-db'})}));
 import { pushProductToNotionInbox } from '../../notion-inbox-push.js';
 import { syncNotionEntity } from '../../projection/notion.js';
@@ -81,7 +81,7 @@ it.each(['foreign','english'])('真实 PG：目录投影 %s 库身份独立且�
   expect((await snapshot()).notion_synced_at).not.toBeNull();
  }
 });
-it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新关联',async()=>{
+it.each(['pending','directory','clear'])('真实 PG：%s 身份事务持锁时旧快照完成写入不得吞掉新关联',async path=>{
  const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
  const select=source.match(/`(SELECT r\.\*, r\.updated_at::text AS snapshot_updated_at,[\s\S]*?LIMIT 100)`/)[1];
  await pool.query("INSERT INTO tasks (id,title,payload,result,notion_id,notion_synced_at) VALUES ('task','task','{}','{}','old-page',now())");
@@ -93,7 +93,11 @@ it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新�
   const pid=(await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
   let started;const ready=new Promise(resolve=>{started=resolve;});
   running=pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows,snapshotGuard:true,snapshotTaskRelation:true,
-   buildProps:r=>({task:r.task_page_id}),notionReq:async()=>{await saveTaskNotionPage(writer,'task','new-page');started();return{id:'run-page'};}});
+   buildProps:r=>({task:r.task_page_id}),notionReq:async()=>{
+    if(path==='pending')await saveTaskNotionPage(writer,'task','new-page');
+    else if(path==='directory')await saveProjectedTaskNotionPage(writer,'task','new-page');
+    else await clearTaskNotionPage(writer,'task','old-page');
+    started();return{id:'run-page'};}});
   await ready;
   let blocked=false;
   for(let i=0;i<200&&!blocked;i++){
@@ -104,7 +108,7 @@ it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新�
   await writer.query('COMMIT');await running;
   const current=await snapshot();
   expect(current.notion_synced_at).toBeNull();
-  expect((await pool.query(select)).rows[0].task_page_id).toBe('new-page');
+  expect((await pool.query(select)).rows[0].task_page_id).toBe(path==='clear'?null:'new-page');
  } finally { await writer.query('ROLLBACK').catch(()=>{});if(running)await running;writer.release(); }
 });
 it.each(['stored-page-conflict','cross-tenant'])('真实 PG：Agent %s 重投清除旧 Task 关联',async problem=>{
