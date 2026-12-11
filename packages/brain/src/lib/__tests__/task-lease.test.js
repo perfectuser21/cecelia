@@ -50,3 +50,28 @@ describe('获客跨机controller不能代替实际业务终态',()=>{
   expect(query.mock.calls.some(c=>c[0].includes('UPDATE device_locks SET expires_at'))).toBe(true);
  });
 });
+
+describe('Agent API Skill 租约过期', () => {
+  it('已有或未知执行不会回队，保留待核查状态', async () => {
+    const row = { id: 'task', task_id: 'task', status: 'in_progress', source: 'claim', claimer: 'worker',
+      task_claimed_by: 'worker', task_epoch: 'epoch', lease_epoch: 'epoch', payload: { execution_mode: 'agents-api-skill' } };
+    const query = vi.fn(async sql => sql.includes('FROM task_leases l') ? { rows: [row] } : { rows: [] });
+    const db = { query, release: vi.fn() };
+    const result = await reapExpiredLeases({ query, connect: async () => db });
+    expect(result.requeued).toBe(0);
+    expect(query.mock.calls.some(([sql]) => sql.includes("status='blocked'") && sql.includes('task_runs'))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes("status = 'queued'"))).toBe(false);
+  });
+});
+
+it('已有未结束预约的过期租约仍须释放并标记待核查', async () => {
+  const row = { id: 'task', task_id: 'task', status: 'in_progress', source: 'claim', claimer: 'worker',
+    task_claimed_by: 'worker', task_epoch: 'epoch', lease_epoch: 'epoch', payload: { execution_mode: 'agents-api-skill' } };
+  const query = vi.fn(async sql => sql.includes('FROM task_leases l') ? { rows: [row] }
+    : sql.includes('JOIN task_runs r') ? { rows: [{ '?column?': 1 }] } : { rows: [] });
+  const db = { query, release: vi.fn() };
+  const result = await reapExpiredLeases({ query, connect: async () => db });
+  expect(result.released).toBe(1);
+  expect(result.skipped).toBe(0);
+  expect(query.mock.calls.some(([sql]) => sql.includes("status='blocked'") && sql.includes('task_runs'))).toBe(true);
+});

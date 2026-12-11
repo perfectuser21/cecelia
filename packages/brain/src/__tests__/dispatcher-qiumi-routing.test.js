@@ -188,6 +188,34 @@ describe('dispatchQiumiTask：三态出口', () => {
 
 describe('dispatchNextTask：接线点在 claim 之后、标 in_progress 之前', () => {
 
+  it('Agent API Skill 在真实 tick 路由停放，不触发秋米或原生执行器', async () => {
+    const row = { ...candidate, payload: { execution_mode: 'agents-api-skill' }, claimed_by: 'tick', claimed_at: '2026-12-11T00:00:00Z' };
+    _candidatePool = [row];
+    wireQueries({ row });
+    mockQuery.mockImplementation(async sql => {
+      if (/UPDATE tasks SET claimed_by = \$1/.test(sql)) return { rows: [{ id: row.id, claim_stamp: row.claimed_at }] };
+      if (/SELECT \* FROM tasks WHERE id = \$1/.test(sql)) return { rows: [row] };
+      if (/agent_skill_dispatch_lifecycle_unsupported/.test(sql)) return { rows: [{ id: row.id }] };
+      return { rows: [] };
+    });
+    const result = await dispatchNextTask(null);
+    expect(result).toMatchObject({ dispatched: false, reason: 'agent_skill_dispatch_lifecycle_unsupported', parked: true });
+    expect(routeQiumiTask).not.toHaveBeenCalled();
+    expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
+    expect(mockUpdateTask).not.toHaveBeenCalled();
+    const [, params] = mockQuery.mock.calls.find(([sql]) => /agent_skill_dispatch_lifecycle_unsupported/.test(sql));
+    expect(params[2]).toBe(row.claimed_at);
+  });
+
+  it('认领变化或已有运行时不回落原生路由，停放结果如实返回', async () => {
+    const row = { ...candidate, payload: { execution_mode: 'agents-api-skill' }, result: { agent_api_skill: { state: 'submitted_or_unknown' } }, claimed_by: 'other', claimed_at: '2026-12-11T00:00:00Z' };
+    wireQueries({ row });
+    const result = await dispatchQiumiTask(row, { claimOwner: 'prior-owner' });
+    expect(result).toMatchObject({ outcome: 'return', result: { parked: false, reason: 'agent_skill_dispatch_lifecycle_unsupported' } });
+    expect(routeQiumiTask).not.toHaveBeenCalled();
+    expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
+  });
+
   it('agent 决策：路由发生在 updateTask(in_progress) 之前（调用序守卫）', async () => {
     _candidatePool = [candidate];
     wireQueries();

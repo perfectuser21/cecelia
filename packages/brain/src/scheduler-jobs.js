@@ -69,6 +69,7 @@ import { reapNativeAgentRuns } from './native-agent-executor.js';
 import { reapOpenclawAgentRuns } from './openclaw-agent-executor.js';
 import { runWorkflowCommanderDispatch } from './lib/workflow-commander-dispatch.js';
 import { reapExpiredLeases } from './lib/task-lease.js';
+import { runAgentApiSkillScheduler } from './agent-api-skill-scheduler.js';
 import { runNodeOnboardingJob, runNodeExecutionOnboardingJob } from './node-onboarding/service.js';
 import { reapLegacyScriptRuns, reapManagedScriptRuns } from './script-executor.js';
 import { reconcileDelegatedDeviceJobs } from './routing/device-delegation.js';
@@ -96,6 +97,7 @@ const BJ_TZ = 'Asia/Shanghai';
 //   { cron, tz }     —— 钟点/窗口型：五段 cron + IANA 时区
 // 与 livenessIntervalSec（活性尺子，只回答"调度轮多久调一次它"）是两回事，勿混。
 export const JOBS = [
+  { name: 'agent-api-skill-dispatch', cadence: { everySec: 30 }, completionCadenceMs: 30_000, needsPool: true, timeoutMs: 30_000, handler: runAgentApiSkillScheduler, description: 'Agent API Skill 专用后台领取与运行' },
   // machine-vitals 必须排首位：串行轮内后面 19 个 job 的延迟会把采样推过 STALE_MS(180s)，
   // harness 派发热路径读到的就是过期缓存（beeba317 终审 Fix 3）。
   { name: 'machine-vitals', cadence: { everySec: 60 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => sampleMachineVitals(pool), description: '本机体征采样（docker容器数/VM内存/盘，60s，harness admission 数据源，beeba317）' },
@@ -230,7 +232,7 @@ const PROJECTION_JOB_NAME_SET = new Set([
 export const PROJECTION_JOBS = JOBS.filter(job => PROJECTION_JOB_NAME_SET.has(job.name));
 // GTD幂等初始化、窄授权手机派发和收尾共用独立循环，避免重启入口排在慢job后。
 // recurring-tasks 也在这里：定时到点建单不能排在串行慢轮后面（轮长 3-9 分钟 = 定时误差，任务 942491c2）。
-const COMPLETION_JOB_NAMES = new Set(['common-runner-dispatch', 'script-reaper', 'managed-script-reaper', 'node-onboarding', 'node-execution-onboarding', 'phone-rpa-dispatch', 'openclaw-agent-reaper', 'native-agent-reaper', 'registered-coding-qa', 'toonflow-managed-qa', 'workspace-protected-delivery', 'notion-gtd-sync', 'recurring-tasks', 'workflow-assembly-reconcile', 'workflow-commander-dispatch']);
+const COMPLETION_JOB_NAMES = new Set(['agent-api-skill-dispatch', 'common-runner-dispatch', 'script-reaper', 'managed-script-reaper', 'node-onboarding', 'node-execution-onboarding', 'phone-rpa-dispatch', 'openclaw-agent-reaper', 'native-agent-reaper', 'registered-coding-qa', 'toonflow-managed-qa', 'workspace-protected-delivery', 'notion-gtd-sync', 'recurring-tasks', 'workflow-assembly-reconcile', 'workflow-commander-dispatch']);
 export const COMPLETION_JOBS = JOBS.filter(job => COMPLETION_JOB_NAMES.has(job.name));
 export const SERIAL_JOBS = JOBS.filter(job => !PROJECTION_JOB_NAME_SET.has(job.name) && !COMPLETION_JOB_NAMES.has(job.name));
 

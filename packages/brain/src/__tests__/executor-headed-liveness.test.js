@@ -80,6 +80,14 @@ describe('远端受管编码的执行所有权', () => {
 });
 
 describe('本机探针接入既有有头合同', () => {
+  it('Agent API Skill 不受本机探活和启动恢复回队', async () => {
+    task.payload = { execution_mode: 'agents-api-skill', headed_manual: true };
+    task.executor_kind = 'brain-local';
+    expect(await probeTwice()).toEqual([]);
+    expect((await executor.syncOrphanTasksOnStartup()).external_skipped).toBe(1);
+    expect(task.status).toBe('in_progress');
+    expect(boundary.pool.query.mock.calls.some(([sql]) => /UPDATE tasks/.test(sql))).toBe(false);
+  });
   it.each(['project', 'dev'])('%s 已认领但远端会话不可探测，不能按本机无PID回队', async (taskType) => {
     task.task_type = taskType;
     executor.suspectProcesses.set(task.id, { firstSeen: new Date().toISOString(), tickCount: 1 });

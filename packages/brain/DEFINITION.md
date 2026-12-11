@@ -1,6 +1,12 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.511
+**Brain 版本**: 1.445.512
+
+英文 Notion Tasks 的 `Delegated` 页面可在 Description 中使用 `[agent-api-skill:<名称>]`，以标题和非空页面正文作为输入。服务端按登记的固定提交和摘要读取管理员发布的 Skill 包，OpenAI hosted 执行环境禁用网络；调度器独立后台执行，结果写入 Brain `task_runs` 并投影到 Notion 运行页。
+
+入口与后台默认关闭，受 `NOTION_AGENT_API_SKILL_ENABLED`、`AGENT_API_SKILLS_ENABLED`、`OPENAI_AGENTS_API_KEY`、`AGENT_SKILL_BUNDLE_ROOT` 和 `NOTION_TENANT_MAP` 配置控制。`packages/brain/scripts/agent-skill-bundle/publish.js` 从本地已获取的 `origin/main` 可信提交离线生成技能包；发布包后仍须单独绑定登记和部署。真实 Notion 生产链尚待验收。
+
+Runs 投影正文保留任务来源的 Notion 页面链接，优先使用运行上下文中冻结的来源页，其次使用任务保存的来源页。
 
 登记仓和 Workspace 的普通编码任务按各自正式路由与当前开发、QA 双授权判断能否并行。同项目中的异仓写入可以并行，同仓写入、身份不明及未完成的依赖继续阻挡派发。
 

@@ -334,18 +334,22 @@ async function markPendingResume(pool, task, handoff, items) {
  * 任何异常吞成 warn，不挡调用方。唯一入口是 lib/task-terminal.js 的 afterTerminalTransition——
  * 业务代码不要直接调本函数，否则又回到"接棒只挂一条路径"的老病。
  */
-export async function relayOnComplete(pool, taskId, { sessionId = null } = {}) {
+export async function relayOnComplete(pool, taskId, { sessionId = null, strict = false } = {}) {
   try {
     const { rows } = await pool.query(
       `SELECT id, title, status, priority, task_type, executor_kind, payload, parent_task_id, project_id, result, summary FROM tasks WHERE id = $1::uuid`,
       [taskId]
     );
     const task = rows[0];
-    if (!task || !RELAY_TERMINAL_STATUSES.includes(task.status)) return null;
+    if (!task || !RELAY_TERMINAL_STATUSES.includes(task.status)) {
+      if (strict) throw new Error('relay_task_not_found_or_not_terminal');
+      return null;
+    }
     // dev 无 PR 没有交付代码，不得合成交接或根据交接创建下一棒。
     if (task.task_type === 'dev' && task.status === 'completed_no_pr') return null;
     const { handoff, synthesized } = await ensureHandoffOnComplete(pool, task, { sessionId });
     const spawned = await materializeNextSteps(pool, task, handoff);
+    if (strict && spawned.skipped.some(step => step.error)) throw new Error('relay_steps_unconfirmed');
     if (spawned.tasks.length || spawned.decisions.length || spawned.resume.length) {
       console.log(`[relay-baton] task=${taskId} 接棒：子任务 ${spawned.tasks.length}，待拍板 ${spawned.decisions.length}，有头待续 ${spawned.resume.length}`);
     }
@@ -354,11 +358,14 @@ export async function relayOnComplete(pool, taskId, { sessionId = null } = {}) {
     let brief = null;
     try {
       brief = await applyHandoffBriefDelta(pool, task, handoff);
+      if (strict && task.project_id && handoff?.brief_delta && brief === null) throw new Error('relay_brief_unconfirmed');
     } catch (err) {
+      if (strict) throw err;
       console.warn(`[relay-baton] task=${taskId} brief_delta 应用失败（不阻塞接棒）: ${err.message}`);
     }
     return { synthesized, brief, ...spawned };
   } catch (err) {
+    if (strict) throw err;
     console.warn(`[relay-baton] task=${taskId} 接棒失败（不阻塞）: ${err.message}`);
     return null;
   }
