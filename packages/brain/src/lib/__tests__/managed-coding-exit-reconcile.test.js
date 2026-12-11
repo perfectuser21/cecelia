@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { reconcileManagedCodingExit, createManagedCodingExitReaper } from '../managed-coding-exit-reconcile.js';
 
 const taskId = '11111111-1111-4111-8111-111111111111';
@@ -112,4 +116,16 @@ it('前十项无法确认时下一轮继续扫描后续任务', async () => {
   await reaper(pool);
   expect(pool.query.mock.calls[1][1]).toEqual([first[9].claimed_at, first[9].id]);
   expect(reconcile).toHaveBeenCalledWith({ pool, taskId });
+});
+
+it('离线验收快照不安装外部依赖也能载入真实对账入口', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'coding-exit-offline-'));
+  try {
+    const file = join(dir, 'entry.mjs');
+    await writeFile(file, await readFile(new URL('../managed-coding-exit-reconcile.js', import.meta.url)));
+    const api = await import(pathToFileURL(file).href);
+    const pool = { query: vi.fn().mockResolvedValue({ rows: [] }) };
+    expect(await api.reconcileManagedCodingExit({ pool, taskId })).toEqual({ status: 'unconfirmed' });
+    expect(pool.query).toHaveBeenCalledOnce();
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
