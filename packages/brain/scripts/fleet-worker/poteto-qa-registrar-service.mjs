@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { createPublicKey } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
@@ -13,8 +15,10 @@ import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
 
 const config='/usr/local/etc/cecelia';
+const releases='/usr/local/libexec/cecelia/poteto-qa-releases';
+const runDirectory='/usr/local/var/run/cecelia';
 const registryPath='/usr/local/var/cecelia/poteto-qa-registrations';
-const socket='/usr/local/var/run/cecelia/poteto-qa-registration.sock';
+export const defaultRegistrarSocket=path.join(runDirectory,'poteto-qa-registration.sock');
 const sizeLimit=360000;
 function ownedAncestors(file) {
   let dir=path.dirname(file);
@@ -108,22 +112,81 @@ const exactTime = value => {
   return Number.isSafeInteger(ms) && new Date(ms).toISOString() === value ? ms : NaN;
 };
 
+export function registrarInstanceArgument(args) {
+  if (args.length === 0) return undefined;
+  if (args.length !== 2 || args[0] !== '--registrar-instance'
+    || typeof args[1] !== 'string' || args[1].length !== 36 || !taskId.test(args[1])) {
+    throw Error('qa_registrar_instance_invalid');
+  }
+  return args[1];
+}
+
+export function loadScopedRegistrar(instanceId, releaseRoot, {
+  readProtected = protectedFile, readIssuer = file => protectedFile(file, { secret: true }),
+  socketDirectory = runDirectory,
+} = {}) {
+  if (registrarInstanceArgument(['--registrar-instance', instanceId]) !== instanceId
+    || path.dirname(releaseRoot) !== releases || !revision.test(path.basename(releaseRoot))) {
+    throw Error('qa_registrar_instance_invalid');
+  }
+  const name = 'poteto-qa-registrar-' + instanceId;
+  const descriptorPath = path.join(config, name + '.json');
+  const bytes = readProtected(descriptorPath);
+  const descriptor = JSON.parse(bytes);
+  const pinsProbe = descriptor !== null && typeof descriptor === 'object' && Object.hasOwn(descriptor, 'probe_profile_sha256');
+  const fields = pinsProbe ? 'issuer_revision,issuer_sha256,probe_profile_sha256,registrar_revision,schema_version'
+    : 'issuer_revision,issuer_sha256,registrar_revision,schema_version';
+  if (!descriptor || typeof descriptor !== 'object' || Array.isArray(descriptor)
+    || Object.keys(descriptor).sort().join(',') !== fields
+    || (pinsProbe && !isText(checksum, descriptor.probe_profile_sha256))
+    || descriptor.schema_version !== 'poteto-qa-registrar-instance/v1'
+    || descriptor.registrar_revision !== path.basename(releaseRoot)
+    || !isText(revision, descriptor.issuer_revision) || !isText(checksum, descriptor.issuer_sha256)) {
+    throw Error('qa_registrar_instance_invalid');
+  }
+  const issuerRoot = path.join(releases, descriptor.issuer_revision);
+  const issuerPath = path.join(issuerRoot, 'staging', 'issuer.json');
+  for (const [root, sha] of [[releaseRoot, descriptor.registrar_revision], [issuerRoot, descriptor.issuer_revision]]) {
+    if (readProtected(path.join(root, 'SOURCE_REVISION')).toString('utf8').trim() !== sha) {
+      throw Error('qa_registrar_instance_invalid');
+    }
+  }
+  const probeProfile = pinsProbe ? path.join(releaseRoot, 'staging', 'probe.json') : undefined;
+  if (digest(readIssuer(issuerPath)) !== descriptor.issuer_sha256
+    || (probeProfile && digest(readProtected(probeProfile)) !== descriptor.probe_profile_sha256)) {
+    throw Error('qa_registrar_instance_invalid');
+  }
+  return Object.freeze({
+    instanceId, issuerPath, issuerRevision: descriptor.issuer_revision, issuerSha256: descriptor.issuer_sha256,
+    activePath: path.join(config, name + '-launcher.json'), scopePath: path.join(config, name + '-scope.json'),
+    socketPath: path.join(socketDirectory, 'poteto-qa-registration-' + instanceId + '.sock'),
+    probeProfile, probeProfileSha256: descriptor.probe_profile_sha256,
+    assertCurrent() {
+      if (!bytes.equals(readProtected(descriptorPath))) throw Error('qa_registrar_maintenance');
+    },
+  });
+}
+
 export function createRegistrarRouteGuard({
-  releaseRoot, activePath, scopePath, issuerPath, issuerSha256, readProtected, readIssuer, now = Date.now,
+  releaseRoot, activePath, scopePath, issuerPath, issuerSha256, readProtected, readIssuer,
+  instance, launcherIssuerPath, now = Date.now,
 }) {
   return (operation, binding) => {
     const unavailable = () => { throw Error('qa_registrar_maintenance'); };
     let profile;
-    try { profile = JSON.parse(readProtected(activePath)); }
-    catch { unavailable(); }
+    try {
+      instance?.assertCurrent();
+      profile = JSON.parse(readProtected(activePath));
+    } catch { unavailable(); }
     const launcherRelease = profile?.release;
-    if (launcherRelease === path.join(releaseRoot, 'launcher')
+    if (!instance && launcherRelease === path.join(releaseRoot, 'launcher')
       && profile.launcher === path.join(launcherRelease, 'run-poteto-qa')) return;
 
     let scope;
     try { scope = JSON.parse(readProtected(scopePath)); }
     catch { unavailable(); }
     const brainScope = scope?.schema_version === brainScopeSchema;
+    const operations = instance?.probeProfile ? [...scopeOperations, '/v1/verify'] : scopeOperations;
     const fields = brainScope ? [...scopeFields, 'brain_image'] : scopeFields;
     const activeAt = now();
     const starts = exactTime(scope?.not_before);
@@ -136,23 +199,34 @@ export function createRegistrarRouteGuard({
       || path.normalize(launcherRelease) !== launcherRelease || path.basename(launcherRelease) !== 'launcher'
       || path.dirname(path.dirname(launcherRelease)) !== path.dirname(releaseRoot)
       || !decisionRelease.test(path.basename(path.dirname(launcherRelease)))
+      || (instance && !path.basename(path.dirname(launcherRelease)).startsWith('decision-' + instance.instanceId + '-'))
       || profile.launcher !== path.join(launcherRelease, 'run-poteto-qa')
       || scope.issuer_sha256 !== issuerSha256 || !isText(checksum, scope.issuer_sha256)
       || !isText(checksum, scope.launcher_sha256) || profile.sha256 !== scope.launcher_sha256
       || profile.artifacts?.['run-poteto-qa'] !== scope.launcher_sha256
       || !(Number.isSafeInteger(activeAt) && starts <= activeAt && activeAt < expires && expires - starts <= maxScopeMs)
       || !Array.isArray(scope.operations) || scope.operations.length === 0
-      || scope.operations.length > scopeOperations.length
+      || scope.operations.length > operations.length
       || new Set(scope.operations).size !== scope.operations.length
-      || !scope.operations.every(route => scopeOperations.includes(route))
+      || !scope.operations.every(route => operations.includes(route))
       || scope.repo !== CECELIA_QA_REPO || !isText(taskId, scope.task_id)
       || !Number.isSafeInteger(scope.pr) || scope.pr < 1
       || !isText(revision, scope.base) || !isText(revision, scope.head) || scope.base === scope.head) unavailable();
 
     let intact;
     try {
+      const issuer = readIssuer(issuerPath);
       intact = digest(readProtected(profile.launcher)) === scope.launcher_sha256
-        && digest(readIssuer(issuerPath)) === scope.issuer_sha256;
+        && digest(issuer) === scope.issuer_sha256;
+      if (instance && intact) {
+        const copyPath = path.join(path.dirname(launcherRelease), 'staging', 'issuer.json');
+        const copy = readProtected(copyPath);
+        intact = (launcherIssuerPath === undefined || launcherIssuerPath === copyPath)
+          && (instance.probeProfile
+            ? digest(readProtected(instance.probeProfile)) === instance.probeProfileSha256
+              && isDeepStrictEqual(JSON.parse(copy), { ...JSON.parse(issuer), probe_profile: instance.probeProfile })
+            : digest(copy) === scope.issuer_sha256);
+      }
     } catch { unavailable(); }
     if (!intact) unavailable();
     if (!scope.operations.includes(operation) || !scopeIdentity.every(field => binding?.[field] === scope[field])) {
@@ -181,17 +255,18 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
   };
 }
 
-export function createProductionRegistration() {
+export function createProductionRegistration(instanceId) {
   if (process.getuid?.()!==0) throw Error('qa_registrar_root_required');
   const activePath=path.join(config,'poteto-qa-launcher.json');
   const self=fileURLToPath(import.meta.url);
   const releaseRoot=path.resolve(path.dirname(self),'../../../..');
-  const expected='/usr/local/libexec/cecelia/poteto-qa-releases/';
-  if (path.dirname(releaseRoot)+'/'!==expected || !/^[a-f0-9]{40}$/.test(path.basename(releaseRoot))) {
+  if (path.dirname(releaseRoot)!==releases || !/^[a-f0-9]{40}$/.test(path.basename(releaseRoot))) {
     throw Error('qa_registrar_release_invalid');
   }
+  const instance = instanceId === undefined ? undefined : loadScopedRegistrar(instanceId, releaseRoot);
   const cfg=JSON.parse(protectedFile(path.join(config,'poteto-qa-case-registration.json')));
-  if (!Array.isArray(cfg.after_merge) || !cfg.after_merge.every(v=>typeof v==='string') || cfg.release!==path.basename(releaseRoot)) {
+  if (!Array.isArray(cfg.after_merge) || !cfg.after_merge.every(v=>typeof v==='string')
+    || cfg.release !== (instance?.issuerRevision ?? path.basename(releaseRoot))) {
     throw Error('qa_registrar_config_invalid');
   }
   const key=createPublicKey(protectedFile(POTETO_QA_STAGE_PUBLIC_KEY));
@@ -200,13 +275,14 @@ export function createProductionRegistration() {
     githubToken:protectedFile(path.join(config,'poteto-qa-github-token'),{secret:true}).toString().trim()});
   const registry=createPotetoQaCaseRegistry({root:registryPath,lookupRegisteredRepo:readRegisteredQaRepository});
   const stageStore = createPotetoQaStageStore({ root: POTETO_QA_STAGE_ROOT, publicKey: key });
-  const issuerPath = path.join(releaseRoot, 'staging', 'issuer.json');
+  const issuerPath = instance?.issuerPath ?? path.join(releaseRoot, 'staging', 'issuer.json');
   const readIssuer = file => protectedFile(file, { secret: true });
   const issuer = readIssuer(issuerPath);
   const stageReviewer = JSON.parse(issuer).actor;
-  const ensureActive = createRegistrarRouteGuard({ releaseRoot, activePath, issuerPath,
-    scopePath: path.join(config, 'poteto-qa-registrar-scope.json'), issuerSha256: digest(issuer),
-    readProtected: protectedFile, readIssuer,
+  const ensureActive = createRegistrarRouteGuard({ releaseRoot,
+    activePath: instance?.activePath ?? activePath, issuerPath,
+    scopePath: instance?.scopePath ?? path.join(config, 'poteto-qa-registrar-scope.json'),
+    issuerSha256: instance?.issuerSha256 ?? digest(issuer), readProtected: protectedFile, readIssuer, instance,
   });
   const authorizeCases = binding => ensureActive('/v1/register', binding);
   const authorizeStage = binding => ensureActive('/v1/stage', binding);
@@ -245,31 +321,48 @@ export function createProductionRegistration() {
       return runAsQa(r, brainImage);
     }});
   };
-  return { registerCases, registerStage: createStageRegistration({
+  return { socketPath: instance?.socketPath ?? defaultRegistrarSocket, scoped: Boolean(instance),
+    registerCases, registerStage: createStageRegistration({
     ledger, publicKey: key, store: stageStore, ensureActive: authorizeStage, readCase, reviewer: stageReviewer,
   }) };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
-  const { registerCases, registerStage } = createProductionRegistration();
-  ownedAncestors(socket);
-  if(fs.existsSync(socket)) {
-    const stat=fs.lstatSync(socket);
-    if(!stat.isSocket() || stat.uid!==0) throw Error('qa_registrar_socket_conflict');
-    // launchd supplies a single process; preserve a live incumbent on concurrent startup.
-    const net=await import('node:net');
+function setRegistrarSocketPermissions(socketPath) {
+  const gid=Number(execFileSync('/usr/bin/id',['-g','_cecelia'],{encoding:'utf8'}).trim());
+  fs.chownSync(socketPath,0,gid);
+  fs.chmodSync(socketPath,0o660);
+}
+
+export async function listenRegistrar({ socketPath, registerCases, registerStage, scoped,
+  protectSocket = ownedAncestors, setSocketPermissions = setRegistrarSocketPermissions }) {
+  protectSocket(socketPath);
+  const entry = fs.lstatSync(socketPath, { throwIfNoEntry: false });
+  if (entry) {
+    if (scoped || !entry.isSocket() || entry.uid !== 0) throw Error('qa_registrar_socket_conflict');
+    // Keep the default launchd service's handling of a stale socket.
     const live=await new Promise((resolve,reject)=>{
-      const probe=net.connect(socket);
+      const probe=net.connect(socketPath);
       probe.once('connect',()=>{probe.destroy();resolve(true);});
       probe.once('error',e=>e.code==='ECONNREFUSED'?resolve(false):reject(e));
     });
     if(live) throw Error('qa_registrar_already_running');
-    fs.unlinkSync(socket);
+    fs.unlinkSync(socketPath);
   }
-  process.umask(0o077);
   const server=http.createServer({requestTimeout:300000,headersTimeout:10000},createRegistrarHandler(registerCases, registerStage));
-  server.listen(socket,()=>{
-    const gid=Number(execFileSync('/usr/bin/id',['-g','_cecelia'],{encoding:'utf8'}).trim());
-    fs.chownSync(socket,0,gid);fs.chmodSync(socket,0o660);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => {
+      server.removeListener('error', reject);
+      try { setSocketPermissions(socketPath); resolve(); }
+      catch (error) { server.close(() => reject(error)); }
+    });
   });
+  return server;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
+  const instanceId = registrarInstanceArgument(process.argv.slice(2));
+  const registration = createProductionRegistration(instanceId);
+  process.umask(0o077);
+  await listenRegistrar(registration);
 }

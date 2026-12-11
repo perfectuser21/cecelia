@@ -1,6 +1,7 @@
 import { createHash, sign } from 'node:crypto';
 import { liveAgentsCriterion } from './poteto-qa-live-agents-probe.mjs';
 import http from 'node:http';
+import { defaultRegistrarSocket } from './poteto-qa-registrar-service.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import author from './qa-author-contract.cjs';
 import { selectProtectedCase, createPotetoQaCaseRegistry, validBrainSourceRuntime } from './poteto-qa-cases.mjs';
@@ -72,10 +73,10 @@ function reviewTargets(proposals) {
     proposal_sha256:hash(p)}));
 }
 
-export function postReviewedCases(envelope) {
+export function postReviewedCases(envelope, socketPath = defaultRegistrarSocket) {
   const bytes = Buffer.from(JSON.stringify(envelope));
   return new Promise((resolve, reject) => {
-    const request = http.request({ socketPath:'/usr/local/var/run/cecelia/poteto-qa-registration.sock',
+    const request = http.request({ socketPath,
       method:'POST', path:'/v1/register', headers:{'content-type':'application/json','content-length':bytes.length},
       signal:AbortSignal.timeout(600000) }, response => {
       const chunks = [];
