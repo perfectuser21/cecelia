@@ -20,7 +20,7 @@ export async function taskLeaseFixture() {
   const close = async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); };
   try {
     await pool.query(`CREATE TABLE tasks(
-        id UUID PRIMARY KEY, title TEXT, status TEXT DEFAULT 'queued', task_type TEXT DEFAULT 'data',
+        id UUID PRIMARY KEY, parent_task_id UUID, title TEXT, status TEXT DEFAULT 'queued', task_type TEXT DEFAULT 'data',
         executor_kind TEXT, claimed_by TEXT, claimed_at TIMESTAMPTZ, started_at TIMESTAMPTZ, completed_at TIMESTAMPTZ,
         status_history JSONB DEFAULT '[]', updated_at TIMESTAMPTZ DEFAULT now(), retry_count INT DEFAULT 0, max_retries INT DEFAULT 3,
         error_message TEXT, payload JSONB DEFAULT '{}', result JSONB, metadata JSONB, custom_props JSONB,
