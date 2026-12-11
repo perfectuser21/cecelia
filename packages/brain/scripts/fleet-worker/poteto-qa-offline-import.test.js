@@ -10,7 +10,8 @@ it.each([
   ['隔离未使用依赖后，后页源码进入作者上下文', 'qa-author-pagination-example.cjs'],
   ['隔离未使用依赖后，超限、缺页和不可读补丁被拒绝', 'qa-author-rejection-example.cjs'],
   ['隔离外部边界后，CLI 启动作者并读到后页源码', 'qa-author-cli-preload.cjs'],
-])('%s', (_title, fixtureName) => {
+  ['分页时文件数改变，CLI 在调用模型前拒绝', 'qa-author-cli-preload.cjs', 'count-drift'],
+])('%s', (_title, fixtureName, mode) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
   const scratch = mkdtempSync(join(tmpdir(), 'qa-offline-'));
   const worker = 'packages/brain/scripts/fleet-worker';
@@ -33,13 +34,19 @@ it.each([
     const args = cli ? ['--require', fixture, join(cliRoot, worker, 'poteto-qa-launch.mjs'),
       join(cliRoot, 'fixture/profile.json'), join(cliRoot, 'fixture/pin.json')] : [fixture];
     const result = spawnSync(process.execPath, args, {
-      cwd: scratch, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: scratch, LANG: 'C.UTF-8' },
+      cwd: scratch, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: scratch, LANG: 'C.UTF-8',
+        QA_CLI_FIXTURE_MODE: mode ?? 'normal' },
     });
     if (cli) {
-      // 模型桩在收到上下文后故意终止；80 仅是该测试哨兵，绝非签发通过。
-      expect(result.status, result.stderr).toBe(80);
       expect(result.stderr).toContain('poteto_qa_not_verified');
-      expect(result.stdout.trim().split('\n')).toEqual(['OBS:{"found":true,"count":101}', 'PAGES:[1,2]']);
+      if (mode === 'count-drift') {
+        expect(result.status, result.stderr).toBe(81);
+        expect(result.stdout.trim()).toBe('PAGES:[1,2]');
+      } else {
+        // 模型桩在收到上下文后故意终止；80 仅是该测试哨兵，绝非签发通过。
+        expect(result.status, result.stderr).toBe(80);
+        expect(result.stdout.trim().split('\n')).toEqual(['OBS:{"found":true,"count":101}', 'PAGES:[1,2]']);
+      }
     } else if (fixtureName === 'qa-author-rejection-example.cjs') {
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual(['oversized', 'missing-page', 'missing-patch']

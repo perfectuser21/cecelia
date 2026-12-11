@@ -13,13 +13,13 @@ require('./qa-author-cli-boundaries.cjs')(work, root);
  const binding=author.authorBinding(task);if(!binding)throw Error('fixture-binding');
  const child={id:binding.author_task_id,parent_task_id:id,status:'in_progress',executor_kind:'external-worker',task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:binding}};
  const {criteria,...wire}=binding;const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
- const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'late source'}];let pages=[];
+ const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'late source'}];let pages=[],count=101;
  globalThis.fetch=async input=>{const url=new URL(input);if(url.hostname==='brain.invalid')return Response.json(url.pathname.endsWith('/'+id)?task:child);
  if(url.hostname!=='api.github.com')throw Error('fixture-network-denied');const p=url.pathname;
  if(p===`/repos/${repo}`)return Response.json({full_name:repo,default_branch:'main'});
  if(p===`/repos/${repo}/git/ref/heads/main`)return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:base}});
- if(p===`/repos/${repo}/pulls/${pr}`)return Response.json({number:pr,draft:false,state:'open',merged:false,changed_files:101,base:{sha:base,ref:'main',repo:{full_name:repo}},head:{sha:head,ref:'cp-test',repo:{full_name:repo}}});
- if(p===`/repos/${repo}/pulls/${pr}/files`){const page=Number(url.searchParams.get('page')||1),per=Number(url.searchParams.get('per_page')||30);pages.push(page);return Response.json(files.slice((page-1)*per,page*per));}
+ if(p===`/repos/${repo}/pulls/${pr}`)return Response.json({number:pr,draft:false,state:'open',merged:false,changed_files:count,base:{sha:base,ref:'main',repo:{full_name:repo}},head:{sha:head,ref:'cp-test',repo:{full_name:repo}}});
+ if(p===`/repos/${repo}/pulls/${pr}/files`){const page=Number(url.searchParams.get('page')||1),per=Number(url.searchParams.get('per_page')||30);pages.push(page);if(process.env.QA_CLI_FIXTURE_MODE==='count-drift')count=100;return Response.json(files.slice((page-1)*per,page*per));}
  throw Error('unexpected-fixture-request');};
  fs.mkdirSync(work+'/fixture',{recursive:true,mode:0o700});const f=(name,data)=>{const p=work+'/fixture/'+name;fs.writeFileSync(p,data,{mode:0o600});return p};
  f('review.pem','fixture-no-key');
