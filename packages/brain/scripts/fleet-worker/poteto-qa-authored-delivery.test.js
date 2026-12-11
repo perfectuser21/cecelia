@@ -425,6 +425,14 @@ it.each([
   expect(options.register).not.toHaveBeenCalled();
 });
 
+it('空补丁不可视为已读取，拒绝调用作者和登记',async()=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[{filename:'src/runner.js',status:'modified',patch:''}];
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:82});
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
 it('账本拒绝跨域地址和超限响应，认证信息只发送到固定 GitHub 主机',async()=>{
   const fetchFn=vi.fn(async()=>new Response('x'.repeat(4*1024*1024+1)));
   const ledger=createPotetoQaLedger({brainUrl:'http://localhost:5221',brainToken:'test',githubToken:'test',fetchFn});
