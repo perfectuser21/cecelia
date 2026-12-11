@@ -31,6 +31,9 @@ it('真实 PG：同一快照的两个推送竞争时只创建一个页面',async
  const row=await snapshot();let posts=0,entered,unblock;
  const ready=new Promise(resolve=>{entered=resolve;});const gate=new Promise(resolve=>{unblock=resolve;});
  const notion=async()=>{posts++;entered();await gate;return{id:'page'};};
- const first=push(row,notion);await ready;await push(row,notion);unblock();await first;
+ const first=push(row,notion);await ready;const second=push(row,notion);
+ // 基线会进入第二次 POST 并等待 gate；保护后的第二次尝试会直接让出。
+ await Promise.race([second,new Promise(resolve=>setTimeout(resolve,250))]);
+ unblock();await Promise.all([first,second]);
  expect(posts).toBe(1);expect((await snapshot()).notion_id).toBe('page');
 });
