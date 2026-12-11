@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
@@ -6,6 +6,8 @@ import { propsDigest, pushRegisteredRows } from '../../lib/notion-projection-eng
 import { taskRunProjectionPageId } from '../../lib/notion-agent-api-selection.js';
 import { buildTaskRunNotionProperties } from '../../notion-push-sync.js';
 import { saveTaskNotionPage } from '../../lib/task-run.js';
+vi.mock('../../notion-capture-ingest.js',()=>({notionRequest:vi.fn(async()=>({id:'inbox-page'})),getNotionInboxConfig:()=>({token:'fake',dbId:'inbox-db'})}));
+import { pushProductToNotionInbox } from '../../notion-inbox-push.js';
 let admin, pool, schema;
 const v1='2020-01-01 00:00:00.123456+00', v2='2020-01-01 00:00:00.123457+00';
 beforeAll(async()=>{
@@ -29,12 +31,23 @@ beforeAll(async()=>{
    CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, tenant_id text, payload jsonb, result jsonb, updated_at timestamptz, notion_synced_at timestamptz, notion_props jsonb);
    CREATE TABLE run_definition_bindings (run_id text, workflow_id text, workflow_definition_version_id text);
    CREATE TABLE workflow_definition_versions (id text, workflow_id text, payload jsonb, source_commit text);
+   CREATE TABLE captures (id serial primary key, content text, source text, nature text, ref_task_id text, dedupe_key text unique, notion_page_id text, status text, destination_type text, destination_id text, updated_at timestamptz);
    CREATE TABLE projection_links (target text, entity_type text, entity_id text, external_id text)`);
 });
 afterAll(async()=>{if(pool)await pool.end();if(admin){if(schema)await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}});
-beforeEach(async()=>{await pool.query('TRUNCATE task_runs, tasks, run_definition_bindings, workflow_definition_versions, projection_links');});
+beforeEach(async()=>{await pool.query('TRUNCATE task_runs, tasks, run_definition_bindings, workflow_definition_versions, projection_links, captures');});
 const snapshot=async()=>(await pool.query('SELECT *,updated_at::text AS snapshot_updated_at FROM task_runs')).rows[0];
 const push=(row,notionReq,syncBody=async()=>{})=>pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows:[row],buildProps:r=>({status:r.status}),notionReq,syncBody,snapshotGuard:true});
+it('真实 PG：Inbox 产物留独立幂等锚且不覆盖 Tasks 库页面身份',async()=>{
+ await pool.query("INSERT INTO tasks (id,title,notion_id,notion_synced_at) VALUES ('task','task','english-task-page','2021-01-01')");
+ await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,notion_synced_at,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','2021-01-01','task','{}','2020-01-01')");
+ const product={task_id:'task',product_type:'proposal',title:'proposal'};
+ const result=await pushProductToNotionInbox(pool,product);
+ expect(result.notion_page_id).toBe('inbox-page');
+ expect((await pool.query("SELECT notion_id FROM tasks WHERE id='task'")).rows[0].notion_id).toBe('english-task-page');
+ expect((await pool.query('SELECT notion_page_id FROM captures')).rows[0].notion_page_id).toBe('inbox-page');
+ expect((await pushProductToNotionInbox(pool,product)).reason).toBe('already_pushed');
+});
 it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新关联',async()=>{
  const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
  const select=source.match(/`(SELECT r\.\*, r\.updated_at::text AS snapshot_updated_at,[\s\S]*?LIMIT 100)`/)[1];
