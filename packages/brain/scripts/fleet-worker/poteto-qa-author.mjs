@@ -146,7 +146,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     for (const file of batch) {
       const name = file?.filename;
       if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
-        || names.has(name) || typeof file.patch !== 'string') fail(82,'changes_unavailable');
+        || names.has(name) || typeof file.patch !== 'string' || file.patch.length === 0) fail(82,'changes_unavailable');
       names.add(name);
       files.push({path:name,patch:file.patch});
     }
