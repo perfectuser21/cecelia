@@ -40,6 +40,28 @@ test('离线命令发布并通过真实读取器验证，重复执行幂等', as
   const again = run(); assert.equal(again.status, 0, again.stderr); assert.equal(again.stdout, first.stdout);
 });
 
+test('经脚本符号链接执行时仍发布真实技能包', async t => {
+  const f = await fixture(t);
+  const alias = path.join(f.dir, 'publish-alias.js');
+  await fs.symlink(script, alias);
+  const run = spawnSync(process.execPath, [alias, f.repo, f.root, f.commit, f.name], { env: f.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const metadata = JSON.parse(run.stdout).agent_api;
+  const bundle = await createAgentSkillBundleReader(f.root)({ name: f.name, status: 'active', metadata: { agent_api: metadata } });
+  assert.equal(bundle.name, f.name);
+  assert.equal(metadata.source_commit, f.commit);
+  const invalid = spawnSync(process.execPath, [alias], { env: f.env, encoding: 'utf8' });
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /用法/);
+});
+
+test('作为模块导入时不执行发布，即使 argv 指向不存在的文件', async t => {
+  const f = await fixture(t);
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(new URL('./publish.js', import.meta.url).href)})`, path.join(f.dir, 'nonexistent')], { env: f.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, '');
+});
+
 test('拒绝错误仓库、未合并提交、非法名称和缺失远程跟踪分支', async t => {
   const f = await fixture(t);
   f.git('remote', 'set-url', 'origin', 'https://github.com/other/zenithjoy-skills.git');
