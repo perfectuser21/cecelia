@@ -126,7 +126,8 @@ export async function publish({ repo, root, commit, name }) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const invokedPath = process.argv[1] ? await fs.realpath(process.argv[1]).catch(() => null) : null;
+if (invokedPath && invokedPath === await fs.realpath(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
   if (args.length !== 4) {
     console.error('用法：node publish.js <本地仓库绝对路径> <已有目标根目录绝对路径> <完整commit> <skill名称>');
