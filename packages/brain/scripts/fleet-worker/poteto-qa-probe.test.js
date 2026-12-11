@@ -133,6 +133,29 @@ describe('Poteto 受保护隔离证据探针', () => {
     }
   });
 
+  it.each([
+    [125, 'fixture_execution_unconfirmed'],
+    [201, 'sandbox_dependency_image_invalid'],
+  ])('Brain 重放将容器退出 %s 记录为执行故障，且不会移至候选', async (exitCode, reason) => {
+    const f = fixture();
+    const base = 'b'.repeat(40), head = 'd'.repeat(40);
+    const binding = { task_id: TASK_ID, repo: f.manifest.repo, base, head,
+      author_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f', proposals: [{
+        criterion: 'Brain scoped 环境诊断',
+        assertion: { kind: 'node_behavior', source: 'process.exit(125)' },
+      }] };
+    const command = async (bin, args, options) => args[0] === 'inspect'
+      ? { code: 0, stdout: Buffer.from(JSON.stringify({ Status: 'exited', ExitCode: exitCode })) }
+      : f.command(bin, args, options);
+    const streamArchive = vi.fn(async () => ({ sourceCode: 0, code: exitCode,
+      stdout: Buffer.from('SECRET_FIXTURE_STDOUT'), stderr: Buffer.from('SECRET_FIXTURE_STDERR') }));
+    await expect(replayReviewedCases(binding, { brainImage: 'sha256:' + 'e'.repeat(64), readManifest: () => f.manifest,
+      probeFactory: options => createPotetoQaProbe({ ...options, command, streamArchive }) }))
+      .rejects.toMatchObject({ message: 'qa_registrar_replay_unavailable',
+        diagnostic: { revision: 'base', criterion_index: 0, reason } });
+    expect(streamArchive.mock.calls.map(([args]) => args.sourceArgs.at(-1))).toEqual([base]);
+  });
+
   it('新任务的冻结标题通过固定模板执行，无需查询人工登记', async () => {
     const f = fixture();
     const criterion = '独立验收：README.md 新增可见标题「部署验证」';

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,6 +10,7 @@ import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import { CECELIA_QA_REPO, createPotetoQaCaseRegistry, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { manifestHasQaCase, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { digest, registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { readReplayDiagnostic } from './poteto-qa-registrar-replay.mjs';
 import { liveQaStageContext } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
@@ -43,7 +44,37 @@ function protectedFile(file,{secret=false}={}) {
     return fs.readFileSync(fd);
   } finally { fs.closeSync(fd); }
 }
-function runAsQa(binding, brainImage) {
+export function persistReplayDiagnostic(file, runId, observation, { protect = ownedAncestors } = {}) {
+  if (typeof runId !== 'string' || runId.length !== 36 || !taskId.test(runId) || !readReplayDiagnostic(observation)) {
+    throw Error('qa_registrar_diagnostic_invalid');
+  }
+  const { revision, criterion_index, reason } = observation;
+  const state = { author_run_id: runId, recorded_at: new Date().toISOString(), revision, criterion_index, reason };
+  protect(file);
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  fs.writeFileSync(temporary, JSON.stringify(state) + '\n', { flag: 'wx', mode: 0o600 });
+  try { fs.renameSync(temporary, file); }
+  finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+}
+
+export function registrarReplayResult(code, output, recordFailure) {
+  if (code === 65) throw Error('qa_registrar_replay_failed');
+  if (code !== 0) {
+    if (code === 75 && output.length <= 256 && typeof recordFailure === 'function') {
+      try {
+        const observation = readReplayDiagnostic(JSON.parse(output));
+        if (observation) recordFailure(observation);
+      } catch {
+        // A local recording failure never establishes that the replay completed.
+      }
+    }
+    throw Error('qa_registrar_replay_unavailable');
+  }
+  try { return JSON.parse(output); }
+  catch { throw Error('qa_registrar_replay_unavailable'); }
+}
+
+function runAsQa(binding, brainImage, recordFailure) {
   const runner=fileURLToPath(new URL('./poteto-qa-registrar-replay.mjs',import.meta.url));
   protectedFile(runner);
   return new Promise((resolve,reject)=>{
@@ -55,11 +86,9 @@ function runAsQa(binding, brainImage) {
     child.once('error',error=>{clearTimeout(timer);reject(error);});
     child.once('close',code=>{
       clearTimeout(timer);
-      if(code!==0 || size>20000){
-        reject(Error(code===65 ? 'qa_registrar_replay_failed' : 'qa_registrar_replay_unavailable'));
-        return;
-      }
-      try {resolve(JSON.parse(Buffer.concat(output).toString('utf8')));} catch {reject(Error('qa_registrar_replay_unavailable'));}
+      if (size > 20000) { reject(Error('qa_registrar_replay_unavailable')); return; }
+      try { resolve(registrarReplayResult(code, Buffer.concat(output).toString('utf8'), recordFailure)); }
+      catch (error) { reject(error); }
     });
     child.stdin.on('error',()=>{});
     child.stdin.end(JSON.stringify(brainImage ? { binding, brainImage } : binding));
@@ -160,6 +189,7 @@ export function loadScopedRegistrar(instanceId, releaseRoot, {
     instanceId, issuerPath, issuerRevision: descriptor.issuer_revision, issuerSha256: descriptor.issuer_sha256,
     activePath: path.join(config, name + '-launcher.json'), scopePath: path.join(config, name + '-scope.json'),
     socketPath: path.join(socketDirectory, 'poteto-qa-registration-' + instanceId + '.sock'),
+    diagnosticPath: path.join(socketDirectory, 'poteto-qa-registrar-' + instanceId + '-last-replay.json'),
     probeProfile, probeProfileSha256: descriptor.probe_profile_sha256,
     assertCurrent() {
       if (!bytes.equals(readProtected(descriptorPath))) throw Error('qa_registrar_maintenance');
@@ -318,7 +348,9 @@ export function createProductionRegistration(instanceId) {
         }
       }
       if (authorizeCases(r) !== brainImage) throw Error('qa_registrar_maintenance');
-      return runAsQa(r, brainImage);
+      const recordFailure = instance ? observation => persistReplayDiagnostic(instance.diagnosticPath,
+        r.author_run_id, observation) : undefined;
+      return runAsQa(r, brainImage, recordFailure);
     }});
   };
   return { socketPath: instance?.socketPath ?? defaultRegistrarSocket, scoped: Boolean(instance),

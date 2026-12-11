@@ -14,20 +14,33 @@ const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const BRAIN_FIXTURE = '/workspace/.poteto-qa-case.cjs';
 const BRAIN_SCRIPT = [
   'umask 077',
-  'tar -xf - -C /workspace || exit 125',
-  'test -x /usr/local/bin/node && test -d /app/node_modules && test -f packages/brain/package.json || exit 125',
-  'archive_modules=$(find . -name node_modules -print -quit) && test -z "$archive_modules" || exit 125',
-  'test ! -e .poteto-qa-case.cjs && test ! -L .poteto-qa-case.cjs || exit 125',
-  'ln -s /app/node_modules node_modules || exit 125',
+  'tar -xf - -C /workspace || exit 200',
+  'test -x /usr/local/bin/node && test -d /app/node_modules && /usr/local/bin/node --version >/dev/null || exit 201',
+  'test -f packages/brain/package.json || exit 202',
+  'archive_modules=$(find . -name node_modules -print -quit) && test -z "$archive_modules" || exit 202',
+  'test ! -e .poteto-qa-case.cjs && test ! -L .poteto-qa-case.cjs || exit 202',
+  'ln -s /app/node_modules node_modules || exit 203',
   'set -C',
-  'printf %s "$POTETO_QA_FIXTURE" | base64 -d > /workspace/.poteto-qa-case.cjs || exit 125',
+  'printf %s "$POTETO_QA_FIXTURE" | base64 -d > /workspace/.poteto-qa-case.cjs || exit 204',
   'unset POTETO_QA_FIXTURE',
-  'exec "$@"',
+  'status=0; "$@" || status=$?',
+  'case "$status" in 0|1) exit "$status";; *) exit 125;; esac',
 ].join('; ');
+const BRAIN_SANDBOX_FAILURES = new Map([
+  [200, 'sandbox_archive_unconfirmed'],
+  [201, 'sandbox_dependency_image_invalid'],
+  [202, 'sandbox_source_layout_invalid'],
+  [203, 'sandbox_dependency_link_failed'],
+  [204, 'sandbox_fixture_stage_failed'],
+]);
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 export const POTETO_QA_REGISTRY_ROOT = '/usr/local/var/cecelia/poteto-qa-registrations';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
+const fail = (reason, index) => {
+  const error = new Error(`poteto_qa_probe_${reason}`);
+  if (index !== undefined) error.criterionIndex = index;
+  throw error;
+};
 
 async function systemCommand(bin, args, options = {}) {
   const { input, ...execOptions } = options;
@@ -312,13 +325,13 @@ function managedFetchEnvironment(env, repo) {
   return registeredQaFetchEnvironment(env, repo, QA_GITHUB_TOKEN_FILE);
 }
 
-async function assertBrainImage(command, docker, image) {
+async function assertBrainImage(command, docker, image, index) {
   const result = await command(docker, ['image', 'inspect', '--format={{json .Config}}', image]);
   let config;
   try { config = JSON.parse(Buffer.from(result.stdout ?? '').toString('utf8')); } catch {}
   if (result.code !== 0 || !config || typeof config !== 'object' || Array.isArray(config)
     || (config.Volumes != null && (typeof config.Volumes !== 'object'
-      || Array.isArray(config.Volumes) || Object.keys(config.Volumes).length !== 0))) fail('container_create_failed');
+      || Array.isArray(config.Volumes) || Object.keys(config.Volumes).length !== 0))) fail('container_create_failed', index);
 }
 
 export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
@@ -356,7 +369,7 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
       const memory = runtime ? '1g' : '512m';
       const image = runtime?.image ?? manifest.image;
       if (brainRuntime && !checkedBrainImages.has(image)) {
-        await assertBrainImage(command, docker, image);
+        await assertBrainImage(command, docker, image, index);
         checkedBrainImages.add(image);
       }
       const name = `poteto-qa-${input.qa_run_id}-${input.revision.slice(0, 12)}-${index}`;
@@ -371,20 +384,31 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
           : 'umask 077; printf %s "$POTETO_QA_FIXTURE" | base64 -d > /tmp/poteto-qa-case || exit 125; tar -xf - -C /workspace || exit 125; exec "$@"',
         'poteto-qa', ...(brainRuntime ? ['/usr/local/bin/node', BRAIN_FIXTURE]
           : testCase.argv.map(value => value === '/poteto-qa-case' ? '/tmp/poteto-qa-case' : value))]);
-      if (create.code !== 0) fail('container_create_failed');
+      if (create.code !== 0) fail('container_create_failed', index);
       try {
         const run = await streamArchive({ sourceBin: git,
           sourceArgs: ['-C', manifest.repository, 'archive', '--format=tar', input.revision],
           targetBin: docker, targetArgs: ['start', '--attach', '--interactive', name] });
-        if (run.sourceCode !== 0) fail('revision_unavailable');
+        if (run.sourceCode !== 0 && !brainRuntime) fail('revision_unavailable');
         const inspected = await command(docker, ['inspect', '--format={{json .State}}', name]);
         let state;
         try { state = JSON.parse(Buffer.from(inspected.stdout ?? '').toString('utf8')); } catch {}
-        if (inspected.code !== 0 || state?.Status !== 'exited') fail('exit_unconfirmed');
-        if ((runtime || testCase.recipe) && state.OOMKilled === true) fail('runtime_oom');
+        if (inspected.code !== 0 || state?.Status !== 'exited' || (brainRuntime && state.Error)) {
+          fail(brainRuntime ? 'sandbox_start_unconfirmed' : 'exit_unconfirmed', index);
+        }
+        if ((runtime || testCase.recipe) && state.OOMKilled === true) fail('runtime_oom', index);
         const exitCode = state.ExitCode;
-        if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
-          || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
+        if (run.code !== exitCode || !Number.isSafeInteger(exitCode) || exitCode < 0 || exitCode > 255) {
+          fail('exit_unconfirmed', index);
+        }
+        if (brainRuntime) {
+          const sandboxFailure = BRAIN_SANDBOX_FAILURES.get(exitCode);
+          if (sandboxFailure) fail(sandboxFailure, index);
+          if (run.sourceCode !== 0) fail('revision_unavailable', index);
+          if (exitCode !== 0 && exitCode !== 1) fail('fixture_execution_unconfirmed', index);
+        } else if ([125, 126, 127].includes(exitCode)) {
+          fail('exit_unconfirmed', index);
+        }
         if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== protectedCaseDefinition(testCase.id, input.repo, testCase.criterion)?.outputs[exitCode]) {
           fail('recipe_observation_unconfirmed');
         }
@@ -399,7 +423,7 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
           observation: `exit=${exitCode}`, bytes: evidence, ...(recipe && { recipe }) });
       } finally {
         const removed = await command(docker, ['rm', '--force', name]);
-        if (removed.code !== 0) fail('cleanup_unconfirmed');
+        if (removed.code !== 0) fail('cleanup_unconfirmed', index);
       }
     }
     return { repo: input.repo, task_id: input.task_id, revision: input.revision,
