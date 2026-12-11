@@ -435,7 +435,8 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
         if(recovered)await notionReq(token,`/pages/${page.id}`,'PATCH',{properties});
         propertiesComplete=true;
         // 页身份先保存，正文失败重试复用同页，不重复建页。
-        await pool.query(`UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1`,[t.id,page.id]);
+        await pool.query(`WITH saved AS (UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1 RETURNING id)
+          UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN (SELECT id FROM saved) AND notion_synced_at IS NOT NULL`,[t.id,page.id]);
         await syncTaskProgress(token,page.id,t,notionReq);
         // 页 id 是 $2，指纹参数顺延一位
         const createFpSql = fpSql.replace(/\$(\d+)::text/g, (_m, n) => `$${Number(n) + 1}::text`);
@@ -1848,6 +1849,7 @@ async function pushTaskRuns(pool, token) {
          AND (pl.entity_id=r.workflow_id OR (r.workflow_id IS NULL AND pl.entity_id::text=t.payload->>'workflow_id'
            AND (NOT COALESCE(r.context->'workflow_snapshot' ? 'workflow_id',false) OR lower(r.context->'workflow_snapshot'->>'workflow_id')=pl.entity_id::text)))
       WHERE r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at
+         OR (t.notion_id IS NOT NULL AND (t.notion_synced_at > r.notion_synced_at OR t.updated_at > r.notion_synced_at))
          OR pl.external_id IS NOT NULL
       ORDER BY r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
       LIMIT 100`);
@@ -1858,7 +1860,7 @@ async function pushTaskRuns(pool, token) {
   await pushRegisteredRows(pool, token, {
     table: 'task_runs', dbId, rows, buildProps: r => buildTaskRunNotionProperties({ ...r,
       workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: taskRunProjectionPageId(r, tasksDb, NOTION_TASKS_DB) }),
-    notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard: true,
+    notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard: true, snapshotTaskRelation: true,
     syncBody:(row,pageId)=>syncManagedBodyBlock(token,pageId,buildTaskRunNotionBodyBlock(row),
       (...args)=>{if(Date.now()>=bodyDeadline)throw Error('Run来源正文同步预算耗尽');return notionReq(...args);},RUN_SOURCE_MARKER),
   });

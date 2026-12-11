@@ -74,7 +74,7 @@ export function isPageGoneError(err) {
  */
 export async function pushRegisteredRows(pool, token, o) {
   const {
-    table, dbId, rows, buildProps, buildChildren, notionReq, syncBody, snapshotGuard = false, budgetMs=Infinity,
+    table, dbId, rows, buildProps, buildChildren, notionReq, syncBody, snapshotGuard = false, snapshotTaskRelation = false, budgetMs=Infinity,
     logSyncError = async () => {}, isStaleRelationError = () => false,
     isWrongDatabaseError = () => false, onFatal = () => false, label = typeof table === 'function' ? 'rows' : table,
   } = o;
@@ -100,8 +100,14 @@ export async function pushRegisteredRows(pool, token, o) {
       }
       const synced = snapshotGuard ? `CASE WHEN updated_at = $SNAP::timestamptz THEN NOW() ELSE NULL END` : 'NOW()';
       const finish = (sql, params) => {
-        const expression = synced.replaceAll('$SNAP', `$${params.length + 1}`);
-        return db.query(sql.replace('NOW()', expression), snapshotGuard ? [...params, r.snapshot_updated_at] : params);
+        let expression = synced.replaceAll('$SNAP', `$${params.length + 1}`);
+        const values = snapshotGuard ? [...params, r.snapshot_updated_at] : [...params];
+        if (snapshotGuard && snapshotTaskRelation) {
+          const offset = values.length;
+          expression = expression.replace(' THEN NOW()', ` AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_runs.task_id AND t.notion_id IS NOT DISTINCT FROM $${offset + 1} AND t.tenant_id IS NOT DISTINCT FROM $${offset + 2} AND t.payload IS NOT DISTINCT FROM $${offset + 3}::jsonb) THEN NOW()`);
+          values.push(r.task_page_id ?? null, r.task_tenant_id ?? null, r.task_payload == null ? null : JSON.stringify(r.task_payload));
+        }
+        return db.query(sql.replace('NOW()', expression), values);
       };
       properties = buildProps(r);
       const digest = propsDigest(properties);
