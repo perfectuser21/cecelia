@@ -93,6 +93,40 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it('准备执行器时传入冻结的身份和判据以及独立运行信息', async () => {
+    const f = fixture();
+    const recordedAt = '2026-12-10T16:00:00.000Z';
+    f.task.result.ship_candidate.recorded_at = recordedAt;
+    f.host.prepareRunRevision = vi.fn(async context => {
+      expect(Object.isFrozen(context.identity)).toBe(true);
+      expect(Object.isFrozen(context.criteria)).toBe(true);
+      expect(context.criteria.every(Object.isFrozen)).toBe(true);
+      expect(context.identity).toEqual(f.pin);
+      expect(context.criteria).toEqual([{ criterion: f.criteria[0] }]);
+      expect(context.acceptance).toEqual(f.criteria);
+      expect(context.qaRun).toMatch(/^[0-9a-f-]{36}$/);
+      expect(context.qaRun).not.toBe(f.task.result.ship_candidate.run_id);
+      expect(context.candidateRecordedAt).toBe(recordedAt);
+      return f.host.runRevision;
+    });
+    await f.issue();
+    expect(f.host.prepareRunRevision).toHaveBeenCalledTimes(1);
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+    expect(f.host.runRevision.mock.calls[0][0].qa_run_id).toBe(f.host.prepareRunRevision.mock.calls[0][0].qaRun);
+    expect(f.host.writeProof).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['throws', 'invalid'])('准备执行器失败（%s）时不执行也不写证明', async mode => {
+    const f = fixture();
+    f.host.prepareRunRevision = vi.fn(async () => {
+      if (mode === 'throws') throw new Error('prepare_failed');
+      return null;
+    });
+    await expect(f.issue()).rejects.toThrow(mode === 'throws' ? 'prepare_failed' : 'execution_binding_invalid');
+    expect(f.host.runRevision).not.toHaveBeenCalled();
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+
   it.each([false,true])('用独立正本的准确阶段签发，仍真实执行一个合并前用例（含现行后置：%s）', async legacy => {
     const f = fixture();
     const recordedAt = '2026-12-10T16:00:00.000Z';
