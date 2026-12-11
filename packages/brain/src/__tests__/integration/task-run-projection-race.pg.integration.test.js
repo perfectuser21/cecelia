@@ -51,6 +51,16 @@ it('真实 PG：Inbox 产物留独立幂等锚且不覆盖 Tasks 库页面身份
  expect((await pool.query('SELECT notion_page_id FROM captures')).rows[0].notion_page_id).toBe('inbox-page');
  expect((await pushProductToNotionInbox(pool,product)).reason).toBe('already_pushed');
 });
+it('真实 PG：Tasks 失效页被清除时其运行关联需重投',async()=>{
+ await pool.query("INSERT INTO tasks (id,title,notion_id,notion_props) VALUES ('task','task','old-page','{}')");
+ await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,notion_synced_at,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','2021-01-01','task','{}','2020-01-01')");
+ const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
+ const sql=source.match(/`(UPDATE tasks SET notion_id=NULL, notion_props = notion_props - 'pushed_status' WHERE id=\$1)`/);
+ if(sql)await pool.query(sql[1],['task']);
+ else {const {clearTaskNotionPage}=await import('../../lib/task-run.js');await clearTaskNotionPage(pool,'task','old-page');}
+ expect((await pool.query("SELECT notion_id FROM tasks WHERE id='task'")).rows[0].notion_id).toBeNull();
+ expect((await snapshot()).notion_synced_at).toBeNull();
+});
 it.each(['foreign','english'])('真实 PG：目录投影 %s 库身份独立且英文页变化唤醒运行',async target=>{
  const english='d5bc40c2-ba63-82ef-965a-8153b7ad81a0';
  const taskDbId=target==='english'?english:'11111111-1111-1111-1111-111111111111';
@@ -64,6 +74,12 @@ it.each(['foreign','english'])('真实 PG：目录投影 %s 库身份独立且�
  expect(link.external_id).toBe('inbox-page');
  expect(task.notion_id).toBe(target==='english'?'inbox-page':'english-task-page');
  if(target==='english')expect(run.notion_synced_at).toBeNull();else expect(run.notion_synced_at).not.toBeNull();
+ if(target==='english'){
+  await pool.query("UPDATE task_runs SET notion_synced_at=NOW() WHERE id='run'");
+  process.env.NOTION_API_KEY='fake';
+  try{await syncNotionEntity(pool,{target:'notion',entity_type:'tasks',entity_id:'task'});}finally{if(old===undefined)delete process.env.NOTION_API_KEY;else process.env.NOTION_API_KEY=old;}
+  expect((await snapshot()).notion_synced_at).not.toBeNull();
+ }
 });
 it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新关联',async()=>{
  const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
