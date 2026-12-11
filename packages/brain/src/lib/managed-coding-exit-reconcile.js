@@ -1,28 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-
-const identityFields = ['task_id', 'run_id', 'repo', 'branch', 'machine_id', 'account_id'];
-
-function binding(task) {
-  const launch = task?.coding_launch;
-  if (task?.task_type !== 'codex_dev' || task.status !== 'in_progress'
-    || task.executor_kind !== 'external-worker' || !task.claimed_by || !task.claimed_at
-    || task.result?.ship_candidate || launch?.schema_version !== 'fleet-coding-start/v1'
-    || !['accepted', 'already_accepted'].includes(launch.status)
-    || launch.task_id !== task.id || launch.run_id !== task.payload?.current_run_id
-    || launch.branch !== task.payload?.branch
-    || ![launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo)
-    || launch.machine_id !== 'us-mac-m4' || !/^team[1-6]$/.test(launch.account_id ?? '')) return null;
-  return Object.fromEntries(identityFields.map(key => [key, launch[key]]));
-}
-
-async function load(pool, taskId, lock = false) {
-  const { rows } = await pool.query(`
-    SELECT t.id,t.task_type,t.status,t.executor_kind,t.claimed_by,t.claimed_at::text AS claimed_at,
-      t.payload,t.result,r.context->'coding_launch' AS coding_launch
-    FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
-    WHERE t.id=$1 AND r.status='running' AND r.ended_at IS NULL${lock ? ' FOR UPDATE OF t, r' : ''}`, [taskId]);
-  return rows.length === 1 ? rows[0] : null;
-}
+import { binding, identityFields, load } from './managed-coding-exit-identity.js';
 
 export async function reconcileManagedCodingExit({ pool, taskId }, {
   inspect, finishRun, emit, transaction, finalizeTask,
@@ -69,24 +46,4 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
   });
   for (const event of events) await emitRunEvent(...event);
   return result;
-}
-
-export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit } = {}) {
-  let cursor = null;
-  return async pool => {
-    const { rows } = await pool.query(`
-      SELECT id, claimed_at::text AS claimed_at FROM tasks
-      WHERE task_type='codex_dev' AND status='in_progress' AND executor_kind='external-worker'
-        AND payload->'map_scope' @> '["toonflow_managed_coding"]'::jsonb
-        AND payload->>'current_run_id' IS NOT NULL AND claimed_by IS NOT NULL AND claimed_at IS NOT NULL
-        AND NOT COALESCE(result ? 'ship_candidate', false)
-        AND claimed_at < NOW() - interval '2 minutes'
-        AND ($1::timestamptz IS NULL OR (claimed_at,id) > ($1::timestamptz,$2::uuid))
-      ORDER BY claimed_at ASC,id ASC LIMIT 10`, [cursor?.claimed_at ?? null, cursor?.id ?? null]);
-    cursor = rows.length === 10 ? rows.at(-1) : null;
-    for (const row of rows) {
-      try { await reconcile({ pool, taskId: row.id }); }
-      catch (error) { console.warn('[managed-coding-exit] reconcile failed:', error.message); }
-    }
-  };
 }

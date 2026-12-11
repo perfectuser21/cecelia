@@ -3,7 +3,8 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { reconcileManagedCodingExit, createManagedCodingExitReaper } from '../managed-coding-exit-reconcile.js';
+import { reconcileManagedCodingExit } from '../managed-coding-exit-reconcile.js';
+import { createManagedCodingExitReaper } from '../managed-coding-exit-reaper.js';
 
 const taskId = '11111111-1111-4111-8111-111111111111';
 const runId = '22222222-2222-4222-8222-222222222222';
@@ -122,6 +123,8 @@ it('离线验收快照不安装外部依赖也能载入真实对账入口', asyn
   const dir = await mkdtemp(join(tmpdir(), 'coding-exit-offline-'));
   try {
     const file = join(dir, 'entry.mjs');
+    await writeFile(join(dir, 'package.json'), '{"type":"module"}');
+    await writeFile(join(dir, 'managed-coding-exit-identity.js'), await readFile(new URL('../managed-coding-exit-identity.js', import.meta.url)));
     await writeFile(file, await readFile(new URL('../managed-coding-exit-reconcile.js', import.meta.url)));
     const api = await import(pathToFileURL(file).href);
     const pool = { query: vi.fn().mockResolvedValue({ rows: [] }) };

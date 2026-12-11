@@ -75,7 +75,7 @@ import { reconcileDelegatedDeviceJobs } from './routing/device-delegation.js';
 import { syncCodingEvidence } from './crystal/coding-evidence.js';
 import { createRegisteredCodingQaJob } from './lib/registered-coding-qa.js';
 import { createCentralToonflowQaJob } from './lib/central-toonflow-qa.js';
-import { createManagedCodingExitReaper } from './lib/managed-coding-exit-reconcile.js';
+import { createManagedCodingExitReaper } from './lib/managed-coding-exit-reaper.js';
 import { createWorkspaceProtectedDelivery } from './lib/workspace-protected-delivery.js';
 import { runOwnerDecisionDeadline } from './owner-decision-deadline.js';
 import { runSkillDistDrift } from './skill-dist-drift.js';
