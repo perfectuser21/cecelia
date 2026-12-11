@@ -64,4 +64,16 @@ describe('隔离 Fleet broker', () => {
     const audit=await send(b.controlSocket,'/audit',controlToken,{});
     for (const item of cases) expect(audit.body.cases[item.run_id].inspect_count).toBe(1);
   });
+  it('鉴权前记录任意启动请求，包括无凭据和未知运行',async()=>{
+    const b=await open();
+    expect((await send(b.workerSocket,'/coding/runs/start','',{})).status).toBe(405);
+    expect((await send(b.workerSocket,'/coding/runs/start','x',{run_id:randomUUID()})).status).toBe(405);
+    const malformed=await new Promise((resolve,reject)=>{
+      const req=request({socketPath:b.workerSocket,method:'GET',path:'/coding/runs/start'},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});
+      req.on('error',reject);req.end('{bad json');
+    });
+    expect(malformed).toBe(405);
+    const audit=await send(b.controlSocket,'/audit',controlToken,{});
+    expect(audit.body.start_count).toBe(3);
+  });
 });

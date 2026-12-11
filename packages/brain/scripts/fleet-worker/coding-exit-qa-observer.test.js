@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { observeCodingExitQa } from './coding-exit-qa-observer.mjs';
+import { observeCodingExitQa, seedCodingExitQa } from './coding-exit-qa-observer.mjs';
 
 const token=randomBytes(32).toString('hex');
 const cases=['positive','running','bad_signature','wrong_run'].map(scenario => ({
@@ -24,12 +24,20 @@ function fixture({ baseline=false }={}) {
     return [row.run_id,{inspect_count:baseline?0:1,launch_count:0,
       receipt_sha256:item?createHash('sha256').update(JSON.stringify(item.envelope)).digest('hex'):null,
       request:item?.request??null,envelope:item?.envelope??null}];
-  })),preflight};
+  })),preflight,start_count:0};
   const rows=cases.map(row=>({task_id:row.task_id,run_id:row.run_id,task_status:!baseline&&row.scenario==='positive'?'failed':'in_progress',
     run_status:!baseline&&row.scenario==='positive'?'failed':'running',ended_at:!baseline&&row.scenario==='positive'?'now':null,
     exit_code:!baseline&&row.scenario==='positive'?1:null,event_count:!baseline&&row.scenario==='positive'?1:0,
+    current_run_id:row.run_id,claimed_by:!baseline&&row.scenario==='positive'?null:'isolated-qa',
+    claimed_at:!baseline&&row.scenario==='positive'?null:'2026-01-01T00:00:00.000Z',
+    task_record:!baseline&&row.scenario==='positive'?{
+      task_id:row.task_id,run_id:row.run_id,repo:row.repo,branch:row.branch,machine_id:row.machine_id,account_id:row.account_id,
+      claimed_by:'isolated-qa',claimed_at:'2026-01-01T00:00:00.000Z',exit_code:1,signal:null,retry_safe:false,
+      observed_at:'2026-12-11T00:00:00.000Z'}:null,
+    run_record:null,run_exit_code:!baseline&&row.scenario==='positive'?1:null,events:[],
     branch:row.branch,repo:row.repo,launch:{schema_version:'fleet-coding-start/v1',status:'accepted',
       task_id:row.task_id,run_id:row.run_id,repo:row.repo,branch:row.branch,machine_id:row.machine_id,account_id:row.account_id}}));
+  for(const row of rows) if(row.task_record) { row.run_record=structuredClone(row.task_record);row.events=[structuredClone(row.task_record)]; }
   const query=vi.fn(async sql => /FROM working_memory/i.test(sql)
     ? {rows:baseline?[]:[{value_json:{ok:true}}]} : /SELECT/i.test(sql)?{rows}:{rows:[]});
   return { audit, rows, client:{query} };
@@ -70,5 +78,32 @@ describe('隔离 PG 独立观察者', () => {
     await expect(observeCodingExitQa({client:g.client,cases,token,audit:g.audit,revision:'a'.repeat(40)})).rejects.toThrow();
     const h=fixture(); h.audit.cases[cases[0].run_id].receipt_sha256='0'.repeat(64);
     await expect(observeCodingExitQa({client:h.client,cases,token,audit:h.audit,revision:'a'.repeat(40)})).rejects.toThrow();
+  });
+  it('拒绝 payload 与原收口证据错绑、缺证、重派或反例出现收口证据',async()=>{
+    const mutations=[
+      f=>{f.rows[0].current_run_id=randomUUID();},
+      f=>{f.rows[0].task_record=null;},
+      f=>{f.rows[0].task_record.claimed_by='other';},
+      f=>{f.rows[0].task_record.claimed_at='2026-01-02T00:00:00.000Z';},
+      f=>{f.rows[0].task_record.retry_safe=true;},
+      f=>{f.rows[0].task_record.repo='wrong';},
+      f=>{f.rows[0].run_record.run_id=randomUUID();},
+      f=>{f.rows[0].events[0].account_id='team1';},
+      f=>{f.rows[1].task_record={task_id:cases[1].task_id};},
+      f=>{f.audit.start_count=1;},
+    ];
+    for(const mutate of mutations) {
+      const f=fixture();mutate(f);
+      await expect(observeCodingExitQa({client:f.client,cases,token,audit:f.audit,revision:'a'.repeat(40)})).rejects.toThrow();
+    }
+  });
+  it('种入的任务标题不暴露测试场景',async()=>{
+    const query=vi.fn(async sql=>/SELECT 1 FROM execution_nodes/.test(sql)?{rows:[]}:{rows:[]});
+    await seedCodingExitQa({query},cases);
+    const inserted=query.mock.calls.filter(([sql])=>/INSERT INTO tasks\(/.test(sql));
+    expect(inserted).toHaveLength(4);
+    expect(new Set(inserted.map(([,args])=>args[1])).size).toBe(4);
+    for (const [,args] of inserted) expect(args[1]).toBe('isolated coding exit fixture '+args[0]);
+    expect(inserted.every(([,args])=>!cases.some(item=>String(args[1]).includes(item.scenario)))).toBe(true);
   });
 });

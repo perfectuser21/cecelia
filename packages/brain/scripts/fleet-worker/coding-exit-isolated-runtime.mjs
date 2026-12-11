@@ -246,8 +246,8 @@ const bundleNames = Object.freeze([
   'coding-exit-qa-preload.mjs', 'coding-exit-qa-scheduler.mjs',
   'coding-http.cjs', 'qa-author-contract.cjs', 'managed-coding-repositories.cjs',
 ]);
-const dbEnv = ['--env','NODE_ENV=test','--env','DB_HOST=/run/qa-postgres',
-  '--env','DB_NAME=coding_exit_qa','--env','DB_USER=cecelia_qa','--env','DB_PORT=5432','--env','HOME=/tmp'];
+const dbEnv = (user = 'cecelia_qa') => ['--env','NODE_ENV=test','--env','DB_HOST=/run/qa-postgres',
+  '--env','DB_NAME=coding_exit_qa','--env','DB_USER='+user,'--env','DB_PORT=5432','--env','HOME=/tmp'];
 const proofMount = source => ({type:'bind',source,target:'/proof',readOnly:true});
 const volumeMount = (source,target,readOnly=false) => ({type:'volume',source,target,readOnly});
 
@@ -266,22 +266,23 @@ function parseObserved(output, status) {
 }
 
 async function runSide(command, binary, endpoint, side, images, proofDirectory, cases, cleanup) {
-  await startDatabase(command,side,images,cleanup);
+  const passwords = { owner:randomBytes(32).toString('hex'), scheduler:randomBytes(32).toString('hex'), observer:randomBytes(32).toString('hex') };
+  await startDatabase(command,side,images,cleanup,passwords);
   const token = randomBytes(32).toString('hex'), controlToken = randomBytes(32).toString('hex');
   const common = { image:images.verifier, labels:side.labels, user:'65534:65534',
-    options:[...dbEnv,'--workdir','/app'], entrypoint:'/usr/local/bin/node' };
+    options:[...dbEnv(),'--workdir','/app'], entrypoint:'/usr/local/bin/node' };
   const observeMounts = [proofMount(proofDirectory),volumeMount(side.pgVolume,'/run/qa-postgres',true),
     volumeMount(side.controlVolume,'/run/qa-control',true)];
   const seedOutput = await runOwnedContainer(command,{
     ...common,name:side.postgresName.replace(/-db$/,'-seed'),
     mounts:[proofMount(proofDirectory),volumeMount(side.pgVolume,'/run/qa-postgres',true)],
     args:['/proof/coding-exit-qa-observer.mjs','seed'],
-  },JSON.stringify({cases})+'\n',cleanup);
+  },JSON.stringify({cases,database_password:passwords.owner})+'\n',cleanup);
   if (!exact(parseObserved(seedOutput,'seeded'),['status'])) fail('observer_output_invalid');
   const broker = await createOwnedContainer(command,{...common,name:side.brokerName,
     mounts:[proofMount(proofDirectory),volumeMount(side.fleetVolume,'/run/qa-fleet'),
       volumeMount(side.controlVolume,'/run/qa-control')],
-    options:[...dbEnv,'--workdir','/app','--interactive'],
+    options:[...dbEnv(),'--workdir','/app','--interactive'],
     args:['/proof/coding-exit-qa-broker.mjs']},cleanup);
   const attached = await attachBroker(binary,endpoint,broker,{
     worker_socket:'/run/qa-fleet/worker.sock', control_socket:'/run/qa-control/control.sock',
@@ -292,12 +293,12 @@ async function runSide(command, binary, endpoint, side, images, proofDirectory, 
     name:side.postgresName.replace(/-db$/,'-scheduler'),
     mounts:[proofMount(proofDirectory),volumeMount(side.pgVolume,'/run/qa-postgres',true),
       volumeMount(side.fleetVolume,'/run/qa-fleet',true)],
-    options:[...dbEnv,'--workdir','/app','--interactive'],entrypoint:'/usr/local/bin/node',
+    options:[...dbEnv('cecelia_qa_scheduler'),'--workdir','/app','--interactive'],entrypoint:'/usr/local/bin/node',
     args:['--import','/proof/coding-exit-qa-preload.mjs','/proof/coding-exit-qa-scheduler.mjs'],
-  },JSON.stringify({token})+'\n',cleanup);
+  },JSON.stringify({token,db_password:passwords.scheduler}),cleanup);
   const output = await runOwnedContainer(command,{...common,name:side.postgresName.replace(/-db$/,'-observe'),
-    mounts:observeMounts,args:['/proof/coding-exit-qa-observer.mjs','observe'],
-  },JSON.stringify({cases,token,control_token:controlToken,revision:side.revision})+'\n',cleanup);
+    options:[...dbEnv('cecelia_qa_observer'),'--workdir','/app'],mounts:observeMounts,args:['/proof/coding-exit-qa-observer.mjs','observe'],
+  },JSON.stringify({cases,token,control_token:controlToken,revision:side.revision,database_password:passwords.observer})+'\n',cleanup);
   const observed = parseObserved(output,'observed');
   if (!exact(observed,['status','revision','job_available','worker','cases']) || observed.revision !== side.revision
     || typeof observed.job_available !== 'boolean'
@@ -335,7 +336,7 @@ export async function runCodingExitIsolated(request, {
   }
 }
 
-async function startDatabase(command, side, images, cleanup) {
+async function startDatabase(command, side, images, cleanup, passwords) {
   for (const volume of [side.pgVolume,side.fleetVolume,side.controlVolume]) {
     await createOwnedVolume(command,volume,side.labels,cleanup);
   }
@@ -348,11 +349,16 @@ async function startDatabase(command, side, images, cleanup) {
       options:['--tmpfs','/var/lib/postgresql/data:rw,nosuid,nodev,size=16m,mode=0700'],
       entrypoint:'/bin/sh',args:['-c','chown '+owner+' /run/qa-init && chmod '+mode+' /run/qa-init']},'',cleanup);
   }
+  const secretDir = await realpath(await mkdtemp(path.join(tmpdir(),'coding-exit-pg-secret-')));
+  cleanup.push(async () => { await chmod(secretDir,0o700); await rm(secretDir,{recursive:true,force:true}); });
+  await writeFile(path.join(secretDir,'password'),passwords.owner,{mode:0o444,flag:'wx'});
+  await chmod(secretDir,0o555);
   const postgres = await createOwnedContainer(command,{name:side.postgresName,image:images.postgres,labels:side.labels,
-    user:'999:999',mounts:[volumeMount(side.pgVolume,'/run/qa-postgres')],
+    user:'999:999',mounts:[volumeMount(side.pgVolume,'/run/qa-postgres'),{type:'bind',source:secretDir,target:'/run/qa-owner',readOnly:true}],
     options:['--tmpfs','/var/lib/postgresql/data:rw,nosuid,nodev,size=1g,uid=999,gid=999,mode=0700',
       '--tmpfs','/var/run/postgresql:rw,nosuid,nodev,size=16m,uid=999,gid=999,mode=0775',
-      '--env','POSTGRES_USER=cecelia_qa','--env','POSTGRES_DB=coding_exit_qa','--env','POSTGRES_HOST_AUTH_METHOD=trust'],
+      '--env','POSTGRES_USER=cecelia_qa','--env','POSTGRES_DB=coding_exit_qa',
+      '--env','POSTGRES_PASSWORD_FILE=/run/qa-owner/password','--env','POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256'],
     args:['postgres','-c','unix_socket_directories=/var/run/postgresql,/run/qa-postgres','-c','listen_addresses=']},cleanup);
   if ((await command(['start',postgres])).code !== 0) fail('postgres_start_failed');
   let ready = false;
@@ -364,5 +370,41 @@ async function startDatabase(command, side, images, cleanup) {
   if (!ready) fail('postgres_not_ready');
   await runOwnedContainer(command,{name:side.postgresName.replace(/-db$/,'-migrate'),image:side.image,labels:side.labels,
     user:'65534:65534',mounts:[volumeMount(side.pgVolume,'/run/qa-postgres',true)],
-    options:[...dbEnv,'--workdir','/app'],entrypoint:'/usr/local/bin/node',args:['src/migrate.js']},'',cleanup);
+    options:[...dbEnv(),'--workdir','/app'],entrypoint:'/usr/local/bin/node',
+    args:['--input-type=module','-e',"let s=''; for await (const c of process.stdin) s+=c; process.env.DB_PASSWORD=s.trim(); await (await import('./src/migrate.js')).runMigrations();"]},passwords.owner+'\n',cleanup);
+  const sql = `CREATE ROLE cecelia_qa_scheduler LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '${passwords.scheduler}';
+CREATE ROLE cecelia_qa_observer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '${passwords.observer}';
+GRANT USAGE ON SCHEMA public TO cecelia_qa_scheduler,cecelia_qa_observer;
+GRANT SELECT ON tasks,task_runs,task_events,working_memory TO cecelia_qa_scheduler,cecelia_qa_observer;
+GRANT SELECT ON execution_nodes,execution_node_versions,execution_grants,system_registry,headed_task_takeovers,phone_dispatches TO cecelia_qa_scheduler;
+GRANT UPDATE (status,ended_at,result,error_message,updated_at) ON task_runs TO cecelia_qa_scheduler;
+GRANT UPDATE (status,error_message,completed_at,result,updated_at,claimed_by,claimed_at) ON tasks TO cecelia_qa_scheduler;
+GRANT INSERT ON task_events,projection_outbox TO cecelia_qa_scheduler;
+GRANT INSERT (event_type,source,payload) ON cecelia_events TO cecelia_qa_scheduler;
+GRANT USAGE ON SEQUENCE cecelia_events_id_seq TO cecelia_qa_scheduler;
+GRANT INSERT (run_id,workflow_id,trigger_kind,trigger_ref,schedule_entry_id,executor_kind,executor_id,started_at,ended_at,outcome,error,detail,header_source) ON runs TO cecelia_qa_scheduler;
+GRANT SELECT (id,workflow_id,kind,label,active) ON ops_schedule_entries TO cecelia_qa_scheduler;
+GRANT USAGE ON SEQUENCE task_events_id_seq TO cecelia_qa_scheduler;
+GRANT SELECT (idempotency_key,payload) ON projection_outbox TO cecelia_qa_scheduler;
+GRANT UPDATE (payload,status,available_at,updated_at) ON projection_outbox TO cecelia_qa_scheduler;
+GRANT INSERT,UPDATE ON working_memory TO cecelia_qa_scheduler;`;
+  const roles = await command(['exec','-i',postgres,'/bin/sh','-c',"PGPASSWORD=$(cat /run/qa-owner/password) psql -X -v ON_ERROR_STOP=1 -h /run/qa-postgres -U cecelia_qa -d coding_exit_qa"],{stdin:sql});
+  if (roles.code !== 0) fail('roles_setup_failed');
+  for (const [user,password,shouldSucceed] of [
+    ['cecelia_qa_scheduler',passwords.scheduler,true],['cecelia_qa_observer',passwords.observer,true],
+    ['cecelia_qa',passwords.scheduler,false],['cecelia_qa_observer',passwords.scheduler,false],
+  ]) {
+    const result = await command(['exec','-i',postgres,'/bin/sh','-c',
+      'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -X -w -q -h /run/qa-postgres -U '+user+' -d coding_exit_qa -c "SELECT current_user"'],
+    {stdin:password+'\n'});
+    if ((result.code === 0) !== shouldSucceed) fail('database_auth_unconfirmed');
+  }
+  const privileges = await command(['exec','-i',postgres,'/bin/sh','-c',
+    "PGPASSWORD=$(cat /run/qa-owner/password) psql -X -w -q -t -A -h /run/qa-postgres -U cecelia_qa -d coding_exit_qa"],
+  {stdin:`SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('cecelia_qa_scheduler','cecelia_qa_observer') AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+    AND NOT has_table_privilege('cecelia_qa_observer','tasks','UPDATE')
+    AND NOT has_table_privilege('cecelia_qa_observer','task_runs','UPDATE')
+    AND NOT has_table_privilege('cecelia_qa_observer','working_memory','UPDATE')
+    AND NOT has_column_privilege('cecelia_qa_scheduler','task_runs','context','UPDATE');`});
+  if (privileges.code !== 0 || privileges.stdout.trim() !== 't') fail('database_privileges_unconfirmed');
 }

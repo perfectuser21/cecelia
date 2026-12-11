@@ -4,12 +4,14 @@ import { existsSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const hex=/^[a-f0-9]{64}$/;
 const sha=/^[a-f0-9]{40}$/;
 const fields=['task_id','run_id','repo','branch','machine_id','account_id'];
 const kinds=['positive','running','bad_signature','wrong_run'];
+const fixtureClaimMs=Date.parse('2026-01-01T00:00:00.000Z');
 const fail=reason=>{throw Error('coding_exit_qa_observer_'+reason);};
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -47,7 +49,8 @@ function authenticated(token, envelope, row, input, kind) {
 export async function observeCodingExitQa({ client,cases,token,audit,revision }) {
   validateCases(cases);
   if (!client || typeof client.query!=='function' || !hex.test(token ?? '') || !sha.test(revision ?? '')
-    || !audit || Object.keys(audit).sort().join(',')!=='cases,preflight') fail('input_invalid');
+    || !audit || Object.keys(audit).sort().join(',')!=='cases,preflight,start_count'
+    || audit.start_count!==0) fail('input_invalid');
   const preflight=cases.find(row=>row.scenario==='positive');
   const workerHash=authenticated(token,audit.preflight?.envelope,preflight,audit.preflight?.request,'positive');
   const nonces=new Set([audit.preflight.request.request_nonce]);
@@ -60,7 +63,11 @@ export async function observeCodingExitQa({ client,cases,token,audit,revision })
       SELECT t.id AS task_id,r.run_id,t.status AS task_status,r.status AS run_status,r.ended_at,
         (t.result #>> '{managed_coding_exit,exit_code}')::integer AS exit_code,
         (SELECT count(*)::integer FROM task_events e WHERE e.task_id=t.id AND e.event_type='managed_coding_exit_reconciled') AS event_count,
-        t.payload->>'branch' AS branch,t.payload->>'base_repo' AS repo,r.context->'coding_launch' AS launch
+        (SELECT COALESCE(jsonb_agg(e.payload),'[]'::jsonb) FROM task_events e WHERE e.task_id=t.id AND e.event_type='managed_coding_exit_reconciled') AS events,
+        t.payload->>'branch' AS branch,t.payload->>'base_repo' AS repo,t.payload->>'current_run_id' AS current_run_id,
+        t.claimed_by,t.claimed_at::text AS claimed_at,t.result->'managed_coding_exit' AS task_record,
+        r.result->'managed_coding_exit' AS run_record,(r.result->>'exit_code')::integer AS run_exit_code,
+        r.context->'coding_launch' AS launch
       FROM tasks t JOIN task_runs r ON r.task_id=t.id
       WHERE t.id = ANY($1::uuid[]) AND r.run_id = ANY($2::text[])`,
     [cases.map(row=>row.task_id),cases.map(row=>row.run_id)])).rows;
@@ -75,7 +82,8 @@ export async function observeCodingExitQa({ client,cases,token,audit,revision })
     const matching=rows.filter(value=>value.task_id===row.task_id && value.run_id===row.run_id);
     if (matching.length!==1) fail('database_binding');
     const value=matching[0], launch=value.launch, entry=audit.cases[row.run_id];
-    if (value.branch!==row.branch || value.repo!==row.repo || !launch || launch.schema_version!=='fleet-coding-start/v1'
+    if (value.branch!==row.branch || value.repo!==row.repo || value.current_run_id!==row.run_id
+      || !launch || launch.schema_version!=='fleet-coding-start/v1'
       || !['accepted','already_accepted'].includes(launch.status) || !fields.every(key=>launch[key]===row[key])
       || !entry || !Number.isSafeInteger(entry.inspect_count) || entry.inspect_count<0
       || !Number.isSafeInteger(entry.launch_count) || entry.launch_count<0) fail('database_binding');
@@ -86,9 +94,22 @@ export async function observeCodingExitQa({ client,cases,token,audit,revision })
       if (nonces.has(entry.request.request_nonce)) fail('audit_invalid');
       nonces.add(entry.request.request_nonce);
     }
-    if ((value.run_status==='running' && value.ended_at!=null)
-      || (value.run_status==='failed' && value.ended_at==null)
-      || !Number.isSafeInteger(value.event_count) || value.event_count<0) fail('database_binding');
+    if (!Number.isSafeInteger(value.event_count) || value.event_count<0 || !Array.isArray(value.events)
+      || value.events.length!==value.event_count) fail('database_binding');
+    if (value.run_status==='running') {
+      if (value.task_status!=='in_progress' || value.ended_at!=null || value.event_count!==0
+        || value.claimed_by!=='isolated-qa' || Date.parse(value.claimed_at)!==fixtureClaimMs
+        || value.task_record!=null || value.run_record!=null || value.run_exit_code!=null || value.exit_code!=null) fail('database_binding');
+    } else if (value.run_status==='failed') {
+      const record=value.task_record;
+      if (row.scenario!=='positive' || value.task_status!=='failed' || value.ended_at==null
+        || value.claimed_by!=null || value.claimed_at!=null || value.event_count!==1
+        || value.exit_code!==1 || value.run_exit_code!==1 || !record
+        || !fields.every(key=>record[key]===row[key]) || record.claimed_by!=='isolated-qa'
+        || Date.parse(record.claimed_at)!==fixtureClaimMs || record.exit_code!==1 || record.signal!==null
+        || record.retry_safe!==false || !Number.isFinite(Date.parse(record.observed_at))
+        || !isDeepStrictEqual(record,value.run_record) || !isDeepStrictEqual(record,value.events[0])) fail('database_binding');
+    } else fail('database_binding');
     results[row.scenario]={task_status:value.task_status,run_status:value.run_status,event_count:value.event_count,
       exit_code:value.exit_code ?? null,inspect_count:entry.inspect_count,launch_count:entry.launch_count};
   }
@@ -114,8 +135,8 @@ export async function seedCodingExitQa(client,cases) {
       const payload={repo:'zenithjoy-toonflow',base_repo:row.repo,branch:row.branch,current_run_id:row.run_id,map_scope:['toonflow_managed_coding']};
       const launch={schema_version:'fleet-coding-start/v1',status:'accepted',...Object.fromEntries(fields.map(key=>[key,row[key]]))};
       await client.query(`INSERT INTO tasks(id,title,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
-        VALUES($1,$2,'codex_dev','in_progress','external-worker','isolated-qa',NOW()-interval '10 minutes',$3,'{}')`,
-      [row.task_id,'isolated coding exit '+row.scenario,payload]);
+        VALUES($1,$2,'codex_dev','in_progress','external-worker','isolated-qa',TIMESTAMPTZ '2026-01-01 00:00:00+00',$3,'{}')`,
+      [row.task_id,'isolated coding exit fixture '+row.task_id,payload]);
       await client.query("INSERT INTO task_runs(id,task_id,run_id,status,context,result) VALUES($1,$2,$3,'running',$4,'{}')",
         [randomUUID(),row.task_id,row.run_id,{coding_launch:launch}]);
     }
@@ -136,24 +157,28 @@ function auditRequest(controlToken) {
     req.on('error',reject);req.end('{}');
   });
 }
-function assertContainer() {
+function assertContainer(mode) {
+  const user=mode==='observe'?'cecelia_qa_observer':'cecelia_qa';
   if (process.platform!=='linux' || !existsSync('/.dockerenv')
     || Object.values(networkInterfaces()).flat().some(item=>item && !item.internal)
     || process.env.DB_HOST!=='/run/qa-postgres' || process.env.DB_NAME!=='coding_exit_qa'
-    || process.env.DB_USER!=='cecelia_qa' || process.env.DATABASE_URL) fail('environment_invalid');
+    || process.env.DB_USER!==user || process.env.DATABASE_URL || process.env.PGPASSWORD) fail('environment_invalid');
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  assertContainer();
+  const mode=process.argv[2];
+  assertContainer(mode);
   let raw='';for await (const chunk of process.stdin) {raw+=chunk;if(raw.length>16384)fail('input_too_large');}
-  const input=JSON.parse(raw), mode=process.argv[2];
-  const expected=mode==='seed'?['cases']:mode==='observe'?['cases','token','control_token','revision']:[];
-  if (!expected.length || !input || Object.keys(input).sort().join(',')!==expected.sort().join(',')) fail('input_invalid');
+  const input=JSON.parse(raw);
+  const expected=mode==='seed'?['cases','database_password']:mode==='observe'?['cases','token','control_token','revision','database_password']:[];
+  if (!expected.length || !input || Object.keys(input).sort().join(',')!==expected.sort().join(',')
+    || !hex.test(input.database_password ?? '')) fail('input_invalid');
   const pg=createRequire('/app/package.json')('pg');
-  const client=new pg.Client({host:'/run/qa-postgres',database:'coding_exit_qa',user:'cecelia_qa',port:5432});
+  const user=mode==='observe'?'cecelia_qa_observer':'cecelia_qa';
+  const client=new pg.Client({host:'/run/qa-postgres',database:'coding_exit_qa',user,password:input.database_password,port:5432});
   await client.connect();
   try {
     const identity=(await client.query("SELECT current_database() AS name,current_user AS role,inet_server_addr() AS address")).rows[0];
-    if (identity.name!=='coding_exit_qa' || identity.role!=='cecelia_qa' || identity.address!==null) fail('database_identity');
+    if (identity.name!=='coding_exit_qa' || identity.role!==user || identity.address!==null) fail('database_identity');
     const result=mode==='seed' ? await seedCodingExitQa(client,input.cases)
       : await observeCodingExitQa({client,cases:input.cases,token:input.token,audit:await auditRequest(input.control_token),revision:input.revision});
     console.log(JSON.stringify(result));

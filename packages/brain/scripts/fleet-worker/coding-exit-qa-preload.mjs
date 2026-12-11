@@ -1,25 +1,38 @@
 import http from 'node:http';
 
-const target = 'http://127.0.0.1:9/coding/runs/inspect';
-const fleetPath = '/coding/runs/inspect';
+const origin = 'http://127.0.0.1:9';
+const inspectPath = '/coding/runs/inspect';
+const startPath = '/coding/runs/start';
 const defaultSocket = '/run/qa-fleet/worker.sock';
 const maxBytes = 4096;
 
 export function createFleetFetch({ socketPath = defaultSocket } = {}) {
   return async (url, options = {}) => {
-    const body = options.body;
-    if (String(url) !== target || options.method !== 'POST'
-      || typeof body !== 'string' || Buffer.byteLength(body) > maxBytes) {
+    const requestedUrl = String(url);
+    const inspect = requestedUrl === origin + inspectPath;
+    const start = requestedUrl === origin + startPath;
+    if (!inspect && !start) {
       throw Error('coding_exit_qa_network_denied');
     }
-    const headers = new Headers(options.headers);
+    const validBody = typeof options.body === 'string' && Buffer.byteLength(options.body) <= maxBytes;
+    if (inspect && (options.method !== 'POST' || !validBody)) throw Error('coding_exit_qa_network_denied');
+    const body = validBody ? options.body : '';
+    const method = start && (typeof options.method !== 'string' || !/^[A-Z]{1,16}$/.test(options.method))
+      ? 'POST' : options.method;
+    let headers;
+    try { headers = new Headers(options.headers); }
+    catch (error) {
+      if (!start) throw error;
+      headers = new Headers();
+    }
     const authorization = headers.get('authorization');
     const contentType = headers.get('content-type');
-    if (!authorization || contentType !== 'application/json') throw Error('coding_exit_qa_request_invalid');
+    if (inspect && (!authorization || contentType !== 'application/json')) throw Error('coding_exit_qa_request_invalid');
+    const forwarded = { 'content-length': Buffer.byteLength(body),
+      ...(authorization && { authorization }), ...(contentType && { 'content-type': contentType }) };
     return new Promise((resolve, reject) => {
-      const request = http.request({ socketPath, path: fleetPath, method: 'POST',
-        headers: { authorization, 'content-type': contentType, 'content-length': Buffer.byteLength(body) },
-        signal: options.signal }, response => {
+      const request = http.request({ socketPath, path: inspect ? inspectPath : startPath, method,
+        headers: forwarded, signal: options.signal }, response => {
         const chunks = [];
         let length = 0;
         response.on('data', chunk => {

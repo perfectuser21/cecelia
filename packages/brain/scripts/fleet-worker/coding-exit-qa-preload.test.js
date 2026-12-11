@@ -34,12 +34,42 @@ describe('隔离 Fleet 请求转发', () => {
     }
   });
   it.each([
-    ['http://127.0.0.1:9/coding/runs/start', 'POST'],
     ['http://127.0.0.1:9/coding/runs/inspect?extra=1', 'POST'],
     ['https://example.com/coding/runs/inspect', 'POST'],
     ['http://127.0.0.1:9/coding/runs/inspect', 'GET'],
   ])('拒绝其他地址与方法 %s %s', async (url, method) => {
     await expect(createFleetFetch()(url, { method, body: '{}' })).rejects.toThrow('coding_exit_qa_network_denied');
+  });
+  it('将缺失和错误认证的启动尝试交隔离 broker 计数并拒绝', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'coding-exit-fleet-'));
+    const socketPath = join(dir, 'worker.sock');
+    const attempts = [];
+    const server = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      attempts.push({ path: request.url, authorization: request.headers.authorization ?? null,
+        body: Buffer.concat(chunks).toString() });
+      response.writeHead(405, { 'content-type': 'application/json' });
+      response.end('{"error":"method_not_allowed"}');
+    });
+    await new Promise(resolve => server.listen(socketPath, resolve));
+    try {
+      const fetch = createFleetFetch({ socketPath });
+      const url = 'http://127.0.0.1:9/coding/runs/start';
+      expect((await fetch(url, { method: 'POST', body: '{}' })).status).toBe(405);
+      expect((await fetch(url, { method: 'POST', headers: { authorization: 'invalid' }, body: '{}' })).status).toBe(405);
+      expect((await fetch(url, { method: 'GET' })).status).toBe(405);
+      expect((await fetch(url, { method: 'POST', body: 'x'.repeat(4097) })).status).toBe(405);
+      expect(attempts).toEqual([
+        { path: '/coding/runs/start', authorization: null, body: '{}' },
+        { path: '/coding/runs/start', authorization: 'invalid', body: '{}' },
+        { path: '/coding/runs/start', authorization: null, body: '' },
+        { path: '/coding/runs/start', authorization: null, body: '' },
+      ]);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   it('拒绝超长请求', async () => {
     await expect(createFleetFetch()('http://127.0.0.1:9/coding/runs/inspect', {

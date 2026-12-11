@@ -56,15 +56,16 @@ export async function startCodingExitQaBroker({ workerSocket, controlSocket, tok
   const indexed=new Map(cases.map(row => [row.run_id,Object.freeze({ ...row })]));
   const ledger=new Map(cases.map(row => [row.run_id,{ inspect_count:0,launch_count:0,receipt_sha256:null,request:null,envelope:null }]));
   const nonces=new Set();
+  let startCount=0;
   const worker=createServer(async (req,res) => {
+    if (req.url === '/coding/runs/start') {
+      startCount++;
+      return send(res,405,{ error:'method_not_allowed' });
+    }
     if (!authorized(req.headers.authorization,token)) return send(res,401,{ error:'unauthorized' });
     if (req.method !== 'POST') return send(res,405,{ error:'method_not_allowed' });
     let input; try { input=await readJson(req); } catch { return send(res,400,{ error:'coding_identity_invalid' }); }
     const row=indexed.get(input?.run_id);
-    if (req.url === '/coding/runs/start') {
-      if (row) ledger.get(row.run_id).launch_count++;
-      return send(res,405,{ error:'method_not_allowed' });
-    }
     if (req.url !== '/coding/runs/inspect') return send(res,405,{ error:'method_not_allowed' });
     if (!row || Object.keys(input).sort().join(',') !== [...fields,'request_nonce'].sort().join(',')
       || !fields.every(key => input[key] === row[key]) || !uuid.test(input.request_nonce ?? '')) return send(res,400,{ error:'coding_identity_invalid' });
@@ -103,7 +104,7 @@ export async function startCodingExitQaBroker({ workerSocket, controlSocket, tok
       if (status !== 200 || !envelope) return send(res,503,{error:'preflight_failed'});
       preflight={request:identity,envelope};
     }
-    send(res,200,{ cases:Object.fromEntries([...ledger].map(([id,value])=>[id,{...value}])),preflight });
+    send(res,200,{ cases:Object.fromEntries([...ledger].map(([id,value])=>[id,{...value}])),preflight,start_count:startCount });
   });
   const listen=(server,path)=>new Promise((resolve,reject)=>{ server.once('error',reject); server.listen(path,()=>{server.removeListener('error',reject);resolve();}); });
   try { await listen(worker,workerSocket); await chmod(workerSocket,0o777); await listen(control,controlSocket); await chmod(controlSocket,0o600); }
