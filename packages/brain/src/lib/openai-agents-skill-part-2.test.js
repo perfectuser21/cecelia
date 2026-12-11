@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runOpenAIAgentWithSkill } from './openai-agents-client.js';
 
-const URL = 'https://api.openai.com/v1/agents/sessions';
 const SESSION = 'sess_test';
-const TURN = 'turn_root';
 const OPTS = { apiKey: 'test-only', model: 'gpt-6-astra', prompt: '只回复校验词', timeoutMs: 2_000 };
 
 function event(type, payload = {}) {
@@ -11,21 +9,6 @@ function event(type, payload = {}) {
 }
 
 const created = { type: 'agent.session.created', session: { id: SESSION } };
-const turn = event('agent.session.turn.created', { turn: { id: TURN, subagent_id: null } });
-const done = event('agent.session.turn.completed', {
-  turn: { id: TURN, subagent_id: null, status: 'completed' },
-});
-
-function part(text, { outputIndex = 0, contentIndex = 0 } = {}) {
-  return event('agent.session.turn.output_text.done', {
-    turn_id: TURN,
-    item_id: `msg_${outputIndex}`,
-    output_index: outputIndex,
-    content_index: contentIndex,
-    text,
-  });
-}
-
 function stream(events, delimiter = '\n\n', chunkSize = 11) {
   const bytes = new TextEncoder().encode(events.map(item => 'data: ' + JSON.stringify(item) + delimiter).join(''));
   return new Response(new ReadableStream({
