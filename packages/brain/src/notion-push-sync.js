@@ -1745,6 +1745,7 @@ export function buildTaskRunNotionProperties(r) {
   if (failureText||historicalError) p.Error = { rich_text: buildRichText(failureText||historicalError) };
   if (r.workflow_page_id) p.Workflow = { relation: [{ id: r.workflow_page_id }] };
   if (r.task_page_id) p.Task = { relation: [{ id: r.task_page_id }] };
+  else if (r.task_relation_configured) p.Task = { relation: [] };
   p['业务状态'] = { select: { name: observed.status } };
   for (const [column, key] of Object.entries({ '流程版本': 'workflow_version', '定义版本': 'definition_version_id',
     '源码版本': 'source_revision', '辅助源码版本': 'control_source_revision', '设备': 'phone_serial', '批次任务': 'batch_task_id' })) {
@@ -1859,7 +1860,7 @@ async function pushTaskRuns(pool, token) {
   const bodyDeadline=Date.now()+45000;
   await pushRegisteredRows(pool, token, {
     table: 'task_runs', dbId, rows, buildProps: r => buildTaskRunNotionProperties({ ...r,
-      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: taskRunProjectionPageId(r, tasksDb, NOTION_TASKS_DB) }),
+      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: taskRunProjectionPageId(r, tasksDb, NOTION_TASKS_DB), task_relation_configured: Boolean(tasksDb) }),
     notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard: true, snapshotTaskRelation: true,
     syncBody:(row,pageId)=>syncManagedBodyBlock(token,pageId,buildTaskRunNotionBodyBlock(row),
       (...args)=>{if(Date.now()>=bodyDeadline)throw Error('Run来源正文同步预算耗尽');return notionReq(...args);},RUN_SOURCE_MARKER),

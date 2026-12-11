@@ -404,13 +404,14 @@ it('Agent Skill 运行记录只在冻结任务、租户及原页一致时关联�
   current={...row,...changed};mockNotionReq.mockClear();
   await pushTaskRunsForTest(pool,'fake-token');
   post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
-  expect(post[3].properties.Task).toBeUndefined();
+  expect(post[3].properties.Task).toEqual({relation:[]});
  }
  current={...row,task_page_id:page};
  for(const db of [null,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']) {
   targetDb=db;mockNotionReq.mockClear();await pushTaskRunsForTest(pool,'fake-token');
   post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
-  expect(post[3].properties.Task).toBeUndefined();
+  if (db) expect(post[3].properties.Task).toEqual({relation:[]});
+  else expect(post[3].properties.Task).toBeUndefined();
  }
  targetDb=NOTION_TASKS_DB;current={...row,task_page_id:page};mockNotionReq.mockClear();
  await pushTaskRunsForTest(pool,'fake-token');
