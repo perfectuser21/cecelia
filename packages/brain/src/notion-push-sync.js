@@ -13,7 +13,7 @@ import { sshTargetFor } from './machine-registry.js';
 import { computeProgress } from './advancement-progress.js';
 import { buildWorkflowPageBlocks } from './ops-collector.js';
 import { pushRegisteredRows, resolveDbId, isPageGoneError, isWrongDatabaseError } from './lib/notion-projection-engine.js';
-import {formatWorkflowFailure} from './lib/workflow-failure.js';
+import {formatWorkflowFailure, redactFailureText} from './lib/workflow-failure.js';
 import { OPS_DB_PROPS, buildTaskRunDbProps, buildTasksDbProps, buildStepLinkDbProps, diffMissingProps } from './ops-notion-schema.js';
 import { buildStepLinkNotionProperties } from './notion-probe-projection.js';
 import {
@@ -30,6 +30,8 @@ import { toStartIso, toEndIso, isFuture, scheduledNote } from './lib/qiumi-sched
 import { parseEnPage, parseZhPage, GTD_DB_ID, EN_NATIVE_MARK } from './notion-gtd-sync.js';
 import { TREE_NODES_SQL, treeNodeTable } from './lib/tree-nodes-sql.js';
 import { observedRun } from './projection/workflow-observation.js';
+import { agentApiSelection, resolveAgentApiSkill, readAgentTaskBody, validAgentBundleRoot, taskRunProjectionPageId } from './lib/notion-agent-api-selection.js';
+import { saveTaskNotionPage, clearTaskNotionPage } from './lib/task-run.js';
 
 // journeys / journey_features 不再硬编码库常量：AI Journey / AI Feature 两库 2026-09-19 进回收站，
 // 迁移 480 把注册表两行归档（决策 24a37029：停推，不恢复不重建）。这两张表只认 notion_projection_map
@@ -434,12 +436,12 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
         if(recovered)await notionReq(token,`/pages/${page.id}`,'PATCH',{properties});
         propertiesComplete=true;
         // 页身份先保存，正文失败重试复用同页，不重复建页。
-        await pool.query(`UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1`,[t.id,page.id]);
+        await saveTaskNotionPage(pool,t.id,page.id);
         await syncTaskProgress(token,page.id,t,notionReq);
         // 页 id 是 $2，指纹参数顺延一位
         const createFpSql = fpSql.replace(/\$(\d+)::text/g, (_m, n) => `$${Number(n) + 1}::text`);
         await pool.query(
-          `UPDATE tasks SET notion_id=$2, notion_props = COALESCE(notion_props,'{}'::jsonb) || ${createFpSql}, notion_synced_at=NOW() WHERE id=$1`,
+          `UPDATE tasks SET notion_props = COALESCE(notion_props,'{}'::jsonb) || ${createFpSql}, notion_synced_at=NOW() WHERE id=$1 AND notion_id=$2`,
           [t.id, page.id, ...fpParams],
         );
       }
@@ -455,10 +457,7 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
       // 我方页面被人在 Notion 删除(404)、页/库进回收站(400 archived ancestor)，
       // 或 legacy id 绑到错库(400 schema 不符) → 清指纹与 id，下轮 create 重建到正确的库
       if (!propertiesComplete && ((isPageGoneError(err) && t.notion_props?.pushed_status) || isWrongDatabaseError(err))) {
-        await pool.query(
-          `UPDATE tasks SET notion_id=NULL, notion_props = notion_props - 'pushed_status' WHERE id=$1`,
-          [t.id],
-        ).catch(() => {});
+        await clearTaskNotionPage(pool,t.id,t.notion_id).catch(() => {});
       }
     }
   }
@@ -674,19 +673,104 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   return result;
 }
 
+// The source-level lock spans router versions and the task/receipt/tenant writes.
+async function ingestAgentApiPage(pool, token, page, title, desc, selection, opts) {
+  const block = async reason => {
+    const safe = desc.search(/\[agent-api-skill\b/i) > 1200 ? `[agent-api-skill:invalid] ${desc}` : desc;
+    await writeStatusReceipt(token, page, safe, `Agent API 未派发：${reason}`, 'Blocked');
+    return { taskId: null, kind: 'blocked' };
+  };
+  if (selection.reason) return block(selection.reason);
+  const env = opts.env ?? process.env;
+  if (env.NOTION_AGENT_API_SKILL_ENABLED !== 'true') return block('Agent API Skill 运行时未启用');
+  if (env.AGENT_API_SKILLS_ENABLED !== 'true' || !env.OPENAI_AGENTS_API_KEY?.trim() || !validAgentBundleRoot(env.AGENT_SKILL_BUNDLE_ROOT)) return block('后台执行配置不完整');
+  const en = parseEnPage(page);
+  const startIso = toStartIso(en.planDate), endIso = toEndIso(en.planEnd);
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  let tenant;
+  try { const map = JSON.parse(env.NOTION_TENANT_MAP || '{}'); tenant = map[NOTION_TASKS_DB] ?? map[NOTION_TASKS_DB.replace(/-/g, '')]; } catch { /* invalid configuration */ }
+  if (!uuid.test(page.id ?? '') || page.object !== 'page' || page.parent?.type !== 'database_id'
+      || page.parent.database_id !== NOTION_TASKS_DB || page.archived || page.in_trash
+      || typeof tenant !== 'string' || !tenant.trim() || tenant.length > 200 || !title || title.length > 2000
+      || page.properties?.Name?.has_more || page.properties?.Description?.has_more) return block('英文任务页、标题或租户身份不完整');
+  if (typeof pool.connect !== 'function') throw Error('agent_intake_transaction_required');
+  const sourceId = `agent-api-skill:${tenant}:${page.id.toLowerCase()}`;
+  const receiptMatches = [...desc.matchAll(/brain:([^\s·]+)/g)].map(m => m[1]);
+  const client = await pool.connect();
+  let taskId;
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const guard = await client.query(`SELECT 1 FROM pg_constraint WHERE conrelid='work_routing_receipts'::regclass
+      AND contype='u' AND convalidated AND pg_get_constraintdef(oid) IN
+      ('UNIQUE (source, source_id, router_version, anchor_generation)', 'UNIQUE (source, source_id, router_version)')`);
+    if (!guard.rows.length) throw Error('agent_intake_uniqueness_unavailable');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`notion-agent-intake:${sourceId}`]);
+    const previous = await client.query(`SELECT t.* FROM work_routing_receipts r JOIN tasks t ON t.id=r.task_id
+      WHERE r.source=$1 AND r.source_id=$2 ORDER BY r.anchor_generation DESC`, ['inbox', sourceId]);
+    const unique = [...new Map(previous.rows.map(row => [row.id, row])).values()];
+    if (unique.length > 1) throw Error('agent_intake_identity_conflict');
+    if (unique.length) {
+      const task = unique[0], p = task.payload;
+      if (task.task_type !== 'qiumi_task' || task.tenant_id !== tenant || p?.tenant_id !== tenant
+          || p?.notion_page_id !== page.id || p?.execution_mode !== 'agents-api-skill'
+          || p?.agent_api_skill?.name !== selection.name || receiptMatches.some(id => id !== task.id)
+          || receiptMatches.length > 1) throw Error('agent_intake_identity_conflict');
+      taskId = task.id;
+    } else {
+      if (receiptMatches.length || /brain:/i.test(desc)) throw Error('agent_intake_identity_conflict');
+      const at = (opts.now ?? (() => new Date()))();
+      if ((startIso && !Number.isFinite(Date.parse(startIso))) || (endIso && !Number.isFinite(Date.parse(endIso)))) {
+        await client.query('ROLLBACK'); return await block('计划时间无效');
+      }
+      if (endIso && !isFuture(endIso, at)) {
+        await client.query('ROLLBACK'); return await block('已超过计划截止时间');
+      }
+      const selected = await resolveAgentApiSkill(client, selection.name, env.AGENT_SKILL_BUNDLE_ROOT.trim(), opts.readAgentSkillBundle);
+      if (selected.reason) { await client.query('ROLLBACK'); return await block(selected.reason); }
+      const body = await readAgentTaskBody(page.id, path => notionReq(token, path, 'GET'));
+      if (!body.trim()) { await client.query('ROLLBACK'); return await block('任务正文为空'); }
+      const result = await createRoutedTask(client, {
+        source: 'inbox', source_id: sourceId, title, description: body,
+        requested_task_type: 'qiumi_task', mutation_intent: 'none', declared_domain: 'operations',
+        map_scope_hint: ['F2', 'execution_pool'],
+        metadata: { source: 'notion_agent_api_skill', execution_mode: 'agents-api-skill', agent_api_skill: selected.skill,
+          notion_page_id: page.id, tenant_id: tenant, dedup_by_notion_page: 'true', headed_manual: true,
+          ...(startIso ? { next_run_at: startIso, scheduled_start: startIso } : {}),
+          ...(endIso ? { scheduled_end: endIso } : {}) },
+        task: { priority: 'P2', status: 'queued', trigger_source: 'manual', executor_kind: 'external-worker' },
+      }, null, { transaction: 'existing' });
+      if (result.deduplicated || !result.task?.id) throw Error('agent_intake_identity_conflict');
+      taskId = result.task.id;
+      const updated = await client.query('UPDATE tasks SET tenant_id=$2 WHERE id=$1 RETURNING id', [taskId, tenant]);
+      if (updated.rows.length !== 1) throw Error('agent_intake_tenant_write_failed');
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.message === 'agent_intake_identity_conflict') return await block('接管回执或任务身份冲突');
+    throw error;
+  } finally { client.release(); }
+  if (!receiptMatches.length) await writeStatusReceipt(token, page, desc, `brain:${taskId} ✓已接管`);
+  return { taskId, kind: 'qiumi_task', dispatch: 'agents-api-skill' };
+}
+
 /** 已有接管收据幂等；显式 Workflow 选择与普通原生任务分别入账。 */
 export async function ingestDelegatedPage(pool, token, page, opts = {}) {
   const props = page.properties ?? {};
   const name = richText(props.Name?.title).trim();
   const desc = richText(props.Description?.rich_text);
-  if (!name) return { taskId: null, kind: 'skipped' };
-  if (/brain:/.test(desc)) return { taskId: null, kind: 'skipped' }; // 已接手，幂等跳过
-  if (/run:notion-/.test(desc)) return { taskId: null, kind: 'skipped' }; // OpenClaw 已派发，幂等跳过
 
   const en = parseEnPage(page);
   const foundation = notionFoundationSelection(desc);
-  if (foundation) return ingestFoundationNotion(pool, token, page, en, foundation, opts);
   const stages = explicitLeadgenStages(desc);
+  const agentApi = await agentApiSelection(pool, desc, Boolean(foundation || stages.length
+    || desc.includes(BILIBILI_VERIFY_MARKER) || en.zhId32 || (props.Workflow?.relation ?? []).length
+    || props.Workflow?.has_more || /run:notion-/.test(desc)));
+  if (agentApi) return ingestAgentApiPage(pool, token, page, name, desc, agentApi, opts);
+  if (!name) return { taskId: null, kind: 'skipped' };
+  if (/brain:/.test(desc)) return { taskId: null, kind: 'skipped' };
+  if (/run:notion-/.test(desc)) return { taskId: null, kind: 'skipped' };
+  if (foundation) return ingestFoundationNotion(pool, token, page, en, foundation, opts);
   if (desc.includes(BILIBILI_VERIFY_MARKER)) {
     const env = opts.env ?? process.env;
     try {
@@ -1658,6 +1742,7 @@ export function buildTaskRunNotionProperties(r) {
   if (failureText||historicalError) p.Error = { rich_text: buildRichText(failureText||historicalError) };
   if (r.workflow_page_id) p.Workflow = { relation: [{ id: r.workflow_page_id }] };
   if (r.task_page_id) p.Task = { relation: [{ id: r.task_page_id }] };
+  else if (r.task_relation_configured) p.Task = { relation: [] };
   p['业务状态'] = { select: { name: observed.status } };
   for (const [column, key] of Object.entries({ '流程版本': 'workflow_version', '定义版本': 'definition_version_id',
     '源码版本': 'source_revision', '辅助源码版本': 'control_source_revision', '设备': 'phone_serial', '批次任务': 'batch_task_id' })) {
@@ -1668,15 +1753,49 @@ export function buildTaskRunNotionProperties(r) {
 }
 
 const RUN_SOURCE_MARKER='🤖 运行源码（机器维护';
+function agentSkillOutputBlocks(value) {
+ const paragraph = text => ({object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(text)}});
+ if (typeof value !== 'string' || !value.trim()) return [paragraph('执行输出：未记录')];
+ // The runner limits output to 65536 UTF-16 units. Reject malformed or oversized
+ // historical values instead of silently presenting an incomplete result.
+ if (value.length > 65536 || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)) {
+  return [paragraph('执行输出：无法完整展示（超出长度上限或 Unicode 无效）')];
+ }
+ const safe = redactFailureText(value.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '***'));
+ if (safe.includes('[日志已省略：超出安全解析上限]') || safe.length > 189000) {
+  return [paragraph('执行输出：无法完整展示（安全解析或同步容量上限）')];
+ }
+ const blocks = [paragraph('执行输出：')];
+ for (let start = 0; start < safe.length;) {
+  let end = Math.min(start + 2000, safe.length);
+  if (end < safe.length && /[\uD800-\uDBFF]/u.test(safe[end - 1]) && /[\uDC00-\uDFFF]/u.test(safe[end])) end--;
+  blocks.push(paragraph(safe.slice(start, end)));
+  start = end;
+ }
+ return blocks;
+}
+function agentSkillRunBody(row) {
+ if (row.context?.source !== 'agents-api-skill') return [];
+ const result = row.result?.agent_api_skill;
+ const safe = value => typeof value === 'string' && value.trim()
+  ? formatWorkflowFailure({ message: value.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '***') }) || '未记录' : '未记录';
+ const paragraph = (label, value) => ({object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(`${label}：${safe(value)}`)}});
+ return [paragraph('技能名', result?.skill_name), ...agentSkillOutputBlocks(result?.output_text), paragraph('清理状态', result?.cleanup_status)];
+}
 /** 只展示该Run冻结事实；绝不用当前Workflow填补历史。 */
 export function buildTaskRunNotionBodyBlock(row){
  const run=observedRun(row,{script:row.script});
  const sources={...run,control_source_revision:row.context?.workflow_snapshot?.control_source_revision||'未知'};
+ const frozenPage=row.context?.source === 'agents-api-skill' ? row.context?.agent_api_skill?.notion_page_id : null;
+ const validFrozen=typeof frozenPage === 'string' && /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(frozenPage);
+ const pageId=(validFrozen ? frozenPage : null) ?? row.context?.notion_source_page_id ?? row.task_payload?.notion_zh_page_id ?? row.task_payload?.notion_page_id;
+ const sourcePage=typeof pageId==='string' && /^[0-9a-f]{32}$/i.test(pageId.replaceAll('-',''))
+  ? `https://www.notion.so/${pageId.replaceAll('-','')}` : null;
  const lines=[`定义版本：${run.definition_version_id}`,`流程版本：${run.workflow_version}`,
   ...Object.entries({'执行入口源码':'entry_source_revision','手机执行源码':'phone_source_revision','控制器源码':'control_source_revision','定义来源':'definition_source_revision'})
-   .map(([label,key])=>`${label}：${sources[key]}`)].join('\n');
+   .map(([label,key])=>`${label}：${sources[key]}`),...(sourcePage?[`任务来源：${sourcePage}`]:[])].join('\n');
  return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(`${RUN_SOURCE_MARKER}：改事实请改 Brain）`),
-  children:[{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
+  children:[{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}},...agentSkillRunBody(row)]}};
 }
 
 /**
@@ -1717,7 +1836,7 @@ async function pushTaskRuns(pool, token) {
     return; // schema身份未证实，禁止把Run写进错误关系目标。
   }
   const { rows } = await pool.query(
-    `SELECT r.*, t.title AS task_title, t.notion_id AS task_page_id, pl.external_id AS workflow_page_id,
+    `SELECT r.*, r.updated_at::text AS snapshot_updated_at, t.title AS task_title, t.notion_id AS task_page_id, t.tenant_id AS task_tenant_id, t.payload AS task_payload, pl.external_id AS workflow_page_id,
             jsonb_build_object('id',v.id,'version',v.payload->'contract'->>'version','source_commit',v.source_commit) AS definition_version,
             jsonb_build_object('run_id',t.result->'script'->>'run_id','stdout',t.result->'script'->>'stdout') AS script
        FROM task_runs r
@@ -1728,6 +1847,7 @@ async function pushTaskRuns(pool, token) {
          AND (pl.entity_id=r.workflow_id OR (r.workflow_id IS NULL AND pl.entity_id::text=t.payload->>'workflow_id'
            AND (NOT COALESCE(r.context->'workflow_snapshot' ? 'workflow_id',false) OR lower(r.context->'workflow_snapshot'->>'workflow_id')=pl.entity_id::text)))
       WHERE r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at
+         OR (t.notion_id IS NOT NULL AND (t.notion_synced_at > r.notion_synced_at OR t.updated_at > r.notion_synced_at))
          OR pl.external_id IS NOT NULL
       ORDER BY r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
       LIMIT 100`);
@@ -1737,8 +1857,8 @@ async function pushTaskRuns(pool, token) {
   const bodyDeadline=Date.now()+45000;
   await pushRegisteredRows(pool, token, {
     table: 'task_runs', dbId, rows, buildProps: r => buildTaskRunNotionProperties({ ...r,
-      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: tasksDb ? r.task_page_id : null }),
-    notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000,
+      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: taskRunProjectionPageId(r, tasksDb, NOTION_TASKS_DB), task_relation_configured: Boolean(tasksDb) }),
+    notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard: true, snapshotTaskRelation: true,
     syncBody:(row,pageId)=>syncManagedBodyBlock(token,pageId,buildTaskRunNotionBodyBlock(row),
       (...args)=>{if(Date.now()>=bodyDeadline)throw Error('Run来源正文同步预算耗尽');return notionReq(...args);},RUN_SOURCE_MARKER),
   });

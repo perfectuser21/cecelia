@@ -94,6 +94,18 @@ async function emit(eventType, source, payload = {}) {
   await dispatch(eventType, source, payload);
 }
 
+/** 仅供需要确认完整写入及订阅者执行的交付链路使用。 */
+async function emitConfirmed(eventType, source, payload = {}) {
+  await pool.query(
+    `INSERT INTO cecelia_events (event_type, source, payload) VALUES ($1, $2, $3)`,
+    [eventType, source, payload]
+  );
+  for (const handler of [...(listeners.get(eventType) ?? [])]) {
+    await handler(payload, { eventType, source });
+  }
+  return { delivered: true };
+}
+
 /**
  * Query events with optional filters
  * @param {Object} options
@@ -151,4 +163,4 @@ async function getEventCounts(since) {
   return result.rows;
 }
 
-export { ensureEventsTable, emit, on, off, queryEvents, getEventCounts };
+export { ensureEventsTable, emit, emitConfirmed, on, off, queryEvents, getEventCounts };

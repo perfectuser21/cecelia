@@ -293,6 +293,16 @@ export async function dispatchQiumiTask(task, deps = {}) {
 async function routeAndPersistQiumi(task, deps = {}) {
   const fullTask=(await pool.query('SELECT * FROM tasks WHERE id = $1',[task.id])).rows[0]??task;
   const release=async()=> (await import('./lib/manual-qiumi-dispatch.js')).releaseQiumiClaim(pool,task.id,deps.claimOwner);
+  if (task.payload?.execution_mode === 'agents-api-skill' || fullTask.payload?.execution_mode === 'agents-api-skill') {
+    // The tick lock expires before the runner's external call; it cannot safely own its lifecycle.
+    const parked = await pool.query(`UPDATE tasks SET status='blocked', blocked_reason='agent_skill_dispatch_lifecycle_unsupported',
+      blocked_at=NOW(), blocked_until=NULL, updated_at=NOW()
+      WHERE id=$1 AND status='queued' AND claimed_by=$2 AND claimed_at=$3::timestamptz
+        AND payload->>'execution_mode'='agents-api-skill' RETURNING id`,
+    [task.id, deps.skillClaimOwner ?? deps.claimOwner ?? fullTask.claimed_by, deps.skillClaimStamp ?? fullTask.claimed_at]);
+    return { outcome:'return', result:{ dispatched:false, reason:'agent_skill_dispatch_lifecycle_unsupported',
+      task_id:task.id, parked:parked.rows.length === 1 } };
+  }
   // 旧run不能仅因重新排队便以新原生会话重发；保留原身份供独立收尾核对。
   if(fullTask.executor_kind==='openclaw-agent'&&fullTask.payload?.run_id){
     await pool.query(`UPDATE tasks SET status='blocked',blocked_reason='native_agent_legacy_run_requires_review',blocked_at=NOW(),blocked_until=NULL,claimed_by=NULL,claimed_at=NULL WHERE id=$1 AND status='queued'`,[task.id]);
@@ -729,7 +739,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     //        任务仍 queued，persistDecision 的 `AND status='queued'` CAS 和并发闸
     //        count(in_progress) 都指着这个前提。放到标 in_progress 之后两者同时失效。
     if (candidate.task_type === 'qiumi_task') {
-      const q = await dispatchQiumiTask(candidate, { actions, holSkipIds, resourceSkipIds });
+      const q = await dispatchQiumiTask(candidate, { actions, holSkipIds, resourceSkipIds, skillClaimOwner: claimerId, skillClaimStamp: claimStamp });
       if (q.outcome === 'return') return q.result;
       if (q.outcome === 'skip') {
         // 资源健康闸挡下：已进 resourceSkipIds，只看它自己的上限，不占 HOL 名额

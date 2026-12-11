@@ -2865,6 +2865,10 @@ async function probeTaskLiveness() {
   `);
 
   for (const task of result.rows) {
+    if (task.payload?.execution_mode === 'agents-api-skill') {
+      suspectProcesses.delete(task.id);
+      continue;
+    }
     // 原生宿主拥有独立进程；只有原 TaskRun 的停止/资源结算能撤销执行权。
     if (await hasNativeAgentOwner(pool, task.id)) {
       suspectProcesses.delete(task.id);
@@ -3336,6 +3340,10 @@ async function syncOrphanTasksOnStartup() {
   let rebuilt = 0;
 
   for (const task of result.rows) {
+    if (task.payload?.execution_mode === 'agents-api-skill') {
+      externalSkipped++;
+      continue;
+    }
     if (task.native_owned) {
       externalSkipped++;
       continue;

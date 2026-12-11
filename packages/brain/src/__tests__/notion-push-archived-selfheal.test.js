@@ -29,7 +29,7 @@ describe('archived ancestor 400 → 视同 404 自愈', () => {
     await mod.pushTasksForTest({ query: mockQuery }, 'fake-token', [task]);
     const clear = mockQuery.mock.calls.find((c) => /UPDATE tasks SET notion_id=NULL/.test(String(c[0])));
     expect(clear).toBeTruthy();
-    expect(clear[1]).toEqual(['t-arch']);
+    expect(clear[1]).toEqual(['t-arch', 'p1']);
   });
 
   it('isPageGoneError：404 与 archived ancestor 都算页不可用，普通 400 不算', async () => {

@@ -75,6 +75,82 @@ async function upsertLease(pool, { taskId, claimer, source, onExpire, seconds })
   return lease;
 }
 
+/** 专用队列的行锁、身份校验和租约必须在同一事务内完成。 */
+export async function claimAgentApiSkillTask(pool, { claimer, leaseSeconds = 900 } = {}) {
+  if (typeof claimer !== 'string' || !claimer.trim()) throw Error('claimer_required');
+  const seconds = clampLeaseSeconds(leaseSeconds);
+  if (seconds === null) throw Error('invalid_lease_seconds');
+  return transaction(pool, async db => {
+    // 已结算运行在人工恢复后不能重发；显式交由复核，避免留在队列中永久不可领取。
+    await db.query(`UPDATE tasks SET status='blocked', blocked_at=NOW(), blocked_reason='needs_review',
+      blocked_detail=jsonb_build_object('reason','agent_skill_prior_run_requires_review'), updated_at=NOW()
+      WHERE id IN (SELECT t.id FROM tasks t WHERE t.status='queued' AND t.claimed_by IS NULL
+        AND t.claimed_at IS NULL AND t.payload->>'execution_mode'='agents-api-skill'
+        AND t.tenant_id IS NOT NULL AND t.tenant_id<>'' AND t.tenant_id=t.payload->>'tenant_id'
+        AND t.result->'agent_api_skill' IS NOT NULL
+        AND EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=t.id
+          AND r.run_id=t.result->'agent_api_skill'->>'run_id' AND r.ended_at IS NOT NULL)
+        FOR UPDATE OF t SKIP LOCKED)`);
+    await db.query(`UPDATE tasks SET status='blocked', blocked_at=NOW(), blocked_reason='needs_review',
+      blocked_detail=jsonb_build_object('reason','agent_skill_deadline_expired','message','已超过计划截止时间'),
+      updated_at=NOW() WHERE id IN (SELECT id FROM tasks WHERE status='queued' AND claimed_by IS NULL
+        AND payload->>'execution_mode'='agents-api-skill' AND tenant_id IS NOT NULL AND tenant_id<>''
+        AND tenant_id=payload->>'tenant_id' AND payload->>'scheduled_end' IS NOT NULL
+        AND (payload->>'scheduled_end')::timestamptz <= clock_timestamp() FOR UPDATE SKIP LOCKED)`);
+    const candidate = (await db.query(`SELECT id FROM tasks
+      WHERE status='queued' AND claimed_by IS NULL AND payload->>'execution_mode'='agents-api-skill'
+        AND tenant_id IS NOT NULL AND tenant_id<>'' AND tenant_id=payload->>'tenant_id'
+        AND (payload->>'next_run_at' IS NULL OR (payload->>'next_run_at')::timestamptz <= clock_timestamp())
+        AND (payload->>'scheduled_end' IS NULL OR (payload->>'scheduled_end')::timestamptz > clock_timestamp())
+        AND result->'agent_api_skill' IS NULL AND payload->>'current_run_id' IS NULL AND payload->>'run_id' IS NULL
+        AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id)
+      ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`)).rows[0];
+    if (!candidate) return null;
+    const row = (await db.query(`UPDATE tasks SET claimed_by=$2, claimed_at=NOW(), status='in_progress',
+      started_at=COALESCE(started_at,clock_timestamp()), updated_at=clock_timestamp(),
+      executor_kind=COALESCE(executor_kind,'headed-session'),
+      status_history=COALESCE(status_history,'[]'::jsonb)||jsonb_build_array(jsonb_build_object('from','queued','to','in_progress','source','claim','changed_at',clock_timestamp()))
+      WHERE id=$1 AND status='queued' AND claimed_by IS NULL AND payload->>'execution_mode'='agents-api-skill'
+        AND tenant_id IS NOT NULL AND tenant_id<>'' AND tenant_id=payload->>'tenant_id'
+        AND (payload->>'next_run_at' IS NULL OR (payload->>'next_run_at')::timestamptz <= clock_timestamp())
+        AND (payload->>'scheduled_end' IS NULL OR (payload->>'scheduled_end')::timestamptz > clock_timestamp())
+        AND result->'agent_api_skill' IS NULL AND payload->>'current_run_id' IS NULL AND payload->>'run_id' IS NULL
+        AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id)
+      RETURNING id,tenant_id,claimed_by,claimed_at::text AS claim_epoch`, [candidate.id, claimer])).rows[0];
+    if (!row) return null;
+    await upsertLease(db, { taskId: row.id, claimer, source: 'claim', onExpire: 'fail', seconds });
+    return row;
+  });
+}
+
+/** 仅同一 claim 可收口，已有运行保留未知证据，不能再次提交。 */
+export async function blockAgentApiSkillClaim(pool, claim) {
+  return transaction(pool, async db => {
+    const task = (await db.query(`SELECT id,status,blocked_reason,
+      (result->'agent_api_skill' IS NOT NULL OR payload->>'current_run_id' IS NOT NULL OR payload->>'run_id' IS NOT NULL
+        OR EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id)) AS has_run
+      FROM tasks WHERE id=$1 AND status IN ('in_progress','blocked')
+      AND claimed_by=$2 AND claimed_at=$3::timestamptz AND tenant_id=$4
+      AND payload->>'tenant_id'=$4 AND payload->>'execution_mode'='agents-api-skill' FOR UPDATE`,
+    [claim.id, claim.claimed_by, claim.claim_epoch, claim.tenant_id])).rows[0];
+    if (!task) return false;
+    if (task.status === 'blocked' && task.blocked_reason === 'owner_hold' && task.has_run) return true;
+    if (!task.has_run) {
+      await db.query(`UPDATE tasks SET claimed_by=NULL,claimed_at=NULL,updated_at=NOW() WHERE id=$1`, [claim.id]);
+    }
+    if (task.status !== 'blocked' || task.blocked_reason !== 'owner_hold') {
+    await db.query(`UPDATE tasks SET status='blocked',blocked_at=NOW(),blocked_reason='needs_review',
+      blocked_detail=jsonb_build_object('reason','agent_skill_execution_unconfirmed','execution_unknown',
+        (result->'agent_api_skill' IS NOT NULL OR EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id))),
+      updated_at=NOW() WHERE id=$1`, [claim.id]);
+    }
+    await db.query(`UPDATE task_leases SET released_at=NOW(),release_reason='agent_skill_blocked'
+      WHERE task_id=$1 AND claimer=$2 AND claimed_at >= $3::timestamptz AND source='claim' AND released_at IS NULL`,
+    [claim.id, claim.claimed_by, claim.claim_epoch]);
+    return true;
+  });
+}
+
 /** 显式领取并启动：状态与租约必须同事务提交，旧 claim 不受影响。 */
 async function claimAndStart(pool, { taskId, claimer, kind, forceKind, seconds, expire }) {
   const db = await pool.connect();
@@ -294,7 +370,7 @@ export async function reapExpiredLeases(pool, deps = {}) {
     `SELECT l.task_id, l.claimer, l.source, l.on_expire, l.lease_until, l.extend_count, l.heartbeat_count, l.requeue_count,
             l.claimed_at::text AS lease_epoch,
             EXTRACT(EPOCH FROM (NOW() - l.lease_until))::int AS expired_sec,
-            t.id, t.status, t.task_type, t.executor_kind, t.claimed_by AS task_claimed_by,
+            t.id, t.status, t.task_type, t.executor_kind, t.claimed_by AS task_claimed_by, t.claimed_at::text AS task_epoch,
             t.payload
        FROM task_leases l LEFT JOIN tasks t ON t.id = l.task_id
       WHERE l.released_at IS NULL AND l.lease_until < NOW()
@@ -305,6 +381,17 @@ export async function reapExpiredLeases(pool, deps = {}) {
   let events = [];
   const processRow = async (pool, row) => {
     if (['commander-v2','commander-foundation-v1'].includes(row.payload?.commander_protocol)) { out.skipped++; return; }
+    if (row.payload?.execution_mode === 'agents-api-skill' && row.source === 'claim') {
+      if (ACTIVE.includes(row.status) && row.task_claimed_by === row.claimer && row.task_epoch === row.lease_epoch) {
+        await pool.query(`UPDATE tasks SET status='blocked',blocked_at=NOW(),blocked_reason='needs_review',
+        blocked_detail=jsonb_build_object('reason','agent_skill_lease_expired','execution_unknown',
+          (result->'agent_api_skill' IS NOT NULL OR EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id))),
+        updated_at=NOW() WHERE id=$1`, [row.task_id]);
+      }
+      await markReleased(pool, row.task_id, 'agent_skill_lease_expired');
+      events.push(['agent_skill_lease_expired', { execution_unknown: true }]);
+      out.released++; return;
+    }
     const native = await pool.query(`SELECT 1 FROM tasks WHERE id=$1 AND ${unresolvedNativeAgentSql('tasks.id::text')}`, [row.task_id]);
     if (native.rows.length) {
       const renewed = await pool.query(`UPDATE task_leases SET lease_until=NOW()+($2::int * INTERVAL '1 second'),
@@ -384,7 +471,7 @@ export async function reapExpiredLeases(pool, deps = {}) {
       const current = (await db.query(`SELECT l.task_id,l.claimer,l.source,l.on_expire,l.lease_until,
           l.extend_count,l.heartbeat_count,l.requeue_count,l.claimed_at::text AS lease_epoch,
           EXTRACT(EPOCH FROM (clock_timestamp()-l.lease_until))::int AS expired_sec,
-          t.id,t.status,t.task_type,t.executor_kind,t.claimed_by AS task_claimed_by,t.payload
+          t.id,t.status,t.task_type,t.executor_kind,t.claimed_by AS task_claimed_by,t.claimed_at::text AS task_epoch,t.payload
         FROM task_leases l LEFT JOIN tasks t ON t.id=l.task_id
         WHERE l.task_id=$1 AND l.released_at IS NULL AND l.lease_until<clock_timestamp()`, [snapshot.task_id])).rows[0];
       if (!current || current.lease_epoch !== snapshot.lease_epoch || current.claimer !== snapshot.claimer

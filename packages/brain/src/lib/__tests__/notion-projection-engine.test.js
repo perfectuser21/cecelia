@@ -139,3 +139,32 @@ it.each(['existing','same-digest','new'])('Run正文子块404保留页身份，�
  expect(pool.query.mock.calls.some(c=>c[0].includes('= NOW()'))).toBe(false);
  if(created)expect(pool.query.mock.calls.some(c=>c[0].includes('SET notion_id=$2')&&c[1][1]==='new-page')).toBe(true);
 });
+
+it.each(['create', 'patch', 'same'])('快照投影期间运行完成，%s 保留页面并留待重试', async phase => {
+ const version = '2026-12-11 00:00:00.123456+00';
+ const row = { id: 'run', snapshot_updated_at: version, notion_id: phase === 'create' ? null : 'page', notion_digest: phase === 'same' ? propsDigest({}) : null };
+ const calls = [];
+ const client = { query: vi.fn(async (sql, args) => { calls.push([sql,args]); if (/pg_try_advisory_lock/.test(sql)) return {rows:[{locked:true}]}; if (/SELECT.*updated_at/s.test(sql)) return {rows:[{id:'run'}]}; return {rows:[]}; }), release: vi.fn() };
+ const pool = { query: client.query, connect: vi.fn(async () => client) };
+ await pushRegisteredRows(pool, 'fake', { table:'task_runs', dbId:'db', rows:[row], buildProps:()=>({}), notionReq:okNotion(), syncBody:async()=>{}, snapshotGuard:true });
+ expect(pool.connect).toHaveBeenCalled();
+ const completion = calls.find(([sql]) => /notion_synced_at\s*=\s*CASE/i.test(sql));
+ expect(completion).toBeTruthy();
+ expect(completion[1]).toContain(version);
+ expect(completion[0]).toMatch(/updated_at/);
+ expect(completion[0]).toMatch(/THEN NOW\(\) ELSE NULL END/i);
+ expect(client.release).toHaveBeenCalled();
+});
+
+it('同一运行并发推送只允许持锁者建页', async () => {
+ let held=false, posts=0, entered, unblock;
+ const ready=new Promise(resolve=>{entered=resolve;});const gate=new Promise(resolve=>{unblock=resolve;});
+ const pool={connect:async()=>({release(){},query:async sql=>{
+  if(sql.includes('pg_try_advisory_lock')) { if(held)return {rows:[{locked:false}]}; held=true;return {rows:[{locked:true}]}; }
+  if(sql.includes('pg_advisory_unlock')) {held=false;return {rows:[{unlocked:true}]};}
+  if(sql.includes('SELECT id FROM'))return {rows:[{id:'run'}]};return {rows:[]};
+ }})};
+ const options={table:'task_runs',dbId:'fake',rows:[{id:'run',snapshot_updated_at:'2026-12-11 00:00:00.123456+00'}],buildProps:()=>({}),snapshotGuard:true,syncBody:async()=>{},notionReq:async()=>{posts++;entered();await gate;return{id:'page'};}};
+ const first=pushRegisteredRows(pool,'fake',options);await ready;await pushRegisteredRows(pool,'fake',options);unblock();await first;
+ expect(posts).toBe(1);expect(held).toBe(false);
+});

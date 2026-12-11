@@ -38,11 +38,13 @@ const RUN = {
 
 function makePool({ registered }) {
   const calls = [];
-  return {
+  const pool = {
     calls,
     query: vi.fn(async (sql, params) => {
       const text = String(sql);
       calls.push({ sql: text, params });
+      if (/pg_try_advisory_lock/.test(text)) return { rows: [{ locked: true }] };
+      if (/SELECT id FROM task_runs WHERE/.test(text)) return { rows: [{ id: 'run-row-1' }] };
       if (/FROM notion_projection_map/.test(text)) {
         return { rows: registered ? [{ notion_db_id: 'db-runs' }] : [] };
       }
@@ -50,6 +52,8 @@ function makePool({ registered }) {
       return { rows: [] };
     }),
   };
+  pool.connect = async () => ({ query: (...args) => pool.query(...args), release() {} });
+  return pool;
 }
 
 beforeEach(() => {
@@ -241,6 +245,13 @@ it('Run来源正文区分四类SHA，旧来源属性和定义UUID/版本保留�
  for(const role of ['执行入口源码','手机执行源码','控制器源码','定义来源'])expect(old).toContain(`${role}：未知`);
  expect(old).not.toContain('current-not-for-old');expect(old).not.toContain('receipt-only-not-frozen');
 });
+it('Run 来源正文保留原始 Notion 页面，优先运行时冻结的来源并拒绝非页面标识',async()=>{
+ const {buildTaskRunNotionBodyBlock}=await import('../notion-push-sync.js');
+ const row={...RUN,task_payload:{notion_page_id:'11111111-1111-4111-8111-111111111111',notion_zh_page_id:'22222222-2222-4222-8222-222222222222'}};
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock(row))).toContain('https://www.notion.so/22222222222242228222222222222222');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,context:{notion_source_page_id:'33333333-3333-4333-8333-333333333333'}}))).toContain('https://www.notion.so/33333333333343338333333333333333');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,context:{notion_source_page_id:'https://evil.example'}}))).not.toContain('https://evil.example');
+});
 it('正式Run推送也同步已有页来源正文，保人工块且幂等唯一',async()=>{
  const {pushTaskRunsForTest}=await import('../notion-push-sync.js');
  const pool=makePool({registered:true});
@@ -265,4 +276,149 @@ it('正式Run推送也同步已有页来源正文，保人工块且幂等唯一'
  await pushTaskRunsForTest(pool,'fake-token');
  expect(blocks).toHaveLength(2);expect(blocks[0].id).toBe('human');expect(next).toBe(1);
  expect(mockNotionReq.mock.calls.some(c=>c[1]==='/blocks/stale-owned'&&c[2]==='DELETE')).toBe(true);
+});
+
+describe('Agent API Skill 运行正文', () => {
+ const agentRun = { ...RUN, context: { source: 'agents-api-skill', notion_source_page_id: '33333333-3333-4333-8333-333333333333' },
+  result: { agent_api_skill: { skill_name: '测试技能', output_text: '执行成功 token=secret-value sk-example123456789', session_id_sha256: 'hash-only', cleanup_status: 'deleted' } } };
+ it('显示运行记录中的技能、输出和清理状态，保留来源页面并脱敏', async () => {
+  const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+  const text = JSON.stringify(buildTaskRunNotionBodyBlock(agentRun));
+  for (const value of ['测试技能', '执行成功', 'deleted', 'https://www.notion.so/33333333333343338333333333333333']) expect(text).toContain(value);
+  expect(text).not.toContain('secret-value');
+  expect(text).not.toContain('sk-example123456789');
+  expect(text).not.toContain('hash-only');
+ });
+ it('失败及历史缺失字段明确标示，不取当前技能或复制异常', async () => {
+  const { buildTaskRunNotionBodyBlock, buildTaskRunNotionProperties } = await import('../notion-push-sync.js');
+  const row = { ...agentRun, status: 'failed', error_message: 'agent_execution_failed', result: {}, skill: { name: 'current-skill' } };
+  const text = JSON.stringify(buildTaskRunNotionBodyBlock(row));
+  for (const label of ['技能名：未记录', '执行输出：未记录', '清理状态：未记录']) expect(text).toContain(label);
+  expect(text).not.toContain('current-skill');
+  expect(JSON.stringify(buildTaskRunNotionProperties(row).Error)).toContain('agent_execution_failed');
+ });
+ it('完整显示长输出，在 Unicode 边界分段并脱敏', async () => {
+  const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+  const output = '甲'.repeat(1999) + '😀' + '乙'.repeat(5000) + ' token=hidden sk-example123456789';
+  const block = buildTaskRunNotionBodyBlock({ ...agentRun, result: { agent_api_skill: { ...agentRun.result.agent_api_skill, output_text: output } } });
+  const children = block.toggle.children;
+  const combined = children.map(child => child.paragraph.rich_text.map(part => part.text.content).join('')).join('');
+  expect(combined).toContain(output.replace('hidden', '***').replace('sk-example123456789', '***'));
+  expect(combined).not.toContain('truncated=true');
+  for (const child of children) for (const part of child.paragraph.rich_text) {
+   expect(part.text.content.length).toBeLessThanOrEqual(2000);
+   expect(part.text.content.isWellFormed()).toBe(true);
+  }
+  expect(children.length).toBeLessThanOrEqual(100);
+ });
+ it('最大合法输出可完整展示，超限或非法 Unicode 明确标识', async () => {
+  const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+  const render = output_text => buildTaskRunNotionBodyBlock({ ...agentRun, result: { agent_api_skill: { output_text } } }).toggle.children.map(c => c.paragraph.rich_text.map(t => t.text.content).join('')).join('');
+  expect(render('字'.repeat(65536))).toContain('字'.repeat(65536));
+  expect(render('字'.repeat(65537))).toContain('无法完整展示');
+  expect(render('非法\ud800字符')).toContain('无法完整展示');
+ });
+ it('其他来源忽略同名数据且正文保持一致', async () => {
+  const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+  expect(buildTaskRunNotionBodyBlock({ ...RUN, result: agentRun.result })).toEqual(buildTaskRunNotionBodyBlock(RUN));
+ });
+ it('假 Notion 对既有页更新结果，保留人工块并保持幂等', async () => {
+  const { pushTaskRunsForTest } = await import('../notion-push-sync.js');
+  const pool = makePool({ registered: true });
+  const longRun = { ...agentRun, result: { agent_api_skill: { ...agentRun.result.agent_api_skill, output_text: '回填'.repeat(3000) + ' token=secret-value' } } };
+  const query = pool.query;
+  pool.query = vi.fn(async (sql, params) => /FROM task_runs r/.test(String(sql)) ? { rows: [{ ...longRun, notion_id: 'agent-page' }] } : query(sql, params));
+  const blocks = [{ id: 'human', type: 'paragraph', paragraph: { rich_text: [{ text: { content: '人工备注' } }] } }];
+  let created = 0;
+  mockNotionReq.mockImplementation(async (_token, path, method, body) => {
+   if (path === '/databases/db-runs' && method === 'GET') return { properties: {} };
+   if (path.startsWith('/blocks/') && method === 'GET') {
+    const id = path.split('/')[2];
+    return { results: id === 'agent-page' ? blocks : blocks.find(b => b.id === id)?.toggle.children || [], has_more: false };
+   }
+   if (path === '/blocks/agent-page/children' && method === 'PATCH') {
+    const block = { ...structuredClone(body.children[0]), id: `machine-${++created}` }; blocks.push(block); return { results: [block] };
+   }
+   if (path.startsWith('/blocks/') && method === 'DELETE') { blocks.splice(blocks.findIndex(b => b.id === path.split('/')[2]), 1); return {}; }
+   return {};
+  });
+  await pushTaskRunsForTest(pool, 'fake-token');
+  await pushTaskRunsForTest(pool, 'fake-token');
+  expect(blocks).toHaveLength(2); expect(blocks[0].id).toBe('human'); expect(created).toBe(1);
+  expect(blocks[1].toggle.children.map(c => c.paragraph.rich_text.map(t => t.text.content).join('')).join('')).toContain('回填'.repeat(3000)); expect(JSON.stringify(blocks)).not.toContain('secret-value');
+ });
+});
+
+it('Agent Skill 来源链接优先使用该次运行冻结的页面', async () => {
+ const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+ const block = buildTaskRunNotionBodyBlock({ ...RUN, context: { source: 'agents-api-skill', notion_source_page_id: '11111111111141118111111111111111', agent_api_skill: { notion_page_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } }, task_payload: { notion_page_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' } });
+ const text = JSON.stringify(block);
+ expect(text).toContain('aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa');
+ expect(text).not.toContain('11111111111141118111111111111111');
+});
+
+it('冻结页面无效或非 Agent Skill 来源时沿用既有链接规则', async () => {
+ const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+ const fallback='bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb';
+ for (const context of [
+  { source:'agents-api-skill', agent_api_skill:{ notion_page_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-extra' } },
+  { source:'other', agent_api_skill:{ notion_page_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } },
+ ]) {
+  const text=JSON.stringify(buildTaskRunNotionBodyBlock({ ...RUN, context, task_payload:{notion_page_id:fallback} }));
+  expect(text).toContain(fallback);expect(text).not.toContain('aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa');
+ }
+});
+
+it('Agent Skill 运行记录只在冻结任务、租户及原页一致时关联英文任务', async () => {
+ const { pushTaskRunsForTest, NOTION_TASKS_DB } = await import('../notion-push-sync.js');
+ const page='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', tenant='tenant-fixture';
+ const frozen={task_id:RUN.task_id,tenant_id:tenant,notion_page_id:page};
+ const row={...RUN,task_page_id:null,task_tenant_id:tenant,
+  context:{source:'agents-api-skill',agent_api_skill:frozen},
+  task_payload:{execution_mode:'agents-api-skill',tenant_id:tenant,notion_page_id:page}};
+ const pool=makePool({registered:true}); const original=pool.query; let current=row, targetDb=NOTION_TASKS_DB;
+ pool.query=vi.fn(async(sql,params)=>{
+  if (/brain_table = 'tasks'/.test(String(sql))) return {rows:targetDb ? [{notion_db_id:targetDb}] : []};
+  if (/FROM task_runs r/.test(String(sql))) return {rows:[current]};
+  return original(sql,params);
+ });
+ mockNotionReq.mockImplementation(async(_token,p,method)=>{
+  if(p==='/databases/db-runs'&&method==='GET')return {properties:{}};
+  if(p==='/pages'&&method==='POST')return {id:'agent-run-page'};
+  return {};
+ });
+ await pushTaskRunsForTest(pool,'fake-token');
+ let post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+ expect(post[3].properties.Task).toEqual({relation:[{id:page}]});
+ for (const changed of [
+  {context:{source:'agents-api-skill',agent_api_skill:{...frozen,task_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}}},
+  {task_tenant_id:'other-tenant'},
+  {task_payload:{...row.task_payload,tenant_id:'other-tenant'}},
+  {task_payload:{...row.task_payload,notion_page_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}},
+  {context:{source:'agents-api-skill',agent_api_skill:{...frozen,notion_page_id:'invalid'}}},
+  {task_page_id:page,context:{source:'agents-api-skill',agent_api_skill:{...frozen,notion_page_id:'invalid'}}},
+  {task_page_id:page,context:{source:'agents-api-skill'}},
+  {task_page_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'},
+  {context:{source:'other',agent_api_skill:frozen}},
+ ]) {
+  current={...row,...changed};mockNotionReq.mockClear();
+  await pushTaskRunsForTest(pool,'fake-token');
+  post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+  expect(post[3].properties.Task).toEqual({relation:[]});
+ }
+ current={...row,task_page_id:page};
+ for(const db of [null,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']) {
+  targetDb=db;mockNotionReq.mockClear();await pushTaskRunsForTest(pool,'fake-token');
+  post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+  if (db) expect(post[3].properties.Task).toEqual({relation:[]});
+  else expect(post[3].properties.Task).toBeUndefined();
+ }
+ targetDb=NOTION_TASKS_DB;current={...row,task_page_id:page};mockNotionReq.mockClear();
+ await pushTaskRunsForTest(pool,'fake-token');
+ post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+ expect(post[3].properties.Task).toEqual({relation:[{id:page}]});
+ current={...row,task_page_id:page,context:{source:'ssh-workflow'}};mockNotionReq.mockClear();
+ await pushTaskRunsForTest(pool,'fake-token');
+ post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+ expect(post[3].properties.Task).toEqual({relation:[{id:page}]});
 });

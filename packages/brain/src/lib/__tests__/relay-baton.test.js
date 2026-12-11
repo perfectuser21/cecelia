@@ -156,6 +156,13 @@ describe('relayOnComplete', () => {
     expect(await relayOnComplete(pool, SELF)).toBeNull();
     expect(pool.query).toHaveBeenCalledTimes(1);
   });
+  it('严格接棒允许表示无后续任务的 note', async () => {
+    const handoff = { schema_version: 1, done: ['完成'], next_steps: [{ kind: 'note', title: '完成，无下一步' }] };
+    const pool = { query: vi.fn(async (sql) => /SELECT id, title, status/.test(sql)
+      ? { rows: [{ id: SELF, title: '任务', status: 'completed', task_type: 'qiumi_task', payload: {}, result: { handoff } }] }
+      : { rows: [], rowCount: 1 }) };
+    await expect(relayOnComplete(pool, SELF, { strict: true })).resolves.toMatchObject({ skipped: [{ kind: 'note', error: null }] });
+  });
   it('查库抛错 → null（不阻塞 PATCH）', async () => {
     const pool = { query: vi.fn(async () => { throw new Error('boom'); }) };
     expect(await relayOnComplete(pool, SELF)).toBeNull();

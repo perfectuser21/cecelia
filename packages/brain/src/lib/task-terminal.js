@@ -291,6 +291,15 @@ export async function afterTerminalTransition(pool, taskId, status, { sessionId 
   }
 }
 
+/** 交付链路专用：完成或无需接棒才返回明确回执，失败向调用方传播。 */
+export async function afterTerminalTransitionConfirmed(pool, taskId, status) {
+  if (!isTerminalStatus(status)) throw new Error('task_not_terminal');
+  if (!isRelayTerminalStatus(status)) return { delivered: true, relayed: false };
+  const { relayOnComplete } = await import('./relay-baton.js');
+  const relay = await relayOnComplete(pool, taskId, { strict: true });
+  return { delivered: true, relayed: relay !== null, relay };
+}
+
 /**
  * 把任务写成终态并跑钩子。db 可以是 pool 或事务内 client；事务内写时给 relayDb=pool 让接棒在池上跑
  * （或 relay:false 自己在 COMMIT 后调 afterTerminalTransition）。
