@@ -1,0 +1,23 @@
+export const identityFields = ['task_id', 'run_id', 'repo', 'branch', 'machine_id', 'account_id'];
+
+export function binding(task) {
+  const launch = task?.coding_launch;
+  if (task?.task_type !== 'codex_dev' || task.status !== 'in_progress'
+    || task.executor_kind !== 'external-worker' || !task.claimed_by || !task.claimed_at
+    || task.result?.ship_candidate || launch?.schema_version !== 'fleet-coding-start/v1'
+    || !['accepted', 'already_accepted'].includes(launch.status)
+    || launch.task_id !== task.id || launch.run_id !== task.payload?.current_run_id
+    || launch.branch !== task.payload?.branch
+    || ![launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo)
+    || launch.machine_id !== 'us-mac-m4' || !/^team[1-6]$/.test(launch.account_id ?? '')) return null;
+  return Object.fromEntries(identityFields.map(key => [key, launch[key]]));
+}
+
+export async function load(pool, taskId, lock = false) {
+  const { rows } = await pool.query(`
+    SELECT t.id,t.task_type,t.status,t.executor_kind,t.claimed_by,t.claimed_at::text AS claimed_at,
+      t.payload,t.result,r.context->'coding_launch' AS coding_launch
+    FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
+    WHERE t.id=$1 AND r.status='running' AND r.ended_at IS NULL${lock ? ' FOR UPDATE OF t, r' : ''}`, [taskId]);
+  return rows.length === 1 ? rows[0] : null;
+}
