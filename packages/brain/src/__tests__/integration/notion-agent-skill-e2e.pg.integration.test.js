@@ -11,7 +11,7 @@ import { runAgentApiSkill } from '../../lib/agent-api-skill-runner.js';
 
 const notion = vi.hoisted(() => vi.fn());
 vi.mock('../../recurring-notion-sync.js', () => ({ notionReq: notion, getToken: () => 'fixture' }));
-import { ingestDelegatedPage, NOTION_TASKS_DB, buildTaskRunNotionBodyBlock } from '../../notion-push-sync.js';
+import { ingestDelegatedPage, NOTION_TASKS_DB, buildTaskRunNotionBodyBlock, pushTaskRunsForTest } from '../../notion-push-sync.js';
 
 const tenant = 'isolated-e2e';
 const commit = 'a'.repeat(40);
@@ -32,7 +32,7 @@ beforeAll(async () => {
   await admin.query(`CREATE SCHEMA ${candidateSchema}`);
   schema = candidateSchema;
   pool = new pg.Pool({ ...config, max: 6, options: `-c search_path=${schema} -c statement_timeout=5000` });
-  for (const table of ['tasks', 'work_routing_receipts', 'cecelia_events', 'task_events', 'map_scope_repositories', 'map_projection_runs', 'map_projection_nodes', 'initiative_runs', 'skill_registry', 'task_runs', 'task_leases', 'device_locks', 'workflows']) {
+  for (const table of ['tasks', 'work_routing_receipts', 'cecelia_events', 'task_events', 'map_scope_repositories', 'map_projection_runs', 'map_projection_nodes', 'initiative_runs', 'skill_registry', 'task_runs', 'task_leases', 'device_locks', 'workflows', 'projection_links', 'run_definition_bindings', 'workflow_definition_versions']) {
     await pool.query(`CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING ALL)`);
   }
   await pool.query('ALTER TABLE work_routing_receipts ADD FOREIGN KEY(task_id) REFERENCES tasks(id)');
@@ -169,9 +169,43 @@ it('从 Notion 入站到真实运行账本及投影，重放不重复发送', as
   expect(saved).toMatchObject({ status: 'completed', result: { agent_api_skill: { state: 'success', output_text: '合成执行结果' }, agent_api_skill_delivery: {run:{state:'pending',event:{eventType:'run.finished',payload:{taskId:task.id,status:'success'}}},task:{state:'pending',status:'completed'}} } });
   expect(runs).toHaveLength(1);
   expect(runs[0]).toMatchObject({ task_id: task.id, run_id: saved.result.agent_api_skill.run_id, status: 'success', context: { source: 'agents-api-skill' }, result: { agent_api_skill: { output_text: '合成执行结果', cleanup_status: 'deleted' } } });
+  expect(runs[0].context.agent_api_skill).toMatchObject({task_id:task.id,tenant_id:tenant,notion_page_id:pageId});
+  expect(saved.notion_id).toBeNull();
   const projection = JSON.stringify(buildTaskRunNotionBodyBlock({ ...runs[0], task_payload: saved.payload }));
   expect(projection).toContain('合成执行结果');
   expect(projection).toContain(pageId.replaceAll('-', ''));
+  // 真实 PG 查询读取 task/run 冻结身份，Notion 与投影记账全部模拟，绝不写入真实 Notion。
+  const projectionPool = {
+    query: async (sql, params) => {
+      const text=String(sql);
+      if (/FROM notion_projection_map/.test(text)) return {rows:[{notion_db_id:text.includes("brain_table = 'tasks'") ? NOTION_TASKS_DB : 'fixture-runs'}]};
+      if (/FROM projection_targets/.test(text)) return {rows:[]};
+      if (/FROM task_runs r/.test(text)) {
+        const result=await pool.query(sql,params);
+        return {rows:result.rows.filter(row=>row.task_id===task.id)};
+      }
+      return {rows:[]};
+    },
+    connect: async () => ({query:async sql=>/pg_try_advisory_lock/.test(String(sql))
+      ? {rows:[{locked:true}]} : /SELECT id FROM task_runs WHERE/.test(String(sql)) ? {rows:[{id:runs[0].id}]} : {rows:[]},release(){}}),
+  };
+  const previousNotion=notion.getMockImplementation();
+  const blocks=[];
+  notion.mockImplementation(async (_token,path,method,body) => {
+    if(path === '/databases/fixture-runs' && method === 'GET') return {properties:{}};
+    if(path === '/pages' && method === 'POST') return {id:'fixture-run-page'};
+    if(path === '/blocks/fixture-run-page/children' && method === 'PATCH') {
+      blocks.push({...structuredClone(body.children[0]),id:'fixture-block'}); return {};
+    }
+    if(method === 'GET' && path.startsWith('/blocks/fixture-run-page/children?')) return {results:blocks,has_more:false};
+    if(method === 'GET' && path.startsWith('/blocks/fixture-block/children?')) return {results:blocks[0]?.toggle.children ?? [],has_more:false};
+    return {};
+  });
+  await pushTaskRunsForTest(projectionPool,'fixture');
+  const post=notion.mock.calls.find(c=>c[1]==='/pages' && c[2]==='POST');
+  notion.mockImplementation(previousNotion);
+  expect(post?.[3]?.properties?.Task).toEqual({relation:[{id:pageId}]});
+  expect(JSON.stringify(blocks)).toContain('合成执行结果');
   expect((await runAgentApiSkill(input, options(agent))).state).toBe('success');
   expect(agent).toHaveBeenCalledTimes(1);
 });

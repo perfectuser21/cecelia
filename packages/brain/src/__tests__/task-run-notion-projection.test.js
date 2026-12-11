@@ -368,3 +368,56 @@ it('冻结页面无效或非 Agent Skill 来源时沿用既有链接规则', asy
   expect(text).toContain(fallback);expect(text).not.toContain('aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa');
  }
 });
+
+it('Agent Skill 运行记录只在冻结任务、租户及原页一致时关联英文任务', async () => {
+ const { pushTaskRunsForTest, NOTION_TASKS_DB } = await import('../notion-push-sync.js');
+ const page='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', tenant='tenant-fixture';
+ const frozen={task_id:RUN.task_id,tenant_id:tenant,notion_page_id:page};
+ const row={...RUN,task_page_id:null,task_tenant_id:tenant,
+  context:{source:'agents-api-skill',agent_api_skill:frozen},
+  task_payload:{execution_mode:'agents-api-skill',tenant_id:tenant,notion_page_id:page}};
+ const pool=makePool({registered:true}); const original=pool.query; let current=row, targetDb=NOTION_TASKS_DB;
+ pool.query=vi.fn(async(sql,params)=>{
+  if (/brain_table = 'tasks'/.test(String(sql))) return {rows:targetDb ? [{notion_db_id:targetDb}] : []};
+  if (/FROM task_runs r/.test(String(sql))) return {rows:[current]};
+  return original(sql,params);
+ });
+ mockNotionReq.mockImplementation(async(_token,p,method)=>{
+  if(p==='/databases/db-runs'&&method==='GET')return {properties:{}};
+  if(p==='/pages'&&method==='POST')return {id:'agent-run-page'};
+  return {};
+ });
+ await pushTaskRunsForTest(pool,'fake-token');
+ let post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+ expect(post[3].properties.Task).toEqual({relation:[{id:page}]});
+ for (const changed of [
+  {context:{source:'agents-api-skill',agent_api_skill:{...frozen,task_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}}},
+  {task_tenant_id:'other-tenant'},
+  {task_payload:{...row.task_payload,tenant_id:'other-tenant'}},
+  {task_payload:{...row.task_payload,notion_page_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}},
+  {context:{source:'agents-api-skill',agent_api_skill:{...frozen,notion_page_id:'invalid'}}},
+  {task_page_id:page,context:{source:'agents-api-skill',agent_api_skill:{...frozen,notion_page_id:'invalid'}}},
+  {task_page_id:page,context:{source:'agents-api-skill'}},
+  {task_page_id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'},
+  {context:{source:'other',agent_api_skill:frozen}},
+ ]) {
+  current={...row,...changed};mockNotionReq.mockClear();
+  await pushTaskRunsForTest(pool,'fake-token');
+  post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+  expect(post[3].properties.Task).toBeUndefined();
+ }
+ current={...row,task_page_id:page};
+ for(const db of [null,'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']) {
+  targetDb=db;mockNotionReq.mockClear();await pushTaskRunsForTest(pool,'fake-token');
+  post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+  expect(post[3].properties.Task).toBeUndefined();
+ }
+ targetDb=NOTION_TASKS_DB;current={...row,task_page_id:page};mockNotionReq.mockClear();
+ await pushTaskRunsForTest(pool,'fake-token');
+ post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+ expect(post[3].properties.Task).toEqual({relation:[{id:page}]});
+ current={...row,task_page_id:page,context:{source:'ssh-workflow'}};mockNotionReq.mockClear();
+ await pushTaskRunsForTest(pool,'fake-token');
+ post=mockNotionReq.mock.calls.find(c=>c[1]==='/pages'&&c[2]==='POST');
+ expect(post[3].properties.Task).toEqual({relation:[{id:page}]});
+});
