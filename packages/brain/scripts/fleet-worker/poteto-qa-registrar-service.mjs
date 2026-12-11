@@ -17,7 +17,7 @@ const registryPath='/usr/local/var/cecelia/poteto-qa-registrations';
 const socket='/usr/local/var/run/cecelia/poteto-qa-registration.sock';
 const sizeLimit=360000;
 const auditStages=new Set(['REGISTER','STAGE','REQUEST_PARSE','REVIEW_ENVELOPE','LIVE_AUTHORITY',
-  'CASE_BUILD','STAGE_POLICY','REPLAY','RESULT_VERIFY','SAVE']);
+  'CASE_BUILD','STAGE_POLICY','REPLAY','RESULT_VERIFY','SAVE','BUSY','REQUEST_SIZE']);
 const auditOutcomes=new Set(['REJECTED','UNAVAILABLE']);
 function ownedAncestors(file) {
   let dir=path.dirname(file);
@@ -93,19 +93,24 @@ export function createAuditWriter(file, {ownerUid=0, ensureParents=ownedAncestor
 
 export function createRegistrarHandler(registerCases, registerStage, {audit=()=>{}}={}) {
   let active=false;
+  const auditFailure=(stage,outcome)=>{
+    try {audit({stage,outcome});} catch {
+      try {process.stderr.write('qa_registrar_audit_unavailable\n');} catch {}
+    }
+  };
   return async (req,res)=>{
     const send=(status,response)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(response));};
     const operation = req.url === '/v1/register' ? registerCases
       : req.url === '/v1/stage' ? registerStage : null;
     if (req.method !== 'POST' || typeof operation !== 'function') return send(404,{error:'not_found'});
-    if (active) return send(429,{error:'qa_registrar_busy'});
+    if (active) {auditFailure('BUSY','REJECTED');return send(429,{error:'qa_registrar_busy'});}
     active=true;
     let stage=req.url==='/v1/register'?'REGISTER':'STAGE';
     const setStage=value=>{if(auditStages.has(value))stage=value;};
     try {
       let total=0;const chunks=[];
       for await(const chunk of req) {
-        total+=chunk.length;if(total>sizeLimit) return send(413,{error:'qa_registrar_request_too_large'});
+        total+=chunk.length;if(total>sizeLimit) {auditFailure('REQUEST_SIZE','REJECTED');return send(413,{error:'qa_registrar_request_too_large'});}
         chunks.push(chunk);
       }
       const initialStage=stage;
@@ -119,9 +124,7 @@ export function createRegistrarHandler(registerCases, registerStage, {audit=()=>
         'qa_registrar_maintenance','EIO','ENOSPC','EMFILE','EAGAIN','ECONNRESET','ETIMEDOUT'];
       const unavailable=retryable.includes(error.message) || retryable.includes(error.code)
         || error.name==='TimeoutError' || error instanceof TypeError && error.message==='fetch failed';
-      try {audit({stage,outcome:unavailable?'UNAVAILABLE':'REJECTED'});} catch {
-        try {process.stderr.write('qa_registrar_audit_unavailable\n');} catch {}
-      }
+      auditFailure(stage,unavailable?'UNAVAILABLE':'REJECTED');
       if (unavailable) {
         return send(503,{error:'qa_registrar_unavailable'});
       }
@@ -151,6 +154,24 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
     stage('SAVE');
     const { receipt_sha256 } = store.register(envelope, context);
     return { receipt_sha256 };
+  };
+}
+
+export function createRegistrationReplay({cfg,ledger,stageStore,runAsQa}) {
+  return async (r,stage=()=>{})=>{
+    stage('STAGE_POLICY');
+    if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
+    if (r.repo === CECELIA_QA_REPO) {
+      stage('LIVE_AUTHORITY');
+      const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
+      stage('STAGE_POLICY');
+      const stageResult = stageStore.read(liveQaStageContext(task, r, pull));
+      if (r.proposals.some(p => stageResult?.pending_criteria.includes(p.criterion))) {
+        throw Error('qa_registrar_post_merge_reserved');
+      }
+    }
+    stage('REPLAY');
+    return runAsQa(r);
   };
 }
 
@@ -200,21 +221,10 @@ export function createProductionRegistration() {
     return registry.register({repo:r.repo,task_id:r.task_id,criterion:r.criterion,candidate_revision:r.candidate_revision,
       case_id:c.id,argv:c.argv,fixture});
   };
+  const replay=createRegistrationReplay({cfg,ledger,stageStore,runAsQa});
   const registerCases = (envelope,stage=()=>{})=>{
     ensureActive();
-    return registerReviewedCases({envelope,key,ledger,save,stage,replay:async r=>{
-      stage('STAGE_POLICY');
-      if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
-      if (r.repo === CECELIA_QA_REPO) {
-        const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
-        const stage = stageStore.read(liveQaStageContext(task, r, pull));
-        if (r.proposals.some(p => stage?.pending_criteria.includes(p.criterion))) {
-          throw Error('qa_registrar_post_merge_reserved');
-        }
-      }
-      stage('REPLAY');
-      return runAsQa(r);
-    }});
+    return registerReviewedCases({envelope,key,ledger,save,stage,replay:r=>replay(r,stage)});
   };
   return { registerCases, registerStage: createStageRegistration({
     ledger, publicKey: key, store: stageStore, ensureActive, readCase, reviewer: stageReviewer,
