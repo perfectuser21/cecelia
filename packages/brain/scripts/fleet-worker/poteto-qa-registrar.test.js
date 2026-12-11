@@ -88,6 +88,28 @@ it('真实登记入口在签名检查拒绝时只写固定阶段并保留 409',a
   } finally {await new Promise(resolve=>server.close(resolve));}
 });
 
+it('受保护登记拒绝后真实写入受限审计且不含请求内容',async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qa-audit-entry-'));
+  directories.push(dir);
+  const file=path.join(dir,'events');
+  const audit=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+  const review=generateKeyPairSync('ed25519');
+  const server=http.createServer(createRegistrarHandler((envelope,stage)=>registerReviewedCases({
+    envelope,key:review.publicKey,stage,
+  }),null,{audit}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/v1/register',{
+      method:'POST',body:JSON.stringify({input:'private-audit-sentinel'})});
+    expect(response.status).toBe(409);
+    const content=fs.readFileSync(file,'utf8');
+    expect(JSON.parse(content)).toEqual({time:expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+      event_id:expect.stringMatching(/^[a-f0-9-]{36}$/),stage:'REVIEW_ENVELOPE',outcome:'REJECTED'});
+    expect(content).not.toContain('private-audit-sentinel');
+    expect(fs.statSync(file).mode&0o777).toBe(0o600);
+  } finally {await new Promise(resolve=>server.close(resolve));}
+});
+
 it('无效 JSON 与不可用分别记录固定结果，审计异常不改变外部响应',async()=>{
   const records=[];
   const stderr=vi.spyOn(process.stderr,'write').mockImplementation(()=>true);
