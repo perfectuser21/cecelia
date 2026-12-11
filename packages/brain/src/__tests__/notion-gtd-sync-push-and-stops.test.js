@@ -56,6 +56,54 @@ describe('pushQiumiStatus', () => {
     for (const id of [ZH, EN]) expect(JSON.stringify(blocks.get(id)?.toggle.children)).toContain(progress);
   });
 
+  it.each(['匹配原运行', '错任务', '错运行', '错摘要'])('双关联页共用受管终态原因（%s）', async scenario => {
+    const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
+    const { digest } = await import('../orchestrator/commander-decision.js');
+    const id = '12345678-9abc-4123-8abc-123456789abc';
+    const cause = '预检无法读取业务设置，HTTP 503';
+    const reason = cause + ' Authorization: Bearer fixture-private-token';
+    const runResult = {
+      task_id: scenario === '错任务' ? ZH : TID,
+      run_id: scenario === '错运行' ? ZH : id, status: 'agent_exited',
+      workflow_result: { status: 'failed', summary: reason },
+      agent_process: { transcript_path: '/private/worker/fixture-transcript' },
+    };
+    const row = taskRow({ status: 'failed', source: 'notion_foundation', title: '终态验收', error_message: reason,
+      workflow_activities: [{ id: 'preflight', label: '预检' }],
+      result: {
+        activity_events: [{ id: 'preflight', action: 'fail' }],
+        summary: '裸摘要 fixture-private-raw-summary',
+        foundation_runner: { task_id: TID, run_id: id },
+        foundation_reconciliation: { run_id: id, status: 'failed', dbos_status: 'SUCCESS',
+          result_sha256: scenario === '错摘要' ? 'bad' : digest(runResult) },
+        foundation_result: runResult,
+      },
+    });
+    const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
+    const blocks = new Map();
+    mockNotionReq.mockImplementation(async (_, route, method, payload) => {
+      if (route === `/pages/${ZH}` && method === 'GET') return zhPageWith('进行中');
+      for (const id of [ZH, EN]) {
+        if (route === `/blocks/${id}/children` && method === 'PATCH') {
+          blocks.set(id, { ...payload.children[0], id: 'progress-' + id });
+        }
+        if (route.startsWith(`/blocks/${id}/children?`)) return { results: blocks.has(id) ? [blocks.get(id)] : [], has_more: false };
+        if (route.startsWith(`/blocks/progress-${id}/children?`)) return { results: blocks.get(id).toggle.children, has_more: false };
+      }
+      return {};
+    });
+    expect((await pushQiumiStatus({ query }, 'tok', deps)).pushed).toBe(1);
+    const property = mockNotionReq.mock.calls.find(call => call[1] === `/pages/${ZH}` && call[2] === 'PATCH')[3];
+    const visible = [...[EN, ZH].map(id => JSON.stringify(blocks.get(id)?.toggle.children)),
+      property.properties['OpenClaw结果'].rich_text[0].text.content];
+    for (const text of visible) {
+      expect(text).toContain('第 1/1 项');
+      if (scenario === '匹配原运行') expect(text).toContain(cause);
+      else expect(text).not.toContain(cause);
+      expect(text).not.toMatch(/fixture-private|fixture-transcript/);
+    }
+  });
+
   it('设备和账号不一致时，中英文都显示受阻原因', async () => {
     const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
     const reason = '指定的抖音号或昵称和所选设备当前登记的账号不一致';
