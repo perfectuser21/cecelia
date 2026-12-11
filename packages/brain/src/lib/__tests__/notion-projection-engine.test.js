@@ -152,6 +152,7 @@ it.each(['create', 'patch', 'same'])('快照投影期间运行完成，%s 保留
  expect(completion).toBeTruthy();
  expect(completion[1]).toContain(version);
  expect(completion[0]).toMatch(/updated_at/);
+ expect(completion[0]).toMatch(/THEN NOW\(\) ELSE NULL END/i);
  expect(client.release).toHaveBeenCalled();
 });
 

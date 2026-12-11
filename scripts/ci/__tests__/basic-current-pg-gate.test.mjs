@@ -22,6 +22,9 @@ const required = [
   'src/__tests__/integration/auto-pool-ownership.pg.integration.test.js',
   'src/__tests__/integration/suggestion-plan-callback.pg.integration.test.js',
   'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
+  'src/__tests__/integration/task-run-projection-race.pg.integration.test.js',
+  'src/__tests__/integration/notion-agent-api-intake.pg.integration.test.js',
+  'src/__tests__/integration/notion-agent-skill-e2e.pg.integration.test.js',
   'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
   'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
 ];

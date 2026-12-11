@@ -98,7 +98,7 @@ export async function pushRegisteredRows(pool, token, o) {
           [r.id, r.snapshot_updated_at, r.notion_id ?? null, r.notion_digest ?? null]);
         if (!current.rows.length) continue;
       }
-      const synced = snapshotGuard ? `CASE WHEN updated_at = $SNAP::timestamptz THEN $SNAP::timestamptz ELSE NULL END` : 'NOW()';
+      const synced = snapshotGuard ? `CASE WHEN updated_at = $SNAP::timestamptz THEN NOW() ELSE NULL END` : 'NOW()';
       const finish = (sql, params) => {
         const expression = synced.replaceAll('$SNAP', `$${params.length + 1}`);
         return db.query(sql.replace('NOW()', expression), snapshotGuard ? [...params, r.snapshot_updated_at] : params);
