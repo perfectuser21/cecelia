@@ -1,15 +1,51 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtemp, writeFile, rm, readdir, realpath } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, readdir, realpath, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { buildCodingExitPlan, cleanupOwnedContainer, cleanupOwnedVolume, snapshotTrustedBundle, validateCodingExitRequest, verifyContainerIsolation, verifyPinnedBrainImage } from './coding-exit-isolated-runtime.mjs';
+import { execFileSync } from 'node:child_process';
+import { buildCodingExitPlan, cleanupOwnedContainer, cleanupOwnedVolume, snapshotTrustedBundle, validateCodingExitRequest, verifyContainerIsolation, verifyPinnedBrainImage, verifyMigrationEquivalence, migrationImageForSide, runCodingExitIsolated, readGitMigrationEquivalence } from './coding-exit-isolated-runtime.mjs';
 
 const request = { base:'a'.repeat(40), head:'b'.repeat(40) };
 const images = { baseline:'sha256:'+'1'.repeat(64), candidate:'sha256:'+'2'.repeat(64), postgres:'sha256:'+'3'.repeat(64),
   verifier:'sha256:'+'4'.repeat(64) };
 
 describe('受控编码退出容器计划', () => {
+  it('迁移集须由受信外层核验并绑定两个 revision，任何缺失或不一致都拒绝', async () => {
+    const same = 'f'.repeat(64);
+    const proof = {base:request.base,head:request.head,base_migrations_sha256:same,head_migrations_sha256:same};
+    await expect(verifyMigrationEquivalence(request, async () => proof)).resolves.toBe(same);
+    await expect(verifyMigrationEquivalence(request)).rejects.toThrow('migration_unconfirmed');
+    await expect(verifyMigrationEquivalence(request, async () => ({ ...proof,head_migrations_sha256:'0'.repeat(64) }))).rejects.toThrow('migration_unconfirmed');
+    await expect(verifyMigrationEquivalence(request, async () => ({ ...proof,head:'c'.repeat(40) }))).rejects.toThrow('migration_unconfirmed');
+    await expect(verifyMigrationEquivalence(request, async () => { throw Error('failure'); })).rejects.toThrow('migration_unconfirmed');
+    await expect(runCodingExitIsolated(request,{ images })).rejects.toThrow('migration_unconfirmed');
+  });
+  it('从真实 Git 对象逐路径比对迁移目录与迁移入口，拒绝任意一处变更', async () => {
+    const repo = await realpath(await mkdtemp(join(tmpdir(),'coding-migrations-git-')));
+    const git = (...args) => execFileSync('/usr/bin/git',['-C',repo,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+    try {
+      git('init','-q'); git('config','user.email','qa@example.invalid'); git('config','user.name','QA');
+      await mkdir(join(repo,'packages/brain/migrations'),{recursive:true});
+      await mkdir(join(repo,'packages/brain/src/migrations'),{recursive:true});
+      const files = ['packages/brain/migrations/001.sql','packages/brain/src/migrations/legacy.sql','packages/brain/src/migrate.js'];
+      for (const file of files) await writeFile(join(repo,file),'original\n');
+      git('add','.');git('commit','-qm','base'); const base = git('rev-parse','HEAD');
+      await writeFile(join(repo,'unrelated'),'change');git('add','.');git('commit','-qm','unrelated'); const same = git('rev-parse','HEAD');
+      const verify = () => readGitMigrationEquivalence({base,head:same},{gitBinary:'/usr/bin/git',repository:repo});
+      const proof = await verify(); expect(proof.base_migrations_sha256).toBe(proof.head_migrations_sha256);
+      for (const file of files) {
+        git('reset','--hard',base); await writeFile(join(repo,file),'different\n');git('add','.');git('commit','-qm','change');
+        await expect(readGitMigrationEquivalence({base,head:git('rev-parse','HEAD')},{gitBinary:'/usr/bin/git',repository:repo})).rejects.toThrow('migration_unconfirmed');
+      }
+    } finally { await rm(repo,{recursive:true,force:true}); }
+  });
+  it('基线和候选数据库迁移均只允许固定基线镜像', () => {
+    const plan = buildCodingExitPlan(request, images, '11111111-1111-4111-8111-111111111111');
+    expect(migrationImageForSide(plan.baseline, images)).toBe(images.baseline);
+    expect(migrationImageForSide(plan.candidate, images)).toBe(images.baseline);
+    expect(migrationImageForSide(plan.candidate, images)).not.toBe(images.candidate);
+  });
   it('只接受完整不同的基线和候选身份及不可变本地镜像', () => {
     expect(validateCodingExitRequest(request, images)).toBe(true);
     expect(() => validateCodingExitRequest({ ...request, head:request.base }, images)).toThrow();

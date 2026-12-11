@@ -21,6 +21,49 @@ export function validateCodingExitRequest(request, images) {
   return true;
 }
 
+// 仅由受保护外层选择 Git 二进制和仓库，返回值不得取自候选或请求。
+export async function readGitMigrationEquivalence(request, { gitBinary, repository } = {}) {
+  if (!sha.test(request?.base ?? '') || !sha.test(request?.head ?? '') || request.base === request.head
+    || typeof gitBinary !== 'string' || !path.isAbsolute(gitBinary)
+    || typeof repository !== 'string' || !path.isAbsolute(repository)) fail('migration_unconfirmed');
+  const run = revision => new Promise((resolve,reject) => {
+    const child = spawn(gitBinary,['--no-replace-objects','-C',repository,'ls-tree','-r','-z','--full-tree',revision,'--',
+      'packages/brain/migrations','packages/brain/src/migrations','packages/brain/src/migrate.js'], {
+      env:{ PATH:'/usr/bin:/bin', LANG:'C', GIT_NO_LAZY_FETCH:'1',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_OPTIONAL_LOCKS:'0' },
+      stdio:['ignore','pipe','ignore'],
+    });
+    const chunks=[]; let size=0, invalid=false;
+    const timer=setTimeout(() => { invalid=true; child.kill('SIGKILL'); },15_000);
+    child.stdout.on('data',chunk => { size+=chunk.length; if (size>4_000_000) { invalid=true; child.kill('SIGKILL'); } else chunks.push(chunk); });
+    child.on('error',() => { invalid=true; });
+    child.on('close',code => { clearTimeout(timer); if (invalid || code!==0) reject(Error('git')); else resolve(Buffer.concat(chunks)); });
+  });
+  let base,head;
+  try { [base,head] = await Promise.all([run(request.base),run(request.head)]); } catch { fail('migration_unconfirmed'); }
+  const entries=base.toString('utf8').split('\0').filter(Boolean);
+  if (!base.equals(head) || !entries.some(line => /^100(?:644|755) blob [a-f0-9]{40,64}\tpackages\/brain\/migrations\//.test(line))
+    || !entries.some(line => /^100(?:644|755) blob [a-f0-9]{40,64}\tpackages\/brain\/src\/migrate\.js$/.test(line))
+    || entries.some(line => !/^100(?:644|755) blob [a-f0-9]{40,64}\t/.test(line))) fail('migration_unconfirmed');
+  const hash=createHash('sha256').update(base).digest('hex');
+  return {base:request.base,head:request.head,base_migrations_sha256:hash,head_migrations_sha256:hash};
+}
+
+export async function verifyMigrationEquivalence(request, verifier) {
+  if (typeof verifier !== 'function') fail('migration_unconfirmed');
+  let proof;
+  try { proof=await verifier(Object.freeze({base:request.base,head:request.head})); } catch { fail('migration_unconfirmed'); }
+  if (!exact(proof,['base','head','base_migrations_sha256','head_migrations_sha256'])
+    || proof.base !== request.base || proof.head !== request.head
+    || !/^[a-f0-9]{64}$/.test(proof.base_migrations_sha256 ?? '')
+    || proof.base_migrations_sha256 !== proof.head_migrations_sha256) fail('migration_unconfirmed');
+  return proof.base_migrations_sha256;
+}
+
+export function migrationImageForSide(side, images) {
+  if (!side || !['baseline','candidate'].includes(side.name) || !imageId.test(images?.baseline ?? '')) fail('migration_unconfirmed');
+  return images.baseline;
+}
+
 export function buildCodingExitPlan(request, images, runId) {
   validateCodingExitRequest(request, images);
   if (!uuid.test(runId ?? '')) fail('run_invalid');
@@ -308,9 +351,10 @@ async function runSide(command, binary, endpoint, side, images, proofDirectory, 
 }
 
 export async function runCodingExitIsolated(request, {
-  binary, endpoint, images, bundleDir, bundleDigests,
+  binary, endpoint, images, bundleDir, bundleDigests, verifyMigrations,
 } = {}) {
   validateCodingExitRequest(request,images);
+  await verifyMigrationEquivalence(request,verifyMigrations);
   const command = createLocalDockerCommand(binary,endpoint);
   const plan = buildCodingExitPlan(request,images,randomUUID());
   await verifyPinnedBrainImage(command,images.baseline,request.base);
@@ -368,7 +412,7 @@ async function startDatabase(command, side, images, cleanup, passwords) {
     await new Promise(resolve => setTimeout(resolve,500));
   }
   if (!ready) fail('postgres_not_ready');
-  await runOwnedContainer(command,{name:side.postgresName.replace(/-db$/,'-migrate'),image:side.image,labels:side.labels,
+  await runOwnedContainer(command,{name:side.postgresName.replace(/-db$/,'-migrate'),image:migrationImageForSide(side,images),labels:side.labels,
     user:'65534:65534',mounts:[volumeMount(side.pgVolume,'/run/qa-postgres',true)],
     options:[...dbEnv(),'--workdir','/app'],entrypoint:'/usr/local/bin/node',
     args:['--input-type=module','-e',"let s=''; for await (const c of process.stdin) s+=c; process.env.DB_PASSWORD=s.trim(); await (await import('./src/migrate.js')).runMigrations();"]},passwords.owner+'\n',cleanup);
