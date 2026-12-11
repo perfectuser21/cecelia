@@ -70,12 +70,13 @@ function fixture({ badHead = false, skipCleanup = false, cleanupError = false, f
   return { dependencies, starts, stops };
 }
 
-it('将固定提交的隔离请求与独立上游响应关联，签发后关闭两份服务', async () => {
+it.each(['2026-12-11T02:00:00.000Z', '2026-12-11T02:00:00.000908+00:00'])(
+  '将固定提交的隔离请求与独立上游响应关联，签发后关闭两份服务（%s）', async candidateRecordedAt => {
   const { dependencies, starts, stops } = fixture();
-  const result = await executeLiveAgentsVerification(request, dependencies);
+  const result = await executeLiveAgentsVerification({ ...request, candidateRecordedAt }, dependencies);
   const receipt = readLiveAgentsReceipt(result.envelope, {
     identity: { ...request.context, challenge_sha256: result.challengeDigest },
-    publicKey: createPublicKey(dependencies.signingKey), candidateRecordedAt: request.candidateRecordedAt,
+    publicKey: createPublicKey(dependencies.signingKey), candidateRecordedAt,
     now: dependencies.now,
   });
 

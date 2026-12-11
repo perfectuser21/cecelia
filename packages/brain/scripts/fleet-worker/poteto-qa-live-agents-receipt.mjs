@@ -41,6 +41,14 @@ function parseTimestamp(value) {
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value ? timestamp : NaN;
 }
 
+export function parseLiveAgentsCandidateTime(value) {
+  if (typeof value !== 'string') return NaN;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|\+00:00)$/u.exec(value);
+  if (!match) return NaN;
+  const fraction = (match[2] ?? '').padEnd(6, '0');
+  return parseTimestamp(match[1] + '.' + fraction.slice(0, 3) + 'Z') + Number(Number(fraction.slice(3)) > 0);
+}
+
 function authenticatedBody(envelope, publicKey) {
   if (!exactFields(envelope, ['body', 'signature']) || !matches(base64url, envelope.body)
     || envelope.body.length > maxBodyLength || !matches(base64url, envelope.signature)
@@ -78,7 +86,7 @@ export function readLiveAgentsReceipt(envelope, { identity, publicKey, candidate
     || !identityFields.every(field => receipt[field] === identity[field])) fail('identity_mismatch');
 
   const observedAt = now();
-  const recordedAt = parseTimestamp(candidateRecordedAt);
+  const recordedAt = parseLiveAgentsCandidateTime(candidateRecordedAt);
   const issuedAt = parseTimestamp(receipt.issued_at);
   if (!Number.isSafeInteger(observedAt) || !Number.isFinite(recordedAt) || !Number.isFinite(issuedAt)
     || recordedAt > issuedAt || issuedAt > observedAt || observedAt - issuedAt >= maxAgeMs) fail('expired');

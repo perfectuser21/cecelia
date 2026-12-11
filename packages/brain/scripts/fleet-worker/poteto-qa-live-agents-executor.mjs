@@ -2,6 +2,7 @@ import { createHash, KeyObject, randomBytes } from 'node:crypto';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 import { issueLiveAgentsReceipt } from './poteto-qa-live-agents-issuer.mjs';
 import { liveAgentsCriterionDigest } from './poteto-qa-live-agents-probe.mjs';
+import { parseLiveAgentsCandidateTime } from './poteto-qa-live-agents-receipt.mjs';
 import { createLiveAgentsUpstream } from './poteto-qa-live-agents-upstream.mjs';
 
 const identityFields = ['repo', 'pr', 'task_id', 'base', 'head', 'qa_run_id', 'criterion_sha256'];
@@ -36,10 +37,9 @@ export function assertLiveAgentsRequest(request, now = Date.now) {
     || !matches(uuid, context.task_id) || !matches(uuid, context.qa_run_id) || context.task_id === context.qa_run_id
     || !matches(revision, context.base) || !matches(revision, context.head) || context.base === context.head
     || context.criterion_sha256 !== liveAgentsCriterionDigest) fail('request_invalid');
-  const recordedAt = typeof candidateRecordedAt === 'string' ? Date.parse(candidateRecordedAt) : NaN;
+  const recordedAt = parseLiveAgentsCandidateTime(candidateRecordedAt);
   const startedAt = now();
-  if (!Number.isFinite(recordedAt) || new Date(recordedAt).toISOString() !== candidateRecordedAt
-    || !Number.isSafeInteger(startedAt) || recordedAt > startedAt) fail('request_invalid');
+  if (!Number.isFinite(recordedAt) || !Number.isSafeInteger(startedAt) || recordedAt > startedAt) fail('request_invalid');
 }
 
 // A trusted startRevision must clean up its own partial start if it throws before returning a stop handle.
