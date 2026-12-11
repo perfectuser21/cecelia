@@ -77,7 +77,7 @@ describe('pushTasksForTest 行为', () => {
     const create = mockNotionReq.mock.calls.find((c) => c[1] === '/pages' && c[2] === 'POST');
     expect(create[3].properties['Blocked by']).toEqual({ relation: [{ id: 'b1' }] });
     expect(create[3].properties.Project).toEqual({ relation: [{ id: 'proj-1' }] });
-    const upd = mockQuery.mock.calls.find((c) => /UPDATE tasks/.test(c[0]) && /notion_synced_at/.test(c[0]));
+    const upd = mockQuery.mock.calls.find((c) => /UPDATE tasks/.test(c[0]) && /pushed_project/.test(c[0]) && /notion_synced_at/.test(c[0]));
     expect(upd[1]).toEqual(expect.arrayContaining(['t-1', 'queued', 'proj-1', 'b1']));
   });
 

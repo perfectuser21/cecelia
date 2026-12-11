@@ -22,6 +22,11 @@ import {FAILURE_STATUSES,sanitizeWorkflowFailure} from './workflow-failure.js';
 import {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt} from './task-run-fields.js';
 export {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt, detectBareRuns} from './task-run-fields.js';
 import {commonRunnerExecutionContext,commonRunnerLaunch} from './common-runner-identity.js';
+/** 保存新 Task 页身份时，原子唤醒该任务已有运行的关联投影。 */
+export async function saveTaskNotionPage(db, taskId, pageId) {
+  return db.query(`WITH saved AS (UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1 RETURNING id)
+    UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN (SELECT id FROM saved) AND notion_synced_at IS NOT NULL`, [taskId,pageId]);
+}
 /** 原adapter首次创建的未启动标记只消费一次；调用方必须持原授权事务。 */
 export async function reserveCommonRunnerWorkerRoute({taskId,runId,route,identity,nonce},{transactionClient:db}={}) {
   if(!db?.query)throw Error('common_runner_route_transaction_required');

@@ -5,6 +5,7 @@ import pg from 'pg';
 import { propsDigest, pushRegisteredRows } from '../../lib/notion-projection-engine.js';
 import { taskRunProjectionPageId } from '../../lib/notion-agent-api-selection.js';
 import { buildTaskRunNotionProperties } from '../../notion-push-sync.js';
+import { saveTaskNotionPage } from '../../lib/task-run.js';
 let admin, pool, schema;
 const v1='2020-01-01 00:00:00.123456+00', v2='2020-01-01 00:00:00.123457+00';
 beforeAll(async()=>{
@@ -64,12 +65,9 @@ it('真实 PG：推送中 Task 身份变化时保留重试',async()=>{
  expect((await pool.query(select)).rows[0].task_page_id).toBe('new-page');
 });
 it('真实 PG：Task 正文失败前保存页面身份也会唤醒对应运行',async()=>{
- const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
- const save=source.match(/`((?:WITH saved AS \()?UPDATE tasks SET notion_id=\$2,notion_props=COALESCE\(notion_props,'\{\}'::jsonb\)\|\|jsonb_build_object\('pushed_status','pending_body'\) WHERE id=\$1(?: RETURNING id\)\s+UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN \(SELECT id FROM saved\) AND notion_synced_at IS NOT NULL)?)`/);
- expect(save).not.toBeNull();
  await pool.query("INSERT INTO tasks (id,title,payload,result,updated_at) VALUES ('task','task','{}','{}','2020-01-01'),('other','other','{}','{}','2020-01-01')");
  await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,notion_synced_at,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','2021-01-01','task','{}','2020-01-01'),('other-run','success','2020-01-01','other-page','2021-01-01','other','{}','2020-01-01')");
- await pool.query(save[1],['task','new-page']);
+ await saveTaskNotionPage(pool,'task','new-page');
  const result=(await pool.query('SELECT id,notion_synced_at FROM task_runs ORDER BY id')).rows;
  expect(result[0].notion_synced_at).not.toBeNull();expect(result[1].notion_synced_at).toBeNull();
 });

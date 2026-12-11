@@ -31,6 +31,7 @@ import { parseEnPage, parseZhPage, GTD_DB_ID, EN_NATIVE_MARK } from './notion-gt
 import { TREE_NODES_SQL, treeNodeTable } from './lib/tree-nodes-sql.js';
 import { observedRun } from './projection/workflow-observation.js';
 import { agentApiSelection, resolveAgentApiSkill, readAgentTaskBody, validAgentBundleRoot, taskRunProjectionPageId } from './lib/notion-agent-api-selection.js';
+import { saveTaskNotionPage } from './lib/task-run.js';
 
 // journeys / journey_features 不再硬编码库常量：AI Journey / AI Feature 两库 2026-09-19 进回收站，
 // 迁移 480 把注册表两行归档（决策 24a37029：停推，不恢复不重建）。这两张表只认 notion_projection_map
@@ -435,8 +436,7 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
         if(recovered)await notionReq(token,`/pages/${page.id}`,'PATCH',{properties});
         propertiesComplete=true;
         // 页身份先保存，正文失败重试复用同页，不重复建页。
-        await pool.query(`WITH saved AS (UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1 RETURNING id)
-          UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN (SELECT id FROM saved) AND notion_synced_at IS NOT NULL`,[t.id,page.id]);
+        await saveTaskNotionPage(pool,t.id,page.id);
         await syncTaskProgress(token,page.id,t,notionReq);
         // 页 id 是 $2，指纹参数顺延一位
         const createFpSql = fpSql.replace(/\$(\d+)::text/g, (_m, n) => `$${Number(n) + 1}::text`);
