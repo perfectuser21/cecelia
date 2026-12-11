@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
@@ -12,6 +12,8 @@ import { reviewAndReadQaStage } from './poteto-qa-stage-review.mjs';
 import { submitStageApproval } from './poteto-qa-stage-submit.mjs';
 
 const LIVE_AGENTS_PUBLIC_KEY = '/usr/local/etc/cecelia/poteto-qa-live-agents-public.pem';
+const LIVE_AGENTS_SETTINGS = '/usr/local/etc/cecelia/poteto-qa-live-agents/runtime.json';
+const LIVE_AGENTS_ENTRY = fileURLToPath(new URL('./poteto-qa-live-agents-run.mjs', import.meta.url));
 
 function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   launcherPolicy.requireProtectedParents(file);
@@ -26,48 +28,61 @@ function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   } finally { fs.closeSync(fd); }
 }
 
-function createProtectedProbe(profile, policy, { timeout, parse }) {
+function runProbe(executable, args, request, { timeout, parse, reasonPattern }) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(executable, args, {
+      env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8', HOME: '/var/empty' },
+      timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
+    }, (error, stdout, stderr) => {
+      if (error) {
+        const reason = String(stderr ?? '').trim();
+        reject(new Error(reasonPattern.test(reason) ? reason : 'poteto_qa_probe_failed'));
+        return;
+      }
+      try {
+        resolve(parse(JSON.parse(stdout)));
+      } catch { reject(new Error('poteto_qa_probe_unconfirmed')); }
+    });
+    child.stdin.once('error', () => reject(new Error('poteto_qa_probe_input_failed')));
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+export function createIsolatedProbe(profile, policy = launcherPolicy) {
   const launcher = policy.loadCodingLauncher(profile, { requireRelease: true });
   if (!launcher) throw new Error('poteto_qa_probe_unconfigured');
   return async request => {
-    policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid,
-      launcher.releaseArtifacts);
-    return new Promise((resolve, reject) => {
-      const child = execFile(launcher.launcher, [], {
-        env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', LANG: 'C.UTF-8' },
-        timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
-      }, (error, stdout, stderr) => {
-        if (error) {
-          const reason = String(stderr ?? '').trim();
-          reject(new Error(/^poteto_qa_probe_[a-z_]+$/.test(reason)
-            ? reason : 'poteto_qa_probe_failed'));
-          return;
+    policy.verifiedLauncher(launcher.launcher, launcher.launcherSha256, launcher.launcherUid, launcher.releaseArtifacts);
+    return runProbe(launcher.launcher, [], request, { timeout: 90_000,
+      reasonPattern: /^poteto_qa_probe_[a-z_]+$/u, parse: report => ({
+        ...report, observations: report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') })),
+      }) });
+  };
+}
+
+export function createLiveAgentsRunner(entry = LIVE_AGENTS_ENTRY, verify = file => protectedFile(file, { publicRead: true })) {
+  return async request => {
+    verify(entry);
+    return runProbe(process.execPath, ['--no-addons', '--no-global-search-paths', entry], request, {
+      timeout: 360_000, reasonPattern: /^poteto_qa_live_agents_[a-z_]+$/u, parse: report => {
+        if (!report || Object.keys(report).sort().join(',') !== 'challengeDigest,envelope'
+          || typeof report.challengeDigest !== 'string' || !/^[a-f0-9]{64}$/.test(report.challengeDigest)
+          || typeof report.envelope?.body !== 'string' || typeof report.envelope?.signature !== 'string') {
+          throw Error('poteto_qa_live_agents_report_invalid');
         }
-        try {
-          resolve(parse(JSON.parse(stdout)));
-        } catch { reject(new Error('poteto_qa_probe_unconfirmed')); }
-      });
-      child.stdin.once('error', () => reject(new Error('poteto_qa_probe_input_failed')));
-      child.stdin.end(JSON.stringify(request));
+        return report;
+      },
     });
   };
 }
 
-export function createIsolatedProbe(profile, policy = launcherPolicy) {
-  return createProtectedProbe(profile, policy, { timeout: 90000, parse: report => ({
-    ...report, observations: report.observations.map(item => ({ ...item, bytes: Buffer.from(item.bytes, 'base64') })),
-  }) });
-}
-
-export function createLiveAgentsRunner(profile, policy = launcherPolicy) {
-  return createProtectedProbe(profile, policy, { timeout: 240000, parse: report => {
-    if (!report || Object.keys(report).sort().join(',') !== 'challengeDigest,envelope'
-      || typeof report.challengeDigest !== 'string' || !/^[a-f0-9]{64}$/.test(report.challengeDigest)
-      || typeof report.envelope?.body !== 'string' || typeof report.envelope?.signature !== 'string') {
-      throw Error('poteto_qa_live_agents_report_invalid');
-    }
-    return report;
-  } });
+function liveAgentsEnabled() {
+  try { protectedFile(LIVE_AGENTS_SETTINGS, { publicRead: true }); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+  return true;
 }
 
 export async function launchPotetoQa(pin, profileFile) {
@@ -76,8 +91,8 @@ export async function launchPotetoQa(pin, profileFile) {
     githubToken: protectedFile(profile.github_token_file).trim() };
   const codex = { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
     model: profile.model, scratchRoot: profile.scratch_root };
-  const liveAgentsVerifier = pin.repo === CECELIA_QA_REPO && profile.live_agents_profile
-    ? { run: createLiveAgentsRunner(profile.live_agents_profile),
+  const liveAgentsVerifier = pin.repo === CECELIA_QA_REPO && liveAgentsEnabled()
+    ? { run: createLiveAgentsRunner(),
       publicKey: createPublicKey(protectedFile(LIVE_AGENTS_PUBLIC_KEY, { publicRead: true })) }
     : undefined;
   const readStoredStage = context => {

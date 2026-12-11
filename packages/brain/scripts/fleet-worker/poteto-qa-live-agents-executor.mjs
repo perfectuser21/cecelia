@@ -28,7 +28,7 @@ function matches(pattern, value) {
   return typeof value === 'string' && pattern.test(value);
 }
 
-function assertRequest(request, now) {
+export function assertLiveAgentsRequest(request, now = Date.now) {
   if (!exactFields(request, ['context', 'candidateRecordedAt'])) fail('request_invalid');
   const { context, candidateRecordedAt } = request;
   if (!exactFields(context, identityFields) || context.repo !== CECELIA_QA_REPO
@@ -48,7 +48,7 @@ export async function executeLiveAgentsVerification(request, { startRevision, ru
   if (typeof startRevision !== 'function' || typeof fetchImpl !== 'function' || typeof now !== 'function'
     || !(signingKey instanceof KeyObject) || signingKey.type !== 'private'
     || signingKey.asymmetricKeyType !== 'ed25519') fail('configuration_invalid');
-  assertRequest(request, now);
+  assertLiveAgentsRequest(request, now);
   const context = Object.freeze({ ...request.context });
   const { candidateRecordedAt } = request;
   const begin = beginProtectedUpstream ?? createLiveAgentsUpstream({ model, runAgent });

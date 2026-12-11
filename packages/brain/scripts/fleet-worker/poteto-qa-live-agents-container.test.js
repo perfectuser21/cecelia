@@ -7,7 +7,7 @@ const image = 'sha256:' + 'b'.repeat(64);
 const token = 'c'.repeat(64);
 const dockerId = 'd'.repeat(64);
 const prefix = 'cecelia-agents-qa-' + runId + '-';
-const postgresVolume = prefix + 'postgres';
+const postgresVolume = prefix + 'candidate-postgres';
 const egressVolume = prefix + 'egress';
 const preloaderDirectory = '/protected/qa/release';
 const owner = 'com.perfect21.qa.run';
@@ -35,7 +35,7 @@ function fixture({ wrongImage = false, wrongRevision = false, imageVolumes = fal
     if (args[0] === 'volume') {
       const Name = args.at(-1);
       return json({ Name, Driver: 'local', Scope: 'local', Options: volumeOpt ? { device: '/host/data' } : null,
-        Labels: { [owner]: wrongVolumeOwner ? 'another-run' : runId, [purpose]: Name.split('-').at(-1) } });
+        Labels: { [owner]: wrongVolumeOwner ? 'another-run' : runId, [purpose]: Name.slice(prefix.length) } });
     }
     if (args[0] === 'container') {
       const target = args.at(-1);
@@ -72,7 +72,7 @@ function fixture({ wrongImage = false, wrongRevision = false, imageVolumes = fal
     if (args[0] === 'exec') return result(responseData);
     throw Error('unexpected fake command');
   });
-  const settings = { command, runId, postgresVolume, egressVolume, preloaderDirectory };
+  const settings = { command, runId, preloaderDirectory };
   return { adapter: createLiveAgentsDocker(settings), command, settings };
 }
 
@@ -106,7 +106,9 @@ it.each(['Error: No such object: ', 'Error response from daemon: No such contain
   const { adapter, command } = fixture({ missingPrefix });
   const service = await adapter.startRevision({ role: 'baseline', revision, image, token });
   const [[args]] = command.mock.calls.filter(([args]) => args[0] === 'create');
-  expect(options(args, '--mount')).toHaveLength(1);
+  expect(options(args, '--mount')).toEqual([
+    'type=volume,source=' + prefix + 'baseline-postgres,target=/run/qa-postgres,readonly,volume-nocopy',
+  ]);
   expect(args).toContain('DB_NAME=cecelia_agents_qa_baseline_test');
   expect(args.some(arg => arg.includes('OPENAI_AGENTS') || arg.includes('/run/qa-openai'))).toBe(false);
   await service.stop();
@@ -173,9 +175,9 @@ it.each(['{"body":"z===","status":200}', '{"body":"YQ==","status":204}', '{"body
   await service.stop();
 });
 
-it('拒绝生产卷名、不规范的宿主挂载路径和可变镜像标签', async () => {
+it('拒绝不规范的运行标识、宿主挂载路径和可变镜像标签', async () => {
   const { adapter, settings, command } = fixture();
-  expect(() => createLiveAgentsDocker({ ...settings, postgresVolume: 'postgres-data' })).toThrow('configuration_invalid');
+  expect(() => createLiveAgentsDocker({ ...settings, runId: 'production' })).toThrow('configuration_invalid');
   expect(() => createLiveAgentsDocker({ ...settings, preloaderDirectory: '/protected/../elsewhere' }))
     .toThrow('configuration_invalid');
   expect(() => createLiveAgentsDocker({ ...settings, preloaderDirectory: '/protected,mount=elsewhere' }))

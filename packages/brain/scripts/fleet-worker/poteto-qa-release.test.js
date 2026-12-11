@@ -68,8 +68,11 @@ with tempfile.TemporaryDirectory() as tmp:
         r.put(repo / name, r.packed({'packages':{alias: version,'node_modules/marked':marked}}))
     r.put(repo / 'packages/brain/package.json', r.packed(version))
     for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs',
-                 'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs', 'install-poteto-qa-registrar.py'):
+                 'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs', 'install-poteto-qa-registrar.py',
+                 'poteto-qa-live-agents-executor.mjs', 'poteto-qa-live-agents-preload.mjs', 'poteto-qa-live-agents-broker.mjs',
+                 'poteto-qa-live-agents-runtime.mjs'):
         r.put(repo / r.MODULES / name, b'export const version = 1;')
+    r.put(repo / r.MODULES / 'poteto-qa-live-agents-run.mjs', b"import './poteto-qa-live-agents-runtime.mjs';")
     def git(*args):
         return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()
     git('init', '-q')
@@ -84,6 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (out / 'release/probe/poteto-qa-probe.mjs').read_bytes() == b'export const version = 1;'
     assert (out / 'release/probe/workspace-cases.json').read_bytes() == b'workspace'
     contract = json.loads((out / 'contract/source-and-incumbent.json').read_bytes())
+    assert r.MODULES + 'poteto-qa-live-agents-runtime.mjs' in contract['source_sha256_by_path']
     assert contract['issuer']['replace_only']['probe_profile'] == str(r.RELEASES/revision/'staging/probe.json')
     assert contract['preserved_input_sha256'][str(r.ACTIVE)] == r.digest(r.ACTIVE.read_bytes())
     stage_store = r.MODULES + 'poteto-qa-stage-store.mjs'

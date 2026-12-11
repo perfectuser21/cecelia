@@ -92,10 +92,10 @@ function publicResponse(result) {
 
 // The provisioner creates only the labeled ephemeral socket volumes. The Docker transport is
 // trusted, accepts an argument array, and must honor time, cancellation and stdout/stderr bounds.
-export function createLiveAgentsDocker({ command, runId, postgresVolume, egressVolume, preloaderDirectory } = {}) {
-  if (typeof command !== 'function' || !matches(uuid, runId) || postgresVolume !== volumeName(runId, 'postgres')
-    || egressVolume !== volumeName(runId, 'egress') || !matches(mountPath, preloaderDirectory)
+export function createLiveAgentsDocker({ command, runId, preloaderDirectory } = {}) {
+  if (typeof command !== 'function' || !matches(uuid, runId) || !matches(mountPath, preloaderDirectory)
     || path.posix.normalize(preloaderDirectory) !== preloaderDirectory) fail('configuration_invalid');
+  const egressVolume = volumeName(runId, 'egress');
 
   const invoke = async (args, { stdin, signal, timeoutMs = 10_000 } = {}) => {
     let result;
@@ -132,6 +132,8 @@ export function createLiveAgentsDocker({ command, runId, postgresVolume, egressV
     if ((!candidate && role !== 'baseline') || !matches(sha, revision) || !matches(imageId, image)
       || !matches(authToken, token) || (candidate ? !matches(fixedModel, model) : model !== undefined)) fail('request_invalid');
     const name = volumeName(runId, role);
+    const postgresPurpose = role + '-postgres';
+    const postgresVolume = volumeName(runId, postgresPurpose);
     const metadata = await invoke(['image', 'inspect', '--format={{json .}}', image]);
     if (metadata.code !== 0) fail('image_unverified');
     const inspectedImage = parsed(metadata.stdout);
@@ -139,7 +141,7 @@ export function createLiveAgentsDocker({ command, runId, postgresVolume, egressV
     if (inspectedImage?.Id !== image || !Array.isArray(env)
       || env.filter(value => typeof value === 'string' && value.startsWith('GIT_SHA=')).join('\n') !== 'GIT_SHA=' + revision
       || Object.keys(inspectedImage.Config.Volumes ?? {}).length !== 0) fail('image_unverified');
-    await verifyVolume(postgresVolume, 'postgres');
+    await verifyVolume(postgresVolume, postgresPurpose);
     if (candidate) await verifyVolume(egressVolume, 'egress');
     if (await inspectContainer(name)) fail('container_exists');
 

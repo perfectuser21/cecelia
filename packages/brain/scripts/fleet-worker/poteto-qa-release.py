@@ -63,7 +63,7 @@ def source_tree(repo, revision, out, cache):
     pending = [MODULES + name for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs',
         'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs',
         'poteto-qa-live-agents-executor.mjs', 'poteto-qa-live-agents-preload.mjs',
-        'poteto-qa-live-agents-broker.mjs', 'poteto-qa-live-agents-container.mjs')]
+        'poteto-qa-live-agents-broker.mjs', 'poteto-qa-live-agents-run.mjs')]
     files = {}
     while pending:
         name = pending.pop()

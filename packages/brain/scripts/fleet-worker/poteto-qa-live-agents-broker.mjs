@@ -25,7 +25,7 @@ async function* controlMessages(input) {
 }
 
 // stdin/stdout are held by the protected launcher. Only the separate Unix socket is given to the candidate.
-export async function serveLiveAgentsBroker({ input, output, socket, runAgent, model }) {
+export async function serveLiveAgentsBroker({ input, messages = controlMessages(input), output, socket, runAgent, model }) {
   const begin = createLiveAgentsUpstream({ model, runAgent });
   let exchanged;
   const server = await openLiveAgentsSocket(socket, (url, options) => exchanged
@@ -36,7 +36,7 @@ export async function serveLiveAgentsBroker({ input, output, socket, runAgent, m
   });
   try {
     await reply({ status: 'ready' });
-    for await (const message of controlMessages(input)) {
+    for await (const message of messages) {
       const shape = Object.keys(message ?? {}).sort().join(',');
       if (message?.op === 'begin' && shape === 'challenge,op,prompt' && !exchanged) {
         exchanged = begin({ challenge: message.challenge, prompt: message.prompt });
@@ -57,17 +57,16 @@ export async function serveLiveAgentsBroker({ input, output, socket, runAgent, m
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const apiKey = process.env.OPENAI_AGENTS_API_KEY?.trim();
-  if (!apiKey) {
-    process.stderr.write('poteto_qa_live_agents_broker_unconfigured\n');
+  try {
+    const messages = controlMessages(process.stdin);
+    const first = await messages.next();
+    const apiKey = first.value?.key;
+    if (first.value?.op !== 'configure' || Object.keys(first.value).sort().join(',') !== 'key,op'
+      || typeof apiKey !== 'string' || !/^sk-[A-Za-z0-9_-]{20,512}$/u.test(apiKey)) fail();
+    await serveLiveAgentsBroker({ messages, output: process.stdout, socket: candidateSocket,
+      model: process.env.OPENAI_AGENTS_MODEL, runAgent: options => runOpenAIAgent({ ...options, apiKey }) });
+  } catch {
+    process.stderr.write('poteto_qa_live_agents_broker_failed\n');
     process.exitCode = 1;
-  } else {
-    try {
-      await serveLiveAgentsBroker({ input: process.stdin, output: process.stdout, socket: candidateSocket,
-        model: process.env.OPENAI_AGENTS_MODEL, runAgent: options => runOpenAIAgent({ ...options, apiKey }) });
-    } catch {
-      process.stderr.write('poteto_qa_live_agents_broker_failed\n');
-      process.exitCode = 1;
-    }
   }
 }
