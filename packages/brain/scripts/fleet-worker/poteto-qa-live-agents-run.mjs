@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import launcherPolicy from './coding-runner.cjs';
 import { runLiveAgentsOnDocker } from './poteto-qa-live-agents-runtime.mjs';
@@ -41,7 +42,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       throw Error('poteto_qa_live_agents_settings_invalid');
     }
     const reply = await runLiveAgentsOnDocker(request, {
-      docker: '/opt/homebrew/bin/docker', releaseBrain: fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/u, ''),
+      docker: '/opt/homebrew/bin/docker', releaseBrain: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
       model: config.model, postgresImage: config.postgresImage, brokerImage: config.brokerImage,
       imageFor: revision => Object.hasOwn(config.images, revision) ? config.images[revision] : null,
       apiKey: protectedSetting('openai-key', { credential: true, limit: 1024 }).trim(),
