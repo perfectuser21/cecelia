@@ -30,7 +30,7 @@ import { toStartIso, toEndIso, isFuture, scheduledNote } from './lib/qiumi-sched
 import { parseEnPage, parseZhPage, GTD_DB_ID, EN_NATIVE_MARK } from './notion-gtd-sync.js';
 import { TREE_NODES_SQL, treeNodeTable } from './lib/tree-nodes-sql.js';
 import { observedRun } from './projection/workflow-observation.js';
-import { agentApiSelection, resolveAgentApiSkill, readAgentTaskBody, validAgentBundleRoot } from './lib/notion-agent-api-selection.js';
+import { agentApiSelection, resolveAgentApiSkill, readAgentTaskBody, validAgentBundleRoot, taskRunProjectionPageId } from './lib/notion-agent-api-selection.js';
 
 // journeys / journey_features 不再硬编码库常量：AI Journey / AI Feature 两库 2026-09-19 进回收站，
 // 迁移 480 把注册表两行归档（决策 24a37029：停推，不恢复不重建）。这两张表只认 notion_projection_map
@@ -1837,7 +1837,7 @@ async function pushTaskRuns(pool, token) {
     return; // schema身份未证实，禁止把Run写进错误关系目标。
   }
   const { rows } = await pool.query(
-    `SELECT r.*, r.updated_at::text AS snapshot_updated_at, t.title AS task_title, t.notion_id AS task_page_id, t.payload AS task_payload, pl.external_id AS workflow_page_id,
+    `SELECT r.*, r.updated_at::text AS snapshot_updated_at, t.title AS task_title, t.notion_id AS task_page_id, t.tenant_id AS task_tenant_id, t.payload AS task_payload, pl.external_id AS workflow_page_id,
             jsonb_build_object('id',v.id,'version',v.payload->'contract'->>'version','source_commit',v.source_commit) AS definition_version,
             jsonb_build_object('run_id',t.result->'script'->>'run_id','stdout',t.result->'script'->>'stdout') AS script
        FROM task_runs r
@@ -1857,7 +1857,7 @@ async function pushTaskRuns(pool, token) {
   const bodyDeadline=Date.now()+45000;
   await pushRegisteredRows(pool, token, {
     table: 'task_runs', dbId, rows, buildProps: r => buildTaskRunNotionProperties({ ...r,
-      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: tasksDb ? r.task_page_id : null }),
+      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: taskRunProjectionPageId(r, tasksDb, NOTION_TASKS_DB) }),
     notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard: true,
     syncBody:(row,pageId)=>syncManagedBodyBlock(token,pageId,buildTaskRunNotionBodyBlock(row),
       (...args)=>{if(Date.now()>=bodyDeadline)throw Error('Run来源正文同步预算耗尽');return notionReq(...args);},RUN_SOURCE_MARKER),

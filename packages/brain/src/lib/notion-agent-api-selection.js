@@ -1,6 +1,25 @@
 import path from 'node:path';
 import { createAgentSkillBundleReader } from './agent-skill-bundle.js';
 
+// Agent 任务来源页在接单时核验并随运行冻结；不能仅凭可变 payload 关联页面。
+export function taskRunProjectionPageId(row, tasksDb, englishTasksDb) {
+  const pageKey = value => typeof value === 'string'
+    && /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(value)
+    ? value.replaceAll('-', '').toLowerCase() : null;
+  if (!tasksDb) return null;
+  const stored = row.task_page_id;
+  if (row.context?.source !== 'agents-api-skill') return stored;
+  const frozen = row.context?.agent_api_skill;
+  const page = pageKey(frozen?.notion_page_id);
+  if (!page || !pageKey(englishTasksDb) || pageKey(tasksDb) !== pageKey(englishTasksDb)) return null;
+  const payload = row.task_payload;
+  if (frozen.task_id !== row.task_id || typeof frozen.tenant_id !== 'string' || !frozen.tenant_id.trim()
+    || row.task_tenant_id !== frozen.tenant_id || payload?.tenant_id !== frozen.tenant_id
+    || payload?.execution_mode !== 'agents-api-skill' || pageKey(payload?.notion_page_id) !== page) return null;
+  if (stored && pageKey(stored) !== page) return null;
+  return stored || frozen.notion_page_id;
+}
+
 export function validAgentBundleRoot(value) {
   const root = typeof value === 'string' ? value.trim() : '';
   return Boolean(root && path.isAbsolute(root) && path.resolve(root) === root);
