@@ -1,4 +1,4 @@
-import { mkdtempSync, cpSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, cpSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,6 +9,7 @@ it.each([
   ['无依赖归档可以导入实际独立作者入口', 'qa-author-archive-example.cjs'],
   ['隔离未使用依赖后，后页源码进入作者上下文', 'qa-author-pagination-example.cjs'],
   ['隔离未使用依赖后，超限、缺页和不可读补丁被拒绝', 'qa-author-rejection-example.cjs'],
+  ['隔离外部边界后，CLI 启动作者并读到后页源码', 'qa-author-cli-preload.cjs'],
 ])('%s', (_title, fixtureName) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
   const scratch = mkdtempSync(join(tmpdir(), 'qa-offline-'));
@@ -27,14 +28,26 @@ it.each([
     }
     expect(existsSync(join(scratch, 'node_modules'))).toBe(false);
     const fixture = join(root, worker, 'fixtures', fixtureName);
-    const result = spawnSync(process.execPath, [fixture], {
+    const cli = fixtureName === 'qa-author-cli-preload.cjs';
+    const cliRoot = realpathSync(scratch);
+    const args = cli ? ['--require', fixture, join(cliRoot, worker, 'poteto-qa-launch.mjs'),
+      join(cliRoot, 'fixture/profile.json'), join(cliRoot, 'fixture/pin.json')] : [fixture];
+    const result = spawnSync(process.execPath, args, {
       cwd: scratch, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: scratch, LANG: 'C.UTF-8' },
     });
-    expect(result.status, result.stderr).toBe(0);
-    if (fixtureName === 'qa-author-rejection-example.cjs') {
+    if (cli) {
+      // 模型桩在收到上下文后故意终止；80 仅是该测试哨兵，绝非签发通过。
+      expect(result.status, result.stderr).toBe(80);
+      expect(result.stderr).toContain('poteto_qa_not_verified');
+      expect(result.stdout.trim().split('\n')).toEqual(['OBS:{"found":true,"count":101}', 'PAGES:[1,2]']);
+    } else if (fixtureName === 'qa-author-rejection-example.cjs') {
+      expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual(['oversized', 'missing-page', 'missing-patch']
         .map(mode => ({ mode, code: 82, modelCalls: 0 })));
-    } else expect(result.stdout.trim()).toBe('pass');
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe('pass');
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
