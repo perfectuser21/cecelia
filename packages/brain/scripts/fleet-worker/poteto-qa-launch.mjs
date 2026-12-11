@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
+import { authorMissingCases, authorFailureDiagnostic, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 import launcherPolicy from './coding-runner.cjs';
@@ -147,6 +147,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const reason = String(error?.message ?? '');
     process.stderr.write(`${/^poteto_qa_(?:probe_[a-z_]+|coverage_missing|pending_not_approved)$/.test(reason)
       ? reason : 'poteto_qa_not_verified'}\n`);
+    const diagnostic = authorPhase ? authorFailureDiagnostic(error) : null;
+    if (diagnostic) {
+      // Older supervisors do not open fd 4. Diagnostics must not change the exit code.
+      try { fs.writeSync(4, JSON.stringify(diagnostic) + '\n'); } catch {}
+    }
     // The managed worker signs the exit code in its independent-run receipt.
     process.exitCode = authorPhase ? authorFailureExitCode(error) : reason === 'poteto_qa_probe_coverage_missing' ? 78 : 1;
   }

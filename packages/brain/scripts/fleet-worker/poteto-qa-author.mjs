@@ -11,17 +11,31 @@ import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 class AuthorFailure extends Error {
-  constructor(code, reason) {
+  constructor(code, reason, role) {
     super('poteto_qa_case_author_' + reason);
     this.authorExitCode = code;
+    this.reason = reason;
+    this.role = role;
   }
 }
 
-const fail = (code, reason) => { throw new AuthorFailure(code, reason); };
+const fail = (code, reason, role) => { throw new AuthorFailure(code, reason, role); };
 
 export function authorFailureExitCode(error) {
   return error instanceof AuthorFailure ? error.authorExitCode : 80;
 }
+
+export function authorFailureDiagnostic(error) {
+  if (authorFailureExitCode(error) !== 87) return null;
+  const diagnostic = { source: 'launcher', role: error.role, reason: error.reason };
+  return author.validAuthorDiagnostic(diagnostic) ? diagnostic : null;
+}
+
+const nativeDiagnostics = new Map([
+  ['poteto_qa_native_stream_invalid', 'native_stream_invalid'],
+  ['poteto_qa_native_turn_invalid', 'native_turn_invalid'],
+  ['poteto_qa_native_verdict_invalid', 'native_verdict_invalid'],
+]);
 
 function transportUnavailable(error) {
   return ['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EPIPE','ENETUNREACH','EAI_AGAIN',
@@ -156,18 +170,21 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       throw error;
     }
     if (result?.stdin_sha256 !== createHash('sha256').update(prompt).digest('hex'))
-      fail(proposing ? 84 : 87, 'native_input_unconfirmed');
+      fail(proposing ? 84 : 87, 'native_input_unconfirmed', role);
     let turn;
     try { turn = readQaNativeTurn(result.stdout); }
-    catch { fail(proposing ? 84 : 87, 'native_response_invalid'); }
-    if (threads.has(turn.thread_id)) fail(87,'review_response_invalid');
+    catch (error) {
+      fail(proposing ? 84 : 87, proposing ? 'native_response_invalid'
+        : nativeDiagnostics.get(error?.message) ?? 'native_response_invalid', role);
+    }
+    if (threads.has(turn.thread_id)) fail(87,'review_thread_reused',role);
     threads.add(turn.thread_id);
     return turn;
   };
   const observations = [];
   const emit = async event => {
     const row = {...event,criteria_sha256:pin.criteria_sha256,binding_sha256:author.authorFeedbackBinding(pin)};
-    if (!author.validAuthorFeedback(pin,[...observations,row])) fail(87,'review_response_invalid');
+    if (!author.validAuthorFeedback(pin,[...observations,row])) fail(87,'review_feedback_invalid','review');
     await assertCurrent();
     await recordFeedback(pin,event);
     observations.push(row);
@@ -177,8 +194,8 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const proposals_sha256=hash(proposals);
     const review=await requestTurn('review',{...context,proposals,targets,proposals_sha256});
     const decision=review.assessment;
-    if (typeof decision?.approved !== 'boolean' || decision.proposals_sha256 !== proposals_sha256)
-      fail(87,'review_response_invalid');
+    if (typeof decision?.approved !== 'boolean') fail(87,'review_decision_invalid','review');
+    if (decision.proposals_sha256 !== proposals_sha256) fail(87,'review_proposals_digest_mismatch','review');
     if (decision.approved) {
       if (round===1) await emit({round,kind:'approved',reason:'accepted',...revisedTarget});
       return review;
@@ -188,7 +205,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const {kind,reason,criterion_sha256,proposal_sha256}=decision.feedback;
     const index=targets.findIndex(t=>t.criterion_sha256===criterion_sha256 && t.proposal_sha256===proposal_sha256);
     if (index<0 || kind==='approved' || (round===1 && !isDeepStrictEqual(targets[index],revisedTarget)))
-      fail(87,'review_response_invalid');
+      fail(87,'review_feedback_target_mismatch','review');
     await emit({round,kind,reason,criterion_sha256,proposal_sha256});
     if (kind!=='repairable' || round===1) fail(88,'review_rejected');
     return {feedback:{kind,reason,criterion_sha256,proposal_sha256},index};

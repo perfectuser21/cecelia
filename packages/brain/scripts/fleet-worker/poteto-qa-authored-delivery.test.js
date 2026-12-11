@@ -9,7 +9,7 @@ import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pa
 import author from './qa-author-contract.cjs';
 import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
-import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
+import { authorFailureDiagnostic, authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
@@ -205,6 +205,42 @@ it.each([
   if (problem==='registration_unavailable') options.register=async()=>{throw Error('poteto_qa_case_author_register_unavailable');};
   if (problem==='unconfirmed_receipt') options.register=async()=>({status:'registered'});
   await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:exitCode});
+});
+
+it.each([
+  ['input', 'native_input_unconfirmed'],
+  ['stream', 'native_stream_invalid'],
+  ['turn', 'native_turn_invalid'],
+  ['verdict', 'native_verdict_invalid'],
+  ['digest', 'review_proposals_digest_mismatch'],
+  ['target', 'review_feedback_target_mismatch'],
+])('为同一个退出码 87 收敛 %s 的本地诊断，不记录正文', async (problem, reason) => {
+  const { pin, options } = fixture();
+  const original = options.runJudge;
+  const secret = 'SECRET_RAW_CONTENT';
+  options.runJudge = async (prompt, instructions) => {
+    if (instructions.includes('验收用例作者')) return original(prompt, instructions);
+    const { proposals_sha256 } = JSON.parse(prompt);
+    const result = { stdin_sha256: hash(prompt), stdout: native({ approved: true, proposals_sha256 }) };
+    if (problem === 'input') return { ...result, stdin_sha256: secret };
+    if (problem === 'stream') return { ...result, stdout: secret };
+    if (problem === 'turn') return { ...result, stdout: '{"type":"error","message":"' + secret + '"}' };
+    if (problem === 'verdict') {
+      const events = result.stdout.split('\n').map(line => JSON.parse(line));
+      events[2].item.text = secret;
+      return { ...result, stdout: events.map(event => JSON.stringify(event)).join('\n') };
+    }
+    if (problem === 'digest') return { ...result, stdout: native({ approved: true, proposals_sha256: secret }) };
+    return { ...result, stdout: native({ approved: false, proposals_sha256, feedback: {
+      kind: 'repairable', reason: 'weak_assertion', criterion_sha256: secret, proposal_sha256: 'e'.repeat(64),
+    } }) };
+  };
+  const error = await authorMissingCases(pin, options).catch(value => value);
+  expect(authorFailureExitCode(error)).toBe(87);
+  const diagnostic = authorFailureDiagnostic?.(error);
+  expect(diagnostic).toEqual({ source: 'launcher', role: 'review', reason });
+  expect(JSON.stringify(diagnostic)).not.toContain(secret);
+  expect(options.register).not.toHaveBeenCalled();
 });
 
 it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重试',async()=>{

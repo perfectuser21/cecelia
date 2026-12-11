@@ -302,6 +302,29 @@ function collectAuthorFeedback(stream, pin, persist) {
   return () => ({ rows, invalid:invalid || pending.length!==0 });
 }
 
+// A single bounded diagnostic from the verified launcher. It stays in the local state file.
+function collectAuthorDiagnostic(stream) {
+  const { validAuthorDiagnostic } = require('./qa-author-contract.cjs');
+  const chunks = [];
+  let length = 0;
+  let invalid = false;
+  stream.on('error', () => { invalid = true; });
+  stream.on('data', chunk => {
+    length += chunk.length;
+    if (length > 256) invalid = true;
+    if (!invalid) chunks.push(chunk);
+  });
+  return () => {
+    if (invalid || !length) return null;
+    const line = Buffer.concat(chunks).toString('utf8');
+    if (!line.endsWith('\n')) return null;
+    try {
+      const value = JSON.parse(line);
+      return validAuthorDiagnostic(value) && JSON.stringify(value) + '\n' === line ? value : null;
+    } catch { return null; }
+  };
+}
+
 async function supervise(root, launcher, digest, uid) {
   const state = path.join(root, 'state.json');
   fs.writeFileSync(path.join(root, 'supervisor.lock'), '', { mode: 0o600, flag: 'wx' });
@@ -317,17 +340,21 @@ async function supervise(root, launcher, digest, uid) {
       return;
     }
 
-    const child = spawn(launcher,[requestFile],{cwd:root,stdio:['ignore','ignore','ignore','pipe']});
+    const child = spawn(launcher,[requestFile],{cwd:root,stdio:['ignore','ignore','ignore','pipe','pipe']});
     const finish = collectAuthorFeedback(child.stdio[3],pin,rows=>{
       writeJson(state,{status:'running',author_protocol:1,author_feedback:rows});
     });
-    // close, unlike exit, follows consumption of all feedback written by the child.
+    const readDiagnostic = collectAuthorDiagnostic(child.stdio[4]);
+    // close, unlike exit, follows consumption of both private channels.
     const [exitCode,signal] = await once(child,'close');
     const {rows,invalid} = finish();
     const feedback = rows.length ? {author_feedback:rows} : {};
     const inconsistent = exitCode===0 && rows.length && rows.at(-1).kind!=='approved';
+    const diagnostic = invalid ? {source:'supervisor',reason:'feedback_invalid'}
+      : inconsistent ? {source:'supervisor',reason:'feedback_exit_inconsistent'}
+      : exitCode===87 && signal===null ? readDiagnostic() : null;
     writeJson(state,{status:'exited',exit_code:invalid || inconsistent ? 87 : exitCode,signal,
-      author_protocol:1,...feedback});
+      author_protocol:1,...feedback,...(diagnostic && {author_diagnostic:diagnostic})});
   } catch {
     writeJson(state, { status: 'exited', exit_code: null, error: 'coding_launcher_failed' });
   }
