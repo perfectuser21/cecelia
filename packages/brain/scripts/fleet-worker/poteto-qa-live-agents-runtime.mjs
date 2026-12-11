@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { chmod, copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as pause } from 'node:timers/promises';
 import { createLiveAgentsDocker } from './poteto-qa-live-agents-container.mjs';
@@ -169,14 +172,25 @@ export async function runLiveAgentsOnDocker(request, { docker, releaseBrain, ima
   };
 
   try {
+    const sharedSource = await mkdtemp(path.join(await realpath(tmpdir()), 'poteto-live-agents-'));
+    cleanup.push(() => rm(sharedSource, { recursive: true }));
+    await chmod(sharedSource, 0o755);
+    const modules = ['package.json', 'src/lib/openai-agents-client.js',
+      ...['broker', 'preload', 'upstream', 'wire'].map(name => 'scripts/fleet-worker/poteto-qa-live-agents-' + name + '.mjs')];
+    for (const relative of modules) {
+      const target = path.join(sharedSource, relative);
+      await mkdir(path.dirname(target), { recursive: true, mode: 0o755 });
+      await copyFile(path.join(releaseBrain, relative), target);
+      await chmod(target, 0o644);
+    }
     await startDatabase('baseline');
     await startDatabase('candidate');
     const volume = await createVolume('egress');
     await run(['run', '--rm', '--pull=never', '--network=none', ...volumeMount(volume, providerSocket),
       '--entrypoint', 'chown', brokerImage, '65534:65534', providerSocket]);
     const beginProtectedUpstream = await startBroker({ docker, name: name('broker'), volume,
-      releaseBrain, brokerImage, model, apiKey, runId, cleanup });
-    const runtime = createLiveAgentsDocker({ command, runId, preloaderDirectory: releaseBrain + '/scripts/fleet-worker' });
+      releaseBrain: sharedSource, brokerImage, model, apiKey, runId, cleanup });
+    const runtime = createLiveAgentsDocker({ command, runId, preloaderDirectory: sharedSource + '/scripts/fleet-worker' });
     const services = new Map();
     return await executeLiveAgentsVerification(request, { model, signingKey, beginProtectedUpstream,
       startRevision: async ({ role, revision, token, model: revisionModel }) => {
