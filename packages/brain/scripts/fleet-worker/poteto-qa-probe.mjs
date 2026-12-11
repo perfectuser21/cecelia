@@ -5,11 +5,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectProtectedCase,
-  isBuiltInQaRepository, protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
+  isBuiltInQaRepository, protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO,
+  BRAIN_SOURCE_PROFILE, validBrainSourceRuntime } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const BRAIN_FIXTURE = '/workspace/.poteto-qa-case.cjs';
+const BRAIN_SCRIPT = [
+  'umask 077',
+  'tar -xf - -C /workspace || exit 125',
+  'test -x /usr/local/bin/node && test -d /app/node_modules && test -f packages/brain/package.json || exit 125',
+  'archive_modules=$(find . -name node_modules -print -quit) && test -z "$archive_modules" || exit 125',
+  'test ! -e .poteto-qa-case.cjs && test ! -L .poteto-qa-case.cjs || exit 125',
+  'ln -s /app/node_modules node_modules || exit 125',
+  'set -C',
+  'printf %s "$POTETO_QA_FIXTURE" | base64 -d > /workspace/.poteto-qa-case.cjs || exit 125',
+  'unset POTETO_QA_FIXTURE',
+  'exec "$@"',
+].join('; ');
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 export const POTETO_QA_REGISTRY_ROOT = '/usr/local/var/cecelia/poteto-qa-registrations';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -237,12 +251,15 @@ function validateRequest(input, manifest, loadRegistration) {
       }
       if (entry) {
         const { registration, case: testCase } = entry;
-        if (input.repo !== CECELIA_QA_REPO && (registration?.repo !== input.repo
+        const brainRuntime = testCase?.runtime?.profile === BRAIN_SOURCE_PROFILE;
+        if ((input.repo !== CECELIA_QA_REPO || brainRuntime) && (registration?.repo !== input.repo
           || registration.task_id !== input.task_id || registration.criterion !== criterion
           || registration.candidate_revision !== input.candidate_revision || !testCase
           || registration.case_id !== testCase.id || registration.case_pin?.kind !== 'sha256'
           || registration.case_pin.value !== casePin(testCase)
           || (!isBuiltInQaRepository(input.repo) && testCase.runtime && testCase.runtime.image !== manifest.image))) fail('registration_mismatch');
+        if (brainRuntime && (!validBrainSourceRuntime(testCase.runtime, registration, testCase.argv)
+          || ![testCase.runtime.base, input.candidate_revision].includes(input.revision))) fail('registration_mismatch');
         return { ...testCase, criterion, registration };
       }
     }
@@ -295,6 +312,15 @@ function managedFetchEnvironment(env, repo) {
   return registeredQaFetchEnvironment(env, repo, QA_GITHUB_TOKEN_FILE);
 }
 
+async function assertBrainImage(command, docker, image) {
+  const result = await command(docker, ['image', 'inspect', '--format={{json .Config}}', image]);
+  let config;
+  try { config = JSON.parse(Buffer.from(result.stdout ?? '').toString('utf8')); } catch {}
+  if (result.code !== 0 || !config || typeof config !== 'object' || Array.isArray(config)
+    || (config.Volumes != null && (typeof config.Volumes !== 'object'
+      || Array.isArray(config.Volumes) || Object.keys(config.Volumes).length !== 0))) fail('container_create_failed');
+}
+
 export function createPotetoQaProbe({ manifest, command = systemCommand, streamArchive = systemStreamArchive,
   readFile = fs.readFileSync, loadRegistration, lookupRegisteredRepo = readRegisteredQaRepository,
   registeredFetchEnv = managedFetchEnvironment,
@@ -322,20 +348,29 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
     });
 
     const observations = [];
+    const checkedBrainImages = new Set();
     for (let index = 0; index < cases.length; index += 1) {
       const testCase = cases[index];
       const runtime = testCase.runtime;
+      const brainRuntime = runtime?.profile === BRAIN_SOURCE_PROFILE;
       const memory = runtime ? '1g' : '512m';
       const image = runtime?.image ?? manifest.image;
+      if (brainRuntime && !checkedBrainImages.has(image)) {
+        await assertBrainImage(command, docker, image);
+        checkedBrainImages.add(image);
+      }
       const name = `poteto-qa-${input.qa_run_id}-${input.revision.slice(0, 12)}-${index}`;
       const create = await command(docker, ['create', '--name', name, '--interactive', '--pull=never', '--network=none', '--read-only',
         '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534', `--memory=${memory}`,
         `--memory-swap=${memory}`, '--pids-limit=128', '--cpus=1', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
         '--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=65534,gid=65534,mode=0700', '--workdir=/workspace', '--env=HOME=/tmp',
         '--env=LANG=C.UTF-8', `--env=POTETO_QA_FIXTURE=${fixtures[index].toString('base64')}`,
+        ...(brainRuntime ? ['--env=NODE_PATH=', '--env=NODE_OPTIONS='] : []),
         '--entrypoint=/bin/sh', image, '-ceu',
-        'umask 077; printf %s "$POTETO_QA_FIXTURE" | base64 -d > /tmp/poteto-qa-case || exit 125; tar -xf - -C /workspace || exit 125; exec "$@"',
-        'poteto-qa', ...testCase.argv.map(value => value === '/poteto-qa-case' ? '/tmp/poteto-qa-case' : value)]);
+        brainRuntime ? BRAIN_SCRIPT
+          : 'umask 077; printf %s "$POTETO_QA_FIXTURE" | base64 -d > /tmp/poteto-qa-case || exit 125; tar -xf - -C /workspace || exit 125; exec "$@"',
+        'poteto-qa', ...(brainRuntime ? ['/usr/local/bin/node', BRAIN_FIXTURE]
+          : testCase.argv.map(value => value === '/poteto-qa-case' ? '/tmp/poteto-qa-case' : value))]);
       if (create.code !== 0) fail('container_create_failed');
       try {
         const run = await streamArchive({ sourceBin: git,

@@ -123,6 +123,13 @@ it('限定路由只接受当前受保护的发行、签发器、操作、身份�
     files.set(file, original);
   }
   expect(() => stage(identity)).not.toThrow();
+  const approved = { ...scope, schema_version: 'poteto-qa-registrar-scope/v2', brain_image: 'sha256:' + 'c'.repeat(64) };
+  set(scopePath, approved);
+  expect(stage(identity)).toBe(approved.brain_image);
+  for (const brain_image of ['cecelia:latest', { path: '/app' }, null]) {
+    set(scopePath, { ...approved, brain_image });
+    expect(() => stage(identity)).toThrow('qa_registrar_maintenance');
+  }
 });
 
 it('在现有 Unix 登记 socket 上将评审封包交给阶段登记，并保留补件路由', async () => {

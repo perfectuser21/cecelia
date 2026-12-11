@@ -19,14 +19,16 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false, authorize } = {}) {
+function fixture({ headed = false, authorize, brainImage } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
   const id=randomUUID(), base='b'.repeat(40), development=headed ? null : randomUUID();
   const result=codingStageReceipt(id), candidate=result.ship_candidate;
   const criterion='配置文件 config.json 的 state 读取为 ready';
-  const assertion={kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
+  const assertion=brainImage ? {kind:'node_behavior',
+    source:"const config = require(process.cwd() + '/config.json'); process.exit(config.state === 'ready' ? 0 : 1);"}
+    : {kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
   candidate.repo=repo; candidate.pr_url=`https://github.com/${repo}/pull/${candidate.pr_number}`;
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
@@ -70,15 +72,17 @@ function fixture({ headed = false, authorize } = {}) {
     const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
     return spawnSync(process.execPath,[filename],{cwd:path.join(root,revision),encoding:'utf8',env:{PATH:'/usr/bin:/bin'}}).status;
   }
-  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,authorize,
+  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,authorize:authorize ?? (() => brainImage),
     replay:async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
-      base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
+      base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head),
+      ...(item.runtime && {case_pin:registration.case_pin.value})})),
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
-      return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name});
+      return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name,
+        ...(item.runtime && {runtime:item.runtime})});
     }}));
   const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:criteria.slice(1),readCase,
-    lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
+    lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register,readEntry:registry.read};
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
 
@@ -86,13 +90,27 @@ it('补件登记在完成重放后复核同一签名身份的路由授权', asyn
   const sent = [];
   const authorize = binding => {
     sent.push({ repo: binding.repo, task_id: binding.task_id, pr: binding.pr, base: binding.base, head: binding.head });
-    if (sent.length === 2) throw Error('qa_registrar_scope_denied');
+    if (sent.length === 3) throw Error('qa_registrar_scope_denied');
   };
   const { pin, options, keyFor } = fixture({ headed: true, authorize });
   await expect(authorMissingCases(pin, options)).rejects.toThrow('poteto_qa_case_author_registration_unconfirmed');
   const pinned = { repo: pin.repo, task_id: pin.task_id, pr: pin.pr, base: pin.base, head: pin.head };
-  expect(sent).toEqual([pinned, pinned]);
+  expect(sent).toEqual([pinned, pinned, pinned]);
   expect(options.readCase(keyFor())).toBeNull();
+});
+
+it('自动作者根据受保护登记核对带 Brain 镜像的回执', async () => {
+  const brainImage = 'sha256:' + 'a'.repeat(64);
+  const { pin, options, registry, keyFor } = fixture({ headed: true, brainImage });
+  const result = await authorMissingCases(pin, options);
+  const stored = registry.read(keyFor());
+  expect(result.registrations[0].case_pin).toEqual(stored.registration.case_pin);
+  expect(stored.case.runtime).toEqual({ profile: 'brain-source-dependencies/v1', image: brainImage, base: pin.base });
+  for (const [, instructions] of options.runJudge.mock.calls) {
+    expect(instructions).toContain('/app/node_modules');
+    expect(instructions).toContain('127.0.0.1');
+    expect(instructions).toContain('125');
+  }
 });
 
 it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{

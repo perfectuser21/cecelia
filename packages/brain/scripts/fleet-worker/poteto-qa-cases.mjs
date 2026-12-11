@@ -11,6 +11,7 @@ const WORKER_GID = 450;
 const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,task_id';
 const REGISTER_RUNTIME_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,runtime,task_id';
 export const POSTGRES_PROFILE = 'postgres-1g';
+export const BRAIN_SOURCE_PROFILE = 'brain-source-dependencies/v1';
 export const CECELIA_QA_REPO = 'perfectuser21/cecelia';
 export const TOONFLOW_QA_REPO = 'perfectuser21/zenithjoy-toonflow';
 export const WORKSPACE_QA_REPO = 'perfectuser21/zenithjoy-workspace';
@@ -222,11 +223,19 @@ function validateKey(value, lookupRegisteredRepo) {
   return value;
 }
 
-const validRuntime = value => exactFields(value, 'image,profile') && value.profile === POSTGRES_PROFILE
-  && typeof value.image === 'string' && /^sha256:[a-f0-9]{64}$/.test(value.image);
+const validImage = image => typeof image === 'string' && /^sha256:[a-f0-9]{64}$/.test(image);
+export function validBrainSourceRuntime(runtime, binding, argv) {
+  return exactFields(runtime, 'base,image,profile') && runtime.profile === BRAIN_SOURCE_PROFILE
+    && validImage(runtime.image) && binding.repo === CECELIA_QA_REPO
+    && typeof runtime.base === 'string' && SHA.test(runtime.base) && runtime.base !== binding.candidate_revision
+    && Array.isArray(argv) && argv.length === 2 && argv[0] === 'node' && argv[1] === '/poteto-qa-case';
+}
+
+const validRuntime = (value, binding, argv) => (exactFields(value, 'image,profile')
+  && value.profile === POSTGRES_PROFILE && validImage(value.image)) || validBrainSourceRuntime(value, binding, argv);
 
 function validateRegistration(value, lookupRegisteredRepo) {
-  const runtimeRequest = exactFields(value, REGISTER_RUNTIME_FIELDS) && validRuntime(value.runtime);
+  const runtimeRequest = exactFields(value, REGISTER_RUNTIME_FIELDS) && validRuntime(value.runtime, value, value.argv);
   if (!exactFields(value, REGISTER_FIELDS) && !runtimeRequest) fail('request_invalid');
   validateKey({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
     candidate_revision: value.candidate_revision }, lookupRegisteredRepo);
@@ -242,7 +251,11 @@ function keyFor(value) {
 
 export function casePin(item) {
   const payload = [item.id ?? null, item.argv, item.fixture_sha256];
-  if (item.runtime) payload.push([item.runtime.profile, item.runtime.image]);
+  if (item.runtime) {
+    const runtime = [item.runtime.profile, item.runtime.image];
+    if (item.runtime.profile === BRAIN_SOURCE_PROFILE) runtime.push(item.runtime.base);
+    payload.push(runtime);
+  }
   if (item.recipe) payload.push(['protected-case/v1', item.recipe.mode, item.recipe.image]);
   if (item.binding) payload.push(['protected-case-binding/v1', ...item.binding]);
   return hash(JSON.stringify(payload));
@@ -374,7 +387,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
         || expectedKey.candidate_revision !== key.candidate_revision || entry.key !== name
         || entry.generation !== generation || entry.registration?.case_id !== entry.case?.id
         || entry.registration?.case_pin?.kind !== 'sha256'
-        || (Object.hasOwn(entry.case, 'runtime') && !validRuntime(entry.case.runtime))
+        || (Object.hasOwn(entry.case, 'runtime') && !validRuntime(entry.case.runtime, expectedKey, entry.case.argv))
         || entry.registration.case_pin.value !== casePin(entry.case)) fail('entry_invalid');
       const fixture = readFixture(path.join(directory, generation, 'fixture'));
       if (hash(fixture) !== entry.case.fixture_sha256) fail('fixture_changed');
@@ -422,7 +435,8 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     const generation = randomUUID();
     const caseItem = { id: value.case_id, criterion: value.criterion, argv: value.argv,
       fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture),
-      ...(value.runtime && { runtime: { profile: value.runtime.profile, image: value.runtime.image } }) };
+      ...(value.runtime && { runtime: { profile: value.runtime.profile, image: value.runtime.image,
+        ...(value.runtime.profile === BRAIN_SOURCE_PROFILE && { base: value.runtime.base }) } }) };
     const entry = { schema_version: 'poteto-qa-registration/v1', key, generation,
       case: caseItem, registration: { repo: value.repo, task_id: value.task_id,
         criterion: value.criterion, candidate_revision: value.candidate_revision,

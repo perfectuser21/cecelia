@@ -39,7 +39,7 @@ function protectedFile(file,{secret=false}={}) {
     return fs.readFileSync(fd);
   } finally { fs.closeSync(fd); }
 }
-function runAsQa(binding) {
+function runAsQa(binding, brainImage) {
   const runner=fileURLToPath(new URL('./poteto-qa-registrar-replay.mjs',import.meta.url));
   protectedFile(runner);
   return new Promise((resolve,reject)=>{
@@ -58,7 +58,7 @@ function runAsQa(binding) {
       try {resolve(JSON.parse(Buffer.concat(output).toString('utf8')));} catch {reject(Error('qa_registrar_replay_unavailable'));}
     });
     child.stdin.on('error',()=>{});
-    child.stdin.end(JSON.stringify(binding));
+    child.stdin.end(JSON.stringify(brainImage ? { binding, brainImage } : binding));
   });
 }
 
@@ -92,6 +92,7 @@ export function createRegistrarHandler(registerCases, registerStage) {
 }
 
 const scopeSchema = 'poteto-qa-registrar-scope/v1';
+const brainScopeSchema = 'poteto-qa-registrar-scope/v2';
 const scopeIdentity = ['repo', 'task_id', 'pr', 'base', 'head'];
 const scopeFields = ['schema_version', 'registrar_revision', 'issuer_sha256',
   'launcher_release', 'launcher_sha256', 'operations', 'not_before', 'expires_at', ...scopeIdentity];
@@ -122,13 +123,15 @@ export function createRegistrarRouteGuard({
     let scope;
     try { scope = JSON.parse(readProtected(scopePath)); }
     catch { unavailable(); }
+    const brainScope = scope?.schema_version === brainScopeSchema;
+    const fields = brainScope ? [...scopeFields, 'brain_image'] : scopeFields;
     const activeAt = now();
     const starts = exactTime(scope?.not_before);
     const expires = exactTime(scope?.expires_at);
     if (!scope || typeof scope !== 'object' || Array.isArray(scope)
-      || Object.keys(scope).length !== scopeFields.length
-      || !scopeFields.every(field => Object.hasOwn(scope, field))
-      || scope.schema_version !== scopeSchema || scope.registrar_revision !== path.basename(releaseRoot)
+      || Object.keys(scope).length !== fields.length || !fields.every(field => Object.hasOwn(scope, field))
+      || (!brainScope && scope.schema_version !== scopeSchema)
+      || (brainScope && !isText(/^sha256:[a-f0-9]{64}$/u, scope.brain_image)) || scope.registrar_revision !== path.basename(releaseRoot)
       || typeof launcherRelease !== 'string' || scope.launcher_release !== launcherRelease
       || path.normalize(launcherRelease) !== launcherRelease || path.basename(launcherRelease) !== 'launcher'
       || path.dirname(path.dirname(launcherRelease)) !== path.dirname(releaseRoot)
@@ -155,6 +158,7 @@ export function createRegistrarRouteGuard({
     if (!scope.operations.includes(operation) || !scopeIdentity.every(field => binding?.[field] === scope[field])) {
       throw Error('qa_registrar_scope_denied');
     }
+    return brainScope ? scope.brain_image : undefined;
   };
 }
 
@@ -225,10 +229,10 @@ export function createProductionRegistration() {
     catch(e){if(e.code!=='EEXIST')throw e;}
     if(!protectedFile(fixture).equals(c.fixtureBytes)) throw Error('qa_registrar_fixture_changed');
     return registry.register({repo:r.repo,task_id:r.task_id,criterion:r.criterion,candidate_revision:r.candidate_revision,
-      case_id:c.id,argv:c.argv,fixture});
+      case_id:c.id,argv:c.argv,fixture,...(c.runtime && { runtime: c.runtime })});
   };
   const registerCases = envelope=>{
-    return registerReviewedCases({envelope,key,ledger,save,authorize:authorizeCases,replay:async r=>{
+    return registerReviewedCases({envelope,key,ledger,save,authorize:authorizeCases,replay:async (r, _entries, brainImage)=>{
       if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
       if (r.repo === CECELIA_QA_REPO) {
         const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
@@ -237,8 +241,8 @@ export function createProductionRegistration() {
           throw Error('qa_registrar_post_merge_reserved');
         }
       }
-      authorizeCases(r);
-      return runAsQa(r);
+      if (authorizeCases(r) !== brainImage) throw Error('qa_registrar_maintenance');
+      return runAsQa(r, brainImage);
     }});
   };
   return { registerCases, registerStage: createStageRegistration({

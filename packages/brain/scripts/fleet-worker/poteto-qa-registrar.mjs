@@ -1,7 +1,7 @@
 import { createHash, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
-import { casePin, markdownHeadingFixture } from './poteto-qa-cases.mjs';
+import { BRAIN_SOURCE_PROFILE, casePin, markdownHeadingFixture } from './poteto-qa-cases.mjs';
 import authority from './qa-author-contract.cjs';
 
 export const reviewSchema = 'poteto-qa-case-review/v1';
@@ -85,29 +85,34 @@ export async function assertLiveReview(ledger,r) {
     && matchesAuthorPull(parent,binding,pr),'authority_changed');
 }
 
-export function proposedCase(r,p) {
+export function proposedCase(r,p,brainImage) {
   const bytes=compileAssertion(p.assertion);
-  const item={id:'reviewed-'+digest(p.criterion).slice(0,24),argv:['node','/poteto-qa-case'],fixtureBytes:bytes,fixture_sha256:digest(bytes)};
+  const item={id:'reviewed-'+digest(p.criterion).slice(0,24),argv:['node','/poteto-qa-case'],fixtureBytes:bytes,
+    fixture_sha256:digest(bytes), ...(brainImage && p.assertion.kind === 'node_behavior'
+      && { runtime: { profile: BRAIN_SOURCE_PROFILE, image: brainImage, base: r.base } }) };
   return {case:item,registration:{repo:r.repo,task_id:r.task_id,criterion:p.criterion,candidate_revision:r.head,
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
 
 export async function registerReviewedCases({envelope,key,ledger,replay,save,authorize}) {
   const r=readReviewedEnvelope(envelope,key);
-  authorize?.(r);
+  const brainImage = authorize?.(r);
+  const reauthorize = () => requireFact(authorize?.(r) === brainImage, 'maintenance');
   await assertLiveReview(ledger,r);
-  const entries=r.proposals.map(p=>proposedCase(r,p));
+  const entries=r.proposals.map(p=>proposedCase(r,p,brainImage));
   // Check every proposal before authorizing the first persistent registration.
-  const results=await replay(r,entries);
+  reauthorize();
+  const results=await replay(r,entries,brainImage);
   requireFact(Array.isArray(results) && results.length===entries.length && entries.every(({registration,case:item},i)=>{
     const pair=results[i];
     return pair?.criterion===registration.criterion && pair.fixture_sha256===item.fixture_sha256
+      && (!item.runtime || pair.case_pin===registration.case_pin.value)
       && pair.base_revision===r.base && pair.head_revision===r.head && pair.base_exit===1 && pair.head_exit===0;
   }),'replay_failed');
   const registrations=[];
   for(const entry of entries) {
     await assertLiveReview(ledger,r);
-    authorize?.(r);
+    reauthorize();
     const saved=await save(entry);
     requireFact(isDeepStrictEqual(saved.registration,entry.registration),'registration_unconfirmed');
     registrations.push({criterion:saved.registration.criterion,case_id:saved.registration.case_id,case_pin:saved.registration.case_pin});
