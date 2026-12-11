@@ -2,6 +2,27 @@ import { digest } from '../orchestrator/commander-decision.js';
 import { acceptsFoundationActivity, preflightDiagnostic } from '../workflow-foundation/receipts.js';
 import { SKILL_DELIVERIES_MODE } from '../workflow-foundation/workflow-result.js';
 
+import { redactFailureText } from './workflow-failure.js';
+
+export function publicFoundationFailureOf(task) {
+  if ((task.source ?? task.payload?.source) !== 'notion_foundation'
+    || !['failed', 'blocked'].includes(task.status)) return null;
+  const { foundation_runner: runner, foundation_reconciliation: receipt, foundation_result: result } = task.result ?? {};
+  if (!runner?.run_id || runner.task_id !== task.id || receipt?.run_id !== runner.run_id
+    || receipt.status !== task.status) return '';
+  if (result !== null && (result?.task_id !== task.id || result.run_id !== runner.run_id)) return '';
+  try {
+    if (digest(result) !== receipt.result_sha256) return '';
+  } catch { return ''; }
+
+  const reported = result?.workflow_result;
+  const reason = task.status === 'blocked' && task.blocked_detail?.run_id === runner.run_id
+    ? task.blocked_detail.reason
+    : reported?.status === 'failed' ? reported.summary : result?.reason;
+  if (typeof reason !== 'string') return '';
+  return redactFailureText(reason).trim().split(/\r?\n/, 1)[0].slice(0, 600);
+}
+
 // 中英文页面使用同一份工作流活动定义和执行回执。
 export function preflightBlockOf(task) {
   if(task.status!=='blocked'||task.blocked_reason!=='foundation_needs_review')return '';
