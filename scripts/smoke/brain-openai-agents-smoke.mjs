@@ -26,9 +26,12 @@ async function verify() {
 
   await checkRevision();
   const challenge = 'BRAIN_AGENT_' + randomBytes(12).toString('hex');
+  const headers = { 'Content-Type': 'application/json' };
+  const token = process.env.CECELIA_INTERNAL_TOKEN?.trim();
+  if (token) headers.Authorization = 'Bearer ' + token;
   const receipt = await read('/api/brain/llm-service/agents/run', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ prompt: 'Respond with exactly this text and nothing else: ' + challenge, timeout_ms: 120_000 }),
   });
   const run = receipt?.data;
