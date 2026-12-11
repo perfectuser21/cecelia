@@ -75,6 +75,7 @@ import { reconcileDelegatedDeviceJobs } from './routing/device-delegation.js';
 import { syncCodingEvidence } from './crystal/coding-evidence.js';
 import { createRegisteredCodingQaJob } from './lib/registered-coding-qa.js';
 import { createCentralToonflowQaJob } from './lib/central-toonflow-qa.js';
+import { createManagedCodingExitReaper } from './lib/managed-coding-exit-reconcile.js';
 import { createWorkspaceProtectedDelivery } from './lib/workspace-protected-delivery.js';
 import { runOwnerDecisionDeadline } from './owner-decision-deadline.js';
 import { runSkillDistDrift } from './skill-dist-drift.js';
@@ -178,6 +179,8 @@ export const JOBS = [
   { name: 'crystal-judge', cadence: { cron: '0 5 * * *', tz: BJ_TZ }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => maybeRunCrystalJudge(pool), description: '每日结晶判官（北京05:00窗口+当日去重，OpenClaw 八格六指标聚合→三态判决→每日结晶报告落库，Crystal 第4件）' },
   { name: 'registered-coding-qa', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 90_000,
     completionCadenceMs: 30_000, handler: createRegisteredCodingQaJob(), description: '对单仓授权的原候选自动启动独立验收' },
+  { name: 'toonflow-coding-exit-reaper', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 90_000,
+    completionCadenceMs: 60_000, handler: createManagedCodingExitReaper(), description: '核验 Toonflow 原运行的签名退出回执并记录失败' },
   { name: 'toonflow-managed-qa', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 90_000,
     completionCadenceMs: 30_000, handler: createCentralToonflowQaJob(),
     description: '核对 Toonflow 原候选官方 CI，接续独立 QA 和受保护合并' },
@@ -230,7 +233,7 @@ const PROJECTION_JOB_NAME_SET = new Set([
 export const PROJECTION_JOBS = JOBS.filter(job => PROJECTION_JOB_NAME_SET.has(job.name));
 // GTD幂等初始化、窄授权手机派发和收尾共用独立循环，避免重启入口排在慢job后。
 // recurring-tasks 也在这里：定时到点建单不能排在串行慢轮后面（轮长 3-9 分钟 = 定时误差，任务 942491c2）。
-const COMPLETION_JOB_NAMES = new Set(['common-runner-dispatch', 'script-reaper', 'managed-script-reaper', 'node-onboarding', 'node-execution-onboarding', 'phone-rpa-dispatch', 'openclaw-agent-reaper', 'native-agent-reaper', 'registered-coding-qa', 'toonflow-managed-qa', 'workspace-protected-delivery', 'notion-gtd-sync', 'recurring-tasks', 'workflow-assembly-reconcile', 'workflow-commander-dispatch']);
+const COMPLETION_JOB_NAMES = new Set(['common-runner-dispatch', 'script-reaper', 'managed-script-reaper', 'node-onboarding', 'node-execution-onboarding', 'phone-rpa-dispatch', 'openclaw-agent-reaper', 'native-agent-reaper', 'registered-coding-qa', 'toonflow-managed-qa', 'toonflow-coding-exit-reaper', 'workspace-protected-delivery', 'notion-gtd-sync', 'recurring-tasks', 'workflow-assembly-reconcile', 'workflow-commander-dispatch']);
 export const COMPLETION_JOBS = JOBS.filter(job => COMPLETION_JOB_NAMES.has(job.name));
 export const SERIAL_JOBS = JOBS.filter(job => !PROJECTION_JOB_NAME_SET.has(job.name) && !COMPLETION_JOB_NAMES.has(job.name));
 
