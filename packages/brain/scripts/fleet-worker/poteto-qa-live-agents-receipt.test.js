@@ -53,6 +53,8 @@ it('拒绝陌生签名、篡改、非规范编码及重叠字段', () => {
     .toThrow('poteto_qa_live_agents_envelope_invalid');
   expect(() => readLiveAgentsReceipt(seal(), { ...context, publicKey: privateKey }))
     .toThrow('poteto_qa_live_agents_context_invalid');
+  expect(() => readLiveAgentsReceipt(seal(), { ...context, publicKey: { type: 'public', asymmetricKeyType: 'ed25519' } }))
+    .toThrow('poteto_qa_live_agents_context_invalid');
 });
 
 it.each([

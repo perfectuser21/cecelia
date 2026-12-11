@@ -1,4 +1,4 @@
-import { createHash, verify } from 'node:crypto';
+import { createHash, KeyObject, verify } from 'node:crypto';
 
 export const liveAgentsReceiptSchema = 'poteto-qa-live-agents-receipt/v1';
 
@@ -67,7 +67,8 @@ function validateObservations({ base, head, challenge_sha256, base_observation: 
 // identity 和 publicKey 由受保护的执行上下文提供，不能从候选或待验证回执读出。
 export function readLiveAgentsReceipt(envelope, { identity, publicKey, candidateRecordedAt, now = Date.now } = {}) {
   if (!exactFields(identity, identityFields) || !validIdentity(identity)
-    || publicKey?.type !== 'public' || publicKey.asymmetricKeyType !== 'ed25519') fail('context_invalid');
+    || !(publicKey instanceof KeyObject) || publicKey.type !== 'public' || publicKey.asymmetricKeyType !== 'ed25519'
+    || typeof now !== 'function') fail('context_invalid');
   const bytes = authenticatedBody(envelope, publicKey);
   let receipt;
   try { receipt = JSON.parse(bytes.toString('utf8')); }
