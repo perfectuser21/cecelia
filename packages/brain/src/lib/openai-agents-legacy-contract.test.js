@@ -27,7 +27,7 @@ it('旧入口仍以无环境请求运行并读取流、清理会话', async () =
   const body = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
   const fetch = vi.fn()
     .mockResolvedValueOnce(new Response(body, { status: 201, headers: { 'Content-Type': 'text/event-stream' } }))
-    .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    .mockResolvedValueOnce(Response.json({ id: session, object: 'agent.session.deleted', deleted: true }));
   const { runOpenAIAgent } = await import('./openai-agents-client.js');
   const result = await runOpenAIAgent({ apiKey: 'test-only', model: 'test-model', prompt: '测试', timeoutMs: 2000, fetchImpl: fetch });
   expect(result).toEqual({ text: '旧接口正常', sessionId: session, cleanupStatus: 'deleted' });

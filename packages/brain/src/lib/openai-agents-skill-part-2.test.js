@@ -23,7 +23,7 @@ function stream(events, delimiter = '\n\n', chunkSize = 11) {
 
 function mockRequest(response, cleanupStatus = 200) {
   return vi.fn().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce(new Response(null, { status: cleanupStatus }));
+    .mockResolvedValueOnce(cleanupStatus === 200 ? Response.json({ id: SESSION, object: 'agent.session.deleted', deleted: true }) : new Response(null, { status: cleanupStatus }));
 }
 
 describe('runOpenAIAgentWithSkill', () => {
@@ -59,7 +59,7 @@ describe('runOpenAIAgentWithSkill', () => {
     const hold = setTimeout(() => {}, 250);
     try {
       await expect(runOpenAIAgentWithSkill({ ...OPTS, timeoutMs: 30, fetchImpl }, skill)).rejects.toMatchObject({
-        code: 'AGENTS_TIMEOUT', sessionId: SESSION, cleanupStatus: 'deleted',
+        code: 'AGENTS_TIMEOUT', sessionId: SESSION, cleanupStatus: 'unconfirmed',
       });
     } finally {
       clearTimeout(hold);
