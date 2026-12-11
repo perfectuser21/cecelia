@@ -122,10 +122,18 @@ const AUTHOR_DIAGNOSTIC_REASONS = new Set([
   'review_feedback_target_mismatch', 'review_feedback_invalid',
 ]);
 
-function validAuthorDiagnostic(value) {
+const AUTHOR_REJECTION_REASONS = new Map([
+  ['review_rejected_without_feedback','review'], ['review_rejected_nonrepairable','review'],
+  ['revision_rejected_without_feedback','review'], ['revision_rejected_with_feedback','review'],
+  ['revision_other_proposal_changed','author'], ['revision_fixture_unchanged','author'],
+  ['material_rejected','material'], ['material_binding_mismatch','material'],
+]);
+
+function validAuthorDiagnostic(value, exitCode = 87) {
   return value != null && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).sort().join(',') === 'reason,role,source' && value.source === 'launcher'
-    && ['author','review','material'].includes(value.role) && AUTHOR_DIAGNOSTIC_REASONS.has(value.reason);
+    && ((exitCode===87 && ['author','review','material'].includes(value.role) && AUTHOR_DIAGNOSTIC_REASONS.has(value.reason))
+      || (exitCode===88 && AUTHOR_REJECTION_REASONS.get(value.reason) === value.role && value.role !== undefined));
 }
 
 const FEEDBACK_FIELDS = 'binding_sha256,criteria_sha256,criterion_sha256,kind,proposal_sha256,reason,round';

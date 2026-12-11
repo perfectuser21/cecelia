@@ -314,13 +314,13 @@ function collectAuthorDiagnostic(stream) {
     if (length > 256) invalid = true;
     if (!invalid) chunks.push(chunk);
   });
-  return () => {
+  return exitCode => {
     if (invalid || !length) return null;
     const line = Buffer.concat(chunks).toString('utf8');
     if (!line.endsWith('\n')) return null;
     try {
       const value = JSON.parse(line);
-      return validAuthorDiagnostic(value) && JSON.stringify(value) + '\n' === line ? value : null;
+      return validAuthorDiagnostic(value, exitCode) && JSON.stringify(value) + '\n' === line ? value : null;
     } catch { return null; }
   };
 }
@@ -352,7 +352,7 @@ async function supervise(root, launcher, digest, uid) {
     const inconsistent = exitCode===0 && rows.length && rows.at(-1).kind!=='approved';
     const diagnostic = invalid ? {source:'supervisor',reason:'feedback_invalid'}
       : inconsistent ? {source:'supervisor',reason:'feedback_exit_inconsistent'}
-      : exitCode===87 && signal===null ? readDiagnostic() : null;
+      : (exitCode===87 || exitCode===88) && signal===null ? readDiagnostic(exitCode) : null;
     writeJson(state,{status:'exited',exit_code:invalid || inconsistent ? 87 : exitCode,signal,
       author_protocol:1,...feedback,...(diagnostic && {author_diagnostic:diagnostic})});
   } catch {

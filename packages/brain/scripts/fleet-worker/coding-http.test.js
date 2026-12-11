@@ -319,6 +319,7 @@ describe('受保护作者反馈 fd3',()=>{
         const {receipt,signature}=await inspect(call);
         expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
         expect(receipt.exit_code).toBe(code);
+        if (code === 88) expect(receipt.author_outcome).toEqual({ stage: 'review', category: 'rejected' });
         expect(receipt.author_feedback).toEqual(expected);
         expect(receipt.author_diagnostic).toBeUndefined();
         expect(JSON.stringify(receipt)).not.toContain('SECRET_RAW_CONTENT');
@@ -362,6 +363,13 @@ describe('受保护作者反馈 fd3',()=>{
     await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(report)+'); process.exit(87);',
       undefined,87,false,diagnostic);
     await execute(makePin(),'process.exit(87);',undefined,87);
+    const rejection={source:'launcher',role:'material',reason:'material_binding_mismatch'};
+    const rejectedReport=JSON.stringify(rejection)+'\n';
+    const pin=makePin(), [first]=rows(pin);
+    const rejected=start+write(first)+'fs.writeSync(4,'+JSON.stringify(rejectedReport)+'); process.exit(88);';
+    await execute(pin,rejected,[first],88,false,rejection);
+    await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(rejectedReport)+'); process.exit(87);',undefined,87);
+    await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(report)+'); process.exit(88);',undefined,88);
     const invalid=JSON.stringify({...diagnostic,reason:'SECRET_RAW_CONTENT'})+'\n';
     await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(invalid)+'); process.exit(87);',undefined,87);
   });

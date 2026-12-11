@@ -19,13 +19,13 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false, authorize, brainImage } = {}) {
+function fixture({ headed = false, authorize, brainImage, criterionOverride } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
   const id=randomUUID(), base='b'.repeat(40), development=headed ? null : randomUUID();
   const result=codingStageReceipt(id), candidate=result.ship_candidate;
-  const criterion='配置文件 config.json 的 state 读取为 ready';
+  const criterion=criterionOverride ?? '配置文件 config.json 的 state 读取为 ready';
   const assertion=brainImage ? {kind:'node_behavior',
     source:"const config = require(process.cwd() + '/config.json'); process.exit(config.state === 'ready' ? 0 : 1);"}
     : {kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
@@ -110,6 +110,19 @@ it('自动作者根据受保护登记核对带 Brain 镜像的回执', async () 
     expect(instructions).toContain('/app/node_modules');
     expect(instructions).toContain('127.0.0.1');
     expect(instructions).toContain('125');
+  }
+});
+
+it.each([
+  ['调用必须有内部鉴权，未配置项目密钥时关闭，调用方不得注入凭据、工具或运行环境', '已鉴权的控制请求'],
+  ['处理上游失败和超时；回执区分会话及清理结果', '真实的 AbortSignal'],
+])('独立作者和评审者获得对应实际行为验证条件 %s', async (criterionOverride, notes) => {
+  const { pin, options } = fixture({ headed: true, criterionOverride });
+  await expect(authorMissingCases(pin, options)).resolves.toMatchObject({ status: 'registered' });
+  expect(options.runJudge).toHaveBeenCalledTimes(2);
+  for (const [, instructions] of options.runJudge.mock.calls) {
+    expect(instructions).toContain('packages/brain/server.js');
+    expect(instructions).toContain(notes);
   }
 });
 
@@ -311,15 +324,15 @@ function reviewRepair(mode) {
       response={proposals:[input.previous_proposals ? (mode==='duplicate'?same:corrected) : old]};
       if (!input.previous_proposals) thread=firstThread;
     } else if (input.previous_proposal_sha256) {
-      response={material_change:mode!=='unrelated',criterion_sha256:target,
+      response={material_change:mode!=='unrelated',criterion_sha256:mode==='material-binding'?'0'.repeat(64):target,
         previous_proposal_sha256:input.previous_proposal_sha256,proposal_sha256:input.proposal_sha256,reason:'weak_assertion'};
       if (mode==='same-reviewer') thread=firstThread;
     } else {
       const isFirst=input.proposals[0].assertion.equals==='incomplete';
       const kind=mode==='decision'?'product_decision':mode==='terminal'?'terminal':'repairable';
       const reason={repairable:'weak_assertion',product_decision:'ambiguous_requirement',terminal:'unrelated_scope'}[kind];
-      response={approved:!isFirst && mode!=='twice',proposals_sha256:input.proposals_sha256};
-      if (!response.approved) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
+      response={approved:!isFirst && !['twice','silent-second'].includes(mode),proposals_sha256:input.proposals_sha256};
+      if (!response.approved && (isFirst || mode!=='silent-second')) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
         proposal_sha256:digestJson(input.proposals[0])};
     }
     return {stdin_sha256:hash(prompt),stdout:native(response,thread)};
@@ -347,6 +360,20 @@ it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['te
     expect(f.feedback).toHaveLength(mode==='foreign'?0:mode==='twice'?2:1);
     expect(f.options.register).not.toHaveBeenCalled();
   });
+
+it.each([
+  ['duplicate', 'author', 'revision_fixture_unchanged'],
+  ['unrelated', 'material', 'material_rejected'],
+  ['material-binding', 'material', 'material_binding_mismatch'],
+  ['silent-second', 'review', 'revision_rejected_without_feedback'],
+  ['twice', 'review', 'revision_rejected_with_feedback'],
+])('88 的 %s 保留固定原因且不记录任何模型正文', async (mode, role, reason) => {
+  const f = reviewRepair(mode);
+  const error = await authorMissingCases(f.pin, f.options).catch(error => error);
+  expect(authorFailureExitCode(error)).toBe(88);
+  expect(authorFailureDiagnostic(error)).toEqual({ source: 'launcher', role, reason });
+  expect(f.options.register).not.toHaveBeenCalled();
+});
 
 function schemaSession(script) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'qa-schema-')); work.push(root);
