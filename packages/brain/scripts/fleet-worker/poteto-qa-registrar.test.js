@@ -55,3 +55,19 @@ it('登记入口区分暂时不可用、判据失败和成功，以便原任务�
     }
   } finally {await new Promise(resolve=>server.close(resolve));}
 });
+
+it('登记失败只向受保护审计记录固定阶段和结果，不改变外部响应或泄露原文',async()=>{
+  const records=[];
+  const secret='sensitive-marker-not-for-audit';
+  const server=http.createServer(createRegistrarHandler(async()=>{throw Error(secret);},null,
+    {audit:record=>records.push(record)}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const url='http://127.0.0.1:'+server.address().port+'/v1/register';
+    const result=await fetch(url,{method:'POST',body:JSON.stringify({secret})});
+    expect(result.status).toBe(409);
+    expect(await result.json()).toEqual({error:'qa_registrar_registration_unconfirmed'});
+    expect(records).toEqual([{stage:'REGISTER',outcome:'REJECTED'}]);
+    expect(JSON.stringify(records)).not.toContain(secret);
+  } finally {await new Promise(resolve=>server.close(resolve));}
+});
