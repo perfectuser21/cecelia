@@ -56,12 +56,13 @@ describe('pushQiumiStatus', () => {
     for (const id of [ZH, EN]) expect(JSON.stringify(blocks.get(id)?.toggle.children)).toContain(progress);
   });
 
-  it.each(['匹配原运行', '错任务', '错运行', '错摘要'])('双关联页共用受管终态原因（%s）', async scenario => {
+  it.each(['匹配原运行', '错任务', '错运行', '错摘要', '受管预检拒绝', '预检错运行'])('双关联页共用受管终态原因（%s）', async scenario => {
     const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
     const { digest } = await import('../orchestrator/commander-decision.js');
     const id = '12345678-9abc-4123-8abc-123456789abc';
-    const cause = '预检无法读取业务设置，HTTP 503';
-    const reason = cause + ' Authorization: Bearer fixture-private-token';
+    const beforeStart = scenario.includes('预检');
+    const cause = beforeStart ? 'foundation_prepare_unavailable' : '预检无法读取业务设置，HTTP 503';
+    const reason = (beforeStart ? '不可公开原诊断' : cause) + ' Authorization: Bearer fixture-private-token';
     const runResult = {
       task_id: scenario === '错任务' ? ZH : TID,
       run_id: scenario === '错运行' ? ZH : id, status: 'agent_exited',
@@ -74,9 +75,10 @@ describe('pushQiumiStatus', () => {
         activity_events: [{ id: 'preflight', action: 'fail' }],
         summary: '裸摘要 fixture-private-raw-summary',
         foundation_runner: { task_id: TID, run_id: id },
-        foundation_reconciliation: { run_id: id, status: 'failed', dbos_status: 'SUCCESS',
-          result_sha256: scenario === '错摘要' ? 'bad' : digest(runResult) },
-        foundation_result: runResult,
+        foundation_reconciliation: beforeStart
+          ? { run_id: scenario === '预检错运行' ? ZH : id, status: 'failed', dbos_status: 'NOT_STARTED', reason_code: cause }
+          : { run_id: id, status: 'failed', dbos_status: 'SUCCESS', result_sha256: scenario === '错摘要' ? 'bad' : digest(runResult) },
+        ...(beforeStart ? {} : { foundation_result: runResult }),
       },
     });
     const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
@@ -98,9 +100,9 @@ describe('pushQiumiStatus', () => {
       property.properties['OpenClaw结果'].rich_text[0].text.content];
     for (const text of visible) {
       expect(text).toContain('第 1/1 项');
-      if (scenario === '匹配原运行') expect(text).toContain(cause);
+      if (['匹配原运行', '受管预检拒绝'].includes(scenario)) expect(text).toContain(cause);
       else expect(text).not.toContain(cause);
-      expect(text).not.toMatch(/fixture-private|fixture-transcript/);
+      expect(text).not.toMatch(/fixture-private|fixture-transcript|不可公开原诊断/);
     }
   });
 

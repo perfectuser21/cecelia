@@ -10,6 +10,10 @@ export function publicFoundationFailureOf(task) {
   const { foundation_runner: runner, foundation_reconciliation: receipt, foundation_result: result } = task.result ?? {};
   if (!runner?.run_id || runner.task_id !== task.id || receipt?.run_id !== runner.run_id
     || receipt.status !== task.status) return '';
+  if (task.status === 'failed' && receipt.dbos_status === 'NOT_STARTED' && !runner.run && result === undefined) {
+    const reason = receipt.reason_code;
+    return typeof reason === 'string' && /^[a-z][a-z0-9_]{1,100}$/.test(reason) ? reason : '';
+  }
   if (result !== null && (result?.task_id !== task.id || result.run_id !== runner.run_id)) return '';
   try {
     if (digest(result) !== receipt.result_sha256) return '';
