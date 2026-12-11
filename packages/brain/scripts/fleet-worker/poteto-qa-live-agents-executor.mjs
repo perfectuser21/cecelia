@@ -44,19 +44,20 @@ function assertRequest(request, now) {
 
 // A trusted startRevision must clean up its own partial start if it throws before returning a stop handle.
 export async function executeLiveAgentsVerification(request, { startRevision, runAgent, signingKey,
-  model, fetchImpl = fetch, now = Date.now } = {}) {
+  model, fetchImpl = fetch, now = Date.now, beginProtectedUpstream } = {}) {
   if (typeof startRevision !== 'function' || typeof fetchImpl !== 'function' || typeof now !== 'function'
     || !(signingKey instanceof KeyObject) || signingKey.type !== 'private'
     || signingKey.asymmetricKeyType !== 'ed25519') fail('configuration_invalid');
   assertRequest(request, now);
   const context = Object.freeze({ ...request.context });
   const { candidateRecordedAt } = request;
-  const begin = createLiveAgentsUpstream({ model, runAgent });
+  const begin = beginProtectedUpstream ?? createLiveAgentsUpstream({ model, runAgent });
+  if (typeof begin !== 'function') fail('configuration_invalid');
   const token = randomBytes(32).toString('hex');
   const stop = [];
   let upstream;
   let challengeDigest;
-  const forwardUpstream = (url, options) => upstream
+  const forwardUpstream = (url, options) => typeof upstream?.request === 'function'
     ? upstream.request(url, options)
     : new Response(null, { status: 403 });
 
@@ -80,8 +81,8 @@ export async function executeLiveAgentsVerification(request, { startRevision, ru
     try {
       envelope = await issueLiveAgentsReceipt({
         identity: context, candidateRecordedAt, baseOrigin, candidateOrigin, token,
-        privateKey: signingKey, fetchImpl, now, beginUpstream: input => {
-          upstream = begin(input);
+        privateKey: signingKey, fetchImpl, now, beginUpstream: async input => {
+          upstream = await begin(input);
           challengeDigest = createHash('sha256').update(input.challenge).digest('hex');
           return upstream;
         },
