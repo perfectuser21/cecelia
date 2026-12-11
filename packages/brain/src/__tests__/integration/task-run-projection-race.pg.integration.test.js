@@ -25,7 +25,7 @@ beforeAll(async()=>{
  pool=new pg.Pool({...config,max:6,options:`-c search_path=${schema} -c statement_timeout=5000`});
  await pool.query(`CREATE TABLE task_runs (id text PRIMARY KEY, status text, updated_at timestamptz NOT NULL, notion_id text, notion_digest text, notion_synced_at timestamptz,
    task_id text, run_id text, workflow_id text, context jsonb, started_at timestamptz);
-   CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, tenant_id text, payload jsonb, result jsonb, updated_at timestamptz, notion_synced_at timestamptz);
+   CREATE TABLE tasks (id text PRIMARY KEY, title text, notion_id text, tenant_id text, payload jsonb, result jsonb, updated_at timestamptz, notion_synced_at timestamptz, notion_props jsonb);
    CREATE TABLE run_definition_bindings (run_id text, workflow_id text, workflow_definition_version_id text);
    CREATE TABLE workflow_definition_versions (id text, workflow_id text, payload jsonb, source_commit text);
    CREATE TABLE projection_links (target text, entity_type text, entity_id text, external_id text)`);
@@ -46,11 +46,44 @@ it('真实 PG：Task 页面迟到后重投关联且完成后不再排队',async(
  const rows=(await pool.query(select[1])).rows;
  expect(rows).toHaveLength(1);
  let sent;
- await pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows,snapshotGuard:true,
+ await pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows,snapshotGuard:true,snapshotTaskRelation:true,
   buildProps:r=>buildTaskRunNotionProperties({...r,task_page_id:taskRunProjectionPageId(r,page,page)}),
   notionReq:async(_t,_p,_m,body)=>{sent=body.properties;return{id:'run-page'};}});
  expect(sent.Task.relation).toEqual([{id:page}]);
  expect((await pool.query(select[1])).rows).toHaveLength(0);
+});
+it('真实 PG：推送中 Task 身份变化时保留重试',async()=>{
+ const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
+ const select=source.match(/`(SELECT r\.\*, r\.updated_at::text AS snapshot_updated_at,[\s\S]*?LIMIT 100)`/)[1];
+ await pool.query("INSERT INTO tasks (id,title,payload,result,notion_id,notion_synced_at) VALUES ('task','task','{}','{}','old-page',now())");
+ await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','task','{}','2020-01-01')");
+ const rows=(await pool.query(select)).rows;
+ await pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows,snapshotGuard:true,snapshotTaskRelation:true,
+  buildProps:r=>({task:r.task_page_id}),notionReq:async()=>{await pool.query("UPDATE tasks SET notion_id='new-page',notion_synced_at=now() WHERE id='task'");return{id:'run-page'};}});
+ expect((await snapshot()).notion_synced_at).toBeNull();
+ expect((await pool.query(select)).rows[0].task_page_id).toBe('new-page');
+});
+it('真实 PG：Task 正文失败前保存页面身份也会唤醒对应运行',async()=>{
+ const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
+ const save=source.match(/`((?:WITH saved AS \()?UPDATE tasks SET notion_id=\$2,notion_props=COALESCE\(notion_props,'\{\}'::jsonb\)\|\|jsonb_build_object\('pushed_status','pending_body'\) WHERE id=\$1(?: RETURNING id\)\s+UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN \(SELECT id FROM saved\) AND notion_synced_at IS NOT NULL)?)`/);
+ expect(save).not.toBeNull();
+ await pool.query("INSERT INTO tasks (id,title,payload,result,updated_at) VALUES ('task','task','{}','{}','2020-01-01'),('other','other','{}','{}','2020-01-01')");
+ await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,notion_synced_at,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','2021-01-01','task','{}','2020-01-01'),('other-run','success','2020-01-01','other-page','2021-01-01','other','{}','2020-01-01')");
+ await pool.query(save[1],['task','new-page']);
+ const result=(await pool.query('SELECT id,notion_synced_at FROM task_runs ORDER BY id')).rows;
+ expect(result[0].notion_synced_at).not.toBeNull();expect(result[1].notion_synced_at).toBeNull();
+});
+it('真实 PG：Agent 来源跨租户或非英文目标不得关联，但普通来源保留原行为',async()=>{
+ const page='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-222222222222';
+ await pool.query('INSERT INTO tasks (id,notion_id,tenant_id,payload) VALUES ($1,$2,$3,$4)', ['task',page,'tenant-a',JSON.stringify({tenant_id:'tenant-a',execution_mode:'agents-api-skill',notion_page_id:page})]);
+ await pool.query('INSERT INTO task_runs (id,status,updated_at,task_id,context) VALUES ($1,$2,$3,$4,$5)', ['run','success',v1,'task',JSON.stringify({source:'agents-api-skill',agent_api_skill:{task_id:'task',tenant_id:'tenant-b',notion_page_id:page}})]);
+ const row=(await pool.query('SELECT r.*,t.notion_id AS task_page_id,t.tenant_id AS task_tenant_id,t.payload AS task_payload FROM task_runs r JOIN tasks t ON t.id=r.task_id')).rows[0];
+ expect(taskRunProjectionPageId(row,page,page)).toBeNull();
+ row.context.agent_api_skill.tenant_id='tenant-a';
+ expect(taskRunProjectionPageId(row,other,page)).toBeNull();
+ expect(taskRunProjectionPageId(row,page,page)).toBe(page);
+ row.context={source:'ordinary'};
+ expect(taskRunProjectionPageId(row,other,page)).toBe(page);
 });
 it.each(['create','patch','same'])('真实 PG：%s 中跨微秒变更，重试终态',async phase=>{
  const digest=phase==='same'?propsDigest({status:'running'}):null;
