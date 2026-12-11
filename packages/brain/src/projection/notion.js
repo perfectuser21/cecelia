@@ -1,5 +1,7 @@
 import { notionRequest } from '../notion-capture-ingest.js';
 import { recordProjectionCommand } from './commands.js';
+import { ENGLISH_TASKS_DB } from '../notion-leadgen-dispatch.js';
+import { saveProjectedTaskNotionPage } from '../lib/task-run.js';
 
 const TASK_STATUS = {
   pending: 'Waiting',
@@ -134,11 +136,14 @@ export async function syncNotionEntity(pool, event) {
        SET external_id=EXCLUDED.external_id, last_synced_at=NOW(), updated_at=NOW()`,
     [event.entity_type, event.entity_id, externalId]
   );
-  const table = event.entity_type === 'tasks' ? 'tasks' : 'okr_projects';
-  await pool.query(
-    `UPDATE ${table} SET notion_id=$1, notion_synced_at=NOW() WHERE id=$2`,
-    [externalId, event.entity_id]
-  );
+  if (event.entity_type === 'tasks') {
+    const normalize = value => String(value || '').replaceAll('-', '').toLowerCase();
+    if (normalize(config.taskDbId) === normalize(ENGLISH_TASKS_DB)) {
+      await saveProjectedTaskNotionPage(pool, event.entity_id, externalId);
+    }
+  } else {
+    await pool.query('UPDATE okr_projects SET notion_id=$1, notion_synced_at=NOW() WHERE id=$2', [externalId, event.entity_id]);
+  }
   return { externalId };
 }
 

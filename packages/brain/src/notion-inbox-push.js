@@ -3,7 +3,7 @@
  *
  * FR-1：接受排序官归并产物对象，产物类型白名单 proposal/morning_summary/acceptance_receipt
  * 构造 Notion pages 属性（Title/AI摘要/建议去向/置信度/需拍板/产物类型/任务ID）
- * 推送后写 captures 幂等锚，并回写 Brain tasks.notion_id
+ * 推送后写 captures 幂等锚；Inbox 页不是 Tasks 库的任务页。
  *
  * 幂等键前缀：notion:product:<task_id>:<product_type>
  *
@@ -135,14 +135,6 @@ export async function pushProductToNotionInbox(pool, product, { titleKey = 'Titl
        ON CONFLICT (dedupe_key) DO UPDATE
          SET notion_page_id = EXCLUDED.notion_page_id, updated_at = NOW()`,
       [title ?? '未命名产物', task_id || null, dedupeKey, notionPageId]
-    );
-  }
-
-  // migration 111 的 canonical 列是 tasks.notion_id。
-  if (task_id && notionPageId) {
-    await pool.query(
-      `UPDATE tasks SET notion_id = $1, notion_synced_at = NOW() WHERE id = $2`,
-      [notionPageId, task_id]
     );
   }
 

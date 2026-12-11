@@ -102,7 +102,7 @@ describe('pushProductToNotionInbox — FR-1 合同测试', () => {
     expect(result.skipped).toBe(true);
   });
 
-  it('[REGRESSION] 成功推送后写稳定幂等锚，并回写真实存在的 tasks.notion_id', async () => {
+  it('[REGRESSION] 成功推送后写稳定幂等锚，不覆盖 Tasks 库页面身份', async () => {
     if (!pushProductToNotionInbox) {
       expect.fail('pushProductToNotionInbox 未实现');
     }
@@ -110,10 +110,10 @@ describe('pushProductToNotionInbox — FR-1 合同测试', () => {
     const result = await pushProductToNotionInbox(pool, makeProduct());
     expect(result.pushed).toBe(1);
     expect(result.notion_page_id).toBeTruthy();
-    // 断言本地先留幂等锚，且使用 migration 111 已存在的 tasks.notion_id。
+    // Inbox 的页面身份由 captures 独立保存，不属于 Tasks 库。
     const queryCalls = pool.query.mock.calls.map(c => String(c[0]));
     expect(queryCalls.some(q => q.includes('INSERT INTO captures') && q.includes('dedupe_key'))).toBe(true);
-    expect(queryCalls.some(q => q.includes('UPDATE tasks SET notion_id'))).toBe(true);
+    expect(queryCalls.some(q => q.includes('UPDATE tasks SET notion_id'))).toBe(false);
     expect(queryCalls.some(q => q.includes('UPDATE tasks SET notion_page_id'))).toBe(false);
   });
 

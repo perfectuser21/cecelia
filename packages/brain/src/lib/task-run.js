@@ -27,6 +27,19 @@ export async function saveTaskNotionPage(db, taskId, pageId) {
   return db.query(`WITH saved AS (UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1 RETURNING id)
     UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN (SELECT id FROM saved) AND notion_synced_at IS NOT NULL`, [taskId,pageId]);
 }
+/** 英文 Tasks 目录页身份变化时才唤醒关联运行，重复投影不重排。 */
+export async function saveProjectedTaskNotionPage(db, taskId, pageId) {
+  return db.query(`WITH previous AS (SELECT id,notion_id FROM tasks WHERE id=$1 FOR UPDATE),
+    saved AS (UPDATE tasks t SET notion_id=$2,notion_synced_at=NOW() FROM previous p WHERE t.id=p.id
+      RETURNING t.id, p.notion_id IS DISTINCT FROM t.notion_id AS changed)
+    UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN (SELECT id FROM saved WHERE changed) AND notion_synced_at IS NOT NULL`, [taskId,pageId]);
+}
+/** 清除已失效的页面身份，避免误删并发替换的新页面。 */
+export async function clearTaskNotionPage(db, taskId, pageId) {
+  return db.query(`WITH cleared AS (UPDATE tasks SET notion_id=NULL,notion_props=notion_props-'pushed_status'
+    WHERE id=$1 AND notion_id IS NOT DISTINCT FROM $2 RETURNING id)
+    UPDATE task_runs SET notion_synced_at=NULL WHERE task_id IN (SELECT id FROM cleared) AND notion_synced_at IS NOT NULL`, [taskId,pageId]);
+}
 /** 原adapter首次创建的未启动标记只消费一次；调用方必须持原授权事务。 */
 export async function reserveCommonRunnerWorkerRoute({taskId,runId,route,identity,nonce},{transactionClient:db}={}) {
   if(!db?.query)throw Error('common_runner_route_transaction_required');

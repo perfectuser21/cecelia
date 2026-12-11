@@ -31,7 +31,7 @@ import { parseEnPage, parseZhPage, GTD_DB_ID, EN_NATIVE_MARK } from './notion-gt
 import { TREE_NODES_SQL, treeNodeTable } from './lib/tree-nodes-sql.js';
 import { observedRun } from './projection/workflow-observation.js';
 import { agentApiSelection, resolveAgentApiSkill, readAgentTaskBody, validAgentBundleRoot, taskRunProjectionPageId } from './lib/notion-agent-api-selection.js';
-import { saveTaskNotionPage } from './lib/task-run.js';
+import { saveTaskNotionPage, clearTaskNotionPage } from './lib/task-run.js';
 
 // journeys / journey_features 不再硬编码库常量：AI Journey / AI Feature 两库 2026-09-19 进回收站，
 // 迁移 480 把注册表两行归档（决策 24a37029：停推，不恢复不重建）。这两张表只认 notion_projection_map
@@ -441,7 +441,7 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
         // 页 id 是 $2，指纹参数顺延一位
         const createFpSql = fpSql.replace(/\$(\d+)::text/g, (_m, n) => `$${Number(n) + 1}::text`);
         await pool.query(
-          `UPDATE tasks SET notion_id=$2, notion_props = COALESCE(notion_props,'{}'::jsonb) || ${createFpSql}, notion_synced_at=NOW() WHERE id=$1`,
+          `UPDATE tasks SET notion_props = COALESCE(notion_props,'{}'::jsonb) || ${createFpSql}, notion_synced_at=NOW() WHERE id=$1 AND notion_id=$2`,
           [t.id, page.id, ...fpParams],
         );
       }
@@ -457,10 +457,7 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
       // 我方页面被人在 Notion 删除(404)、页/库进回收站(400 archived ancestor)，
       // 或 legacy id 绑到错库(400 schema 不符) → 清指纹与 id，下轮 create 重建到正确的库
       if (!propertiesComplete && ((isPageGoneError(err) && t.notion_props?.pushed_status) || isWrongDatabaseError(err))) {
-        await pool.query(
-          `UPDATE tasks SET notion_id=NULL, notion_props = notion_props - 'pushed_status' WHERE id=$1`,
-          [t.id],
-        ).catch(() => {});
+        await clearTaskNotionPage(pool,t.id,t.notion_id).catch(() => {});
       }
     }
   }
