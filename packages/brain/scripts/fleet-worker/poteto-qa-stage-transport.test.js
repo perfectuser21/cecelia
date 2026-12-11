@@ -198,6 +198,18 @@ it('专用作者和最终验收固定同一 scope、旧 issuer 与候选 probe',
   };
   const options = { releaseRoot, readProtected: read, readIssuer: read, now: () => now, socketDirectory };
   expect(() => registrar.registrarInstanceArgument(['--registrar-instance', '../other.sock'])).toThrow();
+  const capture = registrar.loadScopedRegistrar(instanceId, releaseRoot, options);
+  expect(capture.captureDirectory).toBeUndefined();
+  set(configPrefix + '.json', { ...descriptor, capture_replay_envelope: true });
+  expect(registrar.loadScopedRegistrar(instanceId, releaseRoot, options).captureDirectory).toBe(
+    path.join(socketDirectory, 'poteto-qa-registrar-' + instanceId + '-capture'));
+  for (const invalid of [false, '/shared/path', { path: '/shared/path' }]) {
+    set(configPrefix + '.json', { ...descriptor, capture_replay_envelope: invalid });
+    expect(() => registrar.loadScopedRegistrar(instanceId, releaseRoot, options)).toThrow('qa_registrar_instance_invalid');
+  }
+  set(configPrefix + '.json', descriptor);
+  expect(() => registrar.registrarInstanceArgument(['--purge-replay-envelope', '../../outside'], '--purge-replay-envelope'))
+    .toThrow('qa_registrar_instance_invalid');
   const instance = registrar.loadScopedRegistrar(instanceId, releaseRoot, options);
   const client = scopedRegistrarSubmission(instanceId, pin, copyPath, options);
   const verifier = scopedRegistrarSubmission(instanceId, identity, copyPath, options);

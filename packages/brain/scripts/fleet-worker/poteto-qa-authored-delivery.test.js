@@ -11,6 +11,7 @@ import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorFailureDiagnostic, authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { openReplayCapture } from './poteto-qa-replay-capture.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
 const work = [];
@@ -19,7 +20,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false, authorize, brainImage, criterionOverride } = {}) {
+function fixture({ headed = false, authorize, brainImage, criterionOverride, beforeReplay } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
@@ -73,9 +74,12 @@ function fixture({ headed = false, authorize, brainImage, criterionOverride } = 
     return spawnSync(process.execPath,[filename],{cwd:path.join(root,revision),encoding:'utf8',env:{PATH:'/usr/bin:/bin'}}).status;
   }
   const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,authorize:authorize ?? (() => brainImage),
-    replay:async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
-      base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head),
-      ...(item.runtime && {case_pin:registration.case_pin.value})})),
+    replay:async(r,entries)=>{
+      beforeReplay?.(envelope);
+      return entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
+        base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head),
+        ...(item.runtime && {case_pin:registration.case_pin.value})}));
+    },
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
       return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name,
@@ -124,6 +128,27 @@ it.each([
     expect(instructions).toContain('packages/brain/server.js');
     expect(instructions).toContain(notes);
   }
+});
+
+it('独立验签和实时身份确认先于私有取证与重放', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-authored-capture-'));
+  work.push(root);
+  const directory = path.join(root, 'capture'), file = path.join(directory, 'envelope.json');
+  const collector = openReplayCapture(directory, { ownerUid:process.getuid(), protect:() => {} });
+  const beforeReplay = vi.fn(envelope => collector.capture(envelope, Date.now() + 60000));
+  const { pin, options, child } = fixture({ headed:true, beforeReplay });
+  try {
+    await expect(options.register({ body:'e30', signature:'z'.repeat(86) })).rejects.toThrow('qa_registrar_review_invalid');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(beforeReplay).not.toHaveBeenCalled();
+    await expect(authorMissingCases(pin, options)).resolves.toMatchObject({ status:'registered' });
+    expect(beforeReplay).toHaveBeenCalledTimes(1);
+    const original = fs.readFileSync(file, 'utf8');
+    child.status = 'completed';
+    await expect(options.register(JSON.parse(original).envelope)).rejects.toThrow('qa_registrar_authority_changed');
+    expect(beforeReplay).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  } finally { collector.close(); }
 });
 
 it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{

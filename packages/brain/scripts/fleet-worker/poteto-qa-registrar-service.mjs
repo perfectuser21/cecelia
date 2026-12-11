@@ -11,6 +11,7 @@ import { CECELIA_QA_REPO, createPotetoQaCaseRegistry, selectProtectedCase } from
 import { manifestHasQaCase, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { digest, registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { readReplayDiagnostic } from './poteto-qa-registrar-replay.mjs';
+import { openReplayCapture, purgeReplayEnvelope } from './poteto-qa-replay-capture.mjs';
 import { liveQaStageContext } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
@@ -141,13 +142,17 @@ const exactTime = value => {
   return Number.isSafeInteger(ms) && new Date(ms).toISOString() === value ? ms : NaN;
 };
 
-export function registrarInstanceArgument(args) {
-  if (args.length === 0) return undefined;
-  if (args.length !== 2 || args[0] !== '--registrar-instance'
+export function registrarInstanceArgument(args, flag = '--registrar-instance') {
+  if (args.length === 0 && flag === '--registrar-instance') return undefined;
+  if (args.length !== 2 || args[0] !== flag
     || typeof args[1] !== 'string' || args[1].length !== 36 || !taskId.test(args[1])) {
     throw Error('qa_registrar_instance_invalid');
   }
   return args[1];
+}
+
+function captureDirectoryFor(instanceId, directory = runDirectory) {
+  return path.join(directory, 'poteto-qa-registrar-' + instanceId + '-capture');
 }
 
 export function loadScopedRegistrar(instanceId, releaseRoot, {
@@ -162,12 +167,14 @@ export function loadScopedRegistrar(instanceId, releaseRoot, {
   const descriptorPath = path.join(config, name + '.json');
   const bytes = readProtected(descriptorPath);
   const descriptor = JSON.parse(bytes);
-  const pinsProbe = descriptor !== null && typeof descriptor === 'object' && Object.hasOwn(descriptor, 'probe_profile_sha256');
-  const fields = pinsProbe ? 'issuer_revision,issuer_sha256,probe_profile_sha256,registrar_revision,schema_version'
-    : 'issuer_revision,issuer_sha256,registrar_revision,schema_version';
+  const pinsProbe = descriptor && typeof descriptor === 'object' && Object.hasOwn(descriptor, 'probe_profile_sha256');
+  const capturesReplay = descriptor && typeof descriptor === 'object' && Object.hasOwn(descriptor, 'capture_replay_envelope');
+  const fields = ['issuer_revision','issuer_sha256','registrar_revision','schema_version',
+    ...(pinsProbe ? ['probe_profile_sha256'] : []), ...(capturesReplay ? ['capture_replay_envelope'] : [])].sort().join(',');
   if (!descriptor || typeof descriptor !== 'object' || Array.isArray(descriptor)
     || Object.keys(descriptor).sort().join(',') !== fields
     || (pinsProbe && !isText(checksum, descriptor.probe_profile_sha256))
+    || (capturesReplay && descriptor.capture_replay_envelope !== true)
     || descriptor.schema_version !== 'poteto-qa-registrar-instance/v1'
     || descriptor.registrar_revision !== path.basename(releaseRoot)
     || !isText(revision, descriptor.issuer_revision) || !isText(checksum, descriptor.issuer_sha256)) {
@@ -190,6 +197,7 @@ export function loadScopedRegistrar(instanceId, releaseRoot, {
     activePath: path.join(config, name + '-launcher.json'), scopePath: path.join(config, name + '-scope.json'),
     socketPath: path.join(socketDirectory, 'poteto-qa-registration-' + instanceId + '.sock'),
     diagnosticPath: path.join(socketDirectory, 'poteto-qa-registrar-' + instanceId + '-last-replay.json'),
+    captureDirectory: capturesReplay ? captureDirectoryFor(instanceId, socketDirectory) : undefined,
     probeProfile, probeProfileSha256: descriptor.probe_profile_sha256,
     assertCurrent() {
       if (!bytes.equals(readProtected(descriptorPath))) throw Error('qa_registrar_maintenance');
@@ -201,7 +209,7 @@ export function createRegistrarRouteGuard({
   releaseRoot, activePath, scopePath, issuerPath, issuerSha256, readProtected, readIssuer,
   instance, launcherIssuerPath, now = Date.now,
 }) {
-  return (operation, binding) => {
+  return (operation, binding, onAuthorized) => {
     const unavailable = () => { throw Error('qa_registrar_maintenance'); };
     let profile;
     try {
@@ -262,6 +270,7 @@ export function createRegistrarRouteGuard({
     if (!scope.operations.includes(operation) || !scopeIdentity.every(field => binding?.[field] === scope[field])) {
       throw Error('qa_registrar_scope_denied');
     }
+    onAuthorized?.(expires);
     return brainScope ? scope.brain_image : undefined;
   };
 }
@@ -314,7 +323,12 @@ export function createProductionRegistration(instanceId) {
     scopePath: instance?.scopePath ?? path.join(config, 'poteto-qa-registrar-scope.json'),
     issuerSha256: instance?.issuerSha256 ?? digest(issuer), readProtected: protectedFile, readIssuer, instance,
   });
-  const authorizeCases = binding => ensureActive('/v1/register', binding);
+  const authorizeCases = (binding, onAuthorized) => ensureActive('/v1/register', binding, onAuthorized);
+  let replayCapture;
+  if (instance?.captureDirectory) {
+    try { replayCapture = openReplayCapture(instance.captureDirectory, { protect: ownedAncestors }); }
+    catch { /* An untrusted diagnostic path disables only optional capture. */ }
+  }
   const authorizeStage = binding => ensureActive('/v1/stage', binding);
   const readCase = request => {
     if (manifestHasQaCase(readCaseAuthorQaManifest(request.repo), request)) return true;
@@ -347,13 +361,18 @@ export function createProductionRegistration(instanceId) {
           throw Error('qa_registrar_post_merge_reserved');
         }
       }
-      if (authorizeCases(r) !== brainImage) throw Error('qa_registrar_maintenance');
+      let expiresAt;
+      if (authorizeCases(r, expires => { expiresAt = expires; }) !== brainImage) throw Error('qa_registrar_maintenance');
+      if (replayCapture) {
+        try { replayCapture.capture(envelope, expiresAt); }
+        catch { /* An unavailable diagnostic store does not change the replay contract. */ }
+      }
       const recordFailure = instance ? observation => persistReplayDiagnostic(instance.diagnosticPath,
         r.author_run_id, observation) : undefined;
       return runAsQa(r, brainImage, recordFailure);
     }});
   };
-  return { socketPath: instance?.socketPath ?? defaultRegistrarSocket, scoped: Boolean(instance),
+  return { socketPath: instance?.socketPath ?? defaultRegistrarSocket, scoped: Boolean(instance), replayCapture,
     registerCases, registerStage: createStageRegistration({
     ledger, publicKey: key, store: stageStore, ensureActive: authorizeStage, readCase, reviewer: stageReviewer,
   }) };
@@ -393,8 +412,27 @@ export async function listenRegistrar({ socketPath, registerCases, registerStage
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
-  const instanceId = registrarInstanceArgument(process.argv.slice(2));
-  const registration = createProductionRegistration(instanceId);
-  process.umask(0o077);
-  await listenRegistrar(registration);
+  const args = process.argv.slice(2);
+  if (args[0] === '--purge-replay-envelope') {
+    if (process.getuid?.() !== 0) throw Error('qa_registrar_root_required');
+    const instanceId = registrarInstanceArgument(args, '--purge-replay-envelope');
+    const purged = purgeReplayEnvelope(captureDirectoryFor(instanceId), { protect: ownedAncestors });
+    process.stdout.write(JSON.stringify({ purged }) + '\n');
+  } else {
+    const instanceId = registrarInstanceArgument(args);
+    const registration = createProductionRegistration(instanceId);
+    process.umask(0o077);
+    const server = await listenRegistrar(registration);
+    if (registration.replayCapture) {
+      const cleanup = () => {
+        registration.replayCapture.close();
+        try { registration.replayCapture.purge(); } catch { /* Explicit root cleanup reports path errors. */ }
+      };
+      process.once('exit', cleanup);
+      for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {
+        cleanup();
+        server.close();
+      });
+    }
+  }
 }
