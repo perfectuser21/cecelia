@@ -307,8 +307,14 @@ async function persistMetrics(metrics) {
   try {
     const client = await pool.connect();
     try {
-      // 保存每个指标
-      for (const [metricType, metricValue] of Object.entries(metrics)) {
+      const entries = Object.entries(metrics).flatMap(([type, value]) => {
+        if (type !== 'queueDepth' || value.total === undefined) return [[type, value]];
+        return [
+          ['queueDepth', { ...value, value: value.total, status: value.totalStatus }],
+          ['queueStartCandidates', value],
+        ];
+      });
+      for (const [metricType, metricValue] of entries) {
         await client.query(`
           INSERT INTO alertness_metrics (
             id, timestamp, metric_type, metric_value,
