@@ -35,6 +35,32 @@ afterAll(async()=>{if(pool)await pool.end();if(admin){if(schema)await admin.quer
 beforeEach(async()=>{await pool.query('TRUNCATE task_runs, tasks, run_definition_bindings, workflow_definition_versions, projection_links');});
 const snapshot=async()=>(await pool.query('SELECT *,updated_at::text AS snapshot_updated_at FROM task_runs')).rows[0];
 const push=(row,notionReq,syncBody=async()=>{})=>pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows:[row],buildProps:r=>({status:r.status}),notionReq,syncBody,snapshotGuard:true});
+it('真实 PG：Task 身份事务持锁时旧快照完成写入不得吞掉新关联',async()=>{
+ const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
+ const select=source.match(/`(SELECT r\.\*, r\.updated_at::text AS snapshot_updated_at,[\s\S]*?LIMIT 100)`/)[1];
+ await pool.query("INSERT INTO tasks (id,title,payload,result,notion_id,notion_synced_at) VALUES ('task','task','{}','{}','old-page',now())");
+ await pool.query("INSERT INTO task_runs (id,status,updated_at,notion_id,notion_synced_at,task_id,context,started_at) VALUES ('run','success','2020-01-01','run-page','2021-01-01','task','{}','2020-01-01')");
+ const rows=(await pool.query(select)).rows;
+ const writer=await pool.connect();let running;
+ try {
+  await writer.query('BEGIN');
+  const pid=(await writer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  let started;const ready=new Promise(resolve=>{started=resolve;});
+  running=pushRegisteredRows(pool,'fake',{table:'task_runs',dbId:'fake',rows,snapshotGuard:true,snapshotTaskRelation:true,
+   buildProps:r=>({task:r.task_page_id}),notionReq:async()=>{await saveTaskNotionPage(writer,'task','new-page');started();return{id:'run-page'};}});
+  await ready;
+  let blocked=false;
+  for(let i=0;i<200&&!blocked;i++){
+   blocked=(await pool.query('SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked',[pid])).rows[0].blocked;
+   if(!blocked)await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  expect(blocked).toBe(true);
+  await writer.query('COMMIT');await running;
+  const current=await snapshot();
+  expect(current.notion_synced_at).toBeNull();
+  expect((await pool.query(select)).rows[0].task_page_id).toBe('new-page');
+ } finally { await writer.query('ROLLBACK').catch(()=>{});if(running)await running;writer.release(); }
+});
 it.each(['stored-page-conflict','cross-tenant'])('真实 PG：Agent %s 重投清除旧 Task 关联',async problem=>{
  const page='11111111-1111-1111-1111-111111111111', wrong='22222222-2222-2222-2222-222222222222';
  const source=readFileSync(new URL('../../notion-push-sync.js',import.meta.url),'utf8');
