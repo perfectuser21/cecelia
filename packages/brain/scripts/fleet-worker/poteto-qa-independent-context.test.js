@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { it } from 'vitest';
+import { authorMissingCases } from './poteto-qa-author.mjs';
+import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
+import author from './qa-author-contract.cjs';
+import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
+import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
+
+function fixture(mode) {
+ const id=randomUUID(), dev=randomUUID(), repo='perfectuser21/zenithjoy-skills', base='b'.repeat(40);
+ const result=codingStageReceipt(id), candidate=result.ship_candidate, criterion='配置的 state 为 ready';
+ candidate.repo=repo; candidate.pr_url=`https://github.com/${repo}/pull/${candidate.pr_number}`;
+ result.coding_pathway_stage_verification.pr_url=candidate.pr_url;
+ result.coding_pathway_stage_verification.evidence[0].criterion=criterion;
+ result.coding_pathway_selection.acceptance[0]=criterion;
+ const task={id,task_type:'codex_dev',status:'in_progress',executor_kind:'external-worker',claimed_by:candidate.actor,result,
+ payload:{registered_coding:true,work_kind:'coding_mutation',base_repo:repo,repo:'zenithjoy-skills',base_sha:base,base_ref:'refs/heads/main',mode:'headless',current_run_id:dev}};
+ result.coding_pathway_qa_failure={code:'CODING_MERGE_INDEPENDENT_CASE_MISSING',exit_code:78,repo,pr:candidate.pr_number,base,head:candidate.head_sha,development_run_id:dev,run_id:randomUUID(),criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)};
+ const binding=author.authorBinding(task);
+ const child={id:binding.author_task_id,parent_task_id:id,status:'in_progress',executor_kind:'external-worker',task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:binding}};
+ const pull={repo,pr:binding.pr,base,head:binding.head,changed_files:101,state:'OPEN',merged:false,base_ref:'refs/heads/main'};
+ const {criteria,...wire}=binding;
+ const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
+ const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'export const state = "ready";'}];
+ const requests=[], prompts=[]; let registrations=0;
+ const real=createPotetoQaLedger({brainUrl:'http://unused.invalid',brainToken:'fixture',githubToken:'fixture',fetchFn:async url=>{
+   requests.push(url.pathname+url.search);
+   const page=Number(url.searchParams.get('page')||1), per=Number(url.searchParams.get('per_page')||30);
+   if(mode==='drift') pull.head='f'.repeat(40);
+   const batch=mode==='drop' && page===2 ? [] : files.slice((page-1)*per,page*per);
+   return Response.json(batch);
+ }});
+ const ledger={readTask:async key=>structuredClone(key===id?task:child),readPullRequest:async()=>structuredClone(pull),readGitHub:real.readGitHub};
+ const options={ledger,reviewKey:{asymmetricKeyType:'ed25519'},afterMerge:criteria.slice(1),readCase:()=>null,lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),
+ runJudge:async prompt=>{prompts.push(JSON.parse(prompt)); throw Error('fixture_model_stop');},register:async()=>{registrations++; throw Error('unexpected_registration');}};
+ return {pin,options,requests,prompts,get registrations(){return registrations;}};
+}
+async function execute(f) { try { await authorMissingCases(f.pin,f.options); return 'returned'; } catch(e) { return e.message; } }
+it('101 文件跨页，作者收到第 101 个源码补丁',async()=>{
+ const f=fixture('normal'); const reason=await execute(f);
+ assert.equal(reason,'fixture_model_stop');
+ assert(f.prompts[0].changes.some(c=>c.path==='src/late.js' && c.patch.includes('state = "ready"')),'作者上下文缺少后置源码');
+ assert(f.requests.some(x=>new URL(x,'https://x').searchParams.get('page')==='2'),'未读取第二页');
+ assert.equal(f.registrations,0);
+});
+it('第二页丢失时不调用作者或登记',async()=>{
+ const f=fixture('drop'); const reason=await execute(f);
+ assert.match(reason,/changes_unavailable|context_unavailable/); assert.equal(f.prompts.length,0); assert.equal(f.registrations,0);
+});
+it('读取文件期间候选身份漂移时不调用作者或登记',async()=>{
+ const f=fixture('drift'); const reason=await execute(f);
+ assert.match(reason,/identity/); assert.equal(f.prompts.length,0); assert.equal(f.registrations,0);
+});
+it('Toonflow 相对路径经真实账本读回合并提交',async()=>{
+ const repo='perfectuser21/zenithjoy-toonflow', pr=121, base='b'.repeat(40), head='a'.repeat(40), sha='c'.repeat(40), tree='d'.repeat(40), branch='cp-test';
+ const rep={id:1454083484,full_name:repo,default_branch:'master'};
+ const pull={number:pr,html_url:`https://github.com/${repo}/pull/${pr}`,draft:false,state:'closed',merged:true,merged_at:'2026-12-05T00:30:00Z',merge_commit_sha:sha,head:{repo:rep,ref:branch,sha:head},base:{repo:rep,ref:'master',sha:base}};
+ const commit={sha,tree:{sha:tree},parents:[{sha:base}]}, requests=[];
+ const ledger=createPotetoQaLedger({brainUrl:'http://unused.invalid',brainToken:'fixture',githubToken:'fixture',fetchFn:async (url,opts)=>{ requests.push([url.href,opts.redirect]); return Response.json(url.pathname.endsWith(`/pulls/${pr}`)?pull:commit); }});
+ assert.deepEqual(await readToonflowMergedRevision({repo,pr,base,head},branch,ledger.readGitHub,sha),{merge_sha:sha,merge_tree:tree});
+ assert.deepEqual(requests,[[`https://api.github.com/repos/${repo}/pulls/${pr}`,'error'],[`https://api.github.com/repos/${repo}/git/commits/${sha}`,'error']]);
+});
