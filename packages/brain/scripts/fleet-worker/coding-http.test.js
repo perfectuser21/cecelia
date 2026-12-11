@@ -295,7 +295,7 @@ describe('受保护作者反馈 fd3',()=>{
       proposal_sha256:'e'.repeat(64),kind:'repairable',reason:'weak_assertion'};
     return [initial,{...initial,round:1,proposal_sha256:'f'.repeat(64),kind:'approved',reason:'accepted'}];
   }
-  async function execute(pin,source,expected,code,observeFirst=false) {
+  async function execute(pin,source,expected,code,observeFirst=false,diagnostic=undefined) {
     const { createCodingRunner }=require('./coding-runner.cjs');
     const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-author-feedback-'));
     try {
@@ -319,10 +319,13 @@ describe('受保护作者反馈 fd3',()=>{
         const {receipt,signature}=await inspect(call);
         expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
         expect(receipt.exit_code).toBe(code);
+        if (code === 88) expect(receipt.author_outcome).toEqual({ stage: 'review', category: 'rejected' });
         expect(receipt.author_feedback).toEqual(expected);
+        expect(receipt.author_diagnostic).toBeUndefined();
         expect(JSON.stringify(receipt)).not.toContain('SECRET_RAW_CONTENT');
       });
       const saved=fs.readFileSync(path.join(config.stateRoot,pin.task_id,pin.run_id,'state.json'),'utf8');
+      expect(JSON.parse(saved).author_diagnostic).toEqual(diagnostic);
       expect(saved).not.toContain('SECRET_RAW_CONTENT');
     } finally {fs.rmSync(root,{recursive:true,force:true});}
   }
@@ -330,7 +333,7 @@ describe('受保护作者反馈 fd3',()=>{
   const start='const fs=require("node:fs");';
   it('首轮与修订独立事实只从专用描述符读回；模型子进程、标准输出及标准错误均无法添加事件',async()=>{
     const pin=makePin(),events=rows(pin);
-    const child='try { require("fs").writeSync(3,"SECRET_RAW_CONTENT"); process.exit(1); } catch {process.exit(0)}';
+    const child='for(const fd of [3,4]){try{require("fs").writeSync(fd,"SECRET_RAW_CONTENT");process.exit(1);}catch{}}';
     const producer=require.resolve('./qa-author-contract.cjs');
     const source=start+'const send=require('+JSON.stringify(producer)+').writeAuthorFeedback;'+
       'const pin=JSON.parse(fs.readFileSync(process.argv[2]));const events='+JSON.stringify(events)+';'+
@@ -348,7 +351,26 @@ describe('受保护作者反馈 fd3',()=>{
         mode==='criteria-drift'?[{...first,criteria_sha256:'0'.repeat(64)}]:mode==='order'?[last]:mode==='oversized'?[first,' '.repeat(4097)]:
         mode==='truncated'?[first,'{']:mode==='signal'||mode==='early-success'?[first]:[first,second];
       const goodFirst=['oversized','duplicate','wrong-target','same-proposal','truncated','signal','early-success'].includes(mode);
+      const diagnostic=mode==='signal'?undefined:{source:'supervisor',
+        reason:mode==='early-success'?'feedback_exit_inconsistent':'feedback_invalid'};
       await execute(pin,start+lines.map(write).join('')+(mode==='signal'?';process.kill(process.pid,"SIGTERM");':''),
-        goodFirst?[first]:undefined,mode==='signal'?null:87);
+        goodFirst?[first]:undefined,mode==='signal'?null:87,false,diagnostic);
     });
+
+  it('同一退出码及签名回执保持兼容，额外失败原因只落该运行的本地状态', async () => {
+    const diagnostic={source:'launcher',role:'review',reason:'review_proposals_digest_mismatch'};
+    const report=JSON.stringify(diagnostic)+'\n';
+    await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(report)+'); process.exit(87);',
+      undefined,87,false,diagnostic);
+    await execute(makePin(),'process.exit(87);',undefined,87);
+    const rejection={source:'launcher',role:'material',reason:'material_binding_mismatch'};
+    const rejectedReport=JSON.stringify(rejection)+'\n';
+    const pin=makePin(), [first]=rows(pin);
+    const rejected=start+write(first)+'fs.writeSync(4,'+JSON.stringify(rejectedReport)+'); process.exit(88);';
+    await execute(pin,rejected,[first],88,false,rejection);
+    await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(rejectedReport)+'); process.exit(87);',undefined,87);
+    await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(report)+'); process.exit(88);',undefined,88);
+    const invalid=JSON.stringify({...diagnostic,reason:'SECRET_RAW_CONTENT'})+'\n';
+    await execute(makePin(),start+'fs.writeSync(4,'+JSON.stringify(invalid)+'); process.exit(87);',undefined,87);
+  });
 });

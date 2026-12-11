@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it } from 'vitest';
 import { compileAssertion, readReviewedEnvelope } from './poteto-qa-registrar.mjs';
-import { createRegistrarHandler } from './poteto-qa-registrar-service.mjs';
+import { createRegistrarHandler, persistReplayDiagnostic, registrarReplayResult } from './poteto-qa-registrar-service.mjs';
 
 const directories=[];
 afterEach(()=>{for(const dir of directories.splice(0)) fs.rmSync(dir,{recursive:true,force:true});});
@@ -54,4 +54,37 @@ it('登记入口区分暂时不可用、判据失败和成功，以便原任务�
       await res.json();
     }
   } finally {await new Promise(resolve=>server.close(resolve));}
+});
+
+
+it('受保护登记只落有界执行枚举，125 走 503 且业务拒绝保持 409', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-replay-diagnostic-'));
+  directories.push(root);
+  const file = path.join(root, 'last-replay.json');
+  const runId = randomUUID();
+  const record = diagnostic => persistReplayDiagnostic(file, runId, diagnostic, { protect: () => {} });
+  const safe = { revision:'base', criterion_index:0, reason:'fixture_module_missing' };
+  const server = http.createServer(createRegistrarHandler(input =>
+    registrarReplayResult(input.status, JSON.stringify(input.observation), record)));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = 'http://127.0.0.1:' + server.address().port + '/v1/register';
+    const send = (status, observation) => fetch(url, { method:'POST', body:JSON.stringify({ status, observation }) });
+    const response = await send(75, safe);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error:'qa_registrar_unavailable' });
+    const original = fs.readFileSync(file, 'utf8');
+    expect(JSON.parse(original)).toEqual({ author_run_id:runId, recorded_at:expect.any(String), ...safe });
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(original).not.toContain('SECRET_BODY');
+    for (const observation of [{ ...safe, stderr:'SECRET_BODY' }, { ...safe, reason:'SECRET_BODY' },
+      { ...safe, criterion_index:99 }, { ...safe, reason:'x'.repeat(300) }]) {
+      expect((await send(75, observation)).status).toBe(503);
+    }
+    expect((await send(65, safe)).status).toBe(409);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    const sandbox = { ...safe, reason:'sandbox_dependency_image_invalid' };
+    expect((await send(75, sandbox)).status).toBe(503);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject(sandbox);
+  } finally { await new Promise(resolve => server.close(resolve)); }
 });

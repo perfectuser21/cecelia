@@ -116,6 +116,26 @@ function retryableAuthorOutcome(outcome) {
   return outcome != null && ['unavailable','model_unavailable','interrupted'].includes(outcome.category);
 }
 
+const AUTHOR_DIAGNOSTIC_REASONS = new Set([
+  'native_input_unconfirmed', 'native_stream_invalid', 'native_turn_invalid', 'native_verdict_invalid',
+  'native_response_invalid', 'review_thread_reused', 'review_decision_invalid', 'review_proposals_digest_mismatch',
+  'review_feedback_target_mismatch', 'review_feedback_invalid',
+]);
+
+const AUTHOR_REJECTION_REASONS = new Map([
+  ['review_rejected_without_feedback','review'], ['review_rejected_nonrepairable','review'],
+  ['revision_rejected_without_feedback','review'], ['revision_rejected_with_feedback','review'],
+  ['revision_other_proposal_changed','author'], ['revision_fixture_unchanged','author'],
+  ['material_rejected','material'], ['material_binding_mismatch','material'],
+]);
+
+function validAuthorDiagnostic(value, exitCode = 87) {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).sort().join(',') === 'reason,role,source' && value.source === 'launcher'
+    && ((exitCode===87 && ['author','review','material'].includes(value.role) && AUTHOR_DIAGNOSTIC_REASONS.has(value.reason))
+      || (exitCode===88 && AUTHOR_REJECTION_REASONS.get(value.reason) === value.role && value.role !== undefined));
+}
+
 const FEEDBACK_FIELDS = 'binding_sha256,criteria_sha256,criterion_sha256,kind,proposal_sha256,reason,round';
 const FEEDBACK_REASONS = Object.freeze({
   repairable: ['missing_observation','wrong_entrypoint','weak_assertion','incomplete_coverage'],
@@ -178,4 +198,4 @@ function writeAuthorFeedback(pin, event) {
   if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
 }
 
-module.exports = { materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+module.exports = { materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, validAuthorDiagnostic, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };

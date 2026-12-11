@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import launcherPolicy from './coding-runner.cjs';
-import { createIsolatedProbe, launchPotetoQa } from './poteto-qa-launch.mjs';
+import { createIsolatedProbe, createLiveAgentsRunner, launchPotetoQa } from './poteto-qa-launch.mjs';
 
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
@@ -49,4 +49,21 @@ it('作者阶段只打开专用复核私钥，不能打开最终验收签发私�
     expect(opened).toContain(reviewKey);
     expect(opened).not.toContain(finalKey);
   } finally {spy.mockRestore(); policy.mockRestore();}
+});
+
+it('联网探针仅接收固定发布的签名信封形状', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-live-probe-'));
+  roots.push(root);
+  const launcher = path.join(root, 'probe.mjs');
+  const result = { challengeDigest: 'd'.repeat(64), envelope: { body: 'test', signature: 'test' } };
+  const write = value => fs.writeFileSync(launcher, 'for await (const chunk of process.stdin) {}\n'
+    + 'process.stdout.write(' + JSON.stringify(JSON.stringify(value)) + ')\n', { mode: 0o600 });
+  const verify = vi.fn();
+  write(result);
+  const run = createLiveAgentsRunner(launcher, verify);
+  await expect(run({ context: {} })).resolves.toEqual(result);
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect(verify).toHaveBeenCalledWith(launcher);
+  write({ ...result, observations: [] });
+  await expect(run({ context: {} })).rejects.toThrow('poteto_qa_probe_unconfirmed');
 });

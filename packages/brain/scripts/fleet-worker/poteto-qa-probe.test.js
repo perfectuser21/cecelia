@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createPotetoQaProbe } from './poteto-qa-probe.mjs';
+import { proposedCase } from './poteto-qa-registrar.mjs';
 import { replayReviewedCases } from './poteto-qa-registrar-replay.mjs';
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -24,6 +26,7 @@ function fixture(repo = 'perfectuser21/cecelia') {
     if (bin === '/usr/bin/git' && args[2] === 'remote') return { code: 0,
       stdout: Buffer.from(`https://github.com/${repo}.git\n`) };
     if (bin === '/usr/bin/git' && args[2] === 'fetch') return { code: 0, stdout: Buffer.alloc(0) };
+    if (args[0] === 'image' && args[1] === 'inspect') return { code: 0, stdout: Buffer.from('{}') };
     if (args[0] === 'create') return { code: 0, stdout: Buffer.from('container-id\n') };
     if (args[0] === 'inspect') return { code: 0,
       stdout: Buffer.from('{"Status":"exited","ExitCode":0}\n') };
@@ -73,6 +76,95 @@ describe('Poteto 受保护隔离证据探针', () => {
     expect(streamArchive.mock.calls.map(([{ sourceArgs }]) => sourceArgs.at(-1))).toEqual([base, head]);
     expect(result).toEqual([{ criterion: proposal.criterion, fixture_sha256: sha256(proposal.assertion.source),
       base_revision: base, head_revision: head, base_exit: 1, head_exit: 0 }]);
+  });
+
+  it('Brain scoped 重放基线和候选都只使用固定依赖镜像', async () => {
+    const f = fixture();
+    const base = 'b'.repeat(40), head = 'd'.repeat(40), image = 'sha256:' + 'e'.repeat(64);
+    const proposal = { criterion: 'Brain 行为从准确快照读取', assertion: { kind: 'node_behavior',
+      source: 'require("express"); require("./packages/brain/package.json");' } };
+    let exitCode = 0;
+    const command = async (bin, args, options) => args[0] === 'inspect'
+      ? { code: 0, stdout: Buffer.from(JSON.stringify({ Status: 'exited', ExitCode: exitCode })) }
+      : f.command(bin, args, options);
+    const streamArchive = vi.fn(async ({ sourceArgs }) => {
+      exitCode = sourceArgs.at(-1) === base ? 1 : 0;
+      return { sourceCode: 0, code: exitCode, stdout: Buffer.alloc(0),
+        stderr: Buffer.from('Error: Cannot find module "IGNORE_ON_BUSINESS_EXIT"') };
+    });
+    const binding = { task_id: TASK_ID, repo: f.manifest.repo, base, head, proposals: [proposal],
+      author_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f' };
+    const expected = proposedCase(binding, proposal, image);
+    await expect(replayReviewedCases(binding, { brainImage: image, readManifest: () => f.manifest,
+      probeFactory: options => createPotetoQaProbe({ ...options, command, streamArchive }) }))
+      .resolves.toMatchObject([{ base_exit: 1, head_exit: 0, case_pin: expected.registration.case_pin.value }]);
+    const replays = f.calls.filter(([, args]) => args[0] === 'create');
+    expect(replays).toHaveLength(2);
+    for (const [, args] of replays) {
+      expect(args).toEqual(expect.arrayContaining([image, '--network=none', '--read-only', '--pull=never']));
+      expect(args).not.toContain(f.manifest.image);
+      expect(args.slice(-2)).toEqual(['/usr/local/bin/node', '/workspace/.poteto-qa-case.cjs']);
+      expect(args.some(arg => arg.startsWith('--mount') || arg.startsWith('--volume'))).toBe(false);
+    }
+    expect(streamArchive.mock.calls.map(([{ sourceArgs }]) => sourceArgs.at(-1))).toEqual([base, head]);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-brain-runtime-'));
+    try {
+      const fixtureFile = path.join(directory, 'approved.cjs');
+      fs.writeFileSync(fixtureFile, expected.case.fixtureBytes, { mode: 0o600 });
+      const registry = createPotetoQaCaseRegistry({ root: path.join(directory, 'registry'),
+        ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
+      const { case_pin: casePin, ...entry } = expected.registration;
+      expect(registry.register({ ...entry, fixture: fixtureFile, argv: expected.case.argv, runtime: expected.case.runtime })
+        .registration.case_pin).toEqual(casePin);
+      const probe = createPotetoQaProbe({ manifest: f.manifest, command, streamArchive, loadRegistration: registry.read });
+      const input = { ...request(mapped(proposal.criterion)), candidate_revision: head, revision: head };
+      const qa = await probe(input);
+      expect(qa.observations[0]).toMatchObject({ case_pin: casePin, passed: true });
+      expect(JSON.parse(qa.observations[0].bytes).runtime).toMatchObject({ image, base });
+      expect(f.calls.filter(([, args]) => args[0] === 'create').at(-1)[1]).toContain(image);
+      await expect(probe({ ...input, revision: 'f'.repeat(40) })).rejects.toThrow('registration_mismatch');
+      await expect(probe({ ...input, candidate_revision: 'f'.repeat(40) })).rejects.toThrow('coverage_missing');
+      const invalidImage = async (bin, args, options) => args[0] === 'image'
+        ? { code: 0, stdout: Buffer.from('{"Volumes":{"/workspace":{}}}') }
+        : command(bin, args, options);
+      await expect(createPotetoQaProbe({ manifest: f.manifest, command: invalidImage,
+        streamArchive, loadRegistration: registry.read })(input)).rejects.toThrow('container_create_failed');
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [125, 'Error: Cannot find module "/PRIVATE_PATH/TOKEN"', 'fixture_module_missing'],
+    [125, 'Error [ERR_MODULE_NOT_FOUND]: Cannot find package "PRIVATE_TOKEN"', 'fixture_module_missing'],
+    [125, 'Error: ENOENT: no such file or directory, open "/PRIVATE_PATH/TOKEN"', 'fixture_enoent'],
+    [125, 'Error: spawn /PRIVATE_PATH/TOKEN ENOENT', 'fixture_enoent'],
+    [125, 'const TOKEN = "PRIVATE_TOKEN";\nSyntaxError: Unexpected token', 'fixture_syntax_error'],
+    [125, 'AssertionError [ERR_ASSERTION]: PRIVATE_TOKEN', 'fixture_assertion_failed'],
+    [125, 'Error: timed out waiting for brain-test-ready: PRIVATE_TOKEN', 'fixture_startup_timeout'],
+    [125, 'Error: Brain did not report native readiness', 'fixture_other'],
+    [125, '{"message":"SyntaxError: PRIVATE_TOKEN","reason":"sandbox_dependency_image_invalid"}', 'fixture_other'],
+    [125, 'x'.repeat(64 * 1024) + '\nError: Cannot find module "PRIVATE_TOKEN"', 'fixture_other'],
+    [201, 'AssertionError [ERR_ASSERTION]: PRIVATE_TOKEN', 'sandbox_dependency_image_invalid'],
+  ])('Brain 重放将退出 %s 与 stderr 映射为有界执行故障', async (exitCode, stderr, reason) => {
+    const f = fixture();
+    const base = 'b'.repeat(40), head = 'd'.repeat(40);
+    const binding = { task_id: TASK_ID, repo: f.manifest.repo, base, head,
+      author_run_id: '1c91e824-040a-43b8-ab95-cf9d3a57267f', proposals: [{
+        criterion: 'Brain scoped 环境诊断',
+        assertion: { kind: 'node_behavior', source: 'process.exit(125)' },
+      }] };
+    const command = async (bin, args, options) => args[0] === 'inspect'
+      ? { code: 0, stdout: Buffer.from(JSON.stringify({ Status: 'exited', ExitCode: exitCode })) }
+      : f.command(bin, args, options);
+    const streamArchive = vi.fn(async () => ({ sourceCode: 0, code: exitCode,
+      stdout: Buffer.from('SyntaxError: PRIVATE_STDOUT_TOKEN'), stderr: Buffer.from(stderr) }));
+    const error = await replayReviewedCases(binding, { brainImage: 'sha256:' + 'e'.repeat(64), readManifest: () => f.manifest,
+      probeFactory: options => createPotetoQaProbe({ ...options, command, streamArchive }) }).catch(error => error);
+    expect(error).toMatchObject({ message: 'qa_registrar_replay_unavailable',
+      diagnostic: { revision: 'base', criterion_index: 0, reason } });
+    expect(JSON.stringify(error)).not.toMatch(/PRIVATE_|SECRET_|TOKEN/);
+    expect(streamArchive.mock.calls.map(([args]) => args.sourceArgs.at(-1))).toEqual([base]);
   });
 
   it('新任务的冻结标题通过固定模板执行，无需查询人工登记', async () => {

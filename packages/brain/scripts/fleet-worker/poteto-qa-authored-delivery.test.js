@@ -9,8 +9,9 @@ import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pa
 import author from './qa-author-contract.cjs';
 import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
-import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
+import { authorFailureDiagnostic, authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { openReplayCapture } from './poteto-qa-replay-capture.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
 const work = [];
@@ -19,14 +20,16 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false } = {}) {
+function fixture({ headed = false, authorize, brainImage, criterionOverride, beforeReplay } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
   const id=randomUUID(), base='b'.repeat(40), development=headed ? null : randomUUID();
   const result=codingStageReceipt(id), candidate=result.ship_candidate;
-  const criterion='配置文件 config.json 的 state 读取为 ready';
-  const assertion={kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
+  const criterion=criterionOverride ?? '配置文件 config.json 的 state 读取为 ready';
+  const assertion=brainImage ? {kind:'node_behavior',
+    source:"const config = require(process.cwd() + '/config.json'); process.exit(config.state === 'ready' ? 0 : 1);"}
+    : {kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
   candidate.repo=repo; candidate.pr_url=`https://github.com/${repo}/pull/${candidate.pr_number}`;
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
@@ -70,17 +73,83 @@ function fixture({ headed = false } = {}) {
     const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
     return spawnSync(process.execPath,[filename],{cwd:path.join(root,revision),encoding:'utf8',env:{PATH:'/usr/bin:/bin'}}).status;
   }
-  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,
-    replay:async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
-      base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
+  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,authorize:authorize ?? (() => brainImage),
+    replay:async(r,entries)=>{
+      beforeReplay?.(envelope);
+      return entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
+        base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head),
+        ...(item.runtime && {case_pin:registration.case_pin.value})}));
+    },
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
-      return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name});
+      return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name,
+        ...(item.runtime && {runtime:item.runtime})});
     }}));
   const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:criteria.slice(1),readCase,
-    lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
+    lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register,readEntry:registry.read};
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
+
+it('补件登记在完成重放后复核同一签名身份的路由授权', async () => {
+  const sent = [];
+  const authorize = binding => {
+    sent.push({ repo: binding.repo, task_id: binding.task_id, pr: binding.pr, base: binding.base, head: binding.head });
+    if (sent.length === 3) throw Error('qa_registrar_scope_denied');
+  };
+  const { pin, options, keyFor } = fixture({ headed: true, authorize });
+  await expect(authorMissingCases(pin, options)).rejects.toThrow('poteto_qa_case_author_registration_unconfirmed');
+  const pinned = { repo: pin.repo, task_id: pin.task_id, pr: pin.pr, base: pin.base, head: pin.head };
+  expect(sent).toEqual([pinned, pinned, pinned]);
+  expect(options.readCase(keyFor())).toBeNull();
+});
+
+it('自动作者根据受保护登记核对带 Brain 镜像的回执', async () => {
+  const brainImage = 'sha256:' + 'a'.repeat(64);
+  const { pin, options, registry, keyFor } = fixture({ headed: true, brainImage });
+  const result = await authorMissingCases(pin, options);
+  const stored = registry.read(keyFor());
+  expect(result.registrations[0].case_pin).toEqual(stored.registration.case_pin);
+  expect(stored.case.runtime).toEqual({ profile: 'brain-source-dependencies/v1', image: brainImage, base: pin.base });
+  for (const [, instructions] of options.runJudge.mock.calls) {
+    expect(instructions).toContain('/app/node_modules');
+    expect(instructions).toContain('127.0.0.1');
+    expect(instructions).toContain('125');
+  }
+});
+
+it.each([
+  ['调用必须有内部鉴权，未配置项目密钥时关闭，调用方不得注入凭据、工具或运行环境', '已鉴权的控制请求'],
+  ['处理上游失败和超时；回执区分会话及清理结果', '真实的 AbortSignal'],
+])('独立作者和评审者获得对应实际行为验证条件 %s', async (criterionOverride, notes) => {
+  const { pin, options } = fixture({ headed: true, criterionOverride });
+  await expect(authorMissingCases(pin, options)).resolves.toMatchObject({ status: 'registered' });
+  expect(options.runJudge).toHaveBeenCalledTimes(2);
+  for (const [, instructions] of options.runJudge.mock.calls) {
+    expect(instructions).toContain('packages/brain/server.js');
+    expect(instructions).toContain(notes);
+  }
+});
+
+it('独立验签和实时身份确认先于私有取证与重放', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-authored-capture-'));
+  work.push(root);
+  const directory = path.join(root, 'capture'), file = path.join(directory, 'envelope.json');
+  const collector = openReplayCapture(directory, { ownerUid:process.getuid(), protect:() => {} });
+  const beforeReplay = vi.fn(envelope => collector.capture(envelope, Date.now() + 60000));
+  const { pin, options, child } = fixture({ headed:true, beforeReplay });
+  try {
+    await expect(options.register({ body:'e30', signature:'z'.repeat(86) })).rejects.toThrow('qa_registrar_review_invalid');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(beforeReplay).not.toHaveBeenCalled();
+    await expect(authorMissingCases(pin, options)).resolves.toMatchObject({ status:'registered' });
+    expect(beforeReplay).toHaveBeenCalledTimes(1);
+    const original = fs.readFileSync(file, 'utf8');
+    child.status = 'completed';
+    await expect(options.register(JSON.parse(original).envelope)).rejects.toThrow('qa_registrar_authority_changed');
+    expect(beforeReplay).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  } finally { collector.close(); }
+});
 
 it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
   const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture(mode);
@@ -207,6 +276,42 @@ it.each([
   await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:exitCode});
 });
 
+it.each([
+  ['input', 'native_input_unconfirmed'],
+  ['stream', 'native_stream_invalid'],
+  ['turn', 'native_turn_invalid'],
+  ['verdict', 'native_verdict_invalid'],
+  ['digest', 'review_proposals_digest_mismatch'],
+  ['target', 'review_feedback_target_mismatch'],
+])('为同一个退出码 87 收敛 %s 的本地诊断，不记录正文', async (problem, reason) => {
+  const { pin, options } = fixture();
+  const original = options.runJudge;
+  const secret = 'SECRET_RAW_CONTENT';
+  options.runJudge = async (prompt, instructions) => {
+    if (instructions.includes('验收用例作者')) return original(prompt, instructions);
+    const { proposals_sha256 } = JSON.parse(prompt);
+    const result = { stdin_sha256: hash(prompt), stdout: native({ approved: true, proposals_sha256 }) };
+    if (problem === 'input') return { ...result, stdin_sha256: secret };
+    if (problem === 'stream') return { ...result, stdout: secret };
+    if (problem === 'turn') return { ...result, stdout: '{"type":"error","message":"' + secret + '"}' };
+    if (problem === 'verdict') {
+      const events = result.stdout.split('\n').map(line => JSON.parse(line));
+      events[2].item.text = secret;
+      return { ...result, stdout: events.map(event => JSON.stringify(event)).join('\n') };
+    }
+    if (problem === 'digest') return { ...result, stdout: native({ approved: true, proposals_sha256: secret }) };
+    return { ...result, stdout: native({ approved: false, proposals_sha256, feedback: {
+      kind: 'repairable', reason: 'weak_assertion', criterion_sha256: secret, proposal_sha256: 'e'.repeat(64),
+    } }) };
+  };
+  const error = await authorMissingCases(pin, options).catch(value => value);
+  expect(authorFailureExitCode(error)).toBe(87);
+  const diagnostic = authorFailureDiagnostic?.(error);
+  expect(diagnostic).toEqual({ source: 'launcher', role: 'review', reason });
+  expect(JSON.stringify(diagnostic)).not.toContain(secret);
+  expect(options.register).not.toHaveBeenCalled();
+});
+
 it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重试',async()=>{
   const server=createServer((req)=>req.socket.destroy());
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -244,15 +349,15 @@ function reviewRepair(mode) {
       response={proposals:[input.previous_proposals ? (mode==='duplicate'?same:corrected) : old]};
       if (!input.previous_proposals) thread=firstThread;
     } else if (input.previous_proposal_sha256) {
-      response={material_change:mode!=='unrelated',criterion_sha256:target,
+      response={material_change:mode!=='unrelated',criterion_sha256:mode==='material-binding'?'0'.repeat(64):target,
         previous_proposal_sha256:input.previous_proposal_sha256,proposal_sha256:input.proposal_sha256,reason:'weak_assertion'};
       if (mode==='same-reviewer') thread=firstThread;
     } else {
       const isFirst=input.proposals[0].assertion.equals==='incomplete';
       const kind=mode==='decision'?'product_decision':mode==='terminal'?'terminal':'repairable';
       const reason={repairable:'weak_assertion',product_decision:'ambiguous_requirement',terminal:'unrelated_scope'}[kind];
-      response={approved:!isFirst && mode!=='twice',proposals_sha256:input.proposals_sha256};
-      if (!response.approved) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
+      response={approved:!isFirst && !['twice','silent-second'].includes(mode),proposals_sha256:input.proposals_sha256};
+      if (!response.approved && (isFirst || mode!=='silent-second')) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
         proposal_sha256:digestJson(input.proposals[0])};
     }
     return {stdin_sha256:hash(prompt),stdout:native(response,thread)};
@@ -280,6 +385,20 @@ it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['te
     expect(f.feedback).toHaveLength(mode==='foreign'?0:mode==='twice'?2:1);
     expect(f.options.register).not.toHaveBeenCalled();
   });
+
+it.each([
+  ['duplicate', 'author', 'revision_fixture_unchanged'],
+  ['unrelated', 'material', 'material_rejected'],
+  ['material-binding', 'material', 'material_binding_mismatch'],
+  ['silent-second', 'review', 'revision_rejected_without_feedback'],
+  ['twice', 'review', 'revision_rejected_with_feedback'],
+])('88 的 %s 保留固定原因且不记录任何模型正文', async (mode, role, reason) => {
+  const f = reviewRepair(mode);
+  const error = await authorMissingCases(f.pin, f.options).catch(error => error);
+  expect(authorFailureExitCode(error)).toBe(88);
+  expect(authorFailureDiagnostic(error)).toEqual({ source: 'launcher', role, reason });
+  expect(f.options.register).not.toHaveBeenCalled();
+});
 
 function schemaSession(script) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'qa-schema-')); work.push(root);

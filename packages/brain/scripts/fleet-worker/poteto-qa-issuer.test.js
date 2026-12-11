@@ -424,3 +424,18 @@ describe('登记仓签发绑定受管原单和开发运行', () => {
     expect(f.host.writeProof).not.toHaveBeenCalled();
   });
 });
+
+it('先核验候选身份，再为基线和候选共享一次独立签名探针', async () => {
+  const f = fixture();
+  const run = vi.fn(async request => f.run(request));
+  f.host.prepareRunRevision = vi.fn(async context => {
+    expect(context.identity).toMatchObject(f.pin);
+    expect(context.criteria).toEqual([{ criterion: f.criteria[0] }]);
+    return run;
+  });
+  await expect(f.issue()).resolves.toMatchObject({ signature: expect.any(String) });
+  expect(f.host.prepareRunRevision).toHaveBeenCalledOnce();
+  expect(f.host.runRevision).not.toHaveBeenCalled();
+  expect(run.mock.calls.map(([request]) => request.revision)).toEqual([f.pin.base, f.pin.head]);
+  expect(f.host.writeProof).toHaveBeenCalledOnce();
+});
