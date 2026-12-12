@@ -19,7 +19,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false } = {}) {
+function fixture({ headed = false, firstCriterion } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
@@ -31,6 +31,10 @@ function fixture({ headed = false } = {}) {
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
   result.coding_pathway_selection.acceptance[0]=criterion;
+  if (firstCriterion) {
+    result.coding_pathway_selection.acceptance.unshift(firstCriterion);
+    stage.evidence.unshift({...stage.evidence[0],criterion:firstCriterion});
+  }
   const branch='cp-headed-delivery';
   const task={id,task_type:headed ? 'dev' : 'codex_dev',status:'in_progress',
     executor_kind:headed ? 'headed-session' : 'external-worker',claimed_by:candidate.actor,result,
@@ -77,7 +81,7 @@ function fixture({ headed = false } = {}) {
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
       return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name});
     }}));
-  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:criteria.slice(1),readCase,
+  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:stage.pending_criteria,readCase,
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
@@ -228,8 +232,8 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
 });
 
 const digestJson = value => hash(JSON.stringify(value));
-function reviewRepair(mode) {
-  const f=fixture();
+function reviewRepair(mode,options) {
+  const f=fixture(options);
   const submitted=[], feedback=[];
   const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
   const corrected={criterion:f.criterion,assertion:{...old.assertion,equals:'ready'}};
@@ -270,6 +274,32 @@ it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，�
   expect(f.options.runJudge).toHaveBeenCalledTimes(5);
   expect(f.options.register).toHaveBeenCalledTimes(1);
   expect(f.registry.read(f.keyFor()).registration.criterion).toBe(f.criterion);
+});
+
+it('多判据二轮复核标明修订目标并保留全部提案，拒绝其他项时不得登记',async()=>{
+  const other={criterion:'配置文件 config.json 的 enabled 为 true',
+    assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
+  const f=reviewRepair('corrected',{firstCriterion:other.criterion});
+  const judge=f.options.runJudge;
+  const reviews=[];
+  f.options.runJudge=async(prompt,instructions,role)=>{
+    const input=JSON.parse(prompt);
+    if (role==='case-review') {
+      reviews.push(input);
+      const rejected=input.targets[reviews.length===1 ? 1 : 0];
+      return {stdin_sha256:hash(prompt),stdout:native({approved:false,proposals_sha256:input.proposals_sha256,
+        feedback:{kind:'repairable',reason:'weak_assertion',...rejected}})};
+    }
+    if (role==='case-material') return judge(prompt,instructions);
+    return {stdin_sha256:hash(prompt),stdout:native({proposals:[other,input.previous_proposals ? f.corrected : f.old]})};
+  };
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(/review_response_invalid/);
+  expect(f.options.register).not.toHaveBeenCalled();
+  expect(reviews).toHaveLength(2);
+  expect(reviews[0]).not.toHaveProperty('revised_target');
+  const revised={criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)};
+  expect(reviews[1].targets).toEqual([{criterion_sha256:hash(other.criterion),proposal_sha256:digestJson(other)},revised]);
+  expect(reviews[1].revised_target).toEqual(revised);
 });
 
 it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['terminal',2],['foreign',2],['twice',5]])(
