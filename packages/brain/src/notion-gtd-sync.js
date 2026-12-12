@@ -15,7 +15,7 @@ import { pullNotionTasks, fetchNotionPageContent } from './notion-push-sync.js';
 import {pushEnglishTask, readEnglishControls, acknowledgeEnglishControls, resultTextOf} from './lib/notion-english-task-sync.js';
 export {resultTextOf} from './lib/notion-english-task-sync.js';
 import { withBackoff } from './lib/notion-backoff.js';
-import { activityProgressOf, preflightBlockOf } from './lib/notion-activity-progress.js';
+import { activityProgressOf, preflightBlockOf, publicFoundationFailureOf } from './lib/notion-activity-progress.js';
 import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
 import { NOTION_FOUNDATION_SOURCE } from './workflow-foundation/registry.js';
@@ -187,6 +187,9 @@ function qiumiReceiptQuery(actionSchema) {
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
+             -- 新版终态文案通过原指纹扫描重投，仍由原有人工态守卫和写回去重。
+             CASE WHEN status IN ('failed', 'blocked') AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                  THEN 'foundation-terminal-v2:' ELSE '' END ||
              CASE WHEN live.actions IS NOT NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
                   WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
@@ -331,15 +334,18 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
     }
     // 排队中但没到预期开始时间：中文写排队中并附已排期/手机忙提示（决策 51c09285）
     const scheduled = t.status === 'queued' && isFuture(t.next_run_at, now());
+    const terminalReason = publicFoundationFailureOf(t);
     const write = scheduled
       ? { properties: { '状态': { status: { name: map.zh } }, 'OpenClaw结果': { rich_text: text(waitingNoteOf(t)) } } }
       : withDeviceBusyExpiredNote(zhWriteFor(t.status, {
-        reason: reasonTextOf(t), resultText: t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
+        reason: terminalReason ?? reasonTextOf(t),
+        resultText: terminalReason !== null ? '' : t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
     const diagnostic = preflightBlockOf(t);
     const progress = activityProgressOf(t, diagnostic);
-    const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
+    const deviceBlock = terminalReason === null && t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
+    const summary = [progress, terminalReason].filter(Boolean).join('\n');
     if (write && !alreadyDiscarded) {
       if (t.source === NOTION_FOUNDATION_SOURCE && parseZhPage(zhPage).taskNo === `en:${id32(t.en_page_id)}`) {
         write.properties['OpenClaw任务号'] = { rich_text: text(`brain:${t.id}`) };
@@ -349,12 +355,12 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         write.properties['OpenClaw结果'] = { rich_text: text([progress, prior].filter(Boolean).join('\n')) };
       }
       await withBackoff(() => notionReq(token, `/pages/${t.zh_page_id}`, 'PATCH', write));
-      if (progress) await syncTaskProgress(token, t.zh_page_id, {
-        title: t.title, status: map.zh, result: { summary: progress },
+      if (summary) await syncTaskProgress(token, t.zh_page_id, {
+        title: t.title, status: map.zh, result: { summary },
       }, notionReq);
     }
-    if ((progress || deviceBlock) && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
-      title: t.title, status: enStatus, result: { summary: [progress, deviceBlock].filter(Boolean).join('\n') },
+    if ((summary || deviceBlock) && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
+      title: t.title, status: enStatus, result: { summary: [summary, deviceBlock].filter(Boolean).join('\n') },
     }, notionReq);
     await patchEn();
   } catch (err) {
