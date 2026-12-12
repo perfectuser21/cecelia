@@ -13,7 +13,7 @@ const lateSha=createHash('sha1').update(`blob ${lateBytes.length}\0`).update(lat
 
 function fixture(mode) {
  const id=randomUUID(), dev=randomUUID(), repo='perfectuser21/zenithjoy-skills', base='b'.repeat(40);
- const result=codingStageReceipt(id), candidate=result.ship_candidate, criterion='配置的 state 为 ready';
+ const result=codingStageReceipt(id), candidate=result.ship_candidate, criterion=mode==='late-source'?'Notion Workflow 可读取状态':'配置的 state 为 ready';
  candidate.repo=repo; candidate.pr_url=`https://github.com/${repo}/pull/${candidate.pr_number}`;
  result.coding_pathway_stage_verification.pr_url=candidate.pr_url;
  result.coding_pathway_stage_verification.evidence[0].criterion=criterion;
@@ -27,10 +27,11 @@ function fixture(mode) {
  const {criteria,...wire}=binding;
  const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
  const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'export const state = "ready";'}];
- if(mode==='budget'){
+ if(mode==='budget'||mode==='late-source'){
    for(let i=0;i<11;i++) files[i]={filename:i===10?'src/sample.test.js':i===0?'src/secrets.js':'src/'+i+'.js',
      patch:'x'.repeat(20000),status:'modified',sha:lateSha};
  }
+ if(mode==='late-source') files[100]={filename:'src/notion-dispatch.js',status:'modified',sha:lateSha,patch:'更新状态'};
  const withSource=['source','wrong-sha','unreadable','wrong-bytes'].includes(mode);
  if(withSource) Object.assign(files.at(-1),{status:'modified',sha:lateSha});
  const sourcePath=`/repos/${repo}/contents/src/late.js?ref=${binding.head}`;
@@ -41,7 +42,7 @@ function fixture(mode) {
      sourceRequests.push([opts.method,url.pathname+url.search]);
      if(mode==='unreadable') return Response.json({message:'Not Found'},{status:404});
      const bytes=mode==='wrong-bytes'?Buffer.from(lateSource.replace('ready','draft')):lateBytes;
-     return Response.json({type:'file',encoding:'base64',path:mode==='budget'?url.pathname.split('/contents/')[1]:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
+     return Response.json({type:'file',encoding:'base64',path:(mode==='budget'||mode==='late-source')?url.pathname.split('/contents/')[1]:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
        size:bytes.length,content:bytes.toString('base64')});
    }
    const page=Number(url.searchParams.get('page')||1), per=Number(url.searchParams.get('per_page')||30);
@@ -107,4 +108,13 @@ it('按总预算限制补丁和源码，保留测试入口，不读取敏感源�
  assert.equal(changes.filter(c=>c.source_truncated).length,2);
  const total=changes.reduce((n,c)=>n+Buffer.byteLength(c.patch)+Buffer.byteLength(c.source??''),0);
  assert(total<=256000);
+});
+
+it('同目录前 8 个候选占满名额时仍提供后页判据相关的入口',async()=>{
+ const f=fixture('late-source');
+ assert.equal(await execute(f),'fixture_model_stop');
+ const changes=f.prompts[0].changes;
+ assert.equal(f.sourceRequests.length,8);
+ assert.equal(changes.find(c=>c.path==='src/notion-dispatch.js').source,lateSource);
+ assert.equal(changes.find(c=>c.path==='src/sample.test.js').source,lateSource);
 });
