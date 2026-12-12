@@ -369,3 +369,33 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
   await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
   expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
 });
+
+it('二轮复核输出格式绑定整组与修订目标摘要，保留整组否决并拒绝登记',async()=>{
+  const f=reviewRepair('twice'), stub=f.options.runJudge;
+  const snapshot=path.join(f.root,'second-review.json');
+  const session=schemaSession(`const fs=require('node:fs'),args=process.argv;
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const schema=JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'));
+fs.writeFileSync(${JSON.stringify(snapshot)},JSON.stringify({schema,target:input.revised_target,digest:input.proposals_sha256}));
+const decision={approved:false,proposals_sha256:input.proposals_sha256,
+  feedback:{kind:'repairable',reason:'weak_assertion',...input.revised_target}};
+process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
+{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(decision)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
+`);
+  f.options.runJudge=(prompt,instructions,format)=>format==='case-review' && JSON.parse(prompt).revised_target
+    ? session(prompt,instructions,format) : stub(prompt,instructions,format);
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
+  expect(f.options.register).not.toHaveBeenCalled();
+  expect(f.feedback.map(row=>row.round)).toEqual([0,1]);
+  const {schema,target,digest}=JSON.parse(fs.readFileSync(snapshot,'utf8'));
+  expect(target).toEqual({criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)});
+  expect(schema.properties.approved).toEqual({type:'boolean'});
+  const choices=schema.properties.feedback.anyOf;
+  expect(choices).toContainEqual({type:'null'});
+  const rejected=choices.find(x=>x.type==='object');
+  expect({
+    group:schema.properties.proposals_sha256.enum,
+    criterion:rejected.properties.criterion_sha256.enum,
+    proposal:rejected.properties.proposal_sha256.enum,
+  }).toEqual({group:[digest],criterion:[target.criterion_sha256],proposal:[target.proposal_sha256]});
+});
