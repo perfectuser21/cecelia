@@ -92,6 +92,90 @@ export function readCaseRegistration(key) {
   }
 }
 
+const testPath = /(^|\/)(tests?|__tests__)(\/|$)|\.(?:test|spec)\./i;
+const sensitiveSource = /(?:^|[\/._-])(?:env|credentials?|secrets?|tokens?|passwords?|private[-_]?keys?|api[-_]?keys?|pem|key|p12|pfx|ssh|aws|gnupg)(?:$|[\/._-])/i;
+
+function validCandidatePatch(file) {
+  const {patch,additions,deletions,changes} = file;
+  if (typeof patch !== 'string' || !/\S/u.test(patch) || /[\0\uD800-\uDFFF]/u.test(patch)) return false;
+  if (!['additions','deletions','changes'].some(key => Object.hasOwn(file,key))) return true;
+  if (![additions,deletions,changes].every(n => Number.isSafeInteger(n) && n >= 0)
+    || additions + deletions !== changes) return false;
+  let added = 0, removed = 0, start = 0;
+  while (start < patch.length) {
+    if (patch[start] === '+') added++;
+    if (patch[start] === '-') removed++;
+    const end = patch.indexOf('\n',start);
+    if (end < 0) break;
+    start = end + 1;
+  }
+  return added === additions && removed === deletions;
+}
+
+async function readCandidateSource(ledger,binding,file) {
+  const path = file.path.split('/').map(encodeURIComponent).join('/');
+  const entry = await readContextData(() => ledger.readGitHub(
+    `/repos/${binding.repo}/contents/${path}?ref=${binding.head}`));
+  if (entry?.type !== 'file' || entry.path !== file.path || entry.sha !== file.sha
+    || entry.encoding !== 'base64' || typeof entry.content !== 'string' || !Number.isSafeInteger(entry.size)
+    || entry.size < 0 || entry.size > 1024*1024) fail(82,'changes_unavailable');
+  const encoded = entry.content.replace(/\r?\n/g,'');
+  const bytes = Buffer.from(encoded,'base64');
+  if (bytes.length !== entry.size || bytes.toString('base64') !== encoded || bytes.includes(0)
+    || createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') !== file.sha)
+    fail(82,'changes_unavailable');
+  try { new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+  catch { fail(82,'changes_unavailable'); }
+  return bytes;
+}
+
+async function candidateChanges(files,ledger,binding,missing) {
+  const eligible = files.filter(file => ['added','modified'].includes(file.status)
+    && /\.(?:[cm]?js|tsx?)$/i.test(file.path) && !sensitiveSource.test(file.path));
+  const terms = [...new Set(missing.join(' ').toLowerCase().match(/[a-z][a-z0-9]{2,}/g))].slice(0,32);
+  const ranked = eligible.map(file => {
+    const parts = file.path.split('/');
+    const words = parts.pop().toLowerCase().replace(/\.[^.]+$/,'').split(/[^a-z0-9]+/);
+    return {file,words,depth:parts.length,test:testPath.test(file.path),matches:terms.filter(t=>words.includes(t)).length};
+  }).sort((a,b) => b.matches-a.matches || a.depth-b.depth);
+  const priority = new Set();
+  for (const test of [false,true]) {
+    for (const term of terms) {
+      const match = ranked.find(item => item.test===test && item.words.includes(term));
+      if (match) priority.add(match.file);
+    }
+  }
+  const candidates = [...priority,...eligible.filter(file => !priority.has(file))];
+  const test = candidates.find(file => testPath.test(file.path));
+  if (test && candidates.indexOf(test) > 1) {
+    candidates.splice(candidates.indexOf(test),1);
+    candidates.splice(1,0,test);
+  }
+  let sourceBudget = 128*1024, remaining = 256000;
+  const sources = new Map();
+  for (const file of candidates) {
+    if (typeof file.sha !== 'string' || !/^[a-f0-9]{40}$/.test(file.sha)) fail(82,'changes_unavailable');
+    if (sources.size >= 8 || !sourceBudget) {
+      sources.set(file,{source_truncated:true});
+      continue;
+    }
+    const bytes = await readCandidateSource(ledger,binding,file);
+    const source = new TextDecoder('utf-8',{ignoreBOM:true}).decode(
+      bytes.subarray(0,Math.min(48*1024,sourceBudget)),{stream:true});
+    const used = Buffer.byteLength(source);
+    sourceBudget -= used;
+    remaining -= used;
+    sources.set(file,{source,source_truncated:used < bytes.length});
+  }
+  return files.map(file => {
+    const bytes = Buffer.from(file.patch), take = Math.min(bytes.length,16384,remaining);
+    const patch = new TextDecoder().decode(bytes.subarray(0,take),{stream:true});
+    const used = Buffer.byteLength(patch);
+    remaining -= used;
+    return {path:file.path,patch,truncated:used < bytes.length,...sources.get(file)};
+  });
+}
+
 export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afterMerge=[], readStageApproval, readCase=readCaseRegistration,
   lookupRepo=readCaseAuthorQaManifest, register=postReviewedCases, recordFeedback=author.writeAuthorFeedback}) {
   if (pin?.phase !== 'case-author' || !uuid.test(pin.run_id ?? '') || reviewKey?.asymmetricKeyType !== 'ed25519') fail(81,'identity');
@@ -119,7 +203,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
         throw error;
       }
     }
-    return {binding,stage};
+    return {binding,stage,pullChangedFiles:pull.changed_files};
   };
   const initial = await readContext();
   const {binding,stage} = initial;
@@ -132,10 +216,28 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
     && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion)));
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
-  const files = await readContextData(() => ledger.readGitHub(`/repos/${binding.repo}/pulls/${binding.pr}/files?per_page=30`));
-  if (!Array.isArray(files)) fail(82,'changes_unavailable');
-  const changes = files.slice(0,30).map(file => ({path:String(file.filename).slice(0,512),
-    patch:typeof file.patch === 'string' ? file.patch.slice(0,4096) : null}));
+  const count = initial.pullChangedFiles;
+  if (!Number.isSafeInteger(count) || count < 1 || count > 1000
+    || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(binding.repo)
+    || !Number.isSafeInteger(binding.pr) || binding.pr < 1) fail(82,'changes_unavailable');
+  const files = [], names = new Set();
+  const validPath = name => typeof name === 'string' && Buffer.byteLength(name) <= 512 && !!name && !name.startsWith('/')
+    && !name.includes('\\') && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(name) && !name.split('/').some(part => !part || part === '.' || part === '..')
+    && !/(^|\/)(\.env(?:\.|$)|[^/]+\.(?:pem|key|p12|pfx)$)/i.test(name);
+  for (let page = 1; files.length < count; page++) {
+    const batch = await readContextData(() => ledger.readGitHub(`/repos/${binding.repo}/pulls/${binding.pr}/files?per_page=100&page=${page}`));
+    if (!Array.isArray(batch) || batch.length !== Math.min(100,count-files.length)) fail(82,'changes_unavailable');
+    for (const file of batch) {
+      const name = file?.filename;
+      if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
+        || names.has(name) || !validCandidatePatch(file)) fail(82,'changes_unavailable');
+      names.add(name);
+      files.push({path:name,patch:file.patch,status:file.status,sha:file.sha});
+    }
+  }
+  files.sort((a,b) => Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(a.path))
+    - Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(b.path)));
+  const changes = await candidateChanges(files,ledger,binding,missing);
   const context = {criteria:binding.criteria,missing,changes};
   const threads = new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]);
   const assertCurrent = async () => {
