@@ -106,8 +106,26 @@ with tempfile.TemporaryDirectory() as tmp:
     original = subprocess.check_output
     with patch.object(subprocess, 'check_output', local_inspect):
         bound = root / 'bound'
-        r.stage(repo, revision, cache, bound, brain_image=image)
-        assert r.verify(bound, revision) != r.verify(out, revision)
+        # 从正式 CLI 开始，保留真实 Git 取件、清单组装和验包，外部安装器只记录调用。
+        from contextlib import redirect_stdout
+        r.AUTHORITY = root/'authority'
+        calls, stdout = [], io.StringIO()
+        original_run = subprocess.run
+        def capture_verifier(command, *args, **kwargs):
+            if command[0] == '/usr/bin/python3':
+                calls.append((command, kwargs))
+                return subprocess.CompletedProcess(command, 0)
+            return original_run(command, *args, **kwargs)
+        argv = [spec.origin,'stage',revision,str(repo),str(bound),'--npm-cache',str(cache),'--brain-image',image]
+        with patch.object(sys, 'argv', argv), patch.object(subprocess,'run',capture_verifier), redirect_stdout(stdout):
+            r.main()
+        digest = r.verify(bound, revision)
+        assert digest != r.verify(out, revision)
+        assert calls == [(['/usr/bin/python3','-B',str(r.AUTHORITY/old_sha/'inactive-install.py'),
+                          str(bound.resolve()),revision,digest,'--verify-only'],{'check':True})]
+        assert json.loads(stdout.getvalue()) == {'revision':revision, 'bundle_sha256':digest,
+                                                 'expected_active':r.digest(r.ACTIVE.read_bytes())}
+        assert not (r.RELEASES/revision).exists()
         binding = json.loads((bound/'contract/source-and-incumbent.json').read_bytes())['brain_image']
         assert binding == {'image':image, 'base':base, 'lock_sha256':lock}
         assert (bound/'release/probe/workspace-cases.json').read_bytes() == b'workspace'
@@ -161,7 +179,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(item in new_files for item in (stage_store, stage_submit))
     # 模拟首发绑定以后，直接换镜和先仅升级源码再换镜两条路径。
     import shutil
-    r.AUTHORITY = root/'authority'
     def activate_fixture(bundle, sha):
         r.verify(bundle, sha)
         dest = r.RELEASES / sha
