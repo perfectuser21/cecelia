@@ -173,7 +173,7 @@ function checkExecution(result, request, inputHash, isHead) {
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval,
+  readPullRequest, readTask, runRevision, prepareRunRevision, writeProof, signingKey, readStageApproval,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
   assert(matches(uuid, identity.task_id) && matches(repoName, identity.repo) && Number.isSafeInteger(identity.pr)
@@ -181,7 +181,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   assert(text(qaActor) && qaActor === qaActor.trim() && text(stdin) && Buffer.byteLength(stdin) <= 1024 * 1024
     && Array.isArray(afterMerge), 'input_invalid');
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
-    && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
+    && [readPullRequest, readTask, writeProof].every(callback => typeof callback === 'function')
+    && (prepareRunRevision === undefined ? typeof runRevision === 'function' : typeof prepareRunRevision === 'function'), 'authority_invalid');
   const readBinding = async () => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
@@ -196,17 +197,21 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
+  const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [Object.freeze({ criterion })]));
   assert(criteria.length > 0, 'no_actual_criterion');
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
   assert(text(input) && Buffer.byteLength(input) <= 1024 * 1024, 'input_invalid');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
+  const run = prepareRunRevision === undefined ? runRevision : await prepareRunRevision({
+    identity, criteria, acceptance: [...binding.acceptance], qaRun, candidateRecordedAt: binding.candidate_recorded_at,
+  });
+  assert(typeof run === 'function', 'execution_binding_invalid');
   const inputHash = hash(input);
   const execute = async (revision, isHead) => {
     const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
       candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin: input, criteria });
-    return checkExecution(await runRevision(request), request, inputHash, isHead);
+    return checkExecution(await run(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);
   const head = await execute(identity.head, true);

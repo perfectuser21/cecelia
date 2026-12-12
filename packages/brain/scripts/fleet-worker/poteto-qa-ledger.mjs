@@ -3,6 +3,7 @@ import { CECELIA_QA_REPO, isBuiltInQaRepository } from './poteto-qa-cases.mjs';
 import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa, issueToonflowPostMerge } from './poteto-qa-issuer.mjs';
+import { prepareCodingExitEvidence } from './coding-exit-prepare.mjs';
 
 export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchFn = globalThis.fetch,
   lookupRegisteredRepo = readRegisteredQaRepository }) {
@@ -77,9 +78,17 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval }) {
+export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, codingExitVerifier }) {
+  const runRevision = createPotetoQaRunRevision(codex);
+  // The verifier must be supplied only by the protected launcher, never by a task or PR.
+  const prepareRunRevision = codingExitVerifier && (async context => {
+    const readIsolatedEvidence = await prepareCodingExitEvidence(context,
+      { verifier:codingExitVerifier, offline:codex.readIsolatedEvidence });
+    return readIsolatedEvidence === codex.readIsolatedEvidence ? runRevision
+      : createPotetoQaRunRevision({ ...codex, readIsolatedEvidence });
+  });
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
-    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval,
+    ...createPotetoQaLedger(ledger), runRevision, signingKey, readStageApproval, prepareRunRevision,
   });
 }
 
