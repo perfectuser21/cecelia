@@ -205,6 +205,14 @@ it('主 Agent 绑定只需要冻结的 Workflow Skill 和资源文件', () => {
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
 
+it('Workflow 底座允许通过发布配置选择 Agents API，并继续核验冻结的 Skill', () => {
+  const f = delegatedProfileFixture();
+  f.doc.profile.commander = { provider: 'openai_agents' };
+  expect(f.parse().profile.commander.provider).toBe('openai_agents');
+  f.doc.profile.workflow_agent.workflow_skill = 'skills/unpublished/SKILL.md';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
 it('Workflow 可声明已发布的通用资源提供方，拒绝把 Skill 或未发布入口当成提供方', () => {
   const f=delegatedProfileFixture(), entry='work.mjs';
   f.doc.profile.workflow_agent.resource_provider=entry;
