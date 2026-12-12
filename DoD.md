@@ -11,6 +11,8 @@ GP-Anchor: none(infra)
   Test: manual:cd packages/brain && DB_HOST=/tmp DB_PORT=5432 DB_NAME=cecelia_scratch DB_USER=cecelia npx --no-install vitest run --config vitest.integration.config.js src/__tests__/integration/foundation-task-run-late-page.pg.integration.test.js
 - [x] 运行记录展示同一次底座运行的摘要、交件和证据，并过滤敏感字段及拒绝错绑。
   Test: manual:cd packages/brain && npx --no-install vitest run src/__tests__/task-run-notion-projection.test.js
+- [x] 隔离数据库从 Notion 入口经 Node Worker、DBOS 和 API 完成冻结 Skill 运行，交件与运行记录一致。
+  Test: manual:cd packages/brain && DB_HOST=/tmp DB_PORT=5432 DB_NAME=cecelia_scratch DB_USER=cecelia npx --no-install vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js -t 'Notion 入口经真实底座'
 - [ ] 真实 Notion 任务通过 Brain 派发 API Worker、加载 Skill，并将成功与失败运行关联回填 Notion。
   Test: manual:cd packages/brain && npx --no-install vitest run src/__tests__/notion-push-sync.test.js src/__tests__/notion-leadgen-dispatch.test.js
   生产验收还需从 Notion 创建任务，读回 Brain 任务、运行记录和 Notion 对应页面。

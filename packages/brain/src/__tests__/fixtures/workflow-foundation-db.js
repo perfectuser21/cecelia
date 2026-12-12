@@ -42,7 +42,7 @@ async function addFoundationTaskSchema(db){
 
 /** 隔离协议夹具：定义来源/CI报告是合成的，执行产物、PG、DBOS和宿主是真实的。 */
 export async function workflowFoundationDatabase({scenario='healthy',playbook,workflowKey,directInput,readonlyVerification=false,
- verificationStep='verify_private_playback',nativeChallenge=false,nativeActivityKeys=['digest'],nativeFinalizer=false,nativeVerifier=true,managedBinding=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
+ verificationStep='verify_private_playback',nativeChallenge=false,nativeProvider='codex',nativeModel='fixture-model',nativeWorkflowText,nativeTimeoutMs=45000,nativeActivityKeys=['digest'],nativeFinalizer=false,nativeVerifier=true,managedBinding=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
  const base=sharedDatabase ? {db:sharedDatabase.pool,schema:sharedDatabase.schema,close:async()=>{}} : await releaseEvidenceDatabase(),f={...base,pool:base.db},root=fs.mkdtempSync(path.join(os.tmpdir(),'foundation-registration-'));
  const repo=readonlyVerification?'perfectuser21/zenithjoy-workspace':FOUNDATION_FIXTURE_REPO;
  const dbosSchema=`foundation_dbos_${randomUUID().replaceAll('-','')}`;
@@ -77,6 +77,7 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    for(const [file,name] of [[workflowSkill,'workflow'],[digestSkill,'activity']]){
     sourceFiles[file]=['---','name: fixture-'+name,'version: 1.0.0','---','协议输入 '+key+'/'+name].join('\n');
    }
+   if(nativeWorkflowText!==undefined)sourceFiles[workflowSkill]=nativeWorkflowText;
    if(nativeVerifier)sourceFiles[verifier]=fs.readFileSync(path.resolve(brain,'../..',verifier),'utf8');
    contract.goal='根据任务的挑战值交出摘要';
    contract.activities=nativeActivityKeys.map((key,index)=>({...activity(key,index+1),acceptance:{description:'独立读回本次挑战的 SHA-256'},runtime:{phase:nativeFinalizer&&index===nativeActivityKeys.length-1?'finalize':'source',protocol:'json-stdio-v1',entry:'codex-workflow-parent.mjs',executor_kind:'agent'}}));
@@ -86,10 +87,10 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
   if(managedBinding)inputSchema.properties.binding_key={type:'string'};
   const files=Object.fromEntries(Object.entries(sourceFiles).map(([name,text])=>[name,hash(text)]));
   const profileDocument=nativeChallenge?JSON.stringify({schema_version:1,contract,profile:{
-   commander:{provider:'codex'},files,workflow_agent:{workflow_skill:workflowSkill,support_files:[digestSkill],...(nativeVerifier?{result_verifier:verifier}:{})},
+   commander:nativeProvider==='openai_agents'?{provider:'openai_agents',model:nativeModel}:{provider:'codex'},files,workflow_agent:{workflow_skill:workflowSkill,support_files:[digestSkill],...(nativeVerifier?{result_verifier:verifier}:{})},
   }}):JSON.stringify({schema_version:1,contract,...(playbook===undefined?{}:{playbook}),profile:{adapter:'adapter.mjs',files,commander:{provider:'adapter'},scenario,realAgent:false}});
   sourceFiles['profile.json']=profileDocument;
-  const runtime={kind:'commander-foundation-v1',profile_ref:{repo,path:'profile.json',revision:revision,digest:`sha256:${hash(profileDocument)}`},timeout_ms:45000,...(nativeFinalizer?{cleanup_timeout_ms:10000}:{}),input_schema:inputSchema};
+  const runtime={kind:'commander-foundation-v1',profile_ref:{repo,path:'profile.json',revision:revision,digest:`sha256:${hash(profileDocument)}`},timeout_ms:nativeTimeoutMs,...(nativeTimeoutMs>60000?{commander_timeout_ms:nativeTimeoutMs}:{}),...(nativeFinalizer?{cleanup_timeout_ms:10000}:{}),input_schema:inputSchema};
   const binding=name=>({kind:'code',repo,path:name,revision:'contract'});
   const definition={key,name:'隔离Foundation样例',capability_id:cap,channel:'internal',form:'code',version:'1.0.0',
    source:{repo,ref:'workflow.json',revision:revision},runtime,

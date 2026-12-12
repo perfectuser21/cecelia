@@ -20,13 +20,16 @@ vi.hoisted(() => {
 afterAll(() => vi.unstubAllEnvs());
 import {workflowFoundationDatabase} from '../fixtures/workflow-foundation-db.js';
 import fs from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
 import {runStandaloneWorkerOnce} from '../../../scripts/standalone-skill/worker.mjs';
 import {digest} from '../../orchestrator/commander-decision.js';
 import {reconcileSteps} from '../../lib/step-reconcile.js';
 import {createFoundationTask} from '../../workflow-foundation/registry.js';
 import {dispatchNotionLeadgen,ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
 import {dispatchNotionBilibili} from '../../notion-bilibili-dispatch.js';
+import {dispatchNotionFoundation} from '../../notion-foundation-dispatch.js';
+import {buildTaskRunNotionBodyBlock,foundationTaskRunPageId} from '../../notion-push-sync.js';
 import {pushEnglishTask} from '../../lib/notion-english-task-sync.js';
 import {PUSH_QIUMI_QUERY,pushQiumiStatus} from '../../notion-gtd-sync.js';
 import {activityProgressOf} from '../../lib/notion-activity-progress.js';
@@ -170,6 +173,32 @@ it('发布的纯 Skill 按通用回执结单，且真实数据库保留本次运
  const {rows}=await fixture.pool.query('SELECT status FROM task_runs WHERE task_id=$1',[taskId]);
  expect(rows).toEqual([{status:'success'}]);
 },30000);
+
+it('Notion 入口经真实底座 Worker 调用 API 并在运行账本和投影保留交件',async()=>{
+ const real=process.env.FOUNDATION_REAL_API_VERIFY==='1';
+ const skill='---\nname: fixture-workflow\nversion: 1.0.0\ndescription: 计算摘要并交件\n---\n读取任务输入 challenge，用代码计算其 UTF-8 SHA-256。交件 digest 的 outputs.sha256 写入完整十六进制摘要，evidence 引用 inline:sha256:摘要。计算成功后状态 completed，按外层格式返回。';
+ fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false,nativeProvider:'openai_agents',
+  ...(real?{nativeModel:'gpt-6-astra',nativeWorkflowText:skill,nativeTimeoutMs:180000}:{})});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID(),challenge=randomUUID();
+ const bindingJson=JSON.stringify({[fixture.key]:{workflow_id:registration.workflow_id,release_id:release.id,source_tenant_id:'fixture',tenant_id:tenantId}});
+ const {taskId}=await dispatchNotionFoundation(fixture.pool,{key:fixture.key,pageId,title:'摘要验收',sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'fixture',bindingJson,body:JSON.stringify({challenge})});
+ fixture.env.OPENAI_AGENTS_API_KEY=real?process.env.FOUNDATION_REAL_API_KEY:'fixture-only';
+ delete fixture.env.FOUNDATION_REAL_API_KEY;
+ if(real&&!fixture.env.OPENAI_AGENTS_API_KEY)throw Error('fixture_real_api_key_missing');
+ if(!real)fixture.env.NODE_OPTIONS='--import='+pathToFileURL(path.join(fixture.brain,'src/__tests__/fixtures/foundation-fake-agents-preload.mjs')).href;
+ const execution=await fixture.worker(taskId).done;
+ expect(execution,JSON.stringify(execution)).toMatchObject({code:0});
+ const task=(await fixture.pool.query('SELECT * FROM tasks WHERE id=$1',[taskId])).rows[0];
+ const run=(await fixture.pool.query('SELECT * FROM task_runs WHERE task_id=$1',[taskId])).rows[0];
+ expect(task.status).toBe('completed');expect(run.status).toBe('success');
+ const delivery=run.result.foundation_result.workflow_result;
+ const expected=createHash('sha256').update(challenge).digest('hex');
+ expect(delivery).toMatchObject({task_id:taskId,run_id:run.run_id,deliveries:[{activity_key:'digest',outputs:{sha256:expected}}]});
+ const projection={...run,task_payload:task.payload,task_tenant_id:task.tenant_id,task_page_id:null};
+ expect(foundationTaskRunPageId(projection,ENGLISH_TASKS_DB)).toBe(pageId);
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock(projection))).toContain(expected);
+},240000);
 
 it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{
  fixture=await foundationHttpFixture({workflowKey});
