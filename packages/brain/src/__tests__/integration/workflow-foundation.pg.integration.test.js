@@ -217,7 +217,9 @@ it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独
  expect(execution.code,JSON.stringify(execution)).toBe(0);
  const task=(await fixture.pool.query('SELECT * FROM tasks WHERE id=$1',[taskId])).rows[0];
  const run=(await fixture.pool.query('SELECT * FROM task_runs WHERE task_id=$1',[taskId])).rows[0];
- expect(task.status).toBe(apiReject?'blocked':'completed');expect(run.status).toBe(apiReject?'failed':'success');
+ const outcome=task.result?.foundation_reconciliation;
+ const diagnostic={dbos:outcome?.dbos_status,status:run.status,reason:task.blocked_detail?.reason?.match?.(/^[a-z_]{1,80}$/)?.[0]};
+ expect(task.status,JSON.stringify(diagnostic)).toBe(apiReject?'blocked':'completed');expect(run.status).toBe(apiReject?'failed':'success');
  const projection={...run,task_payload:task.payload,task_tenant_id:task.tenant_id,task_page_id:null};
  expect(foundationTaskRunPageId(projection,ENGLISH_TASKS_DB)).toBe(pageId);
  const body=JSON.stringify(buildTaskRunNotionBodyBlock(projection));
