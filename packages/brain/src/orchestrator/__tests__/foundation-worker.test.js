@@ -37,6 +37,11 @@ test('API 密钥只传给选用 API 的宿主，不传给 Codex 或传统执行�
  expect(supervisorEnvironment(env,'openai_agents')).toEqual({OPENAI_AGENTS_API_KEY:'fixture-secret',SAFE:'value'});
  expect(env.CECELIA_INTERNAL_TOKEN).toBe('fixture-internal');
 });
+test('同一 Worker 的 API 模式不继承订阅目录和 Codex 登录配置，研发执行保留原配置',()=>{
+ const env={CODEX_HOME:'/fixture/only',OPENAI_AGENTS_API_KEY:'fixture-only'};
+ expect(supervisorEnvironment(env,'openai_agents')).toEqual({OPENAI_AGENTS_API_KEY:'fixture-only'});
+ expect(supervisorEnvironment(env,'codex')).toEqual({CODEX_HOME:'/fixture/only'});
+});
 test('发布方法原文进入Worker冻结清单，与服务端ready重建完全一致且恢复拒绝换方法',()=>{
  const f=fixture(),doc=JSON.parse(f.text),playbook={schema_version:1,content:'仅交付本流程的报告。\r\n按合同验收。'};
  function publish(value){doc.playbook=value;const text=JSON.stringify(doc);fs.writeFileSync(path.join(f.installed,'profile.json'),text);f.job.runtime.profile_ref.digest='sha256:'+hash(text);f.job.release.payload.components.find(c=>c.path==='profile.json').digest=f.job.runtime.profile_ref.digest;return text;}
