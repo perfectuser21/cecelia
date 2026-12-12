@@ -112,9 +112,23 @@ async function readCandidateSource(ledger,binding,file) {
   return bytes;
 }
 
-async function candidateChanges(files,ledger,binding) {
-  const candidates = files.filter(file => ['added','modified'].includes(file.status)
+async function candidateChanges(files,ledger,binding,missing) {
+  const eligible = files.filter(file => ['added','modified'].includes(file.status)
     && /\.(?:[cm]?js|tsx?)$/i.test(file.path) && !sensitiveSource.test(file.path));
+  const terms = [...new Set(missing.join(' ').toLowerCase().match(/[a-z][a-z0-9]{2,}/g))].slice(0,32);
+  const ranked = eligible.map(file => {
+    const parts = file.path.split('/');
+    const words = parts.pop().toLowerCase().replace(/\.[^.]+$/,'').split(/[^a-z0-9]+/);
+    return {file,words,depth:parts.length,test:testPath.test(file.path),matches:terms.filter(t=>words.includes(t)).length};
+  }).sort((a,b) => b.matches-a.matches || a.depth-b.depth);
+  const priority = new Set();
+  for (const test of [false,true]) {
+    for (const term of terms) {
+      const match = ranked.find(item => item.test===test && item.words.includes(term));
+      if (match) priority.add(match.file);
+    }
+  }
+  const candidates = [...priority,...eligible.filter(file => !priority.has(file))];
   const test = candidates.find(file => testPath.test(file.path));
   if (test && candidates.indexOf(test) > 1) {
     candidates.splice(candidates.indexOf(test),1);
@@ -130,7 +144,7 @@ async function candidateChanges(files,ledger,binding) {
     }
     const bytes = await readCandidateSource(ledger,binding,file);
     const source = new TextDecoder('utf-8',{ignoreBOM:true}).decode(
-      bytes.subarray(0,Math.min(32768,sourceBudget)),{stream:true});
+      bytes.subarray(0,Math.min(48*1024,sourceBudget)),{stream:true});
     const used = Buffer.byteLength(source);
     sourceBudget -= used;
     remaining -= used;
@@ -206,7 +220,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   }
   files.sort((a,b) => Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(a.path))
     - Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(b.path)));
-  const changes = await candidateChanges(files,ledger,binding);
+  const changes = await candidateChanges(files,ledger,binding,missing);
   const context = {criteria:binding.criteria,missing,changes};
   const threads = new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]);
   const assertCurrent = async () => {
