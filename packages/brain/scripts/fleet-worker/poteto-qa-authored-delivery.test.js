@@ -276,7 +276,10 @@ it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，�
   expect(f.registry.read(f.keyFor()).registration.criterion).toBe(f.criterion);
 });
 
-it('多判据二轮复核标明修订目标并保留全部提案，拒绝其他项时不得登记',async()=>{
+it.each([
+  ['错绑其他项', /review_response_invalid/],
+  ['拒绝整组', /review_rejected/],
+])('多判据二轮复核标明修订目标并保留全部提案，%s时不得登记',async(mode,expected)=>{
   const other={criterion:'配置文件 config.json 的 enabled 为 true',
     assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
   const f=reviewRepair('corrected',{firstCriterion:other.criterion});
@@ -288,12 +291,13 @@ it('多判据二轮复核标明修订目标并保留全部提案，拒绝其他�
       reviews.push(input);
       const rejected=input.targets[reviews.length===1 ? 1 : 0];
       return {stdin_sha256:hash(prompt),stdout:native({approved:false,proposals_sha256:input.proposals_sha256,
-        feedback:{kind:'repairable',reason:'weak_assertion',...rejected}})};
+        feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
     }
     if (role==='case-material') return judge(prompt,instructions);
     return {stdin_sha256:hash(prompt),stdout:native({proposals:[other,input.previous_proposals ? f.corrected : f.old]})};
   };
-  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(/review_response_invalid/);
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(expected);
+  expect(f.feedback).toHaveLength(1);
   expect(f.options.register).not.toHaveBeenCalled();
   expect(reviews).toHaveLength(2);
   expect(reviews[0]).not.toHaveProperty('revised_target');
