@@ -17,6 +17,8 @@ require('./qa-author-cli-boundaries.cjs')(work, root);
  const sample=Buffer.from('export function readState(){return "ready"}');
  const sha=require('node:crypto').createHash('sha1').update('blob '+sample.length+'\0').update(sample).digest('hex');
  if(['source','corrupted'].includes(process.env.QA_CLI_FIXTURE_MODE))Object.assign(files.at(-1),{status:'modified',sha});
+ if(process.env.QA_CLI_FIXTURE_MODE==='short-patch')Object.assign(files.at(-1),{
+   patch:'@@ -1 +1,2 @@\n-old\n+first',additions:2,deletions:1,changes:3});
  globalThis.fetch=async input=>{const url=new URL(input);if(url.hostname==='brain.invalid')return Response.json(url.pathname.endsWith('/'+id)?task:child);
  if(url.hostname!=='api.github.com')throw Error('fixture-network-denied');const p=url.pathname;
  if(p===`/repos/${repo}/contents/src/late.js`&&url.search==='?ref='+head){

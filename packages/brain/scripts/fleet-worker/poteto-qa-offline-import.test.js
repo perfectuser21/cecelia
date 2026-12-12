@@ -13,6 +13,7 @@ it.each([
   ['CLI 拒绝文件数漂移', 'qa-author-cli-preload.cjs', 'count-drift'],
   ['CLI 固定提交入口源码', 'qa-author-cli-preload.cjs', 'source'],
   ['CLI 拒绝同长度替换', 'qa-author-cli-preload.cjs', 'corrupted'],
+  ['CLI 拒绝缺行补丁', 'qa-author-cli-preload.cjs', 'short-patch'],
   ['CLI 字节预算', 'qa-author-cli-preload.cjs', 'budget'],
 ])('%s', (_title, fixtureName, mode) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -42,8 +43,8 @@ it.each([
     });
     if (cli) {
       expect(result.stderr).toContain('poteto_qa_not_verified');
-      if (mode === 'count-drift' || mode === 'corrupted') {
-        expect(result.status, result.stderr).toBe(mode === 'corrupted' ? 82 : 81);
+      if (['count-drift','corrupted','short-patch'].includes(mode)) {
+        expect(result.status, result.stderr).toBe(mode === 'count-drift' ? 81 : 82);
         expect(result.stdout.trim()).toBe('PAGES:[1,2]');
       } else {
         // 80 是模型桩哨兵，不代表签发通过。
