@@ -29,7 +29,7 @@ import {reconcileSteps} from '../../lib/step-reconcile.js';
 import {createFoundationTask} from '../../workflow-foundation/registry.js';
 import {dispatchNotionLeadgen,ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
 import {dispatchNotionBilibili} from '../../notion-bilibili-dispatch.js';
-import {dispatchNotionFoundation} from '../../notion-foundation-dispatch.js';
+import {ingestApiWorkflow} from '../fixtures/foundation-notion-inlet.js';
 import {buildTaskRunNotionBodyBlock,foundationTaskRunPageId} from '../../notion-push-sync.js';
 import {pushEnglishTask} from '../../lib/notion-english-task-sync.js';
 import {PUSH_QIUMI_QUERY,pushQiumiStatus} from '../../notion-gtd-sync.js';
@@ -183,7 +183,7 @@ it('Notion 入口经真实底座 Worker 调用 API 并在运行账本和投影�
  const {registration,release}=await fixture.publish();
  const pageId=randomUUID(),tenantId=randomUUID(),challenge=randomUUID();
  const bindingJson=JSON.stringify({[fixture.key]:{workflow_id:registration.workflow_id,release_id:release.id,source_tenant_id:'fixture',tenant_id:tenantId}});
- const {taskId}=await dispatchNotionFoundation(fixture.pool,{key:fixture.key,pageId,title:'摘要验收',sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'fixture',bindingJson,body:JSON.stringify({challenge})});
+ const {taskId}=await ingestApiWorkflow(fixture,pageId,bindingJson,{challenge});
  fixture.env.OPENAI_AGENTS_API_KEY=real?process.env.FOUNDATION_REAL_API_KEY:'fixture-only';
  delete fixture.env.FOUNDATION_REAL_API_KEY;
  if(real&&!fixture.env.OPENAI_AGENTS_API_KEY)throw Error('fixture_real_api_key_missing');
@@ -210,7 +210,7 @@ it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独
  const {registration,release}=await fixture.publish();
  const pageId=randomUUID(),tenantId=randomUUID();
  const bindingJson=JSON.stringify({[fixture.key]:{workflow_id:registration.workflow_id,release_id:release.id,source_tenant_id:'fixture',tenant_id:tenantId}});
- const {taskId}=await dispatchNotionFoundation(fixture.pool,{key:fixture.key,pageId,title:'API Activity 验收',sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'fixture',bindingJson,body:JSON.stringify({label:'隔离测试'})});
+ const {taskId}=await ingestApiWorkflow(fixture,pageId,bindingJson,{label:'隔离测试'});
  fixture.env.OPENAI_AGENTS_API_KEY=real?realKey:'fixture-only';
  if(!real)fixture.env.NODE_OPTIONS='--import='+pathToFileURL(path.join(fixture.brain,'src/__tests__/fixtures/foundation-fake-api-activity-preload.mjs')).href;
  const execution=await fixture.worker(taskId).done;
