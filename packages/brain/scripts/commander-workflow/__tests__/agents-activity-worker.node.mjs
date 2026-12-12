@@ -103,7 +103,7 @@ test('真实独立 Worker 进程由持有者核权，并且工作记录不包含
  assert.ok(checks>=2);assert.equal(hostToolsAreQuiescent(root,identity,deadline),true);
  for(const file of ['activity-input.json','host-tools-binding.json'])assert(!fs.readFileSync(path.join(root,file),'utf8').includes('fixture-secret-not-for-disk'));
  await owner.close();
- const supervised=path.join(root,'supervised');
+ const supervised=path.join(root,'private','supervised');
  const owner2=await openActivityOwnerChannel({directory:root,identity,assertOwner:async()=>{checks++;}});
  t.after(()=>owner2.close());
  const activity={budget:{max_duration_s:3,heartbeat_s:1},runtime:{entry:new URL('../agents-activity-worker.mjs',import.meta.url).pathname,cleanup_grace_s:1}};
