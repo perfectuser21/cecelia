@@ -37,10 +37,15 @@ with tempfile.TemporaryDirectory() as tmp:
     old_sha = 'a' * 40
     old = r.RELEASES / old_sha
     r.put(old / 'SOURCE_REVISION', old_sha.encode())
+    base = 'sha256:aeaf290525a623a2182fdce5376ca914e9de2d0b1bab0ba18d7d07b9ea379033'
+    manifest = {'schema_version':'poteto-qa-cases/v1', 'repo':'perfectuser21/cecelia',
+                'image':base, 'cases':[{'id':'existing-case'}]}
     for lane in ('launcher', 'probe'):
         profile = {'release': str(old / lane), 'launcher': str(old / lane / 'run-poteto-qa'), 'artifacts': {}}
         for name in r.PROFILE_FILES:
             data = ('exec ' + str(old) + '/entry' if name == 'run-poteto-qa' else name).encode()
+            if name == 'poteto-qa-cases.json':
+                data = r.packed(manifest)
             r.put(old / lane / name, data)
             profile['artifacts'][name] = r.digest(data)
         profile['sha256'] = profile['artifacts']['run-poteto-qa']
@@ -86,6 +91,74 @@ with tempfile.TemporaryDirectory() as tmp:
     contract = json.loads((out / 'contract/source-and-incumbent.json').read_bytes())
     assert contract['issuer']['replace_only']['probe_profile'] == str(r.RELEASES/revision/'staging/probe.json')
     assert contract['preserved_input_sha256'][str(r.ACTIVE)] == r.digest(r.ACTIVE.read_bytes())
+    for lane in ('launcher', 'probe'):
+        assert (out / 'release'/lane/'poteto-qa-cases.json').read_bytes() == r.packed(manifest)
+    assert 'brain_image' not in contract
+    from unittest.mock import patch
+    image = 'sha256:' + 'c'*64
+    lock = r.digest((repo/'package-lock.json').read_bytes())
+    (repo/'package-lock.json').write_bytes(b'dirty')
+    def local_inspect(argv, **kwargs):
+        if argv[:3] == ['docker','image','inspect']:
+            assert argv[-1] == image
+            return r.packed({'id':image, 'base':base, 'lock':lock, 'os':'linux', 'arch':'arm64'})
+        return original(argv, **kwargs)
+    original = subprocess.check_output
+    with patch.object(subprocess, 'check_output', local_inspect):
+        bound = root / 'bound'
+        # 从正式 CLI 开始，保留真实 Git 取件、清单组装和验包，外部安装器只记录调用。
+        from contextlib import redirect_stdout
+        r.AUTHORITY = root/'authority'
+        calls, stdout = [], io.StringIO()
+        original_run = subprocess.run
+        def capture_verifier(command, *args, **kwargs):
+            if command[0] == '/usr/bin/python3':
+                calls.append((command, kwargs))
+                return subprocess.CompletedProcess(command, 0)
+            return original_run(command, *args, **kwargs)
+        argv = [spec.origin,'stage',revision,str(repo),str(bound),'--npm-cache',str(cache),'--brain-image',image]
+        with patch.object(sys, 'argv', argv), patch.object(subprocess,'run',capture_verifier), redirect_stdout(stdout):
+            r.main()
+        digest = r.verify(bound, revision)
+        assert digest != r.verify(out, revision)
+        assert calls == [(['/usr/bin/python3','-B',str(r.AUTHORITY/old_sha/'inactive-install.py'),
+                          str(bound.resolve()),revision,digest,'--verify-only'],{'check':True})]
+        assert json.loads(stdout.getvalue()) == {'revision':revision, 'bundle_sha256':digest,
+                                                 'expected_active':r.digest(r.ACTIVE.read_bytes())}
+        assert not (r.RELEASES/revision).exists()
+        binding = json.loads((bound/'contract/source-and-incumbent.json').read_bytes())['brain_image']
+        assert binding == {'image':image, 'base':base, 'lock_sha256':lock}
+        assert (bound/'release/probe/workspace-cases.json').read_bytes() == b'workspace'
+        for lane in ('launcher', 'probe'):
+            assert json.loads((bound/'release'/lane/'poteto-qa-cases.json').read_bytes()) == dict(manifest,image=image)
+            assert (old/lane/'poteto-qa-cases.json').read_bytes() == r.packed(manifest)
+    contract_file = bound/'contract/source-and-incumbent.json'
+    before = contract_file.read_bytes()
+    contract_file.write_bytes(before.replace(image.encode(),('sha256:'+'e'*64).encode()))
+    inventory = bound/'SHA256SUMS'
+    inventory.write_text(inventory.read_text().replace(r.digest(before),r.digest(contract_file.read_bytes())))
+    try:
+        r.verify(bound, revision)
+        raise AssertionError('accepted a different image in manifest and contract')
+    except ValueError: pass
+    for key in ['id','base','lock','os','arch']:
+        wrong = dict(id=image,base=base,lock=lock,os='linux',arch='arm64')
+        wrong[key] = 'f'*64
+        with patch.object(subprocess, 'check_output', return_value=r.packed(wrong)):
+            try:
+                r.inspect_brain_image(image, lock)
+                raise AssertionError('accepted mismatched ' + key)
+            except ValueError: pass
+    for wrong in [dict(manifest, repo='other/repo'),dict(manifest, image='sha256:'+'a'*64)]:
+        try:
+            r.bind_brain_manifest(r.packed(wrong),binding)
+            raise AssertionError('accepted unrelated manifest')
+        except ValueError: pass
+    try:
+        r.inspect_brain_image('brain:latest',lock)
+        raise AssertionError('accepted mutable tag')
+    except ValueError: pass
+    (repo/'package-lock.json').write_bytes(r.git(repo, 'show', revision+':package-lock.json'))
     stage_store = r.MODULES + 'poteto-qa-stage-store.mjs'
     stage_submit = r.MODULES + 'poteto-qa-stage-submit.mjs'
     assert stage_submit not in contract['source_sha256_by_path']
@@ -104,6 +177,76 @@ with tempfile.TemporaryDirectory() as tmp:
     git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','complete stage bundle')
     new_files, _ = r.source_tree(repo, git('rev-parse','HEAD'), root/'complete-sender', cache)
     assert all(item in new_files for item in (stage_store, stage_submit))
+    # 模拟首发绑定以后，直接换镜和先仅升级源码再换镜两条路径。
+    import shutil
+    def activate_fixture(bundle, sha):
+        r.verify(bundle, sha)
+        dest = r.RELEASES / sha
+        shutil.copytree(bundle/'release',dest)
+        authority = r.AUTHORITY / sha
+        shutil.copytree(bundle/'contract',authority)
+        inventory = (bundle/'SHA256SUMS').read_bytes()
+        r.put(authority/'SHA256SUMS', inventory)
+        r.put(authority/'APPROVED-SHA256SUMS', r.digest(inventory).encode())
+        r.ACTIVE.write_bytes((authority/'expected-launcher-profile.json').read_bytes())
+        r.put(dest/'staging/probe.json',(authority/'expected-probe-profile.json').read_bytes())
+        r.put(dest/'staging/issuer.json',r.packed(dict(issuer,probe_profile=str(dest/'staging/probe.json'))))
+        return authority
+    def next_revision(number):
+        (repo/'package-lock.json').write_bytes(r.packed(dict(json.loads(r.git(repo,'show',revision+':package-lock.json')),version=number)))
+        git('add','package-lock.json')
+        git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','version')
+        return git('rev-parse','HEAD')
+    def expect_rejected(name):
+        try:
+            r.stage(repo,third,cache,root/name,brain_image=image)
+            raise AssertionError('invalid incumbent: '+name)
+        except (ValueError, FileNotFoundError): pass
+    saved_active = r.ACTIVE.read_bytes()
+    initial = root/'initial'
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.stage(repo,revision,cache,initial,brain_image=image)
+    activate_fixture(initial,revision)
+    second = next_revision('2')
+    image = 'sha256:' + 'd'*64
+    lock = r.digest((repo/'package-lock.json').read_bytes())
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.stage(repo,second,cache,root/'direct',brain_image=image)
+        r.verify(root/'direct',second)
+    middle = root/'middle'
+    r.stage(repo,second,cache,middle)
+    middle_contract = json.loads((middle/'contract/source-and-incumbent.json').read_bytes())
+    assert middle_contract['brain_image'] == binding
+    assert middle_contract['source_sha256_by_path']['package-lock.json'] == lock != binding['lock_sha256']
+    approved = activate_fixture(middle,second)
+    third = next_revision('3')
+    lock = r.digest((repo/'package-lock.json').read_bytes())
+    final = root/'final'
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.stage(repo,third,cache,final,brain_image=image)
+        r.verify(final,third)
+        for lane in ('launcher','probe'):
+            assert json.loads((final/'release'/lane/'poteto-qa-cases.json').read_bytes()) == dict(manifest,image=image)
+        evidence = approved/'source-and-incumbent.json'
+        original_evidence = evidence.read_bytes()
+        evidence.unlink()
+        expect_rejected('missing')
+        evidence.write_bytes(original_evidence+b' ')
+        expect_rejected('unapproved')
+        evidence.write_bytes(original_evidence)
+        probe = r.RELEASES/second/'staging/probe.json'
+        mismatch = r.RELEASES/second/'probe/poteto-qa-cases.json'
+        mismatch.write_bytes(r.packed(dict(manifest,image='sha256:'+'f'*64)))
+        profile = json.loads(probe.read_bytes())
+        profile['artifacts']['poteto-qa-cases.json'] = r.digest(mismatch.read_bytes())
+        probe.write_bytes(r.packed(profile))
+        expect_rejected('mismatched-lanes')
+        (r.RELEASES/second/'launcher/poteto-qa-cases.json').write_bytes(mismatch.read_bytes())
+        launcher = json.loads(r.ACTIVE.read_bytes())
+        launcher['artifacts']['poteto-qa-cases.json'] = r.digest(mismatch.read_bytes())
+        r.ACTIVE.write_bytes(r.packed(launcher))
+        expect_rejected('unapproved-lanes')
+    r.ACTIVE.write_bytes(saved_active)
     (out/'release/probe/poteto-qa-cases.mjs').write_bytes(b'drift')
     try:
         r.verify(out, revision)
