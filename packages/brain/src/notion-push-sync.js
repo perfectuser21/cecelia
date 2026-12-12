@@ -1632,6 +1632,20 @@ async function syncOpsMembersRelation(pool, token) {
  * task_runs 行 → Notion 「Runs」库 properties：一次执行一行，开始/结束/exit/产物人可见。
  * 没发生的事不编造：running 行无 EndedAt/ExitCode/Minutes。
  */
+export function foundationTaskRunPageId(row,tasksDb) {
+  if(row.task_payload?.source!=='notion_foundation')return row.task_page_id ?? null;
+  const payload=row.task_payload,page=payload.notion_page_id;
+  const normalized=value=>typeof value==='string'?value.toLowerCase().replaceAll('-',''):'';
+  if(normalized(tasksDb)!==normalized(NOTION_TASKS_DB)
+    ||typeof page!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(page)
+    ||payload.commander_protocol!=='commander-foundation-v1'||row.context?.source!=='commander-foundation'
+    ||!payload.workflow_key||row.context.workflow_key!==payload.workflow_key
+    ||!row.task_tenant_id||row.task_tenant_id!==payload.tenant_id
+    ||payload.foundation_request?.source_id!=='foundation:notion:'+page
+    ||row.task_page_id&&normalized(row.task_page_id)!==normalized(page))return null;
+  return page;
+}
+
 export function buildTaskRunNotionProperties(r) {
   const observed = observedRun(r, { script: r.script });
   const started = r.started_at ? new Date(r.started_at) : null;
@@ -1738,7 +1752,7 @@ async function pushTaskRuns(pool, token) {
   const bodyDeadline=Date.now()+45000;
   await pushRegisteredRows(pool, token, {
     table: 'task_runs', dbId, rows, buildProps: r => buildTaskRunNotionProperties({ ...r,
-      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: tasksDb ? r.task_page_id : null, task_relation_configured:Boolean(tasksDb) }),
+      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: tasksDb ? foundationTaskRunPageId(r,tasksDb) : null, task_relation_configured:Boolean(tasksDb) }),
     notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard:true, snapshotTaskRelation:true,
     syncBody:(row,pageId)=>syncManagedBodyBlock(token,pageId,buildTaskRunNotionBodyBlock(row),
       (...args)=>{if(Date.now()>=bodyDeadline)throw Error('Run来源正文同步预算耗尽');return notionReq(...args);},RUN_SOURCE_MARKER),

@@ -2,6 +2,7 @@ import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {privateFixtureDatabase} from '../fixtures/private-fixture-db.js';
 import {pushRegisteredRows} from '../../lib/notion-projection-engine.js';
+import {foundationTaskRunPageId,NOTION_TASKS_DB} from '../../notion-push-sync.js';
 
 let fixture,db,select;
 beforeAll(async()=>{
@@ -18,6 +19,15 @@ beforeAll(async()=>{
 });
 afterAll(async()=>{await fixture?.close();});
 beforeEach(async()=>{await db.query('TRUNCATE task_runs,tasks,run_definition_bindings,workflow_definition_versions,projection_links');});
+
+it('Notion 原任务仅保存在载荷时，真实运行快照关联原任务页',async()=>{
+ const page='11111111-1111-4111-8111-111111111111';
+ const payload={source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}};
+ await db.query("INSERT INTO tasks VALUES ('task','测试',NULL,'tenant',$1,'{}','2024-01-01','2024-01-01')",[payload]);
+ await db.query("INSERT INTO task_runs VALUES ('run','success','2024-01-02','run-page','old-digest','2024-01-01','task','run',NULL,$1,'2024-01-01')",[{source:'commander-foundation',workflow_key:'flow'}]);
+ const row=(await db.query(select)).rows[0];expect(row.task_page_id).toBeNull();
+ expect(foundationTaskRunPageId(row,NOTION_TASKS_DB)).toBe(page);
+});
 
 it('运行页已同步后任务页才出现，下一轮必须重新投影并看到真实关联',async()=>{
  await db.query("INSERT INTO tasks VALUES ('task','测试',NULL,'tenant','{}','{}','2024-01-01','2024-01-01')");

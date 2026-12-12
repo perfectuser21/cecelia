@@ -156,6 +156,18 @@ describe('接线钉子', () => {
 });
 
 describe('Workflow真实关系与历史版本',()=>{
+ it('Notion 来源的底座运行使用固定来源页，身份冲突时不关联其他页',async()=>{
+  const {foundationTaskRunPageId,NOTION_TASKS_DB}=await import('../notion-push-sync.js');
+  const page='11111111-1111-4111-8111-111111111111';
+  const row={...RUN,task_type:'workflow_dispatch',task_page_id:null,task_tenant_id:'tenant',
+   context:{source:'commander-foundation',workflow_key:'flow'},
+   task_payload:{source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}}};
+  expect(foundationTaskRunPageId(row,NOTION_TASKS_DB)).toBe(page);
+  for(const bad of [{task_page_id:'22222222-2222-4222-8222-222222222222'},{task_tenant_id:'other'},
+   {context:{source:'commander-foundation',workflow_key:'other'}}])
+   expect(foundationTaskRunPageId({...row,...bad},NOTION_TASKS_DB)).toBeNull();
+  expect(foundationTaskRunPageId(row,'33333333-3333-4333-8333-333333333333')).toBeNull();
+ });
  it('已配置任务关系但任务页消失时明确清除旧关联',async()=>{
   const {buildTaskRunNotionProperties}=await import('../notion-push-sync.js');
   const p=buildTaskRunNotionProperties({...RUN,task_page_id:null,task_relation_configured:true});
