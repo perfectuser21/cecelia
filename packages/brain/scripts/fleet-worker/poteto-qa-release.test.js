@@ -159,6 +159,72 @@ with tempfile.TemporaryDirectory() as tmp:
     git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','complete stage bundle')
     new_files, _ = r.source_tree(repo, git('rev-parse','HEAD'), root/'complete-sender', cache)
     assert all(item in new_files for item in (stage_store, stage_submit))
+    # 模拟首发绑定以后，直接换镜和先仅升级源码再换镜两条路径。
+    import shutil
+    r.AUTHORITY = root/'authority'
+    def activate_fixture(bundle, sha):
+        r.verify(bundle, sha)
+        dest = r.RELEASES / sha
+        shutil.copytree(bundle/'release',dest)
+        authority = r.AUTHORITY / sha
+        shutil.copytree(bundle/'contract',authority)
+        inventory = (bundle/'SHA256SUMS').read_bytes()
+        r.put(authority/'SHA256SUMS', inventory)
+        r.put(authority/'APPROVED-SHA256SUMS', r.digest(inventory).encode())
+        r.ACTIVE.write_bytes((authority/'expected-launcher-profile.json').read_bytes())
+        r.put(dest/'staging/probe.json',(authority/'expected-probe-profile.json').read_bytes())
+        r.put(dest/'staging/issuer.json',r.packed(dict(issuer,probe_profile=str(dest/'staging/probe.json'))))
+        return authority
+    def next_revision(number):
+        (repo/'package-lock.json').write_bytes(r.packed(dict(json.loads(r.git(repo,'show',revision+':package-lock.json')),version=number)))
+        git('add','package-lock.json')
+        git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','version')
+        return git('rev-parse','HEAD')
+    def expect_rejected(name):
+        try:
+            r.stage(repo,third,cache,root/name,brain_image=image)
+            raise AssertionError('invalid incumbent: '+name)
+        except (ValueError, FileNotFoundError): pass
+    saved_active = r.ACTIVE.read_bytes()
+    initial = root/'initial'
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.stage(repo,revision,cache,initial,brain_image=image)
+    activate_fixture(initial,revision)
+    second = next_revision('2')
+    image = 'sha256:' + 'd'*64
+    lock = r.digest((repo/'package-lock.json').read_bytes())
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.stage(repo,second,cache,root/'direct',brain_image=image)
+        r.verify(root/'direct',second)
+    middle = root/'middle'
+    r.stage(repo,second,cache,middle)
+    middle_contract = json.loads((middle/'contract/source-and-incumbent.json').read_bytes())
+    assert middle_contract['brain_image'] == binding
+    assert middle_contract['source_sha256_by_path']['package-lock.json'] == lock != binding['lock_sha256']
+    approved = activate_fixture(middle,second)
+    third = next_revision('3')
+    lock = r.digest((repo/'package-lock.json').read_bytes())
+    final = root/'final'
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.stage(repo,third,cache,final,brain_image=image)
+        r.verify(final,third)
+        for lane in ('launcher','probe'):
+            assert json.loads((final/'release'/lane/'poteto-qa-cases.json').read_bytes()) == dict(manifest,image=image)
+        evidence = approved/'source-and-incumbent.json'
+        original_evidence = evidence.read_bytes()
+        evidence.unlink()
+        expect_rejected('missing')
+        evidence.write_bytes(original_evidence+b' ')
+        expect_rejected('unapproved')
+        evidence.write_bytes(original_evidence)
+        probe = r.RELEASES/second/'staging/probe.json'
+        mismatch = r.RELEASES/second/'probe/poteto-qa-cases.json'
+        mismatch.write_bytes(r.packed(manifest))
+        profile = json.loads(probe.read_bytes())
+        profile['artifacts']['poteto-qa-cases.json'] = r.digest(mismatch.read_bytes())
+        probe.write_bytes(r.packed(profile))
+        expect_rejected('mismatched-lanes')
+    r.ACTIVE.write_bytes(saved_active)
     (out/'release/probe/poteto-qa-cases.mjs').write_bytes(b'drift')
     try:
         r.verify(out, revision)
