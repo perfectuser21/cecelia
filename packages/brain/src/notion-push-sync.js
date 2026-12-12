@@ -434,7 +434,7 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
         if(recovered)await notionReq(token,`/pages/${page.id}`,'PATCH',{properties});
         propertiesComplete=true;
         // 页身份先保存，正文失败重试复用同页，不重复建页。
-        await pool.query(`UPDATE tasks SET notion_id=$2,notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1`,[t.id,page.id]);
+        await pool.query(`UPDATE tasks SET notion_id=$2,updated_at=NOW(),notion_props=COALESCE(notion_props,'{}'::jsonb)||jsonb_build_object('pushed_status','pending_body') WHERE id=$1`,[t.id,page.id]);
         await syncTaskProgress(token,page.id,t,notionReq);
         // 页 id 是 $2，指纹参数顺延一位
         const createFpSql = fpSql.replace(/\$(\d+)::text/g, (_m, n) => `$${Number(n) + 1}::text`);
@@ -456,8 +456,8 @@ async function pushTaskRows(pool, token, rows, { blockedBy = false } = {}) {
       // 或 legacy id 绑到错库(400 schema 不符) → 清指纹与 id，下轮 create 重建到正确的库
       if (!propertiesComplete && ((isPageGoneError(err) && t.notion_props?.pushed_status) || isWrongDatabaseError(err))) {
         await pool.query(
-          `UPDATE tasks SET notion_id=NULL, notion_props = notion_props - 'pushed_status' WHERE id=$1`,
-          [t.id],
+          `UPDATE tasks SET notion_id=NULL, updated_at=NOW(), notion_props = notion_props - 'pushed_status' WHERE id=$1 AND notion_id IS NOT DISTINCT FROM $2`,
+          [t.id,t.notion_id],
         ).catch(() => {});
       }
     }
@@ -1657,7 +1657,7 @@ export function buildTaskRunNotionProperties(r) {
     ['failed','timeout'].includes(observed.status)&&!observed.failure?'具体原因未知（该次运行未保存失败证据）':null].filter(Boolean).join(' · ');
   if (failureText||historicalError) p.Error = { rich_text: buildRichText(failureText||historicalError) };
   if (r.workflow_page_id) p.Workflow = { relation: [{ id: r.workflow_page_id }] };
-  if (r.task_page_id) p.Task = { relation: [{ id: r.task_page_id }] };
+  if (r.task_page_id || r.task_relation_configured) p.Task = { relation: r.task_page_id ? [{ id: r.task_page_id }] : [] };
   p['业务状态'] = { select: { name: observed.status } };
   for (const [column, key] of Object.entries({ '流程版本': 'workflow_version', '定义版本': 'definition_version_id',
     '源码版本': 'source_revision', '辅助源码版本': 'control_source_revision', '设备': 'phone_serial', '批次任务': 'batch_task_id' })) {
@@ -1717,7 +1717,7 @@ async function pushTaskRuns(pool, token) {
     return; // schema身份未证实，禁止把Run写进错误关系目标。
   }
   const { rows } = await pool.query(
-    `SELECT r.*, t.title AS task_title, t.notion_id AS task_page_id, pl.external_id AS workflow_page_id,
+    `SELECT r.*, r.updated_at::text AS snapshot_updated_at, t.title AS task_title, t.notion_id AS task_page_id, t.tenant_id AS task_tenant_id, t.payload AS task_payload, pl.external_id AS workflow_page_id,
             jsonb_build_object('id',v.id,'version',v.payload->'contract'->>'version','source_commit',v.source_commit) AS definition_version,
             jsonb_build_object('run_id',t.result->'script'->>'run_id','stdout',t.result->'script'->>'stdout') AS script
        FROM task_runs r
@@ -1728,6 +1728,7 @@ async function pushTaskRuns(pool, token) {
          AND (pl.entity_id=r.workflow_id OR (r.workflow_id IS NULL AND pl.entity_id::text=t.payload->>'workflow_id'
            AND (NOT COALESCE(r.context->'workflow_snapshot' ? 'workflow_id',false) OR lower(r.context->'workflow_snapshot'->>'workflow_id')=pl.entity_id::text)))
       WHERE r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at
+         OR t.notion_synced_at > r.notion_synced_at OR t.updated_at > r.notion_synced_at
          OR pl.external_id IS NOT NULL
       ORDER BY r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
       LIMIT 100`);
@@ -1737,8 +1738,8 @@ async function pushTaskRuns(pool, token) {
   const bodyDeadline=Date.now()+45000;
   await pushRegisteredRows(pool, token, {
     table: 'task_runs', dbId, rows, buildProps: r => buildTaskRunNotionProperties({ ...r,
-      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: tasksDb ? r.task_page_id : null }),
-    notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000,
+      workflow_page_id: workflowsDb ? r.workflow_page_id : null, task_page_id: tasksDb ? r.task_page_id : null, task_relation_configured:Boolean(tasksDb) }),
+    notionReq, logSyncError, isStaleRelationError, isWrongDatabaseError, label: 'task_run',budgetMs:45000, snapshotGuard:true, snapshotTaskRelation:true,
     syncBody:(row,pageId)=>syncManagedBodyBlock(token,pageId,buildTaskRunNotionBodyBlock(row),
       (...args)=>{if(Date.now()>=bodyDeadline)throw Error('Run来源正文同步预算耗尽');return notionReq(...args);},RUN_SOURCE_MARKER),
   });

@@ -38,11 +38,14 @@ const RUN = {
 
 function makePool({ registered }) {
   const calls = [];
-  return {
+  const pool = {
     calls,
     query: vi.fn(async (sql, params) => {
       const text = String(sql);
       calls.push({ sql: text, params });
+      if (text.includes('pg_try_advisory_lock')) return { rows: [{locked:true}] };
+      if (text.includes('pg_advisory_unlock')) return { rows: [{unlocked:true}] };
+      if (text.startsWith('SELECT id FROM task_runs')) return { rows: [{id:RUN.id}] };
       if (/FROM notion_projection_map/.test(text)) {
         return { rows: registered ? [{ notion_db_id: 'db-runs' }] : [] };
       }
@@ -50,6 +53,8 @@ function makePool({ registered }) {
       return { rows: [] };
     }),
   };
+  pool.connect=async()=>({query:pool.query,release:()=>{}});
+  return pool;
 }
 
 beforeEach(() => {
@@ -151,6 +156,12 @@ describe('接线钉子', () => {
 });
 
 describe('Workflow真实关系与历史版本',()=>{
+ it('已配置任务关系但任务页消失时明确清除旧关联',async()=>{
+  const {buildTaskRunNotionProperties}=await import('../notion-push-sync.js');
+  const p=buildTaskRunNotionProperties({...RUN,task_page_id:null,task_relation_configured:true});
+  expect(p.Task.relation).toEqual([]);
+  expect(buildTaskRunNotionProperties({...RUN,task_page_id:null,task_relation_configured:false})).not.toHaveProperty('Task');
+ });
  it('关联真正Workflow/Task页，deferred与transport success分开，旧版本不伪造',async()=>{
   const {buildTaskRunNotionProperties}=await import('../notion-push-sync.js');
   const p=buildTaskRunNotionProperties({...RUN,workflow_page_id:'workflow-page',task_page_id:'task-page',

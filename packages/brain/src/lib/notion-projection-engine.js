@@ -63,6 +63,7 @@ export function isPageGoneError(err) {
  * @param {Function} o.buildProps     (row) => properties
  * @param {Function} [o.buildChildren] (row) => children blocks（仅创建时附带）
  * @param {Function} [o.syncBody] (row,pageId) => 正文同步并读回；成功后才标整行完成
+ * @param {boolean} [o.snapshotGuard] 行含数据库原样的 snapshot_updated_at；逐行串行并保护快照
  * @param {number} [o.budgetMs] 本批预算，未开始的行不触碰
  * @param {Function} o.notionReq      (token, path, method, body) => json
  * @param {Function} [o.logSyncError] (pool, msg)
@@ -73,7 +74,7 @@ export function isPageGoneError(err) {
  */
 export async function pushRegisteredRows(pool, token, o) {
   const {
-    table, dbId, rows, buildProps, buildChildren, notionReq, syncBody, budgetMs=Infinity,
+    table, dbId, rows, buildProps, buildChildren, notionReq, syncBody, snapshotGuard = false, snapshotTaskRelation = false, budgetMs=Infinity,
     logSyncError = async () => {}, isStaleRelationError = () => false,
     isWrongDatabaseError = () => false, onFatal = () => false, label = typeof table === 'function' ? 'rows' : table,
   } = o;
@@ -83,21 +84,55 @@ export async function pushRegisteredRows(pool, token, o) {
   const deadline=Date.now()+budgetMs;
   for (const r of rows) {
     if(Date.now()>=deadline)break;
+    let client, locked = false;
+    let db = pool;
     let properties,bodyPhase=false;
     try {
+      if (snapshotGuard) {
+        client = await pool.connect();
+        db = client;
+        const lock = await db.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [`notion-projection:${tableFor(r)}:${r.id}`]);
+        locked = lock.rows[0]?.locked === true;
+        if (!locked) continue;
+        const current = await db.query(`SELECT id FROM ${tableFor(r)} WHERE id=$1 AND updated_at=$2::timestamptz AND notion_id IS NOT DISTINCT FROM $3 AND notion_digest IS NOT DISTINCT FROM $4`,
+          [r.id, r.snapshot_updated_at, r.notion_id ?? null, r.notion_digest ?? null]);
+        if (!current.rows.length) continue;
+      }
+      const synced = snapshotGuard ? `CASE WHEN updated_at = $SNAP::timestamptz THEN NOW() ELSE NULL END` : 'NOW()';
+      const finish = async (sql, params) => {
+        let expression = synced.replaceAll('$SNAP', `$${params.length + 1}`);
+        const values = snapshotGuard ? [...params, r.snapshot_updated_at] : [...params];
+        if (snapshotGuard && snapshotTaskRelation) {
+          const offset = values.length;
+          expression = expression.replace(' THEN NOW()', ` AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_runs.task_id AND t.notion_id IS NOT DISTINCT FROM $${offset + 1} AND t.tenant_id IS NOT DISTINCT FROM $${offset + 2} AND t.payload IS NOT DISTINCT FROM $${offset + 3}::jsonb) THEN NOW()`);
+          values.push(r.task_page_id ?? null, r.task_tenant_id ?? null, r.task_payload == null ? null : JSON.stringify(r.task_payload));
+        }
+        if (!snapshotGuard || !snapshotTaskRelation) return db.query(sql.replace('NOW()', expression), values);
+        // 锁定关联任务后再核对身份并更新运行，避免任务页在核对与写回之间改变。
+        await db.query('BEGIN');
+        try {
+          await db.query('SELECT id FROM tasks WHERE id=$1 FOR SHARE', [r.task_id]);
+          const result = await db.query(sql.replace('NOW()', expression), values);
+          await db.query('COMMIT');
+          return result;
+        } catch (error) {
+          await db.query('ROLLBACK').catch(() => {});
+          throw error;
+        }
+      };
       properties = buildProps(r);
       const digest = propsDigest(properties);
       if (r.notion_id && r.notion_digest === digest) {
         if(syncBody){bodyPhase=true;await syncBody(r,r.notion_id);bodyPhase=false;}
         // 指纹同：不打 Notion；但要把 synced 抬到现在，否则 updated_at > notion_synced_at 的行
         // 会在每轮 LIMIT 里永久占位，把别的行饿死
-        await pool.query(`UPDATE ${tableFor(r)} SET notion_synced_at = NOW() WHERE id = $1`, [r.id]).catch(() => {});
+        await finish(`UPDATE ${tableFor(r)} SET notion_synced_at = NOW() WHERE id = $1`, [r.id]).catch(() => {});
         stat.skipped++; continue;
       }
       if (r.notion_id) {
         await notionReq(token, `/pages/${r.notion_id}`, 'PATCH', { properties });
         if(syncBody){bodyPhase=true;await syncBody(r,r.notion_id);bodyPhase=false;}
-        await pool.query(
+        await finish(
           `UPDATE ${tableFor(r)} SET notion_digest = $2, notion_synced_at = NOW() WHERE id = $1`, [r.id, digest]);
         stat.patched++;
       } else {
@@ -106,10 +141,10 @@ export async function pushRegisteredRows(pool, token, o) {
           { parent: { database_id: dbId }, properties, ...(children?.length ? { children } : {}) });
         if(syncBody){
           // 正文失败也必须保留新页身份，重试沿用该页；未核验正文不能标完整同步。
-          await pool.query(`UPDATE ${tableFor(r)} SET notion_id=$2, notion_synced_at=NULL WHERE id=$1`,[r.id,page.id]);
+          await db.query(`UPDATE ${tableFor(r)} SET notion_id=$2, notion_synced_at=NULL WHERE id=$1`,[r.id,page.id]);
           bodyPhase=true;await syncBody(r,page.id);bodyPhase=false;
         }
-        await pool.query(
+        await finish(
           `UPDATE ${tableFor(r)} SET notion_id = $2, notion_digest = $3, notion_synced_at = NOW() WHERE id = $1`,
           [r.id, page.id, digest]);
         stat.created++;
@@ -118,16 +153,27 @@ export async function pushRegisteredRows(pool, token, o) {
       if (!bodyPhase && onFatal(err)) { stat.failed++; return stat; }
       // 子块404或正文schema错误不能证明Run页已消失；保留页ID重试。
       if (!bodyPhase && ((isPageGoneError(err) && r.notion_id) || isWrongDatabaseError(err))) {
-        await pool.query(`UPDATE ${tableFor(r)} SET notion_id = NULL, notion_digest = NULL WHERE id = $1`, [r.id]).catch(() => {});
+        await db.query(`UPDATE ${tableFor(r)} SET notion_id = NULL, notion_digest = NULL WHERE id = $1`, [r.id]).catch(() => {});
         stat.cleared++;
         continue;
       }
-      if(syncBody)await pool.query(`UPDATE ${tableFor(r)} SET ${bodyPhase?'notion_digest=NULL, ':''}notion_synced_at=NULL WHERE id=$1`,[r.id]).catch(()=>{});
+      if(syncBody)await db.query(`UPDATE ${tableFor(r)} SET ${bodyPhase?'notion_digest=NULL, ':''}notion_synced_at=NULL WHERE id=$1`,[r.id]).catch(()=>{});
       stat.failed++;
       console.warn(`[notion-push-sync] ${label} ${r.id} 推送失败: ${err.message}`);
       await logSyncError(pool, err.message);
       if (isStaleRelationError(err) && !syncBody) {
         await pool.query(`UPDATE ${tableFor(r)} SET notion_synced_at = NOW() WHERE id = $1`, [r.id]).catch(() => {});
+      }
+    } finally {
+      if (client) {
+        let unlockError;
+        if (locked) {
+          try {
+            const result = await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked', [`notion-projection:${tableFor(r)}:${r.id}`]);
+            if (result.rows[0]?.unlocked !== true) unlockError = new Error('projection advisory lock was not released');
+          } catch (err) { unlockError = err; }
+        }
+        client.release(unlockError);
       }
     }
   }
