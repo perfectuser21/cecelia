@@ -27,6 +27,10 @@ function fixture(mode) {
  const {criteria,...wire}=binding;
  const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
  const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'export const state = "ready";'}];
+ if(mode==='budget'){
+   for(let i=0;i<11;i++) files[i]={filename:i===10?'src/sample.test.js':i===0?'src/secrets.js':'src/'+i+'.js',
+     patch:'x'.repeat(20000),status:'modified',sha:lateSha};
+ }
  const withSource=['source','wrong-sha','unreadable','wrong-bytes'].includes(mode);
  if(withSource) Object.assign(files.at(-1),{status:'modified',sha:lateSha});
  const sourcePath=`/repos/${repo}/contents/src/late.js?ref=${binding.head}`;
@@ -37,7 +41,7 @@ function fixture(mode) {
      sourceRequests.push([opts.method,url.pathname+url.search]);
      if(mode==='unreadable') return Response.json({message:'Not Found'},{status:404});
      const bytes=mode==='wrong-bytes'?Buffer.from(lateSource.replace('ready','draft')):lateBytes;
-     return Response.json({type:'file',encoding:'base64',path:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
+     return Response.json({type:'file',encoding:'base64',path:mode==='budget'?url.pathname.split('/contents/')[1]:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
        size:bytes.length,content:bytes.toString('base64')});
    }
    const page=Number(url.searchParams.get('page')||1), per=Number(url.searchParams.get('per_page')||30);
@@ -91,4 +95,16 @@ it('Toonflow 相对路径经真实账本读回合并提交',async()=>{
  const ledger=createPotetoQaLedger({brainUrl:'http://unused.invalid',brainToken:'fixture',githubToken:'fixture',fetchFn:async (url,opts)=>{ requests.push([url.href,opts.redirect]); return Response.json(url.pathname.endsWith(`/pulls/${pr}`)?pull:commit); }});
  assert.deepEqual(await readToonflowMergedRevision({repo,pr,base,head},branch,ledger.readGitHub,sha),{merge_sha:sha,merge_tree:tree});
  assert.deepEqual(requests,[[`https://api.github.com/repos/${repo}/pulls/${pr}`,'error'],[`https://api.github.com/repos/${repo}/git/commits/${sha}`,'error']]);
+});
+
+it('按总预算限制补丁和源码，保留测试入口，不读取敏感源码',async()=>{
+ const f=fixture('budget');
+ assert.equal(await execute(f),'fixture_model_stop');
+ const changes=f.prompts[0].changes;
+ assert.equal(f.sourceRequests.length,8);
+ assert(!f.sourceRequests.some(([,url])=>url.includes('/secrets.js')));
+ assert.equal(changes.find(c=>c.path==='src/sample.test.js').source,lateSource);
+ assert.equal(changes.filter(c=>c.source_truncated).length,2);
+ const total=changes.reduce((n,c)=>n+Buffer.byteLength(c.patch)+Buffer.byteLength(c.source??''),0);
+ assert(total<=256000);
 });

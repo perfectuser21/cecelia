@@ -92,6 +92,59 @@ export function readCaseRegistration(key) {
   }
 }
 
+const testPath = /(^|\/)(tests?|__tests__)(\/|$)|\.(?:test|spec)\./i;
+const sensitiveSource = /(?:^|[\/._-])(?:env|credentials?|secrets?|tokens?|passwords?|private[-_]?keys?|api[-_]?keys?|pem|key|p12|pfx|ssh|aws|gnupg)(?:$|[\/._-])/i;
+
+async function readCandidateSource(ledger,binding,file) {
+  const path = file.path.split('/').map(encodeURIComponent).join('/');
+  const entry = await readContextData(() => ledger.readGitHub(
+    `/repos/${binding.repo}/contents/${path}?ref=${binding.head}`));
+  if (entry?.type !== 'file' || entry.path !== file.path || entry.sha !== file.sha
+    || entry.encoding !== 'base64' || typeof entry.content !== 'string' || !Number.isSafeInteger(entry.size)
+    || entry.size < 0 || entry.size > 1024*1024) fail(82,'changes_unavailable');
+  const encoded = entry.content.replace(/\r?\n/g,'');
+  const bytes = Buffer.from(encoded,'base64');
+  if (bytes.length !== entry.size || bytes.toString('base64') !== encoded || bytes.includes(0)
+    || createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') !== file.sha)
+    fail(82,'changes_unavailable');
+  try { new TextDecoder('utf-8',{fatal:true}).decode(bytes); }
+  catch { fail(82,'changes_unavailable'); }
+  return bytes;
+}
+
+async function candidateChanges(files,ledger,binding) {
+  const candidates = files.filter(file => ['added','modified'].includes(file.status)
+    && /\.(?:[cm]?js|tsx?)$/i.test(file.path) && !sensitiveSource.test(file.path));
+  const test = candidates.find(file => testPath.test(file.path));
+  if (test && candidates.indexOf(test) > 1) {
+    candidates.splice(candidates.indexOf(test),1);
+    candidates.splice(1,0,test);
+  }
+  let sourceBudget = 128*1024, remaining = 256000;
+  const sources = new Map();
+  for (const file of candidates) {
+    if (typeof file.sha !== 'string' || !/^[a-f0-9]{40}$/.test(file.sha)) fail(82,'changes_unavailable');
+    if (sources.size >= 8 || !sourceBudget) {
+      sources.set(file,{source_truncated:true});
+      continue;
+    }
+    const bytes = await readCandidateSource(ledger,binding,file);
+    const source = new TextDecoder('utf-8',{ignoreBOM:true}).decode(
+      bytes.subarray(0,Math.min(32768,sourceBudget)),{stream:true});
+    const used = Buffer.byteLength(source);
+    sourceBudget -= used;
+    remaining -= used;
+    sources.set(file,{source,source_truncated:used < bytes.length});
+  }
+  return files.map(file => {
+    const bytes = Buffer.from(file.patch), take = Math.min(bytes.length,16384,remaining);
+    const patch = new TextDecoder().decode(bytes.subarray(0,take),{stream:true});
+    const used = Buffer.byteLength(patch);
+    remaining -= used;
+    return {path:file.path,patch,truncated:used < bytes.length,...sources.get(file)};
+  });
+}
+
 export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afterMerge=[], readStageApproval, readCase=readCaseRegistration,
   lookupRepo=readCaseAuthorQaManifest, register=postReviewedCases, recordFeedback=author.writeAuthorFeedback}) {
   if (pin?.phase !== 'case-author' || !uuid.test(pin.run_id ?? '') || reviewKey?.asymmetricKeyType !== 'ed25519') fail(81,'identity');
@@ -138,7 +191,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     || !Number.isSafeInteger(binding.pr) || binding.pr < 1) fail(82,'changes_unavailable');
   const files = [], names = new Set();
   const validPath = name => typeof name === 'string' && Buffer.byteLength(name) <= 512 && !!name && !name.startsWith('/')
-    && !name.includes('\\') && !name.split('/').some(part => !part || part === '.' || part === '..')
+    && !name.includes('\\') && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(name) && !name.split('/').some(part => !part || part === '.' || part === '..')
     && !/(^|\/)(\.env(?:\.|$)|[^/]+\.(?:pem|key|p12|pfx)$)/i.test(name);
   for (let page = 1; files.length < count; page++) {
     const batch = await readContextData(() => ledger.readGitHub(`/repos/${binding.repo}/pulls/${binding.pr}/files?per_page=100&page=${page}`));
@@ -148,19 +201,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
         || names.has(name) || typeof file.patch !== 'string' || file.patch.length === 0) fail(82,'changes_unavailable');
       names.add(name);
-      files.push({path:name,patch:file.patch});
+      files.push({path:name,patch:file.patch,status:file.status,sha:file.sha});
     }
   }
   files.sort((a,b) => Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(a.path))
     - Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(b.path)));
-  let remaining = 256000;
-  const changes = files.map(({path,patch}) => {
-    const bytes = Buffer.from(patch), take = Math.min(bytes.length,16384,remaining);
-    const excerpt = new TextDecoder().decode(bytes.subarray(0,take),{stream:true});
-    const used = Buffer.byteLength(excerpt);
-    remaining -= used;
-    return {path,patch:excerpt,truncated:used < bytes.length};
-  });
+  const changes = await candidateChanges(files,ledger,binding);
   const context = {criteria:binding.criteria,missing,changes};
   const threads = new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]);
   const assertCurrent = async () => {
