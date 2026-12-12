@@ -5,25 +5,43 @@ import {expect, it} from 'vitest';
 import {foundationHttpFixture} from './workflow-foundation-http.js';
 import {ingestApiWorkflow} from './foundation-notion-inlet.js';
 
-it.each(['workflow', 'activity'])('Notion API 派单后替换 %s Skill，原单在启动前失败', async role => {
-  const fixture = await foundationHttpFixture({
+it.each([
+  ['单 Agent', 'workflow'], ['单 Agent', 'activity'],
+  ['中文生产主子 Agent', 'workflow'], ['中文生产主子 Agent', 'activity'],
+])('Notion API %s 派单后替换 %s Skill，原单在启动前失败', async (mode, role) => {
+  const split = mode === '中文生产主子 Agent';
+  const fixture = await foundationHttpFixture(split ? {apiActivity: true} : {
     nativeChallenge: true, nativeVerifier: false, nativeProvider: 'openai_agents',
   });
   try {
-    const {registration, release, spec} = await fixture.publish();
+    const {registration, release} = await fixture.publish(split ? {environment: 'production'} : {});
     const pageId = randomUUID();
     const binding = JSON.stringify({[fixture.key]: {
       workflow_id: registration.workflow_id, release_id: release.id,
       tenant_id: randomUUID(), source_tenant_id: 'fixture',
     }});
-    const {taskId} = await ingestApiWorkflow(fixture, pageId, binding, {challenge: randomUUID()});
+    const input = split ? {label: '冻结发布版本'} : {challenge: randomUUID()};
+    const {taskId} = await ingestApiWorkflow(fixture, pageId, binding, input, split ? randomUUID() : undefined);
     const {profile} = JSON.parse(fixture.profileDocument);
-    const file = role === 'workflow' ? profile.workflow_agent.workflow_skill : profile.workflow_agent.support_files[0];
+    const paths = split
+      ? {workflow: profile.skill_runtime.workflow_skill, activity: profile.skill_runtime.activities.digest.skill}
+      : {workflow: profile.workflow_agent.workflow_skill, activity: profile.workflow_agent.support_files[0]};
+    const file = paths[role];
     const installed = path.join(fixture.bundle, file);
     const original = createHash('sha256').update(fs.readFileSync(installed)).digest('hex');
-    expect(spec.components).toContainEqual(expect.objectContaining({
-      kind: 'skill', path: file, digest: 'sha256:' + original,
-    }));
+    const {rows: published} = await fixture.pool.query(`
+      SELECT r.payload->'components' AS components,
+             t.payload#>'{foundation_request,runtime,profile_ref}' AS ref
+      FROM tasks t JOIN release_versions r ON r.id::text=t.payload#>>'{workflow_definition,release_id}'
+      WHERE t.id=$1`, [taskId]);
+    expect(published).toHaveLength(1);
+    const {components, ref} = published[0];
+    expect(paths.workflow).not.toBe(paths.activity);
+    for (const skill of Object.values(paths)) {
+      expect(components).toContainEqual(expect.objectContaining({
+        kind: 'skill', repo: ref.repo, revision: ref.revision, path: skill, digest: 'sha256:' + profile.files[skill],
+      }));
+    }
     expect(profile.files[file]).toBe(original);
     fs.appendFileSync(installed, '\n不同版本的 Skill\n');
     expect((await fixture.worker(taskId).done).code).toBe(0);
