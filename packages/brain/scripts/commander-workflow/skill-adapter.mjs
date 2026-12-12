@@ -18,11 +18,15 @@ const readOnlyEffects=activity=>activity.runtime?.checker_repair?.effect_scope==
 const mediatedEffects=activity=>activity.runtime?.checker_repair?.effect_scope==='host_tools';
 const reasonCode=error=>/^[a-zA-Z0-9][a-zA-Z0-9_.:/@+-]{0,255}$/.test(error.code??error.message)?error.code??error.message:'skill_observation_failed';
 export const registeredActivityProtocol=1;
-export async function createRuntime({profile,run,verifySource=async()=>{},ledger}) {
+export async function createRuntime({profile,run,verifySource=async()=>{},ledger,agentApi}) {
   const config=profile.skill_runtime;
   if(!config||!run||!profile.files||!config.control_dir||path.isAbsolute(config.control_dir)||config.control_dir.split(path.sep).includes('..'))throw Error('skill_profile_invalid');
   const registeredOnly=config.tool_isolation==='registered_only';
   if(config.tool_isolation!==undefined&&(!registeredOnly||!config.host_tools))throw Error('skill_tool_isolation_invalid');
+  const apiActivity=config.activity_provider==='openai_agents';
+  if(config.activity_provider!==undefined&&!apiActivity)throw Error('skill_activity_provider_invalid');
+  if(apiActivity&&(!registeredOnly||typeof agentApi?.apiKey!=='string'||!agentApi.apiKey.trim()
+    ||typeof agentApi.model!=='string'||!/^[A-Za-z0-9._-]{1,100}$/.test(agentApi.model)))throw Error('skill_activity_provider_invalid');
   const root=path.resolve(profile.cwd,config.control_dir,run.run_id);fs.mkdirSync(root,{recursive:true,mode:0o700});
   const verifiedFeedback=new Map(), admittedChecks=new Map();
   const checkKey=(activity,input,phase)=>typeof input.action_id==='string'&&input.action_id?phase+':'+activity.key+':'+input.action_id:null;
@@ -73,9 +77,10 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
     if(mediatedEffects(activity)&&!config.host_tools)throw Error('skill_repair_profile_invalid');
     if(activity.runtime?.executor_kind==='code'){
       if(!profile.files[activity.runtime.entry])throw Error('skill_profile_unfrozen');
-    }else if(!profile.files[spec.skill]||!profile.files[config.tools]||!path.isAbsolute(config.codex?.command??'')
-      ||hash(config.codex.command)!==config.codex.command_sha256)throw Error('skill_profile_unfrozen');
-    if(activity.runtime?.executor_kind!=='code'&&config.host_tools&&(!profile.codex_auth||!profile.files[config.host_tools.entry]))throw Error('skill_profile_unfrozen');
+    }else if(!profile.files[spec.skill]||!profile.files[config.tools]||(!apiActivity&&(!path.isAbsolute(config.codex?.command??'')
+      ||hash(config.codex.command)!==config.codex.command_sha256)))throw Error('skill_profile_unfrozen');
+    if(activity.runtime?.executor_kind!=='code'&&config.host_tools&&((!apiActivity&&!profile.codex_auth)||!profile.files[config.host_tools.entry]))throw Error('skill_profile_unfrozen');
+    if(apiActivity&&(spec.native_adb!==undefined||!Array.isArray(spec.capability_kinds)||!spec.capability_kinds.length))throw Error('skill_activity_provider_invalid');
     return spec;
   }
   async function verifyFrozenSources(){
@@ -343,6 +348,33 @@ export async function createRuntime({profile,run,verifySource=async()=>{},ledger
         const transport=await startSupervisedActivity(directory,options.identity,activity,input,options,options.deadlineMs);
         const result=await verifiedResult(activity,input,transport,options.signal,options.deadlineMs,options.identity);settleAttempt(attempt,result,transport,directory);
         return result;
+      }
+      if(apiActivity){
+        let apiCall,started=false,transport;
+        try{apiCall=ledger?.beginCall({role:'activity',activity_key:activity.key,action_id:options.identity.action_id,
+          attempt:options.identity.attempt??1,provider:'openai_agents',model:agentApi.model,auth_mode:'api'});}
+        catch(error){error.executionStopped=true;throw error;}
+        try{
+        const {openActivityOwnerChannel}=await import('./activity-owner-channel.mjs');
+        const {projectWorkflowAgentInput}=await import('./codex-workflow-parent.mjs');
+        const frozen=activityContract(activity),context=projectWorkflowAgentInput({...run.input,...input});
+        const workerActivity={...activity,runtime:{...activity.runtime,entry:fileURLToPath(new URL('./agents-activity-worker.mjs',import.meta.url)),argv:[],interactive:false}};
+        const workerRun={task_id:run.task_id,run_id:run.run_id,definition_sha256:run.definition_sha256,deadline_ms:run.deadline_ms,contract:run.contract};
+        const workerInput={identity:options.identity,activity_key:activity.key,activity_contract:frozen,work_dir:directory,run:workerRun,
+          activity_spec:{key:activity.key,capability_kinds:spec.capability_kinds},deadline_ms:options.deadlineMs,tool_isolation:'registered_only',
+          host_tools:{config:config.host_tools,cwd:profile.cwd,files:profile.files,deadline_ms:options.deadlineMs},
+          skill_text:fs.readFileSync(path.resolve(profile.cwd,spec.skill),'utf8'),tools_text:fs.readFileSync(path.resolve(profile.cwd,config.tools),'utf8'),context};
+        fs.mkdirSync(path.dirname(directory),{recursive:true,mode:0o700});
+        const owner=await openActivityOwnerChannel({directory:path.dirname(directory),identity:options.identity,assertOwner:verifyFrozenSources});
+        try{started=true;transport=await startSupervisedActivity(directory,options.identity,workerActivity,workerInput,
+          {...options,agentCredentials:{apiKey:agentApi.apiKey,model:agentApi.model,owner:owner.descriptor}},options.deadlineMs);}
+        finally{await owner.close();}
+        const result=await verifiedResult(activity,input,transport,options.signal,options.deadlineMs,options.identity);settleAttempt(attempt,result,transport,directory);
+        return result;
+        }finally{
+          if(apiCall)ledger.finishCall(apiCall.call_id,{status:!started?'not_started':transport?.exit_code===0?'completed':'unknown',
+            dispatch_status:!started?'not_started':transport?.exit_code===0?'dispatched':'unknown',usage:null});
+        }
       }
       const group=sessionGroup(spec.session_group),threadFile=sessionThreadFile(root,group);
       fs.mkdirSync(path.dirname(threadFile),{recursive:true,mode:0o700});

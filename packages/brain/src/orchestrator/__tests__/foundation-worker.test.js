@@ -4,8 +4,8 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,expect,test,vi} from 'vitest';
 import {prepareFoundationJob} from '../../../scripts/commander-workflow/foundation-worker-bundle.mjs';
-import {loadCommanderManifest} from '../../../scripts/commander-workflow/host.mjs';
-import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest,inheritedAgentRootFd} from '../../../scripts/commander-workflow/foundation-worker.mjs';
+import {loadCommanderManifest,agentsExecutionDeadline} from '../../../scripts/commander-workflow/host.mjs';
+import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest,inheritedAgentRootFd,supervisorEnvironment} from '../../../scripts/commander-workflow/foundation-worker.mjs';
 import {parseFoundationProfile,preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 const roots=[];const hash=data=>createHash('sha256').update(data).digest('hex');
 function fixture(){
@@ -26,6 +26,22 @@ function fixture(){
  return {root,config,job,installed,text};
 }
 afterEach(()=>{vi.restoreAllMocks();for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,force:true});});
+test('短任务保留实际执行时间，清理预算不超出总截止时间',()=>{
+ expect(agentsExecutionDeadline(11000,11000,1000)).toBeGreaterThan(1000);
+ expect(agentsExecutionDeadline(11000,11000,1000)).toBeLessThan(11000);
+ expect(agentsExecutionDeadline(31000,51000,1000)).toBe(31000);
+});
+test('API 密钥只传给选用 API 的宿主，不传给 Codex 或传统执行器',()=>{
+ const env={OPENAI_AGENTS_API_KEY:'fixture-secret',CECELIA_INTERNAL_TOKEN:'fixture-internal',SAFE:'value'};
+ for(const provider of ['codex','adapter'])expect(supervisorEnvironment(env,provider)).toEqual({SAFE:'value'});
+ expect(supervisorEnvironment(env,'openai_agents')).toEqual({OPENAI_AGENTS_API_KEY:'fixture-secret',SAFE:'value'});
+ expect(env.CECELIA_INTERNAL_TOKEN).toBe('fixture-internal');
+});
+test('同一 Worker 的 API 模式不继承订阅目录和 Codex 登录配置，研发执行保留原配置',()=>{
+ const env={CODEX_HOME:'/fixture/only',OPENAI_AGENTS_API_KEY:'fixture-only'};
+ expect(supervisorEnvironment(env,'openai_agents')).toEqual({OPENAI_AGENTS_API_KEY:'fixture-only'});
+ expect(supervisorEnvironment(env,'codex')).toEqual({CODEX_HOME:'/fixture/only'});
+});
 test('发布方法原文进入Worker冻结清单，与服务端ready重建完全一致且恢复拒绝换方法',()=>{
  const f=fixture(),doc=JSON.parse(f.text),playbook={schema_version:1,content:'仅交付本流程的报告。\r\n按合同验收。'};
  function publish(value){doc.playbook=value;const text=JSON.stringify(doc);fs.writeFileSync(path.join(f.installed,'profile.json'),text);f.job.runtime.profile_ref.digest='sha256:'+hash(text);f.job.release.payload.components.find(c=>c.path==='profile.json').digest=f.job.runtime.profile_ref.digest;return text;}
@@ -64,6 +80,45 @@ test('原生启动的运行版本绑定启动器和所有权，旧模式不受�
   expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
   expect(loadCommanderManifest(prepared.manifestPath).revision).toBe(baseLegacy.revision);
  }
+});
+test('Worker 可以加载指定 Agents API 的冻结运行清单',()=>{
+ const f=fixture(),prepared=prepareFoundationJob(f.job,f.config);
+ const manifest=structuredClone(prepared.manifest);
+ manifest.profile.workflow_agent={workflow_skill:'workflow/SKILL.md'};
+ manifest.profile.commander={provider:'openai_agents',model:'fixture-model'};
+ const filename=path.join(f.root,'api-manifest.json');
+ fs.writeFileSync(filename,JSON.stringify(manifest));
+ expect(loadCommanderManifest(filename).profile.commander.provider).toBe('openai_agents');
+});
+test('Worker 接收注册工具隔离的 API Activity 清单，拒绝无隔离配置',()=>{
+ const f=fixture(),doc=JSON.parse(f.text);
+ doc.profile.commander={provider:'openai_agents',model:'fixture-model'};
+ doc.profile.skill_runtime={activity_provider:'openai_agents',tool_isolation:'registered_only',host_tools:{entry:'work.mjs'}};
+ const publish=()=>{const text=JSON.stringify(doc);fs.writeFileSync(path.join(f.installed,'profile.json'),text);f.job.runtime.profile_ref.digest='sha256:'+hash(text);f.job.release.payload.components.find(c=>c.path==='profile.json').digest=f.job.runtime.profile_ref.digest;};
+ publish();const prepared=prepareFoundationJob(f.job,f.config);
+ expect(prepared.agentWorkflow).toBeNull();
+ expect(loadCommanderManifest(prepared.manifestPath).profile.skill_runtime.activity_provider).toBe('openai_agents');
+ const g=fixture(),bad=JSON.parse(g.text);bad.profile.commander={provider:'openai_agents',model:'fixture-model'};bad.profile.skill_runtime={activity_provider:'openai_agents'};
+ const text=JSON.stringify(bad);fs.writeFileSync(path.join(g.installed,'profile.json'),text);g.job.runtime.profile_ref.digest='sha256:'+hash(text);g.job.release.payload.components.find(c=>c.path==='profile.json').digest=g.job.runtime.profile_ref.digest;
+ expect(()=>prepareFoundationJob(g.job,g.config)).toThrow();
+});
+test('Worker 从已发布的冻结配置准备 Agents API 工作流',()=>{
+ const f=fixture(),document=JSON.parse(f.text),skill='workflow/SKILL.md',content='fixture workflow';
+ fs.mkdirSync(path.join(f.installed,'workflow'));
+ fs.writeFileSync(path.join(f.installed,skill),content);
+ document.profile.commander={provider:'openai_agents',model:'fixture-model'};
+ document.profile.workflow_agent={workflow_skill:skill};
+ document.profile.files[skill]=hash(content);
+ document.contract.activities[0].runtime.executor_kind='agent';
+ const text=JSON.stringify(document);
+ fs.writeFileSync(path.join(f.installed,'profile.json'),text);
+ f.job.runtime.profile_ref.digest='sha256:'+hash(text);
+ f.job.release.payload.components.find(c=>c.path==='profile.json').digest=f.job.runtime.profile_ref.digest;
+ f.job.release.payload.components.push({kind:'skill',repo:f.job.runtime.profile_ref.repo,revision:f.job.runtime.profile_ref.revision,path:skill,digest:'sha256:'+hash(content)});
+ const prepared=prepareFoundationJob(f.job,f.config);
+ expect(prepared.manifest.profile.commander).toEqual({provider:'openai_agents',model:'fixture-model'});
+ expect(prepared.agentWorkflow.workflowSkill.path).toBe(skill);
+ expect(()=>prepareFoundationJob({...f.job,managed_binding:{device_id:'fixture-device'}},f.config)).toThrow('foundation_worker_api_managed_resource_unsupported');
 });
 test('恢复保持同manifest和业务产物；输入、deadline变化拒绝',()=>{
  const f=fixture(),first=prepareFoundationJob(f.job,f.config);fs.writeFileSync(path.join(first.manifest.profile.cwd,'output.json'),'original');

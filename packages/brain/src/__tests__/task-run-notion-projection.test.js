@@ -38,11 +38,14 @@ const RUN = {
 
 function makePool({ registered }) {
   const calls = [];
-  return {
+  const pool = {
     calls,
     query: vi.fn(async (sql, params) => {
       const text = String(sql);
       calls.push({ sql: text, params });
+      if (text.includes('pg_try_advisory_lock')) return { rows: [{locked:true}] };
+      if (text.includes('pg_advisory_unlock')) return { rows: [{unlocked:true}] };
+      if (text.startsWith('SELECT id FROM task_runs')) return { rows: [{id:RUN.id}] };
       if (/FROM notion_projection_map/.test(text)) {
         return { rows: registered ? [{ notion_db_id: 'db-runs' }] : [] };
       }
@@ -50,6 +53,8 @@ function makePool({ registered }) {
       return { rows: [] };
     }),
   };
+  pool.connect=async()=>({query:pool.query,release:()=>{}});
+  return pool;
 }
 
 beforeEach(() => {
@@ -151,6 +156,24 @@ describe('接线钉子', () => {
 });
 
 describe('Workflow真实关系与历史版本',()=>{
+ it('Notion 来源的底座运行使用固定来源页，身份冲突时不关联其他页',async()=>{
+  const {foundationTaskRunPageId,NOTION_TASKS_DB}=await import('../notion-push-sync.js');
+  const page='11111111-1111-4111-8111-111111111111';
+  const row={...RUN,task_type:'workflow_dispatch',task_page_id:null,task_tenant_id:'tenant',
+   context:{source:'commander-foundation',workflow_key:'flow'},
+   task_payload:{source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}}};
+  expect(foundationTaskRunPageId(row,NOTION_TASKS_DB)).toBe(page);
+  for(const bad of [{task_page_id:'22222222-2222-4222-8222-222222222222'},{task_tenant_id:'other'},
+   {context:{source:'commander-foundation',workflow_key:'other'}}])
+   expect(foundationTaskRunPageId({...row,...bad},NOTION_TASKS_DB)).toBeNull();
+  expect(foundationTaskRunPageId(row,'33333333-3333-4333-8333-333333333333')).toBeNull();
+ });
+ it('已配置任务关系但任务页消失时明确清除旧关联',async()=>{
+  const {buildTaskRunNotionProperties}=await import('../notion-push-sync.js');
+  const p=buildTaskRunNotionProperties({...RUN,task_page_id:null,task_relation_configured:true});
+  expect(p.Task.relation).toEqual([]);
+  expect(buildTaskRunNotionProperties({...RUN,task_page_id:null,task_relation_configured:false})).not.toHaveProperty('Task');
+ });
  it('关联真正Workflow/Task页，deferred与transport success分开，旧版本不伪造',async()=>{
   const {buildTaskRunNotionProperties}=await import('../notion-push-sync.js');
   const p=buildTaskRunNotionProperties({...RUN,workflow_page_id:'workflow-page',task_page_id:'task-page',
@@ -240,6 +263,33 @@ it('Run来源正文区分四类SHA，旧来源属性和定义UUID/版本保留�
  const old=JSON.stringify(buildTaskRunNotionBodyBlock({...RUN,workflow:{source_revision:'current-not-for-old'},result:{business_receipt:{control_source_revision:'receipt-only-not-frozen'}}}));
  for(const role of ['执行入口源码','手机执行源码','控制器源码','定义来源'])expect(old).toContain(`${role}：未知`);
  expect(old).not.toContain('current-not-for-old');expect(old).not.toContain('receipt-only-not-frozen');
+});
+it('底座运行记录展示本次摘要及交件，脱敏并拒绝错绑结果',async()=>{
+ const {buildTaskRunNotionBodyBlock}=await import('../notion-push-sync.js');
+ const receipt={task_id:RUN.task_id,run_id:RUN.run_id,status:'completed',summary:'摘要完成',
+  evidence:[{ref:'report:1'}],deliveries:[{activity_key:'report',outputs:{text:'生成报告',api_key:'fixture-secret'}}]};
+ const page='11111111-1111-4111-8111-111111111111';
+ const row={...RUN,task_tenant_id:'tenant',task_page_id:null,context:{source:'commander-foundation',workflow_key:'flow'},
+  task_payload:{source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}},
+  result:{foundation_result:{workflow_result:receipt}}};
+ const text=JSON.stringify(buildTaskRunNotionBodyBlock(row));
+ expect(text).toContain('摘要完成');expect(text).toContain('生成报告');expect(text).toContain('report:1');
+ expect(text).not.toContain('fixture-secret');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,result:{foundation_result:{workflow_result:{...receipt,run_id:'other-run'}}}}))).not.toContain('生成报告');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,task_tenant_id:'other'}))).not.toContain('生成报告');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,task_payload:{source:'other'}}))).not.toContain('生成报告');
+});
+it('Activity 模式运行记录展示本次独立验收的交件或失败原因，并拒绝错绑与脱敏',async()=>{
+ const {buildTaskRunNotionBodyBlock}=await import('../notion-push-sync.js');
+ const page='11111111-1111-4111-8111-111111111111';
+ const row={...RUN,task_tenant_id:'tenant',task_page_id:null,context:{source:'commander-foundation',workflow_key:'flow'},
+  task_payload:{source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}}};
+ const result={task_id:RUN.task_id,run_id:RUN.run_id,status:'completed',business_pass:true,outputs:{report:'真实交件',api_key:'fixture-secret'},
+  receipts:[{activity_key:'report',outputs:{report:'真实交件'},evidence:['artifact:report']}]};
+ const render=value=>JSON.stringify(buildTaskRunNotionBodyBlock({...row,result:{foundation_result:value}}));
+ expect(render(result)).toContain('真实交件');expect(render(result)).toContain('artifact:report');expect(render(result)).not.toContain('fixture-secret');
+ expect(render({...result,run_id:'another'})).not.toContain('真实交件');expect(render({...result,business_pass:false})).not.toContain('真实交件');
+ expect(render({task_id:RUN.task_id,run_id:RUN.run_id,status:'needs_review',reason:'独立检查未通过',receipts:[]})).toContain('独立检查未通过');
 });
 it('正式Run推送也同步已有页来源正文，保人工块且幂等唯一',async()=>{
  const {pushTaskRunsForTest}=await import('../notion-push-sync.js');

@@ -40,7 +40,7 @@ function stream(events, delimiter = '\n\n', chunkSize = 11) {
 
 function mockRequest(response, cleanupStatus = 200) {
   return vi.fn().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce(new Response(null, { status: cleanupStatus }));
+    .mockResolvedValueOnce(Response.json({id:SESSION,object:'agent.session.deleted',deleted:true}, { status: cleanupStatus }));
 }
 
 describe('runOpenAIAgentWithSkill', () => {

@@ -20,7 +20,7 @@ it('真实路由使用旧客户端，拒绝额外环境与技能字段', async (
   ];
   const stream = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
   const upstream = vi.fn().mockResolvedValueOnce(new Response(stream, { status: 201 }))
-    .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    .mockResolvedValueOnce(Response.json({id:session,object:'agent.session.deleted',deleted:true}));
   vi.stubGlobal('fetch', upstream);
   const app = express();
   app.use(express.json());

@@ -19,7 +19,9 @@ import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
 import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
-import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
+import {runCodexWorkflowParent,frozenFile} from './codex-workflow-parent.mjs';
+import {runAgentsWorkflowParent} from './agents-workflow-parent.mjs';
+import {AGENTS_CLEANUP_BUDGET_MS} from '../../src/lib/openai-agents-cleanup.js';
 import {openAgentRootControl} from './agent-root-control.mjs';
 import {readWorkflowResult} from './workflow-result.mjs';
 import {runWorkflowVerifier} from './workflow-verifier.mjs';
@@ -31,11 +33,21 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['codex-workflow-parent.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['codex-workflow-parent.mjs','agents-workflow-parent.mjs','agents-host-tool.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','../../src/lib/openai-agents-worker-tool.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+export function agentsExecutionDeadline(jobDeadline,cleanupDeadline,now=Date.now()) {
+  return Math.min(jobDeadline,cleanupDeadline-Math.min(AGENTS_CLEANUP_BUDGET_MS,Math.floor(Math.max(0,cleanupDeadline-now)/3)));
+}
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
-  if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
-    || !['codex','adapter'].includes(profile.commander?.provider)) throw Error('commander_profile_invalid');
+  const apiActivity=profile?.workflow_agent===undefined&&profile?.skill_runtime?.activity_provider==='openai_agents'
+    &&profile.skill_runtime?.tool_isolation==='registered_only'&&profile.skill_runtime?.host_tools;
+  const pair=apiActivity&&profile.commander?.provider==='openai_agents'&&profile.adapter===undefined
+    &&typeof profile.skill_runtime.workflow_skill==='string'&&Object.hasOwn(profile.files??{},profile.skill_runtime.workflow_skill);
+  if (!profile || !path.isAbsolute(profile.cwd) || !pair&&profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
+    || !['codex','adapter','openai_agents'].includes(profile.commander?.provider)
+    || profile.commander?.provider==='openai_agents' && (profile.workflow_agent===undefined&&!apiActivity
+      || typeof profile.commander.model!=='string' || !/^[A-Za-z0-9._-]{1,100}$/.test(profile.commander.model)
+      || profile.workflow_agent?.resource_provider!==undefined)) throw Error('commander_profile_invalid');
   if(profile.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(profile.codex_auth,profile.commander.codexHome);
   const cwd = fs.realpathSync(profile.cwd);
   function verifySource() {
@@ -50,7 +62,8 @@ export function loadCommanderManifest(filename) {
   const providerDirectory = new URL('../coding-workflow/lib/',import.meta.url);
   const implementationFiles = [
     ...runtimeFiles,
-    ...(profile.workflow_agent === undefined ? [] : nativeLaunchFiles),
+    ...(profile.workflow_agent === undefined && !apiActivity ? [] : nativeLaunchFiles),
+    ...(apiActivity ? ['agents-activity-worker.mjs','activity-owner-channel.mjs','../../src/orchestrator/commander-agents.js'] : []),
     ...fs.readdirSync(providerDirectory).filter(p => p.endsWith('.mjs')).map(p => '../coding-workflow/lib/'+p),
   ];
   const kernel = Object.fromEntries(implementationFiles.map(p => [p,hash(fs.readFileSync(new URL(p,import.meta.url)))]));
@@ -59,6 +72,11 @@ export function loadCommanderManifest(filename) {
   return {profile:{...profile,cwd},verifySource,revision,run:{...manifest.run,runtime_revision:revision}};
 }
 async function runNativeCommanderHost({profile,verifySource,run,manifestPath,resultPath,url,schema,dbosSchema}) {
+  const apiKey=profile.commander.provider==='openai_agents'?process.env.OPENAI_AGENTS_API_KEY:undefined;
+  if(profile.commander.provider==='openai_agents') {
+    delete process.env.OPENAI_AGENTS_API_KEY;
+    if(typeof apiKey!=='string'||!apiKey.trim())throw Error('agents_api_key_unavailable');
+  }
   const agentRoot=openAgentRootControl(process.env.COMMANDER_AGENT_ROOT_SCOPE,run);
   const readbackVerifier=process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
   delete process.env.COMMANDER_AGENT_ROOT_SCOPE;
@@ -96,7 +114,11 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             if(!channel?.resources||typeof channel.close!=='function')throw Error('workflow_resource_channel_invalid');
             await verify();
           }
-          processReceipt=await runCodexWorkflowParent({
+          processReceipt=commander.provider==='openai_agents' ? await runAgentsWorkflowParent({
+            apiKey,model:commander.model,sourceDir:profile.cwd,runDir,run:job,input:job.input,
+            deadlineMs:agentsExecutionDeadline(job.deadline_ms,deadlineMs),cleanupDeadlineMs:deadlineMs,signal,workflowSkill:pin(profile.workflow_agent.workflow_skill),
+            supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
+          }) : await runCodexWorkflowParent({
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
             codexAuth:auth,sourceDir:profile.cwd,runDir,
             taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
@@ -114,7 +136,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
         } finally {
           if(typeof channel?.close==='function')await channel.close();
         }
-        const workflow_result=readWorkflowResult(runDir);
+        const workflow_result=processReceipt.workflow_result??readWorkflowResult(runDir);
         if(workflow_result===undefined)return processReceipt;
         const result={...processReceipt,workflow_result};
         const remaining=deadlineMs-Date.now();
@@ -173,6 +195,9 @@ export async function runCommanderHost({manifestPath,resultPath}) {
   if(profile.workflow_agent!==undefined) return runNativeCommanderHost({
     profile,verifySource,run:normalized,manifestPath,resultPath,url,schema,dbosSchema,
   });
+  const apiActivity=profile.commander.provider==='openai_agents'&&profile.skill_runtime?.activity_provider==='openai_agents';
+  const apiKey=apiActivity?process.env.OPENAI_AGENTS_API_KEY:undefined;
+  if(apiActivity){delete process.env.OPENAI_AGENTS_API_KEY;if(typeof apiKey!=='string'||!apiKey.trim())throw Error('agents_api_key_unavailable');}
   const controlRoot=path.resolve(profile.cwd,profile.skill_runtime?.control_dir??'control');
   if(!controlRoot.startsWith(profile.cwd+path.sep))throw Error('commander_control_path_invalid');
   const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:normalized.definition_sha256});
@@ -198,9 +223,15 @@ export async function runCommanderHost({manifestPath,resultPath}) {
     await withWorkflowClient(url,dbosSchema,client=>assertStoredRun(client,normalized));
     if((await pool.query('SELECT current_schema() AS schema')).rows[0].schema!==schema)throw Error('commander_action_schema_mismatch');
     const ledger=createRunLedger({directory:path.join(controlRoot,run.run_id,'ledger'),identity:{task_id:run.task_id,run_id:run.run_id},policy:profile.usage_budget??{}});
-    const adapter = await import(pathToFileURL(path.resolve(profile.cwd,profile.adapter)).href);
-    const env = await adapter.createRuntime({profile,pool,run:normalizeCommanderRun(run),verifySource:verifyOwnership,ledger});
-    const decide = profile.commander.provider === 'codex' ? createCodexCommander({...profile.commander,codexAuth:profile.codex_auth,manifestPath:path.resolve(manifestPath),ledger}) : env.decide;
+    // API credentials go only to the bundled runtime, never to a published adapter.
+    const adapter = apiActivity ? await import('./skill-adapter.mjs') : await import(pathToFileURL(path.resolve(profile.cwd,profile.adapter)).href);
+    const env = await adapter.createRuntime({profile,pool,run:normalizeCommanderRun(run),verifySource:verifyOwnership,ledger,
+      ...(apiActivity?{agentApi:{apiKey,model:profile.commander.model}}:{})});
+    const mainSkill=apiActivity?profile.skill_runtime.workflow_skill:undefined;
+    const workflowSkill=mainSkill===undefined?undefined:new TextDecoder('utf-8',{fatal:true}).decode(
+      frozenFile(profile.cwd,{path:mainSkill,sha256:profile.files[mainSkill]}));
+    const decide = profile.commander.provider === 'codex' ? createCodexCommander({...profile.commander,codexAuth:profile.codex_auth,manifestPath:path.resolve(manifestPath),ledger})
+      : apiActivity ? (await import('../../src/orchestrator/commander-agents.js')).createAgentsCommander({apiKey,workflowSkill,model:profile.commander.model,manifestPath:path.resolve(manifestPath),ledger}) : env.decide;
     function inspectActivityDiagnostic(activity,{identity,deadlineMs}){
       const runtime=profile.skill_runtime;
       if(runtime?.tool_isolation!=='registered_only'||!runtime.activities[activity.key]?.capability_kinds?.includes('phone_preflight'))return null;

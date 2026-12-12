@@ -37,7 +37,12 @@ export function resolveAgentWorkflowSkills(profile, components, ref, playbook) {
  if (config === undefined) return null;
  const requireBinding = ok => requireFoundation(ok, 'foundation_workflow_agent_binding_invalid', 400);
  requireBinding(object(config) && Object.keys(config).every(key => ['workflow_skill', 'support_files', 'resource_provider', 'result_verifier'].includes(key))
-  && profile.commander?.provider === 'codex' && playbook === undefined);
+  && ['codex', 'openai_agents'].includes(profile.commander?.provider) && playbook === undefined);
+ if (profile.commander.provider === 'openai_agents') {
+  requireBinding(Object.keys(profile.commander).every(key=>['provider','model'].includes(key))
+   && typeof profile.commander.model==='string' && /^[A-Za-z0-9._-]{1,100}$/.test(profile.commander.model)
+   && config.resource_provider===undefined);
+ }
  for (const file of [config.resource_provider,config.result_verifier].filter(value=>value!==undefined)) {
   requireBinding(relativePath(file)&&/\.mjs$/.test(file)&&HASH.test(profile.files[file]??'')
    &&components.some(component=>component.kind==='code'&&component.repo===ref.repo&&component.revision===ref.revision
@@ -65,6 +70,33 @@ export function resolveAgentWorkflowSkills(profile, components, ref, playbook) {
  }
  return { workflowSkill, supportFiles };
 }
+// 中文来源的 API 主子流程只读取发布清单内的 Skill，不加载外部适配器。
+export function validateApiSkillPair(profile,contract,components,ref) {
+ const runtime=profile.skill_runtime;
+ if(runtime?.workflow_skill===undefined)return false;
+ const check=value=>requireFoundation(value,'foundation_workflow_agent_binding_invalid',400);
+ check(profile.workflow_agent===undefined&&profile.adapter===undefined&&profile.commander?.provider==='openai_agents'
+  &&typeof profile.commander.model==='string'&&/^[A-Za-z0-9._-]{1,100}$/.test(profile.commander.model)
+  &&runtime.activity_provider==='openai_agents'&&runtime.tool_isolation==='registered_only'
+  &&object(runtime.host_tools)&&runtime.codex===undefined&&object(runtime.activities)
+  &&Array.isArray(contract?.activities)&&contract.activities.length>0
+  &&Array.isArray(components)&&object(profile.files)&&ref
+  &&Object.keys(runtime.activities).length===contract.activities.length);
+ const published=(file,kind)=>relativePath(file)&&HASH.test(profile.files[file]??'')
+  &&components.some(c=>c.kind===kind&&c.repo===ref.repo&&c.revision===ref.revision
+   &&c.path===file&&c.digest==='sha256:'+profile.files[file]);
+ const bound=file=>published(file,'skill')&&/(?:^|\/)SKILL\.md$/.test(file);
+ check(bound(runtime.workflow_skill)&&published(runtime.host_tools.entry,'code')&&published(runtime.tools,'code'));
+ for(const activity of contract.activities){
+  check(object(activity));
+  const spec=runtime.activities[activity.key];
+  check(activity.runtime?.executor_kind==='agent'&&Object.hasOwn(runtime.activities,activity.key)
+   &&object(spec)&&spec.skill!==runtime.workflow_skill&&bound(spec.skill)
+   &&spec.native_adb===undefined&&object(spec.checker)&&spec.checker.mode!=='agent'
+   &&spec.checker.command==='@node'&&runtime.host_tools.command==='@node'&&published(spec.checker.entry,'code'));
+ }
+ return true;
+}
 export function parseFoundationProfile(text,runtime,release,workflow){
  requireFoundation(typeof text==='string'&&Buffer.byteLength(text)<=1048576,'foundation_profile_invalid',400);
  requireFoundation('sha256:'+byteHash(text)===runtime.profile_ref.digest,'foundation_profile_digest_mismatch');
@@ -72,7 +104,8 @@ export function parseFoundationProfile(text,runtime,release,workflow){
  onlyKeys(doc,['schema_version','contract','playbook','profile']);requireFoundation(doc.schema_version===1&&object(doc.profile),'foundation_profile_invalid',400);
  if(doc.playbook!==undefined){try{doc.playbook=normalizeCommanderPlaybook(doc.playbook);}catch{throw foundationError('foundation_playbook_invalid',400);}}
  const p=doc.profile;
- requireFoundation(!['cwd','runtimeRoot','codex_auth','env'].some(k=>Object.hasOwn(p,k))&&object(p.files)&&(p.workflow_agent!==undefined||relativePath(p.adapter)&&HASH.test(p.files[p.adapter]??'')),'foundation_profile_invalid',400);
+ const pair=object(p.files)&&object(doc.contract)&&validateApiSkillPair(p,doc.contract,release.payload.components,runtime.profile_ref);
+ requireFoundation(!['cwd','runtimeRoot','codex_auth','env'].some(k=>Object.hasOwn(p,k))&&object(p.files)&&(pair||p.workflow_agent!==undefined||relativePath(p.adapter)&&HASH.test(p.files[p.adapter]??'')),'foundation_profile_invalid',400);
  const rejectAbsolute=(x)=>{if(!object(x)&&!Array.isArray(x))return;for(const [k,v]of Object.entries(x)){requireFoundation(!['cwd','runtimeRoot','codex_auth','env','codexHome','codexBin','codexBinSha256'].includes(k)&&!(typeof v==='string'&&(v.startsWith('/')||/^[A-Za-z]:[\\/]/.test(v))),'foundation_profile_paths_invalid',400);rejectAbsolute(v);}};rejectAbsolute(p);
  assertProfileComponent(runtime,release.payload.components);
  for(const [file,hash]of Object.entries(p.files))requireFoundation(relativePath(file)&&HASH.test(hash)&&release.payload.components.some(c=>['code','skill'].includes(c.kind)&&c.repo===runtime.profile_ref.repo&&c.revision===runtime.profile_ref.revision&&c.path===file&&c.digest==='sha256:'+hash),'foundation_dependency_unbound');

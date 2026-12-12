@@ -176,7 +176,7 @@ jobs:
           node packages/brain/scripts/smoke/commander-repair-smoke.mjs
         if: '!cancelled()'
       - name: Verify native Workflow root registration and revocation
-        run: node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs
+        run: node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/foundation-notion-api.node.mjs packages/brain/scripts/commander-workflow/__tests__/activity-owner-channel.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-activity-worker.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-host-tool.node.mjs
         if: '!cancelled()'
       - name: Verify Workflow registration to Brain and real DBOS execution
         working-directory: packages/brain
@@ -190,6 +190,7 @@ jobs:
         run: >-
           npx vitest run --config vitest.integration.config.js
           src/__tests__/integration/workflow-foundation.pg.integration.test.js
+          src/__tests__/integration/foundation-task-run-late-page.pg.integration.test.js
           src/__tests__/integration/foundation-activity-progress.pg.integration.test.js
           src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js
           src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js

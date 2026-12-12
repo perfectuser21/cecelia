@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {loadCommanderManifest} from './host.mjs';
 import {normalizeCommanderRun,normalizeCommanderPlaybook,digest,canonical} from '../../src/orchestrator/commander-decision.js';
 import {normalizeCodexAuth} from '../coding-workflow/lib/codex-auth.mjs';
-import {resolveAgentWorkflowSkills} from '../../src/workflow-foundation/contracts.js';
+import {resolveAgentWorkflowSkills,validateApiSkillPair} from '../../src/workflow-foundation/contracts.js';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const HASH=/^[a-f0-9]{64}$/;
 const REPO=/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -60,7 +60,7 @@ function rejectTemplateAuthority(value){
 }
 function injectLocalConfiguration(template,config,cwd){
  const profile={...structuredClone(template),cwd,runtimeRoot:installedBrainRoot};
- if(config.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(config.codex_auth);
+ if(profile.commander?.provider!=='openai_agents'&&config.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(config.codex_auth);
  if(profile.commander?.provider==='codex'){
   if(!config.codex_command||!profile.codex_auth)fail('codex_configuration_required');
   profile.commander={...profile.commander,codexBin:config.codex_command,codexHome:profile.codex_auth.home,transcriptPath:path.join(cwd,'commander.jsonl')};
@@ -73,6 +73,7 @@ function injectLocalConfiguration(template,config,cwd){
   if(!object(value)&&!Array.isArray(value))return;
   for(const [key,item] of Object.entries(value)){
    if(key==='command'){
+    if(item==='@codex'&&profile.commander?.provider==='openai_agents')fail('api_subscription_unsupported');
     const file=item==='@node'?process.execPath:config.codex_command;
     if(!file||!path.isAbsolute(file)||!fs.statSync(file).isFile())fail('toolchain_unavailable');
     value.command=fs.realpathSync(file);value.command_sha256=hash(fs.readFileSync(value.command));
@@ -105,7 +106,12 @@ export function prepareFoundationJob(job,config){
  if(document.playbook!==undefined){try{document.playbook=normalizeCommanderPlaybook(document.playbook);}catch{fail('playbook_invalid');}}
  rejectTemplateAuthority(document.profile);
  const profile=document.profile,files=Object.entries(profile.files),native=profile.workflow_agent!==undefined;
- if(files.length<1||files.length>200||!['adapter','codex'].includes(profile.commander?.provider)||!native&&!profile.files[profile.adapter])fail('profile_invalid');
+ const pair=validateApiSkillPair(profile,document.contract,components,ref);
+ const apiActivity=profile.commander?.provider==='openai_agents'&&!native&&profile.skill_runtime?.activity_provider==='openai_agents'
+  &&profile.skill_runtime?.tool_isolation==='registered_only'&&object(profile.skill_runtime?.host_tools);
+ if(profile.commander?.provider==='openai_agents' && job.managed_binding!==undefined)fail('api_managed_resource_unsupported');
+ if(files.length<1||files.length>200||!['adapter','codex','openai_agents'].includes(profile.commander?.provider)
+   ||!native&&!pair&&!profile.files[profile.adapter]||profile.commander?.provider==='openai_agents'&&!native&&!apiActivity)fail('profile_invalid');
  if(!Array.isArray(document.contract?.activities)||!native&&document.contract.activities.some(a=>!profile.files[a.runtime?.entry]))fail('activity_unfrozen');
  const keys=document.contract.activities.map(a=>a.key),expected=declared.payload.activities?.map(a=>a.slot_key);
  if(digest(keys)!==digest(expected)||![declared.payload.contract?.key,declared.payload.contract?.workflow,declared.payload.key].includes(document.contract.workflow))fail('contract_mismatch');

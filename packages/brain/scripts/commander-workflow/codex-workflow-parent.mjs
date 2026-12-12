@@ -23,7 +23,7 @@ function privateDir(directory) {
   return fs.realpathSync(directory);
 }
 
-function frozenFile(sourceDir, reference) {
+export function frozenFile(sourceDir, reference) {
   const file = reference?.path;
   requireCondition(typeof file === 'string' && file.length <= 500 && !/[\\\x00-\x1f]/.test(file)
     && file.split('/').every(part => part && part !== '.' && part !== '..')
