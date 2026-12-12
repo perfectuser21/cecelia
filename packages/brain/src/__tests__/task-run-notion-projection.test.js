@@ -264,6 +264,21 @@ it('Run来源正文区分四类SHA，旧来源属性和定义UUID/版本保留�
  for(const role of ['执行入口源码','手机执行源码','控制器源码','定义来源'])expect(old).toContain(`${role}：未知`);
  expect(old).not.toContain('current-not-for-old');expect(old).not.toContain('receipt-only-not-frozen');
 });
+it('底座运行记录展示本次摘要及交件，脱敏并拒绝错绑结果',async()=>{
+ const {buildTaskRunNotionBodyBlock}=await import('../notion-push-sync.js');
+ const receipt={task_id:RUN.task_id,run_id:RUN.run_id,status:'completed',summary:'摘要完成',
+  evidence:[{ref:'report:1'}],deliveries:[{activity_key:'report',outputs:{text:'生成报告',api_key:'fixture-secret'}}]};
+ const page='11111111-1111-4111-8111-111111111111';
+ const row={...RUN,task_tenant_id:'tenant',task_page_id:null,context:{source:'commander-foundation',workflow_key:'flow'},
+  task_payload:{source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}},
+  result:{foundation_result:{workflow_result:receipt}}};
+ const text=JSON.stringify(buildTaskRunNotionBodyBlock(row));
+ expect(text).toContain('摘要完成');expect(text).toContain('生成报告');expect(text).toContain('report:1');
+ expect(text).not.toContain('fixture-secret');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,result:{foundation_result:{workflow_result:{...receipt,run_id:'other-run'}}}}))).not.toContain('生成报告');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,task_tenant_id:'other'}))).not.toContain('生成报告');
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,task_payload:{source:'other'}}))).not.toContain('生成报告');
+});
 it('正式Run推送也同步已有页来源正文，保人工块且幂等唯一',async()=>{
  const {pushTaskRunsForTest}=await import('../notion-push-sync.js');
  const pool=makePool({registered:true});

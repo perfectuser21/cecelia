@@ -13,7 +13,7 @@ import { sshTargetFor } from './machine-registry.js';
 import { computeProgress } from './advancement-progress.js';
 import { buildWorkflowPageBlocks } from './ops-collector.js';
 import { pushRegisteredRows, resolveDbId, isPageGoneError, isWrongDatabaseError } from './lib/notion-projection-engine.js';
-import {formatWorkflowFailure} from './lib/workflow-failure.js';
+import {formatWorkflowFailure,redactFailureText} from './lib/workflow-failure.js';
 import { OPS_DB_PROPS, buildTaskRunDbProps, buildTasksDbProps, buildStepLinkDbProps, diffMissingProps } from './ops-notion-schema.js';
 import { buildStepLinkNotionProperties } from './notion-probe-projection.js';
 import {
@@ -1682,6 +1682,25 @@ export function buildTaskRunNotionProperties(r) {
 }
 
 const RUN_SOURCE_MARKER='🤖 运行源码（机器维护';
+function foundationResultBlocks(row){
+ if(row.task_payload?.source!=='notion_foundation'||!foundationTaskRunPageId(row,NOTION_TASKS_DB))return [];
+ const result=row.result?.foundation_result?.workflow_result;
+ if(!result||result.task_id!==row.task_id||result.run_id!==row.run_id
+   ||!['completed','failed','needs_review'].includes(result.status)||typeof result.summary!=='string')return [];
+ const paragraph=text=>({object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(text)}});
+ const value=JSON.stringify({status:result.status,summary:result.summary,evidence:result.evidence,deliveries:result.deliveries});
+ if(value.length>65536||/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value))
+  return [paragraph('执行结果：无法完整展示（超出长度上限或 Unicode 无效）')];
+ const safe=redactFailureText(value.replace(/\bsk-[A-Za-z0-9_-]{8,}/g,'***'));
+ if(safe.includes('[日志已省略：超出安全解析上限]'))return [paragraph('执行结果：无法完整展示（安全解析上限）')];
+ const blocks=[paragraph('执行结果：')];
+ for(let start=0;start<safe.length;){
+  let end=Math.min(start+2000,safe.length);
+  if(end<safe.length&&/[\uD800-\uDBFF]/u.test(safe[end-1])&&/[\uDC00-\uDFFF]/u.test(safe[end]))end--;
+  blocks.push(paragraph(safe.slice(start,end)));start=end;
+ }
+ return blocks;
+}
 /** 只展示该Run冻结事实；绝不用当前Workflow填补历史。 */
 export function buildTaskRunNotionBodyBlock(row){
  const run=observedRun(row,{script:row.script});
@@ -1690,7 +1709,7 @@ export function buildTaskRunNotionBodyBlock(row){
   ...Object.entries({'执行入口源码':'entry_source_revision','手机执行源码':'phone_source_revision','控制器源码':'control_source_revision','定义来源':'definition_source_revision'})
    .map(([label,key])=>`${label}：${sources[key]}`)].join('\n');
  return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(`${RUN_SOURCE_MARKER}：改事实请改 Brain）`),
-  children:[{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
+  children:[{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}},...foundationResultBlocks(row)]}};
 }
 
 /**
