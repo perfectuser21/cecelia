@@ -289,3 +289,33 @@ it('原生未交件的失败和待复核保留原状态及说明，完成仍拒�
  observed.output.workflow_result={...result,status:'completed',evidence:[{ref:'evidence:1'}]};
  expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
 });
+
+function apiPairFixture(){
+ const f=delegatedProfileFixture(),p=f.doc.profile;
+ const workflow_skill=p.workflow_agent.workflow_skill;
+ delete p.workflow_agent;
+ p.commander={provider:'openai_agents',model:'fixture'};
+ f.doc.contract.activities[0].runtime.executor_kind='agent';
+ p.skill_runtime={workflow_skill,tools:'work.mjs',activity_provider:'openai_agents',tool_isolation:'registered_only',
+  host_tools:{command:'@node',entry:'work.mjs'},activities:{report:{skill:'skills/create-report/SKILL.md',checker:{command:'@node',entry:'work.mjs'}}}};
+ return f;
+}
+it('同一发布内绑定两个 API Skill，拒绝混用订阅、重复角色和未发布子 Skill',()=>{
+ const f=apiPairFixture();
+ expect(f.parse().profile.commander.provider).toBe('openai_agents');
+ for(const change of [
+  p=>p.commander.provider='codex',
+  p=>p.skill_runtime.activity_provider='codex',
+  p=>p.skill_runtime.activities.report.skill=p.skill_runtime.workflow_skill,
+  p=>p.skill_runtime.activities.report.skill='missing/SKILL.md',
+  p=>p.adapter='work.mjs',
+  p=>p.skill_runtime.tool_isolation='none',
+  p=>p.skill_runtime.activities.report.checker.command='@codex',
+ ]){
+  const invalid=apiPairFixture();change(invalid.doc.profile);
+  expect(invalid.parse).toThrow('foundation_workflow_agent_binding_invalid');
+ }
+ const wrongKind=apiPairFixture();
+ wrongKind.release.payload.components.find(c=>c.path==='skills/create-report/SKILL.md').kind='code';
+ expect(wrongKind.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});

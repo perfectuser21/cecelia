@@ -22,3 +22,12 @@ test('Commander 不把输入中的凭据字段发送给 API',async()=>{
  await expect(decide({sequence:1,input:{password:'do-not-send'}},{timeoutMs:5000})).rejects.toThrow('workflow_parent_input_private');
  expect(invoke).not.toHaveBeenCalled();
 });
+
+test('API 主 Agent 加载独立的 Workflow Skill，派发动作仍须经原协议校验',async()=>{
+ const invoke=vi.fn(async()=>({text:'{"action":"dispatch","activity_key":"digest"}',cleanupStatus:'deleted'}));
+ const workflowSkill='读取冻结输入，派发 digest 活动。';
+ const decide=createAgentsCommander({apiKey:'fixture-secret',model:'fixture-model',workflowSkill,invoke});
+ await expect(decide({sequence:1,input:{}},{timeoutMs:5000})).resolves.toMatchObject({action:'dispatch',activity_key:'digest'});
+ expect(invoke.mock.calls[0][1]).toEqual({name:'workflow',files:[{path:'SKILL.md',content:workflowSkill}]});
+ expect(invoke.mock.calls[0][0].prompt).not.toContain('fixture-secret');
+});

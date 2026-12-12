@@ -19,7 +19,7 @@ import {readPreflightDiagnostic} from './skill-tools-mcp.mjs';
 import {startHostHeartbeat} from './host-heartbeat.mjs';
 import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
-import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
+import {runCodexWorkflowParent,frozenFile} from './codex-workflow-parent.mjs';
 import {runAgentsWorkflowParent} from './agents-workflow-parent.mjs';
 import {AGENTS_CLEANUP_BUDGET_MS} from '../../src/lib/openai-agents-cleanup.js';
 import {openAgentRootControl} from './agent-root-control.mjs';
@@ -41,7 +41,9 @@ export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   const apiActivity=profile?.workflow_agent===undefined&&profile?.skill_runtime?.activity_provider==='openai_agents'
     &&profile.skill_runtime?.tool_isolation==='registered_only'&&profile.skill_runtime?.host_tools;
-  if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
+  const pair=apiActivity&&profile.commander?.provider==='openai_agents'&&profile.adapter===undefined
+    &&typeof profile.skill_runtime.workflow_skill==='string'&&Object.hasOwn(profile.files??{},profile.skill_runtime.workflow_skill);
+  if (!profile || !path.isAbsolute(profile.cwd) || !pair&&profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
     || !['codex','adapter','openai_agents'].includes(profile.commander?.provider)
     || profile.commander?.provider==='openai_agents' && (profile.workflow_agent===undefined&&!apiActivity
       || typeof profile.commander.model!=='string' || !/^[A-Za-z0-9._-]{1,100}$/.test(profile.commander.model)
@@ -225,8 +227,11 @@ export async function runCommanderHost({manifestPath,resultPath}) {
     const adapter = apiActivity ? await import('./skill-adapter.mjs') : await import(pathToFileURL(path.resolve(profile.cwd,profile.adapter)).href);
     const env = await adapter.createRuntime({profile,pool,run:normalizeCommanderRun(run),verifySource:verifyOwnership,ledger,
       ...(apiActivity?{agentApi:{apiKey,model:profile.commander.model}}:{})});
+    const mainSkill=apiActivity?profile.skill_runtime.workflow_skill:undefined;
+    const workflowSkill=mainSkill===undefined?undefined:new TextDecoder('utf-8',{fatal:true}).decode(
+      frozenFile(profile.cwd,{path:mainSkill,sha256:profile.files[mainSkill]}));
     const decide = profile.commander.provider === 'codex' ? createCodexCommander({...profile.commander,codexAuth:profile.codex_auth,manifestPath:path.resolve(manifestPath),ledger})
-      : apiActivity ? (await import('../../src/orchestrator/commander-agents.js')).createAgentsCommander({apiKey,model:profile.commander.model,manifestPath:path.resolve(manifestPath),ledger}) : env.decide;
+      : apiActivity ? (await import('../../src/orchestrator/commander-agents.js')).createAgentsCommander({apiKey,workflowSkill,model:profile.commander.model,manifestPath:path.resolve(manifestPath),ledger}) : env.decide;
     function inspectActivityDiagnostic(activity,{identity,deadlineMs}){
       const runtime=profile.skill_runtime;
       if(runtime?.tool_isolation!=='registered_only'||!runtime.activities[activity.key]?.capability_kinds?.includes('phone_preflight'))return null;
