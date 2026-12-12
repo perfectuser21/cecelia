@@ -11,6 +11,8 @@ it.each([
   ['拒绝不完整输入', 'qa-author-rejection-example.cjs'],
   ['CLI 读取后页', 'qa-author-cli-preload.cjs'],
   ['CLI 拒绝文件数漂移', 'qa-author-cli-preload.cjs', 'count-drift'],
+  ['CLI 固定提交入口源码', 'qa-author-cli-preload.cjs', 'source'],
+  ['CLI 拒绝同长度替换', 'qa-author-cli-preload.cjs', 'corrupted'],
   ['CLI 字节预算', 'qa-author-cli-preload.cjs', 'budget'],
 ])('%s', (_title, fixtureName, mode) => {
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -40,8 +42,8 @@ it.each([
     });
     if (cli) {
       expect(result.stderr).toContain('poteto_qa_not_verified');
-      if (mode === 'count-drift') {
-        expect(result.status, result.stderr).toBe(81);
+      if (mode === 'count-drift' || mode === 'corrupted') {
+        expect(result.status, result.stderr).toBe(mode === 'corrupted' ? 82 : 81);
         expect(result.stdout.trim()).toBe('PAGES:[1,2]');
       } else {
         // 80 是模型桩哨兵，不代表签发通过。
@@ -52,6 +54,8 @@ it.each([
           expect(JSON.parse(observation.slice(4))).toEqual({found:true,count:102,sourceFirst:true,
             sourceComplete:true,heavyTruncated:true,validUtf8:true,allFlags:true,
             maxBytes:16384,totalBytes:256000,emptyTruncated:true});
+        } else if (mode === 'source') {
+          expect(JSON.parse(observation.slice(4))).toEqual({found:true,count:101,entry:'export function readState(){return "ready"}'});
         } else expect(JSON.parse(observation.slice(4))).toEqual({found:true,count:101});
         expect(pages).toBe('PAGES:[1,2]');
       }
