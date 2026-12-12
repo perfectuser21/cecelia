@@ -31,6 +31,11 @@ function fixture(mode) {
    for(let i=0;i<11;i++) files[i]={filename:i===10?'src/sample.test.js':i===0?'src/secrets.js':'src/'+i+'.js',
      patch:'x'.repeat(20000),status:'modified',sha:lateSha};
  }
+ if(mode==='late-source'){
+   files[10].filename='tests/notion.test.js';
+   files[9].filename='tests/workflow.test.js';
+   files[11]={...files[10],filename:'src/product/notion-workflow.test.js'};
+ }
  if(mode==='late-source') files[100]={filename:'src/notion-dispatch.js',status:'modified',sha:lateSha,patch:'更新状态'};
  const withSource=['source','wrong-sha','unreadable','wrong-bytes'].includes(mode);
  if(withSource) Object.assign(files.at(-1),{status:'modified',sha:lateSha});
@@ -116,5 +121,5 @@ it('同目录前 8 个候选占满名额时仍提供后页判据相关的入口'
  const changes=f.prompts[0].changes;
  assert.equal(f.sourceRequests.length,8);
  assert.equal(changes.find(c=>c.path==='src/notion-dispatch.js').source,lateSource);
- assert.equal(changes.find(c=>c.path==='src/sample.test.js').source,lateSource);
+ assert.equal(changes.find(c=>c.path==='src/product/notion-workflow.test.js').source,lateSource);
 });
