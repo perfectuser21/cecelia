@@ -453,3 +453,25 @@ it('账本不跟随携带认证信息的重定向', async()=>{
   expect(fetchFn).toHaveBeenCalledTimes(1);
   expect(fetchFn.mock.calls[0][1].redirect).toBe('error');
 });
+
+it.each([
+  {patch:'  \n'},
+  {patch:'@@ -1 +1 @@\n-old\n+new\0'},
+  {patch:'@@ -1 +1,2 @@\n-old\n+new',additions:2,deletions:1,changes:3},
+  {patch:'@@ -1 +1 @@\n-old\n+new',additions:1,deletions:1,changes:3},
+  {patch:'@@ -1 +1 @@\n-old\n+new',additions:1,changes:2},
+])('非空但不完整或不可读取的补丁在作者和登记前拒绝 %#',async item=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[{filename:'src/entry.txt',...item}];
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:82});
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
+it('GitHub 计数完整的补丁可读，行首相同符号按内容计数',async()=>{
+  const {pin,options}=fixture();
+  const patch='@@ -1 +1 @@\n---old\n+++new\n\\ No newline at end of file';
+  options.ledger.readGitHub=async()=>[{filename:'src/entry.txt',patch,additions:1,deletions:1,changes:2}];
+  await authorMissingCases(pin,options);
+  expect(JSON.parse(options.runJudge.mock.calls[0][0]).changes[0].patch).toBe(patch);
+});
