@@ -19,7 +19,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false } = {}) {
+function fixture({ headed = false, firstCriterion } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
@@ -31,6 +31,10 @@ function fixture({ headed = false } = {}) {
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
   result.coding_pathway_selection.acceptance[0]=criterion;
+  if (firstCriterion) {
+    result.coding_pathway_selection.acceptance.unshift(firstCriterion);
+    stage.evidence.unshift({...stage.evidence[0],criterion:firstCriterion});
+  }
   const branch='cp-headed-delivery';
   const task={id,task_type:headed ? 'dev' : 'codex_dev',status:'in_progress',
     executor_kind:headed ? 'headed-session' : 'external-worker',claimed_by:candidate.actor,result,
@@ -77,7 +81,7 @@ function fixture({ headed = false } = {}) {
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
       return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name});
     }}));
-  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:criteria.slice(1),readCase,
+  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:stage.pending_criteria,readCase,
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
@@ -144,19 +148,24 @@ it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态�
   expect(options.runJudge).not.toHaveBeenCalled();
 });
 
-it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 双会话复核后在独立目录登记',async()=>{
+it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独立会话复核后在隔离目录登记',async()=>{
   const {pin,options,root}=fixture();
   const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
     codexAuth:{mode:'subscription',home:process.env.QA_TEST_AUTH_HOME},model:process.env.QA_TEST_MODEL,
     scratchRoot:root,timeoutMs:120000});
-  const threads=[];
-  options.runJudge=async(prompt,instructions)=>{
-    const turn=await session(prompt,instructions);
+  const threads=[],feedback=[];
+  options.ledger.readGitHub=async()=>[{filename:'config.json',
+    patch:'@@ -1 +1 @@\n-{"state":"draft"}\n+{"state":"ready"}'}];
+  options.recordFeedback=(_,event)=>feedback.push(event);
+  options.runJudge=async(prompt,instructions,format)=>{
+    const turn=await session(prompt,instructions,format);
     threads.push(JSON.parse(turn.stdout.trim().split('\n')[0]).thread_id);
     return turn;
   };
   const result=await authorMissingCases(pin,options);
-  expect(new Set(threads).size).toBe(2);
+  expect(threads).toHaveLength(feedback.length ? 5 : 2);
+  expect(new Set(threads).size).toBe(threads.length);
+  if (feedback.length) expect(feedback).toMatchObject([{round:0,kind:'repairable'},{round:1,kind:'approved'}]);
   expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
 },260000);
 
@@ -228,8 +237,8 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
 });
 
 const digestJson = value => hash(JSON.stringify(value));
-function reviewRepair(mode) {
-  const f=fixture();
+function reviewRepair(mode,options) {
+  const f=fixture(options);
   const submitted=[], feedback=[];
   const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
   const corrected={criterion:f.criterion,assertion:{...old.assertion,equals:'ready'}};
@@ -270,6 +279,36 @@ it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，�
   expect(f.options.runJudge).toHaveBeenCalledTimes(5);
   expect(f.options.register).toHaveBeenCalledTimes(1);
   expect(f.registry.read(f.keyFor()).registration.criterion).toBe(f.criterion);
+});
+
+it.each([
+  ['错绑其他项', /review_response_invalid/],
+  ['拒绝整组', /review_rejected/],
+])('多判据二轮复核标明修订目标并保留全部提案，%s时不得登记',async(mode,expected)=>{
+  const other={criterion:'配置文件 config.json 的 enabled 为 true',
+    assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
+  const f=reviewRepair('corrected',{firstCriterion:other.criterion});
+  const judge=f.options.runJudge;
+  const reviews=[];
+  f.options.runJudge=async(prompt,instructions,role)=>{
+    const input=JSON.parse(prompt);
+    if (role==='case-review') {
+      reviews.push(input);
+      const rejected=input.targets[reviews.length===1 ? 1 : 0];
+      return {stdin_sha256:hash(prompt),stdout:native({approved:false,proposals_sha256:input.proposals_sha256,
+        feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
+    }
+    if (role==='case-material') return judge(prompt,instructions);
+    return {stdin_sha256:hash(prompt),stdout:native({proposals:[other,input.previous_proposals ? f.corrected : f.old]})};
+  };
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(expected);
+  expect(f.feedback).toHaveLength(1);
+  expect(f.options.register).not.toHaveBeenCalled();
+  expect(reviews).toHaveLength(2);
+  expect(reviews[0]).not.toHaveProperty('revised_target');
+  const revised={criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)};
+  expect(reviews[1].targets).toEqual([{criterion_sha256:hash(other.criterion),proposal_sha256:digestJson(other)},revised]);
+  expect(reviews[1].revised_target).toEqual(revised);
 });
 
 it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['terminal',2],['foreign',2],['twice',5]])(
