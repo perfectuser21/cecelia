@@ -219,11 +219,16 @@ with tempfile.TemporaryDirectory() as tmp:
         evidence.write_bytes(original_evidence)
         probe = r.RELEASES/second/'staging/probe.json'
         mismatch = r.RELEASES/second/'probe/poteto-qa-cases.json'
-        mismatch.write_bytes(r.packed(manifest))
+        mismatch.write_bytes(r.packed(dict(manifest,image='sha256:'+'f'*64)))
         profile = json.loads(probe.read_bytes())
         profile['artifacts']['poteto-qa-cases.json'] = r.digest(mismatch.read_bytes())
         probe.write_bytes(r.packed(profile))
         expect_rejected('mismatched-lanes')
+        (r.RELEASES/second/'launcher/poteto-qa-cases.json').write_bytes(mismatch.read_bytes())
+        launcher = json.loads(r.ACTIVE.read_bytes())
+        launcher['artifacts']['poteto-qa-cases.json'] = r.digest(mismatch.read_bytes())
+        r.ACTIVE.write_bytes(r.packed(launcher))
+        expect_rejected('unapproved-lanes')
     r.ACTIVE.write_bytes(saved_active)
     (out/'release/probe/poteto-qa-cases.mjs').write_bytes(b'drift')
     try:
