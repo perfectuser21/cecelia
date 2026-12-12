@@ -208,10 +208,10 @@ it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独
  if(real)delete process.env.FOUNDATION_REAL_NOTION_KEY;
  try{
  fixture=await foundationHttpFixture({apiActivity:true,apiReject,nativeTimeoutMs:real?180000:60000,nativeModel:real?'gpt-6-astra':'fixture-model'});
- const {registration,release}=await fixture.publish();
+ const {registration,release}=await fixture.publish({environment:'production'});
  const pageId=randomUUID(),tenantId=randomUUID();
  const bindingJson=JSON.stringify({[fixture.key]:{workflow_id:registration.workflow_id,release_id:release.id,source_tenant_id:'fixture',tenant_id:tenantId}});
- const {taskId}=await ingestApiWorkflow(fixture,pageId,bindingJson,{label:'隔离测试'});
+ const {taskId}=await ingestApiWorkflow(fixture,pageId,bindingJson,{label:'隔离测试'},randomUUID());
  fixture.env.OPENAI_AGENTS_API_KEY=real?realKey:'fixture-only';
  if(!real)fixture.env.NODE_OPTIONS='--import='+pathToFileURL(path.join(fixture.brain,'src/__tests__/fixtures/foundation-fake-api-activity-preload.mjs')).href;
  const execution=await fixture.worker(taskId).done;
@@ -219,7 +219,7 @@ it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独
  const task=(await fixture.pool.query('SELECT * FROM tasks WHERE id=$1',[taskId])).rows[0];
  const run=(await fixture.pool.query('SELECT * FROM task_runs WHERE task_id=$1',[taskId])).rows[0];
  const outcome=task.result?.foundation_reconciliation;
- const diagnostic={dbos:outcome?.dbos_status,status:run.status,reason:task.blocked_detail?.reason?.match?.(/^[a-z_]{1,80}$/)?.[0]};
+ const diagnostic={dbos:outcome?.dbos_status,status:run.status,reason:outcome?.reason_code??task.blocked_detail?.reason?.match?.(/^[a-z_]{1,80}$/)?.[0]};
  expect(task.status,JSON.stringify(diagnostic)).toBe(apiReject?'blocked':'completed');expect(run.status).toBe(apiReject?'failed':'success');
  const projection={...run,task_payload:task.payload,task_tenant_id:task.tenant_id,task_page_id:null};
  expect(foundationTaskRunPageId(projection,ENGLISH_TASKS_DB)).toBe(pageId);

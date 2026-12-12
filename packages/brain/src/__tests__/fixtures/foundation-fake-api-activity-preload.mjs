@@ -5,6 +5,10 @@ globalThis.fetch=async(url,options={})=>{
  const target=String(url);
  if(target===root&&options.method==='POST'){
   const body=JSON.parse(options.body),tool=Boolean(body.agent.tools),request=tool?null:JSON.parse(body.input).request;
+  const files=body.environment?.files??[];
+  const skill=files.find(f=>f.path==='/workspace/capabilities/'+(tool?'activity':'workflow')+'/SKILL.md');
+  if(!skill||!Buffer.from(skill.data,'base64').toString().includes(tool?'fixture-activity':'fixture-commander'))
+   throw Error('wrong_task_skill');
   const output=tool?JSON.stringify({outputs:{ok:true}}):JSON.stringify({protocol:request.protocol,run_id:request.run_id,
    definition_sha256:request.definition_sha256,sequence:request.sequence,state_sha256:request.state_sha256,...request.allowed_actions[0],reason:'fixture'});
   const events=[{type:'agent.session.created',session:{id:session}},event('agent.session.turn.created',{turn:{id:turn,subagent_id:null}}),
