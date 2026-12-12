@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { it } from 'vitest';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import author from './qa-author-contract.cjs';
 import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
+
+const lateSource='export const state = "ready";\nexport function readState() { return state; }\n';
+const lateBytes=Buffer.from(lateSource);
+const lateSha=createHash('sha1').update(`blob ${lateBytes.length}\0`).update(lateBytes).digest('hex');
 
 function fixture(mode) {
  const id=randomUUID(), dev=randomUUID(), repo='perfectuser21/zenithjoy-skills', base='b'.repeat(40);
@@ -23,9 +27,19 @@ function fixture(mode) {
  const {criteria,...wire}=binding;
  const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
  const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'export const state = "ready";'}];
- const requests=[], prompts=[]; let registrations=0;
- const real=createPotetoQaLedger({brainUrl:'http://unused.invalid',brainToken:'fixture',githubToken:'fixture',fetchFn:async url=>{
+ const withSource=['source','wrong-sha','unreadable','wrong-bytes'].includes(mode);
+ if(withSource) Object.assign(files.at(-1),{status:'modified',sha:lateSha});
+ const sourcePath=`/repos/${repo}/contents/src/late.js?ref=${binding.head}`;
+ const requests=[], prompts=[], sourceRequests=[]; let registrations=0;
+ const real=createPotetoQaLedger({brainUrl:'http://unused.invalid',brainToken:'fixture',githubToken:'fixture',fetchFn:async (url,opts)=>{
    requests.push(url.pathname+url.search);
+   if(url.pathname.includes('/contents/')){
+     sourceRequests.push([opts.method,url.pathname+url.search]);
+     if(mode==='unreadable') return Response.json({message:'Not Found'},{status:404});
+     const bytes=mode==='wrong-bytes'?Buffer.from(lateSource.replace('ready','draft')):lateBytes;
+     return Response.json({type:'file',encoding:'base64',path:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
+       size:bytes.length,content:bytes.toString('base64')});
+   }
    const page=Number(url.searchParams.get('page')||1), per=Number(url.searchParams.get('per_page')||30);
    if(mode==='drift') pull.head='f'.repeat(40);
    const batch=mode==='drop' && page===2 ? [] : files.slice((page-1)*per,page*per);
@@ -34,7 +48,7 @@ function fixture(mode) {
  const ledger={readTask:async key=>structuredClone(key===id?task:child),readPullRequest:async()=>structuredClone(pull),readGitHub:real.readGitHub};
  const options={ledger,reviewKey:{asymmetricKeyType:'ed25519'},afterMerge:criteria.slice(1),readCase:()=>null,lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),
  runJudge:async prompt=>{prompts.push(JSON.parse(prompt)); throw Error('fixture_model_stop');},register:async()=>{registrations++; throw Error('unexpected_registration');}};
- return {pin,options,requests,prompts,get registrations(){return registrations;}};
+ return {pin,options,requests,prompts,sourcePath,sourceRequests,get registrations(){return registrations;}};
 }
 async function execute(f) { try { await authorMissingCases(f.pin,f.options); return 'returned'; } catch(e) { return e.message; } }
 it('101 文件跨页，作者收到第 101 个源码补丁',async()=>{
@@ -43,6 +57,23 @@ it('101 文件跨页，作者收到第 101 个源码补丁',async()=>{
  assert(f.prompts[0].changes.some(c=>c.path==='src/late.js' && c.patch.includes('state = "ready"')),'作者上下文缺少后置源码');
  assert(f.requests.some(x=>new URL(x,'https://x').searchParams.get('page')==='2'),'未读取第二页');
  assert.equal(f.registrations,0);
+});
+it('第 101 个文件按固定候选读取完整源码，作者看到补丁之外的业务入口',async()=>{
+ const f=fixture('source');
+ assert.equal(await execute(f),'fixture_model_stop');
+ const change=f.prompts[0].changes.find(c=>c.path==='src/late.js');
+ assert.doesNotMatch(change.patch,/readState/);
+ assert.equal(change.source,lateSource);
+ assert.deepEqual(f.sourceRequests,[['GET',f.sourcePath]]);
+ assert.equal(f.registrations,0);
+});
+it.each(['wrong-sha','wrong-bytes','unreadable'])('第 101 个文件源码校验失败时不调用模型或登记（%s）',async mode=>{
+ const f=fixture(mode);
+ const reason=await execute(f);
+ assert.equal(f.prompts.length,0);
+ assert.equal(f.registrations,0);
+ assert.deepEqual(f.sourceRequests,[['GET',f.sourcePath]]);
+ assert.match(reason,/changes_unavailable|context_unavailable/);
 });
 it('第二页丢失时不调用作者或登记',async()=>{
  const f=fixture('drop'); const reason=await execute(f);
