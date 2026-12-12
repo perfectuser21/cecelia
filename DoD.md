@@ -13,7 +13,7 @@ GP-Anchor: none(infra)
   Test: manual:cd packages/brain && npx --no-install vitest run src/__tests__/task-run-notion-projection.test.js
 - [x] 隔离数据库从 Notion 入口经 Node Worker、DBOS 和 API 完成冻结 Skill 运行，交件与运行记录一致。
   Test: manual:cd packages/brain && DB_HOST=/tmp DB_PORT=5432 DB_NAME=cecelia_scratch DB_USER=cecelia npx --no-install vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js -t 'Notion 入口经真实底座'
-- [x] 同一批成功与拒绝运行经过正式推送函数，校验建页请求、任务关系、结果正文读回及同步时间。仅模拟 Notion 网络和模型。
+- [x] 成功与拒绝运行经调度任务 ops-notion-push 的 runOpsNotionPush(pool) 入口推送。建页后正文中断，再次同步须复用原页，读回 TaskId、RunId、原任务关联与结果正文并核对同步时间。隔离库模拟 Notion 网络和模型。
   Test: manual:cd packages/brain && DB_HOST=/tmp DB_PORT=5432 DB_NAME=cecelia_scratch DB_USER=cecelia npx --no-install vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js -t 'Notion 入口经 API Activity'
 - [ ] 真实 Notion 任务通过 Brain 派发 API Worker、加载 Skill，并将成功与失败运行关联回填 Notion。
   Test: manual:cd packages/brain && npx --no-install vitest run src/__tests__/notion-push-sync.test.js src/__tests__/notion-leadgen-dispatch.test.js
