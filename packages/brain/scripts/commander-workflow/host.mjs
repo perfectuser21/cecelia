@@ -34,6 +34,9 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
 const nativeLaunchFiles = ['codex-workflow-parent.mjs','agents-workflow-parent.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+export function agentsExecutionDeadline(jobDeadline,cleanupDeadline,now=Date.now()) {
+  return Math.min(jobDeadline,cleanupDeadline-Math.min(AGENTS_CLEANUP_BUDGET_MS,Math.floor(Math.max(0,cleanupDeadline-now)/3)));
+}
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
@@ -108,7 +111,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           }
           processReceipt=commander.provider==='openai_agents' ? await runAgentsWorkflowParent({
             apiKey,model:commander.model,sourceDir:profile.cwd,runDir,run:job,input:job.input,
-            deadlineMs:Math.min(job.deadline_ms,deadlineMs-AGENTS_CLEANUP_BUDGET_MS),cleanupDeadlineMs:deadlineMs,signal,workflowSkill:pin(profile.workflow_agent.workflow_skill),
+            deadlineMs:agentsExecutionDeadline(job.deadline_ms,deadlineMs),cleanupDeadlineMs:deadlineMs,signal,workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
           }) : await runCodexWorkflowParent({
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},

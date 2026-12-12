@@ -30,8 +30,10 @@ test('API parent loads frozen workflow and support, and transports identity-boun
   assert.deepEqual(result.workflow_result,receipt);
   assert.equal(calls.length,1);
   assert.equal(calls[0].options.cleanupDeadlineMs,f.deadlineMs);
-  assert.equal(calls[0].skill.files.find(file=>file.path==='SKILL.md').content,'follow the workflow');
+  assert.match(calls[0].skill.files.find(file=>file.path==='SKILL.md').content,/flow\/SKILL\.md/);
+  assert.equal(calls[0].skill.files.find(file=>file.path==='flow/SKILL.md').content,'follow the workflow');
   assert.equal(calls[0].skill.files.find(file=>file.path==='child/SKILL.md').content,'child instructions');
+  assert.equal(path.posix.normalize(path.posix.join(path.posix.dirname('flow/SKILL.md'),'../child/SKILL.md')),'child/SKILL.md');
   assert.equal(fs.statSync(result.transcript_path).mode&0o077,0);
 });
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,expect,test,vi} from 'vitest';
 import {prepareFoundationJob} from '../../../scripts/commander-workflow/foundation-worker-bundle.mjs';
-import {loadCommanderManifest} from '../../../scripts/commander-workflow/host.mjs';
+import {loadCommanderManifest,agentsExecutionDeadline} from '../../../scripts/commander-workflow/host.mjs';
 import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest,inheritedAgentRootFd,supervisorEnvironment} from '../../../scripts/commander-workflow/foundation-worker.mjs';
 import {parseFoundationProfile,preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 const roots=[];const hash=data=>createHash('sha256').update(data).digest('hex');
@@ -26,6 +26,11 @@ function fixture(){
  return {root,config,job,installed,text};
 }
 afterEach(()=>{vi.restoreAllMocks();for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,force:true});});
+test('短任务保留实际执行时间，清理预算不超出总截止时间',()=>{
+ expect(agentsExecutionDeadline(11000,11000,1000)).toBeGreaterThan(1000);
+ expect(agentsExecutionDeadline(11000,11000,1000)).toBeLessThan(11000);
+ expect(agentsExecutionDeadline(31000,51000,1000)).toBe(31000);
+});
 test('API 密钥只传给选用 API 的宿主，不传给 Codex 或传统执行器',()=>{
  const env={OPENAI_AGENTS_API_KEY:'fixture-secret',CECELIA_INTERNAL_TOKEN:'fixture-internal',SAFE:'value'};
  for(const provider of ['codex','adapter'])expect(supervisorEnvironment(env,provider)).toEqual({SAFE:'value'});
