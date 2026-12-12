@@ -1,7 +1,25 @@
 import {it,expect} from 'vitest';
 import {validateDefinition,validateReferences} from '../workflow-authoring/registration.js';
 import {authoringMutationError} from '../workflow-authoring/task-guard.js';
+import {dispatchNotionFoundation,notionFoundationSelection} from '../notion-foundation-dispatch.js';
+import {ENGLISH_TASKS_DB} from '../notion-leadgen-dispatch.js';
 const id='11111111-1111-4111-8111-111111111111';
+it('Notion 选择的已发布 Workflow 使用冻结的 API Skill 配置领单',async()=>{
+ const f=delegatedProfileFixture();
+ f.doc.profile.commander={provider:'openai_agents',model:'fixture-model'};
+ let selectedProfile;
+ const marker=notionFoundationSelection('请执行 [workflow:api-report]');
+ const bindingJson=JSON.stringify({'api-report':{workflow_id:id,release_id:id,source_tenant_id:'team',tenant_id:'tenant'}});
+ let dispatched;
+ const result=await dispatchNotionFoundation({}, {key:marker.key,pageId:id,title:'报告',sourceDatabaseId:ENGLISH_TASKS_DB,
+  sourceTenantId:'team',bindingJson,body:'{"subject":"核验"}'},
+ {createTask:async(_db,job,origin)=>{dispatched={job,origin};if(job.release_id===id)selectedProfile=f.parse().profile;return {task:{id}};}});
+ expect(result).toEqual({taskId:id,kind:'workflow_dispatch'});
+ expect(dispatched.job).toMatchObject({workflow_id:id,release_id:id,idempotency_key:id,input:{subject:'核验'}});
+ expect(dispatched.origin.notionFoundation).toMatchObject({pageId:id,workflowKey:'api-report'});
+ expect(selectedProfile.commander).toEqual({provider:'openai_agents',model:'fixture-model'});
+ expect(selectedProfile.workflow_agent.workflow_skill).toBe('skills/report/SKILL.md');
+});
 export const runtime=()=>({kind:'commander-foundation-v1',profile_ref:{repo:'example/workflows',path:'workflows/report/profile.json',revision:'a'.repeat(40),digest:'sha256:'+'b'.repeat(64)},timeout_ms:60000,input_schema:{type:'object',properties:{value:{type:'integer'}},required:['value'],additionalProperties:false}});
 const definition=()=>({key:'example_report',name:'报告',capability_id:id,channel:'internal',form:'pipeline',version:'1.0.0',source:{ref:'workflows/report/definition.json',revision:'a'.repeat(40)},runtime:runtime(),activities:[{key:'report',name:'生成报告',executor_kind:'code',acceptance:['真实报告与输入一致'],implementation:{kind:'code',ref:'workflows/report/run.mjs',version:'1.0.0'}}]});
 it('新底座定义不强制伪造OpenClaw skill_id，仍通过真实登记校验',async()=>{
