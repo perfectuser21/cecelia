@@ -1,3 +1,4 @@
+import {verifyRunProjection} from '../fixtures/foundation-run-projection.js';
 import '../fixtures/foundation-device-diagnostic-case.js';
 import '../fixtures/notion-registered-dispatch-case.js';
 import {afterAll,afterEach,it,expect,vi} from 'vitest';
@@ -222,6 +223,7 @@ it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独
  const body=JSON.stringify(buildTaskRunNotionBodyBlock(projection));
  expect(body).toContain(apiReject?'needs_review':'verified');
  expect(body).not.toContain('fixture-only');
+ await verifyRunProjection(fixture.pool,run,pageId,apiReject?'needs_review':'verified');
  }finally{if(real)process.env.FOUNDATION_REAL_NOTION_KEY=realKey;}
 },240000);
 
