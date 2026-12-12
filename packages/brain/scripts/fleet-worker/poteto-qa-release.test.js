@@ -37,10 +37,15 @@ with tempfile.TemporaryDirectory() as tmp:
     old_sha = 'a' * 40
     old = r.RELEASES / old_sha
     r.put(old / 'SOURCE_REVISION', old_sha.encode())
+    base = 'sha256:aeaf290525a623a2182fdce5376ca914e9de2d0b1bab0ba18d7d07b9ea379033'
+    manifest = {'schema_version':'poteto-qa-cases/v1', 'repo':'perfectuser21/cecelia',
+                'image':base, 'cases':[{'id':'existing-case'}]}
     for lane in ('launcher', 'probe'):
         profile = {'release': str(old / lane), 'launcher': str(old / lane / 'run-poteto-qa'), 'artifacts': {}}
         for name in r.PROFILE_FILES:
             data = ('exec ' + str(old) + '/entry' if name == 'run-poteto-qa' else name).encode()
+            if name == 'poteto-qa-cases.json':
+                data = r.packed(manifest)
             r.put(old / lane / name, data)
             profile['artifacts'][name] = r.digest(data)
         profile['sha256'] = profile['artifacts']['run-poteto-qa']
@@ -86,6 +91,56 @@ with tempfile.TemporaryDirectory() as tmp:
     contract = json.loads((out / 'contract/source-and-incumbent.json').read_bytes())
     assert contract['issuer']['replace_only']['probe_profile'] == str(r.RELEASES/revision/'staging/probe.json')
     assert contract['preserved_input_sha256'][str(r.ACTIVE)] == r.digest(r.ACTIVE.read_bytes())
+    for lane in ('launcher', 'probe'):
+        assert (out / 'release'/lane/'poteto-qa-cases.json').read_bytes() == r.packed(manifest)
+    assert 'brain_image' not in contract
+    from unittest.mock import patch
+    image = 'sha256:' + 'c'*64
+    lock = r.digest((repo/'package-lock.json').read_bytes())
+    (repo/'package-lock.json').write_bytes(b'dirty')
+    def local_inspect(argv, **kwargs):
+        if argv[:3] == ['docker','image','inspect']:
+            assert argv[-1] == image
+            return r.packed({'id':image, 'base':base, 'lock':lock, 'os':'linux', 'arch':'arm64'})
+        return original(argv, **kwargs)
+    original = subprocess.check_output
+    with patch.object(subprocess, 'check_output', local_inspect):
+        bound = root / 'bound'
+        r.stage(repo, revision, cache, bound, brain_image=image)
+        assert r.verify(bound, revision) != r.verify(out, revision)
+        binding = json.loads((bound/'contract/source-and-incumbent.json').read_bytes())['brain_image']
+        assert binding == {'image':image, 'base':base, 'lock_sha256':lock}
+        assert (bound/'release/probe/workspace-cases.json').read_bytes() == b'workspace'
+        for lane in ('launcher', 'probe'):
+            assert json.loads((bound/'release'/lane/'poteto-qa-cases.json').read_bytes()) == dict(manifest,image=image)
+            assert (old/lane/'poteto-qa-cases.json').read_bytes() == r.packed(manifest)
+    contract_file = bound/'contract/source-and-incumbent.json'
+    before = contract_file.read_bytes()
+    contract_file.write_bytes(before.replace(image.encode(),('sha256:'+'e'*64).encode()))
+    inventory = bound/'SHA256SUMS'
+    inventory.write_text(inventory.read_text().replace(r.digest(before),r.digest(contract_file.read_bytes())))
+    try:
+        r.verify(bound, revision)
+        raise AssertionError('accepted a different image in manifest and contract')
+    except ValueError: pass
+    for key in ['id','base','lock','os','arch']:
+        wrong = dict(id=image,base=base,lock=lock,os='linux',arch='arm64')
+        wrong[key] = 'f'*64
+        with patch.object(subprocess, 'check_output', return_value=r.packed(wrong)):
+            try:
+                r.inspect_brain_image(image, lock)
+                raise AssertionError('accepted mismatched ' + key)
+            except ValueError: pass
+    for wrong in [dict(manifest, repo='other/repo'),dict(manifest, image='sha256:'+'a'*64)]:
+        try:
+            r.bind_brain_manifest(r.packed(wrong),binding)
+            raise AssertionError('accepted unrelated manifest')
+        except ValueError: pass
+    try:
+        r.inspect_brain_image('brain:latest',lock)
+        raise AssertionError('accepted mutable tag')
+    except ValueError: pass
+    (repo/'package-lock.json').write_bytes(r.git(repo, 'show', revision+':package-lock.json'))
     stage_store = r.MODULES + 'poteto-qa-stage-store.mjs'
     stage_submit = r.MODULES + 'poteto-qa-stage-submit.mjs'
     assert stage_submit not in contract['source_sha256_by_path']
