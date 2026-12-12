@@ -95,6 +95,23 @@ export function readCaseRegistration(key) {
 const testPath = /(^|\/)(tests?|__tests__)(\/|$)|\.(?:test|spec)\./i;
 const sensitiveSource = /(?:^|[\/._-])(?:env|credentials?|secrets?|tokens?|passwords?|private[-_]?keys?|api[-_]?keys?|pem|key|p12|pfx|ssh|aws|gnupg)(?:$|[\/._-])/i;
 
+function validCandidatePatch(file) {
+  const {patch,additions,deletions,changes} = file;
+  if (typeof patch !== 'string' || !/\S/u.test(patch) || /[\0\uD800-\uDFFF]/u.test(patch)) return false;
+  if (!['additions','deletions','changes'].some(key => Object.hasOwn(file,key))) return true;
+  if (![additions,deletions,changes].every(n => Number.isSafeInteger(n) && n >= 0)
+    || additions + deletions !== changes) return false;
+  let added = 0, removed = 0, start = 0;
+  while (start < patch.length) {
+    if (patch[start] === '+') added++;
+    if (patch[start] === '-') removed++;
+    const end = patch.indexOf('\n',start);
+    if (end < 0) break;
+    start = end + 1;
+  }
+  return added === additions && removed === deletions;
+}
+
 async function readCandidateSource(ledger,binding,file) {
   const path = file.path.split('/').map(encodeURIComponent).join('/');
   const entry = await readContextData(() => ledger.readGitHub(
@@ -213,7 +230,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     for (const file of batch) {
       const name = file?.filename;
       if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
-        || names.has(name) || typeof file.patch !== 'string' || file.patch.length === 0) fail(82,'changes_unavailable');
+        || names.has(name) || !validCandidatePatch(file)) fail(82,'changes_unavailable');
       names.add(name);
       files.push({path:name,patch:file.patch,status:file.status,sha:file.sha});
     }
