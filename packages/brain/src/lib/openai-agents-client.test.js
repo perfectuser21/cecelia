@@ -39,10 +39,16 @@ function stream(events, delimiter = '\n\n', chunkSize = 11) {
 
 function mockRequest(response, cleanupStatus = 200) {
   return vi.fn().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce(new Response(null, { status: cleanupStatus }));
+    .mockResolvedValueOnce(cleanupStatus === 200 ? Response.json({ id: SESSION, object: 'agent.session.deleted', deleted: true }) : new Response(null, { status: cleanupStatus }));
 }
 
 describe('runOpenAIAgent', () => {
+  it('收尾期限已过时不越过底座期限并报告未确认', async () => {
+    const fetchImpl = mockRequest(stream([created, turn, part('答复'), done]));
+    const result = await runOpenAIAgent({ ...OPTS, cleanupDeadlineMs: Date.now() - 1, fetchImpl });
+    expect(result.cleanupStatus).toBe('unconfirmed');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
   it('读取分块 UTF-8 及 CRLF，按顺序返回最终根回合文本并清理会话', async () => {
     const fetchImpl = mockRequest(stream([
       created, turn,
@@ -80,9 +86,9 @@ describe('runOpenAIAgent', () => {
   ])('%s不会报成功，并尽力清理', async (_, events, code) => {
     const fetchImpl = mockRequest(stream(events, '\n\n', 1024));
     await expect(runOpenAIAgent({ ...OPTS, fetchImpl })).rejects.toMatchObject({
-      code, status: 502, sessionId: SESSION, cleanupStatus: 'deleted',
+      code, status: 502, sessionId: SESSION, cleanupStatus: 'unconfirmed',
     });
-    expect(fetchImpl).toHaveBeenNthCalledWith(2, URL + '/' + SESSION, expect.objectContaining({ method: 'DELETE' }));
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, URL + '/' + SESSION + '/events', expect.objectContaining({ method: 'POST' }));
   });
 
   it('拒绝未经本次新建事件绑定的会话，不删除任意会话', async () => {
@@ -122,12 +128,14 @@ describe('runOpenAIAgent', () => {
     const hold = setTimeout(() => {}, 250);
     try {
       await expect(runOpenAIAgent({ ...OPTS, timeoutMs: 30, fetchImpl })).rejects.toMatchObject({
-        code: 'AGENTS_TIMEOUT', status: 504, sessionId: SESSION, cleanupStatus: 'deleted',
+        code: 'AGENTS_TIMEOUT', status: 504, sessionId: SESSION, cleanupStatus: 'unconfirmed',
       });
     } finally {
       clearTimeout(hold);
     }
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(fetchImpl.mock.calls[1][0]).toBe(URL + '/' + SESSION + '/events');
+    expect(fetchImpl.mock.calls[2][0]).toBe(URL + '/' + SESSION + '/turns?limit=100');
   });
 
   it('已完成回合的清理失败作为单独状态返回', async () => {

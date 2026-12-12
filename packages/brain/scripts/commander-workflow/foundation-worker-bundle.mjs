@@ -105,7 +105,9 @@ export function prepareFoundationJob(job,config){
  if(document.playbook!==undefined){try{document.playbook=normalizeCommanderPlaybook(document.playbook);}catch{fail('playbook_invalid');}}
  rejectTemplateAuthority(document.profile);
  const profile=document.profile,files=Object.entries(profile.files),native=profile.workflow_agent!==undefined;
- if(files.length<1||files.length>200||!['adapter','codex'].includes(profile.commander?.provider)||!native&&!profile.files[profile.adapter])fail('profile_invalid');
+ if(profile.commander?.provider==='openai_agents' && job.managed_binding!==undefined)fail('api_managed_resource_unsupported');
+ if(files.length<1||files.length>200||!['adapter','codex','openai_agents'].includes(profile.commander?.provider)
+   ||!native&&!profile.files[profile.adapter]||profile.commander?.provider==='openai_agents'&&!native)fail('profile_invalid');
  if(!Array.isArray(document.contract?.activities)||!native&&document.contract.activities.some(a=>!profile.files[a.runtime?.entry]))fail('activity_unfrozen');
  const keys=document.contract.activities.map(a=>a.key),expected=declared.payload.activities?.map(a=>a.slot_key);
  if(digest(keys)!==digest(expected)||![declared.payload.contract?.key,declared.payload.contract?.workflow,declared.payload.key].includes(document.contract.workflow))fail('contract_mismatch');

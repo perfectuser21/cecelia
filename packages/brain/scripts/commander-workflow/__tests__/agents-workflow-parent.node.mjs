@@ -29,6 +29,7 @@ test('API parent loads frozen workflow and support, and transports identity-boun
   assert.equal(result.exit_code,0);
   assert.deepEqual(result.workflow_result,receipt);
   assert.equal(calls.length,1);
+  assert.equal(calls[0].options.cleanupDeadlineMs,f.deadlineMs);
   assert.equal(calls[0].skill.files.find(file=>file.path==='SKILL.md').content,'follow the workflow');
   assert.equal(calls[0].skill.files.find(file=>file.path==='child/SKILL.md').content,'child instructions');
   assert.equal(fs.statSync(result.transcript_path).mode&0o077,0);
@@ -44,5 +45,41 @@ test('rejects drift before starting the API',async t=>{
 test('rejects an unconfirmed cleanup or a delivery for a different run',async t=>{
   const f=fixture(t),receipt={task_id:f.run.task_id,run_id:randomUUID(),status:'completed',summary:'done',evidence:[{ref:'artifact:result'}]};
   await assert.rejects(runAgentsWorkflowParent(f,{invoke:async()=>({text:JSON.stringify(receipt),cleanupStatus:'deleted'})}),/receipt/);
-  await assert.rejects(runAgentsWorkflowParent(f,{invoke:async()=>({text:'{}',cleanupStatus:'unconfirmed'})}),/cleanup/);
+  const next=fixture(t);
+  await assert.rejects(runAgentsWorkflowParent(next,{invoke:async()=>({text:'{}',cleanupStatus:'unconfirmed'})}),/cleanup/);
+});
+
+test('does not start a second API call for the same run directory',async t=>{
+  const f=fixture(t);fs.mkdirSync(path.join(f.runDir,'workflow-agent'));
+  let invoked=false;
+  await assert.rejects(runAgentsWorkflowParent(f,{invoke:async()=>{invoked=true;}}),/already_started/);
+  assert.equal(invoked,false);
+});
+
+test('rejects a symlink used as the private run directory',async t=>{
+  const f=fixture(t),alias=path.join(path.dirname(f.runDir),'alias');
+  fs.symlinkSync(f.runDir,alias);
+  let invoked=false;
+  await assert.rejects(runAgentsWorkflowParent({...f,runDir:alias},{invoke:async()=>{invoked=true;}}),/directory_invalid/);
+  assert.equal(invoked,false);
+});
+
+test('does not start after the owner has cancelled the run',async t=>{
+  const f=fixture(t),owner=new AbortController();owner.abort();
+  let invoked=false;
+  await assert.rejects(runAgentsWorkflowParent({...f,signal:owner.signal},{invoke:async()=>{invoked=true;}}),/aborted/);
+  assert.equal(invoked,false);
+});
+
+test('rejects a cleanup deadline earlier than the execution deadline',async t=>{
+  const f=fixture(t);let invoked=false;
+  await assert.rejects(runAgentsWorkflowParent({...f,cleanupDeadlineMs:f.deadlineMs-1},{invoke:async()=>{invoked=true;}}),/request_invalid/);
+  assert.equal(invoked,false);
+});
+
+test('does not commit delivery after ownership is cancelled during the API call',async t=>{
+  const f=fixture(t),owner=new AbortController();
+  const receipt={task_id:f.run.task_id,run_id:f.run.run_id,status:'completed',summary:'done',evidence:[{ref:'artifact:result'}]};
+  await assert.rejects(runAgentsWorkflowParent({...f,signal:owner.signal},{invoke:async()=>{owner.abort();return {text:JSON.stringify(receipt),cleanupStatus:'deleted'};}}),/aborted/);
+  assert.equal(fs.existsSync(path.join(f.runDir,'workflow-agent','api-result.json')),false);
 });

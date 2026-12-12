@@ -176,7 +176,7 @@ jobs:
           node packages/brain/scripts/smoke/commander-repair-smoke.mjs
         if: '!cancelled()'
       - name: Verify native Workflow root registration and revocation
-        run: node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs
+        run: node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-workflow-parent.node.mjs
         if: '!cancelled()'
       - name: Verify Workflow registration to Brain and real DBOS execution
         working-directory: packages/brain

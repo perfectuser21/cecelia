@@ -37,7 +37,12 @@ export function resolveAgentWorkflowSkills(profile, components, ref, playbook) {
  if (config === undefined) return null;
  const requireBinding = ok => requireFoundation(ok, 'foundation_workflow_agent_binding_invalid', 400);
  requireBinding(object(config) && Object.keys(config).every(key => ['workflow_skill', 'support_files', 'resource_provider', 'result_verifier'].includes(key))
-  && profile.commander?.provider === 'codex' && playbook === undefined);
+  && ['codex', 'openai_agents'].includes(profile.commander?.provider) && playbook === undefined);
+ if (profile.commander.provider === 'openai_agents') {
+  requireBinding(Object.keys(profile.commander).every(key=>['provider','model'].includes(key))
+   && typeof profile.commander.model==='string' && /^[A-Za-z0-9._-]{1,100}$/.test(profile.commander.model)
+   && config.resource_provider===undefined);
+ }
  for (const file of [config.resource_provider,config.result_verifier].filter(value=>value!==undefined)) {
   requireBinding(relativePath(file)&&/\.mjs$/.test(file)&&HASH.test(profile.files[file]??'')
    &&components.some(component=>component.kind==='code'&&component.repo===ref.repo&&component.revision===ref.revision

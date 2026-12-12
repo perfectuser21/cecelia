@@ -21,9 +21,12 @@ function stream(events, delimiter = '\n\n', chunkSize = 11) {
   }), { status: 201, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function mockRequest(response, cleanupStatus = 200) {
+function mockRequest(response) {
   return vi.fn().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce(new Response(null, { status: cleanupStatus }));
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    .mockResolvedValueOnce(Response.json({data:[{id:'turn_root',session_id:SESSION,subagent_id:null}],has_more:false}))
+    .mockResolvedValueOnce(Response.json({id:'turn_root',session_id:SESSION,subagent_id:null,status:'cancelled'}))
+    .mockResolvedValueOnce(Response.json({id:SESSION,object:'agent.session.deleted',deleted:true}));
 }
 
 describe('runOpenAIAgentWithSkill', () => {
@@ -55,7 +58,9 @@ describe('runOpenAIAgentWithSkill', () => {
     }))).mockImplementationOnce(async (_url, { signal }) => {
       expect(signal.aborted).toBe(false);
       return new Response(null, { status: 200 });
-    });
+    }).mockResolvedValueOnce(Response.json({data:[{id:'turn_root',session_id:SESSION,subagent_id:null}],has_more:false}))
+      .mockResolvedValueOnce(Response.json({id:'turn_root',session_id:SESSION,subagent_id:null,status:'cancelled'}))
+      .mockResolvedValueOnce(Response.json({id:SESSION,object:'agent.session.deleted',deleted:true}));
     const hold = setTimeout(() => {}, 250);
     try {
       await expect(runOpenAIAgentWithSkill({ ...OPTS, timeoutMs: 30, fetchImpl }, skill)).rejects.toMatchObject({

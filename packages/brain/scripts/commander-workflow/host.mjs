@@ -20,6 +20,8 @@ import {startHostHeartbeat} from './host-heartbeat.mjs';
 import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
 import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
+import {runAgentsWorkflowParent} from './agents-workflow-parent.mjs';
+import {AGENTS_CLEANUP_BUDGET_MS} from '../../src/lib/openai-agents-cleanup.js';
 import {openAgentRootControl} from './agent-root-control.mjs';
 import {readWorkflowResult} from './workflow-result.mjs';
 import {runWorkflowVerifier} from './workflow-verifier.mjs';
@@ -31,11 +33,14 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['codex-workflow-parent.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['codex-workflow-parent.mjs','agents-workflow-parent.mjs','../../src/lib/openai-agents-client.js','../../src/lib/openai-agents-cleanup.js','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
-    || !['codex','adapter'].includes(profile.commander?.provider)) throw Error('commander_profile_invalid');
+    || !['codex','adapter','openai_agents'].includes(profile.commander?.provider)
+    || profile.commander?.provider==='openai_agents' && (profile.workflow_agent===undefined
+      || typeof profile.commander.model!=='string' || !/^[A-Za-z0-9._-]{1,100}$/.test(profile.commander.model)
+      || profile.workflow_agent.resource_provider!==undefined)) throw Error('commander_profile_invalid');
   if(profile.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(profile.codex_auth,profile.commander.codexHome);
   const cwd = fs.realpathSync(profile.cwd);
   function verifySource() {
@@ -59,6 +64,11 @@ export function loadCommanderManifest(filename) {
   return {profile:{...profile,cwd},verifySource,revision,run:{...manifest.run,runtime_revision:revision}};
 }
 async function runNativeCommanderHost({profile,verifySource,run,manifestPath,resultPath,url,schema,dbosSchema}) {
+  const apiKey=profile.commander.provider==='openai_agents'?process.env.OPENAI_AGENTS_API_KEY:undefined;
+  if(profile.commander.provider==='openai_agents') {
+    delete process.env.OPENAI_AGENTS_API_KEY;
+    if(typeof apiKey!=='string'||!apiKey.trim())throw Error('agents_api_key_unavailable');
+  }
   const agentRoot=openAgentRootControl(process.env.COMMANDER_AGENT_ROOT_SCOPE,run);
   const readbackVerifier=process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
   delete process.env.COMMANDER_AGENT_ROOT_SCOPE;
@@ -96,7 +106,11 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
             if(!channel?.resources||typeof channel.close!=='function')throw Error('workflow_resource_channel_invalid');
             await verify();
           }
-          processReceipt=await runCodexWorkflowParent({
+          processReceipt=commander.provider==='openai_agents' ? await runAgentsWorkflowParent({
+            apiKey,model:commander.model,sourceDir:profile.cwd,runDir,run:job,input:job.input,
+            deadlineMs:Math.min(job.deadline_ms,deadlineMs-AGENTS_CLEANUP_BUDGET_MS),cleanupDeadlineMs:deadlineMs,signal,workflowSkill:pin(profile.workflow_agent.workflow_skill),
+            supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
+          }) : await runCodexWorkflowParent({
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
             codexAuth:auth,sourceDir:profile.cwd,runDir,
             taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
@@ -114,7 +128,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
         } finally {
           if(typeof channel?.close==='function')await channel.close();
         }
-        const workflow_result=readWorkflowResult(runDir);
+        const workflow_result=processReceipt.workflow_result??readWorkflowResult(runDir);
         if(workflow_result===undefined)return processReceipt;
         const result={...processReceipt,workflow_result};
         const remaining=deadlineMs-Date.now();

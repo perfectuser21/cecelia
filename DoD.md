@@ -1,9 +1,12 @@
-# Notion 下单触发 M4 小白 B 站只读核验
+# 现有 Workflow 底座接入 Agents API
 
-Task: ad5fa1a0-89f0-48fa-9368-77277a580332
+Task: cf096247-0846-4dec-97f6-b0000fec0a2d
 GP-Anchor: none(infra)
 
-- [x] 英文 Tasks 的唯一授权页进入 B 站只读入单，错误页面被拒，原页接管回执带同一任务编号。
+- [x] 已发布 Workflow 可固定选择 API 执行器与冻结 Skill，未发布、漂移和不支持的设备资源被拒绝。
+  Test: manual:cd packages/brain && npx --no-install vitest run src/workflow-foundation/contracts.test.js src/orchestrator/__tests__/foundation-worker.test.js
+- [x] API Worker 读取冻结文件，保留任务身份，处理超时、撤权和会话清理；旧执行器与权限边界保留。
+  Test: manual:node --test packages/brain/scripts/commander-workflow/__tests__/agents-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs
+- [ ] 真实 Notion 任务通过 Brain 派发 API Worker、加载 Skill，并将成功与失败运行关联回填 Notion。
   Test: manual:cd packages/brain && npx --no-install vitest run src/__tests__/notion-push-sync.test.js src/__tests__/notion-leadgen-dispatch.test.js
-- [x] 隔离 PostgreSQL 证明同一 Notion 页面并发只建一单。固定 worker 执行一次，同一清单对账 Activity 与播放 Step，再将运行编号和摘要回写原页。
-  Test: manual:cd packages/brain && npx --no-install vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js
+  生产验收还需从 Notion 创建任务，读回 Brain 任务、运行记录和 Notion 对应页面。

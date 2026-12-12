@@ -1,8 +1,9 @@
+import { AGENTS_CLEANUP_BUDGET_MS, cleanupAgentSession } from './openai-agents-cleanup.js';
+
 const SESSION_URL = 'https://api.openai.com/v1/agents/sessions';
 const SESSION_ID = /^sess_[A-Za-z0-9_-]{1,128}$/;
 const STREAM_LIMIT_BYTES = 2 * 1024 * 1024;
 const TEXT_LIMIT_CHARS = 64 * 1024;
-const CLEANUP_TIMEOUT_MS = 5_000;
 const SKILL_MAX_FILES = 100;
 const SKILL_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -45,6 +46,7 @@ function skillEnvironment(skill) {
 
 const ERRORS = {
   AGENTS_TIMEOUT: [504, '等待 OpenAI Agent 完成超时'],
+  AGENTS_CANCELLED: [409, 'OpenAI Agent 执行已由宿主取消'],
   AGENTS_UPSTREAM_AUTH: [502, 'OpenAI 拒绝了 Brain 的 Agents API 凭据或访问权限'],
   AGENTS_UPSTREAM_RATE_LIMIT: [429, 'OpenAI Agents API 请求受限'],
   AGENTS_UPSTREAM_ERROR: [502, '无法调用 OpenAI Agents API'],
@@ -124,21 +126,6 @@ function recordText(parts, event) {
   parts.push({ outputIndex, contentIndex, text: event.text });
 }
 
-async function deleteSession(fetchImpl, headers, sessionId) {
-  try {
-    const response = await fetchImpl(`${SESSION_URL}/${sessionId}`, {
-      method: 'DELETE',
-      headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-    });
-    void response.body?.cancel().catch(() => {});
-    return response.ok ? 'deleted' : 'unconfirmed';
-  } catch {
-    return 'unconfirmed';
-  }
-}
-
 export function runOpenAIAgent(options) {
   return runAgent(options, { type: 'none' });
 }
@@ -147,8 +134,9 @@ export function runOpenAIAgentWithSkill(options, skill) {
   return runAgent(options, skillEnvironment(skill));
 }
 
-async function runAgent({ apiKey, model, prompt, timeoutMs, fetchImpl = fetch }, environment) {
-  const signal = AbortSignal.timeout(timeoutMs);
+async function runAgent({ apiKey, model, prompt, timeoutMs, cleanupDeadlineMs, signal: ownerSignal, fetchImpl = fetch }, environment) {
+  const deadlineSignal = AbortSignal.timeout(timeoutMs);
+  const signal = ownerSignal ? AbortSignal.any([deadlineSignal, ownerSignal]) : deadlineSignal;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
     'OpenAI-Beta': 'agents=v1',
@@ -213,11 +201,13 @@ async function runAgent({ apiKey, model, prompt, timeoutMs, fetchImpl = fetch },
     if (!sessionId || !text || text.length > TEXT_LIMIT_CHARS) throw failure('AGENTS_INVALID_RESPONSE');
   } catch (cause) {
     error = signal.aborted
-      ? failure('AGENTS_TIMEOUT')
+      ? failure(ownerSignal?.aborted ? 'AGENTS_CANCELLED' : 'AGENTS_TIMEOUT')
       : failure(Object.hasOwn(ERRORS, cause?.code) ? cause.code : 'AGENTS_UPSTREAM_ERROR');
   }
 
-  const cleanupStatus = sessionId ? await deleteSession(fetchImpl, headers, sessionId) : 'unconfirmed';
+  const cleanupBudget = cleanupDeadlineMs === undefined ? AGENTS_CLEANUP_BUDGET_MS : Math.min(AGENTS_CLEANUP_BUDGET_MS, cleanupDeadlineMs-Date.now());
+  const cleanupStatus = sessionId && Number.isSafeInteger(cleanupBudget) && cleanupBudget>0
+    ? await cleanupAgentSession(fetchImpl, headers, sessionId, turnId, Boolean(error), cleanupBudget) : 'unconfirmed';
   if (error) throw Object.assign(error, { sessionId, cleanupStatus });
   return { text, sessionId, cleanupStatus };
 }
