@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "workflow": "canvas_backup_volume_compare_maintenance",
+    "goal": "核验固定业务输入，在绑定本次运行的一次性只读挂载重做全量比较并验签恢复和解冻回执",
+    "activities": [
+      {
+        "key": "verify_backup_volume_compare",
+        "order": 1,
+        "budget": {
+          "max_duration_s": 90,
+          "heartbeat_s": 1
+        },
+        "failure": {
+          "empty_ok": [],
+          "retryable": [],
+          "fatal": [],
+          "needs_human": {
+            "cases": []
+          }
+        },
+        "runtime": {
+          "phase": "source",
+          "protocol": "json-stdio-v1",
+          "entry": "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs",
+          "executor_kind": "code",
+          "max_attempts": 1,
+          "on_failure": "stop_run"
+        }
+      }
+    ]
+  },
+  "profile": {
+    "commander": {
+      "provider": "adapter"
+    },
+    "adapter": "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs",
+    "files": {
+      "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs": "04dbbbc2836dfd638b562a140460bddfd1b1d1a91bc26d764f6a542bd4c392c7",
+      "packages/brain/scripts/commander-workflow/operations/hk-backup/spec.mjs": "5a6e13b91449627e7907f83e176e3f594cc55f4262c66fbe97447ae8caa96ce1",
+      "packages/brain/scripts/commander-workflow/operations/hk-backup/verify.mjs": "8d7c0f27897880eee5b4992634bfe37fa6cc83e0914279685278201b31daa895"
+    }
+  }
+}
