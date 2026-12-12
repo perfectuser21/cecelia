@@ -399,3 +399,15 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
     proposal:rejected.properties.proposal_sha256.enum,
   }).toEqual({group:[digest],criterion:[target.criterion_sha256],proposal:[target.proposal_sha256]});
 });
+
+it.each(['duplicate','mixed','missing','invalid'])('二轮目标 %s 时在调用原生模型前拒绝',async mode=>{
+  const first={criterion_sha256:hash('a'),proposal_sha256:hash('one')};
+  const second={criterion_sha256:hash('b'),proposal_sha256:hash('two')};
+  const input={proposals_sha256:hash('group'),targets:[first,second],revised_target:first};
+  if(mode==='duplicate')input.targets.push(first);
+  if(mode==='mixed')input.revised_target={...first,proposal_sha256:second.proposal_sha256};
+  if(mode==='missing')input.revised_target=null;
+  if(mode==='invalid')input.proposals_sha256='bad';
+  const session=schemaSession("process.stdin.resume();process.stdin.on('end',()=>process.stdout.write('unexpected'));");
+  await expect(session(JSON.stringify(input),'fixture','case-review')).rejects.toThrow(/binding_invalid/);
+});
