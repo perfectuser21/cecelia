@@ -45,3 +45,22 @@ it('超时后取消已确认的回合，确认终态并核验删除', async () =
     `POST ${root}`, `POST ${root}/${session}/events`, `GET ${root}/${session}/turns/${turn}`, `DELETE ${root}/${session}`,
   ]);
 });
+
+it('宿主撤销时取消原回合并确认清理', async () => {
+  const owner = new AbortController();
+  const fetchImpl = vi.fn(async (url, init) => {
+    if (url === root && init.method === 'POST') {
+      const response = timedStream(init.signal);
+      setTimeout(() => owner.abort(), 5);
+      return response;
+    }
+    if (url === `${root}/${session}/events`) return Response.json({}, {status:202});
+    if (url === `${root}/${session}/turns/${turn}`) return Response.json({id:turn,session_id:session,subagent_id:null,status:'cancelled'});
+    if (url === `${root}/${session}` && init.method === 'DELETE') return Response.json({id:session,object:'agent.session.deleted',deleted:true});
+    throw Error('unexpected request');
+  });
+  const hold=setTimeout(()=>{},500);
+  try {
+    await expect(runOpenAIAgent({...opts,timeoutMs:200,signal:owner.signal,fetchImpl})).rejects.toMatchObject({code:'AGENTS_CANCELLED',cleanupStatus:'deleted'});
+  } finally {clearTimeout(hold);}
+});
