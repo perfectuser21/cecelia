@@ -1,9 +1,9 @@
-# Notion 下单触发 M4 小白 B 站只读核验
+# Cecelia 独立验收运行依赖
 
-Task: ad5fa1a0-89f0-48fa-9368-77277a580332
+Task: b2d409a0-76f5-4436-a236-468cd5a07cc6
 GP-Anchor: none(infra)
 
-- [x] 英文 Tasks 的唯一授权页进入 B 站只读入单，错误页面被拒，原页接管回执带同一任务编号。
-  Test: manual:cd packages/brain && npx --no-install vitest run src/__tests__/notion-push-sync.test.js src/__tests__/notion-leadgen-dispatch.test.js
-- [x] 隔离 PostgreSQL 证明同一 Notion 页面并发只建一单。固定 worker 执行一次，同一清单对账 Activity 与播放 Step，再将运行编号和摘要回写原页。
-  Test: manual:cd packages/brain && npx --no-install vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js
+- [x] 发行组装指定 --brain-image 时核对本机镜像身份、平台、基础镜像与工作区锁文件，两层 Cecelia 清单仅变更镜像。默认保持原行为。
+  Test: manual:cd packages/brain && npx --no-install vitest run scripts/fleet-worker/poteto-qa-release.test.js scripts/fleet-worker/poteto-qa-probe.test.js scripts/fleet-worker/poteto-qa-cases.test.js
+- [x] 从固定提交构建 Brain 运行依赖，隔离容器从 /workspace 完整 Git 归档加载 runOpsNotionPush。
+  Test: manual:bash packages/brain/scripts/fleet-worker/build-qa-brain-image.sh "$(git rev-parse HEAD)"
