@@ -208,7 +208,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Verify native Workflow root registration and revocation",
-    "run": "node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/foundation-notion-api.node.mjs",
+    "run": "node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-workflow-parent.node.mjs packages/brain/scripts/commander-workflow/__tests__/foundation-notion-api.node.mjs packages/brain/scripts/commander-workflow/__tests__/activity-owner-channel.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-activity-worker.node.mjs packages/brain/scripts/commander-workflow/__tests__/agents-host-tool.node.mjs",
     "if": "!cancelled()"
   },
   {

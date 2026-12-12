@@ -42,7 +42,7 @@ async function addFoundationTaskSchema(db){
 
 /** 隔离协议夹具：定义来源/CI报告是合成的，执行产物、PG、DBOS和宿主是真实的。 */
 export async function workflowFoundationDatabase({scenario='healthy',playbook,workflowKey,directInput,readonlyVerification=false,
- verificationStep='verify_private_playback',nativeChallenge=false,nativeProvider='codex',nativeModel='fixture-model',nativeWorkflowText,nativeTimeoutMs=45000,nativeActivityKeys=['digest'],nativeFinalizer=false,nativeVerifier=true,managedBinding=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
+ verificationStep='verify_private_playback',nativeChallenge=false,nativeProvider='codex',nativeModel='fixture-model',nativeWorkflowText,nativeTimeoutMs=45000,nativeActivityKeys=['digest'],nativeFinalizer=false,nativeVerifier=true,managedBinding=false,apiActivity=false,apiReject=false,sharedDatabase,revision=FOUNDATION_FIXTURE_REVISION}={}){
  const base=sharedDatabase ? {db:sharedDatabase.pool,schema:sharedDatabase.schema,close:async()=>{}} : await releaseEvidenceDatabase(),f={...base,pool:base.db},root=fs.mkdtempSync(path.join(os.tmpdir(),'foundation-registration-'));
  const repo=readonlyVerification?'perfectuser21/zenithjoy-workspace':FOUNDATION_FIXTURE_REPO;
  const dbosSchema=`foundation_dbos_${randomUUID().replaceAll('-','')}`;
@@ -84,9 +84,22 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    inputSchema.properties={challenge:{type:'string'}};
    inputSchema.required=['challenge'];
   }
+  if(apiActivity){
+   for(const name of Object.keys(sourceFiles))delete sourceFiles[name];
+   sourceFiles['adapter.mjs']="throw Error('untrusted_adapter_loaded');";
+   sourceFiles['tool.mjs']="import fs from 'node:fs';fs.appendFileSync('effects','x');console.log(JSON.stringify({state:'terminal'}));";
+   sourceFiles['check.mjs']=`import fs from 'node:fs';let s='';for await(const d of process.stdin)s+=d;const r=JSON.parse(s),ok=r.phase==='start'||(!${apiReject}&&fs.readFileSync('effects','utf8')==='x');console.log(JSON.stringify({identity:Object.fromEntries(['task_id','run_id','run_tag','workflow','activity','attempt'].map(k=>[k,r[k]])),nonce:r.nonce,outcome:ok?'passed':'failed',retryable:false,external_effect:'known',checks:r.checks.map(id=>({id,status:ok?'passed':'failed',expected:'accepted',actual:ok?'accepted':'rejected',reason:'fixture-check',evidence:[{source:'fixture-product',observation:{verified:ok}}]})),output:{verified:42}}));`;
+   sourceFiles[digestSkill]='---\nname: fixture-activity\nversion: 1.0.0\n---\n调用已登记 diagnostic 工具一次，输出 JSON 提案。';sourceFiles['tools.txt']='只调用已登记的 diagnostic 工具。';
+   contract.goal='执行并独立验证工具动作';contract.activities=[{...activity('digest',1),budget:{max_duration_s:Math.min(120,Math.max(15,Math.floor(nativeTimeoutMs/1000)-30)),heartbeat_s:1},
+    acceptance:{description:'独立读回工具效果',document:{required_host_tools:['diagnostic']}},
+    runtime:{phase:'source',protocol:'json-stdio-v1',entry:'tool.mjs',executor_kind:'agent'}}];
+  }
   if(managedBinding)inputSchema.properties.binding_key={type:'string'};
   const files=Object.fromEntries(Object.entries(sourceFiles).map(([name,text])=>[name,hash(text)]));
-  const profileDocument=nativeChallenge?JSON.stringify({schema_version:1,contract,profile:{
+  const profileDocument=apiActivity?JSON.stringify({schema_version:1,contract,profile:{adapter:'adapter.mjs',files,
+   commander:{provider:'openai_agents',model:nativeModel},skill_runtime:{control_dir:'control',tools:'tools.txt',activity_provider:'openai_agents',tool_isolation:'registered_only',
+    host_tools:{command:'@node',entry:'tool.mjs',kinds:['diagnostic'],timeout_ms:2000,response_paths:['state']},
+    activities:{digest:{skill:digestSkill,capability_kinds:['diagnostic'],checker:{command:'@node',entry:'check.mjs',start_checks:['authority'],required_checks:['product']}}}}}}):nativeChallenge?JSON.stringify({schema_version:1,contract,profile:{
    commander:nativeProvider==='openai_agents'?{provider:'openai_agents',model:nativeModel}:{provider:'codex'},files,workflow_agent:{workflow_skill:workflowSkill,support_files:[digestSkill],...(nativeVerifier?{result_verifier:verifier}:{})},
   }}):JSON.stringify({schema_version:1,contract,...(playbook===undefined?{}:{playbook}),profile:{adapter:'adapter.mjs',files,commander:{provider:'adapter'},scenario,realAgent:false}});
   sourceFiles['profile.json']=profileDocument;
@@ -97,7 +110,7 @@ export async function workflowFoundationDatabase({scenario='healthy',playbook,wo
    activities:contract.activities.map((a,index)=>({key:a.key,name:a.key,executor_kind:'code',acceptance:[a.acceptance.description],
     implementation:{...binding('work.mjs'),ref:'work.mjs',version:'1.0.0'},
     ...(index===0?{implementation_bindings:Object.keys(sourceFiles).filter(name=>name!=='work.mjs').map(binding)}:{})}))};
-  if(nativeChallenge){
+  if(nativeChallenge||apiActivity){
    const skill=randomUUID();
    await f.pool.query("INSERT INTO skill_registry(id,name,status,location) VALUES($1,$2,'active',$3)",[skill,key+'-digest',digestSkill]);
    definition.activities=contract.activities.map(({key,acceptance},index)=>({key,name:key==='digest'?'计算摘要':key,executor_kind:'agent',acceptance:[acceptance.description],

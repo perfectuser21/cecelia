@@ -85,6 +85,18 @@ test('Worker 可以加载指定 Agents API 的冻结运行清单',()=>{
  fs.writeFileSync(filename,JSON.stringify(manifest));
  expect(loadCommanderManifest(filename).profile.commander.provider).toBe('openai_agents');
 });
+test('Worker 接收注册工具隔离的 API Activity 清单，拒绝无隔离配置',()=>{
+ const f=fixture(),doc=JSON.parse(f.text);
+ doc.profile.commander={provider:'openai_agents',model:'fixture-model'};
+ doc.profile.skill_runtime={activity_provider:'openai_agents',tool_isolation:'registered_only',host_tools:{entry:'work.mjs'}};
+ const publish=()=>{const text=JSON.stringify(doc);fs.writeFileSync(path.join(f.installed,'profile.json'),text);f.job.runtime.profile_ref.digest='sha256:'+hash(text);f.job.release.payload.components.find(c=>c.path==='profile.json').digest=f.job.runtime.profile_ref.digest;};
+ publish();const prepared=prepareFoundationJob(f.job,f.config);
+ expect(prepared.agentWorkflow).toBeNull();
+ expect(loadCommanderManifest(prepared.manifestPath).profile.skill_runtime.activity_provider).toBe('openai_agents');
+ const g=fixture(),bad=JSON.parse(g.text);bad.profile.commander={provider:'openai_agents',model:'fixture-model'};bad.profile.skill_runtime={activity_provider:'openai_agents'};
+ const text=JSON.stringify(bad);fs.writeFileSync(path.join(g.installed,'profile.json'),text);g.job.runtime.profile_ref.digest='sha256:'+hash(text);g.job.release.payload.components.find(c=>c.path==='profile.json').digest=g.job.runtime.profile_ref.digest;
+ expect(()=>prepareFoundationJob(g.job,g.config)).toThrow();
+});
 test('Worker 从已发布的冻结配置准备 Agents API 工作流',()=>{
  const f=fixture(),document=JSON.parse(f.text),skill='workflow/SKILL.md',content='fixture workflow';
  fs.mkdirSync(path.join(f.installed,'workflow'));

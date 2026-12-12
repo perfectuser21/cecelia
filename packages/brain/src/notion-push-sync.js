@@ -1684,11 +1684,21 @@ export function buildTaskRunNotionProperties(r) {
 const RUN_SOURCE_MARKER='🤖 运行源码（机器维护';
 function foundationResultBlocks(row){
  if(row.task_payload?.source!=='notion_foundation'||!foundationTaskRunPageId(row,NOTION_TASKS_DB))return [];
- const result=row.result?.foundation_result?.workflow_result;
+ const envelope=row.result?.foundation_result;
+ let result=envelope?.workflow_result;
+ if(result===undefined&&envelope?.task_id===row.task_id&&envelope?.run_id===row.run_id
+   &&['completed','failed','needs_review'].includes(envelope.status)
+   &&(envelope.status!=='completed'||envelope.business_pass===true)&&Array.isArray(envelope.receipts)
+   &&envelope.receipts.length<=100&&envelope.receipts.every(receipt=>receipt&&typeof receipt==='object'&&!Array.isArray(receipt))){
+  result={task_id:envelope.task_id,run_id:envelope.run_id,status:envelope.status,
+   summary:envelope.status==='completed'?'独立验收通过':typeof envelope.reason==='string'?envelope.reason:'原因未记录',
+   ...(envelope.status==='completed'?{outputs:envelope.outputs,deliveries:envelope.receipts.map(receipt=>({
+    activity_key:receipt.activity_key,outputs:receipt.outputs,evidence:receipt.evidence}))}:{})};
+ }
  if(!result||result.task_id!==row.task_id||result.run_id!==row.run_id
    ||!['completed','failed','needs_review'].includes(result.status)||typeof result.summary!=='string')return [];
  const paragraph=text=>({object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(text)}});
- const value=JSON.stringify({status:result.status,summary:result.summary,evidence:result.evidence,deliveries:result.deliveries});
+ const value=JSON.stringify({status:result.status,summary:result.summary,evidence:result.evidence,deliveries:result.deliveries,outputs:result.outputs});
  if(value.length>65536||/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value))
   return [paragraph('执行结果：无法完整展示（超出长度上限或 Unicode 无效）')];
  const safe=redactFailureText(value.replace(/\bsk-[A-Za-z0-9_-]{8,}/g,'***'));

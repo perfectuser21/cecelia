@@ -37,6 +37,14 @@ test('API parent loads frozen workflow and support, and transports identity-boun
   assert.equal(fs.statSync(result.transcript_path).mode&0o077,0);
 });
 
+test('only the trusted caller can attach the bounded worker tool',async t=>{
+  const f=fixture(t),workerTool={definition:{type:'function',name:'worker_tool'},invoke:async()=>({ok:true})};
+  const receipt={task_id:f.run.task_id,run_id:f.run.run_id,status:'completed',summary:'done',evidence:[{ref:'artifact:result'}],deliveries:[{activity_key:'work',outputs:{result:'done'}}]};
+  let observed;
+  await runAgentsWorkflowParent({...f,workerTool},{invoke:async options=>{observed=options.workerTool;return {text:JSON.stringify(receipt),cleanupStatus:'deleted'};}});
+  assert.equal(observed,workerTool);
+});
+
 test('rejects drift before starting the API',async t=>{
   const f=fixture(t);fs.writeFileSync(path.join(f.sourceDir,f.workflowSkill.path),'changed');
   let invoked=false;

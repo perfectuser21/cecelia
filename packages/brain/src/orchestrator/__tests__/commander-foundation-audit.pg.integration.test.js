@@ -13,6 +13,7 @@ import {loadCommanderManifest} from '../../../scripts/commander-workflow/host.mj
 import {normalizeCommanderRun} from '../commander-decision.js';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {frozenNodeCommand} from './fixtures/frozen-node-command.js';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'commander-regression-'));
 const brain=fileURLToPath(new URL('../../../',import.meta.url));
 const task=randomUUID();
@@ -80,6 +81,27 @@ test.each(['host.mjs','supervise.mjs','report.mjs'])('软链入口%s不得静默
  const link=path.join(root,'linked-'+name);fs.symlinkSync(path.join(brain,'scripts/commander-workflow',name),link);
  const r=spawnSync(process.execPath,[link,'--invalid-regression-argument'],{encoding:'utf8',timeout:10000});expect(r.status).not.toBe(0);expect(r.stderr).toContain('usage:');
 });
+
+test.skipIf(!enabled).each([['通过',true],['拒绝',false]])('API Activity 经真实 DBOS、监督器和独立检查器：%s',async(_label,accept)=>{
+ const dir=fs.mkdtempSync(path.join(root,'api-activity-')),sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+ fs.writeFileSync(path.join(dir,'adapter.mjs'),"throw Error('untrusted_adapter_loaded');");
+ fs.writeFileSync(path.join(dir,'tool.mjs'),"import fs from 'node:fs';if(process.env.OPENAI_AGENTS_API_KEY||process.env.FOUNDATION_ACTIVITY_OWNER)process.exit(3);fs.appendFileSync('effects','x');console.log(JSON.stringify({state:'terminal'}));");
+ fs.writeFileSync(path.join(dir,'check.cjs'),`const fs=require('fs');let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const r=JSON.parse(s),ok=r.phase==='start'||(${accept}&&fs.readFileSync('effects','utf8')==='x');console.log(JSON.stringify({identity:Object.fromEntries(['task_id','run_id','run_tag','workflow','activity','attempt'].map(k=>[k,r[k]])),nonce:r.nonce,outcome:ok?'passed':'failed',retryable:false,external_effect:'known',checks:r.checks.map(id=>({id,status:ok?'passed':'failed',expected:'accepted',actual:ok?'accepted':'rejected',reason:'fixture-check',evidence:[{source:'fixture-product',observation:{verified:ok}}]})),output:{verified:42}}));});`);
+ fs.writeFileSync(path.join(dir,'skill.txt'),'调用 diagnostic 工具');fs.writeFileSync(path.join(dir,'tools.txt'),'使用注册工具');
+ const mock=path.join(dir,'mock.mjs');fs.writeFileSync(mock,`const s='sess_one',t='turn_one',a={type:'function_call',turn_id:t,call_id:'call_one',name:'worker_tool',arguments:{kind:'diagnostic',args:[]}};const e=(type,x={})=>({type,session_id:s,...x});globalThis.fetch=async(u,o)=>{if(u.endsWith('/sessions')&&o.method==='POST'){const p=JSON.parse(o.body),tool=Boolean(p.agent.tools),r=tool?null:JSON.parse(p.input).request;const d=tool?'{\"outputs\":{\"ok\":true}}':JSON.stringify({protocol:r.protocol,run_id:r.run_id,definition_sha256:r.definition_sha256,sequence:r.sequence,state_sha256:r.state_sha256,...r.allowed_actions[0],reason:'fixture'});const events=[{type:'agent.session.created',session:{id:s}},e('agent.session.turn.created',{turn:{id:t,subagent_id:null}}),...(tool?[e('agent.session.requires_action',{session:{id:s,required_actions:[a]}})]:[]),e('agent.session.turn.output_text.done',{turn_id:t,item_id:'m',output_index:0,content_index:0,text:d}),e('agent.session.turn.completed',{turn:{id:t,subagent_id:null,status:'completed'}})];return new Response(events.map(x=>'data: '+JSON.stringify(x)+'\\n\\n').join(''));}if(u.endsWith('/'+s)&&!o.method)return Response.json({id:s,required_actions:[a]});if(u.endsWith('/events'))return new Response(null,{status:202});if(o.method==='DELETE')return Response.json({id:s,object:'agent.session.deleted',deleted:true});throw Error('unexpected');};`);
+ const checker={command:process.execPath,command_sha256:sha(process.execPath),entry:'check.cjs',start_checks:['authority'],required_checks:['product']};
+ const host_tools={...frozenNodeCommand(dir),entry:'tool.mjs',kinds:['diagnostic'],timeout_ms:2000,response_paths:['state']};
+ const files=Object.fromEntries(['adapter.mjs','tool.mjs','check.cjs','skill.txt','tools.txt'].map(file=>[file,sha(path.join(dir,file))]));
+ const activity={key:'collect',order:1,budget:{max_duration_s:15,heartbeat_s:1},acceptance:{description:'工具效果可独立读回',document:{required_host_tools:['diagnostic']}},failure:{empty_ok:[],retryable:[],fatal:['error'],needs_human:{cases:['unknown']}},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'tool.mjs',executor_kind:'agent'}};
+ const profile={cwd:dir,adapter:'adapter.mjs',files,commander:{provider:'openai_agents',model:'fixture-model'},skill_runtime:{control_dir:'control',tools:'tools.txt',activity_provider:'openai_agents',tool_isolation:'registered_only',host_tools,activities:{collect:{skill:'skill.txt',checker,capability_kinds:['diagnostic']}}}};
+ const run={schema_version:1,task_id:task,run_id:randomUUID(),deadline_ms:Date.now()+25000,commander_timeout_ms:5000,input:{run_tag:randomUUID()},contract:{workflow:'api_fixture',goal:'执行并独立核实',activities:[activity]}};runs.push(run.run_id);
+ const manifest=path.join(dir,'manifest.json'),resultFile=path.join(dir,'result.json'),log=path.join(dir,'host.log');fs.writeFileSync(manifest,JSON.stringify({profile,run}),{mode:0o600});
+ const fd=fs.openSync(log,'w',0o600),proc=spawn(process.execPath,[brain+'/scripts/commander-workflow/host.mjs','--manifest',manifest,'--result',resultFile],{stdio:['ignore',fd,fd],env:{...process.env,NODE_OPTIONS:`--import=${mock}`,OPENAI_AGENTS_API_KEY:'fixture-secret',DBOS_DURABLE_ENABLED:'true',COMMANDER_DATABASE_URL:url,COMMANDER_DATABASE_SCHEMA:'commander_workflow_actions',COMMANDER_DBOS_SCHEMA:'commander_workflow_dbos'}});fs.closeSync(fd);
+ try{await until(()=>proc.exitCode!==null||proc.signalCode!==null,30000);expect(fs.existsSync(resultFile)).toBe(true);
+  const result=read(resultFile);expect(result.status).toBe(accept?'completed':'needs_review');expect(fs.readFileSync(path.join(dir,'effects'),'utf8')).toBe('x');
+  expect(fs.readFileSync(resultFile,'utf8')).not.toContain('fixture-secret');
+ }finally{kill(proc.pid);}
+},40000);
 test.skipIf(!enabled).each(['input','task_id','contract','playbook','playbook_removed'])('恢复前拒绝改变%s且不载入adapter',async field=>{
  const f=fixture('identity-'+field,30000);let first,second;
  f.manifest.run.playbook={schema_version:1,content:'冻结原方法'};fs.writeFileSync(path.join(f.dir,'manifest.json'),JSON.stringify(f.manifest));

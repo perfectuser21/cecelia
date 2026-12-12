@@ -200,6 +200,31 @@ it('Notion 入口经真实底座 Worker 调用 API 并在运行账本和投影�
  expect(JSON.stringify(buildTaskRunNotionBodyBlock(projection))).toContain(expected);
 },240000);
 
+it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独立检查和运行记录投影：%s',async(_label,apiReject)=>{
+ const real=process.env.FOUNDATION_REAL_NOTION_API==='1',realKey=process.env.FOUNDATION_REAL_NOTION_KEY;
+ if(real&&!realKey)throw Error('fixture_real_api_key_missing');
+ if(real)delete process.env.FOUNDATION_REAL_NOTION_KEY;
+ try{
+ fixture=await foundationHttpFixture({apiActivity:true,apiReject,nativeTimeoutMs:real?180000:60000,nativeModel:real?'gpt-6-astra':'fixture-model'});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID();
+ const bindingJson=JSON.stringify({[fixture.key]:{workflow_id:registration.workflow_id,release_id:release.id,source_tenant_id:'fixture',tenant_id:tenantId}});
+ const {taskId}=await dispatchNotionFoundation(fixture.pool,{key:fixture.key,pageId,title:'API Activity 验收',sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'fixture',bindingJson,body:JSON.stringify({label:'隔离测试'})});
+ fixture.env.OPENAI_AGENTS_API_KEY=real?realKey:'fixture-only';
+ if(!real)fixture.env.NODE_OPTIONS='--import='+pathToFileURL(path.join(fixture.brain,'src/__tests__/fixtures/foundation-fake-api-activity-preload.mjs')).href;
+ const execution=await fixture.worker(taskId).done;
+ expect(execution.code,JSON.stringify(execution)).toBe(0);
+ const task=(await fixture.pool.query('SELECT * FROM tasks WHERE id=$1',[taskId])).rows[0];
+ const run=(await fixture.pool.query('SELECT * FROM task_runs WHERE task_id=$1',[taskId])).rows[0];
+ expect(task.status).toBe(apiReject?'blocked':'completed');expect(run.status).toBe(apiReject?'failed':'success');
+ const projection={...run,task_payload:task.payload,task_tenant_id:task.tenant_id,task_page_id:null};
+ expect(foundationTaskRunPageId(projection,ENGLISH_TASKS_DB)).toBe(pageId);
+ const body=JSON.stringify(buildTaskRunNotionBodyBlock(projection));
+ expect(body).toContain(apiReject?'needs_review':'verified');
+ expect(body).not.toContain('fixture-only');
+ }finally{if(real)process.env.FOUNDATION_REAL_NOTION_KEY=realKey;}
+},240000);
+
 it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{
  fixture=await foundationHttpFixture({workflowKey});
  const {registration,release}=await fixture.publish();

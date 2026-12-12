@@ -1,4 +1,4 @@
-import {test,expect} from 'vitest';
+import {test,expect,vi} from 'vitest';
 import {verifySkillReadback,codexWorkerArgs} from '../../../scripts/commander-workflow/skill-protocol.mjs';
 const request={task_id:'t',run_id:'r',run_tag:'tag',workflow:'101',activity:'collect',attempt:1,nonce:'n',checks:['policy','product']};
 const valid=()=>({identity:Object.fromEntries(['task_id','run_id','run_tag','workflow','activity','attempt'].map(k=>[k,request[k]])),nonce:'n',outcome:'passed',checks:request.checks.map(id=>({id,status:'passed',evidence:[{source:'db:row',observation:{exists:true}}]})),output:{actual:42}});
@@ -10,6 +10,34 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {createRuntime} from '../../../scripts/commander-workflow/skill-adapter.mjs';
+import {frozenNodeCommand} from './fixtures/frozen-node-command.js';
+test.each([['通过',true],['拒绝',false]])('API Activity 走原监督器与独立检查器：%s',async(_label,accept)=>{
+ const real=process.env.FOUNDATION_REAL_ACTIVITY_API==='1',realKey=process.env.FOUNDATION_REAL_ACTIVITY_KEY;
+ if(real&&!realKey)throw Error('real_activity_api_key_missing');
+ if(real)delete process.env.FOUNDATION_REAL_ACTIVITY_KEY;
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'commander-api-activity-'));fs.chmodSync(root,0o700);
+ const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+ fs.writeFileSync(path.join(root,'tool.mjs'),"import fs from 'node:fs';fs.appendFileSync('effects','x');console.log(JSON.stringify({state:'terminal'}));");
+ fs.writeFileSync(path.join(root,'check.cjs'),`const fs=require('fs');let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const r=JSON.parse(s);const ok=r.phase==='start'||(${accept}&&fs.readFileSync('effects','utf8')==='x');console.log(JSON.stringify({identity:Object.fromEntries(['task_id','run_id','run_tag','workflow','activity','attempt'].map(k=>[k,r[k]])),nonce:r.nonce,outcome:ok?'passed':'failed',retryable:false,external_effect:'known',checks:r.checks.map(id=>({id,status:ok?'passed':'failed',expected:'accepted',actual:ok?'accepted':'rejected',reason:'fixture-check',evidence:[{source:'fixture-product',observation:{verified:ok}}]})),output:{verified:42}}));});`);
+ fs.writeFileSync(path.join(root,'skill.txt'),'调用 diagnostic 工具');fs.writeFileSync(path.join(root,'tools.txt'),'只使用登记工具');
+ const mock=path.join(root,'mock.mjs');fs.writeFileSync(mock,`const s='sess_one',t='turn_one',a={type:'function_call',turn_id:t,call_id:'call_one',name:'worker_tool',arguments:{kind:'diagnostic',args:[]}};const e=(type,x={})=>({type,session_id:s,...x});const events=[{type:'agent.session.created',session:{id:s}},e('agent.session.turn.created',{turn:{id:t,subagent_id:null}}),e('agent.session.requires_action',{session:{id:s,required_actions:[a]}}),e('agent.session.turn.output_text.done',{turn_id:t,item_id:'m',output_index:0,content_index:0,text:'{\"outputs\":{\"ok\":true}}'}),e('agent.session.turn.completed',{turn:{id:t,subagent_id:null,status:'completed'}})];globalThis.fetch=async(u,o)=>{if(u.endsWith('/sessions')&&o.method==='POST')return new Response(events.map(x=>'data: '+JSON.stringify(x)+'\\n\\n').join(''));if(u.endsWith('/'+s)&&!o.method)return Response.json({id:s,required_actions:[a]});if(u.endsWith('/events'))return new Response(null,{status:202});if(o.method==='DELETE')return Response.json({id:s,object:'agent.session.deleted',deleted:true});throw Error('unexpected');};`);
+ const checker={command:process.execPath,command_sha256:sha(process.execPath),entry:'check.cjs',start_checks:['authority'],required_checks:['product']};
+ const host_tools={...frozenNodeCommand(root),entry:'tool.mjs',kinds:['diagnostic'],timeout_ms:2000,response_paths:['state']};
+ const profile={cwd:root,files:Object.fromEntries(['skill.txt','tools.txt','check.cjs','tool.mjs'].map(file=>[file,sha(path.join(root,file))])),skill_runtime:{control_dir:'control',tools:'tools.txt',activity_provider:'openai_agents',tool_isolation:'registered_only',host_tools,activities:{collect:{skill:'skill.txt',checker,capability_kinds:['diagnostic']}}}};
+ const deadline=Date.now()+(real?150000:12000),identity={task_id:'task',run_id:'run',activity_key:'collect',action_id:'a'.repeat(64),definition_sha256:'b'.repeat(64)};
+ const activity={key:'collect',acceptance:{description:'验证业务效果',document:{required_host_tools:['diagnostic']}},budget:{max_duration_s:real?140:10,heartbeat_s:1},runtime:{phase:'source',protocol:'json-stdio-v1',entry:'unused',executor_kind:'agent'}};
+ const run={task_id:'task',run_id:'run',definition_sha256:identity.definition_sha256,deadline_ms:deadline,input:{run_tag:'tag'},contract:{workflow:'fixture',activities:[activity]}};
+ const previous=process.env.NODE_OPTIONS;if(!real)process.env.NODE_OPTIONS=`--import=${mock}`;
+ try{
+  const ledger={beginAttempt:()=>undefined,beginCall:vi.fn(()=>({call_id:'test-call'})),finishCall:vi.fn(),beginObservation:()=>undefined};
+  const runtime=await createRuntime({profile,run,ledger,verifySource:async()=>{},agentApi:{apiKey:real?realKey:'fixture-secret',model:real?'gpt-6-astra':'fixture-model'}});
+  const result=await runtime.executeActivity(activity,{run_tag:'tag'},{identity,cwd:root,deadlineMs:deadline});
+  expect(result.status).toBe(accept?'completed':'needs_review');if(accept)expect(result.outputs).toEqual({verified:42});
+  expect(ledger.beginCall).toHaveBeenCalledWith(expect.objectContaining({role:'activity',provider:'openai_agents',auth_mode:'api'}));
+  expect(ledger.finishCall).toHaveBeenCalledWith('test-call',expect.objectContaining({status:'completed',usage:null}));
+  expect(fs.readFileSync(path.join(root,'effects'),'utf8')).toBe('x');
+ }finally{if(previous===undefined)delete process.env.NODE_OPTIONS;else process.env.NODE_OPTIONS=previous;if(real)process.env.FOUNDATION_REAL_ACTIVITY_KEY=realKey;fs.rmSync(root,{recursive:true,force:true});}
+},170000);
 test('真实监督进程执行工具worker，下一活动续同thread且只传播独立输出',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'commander-skill-'));fs.chmodSync(root,0o700);
  const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');

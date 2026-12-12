@@ -8,7 +8,7 @@ import {validWorkflowResult} from '../../src/workflow-foundation/workflow-result
 const decode = new TextDecoder('utf-8', {fatal:true});
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
-export async function runAgentsWorkflowParent({sourceDir,runDir,run,workflowSkill,supportFiles=[],input,deadlineMs,cleanupDeadlineMs=deadlineMs,apiKey,model,signal}, {invoke=runOpenAIAgentWithSkill}={}) {
+export async function runAgentsWorkflowParent({sourceDir,runDir,run,workflowSkill,supportFiles=[],input,deadlineMs,cleanupDeadlineMs=deadlineMs,apiKey,model,signal,workerTool}, {invoke=runOpenAIAgentWithSkill}={}) {
   if (!uuid.test(run?.task_id ?? '') || !uuid.test(run?.run_id ?? '') || !Number.isSafeInteger(deadlineMs)
     || deadlineMs <= Date.now() || !Number.isSafeInteger(cleanupDeadlineMs) || cleanupDeadlineMs < deadlineMs
     || !Array.isArray(supportFiles) || supportFiles.length > 49) throw Error('agents_parent_request_invalid');
@@ -29,7 +29,7 @@ export async function runAgentsWorkflowParent({sourceDir,runDir,run,workflowSkil
   if (deadlineMs <= Date.now()) throw Error('agents_parent_deadline');
   const directory=path.join(root,'workflow-agent');
   try { fs.mkdirSync(directory,{mode:0o700}); } catch (error) { if(error.code==='EEXIST')throw Error('agents_parent_already_started'); throw error; }
-  const response=await invoke({apiKey,model,prompt,timeoutMs:deadlineMs-Date.now(),cleanupDeadlineMs,signal},{name:'workflow',files});
+  const response=await invoke({apiKey,model,prompt,timeoutMs:deadlineMs-Date.now(),cleanupDeadlineMs,signal,...(workerTool?{workerTool}:{})},{name:'workflow',files});
   if (response?.cleanupStatus!=='deleted') throw Error('agents_parent_cleanup_unconfirmed');
   if (signal?.aborted) throw Error('agents_parent_aborted');
   let receipt;

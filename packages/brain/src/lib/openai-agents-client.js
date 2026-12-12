@@ -1,4 +1,5 @@
 import { AGENTS_CLEANUP_BUDGET_MS, cleanupAgentSession } from './openai-agents-cleanup.js';
+import { configureWorkerTool, respondToWorkerTool } from './openai-agents-worker-tool.js';
 
 const SESSION_URL = 'https://api.openai.com/v1/agents/sessions';
 const SESSION_ID = /^sess_[A-Za-z0-9_-]{1,128}$/;
@@ -134,7 +135,8 @@ export function runOpenAIAgentWithSkill(options, skill) {
   return runAgent(options, skillEnvironment(skill));
 }
 
-async function runAgent({ apiKey, model, prompt, timeoutMs, cleanupDeadlineMs, signal: ownerSignal, fetchImpl = fetch }, environment) {
+async function runAgent({ apiKey, model, prompt, timeoutMs, cleanupDeadlineMs, signal: ownerSignal, fetchImpl = fetch, workerTool }, environment) {
+  const tool = configureWorkerTool(workerTool);
   const deadlineSignal = AbortSignal.timeout(timeoutMs);
   const signal = ownerSignal ? AbortSignal.any([deadlineSignal, ownerSignal]) : deadlineSignal;
   const headers = {
@@ -151,7 +153,7 @@ async function runAgent({ apiKey, model, prompt, timeoutMs, cleanupDeadlineMs, s
     const response = await fetchImpl(SESSION_URL, {
       method: 'POST',
       headers: { ...headers, Accept: 'text/event-stream' },
-      body: JSON.stringify({ agent: { model }, environment, input: prompt, stream: true }),
+      body: JSON.stringify({ agent: { model, ...(tool ? { tools: [tool.definition] } : {}) }, environment, input: prompt, stream: true }),
       redirect: 'error',
       signal,
     });
@@ -173,7 +175,8 @@ async function runAgent({ apiKey, model, prompt, timeoutMs, cleanupDeadlineMs, s
         throw failure('AGENTS_INVALID_RESPONSE');
       }
       if (event.type === 'agent.session.requires_action' || event.type === 'agent.session.action_required') {
-        throw failure('AGENTS_ACTION_REQUIRED');
+        if (!tool) throw failure('AGENTS_ACTION_REQUIRED');
+        await respondToWorkerTool({ tool, event, sessionId, turnId, fetchImpl, headers, root: SESSION_URL, signal });
       }
       if (['error', 'agent.session.failed', 'agent.session.environment.failed'].includes(event.type)) {
         throw failure('AGENTS_TURN_FAILED');

@@ -279,6 +279,18 @@ it('底座运行记录展示本次摘要及交件，脱敏并拒绝错绑结果'
  expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,task_tenant_id:'other'}))).not.toContain('生成报告');
  expect(JSON.stringify(buildTaskRunNotionBodyBlock({...row,task_payload:{source:'other'}}))).not.toContain('生成报告');
 });
+it('Activity 模式运行记录展示本次独立验收的交件或失败原因，并拒绝错绑与脱敏',async()=>{
+ const {buildTaskRunNotionBodyBlock}=await import('../notion-push-sync.js');
+ const page='11111111-1111-4111-8111-111111111111';
+ const row={...RUN,task_tenant_id:'tenant',task_page_id:null,context:{source:'commander-foundation',workflow_key:'flow'},
+  task_payload:{source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',tenant_id:'tenant',notion_page_id:page,foundation_request:{source_id:'foundation:notion:'+page}}};
+ const result={task_id:RUN.task_id,run_id:RUN.run_id,status:'completed',business_pass:true,outputs:{report:'真实交件',api_key:'fixture-secret'},
+  receipts:[{activity_key:'report',outputs:{report:'真实交件'},evidence:['artifact:report']}]};
+ const render=value=>JSON.stringify(buildTaskRunNotionBodyBlock({...row,result:{foundation_result:value}}));
+ expect(render(result)).toContain('真实交件');expect(render(result)).toContain('artifact:report');expect(render(result)).not.toContain('fixture-secret');
+ expect(render({...result,run_id:'another'})).not.toContain('真实交件');expect(render({...result,business_pass:false})).not.toContain('真实交件');
+ expect(render({task_id:RUN.task_id,run_id:RUN.run_id,status:'needs_review',reason:'独立检查未通过',receipts:[]})).toContain('独立检查未通过');
+});
 it('正式Run推送也同步已有页来源正文，保人工块且幂等唯一',async()=>{
  const {pushTaskRunsForTest}=await import('../notion-push-sync.js');
  const pool=makePool({registered:true});
