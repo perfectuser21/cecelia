@@ -322,6 +322,8 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     if (typeof decision?.approved !== 'boolean' || decision.proposals_sha256 !== proposals_sha256)
       fail(87,'review_response_invalid');
     if (decision.approved) {
+      // 复核整组的批准与任何否决反馈互斥。冲突时保留已有反馈，不签发或登记。
+      if (decision.feedback != null) fail(87,'review_response_invalid');
       if (round===1) await emit({round,kind:'approved',reason:'accepted',...revisedTarget});
       return review;
     }

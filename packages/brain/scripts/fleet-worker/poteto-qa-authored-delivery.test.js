@@ -287,6 +287,7 @@ it.each([
   ['通过双快照', null],
   ['错绑其他项', /review_response_invalid/],
   ['拒绝整组', /review_rejected/],
+  ['批准与否决冲突', /review_response_invalid/],
 ])('多判据二轮复核标明修订目标并保留全部提案，%s',async(mode,expected)=>{
   const other={criterion:'配置文件 config.json 的 enabled 为 true',
     assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
@@ -302,7 +303,8 @@ it.each([
         return {stdin_sha256:hash(prompt),stdout:native({approved:true,proposals_sha256:input.proposals_sha256,feedback:null})};
       }
       const rejected=input.targets[reviews.length===1 ? 1 : 0];
-      return {stdin_sha256:hash(prompt),stdout:native({approved:false,proposals_sha256:input.proposals_sha256,
+      const approved=reviews.length===2 && mode==='批准与否决冲突';
+      return {stdin_sha256:hash(prompt),stdout:native({approved,proposals_sha256:input.proposals_sha256,
         feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
     }
     if (role==='case-material') return judge(prompt,instructions);
@@ -317,6 +319,9 @@ it.each([
     await expect(result).rejects.toThrow(expected);
     expect(f.feedback).toHaveLength(1);
     expect(f.options.register).not.toHaveBeenCalled();
+    for (const criterion of [other.criterion,f.criterion]) {
+      expect(f.options.readCase({...f.keyFor(),criterion})).toBeNull();
+    }
   } else {
     const registered=await result;
     expect(registered.registrations.map(r=>r.criterion)).toEqual([other.criterion,f.criterion]);
@@ -462,4 +467,19 @@ it.each([true,false])('真实反馈管道关闭=%s 时准确区分写入失败�
   const row=JSON.parse(run.output[3]);
   expect(author.validAuthorFeedback(pin,[row])).toBe(true);
   expect(row).toMatchObject({...reviews[0].targets[1],round:0,reason:'weak_assertion'});
+});
+
+it('首轮复核同时批准与退回时停止，不写反馈或登记', async()=>{
+  const f=reviewRepair('corrected');
+  const generate=f.options.runJudge;
+  f.options.runJudge=async(prompt,instructions,format)=>{
+    if (format!=='case-review') return generate(prompt,instructions);
+    const {proposals_sha256,targets}=JSON.parse(prompt);
+    return {stdin_sha256:hash(prompt),stdout:native({approved:true,proposals_sha256,
+      feedback:{kind:'repairable',reason:'weak_assertion',...targets[0]}})};
+  };
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:87});
+  expect(f.feedback).toEqual([]);
+  expect(f.options.register).not.toHaveBeenCalled();
+  expect(f.options.readCase(f.keyFor())).toBeNull();
 });
