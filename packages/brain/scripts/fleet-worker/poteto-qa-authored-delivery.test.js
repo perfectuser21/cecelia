@@ -12,6 +12,7 @@ import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
+import { contextCases } from './qa-author-context-cases.js';
 
 const work = [];
 afterEach(()=>{for(const dir of work.splice(0)) fs.rmSync(dir,{recursive:true,force:true});});
@@ -19,7 +20,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false } = {}) {
+function fixture({ headed = false, firstCriterion } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
   const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
@@ -31,6 +32,10 @@ function fixture({ headed = false } = {}) {
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
   result.coding_pathway_selection.acceptance[0]=criterion;
+  if (firstCriterion) {
+    result.coding_pathway_selection.acceptance.unshift(firstCriterion);
+    stage.evidence.unshift({...stage.evidence[0],criterion:firstCriterion});
+  }
   const branch='cp-headed-delivery';
   const task={id,task_type:headed ? 'dev' : 'codex_dev',status:'in_progress',
     executor_kind:headed ? 'headed-session' : 'external-worker',claimed_by:candidate.actor,result,
@@ -45,7 +50,7 @@ function fixture({ headed = false } = {}) {
   const binding=author.authorBinding(task);
   const child={id:binding.author_task_id,parent_task_id:id,status:'in_progress',executor_kind:'external-worker',
     task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:binding}};
-  const pull={repo,pr:binding.pr,base,head:binding.head,state:'OPEN',merged:false,base_ref:'refs/heads/main',
+  const pull={repo,pr:binding.pr,base,head:binding.head,changed_files:1,state:'OPEN',merged:false,base_ref:'refs/heads/main',
     ...(headed && {head_ref:branch})};
   const ledger={readTask:async key=>structuredClone(key===id?task:child),readPullRequest:async()=>({...pull}),
     readGitHub:async()=>[{filename:'config.json',patch:'state changed from draft to ready'}]};
@@ -64,7 +69,7 @@ function fixture({ headed = false } = {}) {
     return {stdin_sha256:hash(prompt),stdout:native(reply)};
   });
   for(const [revision,state] of [[base,'draft'],[binding.head,'ready']]) {
-    fs.mkdirSync(path.join(root,revision));fs.writeFileSync(path.join(root,revision,'config.json'),JSON.stringify({state}));
+    fs.mkdirSync(path.join(root,revision));fs.writeFileSync(path.join(root,revision,'config.json'),JSON.stringify({state,...(firstCriterion && {enabled:state==='ready'})}));
   }
   function execute(bytes,revision){
     const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
@@ -75,9 +80,9 @@ function fixture({ headed = false } = {}) {
       base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
-      return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name});
+      return registry.register({...keyFor(),criterion:registration.criterion,case_id:registration.case_id,argv:item.argv,fixture:name});
     }}));
-  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:criteria.slice(1),readCase,
+  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:stage.pending_criteria,readCase,
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
@@ -144,19 +149,24 @@ it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态�
   expect(options.runJudge).not.toHaveBeenCalled();
 });
 
-it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 双会话复核后在独立目录登记',async()=>{
+it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独立会话复核后在隔离目录登记',async()=>{
   const {pin,options,root}=fixture();
   const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
     codexAuth:{mode:'subscription',home:process.env.QA_TEST_AUTH_HOME},model:process.env.QA_TEST_MODEL,
     scratchRoot:root,timeoutMs:120000});
-  const threads=[];
-  options.runJudge=async(prompt,instructions)=>{
-    const turn=await session(prompt,instructions);
+  const threads=[],feedback=[];
+  options.ledger.readGitHub=async()=>[{filename:'config.json',
+    patch:'@@ -1 +1 @@\n-{"state":"draft"}\n+{"state":"ready"}'}];
+  options.recordFeedback=(_,event)=>feedback.push(event);
+  options.runJudge=async(prompt,instructions,format)=>{
+    const turn=await session(prompt,instructions,format);
     threads.push(JSON.parse(turn.stdout.trim().split('\n')[0]).thread_id);
     return turn;
   };
   const result=await authorMissingCases(pin,options);
-  expect(new Set(threads).size).toBe(2);
+  expect(threads).toHaveLength(feedback.length ? 5 : 2);
+  expect(new Set(threads).size).toBe(threads.length);
+  if (feedback.length) expect(feedback).toMatchObject([{round:0,kind:'repairable'},{round:1,kind:'approved'}]);
   expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
 },260000);
 
@@ -228,8 +238,8 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
 });
 
 const digestJson = value => hash(JSON.stringify(value));
-function reviewRepair(mode) {
-  const f=fixture();
+function reviewRepair(mode,options) {
+  const f=fixture(options);
   const submitted=[], feedback=[];
   const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
   const corrected={criterion:f.criterion,assertion:{...old.assertion,equals:'ready'}};
@@ -270,6 +280,55 @@ it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，�
   expect(f.options.runJudge).toHaveBeenCalledTimes(5);
   expect(f.options.register).toHaveBeenCalledTimes(1);
   expect(f.registry.read(f.keyFor()).registration.criterion).toBe(f.criterion);
+});
+
+it.each([
+  ['通过双快照', null],
+  ['错绑其他项', /review_response_invalid/],
+  ['拒绝整组', /review_rejected/],
+])('多判据二轮复核标明修订目标并保留全部提案，%s',async(mode,expected)=>{
+  const other={criterion:'配置文件 config.json 的 enabled 为 true',
+    assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
+  const f=reviewRepair('corrected',{firstCriterion:other.criterion});
+  const judge=f.options.runJudge;
+  const reviews=[];
+  f.options.runJudge=async(prompt,instructions,role)=>{
+    const input=JSON.parse(prompt);
+    if (role==='case-review') {
+      reviews.push(input);
+      if (reviews.length===2 && !expected) {
+        expect(input.proposals).toEqual([other,f.corrected]);
+        return {stdin_sha256:hash(prompt),stdout:native({approved:true,proposals_sha256:input.proposals_sha256,feedback:null})};
+      }
+      const rejected=input.targets[reviews.length===1 ? 1 : 0];
+      return {stdin_sha256:hash(prompt),stdout:native({approved:false,proposals_sha256:input.proposals_sha256,
+        feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
+    }
+    if (role==='case-material') return judge(prompt,instructions);
+    if (input.previous_proposals) {
+      expect(input.missing).toEqual([f.old.criterion]);
+      expect(input.previous_proposals).toEqual([f.old]);
+    }
+    return {stdin_sha256:hash(prompt),stdout:native({proposals:input.previous_proposals ? [f.corrected] : [other,f.old]})};
+  };
+  const result=authorMissingCases(f.pin,f.options);
+  if (expected) {
+    await expect(result).rejects.toThrow(expected);
+    expect(f.feedback).toHaveLength(1);
+    expect(f.options.register).not.toHaveBeenCalled();
+  } else {
+    const registered=await result;
+    expect(registered.registrations.map(r=>r.criterion)).toEqual([other.criterion,f.criterion]);
+    expect(f.feedback.map(r=>r.kind)).toEqual(['repairable','approved']);
+    for (const criterion of [other.criterion,f.criterion]) {
+      expect(f.registry.read({...f.keyFor(),criterion}).registration.criterion).toBe(criterion);
+    }
+  }
+  expect(reviews).toHaveLength(2);
+  expect(reviews[0]).not.toHaveProperty('revised_target');
+  const revised={criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)};
+  expect(reviews[1].targets).toEqual([{criterion_sha256:hash(other.criterion),proposal_sha256:digestJson(other)},revised]);
+  expect(reviews[1].revised_target).toEqual(revised);
 });
 
 it.each([['duplicate',3],['unrelated',4],['same-reviewer',4],['decision',2],['terminal',2],['foreign',2],['twice',5]])(
@@ -329,4 +388,48 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
     session(prompt,instructions,...options):stub(prompt,instructions);
   await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
   expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
+});
+
+contextCases(fixture);
+
+it('二轮复核输出格式绑定整组与修订目标摘要，保留整组否决并拒绝登记',async()=>{
+  const f=reviewRepair('twice'), stub=f.options.runJudge;
+  const snapshot=path.join(f.root,'second-review.json');
+  const session=schemaSession(`const fs=require('node:fs'),args=process.argv;
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const schema=JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema')+1],'utf8'));
+fs.writeFileSync(${JSON.stringify(snapshot)},JSON.stringify({schema,target:input.revised_target,digest:input.proposals_sha256}));
+const decision={approved:false,proposals_sha256:input.proposals_sha256,
+  feedback:{kind:'repairable',reason:'weak_assertion',...input.revised_target}};
+process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').randomUUID()},{type:'turn.started'},
+{type:'item.completed',item:{type:'agent_message',text:JSON.stringify(decision)}},{type:'turn.completed'}].map(e=>JSON.stringify(e)).join('\\n'));
+`);
+  f.options.runJudge=(prompt,instructions,format)=>format==='case-review' && JSON.parse(prompt).revised_target
+    ? session(prompt,instructions,format) : stub(prompt,instructions,format);
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
+  expect(f.options.register).not.toHaveBeenCalled();
+  expect(f.feedback.map(row=>row.round)).toEqual([0,1]);
+  const {schema,target,digest}=JSON.parse(fs.readFileSync(snapshot,'utf8'));
+  expect(target).toEqual({criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)});
+  expect(schema.properties.approved).toEqual({type:'boolean'});
+  const choices=schema.properties.feedback.anyOf;
+  expect(choices).toContainEqual({type:'null'});
+  const rejected=choices.find(x=>x.type==='object');
+  expect({
+    group:schema.properties.proposals_sha256.enum,
+    criterion:rejected.properties.criterion_sha256.enum,
+    proposal:rejected.properties.proposal_sha256.enum,
+  }).toEqual({group:[digest],criterion:[target.criterion_sha256],proposal:[target.proposal_sha256]});
+});
+
+it.each(['duplicate','mixed','missing','invalid'])('二轮目标 %s 时在调用原生模型前拒绝',async mode=>{
+  const first={criterion_sha256:hash('a'),proposal_sha256:hash('one')};
+  const second={criterion_sha256:hash('b'),proposal_sha256:hash('two')};
+  const input={proposals_sha256:hash('group'),targets:[first,second],revised_target:first};
+  if(mode==='duplicate')input.targets.push(first);
+  if(mode==='mixed')input.revised_target={...first,proposal_sha256:second.proposal_sha256};
+  if(mode==='missing')input.revised_target=null;
+  if(mode==='invalid')input.proposals_sha256='bad';
+  const session=schemaSession("process.stdin.resume();process.stdin.on('end',()=>process.stdout.write('unexpected'));");
+  await expect(session(JSON.stringify(input),'fixture','case-review')).rejects.toThrow(/binding_invalid/);
 });

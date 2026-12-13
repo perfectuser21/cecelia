@@ -134,6 +134,23 @@ const reviewDecisionSchema={type:'object',additionalProperties:false,
     feedback:{anyOf:[{type:'null'},{type:'object',additionalProperties:false,required:Object.keys(decisionFields),properties:decisionFields}]}}};
 const FEEDBACK_SHA = /^[0-9a-f]{64}$/;
 
+function caseReviewDecisionSchema(input) {
+  if (!Object.hasOwn(input,'revised_target')) return reviewDecisionSchema;
+  const {revised_target:target,targets,proposals_sha256:group} = input;
+  const names=['criterion_sha256','proposal_sha256'];
+  const validHash=value=>typeof value==='string' && FEEDBACK_SHA.test(value);
+  if (!validHash(group) || !target || Object.keys(target).length!==names.length
+    || !names.every(name=>validHash(target[name])) || !Array.isArray(targets)
+    || targets.filter(item=>isDeepStrictEqual(item,target)).length!==1)
+    throw Error('poteto_qa_review_binding_invalid');
+
+  const schema=structuredClone(reviewDecisionSchema);
+  schema.properties.proposals_sha256.enum=[group];
+  const rejection=schema.properties.feedback.anyOf.find(option=>option.type==='object');
+  for (const name of names) rejection.properties[name].enum=[target[name]];
+  return schema;
+}
+
 function materialDecisionSchema(comparison) {
   const names=['criterion_sha256','previous_proposal_sha256','proposal_sha256','reason'];
   if (!names.slice(0,3).every(k=>typeof comparison[k]==='string' && FEEDBACK_SHA.test(comparison[k]))
@@ -178,4 +195,4 @@ function writeAuthorFeedback(pin, event) {
   if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
 }
 
-module.exports = { materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+module.exports = { caseReviewDecisionSchema, materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
