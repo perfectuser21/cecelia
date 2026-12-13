@@ -4,6 +4,17 @@ import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
 export function contextCases(fixture) {
+it('作者和复核者能分清探针脚本位置与仓库工作目录',async()=>{
+  const {pin,options}=fixture();
+  await authorMissingCases(pin,options);
+  expect(options.runJudge.mock.calls).toHaveLength(2);
+  for (const [,instructions] of options.runJudge.mock.calls) {
+    expect(instructions).toContain('/tmp/poteto-qa-case');
+    expect(instructions).toContain('/workspace');
+    expect(instructions).toContain('process.cwd()');
+    expect(instructions).toContain('禁止用相对导入加载仓库文件');
+  }
+});
 it('作者和复核者都收到登记所需的双版本业务结果约束',async()=>{
   const {pin,options}=fixture();
   await authorMissingCases(pin,options);
