@@ -1,8 +1,33 @@
+import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
 export function contextCases(fixture) {
+it('相关测试直接导入的变更模块进入八份源码预算，不扩展到变更外或敏感文件',async()=>{
+  const {pin,options,pull}=fixture();
+  const example='scripts/__tests__/config.node.mjs',entry='src/workflow/contracts.js';
+  const code="import {parse} from '../../src/workflow/contracts.js';\nimport secret from '../../src/secret.js';\nimport other from '../../unlisted.js';";
+  const paths=[...Array.from({length:9},(_,i)=>'src/config-'+i+'.js'),example,entry,'src/secret.js'];
+  pull.changed_files=paths.length;
+  const bodies=paths.map(path=>{
+    const bytes=Buffer.from(path===example?code:'export const parse = x => x');
+    const sha=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+    return {type:'file',path,sha,encoding:'base64',size:bytes.length,content:bytes.toString('base64')};
+  });
+  const reads=[];
+  options.ledger.readGitHub=async url=>{
+    if(url.includes('/files?'))return bodies.map(({path,sha})=>({filename:path,status:'added',sha,
+      patch:path===example?code.split('\n').map(line=>'+'+line).join('\n'):'+config'}));
+    reads.push(url);
+    return bodies.find(b=>url.endsWith('/contents/'+b.path+'?ref='+pin.head));
+  };
+  await authorMissingCases(pin,options);
+  const {changes}=JSON.parse(options.runJudge.mock.calls[0][0]);
+  expect(changes.find(c=>c.path===entry)?.source).toContain('export const parse');
+  expect(reads.length).toBeLessThanOrEqual(8);
+  expect(reads.join(' ')).not.toMatch(/secret|unlisted/);
+});
 it('分页后的核心源码进入作者上下文，即使它排在三十个文档之后',async()=>{
   const {pin,options,pull}=fixture();
   const docs=Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'documentation'}));
