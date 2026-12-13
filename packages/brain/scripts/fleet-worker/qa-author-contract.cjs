@@ -192,7 +192,10 @@ function writeAuthorFeedback(pin, event) {
     throw Error('poteto_qa_author_feedback_invalid');
   }
   const bytes=Buffer.from(JSON.stringify(row)+'\n');
-  if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
+  let written;
+  try { written = require('node:fs').writeSync(3,bytes); }
+  catch (cause) { throw Error('poteto_qa_author_feedback_unconfirmed',{cause}); }
+  if (written!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
 }
 
 module.exports = { caseReviewDecisionSchema, materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };

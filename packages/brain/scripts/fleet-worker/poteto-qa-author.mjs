@@ -215,6 +215,8 @@ async function candidateChanges(files,ledger,binding,missing) {
   });
 }
 
+// 生产启动器从 fd 3 收取反馈。隔离调用必须提供同等的反馈管道，或显式传入
+// recordFeedback(pin,event) 收集并核验每条反馈。写入失败时禁止继续修订或登记。
 export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afterMerge=[], readStageApproval, readCase=readCaseRegistration,
   lookupRepo=readCaseAuthorQaManifest, register=postReviewedCases, recordFeedback=author.writeAuthorFeedback}) {
   if (pin?.phase !== 'case-author' || !uuid.test(pin.run_id ?? '') || reviewKey?.asymmetricKeyType !== 'ed25519') fail(81,'identity');

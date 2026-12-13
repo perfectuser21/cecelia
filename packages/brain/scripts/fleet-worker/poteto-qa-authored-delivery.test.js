@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -432,4 +433,33 @@ it.each(['duplicate','mixed','missing','invalid'])('二轮目标 %s 时在调用
   if(mode==='invalid')input.proposals_sha256='bad';
   const session=schemaSession("process.stdin.resume();process.stdin.on('end',()=>process.stdout.write('unexpected'));");
   await expect(session(JSON.stringify(input),'fixture','case-review')).rejects.toThrow(/binding_invalid/);
+});
+
+it.each([true,false])('真实反馈管道关闭=%s 时准确区分写入失败与整组否决',closePipe=>{
+  const {task,child,pull,pin}=fixture({firstCriterion:'配置启用'});
+  const criteria=task.result.coding_pathway_selection.acceptance;
+  const runner=new URL('./fixtures/qa-author-feedback-pipe.mjs',import.meta.url);
+  const run=spawnSync(process.execPath,[fileURLToPath(runner)],{
+    input:JSON.stringify({task,child,pull,pin,closePipe}),encoding:'utf8',
+    stdio:['pipe','pipe','pipe','pipe'],timeout:10000,
+  });
+  expect(run.status,run.stderr).toBe(0);
+  const {authors,reviews,registered,failure}=JSON.parse(run.stdout);
+  expect(registered).toBe(false);
+  if(closePipe){
+    expect(failure).toBe('poteto_qa_author_feedback_unconfirmed');
+    expect(authors).toEqual([criteria]);
+    expect(reviews).toHaveLength(1);
+    expect(run.output[3]).toBe('');
+    return;
+  }
+  expect(failure).toBe('poteto_qa_case_author_review_rejected');
+  expect(authors).toEqual([criteria,[criteria[1]]]);
+  expect(reviews).toHaveLength(2);
+  expect(reviews[1].revised_target).toEqual(reviews[1].targets[1]);
+  expect(reviews[1].proposals[0]).toEqual(reviews[0].proposals[0]);
+  expect(reviews[1].proposals[1].assertion.equals).toBe('ready');
+  const row=JSON.parse(run.output[3]);
+  expect(author.validAuthorFeedback(pin,[row])).toBe(true);
+  expect(row).toMatchObject({...reviews[0].targets[1],round:0,reason:'weak_assertion'});
 });
