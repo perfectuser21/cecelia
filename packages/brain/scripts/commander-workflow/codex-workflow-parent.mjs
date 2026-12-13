@@ -1,3 +1,4 @@
+import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -140,7 +141,7 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
 
 export async function runCodexWorkflowParent({
   codex,codexAuth,sourceDir,runDir,taskId,runId,workflowSkill,supportFiles=[],input,resources,deadlineMs,cleanupDeadlineMs,signal,registerAgentRoot,
-  activityKeys=[],onActivityProgress,
+  activityKeys=[],onActivityProgress,agentSelection,
 },{spawnProcess=spawn}={}) {
   const now=Date.now(),stopDeadline=cleanupDeadlineMs??deadlineMs;
   requireCondition(uuid.test(taskId)&&uuid.test(runId)&&Number.isSafeInteger(deadlineMs)
@@ -180,7 +181,8 @@ export async function runCodexWorkflowParent({
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
     ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
     : '';
-  const prompt=`读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}`;
+  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys);
+  const prompt=`${roles.prompt}读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
@@ -194,7 +196,7 @@ export async function runCodexWorkflowParent({
     }
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
-    const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,'--enable','multi_agent_v2',
+    const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
       'exec','--ephemeral','--skip-git-repo-check','--json','-'],
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
       onStdout:progress?activityOutput(activityKeys,onActivityProgress):undefined});
