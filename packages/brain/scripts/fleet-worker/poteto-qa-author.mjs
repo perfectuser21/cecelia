@@ -206,8 +206,13 @@ async function candidateChanges(files,ledger,binding,missing) {
     remaining -= used;
     sources.set(file,{source,source_truncated:used < bytes.length});
   }
-  return files.map(file => {
-    const bytes = Buffer.from(file.patch), take = Math.min(bytes.length,16384,remaining);
+  // 跨页时为每个文件预留补丁开头，短补丁未使用的份额仍可用于前面的长补丁。
+  const share = files.length > 100 ? Math.min(1024,Math.floor(remaining / files.length)) : 0;
+  const reserves = files.map(file => Math.min(share,Buffer.byteLength(file.patch)));
+  let reserved = reserves.reduce((sum,size)=>sum+size,0);
+  return files.map((file,index) => {
+    reserved -= reserves[index];
+    const bytes = Buffer.from(file.patch), take = Math.min(bytes.length,16384,remaining-reserved);
     const patch = new TextDecoder().decode(bytes.subarray(0,take),{stream:true});
     const used = Buffer.byteLength(patch);
     remaining -= used;

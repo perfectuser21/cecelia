@@ -26,6 +26,7 @@ function fixture(mode, body=lateSource) {
  const {criteria,...wire}=binding;
  const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
  const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'export const state = "ready";'}];
+ if(mode==='dense') for(let i=0;i<100;i++) files[i]={filename:'src/'+i+'.js',patch:'改'.repeat(6000)};
  if(mode==='budget'||mode==='late-source'){
    for(let i=0;i<11;i++) files[i]={filename:i===10?'src/sample.test.js':i===0?'src/secrets.js':'src/'+i+'.js',
      patch:'x'.repeat(20000),status:'modified',sha:lateSha};
@@ -71,6 +72,16 @@ function fixture(mode, body=lateSource) {
  return {pin,options,requests,prompts,sourcePath,sourceRequests,get registrations(){return registrations;}};
 }
 async function execute(f) { try { await authorMissingCases(f.pin,f.options); return 'returned'; } catch(e) { return e.message; } }
+it('首页大补丁不能挤掉第二页代码，截断保持 UTF-8 和总预算',async()=>{
+ const f=fixture('dense');
+ assert.equal(await execute(f),'fixture_model_stop');
+ const changes=f.prompts[0].changes;
+ assert.equal(changes.length,101);
+ assert(changes.find(c=>c.path==='src/late.js').patch.includes('state = "ready"'));
+ assert(changes.every(c=>c.patch.length && !c.patch.includes('�')));
+ assert(changes.reduce((n,c)=>n+Buffer.byteLength(c.patch),0)<=256000);
+ assert.equal(f.registrations,0);
+});
 it('101 文件跨页，作者收到第 101 个源码补丁',async()=>{
  const f=fixture('normal'); const reason=await execute(f);
  assert.equal(reason,'fixture_model_stop');
