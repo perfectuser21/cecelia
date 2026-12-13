@@ -13,11 +13,13 @@ async function activityFact(db, c, input) {
   requireCommander(activity, '冻结活动定义缺失');
   const shell = activity.payload.contract?.by === 'shell';
   const evidence = { ...(d.evidence ?? {}), runtime_snapshot_sha256: e.definition.runtime_snapshot_sha256 };
+  // 历史 completed 仅表示活动结束，不代表业务通过；原反馈及摘要保持不变。
+  const outcome = input.type === 'activity_completed' && d.outcome === 'completed' ? 'unknown' : (d.outcome ?? 'unknown');
   const span = normalizeSpan({ run_id: e.run_id, workflow_id: e.definition.workflow_id,
     activity_id: path.activity_id, step_id: path.step_id, started_at: d.started_at,
     ended_at: input.type === 'activity_completed' ? d.ended_at : null,
     executor_kind: shell ? 'code' : 'agent', executor_id: shell ? 'commander-shell' : 'work-commander',
-    model: shell ? null : (d.model ?? 'codex'), outcome: d.outcome ?? 'unknown',
+    model: shell ? null : (d.model ?? 'codex'), outcome,
     evidence, occurrence_key: `commander:${e.attempt}:${input.seq}`, identity_protocol: 2,
     run_binding_id: context.binding.id, reference_id: path.reference_id,
     workflow_definition_version_id: e.definition.workflow_definition_version_id,
