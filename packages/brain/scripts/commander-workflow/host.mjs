@@ -31,7 +31,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['codex-workflow-parent.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['codex-workflow-parent.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
@@ -76,7 +76,9 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       const executeParent=async(job,{deadlineMs})=>{
         const runDir=path.dirname(manifestPath);
         const {resource_provider:resourceEntry,result_verifier:verifierEntry}=profile.workflow_agent;
-        const {codex_auth:auth,commander,...publishedProfile}=profile;
+        const {codex_auth:auth,commander,agent_selection:agentSelection,...publishedProfile}=profile;
+        if(agentSelection!==undefined && agentSelection?.workflow!==job.contract.workflow)
+          throw Error('workflow_agent_selection_mismatch');
         const loadPublished=async entry=>{
           const file=fs.realpathSync(path.resolve(profile.cwd,entry));
           if(!file.startsWith(profile.cwd+path.sep)||hash(fs.readFileSync(file))!==profile.files[entry])
@@ -98,7 +100,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           }
           processReceipt=await runCodexWorkflowParent({
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
-            codexAuth:auth,sourceDir:profile.cwd,runDir,
+            codexAuth:auth,sourceDir:profile.cwd,runDir,agentSelection,
             taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
             registerAgentRoot:agentRoot?async pid=>{
               await verify();
