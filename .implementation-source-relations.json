@@ -3,8 +3,8 @@
   "repo": "perfectuser21/cecelia",
   "relations": [
     {
-      "owner_path": "packages/brain/src/openclaw-guards.js",
-      "path": "packages/brain/src/__tests__/openclaw-guards.remote.test.js",
+      "owner_path": "packages/brain/src/outreach-health.js",
+      "path": "packages/brain/src/__tests__/outreach-health.remote.test.js",
       "role": "verification"
     },
     {

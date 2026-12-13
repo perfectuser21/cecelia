@@ -56,7 +56,7 @@ import { runSchedulerLiveness } from './ops-scheduler-liveness.js';
 import { runWorkflowRunLostDeadline } from './workflow-run-lost-deadline.js';
 import { runCommanderWatchdog, runWorkflowTrendBark } from './commander-watchdog.js';
 import { runModelAccountsCollector } from './ops-model-accounts-collector.js';
-import { runOpenclawGuards } from './openclaw-guards.js';
+import { runOutreachHealth } from './outreach-health.js';
 import { maybeRunCredentialFreshness } from './credential-freshness.js';
 import { raise as raiseAlert, flushAlertsIfNeeded } from './alerting.js';
 import { runOpsNotionPush } from './notion-push-sync.js';
@@ -160,7 +160,7 @@ export const JOBS = [
     }),
     description: '模型账号配额采集（注册6项：Codex×5/Grok；host-exec 到 mmv 读取 usage 后写入 ops_model_accounts；5min 自 gate、单轮60s预算、失败保留读数与连续失败告警）',
   },
-  { name: 'openclaw-guards', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 180_000, handler: (pool) => runOpenclawGuards(pool, { raiseFn: raiseAlert }), description: 'us-vps 零执行守卫（决策95477a66收编）：网关内存回收/配置漂移还原/agent教义补种/会话跑场探活路由/触达线活性告警，5min自gate，前身为宿主散装crontab' },
+  { name: 'outreach-health', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 180_000, handler: (pool) => runOutreachHealth(pool, { raiseFn: raiseAlert }), description: '触达线活性远端观察及告警，5分钟自限频' },
   { name: 'credential-freshness', cadence: { everySec: 86400 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => maybeRunCredentialFreshness(pool), description: '凭据保鲜守卫：每日探活关键凭据(Tailscale/GitHub/飞书)+到期体检+auth key 自动续期。2026-09-16 实证 Tailscale API key 过期 18 天无人知、备用 PAT 元数据没写却已 401 —— 元数据只是声明，活性探测才是真相' },
   // 顺序要紧：先采集再推送，否则推的是上一轮的旧数（尤其 liveness 要用最新 last_run_at 算）
   { name: 'ops-notion-push', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runOpsNotionPush(pool), description: '运行舱四表推 Notion 驾驶舱（机器列单向覆盖含活性告警）。旧链挂在无人import的legacy-notion-push-scheduler上从不执行，致Notion停更两天，故单独接现代调度层' },
