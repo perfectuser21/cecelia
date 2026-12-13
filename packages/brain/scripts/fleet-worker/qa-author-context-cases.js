@@ -4,6 +4,17 @@ import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
 export function contextCases(fixture) {
+it('作者和复核者都收到登记所需的双版本业务结果约束',async()=>{
+  const {pin,options}=fixture();
+  await authorMissingCases(pin,options);
+  expect(options.runJudge.mock.calls).toHaveLength(2);
+  for (const [,instructions] of options.runJudge.mock.calls) {
+    expect(instructions).toContain('基线因目标业务断言失败退出 1');
+    expect(instructions).toContain('候选成功退出 0');
+    expect(instructions).toContain('单测旧路径导致两版都成功不满足要求');
+    expect(instructions).toContain('不得借用无关功能制造失败');
+  }
+});
 it('相关测试直接导入的变更模块进入八份源码预算，不扩展到变更外或敏感文件',async()=>{
   const {pin,options,pull}=fixture();
   const example='scripts/__tests__/config.node.mjs',entry='src/workflow/contracts.js';
