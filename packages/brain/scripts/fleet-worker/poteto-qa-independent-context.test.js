@@ -78,7 +78,7 @@ it('首页大补丁不能挤掉第二页代码，截断保持 UTF-8 和总预算
  const changes=f.prompts[0].changes;
  assert.equal(changes.length,101);
  assert(changes.find(c=>c.path==='src/late.js').patch.includes('state = "ready"'));
- assert(changes.every(c=>c.patch.length && !c.patch.includes('�')));
+ assert(changes.every(c=>!c.patch.includes('�') && (c.patch.length || c.truncated)));
  assert(changes.reduce((n,c)=>n+Buffer.byteLength(c.patch),0)<=256000);
  assert.equal(f.registrations,0);
 });

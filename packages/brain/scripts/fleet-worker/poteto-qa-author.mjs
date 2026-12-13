@@ -206,9 +206,9 @@ async function candidateChanges(files,ledger,binding,missing) {
     remaining -= used;
     sources.set(file,{source,source_truncated:used < bytes.length});
   }
-  // 跨页时为每个文件预留补丁开头，短补丁未使用的份额仍可用于前面的长补丁。
-  const share = files.length > 100 ? Math.min(1024,Math.floor(remaining / files.length)) : 0;
-  const reserves = files.map(file => Math.min(share,Buffer.byteLength(file.patch)));
+  // 仅为后续页的文件预留补丁开头，短补丁未使用的份额仍可用于前面的长补丁。
+  const share = Math.min(1024,Math.floor(remaining / Math.max(1,files.length-100)));
+  const reserves = files.map(file => file.laterPage ? Math.min(share,Buffer.byteLength(file.patch)) : 0);
   let reserved = reserves.reduce((sum,size)=>sum+size,0);
   return files.map((file,index) => {
     reserved -= reserves[index];
@@ -278,7 +278,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
         || names.has(name) || !validCandidatePatch(file)) fail(82,'changes_unavailable');
       names.add(name);
-      files.push({path:name,patch:file.patch,status:file.status,sha:file.sha});
+      files.push({path:name,patch:file.patch,status:file.status,sha:file.sha,laterPage:page>1});
     }
   }
   files.sort((a,b) => Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(a.path))
