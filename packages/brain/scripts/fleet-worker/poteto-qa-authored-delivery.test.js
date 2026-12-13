@@ -68,7 +68,7 @@ function fixture({ headed = false, firstCriterion } = {}) {
     return {stdin_sha256:hash(prompt),stdout:native(reply)};
   });
   for(const [revision,state] of [[base,'draft'],[binding.head,'ready']]) {
-    fs.mkdirSync(path.join(root,revision));fs.writeFileSync(path.join(root,revision,'config.json'),JSON.stringify({state}));
+    fs.mkdirSync(path.join(root,revision));fs.writeFileSync(path.join(root,revision,'config.json'),JSON.stringify({state,...(firstCriterion && {enabled:state==='ready'})}));
   }
   function execute(bytes,revision){
     const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
@@ -79,7 +79,7 @@ function fixture({ headed = false, firstCriterion } = {}) {
       base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
-      return registry.register({...keyFor(),case_id:registration.case_id,argv:item.argv,fixture:name});
+      return registry.register({...keyFor(),criterion:registration.criterion,case_id:registration.case_id,argv:item.argv,fixture:name});
     }}));
   const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:stage.pending_criteria,readCase,
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
@@ -282,9 +282,10 @@ it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，�
 });
 
 it.each([
+  ['通过双快照', null],
   ['错绑其他项', /review_response_invalid/],
   ['拒绝整组', /review_rejected/],
-])('多判据二轮复核标明修订目标并保留全部提案，%s时不得登记',async(mode,expected)=>{
+])('多判据二轮复核标明修订目标并保留全部提案，%s',async(mode,expected)=>{
   const other={criterion:'配置文件 config.json 的 enabled 为 true',
     assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
   const f=reviewRepair('corrected',{firstCriterion:other.criterion});
@@ -294,6 +295,10 @@ it.each([
     const input=JSON.parse(prompt);
     if (role==='case-review') {
       reviews.push(input);
+      if (reviews.length===2 && !expected) {
+        expect(input.proposals).toEqual([other,f.corrected]);
+        return {stdin_sha256:hash(prompt),stdout:native({approved:true,proposals_sha256:input.proposals_sha256,feedback:null})};
+      }
       const rejected=input.targets[reviews.length===1 ? 1 : 0];
       return {stdin_sha256:hash(prompt),stdout:native({approved:false,proposals_sha256:input.proposals_sha256,
         feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
@@ -305,9 +310,19 @@ it.each([
     }
     return {stdin_sha256:hash(prompt),stdout:native({proposals:input.previous_proposals ? [f.corrected] : [other,f.old]})};
   };
-  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(expected);
-  expect(f.feedback).toHaveLength(1);
-  expect(f.options.register).not.toHaveBeenCalled();
+  const result=authorMissingCases(f.pin,f.options);
+  if (expected) {
+    await expect(result).rejects.toThrow(expected);
+    expect(f.feedback).toHaveLength(1);
+    expect(f.options.register).not.toHaveBeenCalled();
+  } else {
+    const registered=await result;
+    expect(registered.registrations.map(r=>r.criterion)).toEqual([other.criterion,f.criterion]);
+    expect(f.feedback.map(r=>r.kind)).toEqual(['repairable','approved']);
+    for (const criterion of [other.criterion,f.criterion]) {
+      expect(f.registry.read({...f.keyFor(),criterion}).registration.criterion).toBe(criterion);
+    }
+  }
   expect(reviews).toHaveLength(2);
   expect(reviews[0]).not.toHaveProperty('revised_target');
   const revised={criterion_sha256:f.target,proposal_sha256:digestJson(f.corrected)};
