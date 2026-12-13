@@ -1,0 +1,149 @@
+import { expect, it, vi } from 'vitest';
+import { authorMissingCases } from './poteto-qa-author.mjs';
+import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
+
+export function contextCases(fixture) {
+it('分页后的核心源码进入作者上下文，即使它排在三十个文档之后',async()=>{
+  const {pin,options,pull}=fixture();
+  const docs=Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'documentation'}));
+  const source={filename:'packages/brain/src/notion-push-sync.js',patch:'critical observable runner behavior'};
+  pull.changed_files=101;
+  const requests=[];
+  options.ledger.readGitHub=async path=>{
+    requests.push(path);
+    return path.includes('page=2') ? [source] : docs;
+  };
+  await authorMissingCases(pin,options);
+  const input=JSON.parse(options.runJudge.mock.calls[0][0]);
+  expect(input.changes).toContainEqual(expect.objectContaining({path:source.filename,patch:source.patch}));
+  expect(requests.length).toBeGreaterThan(1);
+});
+
+it.each(['short','duplicate','unreadable','sensitive','oversized','moved'])('上下文 %s 时拒绝调用模型和登记',async problem=>{
+  const {pin,options,pull}=fixture();
+  pull.changed_files=problem==='oversized'?1001:2;
+  options.ledger.readGitHub=async()=>{
+    if (problem==='moved') pull.head='f'.repeat(40);
+    const good={filename:'src/runner.js',patch:'change'};
+    return problem==='short'?[good]:problem==='duplicate'?[good,good]:problem==='unreadable'?[good,{filename:'src/a.js'}]
+      :problem==='sensitive'?[good,{filename:'.env.production',patch:'secret'}]:[good,{filename:'src/a.js',patch:'change'}];
+  };
+  await expect(authorMissingCases(pin,options)).rejects.toThrow();
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
+it('较长补丁和耗尽预算的文件显式标记截断，源码优先于文档',async()=>{
+  const {pin,options,pull}=fixture();
+  pull.changed_files=21;
+  options.ledger.readGitHub=async()=>[
+    ...Array.from({length:20},(_,i)=>({filename:`docs/${i}.md`,patch:'x'.repeat(20000)})),
+    {filename:'src/runner.js',patch:'critical '+ '字'.repeat(6000)}
+  ];
+  await authorMissingCases(pin,options);
+  const {changes}=JSON.parse(options.runJudge.mock.calls[0][0]);
+  expect(changes[0]).toMatchObject({path:'src/runner.js',truncated:true});
+  expect(changes[0].patch).toContain('critical');
+  expect(changes.at(-1)).toMatchObject({patch:'',truncated:true});
+});
+
+it('多字节补丁在单文件及总预算边界保持完整字符并按输出字节计数',async()=>{
+  const {pin,options,pull}=fixture();
+  const files=[{filename:'src/first.js',patch:'a'.repeat(16383)+'😀'}];
+  files.push(...Array.from({length:14},(_,i)=>({filename:`src/${i}.js`,patch:'x'.repeat(16384)})));
+  files.push({filename:'src/fill.js',patch:'x'.repeat(10240)});
+  files.push({filename:'src/last.js',patch:'字tail'});
+  pull.changed_files=files.length;
+  options.ledger.readGitHub=async()=>files;
+  await authorMissingCases(pin,options);
+  const {changes}=JSON.parse(options.runJudge.mock.calls[0][0]);
+  expect(changes[0].patch).toBe('a'.repeat(16383));
+  expect(changes[0].truncated).toBe(true);
+  expect(changes.at(-1)).toMatchObject({patch:'',truncated:true});
+  expect(changes.every(c=>!c.patch.includes('\uFFFD') && Buffer.byteLength(c.patch)<=16384)).toBe(true);
+  expect(changes.reduce((n,c)=>n+Buffer.byteLength(c.patch),0)).toBeLessThanOrEqual(256000);
+});
+
+it.each([
+  {filename:'src/safe.js',previous_filename:'.env.production',patch:'secret'},
+  {filename:'private/server.key',previous_filename:'src/safe.js',patch:'secret'},
+  {filename:'src/safe.js',previous_filename:'../private.key',patch:'secret'},
+])('拒绝重命名前或重命名后的敏感或无效路径 %#',async file=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[file];
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:82});
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
+it('安全路径之间的重命名且带补丁时正常提供上下文',async()=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[{filename:'src/new.js',previous_filename:'src/old.js',status:'renamed',patch:'change'}];
+  await authorMissingCases(pin,options);
+  expect(JSON.parse(options.runJudge.mock.calls[0][0]).changes).toEqual([
+    {path:'src/new.js',patch:'change',truncated:false}
+  ]);
+});
+
+it.each([
+  {filename:'assets/photo.png',status:'modified'},
+  {filename:'src/new.js',previous_filename:'src/old.js',status:'renamed'},
+])('二进制或纯重命名缺少补丁时保持拒绝 %#',async file=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[file];
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:82});
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
+it('空补丁不可视为已读取，拒绝调用作者和登记',async()=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[{filename:'src/runner.js',status:'modified',patch:''}];
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:82});
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
+it('账本拒绝跨域地址和超限响应，认证信息只发送到固定 GitHub 主机',async()=>{
+  const fetchFn=vi.fn(async()=>new Response('x'.repeat(4*1024*1024+1)));
+  const ledger=createPotetoQaLedger({brainUrl:'http://localhost:5221',brainToken:'test',githubToken:'test',fetchFn});
+  for (const url of ['https://example.com/steal','//example.com/steal','/\\example.com/steal',
+    'repos/\\example.com/steal','https://user:pass@api.github.com/repos/a/b','user'])
+    await expect(ledger.readGitHub(url)).rejects.toThrow();
+  expect(fetchFn).not.toHaveBeenCalled();
+  await expect(ledger.readGitHub('/repos/a/b/pulls/1/files?per_page=100&page=1')).rejects.toThrow();
+  expect(fetchFn.mock.calls[0][0].origin).toBe('https://api.github.com');
+  await expect(ledger.readGitHub('repos/a/b/pulls/1')).rejects.toThrow();
+  expect(fetchFn.mock.calls[1][0].origin).toBe('https://api.github.com');
+});
+
+it('账本不跟随携带认证信息的重定向', async()=>{
+  const fetchFn=vi.fn(async()=>new Response(null,{status:302,headers:{location:'https://example.com/steal'}}));
+  const ledger=createPotetoQaLedger({brainUrl:'http://localhost:5221',brainToken:'test',githubToken:'test',fetchFn});
+  await expect(ledger.readGitHub('repos/a/b/pulls/1')).rejects.toThrow();
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(fetchFn.mock.calls[0][1].redirect).toBe('error');
+});
+
+it.each([
+  {patch:'  \n'},
+  {patch:'@@ -1 +1 @@\n-old\n+new\0'},
+  {patch:'@@ -1 +1,2 @@\n-old\n+new',additions:2,deletions:1,changes:3},
+  {patch:'@@ -1 +1 @@\n-old\n+new',additions:1,deletions:1,changes:3},
+  {patch:'@@ -1 +1 @@\n-old\n+new',additions:1,changes:2},
+])('非空但不完整或不可读取的补丁在作者和登记前拒绝 %#',async item=>{
+  const {pin,options}=fixture();
+  options.ledger.readGitHub=async()=>[{filename:'src/entry.txt',...item}];
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:82});
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+});
+
+it('GitHub 计数完整的补丁可读，行首相同符号按内容计数',async()=>{
+  const {pin,options}=fixture();
+  const patch='@@ -1 +1 @@\n---old\n+++new\n\\ No newline at end of file';
+  options.ledger.readGitHub=async()=>[{filename:'src/entry.txt',patch,additions:1,deletions:1,changes:2}];
+  await authorMissingCases(pin,options);
+  expect(JSON.parse(options.runJudge.mock.calls[0][0]).changes[0].patch).toBe(patch);
+});
+}
