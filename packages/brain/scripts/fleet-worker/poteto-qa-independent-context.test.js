@@ -8,10 +8,9 @@ import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pa
 import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
 
 const lateSource='export const state = "ready";\nexport function readState() { return state; }\n';
-const lateBytes=Buffer.from(lateSource);
-const lateSha=createHash('sha1').update(`blob ${lateBytes.length}\0`).update(lateBytes).digest('hex');
-
-function fixture(mode) {
+function fixture(mode, body=lateSource) {
+ const lateBytes=Buffer.from(body);
+ const lateSha=createHash('sha1').update(`blob ${lateBytes.length}\0`).update(lateBytes).digest('hex');
  const id=randomUUID(), dev=randomUUID(), repo='perfectuser21/zenithjoy-skills', base='b'.repeat(40);
  const result=codingStageReceipt(id), candidate=result.ship_candidate, criterion=mode==='late-source'?'Notion Workflow 可读取状态':'配置的 state 为 ready';
  candidate.repo=repo; candidate.pr_url=`https://github.com/${repo}/pull/${candidate.pr_number}`;
@@ -35,9 +34,13 @@ function fixture(mode) {
    files[10].filename='tests/notion.test.js';
    files[9].filename='tests/workflow.test.js';
    files[11]={...files[10],filename:'src/product/notion-workflow.test.js'};
+   for(let i=1;i<=6;i++) files[i].patch='+runNotionWorkflow()';
+   files[8].filename='scripts/ci/basic-workflow.test.js';
+   files[12]={...files[10],filename:'src/product/dispatch.integration.test.js',patch:'+dispatchNotionWorkflow()'};
  }
  if(mode==='late-source') files[100]={filename:'src/notion-dispatch.js',status:'modified',sha:lateSha,patch:'更新状态'};
  const withSource=['source','wrong-sha','unreadable','wrong-bytes'].includes(mode);
+ if(body!==lateSource) files[100].patch='@@ -20000,1 +20000,1 @@\n-old\n+new';
  if(withSource) Object.assign(files.at(-1),{status:'modified',sha:lateSha});
  const sourcePath=`/repos/${repo}/contents/src/late.js?ref=${binding.head}`;
  const requests=[], prompts=[], sourceRequests=[]; let registrations=0;
@@ -122,4 +125,31 @@ it('同目录前 8 个候选占满名额时仍提供后页判据相关的入口'
  assert.equal(f.sourceRequests.length,8);
  assert.equal(changes.find(c=>c.path==='src/notion-dispatch.js').source,lateSource);
  assert.equal(changes.find(c=>c.path==='src/product/notion-workflow.test.js').source,lateSource);
+});
+
+it('优先读取补丁中涉及多个判据词的业务测试，避免无关同名 CI 测试挤占名额',async()=>{
+ const f=fixture('late-source');
+ assert.equal(await execute(f),'fixture_model_stop');
+ const selected=f.prompts[0].changes.filter(c=>c.source).map(c=>c.path);
+ assert(selected.includes('src/product/dispatch.integration.test.js'));
+ assert(!selected.includes('scripts/ci/basic-workflow.test.js'));
+});
+it('超长源码保留导入和后段变更附近的实际入口，截断不切断多字节字符',async()=>{
+ const body='// imports\n'+'字😀\n'.repeat(19997)+'function dispatch() {\nnew\n}\n';
+ const f=fixture('source',body);
+ assert.equal(await execute(f),'fixture_model_stop');
+ const c=f.prompts[0].changes.find(c=>c.path==='src/late.js');
+ assert(c.source_truncated && Buffer.byteLength(c.source)<=48*1024);
+ assert.match(c.source,/imports/);
+ assert.match(c.source,/function dispatch/);
+ assert(!c.source.includes('�'));
+});
+
+it('前几个大文件不会耗尽后续源码预算，八个位置均保留业务证据',async()=>{
+ const f=fixture('late-source','字😀'.repeat(10000));
+ assert.equal(await execute(f),'fixture_model_stop');
+ const selected=f.prompts[0].changes.filter(c=>c.source);
+ assert.equal(selected.length,8);
+ assert(selected.every(c=>c.source_truncated && !c.source.includes('�')));
+ assert(selected.reduce((n,c)=>n+Buffer.byteLength(c.source),0)<=128*1024);
 });

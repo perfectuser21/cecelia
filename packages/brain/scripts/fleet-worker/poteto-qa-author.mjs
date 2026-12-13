@@ -129,6 +129,23 @@ async function readCandidateSource(ledger,binding,file) {
   return bytes;
 }
 
+function sourceExcerpt(bytes,patch,limit) {
+  const prefix = n => new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes.subarray(0,n),{stream:true});
+  if (bytes.length <= limit || limit < 1024) return prefix(limit);
+  const starts = [0];
+  for (let i=0;i<bytes.length;i++) if (bytes[i]===10) starts.push(i+1);
+  const offsets = [...patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/gm)]
+    .map(match=>starts[Number(match[1])-1]).filter(offset=>offset>=limit);
+  if (!offsets.length) return prefix(limit);
+  const header = prefix(Math.floor(limit/4));
+  const marker = '\n/* … */\n';
+  const room = limit-Buffer.byteLength(header+marker);
+  const end = Math.min(bytes.length,offsets.at(-1)+Math.floor(room/2));
+  let start = end-room;
+  while ((bytes[start]&0xc0)===0x80) start++;
+  return header+marker+new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes.subarray(start,end),{stream:true});
+}
+
 async function candidateChanges(files,ledger,binding,missing) {
   const eligible = files.filter(file => ['added','modified'].includes(file.status)
     && /\.(?:[cm]?js|tsx?)$/i.test(file.path) && !sensitiveSource.test(file.path));
@@ -136,16 +153,23 @@ async function candidateChanges(files,ledger,binding,missing) {
   const ranked = eligible.map(file => {
     const parts = file.path.split('/');
     const words = parts.pop().toLowerCase().replace(/\.[^.]+$/,'').split(/[^a-z0-9]+/);
-    return {file,words,depth:parts.length,test:testPath.test(file.path),matches:terms.filter(t=>words.includes(t)).length};
-  }).sort((a,b) => b.matches-a.matches || a.depth-b.depth);
+    const patch = file.patch.slice(0,16384).replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase();
+    const tokens = new Set(patch.split(/[^a-z0-9]+/));
+    const matches = terms.filter(t=>words.includes(t) || tokens.has(t)).length;
+    const fixture = Number(parts.some(part=>/^fixtures?$/i.test(part)));
+    const named = terms.filter(t=>words.includes(t)).length;
+    return {file,words,depth:parts.length,test:testPath.test(file.path),matches,named,fixture};
+  }).sort((a,b) => a.fixture-b.fixture || b.named-a.named || b.matches-a.matches || a.depth-b.depth);
   const priority = new Set();
   for (const test of [false,true]) {
     for (const term of terms) {
-      const match = ranked.find(item => item.test===test && item.words.includes(term));
+      const match = ranked.find(item => item.test===test && !item.fixture && item.words.includes(term));
       if (match) priority.add(match.file);
     }
   }
-  const candidates = [...priority,...eligible.filter(file => !priority.has(file))];
+  const relevant = ranked.filter(item=>!item.fixture && item.matches>1 && !priority.has(item.file));
+  const paired = [false,true].map(test=>relevant.find(item=>item.test===test)?.file).filter(Boolean);
+  const candidates = [...new Set([...priority,...paired,...relevant.map(item=>item.file),...ranked.map(item=>item.file)])];
   const test = candidates.find(file => testPath.test(file.path));
   if (test && candidates.indexOf(test) > 1) {
     candidates.splice(candidates.indexOf(test),1);
@@ -160,8 +184,8 @@ async function candidateChanges(files,ledger,binding,missing) {
       continue;
     }
     const bytes = await readCandidateSource(ledger,binding,file);
-    const source = new TextDecoder('utf-8',{ignoreBOM:true}).decode(
-      bytes.subarray(0,Math.min(48*1024,sourceBudget)),{stream:true});
+    const slots = Math.min(8,candidates.length)-sources.size;
+    const source = sourceExcerpt(bytes,file.patch,Math.min(48*1024,Math.floor(sourceBudget/slots)));
     const used = Buffer.byteLength(source);
     sourceBudget -= used;
     remaining -= used;
