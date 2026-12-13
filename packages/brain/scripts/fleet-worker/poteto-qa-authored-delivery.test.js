@@ -299,7 +299,11 @@ it.each([
         feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
     }
     if (role==='case-material') return judge(prompt,instructions);
-    return {stdin_sha256:hash(prompt),stdout:native({proposals:[other,input.previous_proposals ? f.corrected : f.old]})};
+    if (input.previous_proposals) {
+      expect(input.missing).toEqual([f.old.criterion]);
+      expect(input.previous_proposals).toEqual([f.old]);
+    }
+    return {stdin_sha256:hash(prompt),stdout:native({proposals:input.previous_proposals ? [f.corrected] : [other,f.old]})};
   };
   await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(expected);
   expect(f.feedback).toHaveLength(1);

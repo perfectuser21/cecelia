@@ -199,9 +199,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   let review=await reviewDraft(proposals,0);
   if (review.feedback) {
     const {feedback,index}=review;
-    first=await requestTurn('author',{...context,previous_proposals:proposals,feedback,
-      instruction:'只修订反馈指定判据的断言，逐项保留其余提案及顺序。'});
-    const revised=first.assessment?.proposals;
+    const targetCriteria=[missing[index]];
+    first=await requestTurn('author',{...context,missing:targetCriteria,previous_proposals:[proposals[index]],feedback,
+      instruction:'仅返回 missing 对应的一条修订提案。其他判据由系统保留原文，并在下一轮一起复核。'});
+    const replacement=first.assessment?.proposals;
+    inspectProposals(binding,targetCriteria,replacement);
+    const revised=proposals.map((original,i)=>i===index ? replacement[0] : original);
     const revisedEntries=inspectProposals(binding,missing,revised);
     if (!proposals.every((p,i)=>i===index || isDeepStrictEqual(p,revised[i]))
       || entries[index].case.fixture_sha256===revisedEntries[index].case.fixture_sha256)
