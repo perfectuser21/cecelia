@@ -66,7 +66,6 @@ it('Workspace 身份任一字段不一致时拒绝作者绑定', () => {
     t => { t.result.ship_candidate.repo = 'perfectuser21/cecelia'; },
     t => { t.result.coding_pathway_qa_failure.repo = 'perfectuser21/cecelia'; },
     t => { t.result.ship_candidate.head_sha = 'c'.repeat(40); },
-    t => { t.result.coding_pathway_qa_failure.base = 'c'.repeat(40); },
     t => { t.result.ship_candidate.actor = 'other'; },
     t => { t.result.coding_pathway_qa_failure.criteria_sha256 = '0'.repeat(64); },
   ]) {
@@ -96,4 +95,12 @@ it('Workspace 补件复核拒绝错误仓库、分支和候选', () => {
     { ...pull, head: 'c'.repeat(40) },
     { ...pull, base: 'c'.repeat(40) },
   ]) expect(matchesAuthorPull(task, binding, changed)).toBe(false);
+});
+
+
+it('变更验收基线产生新的作者身份', () => {
+  const { task } = workspaceFixture();
+  const previous = author.authorBinding(task);
+  task.result.coding_pathway_qa_failure.base = 'c'.repeat(40);
+  expect(author.authorBinding(task).author_task_id).not.toBe(previous.author_task_id);
 });

@@ -11,6 +11,7 @@ import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { createRegistrationReplay } from './poteto-qa-registrar-service.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 
 const work = [];
@@ -19,10 +20,10 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
   {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
 
-function fixture({ headed = false } = {}) {
+function fixture({ headed = false, workspace = false, noPending = false } = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
   work.push(root);
-  const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
+  const repo=headed ? (workspace ? 'perfectuser21/zenithjoy-workspace' : 'perfectuser21/cecelia') : 'perfectuser21/zenithjoy-skills';
   const id=randomUUID(), base='b'.repeat(40), development=headed ? null : randomUUID();
   const result=codingStageReceipt(id), candidate=result.ship_candidate;
   const criterion='配置文件 config.json 的 state 读取为 ready';
@@ -31,11 +32,12 @@ function fixture({ headed = false } = {}) {
   const stage=result.coding_pathway_stage_verification;
   stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
   result.coding_pathway_selection.acceptance[0]=criterion;
+  if (noPending) { result.coding_pathway_selection.acceptance.splice(1); stage.pending_criteria = []; }
   const branch='cp-headed-delivery';
   const task={id,task_type:headed ? 'dev' : 'codex_dev',status:'in_progress',
     executor_kind:headed ? 'headed-session' : 'external-worker',claimed_by:candidate.actor,result,
     payload:headed
-      ? {repo:'cecelia',work_kind:'coding_mutation',mode:'headed',headed_manual:'true',
+      ? {repo:workspace ? 'zenithjoy-workspace' : 'cecelia',work_kind:'coding_mutation',mode:'headed',headed_manual:'true',
         base_sha:'c'.repeat(40),branch,routing_receipt_id:randomUUID()}
       : {registered_coding:true,work_kind:'coding_mutation',base_repo:repo,repo:'zenithjoy-skills',
         base_sha:base,base_ref:'refs/heads/main',mode:'headless',current_run_id:development}};
@@ -82,7 +84,7 @@ function fixture({ headed = false } = {}) {
   return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
 }
 
-it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
+it.each([{ headed: false },{ headed: true },{ headed: true, workspace: true, noPending: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
   const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture(mode);
   const registered=await authorMissingCases(pin,options);
   expect(registered.registrations[0]).toMatchObject({criterion,case_id:expect.stringMatching(/^reviewed-/)});
@@ -329,4 +331,19 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
     session(prompt,instructions,...options):stub(prompt,instructions);
   await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
   expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
+});
+
+
+it('Workspace 前台待部署项未经受保护阶段审查时作者与登记重放均拒绝', async () => {
+  const { pin, options, task } = fixture({ headed: true, workspace: true });
+  await expect(authorMissingCases(pin, options)).rejects.toThrow();
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+  await expect(authorMissingCases(pin, { ...options, readStageApproval: async () => null })).rejects.toThrow();
+  const replay = vi.fn();
+  const registration = createRegistrationReplay({ cfg: { after_merge: [] }, ledger: options.ledger,
+    stageStore: {}, runAsQa: replay });
+  await expect(registration({ ...pin, proposals: [{ criterion: task.result.coding_pathway_selection.acceptance[0] }] }))
+    .rejects.toThrow('qa_registrar_stage_delivery_unsupported');
+  expect(replay).not.toHaveBeenCalled();
 });

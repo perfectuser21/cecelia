@@ -66,8 +66,10 @@ function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, develo
       && payload.base_ref === baseRef && managedRepositories.validBaseBranch(baseRef?.slice(11))
       && (criteriaHash === undefined || criteriaHash === authorContract.criteriaDigest(selection?.acceptance))
       && matches(uuid, developmentRun) && developmentRun === payload.current_run_id, 'registered_task_mismatch');
-  } else if (developmentRun !== undefined || criteriaHash !== undefined) {
-    assert(pin.repo === authorContract.CECELIA_REPO && authorContract.headedAuthorTask(task)
+  } else if (developmentRun !== undefined || criteriaHash !== undefined
+    || (pin.repo === managedRepositories.WORKSPACE_REPO && task.task_type === 'dev'
+      && task.executor_kind === 'headed-session')) {
+    assert(pin.repo === authorContract.headedRepo(task) && authorContract.headedAuthorTask(task)
       && baseRef === 'refs/heads/main' && headRef === task.payload.branch
       && developmentRun === null && matches(/^[a-f0-9]{64}$/, criteriaHash)
       && criteriaHash === authorContract.criteriaDigest(selection?.acceptance), 'headed_task_mismatch');
@@ -191,6 +193,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   const stageApproval = await stageApprovalFor(binding);
+  assert(identity.repo !== managedRepositories.WORKSPACE_REPO || pin.development_run_id !== null
+    || binding.stage_pending.every(criterion => stageApproval?.pending_criteria?.includes(criterion)), 'pending_not_approved');
   assert(stageApproval === null || matches(/^[a-f0-9]{64}$/, stageApproval.receipt_sha256), 'stage_receipt_invalid');
   const scopedPending = new Set(stageApproval?.pending_criteria ?? []);
   const pending = new Set([...afterMerge, ...scopedPending]);

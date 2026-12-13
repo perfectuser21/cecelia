@@ -182,7 +182,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   }
   const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
   const registered = registeredProfile(repo,'qa');
-  const headed = repo === authorContract.CECELIA_REPO
+  const headed = repo === authorContract.headedRepo(task)
     && (phase === 'case-author' || candidate.headedCaseRepair === true) && authorContract.headedAuthorTask(task);
   const bound = registered || headed;
   const criteriaHash = bound && authorContract.criteriaDigest(task.result?.coding_pathway_selection?.acceptance);
