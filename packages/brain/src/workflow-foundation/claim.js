@@ -1,3 +1,4 @@
+import {getCurrentResponseLevel} from '../alertness/escalation.js';
 import {randomUUID} from 'node:crypto';
 import {startRun} from '../lib/task-run.js';
 import {getRelease} from '../lib/release-index.js';
@@ -14,6 +15,21 @@ export async function loadFoundationTask(db,taskId,input){
  requireFoundation(task?.task_type==='workflow_dispatch'&&task.payload?.commander_protocol===FOUNDATION_PROTOCOL&&job?.task_id===taskId&&job.run_id===input.run_id&&job.machine_id===input.machine_id,'foundation_task_owner_conflict');
  return {task,job};
 }
+async function resolveClaimTarget(db,row,input){
+  const original=row.payload.workflow_definition;
+  const fixed=await resolveFoundationRelease(db,{workflow_id:original?.workflow_id,release_id:original?.release_id});
+  requireFoundation(fixed.machine_id===input.machine_id&&fixed.definition.workflow_definition_version_id===original.workflow_definition_version_id&&fixed.definition.snapshot_sha256===original.snapshot_sha256&&digest(fixed.runtime)===digest(row.payload.foundation_request.runtime),'foundation_definition_changed');
+  requireFoundation(row.payload.workflow_key===fixed.row.key,'foundation_definition_changed');
+  validateFoundationInput(fixed.runtime,row.payload.workflow_input);
+  let assignment;
+  if(row.payload.managed_binding_key!==undefined){
+   requireFoundation(row.payload.source===NOTION_FOUNDATION_SOURCE && UUID.test(row.payload.notion_page_id)
+    && row.tenant_id && row.tenant_id===row.payload.tenant_id
+    && row.payload.managed_binding_key===row.payload.workflow_input.binding_key,'foundation_managed_binding_conflict');
+   assignment={key:row.payload.managed_binding_key,tenant_id:row.tenant_id};
+  }
+  return {fixed,assignment};
+}
 export async function claimFoundationTask(pool,input,services={}){
  validateMachineRequest(input,['machine_id','task_id']);if(input.task_id!==undefined)requireFoundation(UUID.test(input.task_id),'foundation_identity_invalid',400);
  return foundationTransaction(pool,'foundation-claim:'+input.machine_id,async db=>{
@@ -28,20 +44,9 @@ export async function claimFoundationTask(pool,input,services={}){
    const job=row.result.foundation_runner;requireFoundation(row.status==='in_progress'&&row.claimed_by==='foundation:'+input.machine_id&&job.task_id===row.id&&job.machine_id===input.machine_id,'foundation_task_owner_conflict');return {job};
   }
   requireFoundation(row.status==='queued'&&!row.claimed_by,'foundation_task_owner_conflict');
-  const original=row.payload.workflow_definition;
-  const fixed=await resolveFoundationRelease(db,{workflow_id:original?.workflow_id,release_id:original?.release_id});
-  requireFoundation(fixed.machine_id===input.machine_id&&fixed.definition.workflow_definition_version_id===original.workflow_definition_version_id&&fixed.definition.snapshot_sha256===original.snapshot_sha256&&digest(fixed.runtime)===digest(row.payload.foundation_request.runtime),'foundation_definition_changed');
-  requireFoundation(row.payload.workflow_key===fixed.row.key,'foundation_definition_changed');
-  validateFoundationInput(fixed.runtime,row.payload.workflow_input);
+  const {fixed,assignment}=await resolveClaimTarget(db,row,input);
   const runId=randomUUID(),now=(services.now??Date.now)();
   const definition={...fixed.definition,attempt_key:`${row.id}:1`,actor:'commander-foundation'};
-  let assignment;
-  if(row.payload.managed_binding_key!==undefined){
-   requireFoundation(row.payload.source===NOTION_FOUNDATION_SOURCE && UUID.test(row.payload.notion_page_id)
-    && row.tenant_id && row.tenant_id===row.payload.tenant_id
-    && row.payload.managed_binding_key===row.payload.workflow_input.binding_key,'foundation_managed_binding_conflict');
-   assignment={key:row.payload.managed_binding_key,tenant_id:row.tenant_id};
-  }
   const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,...(row.tenant_id?{tenant_id:row.tenant_id}:{}),...(assignment?{managed_binding:assignment}:{}),runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
   const registered=await (services.startRun??startRun)({taskId:row.id,runId,source:'commander-foundation',definition,context:{workflow_key:row.payload.workflow_key}},{pool,transactionClient:db});
   requireFoundation(registered?.binding?.run_id===runId,'foundation_run_registration_failed');
@@ -103,5 +108,37 @@ export async function prepareFoundationTask(pool,taskId,input){
    ...(skillOnly?{completion_mode:SKILL_DELIVERIES_MODE}:{})};
   await db.query("UPDATE tasks SET result=jsonb_set(result,'{foundation_runner}',$2::jsonb),updated_at=NOW() WHERE id=$1",[taskId,JSON.stringify(next)]);
   return {run};
+ });
+}
+
+// 只恢复操作员指定的那一次系统暂停，保留原单和全部冻结输入。
+export async function resumePreclaimTask(pool,taskId,input){
+ validateMachineRequest(input,['machine_id','paused_at']);
+ requireFoundation(UUID.test(taskId??'')&&typeof input.paused_at==='string'&&Number.isFinite(Date.parse(input.paused_at)),
+  'foundation_pause_identity_invalid',400);
+ return foundationTransaction(pool,'foundation-task:'+taskId,async db=>{
+  const row=(await db.query(`SELECT * FROM tasks WHERE id=$1 AND task_type='workflow_dispatch'
+   AND payload->>'commander_protocol'=$2
+   AND COALESCE(payload->>'source','') NOT IN (${standaloneWorkerSourceList})
+   AND payload#>>'{foundation_request,machine_id}'=$3
+   AND status='paused' AND error_message='escalation_emergency_brake'
+   AND jsonb_typeof(status_history)='array'
+   AND status_history->-1->>'source'=error_message
+   AND status_history->-1->>'from'='queued' AND status_history->-1->>'to'='paused'
+   AND status_history->-1->>'changed_at'=$4
+   AND claimed_by IS NULL AND claimed_at IS NULL AND started_at IS NULL
+   AND NOT COALESCE(result ?| ARRAY['foundation_runner','foundation_agent_process'],false)
+   FOR UPDATE`,[taskId,FOUNDATION_PROTOCOL,input.machine_id,input.paused_at])).rows[0];
+  requireFoundation(row,'foundation_pause_conflict');
+  const runs=await db.query('SELECT 1 FROM task_runs WHERE task_id=$1 LIMIT 1',[taskId]);
+  requireFoundation(!runs.rowCount,'foundation_task_already_run');
+  await resolveClaimTarget(db,row,input);
+  requireFoundation(getCurrentResponseLevel()==='auto_recovery','foundation_recovery_not_ready');
+  await db.query(`UPDATE tasks SET status='queued',error_message=NULL,updated_at=NOW(),
+    status_history=status_history||jsonb_build_array(jsonb_build_object(
+     'from','paused','to','queued','changed_at',NOW(),'source','foundation_operator_preclaim_recovery',
+     'machine_id',$2::text,'paused_at',$3::text))
+    WHERE id=$1`,[taskId,input.machine_id,input.paused_at]);
+  return {task_id:taskId,status:'queued'};
  });
 }

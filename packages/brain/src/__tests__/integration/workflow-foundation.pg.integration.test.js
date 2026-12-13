@@ -1,5 +1,6 @@
 import '../fixtures/foundation-api-skill-identity-case.js';
 import {verifyRunProjection} from '../fixtures/foundation-run-projection.js';
+import '../fixtures/foundation-preclaim-recovery-case.js';
 import '../fixtures/foundation-device-diagnostic-case.js';
 import '../fixtures/notion-registered-dispatch-case.js';
 import {afterAll,afterEach,it,expect,vi} from 'vitest';
