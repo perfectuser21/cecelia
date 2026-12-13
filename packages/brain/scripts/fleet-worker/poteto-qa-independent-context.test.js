@@ -56,6 +56,13 @@ function fixture(mode, body=lateSource) {
    const page=Number(url.searchParams.get('page')||1), per=Number(url.searchParams.get('per_page')||30);
    if(mode==='drift') pull.head='f'.repeat(40);
    const batch=mode==='drop' && page===2 ? [] : files.slice((page-1)*per,page*per);
+   if(page===2 && mode==='invalid-utf8') {
+     const bytes=Buffer.from(JSON.stringify(batch));
+     bytes[bytes.indexOf('ready')]=0xff;
+     return new Response(bytes);
+   }
+   if(page===2 && mode==='over-limit') return new Response(' '.repeat(4*1024*1024)+JSON.stringify(batch));
+   if(page===2 && mode==='partial-json') return new Response(JSON.stringify(batch).slice(0,-1));
    return Response.json(batch);
  }});
  const ledger={readTask:async key=>structuredClone(key===id?task:child),readPullRequest:async()=>structuredClone(pull),readGitHub:real.readGitHub};
@@ -152,4 +159,12 @@ it('前几个大文件不会耗尽后续源码预算，八个位置均保留业�
  assert.equal(selected.length,8);
  assert(selected.every(c=>c.source_truncated && !c.source.includes('�')));
  assert(selected.reduce((n,c)=>n+Buffer.byteLength(c.source),0)<=128*1024);
+});
+
+it.each(['invalid-utf8','over-limit','partial-json'])('真实账本遇到后页 %s 时必须在模型和登记之前报错',async mode=>{
+ const f=fixture(mode);
+ assert.equal(await execute(f),'poteto_qa_case_author_context_unavailable');
+ assert.equal(f.requests.length,2);
+ assert.equal(f.prompts.length,0);
+ assert.equal(f.registrations,0);
 });

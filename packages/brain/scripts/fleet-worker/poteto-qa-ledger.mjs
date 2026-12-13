@@ -37,7 +37,7 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
         if (size > 4 * 1024 * 1024) throw new Error('poteto_qa_ledger_read_unavailable');
         chunks.push(chunk);
       }
-      try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      try { return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))); }
       catch { throw new Error('poteto_qa_ledger_read_unavailable'); }
     },
     async readPullRequest(repo, pr) {
