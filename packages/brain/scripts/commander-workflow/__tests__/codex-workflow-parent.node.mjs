@@ -364,3 +364,40 @@ test('角色缺失时在启动 Codex 前明确失败',async t=>{
   await assert.rejects(runCodexWorkflowParent(launch,native));
   assert.equal(native.invocations.length,0);
 });
+
+test('按本单已绑定线程采集原生会话，累计用量不重复相加，缺失不填零',async t=>{
+  const launch=fixture(t),child=randomUUID(),retry=randomUUID();
+  launch.activityKeys=['audit'];
+  const native=nativeFixture(`
+    const usage=(id,inputTokens)=>notify('thread/tokenUsage/updated',{
+      threadId:id,turnId,tokenUsage:{last:{inputTokens:9},total:{
+        inputTokens,outputTokens:8,cachedInputTokens:4,reasoningOutputTokens:3}}});
+    const bind=(agentThreadId,agentPath,model)=>notify('item/completed',{turnId,item:{
+      id:agentThreadId,type:'subAgentActivity',kind:'started',agentThreadId,agentPath,model}});
+    usage('${randomUUID()}',500);
+    bind('${randomUUID()}','/root/unregistered','fixture-foreign');
+    bind('${child}','/root/audit','fixture-child');
+    usage('${child}',40);
+    usage('${child}',100);
+    notify('turn/completed',{threadId:'${child}',turn:{id:turnId,status:'completed',
+      startedAt:1760000001,completedAt:1760000005,items:[]}});
+    bind('${retry}','/root/audit',null);
+    notify('turn/completed',{threadId:'${retry}',turn:{id:turnId,status:'interrupted',
+      startedAt:1760000006,completedAt:1760000007,items:[]}});
+    usage(threadId,200);
+    goal.status='complete';
+    notify('turn/completed',{turn:{id:turnId,status:'completed',
+      startedAt:1760000000,completedAt:1760000008,items:[]}});
+  `);
+  const receipt=await runCodexWorkflowParent(launch,native);
+  const iso=s=>new Date(s*1000).toISOString();
+  assert.deepEqual(receipt.agent_sessions,[
+    {thread_id:'92abf594-b928-4275-b0aa-e6673f5e65e3',activity_id:null,model:'fixture-parent',
+      started_at:iso(1760000000),ended_at:iso(1760000008),status:'completed',
+      tokens_in:200,tokens_out:8,cached_tokens:4},
+    {thread_id:child,activity_id:'audit',model:'fixture-child',started_at:iso(1760000001),
+      ended_at:iso(1760000005),status:'completed',tokens_in:100,tokens_out:8,cached_tokens:4},
+    {thread_id:retry,activity_id:'audit',model:null,started_at:iso(1760000006),
+      ended_at:iso(1760000007),status:'aborted',tokens_in:null,tokens_out:null,cached_tokens:null},
+  ]);
+});
