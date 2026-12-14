@@ -73,3 +73,14 @@ it.each(['completed','blocked'])('发布的纯 Skill 按通用回执结单，且
   for(const result of [saved.result,rows[0].result])expect(result.foundation_result.agent_process).not.toHaveProperty('agent_sessions');
  }finally{await fixture.close();}
 },30000);
+
+it('缺起点时按同一活动的线程绑定顺序归属重试，早期中止不领后续交付',async()=>{
+ const {agentRunMetrics}=await import('../../workflow-foundation/agent-sessions.js');
+ const first={thread_id:randomUUID(),activity_id:'audit',status:'aborted'};
+ const next={thread_id:randomUUID(),activity_id:'audit',started_at:'2026-12-14T10:00:01.000Z',status:'completed'};
+ const proof={sessions:[first,next],result:{workflow_result:{deliveries:[{activity_key:'audit'}]}}};
+ const result=agentRunMetrics(proof,{activities:[{key:'audit'}]},[]);
+ expect(result.agent_sessions).toMatchObject([
+  {...first,attempt:1,outcome:'unknown'}, {...next,attempt:2,outcome:'delivered'},
+ ]);
+});
