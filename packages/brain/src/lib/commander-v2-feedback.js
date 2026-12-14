@@ -17,7 +17,9 @@ async function activityFact(db, c, input) {
     activity_id: path.activity_id, step_id: path.step_id, started_at: d.started_at,
     ended_at: input.type === 'activity_completed' ? d.ended_at : null,
     executor_kind: shell ? 'code' : 'agent', executor_id: shell ? 'commander-shell' : 'work-commander',
-    model: shell ? null : (d.model ?? 'codex'), outcome: d.outcome ?? 'unknown',
+    // 旧版 agent 用 completed 表示活动结束，并不证明独立验收通过。
+    model: shell ? null : (d.model ?? 'codex'),
+    outcome: !shell && input.type === 'activity_completed' && d.outcome === 'completed' ? 'unknown' : (d.outcome ?? 'unknown'),
     evidence, occurrence_key: `commander:${e.attempt}:${input.seq}`, identity_protocol: 2,
     run_binding_id: context.binding.id, reference_id: path.reference_id,
     workflow_definition_version_id: e.definition.workflow_definition_version_id,

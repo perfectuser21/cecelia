@@ -14,7 +14,7 @@ import { writeSpans } from '../span-ingestion.js';
 
 beforeEach(() => vi.clearAllMocks());
 
-function fixture() {
+function fixture({ shell = false } = {}) {
   const taskId = randomUUID();
   const path = { reference_id: randomUUID(), activity_id: randomUUID(), activity_definition_version_id: randomUUID() };
   const envelope = {
@@ -36,7 +36,7 @@ function fixture() {
     return { rows: [] };
   }), release: vi.fn() };
   getRunDefinitionBinding.mockResolvedValue({ binding: { id: randomUUID() }, activities: [{
-    id: path.activity_definition_version_id, activity_id: path.activity_id, payload: { contract: { by: 'agent' } },
+    id: path.activity_definition_version_id, activity_id: path.activity_id, payload: { contract: { by: shell ? 'shell' : 'agent' } },
   }] });
   const input = { protocol: envelope.protocol, run_id: envelope.run_id, attempt: envelope.attempt,
     owner_epoch: envelope.owner_epoch, seq: 13, type: 'activity_completed', data: {
@@ -56,6 +56,9 @@ it('接收旧 completed 活动事件时保留原始事实，未知验收不得�
   expect(f.events).toEqual([{ ...original, sha256: digest(original) }]);
   expect(writeSpans).toHaveBeenCalledTimes(1);
   expect(writeSpans.mock.calls[0][1][0].normalized.outcome).toBe('unknown');
+  expect(writeSpans.mock.calls[0][1][0].normalized.evidence).toMatchObject({
+    '0': 'fixture:recorded', runtime_snapshot_sha256: 'a'.repeat(64),
+  });
   expect(f.task.status).toBe('in_progress');
   expect(f.task.result.workflow_control).toMatchObject({ phase: 'blocked', execution_stopped: false, last_seq: 13 });
   expect(f.db.query.mock.calls.some(([sql]) => /device_locks|task_leases|status\s*=\s*'completed'/.test(sql))).toBe(false);
@@ -65,4 +68,25 @@ it('接收旧 completed 活动事件时保留原始事实，未知验收不得�
   await expect(receiveCommanderEvent(f.pool, f.taskId, { ...original, seq: 14, owner_epoch: 1 })).rejects.toThrow('过期反馈');
   expect(f.events).toHaveLength(1);
   expect(writeSpans).toHaveBeenCalledTimes(1);
+});
+
+it('仅兼容旧结束事件，其他非法结果仍被拒绝', async () => {
+  const f = fixture();
+  await expect(receiveCommanderEvent(f.pool, f.taskId, { ...f.input, type: 'activity_started' })).rejects.toThrow('outcome must be one of');
+  await expect(receiveCommanderEvent(f.pool, f.taskId, { ...f.input, data: { ...f.input.data, outcome: 'unrecognized' } })).rejects.toThrow('outcome must be one of');
+  expect(f.events).toHaveLength(0);
+  expect(writeSpans).not.toHaveBeenCalled();
+});
+
+it('正常 pass 结果继续按 pass 入账', async () => {
+  const f = fixture();
+  await receiveCommanderEvent(f.pool, f.taskId, { ...f.input, data: { ...f.input.data, outcome: 'pass' } });
+  expect(writeSpans.mock.calls[0][1][0].normalized.outcome).toBe('pass');
+});
+
+it('shell 活动不适用 agent 历史结果兼容', async () => {
+  const f = fixture({ shell: true });
+  await expect(receiveCommanderEvent(f.pool, f.taskId, f.input)).rejects.toThrow('outcome must be one of');
+  expect(f.events).toHaveLength(0);
+  expect(writeSpans).not.toHaveBeenCalled();
 });
