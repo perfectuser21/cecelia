@@ -44,16 +44,23 @@ export function agentRunMetrics(proof, contract, events) {
   for (const delivery of proof.result.workflow_result.deliveries ?? [])
     outcomes.set(delivery.activity_key, 'delivered');
 
-  const start = row => row.started_at ? Date.parse(row.started_at) : Infinity;
-  const sessions = [...threads.values()].sort((a,b) => start(a) - start(b));
-  // 业务回执只有活动级结论，不把最后一次交付倒填到先前的尝试。
-  const latest = new Map();
-  for (const session of sessions) {
-    const prior = latest.get(session.activity_id);
-    session.attempt = (prior?.attempt ?? 0) + 1;
-    session.outcome = 'unknown';
-    latest.set(session.activity_id, session);
+  // 仅在该活动所有尝试都有起点时按时间重排，否则保留 Worker 绑定顺序。
+  const sessions = [...threads.values()];
+  const positions = new Map();
+  sessions.forEach(({activity_id}, i) => {
+    if (!positions.has(activity_id)) positions.set(activity_id, []);
+    positions.get(activity_id).push(i);
+  });
+  for (const [key, indices] of positions) {
+    const attempts = indices.map(i => sessions[i]);
+    if (attempts.every(row => row.started_at)) {
+      attempts.sort((a,b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+    }
+    attempts.forEach((session,i) => {
+      session.attempt = i + 1;
+      session.outcome = i === attempts.length - 1 ? outcomes.get(key) ?? 'unknown' : 'unknown';
+      sessions[indices[i]] = session;
+    });
   }
-  for (const [key, session] of latest) session.outcome = outcomes.get(key) ?? 'unknown';
   return {agent_sessions: sessions};
 }
