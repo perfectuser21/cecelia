@@ -401,3 +401,24 @@ test('按本单已绑定线程采集原生会话，累计用量不重复相加�
       ended_at:iso(1760000007),status:'aborted',tokens_in:null,tokens_out:null,cached_tokens:null},
   ]);
 });
+
+test('重试独立记账，活动键优先于重试后缀，不串入其他层级或相似名称',async t=>{
+  const launch=fixture(t);
+  launch.activityKeys=['audit','audit__retry_2'];
+  launch.onActivityProgress=()=>{};
+  const native=nativeFixture(`
+    for(const name of ['audit','audit__retry_2','audit__retry_3','audit__retry_4',
+      'audit__retry_2__retry_2','audit/review','audit__retry_2_x','foreign__retry_2']){
+      const id=require('node:crypto').randomUUID();
+      notify('item/completed',{turnId,item:{id,type:'subAgentActivity',kind:'started',
+        agentThreadId:id,agentPath:'/root/'+name,model:'fixture-child'}});
+    }
+    fs.writeFileSync('prompt.txt',goal.objective);
+    finishTurn();
+  `);
+  const receipt=await runCodexWorkflowParent(launch,native);
+  assert.deepEqual(receipt.agent_sessions.map(row=>row.activity_id),
+    [null,'audit','audit__retry_2','audit','audit','audit__retry_2']);
+  const prompt=fs.readFileSync(path.join(native.invocations[0].options.cwd,'prompt.txt'),'utf8');
+  assert.match(prompt,/task_name.*__retry_/);
+});
