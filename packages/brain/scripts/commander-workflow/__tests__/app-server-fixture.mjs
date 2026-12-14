@@ -27,11 +27,11 @@ export function appServerFixture(action='finishTurn();') {
         case 'thread/start':
           assert.equal(params.ephemeral,false);
           assert.equal(params.cwd,thread.cwd);
-          reply({thread});
+          reply({thread,model:'fixture-parent'});
           return send({method:'thread/started',params:{thread}});
         case 'thread/resume':
           assert.equal(params.threadId,threadId);
-          reply({thread});
+          reply({thread,model:'fixture-parent'});
           return runGoal();
         case 'thread/goal/get':
           assert.equal(params.threadId,threadId);
