@@ -274,7 +274,7 @@ describe('主子 Agent 运行页', () => {
     const pool = makePool({ registered: true });
     await pushTaskRunsForTest(pool, 'fake-token');
     const sql = pool.calls.find(c => /FROM task_runs r/.test(c.sql)).sql.replace(/\s+/g, ' ');
-    expect(sql).toContain('ORDER BY (r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at) DESC, r.notion_synced_at ASC NULLS FIRST');
+    expect(sql).toContain('ORDER BY (r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at) DESC NULLS LAST, r.notion_synced_at ASC NULLS FIRST');
     expect(sql).toContain('OR pl.external_id IS NOT NULL');
   });
 
