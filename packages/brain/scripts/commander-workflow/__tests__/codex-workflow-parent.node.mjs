@@ -1,3 +1,4 @@
+import './workflow-app-server.node.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -5,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {appServerFixture} from './app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {runWorkflowVerifier} from '../workflow-verifier.mjs';
 import {readWorkflowResult} from '../workflow-result.mjs';
@@ -30,7 +32,8 @@ function fixture(t) {
   };
 }
 
-function nativeFixture(source) {
+function nativeFixture(action) {
+  const source=appServerFixture(action);
   const invocations=[];
   return {invocations,spawnProcess(command,args,options){
     invocations.push({command,args,options});
@@ -43,20 +46,16 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   launch.cleanupDeadlineMs=launch.deadlineMs+3000;
   launch.resources={device:{connection:'localfilesystem:/tmp/read-only-device.sock'}};
   const native=nativeFixture(`
-    const fs=require('node:fs');
-    let prompt='';
-    process.stdin.on('data',data=>prompt+=data);
-    process.stdin.on('end',()=>{
-      fs.writeFileSync('prompt.txt',prompt);
-      console.log(JSON.stringify({type:'turn.completed'}));
-    });
+    fs.writeFileSync('prompt.txt',goal.objective);
+    finishTurn();
   `);
   const result=await runCodexWorkflowParent(launch,native);
   assert.equal(result.exit_code,0);
   assert.equal(native.invocations.length,1);
   const {args,options}=native.invocations[0];
-  assert(args.includes('exec'));
-  assert(args.includes('--ephemeral'));
+  assert(args.includes('app-server'));
+  assert(!args.includes('exec'));
+  assert(!args.includes('--ephemeral'));
   assert(args.includes('multi_agent_v2'));
   assert(!args.includes('multi_agent_v2_dynamic_tools'));
   assert(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
@@ -78,6 +77,59 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert.equal(native.invocations.length,1);
 });
 
+test('持久化线程归属本单，协作回执与现有独立验收兼容',async t=>{
+  const launch=fixture(t),child=randomUUID();
+  const native=nativeFixture(`
+    notify('item/completed',{turnId,item:{type:'collabAgentToolCall',tool:'wait',id:'tool',status:'completed',
+      senderThreadId:threadId,receiverThreadIds:['${child}'],agentsStates:{'${child}':{status:'completed'}}}});
+    finishTurn();
+  `);
+  const receipt=await runCodexWorkflowParent(launch,native);
+  const file=path.join(launch.runDir,'workflow-agent','thread.json');
+  const binding=JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(fs.statSync(file).mode&0o777,0o600);
+  const events=fs.readFileSync(receipt.transcript_path,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  const parent=events.find(event=>event.type==='thread.started')?.thread_id;
+  assert(parent && parent!==child);
+  assert.deepEqual(binding,{task_id:launch.taskId,run_id:launch.runId,thread_id:parent});
+  const wait=events.find(event=>event.type==='item.completed'&&event.item.type==='collab_tool_call')?.item;
+  assert.equal(wait?.status,'completed');
+  assert.equal(wait.tool,'wait');
+  assert.equal(wait.sender_thread_id,parent);
+  assert.deepEqual(wait.receiver_thread_ids,[child]);
+  assert(events.some(event=>event.type==='turn.completed'&&event.thread_id===parent));
+});
+
+test('主进程意外退出只恢复本轮原线程，不重建目标或重新接单',async t=>{
+  const launch=fixture(t);
+  const native=nativeFixture(`
+    if(!fs.existsSync('interrupted')){
+      fs.writeFileSync('interrupted',threadId);
+      process.exit(1);
+    }
+    assert.equal(threadId,fs.readFileSync('interrupted','utf8'));
+    finishTurn();
+  `);
+  const registrations=[];
+  launch.registerAgentRoot=async pid=>{
+    registrations.push(['register',pid]);
+    return ()=>registrations.push(['revoke',pid]);
+  };
+  const result=await runCodexWorkflowParent(launch,native);
+  assert.equal(result.exit_code,0);
+  assert.equal(native.invocations.length,2);
+  assert.deepEqual(registrations.map(([action])=>action),['register','revoke','register','revoke']);
+  assert.equal(registrations[0][1],registrations[1][1]);
+  assert.equal(registrations[2][1],registrations[3][1]);
+  const cwd=native.invocations[0].options.cwd;
+  const requests=fs.readFileSync(path.join(cwd,'requests.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(requests.filter(r=>r.method==='thread/start').length,1);
+  const resumed=requests.filter(r=>r.method==='thread/resume');
+  assert.equal(resumed.length,1);
+  assert.equal(resumed[0].params.threadId,fs.readFileSync(path.join(cwd,'interrupted'),'utf8'));
+  assert.equal(requests.filter(r=>r.method==='thread/goal/set'&&r.params.objective).length,1);
+});
+
 test('two Workflow Skills register their own real child before prompt and revoke on completion or abort',async t=>{
   for(const workflow of ['first','second']){
     const launch=fixture(t);
@@ -87,12 +139,8 @@ test('two Workflow Skills register their own real child before prompt and revoke
     launch.signal=abort.signal;
     const marker=path.join(launch.runDir,'workflow-agent','workspace','received');
     const native=nativeFixture(`
-      const fs=require('node:fs');
-      process.stdin.resume();
-      process.stdin.on('end',()=>{
-        fs.writeFileSync('received',String(process.pid));
-        if(${JSON.stringify(workflow)}==='second')setInterval(()=>{},1000);
-      });
+      fs.writeFileSync('received',String(process.pid));
+      if(${JSON.stringify(workflow)}==='first')finishTurn();
     `);
     launch.registerAgentRoot=async pid=>{
       marks.push(['register',pid]);
@@ -118,7 +166,7 @@ test('two Workflow Skills register their own real child before prompt and revoke
 });
 
 test('registered Codex inherits the local business address without the registration channel',async t=>{
-  const launch=fixture(t),native=nativeFixture('process.stdin.resume()');
+  const launch=fixture(t),native=nativeFixture();
   const businessSocket='/private/tmp/foundation-business.sock';
   const old=process.env.FOUNDATION_BUSINESS_SOCKET;
   process.env.FOUNDATION_BUSINESS_SOCKET=businessSocket;
@@ -133,7 +181,7 @@ test('registered Codex inherits the local business address without the registrat
   assert.equal(env.FOUNDATION_AGENT_ROOT_CONTROL_FD,undefined);
   assert.equal(env.COMMANDER_AGENT_ROOT_SCOPE,undefined);
   assert.deepEqual(stdio,['pipe','pipe','pipe']);
-  const ordinary=fixture(t),unregistered=nativeFixture('process.stdin.resume()');
+  const ordinary=fixture(t),unregistered=nativeFixture();
   await runCodexWorkflowParent(ordinary,unregistered);
   assert.equal(unregistered.invocations[0].options.env.FOUNDATION_BUSINESS_SOCKET,undefined);
 });
@@ -141,8 +189,7 @@ test('registered Codex inherits the local business address without the registrat
 test('a missing root acknowledgement stops Codex before delivering its prompt',async t=>{
   const launch=fixture(t);
   const native=nativeFixture(`
-    process.stdin.resume();
-    process.stdin.on('end',()=>require('node:fs').writeFileSync('unexpected','prompt'));
+    fs.writeFileSync('unexpected','prompt');
   `);
   let root;
   launch.registerAgentRoot=async pid=>{
@@ -152,11 +199,12 @@ test('a missing root acknowledgement stops Codex before delivering its prompt',a
   };
   await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_registration_failed/);
   assert(!fs.existsSync(path.join(native.invocations[0].options.cwd,'unexpected')));
+  assert(!fs.existsSync(path.join(native.invocations[0].options.cwd,'requests.jsonl')));
   assert.throws(()=>process.kill(root,0),{code:'ESRCH'});
 });
 
 test('unpublished paths, drift and private inputs fail before launch',async t=>{
-  const launch=fixture(t),native=nativeFixture('process.exit(0)');
+  const launch=fixture(t),native=nativeFixture();
   await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,sha256:'0'.repeat(64)}},native),/workflow_parent_skill_drift/);
   await assert.rejects(runCodexWorkflowParent({...launch,workflowSkill:{...launch.workflowSkill,path:'../auth/auth.json'}},native),/workflow_parent_skill_path/);
   await assert.rejects(runCodexWorkflowParent({...launch,input:{authorization:'fixture'}},native),/workflow_parent_input_private/);
@@ -177,7 +225,7 @@ test('deadline ends the one process, and a failed process cannot be started agai
 
 test('a result file is optional and cannot point outside the run workspace',async t=>{
   const launch=fixture(t);
-  await runCodexWorkflowParent(launch,nativeFixture('process.exit(0)'));
+  await runCodexWorkflowParent(launch,nativeFixture());
   const filename=path.join(launch.runDir,'workflow-agent','workspace','workflow-result.json');
   assert.equal(readWorkflowResult(launch.runDir),undefined);
   fs.symlinkSync(path.join(launch.codexAuth.home,'auth.json'),filename);
@@ -238,12 +286,11 @@ test('native progress forwards separate identified tool receipts while Codex is 
   launch.onActivityProgress=event=>events.push(event);
   const progressCommand=step=>`printf 'FOUNDATION_ACTIVITY %s %s\\\\n' ${step}`;
   const cliShell=program=>`/bin/zsh -lc "${program}"`;
-  const completedCommand=(command,aggregated_output)=>({type:'item.completed',item:{type:'command_execution',exit_code:0,command,aggregated_output}});
+  const completedCommand=(command,aggregatedOutput,exitCode=0)=>({type:'commandExecution',status:exitCode?'failed':'completed',exitCode,command,aggregatedOutput});
   const lines=[
-    {type:'item.started',item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY start inspect\n'}},
-    {type:'item.completed',item:{type:'agent_message',text:'FOUNDATION_ACTIVITY start preflight'}},
-    {type:'item.completed',item:{type:'command_execution',exit_code:0,aggregated_output:'FOUNDATION_ACTIVITY start unknown\n'}},
-    {type:'item.completed',item:{type:'command_execution',exit_code:1,aggregated_output:'FOUNDATION_ACTIVITY fail prepare\n'}},
+    {type:'agentMessage',text:'FOUNDATION_ACTIVITY start preflight'},
+    completedCommand(cliShell(progressCommand('start unknown')), 'FOUNDATION_ACTIVITY start unknown\n'),
+    completedCommand(cliShell(progressCommand('fail prepare')), 'FOUNDATION_ACTIVITY fail prepare\n',1),
     completedCommand(cliShell('adb shell uiautomator dump'), 'FOUNDATION_ACTIVITY start inspect\n'),
     completedCommand(cliShell(`cat evidence.txt\n${progressCommand('start inspect')}`), 'FOUNDATION_ACTIVITY start inspect\n'),
     completedCommand(cliShell(`date +%s; cat evidence.txt; ${progressCommand('start inspect')}`), '1796911967\nFOUNDATION_ACTIVITY start inspect\n'),
@@ -254,14 +301,13 @@ test('native progress forwards separate identified tool receipts while Codex is 
     completedCommand(cliShell(progressCommand('start inspect')), 'FOUNDATION_ACTIVITY start inspect\n'),
   ];
   const native=nativeFixture(`
-    process.stdin.resume();
-    process.stdin.on('end',()=>{
-      const lines=${JSON.stringify(lines)};
-      const payload=lines.map(item=>JSON.stringify(item)+'\\n').join('');
-      process.stdout.write(payload.slice(0,payload.length-46));
-      setTimeout(()=>process.stdout.write(payload.slice(-46)),5);
-      setTimeout(()=>{},300);
-    });
+    const lines=${JSON.stringify(lines)}.map((item,id)=>({...item,id:String(id),cwd:thread.cwd,commandActions:[]}));
+    notify('item/completed',{threadId:require('node:crypto').randomUUID(),turnId,item:lines.at(-1)});
+    notify('item/started',{turnId,item:lines.at(-1)});
+    const payload=lines.map(item=>JSON.stringify({method:'item/completed',params:{threadId,turnId,item}})+'\\n').join('');
+    process.stdout.write(payload.slice(0,payload.length-46));
+    setTimeout(()=>process.stdout.write(payload.slice(-46)),5);
+    setTimeout(finishTurn,300);
   `);
   let ended=false;
   const completed=runCodexWorkflowParent(launch,native).then(()=>{ended=true;});
@@ -285,9 +331,8 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
     },
   };
   const native=nativeFixture(`
-    let prompt='';
-    process.stdin.on('data',d=>prompt+=d);
-    process.stdin.on('end',()=>require('node:fs').writeFileSync('prompt.txt',prompt));
+    fs.writeFileSync('prompt.txt',goal.objective);
+    finishTurn();
   `);
   await runCodexWorkflowParent(launch,native);
   const {args,options}=native.invocations[0];
@@ -313,7 +358,7 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
 });
 
 test('角色缺失时在启动 Codex 前明确失败',async t=>{
-  const launch=fixture(t),native=nativeFixture('process.stdin.resume()');
+  const launch=fixture(t),native=nativeFixture();
   launch.activityKeys=['collect'];
   launch.agentSelection={workflow:'sample',agent:'missing',activities:{},agents:{},catalog_sha256:'5'.repeat(64)};
   await assert.rejects(runCodexWorkflowParent(launch,native));

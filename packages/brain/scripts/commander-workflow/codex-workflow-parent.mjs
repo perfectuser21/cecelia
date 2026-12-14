@@ -1,3 +1,4 @@
+import {workflowSession} from './workflow-app-server.mjs';
 import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -88,25 +89,88 @@ function activityOutput(keys, report) {
   };
 }
 
-function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlineMs,signal,registerAgentRoot,onStdout}) {
+// Keep the established receipt vocabulary for published verifiers.
+function receiptEvent({method,params}) {
+  if(method==='thread/started')return {type:'thread.started',thread_id:params.thread.id};
+  if(method==='turn/completed')return {type:'turn.'+params.turn.status,thread_id:params.threadId};
+  if(method==='thread/goal/updated')return {type:'goal.updated',thread_id:params.threadId,status:params.goal?.status};
+  if(method!=='item/completed')return;
+  const item=params.item;
+  if(item.type==='collabAgentToolCall')return {type:'item.completed',thread_id:params.threadId,
+    item:{type:'collab_tool_call',id:item.id,tool:item.tool,status:item.status,
+      sender_thread_id:item.senderThreadId,receiver_thread_ids:item.receiverThreadIds}};
+  if(item.type==='commandExecution')return {type:'item.completed',thread_id:params.threadId,
+    item:{type:'command_execution',id:item.id,command:item.command,exit_code:item.exitCode,
+      aggregated_output:item.aggregatedOutput,status:item.status}};
+  return {type:'item.completed',thread_id:params.threadId,item:{type:item.type,id:item.id}};
+}
+
+async function execute(config) {
+  const {signal,deadlineMs,options,stdout,stderr,onStdout}=config;
+  let threadId,logBytes=0;
+  function record(event) {
+    if(!event)return;
+    const line=Buffer.from(JSON.stringify(event)+'\n');
+    fs.writeFileSync(stdout,line);
+    if(event.thread_id===threadId)onStdout?.(line);
+  }
+  function onThread(id) {
+    requireCondition(uuid.test(id)&&(!threadId||id===threadId),'workflow_parent_thread_invalid');
+    if(threadId)return;
+    fs.writeFileSync(path.join(options.cwd,'../thread.json'),JSON.stringify({
+      task_id:config.taskId,run_id:config.runId,thread_id:id,
+    }),{flag:'wx',mode:0o600});
+    threadId=id;
+  }
+  for(let attempt=0;attempt<2;attempt++){
+    requireCondition(!signal?.aborted,'workflow_parent_aborted');
+    requireCondition(Date.now()<deadlineMs,'workflow_parent_deadline');
+    const completed=await startServer(config,{threadId,onThread,receive(message){
+      record(receiptEvent(message));
+    },consume(chunk,isError){
+      logBytes+=chunk.length;
+      requireCondition(logBytes<=maxLogBytes,'workflow_parent_log_limit');
+      if(isError)fs.writeFileSync(stderr,chunk);
+    }});
+    if(completed)return 0;
+    requireCondition(threadId&&attempt===0,'workflow_parent_process_failed');
+    record({type:'thread.recovering',thread_id:threadId});
+  }
+}
+
+function startServer({spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot},session) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
-    let reason,logBytes=0,closed=false;
+    let reason,closed=false,finished=false,accept;
     function stop(code) {
       reason??=code;
       try{stopGroup(child);}
       catch{reason='workflow_parent_stop_unconfirmed';}
     }
-    const output=(file,consume)=>chunk=>{
+    const decoder=new StringDecoder('utf8');
+    let pending='';
+    child.stdout.on('data',chunk=>{
       if(reason)return;
-      logBytes+=chunk.length;
-      if(logBytes>maxLogBytes){stop('workflow_parent_log_limit');return;}
-      try{fs.writeFileSync(file,chunk);consume?.(chunk);}
+      try{
+        session.consume(chunk,false);
+        const lines=(pending+decoder.write(chunk)).split('\n');
+        pending=lines.pop();
+        for(const line of lines){
+          if(!line.trim()||finished||reason)continue;
+          const message=JSON.parse(line);
+          session.receive(message);
+          accept(message);
+        }
+      }catch(error){stop(error.message==='workflow_parent_log_limit'?error.message:'workflow_parent_protocol_invalid');}
+    });
+    child.stderr.on('data',chunk=>{
+      if(reason)return;
+      try{session.consume(chunk,true);}
       catch{stop('workflow_parent_log_failed');}
-    };
-    child.stdout.on('data',output(stdout,onStdout));
-    child.stderr.on('data',output(stderr));
-    child.stdin.on('error',()=>stop('workflow_parent_input_delivery_failed'));
+    });
+    child.stdin.on('error',err=>{
+      if(!finished&&err.code!=='EPIPE')stop('workflow_parent_input_delivery_failed');
+    });
     child.once('error',()=>stop('workflow_parent_spawn_failed'));
     const abort=()=>stop('workflow_parent_aborted');
     const timer=setTimeout(()=>stop('workflow_parent_deadline'),Math.max(0,deadlineMs-Date.now()));
@@ -129,13 +193,19 @@ function execute({spawnProcess,command,args,options,prompt,stdout,stderr,deadlin
       const revoke=await registration.catch(()=>{reason??='workflow_parent_registration_failed';});
       try{await revoke?.();}
       catch{reason??='workflow_parent_revocation_failed';}
-      if(reason||code!==0||exitSignal)reject(Error(reason??'workflow_parent_process_failed'));
-      else resolve(code);
+      if(reason)reject(Error(reason));
+      else if(finished&&(code!==0||exitSignal))reject(Error('workflow_parent_process_failed'));
+      else resolve(finished);
     });
     if(signal?.aborted)abort();
     registration.then(()=>{
-      if(!reason&&!closed)child.stdin.end(prompt);
-    },()=>stop('workflow_parent_registration_failed'));
+      if(reason||closed)return;
+      accept=workflowSession({
+        send:message=>child.stdin.write(JSON.stringify(message)+'\n'),
+        workspace:options.cwd,prompt,onThread:session.onThread,threadId:session.threadId,
+        finish(){finished=true;child.stdin.end();},fail:stop,
+      });
+    }).catch(()=>stop('workflow_parent_registration_failed'));
   });
 }
 
@@ -197,7 +267,7 @@ export async function runCodexWorkflowParent({
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
     const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
-      'exec','--ephemeral','--skip-git-repo-check','--json','-'],
+      'app-server','--listen','stdio://'],taskId,runId,
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
       onStdout:progress?activityOutput(activityKeys,onActivityProgress):undefined});
     return {exit_code,transcript_path:transcriptPath};
