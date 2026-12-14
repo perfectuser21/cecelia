@@ -118,6 +118,11 @@ test('Worker 从已发布的冻结配置准备 Agents API 工作流',()=>{
  const prepared=prepareFoundationJob(f.job,f.config);
  expect(prepared.manifest.profile.commander).toEqual({provider:'openai_agents',model:'fixture-model'});
  expect(prepared.agentWorkflow.workflowSkill.path).toBe(skill);
+ expect(prepared.manifest.profile).not.toHaveProperty('codex_auth');
+ expect(prepared.manifest.profile).not.toHaveProperty('agent_selection');
+ expect(prepareFoundationJob(f.job,f.config).manifest).toEqual(prepared.manifest);
+ expect(()=>prepareFoundationJob({...f.job,input:{...f.job.input,agent_selection:{agent:'override'}}},f.config))
+   .toThrow('foundation_worker_input_authority_rejected');
  expect(()=>prepareFoundationJob({...f.job,managed_binding:{device_id:'fixture-device'}},f.config)).toThrow('foundation_worker_api_managed_resource_unsupported');
 });
 test('恢复保持同manifest和业务产物；输入、deadline变化拒绝',()=>{

@@ -273,3 +273,49 @@ test('native progress forwards separate identified tool receipts while Codex is 
   assert.equal(native.invocations[0].options.env.CECELIA_INTERNAL_TOKEN,undefined);
   assert.deepEqual(native.invocations[0].options.stdio,['pipe','pipe','pipe']);
 });
+
+test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤继承子模型',async t=>{
+  const launch=fixture(t);
+  launch.activityKeys=['collect','check','report'];
+  launch.agentSelection={
+    workflow:'sample',agent:'general',activities:{check:'analyst'},catalog_sha256:'5'.repeat(64),
+    agents:{
+      general:{model:'lead',default_subagent_model:'child',max_threads:4,instructions:'通用档案'},
+      analyst:{model:'review',default_subagent_model:'unused',max_threads:3,instructions:'核实 "结果"\n[tools]\nother=true'},
+    },
+  };
+  const native=nativeFixture(`
+    let prompt='';
+    process.stdin.on('data',d=>prompt+=d);
+    process.stdin.on('end',()=>require('node:fs').writeFileSync('prompt.txt',prompt));
+  `);
+  await runCodexWorkflowParent(launch,native);
+  const {args,options}=native.invocations[0];
+  assert(args.includes('model="lead"'));
+  assert(args.includes('agents.default_subagent_model="child"'));
+  assert(args.includes('agents.max_threads=4'));
+  assert(!args.some(value=>value.startsWith('developer_instructions=')||value.includes('通用档案')));
+  const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
+  assert.match(prompt,/通用档案/);
+  assert.match(prompt,/spawn_agent.*fork_turns=none.*agent_type/);
+  assert.match(prompt,/wait_agent/);
+  const map=JSON.parse(prompt.match(/Activity → agent_type：(\{.*\})/)[1]);
+  assert.equal(map.collect,map.report);
+  assert.notEqual(map.collect,map.check);
+  for(const [activity,model,agent] of [['collect','child','general'],['check','review','analyst']]){
+    const option=args.find(arg=>arg.startsWith('agents.'+map[activity]+'='));
+    const file=JSON.parse(option.match(/config_file=("[^"]+")/)[1]);
+    assert.equal(path.dirname(file),path.resolve(options.cwd,'../roles'));
+    assert.equal(fs.statSync(file).mode&0o777,0o400);
+    assert.equal(fs.readFileSync(file,'utf8'),
+      'model="'+model+'"\ndeveloper_instructions='+JSON.stringify(launch.agentSelection.agents[agent].instructions)+'\n');
+  }
+});
+
+test('角色缺失时在启动 Codex 前明确失败',async t=>{
+  const launch=fixture(t),native=nativeFixture('process.stdin.resume()');
+  launch.activityKeys=['collect'];
+  launch.agentSelection={workflow:'sample',agent:'missing',activities:{},agents:{},catalog_sha256:'5'.repeat(64)};
+  await assert.rejects(runCodexWorkflowParent(launch,native));
+  assert.equal(native.invocations.length,0);
+});
