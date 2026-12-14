@@ -23,14 +23,29 @@ function fixture() {
 describe('历史 Commander 对账执行宿主冻结', () => {
   it('旧信封无位置时使用持久控制记录中的固定宿主，不回落当前 primary', async () => {
     const f = fixture();
+    const before = structuredClone(f.envelope);
     await reconcileCommanderTask(f.pool, f.taskId, { target: 'changed-primary', sshProbe: f.sshProbe,
       releaseLease: f.releaseLease, releaseLock: f.releaseLock });
     expect(f.sshProbe).toHaveBeenCalledTimes(1);
     expect(f.sshProbe.mock.calls[0][0].at(-2)).toBe('worker@recorded-host');
     expect(f.sshProbe.mock.calls[0][0].at(-1)).toBe(`~/.openclaw/commander/wf-status.sh ${f.runId}`);
     expect(f.task.status).toBe('in_progress');
+    expect(f.envelope).toEqual(before);
     expect(f.releaseLease).not.toHaveBeenCalled();
     expect(f.releaseLock).not.toHaveBeenCalled();
+  });
+
+  it('新信封与控制记录一致时使用冻结的候选位置', async () => {
+    const f = fixture();
+    const root = '~/.local/share/zenithjoy/phone-candidates/' + 'a'.repeat(40) + '/runtime/commander';
+    f.envelope.execution_location = { ...f.location, runtime_root: root };
+    f.control.execution_location = { ...f.envelope.execution_location };
+    const before = structuredClone(f.envelope);
+    await reconcileCommanderTask(f.pool, f.taskId, { target: 'changed-primary', sshProbe: f.sshProbe });
+    expect(f.sshProbe).toHaveBeenCalledTimes(1);
+    expect(f.sshProbe.mock.calls[0][0].at(-2)).toBe('worker@recorded-host');
+    expect(f.sshProbe.mock.calls[0][0].at(-1)).toBe(`${root}/wf-status.sh ${f.runId}`);
+    expect(f.envelope).toEqual(before);
   });
 
   it.each([
@@ -39,6 +54,7 @@ describe('历史 Commander 对账执行宿主冻结', () => {
     ['非法宿主', (location) => ({ ...location, ssh_target: 'invalid host' })],
     ['运行目录与原运行不符', (location) => ({ ...location, run_directory: '~/wf-agent-runs/wfd-other' })],
     ['运行根不合法', (location) => ({ ...location, runtime_root: '/tmp/untrusted' })],
+    ['缺少信封来源时使用候选运行根', (location) => ({ ...location, runtime_root: '~/.local/share/zenithjoy/phone-candidates/' + 'a'.repeat(40) + '/runtime/commander' })],
   ])('旧信封%s时不得发 SSH', async (_name, badLocation) => {
     const f = fixture();
     f.control.execution_location = badLocation(f.location);
