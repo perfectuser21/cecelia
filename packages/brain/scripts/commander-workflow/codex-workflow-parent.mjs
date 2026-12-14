@@ -105,8 +105,50 @@ function receiptEvent({method,params}) {
   return {type:'item.completed',thread_id:params.threadId,item:{type:item.type,id:item.id}};
 }
 
+function sessionRow(thread_id,activity_id,model) {
+  return {
+    thread_id,activity_id,
+    model:typeof model==='string'&&/^[a-zA-Z0-9._:/-]{1,128}$/.test(model)?model:null,
+    started_at:null,ended_at:null,status:'unknown',
+    tokens_in:null,tokens_out:null,cached_tokens:null,
+  };
+}
+
+const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+const timestamp=seconds=>count(seconds)!==null&&seconds<=253402300799
+  ?new Date(seconds*1000).toISOString():null;
+
+// Only the bound parent can associate a child with a frozen Activity.
+// Session completion is independent of the Workflow's delivery verdict.
+function observeSession(sessions,parent,activityKeys,{method,params}) {
+  const row=sessions.get(params?.threadId);
+  if(!row)return;
+  const {turn,item,tokenUsage}=params;
+  if(method==='item/completed'&&row.thread_id===parent&&item?.type==='subAgentActivity'&&item.kind==='started'){
+    const name=typeof item.agentPath==='string'&&item.agentPath.startsWith('/root/')
+      ?item.agentPath.slice(6):'';
+    const key=activityKeys.includes(name)?name:name.replace(/__retry_(?:[2-9]|[1-9][0-9]+)$/,'');
+    const id=item.agentThreadId;
+    if(activityKeys.includes(key)&&typeof id==='string'&&uuid.test(id)&&!sessions.has(id))
+      sessions.set(id,sessionRow(id,key,item.model));
+  }else if(method==='thread/tokenUsage/updated'&&tokenUsage?.total){
+    // Totals are cumulative. Cached input is a subset of input, not a separate charge.
+    const total=tokenUsage.total;
+    row.tokens_in=count(total.inputTokens);
+    row.tokens_out=count(total.outputTokens);
+    const cached=count(total.cachedInputTokens);
+    row.cached_tokens=row.tokens_in!==null&&cached<=row.tokens_in?cached:null;
+  }else if(turn&&(method==='turn/started'||method==='turn/completed')){
+    row.started_at??=timestamp(turn.startedAt);
+    const done=method==='turn/completed';
+    row.ended_at=done?timestamp(turn.completedAt):null;
+    row.status=!done?'unknown':turn.status==='completed'?'completed':'aborted';
+  }
+}
+
 async function execute(config) {
   const {signal,deadlineMs,options,stdout,stderr,onStdout}=config;
+  const sessions=new Map();
   let threadId,logBytes=0;
   function record(event) {
     if(!event)return;
@@ -114,25 +156,27 @@ async function execute(config) {
     fs.writeFileSync(stdout,line);
     if(event.thread_id===threadId)onStdout?.(line);
   }
-  function onThread(id) {
+  function onThread(id,model) {
     requireCondition(uuid.test(id)&&(!threadId||id===threadId),'workflow_parent_thread_invalid');
     if(threadId)return;
     fs.writeFileSync(path.join(options.cwd,'../thread.json'),JSON.stringify({
       task_id:config.taskId,run_id:config.runId,thread_id:id,
     }),{flag:'wx',mode:0o600});
     threadId=id;
+    sessions.set(id,sessionRow(id,null,model));
   }
   for(let attempt=0;attempt<2;attempt++){
     requireCondition(!signal?.aborted,'workflow_parent_aborted');
     requireCondition(Date.now()<deadlineMs,'workflow_parent_deadline');
     const completed=await startServer(config,{threadId,onThread,receive(message){
+      observeSession(sessions,threadId,config.activityKeys,message);
       record(receiptEvent(message));
     },consume(chunk,isError){
       logBytes+=chunk.length;
       requireCondition(logBytes<=maxLogBytes,'workflow_parent_log_limit');
       if(isError)fs.writeFileSync(stderr,chunk);
     }});
-    if(completed)return 0;
+    if(completed)return [...sessions.values()];
     requireCondition(threadId&&attempt===0,'workflow_parent_process_failed');
     record({type:'thread.recovering',thread_id:threadId});
   }
@@ -249,7 +293,7 @@ export async function runCodexWorkflowParent({
   const inputPath=path.join(frozen,'workflow-run-input.json');
   fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources}),{flag:'wx',mode:0o400});
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
-    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
+    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
     : '';
   const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys);
   const prompt=`${roles.prompt}读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}`;
@@ -266,11 +310,11 @@ export async function runCodexWorkflowParent({
     }
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
-    const exit_code=await execute({spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
+    const agent_sessions=await execute({activityKeys,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
       'app-server','--listen','stdio://'],taskId,runId,
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
       onStdout:progress?activityOutput(activityKeys,onActivityProgress):undefined});
-    return {exit_code,transcript_path:transcriptPath};
+    return {exit_code:0,transcript_path:transcriptPath,agent_sessions};
   }finally{
     if(stderr!==undefined)fs.closeSync(stderr);
     if(stdout!==undefined)fs.closeSync(stdout);

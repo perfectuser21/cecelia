@@ -42,12 +42,12 @@ export function workflowSession({send, workspace, prompt, onThread, threadId, fi
   // 0.167.1 starts a turn on activation and on resume of an active goal.
   function open(resuming){
     const params=resuming?{threadId,cwd:workspace}:{cwd:workspace,ephemeral:false};
-    request(resuming?'thread/resume':'thread/start',params,({thread})=>{
+    request(resuming?'thread/resume':'thread/start',params,({thread,model})=>{
       if(typeof thread?.id!=='string'||!thread.id||thread.ephemeral!==false||thread.cwd!==workspace
         ||resuming&&thread.id!==threadId)return stop('workflow_parent_thread_mismatch');
       if(!resuming){
         threadId=thread.id;
-        onThread(threadId);
+        onThread(threadId,model);
         request('thread/goal/set',{threadId,status:'active',objective},result=>{
           checkGoal(result,()=>{running=true;});
         });

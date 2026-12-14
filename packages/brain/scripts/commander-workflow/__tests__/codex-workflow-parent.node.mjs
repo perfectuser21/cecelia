@@ -422,3 +422,21 @@ test('重试独立记账，活动键优先于重试后缀，不串入其他层�
   const prompt=fs.readFileSync(path.join(native.invocations[0].options.cwd,'prompt.txt'),'utf8');
   assert.match(prompt,/task_name.*__retry_/);
 });
+
+test('恢复时目标已完成但未收到轮次终态，保留已知用量与开始时间',async t=>{
+  const launch=fixture(t);
+  const native=nativeFixture(`
+    notify('turn/started',{turn:{id:turnId,status:'inProgress',startedAt:1760000000,items:[]}});
+    notify('thread/tokenUsage/updated',{turnId,tokenUsage:{total:{
+      inputTokens:20,outputTokens:5,cachedInputTokens:4}}});
+    fs.writeFileSync('goal.json',JSON.stringify({...goal,status:'complete'}));
+    setTimeout(()=>process.exit(1),20);
+  `);
+  const receipt=await runCodexWorkflowParent(launch,native);
+  assert.equal(native.invocations.length,2);
+  assert.deepEqual(receipt.agent_sessions,[{
+    thread_id:'92abf594-b928-4275-b0aa-e6673f5e65e3',activity_id:null,model:'fixture-parent',
+    started_at:new Date(1760000000000).toISOString(),ended_at:null,status:'unknown',
+    tokens_in:20,tokens_out:5,cached_tokens:4,
+  }]);
+});
