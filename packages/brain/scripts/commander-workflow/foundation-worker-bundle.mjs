@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {selectWorkflowAgents,validateAgentSelection} from './workflow-agent-bindings.mjs';
 import {projectManagedBinding} from './managed-resource-binding.mjs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -53,7 +54,7 @@ function ensureDirectory(root,relative){
 function rejectTemplateAuthority(value){
  if(!object(value)&&!Array.isArray(value))return;
  for(const [key,item] of Object.entries(value)){
-  if(/^(managed_resource_assignment|cwd|runtimeRoot|codex_auth|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
+  if(/^(agent_selection|managed_resource_assignment|cwd|runtimeRoot|codex_auth|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
   if(key==='command'&&!['@node','@codex'].includes(item))fail('profile_command_rejected');
   rejectTemplateAuthority(item);
  }
@@ -128,7 +129,18 @@ export function prepareFoundationJob(job,config){
   ...(document.playbook===undefined?{}:{playbook:document.playbook}),
   ...(job.cleanup_deadline_ms===undefined?{}:{cleanup_deadline_ms:job.cleanup_deadline_ms})};
  const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd)};
- if(agentWorkflow) manifest.profile.workflow_agent.support_files=agentWorkflow.supportFiles.map(file=>file.path);
+ if(agentWorkflow){
+  if(Object.hasOwn(job.input,'agent_selection'))fail('input_authority_rejected');
+  manifest.profile.workflow_agent.support_files=agentWorkflow.supportFiles.map(file=>file.path);
+  // 首次准备时读取本机档案。恢复时仅使用原清单，包含未使用档案的旧单。
+  if(existing && fs.lstatSync(manifestPath).isSymbolicLink())fail('symlink_rejected');
+  const selected=existing?JSON.parse(fs.readFileSync(manifestPath,'utf8')).profile.agent_selection
+   :selectWorkflowAgents(manifest.profile.codex_auth.home,document.contract.workflow,keys);
+  if(selected!==undefined){
+   if(validateAgentSelection(selected,keys).workflow!==document.contract.workflow)fail('agent_workflow_mismatch');
+   manifest.profile.agent_selection=selected;
+  }
+ }
  if(agentWorkflow && profile.workflow_agent.resource_provider===undefined && job.managed_binding!==undefined){
   manifest.profile.managed_resource_assignment=projectManagedBinding(job,config);
  }

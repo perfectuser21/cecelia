@@ -1,0 +1,103 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {createHash,randomUUID} from 'node:crypto';
+import {afterEach, expect, test} from 'vitest';
+import {prepareFoundationJob} from '../foundation-worker-bundle.mjs';
+
+const dirs=[];
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const agent=model=>({model,default_subagent_model:model+'-child',max_threads:4,instructions:'仅核实本单。'});
+afterEach(()=>{for(const dir of dirs.splice(0))fs.rmSync(dir,{recursive:true,force:true});});
+
+function fixture(extra={}){
+ const home=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'agent-bindings-')));
+ dirs.push(home);
+ const config={machine_id:'fixture',bundle_root:home,state_root:home,codex_command:process.execPath,codex_auth:{home,mode:'api-only'}};
+ const repo='test/sample',revision='1'.repeat(40),installed=path.join(home,repo,revision);
+ fs.mkdirSync(installed,{recursive:true});
+ const contract=JSON.parse(fs.readFileSync(new URL('../operations/hash-challenge/profile-skill.json',import.meta.url))).contract;
+ const profile={commander:{provider:'codex'},files:{'SKILL.md':hash('执行')},workflow_agent:{workflow_skill:'SKILL.md'},...extra};
+ const text=JSON.stringify({schema_version:1,contract,profile});
+ fs.writeFileSync(path.join(installed,'profile.json'),text);
+ fs.writeFileSync(path.join(installed,'SKILL.md'),'执行');
+ const ref={repo,revision,path:'profile.json',digest:'sha256:'+hash(text)};
+ const version={id:randomUUID(),workflow_id:randomUUID(),payload_sha256:hash(text),payload:{key:contract.workflow,activities:[{slot_key:'digest'}]}};
+ const components=[{...ref,kind:'code'},{repo,revision,path:'SKILL.md',kind:'skill',digest:'sha256:'+hash('执行')}];
+ const release={target:'fixture/'+contract.workflow,payload:{components,workflows:[version]}};
+ const definition={workflow_definition_version_id:version.id,workflow_id:version.workflow_id,snapshot_sha256:version.payload_sha256};
+ const prepare=(run_id=randomUUID(),input={})=>prepareFoundationJob({
+   task_id:version.id,run_id,input:{run_tag:run_id,...input},machine_id:config.machine_id,deadline_ms:1700000000000,
+   runtime:{kind:'commander-foundation-v1',profile_ref:ref},release,definition
+ },config).manifest;
+ const file=path.join(home,'workflow-agents.json');
+ const catalog={schema_version:1,default:'general',agents:{general:agent('base'),reviewer:agent('review'),reader:agent('read')},workflows:{}};
+ const save=()=>fs.writeFileSync(file,JSON.stringify(catalog),{mode:0o600});
+ return {prepare,catalog,file,save,workflow:contract.workflow};
+}
+
+test('旧单不改写，新单采用默认档案，已运行任务重放时不重新解析档案',()=>{
+ const {prepare,catalog,save,file}=fixture();
+ const old=prepare();
+ expect(old.profile.agent_selection).toBeUndefined();
+ save();
+ expect(prepare(old.run.run_id)).toEqual(old);
+ const first=prepare();
+ expect(first.profile.agent_selection).toEqual({workflow:first.run.contract.workflow,agent:'general',activities:{},agents:{general:agent('base')},catalog_sha256:hash(fs.readFileSync(file))});
+ catalog.agents.general=agent('upgrade');save();
+ expect(prepare(first.run.run_id)).toEqual(first);
+ expect(prepare().profile.agent_selection.agents.general.model).toBe('upgrade');
+ fs.unlinkSync(file);
+ expect(prepare(first.run.run_id)).toEqual(first);
+});
+test('显式覆盖主档案和步骤档案，只冻结用到的档案',()=>{
+ const {prepare,catalog,save,workflow}=fixture();
+ catalog.workflows[workflow]={agent:'reviewer',activities:{digest:'reader'}};save();
+ const selected=prepare().profile.agent_selection;
+ expect(selected).toMatchObject({agent:'reviewer',activities:{digest:'reader'}});
+ expect(selected.agents).toEqual({reviewer:agent('review'),reader:agent('read')});
+});
+test('远程输入和发布模板不能伪造本机档案',()=>{
+ expect(()=>fixture({agent_selection:{}}).prepare()).toThrow(/authority/);
+ expect(()=>fixture().prepare(undefined,{agent_selection:{}})).toThrow(/authority/);
+});
+
+test('只为具体活动指定档案，主 Agent 仍然继承全局默认',()=>{
+ const {prepare,catalog,save,workflow}=fixture();
+ catalog.workflows[workflow]={activities:{digest:'reader'}};save();
+ expect(prepare().profile.agent_selection).toMatchObject({agent:'general',activities:{digest:'reader'}});
+});
+
+test('错误的档案名和本单不存在的 Activity 会指明错误引用',()=>{
+ const {prepare,catalog,save,workflow}=fixture();
+ for(const [binding,reason] of [
+  [{agent:'missing_main'},'missing_main'],
+  [{activities:{digest:'missing_child'}},'missing_child'],
+  [{activities:{typo:'reader'}},'unknown_activity_typo']
+ ]){
+  catalog.workflows[workflow]=binding;save();
+  expect(()=>prepare()).toThrow(reason);
+ }
+});
+
+test('目录不可读或无效时不会降级到旧配置',()=>{
+ const {prepare,catalog,file,save}=fixture();
+ fs.writeFileSync(file,'{');
+ expect(()=>prepare()).toThrow('catalog_invalid');
+ catalog.agents.general.env={};save();
+ expect(()=>prepare()).toThrow('agent_invalid');
+ delete catalog.agents.general.env;
+ catalog.agents.general.model='bad"\nsandbox_mode="value';save();
+ expect(()=>prepare()).toThrow('agent_invalid');
+ fs.renameSync(file,file+'.other');
+ fs.symlinkSync(file+'.other',file);
+ expect(()=>prepare()).toThrow('catalog_unreadable');
+});
+
+test('已冻结的档案参与运行摘要，篡改内容无法恢复',()=>{
+ const {prepare,save}=fixture();save();
+ const manifest=prepare();
+ manifest.profile.agent_selection.agents.general.model='changed';
+ fs.writeFileSync(path.join(path.dirname(manifest.profile.cwd),'manifest.json'),JSON.stringify(manifest));
+ expect(()=>prepare(manifest.run.run_id)).toThrow('immutable_conflict');
+});

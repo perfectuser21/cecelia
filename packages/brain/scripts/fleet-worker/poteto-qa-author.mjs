@@ -207,8 +207,22 @@ async function candidateChanges(files,ledger,binding,missing) {
     sources.set(file,{source,source_truncated:used < bytes.length});
   }
   // 仅为后续页的文件预留补丁开头，短补丁未使用的份额仍可用于前面的长补丁。
-  const share = Math.min(1024,Math.floor(remaining / Math.max(1,files.length-100)));
-  const reserves = files.map(file => file.laterPage ? Math.min(share,Buffer.byteLength(file.patch)) : 0);
+  // 单页也可能耗尽预算。为匹配多个判据词的测试保留最多 32 KiB，优先端到端和集成用例。
+  const integration = file => Number(/(?:^|[./_-])(?:integration|e2e)(?:[./_-]|$)/i.test(file.path));
+  const tests = ranked.filter(item => item.test && !item.fixture && item.matches > 1)
+    .sort((a,b) => b.matches-a.matches || integration(b.file)-integration(a.file));
+  const testBudget = Math.min(32768,Math.floor(remaining / 3));
+  const share = Math.min(1024,Math.floor((remaining-testBudget) / Math.max(1,files.length-100)));
+  const protectedBytes = new Map();
+  let available = testBudget;
+  for (const {file} of tests) {
+    if (!available) break;
+    const size = Math.min(Buffer.byteLength(file.patch),16384,available);
+    protectedBytes.set(file,size);
+    available -= size;
+  }
+  const reserves = files.map(file => Math.max(protectedBytes.get(file) ?? 0,
+    file.laterPage ? Math.min(share,Buffer.byteLength(file.patch)) : 0));
   let reserved = reserves.reduce((sum,size)=>sum+size,0);
   return files.map((file,index) => {
     reserved -= reserves[index];

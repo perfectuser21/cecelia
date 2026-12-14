@@ -26,6 +26,12 @@ function fixture(mode, body=lateSource) {
  const {criteria,...wire}=binding;
  const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
  const files=[...Array.from({length:100},(_,i)=>({filename:`docs/${i}.md`,patch:'doc'})),{filename:'src/late.js',patch:'export const state = "ready";'}];
+ if(mode==='crowded'){
+   files.length=pull.changed_files=60;
+   for(let i=0;i<32;i++) files[i]={filename:'src/'+i+'.js',patch:'x'.repeat(16000)};
+   files[32]={filename:'tests/state.integration.test.js',status:'modified',sha:lateSha,
+     patch:'x'.repeat(6000)+'\n+assert.equal(state, "ready");'};
+ }
  if(mode==='dense') for(let i=0;i<100;i++) files[i]={filename:'src/'+i+'.js',patch:'改'.repeat(6000)};
  if(mode==='budget'||mode==='late-source'){
    for(let i=0;i<11;i++) files[i]={filename:i===10?'src/sample.test.js':i===0?'src/secrets.js':'src/'+i+'.js',
@@ -51,7 +57,7 @@ function fixture(mode, body=lateSource) {
      sourceRequests.push([opts.method,url.pathname+url.search]);
      if(mode==='unreadable') return Response.json({message:'Not Found'},{status:404});
      const bytes=mode==='wrong-bytes'?Buffer.from(lateSource.replace('ready','draft')):lateBytes;
-     return Response.json({type:'file',encoding:'base64',path:(mode==='budget'||mode==='late-source')?url.pathname.split('/contents/')[1]:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
+     return Response.json({type:'file',encoding:'base64',path:(mode==='budget'||mode==='late-source'||mode==='crowded')?url.pathname.split('/contents/')[1]:'src/late.js',sha:mode==='wrong-sha'?'0'.repeat(40):lateSha,
        size:bytes.length,content:bytes.toString('base64')});
    }
    const page=Number(url.searchParams.get('page')||1), per=Number(url.searchParams.get('per_page')||30);
@@ -72,6 +78,16 @@ function fixture(mode, body=lateSource) {
  return {pin,options,requests,prompts,sourcePath,sourceRequests,get registrations(){return registrations;}};
 }
 async function execute(f) { try { await authorMissingCases(f.pin,f.options); return 'returned'; } catch(e) { return e.message; } }
+it('单页大量变更时保留判据相关的集成测试断言并遵守总预算',async()=>{
+ const f=fixture('crowded');
+ assert.equal(await execute(f),'fixture_model_stop');
+ const changes=f.prompts[0].changes;
+ assert.equal(changes.length,60);
+ assert(changes.find(c=>c.path==='tests/state.integration.test.js').patch.includes('assert.equal(state, "ready")'));
+ assert(changes.reduce((n,c)=>n+Buffer.byteLength(c.patch)+Buffer.byteLength(c.source??''),0)<=256000);
+ assert.equal(f.registrations,0);
+});
+
 it('首页大补丁不能挤掉第二页代码，截断保持 UTF-8 和总预算',async()=>{
  const f=fixture('dense');
  assert.equal(await execute(f),'fixture_model_stop');
