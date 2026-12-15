@@ -24,7 +24,7 @@ export function validateFoundationRuntime(runtime){
  return runtime;
 }
 export function validateFoundationInput(runtime,input){
- validateFoundationRuntime(runtime);requireFoundation(object(input)&&!Object.hasOwn(input,'run_tag')&&Buffer.byteLength(JSON.stringify(input))<=262144,'foundation_input_invalid',400);digest(input);
+ validateFoundationRuntime(runtime);requireFoundation(object(input)&&!Object.hasOwn(input,'run_tag')&&!Object.hasOwn(input,'__run_insights')&&Buffer.byteLength(JSON.stringify(input))<=262144,'foundation_input_invalid',400);digest(input);
  const validate=new Ajv({strict:true,allErrors:false}).compile(runtime.input_schema);
  requireFoundation(validate(input),'foundation_input_schema_mismatch',400);return input;
 }

@@ -4,6 +4,8 @@ import { notionScopes } from './workflow-foundation/notion-scope.js';
 import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
+import { taskRunReportBlocks } from './projection/task-run-report.js';
+import { taskRunSessionBlocks } from './projection/task-run-sessions.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
 import { notionReq, getToken } from './recurring-notion-sync.js';
 import { createRoutedTask } from './work-routing-store.js';
@@ -1675,8 +1677,11 @@ export function buildTaskRunNotionBodyBlock(row){
  const lines=[`定义版本：${run.definition_version_id}`,`流程版本：${run.workflow_version}`,
   ...Object.entries({'执行入口源码':'entry_source_revision','手机执行源码':'phone_source_revision','控制器源码':'control_source_revision','定义来源':'definition_source_revision'})
    .map(([label,key])=>`${label}：${sources[key]}`)].join('\n');
- return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(`${RUN_SOURCE_MARKER}：改事实请改 Brain）`),
-  children:[{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
+ const sessions = taskRunSessionBlocks(row.result?.agent_sessions);
+ const reports = taskRunReportBlocks(row.result?.run_report);
+ const label = reports.length ? '）与运行报告' : sessions.length ? '）与 Agent 执行明细' : '：改事实请改 Brain）';
+ return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(RUN_SOURCE_MARKER + label),
+  children:[...reports,...sessions,{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
 }
 
 /**
@@ -1729,7 +1734,8 @@ async function pushTaskRuns(pool, token) {
            AND (NOT COALESCE(r.context->'workflow_snapshot' ? 'workflow_id',false) OR lower(r.context->'workflow_snapshot'->>'workflow_id')=pl.entity_id::text)))
       WHERE r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at
          OR pl.external_id IS NOT NULL
-      ORDER BY r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
+      ORDER BY (r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at) DESC NULLS LAST,
+               r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
       LIMIT 100`);
   if (rows.length === 0) return;
   // 直接走统一引擎、不经 upsertOpsRows：后者的 onFatal 会把「库不可达」写成 ops_notion_dbs.disabled，
