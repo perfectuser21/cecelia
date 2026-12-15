@@ -1,3 +1,5 @@
+import {bindNotionExecution} from '../../src/workflow-foundation/notion-execution.js';
+import {modeLines} from '../../src/workflow-foundation/notion-mode-projection.js';
 import fs from 'node:fs';
 import {selectWorkflowAgents,validateAgentSelection} from './workflow-agent-bindings.mjs';
 import {projectManagedBinding} from './managed-resource-binding.mjs';
@@ -74,6 +76,13 @@ function localAuth(config,mode){
  const selected=profiles?.[mode]??(config.codex_auth?.mode===mode?config.codex_auth:undefined);
  if(!selected)fail('auth_profile_missing');
  return normalizeCodexAuth(selected);
+}
+// 只检查给定环境下选择的本机档案，不读取登录凭据，不表示账号可用或已经扣费。
+export function previewNotionExecution(config,environment,modeProperty) {
+ const {executionMode,resolvedAuthMode}=bindNotionExecution(modeProperty,environment);
+ const selected=localAuth(config,resolvedAuthMode);
+ const route={execution_mode:executionMode,resolved_auth_mode:selected.mode};
+ return {...route,receipt:modeLines(route)[0]};
 }
 function injectLocalConfiguration(template,config,cwd,mode){
  const profile={...structuredClone(template),cwd,runtimeRoot:installedBrainRoot};

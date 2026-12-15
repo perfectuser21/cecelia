@@ -1,4 +1,5 @@
-import { createFoundationTask, resolveFoundationAuth } from './workflow-foundation/registry.js';
+import {bindNotionExecution} from './workflow-foundation/notion-execution.js';
+import { createFoundationTask } from './workflow-foundation/registry.js';
 import { notionScopes, scopedFoundationBinding } from './workflow-foundation/notion-scope.js';
 import { UUID, foundationError } from './workflow-foundation/contracts.js';
 import { ENGLISH_TASKS_DB, explicitLeadgenStages } from './notion-leadgen-dispatch.js';
@@ -8,17 +9,6 @@ import { parseZhPage } from './notion-gtd-sync.js';
 
 const invalid = (code) => foundationError(code, 400);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-const executionModes = new Map([
-  ['自动','auto'], ['Auto','auto'], ['订阅','subscription'], ['Subscription','subscription'], ['API','api-only'],
-]);
-
-function readExecutionMode(property) {
-  if (property === undefined || property?.select === null) return 'auto';
-  const mode = executionModes.get(property?.select?.name);
-  if (!mode) throw invalid('notion_execution_mode_invalid');
-  return mode;
-}
 
 const hostResourceFields = [
   'resources','managed_binding','managed_binding_key','managed_resource_assignment','managed_resource_source',
@@ -132,18 +122,16 @@ export async function dispatchNotionFoundation(pool, {
       reserved_fields: [...current.reserved_fields, ...Object.keys(legacy?.fixed_input ?? {})] };
   }
   if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
-  const executionMode = readExecutionMode(modeProperty);
-  if (!current && modeProperty?.select) throw invalid('notion_execution_mode_invalid');
+  const routing = current ? {
+    nativeScope: current.native_scope, ...bindNotionExecution(modeProperty,current.native_scope.environment),
+  } : {};
+  if (!current && modeProperty !== undefined && modeProperty?.select !== null) throw invalid('notion_execution_mode_invalid');
   try { input = JSON.parse(body); }
   catch { throw invalid('notion_foundation_input_invalid'); }
   if (!object(input) || ['execution_mode','resolved_auth_mode','codex_auth','codex_auth_profiles','codex_home','CODEX_HOME'].some(k => Object.hasOwn(input,k))
     || (binding.fixed_input?.binding_key && hostResourceFields.some(field => Object.hasOwn(input,field))) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
     throw invalid('notion_foundation_input_invalid');
   }
-  const routing = current ? {
-    nativeScope: current.native_scope, executionMode,
-    resolvedAuthMode: resolveFoundationAuth(executionMode, current.native_scope.environment),
-  } : {};
   const { task } = await createTask(pool, {
     workflow_id: binding.workflow_id, release_id: binding.release_id,
     input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,

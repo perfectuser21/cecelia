@@ -5,7 +5,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {prepareFoundationJob,validateAuthProfiles} from './foundation-worker-bundle.mjs';
+import {prepareFoundationJob,validateAuthProfiles,previewNotionExecution} from './foundation-worker-bundle.mjs';
 import {isMainModule} from './runtime-support.mjs';
 import {digest} from '../../src/orchestrator/commander-decision.js';
 const fail=reason=>{throw Error('foundation_worker_'+reason);};
@@ -15,7 +15,7 @@ const READY_REJECTIONS=new Set(['foundation_auth_mode_conflict','foundation_nati
  'foundation_dependency_unbound','foundation_activity_binding_mismatch','foundation_activity_source_unfrozen',
  'foundation_workflow_identity_mismatch','foundation_runtime_revision_invalid','foundation_input_invalid','foundation_workflow_agent_binding_invalid']);
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-export function readWorkerConfig(filename){
+export function readWorkerConfig(filename,{preview=false}={}){
  if(!path.isAbsolute(filename))fail('config_invalid');
  const fd=fs.openSync(filename,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);let config;
  try{
@@ -28,6 +28,7 @@ export function readWorkerConfig(filename){
  if(url.username||url.password||url.search||url.hash||url.pathname!=='/'||!(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))fail('url_invalid');
  for(const key of ['bundle_root','state_root']){
   if(typeof config[key]!=='string'||!path.isAbsolute(config[key]))fail('config_path_invalid');
+  if(preview)continue;
   fs.mkdirSync(config[key],{recursive:true,mode:0o700});const stat=fs.lstatSync(config[key]);
   if(!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid()||(stat.mode&0o022)!==0)fail('config_directory_unprotected');
  }
@@ -143,6 +144,13 @@ export function inheritedAgentRootFd(env=process.env) {
 }
 async function main(){
  const args=process.argv.slice(2),mode=args.includes('--once')?'once':args.includes('--loop')?'loop':null;
+ if(args[0]==='--config'&&args[2]==='--preview-mode'){
+  if(args.length!==5)fail('usage');
+  const config=readWorkerConfig(args[1],{preview:true});
+  const route=previewNotionExecution(config,args[3],{select:{name:args[4]}});
+  console.log(JSON.stringify(route));
+  return;
+ }
  if(!mode||args.includes('--once')&&args.includes('--loop'))fail('usage');
  let filename,taskId;
  for(let i=0;i<args.length;i++){

@@ -1,3 +1,5 @@
+import {resolveFoundationAuth} from './notion-execution.js';
+export {resolveFoundationAuth};
 import {resolveStandaloneRelease,validateStandaloneInput} from './standalone-release.js';
 import {standaloneWorkflows} from './standalone-source.js';
 import {createRoutedTask} from '../work-routing-store.js';
@@ -40,10 +42,6 @@ export async function listFoundationCatalog(pool){
   workflows.push(item);
  }
  return {workflows};
-}
-export function resolveFoundationAuth(mode,environment){
- requireFoundation(['production','staging'].includes(environment)&&['auto','subscription','api-only'].includes(mode),'foundation_auth_mode_invalid',400);
- return mode==='auto'?(environment==='production'?'api-only':'subscription'):mode;
 }
 export async function createFoundationTask(pool,input,services={}){
  onlyKeys(input,['workflow_id','release_id','input','idempotency_key','title']);
