@@ -27,6 +27,12 @@ async function verifyReplayBeforeDelivery(db, post, id) {
   const chat = async () => (await post('orchestrator/chat', {message:input}).expect(200)).body;
   const setState = (status, result = {}, message = privateText) =>
     db.query('UPDATE tasks SET status=$2,result=$3,error_message=$4 WHERE id=$1', [id,status,result,message]);
+  const receipt = {status:'waiting_resources',execution_state:'not_started',detail:privateText};
+  await setState('in_progress', {native_agent:{request:{prompt:privateText},capacity_wait:{receipt}}});
+  expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining('资源'),codingIntake:{status:'waiting_resources'}});
+  expect(JSON.stringify((await post('intent/create',{input})).body)).not.toContain(privateText);
+  await setState('in_progress', {native_agent:{request:{prompt:privateText}}});
+  expect((await chat()).codingIntake.status).toBe('investigating');
   await setState('completed', {handoff, native_agent:{request:{prompt:privateText}}});
   expect(await chat()).toMatchObject({task_id:id, reply:expect.stringContaining(question),
     codingIntake:{status:'needs_input', investigationTaskId:id, question}});
