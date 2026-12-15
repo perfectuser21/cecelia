@@ -1,5 +1,9 @@
 /** 通过现役triggerCeceliaRun→Codex review→preparePrompt观察实际写出的prompt，预检处阻断spawn。 */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { routeWork } from '../work-router.js';
+import { readMethod } from '../lib/coding-investigation-materials.js';
+vi.mock('../lib/coding-investigation-materials.js', () => ({ readMethod: vi.fn() }));
+vi.mock('../execution-directory/legacy-relay.js', () => ({ withLegacyRelayExecution: async (_, run) => run() }));
 const io = vi.hoisted(() => ({ query: vi.fn(), writeFile: vi.fn(), access: vi.fn(),
   spawn: vi.fn(() => { throw new Error('禁止真实spawn'); }), execSync: vi.fn(),
   card: null, diff: '',
@@ -80,8 +84,43 @@ describe('现役review消费者的真实prompt路由', () => {
     ['initiative_verify', { initiative_id: 'owned-initiative' }, '/architect verify --initiative-id owned-initiative\n\nowned description'],
     ['architecture_design', {}, '/architect\n\nowned description'],
     ['decomp_review', {}, '/decomp-check\n\nowned description'],
-    ['code_review', { repo_path: '/owned/repo', since_hours: 6 }, '/code-review /owned/repo --since=6h'],
   ])('%s由真实任务路由消费对应handler', async (type, payload, expected) => {
     expect(await reviewPrompt(task(type, payload))).toBe(expected);
+  });
+});
+
+describe('独立编码评审从路由到 Codex 启动边界', () => {
+  const title = '只评审订单模块';
+  const description = '检查重复支付\n  引用文件和行号，不能修改代码。';
+  const route = routeWork({source:'api', source_id:'review', declared_domain:'coding', mutation_intent:'read_only', title, description});
+  const review = {id:'owned-code-review', title, description, task_type:route.canonical_task_type,
+    payload:{work_kind:route.work_kind, repo_path:'/owned/repo', since_hours:6, skill_override:'/dev'}};
+
+  it('保留完整原话及范围，按固定调查剧本只读启动', async () => {
+    expect(route).toMatchObject({work_kind:'coding_review', canonical_task_type:'code_review'});
+    readMethod.mockResolvedValueOnce(['固定模式原文', '固定调查原文']);
+    io.access.mockResolvedValueOnce(undefined);
+    await executor.triggerCeceliaRun(review);
+    expect(io.spawn).toHaveBeenCalledOnce();
+    const args = io.spawn.mock.calls[0][1];
+    const prompt = args.at(-1);
+    for (const part of [title, description, '/owned/repo', '6h', '固定模式原文', '固定调查原文', 'investigation', 'verdict'])
+      expect(prompt).toContain(part);
+    expect(readMethod).toHaveBeenCalledWith('2f87c854fe3e2fcda44ca86b46ede35aad3c46b7');
+    expect(args.slice(args.indexOf('--sandbox'), args.indexOf('--sandbox') + 2)).toEqual(['--sandbox','read-only']);
+    expect(prompt).not.toMatch(/^\s*\/(?:dev|code-review)/);
+  });
+
+  it('固定来源校验失败时不启动裸命令', async () => {
+    readMethod.mockReset().mockRejectedValueOnce(new Error('coding_investigation_blob_mismatch'));
+    io.access.mockResolvedValueOnce(undefined);
+    expect(await executor.triggerCeceliaRun(review)).toMatchObject({success:false, error:'coding_investigation_blob_mismatch'});
+    expect(io.writeFile).not.toHaveBeenCalled();
+    expect(io.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['review','qa','audit'])('%s 保留原有行为', async type => {
+    expect(await executor.preparePrompt(task(type, review.payload))).toBe('/code-review /owned/repo --since=6h');
+    expect(readMethod).not.toHaveBeenCalled();
   });
 });
