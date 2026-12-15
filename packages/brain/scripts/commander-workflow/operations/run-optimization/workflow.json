@@ -1,0 +1,137 @@
+{
+  "key": "foundation_run_optimization",
+  "name": "百次运行复盘与隔离回归计划",
+  "capability_id": "2fa4d085-1451-4f3f-8fa1-b6d4bacdb1b6",
+  "channel": "internal",
+  "form": "commander_foundation",
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "workflow_id": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+      },
+      "through_run_id": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+      }
+    },
+    "required": [
+      "workflow_id",
+      "through_run_id"
+    ],
+    "additionalProperties": false
+  },
+  "runtime": {
+    "kind": "commander-foundation-v1",
+    "profile_ref": {
+      "repo": "perfectuser21/cecelia",
+      "path": "packages/brain/scripts/commander-workflow/operations/run-optimization/profile-skill.json",
+      "revision": "03a8ec6b513df75a607409d1f5f7dae58ede60a3",
+      "digest": "sha256:c01818a88df0b4c48ae05cc4977c78dfa13fa1a31d758ffa6400c97fa221b5cb"
+    },
+    "timeout_ms": 600000,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "workflow_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+        },
+        "through_run_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "required": [
+        "workflow_id",
+        "through_run_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "activities": [
+    {
+      "key": "analyze",
+      "name": "分析版本、异常与覆盖率并提出隔离验证计划",
+      "order": 1,
+      "executor_kind": "agent",
+      "acceptance": [
+        "主 Agent 复核分析子 Agent 实际交付，目标与截止标识、终态分母和样本覆盖一致，建议有隔离对照及通过标准"
+      ],
+      "implementation": {
+        "kind": "skill",
+        "repo": "perfectuser21/cecelia",
+        "path": ".claude/skills/foundation-run-optimization-analyze/SKILL.md",
+        "revision": "03a8ec6b513df75a607409d1f5f7dae58ede60a3",
+        "digest": "sha256:da141ecaef52df5850c617782b0d02fc6f851355de88105166060687a7bb0e7a",
+        "ref": ".claude/skills/foundation-run-optimization-analyze/SKILL.md",
+        "version": "1.0.0",
+        "skill_id": "8abe3cbe-84fb-459b-949e-6394945570e9"
+      },
+      "implementation_bindings": [
+        {
+          "kind": "skill",
+          "repo": "perfectuser21/cecelia",
+          "path": ".claude/skills/foundation-run-optimization/SKILL.md",
+          "revision": "03a8ec6b513df75a607409d1f5f7dae58ede60a3",
+          "digest": "sha256:11f6df20ff48a564e727cf8a22635d85bf907f1da7e2187663d2480862215d81",
+          "purpose": "foundation_host"
+        },
+        {
+          "kind": "skill",
+          "repo": "perfectuser21/cecelia",
+          "path": ".claude/skills/foundation-run-optimization-analyze/SKILL.md",
+          "revision": "03a8ec6b513df75a607409d1f5f7dae58ede60a3",
+          "digest": "sha256:da141ecaef52df5850c617782b0d02fc6f851355de88105166060687a7bb0e7a",
+          "purpose": "foundation_host"
+        },
+        {
+          "repo": "perfectuser21/cecelia",
+          "path": "packages/brain/scripts/commander-workflow/operations/run-optimization/profile-skill.json",
+          "revision": "03a8ec6b513df75a607409d1f5f7dae58ede60a3",
+          "digest": "sha256:c01818a88df0b4c48ae05cc4977c78dfa13fa1a31d758ffa6400c97fa221b5cb",
+          "kind": "code",
+          "purpose": "foundation_host"
+        }
+      ],
+      "steps": [
+        {
+          "key": "review_window",
+          "name": "核查截止运行、样本分母、版本差异和隔离回归标准",
+          "order": 1,
+          "reads": [
+            "workflow_id",
+            "through_run_id"
+          ],
+          "implementation": {
+            "kind": "skill",
+            "repo": "perfectuser21/cecelia",
+            "path": ".claude/skills/foundation-run-optimization-analyze/SKILL.md",
+            "revision": "03a8ec6b513df75a607409d1f5f7dae58ede60a3",
+            "digest": "sha256:da141ecaef52df5850c617782b0d02fc6f851355de88105166060687a7bb0e7a",
+            "ref": ".claude/skills/foundation-run-optimization-analyze/SKILL.md",
+            "version": "1.0.0",
+            "skill_id": "8abe3cbe-84fb-459b-949e-6394945570e9"
+          },
+          "on_fail": "abort",
+          "dod": {
+            "mode": "checkpoint",
+            "readback": {
+              "type": "file",
+              "path": "workflow-result.json",
+              "checks": [
+                "task_and_run",
+                "native_agent_wait",
+                "sample_size",
+                "version_comparison",
+                "isolated_regression_plan"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

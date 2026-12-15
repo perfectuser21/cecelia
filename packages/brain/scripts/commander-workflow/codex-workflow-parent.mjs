@@ -1,3 +1,4 @@
+import {readRunReview} from './workflow-result.mjs';
 import {workflowSession} from './workflow-app-server.mjs';
 import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
 import {spawn} from 'node:child_process';
@@ -129,8 +130,10 @@ function observeSession(sessions,parent,activityKeys,{method,params}) {
       ?item.agentPath.slice(6):'';
     const key=activityKeys.includes(name)?name:name.replace(/__retry_(?:[2-9]|[1-9][0-9]+)$/,'');
     const id=item.agentThreadId;
-    if(activityKeys.includes(key)&&typeof id==='string'&&uuid.test(id)&&!sessions.has(id))
+    if(activityKeys.includes(key)&&typeof id==='string'&&uuid.test(id)&&!sessions.has(id)){
       sessions.set(id,sessionRow(id,key,item.model));
+      return key;
+    }
   }else if(method==='thread/tokenUsage/updated'&&tokenUsage?.total){
     // Totals are cumulative. Cached input is a subset of input, not a separate charge.
     const total=tokenUsage.total;
@@ -169,7 +172,8 @@ async function execute(config) {
     requireCondition(!signal?.aborted,'workflow_parent_aborted');
     requireCondition(Date.now()<deadlineMs,'workflow_parent_deadline');
     const completed=await startServer(config,{threadId,onThread,receive(message){
-      observeSession(sessions,threadId,config.activityKeys,message);
+      const started=observeSession(sessions,threadId,config.activityKeys,message);
+      if(started)config.report?.({action:'start',id:started});
       record(receiptEvent(message));
     },consume(chunk,isError){
       logBytes+=chunk.length;
@@ -268,7 +272,7 @@ export async function runCodexWorkflowParent({
   requireCondition(auth,'workflow_parent_auth_required');
   requireCondition(typeof sourceDir==='string'&&path.isAbsolute(sourceDir),'workflow_parent_directory_invalid');
   const root=privateDir(runDir),source=fs.realpathSync(sourceDir);
-  const inputValue=projectWorkflowAgentInput(input);
+  const {__run_insights:run_insights,...inputValue}=projectWorkflowAgentInput(input);
   const projectedResources=resources===undefined?undefined:projectWorkflowAgentInput(resources);
   const references=[workflowSkill,...supportFiles];
   requireCondition(!references.some(ref=>ref?.path==='workflow-run-input.json')
@@ -291,12 +295,14 @@ export async function runCodexWorkflowParent({
     fs.writeFileSync(target,file.bytes,{flag:'wx',mode:0o400});
   }
   const inputPath=path.join(frozen,'workflow-run-input.json');
-  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources}),{flag:'wx',mode:0o400});
+  fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources,run_insights}),{flag:'wx',mode:0o400});
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
     ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
     : '';
   const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys);
-  const prompt=`${roles.prompt}读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}`;
+  const reviewPolicy=JSON.parse(fs.readFileSync(new URL('./run-review-policy.json',import.meta.url),'utf8'));
+  if(agentSelection?.review_instructions)reviewPolicy.push(agentSelection.review_instructions);
+  const prompt=`${roles.prompt}读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}\n${reviewPolicy.join('\n')}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
@@ -310,11 +316,22 @@ export async function runCodexWorkflowParent({
     }
     stdout=fs.openSync(transcriptPath,'wx',0o600);
     stderr=fs.openSync(path.join(directory,'stderr.log'),'wx',0o600);
-    const agent_sessions=await execute({activityKeys,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
+    // 主线程显式回执与 App Server 的真实子线程启动互补。两者都不代替交付验收。
+    const started=new Set();
+    const report=progress?event=>{
+      if(event.action==='start'){
+        if(started.has(event.id))return;
+        started.add(event.id);
+      }
+      onActivityProgress(event);
+    }:undefined;
+    const agent_sessions=await execute({activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
       'app-server','--listen','stdio://'],taskId,runId,
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
-      onStdout:progress?activityOutput(activityKeys,onActivityProgress):undefined});
-    return {exit_code:0,transcript_path:transcriptPath,agent_sessions};
+      onStdout:progress?activityOutput(activityKeys,report):undefined});
+    const run_review=readRunReview(root,{task_id:taskId,run_id:runId,
+      contract:{activities:activityKeys.map(key=>({key}))}});
+    return {exit_code:0,transcript_path:transcriptPath,agent_sessions,...(run_review?{run_review}:{})};
   }finally{
     if(stderr!==undefined)fs.closeSync(stderr);
     if(stdout!==undefined)fs.closeSync(stdout);
