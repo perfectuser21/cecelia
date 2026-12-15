@@ -356,7 +356,12 @@ it.each([87,88])('复核退出 %i 后只恢复经同一 Worker 确认的无效�
   expect(await read()).toMatchObject({status:'in_progress',result:{
     qa_author_retry:{attempt:1},qa_author_review_recovery:{worker_receipt:original,handoff:failed.result.handoff},
   }});
+  current={status:'not_found'};
+  await step();
+  expect(calls.slice(-2)).toEqual([['inspect',1],['start',1]]);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
   current=receipt(1);
+  expect(current.run_id).not.toBe(original.run_id);
   await step();
   expect(calls.at(-1)).toEqual(['inspect',1]);
   expect((await read()).status).toBe('failed');
