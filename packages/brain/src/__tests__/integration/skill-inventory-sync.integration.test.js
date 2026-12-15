@@ -3,6 +3,10 @@
  *  新 skill 入账；已有行只更机器列；人管列与 status 不碰；没变化不写 updated_at；
  *  断链 → broken；来源不全不判缺席；缺席满 24h → gone。
  */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { runSkillInventorySync, INVENTORY_STATE_KEY } from '../../skill-inventory-sync.js';
 
@@ -101,5 +105,56 @@ describe('skill-inventory-sync 真库', () => {
     expect(await read()).toEqual({ source_kind: 'openclaw-managed', content_md: '原文' });
     await run(inventory(), now + 1000);
     expect(await read()).toEqual({ source_kind: 'claude-local', content_md: inventory().contents.dA });
+  });
+
+  it('连续扫描数量骤降时保持最后一次健康基准，恢复后按 24 小时宽限判缺席', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'skill-inventory-sync-'));
+    const claude = join(home, '.claude/skills');
+    const agents = join(home, '.agents/skills');
+    const repo = join(home, 'perfect21/zenithjoy-skills');
+    const active = T + 'current';
+    const old = T + 'archive';
+    const skill = (root, name, content) => {
+      const dir = join(root, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), content);
+    };
+    const exec = async cmd => {
+      const encoded = cmd.match(/echo ([A-Za-z0-9+/=]+) [|]/)[1];
+      return execFileSync(process.execPath, ['-'], { input: Buffer.from(encoded, 'base64'), encoding: 'utf8' });
+    };
+    const start = Date.now();
+    const scan = async hours => {
+      const now = start + hours * 3600e3;
+      await seedDrift(now);
+      const result = await runSkillInventorySync(pool, { now, inContainer: false, programOpts: { home }, exec });
+      expect(result.ok).toBe(true);
+      return result;
+    };
+    const read = async name => (await pool.query(
+      'SELECT presence, absent_since, content_md, drift_copies FROM skill_registry WHERE name=$1', [name])).rows[0];
+    try {
+      await pool.query(`INSERT INTO skill_registry(name, source_kind, presence, content_md)
+        VALUES ($1, 'openclaw-managed', 'present', '留存')`, [old]);
+      skill(claude, active, '原文');
+      skill(agents, active, '不同副本');
+      skill(repo, active, '仓库');
+      expect((await scan(0)).sourcesOk).toBe(true);
+      expect((await read(active)).drift_copies).toBe(1);
+      for (const root of [claude, agents]) rmSync(join(root, active), { recursive: true });
+      for (const hour of [2, 28]) {
+        expect((await scan(hour)).tripped.sort()).toEqual(['agents', 'claude']);
+        expect((await read(active)).absent_since).toBeNull();
+      }
+      for (const root of [claude, agents]) skill(root, T + 'replacement', '新技能');
+      await scan(30);
+      await scan(53);
+      expect((await read(active)).presence).toBe('present');
+      await scan(55);
+      expect((await read(active)).presence).toBe('gone');
+      expect(await read(old)).toMatchObject({ presence: 'present', absent_since: null, content_md: '留存' });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
