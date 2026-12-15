@@ -59,7 +59,8 @@ async function ensureChild(pool, task, binding) {
       // 旧启动同步会把运行中的外部任务误退队。只恢复仍由原执行者领取的同次运行。
       if (prior?.status==='queued' && prior.payload?.watchdog_retry_count===0
         && prior.payload.routing_receipt_id===routed.routing_receipt_id && author.matchesChild(prior,binding)) {
-        await db.query(`UPDATE tasks SET status='in_progress',updated_at=NOW()
+        await db.query(`UPDATE tasks SET status='in_progress',updated_at=NOW(),
+            result=jsonb_build_object('qa_author_inspect_only_attempt',0)
           WHERE id=$1 AND parent_task_id=$2 AND status='queued' AND claimed_by=$3
             AND claimed_at IS NOT NULL AND started_at IS NOT NULL AND completed_at IS NULL
             AND result IS NULL AND payload=$4::jsonb`,
@@ -215,6 +216,8 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
   if (reviewFailure) return recheckInvalidReview(pool,child,task,reviewFailure,observed,attempt);
   if (previousFailure) return recheckLegacyFailure(pool,child,task,previousFailure,observed,attempt);
   if (observed.status === 'not_found' && child.status === 'in_progress') {
+    // 重启前已被领取的运行没有确认退出，不能根据查无记录推断尚未启动。
+    if (child.result?.qa_author_inspect_only_attempt===attempt) return false;
     await invoke(authorCandidate, 'start');
     return true;
   }
