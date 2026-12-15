@@ -393,3 +393,18 @@ it('启动误退队且保留领取的补测只查询原运行，不重建、不�
   expect(await read()).toMatchObject([{status:'queued',claimed_by:null}]);
   expect(calls).toHaveLength(2);
 });
+
+it('误退队后原运行暂时查不到，后续轮询仍只查同一运行，不能重新启动',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:calls.length===1?'running':'not_found'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  await pool.query(`UPDATE tasks SET status='queued',payload=payload || '{"watchdog_retry_count":0}'::jsonb
+    WHERE id=$1`,[author.authorBinding(f.task).author_task_id]);
+  for(let i=0;i<2;i++) await advanceRegisteredQaAuthor(input);
+  expect(calls.map(c=>c.action)).toEqual(['inspect','inspect','inspect']);
+  expect(calls.every(c=>c.candidate.author_attempt===0)).toBe(true);
+});
