@@ -1,3 +1,4 @@
+import {idleReviewPoll} from '../workflow-foundation/run-memory.js';
 import {setFoundationRuntimeStatus} from '../workflow-foundation/runtime-status.js';
 import {failFoundationPreflight} from '../workflow-foundation/preflight.js';
 import {Router,json} from 'express';
@@ -27,7 +28,12 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
  router.post('/standalone/finish',handle(req=>finishStandaloneNotionTask(pool,req.body)));
  router.post('/standalone/bilibili-verify-existing',operator,handle(req=>createBilibiliVerificationTask(pool,req.body)));
  router.post('/standalone/attest-bilibili-verify-existing',operator,handle(req=>attestBilibiliVerification(pool,req.body)));
- router.post('/claim',handle(req=>claimFoundationTask(pool,req.body,services)));
+ const reviewIdle = idleReviewPoll(pool);
+ router.post('/claim',handle(async req=>{
+  const result=await claimFoundationTask(pool,req.body,services);
+  await reviewIdle(req.body,result);
+  return result;
+ }));
  router.post('/tasks/:id/resume-preclaim',
   (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'foundation_recovery_auth_unconfigured'}),
   handle(req=>resumePreclaimTask(pool,req.params.id,req.body)));

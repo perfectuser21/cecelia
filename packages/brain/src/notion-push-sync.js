@@ -4,6 +4,7 @@ import { notionScopes } from './workflow-foundation/notion-scope.js';
 import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
+import { taskRunReportBlocks } from './projection/task-run-report.js';
 import { taskRunSessionBlocks } from './projection/task-run-sessions.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
 import { notionReq, getToken } from './recurring-notion-sync.js';
@@ -1677,9 +1678,10 @@ export function buildTaskRunNotionBodyBlock(row){
   ...Object.entries({'执行入口源码':'entry_source_revision','手机执行源码':'phone_source_revision','控制器源码':'control_source_revision','定义来源':'definition_source_revision'})
    .map(([label,key])=>`${label}：${sources[key]}`)].join('\n');
  const sessions = taskRunSessionBlocks(row.result?.agent_sessions);
- const label = sessions.length ? '）与 Agent 执行明细' : '：改事实请改 Brain）';
+ const reports = taskRunReportBlocks(row.result?.run_report);
+ const label = reports.length ? '）与运行报告' : sessions.length ? '）与 Agent 执行明细' : '：改事实请改 Brain）';
  return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(RUN_SOURCE_MARKER + label),
-  children:[...sessions,{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
+  children:[...reports,...sessions,{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
 }
 
 /**

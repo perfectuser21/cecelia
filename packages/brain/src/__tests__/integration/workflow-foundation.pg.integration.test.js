@@ -1,3 +1,5 @@
+import '../fixtures/foundation-review-subscriptions-case.js';
+import '../fixtures/foundation-report-case.js';
 import '../fixtures/foundation-agent-sessions-case.js';
 import '../fixtures/foundation-preclaim-recovery-case.js';
 import '../fixtures/foundation-device-diagnostic-case.js';
@@ -732,7 +734,10 @@ it('冻结Profile字节漂移在执行前失败，原Task/Run收口且无副作�
  expect((await fixture.worker(taskId).done).code).toBe(0);
  const task=(await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0];
  expect(task.status).toBe('failed');expect(task.result.foundation_reconciliation.dbos_status).toBe('NOT_STARTED');
- expect((await fixture.pool.query('SELECT status FROM task_runs WHERE task_id=$1',[taskId])).rows).toEqual([{status:'failed'}]);
+ const runs=await fixture.pool.query('SELECT status,result FROM task_runs WHERE task_id=$1',[taskId]);
+ expect(runs.rows).toMatchObject([{status:'failed',result:{run_report:{
+  status:'failed',launch_state:'not_started',review:null,definition_sha256:null,
+ }}}]);
  expect(fs.existsSync(path.join(fixture.stateRoot,task.result.foundation_runner.run_id,'bundle','prepare.effects'))).toBe(false);
 },30000);
 

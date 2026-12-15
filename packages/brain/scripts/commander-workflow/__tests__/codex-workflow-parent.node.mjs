@@ -9,7 +9,7 @@ import {spawn} from 'node:child_process';
 import {appServerFixture} from './app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {runWorkflowVerifier} from '../workflow-verifier.mjs';
-import {readWorkflowResult} from '../workflow-result.mjs';
+import {readWorkflowResult,readRunReview} from '../workflow-result.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
@@ -324,7 +324,7 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
   const launch=fixture(t);
   launch.activityKeys=['collect','check','report'];
   launch.agentSelection={
-    workflow:'sample',agent:'general',activities:{check:'analyst'},catalog_sha256:'5'.repeat(64),
+    workflow:'sample',agent:'general',review_instructions:'关注重试。',activities:{check:'analyst'},catalog_sha256:'5'.repeat(64),
     agents:{
       general:{model:'lead',default_subagent_model:'child',max_threads:4,instructions:'通用档案'},
       analyst:{model:'review',default_subagent_model:'unused',max_threads:3,instructions:'核实 "结果"\n[tools]\nother=true'},
@@ -342,6 +342,7 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
   assert(!args.some(value=>value.startsWith('developer_instructions=')||value.includes('通用档案')));
   const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
   assert.match(prompt,/通用档案/);
+  assert.match(prompt,/关注重试。/);
   assert.match(prompt,/spawn_agent.*fork_turns=none.*agent_type/);
   assert.match(prompt,/wait_agent/);
   const map=JSON.parse(prompt.match(/Activity → agent_type：(\{.*\})/)[1]);
@@ -368,6 +369,8 @@ test('角色缺失时在启动 Codex 前明确失败',async t=>{
 test('按本单已绑定线程采集原生会话，累计用量不重复相加，缺失不填零',async t=>{
   const launch=fixture(t),child=randomUUID(),retry=randomUUID();
   launch.activityKeys=['audit'];
+  const progress=[];
+  launch.onActivityProgress=event=>progress.push(event);
   const native=nativeFixture(`
     const usage=(id,inputTokens)=>notify('thread/tokenUsage/updated',{
       threadId:id,turnId,tokenUsage:{last:{inputTokens:9},total:{
@@ -390,6 +393,8 @@ test('按本单已绑定线程采集原生会话，累计用量不重复相加�
       startedAt:1760000000,completedAt:1760000008,items:[]}});
   `);
   const receipt=await runCodexWorkflowParent(launch,native);
+  // 即便没有单独的 start 回执，真实线程也应只报一次开始。重试及外部线程不伪造交付。
+  assert.deepEqual(progress,[{action:'start',id:'audit'}]);
   const iso=s=>new Date(s*1000).toISOString();
   assert.deepEqual(receipt.agent_sessions,[
     {thread_id:'92abf594-b928-4275-b0aa-e6673f5e65e3',activity_id:null,model:'fixture-parent',
@@ -439,4 +444,51 @@ test('恢复时目标已完成但未收到轮次终态，保留已知用量与�
     started_at:new Date(1760000000000).toISOString(),ended_at:null,status:'unknown',
     tokens_in:20,tokens_out:5,cached_tokens:4,
   }]);
+});
+
+test('主 Agent 单独收到历史统计和复盘格式，复盘与业务输入及交付相互独立',async t=>{
+  const launch=fixture(t);
+  launch.activityKeys=['read'];
+  const stats={sample_size:4,versions:[]};
+  launch.input.__run_insights=stats;
+  const review={task_id:launch.taskId,run_id:launch.runId,goal_met:true,
+    issues:[{activity_id:'read',category:'data',recovered:true,lesson:'切换数据源完成复核'}],suggestion:'增加空输入验证'};
+  const native=nativeFixture(`
+    fs.writeFileSync('prompt.txt',goal.objective);
+    fs.writeFileSync('run-review.json',JSON.stringify(${JSON.stringify(review)}));
+    finishTurn();
+  `);
+  const result=await runCodexWorkflowParent(launch,native);
+  const workspace=native.invocations[0].options.cwd;
+  const prompt=fs.readFileSync(path.join(workspace,'prompt.txt'),'utf8');
+  assert.match(prompt,/run-review\.json/);
+  assert.match(prompt,/run_insights/);
+  const frozen=JSON.parse(fs.readFileSync(path.join(workspace,'../frozen/workflow-run-input.json')));
+  assert.deepEqual(frozen.run_insights,stats);
+  assert.deepEqual(frozen.input,{sample:'fixture'});
+  assert.deepEqual(launch.input.__run_insights,stats);
+  assert.deepEqual(result.run_review,review);
+  assert.equal(result.workflow_result,undefined);
+});
+
+test('复盘仅接受本轮受限文件，软硬链接、目录、畸形和越界内容均不参与交付',async t=>{
+  const launch=fixture(t);
+  const workspace=path.join(launch.runDir,'workflow-agent','workspace');
+  fs.mkdirSync(workspace,{recursive:true});
+  const file=path.join(workspace,'run-review.json');
+  const other=path.join(launch.runDir,'outside.json');
+  const job={task_id:launch.taskId,run_id:launch.runId,contract:{activities:[]}};
+  const review={task_id:job.task_id,run_id:job.run_id,goal_met:false,issues:[],suggestion:'完善验证'};
+  fs.writeFileSync(other,JSON.stringify(review));
+  const read=()=>readRunReview(launch.runDir,job);
+  assert.equal(read(),null);
+  for (const make of [()=>fs.symlinkSync(other,file),()=>fs.linkSync(other,file),()=>fs.mkdirSync(file),
+    ...['{',JSON.stringify(review)+' '.repeat(32769),JSON.stringify({...review,run_id:randomUUID()}),
+      JSON.stringify({...review,suggestion:'密码=不可入库'})].map(data=>()=>fs.writeFileSync(file,data))]) {
+    make();
+    assert.equal(read(),null);
+    fs.rmSync(file,{recursive:true});
+  }
+  fs.writeFileSync(file,JSON.stringify(review));
+  assert.deepEqual(read(),review);
 });

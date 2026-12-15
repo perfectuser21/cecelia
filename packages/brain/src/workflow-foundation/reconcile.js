@@ -1,3 +1,4 @@
+import {buildRunReport} from './run-report.js';
 import {agentRunMetrics} from './agent-sessions.js';
 import {SKILL_DELIVERIES_MODE,validNativeWorkflowVerification,validWorkflowResult} from './workflow-result.js';
 import {buildHandoff} from '../handoff.js';
@@ -40,9 +41,9 @@ export function verifyFoundationObservation(job,observed){
    &&result.agent_process?.exit_code===0&&typeof result.agent_process.transcript_path==='string'
    &&result.agent_process.transcript_path,'foundation_result_invalid');
   if(result.workflow_result!==undefined){
-   const {agent_sessions:sessions,...agent_process}=result.agent_process;
+   const {agent_sessions:sessions,run_review:review,...agent_process}=result.agent_process;
    return {...verifyWorkflowResult(result.workflow_result,job,result.workflow_verification),
-    result:{...result,agent_process},...(Array.isArray(sessions)?{sessions}:{})};
+    result:{...result,agent_process},...(Array.isArray(sessions)?{sessions}:{}),...(review ? {review} : {})};
   }
   return {status:'agent_exited',result};
  }
@@ -72,8 +73,11 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
    return {task_id:taskId,run_id:job.run_id,status:'in_progress'};
   }
   const finalRunStatus=proof.status==='completed'?'success':'failed';
-  const result={foundation_result:proof.result??null,dbos_status:proof.workflow_status,
-   ...agentRunMetrics(proof,job.run.contract,task.result.activity_events)};
+  const metrics=agentRunMetrics(proof,job.run.contract,task.result.activity_events);
+  const run_report=buildRunReport(job,proof,task.payload.workflow_key,{
+   sessions:metrics.agent_sessions,events:task.result.activity_events,rateConfig:(services.env??process.env).FOUNDATION_AGENT_RATES_JSON,
+  });
+  const result={foundation_result:proof.result??null,dbos_status:proof.workflow_status,run_report,...metrics};
   await finishRun({runId:job.run_id,status:finalRunStatus,error:proof.reason??undefined,result,artifacts:[{ref:`dbos:commander-foundation:${job.run_id}`}]},{pool:db,strict:true,emit:async(...args)=>events.push(args)});
   const row=(await db.query('SELECT status,ended_at,task_id FROM task_runs WHERE run_id=$1',[job.run_id])).rows[0];
   requireFoundation(row?.task_id===taskId&&row.status===finalRunStatus&&row.ended_at,'foundation_run_closeout_unconfirmed');
