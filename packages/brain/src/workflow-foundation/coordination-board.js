@@ -1,6 +1,7 @@
 import { digest } from '../orchestrator/commander-decision.js'
 import { requireFoundation as check, UUID } from './foundation-validation.js'
-import { advance, assignment, organization, validateGoal } from './coordination.js'
+import { begin, turn } from './coordination-engine.js'
+import { organization } from './coordination.js'
 
 const key = 'tenant_id=$1 AND request_id=$2'
 const live = "phase NOT IN ('done','escalated')"
@@ -19,7 +20,7 @@ export function tenantBoard(pool, registry, tenantId) {
     return row
   }
   async function open(input) {
-    const { request_id, goal, department, due_at } = validateGoal(org, input)
+    const { request_id, goal, department, due_at } = begin(org, input)
     await pool.query(
       `INSERT INTO tenant_coordination(tenant_id,request_id,goal,department,due_at,org_digest,phase)
       VALUES($1,$2,$3,$4,$5,$6,'manager') ON CONFLICT DO NOTHING`,
@@ -61,18 +62,6 @@ export async function boardCounts(pool) {
   ).rows
 }
 
-function handoff(row) {
-  return {
-    request_id: row.request_id,
-    department: row.department,
-    phase: row.phase,
-    goal: row.goal,
-    due_at: row.due_at.toISOString(),
-    version: row.version,
-    history: row.history,
-  }
-}
-
 function receipt(task) {
   const result = task.result?.foundation_result?.workflow_result
   if (
@@ -112,58 +101,38 @@ async function record(db, c, next, event, taskId = null) {
 }
 
 async function step(db, org, c, dispatch) {
-  const at = new Date().toISOString()
-  const event = { phase: c.phase, at, task_id: c.task_id }
-  const stop = (reason) => record(db, c, { ...c, phase: 'escalated', reason }, { ...event, reason })
-  if (c.org_digest !== digest(org)) return stop('organization_changed')
-  if (c.expired) return stop('deadline')
-  if (c.task_id) {
-    const {
-      rows: [task],
-    } = await db.query(
-      `SELECT id,status,result,payload FROM tasks
-      WHERE tenant_id=$1 AND id=$2`,
-      [org.tenant_id, c.task_id],
-    )
-    if (!task || task.payload?.coordination_id !== c.request_id) return stop('task_mismatch')
-    if (['queued', 'in_progress', 'paused'].includes(task.status)) {
-      await db.query('UPDATE tenant_coordination SET checked_at=clock_timestamp() WHERE ' + key, [
-        org.tenant_id,
-        c.request_id,
+  const next = await turn(org, c, {
+    now: c.observed_at.getTime(),
+    dispatch: async (request, scope) => (await dispatch(db, request, scope)).task,
+    collect: async (tenant, request, id) => {
+      const {
+        rows: [task],
+      } = await db.query('SELECT id,status,result,payload FROM tasks WHERE tenant_id=$1 AND id=$2', [
+        tenant,
+        id,
       ])
-      return 'waiting'
-    }
-    if (task.status !== 'completed') return stop('execution_needs_review')
-    const reply = receipt(task)
-    if (!reply) return stop('invalid_receipt')
-    const run = await db.query(
-      "SELECT 1 FROM task_runs WHERE task_id=$1 AND run_id=$2 AND status='success' AND ended_at IS NOT NULL",
-      [task.id, task.result.foundation_runner.run_id],
-    )
-    if (!run.rowCount) return stop('unverified_run')
-    const next = advance(org, c, reply)
-    return record(db, c, next, {
-      ...event,
-      run_id: task.result?.foundation_runner?.run_id,
-      ...(next.phase === 'escalated'
-        ? { reason: next.reason, summary: reply?.summary?.slice?.(0, 2000) }
-        : { reply }),
-    })
+      if (!task || task.payload?.coordination_id !== request) return { reason: 'task_mismatch' }
+      if (['queued', 'in_progress', 'paused'].includes(task.status)) return { waiting: true }
+      if (task.status !== 'completed') return { reason: 'execution_needs_review' }
+      const reply = receipt(task)
+      if (!reply) return { reason: 'invalid_receipt' }
+      const run_id = task.result.foundation_runner.run_id
+      const run = await db.query(
+        "SELECT 1 FROM task_runs WHERE task_id=$1 AND run_id=$2 AND status='success' AND ended_at IS NOT NULL",
+        [id, run_id],
+      )
+      if (!run.rowCount) return { reason: 'unverified_run' }
+      return { reply, run_id }
+    },
+  })
+  if (next === c) {
+    await db.query('UPDATE tenant_coordination SET checked_at=clock_timestamp() WHERE ' + key, [
+      org.tenant_id,
+      c.request_id,
+    ])
+    return 'waiting'
   }
-  const role = assignment(org, c)
-  const input = handoff(c)
-  if (c.phase === 'head') input.available_workflows = Object.keys(org.departments[c.department].workflows)
-  const idempotency_key = digest([org.tenant_id, c.request_id, c.version])
-  const { task } = await dispatch(
-    db,
-    { ...role, idempotency_key, input: { coordination: input }, title: '经营协作 · ' + c.phase },
-    { tenant_id: org.tenant_id, machine_id: org.machine_id, request_id: c.request_id },
-  )
-  check(
-    idOk(task?.id) && task.tenant_id === org.tenant_id && task.payload?.coordination_id === c.request_id,
-    'coordination_dispatch_mismatch',
-  )
-  return record(db, c, c, { ...event, task_id: task.id, action: 'assigned' }, task.id)
+  return record(db, c, next, next.history.at(-1), next.task_id)
 }
 
 // One transition per tenant per sweep. A slow or faulty tenant cannot consume another tenant's slot.
@@ -175,7 +144,7 @@ export async function tickTenant(pool, registry, tenantId, dispatch) {
     const {
       rows: [c],
     } = await db.query(
-      `SELECT *,due_at<=clock_timestamp() AS expired FROM tenant_coordination
+      `SELECT *,clock_timestamp() AS observed_at FROM tenant_coordination
       WHERE tenant_id=$1 AND NOT paused AND ${live} ORDER BY checked_at,request_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [tenantId],
     )

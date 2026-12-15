@@ -44,3 +44,23 @@ it('企业接入试算：并存、断点、暂停、重放、平台汇总和截�
   expect(late.read('a', id).reason).toBe('deadline')
   expect(calls).toHaveLength(10)
 })
+
+it('与生产交接一致，部门收到本企业可选项，历史带原任务号与接单回执', async () => {
+  const trial = preview(orgs)
+  trial.open('a', goal)
+  const seen = []
+  await trial.run(
+    (input) => {
+      seen.push(input)
+      return respond(input)
+    },
+    { now: 0 },
+  )
+  expect(seen[1].available_workflows).toEqual(['count'])
+  expect(seen[1].history[0].action).toBe('assigned')
+  expect(seen[1].history[1].task_id).toBe(seen[1].history[0].task_id)
+  expect(seen[1].history[1].reply.action).toBe('delegate')
+  expect(seen[1].version).toBe(3)
+  expect(seen[1].history[1].run_id).toBeTruthy()
+  expect(trial.read('a', id).history).toHaveLength(10)
+})

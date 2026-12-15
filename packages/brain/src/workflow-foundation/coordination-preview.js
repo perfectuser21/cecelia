@@ -1,15 +1,19 @@
 // 内部接入试算。只接受平台可信快照。与生产共用组织、岗位、目标及交接规则，不提交实际任务。
 import { digest } from '../orchestrator/commander-decision.js'
-import { advance, assignment, organization, validateGoal } from './coordination.js'
+import { randomUUID } from 'node:crypto'
+import { begin, turn } from './coordination-engine.js'
+import { organization } from './coordination.js'
 import { requireFoundation as check } from './foundation-validation.js'
 
 export function preview(registry, saved = []) {
+  let running = false
   const config = structuredClone(registry)
   const rows = new Map()
   const key = (tenant, id) => JSON.stringify([tenant, id])
   function open(tenant, input) {
+    check(!running, 'coordination_preview_running')
     const org = organization(config, tenant)
-    const goal = validateGoal(org, structuredClone(input))
+    const goal = begin(org, structuredClone(input))
     const k = key(tenant, goal.request_id)
     const stamp = digest([org, goal])
     const prev = rows.get(k)
@@ -17,15 +21,7 @@ export function preview(registry, saved = []) {
       check(prev.stamp === stamp, 'coordination_request_conflict')
       return
     }
-    rows.set(k, {
-      ...goal,
-      tenant_id: tenant,
-      stamp,
-      phase: 'manager',
-      paused: false,
-      history: [],
-      revisions: 0,
-    })
+    rows.set(k, { ...goal, stamp })
   }
   function get(tenant, id) {
     const row = rows.get(key(tenant, id))
@@ -49,7 +45,6 @@ export function preview(registry, saved = []) {
     }
     return [...totals.values()]
   }
-  let running = false
   async function run(respond, { now, steps = 10 } = {}) {
     check(
       !running &&
@@ -62,18 +57,38 @@ export function preview(registry, saved = []) {
     running = true
     try {
       for (let i = 0; i < steps; i++) {
-        for (const row of rows.values()) {
-          if (row.paused || ['done', 'escalated'].includes(row.phase)) continue
+        for (const [k, row] of rows) {
           const org = organization(config, row.tenant_id)
-          if (Date.parse(row.due_at) <= (now ?? Date.now())) {
-            Object.assign(row, { phase: 'escalated', reason: 'deadline' })
+          const clock = () => now ?? Date.now()
+          let input
+          const assigned = await turn(org, row, {
+            now: clock(),
+            dispatch: async (request, scope) => {
+              const { workflow_id, release_id } = request
+              input = {
+                ...request.input.coordination,
+                tenant_id: scope.tenant_id,
+                role: { workflow_id, release_id },
+              }
+              return {
+                id: randomUUID(),
+                tenant_id: scope.tenant_id,
+                payload: { coordination_id: scope.request_id },
+              }
+            },
+          })
+          if (!input) {
+            rows.set(k, assigned)
             continue
           }
-          const role = assignment(org, row)
-          const reply = structuredClone(await respond(structuredClone({ ...row, role })))
-          const next = advance(org, row, reply)
-          row.history.push({ phase: row.phase, reply })
-          Object.assign(row, next)
+          const reply = structuredClone(await respond(input))
+          rows.set(
+            k,
+            await turn(org, assigned, {
+              now: clock(),
+              collect: async () => ({ reply, run_id: randomUUID() }),
+            }),
+          )
         }
       }
     } finally {
@@ -87,7 +102,11 @@ export function preview(registry, saved = []) {
     read: (tenant, id) => structuredClone(get(tenant, id)),
     pause(tenant, id, value) {
       check(typeof value === 'boolean', 'coordination_request_invalid')
-      get(tenant, id).paused = value
+      check(!running, 'coordination_preview_running')
+      const row = get(tenant, id)
+      check(!['done', 'escalated'].includes(row.phase), 'coordination_version_conflict')
+      row.paused = value
+      row.version++
     },
     snapshot: () => structuredClone([...rows.values()]),
   }
