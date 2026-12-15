@@ -207,8 +207,9 @@ it.each([
     fs.writeFileSync(file,JSON.stringify(config));
     const tenantId=randomUUID();
     const enqueue=option=>dispatch(fixture,tenantId,randomUUID().replaceAll('-',''),environment,option);
+    const loop=fixture.workerLoop();
     const {taskId,pageId,zhPageId}=await enqueue(choice);
-    expect((await fixture.worker(taskId).done).code).toBe(0);
+    expect(await loop.waitFor(taskId)).toBe('failed');
     expect(fs.existsSync(marker)).toBe(false);
     const read=async id=>(await fixture.pool.query('SELECT status,payload,result FROM tasks WHERE id=$1',[id])).rows[0];
     await assertMirror(fixture.pool,pageId,zhPageId,'failed',`执行方式：${choice} → ${resolved}`,'未配置所选身份，任务未启动，也未切换账号');
@@ -216,7 +217,8 @@ it.each([
     expect(task).toMatchObject({status:'failed',payload:{resolved_auth_mode:resolved==='订阅'?'subscription':'api-only'},
       result:{foundation_reconciliation:{dbos_status:'NOT_STARTED',reason_code:'foundation_worker_auth_profile_missing'}}});
     const next=await enqueue(available);
-    expect((await fixture.worker(next.taskId).done).code).toBe(0);
+    expect(await loop.waitFor(next.taskId)).toBe('completed');
+    expect((await loop.stop()).code).toBe(0);
     expect(fs.existsSync(marker)).toBe(true);
     expect(await read(next.taskId)).toMatchObject({status:'completed',payload:{resolved_auth_mode:mode}});
     expect(await read(taskId)).toEqual(task);
@@ -230,7 +232,7 @@ it('同一 Worker 配置连续接单时按本单选择，历史运行和双语�
     installAppServer(fixture,'completed',null);
     const config=path.join(fixture.root,'worker.json'), initial=fs.readFileSync(config);
     const observed=path.join(fixture.root,'selected-mode.txt');
-    const tenant=randomUUID(), orders=[];
+    const tenant=randomUUID(), orders=[], loop=fixture.workerLoop();
     for(const [choice,requested,expected,label] of [
       ['订阅','subscription','subscription','订阅'],
       ['API','api-only','api-only','API'],
@@ -240,14 +242,17 @@ it('同一 Worker 配置连续接单时按本单选择，历史运行和双语�
       const challenge=randomUUID().replaceAll('-','');
       const {taskId,pageId,zhPageId}=await dispatch(fixture,tenant,challenge,'production',choice);
       fs.rmSync(observed,{force:true});
-      const execution=await fixture.worker(taskId).done;
-      expect(execution.code).toBe(0);
+      expect(await loop.waitFor(taskId)).toBe('completed');
       expect(fs.readFileSync(observed,'utf8')).toBe(expected);
       expect(fs.readFileSync(config).equals(initial)).toBe(true);
       const route=`执行方式：${choice} → ${label}`;
       await assertMirror(fixture.pool,pageId,zhPageId,'completed',route);
       orders.push({taskId,route,requested,expected,digest:createHash('sha256').update(challenge).digest('hex')});
     }
+    const exit=await loop.stop();
+    expect(exit.code).toBe(0);
+    const finished=exit.stdout.trim().split('\n').map(line=>JSON.parse(line)).filter(row=>row.task_id);
+    expect(finished.map(row=>row.task_id)).toEqual(orders.map(order=>order.taskId));
     const runs=new Set();
     for(const order of orders){
       const {rows}=await fixture.pool.query(`SELECT r.*,t.result AS task_result FROM task_runs r
