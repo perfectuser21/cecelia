@@ -1,3 +1,4 @@
+import {eligibleCoordinationTasks} from './coordination-runtime.js';
 import {attachRunInsights} from './run-memory.js';
 import {getCurrentResponseLevel} from '../alertness/escalation.js';
 import {randomUUID} from 'node:crypto';
@@ -36,14 +37,21 @@ export async function claimFoundationTask(pool,input,services={}){
  requireFoundation(input.auth_routing===undefined||input.auth_routing===true,'foundation_input_invalid',400);
  if(input.task_id!==undefined)requireFoundation(UUID.test(input.task_id),'foundation_identity_invalid',400);
  return foundationTransaction(pool,'foundation-claim:'+input.machine_id,async db=>{
+  const eligible=await eligibleCoordinationTasks(db,input.machine_id);
   const row=(await db.query(`SELECT * FROM tasks WHERE task_type='workflow_dispatch' AND payload->>'commander_protocol'=$1
    AND COALESCE(payload->>'source','') NOT IN (${standaloneWorkerSourceList})
    AND payload->'foundation_request'->>'machine_id'=$2 AND status IN ('queued','in_progress')
    AND (result#>>'{foundation_agent_process,run_id}' IS NULL
      OR result#>>'{foundation_agent_process,run_id}' IS DISTINCT FROM result#>>'{foundation_runner,run_id}')
    AND ($4::boolean OR NOT payload ? 'resolved_auth_mode')
-   AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null,input.auth_routing===true])).rows[0];
+   AND (payload->>'source' IS DISTINCT FROM 'foundation_coordination' OR id=ANY($5::uuid[]))
+   AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null,input.auth_routing===true,eligible])).rows[0];
   if(!row)return {job:null};
+  if(row.payload?.source==='foundation_coordination'){
+   const locked=await db.query(`SELECT 1 FROM tenant_coordination WHERE task_id=$1 AND tenant_id=$2
+     AND NOT paused AND due_at>clock_timestamp() FOR SHARE`,[row.id,row.tenant_id]);
+   if(!locked.rowCount)return {job:null};
+  }
   if(row.result?.foundation_runner){
    const job=row.result.foundation_runner;requireFoundation(job.resolved_auth_mode===row.payload.resolved_auth_mode&&row.status==='in_progress'&&row.claimed_by==='foundation:'+input.machine_id&&job.task_id===row.id&&job.machine_id===input.machine_id,'foundation_task_owner_conflict');return {job};
   }
