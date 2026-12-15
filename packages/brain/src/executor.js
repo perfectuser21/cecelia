@@ -45,6 +45,7 @@ import { loadCache as _loadCache, getCachedLocation, getCachedConfig, refreshCac
 import { updateTaskStatus } from './task-updater.js';
 import { finalizeTask } from './lib/task-terminal.js';
 import { loadSkillContent } from './execution-shared.js';
+import { codingReviewResult } from './lib/coding-review-result.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import {
   isStandaloneCodingReview,
@@ -2004,7 +2005,8 @@ async function triggerCodexReview(task) {
 
     // 派发到本机 codex CLI（容器内默认 /usr/local/bin/codex，host fallback /opt/homebrew/bin/codex）
     // 独立编码评审只允许只读调查；其他隔离任务保持各自执行策略。
-    const sandbox = isStandaloneCodingReview(task) ? ['--sandbox', 'read-only'] : [];
+    const codingReview = isStandaloneCodingReview(task);
+    const sandbox = codingReview ? ['--sandbox', 'read-only'] : [];
     const codexBin = process.env.CODEX_BIN || '/opt/homebrew/bin/codex';
 
     // 预检 codex binary 是否存在 — 容器漏装 codex CLI 时返回 configError，不发 FAIL callback、
@@ -2032,13 +2034,26 @@ async function triggerCodexReview(task) {
       env: { ...process.env, TASK_ID: task.id, RUN_ID: runId, BRAIN_URL: process.env.BRAIN_URL || 'http://localhost:5221' },
     }));
 
-    // 收集 stdout，解析审查结果后回调 Brain
+    // 编码评审的 JSON 可能跨数据块和 exit 事件，等 close 后统一解码。
+    const chunks = [];
     let stdout = '';
-    child.stdout?.on('data', (d) => { stdout += d.toString(); });
+    child.stdout?.on('data', (d) => {
+      if (codingReview) chunks.push(Buffer.from(d));
+      else stdout += d.toString();
+    });
     let stderr = '';
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
 
+    let settled = false;
+    function beginCompletion() {
+      if (!codingReview) return true;
+      if (settled) return false;
+      settled = true;
+      return true;
+    }
+
     child.on('error', async (err) => {
+      if (!beginCompletion()) return;
       console.error(`[executor] codex spawn error: ${err.message} task=${task.id}`);
       try { unlinkSync(lockFile); } catch {}
       try {
@@ -2059,8 +2074,13 @@ async function triggerCodexReview(task) {
       }
     });
 
-    child.on('exit', async (code) => {
+    child.on(codingReview ? 'close' : 'exit', async (code) => {
+      if (!beginCompletion()) return;
       try { unlinkSync(lockFile); } catch {}
+      if (codingReview) {
+        try { stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
+        catch { stdout = ''; }
+      }
       console.log(`[executor] codex review exit code=${code} task=${task.id}`);
 
       // 环境级致命错误（config 不兼容/CLI 版本过旧/trust 拒绝）→ 不发 AI Failed callback
@@ -2109,14 +2129,16 @@ async function triggerCodexReview(task) {
 
       // 尝试从输出中提取 JSON verdict 并回调 Brain
       try {
-        const jsonMatch = stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
+        const jsonMatch = !codingReview && stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
         const verdict = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
         const brainUrl = process.env.BRAIN_URL || 'http://localhost:5221';
         const payload = {
           task_id: task.id,
           run_id: runId,
-          status: code === 0 ? 'AI Done' : 'AI Failed',
-          result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
+          ...(codingReview ? codingReviewResult(stdout, code) : {
+            status: code === 0 ? 'AI Done' : 'AI Failed',
+            result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
+          }),
           coding_type: 'codex-review',
         };
         await fetch(`${brainUrl}/api/brain/execution-callback`, {
