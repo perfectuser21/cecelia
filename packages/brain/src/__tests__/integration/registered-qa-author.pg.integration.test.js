@@ -320,3 +320,48 @@ it('原负责人从同一父单读回首轮和终态签名判断，重启不能�
   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',to_jsonb($2::text)) WHERE id=$1",[f.id,'c'.repeat(40)]);
   expect(await read(pool,f.id)).toBeNull();
 });
+
+it.each([87,88])('复核退出 %i 后只恢复经同一 Worker 确认的无效响应，保留原单和失败记录',async code=>{
+  const {createHash}=await import('node:crypto');
+  const f=await fixture(), binding=author.authorBinding(f.task);
+  const {criteria,...identity}=binding;
+  const receipt=attempt=>{
+    const pin={...identity,phase:'case-author',run_id:author.authorRunId(f.task,binding,attempt)};
+    const feedback={round:0,kind:'repairable',reason:'wrong_entrypoint',criteria_sha256:binding.criteria_sha256,
+      binding_sha256:author.authorFeedbackBinding(pin),criterion_sha256:createHash('sha256').update(criteria[0]).digest('hex'),
+      proposal_sha256:'2'.repeat(64)};
+    return {...pin,schema_version:'fleet-coding-qa-inspect/v1',machine_id:'us-mac-m4',request_nonce:randomUUID(),
+      status:'exited',signal:null,exit_code:code,author_outcome:author.authorOutcome(code,null,true),author_feedback:[feedback]};
+  };
+  const original=receipt(0), calls=[];
+  let current=original;
+  const step=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push([action,candidate.author_attempt]);
+    return current;
+  }});
+  const read=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[binding.author_task_id])).rows[0];
+  await step();
+  const failed=await read();
+  expect(failed.status).toBe('failed');
+  current={...original,run_id:randomUUID()};
+  await step();
+  expect((await read()).status).toBe('failed');
+  current={...original,request_nonce:randomUUID()};
+  await step();
+  if(code===88){
+    expect((await read()).status).toBe('failed');
+    expect(calls).toEqual([['inspect',0]]);
+    return;
+  }
+  expect(await read()).toMatchObject({status:'in_progress',result:{
+    qa_author_retry:{attempt:1},qa_author_review_recovery:{worker_receipt:original,handoff:failed.result.handoff},
+  }});
+  current=receipt(1);
+  await step();
+  expect(calls.at(-1)).toEqual(['inspect',1]);
+  expect((await read()).status).toBe('failed');
+  const count=calls.length;
+  await step();
+  expect(calls).toHaveLength(count);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
+});
