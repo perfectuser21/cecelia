@@ -228,6 +228,21 @@ for (const independent of [false, true]) test(`常规 CI 完成后继续${indepe
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });
 
+for (const independent of [false, true]) test('CI 成功后仍为草稿，双凭证均不签发 ' + independent, async () => {
+  const f = fixture({draft:true, independent});
+  const fetchFn = async (raw, options) => {
+    if (new URL(raw).pathname === `/repos/${repo}/pulls`) {
+      return Response.json([{number, head:{sha:head,ref:'cp-original',repo:{full_name:repo}},
+        base:{ref:'main',repo:{full_name:repo}}}]);
+    }
+    return f.fetchFn(raw, options);
+  };
+  const result = await checkPotetoMergeCandidate({repo, githubToken, brainToken, fetchFn, independent,
+    completedCi:{head,branch:'cp-original'}});
+  assert.equal(result,null);
+  assert.deepEqual(f.requests.map(r=>r.url.pathname), [`/repos/${repo}/pulls/${number}`]);
+});
+
 test('旧 CI 事件不会给更新后的 PR 发凭证或启动独立验收', async () => {
   const f = fixture({ independent: true });
   const fetchFn = async (raw, options) => {
