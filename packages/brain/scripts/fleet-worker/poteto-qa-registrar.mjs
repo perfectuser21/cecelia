@@ -121,12 +121,9 @@ export async function registerReviewedCases({envelope,key,ledger,replay,save,sta
   // Check every proposal before authorizing the first persistent registration.
   stage('REPLAY');
   const results=await replay(r,entries);
-  stage('RESULT_VERIFY');
   const failure=replayFailure(results,entries,r);
-  if (failure) {
-    stage('RESULT_VERIFY',failure);
-    throw Error('qa_registrar_replay_failed');
-  }
+  stage('RESULT_VERIFY',failure ?? undefined);
+  if (failure) throw Error('qa_registrar_replay_failed');
   const registrations=[];
   for(const entry of entries) {
     stage('LIVE_AUTHORITY');
