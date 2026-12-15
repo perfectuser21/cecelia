@@ -19,7 +19,7 @@ async function verifiedText(read, repo, blobSha) {
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
-async function readMethod(revision) {
+export async function readMethod(revision) {
   if (revision !== investigationRevision) throw Error('coding_investigation_method_unverified');
   return Promise.all(method.map(async ([path, blob, size]) => {
     try {
