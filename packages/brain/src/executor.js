@@ -1,4 +1,5 @@
 import { hasNativeAgentOwner, nativeAgentOwnerSql } from './lib/native-agent-authority.js';
+import { prepareCodingReviewPrompt } from './lib/coding-review-prompt.js';
 import { beginBrainLaunch, ownsBrainLaunch, finishBrainLaunch } from './drain.js';
 import { prepareInvocationDispatch, invocationTaskPrompt, invocationBridgeRequired,runInvocationActivities,reconcileInvocationLiveness } from './invocations/runtime.js';
 import {createInvocationActivityExecutor} from './invocations/activity-worker.js';
@@ -1886,7 +1887,7 @@ const _TASK_ROUTES = {
   qa:                       _prepareCodeReviewArgs,
   audit:                    _prepareCodeReviewArgs,
   research:                 _prepareResearchPrompt,
-  code_review:              _prepareCodeReviewArgs,
+  code_review:              prepareCodingReviewPrompt,
   strategist_decision:      _prepareStrategistDecisionPrompt,
   ci_patrol:                _prepareCiPatrolPrompt,
 };
@@ -1997,7 +1998,8 @@ async function triggerCodexReview(task) {
     console.log(`[executor] triggerCodexReview: 使用本机 codex CLI task=${task.id} type=${task.task_type}`);
 
     // 派发到本机 codex CLI（容器内默认 /usr/local/bin/codex，host fallback /opt/homebrew/bin/codex）
-    // 使用 codex exec 非交互模式，prompt 通过 stdin 传入（避免 shell 转义问题）
+    // 独立编码评审只允许只读调查；其他隔离任务保持各自执行策略。
+    const sandbox = task.task_type === 'code_review' ? ['--sandbox', 'read-only'] : [];
     const codexBin = process.env.CODEX_BIN || '/opt/homebrew/bin/codex';
 
     // 预检 codex binary 是否存在 — 容器漏装 codex CLI 时返回 configError，不发 FAIL callback、
@@ -2018,7 +2020,7 @@ async function triggerCodexReview(task) {
       };
     }
 
-    const child = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:process.env.CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn(codexBin, ['exec', '-c', 'approval_policy="never"', promptContent], {
+    const child = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:process.env.CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn(codexBin, ['exec', ...sandbox, '-c', 'approval_policy="never"', promptContent], {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: WORK_DIR,
