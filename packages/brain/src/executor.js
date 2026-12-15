@@ -1,5 +1,4 @@
 import { hasNativeAgentOwner, nativeAgentOwnerSql } from './lib/native-agent-authority.js';
-import { prepareCodingReviewPrompt } from './lib/coding-review-prompt.js';
 import { beginBrainLaunch, ownsBrainLaunch, finishBrainLaunch } from './drain.js';
 import { prepareInvocationDispatch, invocationTaskPrompt, invocationBridgeRequired,runInvocationActivities,reconcileInvocationLiveness } from './invocations/runtime.js';
 import {createInvocationActivityExecutor} from './invocations/activity-worker.js';
@@ -1739,7 +1738,11 @@ ${task.description || ''}
 - 将结果写入适当的 markdown 文件`;
 }
 
-function _prepareCodeReviewArgs(task) {
+async function _prepareCodeReviewArgs(task) {
+  if (task.task_type === 'code_review') {
+    const { prepareCodingReviewPrompt } = await import('./lib/coding-review-prompt.js');
+    return prepareCodingReviewPrompt(task);
+  }
   const repoPath = task.payload?.repo_path || '';
   const since = task.payload?.since_hours ? `--since=${task.payload.since_hours}h` : '';
   return `/code-review ${repoPath} ${since}`.trim();
@@ -1887,7 +1890,7 @@ const _TASK_ROUTES = {
   qa:                       _prepareCodeReviewArgs,
   audit:                    _prepareCodeReviewArgs,
   research:                 _prepareResearchPrompt,
-  code_review:              prepareCodingReviewPrompt,
+  code_review:              _prepareCodeReviewArgs,
   strategist_decision:      _prepareStrategistDecisionPrompt,
   ci_patrol:                _prepareCiPatrolPrompt,
 };

@@ -1,5 +1,5 @@
-import { investigationRevision } from './coding-investigation-contract.js';
 import { readMethod } from './coding-investigation-materials.js';
+import { investigationRevision } from './coding-investigation-contract.js';
 
 export async function prepareCodingReviewPrompt(task) {
   const [mode, investigation] = await readMethod(investigationRevision);
