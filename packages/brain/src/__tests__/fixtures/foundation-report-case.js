@@ -27,7 +27,11 @@ function installAppServer(fixture,status,expectedMode='api-only') {
   const command=path.join(home,'codex.cjs');
   const server=appServerFixture(`
     const {task_id,run_id,input}=JSON.parse(fs.readFileSync('../frozen/workflow-run-input.json'));
-    assert.equal(process.env.CODEX_HOME,${JSON.stringify(expectedMode==='subscription'?subscription:home)});
+    const selected=process.env.CODEX_HOME===${JSON.stringify(subscription)}?'subscription':
+      process.env.CODEX_HOME===${JSON.stringify(home)}?'api-only':null;
+    assert(selected);
+    ${expectedMode===null?'':`assert.equal(selected,${JSON.stringify(expectedMode)});`}
+    fs.writeFileSync(${JSON.stringify(path.join(fixture.root,'selected-mode.txt'))},selected);
     assert(goal.objective.includes('run-review.json'));
     const child=require('node:crypto').randomUUID();
     const status=${JSON.stringify(status)};
@@ -218,6 +222,48 @@ it.each([
     expect(await read(taskId)).toEqual(task);
   } finally {await fixture.close();}
 },90000);
+
+it('同一 Worker 配置连续接单时按本单选择，历史运行和双语回执互不串单',async()=>{
+  const fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false});
+  try {
+    await fixture.publish({environment:'production'});
+    installAppServer(fixture,'completed',null);
+    const config=path.join(fixture.root,'worker.json'), initial=fs.readFileSync(config);
+    const observed=path.join(fixture.root,'selected-mode.txt');
+    const tenant=randomUUID(), orders=[];
+    for(const [choice,requested,expected,label] of [
+      ['订阅','subscription','subscription','订阅'],
+      ['API','api-only','api-only','API'],
+      ['自动','auto','api-only','API'],
+      ['订阅','subscription','subscription','订阅'],
+    ]){
+      const challenge=randomUUID().replaceAll('-','');
+      const {taskId,pageId,zhPageId}=await dispatch(fixture,tenant,challenge,'production',choice);
+      fs.rmSync(observed,{force:true});
+      const execution=await fixture.worker(taskId).done;
+      expect(execution.code).toBe(0);
+      expect(fs.readFileSync(observed,'utf8')).toBe(expected);
+      expect(fs.readFileSync(config).equals(initial)).toBe(true);
+      const route=`执行方式：${choice} → ${label}`;
+      await assertMirror(fixture.pool,pageId,zhPageId,'completed',route);
+      orders.push({taskId,route,requested,expected,digest:createHash('sha256').update(challenge).digest('hex')});
+    }
+    const runs=new Set();
+    for(const order of orders){
+      const {rows}=await fixture.pool.query(`SELECT r.*,t.result AS task_result FROM task_runs r
+        JOIN tasks t ON t.id=r.task_id WHERE r.task_id=$1`,[order.taskId]);
+      expect(rows).toHaveLength(1);
+      const [run]=rows;
+      runs.add(run.run_id);
+      expect(run.context).toMatchObject({execution_mode:order.requested,resolved_auth_mode:order.expected});
+      expect(run.task_result.foundation_result.workflow_result.deliveries[0].outputs.digest).toBe(order.digest);
+      const report=JSON.stringify(buildTaskRunNotionBodyBlock(run));
+      expect(report).toContain(order.route);
+      expect(report).not.toContain(fixture.root);
+    }
+    expect(runs.size).toBe(4);
+  } finally {await fixture.close();}
+},120000);
 
 // 历史样本仅合成报告，运行号、冻结版本与租户归属都取自真正的登记和绑定。
 it('通用运行报告按租户与版本读取 100 份，锁定窗口且跨租户不可见',async()=>{
