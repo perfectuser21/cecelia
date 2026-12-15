@@ -162,7 +162,7 @@ export async function runSkillInventorySync(pool, opts = {}) {
       .map(([k, v]) => [k, { status: v?.status, count: counts[k], ...(v?.error ? { error: String(v.error).slice(0, 200) } : {}) }]));
     await writeState(client, {
       ...state, finished_at: new Date().toISOString(), sources, counts, tripped, upserted, marked,
-      ...(sourcesOk ? { last_ok_at: nowIso, last_ok_counts: counts } : {}),
+      ...(canJudge ? { last_ok_at: nowIso, last_ok_counts: counts } : {}),
     });
     if (!canJudge) console.warn(`[skill-inventory-sync] 本轮不判缺席：来源齐=${sourcesOk} 熔断=${tripped.join(',') || '-'}`);
     return { ok: true, upserted, marked, sourcesOk, tripped };
