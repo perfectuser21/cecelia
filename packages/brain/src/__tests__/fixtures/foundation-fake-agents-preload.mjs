@@ -13,6 +13,7 @@ globalThis.fetch=async (url,options={})=>{
  if(!skill||!Buffer.from(skill.data,'base64').toString('utf8').includes('协议输入'))throw Error('fixture_skill_missing');
  const digest=createHash('sha256').update(prompt.input.challenge).digest('hex');
  const result={task_id:prompt.task_id,run_id:prompt.run_id,status:'completed',summary:'摘要已计算',
+  run_review:{task_id:prompt.task_id,run_id:prompt.run_id,goal_met:true,issues:[],suggestion:'保留核验记录'},
   evidence:[{ref:'fixture:sha256:'+digest}],deliveries:[{activity_key:'digest',outputs:{sha256:digest}}]};
  const events=[{type:'agent.session.created',session:{id:session}},
   {type:'agent.session.turn.created',session_id:session,turn:{id:turn,subagent_id:null}},

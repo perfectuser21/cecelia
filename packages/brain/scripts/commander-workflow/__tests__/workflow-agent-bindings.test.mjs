@@ -101,3 +101,15 @@ test('已冻结的档案参与运行摘要，篡改内容无法恢复',()=>{
  fs.writeFileSync(path.join(path.dirname(manifest.profile.cwd),'manifest.json'),JSON.stringify(manifest));
  expect(()=>prepare(manifest.run.run_id)).toThrow('immutable_conflict');
 });
+
+test('主 Agent 的复盘偏好随本机档案冻结，重放沿用原文',()=>{
+ const {prepare,catalog,save}=fixture();
+ catalog.review_instructions='优先复盘耗时。';save();
+ const first=prepare();
+ expect(first.profile.agent_selection.review_instructions).toBe(catalog.review_instructions);
+ catalog.review_instructions='优先复盘重试。';save();
+ expect(prepare(first.run.run_id)).toEqual(first);
+ expect(prepare().profile.agent_selection.review_instructions).toBe(catalog.review_instructions);
+ catalog.review_instructions={};save();
+ expect(()=>prepare()).toThrow('foundation_agent_invalid');
+});

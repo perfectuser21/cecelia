@@ -1,0 +1,197 @@
+import {pushQiumiStatus} from '../../notion-gtd-sync.js';
+import {startRun,finishRun} from '../../lib/task-run.js';
+import {claimFoundationTask} from '../../workflow-foundation/claim.js';
+import {expect,it} from 'vitest';
+import {randomUUID,createHash} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {appServerFixture} from '../../../scripts/commander-workflow/__tests__/app-server-fixture.mjs';
+import {dispatchNotionFoundation} from '../../notion-foundation-dispatch.js';
+import {ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
+import {buildTaskRunNotionBodyBlock} from '../../notion-push-sync.js';
+import {foundationHttpFixture} from './workflow-foundation-http.js';
+import {FOUNDATION_FIXTURE_REPO} from './workflow-foundation-db.js';
+
+// 只替换模型和外部 Notion 服务。真实 Worker 进程从本机 Brain HTTP 领取，启动 DBOS 和 stdio 子进程。
+function installAppServer(fixture,status) {
+  const home=path.join(fs.realpathSync(fixture.root),'codex-fixture');
+  fs.mkdirSync(home,{mode:0o700});
+  fs.writeFileSync(path.join(home,'auth.json'),JSON.stringify({
+    auth_mode:'apikey',OPENAI_API_KEY:'fixture-credential',
+  }),{mode:0o600});
+  const command=path.join(home,'codex.cjs');
+  const server=appServerFixture(`
+    const {task_id,run_id,input}=JSON.parse(fs.readFileSync('../frozen/workflow-run-input.json'));
+    assert(goal.objective.includes('run-review.json'));
+    const child=require('node:crypto').randomUUID();
+    const status=${JSON.stringify(status)};
+    const completed=status==='completed';
+    const digest=require('node:crypto').createHash('sha256').update(input.challenge).digest('hex');
+    notify('item/completed',{turnId,item:{id:child,type:'subAgentActivity',kind:'started',
+      agentThreadId:child,agentPath:'/root/digest',model:'fixture-child'}});
+    for(const id of [child,threadId])notify('thread/tokenUsage/updated',{threadId:id,turnId,
+      tokenUsage:{total:{inputTokens:28,outputTokens:6,cachedInputTokens:4}}});
+    notify('turn/completed',{threadId:child,turn:{id:turnId,status:'completed',
+      startedAt:1760000001,completedAt:1760000003,items:[]}});
+    fs.writeFileSync('run-review.json',JSON.stringify({task_id,run_id,goal_met:completed,
+      issues:[{activity_id:'digest',category:'skill',recovered:completed,lesson:'重新核实输入长度'}],
+      suggestion:'补充空输入回归'}));
+    fs.writeFileSync('workflow-result.json',JSON.stringify({task_id,run_id,status,summary:'随机挑战执行记录',
+      evidence:[{ref:'fixture:digest'}],deliveries:completed?[{activity_key:'digest',outputs:{digest}}]:[]}));
+    finishTurn();
+  `);
+  fs.writeFileSync(command,'#!/usr/bin/env node\n'+server,{mode:0o700});
+  const file=path.join(fixture.root,'worker.json');
+  const config=JSON.parse(fs.readFileSync(file));
+  fs.writeFileSync(file,JSON.stringify({...config,codex_auth:{mode:'api-only',home},codex_command:command}));
+}
+
+async function dispatch(fixture,tenantId,challenge) {
+  const originDatabaseId=randomUUID(),pageId=randomUUID(),zhPageId=randomUUID();
+  const order={key:fixture.key,pageId,zhPageId,title:'通用运行报告验收',
+    sourceDatabaseId:ENGLISH_TASKS_DB,originDatabaseId,sourceTenantId:'fixture-source',
+    scopesJson:JSON.stringify([{source_database_id:originDatabaseId,source_tenant_id:'fixture-source',
+      tenant_id:tenantId,machine_id:'fixture-host',repo:FOUNDATION_FIXTURE_REPO}]),
+    body:JSON.stringify({challenge})};
+  const result=await dispatchNotionFoundation(fixture.pool,order);
+  expect(await dispatchNotionFoundation(fixture.pool,order)).toEqual(result);
+  return {taskId:result.taskId,pageId,zhPageId};
+}
+
+async function assertMirror(pool,pageId,zhPageId,status) {
+  const patches=new Map(),blocks=new Map();
+  async function notionReq(_token,url,method,body) {
+    if(method==='GET'&&url==='/pages/'+zhPageId)return {properties:{状态:{status:{name:'进行中'}}}};
+    for(const page of [pageId,zhPageId]){
+      if(method==='PATCH'&&url==='/pages/'+page)patches.set(page,body.properties);
+      if(method==='PATCH'&&url==='/blocks/'+page+'/children')
+        blocks.set(page,{...body.children[0],id:'progress-'+page});
+      if(method==='GET'&&url.startsWith('/blocks/'+page+'/children?'))
+        return {results:blocks.has(page)?[blocks.get(page)]:[],has_more:false};
+      if(method==='GET'&&url.startsWith('/blocks/progress-'+page+'/children?'))
+        return {results:blocks.get(page).toggle.children,has_more:false};
+    }
+    return {};
+  }
+  const sync=()=>pushQiumiStatus(pool,'fixture',{notionReq});
+  expect((await sync()).pushed).toBe(1);
+  const [zh,en]={completed:['已完成','Done'],failed:['失败','Failed'],blocked:['受阻','Blocked']}[status];
+  expect(patches.get(zhPageId).状态.status.name).toBe(zh);
+  expect(patches.get(pageId).Status.status.name).toBe(en);
+  expect(blocks.size).toBe(2);
+  if(status==='completed')for(const block of blocks.values())expect(JSON.stringify(block)).toContain('100%');
+  expect((await sync()).pushed).toBe(0);
+}
+
+it.each(['completed','failed','needs_review'])('通用运行报告闭环 %s',async status=>{
+  const fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false});
+  try {
+    const {registration,release}=await fixture.publish({environment:'production'});
+    installAppServer(fixture,status);
+    const tenantId=randomUUID(),challenge=randomUUID().replaceAll('-','');
+    const {taskId,pageId,zhPageId}=await dispatch(fixture,tenantId,challenge);
+    const execution=await fixture.worker(taskId).done;
+    expect(execution,JSON.stringify(execution)).toMatchObject({code:0});
+    const {rows:[task]}=await fixture.pool.query('SELECT * FROM tasks WHERE id=$1',[taskId]);
+    const expected=status==='needs_review'?'blocked':status;
+    expect(task,JSON.stringify(task.result.foundation_reconciliation)).toMatchObject({
+      status:expected,tenant_id:tenantId,payload:{requires_native_agent:true,notion_page_id:pageId,notion_zh_page_id:zhPageId},
+      result:{foundation_reconciliation:{dbos_status:'SUCCESS',status:expected}},
+    });
+    // 模拟 App Server 只发子线程启动事件，不靠业务 Skill 额外补进度。
+    expect(task.result.activity_events.filter(e=>e.action==='start')).toEqual([
+      {id:'digest',action:'start',source:'native_agent'},
+    ]);
+    const runId=task.result.foundation_runner.run_id;
+    if(status==='completed')expect(task.result.foundation_result.workflow_result.deliveries[0].outputs.digest)
+      .toBe(createHash('sha256').update(challenge).digest('hex'));
+    const runs=async()=> (await fixture.pool.query('SELECT * FROM task_runs WHERE task_id=$1',[taskId])).rows;
+    const rows=await runs();
+    expect(rows).toHaveLength(1);
+    // 用派单和领取时的标识核对落库结果，防止将别的任务或重试的报告挂到本次运行。
+    expect(rows[0]).toMatchObject({task_id:taskId,run_id:runId});
+    expect(rows[0].result.agent_sessions).toMatchObject([
+      {activity_id:null,model:'fixture-parent',tokens_in:28},
+      {activity_id:'digest',model:'fixture-child',tokens_in:28,cached_tokens:4,tokens_out:6,
+        started_at:new Date(1760000001000).toISOString(),ended_at:new Date(1760000003000).toISOString(),duration_ms:2000},
+    ]);
+    expect(rows[0].result.run_report).toMatchObject({
+      schema_version:1,task_id:taskId,run_id:runId,activity_keys:['digest'],
+      delivered_keys:status==='completed'?['digest']:[],workflow_id:registration.workflow_id,workflow_key:fixture.key,
+      workflow_definition_version_id:registration.current_definition_version_id,release_id:release.id,
+      status:expected,review:{task_id:taskId,run_id:runId,goal_met:status==='completed',
+        issues:[{activity_id:'digest',category:'skill',recovered:status==='completed'}],suggestion:'补充空输入回归'},
+    });
+    const body=JSON.stringify(buildTaskRunNotionBodyBlock(rows[0]));
+    for(const s of ['运行报告','fixture-child','补充空输入回归'])expect(body).toContain(s);
+    expect(body).not.toContain(challenge);
+    const replay=await fixture.request('/workflow-foundation/tasks/'+taskId+'/reconcile',
+      {machine_id:'fixture-host',run_id:runId});
+    expect(replay.body.status).toBe(expected);
+    expect(await runs()).toEqual(rows);
+    await assertMirror(fixture.pool,pageId,zhPageId,expected);
+  } finally {await fixture.close();}
+},90000);
+
+// 历史样本仅合成报告，运行号、冻结版本与租户归属都取自真正的登记和绑定。
+it('通用运行报告按租户与版本读取 100 份，锁定窗口且跨租户不可见',async()=>{
+  const fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false});
+  try {
+    const {registration}=await fixture.publish({environment:'production'});
+    const {pool}=fixture;
+    const scope={tenantId:randomUUID(),workflowId:registration.workflow_id,machineId:'fixture-host'};
+    const other=randomUUID();
+    const claim=async tenantId=>{
+      const {taskId}=await dispatch(fixture,tenantId,randomUUID().replaceAll('-',''));
+      return (await claimFoundationTask(pool,{machine_id:'fixture-host',task_id:taskId})).job;
+    };
+    const primary=await claim(scope.tenantId);
+    const history=async (job,success,repeat=false)=>{
+      const runId=repeat?randomUUID():job.run_id;
+      if(repeat)await startRun({taskId:job.task_id,runId,source:'commander-foundation',
+        context:{workflow_key:fixture.key},definition:{...job.definition,attempt_key:runId}},{pool});
+      const result={
+        run_report:{schema_version:1,status:success?'completed':'failed',workflow_id:scope.workflowId,
+          workflow_key:fixture.key,workflow_definition_version_id:registration.current_definition_version_id,
+          review:{task_id:job.task_id,run_id:runId,goal_met:success,issues:[],suggestion:'不得回传历史原文'}},
+        agent_sessions:[{activity_id:'digest',model:'fixture-child',status:'completed',attempt:1,
+          tokens_in:8,tokens_out:3,cached_tokens:2,duration_ms:2000,outcome:success?'delivered':'fail'}],
+      };
+      expect(await finishRun({runId,status:success?'success':'failed',result},
+        {pool,strict:true,emit:async()=>{}})).toEqual({updated:true});
+      return runId;
+    };
+    await history(primary,false);
+    let throughRunId;
+    for(let n=0;n<100;n++)throughRunId=await history(primary,n>=10,true);
+    const foreign=await history(await claim(other),false);
+    await history(primary,true,true);
+    const {loadRunInsights}=await import('../../workflow-foundation/run-insights.js');
+    const insight=await loadRunInsights(pool,{...scope,throughRunId});
+    expect(insight).toMatchObject({sample_size:100,completed:90,failed:10,success_rate:0.9,
+      coverage:{report_runs:100,review_runs:100,session_runs:100},
+      versions:[{workflow_definition_version_id:registration.current_definition_version_id,sample_size:100}],
+      activities:[{activity_id:'digest',attempts:100,delivered:90}],
+    });
+    expect(JSON.stringify(insight)).not.toContain('不得回传历史原文');
+    expect(insight.next_before).toBeTruthy();
+    expect(await loadRunInsights(pool,{...scope,before:insight.next_before})).toMatchObject({sample_size:1,failed:1});
+    expect(await loadRunInsights(pool,{...scope,machineId:'other-host',throughRunId})).toMatchObject({sample_size:0});
+    expect(await loadRunInsights(pool,{...scope,throughRunId:foreign})).toMatchObject({sample_size:0});
+    expect(await loadRunInsights(pool,{...scope,tenantId:other,throughRunId})).toMatchObject({sample_size:0});
+    expect(await loadRunInsights(pool,{...scope,tenantId:other})).toMatchObject({sample_size:1,failed:1});
+
+    // 下一张普通业务单领取时，冻结统计与业务参数分开，不共享前一租户的原文。
+    installAppServer(fixture,'completed');
+    const {taskId}=await dispatch(fixture,scope.tenantId,randomUUID().replaceAll('-',''));
+    const execution=await fixture.worker(taskId).done;
+    expect(execution,JSON.stringify(execution)).toMatchObject({code:0});
+    const {rows:[task]}=await pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId]);
+    expect(task.status,JSON.stringify(task.result.foundation_reconciliation)).toBe('completed');
+    const file=path.join(fixture.stateRoot,task.result.foundation_runner.run_id,'workflow-agent/frozen/workflow-run-input.json');
+    const frozen=JSON.parse(fs.readFileSync(file));
+    expect(frozen.input).not.toHaveProperty('__run_insights');
+    expect(frozen.run_insights).toMatchObject({sample_size:100,completed:91,failed:9});
+    expect(JSON.stringify(frozen.run_insights)).not.toContain('不得回传历史原文');
+  } finally {await fixture.close();}
+},90000);

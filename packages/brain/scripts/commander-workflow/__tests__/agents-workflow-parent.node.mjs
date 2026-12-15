@@ -93,3 +93,18 @@ test('does not commit delivery after ownership is cancelled during the API call'
   await assert.rejects(runAgentsWorkflowParent({...f,signal:owner.signal},{invoke:async()=>{owner.abort();return {text:JSON.stringify(receipt),cleanupStatus:'deleted'};}}),/aborted/);
   assert.equal(fs.existsSync(path.join(f.runDir,'workflow-agent','api-result.json')),false);
 });
+
+test('API 复盘身份不符时保留业务回执，忽略模型自报的会话数据',async t=>{
+  const f=fixture(t);
+  const receipt={task_id:f.run.task_id,run_id:f.run.run_id,status:'completed',summary:'done',
+    evidence:[{ref:'artifact:verified'}],deliveries:[{activity_key:'work',outputs:{value:'ok'}}]};
+  const result=await runAgentsWorkflowParent({...f,model:'fixture-model'},{
+    invoke:async()=>({sessionId:'opaque-session',cleanupStatus:'deleted',text:JSON.stringify({...receipt,
+      run_review:{task_id:f.run.task_id,run_id:randomUUID(),goal_met:true,issues:[],suggestion:'不应写入'}})})});
+  assert.deepEqual(result.workflow_result,receipt);
+  assert.equal(result.run_review,undefined);
+  assert.equal(result.agent_sessions.length,1);
+  assert.equal(result.agent_sessions[0].model,'fixture-model');
+  assert(!JSON.stringify(result).includes('opaque-session'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(result.transcript_path,'utf8')),receipt);
+});
