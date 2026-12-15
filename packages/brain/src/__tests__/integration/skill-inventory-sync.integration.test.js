@@ -27,9 +27,9 @@ const inventory = ({ names = [`${T}a`], broken = [], ocStatus = 'ok' } = {}) => 
     openclaw: ocStatus === 'ok' ? { status: 'ok', items: [] } : { status: 'fail', error: 'x' },
   },
 });
-async function seedDrift(now) {
+async function seedDrift(now, extra = []) {
   await pool.query(`INSERT INTO working_memory (key, value_json, updated_at) VALUES ('skill_manifest_drift', $1, NOW())
-    ON CONFLICT (key) DO UPDATE SET value_json = $1`, [JSON.stringify({ checked_at: new Date(now).toISOString(), truth: { status: 'ok' }, machines: [] })]);
+    ON CONFLICT (key) DO UPDATE SET value_json = $1`, [JSON.stringify({ checked_at: new Date(now).toISOString(), truth: { status: 'ok' }, machines: [{ dirs: [{ label: 'claude', extra }] }] })]);
 }
 const run = (inv, now) => runSkillInventorySync(pool, { force: true, now, inContainer: false, exec: async () => JSON.stringify(inv) });
 
@@ -66,5 +66,25 @@ describe('skill-inventory-sync 真库', () => {
     await run(inventory(), t0 + 25 * 3600e3);
     ({ rows } = await pool.query(`SELECT presence FROM skill_registry WHERE name=$1`, [`${T}old`]));
     expect(rows[0].presence).toBe('gone');
+  });
+
+  it('旧来源独有技能不因断链、超过宽限期或仅有跑场机名称而丢失正文或变更状态', async () => {
+    const now = Date.now();
+    const names = ['workspace', 'managed', 'workshop'].map(kind => T + kind);
+    for (const name of names) {
+      await pool.query(`INSERT INTO skill_registry (name, source_kind, presence, content_md)
+        VALUES ($1, $2, 'present', '保留正文')`, [name, 'openclaw-' + name.slice(T.length)]);
+    }
+    for (const t of [now, now + 25 * 3600e3]) {
+      await seedDrift(t, [names[2]]);
+      await run(inventory({ broken: [names[0]] }), t);
+    }
+    const { rows } = await pool.query(`SELECT name, presence, content_md, absent_since, last_seen_at, source_kind
+      FROM skill_registry WHERE name = ANY($1::text[])`, [names]);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(row).toMatchObject({ presence: 'present', content_md: '保留正文', absent_since: null,
+        last_seen_at: null, source_kind: 'openclaw-' + row.name.slice(T.length) });
+    }
   });
 });
