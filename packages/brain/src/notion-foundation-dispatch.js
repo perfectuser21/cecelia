@@ -1,4 +1,4 @@
-import { createFoundationTask } from './workflow-foundation/registry.js';
+import { createFoundationTask, resolveFoundationAuth } from './workflow-foundation/registry.js';
 import { notionScopes, scopedFoundationBinding } from './workflow-foundation/notion-scope.js';
 import { UUID, foundationError } from './workflow-foundation/contracts.js';
 import { ENGLISH_TASKS_DB, explicitLeadgenStages } from './notion-leadgen-dispatch.js';
@@ -140,11 +140,20 @@ export async function dispatchNotionFoundation(pool, {
     || (binding.fixed_input?.binding_key && hostResourceFields.some(field => Object.hasOwn(input,field))) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
     throw invalid('notion_foundation_input_invalid');
   }
+  const routing = current ? {
+    nativeScope: current.native_scope, executionMode,
+    resolvedAuthMode: resolveFoundationAuth(executionMode, current.native_scope.environment),
+  } : {};
   const { task } = await createTask(pool, {
     workflow_id: binding.workflow_id, release_id: binding.release_id,
     input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,
   }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key,
     ...(binding.fixed_input?.binding_key ? { managedBindingKey: binding.fixed_input.binding_key } : {}),
-    ...(current ? { nativeScope: current.native_scope, executionMode } : {}) } });
+    ...routing } });
+  // 重投时只返回原单保存的选择。旧任务没有这份记录，不补猜。
+  if (current && task.payload?.resolved_auth_mode) {
+    const { execution_mode, resolved_auth_mode } = task.payload;
+    return { taskId: task.id, kind: 'workflow_dispatch', execution_mode, resolved_auth_mode };
+  }
   return { taskId: task.id, kind: 'workflow_dispatch' };
 }

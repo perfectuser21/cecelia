@@ -66,6 +66,8 @@ export async function createFoundationTask(pool,input,services={}){
  const mode=directNotion?.executionMode===undefined?'auto':directNotion.executionMode;
  const environment=nativeScope?.environment??'production';
  const routing=nativeScope?{execution_mode:mode,resolved_auth_mode:resolveFoundationAuth(mode,environment)}:{};
+ if(directNotion?.resolvedAuthMode!==undefined)requireFoundation(
+  directNotion.resolvedAuthMode===routing.resolved_auth_mode,'foundation_auth_mode_conflict');
  const requestHash=digest(input),sourceId=review?'foundation:review:'+input.idempotency_key
   :notionPageId?'foundation:notion:'+notionPageId:'foundation:'+digest({workflow_id:input.workflow_id,key:input.idempotency_key});
  return foundationTransaction(pool,sourceId,async db=>{

@@ -86,6 +86,8 @@ async function dispatch(fixture,tenantId,challenge,environment='production',choi
     const {taskId,kind}=await ingest();
     expect(kind).toBe('workflow_dispatch');
     expect(receipts[0]).toContain('brain:'+taskId);
+    const resolved=choice==='API'||choice==='订阅'?choice:environment==='production'?'API':'订阅';
+    expect(receipts[0]).toContain(`执行方式：${choice??'自动'} → ${resolved}`);
     expect(await ingest()).toMatchObject({taskId,kind});
     expect(receipts).toHaveLength(2);
     return {taskId,pageId,zhPageId};

@@ -675,8 +675,9 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
     return blocked(invalidInput ? 'Workflow 未派发：正文须是符合该流程要求的 JSON 对象。'
       : 'Workflow 未派发：请核对执行绑定、独立发布版本或已有派单。');
   }
-  await writeStatusReceipt(token, page, description, `brain:${result.taskId} ✓已接管`);
-  return result;
+  const receipt = [...modeLines(result), `brain:${result.taskId} ✓已接管`].join(' · ');
+  await writeStatusReceipt(token, page, description, receipt);
+  return { taskId: result.taskId, kind: result.kind };
 }
 
 /** 已有接管收据幂等；显式 Workflow 选择与普通原生任务分别入账。 */

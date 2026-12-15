@@ -124,7 +124,7 @@ it.each(['production','staging'])('受信环境 %s 自动选择且允许按单�
     for(const [choice,requested,resolved] of [['自动','auto',fallback],['订阅','subscription','subscription'],['API','api-only','api-only']]){
       const page=randomUUID();
       const {taskId}=await dispatch(page,choice);
-      await expect(dispatch(page,choice)).resolves.toEqual({taskId,kind:'workflow_dispatch'});
+      await expect(dispatch(page,choice)).resolves.toEqual({taskId,kind:'workflow_dispatch',execution_mode:requested,resolved_auth_mode:resolved});
       await expect(dispatch(page,choice==='订阅'?'API':'订阅')).rejects.toThrow('foundation_idempotency_conflict');
       const claim={machine_id:'fixture-host',task_id:taskId,auth_routing:true};
       const {job}=(await f.request('/workflow-foundation/claim',claim)).body;
