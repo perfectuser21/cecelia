@@ -31,7 +31,7 @@ function installAppServer(fixture,status,expectedMode='api-only') {
       process.env.CODEX_HOME===${JSON.stringify(home)}?'api-only':null;
     assert(selected);
     ${expectedMode===null?'':`assert.equal(selected,${JSON.stringify(expectedMode)});`}
-    fs.writeFileSync(${JSON.stringify(path.join(fixture.root,'selected-mode.txt'))},selected);
+    fs.writeFileSync(require('node:path').join(${JSON.stringify(fixture.root)},task_id+'.mode'),selected,{flag:'wx'});
     assert(goal.objective.includes('run-review.json'));
     const child=require('node:crypto').randomUUID();
     const status=${JSON.stringify(status)};
@@ -231,7 +231,6 @@ it('同一 Worker 配置连续接单时按本单选择，历史运行和双语�
     await fixture.publish({environment:'production'});
     installAppServer(fixture,'completed',null);
     const config=path.join(fixture.root,'worker.json'), initial=fs.readFileSync(config);
-    const observed=path.join(fixture.root,'selected-mode.txt');
     const tenant=randomUUID(), orders=[], loop=fixture.workerLoop();
     for(const [choice,requested,expected,label] of [
       ['订阅','subscription','subscription','订阅'],
@@ -241,7 +240,7 @@ it('同一 Worker 配置连续接单时按本单选择，历史运行和双语�
     ]){
       const challenge=randomUUID().replaceAll('-','');
       const {taskId,pageId,zhPageId}=await dispatch(fixture,tenant,challenge,'production',choice);
-      fs.rmSync(observed,{force:true});
+      const observed=path.join(fixture.root,taskId+'.mode');
       expect(await loop.waitFor(taskId)).toBe('completed');
       expect(fs.readFileSync(observed,'utf8')).toBe(expected);
       expect(fs.readFileSync(config).equals(initial)).toBe(true);
