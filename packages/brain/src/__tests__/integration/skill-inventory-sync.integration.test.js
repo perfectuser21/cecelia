@@ -18,13 +18,12 @@ afterEach(async () => {
 });
 
 const item = (name, digest) => ({ name, path: `/h/.claude/skills/${name}/SKILL.md`, real_path: `/h/.claude/skills/${name}/SKILL.md`, digest, lines: 2, truncated: false, files: ['SKILL.md'] });
-const inventory = ({ names = [`${T}a`], broken = [], ocStatus = 'ok' } = {}) => ({
+const inventory = ({ names = [`${T}a`], broken = [], repoStatus = 'ok' } = {}) => ({
   ok: true, contents: { dA: '---\ndescription: 新描述\n---\n' },
   sources: {
     claude: { status: 'ok', items: names.map((n) => item(n, 'dA')), broken },
     agents: { status: 'ok', items: [], broken: [] },
-    repo: { status: 'ok', items: [] },
-    openclaw: ocStatus === 'ok' ? { status: 'ok', items: [] } : { status: 'fail', error: 'x' },
+    repo: repoStatus === 'ok' ? { status: 'ok', items: [] } : { status: 'fail', error: 'x' },
   },
 });
 async function seedDrift(now, extra = []) {
@@ -57,7 +56,7 @@ describe('skill-inventory-sync 真库', () => {
     const t0 = Date.parse('2026-09-30T00:00:00Z');
     await seedDrift(t0);
     await pool.query(`INSERT INTO skill_registry (name, presence) VALUES ($1,'present'), ($2,'present')`, [`${T}ghost`, `${T}old`]);
-    await run(inventory({ broken: [`${T}ghost`], ocStatus: 'fail' }), t0);
+    await run(inventory({ broken: [`${T}ghost`], repoStatus: 'fail' }), t0);
     let { rows } = await pool.query(`SELECT name, presence, absent_since FROM skill_registry WHERE name IN ($1,$2) ORDER BY name`, [`${T}ghost`, `${T}old`]);
     expect(rows.find((x) => x.name === `${T}ghost`).presence).toBe('broken');
     expect(rows.find((x) => x.name === `${T}old`).absent_since).toBeNull();
@@ -86,5 +85,21 @@ describe('skill-inventory-sync 真库', () => {
       expect(row).toMatchObject({ presence: 'present', content_md: '保留正文', absent_since: null,
         last_seen_at: null, source_kind: 'openclaw-' + row.name.slice(T.length) });
     }
+  });
+
+  it('新来源有完整正文才接管同名旧技能', async () => {
+    const now = Date.now();
+    await seedDrift(now);
+    const name = T + 'a';
+    await pool.query(`INSERT INTO skill_registry (name, source_kind, presence, content_md)
+      VALUES ($1, 'openclaw-managed', 'present', '原文')`, [name]);
+    const partial = inventory();
+    partial.sources.claude.items[0].truncated = true;
+    await run(partial, now);
+    const read = async () => (await pool.query(
+      'SELECT source_kind, content_md FROM skill_registry WHERE name=$1', [name])).rows[0];
+    expect(await read()).toEqual({ source_kind: 'openclaw-managed', content_md: '原文' });
+    await run(inventory(), now + 1000);
+    expect(await read()).toEqual({ source_kind: 'claude-local', content_md: inventory().contents.dA });
   });
 });
