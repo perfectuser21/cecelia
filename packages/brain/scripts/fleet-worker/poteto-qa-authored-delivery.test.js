@@ -144,6 +144,18 @@ it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态�
   expect(options.runJudge).not.toHaveBeenCalled();
 });
 
+it('生成与复核均知道独立脚本在仓库外，仓库模块必须以工作目录定位',async()=>{
+  const {pin,options}=fixture();
+  await authorMissingCases(pin,options);
+  const turns=options.runJudge.mock.calls;
+  expect(turns).toHaveLength(2);
+  for (const [,instructions] of turns) {
+    expect(instructions).toContain('/tmp/poteto-qa-case');
+    expect(instructions).toContain('/workspace');
+    expect(instructions).toContain('process.cwd()');
+  }
+});
+
 it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 双会话复核后在独立目录登记',async()=>{
   const {pin,options,root}=fixture();
   const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
