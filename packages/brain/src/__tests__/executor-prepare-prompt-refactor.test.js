@@ -126,11 +126,17 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
     readMethod.mockReset().mockResolvedValueOnce(['固定模式原文', '固定调查原文']);
     io.access.mockResolvedValueOnce(undefined);
     const result = await executor.triggerCeceliaRun({...review, task_type:routed.canonical_task_type,
-      payload:{...review.payload, work_kind:routed.work_kind, requested_task_type:type}});
+      payload:{...review.payload, work_kind:routed.work_kind, requested_task_type:type, pr_number:321}});
     expect(io.spawn, JSON.stringify(result)).toHaveBeenCalledOnce();
     const args = io.spawn.mock.calls[0][1];
     expect(args).toContain('read-only');
-    for (const part of [title, description, '固定模式原文', '固定调查原文']) expect(args.at(-1)).toContain(part);
+    for (const part of [title, description, '固定模式原文', '固定调查原文', '321']) expect(args.at(-1)).toContain(part);
+  });
+
+  it('非编码 pr_review 保留原技能路由', async () => {
+    const prompt = await executor.preparePrompt(task('pr_review', {work_kind:'operations', skill_override:'/ops-review'}));
+    expect(prompt).toMatch(/^\/ops-review\b/);
+    expect(readMethod).not.toHaveBeenCalled();
   });
 
   it.each(['review','qa','audit'])('%s 保留非编程行为', async type => {

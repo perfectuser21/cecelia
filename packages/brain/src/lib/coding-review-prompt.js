@@ -3,8 +3,8 @@ import { investigationRevision } from './coding-investigation-contract.js';
 
 export async function prepareCodingReviewPrompt(task) {
   const [mode, investigation] = await readMethod(investigationRevision);
-  const { repo_path, since_hours, branch, base_sha } = task.payload ?? {};
-  const scope = { repo_path, branch, base_sha, since: since_hours ? `${since_hours}h` : undefined };
+  const { repo_path, since_hours, branch, base_sha, pr_url, pr_number } = task.payload ?? {};
+  const scope = { repo_path, branch, base_sha, pr_url, pr_number, since: since_hours ? `${since_hours}h` : undefined };
 
   return `按以下固定版本的 P-Stack Poteto Mode 和 investigation 原稿执行只读代码评审。
 版本 ${investigationRevision}
