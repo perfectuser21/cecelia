@@ -104,6 +104,16 @@ export async function runOpsCollector(pool, opts = {}) {
     const run = (cmd) => exec(buildHostCmd(cmd, inContainer, opts.keyExistsFn));
     const collectedAt = new Date(now).toISOString();
     const results = {};
+    // 延后上报心跳写入异常，避免某一来源失联时连带中止其他现役采集。
+    let heartbeatError;
+    const reportFailure = async (source, host, error) => {
+      const [status, code] = classifyError(error);
+      try {
+        await writeHeartbeat(pool, source, host, status, code, error.message);
+      } catch (writeError) {
+        heartbeatError ??= writeError;
+      }
+    };
 
     // —— 腿1: launchd@local ——（只认已加载；0行=可疑判失败）
     try {
@@ -142,8 +152,7 @@ export async function runOpsCollector(pool, opts = {}) {
       await writeHeartbeat(pool, 'launchd', 'local', 'ok', null, null, collectedAt);
       results.launchd = { ok: true, agents: agents.length, schedules: schedules.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'launchd', 'local', status, code, e.message);
+      await reportFailure('launchd', 'local', e);
       results.launchd = { ok: false };
     }
 
@@ -154,8 +163,7 @@ export async function runOpsCollector(pool, opts = {}) {
       await writeHeartbeat(pool, 'gha', 'github', 'ok', null, null, collectedAt);
       results.gha = { ok: true, schedules: entries.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'gha', 'github', status, code, e.message);
+      await reportFailure('gha', 'github', e);
       results.gha = { ok: false };
     }
 
@@ -166,8 +174,7 @@ export async function runOpsCollector(pool, opts = {}) {
       await writeHeartbeat(pool, 'crontab', 'mmv', 'ok', null, null, collectedAt);
       results.crontab_mmv = { ok: true, schedules: entries.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'crontab', 'mmv', status, code, e.message);
+      await reportFailure('crontab', 'mmv', e);
       results.crontab_mmv = { ok: false };
     }
 
@@ -184,11 +191,11 @@ export async function runOpsCollector(pool, opts = {}) {
       await writeHeartbeat(pool, 'crontab', 'us-vps', 'ok', null, null, collectedAt);
       results.crontab_usvps = { ok: true, schedules: entries.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'crontab', 'us-vps', status, code, e.message);
+      await reportFailure('crontab', 'us-vps', e);
       results.crontab_usvps = { ok: false };
     }
 
+    if (heartbeatError) throw heartbeatError;
     return { ok: true, results };
   } finally {
     running = false;
