@@ -19,12 +19,8 @@ export async function resolveCanonicalRoutingEvidence(request, repositoryFacts) 
   let branch = request.branch;
   if (branch == null) {
     const suffix = createHash('sha256').update(`${request.source}:${request.source_id}`).digest('hex').slice(0, 8);
-    if (['zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace'].includes(request.repo)) {
-      const utcTimestamp = new Date().toISOString().slice(5, 16).replace(/\D/g, '');
-      branch = `cp-${utcTimestamp}-route-${suffix}`;
-    } else {
-      branch = `cp-route-${request.source}-${suffix}`;
-    }
+    const utcTimestamp = new Date().toISOString().slice(5, 16).replace(/\D/g, '');
+    branch = `cp-${utcTimestamp}-route-${suffix}`;
   }
   let baseSha = request.base_sha ?? null;
   const source = repositoryFacts.find(fact => fact.repo === request.repo)?.source_repo;
