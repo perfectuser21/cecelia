@@ -203,6 +203,7 @@ it.each([
   const file=path.join(dir,'events');
   const audit=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
   const {ledger,key,body}=reviewedPair();
+  const verification=[];
   const save=vi.fn();
   const replay=async(r,entries)=>{
     const pairs=entries.map(entry=>({criterion:entry.registration.criterion,fixture_sha256:entry.case.fixture_sha256,
@@ -212,13 +213,17 @@ it.each([
     return pairs;
   };
   const server=http.createServer(createRegistrarHandler((envelope,stage)=>
-    registerReviewedCases({envelope,key,stage,ledger,save,replay}),null,{audit}));
+    registerReviewedCases({envelope,key,ledger,save,replay,stage(name,diagnostic){
+      if(name==='RESULT_VERIFY') verification.push(diagnostic);
+      stage(name,diagnostic);
+    }}),null,{audit}));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try {
     const response=await fetch('http://127.0.0.1:'+server.address().port+'/v1/register',{method:'POST',body});
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({error:'qa_registrar_registration_unconfirmed'});
     expect(save).not.toHaveBeenCalled();
+    expect(verification).toEqual([{failure,...detail}]);
     expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({time:expect.any(String),event_id:expect.any(String),
       stage:'RESULT_VERIFY',outcome:'REJECTED',failure,...detail});
   } finally {await new Promise(resolve=>server.close(resolve));}
