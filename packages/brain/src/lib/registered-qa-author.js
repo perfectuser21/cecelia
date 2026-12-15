@@ -139,6 +139,29 @@ function legacyFailure(child, task, binding, attempt) {
   return {...expected,machine_id:receipt.machine_id};
 }
 
+// 仅首轮要求修订、随后复核响应无效的失败可以重新评审。明确拒绝和第二轮意见均为终态。
+function invalidReview(child, task, binding, attempt) {
+  const result = child.result;
+  if (child.status !== 'failed' || result?.actor !== author.OWNER || attempt >= MAX_AUTHOR_RETRIES
+    || Object.hasOwn(result, 'qa_author_review_recovery') || !author.matchesChild(child, binding)
+    || result.handoff?.verdict !== 'FAIL' || result.handoff.task_id !== child.id) return null;
+  const receipt = result.evidence?.worker_receipt;
+  if (receipt?.schema_version !== 'fleet-coding-qa-inspect/v1' || !receipt.machine_id
+    || receipt.status !== 'exited' || receipt.exit_code !== 87 || receipt.signal !== null
+    || !author.validAuthorOutcome(87, null, receipt.author_outcome)) return null;
+  const rows = feedbackFor(task, binding, attempt, receipt)?.feedback;
+  return rows?.length === 1 && rows[0].kind === 'repairable' ? receipt : null;
+}
+
+function recheckInvalidReview(pool, child, task, receipt, observed, attempt) {
+  // dispatch 已验证本次请求的随机数和签名，除随机数外必须与原回执逐字段相同。
+  if (!isDeepStrictEqual({...observed, request_nonce:receipt.request_nonce}, receipt)) return false;
+  return reopenAuthor(pool, child, task, {
+    qa_author_review_recovery:{worker_receipt:receipt, handoff:child.result.handoff, fact:child.result.fact, attempt},
+    qa_author_retry:{attempt:attempt+1, next_at:0, run_id:receipt.run_id, exit_code:receipt.exit_code},
+  });
+}
+
 async function recheckLegacyFailure(pool, child, task, expected, observed, attempt) {
   if (!Object.entries(expected).every(([key,value]) => observed[key] === value)
     || observed.author_outcome?.stage !== 'launcher' || observed.author_outcome.category !== 'unclassified'
@@ -147,12 +170,18 @@ async function recheckLegacyFailure(pool, child, task, expected, observed, attem
     qa_author_retry:{attempt:attempt+1,next_at:0,run_id:observed.run_id,exit_code:observed.exit_code},
     qa_author_legacy_recheck:{run_id:observed.run_id,author_outcome:observed.author_outcome},
   };
+  return reopenAuthor(pool, child, task, patch);
+}
+
+async function reopenAuthor(pool, child, task, patch) {
   await pool.query(`UPDATE tasks c SET status='in_progress',completed_at=NULL,updated_at=NOW(),
     result=c.result || $3::jsonb FROM tasks p
     WHERE c.id=$1 AND c.status='failed' AND c.payload=$2::jsonb AND c.claimed_by=$4
+      AND c.task_type='codex_test_gen' AND c.executor_kind='external-worker'
       AND c.result=$7::jsonb AND p.id=c.parent_task_id AND p.status='in_progress'
+      AND p.id=$8 AND p.claimed_by=$9
       AND p.payload=$5::jsonb AND p.result=$6::jsonb`,
-    [child.id,child.payload,patch,author.OWNER,task.payload,task.result,child.result]);
+    [child.id,child.payload,patch,author.OWNER,task.payload,task.result,child.result,task.id,task.claimed_by]);
   return false;
 }
 
@@ -168,11 +197,13 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
   if (!Number.isSafeInteger(attempt) || attempt < 0 || (previous && (!Number.isFinite(previous.next_at)
     || previous.next_at > now()))) return false;
   const previousFailure = legacyFailure(child, task, binding, attempt);
-  if (child.status === 'failed' && !previousFailure) return false;
+  const reviewFailure = invalidReview(child, task, binding, attempt);
+  if (child.status === 'failed' && !previousFailure && !reviewFailure) return false;
   const authorCandidate = { ...candidate, phase:'case-author', author_task_id:binding.author_task_id,
     failed_qa_run_id:binding.failed_qa_run_id, criteria_sha256:binding.criteria_sha256, author_attempt:attempt };
   const invoke = (candidate, action) => dispatch({pool,task,candidate,action});
   const observed = await invoke(authorCandidate, 'inspect');
+  if (reviewFailure) return recheckInvalidReview(pool,child,task,reviewFailure,observed,attempt);
   if (previousFailure) return recheckLegacyFailure(pool,child,task,previousFailure,observed,attempt);
   if (observed.status === 'not_found' && child.status === 'in_progress') {
     await invoke(authorCandidate, 'start');
