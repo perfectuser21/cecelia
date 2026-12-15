@@ -26,7 +26,7 @@ async function verifyReplayBeforeDelivery(db, post, id) {
   const privateText = '内部调试内容不可返回';
   const chat = async () => (await post('orchestrator/chat', {message:input}).expect(200)).body;
   const setState = (status, result = {}, message = privateText) =>
-    db.query('UPDATE tasks SET status=$2,result=$3,error_message=$4 WHERE id=$1', [id,status,result,message]);
+    db.query(`UPDATE tasks SET status=$2::varchar,result=$3,error_message=$4,blocked_at=CASE WHEN $2='blocked' THEN now() END WHERE id=$1`, [id,status,result,message]);
   const receipt = {status:'waiting_resources',execution_state:'not_started',detail:privateText};
   await setState('in_progress', {native_agent:{request:{prompt:privateText},capacity_wait:{receipt}}});
   expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining('资源'),codingIntake:{status:'waiting_resources'}});
@@ -53,6 +53,11 @@ async function verifyReplayBeforeDelivery(db, post, id) {
   }
   await setState('completed', {handoff:{...handoff, task_id:'unrelated'}});
   expect(JSON.stringify(await chat())).not.toContain(question);
+  await setState('completed', {handoff:{...handoff, synthesized:true}});
+  expect(JSON.stringify(await chat())).not.toContain(question);
+  await setState('completed', {coding_investigation_delivery:{state:'pending',reason:privateText}});
+  expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining('等待开发任务接棒'),
+    codingIntake:{status:'completed',handoffPending:true}});
   await db.query('ROLLBACK TO SAVEPOINT replay_before_delivery');
 }
 
@@ -63,6 +68,7 @@ async function verifyReplayAfterDelivery(db, post, id, child) {
     expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining(child),
       codingIntake:{status:'handed_off',investigationTaskId:id,childTaskId:child,childStatus:status}});
   }
+  expect(JSON.stringify((await post('orchestrator/chat',{message:input},false)).body)).not.toContain(child);
   await db.query('UPDATE tasks SET parent_task_id=NULL WHERE id=$1',[child]);
   expect((await chat()).codingIntake.childTaskId).toBeUndefined();
 }
