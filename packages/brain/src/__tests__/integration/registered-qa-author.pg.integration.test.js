@@ -370,3 +370,26 @@ it.each([87,88])('复核退出 %i 后只恢复经同一 Worker 确认的无效�
   expect(calls).toHaveLength(count);
   expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
 });
+
+it('启动误退队且保留领取的补测只查询原运行，不重建、不重发，不恢复已释放的单',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:'running'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  const binding=author.authorBinding(f.task);
+  const queued=await pool.query(`UPDATE tasks SET status='queued',
+    payload=payload || '{"watchdog_retry_count":0}'::jsonb WHERE id=$1 RETURNING *`,[binding.author_task_id]);
+  expect(queued.rows[0].claimed_by).toBe(author.OWNER);
+  await advanceRegisteredQaAuthor(input);
+  const read=async()=> (await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id])).rows;
+  expect(await read()).toMatchObject([{status:'in_progress',claimed_by:author.OWNER,
+    id:binding.author_task_id,payload:queued.rows[0].payload}]);
+  expect(calls).toEqual([{action:'inspect',candidate:calls[0].candidate},calls[0]]);
+  await pool.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL WHERE id=$1",[binding.author_task_id]);
+  await advanceRegisteredQaAuthor(input).catch(error=>expect(error.message).toContain('receipt_mismatch'));
+  expect(await read()).toMatchObject([{status:'queued',claimed_by:null}]);
+  expect(calls).toHaveLength(2);
+});
