@@ -1,3 +1,4 @@
+import { createModeProjection, modeLines } from './workflow-foundation/notion-mode-projection.js';
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
 import { notionScopes } from './workflow-foundation/notion-scope.js';
@@ -664,10 +665,12 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
     result = await dispatchNotionFoundation(pool, {
       key: selection.key, pageId: page.id, zhPageId, title: en.name, sourceDatabaseId,
       sourceTenantId: tenantFor(env, zhPageId ? zhDb : NOTION_TASKS_DB), originDatabaseId: zhPageId ? zhDb : NOTION_TASKS_DB,
+      modeProperty: zhPageId ? mirror.modeProperty : page.properties?.['Execution Mode'],
       body, phone: mirror.phone, bindingJson: env.NOTION_FOUNDATION_BINDINGS, scopesJson: env.NOTION_FOUNDATION_SCOPES,
     }, { createTask: opts.createFoundationTask });
   } catch (error) {
     if (error.status !== 400 && error.status !== 404 && error.status !== 409) throw error;
+    if (error.code === 'notion_execution_mode_invalid') return blocked('Workflow 未派发：请使用已登记的原生流程，执行方式可选自动、订阅或 API。');
     const invalidInput = ['notion_foundation_input_invalid', 'foundation_input_schema_mismatch'].includes(error.code);
     return blocked(invalidInput ? 'Workflow 未派发：正文须是符合该流程要求的 JSON 对象。'
       : 'Workflow 未派发：请核对执行绑定、独立发布版本或已有派单。');
@@ -855,9 +858,17 @@ export const pullMarkedNotionTasks = (pool, token, opts = {}) => ingestDelegated
 export const pullNotionTasks = (pool, token, opts = {}) => ingestDelegatedBatch(pool, token, opts, [null]);
 
 /** 正式入口：由 legacy-notion-push-scheduler 与 push 并联周期调用 */
+const ensureModeProjection = createModeProjection();
 export async function runNotionTaskPull(pool) {
   const token = getToken();
   if (!token) return;
+  await ensureModeProjection({
+    sources: [[GTD_DB_ID, '执行方式', ['自动', '订阅', 'API']],
+      [NOTION_TASKS_DB, 'Execution Mode', ['Auto', 'Subscription', 'API']]],
+    enabled: db => hasFoundationScope(process.env, db),
+    ensure: (db, props) => ensureOpsDbProps(token, db, props, { notionReq }),
+    onError: column => console.warn('[tasks-pull] 无法核对派单列', column),
+  });
   await pullNotionTasks(pool, token);
   await syncOpenClawRuns(pool, token);
   await reapSshWorkflowRuns(pool, token);
@@ -1674,7 +1685,7 @@ const RUN_SOURCE_MARKER='🤖 运行源码（机器维护';
 export function buildTaskRunNotionBodyBlock(row){
  const run=observedRun(row,{script:row.script});
  const sources={...run,control_source_revision:row.context?.workflow_snapshot?.control_source_revision||'未知'};
- const lines=[`定义版本：${run.definition_version_id}`,`流程版本：${run.workflow_version}`,
+ const lines=[...modeLines(row.context),`定义版本：${run.definition_version_id}`,`流程版本：${run.workflow_version}`,
   ...Object.entries({'执行入口源码':'entry_source_revision','手机执行源码':'phone_source_revision','控制器源码':'control_source_revision','定义来源':'definition_source_revision'})
    .map(([label,key])=>`${label}：${sources[key]}`)].join('\n');
  const sessions = taskRunSessionBlocks(row.result?.agent_sessions);

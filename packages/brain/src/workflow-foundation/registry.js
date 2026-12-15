@@ -41,6 +41,10 @@ export async function listFoundationCatalog(pool){
  }
  return {workflows};
 }
+export function resolveFoundationAuth(mode,environment){
+ requireFoundation(['production','staging'].includes(environment)&&['auto','subscription','api-only'].includes(mode),'foundation_auth_mode_invalid',400);
+ return mode==='auto'?(environment==='production'?'api-only':'subscription'):mode;
+}
 export async function createFoundationTask(pool,input,services={}){
  onlyKeys(input,['workflow_id','release_id','input','idempotency_key','title']);
  requireFoundation(typeof input.idempotency_key==='string'&&input.idempotency_key.length>0&&input.idempotency_key.length<=128,'foundation_idempotency_key_invalid',400);
@@ -58,17 +62,22 @@ export async function createFoundationTask(pool,input,services={}){
  if(notionPageId!==undefined)requireFoundation(UUID.test(notionPageId)&&typeof notionTenantId==='string'&&notionTenantId.length>0,'foundation_notion_binding_invalid',400);
  if(review)requireFoundation(notionPageId===undefined&&typeof review.tenant_id==='string'&&review.tenant_id.trim()
   &&review.workflow_id===input.workflow_id&&review.release_id===input.release_id,'foundation_review_binding_invalid',400);
+ const nativeScope=directNotion?.nativeScope;
+ const mode=directNotion?.executionMode===undefined?'auto':directNotion.executionMode;
+ const environment=nativeScope?.environment??'production';
+ const routing=nativeScope?{execution_mode:mode,resolved_auth_mode:resolveFoundationAuth(mode,environment)}:{};
  const requestHash=digest(input),sourceId=review?'foundation:review:'+input.idempotency_key
   :notionPageId?'foundation:notion:'+notionPageId:'foundation:'+digest({workflow_id:input.workflow_id,key:input.idempotency_key});
  return foundationTransaction(pool,sourceId,async db=>{
   const existing=(await db.query("SELECT * FROM tasks WHERE payload->'foundation_request'->>'source_id'=$1 LIMIT 1",[sourceId])).rows[0];
   if(existing){requireFoundation(existing.payload.foundation_request.request_sha256===requestHash
+   &&(!existing.payload.resolved_auth_mode||existing.payload.resolved_auth_mode===routing.resolved_auth_mode)
+   &&(existing.payload.execution_mode??'auto')===mode
    &&(!review||existing.tenant_id===review.tenant_id&&existing.payload.source==='foundation_run_review')&&(!notionPageId||existing.payload.notion_page_id===notionPageId&&existing.tenant_id===notionTenantId)
    &&(!directNotion||existing.payload.source===NOTION_FOUNDATION_SOURCE&&existing.payload.workflow_key===notionWorkflowKey
     &&existing.payload.notion_zh_page_id===notionZhPageId),'foundation_idempotency_conflict');return {task:existing,created:false};}
   if(notionPageId&&!directNotion)requireFoundation(notionStage,'foundation_notion_workflow_invalid',400);
-  const nativeScope=directNotion?.nativeScope;
-  if(nativeScope)await lockReleaseTarget(db,'production',nativeScope.machine_id+'/'+notionWorkflowKey);
+  if(nativeScope)await lockReleaseTarget(db,environment,nativeScope.machine_id+'/'+notionWorkflowKey);
   if(review){
    const release=await getRelease(db,review.release_id);
    requireFoundation(release.environment==='production'&&release.target.split('/')[0]===review.machine_id,'foundation_review_target_invalid');
@@ -76,11 +85,11 @@ export async function createFoundationTask(pool,input,services={}){
   }
   const standalone=Boolean(notionPageId&&!directNotion);
   const fixed=standalone?await resolveStandaloneRelease(db,input,notionWorkflowKey):await resolveFoundationRelease(db,input);
-  if(nativeScope)requireFoundation(fixed.release.environment==='production'&&fixed.machine_id===nativeScope.machine_id
+  if(nativeScope)requireFoundation(fixed.release.environment===environment&&fixed.machine_id===nativeScope.machine_id
    &&fixed.runtime.profile_ref.repo===nativeScope.repo,'foundation_notion_scope_mismatch');
   if(directNotion)requireFoundation(fixed.row.key===notionWorkflowKey,'foundation_notion_workflow_invalid',400);
   if(standalone)validateStandaloneInput(input.input,notionStage);else validateFoundationInput(fixed.runtime,input.input);
-  const metadata={commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
+  const metadata={...routing,commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
    ...(directNotion?.managedBindingKey?{managed_binding_key:directNotion.managedBindingKey}:{}),
    ...(nativeScope||review?{requires_native_agent:true}:{}),
    ...(review?{source:'foundation_run_review',tenant_id:review.tenant_id}:{}),
