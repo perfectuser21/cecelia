@@ -2858,7 +2858,7 @@ async function probeTaskLiveness() {
 
   // Get all in_progress tasks from DB
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, task_type, executor_kind, error_message, claimed_by, claimed_at, updated_at, xmin::text AS task_version,
+    SELECT id, title, payload, started_at, task_type, executor_kind, error_message, claimed_by, claimed_at, updated_at, parent_task_id, xmin::text AS task_version,
            ${EXTERNAL_ACTIVITY_AGE_SQL} AS external_activity_age_sec
     FROM tasks
     WHERE status = 'in_progress'
@@ -3324,7 +3324,7 @@ async function syncOrphanTasksOnStartup() {
   }
   const localOrphan = `status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')}`;
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by,
+    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by, parent_task_id,
            xmin::text AS task_version, ${nativeAgentOwnerSql('tasks.id')} AS native_owned
     FROM tasks
     WHERE status = 'in_progress'
