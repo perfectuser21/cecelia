@@ -126,7 +126,7 @@ async function step(db, org, c, dispatch) {
       [org.tenant_id, c.task_id],
     )
     if (!task || task.payload?.coordination_id !== c.request_id) return stop('task_mismatch')
-    if (['queued', 'in_progress'].includes(task.status)) {
+    if (['queued', 'in_progress', 'paused'].includes(task.status)) {
       await db.query('UPDATE tenant_coordination SET checked_at=clock_timestamp() WHERE ' + key, [
         org.tenant_id,
         c.request_id,

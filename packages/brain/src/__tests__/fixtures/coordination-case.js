@@ -52,6 +52,11 @@ it('经营协作：同名客户任务隔离，真实登记和领取，恢复、�
     ).toBe(2)
     const b1 = await b.read(id)
     expect(b1.task_id).toBeTruthy()
+    // 系统暂停仍然保留原领取入口，恢复后继续同一任务。
+    await pool.query("UPDATE tasks SET status='paused' WHERE id=$1", [b1.task_id])
+    expect(await tickTenant(pool, registry, 'b', dispatchRole)).toBe('waiting')
+    expect(await b.read(id)).toMatchObject({ task_id: b1.task_id, phase: 'manager', version: b1.version })
+    await pool.query("UPDATE tasks SET status='queued' WHERE id=$1", [b1.task_id])
     const paused = await b.pause(id, b1.version, true)
     const claim = (task_id) => claimFoundationTask(pool, { machine_id, task_id })
     expect((await claim(b1.task_id)).job).toBeNull()
