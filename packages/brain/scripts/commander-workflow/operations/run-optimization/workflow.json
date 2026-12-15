@@ -1,7 +1,7 @@
 {
   "key": "foundation_run_optimization",
   "name": "百次运行复盘与隔离回归计划",
-  "capability_id": "2fa4d085-1451-4f3f-8fa1-b6d4bacdb1b6",
+  "capability_id": "9fcd257a-5c41-4477-98e0-fbae37e63d8d",
   "channel": "internal",
   "form": "commander_foundation",
   "version": "1.0.0",

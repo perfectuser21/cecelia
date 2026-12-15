@@ -8,7 +8,7 @@ function safeText(value, max) {
   const text = value.normalize('NFKC').replace(/(\p{Script=Han})\/(?=\p{Script=Han})/gu,'$1、');
   return !/[\p{Cc}\p{Cf}\p{Cs}]|:\/\/|@|(?:^|[\s:=\u4e00-\u9fff])[/~\\]|[a-z]:\\/iu.test(text)
     && !/\d{10}/.test(text.replace(/[() .-]/g,''))
-    && !/\d{7}|[a-z0-9_+\/-]{30}|(?:\d{1,3}\.){3}\d{1,3}/i.test(text)
+    && !/\d{7}|[a-z0-9_+/-]{30}|(?:\d{1,3}\.){3}\d{1,3}/i.test(text)
     && !/\b(?:bearer|basic)\s|(?:token|passw(?:or)?d|secret|authorization|cookie|api[_ -]?key|密码|密钥|令牌|手机号|账号)\s*["']?\s*[:=]|private key|\b(?:sk-|gh[pousr]_)/i.test(text);
 }
 
