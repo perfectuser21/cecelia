@@ -119,8 +119,22 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
     expect(io.spawn).not.toHaveBeenCalled();
   });
 
-  it.each(['review','qa','audit'])('%s 保留原有行为', async type => {
-    expect(await executor.preparePrompt(task(type, review.payload))).toBe('/code-review /owned/repo --since=6h');
+  it.each(['review','qa','audit','pr_review'])('显式 %s 编码评审也只读执行固定调查', async type => {
+    const routed = routeWork({source:'api', source_id:type, declared_domain:'coding', mutation_intent:'read_only',
+      requested_task_type:type, title, description});
+    expect(routed.work_kind).toBe('coding_review');
+    readMethod.mockReset().mockResolvedValueOnce(['固定模式原文', '固定调查原文']);
+    io.access.mockResolvedValueOnce(undefined);
+    const result = await executor.triggerCeceliaRun({...review, task_type:routed.canonical_task_type,
+      payload:{...review.payload, work_kind:routed.work_kind, requested_task_type:type}});
+    expect(io.spawn, JSON.stringify(result)).toHaveBeenCalledOnce();
+    const args = io.spawn.mock.calls[0][1];
+    expect(args).toContain('read-only');
+    for (const part of [title, description, '固定模式原文', '固定调查原文']) expect(args.at(-1)).toContain(part);
+  });
+
+  it.each(['review','qa','audit'])('%s 保留非编程行为', async type => {
+    expect(await executor.preparePrompt(task(type, {...review.payload, work_kind:'operations'}))).toBe('/code-review /owned/repo --since=6h');
     expect(readMethod).not.toHaveBeenCalled();
   });
 });
