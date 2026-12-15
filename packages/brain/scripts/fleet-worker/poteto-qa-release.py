@@ -198,6 +198,119 @@ def verify(root, revision):
     return digest(inventory)
 
 
+def write_review(bundle, output, pin, identity, tools):
+    check(set(tools) == {'inactive-install.py', 'qa-cutover.cjs'}, '复核工具不符')
+    inventory = (bundle / 'SHA256SUMS').read_bytes()
+    check(digest(inventory) == pin, '清单已变化')
+    files = {**tools, 'SHA256SUMS':inventory,
+             'IDENTITY.json':packed({k:identity[k] for k in ('pr','revision','version','run')})}
+    for name in ('expected-probe-profile.json', 'expected-launcher-profile.json', 'source-and-incumbent.json'):
+        files[name] = (bundle / 'contract' / name).read_bytes()
+    report = {'phase':'pending_review', 'identity':identity, 'bundle_sha256':pin,
+              'files':{name:digest(data) for name,data in files.items()}}
+    output.mkdir(mode=0o700)
+    try:
+        for name,data in files.items():
+            put(output / name, data, 0o600)
+        put(output / 'REVIEW.json', packed(report), 0o600)
+    except Exception:
+        shutil.rmtree(output)
+        raise
+    return report
+
+
+def official_identity(repo, revision, pr, run):
+    def api(endpoint):
+        return json.loads(subprocess.check_output(
+            ['gh','api','repos/perfectuser21/cecelia/' + endpoint], timeout=45))
+    pull = api(f'pulls/{pr}')
+    check(api('git/ref/heads/main')['object']['sha'] == revision and pull['merged']
+          and pull['base']['ref'] == 'main' and pull['merge_commit_sha'] == revision
+          and all(pull[key]['repo']['full_name'] == 'perfectuser21/cecelia' for key in ('head','base')),
+          '不是当前主线的已合并提交')
+    head = pull['head']['sha']
+    tree = git(repo, 'rev-parse', revision + '^{tree}').decode().strip()
+    parent = git(repo, 'show', '-s', '--format=%P', revision).decode().strip()
+    check(parent == pull['base']['sha'] and api('git/commits/' + head)['tree']['sha'] == tree,
+          '主线与已验候选不一致')
+    checks = api('commits/' + head + '/status')['statuses']
+    for context in ('poteto/candidate', 'poteto/independent-e2e-v1'):
+        check(next((s['state'] for s in checks if s['context'] == context), None) == 'success', '主线候选未验证')
+    ci = api(f'actions/runs/{run}')
+    check(ci['head_sha'] == revision and ci['event'] == 'push' and ci['head_branch'] == 'main'
+          and ci['path'] == '.github/workflows/ci.yml' and ci['conclusion'] == 'success', '主线 CI 未通过')
+    version = json.loads(git(repo, 'show', revision + ':packages/brain/package.json'))['version']
+    return dict(pr=pr,run=run,head=head,parent=parent,revision=revision,tree=tree,version=version)
+
+
+def check_image(binding, lock):
+    image = binding['image']
+    check(re.fullmatch('sha256:[a-f0-9]{64}', image) and binding['lock_sha256'] == lock, '镜像未绑定当前锁文件')
+    info, = json.loads(subprocess.check_output(['docker','image','inspect',image], timeout=30))
+    labels = info['Config']['Labels']
+    check(info['Id'] == image and info['Os'] == 'linux' and info['Architecture'] == 'arm64'
+          and labels['org.cecelia.qa.lock'] == lock and labels['org.cecelia.qa.base'] == binding['base'],
+          '本机镜像与发行记录不符')
+
+
+def compare_release(native, bundle, lock):
+    # 原生组包决定全部文件。带锁定依赖时只允许两层清单的镜像及相应摘要不同。
+    contract = 'contract/source-and-incumbent.json'
+    def read(root, name):
+        return json.loads((root / name).read_bytes())
+    expected = read(native, contract)
+    actual = read(bundle, contract)
+    binding = actual.pop('brain_image', None)
+    check(actual == expected, '发行源或现役记录不一致')
+    if binding:
+        check_image(binding, lock)
+    exempt = {contract, 'SHA256SUMS'}
+    for lane in ('probe','launcher'):
+        cases = f'release/{lane}/poteto-qa-cases.json'
+        profile = f'contract/expected-{lane}-profile.json'
+        manifest = read(native, cases)
+        if binding:
+            check(manifest['image'] in (binding['base'], binding['image']), '镜像基线不符')
+            manifest['image'] = binding['image']
+        check(read(bundle, cases) == manifest, '用例清单发生变化')
+        target = read(native, profile)
+        target['artifacts']['poteto-qa-cases.json'] = digest((bundle / cases).read_bytes())
+        check(read(bundle, profile) == target, '发行配置发生变化')
+        exempt.update((profile,cases))
+    def hashes(root):
+        return {str(p.relative_to(root)):digest(p.read_bytes()) for p in root.rglob('*')
+                if p.is_file() and str(p.relative_to(root)) not in exempt}
+    check(hashes(native) == hashes(bundle), '发行文件与主线不一致')
+
+
+def review_kit(args):
+    import importlib.util
+    import tempfile
+    repo, bundle, output = args.repo.resolve(), args.bundle.resolve(), args.output.resolve()
+    check(os.geteuid() != 0 and not any(output.is_relative_to(p) for p in
+          (bundle, RELEASES, AUTHORITY, ACTIVE.parent)), '仅允许普通用户生成隔离复核包')
+    revision = args.revision
+    pin = verify(bundle, revision)
+    identity = official_identity(repo, revision, args.pr, args.run)
+    old = incumbent(live(ACTIVE))
+    runner = 'coding-runner.cjs'
+    raw = git(repo, 'show', revision + ':' + MODULES + runner)
+    check(raw == live(RELEASES.parent / 'fleet-worker' / runner), '现役 Worker 与主线不一致')
+    with tempfile.TemporaryDirectory() as temp:
+        native = Path(temp)
+        previous = stage(repo, revision, args.npm_cache, native)
+        compare_release(native, bundle, digest(git(repo, 'show', revision + ':package-lock.json')))
+    spec = importlib.util.spec_from_file_location('qa_templates', Path(__file__).with_name('qa_release_templates.py'))
+    templates = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(templates)
+    tools = templates.render(identity, old.name, digest(raw))
+    subprocess.run(['/usr/bin/python3', '-I', '-B', str(AUTHORITY / old.name / 'inactive-install.py'),
+                    str(bundle), revision, pin, '--verify-only'], check=True)
+    check(previous == digest(live(ACTIVE)) and pin == verify(bundle, revision), '复核期间输入变化')
+    report = write_review(bundle, output, pin, identity, tools)
+    print(json.dumps({'phase':report['phase'], 'revision':revision, 'bundle_sha256':pin}))
+
+
 def cutover_command(revision, operation):
     allowed = {'status', 'staged', 'preflight', 'hold', 'apply', 'rollback', 'resume', 'attest'}
     check(SHA.fullmatch(revision) and operation in allowed, '需要逐 SHA 的原生发布操作')
@@ -212,6 +325,14 @@ def main():
     build.add_argument('repo', type=Path)
     build.add_argument('output', type=Path)
     build.add_argument('--npm-cache', type=Path, required=True)
+    review = commands.add_parser('review-kit', help='按主线生成待独立核准的材料，不安装、不签发')
+    review.add_argument('revision')
+    review.add_argument('repo', type=Path)
+    review.add_argument('bundle', type=Path)
+    review.add_argument('output', type=Path)
+    review.add_argument('--pr', type=int, required=True)
+    review.add_argument('--run', type=int, required=True)
+    review.add_argument('--npm-cache', type=Path, required=True)
     prepare = commands.add_parser('prepare')
     prepare.add_argument('revision')
     prepare.add_argument('bundle', type=Path)
@@ -237,6 +358,8 @@ def main():
             shutil.rmtree(out)
             raise
         print(json.dumps({'revision':args.revision, 'bundle_sha256':result, 'expected_active':previous}))
+    elif args.operation == 'review-kit':
+        review_kit(args)
     elif args.operation == 'prepare':
         check(DIGEST.fullmatch(args.approved_bundle_sha256), '缺少受保护发行摘要')
         subprocess.run(['/usr/bin/python3','-B',str(AUTHORITY/args.revision/'inactive-install.py'),
