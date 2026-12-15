@@ -1,15 +1,13 @@
+import { UUID, foundationError, requireFoundation, onlyKeys } from './foundation-validation.js';
+export { UUID, foundationError, requireFoundation, onlyKeys } from './foundation-validation.js';
 import {createHash} from 'node:crypto';
 import Ajv from 'ajv';
 import {digest,normalizeCommanderRun,normalizeCommanderPlaybook} from '../orchestrator/commander-decision.js';
 import {parseActivityContract} from '../orchestrator/activity-contract.js';
 export const FOUNDATION_PROTOCOL='commander-foundation-v1';
-export const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SHA=/^[a-f0-9]{40}$/,HASH=/^[a-f0-9]{64}$/;
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 export const byteHash=x=>createHash('sha256').update(x).digest('hex');
-export function foundationError(code,status=409){return Object.assign(new Error(code),{code,status,statusCode:status});}
-export function requireFoundation(ok,code,status=409){if(!ok)throw foundationError(code,status);}
-export function onlyKeys(value,keys){requireFoundation(object(value)&&Object.keys(value).every(k=>keys.includes(k)),'foundation_input_invalid',400);}
 export function relativePath(value){return typeof value==='string'&&value.length>0&&value.length<=500&&!value.includes('\\')&&!value.startsWith('/')&&value.split('/').every(p=>p&&!['.','..'].includes(p));}
 export function validateFoundationRuntime(runtime){
  onlyKeys(runtime,['kind','profile_ref','timeout_ms','cleanup_timeout_ms','commander_timeout_ms','input_schema']);
@@ -24,7 +22,7 @@ export function validateFoundationRuntime(runtime){
  return runtime;
 }
 export function validateFoundationInput(runtime,input){
- validateFoundationRuntime(runtime);requireFoundation(object(input)&&!Object.hasOwn(input,'run_tag')&&Buffer.byteLength(JSON.stringify(input))<=262144,'foundation_input_invalid',400);digest(input);
+ validateFoundationRuntime(runtime);requireFoundation(object(input)&&!Object.hasOwn(input,'run_tag')&&!Object.hasOwn(input,'__run_insights')&&Buffer.byteLength(JSON.stringify(input))<=262144,'foundation_input_invalid',400);digest(input);
  const validate=new Ajv({strict:true,allErrors:false}).compile(runtime.input_schema);
  requireFoundation(validate(input),'foundation_input_schema_mismatch',400);return input;
 }

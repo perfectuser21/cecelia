@@ -1,3 +1,5 @@
+import {eligibleCoordinationTasks} from './coordination-runtime.js';
+import {attachRunInsights} from './run-memory.js';
 import {getCurrentResponseLevel} from '../alertness/escalation.js';
 import {randomUUID} from 'node:crypto';
 import {startRun} from '../lib/task-run.js';
@@ -33,13 +35,20 @@ async function resolveClaimTarget(db,row,input){
 export async function claimFoundationTask(pool,input,services={}){
  validateMachineRequest(input,['machine_id','task_id']);if(input.task_id!==undefined)requireFoundation(UUID.test(input.task_id),'foundation_identity_invalid',400);
  return foundationTransaction(pool,'foundation-claim:'+input.machine_id,async db=>{
+  const eligible=await eligibleCoordinationTasks(db,input.machine_id);
   const row=(await db.query(`SELECT * FROM tasks WHERE task_type='workflow_dispatch' AND payload->>'commander_protocol'=$1
    AND COALESCE(payload->>'source','') NOT IN (${standaloneWorkerSourceList})
    AND payload->'foundation_request'->>'machine_id'=$2 AND status IN ('queued','in_progress')
    AND (result#>>'{foundation_agent_process,run_id}' IS NULL
      OR result#>>'{foundation_agent_process,run_id}' IS DISTINCT FROM result#>>'{foundation_runner,run_id}')
-   AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null])).rows[0];
+   AND (payload->>'source' IS DISTINCT FROM 'foundation_coordination' OR id=ANY($4::uuid[]))
+   AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null,eligible])).rows[0];
   if(!row)return {job:null};
+  if(row.payload?.source==='foundation_coordination'){
+   const locked=await db.query(`SELECT 1 FROM tenant_coordination WHERE task_id=$1 AND tenant_id=$2
+     AND NOT paused AND due_at>clock_timestamp() FOR SHARE`,[row.id,row.tenant_id]);
+   if(!locked.rowCount)return {job:null};
+  }
   if(row.result?.foundation_runner){
    const job=row.result.foundation_runner;requireFoundation(row.status==='in_progress'&&row.claimed_by==='foundation:'+input.machine_id&&job.task_id===row.id&&job.machine_id===input.machine_id,'foundation_task_owner_conflict');return {job};
   }
@@ -48,6 +57,7 @@ export async function claimFoundationTask(pool,input,services={}){
   const runId=randomUUID(),now=(services.now??Date.now)();
   const definition={...fixed.definition,attempt_key:`${row.id}:1`,actor:'commander-foundation'};
   const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,...(row.tenant_id?{tenant_id:row.tenant_id}:{}),...(assignment?{managed_binding:assignment}:{}),runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
+  if(row.payload.requires_native_agent)await attachRunInsights(db,job);
   const registered=await (services.startRun??startRun)({taskId:row.id,runId,source:'commander-foundation',definition,context:{workflow_key:row.payload.workflow_key}},{pool,transactionClient:db});
   requireFoundation(registered?.binding?.run_id===runId,'foundation_run_registration_failed');
   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_runner',$2::jsonb),status='in_progress',claimed_by=$3,claimed_at=NOW(),executor_kind='script',started_at=COALESCE(started_at,NOW()),updated_at=NOW() WHERE id=$1",[row.id,JSON.stringify(job),'foundation:'+input.machine_id]);
