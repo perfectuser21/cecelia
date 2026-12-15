@@ -1,5 +1,6 @@
 /** 通过现役triggerCeceliaRun→Codex review→preparePrompt观察实际写出的prompt，预检处阻断spawn。 */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { routeWork } from '../work-router.js';
 import { readMethod } from '../lib/coding-investigation-materials.js';
 vi.mock('../lib/coding-investigation-materials.js', () => ({ readMethod: vi.fn() }));
@@ -142,5 +143,79 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
   it.each(['review','qa','audit'])('%s 保留非编程行为', async type => {
     expect(await executor.preparePrompt(task(type, {...review.payload, work_kind:'operations'}))).toBe('/code-review /owned/repo --since=6h');
     expect(readMethod).not.toHaveBeenCalled();
+  });
+});
+
+describe('独立编码评审的进程输出与回调', () => {
+  const valid = {verdict:'PASS', summary:'订单检查完整'};
+  const rejected = {verdict:'FAIL', summary:'重复支付', findings:[{path:'orders.js',line:9}]};
+  async function launch(type = 'code_review', kind = 'coding_review') {
+    const child = Object.assign(new EventEmitter(), {stdout:new EventEmitter(), stderr:new EventEmitter(), unref:vi.fn()});
+    io.spawn.mockReturnValueOnce(child);
+    io.access.mockResolvedValueOnce(undefined);
+    readMethod.mockReset().mockResolvedValue(['代码评审模式', '只读调查']);
+    global.fetch.mockResolvedValueOnce({ok:true});
+    const launch = await executor.triggerCeceliaRun(task(type, {work_kind:kind}));
+    expect(launch).toMatchObject({success:true,executor:'codex-review'});
+    return {child, launch};
+  }
+
+  function callback(launch) {
+    expect(global.fetch).toHaveBeenCalledOnce();
+    const [url, request] = global.fetch.mock.calls[0];
+    expect(url).toMatch(/\/api\/brain\/execution-callback$/);
+    const payload = JSON.parse(request.body);
+    expect(payload).toMatchObject({task_id:launch.taskId,run_id:launch.runId,coding_type:'codex-review'});
+    return payload;
+  }
+
+  it.each(['code_review','review','qa','audit','pr_review'])('%s 读完跨退出事件的 UTF-8 输出再回调', async type => {
+    const {child, launch:run} = await launch(type);
+    const bytes = Buffer.from(JSON.stringify(valid));
+    const cut = bytes.indexOf('订单') + 1;
+    child.stdout.emit('data',bytes.subarray(0,cut));
+    child.emit('exit',0);
+    expect(global.fetch).not.toHaveBeenCalled();
+    child.stdout.emit('data',bytes.subarray(cut));
+    child.emit('close',0);
+    expect(callback(run)).toMatchObject({status:'AI Done',result:valid});
+  });
+
+  it.each([
+    ['',0], ['没有结论',0], ['{"verdict":"PASS",}',0], ['{"verdict":"PASS"}',0],
+    ['{"verdict":"PASS","summary":" "}',0], [JSON.stringify([valid]),0],
+    [JSON.stringify(valid) + JSON.stringify(rejected),0], ['日志' + JSON.stringify(valid),0],
+    [JSON.stringify(valid),1], [JSON.stringify(valid),null],
+  ])('不把不合规输出或异常退出当成通过 %s exit=%s', async (text, code) => {
+    const {child, launch:run} = await launch();
+    child.stdout.emit('data', Buffer.from(text));
+    child.emit('exit',code);
+    child.emit('close',code);
+    expect(callback(run)).toMatchObject({status:'AI Failed',result:{verdict:'FAIL',summary:expect.any(String)}});
+  });
+
+  it.each([0,1])('保留明确 FAIL 的全部信息，退出码 %s', async code => {
+    const {child, launch:run} = await launch();
+    child.stdout.emit('data',Buffer.from(JSON.stringify(rejected)));
+    child.emit('exit',code);
+    child.emit('close',code);
+    expect(callback(run)).toMatchObject({status:'AI Failed',result:rejected});
+  });
+
+  it('启动失败随后收到退出和关闭也只回调一次', async () => {
+    const {child, launch:run} = await launch();
+    child.emit('error',new Error('spawn failed'));
+    child.emit('exit',1);
+    child.emit('close',1);
+    expect(callback(run)).toMatchObject({status:'AI Failed',result:{verdict:'FAIL'}});
+  });
+
+  it('其他审查仍按原退出事件和文本摘要回调', async () => {
+    const {child, launch:run} = await launch('spec_review','operations');
+    child.stdout.emit('data',Buffer.from('原有文本'));
+    child.emit('exit',0);
+    expect(callback(run)).toMatchObject({status:'AI Done',result:{verdict:'PASS',summary:'原有文本'}});
+    child.emit('close',0);
+    expect(global.fetch).toHaveBeenCalledOnce();
   });
 });
