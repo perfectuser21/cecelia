@@ -56,6 +56,15 @@ async function ensureChild(pool, task, binding) {
       // A fresh missing-case notification can have a new run ID for the same
       // candidate. Its uniqueness slot must not grant a second review of a rejected draft.
       const {rows:[prior]}=await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[routed.task_id]);
+      // 旧启动同步会把运行中的外部任务误退队。只恢复仍由原执行者领取的同次运行。
+      if (prior?.status==='queued' && prior.payload?.watchdog_retry_count===0
+        && prior.payload.routing_receipt_id===routed.routing_receipt_id && author.matchesChild(prior,binding)) {
+        await db.query(`UPDATE tasks SET status='in_progress',updated_at=NOW()
+          WHERE id=$1 AND parent_task_id=$2 AND status='queued' AND claimed_by=$3
+            AND claimed_at IS NOT NULL AND started_at IS NOT NULL AND completed_at IS NULL
+            AND result IS NULL AND payload=$4::jsonb`,
+        [prior.id,task.id,author.OWNER,prior.payload]);
+      }
       const previous=prior?.result?.evidence?.worker_receipt;
       if (previous && (previous.author_feedback
         || (previous.exit_code===88 && previous.author_outcome?.category==='rejected'))
