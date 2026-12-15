@@ -63,6 +63,16 @@ fi
 
 echo "PASS: Scenario 2 - mismatch detection"
 
+# 三份规则即使彼此一致，也不能把开发方法交回旧分流或在合并时提前结案。
+for entry in "$KERNEL_FILE" "$REPO_ROOT/.claude/CLAUDE.md" "$REPO_ROOT/AGENTS.md"; do
+  if ! grep -Eq '^11\. .*/dev.*P-Stack.*PLAY' "$entry" ||
+      grep -Fq '小改动 / 大功能三条路径' "$entry" ||
+      grep -Fq '"status":"completed","result":{"pr_url":"...","merged":true}' "$entry"; then
+    echo "FAIL: $entry 未沿用统一编程入口与完整交付"
+    exit 1
+  fi
+done
+
 # Scenario 3: check real files
 if bash "$SCRIPT" "$REPO_ROOT/.claude/CLAUDE.md" "$REPO_ROOT/AGENTS.md" > "$WORKDIR/real.log" 2>&1; then
   echo "PASS: Scenario 3 - real files in sync"
