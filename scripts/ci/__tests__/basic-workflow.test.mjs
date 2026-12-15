@@ -449,3 +449,12 @@ test('自动Preview已退役，PR关闭不再触发任何CI或写预览评论',(
     assert.ok(!(job.steps??[]).some(step=>/preview-(deploy|cleanup)|preview-ui/.test(step.uses??step.run??'')),id);
   }
 });
+
+test('公开仓库的两份受保护工作流不依赖 pull_request_target', () => {
+  for (const file of ['poteto-independent-shadow', 'poteto-merge-gate']) {
+    const config = yaml.load(readFileSync(new URL('../../../.github/workflows/' + file + '.yml', import.meta.url), 'utf8'));
+    assert.equal(config.on.pull_request_target, undefined, file);
+    assert.equal(config.on.pull_request, undefined, file);
+    assert.deepEqual(config.permissions, { contents: 'read', 'pull-requests': 'read', statuses: 'write' });
+  }
+});
