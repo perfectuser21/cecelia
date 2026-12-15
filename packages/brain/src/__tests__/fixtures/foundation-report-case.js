@@ -108,12 +108,16 @@ it.each(['completed','failed','needs_review'])('通用运行报告闭环 %s',asy
     const runs=async()=> (await fixture.pool.query('SELECT * FROM task_runs WHERE task_id=$1',[taskId])).rows;
     const rows=await runs();
     expect(rows).toHaveLength(1);
+    // 用派单和领取时的标识核对落库结果，防止将别的任务或重试的报告挂到本次运行。
+    expect(rows[0]).toMatchObject({task_id:taskId,run_id:runId});
     expect(rows[0].result.agent_sessions).toMatchObject([
       {activity_id:null,model:'fixture-parent',tokens_in:28},
-      {activity_id:'digest',model:'fixture-child',tokens_out:6,duration_ms:2000},
+      {activity_id:'digest',model:'fixture-child',tokens_in:28,cached_tokens:4,tokens_out:6,
+        started_at:new Date(1760000001000).toISOString(),ended_at:new Date(1760000003000).toISOString(),duration_ms:2000},
     ]);
     expect(rows[0].result.run_report).toMatchObject({
-      schema_version:1,workflow_id:registration.workflow_id,workflow_key:fixture.key,
+      schema_version:1,task_id:taskId,run_id:runId,activity_keys:['digest'],
+      delivered_keys:status==='completed'?['digest']:[],workflow_id:registration.workflow_id,workflow_key:fixture.key,
       workflow_definition_version_id:registration.current_definition_version_id,release_id:release.id,
       status:expected,review:{task_id:taskId,run_id:runId,goal_met:status==='completed',
         issues:[{activity_id:'digest',category:'skill',recovered:status==='completed'}],suggestion:'补充空输入回归'},
