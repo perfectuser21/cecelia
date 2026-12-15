@@ -1,14 +1,14 @@
 import {pushQiumiStatus} from '../../notion-gtd-sync.js';
 import {startRun,finishRun} from '../../lib/task-run.js';
 import {claimFoundationTask} from '../../workflow-foundation/claim.js';
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import {randomUUID,createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {appServerFixture} from '../../../scripts/commander-workflow/__tests__/app-server-fixture.mjs';
-import {dispatchNotionFoundation} from '../../notion-foundation-dispatch.js';
+import * as transport from '../../recurring-notion-sync.js';
 import {ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
-import {buildTaskRunNotionBodyBlock} from '../../notion-push-sync.js';
+import {buildTaskRunNotionBodyBlock,ingestDelegatedPage} from '../../notion-push-sync.js';
 import {foundationHttpFixture} from './workflow-foundation-http.js';
 import {FOUNDATION_FIXTURE_REPO} from './workflow-foundation-db.js';
 
@@ -55,17 +55,44 @@ function installAppServer(fixture,status,expectedMode='api-only') {
 
 async function dispatch(fixture,tenantId,challenge,environment='production',choice) {
   const originDatabaseId=randomUUID(),pageId=randomUUID(),zhPageId=randomUUID();
-  const order={modeProperty:choice?{select:{name:choice}}:undefined,key:fixture.key,pageId,zhPageId,title:'通用运行报告验收',
-    sourceDatabaseId:ENGLISH_TASKS_DB,originDatabaseId,sourceTenantId:'fixture-source',
-    scopesJson:JSON.stringify([{environment,source_database_id:originDatabaseId,source_tenant_id:'fixture-source',
-      tenant_id:tenantId,machine_id:'fixture-host',repo:FOUNDATION_FIXTURE_REPO}]),
-    body:JSON.stringify({challenge})};
-  const result=await dispatchNotionFoundation(fixture.pool,order);
-  expect(await dispatchNotionFoundation(fixture.pool,order)).toEqual(result);
-  return {taskId:result.taskId,pageId,zhPageId};
+  const marker='[workflow:'+fixture.key+']';
+  const env={NOTION_GTD_DB_ID:originDatabaseId,
+    NOTION_FOUNDATION_SCOPES:JSON.stringify([{environment,source_database_id:originDatabaseId,source_tenant_id:'default',
+      tenant_id:tenantId,machine_id:'fixture-host',repo:FOUNDATION_FIXTURE_REPO}])};
+  const page={id:pageId,parent:{type:'database_id',database_id:ENGLISH_TASKS_DB},properties:{
+    Name:{title:[{plain_text:'通用运行报告验收'}]},Status:{status:{name:'Delegated'}},
+    Description:{rich_text:[{plain_text:'[zh:'+zhPageId.replaceAll('-','')+'] '+marker}]},
+    'Execution Mode':{select:{name:choice==='订阅'?'API':'Subscription'}},
+  }};
+  const receipts=[];
+  const request=vi.spyOn(transport,'notionReq').mockImplementation(async(_token,url,method,body)=>{
+    if(method==='GET'&&url==='/pages/'+zhPageId)return {
+      id:zhPageId,parent:{type:'database_id',database_id:originDatabaseId},properties:{
+        名称:{title:[{plain_text:'通用运行报告验收'}]},状态:{status:{name:'委派'}},
+        备注:{rich_text:[{plain_text:marker}]},执行方式:{select:choice?{name:choice}:null},
+        OpenClaw任务号:{rich_text:[{plain_text:'en:'+pageId.replaceAll('-','')}]},
+      }};
+    if(method==='GET'&&url.split('?')[0]==='/blocks/'+zhPageId+'/children'){
+      return {results:[{type:'paragraph',paragraph:{rich_text:[{plain_text:JSON.stringify({challenge})}]}}],has_more:false};
+    }
+    if(method==='PATCH'&&url==='/pages/'+pageId){
+      receipts.push(body.properties.Description.rich_text[0].text.content);
+      return {id:pageId};
+    }
+    throw Error('unexpected_notion_request');
+  });
+  try {
+    const ingest=()=>ingestDelegatedPage(fixture.pool,'fixture',page,{env});
+    const {taskId,kind}=await ingest();
+    expect(kind).toBe('workflow_dispatch');
+    expect(receipts[0]).toContain('brain:'+taskId);
+    expect(await ingest()).toMatchObject({taskId,kind});
+    expect(receipts).toHaveLength(2);
+    return {taskId,pageId,zhPageId};
+  } finally {request.mockRestore();}
 }
 
-async function assertMirror(pool,pageId,zhPageId,status,route) {
+async function assertMirror(pool,pageId,zhPageId,status,route,reason) {
   const patches=new Map(),blocks=new Map();
   async function notionReq(_token,url,method,body) {
     if(method==='GET'&&url==='/pages/'+zhPageId)return {properties:{状态:{status:{name:'进行中'}}}};
@@ -86,6 +113,7 @@ async function assertMirror(pool,pageId,zhPageId,status,route) {
   expect(patches.get(zhPageId).状态.status.name).toBe(zh);
   expect(patches.get(pageId).Status.status.name).toBe(en);
   expect(blocks.size).toBe(2);
+  if(reason)for(const block of blocks.values())expect(JSON.stringify(block)).toContain(reason);
   for(const block of blocks.values())expect(JSON.stringify(block)).toContain(route);
   if(status==='completed')for(const block of blocks.values())expect(JSON.stringify(block)).toContain('100%');
   expect((await sync()).pushed).toBe(0);
@@ -94,6 +122,8 @@ async function assertMirror(pool,pageId,zhPageId,status,route) {
 it.each([
   ['completed','production',undefined,'api-only'],
   ['completed','staging','自动','subscription'],
+  ['completed','production','订阅','subscription'],
+  ['completed','staging','API','api-only'],
   ['failed','staging','API','api-only'],
   ['needs_review','production','订阅','subscription'],
 ])('通用运行报告闭环 %s %s %s',async (status,environment,choice,expectedMode)=>{
@@ -160,9 +190,10 @@ it('缺少已选订阅时终止，绝不改用可用的 API',async()=>{
     const config=JSON.parse(fs.readFileSync(file));
     delete config.codex_auth_profiles;
     fs.writeFileSync(file,JSON.stringify(config));
-    const {taskId}=await dispatch(fixture,randomUUID(),randomUUID().replaceAll('-',''),'production','订阅');
+    const {taskId,pageId,zhPageId}=await dispatch(fixture,randomUUID(),randomUUID().replaceAll('-',''),'production','订阅');
     expect((await fixture.worker(taskId).done).code).toBe(0);
     const task=(await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0];
+    await assertMirror(fixture.pool,pageId,zhPageId,'failed','执行方式：订阅 → 订阅','未配置所选身份，任务未启动，也未切换账号');
     expect(task).toMatchObject({status:'failed',result:{foundation_reconciliation:{
       dbos_status:'NOT_STARTED',reason_code:'foundation_worker_auth_profile_missing',
     }}});
