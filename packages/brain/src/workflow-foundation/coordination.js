@@ -1,4 +1,4 @@
-import { onlyKeys, requireFoundation as check, UUID } from './contracts.js'
+import { onlyKeys, requireFoundation as check, UUID } from './foundation-validation.js'
 
 const identifier = (s) => typeof s === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/.test(s)
 const text = (s, n) => typeof s === 'string' && s.trim().length > 0 && s.length <= n
@@ -107,4 +107,23 @@ export function advance(org, c, reply) {
       return escalate('no_progress')
   }
   return next
+}
+
+export function validateGoal(org, input) {
+  onlyKeys(input, ['request_id', 'goal', 'department', 'due_at'])
+  const { request_id, goal, department, due_at } = input
+  check(
+    typeof request_id === 'string' &&
+      UUID.test(request_id) &&
+      typeof goal === 'string' &&
+      goal.trim() &&
+      goal.length <= 4000 &&
+      typeof due_at === 'string' &&
+      Number.isFinite(Date.parse(due_at)) &&
+      due_at.endsWith('Z'),
+    'coordination_request_invalid',
+    400,
+  )
+  assignment(org, { department, phase: 'manager' })
+  return input
 }

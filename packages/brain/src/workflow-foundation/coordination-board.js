@@ -1,6 +1,6 @@
 import { digest } from '../orchestrator/commander-decision.js'
-import { onlyKeys, requireFoundation as check, UUID } from './contracts.js'
-import { advance, assignment, organization } from './coordination.js'
+import { requireFoundation as check, UUID } from './foundation-validation.js'
+import { advance, assignment, organization, validateGoal } from './coordination.js'
 
 const key = 'tenant_id=$1 AND request_id=$2'
 const live = "phase NOT IN ('done','escalated')"
@@ -19,20 +19,7 @@ export function tenantBoard(pool, registry, tenantId) {
     return row
   }
   async function open(input) {
-    onlyKeys(input, ['request_id', 'goal', 'department', 'due_at'])
-    const { request_id, goal, department, due_at } = input
-    check(
-      idOk(request_id) &&
-        typeof goal === 'string' &&
-        goal.trim() &&
-        goal.length <= 4000 &&
-        typeof due_at === 'string' &&
-        Number.isFinite(Date.parse(due_at)) &&
-        due_at.endsWith('Z'),
-      'coordination_request_invalid',
-      400,
-    )
-    assignment(org, { department, phase: 'manager' })
+    const { request_id, goal, department, due_at } = validateGoal(org, input)
     await pool.query(
       `INSERT INTO tenant_coordination(tenant_id,request_id,goal,department,due_at,org_digest,phase)
       VALUES($1,$2,$3,$4,$5,$6,'manager') ON CONFLICT DO NOTHING`,
