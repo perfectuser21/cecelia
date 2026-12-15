@@ -46,11 +46,14 @@ function installAppServer(fixture,status,expectedMode='api-only') {
       evidence:[{ref:'fixture:digest'}],deliveries:completed?[{activity_key:'digest',outputs:{digest}}]:[]}));
     finishTurn();
   `);
-  fs.writeFileSync(command,'#!/usr/bin/env node\n'+server,{mode:0o700});
+  const marker=path.join(fixture.root,'app-server-started');
+  const recordStart=`require('node:fs').writeFileSync(${JSON.stringify(marker)},'started');`;
+  fs.writeFileSync(command,`#!/usr/bin/env node\n${recordStart}\n${server}`,{mode:0o700});
   const file=path.join(fixture.root,'worker.json');
   const config=JSON.parse(fs.readFileSync(file));
   fs.writeFileSync(file,JSON.stringify({...config,codex_auth:{mode:'api-only',home},codex_command:command,
     codex_auth_profiles:{subscription:{mode:'subscription',home:subscription}}}));
+  return marker;
 }
 
 async function dispatch(fixture,tenantId,challenge,environment='production',choice) {
@@ -183,22 +186,36 @@ it.each([
   } finally {await fixture.close();}
 },90000);
 
-it('缺少已选订阅时终止，绝不改用可用的 API',async()=>{
+it.each([
+  ['production','订阅','订阅','API','api-only'],
+  ['staging','自动','订阅','API','api-only'],
+  ['staging','API','API','订阅','subscription'],
+  ['production','自动','API','订阅','subscription'],
+])('缺少所选身份 %s %s 时禁止启动，下一单仍可显式使用剩余配置',async(environment,choice,resolved,available,mode)=>{
   const fixture=await foundationHttpFixture({nativeChallenge:true,nativeVerifier:false});
   try {
-    await fixture.publish({environment:'production'});
-    installAppServer(fixture,'completed');
+    await fixture.publish({environment});
+    const marker=installAppServer(fixture,'completed',mode);
     const file=path.join(fixture.root,'worker.json');
     const config=JSON.parse(fs.readFileSync(file));
+    if(mode==='subscription')config.codex_auth=config.codex_auth_profiles.subscription;
     delete config.codex_auth_profiles;
     fs.writeFileSync(file,JSON.stringify(config));
-    const {taskId,pageId,zhPageId}=await dispatch(fixture,randomUUID(),randomUUID().replaceAll('-',''),'production','订阅');
+    const tenantId=randomUUID();
+    const enqueue=option=>dispatch(fixture,tenantId,randomUUID().replaceAll('-',''),environment,option);
+    const {taskId,pageId,zhPageId}=await enqueue(choice);
     expect((await fixture.worker(taskId).done).code).toBe(0);
-    const task=(await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0];
-    await assertMirror(fixture.pool,pageId,zhPageId,'failed','执行方式：订阅 → 订阅','未配置所选身份，任务未启动，也未切换账号');
-    expect(task).toMatchObject({status:'failed',result:{foundation_reconciliation:{
-      dbos_status:'NOT_STARTED',reason_code:'foundation_worker_auth_profile_missing',
-    }}});
+    expect(fs.existsSync(marker)).toBe(false);
+    const read=async id=>(await fixture.pool.query('SELECT status,payload,result FROM tasks WHERE id=$1',[id])).rows[0];
+    await assertMirror(fixture.pool,pageId,zhPageId,'failed',`执行方式：${choice} → ${resolved}`,'未配置所选身份，任务未启动，也未切换账号');
+    const task=await read(taskId);
+    expect(task).toMatchObject({status:'failed',payload:{resolved_auth_mode:resolved==='订阅'?'subscription':'api-only'},
+      result:{foundation_reconciliation:{dbos_status:'NOT_STARTED',reason_code:'foundation_worker_auth_profile_missing'}}});
+    const next=await enqueue(available);
+    expect((await fixture.worker(next.taskId).done).code).toBe(0);
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(await read(next.taskId)).toMatchObject({status:'completed',payload:{resolved_auth_mode:mode}});
+    expect(await read(taskId)).toEqual(task);
   } finally {await fixture.close();}
 },90000);
 
