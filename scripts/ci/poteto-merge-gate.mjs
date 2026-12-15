@@ -188,7 +188,7 @@ export async function checkPotetoMergeCandidate({
       if (confirmed?.head?.sha !== head || confirmed.state !== 'open' || confirmed.number !== prNumber
         || confirmed.base?.ref !== baseBranch || confirmed.base.repo?.full_name !== repo
         || confirmed.head.repo?.full_name !== repo || ((independent || expectedBase || toonflow) && confirmed.base.sha !== base)
-        || ((requireRegisteredCandidate || toonflow) && confirmed.draft !== false)) verdict = 'superseded';
+        || ((completedCi || requireRegisteredCandidate || toonflow) && confirmed.draft !== false)) verdict = 'superseded';
     }
   } catch (error) {
     verdict = error.message === 'POTETO_MERGE_QA_DEADLINE_EXCEEDED' ? 'deadline' : 'unverified';
