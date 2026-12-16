@@ -231,3 +231,14 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
     pending_criteria: f.acceptance.slice(2),
   });
 });
+
+it('阶段审查绑定当前候选和已登记合前用例，明确区分生产回执与可提前测试的逻辑', async () => {
+  const f = fixture('正式发布后读回该次上线的实际回执，发布前保持未完成');
+  await reviewQaStage(f.context, f.review);
+  const [prompt] = f.runJudge.mock.calls[0];
+  const { input_sha256, ...input } = JSON.parse(prompt);
+  expect(input.candidate).toEqual({ pr: f.identity.pr, head: f.identity.head, base: f.identity.base });
+  expect(input.registered_before_merge).toEqual(f.acceptance.slice(0, 2));
+  expect(input.eligible).toEqual(f.acceptance.slice(2));
+  expect(sha(JSON.stringify(input))).toBe(input_sha256);
+});
