@@ -54,6 +54,17 @@ it('只同步已绑定的退役排程状态，失败或并发换页不确认，�
     expect(request).toHaveBeenCalledTimes(10);
     await runOpsNotionPush(facade);
     expect(new Set(request.mock.calls.map(c => c[1])).size).toBe(12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      request.mockClear().mockImplementation(async () => {
+        clock.mockReturnValue(91_000);
+        throw new Error('慢响应');
+      });
+      await runOpsNotionPush(facade);
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
   } finally {
     db.release(true);
   }
