@@ -1,3 +1,5 @@
+import {resolveFoundationAuth} from './notion-execution.js';
+export {resolveFoundationAuth};
 import {resolveStandaloneRelease,validateStandaloneInput} from './standalone-release.js';
 import {standaloneWorkflows} from './standalone-source.js';
 import {createRoutedTask} from '../work-routing-store.js';
@@ -59,6 +61,12 @@ export async function createFoundationTask(pool,input,services={}){
  if(notionPageId!==undefined)requireFoundation(UUID.test(notionPageId)&&typeof notionTenantId==='string'&&notionTenantId.length>0,'foundation_notion_binding_invalid',400);
  if(review)requireFoundation(notionPageId===undefined&&typeof review.tenant_id==='string'&&review.tenant_id.trim()
   &&review.workflow_id===input.workflow_id&&review.release_id===input.release_id,'foundation_review_binding_invalid',400);
+ const nativeScope=directNotion?.nativeScope;
+ const mode=directNotion?.executionMode===undefined?'auto':directNotion.executionMode;
+ const environment=nativeScope?.environment??'production';
+ const routing=nativeScope?{execution_mode:mode,resolved_auth_mode:resolveFoundationAuth(mode,environment)}:{};
+ if(directNotion?.resolvedAuthMode!==undefined)requireFoundation(
+  directNotion.resolvedAuthMode===routing.resolved_auth_mode,'foundation_auth_mode_conflict');
  if(coordination)requireFoundation(!review&&!notionPageId&&services.transaction
    &&UUID.test(coordination.request_id)&&coordination.tenant_id&&coordination.machine_id,'coordination_binding_invalid');
  const requestHash=digest(input),sourceId=coordination?'foundation:coordination:'+input.idempotency_key:review?'foundation:review:'+input.idempotency_key
@@ -66,13 +74,14 @@ export async function createFoundationTask(pool,input,services={}){
  const register=async db=>{
   const existing=(await db.query("SELECT * FROM tasks WHERE payload->'foundation_request'->>'source_id'=$1 LIMIT 1",[sourceId])).rows[0];
   if(existing){requireFoundation(existing.payload.foundation_request.request_sha256===requestHash
+   &&(!existing.payload.resolved_auth_mode||existing.payload.resolved_auth_mode===routing.resolved_auth_mode)
+   &&(existing.payload.execution_mode??'auto')===mode
    &&(!coordination||existing.tenant_id===coordination.tenant_id&&existing.payload.coordination_id===coordination.request_id)
    &&(!review||existing.tenant_id===review.tenant_id&&existing.payload.source==='foundation_run_review')&&(!notionPageId||existing.payload.notion_page_id===notionPageId&&existing.tenant_id===notionTenantId)
    &&(!directNotion||existing.payload.source===NOTION_FOUNDATION_SOURCE&&existing.payload.workflow_key===notionWorkflowKey
     &&existing.payload.notion_zh_page_id===notionZhPageId),'foundation_idempotency_conflict');return {task:existing,created:false};}
   if(notionPageId&&!directNotion)requireFoundation(notionStage,'foundation_notion_workflow_invalid',400);
-  const nativeScope=directNotion?.nativeScope;
-  if(nativeScope)await lockReleaseTarget(db,'production',nativeScope.machine_id+'/'+notionWorkflowKey);
+  if(nativeScope)await lockReleaseTarget(db,environment,nativeScope.machine_id+'/'+notionWorkflowKey);
   if(coordination){
    const release=await getRelease(db,input.release_id);
    requireFoundation(release?.environment==='production'&&release.target.split('/')[0]===coordination.machine_id,'coordination_release_invalid');
@@ -85,11 +94,11 @@ export async function createFoundationTask(pool,input,services={}){
   }
   const standalone=Boolean(notionPageId&&!directNotion);
   const fixed=standalone?await resolveStandaloneRelease(db,input,notionWorkflowKey):await resolveFoundationRelease(db,input);
-  if(nativeScope)requireFoundation(fixed.release.environment==='production'&&fixed.machine_id===nativeScope.machine_id
+  if(nativeScope)requireFoundation(fixed.release.environment===environment&&fixed.machine_id===nativeScope.machine_id
    &&fixed.runtime.profile_ref.repo===nativeScope.repo,'foundation_notion_scope_mismatch');
   if(directNotion)requireFoundation(fixed.row.key===notionWorkflowKey,'foundation_notion_workflow_invalid',400);
   if(standalone)validateStandaloneInput(input.input,notionStage);else validateFoundationInput(fixed.runtime,input.input);
-  const metadata={commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
+  const metadata={...routing,commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
    ...(directNotion?.managedBindingKey?{managed_binding_key:directNotion.managedBindingKey}:{}),
    ...(coordination?{source:'foundation_coordination',tenant_id:coordination.tenant_id,coordination_id:coordination.request_id}:{}),
    ...(nativeScope||review||coordination?{requires_native_agent:true}:{}),
