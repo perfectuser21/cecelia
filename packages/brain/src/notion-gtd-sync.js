@@ -1,3 +1,4 @@
+import { syncIntakeDrafts } from './workflow-foundation/notion-intake-drafts.js';
 import { modeLines } from './workflow-foundation/notion-mode-projection.js';
 /**
  * notion-gtd-sync.js — 秋米中文 GTD 表 ↔ 英文 Tasks 库 双向同步（决策 b8abd28c，PR2 入口刀）
@@ -7,7 +8,7 @@ import { modeLines } from './workflow-foundation/notion-mode-projection.js';
  *           → 中文任务号写 en:<id32> 占位（谁先写谁赢，与旧 us-vps 脚本并存期互斥）
  *  - 入账：普通英文 Delegated 严格读取完整正文 → Brain qiumi_task，无需内部标记；不复制中文页。
  *  - 回写/急停（Task 5）：pushQiumiStatus / applyOwnerStops
- * 铁律：中文「收集/下一个行动/阻塞」永不写、除急停外永不读（ZH_QUERY_FILTER 只含 委派）；
+ * 铁律：收集页仅在企业入口启用后单独处理；中文「下一个行动/阻塞」永不写、除急停外永不读（ZH_QUERY_FILTER 只含 委派）；
  *       「淘汰」仅在 Brain 任务已 cancelled 时回写，急停读到已终态任务的淘汰页不再触发变更（见 lib/qiumi-status-map.js 文件头）。
  * 页 id 只放 payload，不碰 tasks.notion_id（canonical 投影 projection/notion.js 会覆盖它）。
  */
@@ -445,6 +446,13 @@ export async function runGtdSyncOnce(pool, {
   ];
   const out = {};
   const keys = ['zhToEn', 'ingest', 'stops', 'push'];
+  if (env.CECELIA_ENTERPRISE_INTAKE) {
+    stepNames.unshift('收集草稿');
+    keys.unshift('drafts');
+    stepFns.unshift(() => syncIntakeDrafts({
+      databaseId: GTD_DB_ID, token: tok, env, notionReq, queryAll, abandoned: isAbandoned,
+    }));
+  }
   for (let i = 0; i < stepNames.length; i += 1) {
     if (isAbandoned()) {
       onStep(null);
