@@ -251,3 +251,122 @@ it.each(['直接', 'Notion'])(
   },
   120000,
 )
+
+it('经理确认：负责人提供参数，内部确认后按登记版本领单，通用交付可复核', async () => {
+  const fixture = await foundationHttpFixture({ nativeChallenge: true, nativeVerifier: false })
+  const { pool } = fixture
+  try {
+    await pool.query(
+      readFileSync(new URL('../../../migrations/568_tenant_coordination.sql', import.meta.url), 'utf8'),
+    )
+    fixture.definition.runtime.input_schema = {
+      type: 'object',
+      properties: { coordination: { type: 'object' }, challenge: { type: 'string' } },
+      required: [],
+      additionalProperties: false,
+    }
+    const { registration, release } = await fixture.publish({ environment: 'production' })
+    const role = { workflow_id: registration.workflow_id, release_id: release.id }
+    const machine_id = 'fixture-host'
+    const registry = [
+      {
+        tenant_id: 'a',
+        machine_id,
+        manager: role,
+        departments: { sales: { head: role, workflows: { count: role } } },
+      },
+    ]
+    const source = {
+      source_database_id: randomUUID(),
+      source_tenant_id: 'team',
+      tenant_id: 'a',
+      since: '2025-01-01T00:00:00Z',
+      workflows: [
+        {
+          ...role,
+          key: 'count',
+          manager: 'confirm',
+          phrases: ['核算'],
+          fields: [{ path: 'challenge', label: '目标', type: 'text', required: true }],
+        },
+      ],
+    }
+    vi.stubEnv('CECELIA_COORDINATION_ORGS', JSON.stringify(registry))
+    vi.stubEnv('CECELIA_ENTERPRISE_INTAKE', JSON.stringify([source]))
+    const board = tenantBoard(pool, registry, 'a')
+    const id = randomUUID()
+    await board.open({
+      request_id: id,
+      department: 'sales',
+      goal: '核算',
+      due_at: new Date(Date.now() + 600000).toISOString(),
+    })
+    const tick = () => tickTenant(pool, registry, 'a', dispatchRole)
+    const claim = (task_id) => claimFoundationTask(pool, { machine_id, task_id })
+    const work = { challenge: '核算本月' }
+    for (const phase of ['manager', 'head', 'work']) {
+      expect(await tick()).toBe(phase)
+      const row = await board.read(id)
+      if (phase === 'work') {
+        vi.stubEnv('CECELIA_ENTERPRISE_INTAKE', '[]')
+        expect((await claim(row.task_id)).job).toBeNull()
+        vi.stubEnv('CECELIA_ENTERPRISE_INTAKE', JSON.stringify([source]))
+      }
+      const { job } = await claim(row.task_id)
+      if (phase === 'head')
+        expect(job.input.coordination.workflow_fields.count).toEqual(source.workflows[0].fields)
+      if (phase === 'work') {
+        expect(job.input).toMatchObject({ ...work, run_tag: job.run_id })
+        expect(job.input).not.toHaveProperty('coordination')
+      }
+      const outputs = {
+        manager: { handoff: { action: 'delegate', summary: '核算' } },
+        head: { handoff: { action: 'assign', summary: '按月', workflow: 'count', input: work } },
+        work: { digest: '结果' },
+      }[phase]
+      await pool.query(
+        "UPDATE task_runs SET status='success',ended_at=now() WHERE task_id=$1 AND run_id=$2",
+        [job.task_id, job.run_id],
+      )
+      await pool.query("UPDATE tasks SET status='completed',result=result||$2::jsonb WHERE id=$1", [
+        job.task_id,
+        {
+          foundation_result: {
+            workflow_result: {
+              task_id: job.task_id,
+              run_id: job.run_id,
+              status: 'completed',
+              summary: '已核算',
+              deliveries: [{ activity_key: 'digest', outputs }],
+              evidence: [{ ref: 'a:verified' }],
+            },
+          },
+        },
+      ])
+      await tick()
+      if (phase !== 'head') continue
+      const pending = await board.read(id)
+      expect(pending.reason).toBe('awaiting_confirmation')
+      expect(await tick()).toBe('idle')
+      const other = randomUUID()
+      await board.open({
+        request_id: other,
+        department: 'sales',
+        goal: '下一单',
+        due_at: new Date(Date.now() + 600000).toISOString(),
+      })
+      expect(await tick()).toBe('manager')
+      await board.pause(other, (await board.read(other)).version, true)
+      const path = '/workflow-foundation/coordination/a/' + id + '/confirm'
+      const body = { version: pending.version, plan_digest: pending.history.at(-1).plan_digest }
+      expect((await fixture.request(path, body, { auth: false })).status).toBe(401)
+      const replies = await Promise.all([fixture.request(path, body), fixture.request(path, body)])
+      expect(replies.map((r) => r.status)).toEqual([200, 200])
+      expect((await board.read(id)).version).toBe(pending.version + 1)
+    }
+    expect((await board.read(id)).phase).toBe('review')
+  } finally {
+    vi.unstubAllEnvs()
+    await fixture.close()
+  }
+}, 30000)

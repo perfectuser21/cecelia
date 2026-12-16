@@ -59,12 +59,14 @@ export function assignment(org, c) {
 }
 
 export function advance(org, c, reply) {
+  const allowed = ['summary', 'action', 'workflow', 'evidence']
+  if (c.phase === 'head' && reply?.action === 'assign') allowed.push('input')
   const escalate = (reason) => ({ ...c, phase: 'escalated', reason })
   if (
     !reply ||
     !text(reply.summary, 2000) ||
     !text(reply.action, 32) ||
-    Object.keys(reply).some((k) => !['summary', 'action', 'workflow', 'evidence'].includes(k))
+    Object.keys(reply).some((k) => !allowed.includes(k))
   )
     return escalate('invalid_reply')
   const next = { ...c }
