@@ -18,6 +18,7 @@ it('只同步已绑定的退役排程状态，失败或并发换页不确认，�
         ('openclaw',true,'online'),('openclaw',false,NULL),('gha',false,'other');
     `);
     await db.query("UPDATE ops_schedule_entries SET notion_synced_at=now() WHERE active");
+    const online = (await db.query('SELECT * FROM ops_schedule_entries WHERE active')).rows[0];
     const facade = {
       query(sql, params) {
         if (sql.includes('ops_schedule_entries')) return db.query(sql, params);
@@ -39,13 +40,20 @@ it('只同步已绑定的退役排程状态，失败或并发换页不确认，�
     }
     const { rows } = await db.query('SELECT * FROM ops_schedule_entries ORDER BY id');
     expect(rows.map(r => r.notion_id)).toEqual(['old','gone','replacement','online',null,'other']);
-    expect(rows.map(r => r.notion_synced_at !== null)).toEqual([true,false,false,false,false,false]);
+    expect(rows.map(r => r.notion_synced_at !== null)).toEqual([true,false,false,true,false,false]);
+    expect(rows[3]).toEqual(online);
     expect(rows.every(r => r.note_manual === '保留')).toBe(true);
     expect(rows[0].notion_digest).not.toBe('active');
     expect(rows[1].notion_digest).toBe('active');
     request.mockClear();
     expect(await runOpsNotionPush(facade)).toEqual({ ok: true });
     expect(request.mock.calls.map(c => c[1]).sort()).toEqual(['/pages/gone','/pages/replacement']);
+    await db.query("INSERT INTO ops_schedule_entries(source,active,notion_id) SELECT 'openclaw',false,'retry-'||n FROM generate_series(1,11) n");
+    request.mockClear().mockImplementation(async () => { throw new Error('页面不可用'); });
+    await runOpsNotionPush(facade);
+    expect(request).toHaveBeenCalledTimes(10);
+    await runOpsNotionPush(facade);
+    expect(new Set(request.mock.calls.map(c => c[1])).size).toBe(12);
   } finally {
     db.release(true);
   }

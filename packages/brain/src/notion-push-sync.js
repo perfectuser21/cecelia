@@ -8,6 +8,7 @@ import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './proje
 import { taskRunReportBlocks } from './projection/task-run-report.js';
 import { taskRunSessionBlocks } from './projection/task-run-sessions.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
+import { pushRetiredSchedules } from './projection/retired-schedules.js';
 import { notionReq, getToken } from './recurring-notion-sync.js';
 import { createRoutedTask } from './work-routing-store.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -1421,6 +1422,8 @@ async function pushOpsGraph(pool, token) {
   await pushOpsWorkflows(pool, token);   // 业务流程库（刀4）
   await pushOpsRuns(pool, token);        // run 记录库（刀6）
   await pushOpsSkills(pool, token);      // 技能池（此前无任何推送代码，靠手动灌数据）
+  await pushRetiredSchedules(pool, token, notionReq, logSyncError)
+    .catch(err => logSyncError(pool, `[ops-push] 退役排程同步失败: ${err.message}`));
 }
 
 // ─── 技能池「Ops Skills」──────────────────────────────────
