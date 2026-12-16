@@ -1,0 +1,52 @@
+import { expect, it, vi } from 'vitest';
+import pool from '../../db.js';
+import { runOpsNotionPush } from '../../notion-push-sync.js';
+import { notionReq } from '../../recurring-notion-sync.js';
+vi.mock('../../recurring-notion-sync.js', () => ({ getToken: () => 'fixture', notionReq: vi.fn() }));
+
+it('只同步已绑定的退役排程状态，失败或并发换页不确认，不重建旧页', async () => {
+  const db = await pool.connect();
+  try {
+    await db.query(`
+      SET search_path TO pg_temp;
+      CREATE TEMP TABLE ops_schedule_entries (
+        id serial PRIMARY KEY, source text, active boolean, notion_id text, registered_via text,
+        updated_at timestamptz DEFAULT '2026-12-13 10:00:00.123456+00',
+        notion_synced_at timestamptz, notion_digest text DEFAULT 'active', note_manual text DEFAULT '保留');
+      INSERT INTO ops_schedule_entries(source,active,notion_id) VALUES
+        ('openclaw',false,'old'),('openclaw',false,'gone'),('openclaw',false,'moved'),
+        ('openclaw',true,'online'),('openclaw',false,NULL),('gha',false,'other');
+    `);
+    await db.query("UPDATE ops_schedule_entries SET notion_synced_at=now() WHERE active");
+    const facade = {
+      query(sql, params) {
+        if (sql.includes('ops_schedule_entries')) return db.query(sql, params);
+        if (sql.includes('ops_notion_dbs')) return { rows: [{ value_json: { graph_db: 'graph' } }] };
+        return Promise.resolve({ rows: [] });
+      },
+    };
+    const request = vi.fn(async (_token, path, method, body) => {
+      if (path === '/pages/gone') throw Object.assign(new Error('页面不存在'), { status: 404 });
+      if (path === '/pages/moved') await db.query("UPDATE ops_schedule_entries SET notion_id='replacement' WHERE id=3");
+      return { id: path.split('/').pop(), properties: body.properties };
+    });
+    notionReq.mockImplementation(async (...args) => args[1].startsWith('/pages/')
+      ? request(...args) : { properties: {} });
+    expect(await runOpsNotionPush(facade)).toEqual({ ok: true });
+    expect(request.mock.calls.map(c => c[1]).sort()).toEqual(['/pages/gone','/pages/moved','/pages/old']);
+    for (const call of request.mock.calls) {
+      expect(call.slice(2)).toEqual(['PATCH', { properties: { Status: { select: { name: 'offline' } } } }]);
+    }
+    const { rows } = await db.query('SELECT * FROM ops_schedule_entries ORDER BY id');
+    expect(rows.map(r => r.notion_id)).toEqual(['old','gone','replacement','online',null,'other']);
+    expect(rows.map(r => r.notion_synced_at !== null)).toEqual([true,false,false,false,false,false]);
+    expect(rows.every(r => r.note_manual === '保留')).toBe(true);
+    expect(rows[0].notion_digest).not.toBe('active');
+    expect(rows[1].notion_digest).toBe('active');
+    request.mockClear();
+    expect(await runOpsNotionPush(facade)).toEqual({ ok: true });
+    expect(request.mock.calls.map(c => c[1]).sort()).toEqual(['/pages/gone','/pages/replacement']);
+  } finally {
+    db.release(true);
+  }
+});
