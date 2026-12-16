@@ -2,7 +2,7 @@ import { createModeProjection, modeLines } from './workflow-foundation/notion-mo
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
 import { notionScopes } from './workflow-foundation/notion-scope.js';
-import { enterpriseSubmission } from './workflow-foundation/notion-submission.js';
+import { enterpriseSubmission, requestReconfirmation } from './workflow-foundation/notion-submission.js';
 import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
@@ -670,6 +670,9 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   const zhPageId = mirror.zhPageId;
   const body = await fetchNotionPageContent(token, zhPageId ?? page.id, { requireComplete: true });
   const submission = intake?.confirm(body);
+  if (submission?.retry && await requestReconfirmation(submission, (...args) => notionReq(token, ...args))) {
+    return { taskId: null, kind: 'scheduled' };
+  }
   if (submission?.reason) return blocked(submission.reason);
   let result;
   try {

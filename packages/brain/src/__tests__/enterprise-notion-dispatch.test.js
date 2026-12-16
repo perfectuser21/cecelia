@@ -24,11 +24,11 @@ beforeEach(() => {
   vi.clearAllMocks()
   create.mockResolvedValue({ task: { id: 'local-task' } })
 })
-async function run({ title = '查库存', marker = '', body = '', active = ids, config = env } = {}) {
+async function run({ status = '委派', title = '查库存', marker = '', body = '', active = ids, config = env } = {}) {
   const page = { id: en, parent: parent(NOTION_TASKS_DB), properties: { Name: { title: text('外层标题') },
     Description: { rich_text: text('[zh:' + zh.replaceAll('-', '') + ']' + marker) } } }
   const original = { id: zh, created_time: '2026-12-10T00:00:00Z', parent: parent(GTD_DB_ID), properties: { 名称: { title: text(title) },
-    备注: { rich_text: text(marker) }, 状态: { status: { name: '委派' } },
+    备注: { rich_text: text(marker) }, 状态: { status: { name: status } },
     OpenClaw任务号: { rich_text: text('en:' + en.replaceAll('-', '')) } } }
   mock.notion.mockImplementation(async (_, path, method) => {
     if (method === 'PATCH') return {}
@@ -57,4 +57,29 @@ it.each([
   expect(await run(opts)).toMatchObject({ kind: 'blocked' })
   expect(mock.free).not.toHaveBeenCalled()
   expect(create).not.toHaveBeenCalled()
+})
+
+it('企业固定绑定走受信配置，员工无法填写或覆盖', async () => {
+  const [company] = JSON.parse(env.CECELIA_ENTERPRISE_INTAKE)
+  company.workflows[0].defaults.binding_key = 'fixed'
+  const config = { ...env, CECELIA_ENTERPRISE_INTAKE: JSON.stringify([company]) }
+  expect(await run({ config })).toMatchObject({ kind: 'workflow_dispatch' })
+  expect(create.mock.calls[0][1].input.binding_key).toBe('fixed')
+  expect(create.mock.calls[0][2].notionFoundation.managedBindingKey).toBe('fixed')
+  expect(await run({ config, marker: '[workflow:lookup]', body: '{"binding_key":"user"}' })).toMatchObject({ kind: 'blocked' })
+  expect(create).toHaveBeenCalledTimes(1)
+})
+
+it('自动派单改参后退回收集，原页再次委派即可按新值提交', async () => {
+  const marker = '[workflow:lookup] [intake-draft:' + 'a'.repeat(64) + '] [intake-auto]'
+  const body = '数量：5'
+  await run({ marker, body })
+  const edit = mock.notion.mock.calls.find(([, path, method]) => method === 'PATCH' && path === '/pages/' + zh)
+  expect(edit?.[3].properties.状态.status.name).toBe('收集')
+  const updated = edit[3].properties.备注.rich_text[0].text.content
+  expect(updated).not.toContain('[intake-auto]')
+  expect(await run({ marker: updated, body, status: '收集' })).toMatchObject({ kind: 'scheduled' })
+  expect(create).not.toHaveBeenCalled()
+  expect(await run({ marker: updated, body })).toMatchObject({ kind: 'workflow_dispatch' })
+  expect(create.mock.calls[0][1].input.limit).toBe(5)
 })

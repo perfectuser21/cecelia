@@ -71,6 +71,9 @@ export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId
   const marker = notionFoundationSelection(zh.remark);
   const selected = resolveRelation ? await selectedDirectoryWorkflow(pool, zh) : null;
   if (selected?.reason) return selected;
+  if (intake && zh.status === '收集' && zh.taskNo === expectedLink && zh.remark.includes('[intake-draft:')) {
+    return { awaitingLink: true };
+  }
   let intakeKey;
   if (intake) {
     try {
@@ -134,6 +137,14 @@ export async function dispatchNotionFoundation(pool, {
       reserved_fields: [...current.reserved_fields, ...Object.keys(legacy?.fixed_input ?? {})] };
   }
   if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
+  if (expectedWorkflow?.binding_key !== undefined) {
+    const key = expectedWorkflow.binding_key;
+    if (typeof key !== 'string' || !key.trim() ||
+      (Object.hasOwn(binding.fixed_input, 'binding_key') && binding.fixed_input.binding_key !== key)) {
+      throw invalid('notion_foundation_binding_unavailable');
+    }
+    binding.fixed_input.binding_key = key;
+  }
   const routing = current ? {
     nativeScope: current.native_scope, ...bindNotionExecution(modeProperty,current.native_scope.environment),
   } : {};
