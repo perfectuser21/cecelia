@@ -21,10 +21,11 @@ function requestId(source, day, metric) {
 }
 
 function progress(row) {
-  const status = row.paused ? '已暂停' : phases[row.phase]
+  const pending = row.reason === 'awaiting_confirmation'
+  const status = row.paused || pending ? '已暂停' : phases[row.phase]
   if (!Object.hasOwn(phases, row.phase)) throw new Error('notion_goal_phase_invalid')
   const last = row.history.findLast((event) => event.summary || event.reply?.summary)
-  const report = [row.reason, last?.summary ?? last?.reply?.summary].filter(Boolean).join(' · ')
+  const report = [pending ? '等待确认' : row.reason, last?.summary ?? last?.reply?.summary].filter(Boolean).join(' · ')
   return ['live', status, report.slice(0, 2000) || '暂无交接摘要']
 }
 
