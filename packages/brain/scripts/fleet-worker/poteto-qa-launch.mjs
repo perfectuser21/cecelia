@@ -11,6 +11,8 @@ import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_
 import { reviewAndReadQaStage } from './poteto-qa-stage-review.mjs';
 import { submitStageApproval } from './poteto-qa-stage-submit.mjs';
 
+const reviewKeyFile = '/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
+
 function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   launcherPolicy.requireProtectedParents(file);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -59,26 +61,38 @@ export async function launchPotetoQa(pin, profileFile) {
     githubToken: protectedFile(profile.github_token_file).trim() };
   const codex = { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
     model: profile.model, scratchRoot: profile.scratch_root };
+  const taskLedger = createPotetoQaLedger(ledger);
+  const scoped = pin.repo === CECELIA_QA_REPO;
+  const legacyAfterMerge = scoped ? [] : profile.after_merge ?? [];
   const readStoredStage = context => {
     if (!context.stagePending.length) return null;
     const publicKey = createPublicKey(protectedFile(POTETO_QA_STAGE_PUBLIC_KEY, { publicRead: true }));
     return createPotetoQaStageStore({ root: POTETO_QA_STAGE_ROOT, publicKey }).read(context);
   };
-  if (pin.phase === 'case-author') {
-    const reviewKey = createPrivateKey(protectedFile('/usr/local/etc/cecelia/poteto-qa-case-review-key.pem'));
-    const runJudge = createReadOnlyQaSession(codex);
+  const readStageFor = reviewKey => {
     let reviewAttempted = false;
-    const readStageApproval = pin.repo === CECELIA_QA_REPO ? async (context, intent) => {
+    return scoped ? async (context, intent) => {
       const previous = readStoredStage(context);
       if (previous || reviewAttempted || !context.stagePending.length) return previous;
       reviewAttempted = true;
-      return reviewAndReadQaStage(context, {
-        intent, reviewer: codex.actor, reviewKey, runJudge, readCase: readCaseRegistration,
-        registerStage: submitStageApproval, readStageApproval: readStoredStage,
-      });
+      try {
+        return await reviewAndReadQaStage(context, {
+          intent: intent ?? (await taskLedger.readTask(pin.task_id)).result.coding_pathway_selection.intent,
+          reviewer: codex.actor, reviewKey: reviewKey ?? createPrivateKey(protectedFile(reviewKeyFile)),
+          runJudge: createReadOnlyQaSession(codex), readCase: readCaseRegistration,
+          registerStage: submitStageApproval, readStageApproval: readStoredStage,
+        });
+      } catch (error) {
+        if (pin.phase !== 'case-author' && ['qa_stage_submit_unavailable', 'qa_stage_submit_registration_unconfirmed',
+          'poteto_qa_codex_process_failed', 'poteto_qa_codex_stdin_failed'].includes(error?.message)) return null;
+        throw error;
+      }
     } : undefined;
-    return authorMissingCases(pin, {ledger:createPotetoQaLedger(ledger),runJudge,
-      reviewKey,afterMerge:profile.after_merge ?? [],readStageApproval});
+  };
+  if (pin.phase === 'case-author') {
+    const reviewKey = createPrivateKey(protectedFile(reviewKeyFile));
+    return authorMissingCases(pin, {ledger:taskLedger,runJudge:createReadOnlyQaSession(codex),
+      reviewKey,afterMerge:legacyAfterMerge,readStageApproval:readStageFor(reviewKey)});
   }
   if (pin.phase !== undefined && pin.phase !== 'post-merge') throw new Error('poteto_qa_phase_invalid');
   const signingKey = createPrivateKey(protectedFile(profile.signing_key_file));
@@ -87,13 +101,12 @@ export async function launchPotetoQa(pin, profileFile) {
     await runManagedToonflowPostMerge(pin, { ledger, signingKey, codex });
     return { status: 'recorded', ...pin };
   }
-  const task = await createPotetoQaLedger(ledger).readTask(pin.task_id);
+  const task = await taskLedger.readTask(pin.task_id);
   const { acceptance, intent } = task.result.coding_pathway_selection;
-  const afterMerge = (profile.after_merge ?? []).filter(criterion => acceptance.includes(criterion));
+  const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
-  const readStageApproval = pin.repo === CECELIA_QA_REPO ? readStoredStage : undefined;
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
-    { ledger, signingKey, codex, readStageApproval });
+    { ledger, signingKey, codex, readStageApproval:readStageFor() });
   return { status: 'recorded', ...pin };
 }
 
