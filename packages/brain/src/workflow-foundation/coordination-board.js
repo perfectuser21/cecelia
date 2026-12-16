@@ -1,5 +1,6 @@
+import { confirmation } from './manager-intake.js'
 import { digest } from '../orchestrator/commander-decision.js'
-import { requireFoundation as check, UUID } from './foundation-validation.js'
+import { onlyKeys, requireFoundation as check, UUID } from './foundation-validation.js'
 import { begin, turn } from './coordination-engine.js'
 import { organization } from './coordination.js'
 
@@ -52,7 +53,31 @@ export function tenantBoard(pool, registry, tenantId) {
     check(row, 'coordination_version_conflict')
     return row
   }
-  return { open, read, pause }
+  async function confirm(requestId, body) {
+    onlyKeys(body, ['version', 'plan_digest'])
+    check(
+      Number.isSafeInteger(body.version) &&
+        typeof body.plan_digest === 'string' &&
+        /^[a-f0-9]{64}$/.test(body.plan_digest),
+      'coordination_request_invalid',
+      400,
+    )
+    const row = await read(requestId)
+    const event = confirmation(org, row, body)
+    if (!event) return row
+    const result = await pool.query(
+      `UPDATE tenant_coordination SET reason=NULL,version=version+1,
+       history=history||jsonb_build_array($4::jsonb),checked_at=clock_timestamp()
+       WHERE ${key} AND version=$3 AND NOT paused AND phase='work' AND task_id IS NULL
+       AND reason='awaiting_confirmation' AND due_at>clock_timestamp() RETURNING *`,
+      [tenantId, requestId, body.version, JSON.stringify(event)],
+    )
+    if (result.rows.length) return result.rows[0]
+    const latest = await read(requestId)
+    check(!confirmation(org, latest, body), 'coordination_version_conflict')
+    return latest
+  }
+  return { open, read, pause, confirm }
 }
 
 export async function boardCounts(pool) {
@@ -62,7 +87,7 @@ export async function boardCounts(pool) {
   ).rows
 }
 
-function receipt(task) {
+function receipt(task, managedWork) {
   const result = task.result?.foundation_result?.workflow_result
   if (
     !result ||
@@ -74,6 +99,9 @@ function receipt(task) {
     return null
   if (!Array.isArray(result.deliveries) || !Array.isArray(result.evidence)) return null
   const outputs = result.deliveries.filter((d) => d?.outputs && Object.hasOwn(d.outputs, 'handoff'))
+  // 普通 Workflow 交付本身即为复核依据，不要求业务 Skill 额外生成管理协议。
+  if (managedWork && !outputs.length && result.deliveries.length)
+    return { action: 'deliver', summary: result.summary, evidence: result.evidence.map((e) => e?.ref) }
   if (outputs.length !== 1) return null
   const reply = outputs[0].outputs.handoff
   if (!reply || typeof reply !== 'object' || Object.hasOwn(reply, 'evidence')) return null
@@ -114,7 +142,7 @@ async function step(db, org, c, dispatch) {
       if (!task || task.payload?.coordination_id !== request) return { reason: 'task_mismatch' }
       if (['queued', 'in_progress', 'paused'].includes(task.status)) return { waiting: true }
       if (task.status !== 'completed') return { reason: 'execution_needs_review' }
-      const reply = receipt(task)
+      const reply = receipt(task, c.phase === 'work' && c.history.some((e) => e.plan_digest))
       if (!reply) return { reason: 'invalid_receipt' }
       const run_id = task.result.foundation_runner.run_id
       const run = await db.query(
@@ -145,7 +173,9 @@ export async function tickTenant(pool, registry, tenantId, dispatch) {
       rows: [c],
     } = await db.query(
       `SELECT *,clock_timestamp() AS observed_at FROM tenant_coordination
-      WHERE tenant_id=$1 AND NOT paused AND ${live} ORDER BY checked_at,request_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      WHERE tenant_id=$1 AND NOT paused AND ${live}
+        AND (reason IS DISTINCT FROM 'awaiting_confirmation' OR due_at<=clock_timestamp())
+      ORDER BY checked_at,request_id LIMIT 1 FOR UPDATE SKIP LOCKED`,
       [tenantId],
     )
     let result = 'idle'

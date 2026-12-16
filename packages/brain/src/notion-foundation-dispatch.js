@@ -49,7 +49,7 @@ export async function selectedDirectoryWorkflow(pool, zh) {
   return { key: rows[0].key };
 }
 
-export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId, zhDb, workflowKey, readPage, resolveRelation }) {
+export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId, zhDb, workflowKey, readPage, resolveRelation, intake }) {
   if (!en.zhId32) return {};
   const markers = en.description.match(/\[zh:[0-9a-f]{32}\]/g);
   if (markers?.length !== 1 || sourceDatabaseId !== ENGLISH_TASKS_DB) {
@@ -68,6 +68,22 @@ export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId
   // 中文同步先写英文页，再补原页链接。在这个间隙不创建任务。
   const expectedLink = `en:${en.id32}`;
   if (!zh.taskNo && zh.status === '委派') return { awaitingLink: true };
+  const marker = notionFoundationSelection(zh.remark);
+  const selected = resolveRelation ? await selectedDirectoryWorkflow(pool, zh) : null;
+  if (selected?.reason) return selected;
+  if (intake && zh.status === '收集' && zh.taskNo === expectedLink && zh.remark.includes('[intake-draft:')) {
+    return { awaitingLink: true };
+  }
+  let intakeKey;
+  if (intake) {
+    try {
+      intakeKey = intake(zh, marker, selected, source.created_time);
+    } catch {
+      return { reason: 'Workflow 未派发：描述须唯一匹配本企业已登记的流程，请核对标题与参数。' };
+    }
+    if (workflowKey && workflowKey !== intakeKey) return { reason: 'Workflow 未派发：中英文任务流程不一致。' };
+    workflowKey = intakeKey;
+  }
   if (zh.taskNo.startsWith('brain:') || zh.status !== '委派') {
     const { rows } = await pool.query(
       `SELECT id FROM tasks WHERE payload->>'source' = 'notion_foundation'
@@ -77,11 +93,8 @@ export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId
     const taskId = rows[0]?.id;
     if (taskId && (zh.taskNo === expectedLink || zh.taskNo === `brain:${taskId}`)) return { existingTaskId: taskId };
   }
-  const marker = notionFoundationSelection(zh.remark);
-  const selected = resolveRelation ? await selectedDirectoryWorkflow(pool, zh) : null;
-  if (selected?.reason) return selected;
   if (zh.status !== '委派' || zh.taskNo !== expectedLink
-    || (selected && selected.key !== workflowKey) || (marker ? marker.key !== workflowKey : selected?.key !== workflowKey)
+    || (selected && selected.key !== workflowKey) || (marker ? marker.key !== workflowKey : !intake && selected?.key !== workflowKey)
     || explicitLeadgenStages(zh.remark).length || zh.remark.includes(BILIBILI_VERIFY_MARKER)) {
     return { reason: 'Workflow 未派发：请核对中文原任务的委派、镜像与 Workflow。' };
   }
@@ -92,7 +105,7 @@ export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId
 
 export async function dispatchNotionFoundation(pool, {
   key, pageId, zhPageId, title, sourceDatabaseId, originDatabaseId, sourceTenantId, body, bindingJson, scopesJson, phone, modeProperty,
-}, { createTask = createFoundationTask } = {}) {
+}, { createTask = createFoundationTask, expectedWorkflow } = {}) {
   if (!key || sourceDatabaseId !== ENGLISH_TASKS_DB || !UUID.test(pageId ?? '')
     || (zhPageId !== undefined && (!UUID.test(zhPageId) || zhPageId === pageId))) {
     throw invalid('notion_foundation_selection_invalid');
@@ -110,6 +123,8 @@ export async function dispatchNotionFoundation(pool, {
   let binding = legacy;
   const current = scopes.length
     ? await scopedFoundationBinding(pool, key, scopes, phone, Boolean(legacy && !phone)) : null;
+  if (expectedWorkflow && (!current || ['workflow_id', 'release_id', 'tenant_id'].some(k =>
+    !expectedWorkflow[k] || current[k] !== expectedWorkflow[k]))) throw invalid('notion_foundation_binding_unavailable');
   if (current) {
     if (legacy && (legacy.workflow_id !== current.workflow_id || legacy.tenant_id !== current.tenant_id)) {
       throw invalid('notion_foundation_binding_unavailable');
@@ -122,6 +137,14 @@ export async function dispatchNotionFoundation(pool, {
       reserved_fields: [...current.reserved_fields, ...Object.keys(legacy?.fixed_input ?? {})] };
   }
   if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
+  if (expectedWorkflow?.binding_key !== undefined) {
+    const key = expectedWorkflow.binding_key;
+    if (typeof key !== 'string' || !key.trim() ||
+      (Object.hasOwn(binding.fixed_input, 'binding_key') && binding.fixed_input.binding_key !== key)) {
+      throw invalid('notion_foundation_binding_unavailable');
+    }
+    binding.fixed_input.binding_key = key;
+  }
   const routing = current ? {
     nativeScope: current.native_scope, ...bindNotionExecution(modeProperty,current.native_scope.environment),
   } : {};
