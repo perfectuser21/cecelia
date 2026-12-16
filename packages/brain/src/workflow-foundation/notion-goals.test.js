@@ -142,5 +142,5 @@ it('首次提交带真实缺口，核实数变化后读取原单，跨日只做�
   expect(board.open).toHaveBeenCalledTimes(1)
   expect(client.write).toHaveBeenLastCalledWith('one', '需人工处理', 'deadline')
   expect(client.write).toHaveBeenCalledTimes(3)
-  expect(client.pages.mock.calls.at(-1)[1]).toContain('待提交')
+  expect(client.pages.mock.calls.at(-1)[1]).toEqual({ terminal: ['交接完成', '需人工处理'] })
 })

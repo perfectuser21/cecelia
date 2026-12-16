@@ -74,17 +74,26 @@ export function goalClient(source, token, fetchImpl = fetch) {
     }
   }
 
-  async function pages(day, pending = []) {
+  async function pages(day, { terminal = [] } = {}) {
     const current = new Map()
     scope = current
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('invalid_day')
     const today = { property: '经营日', date: { equals: day } }
     const past = { property: '经营日', date: { before: day } }
-    const filter = pending.length
+    const filter = terminal.length
       ? {
           or: [
             today,
-            ...pending.map((equals) => ({ and: [past, { property: '同步状态', rich_text: { equals } }] })),
+            {
+              and: [
+                past,
+                { property: '同步状态', rich_text: { is_not_empty: true } },
+                ...terminal.map((does_not_equal) => ({
+                  property: '同步状态',
+                  rich_text: { does_not_equal },
+                })),
+              ],
+            },
             {
               and: [
                 past,

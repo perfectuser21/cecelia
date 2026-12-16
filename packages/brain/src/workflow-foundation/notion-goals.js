@@ -100,25 +100,8 @@ export async function syncGoals(options) {
   )
     throw new Error('notion_goal_scope_invalid')
 
-  const pending =
-    source.mode === 'live'
-      ? [
-          phases.manager,
-          phases.head,
-          phases.work,
-          phases.review,
-          phases.report,
-          '已暂停',
-          '同步异常',
-          '待提交',
-          '试算通过',
-          '待修正',
-          '无需补量',
-          '不补量',
-          '指标重复',
-        ]
-      : []
-  const pages = await client.pages(day, pending)
+  const history = source.mode === 'live' ? { terminal: [phases.done, phases.escalated] } : undefined
+  const pages = await client.pages(day, history)
   const counts = { pages: pages.length, preview: 0, waiting: 0, live: 0, invalid: 0, errors: 0, written: 0 }
   const entries = []
   const seen = new Set()
