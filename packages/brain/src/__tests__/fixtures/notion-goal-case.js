@@ -31,7 +31,7 @@ export function goalFixture(pool) {
   const list = (results) => Response.json({ results, has_more: false })
   const request = async (url, options) => {
     if (url.endsWith('/query')) {
-      expect(JSON.parse(options.body).filter.date.equals).toBe(day)
+      expect(JSON.parse(options.body).filter.or[0].date.equals).toBe(day)
       return list([page])
     }
     if (new URL(url).pathname.endsWith('/children'))

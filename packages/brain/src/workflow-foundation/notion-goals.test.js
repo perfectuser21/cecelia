@@ -112,7 +112,7 @@ it('已核实数变化不改请求，零目标不补量，取消提交仍回填�
   await syncGoals(options)
   page.properties.已核实数.number = 2
   await syncGoals(options)
-  expect(board.open.mock.calls[0]).toEqual(board.open.mock.calls[1])
+  expect(board.open.mock.calls[0][0].request_id).toEqual(board.open.mock.calls[1][0].request_id)
   page.properties.目标数.number = 0
   expect((await syncGoals(options)).waiting).toBe(1)
   page.properties.目标数.number = 10
@@ -126,4 +126,20 @@ it('已核实数变化不改请求，零目标不补量，取消提交仍回填�
   expect(await syncGoals(options)).toMatchObject({ live: 1, written: 0 })
   expect(client.write.mock.calls.at(-1)[2]).toHaveLength(2000)
   expect(board.open).toHaveBeenCalledTimes(2)
+})
+
+it('首次提交带真实缺口，核实数变化后读取原单，跨日只做回填', async () => {
+  const { options, page } = fixture()
+  const { client, board } = options
+  page.properties.已核实数.number = 9
+  await syncGoals(options)
+  const input = board.open.mock.calls[0][0]
+  expect(JSON.parse(input.goal)).toMatchObject({ 提交时已核实数: 9, 提交时缺口: 1 })
+  board.read.mockResolvedValue({ ...input, phase: 'escalated', history: [], reason: 'deadline' })
+  page.properties.已核实数.number = 8
+  await syncGoals(options)
+  await syncGoals({ ...options, day: '2030-01-03' })
+  expect(board.open).toHaveBeenCalledTimes(1)
+  expect(client.write).toHaveBeenLastCalledWith('one', '需人工处理', 'deadline')
+  expect(client.write).toHaveBeenCalledTimes(3)
 })

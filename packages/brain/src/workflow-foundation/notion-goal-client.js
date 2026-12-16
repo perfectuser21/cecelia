@@ -74,13 +74,27 @@ export function goalClient(source, token, fetchImpl = fetch) {
     }
   }
 
-  async function pages(day) {
+  async function pages(day, pending = []) {
     const current = new Map()
     scope = current
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('invalid_day')
+    const today = { property: '经营日', date: { equals: day } }
+    const filter = pending.length
+      ? {
+          or: [
+            today,
+            {
+              and: [
+                { property: '经营日', date: { before: day } },
+                { or: pending.map((equals) => ({ property: '同步状态', rich_text: { equals } })) },
+              ],
+            },
+          ],
+        }
+      : today
     const rows = await collect((start_cursor) =>
       request('data_sources/' + sourceId + '/query', 'POST', {
-        filter: { property: '经营日', date: { equals: day } },
+        filter,
         page_size: 100,
         start_cursor,
       }),

@@ -55,11 +55,28 @@ async function processGoal({ source, client, board, day }, { id, properties: p }
   if (actual >= target) return ['waiting', '无需补量', '按填写的已核实数已达到目标，未派单。']
   const body = await client.body(id)
   if (typeof body !== 'string') throw new Error('notion_goal_body_invalid')
-  const goal = JSON.stringify({ 经营日: day, 指标: title, 目标数: target, 正文: body })
+  const goal = JSON.stringify({
+    经营日: day,
+    指标: title,
+    目标数: target,
+    正文: body,
+    提交时已核实数: actual,
+    提交时缺口: actual === null ? null : target - actual,
+  })
   if (goal.length > 4000) return ['invalid', '待修正', '目标和正文合计过长，请精简后重试。']
   const report = '目标 ' + target + '，已核实 ' + (actual ?? '未填写') + '。未派单。'
   if (source.mode === 'preview') return ['preview', '试算通过', report]
   if (!submitted) return ['waiting', '待提交', '勾选提交后接收新目标，取消勾选不会撤销已有交接。']
+  const existing = await board.read(request_id).catch((error) => {
+    if (error.code !== 'coordination_not_found') throw error
+    return null
+  })
+  if (existing) {
+    const prior = JSON.parse(existing.goal)
+    if (prior.经营日 !== day || prior.指标 !== title || prior.目标数 !== target || prior.正文 !== body)
+      return ['invalid', '提交冲突', '该指标已有不同内容的交接单，请核对原单。']
+    return progress(existing)
+  }
   const row = await board.open({
     request_id,
     goal,
@@ -83,18 +100,23 @@ export async function syncGoals(options) {
   )
     throw new Error('notion_goal_scope_invalid')
 
-  const pages = await client.pages(day)
+  const pending =
+    source.mode === 'live'
+      ? [phases.manager, phases.head, phases.work, phases.review, phases.report, '已暂停', '同步异常']
+      : []
+  const pages = await client.pages(day, pending)
   const counts = { pages: pages.length, preview: 0, waiting: 0, live: 0, invalid: 0, errors: 0, written: 0 }
   const entries = []
   const seen = new Set()
   const duplicates = new Set()
   for (const page of pages) {
     const p = page?.properties
+    const date = p?.经营日?.date?.start
     if (
       !page?.id ||
       page.archived ||
       page.in_trash ||
-      p?.经营日?.date?.start !== day ||
+      (date !== day && !(source.mode === 'live' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < day)) ||
       p.经营日.date.end ||
       compact(page.parent?.data_source_id) !== compact(source.data_source_id)
     ) {
@@ -107,6 +129,17 @@ export async function syncGoals(options) {
         .join('')
         .trim() ?? ''
     const key = title.normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase()
+    if (date < day) {
+      if (!key || p.部门?.select?.name !== source.department_label) continue
+      try {
+        const old = await board.read(requestId(source, date, key))
+        const [, status, report] = progress(old)
+        if ((await client.write(page.id, status, report)) !== false) counts.written++
+      } catch (error) {
+        if (error.code !== 'coordination_not_found') counts.errors++
+      }
+      continue
+    }
     if (key && seen.has(key)) duplicates.add(key)
     seen.add(key)
     entries.push({ page, title, key })
