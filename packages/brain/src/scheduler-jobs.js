@@ -198,6 +198,12 @@ export const JOBS = [
   { name: 'skill-dist-drift', cadence: { everySec: 1800 }, needsPool: true, timeoutMs: 120_000, livenessIntervalSec: 60, handler: (pool) => runSkillDistDrift(pool), description: 'skill 分发漂移检测（链 bf5088a3 棒8，任务 1141f101）：真身 MMV ~/.claude/skills 与跑场机 xian-m4/xian-m1 的 skill 清单哈希（跟随符号链接按内容算，悬空链接单列）30min 自 gate 比对，结果写 working_memory.skill_manifest_drift，晨报/日报出 🟡 AMBER。us-vps 零执行：只经 ssh(mmv 跳板) 送脚本到目标机执行、读回 JSON；ssh 失败/超时=unreachable（未核对），绝不当零个 skill' },
   { name: 'skill-inventory-sync', cadence: { everySec: 7200 }, needsPool: true, timeoutMs: 200_000, livenessIntervalSec: 60, handler: (pool) => runSkillInventorySync(pool), description: 'skill 三平台扫描入账（Skill 台账投影 PR1a，任务 47def5bb，决策 19391396）：2h 自 gate + advisory lock，经 ssh mmv 送自包含 node 采集程序扫 ~/.claude/skills、OpenClaw 各 agent 实际加载、~/.agents/skills、zenithjoy-skills 仓库，归并写 skill_registry 机器列与 presence（人管列/status 不碰）；探不到≠零个：来源 fail/跑场机清单过期/骤降>10% 熔断时不判缺席，缺席满 24h 才 gone，断链即 broken' },
   { name: 'skill-registry-projection', cadence: { everySec: 120 }, needsPool: true, timeoutMs: 120_000, livenessIntervalSec: 60, handler: (pool) => runSkillRegistryProjection(pool), description: 'skill_registry → Notion Skill Registry 投影（Skill 台账投影 PR1b，任务 47def5bb，决策 19391396）：2min 自 gate + advisory lock，每轮最多 25 行；列账按列 id 认列（人改名照写、人删列不补建、改类型跳过），机器列单向覆盖，人管列三方基线合并（人改过的不覆盖，判定点 24736022）；建页前按标题查重认领，失败指数退避不解绑，每日归档机器人建的孤儿页。取代 notion-push-sync.pushSkillRegistry' },
+  { name: 'notion-daily-goals', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 55000,
+    handler: async pool => {
+      if (!process.env.CECELIA_NOTION_GOAL_SOURCES) return {};
+      const { tickDailyGoals } = await import('./workflow-foundation/notion-goal-runtime.js');
+      return tickDailyGoals(pool);
+    }, description: '每日经营目标接收与交接回填，试算来源不派单' },
   { name: 'tenant-coordination', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 25000,
     handler: async pool => {
       if(!process.env.CECELIA_COORDINATION_ORGS)return {};
@@ -231,6 +237,7 @@ const PROJECTION_JOB_NAME_SET = new Set([
   'projection-outbox',
   'notion-company-key-results',
   'notion-kr-projection',
+  'notion-daily-goals',
 ]);
 
 export const PROJECTION_JOBS = JOBS.filter(job => PROJECTION_JOB_NAME_SET.has(job.name));

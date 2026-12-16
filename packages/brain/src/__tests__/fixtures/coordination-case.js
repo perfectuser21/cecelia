@@ -1,3 +1,4 @@
+import { goalFixture } from './notion-goal-case.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { it, expect, vi } from 'vitest'
@@ -166,68 +167,87 @@ function installRoleFixture(fixture) {
   )
 }
 
-it('经营协作：单次提交通过真实 Worker、DBOS、运行账本和接续调度返回经理', async () => {
-  const fixture = await foundationHttpFixture({ nativeChallenge: true, nativeVerifier: false })
-  const { pool } = fixture
-  try {
-    await pool.query(
-      readFileSync(new URL('../../../migrations/568_tenant_coordination.sql', import.meta.url), 'utf8'),
-    )
-    fixture.definition.runtime.input_schema = {
-      type: 'object',
-      properties: { coordination: { type: 'object' } },
-      required: ['coordination'],
-      additionalProperties: false,
-    }
-    const { registration, release } = await fixture.publish({ environment: 'production' })
-    const role = { workflow_id: registration.workflow_id, release_id: release.id }
-    const registry = [
-      {
-        tenant_id: 'pilot',
-        machine_id: 'fixture-host',
-        manager: role,
-        departments: { sales: { head: role, workflows: { count: role } } },
-      },
-    ]
-    vi.stubEnv('CECELIA_COORDINATION_ORGS', JSON.stringify(registry))
-    installRoleFixture(fixture)
-    const board = tenantBoard(pool, registry, 'pilot'),
-      id = randomUUID()
-    await board.open({
-      request_id: id,
-      department: 'sales',
-      goal: '只读试算',
-      due_at: new Date(Date.now() + 600000).toISOString(),
-    })
-    for (let step = 0; step < 12; step++) {
-      const status = await tickOrganizations(pool)
-      const row = await board.read(id)
-      expect(status.errors).toBeUndefined()
-      expect(row.reason).toBeNull()
-      if (row.phase === 'done') break
-      if (row.task_id) {
-        const execution = await fixture.worker(row.task_id).done
-        expect(execution, JSON.stringify(execution)).toMatchObject({ code: 0 })
+it.each(['直接', 'Notion'])(
+  '经营协作：%s 单次提交通过真实 Worker、DBOS、运行账本和接续调度返回经理',
+  async (entry) => {
+    const fixture = await foundationHttpFixture({ nativeChallenge: true, nativeVerifier: false })
+    const { pool } = fixture
+    try {
+      await pool.query(
+        readFileSync(new URL('../../../migrations/568_tenant_coordination.sql', import.meta.url), 'utf8'),
+      )
+      fixture.definition.runtime.input_schema = {
+        type: 'object',
+        properties: { coordination: { type: 'object' } },
+        required: ['coordination'],
+        additionalProperties: false,
       }
+      const { registration, release } = await fixture.publish({ environment: 'production' })
+      const role = { workflow_id: registration.workflow_id, release_id: release.id }
+      const registry = [
+        {
+          tenant_id: 'pilot',
+          machine_id: 'fixture-host',
+          manager: role,
+          departments: { sales: { head: role, workflows: { count: role } } },
+        },
+      ]
+      vi.stubEnv('CECELIA_COORDINATION_ORGS', JSON.stringify(registry))
+      installRoleFixture(fixture)
+      const board = tenantBoard(pool, registry, 'pilot')
+      let id = randomUUID()
+      const goal = entry === 'Notion' ? goalFixture(pool) : null
+      if (goal) {
+        await goal.sync()
+        goal.page.last_edited_by = { id: randomUUID() }
+        await goal.sync()
+        const { rows } = await pool.query('SELECT * FROM tenant_coordination')
+        expect(rows).toHaveLength(1)
+        expect(JSON.parse(rows[0].goal)).toMatchObject({ 目标数: 100, 正文: '仅试算' })
+        id = rows[0].request_id
+      } else {
+        await board.open({
+          request_id: id,
+          department: 'sales',
+          goal: '只读试算',
+          due_at: new Date(Date.now() + 600000).toISOString(),
+        })
+      }
+      for (let step = 0; step < 12; step++) {
+        const status = await tickOrganizations(pool)
+        const row = await board.read(id)
+        expect(status.errors).toBeUndefined()
+        expect(row.reason).toBeNull()
+        if (row.phase === 'done') break
+        if (row.task_id) {
+          const execution = await fixture.worker(row.task_id).done
+          expect(execution, JSON.stringify(execution)).toMatchObject({ code: 0 })
+        }
+      }
+      const row = await board.read(id)
+      expect(row.phase).toBe('done')
+      if (goal) {
+        await goal.sync()
+        expect(goal.status.at(-1)).toEqual(['交接完成', '已核验report'])
+      }
+      expect(row.history.filter((e) => e.reply).map((e) => e.reply.action)).toEqual([
+        'delegate',
+        'assign',
+        'deliver',
+        'accept',
+        'close',
+      ])
+      expect(
+        (
+          await pool.query(
+            "SELECT * FROM task_runs r JOIN tasks t ON r.task_id=t.id WHERE t.tenant_id='pilot' AND r.status='success'",
+          )
+        ).rowCount,
+      ).toBe(5)
+    } finally {
+      vi.unstubAllEnvs()
+      await fixture.close()
     }
-    const row = await board.read(id)
-    expect(row.phase).toBe('done')
-    expect(row.history.filter((e) => e.reply).map((e) => e.reply.action)).toEqual([
-      'delegate',
-      'assign',
-      'deliver',
-      'accept',
-      'close',
-    ])
-    expect(
-      (
-        await pool.query(
-          "SELECT * FROM task_runs r JOIN tasks t ON r.task_id=t.id WHERE t.tenant_id='pilot' AND r.status='success'",
-        )
-      ).rowCount,
-    ).toBe(5)
-  } finally {
-    vi.unstubAllEnvs()
-    await fixture.close()
-  }
-}, 120000)
+  },
+  120000,
+)
