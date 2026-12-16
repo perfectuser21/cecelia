@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从同一 Git commit 组装 M4 双层独立 QA 发行。stage 生成原生受保护发行包，安装、drain、切换和回退沿用逐 SHA 的现役事务。"""
+"""从同一 Git commit 组装双层独立 QA 发行。stage 生成原生受保护发行包，安装、drain、切换和回退沿用逐 SHA 的现役事务。"""
 import argparse
 import base64
 import hashlib
