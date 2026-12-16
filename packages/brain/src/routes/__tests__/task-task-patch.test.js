@@ -1,4 +1,4 @@
-vi.mock('../../lib/task-completion-pr.js',()=>({verifyTaskCompletionPr:async task=>{if(task.pr_url&&!task.pr_merged_at)throw Object.assign(Error('PR_NOT_MERGED'),{code:'PR_NOT_MERGED',pr_url:task.pr_url});return null;}}));
+vi.mock('../../lib/task-completion-pr.js',()=>({verifyTaskCompletionPr:async task=>{if(task.pr_url&&!task.pr_merged_at)throw Object.assign(Error('PR_NOT_MERGED'),{code:'PR_NOT_MERGED',pr_url:task.pr_url});return task.verifiedPr ?? null;}}));
 import { describe, expect, it, vi } from 'vitest';
 import { registerTaskPatchRoute } from '../task-task-patch.js';
 
@@ -123,6 +123,29 @@ describe('dev字段更新入口的完成门', () => {
     source_revision: selection.source_revision, verdict: 'pass',
     evidence: [{ criterion: '原用例通过', ref: 'https://github.com/example/project/actions/runs/1', sha256: 'b'.repeat(64) }]
   };
+
+  it('结单时在同一写入中保留服务核验的原合并 SHA 与实际部署 SHA', async () => {
+    const seal = { head: 'a'.repeat(40), deployment: { merge_sha: 'b'.repeat(40), release_sha: 'c'.repeat(40) } };
+    const task = { id: 'coding-task', status: 'in_progress', task_type: 'dev',
+      result: { coding_pathway_selection: selection, coding_pathway_verification: verification },
+      verifiedPr: { stageResult: { qa_stage_seal: seal } } };
+    const pool = { query: vi.fn().mockResolvedValue({ rows: [task] }) };
+    const response = createResponse();
+    await captureHandler(pool)({ params: { id: task.id }, body: { status: 'completed' }, headers: {} }, response);
+    expect(response.statusCode).toBe(200);
+    const [sql, params] = pool.query.mock.calls.find(([query]) => query.startsWith('UPDATE tasks'));
+    expect(sql).toContain('result =');
+    expect(params).toContain(JSON.stringify({ qa_stage_seal: seal }));
+  });
+
+  it('拒绝通用字段重写受保护的部署核验', async () => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({ params: { id: 'coding-task' },
+      body: { result: { qa_stage_seal: null } }, headers: {} }, response);
+    expect(response.statusCode).toBe(409);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
 
   it.each([
     [{}, 'CODING_PATHWAY_SELECTION_REQUIRED'],
