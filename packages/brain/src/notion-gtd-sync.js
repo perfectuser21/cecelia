@@ -1,3 +1,4 @@
+import { modeLines } from './workflow-foundation/notion-mode-projection.js';
 /**
  * notion-gtd-sync.js — 秋米中文 GTD 表 ↔ 英文 Tasks 库 双向同步（决策 b8abd28c，PR2 入口刀）
  *
@@ -184,6 +185,7 @@ function qiumiReceiptQuery(actionSchema) {
              payload->>'notion_zh_page_id' AS zh_page_id,
              payload->>'notion_page_id' AS en_page_id,
              payload->>'source' AS source,
+             payload->>'execution_mode' AS execution_mode, payload->>'resolved_auth_mode' AS resolved_auth_mode,
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
@@ -342,7 +344,8 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         resultText: terminalReason !== null ? '' : t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
     const diagnostic = preflightBlockOf(t);
-    const progress = activityProgressOf(t, diagnostic);
+    const route = t.source === NOTION_FOUNDATION_SOURCE ? modeLines(t) : [];
+    const progress = [...route, activityProgressOf(t, diagnostic)].filter(Boolean).join('\n');
     const deviceBlock = terminalReason === null && t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
     const summary = [progress, terminalReason].filter(Boolean).join('\n');
