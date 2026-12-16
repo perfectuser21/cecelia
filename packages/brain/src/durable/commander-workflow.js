@@ -174,7 +174,9 @@ const executeNativeParent = DBOS.registerStep(async run => {
       return env.actionStore.settle(identity,review(run,'foundation_workflow_receipt_invalid'));
     const output={
       task_id:run.task_id,run_id:run.run_id,status:'agent_exited',
-      agent_process:{exit_code:result.exit_code,transcript_path:result.transcript_path},
+      agent_process:{exit_code:result.exit_code,transcript_path:result.transcript_path,
+        ...(result.run_review?{run_review:result.run_review}:{}),
+        ...(Array.isArray(result.agent_sessions)?{agent_sessions:result.agent_sessions}:{})},
       ...(result.workflow_result===undefined?{}:{workflow_result:result.workflow_result}),
       ...(result.workflow_verification===undefined?{}:{workflow_verification:result.workflow_verification}),
     };
