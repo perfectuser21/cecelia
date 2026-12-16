@@ -66,7 +66,9 @@ export function preview(registry, saved = []) {
             dispatch: async (request, scope) => {
               const { workflow_id, release_id } = request
               input = {
-                ...request.input.coordination,
+                ...(row.phase === 'work' && row.history.some(e => e.plan_digest)
+                  ? { phase: row.phase, workflow: row.workflow, input: request.input }
+                  : request.input.coordination),
                 tenant_id: scope.tenant_id,
                 role: { workflow_id, release_id },
               }

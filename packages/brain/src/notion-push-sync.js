@@ -2,6 +2,7 @@ import { createModeProjection, modeLines } from './workflow-foundation/notion-mo
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
 import { notionScopes } from './workflow-foundation/notion-scope.js';
+import { enterpriseSubmission } from './workflow-foundation/notion-submission.js';
 import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
@@ -542,6 +543,13 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
     zhPage = await findZhPageByEnMark(token, en.id32);
   }
   const zh = zhPage ? parseZhPage(zhPage) : null;
+  if (zh && env.CECELIA_ENTERPRISE_INTAKE) {
+    const db = env.NOTION_GTD_DB_ID || GTD_DB_ID;
+    if (enterpriseSubmission(db, env)) {
+      await writeStatusReceipt(token, page, en.description, 'Workflow 未派发：缺少中文原任务标记。', 'Blocked');
+      return { taskId: null, kind: 'blocked' };
+    }
+  }
   if (zh && (zh.agentWorkflowIds.length || zh.hasMoreAgentWorkflows)
     && hasFoundationScope(env, env.NOTION_GTD_DB_ID || GTD_DB_ID)) {
     const selected = await selectedDirectoryWorkflow(pool, zh);
@@ -632,7 +640,8 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
     await writeStatusReceipt(token, page, description, message, 'Blocked');
     return { taskId: null, kind: 'blocked' };
   };
-  if (!selection.key || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
+  const intake = opts.enterpriseSubmission;
+  if (intake?.invalid || (!selection.key && !intake?.infer) || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
     return blocked('Workflow 未派发：每页只能指定一个 Workflow。');
   }
   const at = (opts.now ?? (() => new Date()))();
@@ -643,7 +652,7 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   const sourceDatabaseId = page.parent?.type === 'database_id' ? page.parent.database_id : undefined;
   const zhDb = env.NOTION_GTD_DB_ID || GTD_DB_ID;
   const mirror = await resolveNotionFoundationMirror(pool, {
-    en, sourceDatabaseId, zhDb, workflowKey: selection.key, resolveRelation: en.zhId32 && hasFoundationScope(env, zhDb),
+    en, sourceDatabaseId, zhDb, workflowKey: selection.key, intake: intake?.select, resolveRelation: en.zhId32 && hasFoundationScope(env, zhDb),
     readPage: async id => {
       try { return await notionReq(token, `/pages/${id}`, 'GET'); }
       catch (error) {
@@ -660,14 +669,16 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   }
   const zhPageId = mirror.zhPageId;
   const body = await fetchNotionPageContent(token, zhPageId ?? page.id, { requireComplete: true });
+  const submission = intake?.confirm(body);
+  if (submission?.reason) return blocked(submission.reason);
   let result;
   try {
     result = await dispatchNotionFoundation(pool, {
-      key: selection.key, pageId: page.id, zhPageId, title: en.name, sourceDatabaseId,
+      key: submission?.key ?? selection.key, pageId: page.id, zhPageId, title: submission?.title ?? en.name, sourceDatabaseId,
       sourceTenantId: tenantFor(env, zhPageId ? zhDb : NOTION_TASKS_DB), originDatabaseId: zhPageId ? zhDb : NOTION_TASKS_DB,
       modeProperty: zhPageId ? mirror.modeProperty : page.properties?.['Execution Mode'],
-      body, phone: mirror.phone, bindingJson: env.NOTION_FOUNDATION_BINDINGS, scopesJson: env.NOTION_FOUNDATION_SCOPES,
-    }, { createTask: opts.createFoundationTask });
+      body: submission?.body ?? body, phone: mirror.phone, bindingJson: env.NOTION_FOUNDATION_BINDINGS, scopesJson: env.NOTION_FOUNDATION_SCOPES,
+    }, { createTask: opts.createFoundationTask, expectedWorkflow: submission?.expected });
   } catch (error) {
     if (error.status !== 400 && error.status !== 404 && error.status !== 409) throw error;
     if (error.code === 'notion_execution_mode_invalid') return blocked('Workflow 未派发：请使用已登记的原生流程，执行方式可选自动、订阅或 API。');
@@ -691,6 +702,11 @@ export async function ingestDelegatedPage(pool, token, page, opts = {}) {
 
   const en = parseEnPage(page);
   const foundation = notionFoundationSelection(desc);
+  const environment = opts.env ?? process.env;
+  if (en.zhId32 && environment.CECELIA_ENTERPRISE_INTAKE) {
+    const submission = enterpriseSubmission(environment.NOTION_GTD_DB_ID || GTD_DB_ID, environment, !foundation);
+    if (submission) return ingestFoundationNotion(pool, token, page, en, foundation ?? {}, { ...opts, enterpriseSubmission: submission });
+  }
   if (foundation) return ingestFoundationNotion(pool, token, page, en, foundation, opts);
   const stages = explicitLeadgenStages(desc);
   if (desc.includes(BILIBILI_VERIFY_MARKER)) {

@@ -1,3 +1,4 @@
+import { currentPlan, headOptions, workPlan } from './manager-intake.js'
 // 生产心跳与企业试算共用此入口。每次只交接一棒，调用方在事务中保存返回的状态。
 import { digest } from '../orchestrator/commander-decision.js'
 import { advance, assignment, validateGoal } from './coordination.js'
@@ -36,6 +37,17 @@ export async function turn(org, row, { now, dispatch, collect }) {
     const { reply, run_id } = result
     check(typeof run_id === 'string' && UUID.test(run_id), 'coordination_run_invalid')
     const next = advance(org, row, reply)
+    if (next.phase === 'work') {
+      try {
+        const plan = workPlan(org, next, phase === 'head' ? reply : undefined)
+        if (plan) {
+          const reason = plan.mode === 'confirm' ? 'awaiting_confirmation' : null
+          return commit({ ...next, reason }, { run_id, reply, ...plan })
+        }
+      } catch {
+        return stop('work_plan_invalid')
+      }
+    }
     return commit(
       next,
       next.phase === 'escalated'
@@ -47,6 +59,24 @@ export async function turn(org, row, { now, dispatch, collect }) {
         : { run_id, reply },
     )
   }
+  let plan
+  if (phase === 'work') {
+    try {
+      plan = currentPlan(org, row)
+    } catch {
+      return stop('work_plan_changed')
+    }
+    if (plan?.mode === 'confirm') {
+      const last = history.at(-1)
+      if (row.reason === 'awaiting_confirmation') return row
+      if (
+        last?.action !== 'confirmed' ||
+        last.version !== version - 1 ||
+        last.plan_digest !== plan.plan_digest
+      )
+        return commit({ ...row, reason: 'awaiting_confirmation' }, { ...plan })
+    }
+  }
   const role = assignment(org, row)
   const input = {
     request_id,
@@ -54,15 +84,15 @@ export async function turn(org, row, { now, dispatch, collect }) {
     phase,
     goal,
     version,
-    history: structuredClone(history),
+    history: structuredClone(history.map(({ input: _resolved, ...event }) => event)),
     due_at: new Date(row.due_at).toISOString(),
   }
-  if (phase === 'head') input.available_workflows = Object.keys(org.departments[department].workflows)
+  if (phase === 'head') Object.assign(input, headOptions(org, department))
   const task = await dispatch(
     {
       ...role,
       idempotency_key: digest([tenant_id, request_id, version]),
-      input: { coordination: input },
+      input: plan ? plan.input : { coordination: input },
       title: '经营协作 · ' + phase,
     },
     { tenant_id, machine_id: org.machine_id, request_id },
