@@ -1,3 +1,4 @@
+import {registerRoutingCases} from './workflow-agent-routing.cases.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -132,3 +133,5 @@ test('身份仅从本机同名档案读取，缺失或错配不回退，重放�
  expect(()=>prepare(undefined,{codex_auth_profiles:{}},subscription)).toThrow('input_authority_rejected');
  expect(()=>prepare(undefined,{},{resolved_auth_mode:'auto'})).toThrow();
 });
+
+registerRoutingCases(fixture);
