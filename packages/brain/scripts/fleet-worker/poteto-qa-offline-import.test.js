@@ -21,7 +21,8 @@ it.each([
   const worker = 'packages/brain/scripts/fleet-worker';
   const lib = 'packages/brain/src/lib';
   try {
-    const archive = spawnSync('git', ['archive', 'HEAD', 'packages/brain/package.json', 'packages/brain/scripts', lib],
+    const archive = spawnSync('git', ['archive', 'HEAD', 'packages/brain/package.json', 'packages/brain/scripts', lib,
+      'packages/brain/src/routes/__tests__/helpers/coding-pathway-receipt.js'],
       { cwd: root, maxBuffer: 128 * 1024 * 1024 });
     expect(archive.status, String(archive.stderr)).toBe(0);
     const unpack = spawnSync('tar', ['-xf', '-', '-C', scratch], { input: archive.stdout });
