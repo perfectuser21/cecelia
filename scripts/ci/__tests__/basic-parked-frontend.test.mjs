@@ -12,7 +12,7 @@ test('休眠Dashboard与PWA退出默认CI，前端仍可由原CLI显式验收',(
  assert.ok(workflow.jobs.checks.strategy.matrix.include.every(row=>row.component!=='dashboard'));
  assert.deepEqual(workflow.jobs['ci-passed'].needs,required);
  assert.deepEqual(REQUIRED_JOBS,required);
- assert.equal(workflow.jobs['ci-passed'].name,'源码保底通过');
+ assert.equal(workflow.jobs['ci-passed'].name,"${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}源码保底通过");
  assert.deepEqual(commandsFor('dashboard').map(step=>step.cwd.split('/').slice(-2).join('/')),['apps/api','apps/dashboard','apps/dashboard']);
 });
 

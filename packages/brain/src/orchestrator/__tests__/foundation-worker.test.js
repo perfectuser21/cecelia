@@ -58,7 +58,7 @@ test('原生启动的运行版本绑定启动器和所有权，旧模式不受�
   const bytes=read(file,...args);
   return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
  });
- for(const file of ['codex-workflow-parent.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
+ for(const file of ['codex-workflow-parent.mjs','workflow-app-server.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
   changed=file;
   expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
   expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);

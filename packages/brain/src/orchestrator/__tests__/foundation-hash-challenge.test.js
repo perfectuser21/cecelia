@@ -10,27 +10,44 @@ const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const location = 'packages/brain/scripts/commander-workflow/operations/hash-challenge/';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-it('注册定义指向真实 profile 和核验器，父子 Skill 均已冻结', async () => {
+it('独立正式样本只绑定冻结 Workflow Skill、Activity Skill 和通用 profile', async () => {
   const definition = JSON.parse(await readFile(join(repo, location, 'workflow.json')));
-  const frozen = await readFile(join(repo, location, 'profile.json'));
+  const ref = definition.runtime.profile_ref;
+  expect(ref.path).toBe(location + 'profile-skill.json');
+  const frozen = await readFile(join(repo, ref.path));
   const { profile, contract } = JSON.parse(frozen);
-  const { workflow_skill, support_files, result_verifier } = profile.workflow_agent;
-  expect(definition.runtime.profile_ref.digest).toBe('sha256:' + sha(frozen));
+  const { workflow_skill, support_files } = profile.workflow_agent;
+  expect(ref.digest).toBe('sha256:' + sha(frozen));
   expect(contract.workflow).toBe(definition.key);
-  expect(definition.activities.map(a => [a.key, a.executor_kind])).toEqual([['digest', 'agent']]);
+  expect(contract.activities.map(activity => [activity.key, activity.runtime.executor_kind])).toEqual([['digest', 'agent']]);
+  expect(definition.activities.map(activity => [activity.key, activity.executor_kind])).toEqual([['digest', 'agent']]);
   const [activity] = definition.activities;
   expect(activity.steps).toEqual([expect.objectContaining({
-    key: 'verify_digest', implementation: activity.implementation,
-    dod: expect.objectContaining({ readback: expect.objectContaining({ checker: result_verifier }) }),
+    key: 'verify_digest',
+    implementation: activity.implementation,
+    dod: expect.objectContaining({
+      readback: { type: 'file', path: 'workflow-result.json', checks: ['sha256', 'native_agent_wait', 'task_and_run'] },
+    }),
   })]);
   expect(profile.commander.provider).toBe('codex');
-  expect(profile.adapter).toBeUndefined();
+  expect(profile).not.toHaveProperty('adapter');
+  expect(profile.workflow_agent).not.toHaveProperty('resource_provider');
+  expect(profile.workflow_agent).not.toHaveProperty('result_verifier');
+  const skillFiles = [workflow_skill, ...support_files];
+  expect(Object.keys(profile.files).sort()).toEqual(skillFiles.toSorted());
+  const bindings = activity.implementation_bindings.map(({ purpose, ...binding }) => binding);
+  expect(bindings).toEqual([
+    ...skillFiles.map(path => ({
+      repo: ref.repo, revision: ref.revision, kind: 'skill', path, digest: 'sha256:' + profile.files[path],
+    })),
+    { ...ref, kind: 'code' },
+  ]);
+});
+
+it('历史发布仍保留其固定 verifier', async () => {
+  const { profile } = JSON.parse(await readFile(join(repo, location, 'profile.json')));
+  const { result_verifier } = profile.workflow_agent;
   expect(profile.files[result_verifier]).toBe(sha(await readFile(join(repo, result_verifier))));
-  for (const path of [workflow_skill, ...support_files]) {
-    expect(definition.activities[0].implementation_bindings).toContainEqual(expect.objectContaining({
-      path, kind: 'skill', digest: 'sha256:' + profile.files[path],
-    }));
-  }
 });
 
 it('同一挑战只有在原生协作回执、子线程和摘要均吻合时通过', async () => {

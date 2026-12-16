@@ -6,6 +6,8 @@ import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { CODING_QA_FAILURE } from './coding-qa-failure.js';
 import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
+import { investigationRevision } from './coding-investigation-contract.js';
+import { isPotetoPlaybook } from './poteto-playbooks.js';
 
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -326,7 +328,9 @@ export function codingPathwayMutationError(task, patch, status) {
     if (selection != null || task.status !== 'in_progress') {
       return { code: 'CODING_PATHWAY_SELECTION_IMMUTABLE', error: '原任务的 Poteto PLAY 和 DoD 已冻结' };
     }
-    if (!validSelection(patch[selectionKey])) {
+    const firstSelection = patch[selectionKey];
+    if (!validSelection(firstSelection) || firstSelection.source_revision !== investigationRevision
+      || !isPotetoPlaybook(firstSelection.playbook)) {
       return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '须登记有效的 Poteto PLAY、版本和 DoD' };
     }
   }
