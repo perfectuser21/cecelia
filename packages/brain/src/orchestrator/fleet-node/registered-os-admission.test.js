@@ -49,12 +49,22 @@ it('已登记的 Studio 旧基线在准入客户端采用新双门槛，保留�
       const result = evaluateBaseAdmission(merge(report, patch), { profile, nowMs: NOW_MS });
       expect(result.reasons.map(reason => reason.code)).toContain(code);
     }
+    const effective = contract.resolveAdmissionProfile(profile);
+    expect(Object.isFrozen(effective.resources)).toBe(true);
+    expect(effective).toStrictEqual({
+      ...profile,
+      resources: { ...profile.resources, disk_min_free_gib: 180, disk_max_used_percent: 90 },
+    });
     const forged = evaluateBaseAdmission(report, { profile: structuredClone(profile), nowMs: NOW_MS });
     expect(forged.reasons.map(reason => reason.code)).toContain('admission_profile_invalid');
   });
 });
 
-it.each([{ disk_min_free_gib: 11 }, { disk_max_used_percent: 90 }, { cpu_cores: 5 }, { extra: true }])(
+it.each([
+  { disk_min_free_gib: 11 }, { disk_min_free_gib: 180 }, { disk_max_used_percent: 90 },
+  { cpu_cores: 5 }, { memory_gib: 4 }, { cpu_pressure_max_percent: 99 },
+  { memory_pressure_max_percent: 99 }, { extra: true },
+])(
   '登记的 Studio 资源与受控基线不符时拒绝准入 %j', async patch => {
     await withStudioRegistration(patch, profile => {
       expect(contract.validateRegisteredAdmissionProfile(profile)).toBe(false);
@@ -98,5 +108,14 @@ it('Studio 的数据目录与临时目录共用同一次磁盘采样时，Brain 
       if (reason) await expect(guard()).rejects.toMatchObject({ code: 'attempt_local_capacity_exhausted' });
       else await expect(guard()).resolves.toBeUndefined();
     }
+  });
+});
+
+it('Studio 登记升级后直接使用新资源档案，仍保留已登记系统版本', async () => {
+  await withStudioRegistration({ disk_min_free_gib: 180, disk_max_used_percent: 90 }, profile => {
+    expect(contract.resolveAdmissionProfile(profile)).toBe(profile);
+    expect(evaluateBaseAdmission(completeReport(profile, {
+      resources: { disk_free_bytes: 180 * 1024 ** 3, disk_used_percent: 90 },
+    }), { profile, nowMs: NOW_MS }).dispatch_ready).toBe(true);
   });
 });

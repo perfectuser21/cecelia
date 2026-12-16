@@ -2,6 +2,7 @@ import resourcePolicy from '../../../scripts/fleet-worker/attempt-resource-polic
 import { readFileSync } from 'node:fs';
 
 const REGISTRY_URL = new URL('../../../config/fleet-node-profiles.json', import.meta.url);
+const STUDIO_DISK = Object.freeze({ disk_min_free_gib: 180, disk_max_used_percent: 90 });
 const STANDARD_RESOURCES = Object.freeze({
   cpu_cores: 6,
   memory_gib: 8,
@@ -33,7 +34,7 @@ const CANONICAL_BASELINE = Object.freeze({
     }),
   }),
   resources: Object.freeze({
-    'us-mac-m4': Object.freeze({ ...STANDARD_RESOURCES, disk_min_free_gib: 180, disk_max_used_percent: 90 }),
+    'us-mac-m4': Object.freeze({ ...STANDARD_RESOURCES, ...STUDIO_DISK }),
     'xian-mac-m4': STANDARD_RESOURCES,
     'xian-mac-m1': STANDARD_RESOURCES,
   }),
@@ -185,7 +186,7 @@ function resolveRegisteredAdmissionProfile(profile) {
   const legacyStudio = profile.machine_id === 'us-mac-m4'
     && matchesCanonicalRecord(profile.resources, STANDARD_RESOURCES);
   const effective = legacyStudio
-    ? Object.freeze({ ...profile, resources: CANONICAL_BASELINE.resources[profile.machine_id] })
+    ? Object.freeze({ ...profile, resources: Object.freeze({ ...profile.resources, ...STUDIO_DISK }) })
     : profile;
   const valid = validateNodeProfile({
     ...effective,
