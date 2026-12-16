@@ -1,3 +1,4 @@
+import {bindNotionExecution} from './workflow-foundation/notion-execution.js';
 import { createFoundationTask } from './workflow-foundation/registry.js';
 import { notionScopes, scopedFoundationBinding } from './workflow-foundation/notion-scope.js';
 import { UUID, foundationError } from './workflow-foundation/contracts.js';
@@ -86,11 +87,11 @@ export async function resolveNotionFoundationMirror(pool, { en, sourceDatabaseId
   }
   const phone = resolveRelation ? await readNotionPhoneSelection(zh, readPage) : null;
   if (phone?.error) return { reason: phone.error };
-  return { zhPageId, ...(phone ? { phone } : {}) };
+  return { zhPageId, modeProperty: source.properties?.['执行方式'], ...(phone ? { phone } : {}) };
 }
 
 export async function dispatchNotionFoundation(pool, {
-  key, pageId, zhPageId, title, sourceDatabaseId, originDatabaseId, sourceTenantId, body, bindingJson, scopesJson, phone,
+  key, pageId, zhPageId, title, sourceDatabaseId, originDatabaseId, sourceTenantId, body, bindingJson, scopesJson, phone, modeProperty,
 }, { createTask = createFoundationTask } = {}) {
   if (!key || sourceDatabaseId !== ENGLISH_TASKS_DB || !UUID.test(pageId ?? '')
     || (zhPageId !== undefined && (!UUID.test(zhPageId) || zhPageId === pageId))) {
@@ -121,9 +122,14 @@ export async function dispatchNotionFoundation(pool, {
       reserved_fields: [...current.reserved_fields, ...Object.keys(legacy?.fixed_input ?? {})] };
   }
   if (!binding || (phone && !binding.native_scope)) throw invalid('notion_foundation_binding_unavailable');
+  const routing = current ? {
+    nativeScope: current.native_scope, ...bindNotionExecution(modeProperty,current.native_scope.environment),
+  } : {};
+  if (!current && modeProperty !== undefined && modeProperty?.select !== null) throw invalid('notion_execution_mode_invalid');
   try { input = JSON.parse(body); }
   catch { throw invalid('notion_foundation_input_invalid'); }
-  if (!object(input) || (binding.fixed_input?.binding_key && hostResourceFields.some(field => Object.hasOwn(input,field))) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
+  if (!object(input) || ['execution_mode','resolved_auth_mode','codex_auth','codex_auth_profiles','codex_home','CODEX_HOME'].some(k => Object.hasOwn(input,k))
+    || (binding.fixed_input?.binding_key && hostResourceFields.some(field => Object.hasOwn(input,field))) || (binding.reserved_fields ?? Object.keys(binding.fixed_input ?? {})).some(field => Object.hasOwn(input, field))) {
     throw invalid('notion_foundation_input_invalid');
   }
   const { task } = await createTask(pool, {
@@ -131,6 +137,11 @@ export async function dispatchNotionFoundation(pool, {
     input: { ...input, ...binding.fixed_input }, idempotency_key: pageId, title,
   }, { notionFoundation: { pageId, ...(zhPageId ? { zhPageId } : {}), tenantId: binding.tenant_id, workflowKey: key,
     ...(binding.fixed_input?.binding_key ? { managedBindingKey: binding.fixed_input.binding_key } : {}),
-    ...(binding.native_scope ? { nativeScope: binding.native_scope } : {}) } });
+    ...routing } });
+  // 重投时只返回原单保存的选择。旧任务没有这份记录，不补猜。
+  if (current && task.payload?.resolved_auth_mode) {
+    const { execution_mode, resolved_auth_mode } = task.payload;
+    return { taskId: task.id, kind: 'workflow_dispatch', execution_mode, resolved_auth_mode };
+  }
   return { taskId: task.id, kind: 'workflow_dispatch' };
 }
