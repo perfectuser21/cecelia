@@ -2,6 +2,14 @@ import resourcePolicy from '../../../scripts/fleet-worker/attempt-resource-polic
 import { readFileSync } from 'node:fs';
 
 const REGISTRY_URL = new URL('../../../config/fleet-node-profiles.json', import.meta.url);
+const STANDARD_RESOURCES = Object.freeze({
+  cpu_cores: 6,
+  memory_gib: 8,
+  disk_min_free_gib: 10,
+  disk_max_used_percent: 85,
+  cpu_pressure_max_percent: 90,
+  memory_pressure_max_percent: 90,
+});
 const CANONICAL_BASELINE = Object.freeze({
   capacities: Object.freeze({
     'us-mac-m4': 7,
@@ -25,12 +33,9 @@ const CANONICAL_BASELINE = Object.freeze({
     }),
   }),
   resources: Object.freeze({
-    cpu_cores: 6,
-    memory_gib: 8,
-    disk_min_free_gib: 10,
-    disk_max_used_percent: 85,
-    cpu_pressure_max_percent: 90,
-    memory_pressure_max_percent: 90,
+    'us-mac-m4': Object.freeze({ ...STANDARD_RESOURCES, disk_min_free_gib: 180, disk_max_used_percent: 90 }),
+    'xian-mac-m4': STANDARD_RESOURCES,
+    'xian-mac-m1': STANDARD_RESOURCES,
   }),
   launchd: Object.freeze({
     domain: 'system',
@@ -102,7 +107,7 @@ export function validateNodeProfile(profile) {
       !== CANONICAL_BASELINE.runtime_resources.postgres.image_digest) {
     return false;
   }
-  return matchesCanonicalRecord(profile.resources, CANONICAL_BASELINE.resources)
+  return matchesCanonicalRecord(profile.resources, CANONICAL_BASELINE.resources[profile.machine_id])
     && matchesCanonicalRecord(profile.launchd, CANONICAL_BASELINE.launchd)
     && matchesCanonicalRecord(profile.version_policy, CANONICAL_BASELINE.version_policy);
 }
@@ -170,9 +175,29 @@ export function getDeploymentNodeProfile(machineId){
 }
 export function listDeploymentNodeProfiles(){return profiles;}
 
-// 支持版本只来自已注册且冻结的执行目录对象；部署registry验证仍严格canonical。
-export function validateRegisteredAdmissionProfile(profile){
- if(!executionProfileReader().some(n=>n.profile===profile&&n.canonical_id===profile?.machine_id&&n.platform==='darwin'&&n.identity_mode==='legacy-v1'&&n.state==='active'))return false;
- if(!/^\d+\.\d+\.\d+$/.test(profile.version_policy?.os??''))return false;
- return validateNodeProfile({...profile,version_policy:{...profile.version_policy,os:CANONICAL_BASELINE.version_policy.os}});
+// 仅接受当前目录的原对象。旧登记保留原始配置及哈希，磁盘策略只在准入时转换。
+function resolveRegisteredAdmissionProfile(profile) {
+  if (!isRecord(profile) || !executionProfileReader().some(node =>
+    node.profile === profile && node.canonical_id === profile.machine_id
+    && node.platform === 'darwin' && node.identity_mode === 'legacy-v1' && node.state === 'active'
+  )) return null;
+  if (!/^\d+\.\d+\.\d+$/.test(profile.version_policy?.os ?? '')) return null;
+  const legacyStudio = profile.machine_id === 'us-mac-m4'
+    && matchesCanonicalRecord(profile.resources, STANDARD_RESOURCES);
+  const effective = legacyStudio
+    ? Object.freeze({ ...profile, resources: CANONICAL_BASELINE.resources[profile.machine_id] })
+    : profile;
+  const valid = validateNodeProfile({
+    ...effective,
+    version_policy: { ...profile.version_policy, os: CANONICAL_BASELINE.version_policy.os },
+  });
+  return valid ? effective : null;
+}
+
+export function validateRegisteredAdmissionProfile(profile) {
+  return resolveRegisteredAdmissionProfile(profile) !== null;
+}
+
+export function resolveAdmissionProfile(profile) {
+  return validateNodeProfile(profile) ? profile : resolveRegisteredAdmissionProfile(profile);
 }
