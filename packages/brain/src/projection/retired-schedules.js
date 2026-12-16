@@ -1,7 +1,8 @@
 // 轮转失败页，避免一批已删除页面持续占满名额。进程重启后从头扫描待同步行。
 const cursors = new WeakMap();
 
-export async function pushRetiredSchedules(pool, token, notionReq, logSyncError) {
+export async function pushRetiredSchedules(pool, token, notionReq, logSyncError, deadline) {
+  if (Date.now() >= deadline) return;
   const { rows } = await pool.query(
     `SELECT id, notion_id, updated_at::text AS revision
        FROM ops_schedule_entries
@@ -14,6 +15,7 @@ export async function pushRetiredSchedules(pool, token, notionReq, logSyncError)
   );
 
   for (const row of rows) {
+    if (Date.now() >= deadline) return;
     cursors.set(pool, row.id);
     try {
       // 退役页只改既有状态，404 也保留历史映射，不能触发通用投影的建页逻辑。

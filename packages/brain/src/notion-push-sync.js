@@ -1305,6 +1305,8 @@ async function upsertOpsRows(pool, token, { table, dbId, rows, buildProps }) {
  * 故只把 ops 这一段接到现代调度层。
  */
 export async function runOpsNotionPush(pool) {
+  // 120 秒调度窗口内，为一次 30 秒请求及回执预留 40 秒。
+  const deadline = Date.now() + 80_000;
   let token;
   try {
     token = getToken();
@@ -1317,6 +1319,8 @@ export async function runOpsNotionPush(pool) {
   if (!dbs?.graph_db) return { ok: false, reason: 'not_configured' };
   if (dbs.disabled) return { ok: false, reason: 'disabled' };
   await pushOpsGraph(pool, token);
+  await pushRetiredSchedules(pool, token, notionReq, logSyncError, deadline)
+    .catch(err => logSyncError(pool, `[ops-push] 退役排程同步失败: ${err.message}`));
   return { ok: true };
 }
 
@@ -1422,8 +1426,6 @@ async function pushOpsGraph(pool, token) {
   await pushOpsWorkflows(pool, token);   // 业务流程库（刀4）
   await pushOpsRuns(pool, token);        // run 记录库（刀6）
   await pushOpsSkills(pool, token);      // 技能池（此前无任何推送代码，靠手动灌数据）
-  await pushRetiredSchedules(pool, token, notionReq, logSyncError)
-    .catch(err => logSyncError(pool, `[ops-push] 退役排程同步失败: ${err.message}`));
 }
 
 // ─── 技能池「Ops Skills」──────────────────────────────────
