@@ -8,7 +8,7 @@ import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
-import { createStageRegistration } from './poteto-qa-registrar-service.mjs';
+import { createRegistrationReplay, createStageRegistration } from './poteto-qa-registrar-service.mjs';
 import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
 import author from './qa-author-contract.cjs';
@@ -66,6 +66,23 @@ function fixture(productionCriterion) {
     review: { reviewer, reviewKey: keys.privateKey,
       intent: result.coding_pathway_selection.intent, runJudge, registerStage, readCase } };
 }
+
+it('Cecelia 补件只按该候选的独立授权预留，其他仓仍保留原名单', async () => {
+  const f = fixture();
+  await reviewQaStage(f.context, f.review);
+  const runAsQa = vi.fn(async () => 'replayed');
+  const replay = createRegistrationReplay({ cfg: { after_merge: [f.acceptance[0]] },
+    ledger: f.ledger, stageStore: f.store, runAsQa });
+  const request = { ...f.identity, proposals: [{ criterion: f.acceptance[0] }] };
+  const stages = [];
+  await expect(replay(request, stage => stages.push(stage))).resolves.toBe('replayed');
+  expect(stages).toEqual(['STAGE_POLICY', 'LIVE_AUTHORITY', 'STAGE_POLICY', 'REPLAY']);
+  await expect(replay({ ...request, proposals: [{ criterion: f.acceptance[2] }] }))
+    .rejects.toThrow('qa_registrar_post_merge_reserved');
+  await expect(replay({ ...request, repo: 'perfectuser21/zenithjoy-workspace' }))
+    .rejects.toThrow('qa_registrar_post_merge_reserved');
+  expect(runAsQa).toHaveBeenCalledTimes(1);
+});
 
 it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {
   const f = fixture();
@@ -213,4 +230,15 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
   await expect(reviewQaStage(f.context, { ...f.review, runJudge })).resolves.toMatchObject({
     pending_criteria: f.acceptance.slice(2),
   });
+});
+
+it('阶段审查绑定当前候选和已登记合前用例，明确区分生产回执与可提前测试的逻辑', async () => {
+  const f = fixture('正式发布后读回该次上线的实际回执，发布前保持未完成');
+  await reviewQaStage(f.context, f.review);
+  const [prompt] = f.runJudge.mock.calls[0];
+  const { input_sha256, ...input } = JSON.parse(prompt);
+  expect(input.candidate).toEqual({ pr: f.identity.pr, head: f.identity.head, base: f.identity.base });
+  expect(input.registered_before_merge).toEqual(f.acceptance.slice(0, 2));
+  expect(input.eligible).toEqual(f.acceptance.slice(2));
+  expect(sha(JSON.stringify(input))).toBe(input_sha256);
 });
