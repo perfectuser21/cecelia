@@ -107,3 +107,12 @@ it('写失败不更新缓存，过长回执明确报错', async () => {
   expect(await client.write(id, '收到', '二')).toBe(true)
   expect(fetch).toHaveBeenCalledTimes(3)
 })
+
+it('跨日只用两层过滤并覆盖首次回写失败的已提交单', async () => {
+  const { client, fetch } = mock(list([]))
+  await client.pages(day, ['执行中', '已暂停'])
+  const filter = JSON.parse(fetch.mock.calls[0][1].body).filter
+  expect(filter.or).toHaveLength(4)
+  for (const term of filter.or.slice(1)) expect(term.and.every((x) => x.property)).toBe(true)
+  expect(filter.or.at(-1).and).toContainEqual({ property: '同步状态', rich_text: { is_empty: true } })
+})

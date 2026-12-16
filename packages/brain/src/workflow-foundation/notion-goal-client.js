@@ -79,14 +79,17 @@ export function goalClient(source, token, fetchImpl = fetch) {
     scope = current
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('invalid_day')
     const today = { property: '经营日', date: { equals: day } }
+    const past = { property: '经营日', date: { before: day } }
     const filter = pending.length
       ? {
           or: [
             today,
+            ...pending.map((equals) => ({ and: [past, { property: '同步状态', rich_text: { equals } }] })),
             {
               and: [
-                { property: '经营日', date: { before: day } },
-                { or: pending.map((equals) => ({ property: '同步状态', rich_text: { equals } })) },
+                past,
+                { property: '提交', checkbox: { equals: true } },
+                { property: '同步状态', rich_text: { is_empty: true } },
               ],
             },
           ],
