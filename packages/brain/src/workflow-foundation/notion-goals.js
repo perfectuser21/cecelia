@@ -102,7 +102,21 @@ export async function syncGoals(options) {
 
   const pending =
     source.mode === 'live'
-      ? [phases.manager, phases.head, phases.work, phases.review, phases.report, '已暂停', '同步异常']
+      ? [
+          phases.manager,
+          phases.head,
+          phases.work,
+          phases.review,
+          phases.report,
+          '已暂停',
+          '同步异常',
+          '待提交',
+          '试算通过',
+          '待修正',
+          '无需补量',
+          '不补量',
+          '指标重复',
+        ]
       : []
   const pages = await client.pages(day, pending)
   const counts = { pages: pages.length, preview: 0, waiting: 0, live: 0, invalid: 0, errors: 0, written: 0 }
