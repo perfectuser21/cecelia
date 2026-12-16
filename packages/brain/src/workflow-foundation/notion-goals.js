@@ -28,14 +28,34 @@ function progress(row) {
   return ['live', status, report.slice(0, 2000) || '暂无交接摘要']
 }
 
-async function processGoal({ source, client, board, day }, { id, properties: p }, title, key, duplicate) {
-  if (duplicate) return ['invalid', '指标重复', '同一经营日请只保留一条同名指标。']
+// 旧版单部门配置与企业共用表都转换成同一个按名称查找的路由表。
+export function departmentRoutes(source) {
+  const fail = () => { throw new Error('notion_goal_binding_invalid') }
+  const multiple = Object.hasOwn(source, 'departments')
+  if (multiple && (Object.hasOwn(source, 'department') || Object.hasOwn(source, 'department_label'))) fail()
+  const rows = multiple ? source.departments : [source]
+  if (!Array.isArray(rows) || !rows.length) fail()
+  const routes = new Map()
+  const ids = new Set()
+  for (const row of rows) {
+    if (multiple && (!row || Object.keys(row).some((key) => !['department', 'department_label'].includes(key)))) fail()
+    const { department, department_label } = row
+    if (![department, department_label].every((v) => typeof v === 'string' && v && v.trim() === v)) fail()
+    if (routes.has(department_label) || ids.has(department)) fail()
+    ids.add(department)
+    routes.set(department_label, { tenant_id: source.tenant_id, mode: source.mode, department, department_label })
+  }
+  return routes
+}
+
+async function processGoal({ source, client, board, day }, { id, properties: p }, title, request_id, duplicate) {
+  if (!source) return ['invalid', '待修正', '请选择本企业已配置的部门。未派单。']
+  if (duplicate) return ['invalid', '指标重复', '同一部门同一经营日请只保留一条同名指标。']
   const target = p.目标数?.number
   const actual = p.已核实数?.number
   const submitted = p.提交?.checkbox
   if (
-    !key ||
-    p.部门?.select?.name !== source.department_label ||
+    !request_id ||
     !Number.isSafeInteger(target) ||
     target < 0 ||
     typeof submitted !== 'boolean' ||
@@ -43,7 +63,6 @@ async function processGoal({ source, client, board, day }, { id, properties: p }
   ) {
     return ['invalid', '待修正', '请核对指标、部门和提交框。目标数须为非负整数，已核实数可留空或填非负数。']
   }
-  const request_id = requestId(source, day, key)
   if (source.mode === 'live' && (!submitted || target === 0 || actual >= target)) {
     try {
       return progress(await board.read(request_id))
@@ -93,13 +112,12 @@ export async function syncGoals(options) {
     (source.mode === 'live' && !board) ||
     !source.data_source_id ||
     !source.tenant_id ||
-    !source.department ||
-    !source.department_label ||
     !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
     new Date(day).toISOString().slice(0, 10) !== day
   )
     throw new Error('notion_goal_scope_invalid')
 
+  const routes = departmentRoutes(source)
   const history = source.mode === 'live' ? { terminal: [phases.done, phases.escalated] } : undefined
   const pages = await client.pages(day, history)
   const counts = { pages: pages.length, preview: 0, waiting: 0, live: 0, invalid: 0, errors: 0, written: 0 }
@@ -120,6 +138,7 @@ export async function syncGoals(options) {
       counts.invalid++
       continue
     }
+    const route = routes.get(p.部门?.select?.name)
     const title =
       p.指标?.title
         ?.map((part) => part.plain_text)
@@ -127,9 +146,9 @@ export async function syncGoals(options) {
         .trim() ?? ''
     const key = title.normalize('NFKC').replace(/\s+/gu, ' ').toLowerCase()
     if (date < day) {
-      if (!key || p.部门?.select?.name !== source.department_label) continue
+      if (!key || !route) continue
       try {
-        const old = await board.read(requestId(source, date, key))
+        const old = await board.read(requestId(route, date, key))
         const [, status, report] = progress(old)
         if ((await client.write(page.id, status, report)) !== false) counts.written++
       } catch (error) {
@@ -137,15 +156,16 @@ export async function syncGoals(options) {
       }
       continue
     }
-    if (key && seen.has(key)) duplicates.add(key)
-    seen.add(key)
-    entries.push({ page, title, key })
+    const identity = route && key ? requestId(route, day, key) : null
+    if (identity && seen.has(identity)) duplicates.add(identity)
+    if (identity) seen.add(identity)
+    entries.push({ page, title, route, identity })
   }
 
-  for (const { page, title, key } of entries) {
+  for (const { page, title, route, identity } of entries) {
     let result
     try {
-      result = await processGoal(options, page, title, key, duplicates.has(key))
+      result = await processGoal({ source: route, client, board, day }, page, title, identity, duplicates.has(identity))
     } catch (error) {
       result =
         error?.code === 'coordination_request_conflict'
