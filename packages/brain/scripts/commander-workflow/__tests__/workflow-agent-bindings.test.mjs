@@ -1,3 +1,4 @@
+import {registerRoutingCases} from './workflow-agent-routing.cases.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -26,14 +27,15 @@ function fixture(extra={}){
  const components=[{...ref,kind:'code'},{repo,revision,path:'SKILL.md',kind:'skill',digest:'sha256:'+hash('执行')}];
  const release={target:'fixture/'+contract.workflow,payload:{components,workflows:[version]}};
  const definition={workflow_definition_version_id:version.id,workflow_id:version.workflow_id,snapshot_sha256:version.payload_sha256};
- const prepare=(run_id=randomUUID(),input={})=>prepareFoundationJob({
+ const prepare=(run_id=randomUUID(),input={},route={})=>prepareFoundationJob({
+   ...route,
    task_id:version.id,run_id,input:{run_tag:run_id,...input},machine_id:config.machine_id,deadline_ms:1700000000000,
    runtime:{kind:'commander-foundation-v1',profile_ref:ref},release,definition
  },config).manifest;
  const file=path.join(home,'workflow-agents.json');
  const catalog={schema_version:1,default:'general',agents:{general:agent('base'),reviewer:agent('review'),reader:agent('read')},workflows:{}};
  const save=()=>fs.writeFileSync(file,JSON.stringify(catalog),{mode:0o600});
- return {prepare,catalog,file,save,workflow:contract.workflow};
+ return {config,prepare,catalog,file,save,workflow:contract.workflow};
 }
 
 test('旧单不改写，新单采用默认档案，已运行任务重放时不重新解析档案',()=>{
@@ -113,3 +115,23 @@ test('主 Agent 的复盘偏好随本机档案冻结，重放沿用原文',()=>{
  catalog.review_instructions={};save();
  expect(()=>prepare()).toThrow('foundation_agent_invalid');
 });
+
+test('身份仅从本机同名档案读取，缺失或错配不回退，重放不能换身份',()=>{
+ const {config,prepare}=fixture();
+ const subscription={resolved_auth_mode:'subscription'}, api={resolved_auth_mode:'api-only'};
+ expect(prepare(undefined,{},api).profile.codex_auth).toEqual(config.codex_auth);
+ expect(()=>prepare(undefined,{},subscription)).toThrow('foundation_worker_auth_profile_missing');
+ config.codex_auth_profiles={subscription:config.codex_auth};
+ expect(()=>prepare(undefined,{},subscription)).toThrow('foundation_worker_auth_profile_invalid');
+ const home=path.join(config.bundle_root,'subscriber');
+ fs.mkdirSync(home);
+ config.codex_auth_profiles={subscription:{mode:'subscription',home}};
+ const fresh=prepare(undefined,{},subscription);
+ expect(fresh.profile.codex_auth).toEqual({mode:'subscription',home});
+ expect(fresh.profile.commander.codexHome).toBe(home);
+ expect(()=>prepare(fresh.run.run_id,{},api)).toThrow('immutable_conflict');
+ expect(()=>prepare(undefined,{codex_auth_profiles:{}},subscription)).toThrow('input_authority_rejected');
+ expect(()=>prepare(undefined,{},{resolved_auth_mode:'auto'})).toThrow();
+});
+
+registerRoutingCases(fixture);
