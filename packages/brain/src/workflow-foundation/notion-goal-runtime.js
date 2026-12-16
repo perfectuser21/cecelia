@@ -3,7 +3,7 @@ import { assignment, organization } from './coordination.js'
 import { registryFromEnvironment } from './coordination-runtime.js'
 import { onlyKeys, requireFoundation as check, UUID } from './foundation-validation.js'
 import { goalClient } from './notion-goal-client.js'
-import { syncGoals } from './notion-goals.js'
+import { departmentRoutes, syncGoals } from './notion-goals.js'
 
 function bindings(pool) {
   let sources
@@ -15,21 +15,23 @@ function bindings(pool) {
   check(Array.isArray(sources), 'notion_goal_config_invalid')
   const seen = new Set()
   return sources.map((source) => {
-    onlyKeys(source, ['tenant_id', 'department', 'data_source_id', 'department_label', 'mode'])
-    const { tenant_id, department, data_source_id, department_label, mode } = source
+    onlyKeys(source, ['tenant_id', 'department', 'data_source_id', 'department_label', 'departments', 'mode'])
+    const { tenant_id, data_source_id, mode } = source
     const id = String(data_source_id).toLowerCase()
     check(
       ['preview', 'live'].includes(mode) &&
         typeof data_source_id === 'string' &&
         UUID.test(id) &&
         !seen.has(id) &&
-        [tenant_id, department, department_label].every((v) => typeof v === 'string' && v.trim()),
+        typeof tenant_id === 'string' && tenant_id.trim(),
       'notion_goal_binding_invalid',
     )
+    const routes = departmentRoutes(source)
     seen.add(id)
     if (mode === 'preview') return { source, board: null }
     const registry = registryFromEnvironment()
-    assignment(organization(registry, tenant_id), { department, phase: 'manager' })
+    const org = organization(registry, tenant_id)
+    for (const { department } of routes.values()) assignment(org, { department, phase: 'manager' })
     return { source, board: tenantBoard(pool, registry, tenant_id) }
   })
 }
