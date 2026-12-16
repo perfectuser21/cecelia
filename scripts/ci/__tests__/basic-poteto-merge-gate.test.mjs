@@ -106,6 +106,12 @@ test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async 
   }
 });
 
+function admission(url) {
+  assert.equal(url.searchParams.get('base'), base);
+  return Response.json({ verdict: 'pass', repo, pr: number, head, base, task_id: id,
+    playbook: 'feature', source_revision: 'c'.repeat(40) });
+}
+
 test('显式复查只对启动和轮询发送同一个重试标识，读回签名凭证后才通过', async () => {
   const f = fixture({ independent: true });
   const seen = [];
@@ -122,6 +128,7 @@ test('显式复查只对启动和轮询发送同一个重试标识，读回签�
     const suffix = url.pathname.split('/').at(-1);
     seen.push(suffix);
     assert.equal(url.searchParams.get('retry'), ['start', 'inspect'].includes(suffix) ? retry : null);
+    if (suffix === 'candidate') return admission(url);
     if (suffix === 'start') return Response.json({ status: 'already_accepted', run_id: id }, { status: 202 });
     if (suffix === 'inspect') {
       const wasRunning = !signed;
@@ -135,7 +142,7 @@ test('显式复查只对启动和轮询发送同一个重试标识，读回签�
       : Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
   };
   await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, retry, wait: async () => {} });
-  assert.deepEqual(seen, ['independent', 'independent', 'independent', 'start', 'inspect', 'inspect', 'independent']);
+  assert.deepEqual(seen, ['independent', 'independent', 'independent', 'candidate', 'start', 'inspect', 'inspect', 'independent']);
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });
 
@@ -157,6 +164,7 @@ test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', a
       return new Response(null, { status: 201 });
     }
     assert.equal(url.searchParams.has('retry'), false);
+    if (url.pathname.endsWith('/candidate')) return admission(url);
     if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
     if (url.pathname.endsWith('/inspect')) assert.fail('总预算耗尽后不应继续轮询独立验收');
     candidateReads += 1;
@@ -196,6 +204,7 @@ for (const [exitCode, reason] of [
       descriptions.push([state, description]);
       return new Response(null, { status: 201 });
     }
+    if (url.pathname.endsWith('/candidate')) return admission(url);
     if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
     if (url.pathname.endsWith('/inspect')) return Response.json({ status: 'exited', exit_code: exitCode, run_id: id });
     return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });

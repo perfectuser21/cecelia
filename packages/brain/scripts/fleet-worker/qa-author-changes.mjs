@@ -19,7 +19,7 @@ export async function readCandidateChanges(ledger,binding,count,missing) {
       if (!validPath(name) || (file.previous_filename !== undefined && !validPath(file.previous_filename))
         || names.has(name) || !validCandidatePatch(file)) fail(82,'changes_unavailable');
       names.add(name);
-      files.push({path:name,patch:file.patch,status:file.status,sha:file.sha,laterPage:page>1});
+      files.push({path:name,previousPath:file.previous_filename,patch:file.patch,status:file.status,sha:file.sha,laterPage:page>1});
     }
   }
   files.sort((a,b) => Number(/(^|\/)(test|tests|__tests__|docs)(\/|$)|\.(?:md|test\.[^.]+)$/i.test(a.path))
@@ -82,7 +82,8 @@ function sourceExcerpt(bytes,patch,limit) {
 }
 
 async function candidateChanges(files,ledger,binding,missing) {
-  const eligible = files.filter(file => ['added','modified'].includes(file.status)
+  const eligible = files.filter(file => (['added','modified'].includes(file.status)
+    || (file.status === 'renamed' && file.sha !== undefined && file.previousPath && !sensitiveSource.test(file.previousPath)))
     && /\.(?:[cm]?js|tsx?)$/i.test(file.path) && !sensitiveSource.test(file.path));
   const terms = [...new Set(missing.join(' ').toLowerCase().match(/[a-z][a-z0-9]{2,}/g))].slice(0,32);
   const ranked = eligible.map(file => {
