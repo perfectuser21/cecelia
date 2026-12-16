@@ -29,3 +29,42 @@ it.each(['complete','empty','duplicate','corrupt'])('第二页入口经完整清
     '/repos/org/repo/pulls/41/files?per_page=100&page=2',
     ...(['complete','corrupt'].includes(mode)?['/repos/org/repo/contents/src/state.js?ref='+binding.head]:[])]);
 });
+
+function renamedFixture(overrides={},corrupt=false) {
+  const binding={repo:'org/repo',pr:41,head:'a'.repeat(40)};
+  const content=Buffer.from('export const state = "ready";');
+  const sha=createHash('sha1').update('blob '+content.length+'\0').update(content).digest('hex');
+  const file={filename:'tests/new.test.js',previous_filename:'tests/old.test.js',status:'renamed',sha,
+    patch:'@@ -1 +1 @@\n-export const state = "old";\n+'+content,additions:1,deletions:1,changes:2,...overrides};
+  const reads=[];
+  const ledger={readGitHub:async url=>{
+    if(url.includes('/pulls/'))return [file];
+    reads.push(url);
+    return {type:'file',path:file.filename,sha,size:content.length,encoding:'base64',
+      content:(corrupt?Buffer.alloc(content.length,65):content).toString('base64')};
+  }};
+  return {binding,content,file,reads,result:readCandidateChanges(ledger,binding,1,['state ready'])};
+}
+
+it.each(['tests/new.test.js','src/state.ts'])('改名文件只按候选提交的新路径读取源码 %s',async filename=>{
+  const {binding,content,file,reads,result}=renamedFixture({filename});
+  expect(await result).toEqual([{path:filename,patch:file.patch,truncated:false,source:content.toString(),source_truncated:false}]);
+  expect(reads).toEqual(['/repos/org/repo/contents/'+filename+'?ref='+binding.head]);
+});
+
+it.each([{previous_filename:'secrets/old.js'},{filename:'credentials/new.js'},{sha:undefined},{previous_filename:undefined}])(
+  '改名路径敏感或元数据不完整时仅保留补丁 %j',async overrides=>{
+    const {file,reads,result}=renamedFixture(overrides);
+    expect(await result).toEqual([{path:file.filename,patch:file.patch,truncated:false}]);
+    expect(reads).toEqual([]);
+  });
+
+it('改名源码字节与 Git 摘要不符时拒绝',async()=>{
+  await expect(renamedFixture({},true).result).rejects.toMatchObject({authorExitCode:82});
+});
+
+it('改名没有补丁时拒绝且不读源码',async()=>{
+  const {reads,result}=renamedFixture({patch:undefined});
+  await expect(result).rejects.toMatchObject({authorExitCode:82});
+  expect(reads).toEqual([]);
+});
