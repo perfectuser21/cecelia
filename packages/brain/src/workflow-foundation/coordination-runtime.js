@@ -1,3 +1,4 @@
+import { currentPlan } from './manager-intake.js'
 import { digest } from '../orchestrator/commander-decision.js'
 import { createFoundationTask } from './registry.js'
 import { organization } from './coordination.js'
@@ -40,7 +41,7 @@ export async function eligibleCoordinationTasks(db, machine) {
   const allowed = registry.filter((org) => org.machine_id === machine)
   if (!allowed.length) return []
   const { rows } = await db.query(
-    `SELECT c.task_id FROM tenant_coordination c
+    `SELECT c.*,t.payload->'workflow_input' AS work_input FROM tenant_coordination c
     JOIN unnest($1::text[],$2::text[]) AS org(tenant_id,config)
       ON org.tenant_id=c.tenant_id AND org.config=c.org_digest
     JOIN tasks t ON t.id=c.task_id AND t.tenant_id=c.tenant_id
@@ -49,5 +50,16 @@ export async function eligibleCoordinationTasks(db, machine) {
       AND c.phase NOT IN ('done','escalated')`,
     [allowed.map((o) => o.tenant_id), allowed.map((o) => digest(o))],
   )
-  return rows.map((r) => r.task_id)
+  const orgs = new Map(allowed.map((org) => [org.tenant_id, org]))
+  return rows
+    .filter((row) => {
+      if (row.phase !== 'work') return true
+      try {
+        const plan = currentPlan(orgs.get(row.tenant_id), row)
+        return !plan || digest(plan.input) === digest(row.work_input)
+      } catch {
+        return false
+      }
+    })
+    .map((row) => row.task_id)
 }
