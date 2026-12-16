@@ -14,8 +14,8 @@
       "resources": {
         "cpu_cores": 6,
         "memory_gib": 8,
-        "disk_min_free_gib": 10,
-        "disk_max_used_percent": 85,
+        "disk_min_free_gib": 180,
+        "disk_max_used_percent": 90,
         "cpu_pressure_max_percent": 90,
         "memory_pressure_max_percent": 90
       },
