@@ -124,15 +124,15 @@ describe('Fleet NodeProfile registry', () => {
     expect(reconciler).toContain(`RUNNER_DIGEST='${EXPECTED_RUNNER_DIGEST}'`);
   });
 
-  it('requires the shared resource floor, disk guard, and system LaunchDaemon', async () => {
+  it('requires the per-machine disk limits, and system LaunchDaemon', async () => {
     const { listNodeProfiles } = await loadContract();
 
     for (const profile of listNodeProfiles()) {
       expect(profile.resources).toEqual({
         cpu_cores: 6,
         memory_gib: 8,
-        disk_min_free_gib: 10,
-        disk_max_used_percent: 85,
+        disk_min_free_gib: profile.machine_id === 'us-mac-m4' ? 180 : 10,
+        disk_max_used_percent: profile.machine_id === 'us-mac-m4' ? 90 : 85,
         cpu_pressure_max_percent: expect.any(Number),
         memory_pressure_max_percent: expect.any(Number),
       });
@@ -228,9 +228,14 @@ describe('Fleet NodeProfile registry', () => {
       'worker_bind_host',
       'brain_health_url',
     ]);
-    const shared = (profile) => Object.fromEntries(
-      Object.entries(profile).filter(([key]) => !overlayKeys.has(key)),
-    );
+    const shared = (profile) => {
+      const resources = { ...profile.resources };
+      delete resources.disk_min_free_gib;
+      delete resources.disk_max_used_percent;
+      return Object.fromEntries(
+        Object.entries({ ...profile, resources }).filter(([key]) => !overlayKeys.has(key)),
+      );
+    };
 
     expect(profiles.map(shared)).toEqual([
       shared(profiles[0]),
