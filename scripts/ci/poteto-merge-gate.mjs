@@ -109,7 +109,7 @@ export async function checkPotetoMergeCandidate({
   const status = (state, description) => github(statusUrl, { context, state, description });
   const brain = new URL('http://100.79.41.61:5221/api/brain/internal/coding-merge/candidate');
   let admittedTask;
-  const requestBrain = (path = '', method = 'GET', readIndependent = independent) => {
+  const requestBrain = (path = '', method = 'GET', readIndependent = independent, failedRun) => {
     const endpoint = new URL(brain);
     if (readIndependent) endpoint.pathname += '/independent';
     endpoint.pathname += path;
@@ -117,6 +117,7 @@ export async function checkPotetoMergeCandidate({
       repo, pr: String(prNumber), head, ...(readIndependent || requireRegisteredCandidate || toonflow || recoverMissingCases ? { base } : {}),
     }).toString();
     if (admittedTask && readIndependent) endpoint.searchParams.set('task_id', admittedTask);
+    if (failedRun) endpoint.searchParams.set('failed_qa_run_id', failedRun);
     if (retry && (path === '/start' || path === '/inspect')) endpoint.searchParams.set('retry', retry);
     return fetchFn(endpoint.href, {
       method, redirect: 'error', signal: AbortSignal.timeout(18000), headers: { 'X-Internal-Token': brainToken },
@@ -159,7 +160,7 @@ export async function checkPotetoMergeCandidate({
         await waitForQa(15000);
         if (failedQaRun) {
           // Brain schedules the replacement run. Only read the pinned candidate.
-          response = await requestBrain();
+          response = await requestBrain('', 'GET', true, failedQaRun);
           if (now() >= deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
           if (response.status === 200) {
             qaFailure = undefined;
@@ -170,6 +171,13 @@ export async function checkPotetoMergeCandidate({
           const pending = await response.json();
           if (pending?.verdict !== 'blocked' || pending.code !== 'CODING_MERGE_INDEPENDENT_UNVERIFIED') {
             throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+          }
+          const rejection = pending.author_rejection;
+          if (rejection?.run_id === failedQaRun && Object.keys(rejection).length === 2
+            && ['review', 'registrar'].includes(rejection.stage)) {
+            qaFailure = rejection.stage === 'review' ? '独立验收用例复核被拒绝' : '独立验收用例登记被拒绝';
+            exited = true;
+            break;
           }
           continue;
         }
@@ -200,7 +208,7 @@ export async function checkPotetoMergeCandidate({
       if (!exited) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
     }
     if (response.status === 409) {
-      await response.body?.cancel();
+      if (!response.bodyUsed) await response.body?.cancel();
       verdict = 'blocked';
     } else if (response.ok) {
       const proof = await response.json();
