@@ -385,16 +385,16 @@ it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒�
   }
 });
 
-it('Workspace 有头候选从合并门首次验收 78 到受控作者派发，原分支不符时不建子单', async () => {
+it.each(['zenithjoy-workspace','cecelia'])('%s 有头候选从合并门首次验收 78 到受控作者派发，原分支不符时不建子单', async slug => {
   const {createFleetWorkerServer} = createRequire(import.meta.url)('../../../scripts/fleet-worker/fleet-worker.cjs');
-  const repo='perfectuser21/zenithjoy-workspace', pr=41, head='b'.repeat(40), base='d'.repeat(40);
+  const repo='perfectuser21/'+slug, pr=41, head='9'.repeat(40), base='d'.repeat(40);
   const source=randomUUID(), branch='cp-workspace-'+source, url=`https://github.com/${repo}/pull/${pr}`;
   await pool.query("INSERT INTO map_scope_repositories(scope_key,repo,adapter_key) VALUES('workspace','zenithjoy-workspace','legacy-ledger-v1') ON CONFLICT DO NOTHING");
   await seedActiveF1(pool,'workspace','F1');
-  const {task_id:id}=await createRoutedTask(pool,{source:'api',source_id:source,title:'Workspace 补件 '+source,
+  const {task_id:id}=await createRoutedTask(pool,{source:'api',source_id:source,title:slug+' 补件 '+source,
     mutation_intent:'write',declared_change_kind:'new_capability',repo_hint:repo,map_scope_hint:['F1'],
     branch,base_sha:'a'.repeat(40),metadata:{headed_manual:'true',mode:'headed'},task:{executor_kind:'headed-session'}},
-  [{repo:'zenithjoy-workspace',aliases:[repo]}]);
+  [{repo:slug,aliases:[repo]}]);
   const result=codingStageReceipt(id);
   Object.assign(result.ship_candidate,{repo,pr_url:url,head_sha:head});
   Object.assign(result.coding_pathway_stage_verification,{pr_url:url,head_sha:head});
@@ -405,15 +405,15 @@ it('Workspace 有头候选从合并门首次验收 78 到受控作者派发，�
   const token=randomUUID(), machine='us-mac-m4', runs=new Map();
   const potetoQaRunner={
     start:vi.fn(async pin=>{runs.set(pin.run_id,pin);return {status:'accepted'};}),
-    inspect:async pin=>!runs.has(pin.run_id)?{status:'not_found'}:
-      pin.phase==='case-author'?{status:'running'}:{status:'exited',exit_code:78,signal:null},
+    inspect:vi.fn(async pin=>!runs.has(pin.run_id)?{status:'not_found'}:
+      pin.phase==='case-author'?{status:'running'}:{status:'exited',exit_code:78,signal:null}),
   };
   const server=createFleetWorkerServer({machineId:machine,attemptToken:token,potetoQaRunner});
   const client=await pool.connect();
   try {
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const grant={id:'qa-grant',state:'active',surface:'harness',provider:'codex',account_id:'team6',
-      profile_id:'managed-coding-qa',repo_scope:[repo]};
+      profile_id:slug==='cecelia'?'managed-coding':'managed-coding-qa',repo_scope:[repo]};
     const node={id:'worker-version',canonical_id:machine,state:'active',machine_status:'active',grants:[grant],
       endpoints:{worker:'http://127.0.0.1:'+server.address().port}};
     const db={query:async(sql,args)=>{
@@ -456,8 +456,12 @@ it('Workspace 有头候选从合并门首次验收 78 到受控作者派发，�
       expect(await children()).toMatchObject([{id:binding.author_task_id,status:'in_progress',task_type:'codex_test_gen',
         claimed_by:author.OWNER,payload:{registered_qa_author:binding}}]);
       const receipt=await db.query('SELECT * FROM work_routing_receipts WHERE task_id=$1',[binding.author_task_id]);
-      expect(receipt.rows).toMatchObject([{repo:'zenithjoy-workspace',source:'child',pipeline:'code_review',
+      expect(receipt.rows).toMatchObject([{repo:slug,source:'child',pipeline:'code_review',
         evidence:{parent_task_id:id,parent_routing_receipt_id:task.payload.routing_receipt_id,repo,base,head}}]);
+      const inspectedRuns=potetoQaRunner.inspect.mock.calls.map(([pin])=>pin).filter(pin=>!pin.phase && pin.task_id===id);
+      expect(inspectedRuns).toHaveLength(3);
+      for(const pin of inspectedRuns) expect(pin).toMatchObject({run_id:started.body.run_id,
+        criteria_sha256:binding.criteria_sha256,development_run_id:null,repo,pr,base,head});
       expect(potetoQaRunner.start).toHaveBeenCalledTimes(2);
       expect(potetoQaRunner.start.mock.calls[1][0]).toMatchObject({phase:'case-author',repo,pr,head,base,task_id:id,
         author_task_id:binding.author_task_id,failed_qa_run_id:started.body.run_id,criteria_sha256:binding.criteria_sha256,
@@ -466,6 +470,7 @@ it('Workspace 有头候选从合并门首次验收 78 到受控作者派发，�
   } finally {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+    await client.query("UPDATE tasks SET status='cancelled' WHERE id=$1 OR parent_task_id=$1",[id]);
     client.release();
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));

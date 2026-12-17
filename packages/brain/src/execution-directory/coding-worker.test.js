@@ -14,7 +14,7 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
-  it('Cecelia 交互式 PR 的普通独立验收继续发送现役 Worker 可读的旧格式', async () => {
+  it('Cecelia 交互式 PR 缺原路由时首次验收和补件均不得派发', async () => {
     const repo = 'perfectuser21/cecelia';
     const candidate = { repo, pr: 21, base: 'b'.repeat(40), head: 'a'.repeat(40) };
     const task = {
@@ -35,12 +35,10 @@ describe('Brain 校验编码启动回执', () => {
     try {
       await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
         await expect(dispatchCodingQa({ pool, task, candidate, action: 'start', token }))
-          .resolves.toMatchObject({ ...candidate, status: 'accepted' });
-        expect(start.mock.calls[0][0]).not.toHaveProperty('criteria_sha256');
-        expect(start.mock.calls[0][0]).not.toHaveProperty('development_run_id');
+          .rejects.toThrow('route_violation');
         await expect(dispatchCodingQa({ pool, task, candidate: { ...candidate, headedCaseRepair: true }, action: 'start', token }))
-          .rejects.toThrow();
-        expect(start).toHaveBeenCalledTimes(1);
+          .rejects.toThrow('route_violation');
+        expect(start).not.toHaveBeenCalled();
       });
     } finally {
       server.closeAllConnections();
