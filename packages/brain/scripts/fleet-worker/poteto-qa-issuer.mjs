@@ -111,6 +111,13 @@ export function liveQaStageContext(task, identity, pull) {
   return stageContext(identity, binding);
 }
 
+export class InvalidQaMessageJson extends Error {
+  constructor(threadId) {
+    super('poteto_qa_native_verdict_invalid');
+    this.thread_id = threadId;
+  }
+}
+
 export function readQaNativeTurn(stdout) {
   assert(text(stdout) && Buffer.byteLength(stdout) <= 4 * 1024 * 1024, 'native_stream_invalid');
   let rows;
@@ -127,9 +134,10 @@ export function readQaNativeTurn(stdout) {
     && end?.type === 'turn.completed' && turn.every(event => /^item\.(started|updated|completed)$/.test(event?.type)
       && ['reasoning', 'agent_message'].includes(event.item?.type)), 'native_turn_invalid');
   const final = turn.findLast(event => event.type === 'item.completed' && event.item.type === 'agent_message');
+  assert(text(final?.item.text), 'native_verdict_invalid');
   let assessment;
-  try { assessment = JSON.parse(final?.item.text); }
-  catch { throw new Error('poteto_qa_native_verdict_invalid'); }
+  try { assessment = JSON.parse(final.item.text); }
+  catch { throw new InvalidQaMessageJson(thread.thread_id); }
   return { thread_id:thread.thread_id, events_sha256:hash(stdout), assessment };
 }
 
