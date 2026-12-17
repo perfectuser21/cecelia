@@ -1,4 +1,5 @@
 import './workflow-app-server.node.mjs';
+import {capabilityTests} from './workflow-capabilities.node.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -40,7 +41,7 @@ function nativeFixture(action) {
     return spawn(process.execPath,['-e',source],options);
   }};
 }
-
+capabilityTests(fixture,nativeFixture);
 test('one headless Codex receives only the Workflow entry and task input',async t=>{
   const launch=fixture(t);
   launch.cleanupDeadlineMs=launch.deadlineMs+3000;
