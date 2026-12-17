@@ -36,7 +36,7 @@ export function prepareWorkflowRoles(directory, selection, activityKeys) {
     '本单主 Agent 档案 '+selection.agent,
     parent.instructions,
     '本单 Activity → agent_type：'+JSON.stringify(assignments),
-    '按 Workflow Skill 分派时，调用 spawn_agent，指定 fork_turns=none 和上表对应的 agent_type，不传 model。将本步所需的主机使用说明与授权边界一并交接，不传凭据。用 wait_agent 等到实际交付，核实回执后继续。',
+    '按 Skill 分派时用 spawn_agent，指定 fork_turns=none 和对应 agent_type，不传 model。',
     '',
   ].join('\n');
   return {args,prompt};
