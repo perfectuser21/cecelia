@@ -171,24 +171,8 @@ export function parseGhaCron(out) {
   return rows;
 }
 
-// OpenClaw 落点迁移史：hk-vps → us-vps(2026-09-12) → MMV(2026-09-20)。
-// 前两版都把落点写死在命令里（`ssh hk-vps ...` / `docker exec openclaw-gateway ...`），
-// 于是每迁一次这条腿就坏一次：上一版的注释原话是「旧 ssh hk-vps 版在迁移后必然
-// No such container，腿常年 unreachable」—— 0920 迁 MMV 后同一句话又应验了一遍。
-//
-// 这一版改走 **ssh 别名 mmv**：落点变了只需改 us-vps 的 ~/.ssh/config，不必改代码。
-// （2026-09-21 实证：那条别名原先指向过期 IP 100.108.7.63，已修为 100.71.151.105。）
-// 命令仍经 buildHostCmd 逃出容器到 us-vps 宿主，再由宿主 ssh 到 MMV。
-const MMV_SSH = 'ssh -o BatchMode=yes -o ConnectTimeout=20 mmv';
-// 读 OpenClaw 真在用的 openclaw.json；clawdbot.json 自 09-21 起不再更新，新建的 agent 全不在里面（任务 7951bd36）
-export const OPENCLAW_CONFIG_CMD = `${MMV_SSH} 'cat ~/.openclaw/openclaw.json'`;
-export const OPENCLAW_CRON_CMD = `${MMV_SSH} '/opt/homebrew/bin/openclaw cron list --all --json'`;
-
 /**
- * `openclaw cron list --all --json` → ops_schedule_entries 行。
- *
- * 为什么要收：41 条 OpenClaw cron（含 18 条业务）此前从不进台账，Notion 上零留痕
- * —— 团队要能调用 OpenClaw 的全部任务，前提是先看得见。
+ * 历史 OpenClaw cron JSON → ops_schedule_entries 行。
  *
  * 禁用的活也收（标 last_state=disabled）：看不见的禁用等于悄悄少干活。
  * 0 条视为可疑直接抛错，不当真空——否则一次取数失败就会把整份台账标成 inactive

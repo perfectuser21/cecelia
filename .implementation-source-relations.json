@@ -1868,6 +1868,36 @@
       "role": "verification"
     },
     {
+      "owner_path": "packages/brain/src/ops-collector.js",
+      "path": "packages/brain/scripts/smoke/openclaw-cron-ledger-smoke.sh",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/ops-collector.js",
+      "path": "packages/brain/src/__tests__/ops-collector-nonblocking.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/ops-collector.js",
+      "path": "packages/brain/src/__tests__/ops-collector-parsers.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/ops-collector.js",
+      "path": "packages/brain/src/__tests__/ops-collector-retirement.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/ops-collector.js",
+      "path": "packages/brain/src/__tests__/ops-collector-timeout-heartbeat.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/ops-collector.js",
+      "path": "packages/brain/src/__tests__/ops-collector.test.js",
+      "role": "verification"
+    },
+    {
       "owner_path": "packages/workflows/skills/workflow-authoring/scripts/client.mjs",
       "path": "packages/brain/src/workflow-authoring/client.test.js",
       "role": "verification"
