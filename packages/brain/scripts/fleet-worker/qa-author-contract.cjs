@@ -23,7 +23,8 @@ function childId(parts) {
 }
 
 function headedRepo(task) {
-  return Object.hasOwn(HEADED_REPOS, task?.payload?.repo) ? HEADED_REPOS[task.payload.repo] : null;
+  const repo = task?.payload?.repo;
+  return typeof repo === 'string' && Object.hasOwn(HEADED_REPOS, repo) ? HEADED_REPOS[repo] : null;
 }
 
 function headedAuthorTask(task) {
