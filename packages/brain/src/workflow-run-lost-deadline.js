@@ -12,7 +12,6 @@
  * 善后（每步 fail-open，只做一次，payload.lost_cleanup_at 为标记）：
  *   ① 执行机 `douyin-phone-adb --profile <p> lock-release <TAG>`（子命令无 --force，按 owner=TAG 释放；owner 是别的 run 即拒绝并记录）
  *   ② 执行机 `douyin-phone-adb --profile <p> return-safe-desktop`
- *   ③ MMV `openclaw cron rm <escort_id>`（payload.escort_id / commander_escort_id，阶段 B 看门狗写入；缺则记录跳过）
  * 现场解析：hostkey/profile 取 payload，缺则按 payload.serial 查 phone_registry（PR #5680 台账）；TAG 取 payload.tag/run_tag，
  * 缺则由该任务最新 task_runs.run_id（<账本run>__aN.<stage>）取账本 run 最后一段。参数走白名单正则，远端串作 ssh 单个 argv，本地零 shell。
  *
@@ -24,7 +23,7 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import { SSH_BASE_ARGS } from './lib/ssh-args.js';
 import { sshRun } from './lib/ssh-exec.js';
-import { resolveMachineId, resolvePrimaryWorkerId, sshTargetFor } from './machine-registry.js';
+import { resolveMachineId, sshTargetFor } from './machine-registry.js';
 import { finalizeTask } from './lib/task-terminal.js';
 import { finishRun } from './lib/task-run.js';
 import { recordTaskEventSafe } from './lib/task-event-log.js';
@@ -100,7 +99,7 @@ async function loadPhone(pool, serial) {
   }
 }
 
-/** 现场解析：hostkey / profile / tag / escort_id，缺项为 null（善后按项跳过）。 */
+/** 现场解析：hostkey / profile / tag，缺项为 null（善后按项跳过）。 */
 export async function resolveCleanupContext(pool, task, runIds) {
   const p = task?.payload ?? {};
   let hostkey = firstString(p.machine, p.host, p.hostkey);
@@ -114,7 +113,6 @@ export async function resolveCleanupContext(pool, task, runIds) {
   return {
     hostkey, profile, serial,
     tag: deriveRunTag(task, runIds),
-    escortId: firstString(p.escort_id, p.commander_escort_id),
   };
 }
 
@@ -137,15 +135,6 @@ export function buildCleanupPlan(ctx) {
     if (ctx.tag) steps.push({ step: 'lock_release', target: execTarget, remote: `${PHONE_ADB} --profile ${ctx.profile} lock-release ${ctx.tag}` });
     else skipped.lock_release = 'no_tag';
     steps.push({ step: 'return_safe_desktop', target: execTarget, remote: `${PHONE_ADB} --profile ${ctx.profile} return-safe-desktop` });
-  }
-  if (ctx.escortId && SAFE_ARG.test(ctx.escortId)) {
-    // OpenClaw 网关（escort cron 所在）= 注册表 primary worker，机器名不写死（CI machine-registry-role-guard）
-    let mmv = null;
-    try { mmv = sshTargetFor(resolvePrimaryWorkerId()); } catch { mmv = null; }
-    if (mmv) steps.push({ step: 'escort_rm', target: mmv, remote: `openclaw cron rm ${ctx.escortId}` });
-    else skipped.escort_rm = 'gateway_not_dispatchable';
-  } else {
-    skipped.escort_rm = ctx.escortId ? 'bad_escort_id' : 'no_escort_id';
   }
   return { steps, skipped };
 }
