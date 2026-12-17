@@ -7,6 +7,8 @@ import { afterEach, vi } from 'vitest';
 import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import author from './qa-author-contract.cjs';
 import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
+import { createRegistrationReplay } from './poteto-qa-registrar-service.mjs';
+import { replayReviewedCases } from './poteto-qa-registrar-replay.mjs';
 import { registerReviewedCases } from './poteto-qa-registrar.mjs';
 
 const work = [];
@@ -71,8 +73,17 @@ function fixture({ headed = false, workspace = false, noPending = false, firstCr
     const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
     return spawnSync(process.execPath,[filename],{cwd:path.join(root,revision),encoding:'utf8',env:{PATH:'/usr/bin:/bin'}}).status;
   }
+  const workspaceReplay=createRegistrationReplay({cfg:{after_merge:[]},ledger,
+    runAsQa:r=>replayReviewedCases(r,{readManifest:options.lookupRepo,probeFactory:({loadRegistration})=>async input=>({
+      ...input,observations:input.criteria.map(({criterion})=>{
+        const item=loadRegistration({repo:input.repo,task_id:input.task_id,candidate_revision:input.candidate_revision,criterion});
+        const bytes=Buffer.from(JSON.stringify({revision:input.revision,fixture_sha256:item.case.fixture_sha256,
+          case_id:item.case.id,task_input_sha256:input.stdin_sha256,exit_code:execute(item.case.fixtureBytes,input.revision)}));
+        return {criterion,case_pin:item.registration.case_pin,bytes};
+      }),
+    })})});
   const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,
-    replay:async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
+    replay:workspace ? r=>workspaceReplay(r) : async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
       base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);

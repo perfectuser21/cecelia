@@ -6,6 +6,8 @@ import os from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { readReviewedEnvelope } from './poteto-qa-registrar.mjs';
 import author from './qa-author-contract.cjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
@@ -14,12 +16,18 @@ import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs
 import { contextCases } from './qa-author-context-cases.js';
 import { fixture, hash, native, work } from './qa-authored-delivery-fixture.js';
 
-it.each([{ headed: false },{ headed: true },{ headed: true, workspace: true, noPending: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
+it.each([{ headed: false, workspace:false },{ headed: true, workspace:false },{ headed: true, workspace: true, noPending: true }])('从冻结缺项、独立复核与红绿登记到 Brain 验签并拒绝跨任务凭证（交互式：$headed，Workspace：$workspace）',async(mode)=>{
   const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture(mode);
   const registered=await authorMissingCases(pin,options);
   expect(registered.registrations[0]).toMatchObject({criterion,case_id:expect.stringMatching(/^reviewed-/)});
   expect(options.runJudge).toHaveBeenCalledTimes(2);
   const saved=registry.read(keyFor());
+  const envelope=options.register.mock.calls[0][0];
+  const review=readReviewedEnvelope(envelope,reviewKeys.publicKey);
+  expect(review).toMatchObject({task_id:pin.task_id,repo:pin.repo,base:pin.base,head:pin.head,author_run_id:pin.run_id});
+  expect(review.author_thread_id).not.toBe(review.review_thread_id);
+  expect(()=>readReviewedEnvelope(envelope,keys.publicKey)).toThrow('review_invalid');
+  expect(()=>registry.read({...keyFor(),task_id:randomUUID()})).toThrow('case_unknown');
   const stdin=JSON.stringify(task.result.coding_pathway_selection.acceptance), qaRun=randomUUID();
   const proof=await issuePotetoQa({pin:{task_id:pin.task_id,repo:pin.repo,base:pin.base,head:pin.head,pr:pin.pr,
     development_run_id:pin.development_run_id,criteria_sha256:pin.criteria_sha256,run_id:qaRun},
@@ -36,6 +44,15 @@ it.each([{ headed: false },{ headed: true },{ headed: true, workspace: true, noP
       return {...result,stdout:native({verdict:exit?'FAIL':'PASS',evidence_sha256:potetoQaObservationDigest(result)})};
     }});
   expect(task.result.independent_e2e).toEqual(proof);
+  const read=(row=task,identity=pin,key=keys.publicKey)=>readIndependentE2E(row,identity,key,options.afterMerge);
+  expect(read()).toMatchObject({qa_run_id:qaRun,base:pin.base,head:pin.head,verdict:'PASS'});
+  expect(read({...task,id:randomUUID()})).toBeNull();
+  expect(read(task,{...pin,base:'e'.repeat(40)})).toBeNull();
+  expect(read(task,{...pin,head:'f'.repeat(40)})).toBeNull();
+  expect(read(task,pin,reviewKeys.publicKey)).toBeNull();
+  const altered=structuredClone(task);
+  altered.result.coding_pathway_selection.acceptance[0]+='变更';
+  expect(read(altered)).toBeNull();
   expect(verify(null,Buffer.from(proof.body,'base64url'),keys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(true);
   expect(verify(null,Buffer.from(proof.body,'base64url'),reviewKeys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(false);
   expect(JSON.parse(Buffer.from(proof.body,'base64url'))).toMatchObject({qa_run_id:qaRun,development_run_id:pin.development_run_id,head:pin.head,repo:pin.repo});

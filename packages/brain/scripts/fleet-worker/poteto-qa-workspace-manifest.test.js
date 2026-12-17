@@ -41,3 +41,45 @@ it.each([['perfectuser21/cecelia',0o100640,'manifest_invalid'],
   releaseManifest(repo,mode);
   expect(() => readCaseAuthorQaManifest('perfectuser21/zenithjoy-workspace')).toThrow(error);
 });
+
+it.each([['base','ready'],['head','draft']])('Workspace %s 快照改变导致重放不再基线红候选绿时没有登记',async (revision,state)=>{
+  const {pin,options,root}=fixture({headed:true,workspace:true,noPending:true});
+  fs.writeFileSync(root+'/'+pin[revision]+'/config.json',JSON.stringify({state}));
+  await expect(authorMissingCases(pin,options)).rejects.toThrow('replay_failed');
+  expect(options.register).toHaveBeenCalledOnce();
+  expect(fs.readdirSync(root+'/registry')).toEqual([]);
+});
+
+it.each(['错误父任务','原分支变化','基线变化','提交变化','签名损坏'])('Workspace 复核后%s，登记前拒绝',async problem=>{
+  const {pin,options,root,child,pull}=fixture({headed:true,workspace:true,noPending:true});
+  const register=options.register;
+  let registration;
+  options.register=async envelope=>{
+    if(problem==='错误父任务')child.parent_task_id=child.id;
+    if(problem==='原分支变化')pull.head_ref='cp-other';
+    if(problem==='基线变化')pull.base='e'.repeat(40);
+    if(problem==='提交变化')pull.head='f'.repeat(40);
+    if(problem==='签名损坏')envelope={...envelope,body:envelope.body+'A'};
+    registration=register(envelope);
+    return registration;
+  };
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:91});
+  expect(register).toHaveBeenCalledOnce();
+  await expect(registration).rejects.toThrow(problem==='签名损坏'?'review_invalid':'authority_changed');
+  expect(fs.readdirSync(root+'/registry')).toEqual([]);
+});
+
+it('Workspace 作者和复核使用同一会话时禁止登记',async()=>{
+  const {pin,options}=fixture({headed:true,workspace:true,noPending:true});
+  const run=options.runJudge;
+  let authorId;
+  options.runJudge=async(...args)=>{
+    const result=await run(...args);
+    const id=JSON.parse(result.stdout.split('\n')[0]).thread_id;
+    authorId??=id;
+    return {...result,stdout:result.stdout.replace(id,authorId)};
+  };
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:87});
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(options.register).not.toHaveBeenCalled();
+});
