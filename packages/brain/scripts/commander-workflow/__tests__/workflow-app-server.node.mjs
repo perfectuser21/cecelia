@@ -101,6 +101,7 @@ test('超过原生目标长度上限的完整指令保存在本单，恢复时�
   assert.equal(fs.readFileSync(file,'utf8'),prompt);
   assert.ok([...original.goal.objective].length<=4000);
   assert.ok(original.goal.objective.includes(file));
+  assert.match(original.goal.objective,/分段读完.*截断.*补读/);
   fs.unlinkSync(file);
   fs.writeFileSync(file,prompt.replace('主','副'));
   assert.throws(()=>run(t,'original',workspace,prompt),/workflow_parent_prompt_drift/);
