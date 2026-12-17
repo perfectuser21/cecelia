@@ -49,11 +49,14 @@ export function createFoundationRequest(config,{env=process.env,fetchFn=globalTh
   return data;
  };
 }
-export async function launchFoundationSupervisor(prepared,{env=process.env,agentRootControl,onActivityProgress}={}){
+export async function launchFoundationSupervisor(prepared,{env=process.env,tenantId,agentRootControl,onActivityProgress}={}){
  if(env.DBOS_DURABLE_ENABLED!=='true'||!env.COMMANDER_DATABASE_URL)fail('database_configuration_required');
  // Brain内部令牌只供此调度客户端，不下传给业务宿主和其子进程。
  const childEnv={...env};
  delete childEnv.CECELIA_INTERNAL_TOKEN;
+ // 只接受领取回执中的租户，禁止继承外层环境或业务输入指定的租户。
+ delete childEnv.CECELIA_CAPABILITY_TENANT;
+ if(tenantId)childEnv.CECELIA_CAPABILITY_TENANT=tenantId;
  delete childEnv.COMMANDER_AGENT_ROOT_SCOPE;
  delete childEnv.FOUNDATION_AGENT_ROOT_CONTROL_FD;
  if(agentRootControl)childEnv.COMMANDER_AGENT_ROOT_SCOPE=JSON.stringify(agentRootControl.scope);
@@ -121,7 +124,7 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  };
  let error;try{
   const scope={task_id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,machine_id:config.machine_id};
-  if(prepared.agentWorkflow)await launch(prepared,{onActivityProgress,
+  if(prepared.agentWorkflow)await launch(prepared,{onActivityProgress,...(job.tenant_id?{tenantId:job.tenant_id}:{}),
    ...(agentRootFd!==undefined&&job.tenant_id?{agentRootControl:{fd:agentRootFd,scope}}:{})});
   else await launch(prepared);
  }catch(e){error=e;}

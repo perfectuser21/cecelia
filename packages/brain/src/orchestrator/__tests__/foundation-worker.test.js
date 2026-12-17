@@ -58,7 +58,7 @@ test('原生启动的运行版本绑定启动器和所有权，旧模式不受�
   const bytes=read(file,...args);
   return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
  });
- for(const file of ['codex-workflow-parent.mjs','workflow-app-server.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
+ for(const file of ['capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','workflow-app-server.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
   changed=file;
   expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
   expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
@@ -205,7 +205,7 @@ test('从正常领单入口启动单个 Workflow Skill，新模式无需 Activit
   f.job.tenant_id=assignedTenant;
   const privilegedLaunch=vi.fn();
   await runFoundationWorkerOnce(f.config,{request,launch:privilegedLaunch,agentRootFd:45});
-  expect(privilegedLaunch).toHaveBeenCalledWith(prepared,{onActivityProgress:expect.any(Function),agentRootControl:{fd:45,scope:{
+  expect(privilegedLaunch).toHaveBeenCalledWith(prepared,{onActivityProgress:expect.any(Function),tenantId:assignedTenant,agentRootControl:{fd:45,scope:{
     task_id:f.job.task_id,run_id:f.job.run_id,tenant_id:assignedTenant,machine_id:f.config.machine_id,
   }}});
   expect(prepared.manifest.run.input).not.toHaveProperty('tenant_id');
