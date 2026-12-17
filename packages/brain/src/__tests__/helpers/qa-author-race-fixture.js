@@ -3,7 +3,8 @@ import { boundAuthor } from './qa-author-fixture.js';
 
 export async function qaAuthorRaceFixture() {
   const fixture = await deviceLockFixture(), db = fixture.pool, subject = boundAuthor();
-  await db.query(`ALTER TABLE tasks ADD COLUMN parent_task_id uuid, ADD COLUMN error_message text;
+  await db.query(`ALTER TABLE tasks ADD COLUMN parent_task_id uuid, ADD COLUMN error_message text, ADD COLUMN created_at timestamptz DEFAULT now();
+    ALTER TABLE task_runs ADD COLUMN started_at timestamptz;
     ALTER TABLE work_routing_receipts ADD COLUMN source text, ADD COLUMN source_id text,
       ADD COLUMN pipeline text, ADD COLUMN evidence jsonb, ADD COLUMN router_version text, ADD COLUMN supersedes_receipt_id uuid`);
   const { parent, child, receipt } = subject;
