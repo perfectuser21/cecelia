@@ -45,8 +45,9 @@ it.each(['REVIEW_NOT_APPROVED','PR_NOT_MERGED','PR_MERGE_UNVERIFIED'])('结单�
   expect(response.status).toBe(422);
   expect(response.body.code).toBe(code);
   expect(fx.connect).toHaveBeenCalledOnce();
+  expect(calls).toContain('ROLLBACK TO SAVEPOINT completion_check');
   expect(calls.filter(call => !/^(SAVEPOINT|ROLLBACK TO|lock)/.test(call)))
-    .toEqual(['BEGIN',review?'review_not_approved':'pr_not_merged','COMMIT','task:blocked','release']);
+    .toEqual(['BEGIN',review?'review_not_approved':'pr_not_merged','COMMIT','release','task:blocked']);
 });
 it('原生任务占用时拒绝写入和阻塞', async () => {
   native = true;
@@ -59,4 +60,13 @@ it('阻塞写入失败回滚且不发布事件', async () => {
   expect((await complete()).status).toBe(500);
   expect(calls.slice(-2)).toEqual(['ROLLBACK','release']);
   expect(calls).not.toContain('task:blocked');
+});
+
+it('通知失败不把已持久化的阻塞误报成事务失败', async () => {
+  task.review_required_raw = 'true';
+  fx.emit.mockRejectedValueOnce(Error('event unavailable'));
+  const res = await complete();
+  expect(res.status).toBe(422);
+  expect(res.body.code).toBe('REVIEW_NOT_APPROVED');
+  expect(calls.slice(-2)).toEqual(['COMMIT','release']);
 });

@@ -224,7 +224,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
         // "合法等待审核"误判成"进程死了"，触发 requeueTask 完整重新派发——
         // 产出多个重复 PR。转 blocked 后 liveness probe 不会再碰到它；
         // review 通过后由外部流程重新 PATCH completed，届时此闸放行。
-        await blockTask(task_id, { reason: 'review_not_approved', detail: 'review_status 非 approved，等待人工审核通过' });
+        pool.blockOnRejection('REVIEW_NOT_APPROVED', completionDb => blockTask(task_id, {
+          reason: 'review_not_approved', detail: 'review_status 非 approved，等待人工审核通过', completionDb,
+        }));
         return res.status(422).json({
           success: false,
           error: 'review_required=true 但 review_status 非 approved — 需先通过审核',
@@ -400,7 +402,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
-      await blockTask(req.params.task_id,{reason:'pr_not_merged',detail:err.message});
+      pool.blockOnRejection(err.code, completionDb => blockTask(req.params.task_id, {
+        reason:'pr_not_merged', detail:err.message, completionDb,
+      }));
       return res.status(422).json({success:false,code:err.code,error:err.message,...(err.pr_url?{pr_url:err.pr_url}:{})});
     }
     console.error('Failed to update task:', err);
