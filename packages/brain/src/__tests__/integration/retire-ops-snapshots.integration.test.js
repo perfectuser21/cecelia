@@ -12,18 +12,22 @@ it('旧来源停采后退出路由和活动清单，保留历史关联且重跑�
       CREATE TEMP TABLE schema_version(version text PRIMARY KEY, description text, applied_at timestamptz);
       CREATE TEMP TABLE ops_agents(id int, source text, status text, updated_at timestamptz,
         last_seen_at timestamptz DEFAULT '2026-12-13', notion_id text DEFAULT 'agent', note_manual text DEFAULT '人工');
-      CREATE TEMP TABLE ops_schedule_entries(id int, source text, active boolean, enabled boolean,
+      CREATE TEMP TABLE ops_schedule_entries(id bigint PRIMARY KEY, source text, active boolean, enabled boolean,
         updated_at timestamptz, last_run_at timestamptz DEFAULT '2026-12-13', workflow_id text DEFAULT '关联',
         notion_id text DEFAULT 'schedule', owner_manual text DEFAULT '负责人');
+      CREATE TEMP TABLE runs(id int PRIMARY KEY, schedule_entry_id bigint
+        REFERENCES ops_schedule_entries(id) ON DELETE SET NULL, outcome text);
       INSERT INTO ops_agents(id, source, status, updated_at) VALUES
         (1,'openclaw','active','2000-01-01'),(2,'openclaw','offline','2000-01-01'),(3,'launchd','active','2000-01-01');
       INSERT INTO ops_schedule_entries(id, source, active, enabled, updated_at) VALUES
         (1,'openclaw',true,true,'2000-01-01'),(2,'openclaw',true,false,'2000-01-01'),
         (3,'openclaw',false,true,'2000-01-01'),(4,'gha',true,true,'2000-01-01');
+      INSERT INTO runs VALUES (1,1,'success'), (2,1,'failed'), (3,2,'success'), (4,3,'success'), (5,4,'success');
     `);
     const snapshot = async () => ({
       agents: (await db.query('SELECT * FROM ops_agents ORDER BY id')).rows,
       schedules: (await db.query('SELECT * FROM ops_schedule_entries ORDER BY id')).rows,
+      runs: (await db.query('SELECT * FROM runs ORDER BY id')).rows,
       versions: (await db.query('SELECT * FROM schema_version')).rows,
     });
     const before = await snapshot();
@@ -40,6 +44,7 @@ it('旧来源停采后退出路由和活动清单，保留历史关联且重跑�
     }
     expect(after.agents).toEqual(before.agents);
     expect(after.schedules).toEqual(before.schedules);
+    expect(after.runs).toEqual(before.runs);
     expect(after.versions.map(v => v.version)).toEqual(['569']);
     await db.query(sql);
     expect(await snapshot()).toEqual(after);
