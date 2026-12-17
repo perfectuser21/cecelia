@@ -42,16 +42,18 @@ function write(file,bytes){
 const runner=String.raw`
 import sys,io,os,ctypes,resource,json,re,base64,hashlib,math,collections,unicodedata
 import xml.etree.ElementTree as ET
-def isolate():
+def limits():
     resource.setrlimit(resource.RLIMIT_CPU,(2,2))
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     resource.setrlimit(resource.RLIMIT_FSIZE,(0,0))
+    if sys.platform=="linux":
+        resource.setrlimit(resource.RLIMIT_AS,(192*1024*1024,)*2)
+def isolate():
     if sys.platform=="darwin":
         lib=ctypes.CDLL("/usr/lib/libsandbox.dylib")
         if lib.sandbox_init(b"(version 1)(deny default)(allow sysctl-read)",0,None)!=0:
             raise RuntimeError()
     elif sys.platform=="linux":
-        resource.setrlimit(resource.RLIMIT_AS,(192*1024*1024,)*2)
         lib=ctypes.CDLL("libseccomp.so.2")
         lib.seccomp_init.restype=ctypes.c_void_p
         ctx=ctypes.c_void_p(lib.seccomp_init(0))
@@ -64,13 +66,19 @@ def isolate():
 try:
     request=json.load(sys.stdin)
     sys.stdin=io.StringIO(json.dumps(request['input']))
-    isolate()
+    limits()
 except BaseException:
     sys.exit(70)
 try:
+    # CPython may read source lines when formatting syntax errors. Compile under
+    # resource limits, but execute only after the OS sandbox is active.
     code=compile(request['source'],'<capability>','exec')
 except (SyntaxError,ValueError):
     sys.exit(71)
+try:
+    isolate()
+except BaseException:
+    sys.exit(70)
 exec(code,{'__name__':'__main__'})
 `;
 function execute(source,input,deadline){
