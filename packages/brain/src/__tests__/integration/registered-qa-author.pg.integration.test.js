@@ -320,3 +320,52 @@ it('原负责人从同一父单读回首轮和终态签名判断，重启不能�
   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',to_jsonb($2::text)) WHERE id=$1",[f.id,'c'.repeat(40)]);
   expect(await read(pool,f.id)).toBeNull();
 });
+
+it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒绝阶段 %i',async(exit_code,stage)=>{
+  const {default:express}=await import('express');
+  const {default:request}=await import('supertest');
+  const {createCodingMergeGateRouter}=await import('../../routes/coding-merge-gate.js');
+  const {codingStageReceipt}=await import('../../routes/__tests__/helpers/coding-pathway-receipt.js');
+  const {investigationRevision}=await import('../../lib/coding-investigation-contract.js');
+  const repo=author.CECELIA_REPO, source=randomUUID(), base='d'.repeat(40);
+  const {task_id:id}=await createRoutedTask(pool,{
+    source:'api',source_id:source,title:'补件拒绝 '+source,mutation_intent:'write',
+    declared_change_kind:'new_capability',repo_hint:repo,map_scope_hint:['F1'],
+    branch:'cp-rejection-'+source,base_sha:base,metadata:{headed_manual:'true',mode:'headed'},
+    task:{executor_kind:'headed-session'},
+  },[{repo:'cecelia',aliases:[repo]}]);
+  const result=codingStageReceipt(id);
+  const {pr_number:pr,pr_url:url,head_sha:head,actor}=result.ship_candidate;
+  result.coding_pathway_selection.source_revision=investigationRevision;
+  result.coding_pathway_stage_verification.source_revision=investigationRevision;
+  const candidate={repo,pr,base,head,url}, failed_qa_run_id=randomUUID();
+  const get=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+  const token=randomUUID();
+  vi.stubEnv('CECELIA_INTERNAL_TOKEN',token);
+  try {
+    await pool.query("UPDATE tasks SET status='in_progress',claimed_by=$3,result=$2 WHERE id=$1",[id,result,actor]);
+    await recordCodingQaFailure(pool,await get(),candidate,{status:'exited',exit_code:78,signal:null,repo,
+      development_run_id:null,run_id:failed_qa_run_id,criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
+    const task=await get(), binding=author.authorBinding(task);
+    const app=express().use(createCodingMergeGateRouter({pool}));
+    const query={repo,pr,head,base,task_id:id,failed_qa_run_id};
+    const read=async(extra={})=>(await request(app).get('/candidate/independent').query({...query,...extra})
+      .set('Authorization','Bearer '+token).expect(409)).body;
+    const blocked={verdict:'blocked',code:'CODING_MERGE_INDEPENDENT_UNVERIFIED'};
+    const observed={...binding,phase:'case-author',run_id:author.authorRunId(task,binding,0),status:'running'};
+    const advance=()=>advanceRegisteredQaAuthor({pool,task,candidate,dispatch:async()=>observed});
+    await advance();
+    expect(await read()).toEqual(blocked);
+    Object.assign(observed,{status:'exited',exit_code,signal:null,author_outcome:author.authorOutcome(exit_code,null,true)});
+    await advance();
+    expect(await read({failed_qa_run_id:randomUUID()})).toEqual(blocked);
+    expect(await read({base:'c'.repeat(40)})).toEqual(blocked);
+    expect(await read()).toEqual({...blocked,author_rejection:{stage,run_id:failed_qa_run_id}});
+    await pool.query("UPDATE tasks SET result=jsonb_set(result,'{evidence,worker_receipt,run_id}',to_jsonb($2::text)) WHERE id=$1",
+      [binding.author_task_id,randomUUID()]);
+    expect(await read()).toEqual(blocked);
+  } finally {
+    vi.unstubAllEnvs();
+    await pool.query("UPDATE tasks SET status='cancelled' WHERE id=$1",[id]);
+  }
+});
