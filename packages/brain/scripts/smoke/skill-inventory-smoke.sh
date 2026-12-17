@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # skill-inventory-smoke — Skill 台账投影 PR1a（任务 47def5bb）CI 可跑冒烟：
-# ① 迁移 491 列/CHECK/注册表改面 ② 远端采集程序经 node - 真跑（临时 HOME + 假 openclaw）
+# ① 迁移 491 列/CHECK/注册表改面 ② 远端采集程序经 node - 真跑（隔离 HOME）
 # ③ 扫描入账在测试库真跑一轮：present 入账、人管列不动、重跑 updated_at 不动。
 # 「生产扫描 ok、present>0」属部署后验收，不在此处（CI 无 ssh mmv）。
 set -euo pipefail
@@ -40,15 +40,15 @@ FACE="$(q "SELECT face||'/'||direction FROM notion_projection_map WHERE notion_d
 pass "迁移 491：Skill Registry 注册为 inlet/both"
 
 # ── 2. 远端采集程序经 node - 真跑 ─────────────────────────
-mkdir -p "$TMP_HOME/.claude/skills/${TAG}-a" "$TMP_HOME/.agents/skills" "$TMP_HOME/perfect21/zenithjoy-skills" "$TMP_HOME/.openclaw"
+mkdir -p "$TMP_HOME/.claude/skills/${TAG}-a" "$TMP_HOME/.agents/skills" "$TMP_HOME/perfect21/zenithjoy-skills"
 printf -- '---\ndescription: 冒烟\n---\n# a\n' > "$TMP_HOME/.claude/skills/${TAG}-a/SKILL.md"
-echo '{"agents":{"entries":{}}}' > "$TMP_HOME/.openclaw/openclaw.json"
 INV="$("$NODE" --input-type=module -e "
   import { buildRemoteProgram } from '${BRAIN_DIR}/src/lib/skill-inventory-remote.js';
   process.stdout.write(buildRemoteProgram({ home: process.argv[1] }));
 " "$TMP_HOME" | "$NODE" -)"
 echo "$INV" | grep -q '"ok":true' || fail "远端采集程序 node - 真跑失败: ${INV:0:300}"
 echo "$INV" | grep -q "${TAG}-a"  || fail "采集结果缺 fixture skill"
+if grep -qi 'openclaw' <<< "$INV"; then fail "仍在采集旧来源"; fi
 pass "远端采集程序：自包含，经 node - 真跑输出合法清单"
 
 # ── 3. 扫描入账真跑两轮 ───────────────────────────────────

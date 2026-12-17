@@ -1843,6 +1843,31 @@
       "role": "verification"
     },
     {
+      "owner_path": "packages/brain/src/skill-inventory-sync.js",
+      "path": "packages/brain/scripts/smoke/skill-inventory-smoke.sh",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/skill-inventory-sync.js",
+      "path": "packages/brain/src/__tests__/integration/skill-inventory-sync.integration.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/lib/skill-inventory-reconcile.js",
+      "path": "packages/brain/src/lib/__tests__/skill-inventory-reconcile.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/lib/skill-inventory-remote.js",
+      "path": "packages/brain/src/lib/__tests__/skill-inventory-remote.test.js",
+      "role": "verification"
+    },
+    {
+      "owner_path": "packages/brain/src/lib/skill-inventory-remote.js",
+      "path": "packages/brain/src/lib/__tests__/skill-inventory-retirement.test.js",
+      "role": "verification"
+    },
+    {
       "owner_path": "packages/brain/src/ops-collector.js",
       "path": "packages/brain/scripts/smoke/openclaw-cron-ledger-smoke.sh",
       "role": "verification"
