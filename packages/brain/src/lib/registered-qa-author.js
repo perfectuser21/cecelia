@@ -90,7 +90,7 @@ async function ensureChild(pool, task, binding) {
 }
 
 function matchesAuthorRun(task,binding,attempt,receipt) {
-  const {criteria,...identity}=binding;
+  const {criteria:_criteria,...identity}=binding;
   const pin={...identity,phase:'case-author',run_id:author.authorRunId(task,binding,attempt)};
   return pin.run_id && Object.entries(pin).every(([key,value])=>receipt[key]===value) ? pin : null;
 }
