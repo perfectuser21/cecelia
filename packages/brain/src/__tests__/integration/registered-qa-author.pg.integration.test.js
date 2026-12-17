@@ -352,7 +352,8 @@ it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒�
     const read=async(extra={})=>(await request(app).get('/candidate/independent').query({...query,...extra})
       .set('Authorization','Bearer '+token).expect(409)).body;
     const blocked={verdict:'blocked',code:'CODING_MERGE_INDEPENDENT_UNVERIFIED'};
-    const observed={...binding,phase:'case-author',run_id:author.authorRunId(task,binding,0),status:'running'};
+    const observed={...binding,schema_version:'fleet-coding-qa-inspect/v1',phase:'case-author',
+      run_id:author.authorRunId(task,binding,0),status:'running'};
     const advance=()=>advanceRegisteredQaAuthor({pool,task,candidate,dispatch:async()=>observed});
     await advance();
     expect(await read()).toEqual(blocked);
@@ -360,7 +361,14 @@ it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒�
     await advance();
     expect(await read({failed_qa_run_id:randomUUID()})).toEqual(blocked);
     expect(await read({base:'c'.repeat(40)})).toEqual(blocked);
-    expect(await read()).toEqual({...blocked,author_rejection:{stage,run_id:failed_qa_run_id}});
+    const accepted={...blocked,author_rejection:{stage,run_id:failed_qa_run_id}};
+    expect(await read()).toEqual(accepted);
+    const setActor=actor=>pool.query("UPDATE tasks SET result=jsonb_set(result,'{actor}',to_jsonb($2::text)) WHERE id=$1",
+      [binding.author_task_id,actor]);
+    await setActor('wrong-owner');
+    expect(await read()).toEqual(blocked);
+    await setActor(author.OWNER);
+    expect(await read()).toEqual(accepted);
     await pool.query("UPDATE tasks SET result=jsonb_set(result,'{evidence,worker_receipt,run_id}',to_jsonb($2::text)) WHERE id=$1",
       [binding.author_task_id,randomUUID()]);
     expect(await read()).toEqual(blocked);

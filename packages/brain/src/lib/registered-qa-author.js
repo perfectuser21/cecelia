@@ -89,16 +89,47 @@ async function ensureChild(pool, task, binding) {
 
 }
 
-function feedbackFor(task, binding, attempt, receipt) {
-  if (!receipt?.author_feedback) return null;
+function matchesAuthorRun(task,binding,attempt,receipt) {
   const {criteria,...identity}=binding;
   const pin={...identity,phase:'case-author',run_id:author.authorRunId(task,binding,attempt)};
-  const criterionByHash=new Map(criteria.map(c=>[createHash('sha256').update(c).digest('hex'),c]));
-  if (!pin.run_id || !Object.entries(pin).every(([k,v])=>receipt[k]===v)
+  return pin.run_id && Object.entries(pin).every(([key,value])=>receipt[key]===value) ? pin : null;
+}
+
+function feedbackFor(task, binding, attempt, receipt) {
+  if (!receipt?.author_feedback) return null;
+  const pin=matchesAuthorRun(task,binding,attempt,receipt);
+  const criterionByHash=new Map(binding.criteria.map(c=>[createHash('sha256').update(c).digest('hex'),c]));
+  if (!pin
     || !author.feedbackMatchesState(pin,receipt.author_feedback,receipt.status,receipt.exit_code)
     || !receipt.author_feedback.every(row=>criterionByHash.has(row.criterion_sha256))) return null;
   return {task_id:task.id,author_task_id:binding.author_task_id,run_id:pin.run_id,head:pin.head,
     feedback:receipt.author_feedback.map(row=>({...row,criterion:criterionByHash.get(row.criterion_sha256)}))};
+}
+
+async function readBoundChild(pool,task,binding) {
+  const {rows:[child]}=await pool.query(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parent_task_id
+    JOIN work_routing_receipts r ON r.task_id=c.id AND r.id::text=c.payload->>'routing_receipt_id'
+    WHERE c.id=$1 AND p.id=$2 AND p.status='in_progress' AND p.payload=$3::jsonb AND p.result=$4::jsonb
+      AND r.source='child' AND r.source_id=$5 AND r.evidence->>'owner'=$6
+      AND p.claimed_by=$7 AND p.executor_kind=$8 AND p.task_type=$9
+      AND NOT EXISTS (SELECT 1 FROM work_routing_receipts next WHERE next.supersedes_receipt_id=r.id)`,
+    [binding.author_task_id,task.id,task.payload,task.result,'poteto-qa-case-author:'+binding.author_task_id,author.OWNER,
+      task.claimed_by,task.executor_kind,task.task_type]);
+  return child;
+}
+
+// 只向等待本次补件的合并门报告确定的拒绝。保留原有受保护回执和成功验签路径。
+export async function readAuthorRejection(pool,task,base,failedRun) {
+  const binding=author.authorBinding(task);
+  if (!binding || binding.base!==base || binding.failed_qa_run_id!==failedRun) return null;
+  const child=await readBoundChild(pool,task,binding);
+  if (!author.matchesChild(child,binding) || child.status!=='failed' || child.result?.actor!==author.OWNER) return null;
+  const receipt=child.result.evidence?.worker_receipt;
+  if (receipt?.status!=='exited' || receipt.signal!==null || ![88,90].includes(receipt.exit_code)
+    || !author.validAuthorOutcome(receipt.exit_code,receipt.signal,receipt.author_outcome)) return null;
+  const attempt=child.result.qa_author_retry?.attempt ?? 0;
+  if (receipt.schema_version!=='fleet-coding-qa-inspect/v1' || !matchesAuthorRun(task,binding,attempt,receipt)) return null;
+  return {run_id:failedRun,stage:receipt.author_outcome.stage};
 }
 
 // Return the protected child's observations through its original task. Recheck both
@@ -107,11 +138,7 @@ export async function readRegisteredQaAuthorFeedback(pool, id) {
   const {rows:[task]}=await pool.query('SELECT * FROM tasks WHERE id=$1',[id]);
   const binding=author.authorBinding(task);
   if (!binding) return null;
-  const {rows:[child]}=await pool.query(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parent_task_id
-    JOIN work_routing_receipts r ON r.task_id=c.id AND r.id::text=c.payload->>'routing_receipt_id'
-    WHERE c.id=$1 AND p.id=$2 AND p.status='in_progress' AND p.payload=$3::jsonb AND p.result=$4::jsonb
-      AND r.source='child' AND r.source_id=$5 AND r.evidence->>'owner'=$6`,
-    [binding.author_task_id,id,task.payload,task.result,'poteto-qa-case-author:'+binding.author_task_id,author.OWNER]);
+  const child=await readBoundChild(pool,task,binding);
   if (!child || !isDeepStrictEqual({...child.payload?.registered_qa_author,failed_qa_run_id:binding.failed_qa_run_id},binding)) return null;
   const recorded=child.payload.registered_qa_author;
   if (!author.matchesChild(child,recorded)) return null;
