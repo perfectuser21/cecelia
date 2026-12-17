@@ -59,6 +59,26 @@ function replaceAssessment(response, assessment) {
   return {...response, stdout:lines.map(row=>JSON.stringify(row)).join('\n')};
 }
 const draftResponse=(response,proposals)=>replaceAssessment(response,{proposals});
+it.each(['corrected','again','reused','transport'])('初稿纠错只允许修复已验证会话的非 JSON 正文 %s',async mode=>{
+  const {pin,options}=fixture({headed:true});
+  const judge=options.runJudge;
+  let firstId;
+  options.runJudge=async (...args)=>{
+    const response=await judge(...args);
+    const rows=response.stdout.split('\n').map(line=>JSON.parse(line));
+    if(judge.mock.calls.length===1){
+      firstId=rows[0].thread_id;
+      if(mode==='transport') rows.pop();
+    } else if(mode==='reused') rows[0].thread_id=firstId;
+    if(judge.mock.calls.length===1 || mode==='again') rows.find(row=>row.item?.type==='agent_message').item.text='{"proposals":[';
+    return {...response,stdout:rows.map(row=>JSON.stringify(row)).join('\n')};
+  };
+  const result=authorMissingCases(pin,options);
+  if(mode==='corrected') await expect(result).resolves.toMatchObject({status:'registered'});
+  else await expect(result).rejects.toMatchObject({authorExitCode:mode==='reused'?87:84});
+  expect(judge).toHaveBeenCalledTimes({corrected:3,again:2,reused:2,transport:1}[mode]);
+  expect(options.register).toHaveBeenCalledTimes(mode==='corrected'?1:0);
+});
 it.each([85,92])('初稿纠错 %i，重写后由独立线程复核，真实回放再登记', async code=>{
   const {pin,options,criterion}=fixture();
   const judge=options.runJudge;
