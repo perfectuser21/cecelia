@@ -1,4 +1,5 @@
 import './workflow-app-server.node.mjs';
+import './capability-cli.node.mjs';
 import {capabilityTests} from './workflow-capabilities.node.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
