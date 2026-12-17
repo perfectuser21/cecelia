@@ -94,6 +94,12 @@ export function proposedCase(r,p) {
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
 
+export function replayExitFailure(base,head) {
+  if (![base,head].every(code=>Number.isInteger(code) && code>=0 && code<=255)) return 'INVALID_EXIT';
+  if (base===1 && head===0) return null;
+  return base===1 ? 'HEAD' : head===0 ? 'BASE' : 'BOTH';
+}
+
 function replayFailure(results, entries, review) {
   if (!Array.isArray(results) || results.length!==entries.length) return {failure:'COUNT'};
   for (const [index,{registration,case:item}] of entries.entries()) {
@@ -103,11 +109,9 @@ function replayFailure(results, entries, review) {
       return {failure:'IDENTITY',case_index:index};
     }
     const {base_exit,head_exit}=pair;
-    if (![base_exit,head_exit].every(code=>Number.isInteger(code) && code>=0 && code<=255)) {
-      return {failure:'INVALID_EXIT',case_index:index};
-    }
-    if (base_exit===1 && head_exit===0) continue;
-    const failure=base_exit===1 ? 'HEAD' : head_exit===0 ? 'BASE' : 'BOTH';
+    const failure=replayExitFailure(base_exit,head_exit);
+    if (!failure) continue;
+    if (failure==='INVALID_EXIT') return {failure,case_index:index};
     return {failure,case_index:index,base_exit,head_exit};
   }
   return null;

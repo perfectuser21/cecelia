@@ -77,3 +77,17 @@ it('只允许结果核对阶段记录受限诊断，拒绝跨阶段字段和非�
     for(const row of others)expect(Object.keys(row).sort()).toEqual(['event_id','outcome','stage','time']);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+it('受限审计不能把符合要求的结果或互相矛盾的退出码标为候选失败',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qa-result-side-'));
+  try {
+    const file=path.join(dir,'events');
+    const write=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+    for(const [base_exit,head_exit,failure] of [[1,0,'HEAD'],[0,0,'HEAD'],[1,1,'BASE'],[0,1,'BASE'],[1,1,'BOTH']]){
+      write({stage:'RESULT_VERIFY',outcome:'REJECTED',case_index:0,base_exit,head_exit,failure});
+    }
+    const rows=fs.readFileSync(file,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    expect(rows).toHaveLength(5);
+    for(const row of rows)expect(Object.keys(row).sort()).toEqual(['event_id','outcome','stage','time']);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});

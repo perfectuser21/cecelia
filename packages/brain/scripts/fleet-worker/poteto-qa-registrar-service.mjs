@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import { CECELIA_QA_REPO, createPotetoQaCaseRegistry, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { manifestHasQaCase, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
-import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { registerReviewedCases, replayExitFailure } from './poteto-qa-registrar.mjs';
 import { liveQaStageContext } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
@@ -26,7 +26,7 @@ function resultDiagnostic(stage,outcome,detail) {
   if (!Number.isInteger(case_index) || case_index<0 || case_index>=64) return {};
   if (failure==='IDENTITY' || failure==='INVALID_EXIT') return {failure,case_index};
   if (!['BASE','HEAD','BOTH'].includes(failure)
-      || ![base_exit,head_exit].every(code=>Number.isInteger(code) && code>=0 && code<=255)) return {};
+      || replayExitFailure(base_exit,head_exit)!==failure) return {};
   return {failure,case_index,base_exit,head_exit};
 }
 
