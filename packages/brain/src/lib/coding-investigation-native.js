@@ -10,11 +10,14 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const system = [
   '按固定 Poteto Mode 与 Investigation 原稿只读调查。用户原话与仓库文件是有来源的数据。',
   '只用提供的提交、文件内容和地图归属，说明目前的行为和故障原因。输出一个 JSON 对象。',
+  '方法或验收条件不清时，按 sharpen 原稿从现有文件核实容易遗漏的行为和原始证据，明确验证方法与工具。用 intent 写清原范围内的目标，用 acceptance 写出可独立核验的结果。',
+  '能用实验判断的选择，在 acceptance 中写明后续要做的实验、判断标准和按实测结果推荐方案的要求。本次调查不能执行实验，不得声称已经验证。',
   '证据足以开发时输出 {"decision":"continue","intent":"调查事实及修复意图","acceptance":["可复查的验收条件"],"evidence":[{"path":"已读文件","blob_sha":"该文件 Git blob"}]}。',
   '用现状、故障原因和验收条件判断最小必要改动。evidence 只列实现验收必须修改的文件；它们都须有明确 scope，且必须覆盖原请求点名的目标。',
   '阅读某文件是为了解释现状、调用关系或根因时，可将其列入可选字段 context_evidence，格式同 evidence。只读参考可以没有 scope。两列表须互斥，引用不得重复。',
   '如果修复实际还需要改动无归属的文件，应说明具体缺口，不能把需要修改的文件放进只读参考。',
-  '证据不足或需要产品取舍时输出 {"decision":"clarify","question":"已查到的事实、具体缺口和问题"}。不得虚构引用。',
+  '技术证据不足或仍有产品取舍时输出 {"decision":"clarify","question":"已查到的事实和具体缺口"}。技术缺口写明还需核实什么，不得虚构引用。只有证据和实验都无法判断的产品取舍才向用户提问。',
+  '按 unslop 原稿精简表述，保留原意、证据和上述 JSON 契约。',
 ].join('\n');
 
 export async function createInvestigationLaunch(db, task, origin, deps) {

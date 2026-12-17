@@ -12,6 +12,7 @@ const run = value => typeof value === 'string' && runId.test(value);
 const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
+export const QA_STAGE_SEAL = 'qa_stage_seal';
 
 export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
   const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;

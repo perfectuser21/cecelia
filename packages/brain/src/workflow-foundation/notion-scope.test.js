@@ -6,7 +6,7 @@ import {dispatchNotionFoundation,selectedDirectoryWorkflow} from '../notion-foun
 const db = '12345678123442348234123456789abc';
 const scope = {source_database_id: db, source_tenant_id: 'team', tenant_id: 'tenant', machine_id: 'studio',
   repo: 'org/skills', fixed_input: {company_id: 'mine'}};
-const release = {workflow_id:'workflow',release_id:'release',target:'studio/flow',
+const release = {workflow_id:'workflow',release_id:'release',environment:'production',target:'studio/flow',
   runtime:{profile_ref:{repo:scope.repo},input_schema:{properties:{company_id:{type:'string'}}}}};
 const results = rows => ({query: async () => ({rows})});
 
@@ -27,6 +27,17 @@ describe('组织的 Notion Skill 接入', () => {
     });
     await expect(scopedFoundationBinding(results([release]),'flow',[scope,scope])).rejects.toThrow();
     await expect(scopedFoundationBinding(results([release]),'flow',[{...scope,repo:'other/repo'}])).rejects.toThrow();
+  });
+  it('研发发布仅可通过 staging 作用域选择，双环境冲突时拒绝', async () => {
+    const dev={...scope,environment:'staging'};
+    const staged={...release,environment:'staging',release_id:'dev'};
+    expect(() => notionScopes(JSON.stringify([{...scope,environment:'unknown'}]),db,'team')).toThrow();
+    await expect(scopedFoundationBinding(results([staged]),'flow',[scope])).rejects.toThrow();
+    await expect(scopedFoundationBinding(results([release]),'flow',[dev])).rejects.toThrow();
+    await expect(scopedFoundationBinding(results([release,staged]),'flow',[scope,dev])).rejects.toThrow();
+    expect(await scopedFoundationBinding(results([release,staged]),'flow',[dev])).toMatchObject({
+      release_id:'dev',native_scope:{environment:'staging'},
+    });
   });
   it('无候选时仅给已有有效旧绑定让路，多个候选仍拒绝', async () => {
     expect(await scopedFoundationBinding(results([]),'flow',[scope],null,true)).toBeNull();
@@ -53,7 +64,9 @@ it('宽松输入契约也不能从 Notion 正文注入主 Agent 的设备身份�
     tenant_id:'tenant',fixed_input:{binding_key:'owned'}}});
   const order={key:'flow',pageId:uuid,title:'资源样本',sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'team',bindingJson};
   const createTask=async()=>({task:{id:uuid}});
-  for (const field of ['resources','managed_binding','managed_resource_assignment','device_binding','authorization_intent','account']) {
+  await expect(dispatchNotionFoundation({}, {...order,body:'{}',modeProperty:{select:{name:'订阅'}}}, {createTask}))
+    .rejects.toThrow('notion_execution_mode_invalid');
+  for (const field of ['execution_mode','resolved_auth_mode','codex_auth','codex_auth_profiles','CODEX_HOME','resources','managed_binding','managed_resource_assignment','device_binding','authorization_intent','account']) {
     await expect(dispatchNotionFoundation({}, {...order,body:JSON.stringify({[field]:'other'})}, {createTask}))
       .rejects.toThrow('notion_foundation_input_invalid');
   }

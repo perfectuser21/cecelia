@@ -12,6 +12,10 @@ function requireBinding(ok, reason = 'invalid') {
   if (!ok) throw Error('foundation_agent_' + reason);
 }
 
+function validReview(value) {
+  return value === undefined || (typeof value === 'string' && value.length <= 2048 && !!value.trim() && !value.includes('\0'));
+}
+
 function validateProfiles(agents) {
   requireBinding(object(agents));
   for (const [key, entry] of Object.entries(agents)) {
@@ -40,8 +44,8 @@ function checkBinding(binding, agents, keys) {
 }
 
 export function validateAgentSelection(selection, activityKeys) {
-  requireBinding(closed(selection,['workflow','agent','activities','agents','catalog_sha256'])
-    && matches(slotName,selection.workflow) && matches(/^[0-9a-f]{64}$/,selection.catalog_sha256)
+  requireBinding(closed(selection,['workflow','agent','activities','agents','catalog_sha256','review_instructions'])
+    && validReview(selection.review_instructions) && matches(slotName,selection.workflow) && matches(/^[0-9a-f]{64}$/,selection.catalog_sha256)
     && Array.isArray(activityKeys) && object(selection.activities));
   const {agent,activities,agents} = selection;
   validateProfiles(agents);
@@ -77,8 +81,8 @@ export function selectWorkflowAgents(home, workflow, activityKeys) {
   let catalog;
   try { catalog = JSON.parse(bytes.toString('utf8')); }
   catch { throw Error('foundation_agent_catalog_invalid'); }
-  requireBinding(closed(catalog,['schema_version','default','workflows','agents'])
-    && catalog.schema_version === 1 && object(catalog.workflows));
+  requireBinding(closed(catalog,['schema_version','default','workflows','agents','review_instructions'])
+    && validReview(catalog.review_instructions) && catalog.schema_version === 1 && object(catalog.workflows));
   validateProfiles(catalog.agents);
   checkRef(catalog.default,catalog.agents);
   for (const [key,binding] of Object.entries(catalog.workflows)) {
@@ -90,6 +94,7 @@ export function selectWorkflowAgents(home, workflow, activityKeys) {
   const used = new Set([agent,...Object.values(activities)]);
   return validateAgentSelection({
     workflow,agent,activities,agents:Object.fromEntries([...used].map(name=>[name,catalog.agents[name]])),
+    ...(catalog.review_instructions === undefined ? {} : {review_instructions:catalog.review_instructions}),
     catalog_sha256:createHash('sha256').update(bytes).digest('hex')
   },activityKeys);
 }
