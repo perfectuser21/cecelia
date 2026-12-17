@@ -4,6 +4,37 @@ import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
 export function contextCases(fixture) {
+it('自动作者和复核方只对声明 PostgreSQL 的 Cecelia 验收共享离线数据库约定',async()=>{
+  const firstCriterion='隔离 PostgreSQL 的业务行为';
+  for (const headed of [false,true]) {
+    const {pin,options,registry,keyFor}=fixture({headed,firstCriterion});
+    const run=options.runJudge;
+    options.runJudge=vi.fn(async (prompt,...rest)=>{
+      const reply=await run(prompt,...rest);
+      const input=JSON.parse(prompt);
+      if (input.proposals) return reply;
+      const lines=reply.stdout.split('\n').map(line=>JSON.parse(line));
+      const row=lines.find(line=>line.type==='item.completed').item;
+      const body=JSON.parse(row.text);
+      const assertion=headed ? {kind:'node_behavior',profile:'postgres-1g',
+        source:"require('node:assert/strict').equal(require(process.cwd()+'/config.json').enabled,true)"}
+        : {kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true};
+      body.proposals.unshift({criterion:firstCriterion,assertion});
+      row.text=JSON.stringify(body);
+      return {...reply,stdout:lines.map(line=>JSON.stringify(line)).join('\n')};
+    });
+    await authorMissingCases(pin,options);
+    expect(options.runJudge).toHaveBeenCalledTimes(2);
+    const saved=registry.read({...keyFor(),criterion:firstCriterion});
+    expect(saved.case.runtime?.profile).toBe(headed ? 'postgres-1g' : undefined);
+    for (const [input,instructions] of options.runJudge.mock.calls) {
+      expect(instructions.includes('postgres-1g')).toBe(headed);
+      const pg=JSON.parse(input).postgres_runtime;
+      if (headed) expect(pg).toMatchObject({profile:'postgres-1g',PGDATABASE:'cecelia_scratch',network:false});
+      else expect(pg).toBeUndefined();
+    }
+  }
+});
 it('作者和复核者能分清探针脚本位置与仓库工作目录',async()=>{
   const {pin,options}=fixture();
   await authorMissingCases(pin,options);
