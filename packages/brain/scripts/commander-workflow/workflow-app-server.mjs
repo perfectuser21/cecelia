@@ -14,7 +14,7 @@ function objectiveFor(workspace,prompt,resuming) {
     if(!stat.isFile()||stat.size!==Buffer.byteLength(prompt)||fs.readFileSync(fd,'utf8')!==prompt)
       throw Error('workflow_parent_prompt_drift');
   }finally{fs.closeSync(fd);}
-  return guidance+'\n先读取本单完整指令 '+file+'，SHA-256 '+createHash('sha256').update(prompt).digest('hex');
+  return guidance+'\n先分段读完本单指令，遇输出截断或中间省略须缩小范围补读，确认无遗漏再执行。文件 '+file+'，SHA-256 '+createHash('sha256').update(prompt).digest('hex');
 }
 
 export function workflowSession({send, workspace, prompt, onThread, threadId, finish, fail}) {
