@@ -2,7 +2,7 @@
  * workflow-run-lost-deadline.test.js — 整批总时限到期判 lost + 收割器放锁回桌面（任务 c2d73868，决策 3c98fb36）。
  *
  * 09-30 事故：三部手机各卡 6 小时、escort 被移除后无人陪跑，Brain 侧镜像单一直 in_progress。
- * 这里钉死：到期无 finalize → failed(lost_deadline) + 三条善后 ssh（放锁 / 回桌面 / 注销 escort）被调用；
+ * 这里钉死：到期无 finalize → failed(lost_deadline) + 两条执行机善后 ssh（放锁 / 回桌面）被调用；
  * 未到期不动（判据在 SQL 内）；已善后过的只重写终态不再发 ssh；善后失败 fail-open 仍判 lost。
  * 外部命令一律桩掉，绝不真发 ssh。
  */
@@ -19,7 +19,6 @@ import {
 } from '../workflow-run-lost-deadline.js';
 
 const XIAN_M4 = sshTargetFor('xian-mac-m4');
-const MMV = sshTargetFor('us-mac-m4');
 
 function makePool({ stale = [], runs = [], phones = {} } = {}) {
   const calls = [];
@@ -91,7 +90,7 @@ describe('resolveDeadlineMs / workflowRunLabel / deriveRunTag', () => {
 describe('runWorkflowRunLostDeadline', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('到期无 finalize → failed(lost_deadline) + 放锁/回桌面/注销 escort 三条 ssh + task_events + task_runs timeout', async () => {
+  it('到期无 finalize → failed(lost_deadline) + 仅放锁与回桌面两条 ssh + task_events + task_runs timeout', async () => {
     const pool = makePool({
       stale: [STALE_MIRROR],
       runs: [{ task_id: 'task-lost', run_id: 'social-keyword-leadgen-crontab-cmd09300200__a1.collection' }],
@@ -116,14 +115,13 @@ describe('runWorkflowRunLostDeadline', () => {
     expect(merged).toContain(`"reason":"${LOST_REASON}"`);
     expect(merged).toContain('"lost_cleanup_at"');
 
-    // 三条善后：执行机放锁 + 回桌面（同一台机、同 profile、owner=TAG），MMV 注销 escort
-    expect(ssh.seen).toHaveLength(3);
+    // 旧陪跑编号不增加命令，执行机仍按原 profile 和 TAG 善后
+    expect(ssh.seen).toHaveLength(2);
     expect(ssh.seen[0].target).toBe(XIAN_M4);
     expect(ssh.seen[0].remote).toContain('douyin-phone-adb --profile legacy lock-release cmd09300200');
     expect(ssh.seen[1].target).toBe(XIAN_M4);
     expect(ssh.seen[1].remote).toContain('douyin-phone-adb --profile legacy return-safe-desktop');
-    expect(ssh.seen[2].target).toBe(MMV);
-    expect(ssh.seen[2].remote).toContain('openclaw cron rm d417a34c-0000-4000-8000-000000000001');
+    expect(ssh.seen.some(({ remote }) => /openclaw/i.test(remote))).toBe(false);
     // ssh 参数数组：远端串是单个 argv，本地零 shell
     for (const s of ssh.seen) expect(s.cmd).toBe('ssh');
 
@@ -134,6 +132,16 @@ describe('runWorkflowRunLostDeadline', () => {
     const run = pool.calls.find((c) => /UPDATE task_runs/.test(c.sql));
     expect(run.params[0]).toBe('social-keyword-leadgen-crontab-cmd09300200__a1.collection');
     expect(run.params[1]).toBe('timeout');
+  });
+
+  it.each(['escort_id', 'commander_escort_id'])('无执行机时旧字段 %s 不触发网关命令，仍正常判 lost', async (field) => {
+    const pool = makePool({
+      stale: [{ ...STALE_MIRROR, payload: { source: 'cron', [field]: 'esc-old-1' } }],
+    });
+    const ssh = sshStub();
+    const out = await runWorkflowRunLostDeadline(pool, { execFileFn: ssh.fn, gateMs: 0 });
+    expect(out.lost).toBe(1);
+    expect(ssh.fn).not.toHaveBeenCalled();
   });
 
   it('未到期（SQL 查不出）不动：零 UPDATE、零 ssh', async () => {
@@ -157,7 +165,7 @@ describe('runWorkflowRunLostDeadline', () => {
     expect(pool.calls.some((c) => /UPDATE tasks/.test(c.sql) && c.sql.includes("status = 'failed'"))).toBe(true);
   });
 
-  it('善后 fail-open：ssh 报错 / 机器不在注册表 / 缺 escort id 都只记录，任务照判 lost', async () => {
+  it('善后 fail-open：ssh 报错 / 机器不在注册表 都只记录，任务照判 lost', async () => {
     const pool = makePool({
       stale: [
         { ...STALE_MIRROR, id: 'task-ssh-err', payload: { serial: 'ANGYVB4402004137', source: 'cron' } },
@@ -169,7 +177,7 @@ describe('runWorkflowRunLostDeadline', () => {
     const execFileFn = vi.fn((cmd, args, opts, cb) => cb(Object.assign(new Error('ssh: connect timed out'), { stderr: 'timeout' })));
     const out = await runWorkflowRunLostDeadline(pool, { execFileFn, gateMs: 0 });
     expect(out.lost).toBe(2);
-    // 第一条：两条执行机命令都试了（各自失败），没有 escort id 不发 MMV
+    // 第一条：两条执行机命令都试了（各自失败）
     expect(execFileFn).toHaveBeenCalledTimes(2);
     const upd1 = pool.calls.find((c) => /UPDATE tasks/.test(c.sql) && c.params?.[0] === 'task-ssh-err');
     expect(upd1.params.join('\n')).toContain('"lock_release":"failed"');
