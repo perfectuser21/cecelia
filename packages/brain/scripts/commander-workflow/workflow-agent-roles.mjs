@@ -5,7 +5,7 @@ import {validateAgentSelection} from './workflow-agent-bindings.mjs';
 // TOML 基本字符串还须转义 DEL。档案正文只进本单文件或标准输入。
 const quote = value => JSON.stringify(value).replace(/\x7f/g,'\\u007f');
 
-export function prepareWorkflowRoles(directory, selection, activityKeys) {
+export function prepareWorkflowRoles(directory, selection, activityKeys, capabilityInstructions) {
   if (selection === undefined) return {args:[], prompt:''};
   validateAgentSelection(selection,activityKeys);
   const parent = selection.agents[selection.agent];
@@ -25,7 +25,7 @@ export function prepareWorkflowRoles(directory, selection, activityKeys) {
     const model = override === undefined ? parent.default_subagent_model : profile.model;
     const name = 'wf_role_'+names.size;
     const file = path.join(roles,name+'.toml');
-    const contents = 'model='+quote(model)+'\ndeveloper_instructions='+quote(profile.instructions)+'\n';
+    const contents = 'model='+quote(model)+'\ndeveloper_instructions='+quote([profile.instructions,capabilityInstructions].filter(Boolean).join('\n'))+'\n';
     fs.writeFileSync(file,contents,{flag:'wx',mode:0o400});
     args.push('-c','agents.'+name+'={description='+quote('本单 Activity 使用档案 '+agent)+',config_file='+quote(file)+'}');
     names.set(override,name);
