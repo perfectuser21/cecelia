@@ -1,3 +1,4 @@
+import {prepareCapabilities} from './workflow-capabilities.mjs';
 import {readRunReview} from './workflow-result.mjs';
 import {workflowSession} from './workflow-app-server.mjs';
 import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
@@ -299,8 +300,10 @@ export async function runCodexWorkflowParent({
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
     ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
     : '';
-  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys);
+  const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,skill:files[0].bytes});
+  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys,capabilities?.instructions);
   const reviewPolicy=JSON.parse(fs.readFileSync(new URL('./run-review-policy.json',import.meta.url),'utf8'));
+  if(capabilities)reviewPolicy.push(capabilities.instructions);
   if(agentSelection?.review_instructions)reviewPolicy.push(agentSelection.review_instructions);
   const handoff=[
     '主子均须遵守权限规矩，分段读全本步必需的 Skill。关键文件按需分段读取，输出截断须回查原件补齐，保留完整证据。',
@@ -313,6 +316,7 @@ export async function runCodexWorkflowParent({
   try{
     const env=codexAuthEnvironment(Object.fromEntries(['PATH','HOME','TMPDIR','LANG','LC_ALL','TERM']
       .filter(key=>process.env[key]!==undefined).map(key=>[key,process.env[key]])),auth.auth);
+    if(capabilities)Object.assign(env,capabilities.env);
     const businessSocket=process.env.FOUNDATION_BUSINESS_SOCKET;
     if(registerAgentRoot&&businessSocket!==undefined){
       requireCondition(path.isAbsolute(businessSocket)&&!/[\x00-\x1f]/.test(businessSocket)
