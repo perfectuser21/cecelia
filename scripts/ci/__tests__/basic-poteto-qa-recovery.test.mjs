@@ -8,22 +8,26 @@ const task = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const failed = 'ab1f01f5-b4de-4955-993b-407f95e4a8bf';
 const replacement = 'ac1f01f5-b4de-4955-993b-407f95e4a8bf';
 
-function scenario({ exit = 78, proof = {}, qa = {}, missing = false, late = false, moved = false } = {}) {
+function scenario({ rejection, exit = 78, proof = {}, qa = {}, missing = false, late = false, moved = false } = {}) {
   const pull = { number, state: 'open', draft: false,
     head: { sha: head, ref: branch, repo: { full_name: repo } },
     base: { sha: base, ref: 'main', repo: { full_name: repo } } };
   const receipt = { verdict: 'pass', repo, pr: number, head, task_id: task,
     playbook: 'bug-fix', source_revision: '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7' };
-  const statuses = [], starts = [], polls = [], pins = [];
+  const descriptions = [], recoveryRequests = [], statuses = [], starts = [], polls = [], pins = [];
   let elapsed = 0, exited = false;
   const fetchFn = async (raw, options) => {
     const url = new URL(raw);
     const path = url.pathname;
+    if (url.searchParams.has('failed_qa_run_id')) {
+      recoveryRequests.push([path.endsWith('/candidate/independent'), options.method, exited, url.searchParams.get('failed_qa_run_id')]);
+    }
     if (path.endsWith('/pulls')) return Response.json([pull]);
     if (path.endsWith('/pulls/' + number)) {
       return Response.json(moved && exited ? { ...pull, base: { ...pull.base, sha: changed } } : pull);
     }
     if (path.endsWith('/statuses/' + head)) {
+      descriptions.push(JSON.parse(options.body).description);
       statuses.push(JSON.parse(options.body).state);
       return new Response(null, { status: 201 });
     }
@@ -44,7 +48,8 @@ function scenario({ exit = 78, proof = {}, qa = {}, missing = false, late = fals
     assert.ok(path.endsWith('/candidate/independent'));
     if (exited) polls.push(url.searchParams.get('task_id'));
     if (!exited || missing || polls.length === 1) {
-      return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
+      return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED',
+        ...(exited && { author_rejection: rejection }) }, { status: 409 });
     }
     if (late) elapsed += 600001;
     return Response.json({ ...receipt, ...proof, independent: { qa_run_id: replacement,
@@ -53,7 +58,7 @@ function scenario({ exit = 78, proof = {}, qa = {}, missing = false, late = fals
   const run = () => checkPotetoMergeCandidate({ repo, completedCi: { head, branch }, independent: true,
     launchQa: true, githubToken: 'fixture', brainToken: 'fixture', now: () => elapsed,
     wait: async ms => { elapsed += ms; }, fetchFn });
-  return { run, statuses, starts, polls, pins };
+  return { run, statuses, starts, polls, pins, descriptions, recoveryRequests };
 }
 
 for (const verdict of ['PASS', 'PASS+NOTES']) {
@@ -84,3 +89,30 @@ for (const [reason, input] of Object.entries({
     else assert.ok(polls.length >= 2);
   });
 }
+
+for (const [stage, label] of [['review', '复核'], ['registrar', '登记']]) {
+  test('当前补件' + label + '拒绝后立即结束等待并报告失败', async () => {
+    const { run, statuses, starts, polls, descriptions, recoveryRequests } = scenario({
+      missing: true, rejection: { run_id: failed, stage },
+    });
+    await assert.rejects(run(), /POTETO_MERGE_QA_FAILED/);
+    assert.deepEqual(polls, [task]);
+    assert.deepEqual(starts, ['POST']);
+    assert.deepEqual(recoveryRequests, [[true, 'GET', true, failed]]);
+    assert.deepEqual(statuses, ['pending', 'failure']);
+    assert.equal(descriptions.at(-1), '独立验收用例' + label + '被拒绝');
+  });
+}
+
+test('旧运行、未知阶段及格式错误的拒绝记录不干扰有效的新签名', async () => {
+  for (const rejection of [
+    { run_id: replacement, stage: 'review' }, { run_id: failed, stage: 'private' },
+    { run_id: failed, stage: 'registrar', detail: 'private' }, { stage: 'review' },
+  ]) {
+    const { run, statuses, polls, descriptions } = scenario({ rejection });
+    await run();
+    assert.deepEqual(polls, [task, task]);
+    assert.deepEqual(statuses, ['pending', 'success']);
+    assert.ok(!JSON.stringify(descriptions).includes('private'));
+  }
+});

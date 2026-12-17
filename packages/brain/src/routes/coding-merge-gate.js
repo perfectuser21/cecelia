@@ -8,6 +8,7 @@ import { TOONFLOW_QA_SEAL, REGISTERED_QA_SEAL } from '../lib/coding-pathway-comp
 import { QA_STAGE_SEAL, readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
+import { readAuthorRejection } from '../lib/registered-qa-author.js';
 import { recordCodingQaFailure } from '../lib/coding-qa-failure.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
@@ -147,7 +148,13 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const independent_e2e = req.body?.independent_e2e;
         const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
         const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
-        if (!proof) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        if (!proof) {
+          const failedRun = req.query.failed_qa_run_id;
+          const rejection = !writing && taskId && typeof failedRun === 'string' && UUID.test(failedRun)
+            ? await readAuthorRejection(pool, task, base, failedRun) : null;
+          return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED',
+            ...(rejection && { author_rejection: rejection }) });
+        }
         const approval = proof.stage_approval_sha256;
         const approvedCriteria = proof.stage_approval_pending_criteria;
         const priorStage = task.result?.[QA_STAGE_SEAL];
