@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
+import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
@@ -26,6 +29,115 @@ it('作者和复核者都收到登记所需的双版本业务结果约束',async
     expect(instructions).toContain('不得借用无关功能制造失败');
   }
 });
+it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独立会话复核后在隔离目录登记',async()=>{
+  const {pin,options,root}=fixture();
+  const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
+    codexAuth:{mode:'subscription',home:process.env.QA_TEST_AUTH_HOME},model:process.env.QA_TEST_MODEL,
+    scratchRoot:root,timeoutMs:120000});
+  const threads=[],feedback=[],roles=[];
+  options.ledger.readGitHub=async()=>[{filename:'config.json',
+    patch:'@@ -1 +1 @@\n-{"state":"draft"}\n+{"state":"ready"}'}];
+  options.recordFeedback=(_,event)=>feedback.push(event);
+  options.runJudge=async(prompt,instructions,format)=>{
+    const input=JSON.parse(prompt);
+    roles.push(format ?? (input.instruction && !input.feedback ? 'rewrite' : 'author'));
+    const turn=await session(prompt,instructions,format);
+    threads.push(JSON.parse(turn.stdout.trim().split('\n')[0]).thread_id);
+    return turn;
+  };
+  const result=await authorMissingCases(pin,options);
+  expect(roles).toEqual(['author',...(roles[1]==='rewrite'?['rewrite']:[]),'case-review',
+    ...(feedback.length?['author','case-material','case-review']:[])]);
+  expect(new Set(threads).size).toBe(threads.length);
+  if (feedback.length) expect(feedback).toMatchObject([{round:0,kind:'repairable'},{round:1,kind:'approved'}]);
+  expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
+},260000);
+
+function replaceAssessment(response, assessment) {
+  const lines=response.stdout.split('\n').map(line=>JSON.parse(line));
+  lines.find(row=>row.type==='item.completed').item.text=JSON.stringify(assessment);
+  return {...response, stdout:lines.map(row=>JSON.stringify(row)).join('\n')};
+}
+const draftResponse=(response,proposals)=>replaceAssessment(response,{proposals});
+it.each(['corrected','again','reused','transport'])('初稿纠错只允许修复已验证会话的非 JSON 正文 %s',async mode=>{
+  const {pin,options}=fixture({headed:true});
+  const judge=options.runJudge;
+  let firstId;
+  options.runJudge=async (...args)=>{
+    const response=await judge(...args);
+    const rows=response.stdout.split('\n').map(line=>JSON.parse(line));
+    if(judge.mock.calls.length===1){
+      firstId=rows[0].thread_id;
+      if(mode==='transport') rows.pop();
+    } else if(mode==='reused') rows[0].thread_id=firstId;
+    if(judge.mock.calls.length===1 || mode==='again') rows.find(row=>row.item?.type==='agent_message').item.text='{"proposals":[';
+    return {...response,stdout:rows.map(row=>JSON.stringify(row)).join('\n')};
+  };
+  const result=authorMissingCases(pin,options);
+  if(mode==='corrected') await expect(result).resolves.toMatchObject({status:'registered'});
+  else await expect(result).rejects.toMatchObject({authorExitCode:mode==='reused'?87:84});
+  expect(judge).toHaveBeenCalledTimes({corrected:3,again:2,reused:2,transport:1}[mode]);
+  expect(options.register).toHaveBeenCalledTimes(mode==='corrected'?1:0);
+});
+it.each([85,92])('初稿纠错 %i，重写后由独立线程复核，真实回放再登记', async code=>{
+  const {pin,options,criterion}=fixture();
+  const judge=options.runJudge;
+  const turns=[];
+  options.runJudge=async (...args)=>{
+    const response=await judge(...args);
+    turns.push(JSON.parse(response.stdout.split('\n')[0]).thread_id);
+    return turns.length===1 ? draftResponse(response,code===85 ? [] : [{criterion,assertion:null}]) : response;
+  };
+  await expect(authorMissingCases(pin,options)).resolves.toMatchObject({status:'registered'});
+  expect(judge).toHaveBeenCalledTimes(3);
+  const [initial,rewrite,review]=judge.mock.calls.map(([s])=>JSON.parse(s));
+  expect(rewrite.missing).toEqual(initial.missing);
+  expect(rewrite.criteria).toEqual(initial.criteria);
+  expect(review.proposals.map(p=>p.criterion)).toEqual(initial.missing);
+  expect(options.register).toHaveBeenCalledTimes(1);
+  const body=JSON.parse(Buffer.from(options.register.mock.calls[0][0].body,'base64url'));
+  expect(body).toMatchObject({author_thread_id:turns[1],review_thread_id:turns[2]});
+});
+it.each([85,92])('初稿纠错 %i，第二次仍错停止，不复核不登记', async code=>{
+  const {pin,options,criterion}=fixture();
+  const judge=options.runJudge;
+  options.runJudge=async (...args)=>draftResponse(await judge(...args),code===85 ? [] : [{criterion,assertion:null}]);
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:code});
+  expect(judge).toHaveBeenCalledTimes(2);
+  expect(options.register).not.toHaveBeenCalled();
+});
+it.each([['换头',81],['复核拒绝',88],['双绿',90]])('初稿纠错后遇到%s仍拒绝入库',async (problem,code)=>{
+  const {pin,options,root,pull}=fixture({headed:true});
+  const judge=options.runJudge;
+  if(problem==='双绿') fs.writeFileSync(path.join(root,pin.base,'config.json'),JSON.stringify({state:'ready'}));
+  options.runJudge=async (...args)=>{
+    const response=await judge(...args);
+    if(judge.mock.calls.length===1) return draftResponse(response,[]);
+    if(judge.mock.calls.length===2 && problem==='换头') pull.head=pin.base;
+    if(args[2]==='case-review' && problem==='复核拒绝'){
+      return replaceAssessment(response,{approved:false,proposals_sha256:JSON.parse(args[0]).proposals_sha256,feedback:null});
+    }
+    return response;
+  };
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:code});
+  expect(judge).toHaveBeenCalledTimes(code===81?2:3);
+  expect(options.register).toHaveBeenCalledTimes(code===90?1:0);
+  expect(fs.readdirSync(path.join(root,'registry'))).toEqual([]);
+});
+it('初稿纠错不能重用首次作者线程', async()=>{
+  const {pin,options}=fixture();
+  const judge=options.runJudge;
+  let original;
+  options.runJudge=async (...args)=>{
+    if (original) return {...original,stdin_sha256:hashInput(args[0])};
+    original=await judge(...args);
+    return draftResponse(original,[]);
+  };
+  function hashInput(input){return createHash('sha256').update(input).digest('hex');}
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:87});
+  expect(options.register).not.toHaveBeenCalled();
+});
+
 it('相关测试直接导入的变更模块进入八份源码预算，不扩展到变更外或敏感文件',async()=>{
   const {pin,options,pull}=fixture();
   const example='scripts/__tests__/config.node.mjs',entry='src/workflow/contracts.js';
