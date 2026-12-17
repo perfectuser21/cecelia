@@ -28,7 +28,7 @@ const instructions=[
   '遇可修复错误时由当前 Agent 用 node "$CECELIA_CAPABILITY_CLI" show <id> 查原脚本，在工作目录连续修复候选 Python（标准输入 JSON，标准输出 JSON）。',
   '用 node "$CECELIA_CAPABILITY_CLI" propose <id> <相对候选.py> <相对输入.json> 提交独立回归。通过后仅本单试用，再用同一输入 run，禁止直接执行候选。',
   'propose 或后续 run 返回 pending:true 时，必须对照现场原件独立核实本轮实际回执与业务结果。异常时继续修复，未核实禁止接纳。',
-  '核实正确后必须执行 node "$CECELIA_CAPABILITY_CLI" accept <id> <候选版本sha256> <相对输入.json>，使用该次回执的 version 和同一输入，确认独立重放通过且已推广，从已确认断点继续。',
+  '稳定版 run 成功且 pending:false 时直接使用结果，禁止再次接纳。仅 pending:true 且核实正确后必须执行 node "$CECELIA_CAPABILITY_CLI" accept <id> <候选版本sha256> <相对输入.json>，使用该次回执的 version 和同一输入，确认独立重放通过且已推广，从已确认断点继续。',
   '超时、不可修复或环境不支持时回退到 Skill 原有授权流程，保留稳定版和证据，禁止重放外部写操作。',
 ].join('\n');
 

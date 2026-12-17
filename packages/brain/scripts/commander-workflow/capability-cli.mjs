@@ -79,7 +79,11 @@ try:
     isolate()
 except BaseException:
     sys.exit(70)
-exec(code,{'__name__':'__main__'})
+# Avoid traceback formatting that tries to read files in isolated Python 3.14.
+try:
+    exec(code,{'__name__':'__main__'})
+except BaseException:
+    sys.exit(1)
 `;
 function execute(source,input,deadline){
   const remaining=deadline-Date.now();
