@@ -1,7 +1,7 @@
 import {it,expect,vi} from 'vitest';
 import vm from 'node:vm';
 import {nativeAgentOwnerSql} from '../lib/native-agent-authority.js';
-import {isRetiredDevelopmentTask} from '../lib/task-type-registry.js';
+import {isRetiredDevelopmentTask,isStandaloneCodingReview} from '../lib/task-type-registry.js';
 import {readFileSync} from 'node:fs';
 import {reconcileInvocationLiveness} from './runtime.js';
 import {createSkillEnvelope} from '../orchestrator/skill-activity-adapter.js';
@@ -20,7 +20,7 @@ it.each(['probeTaskLiveness','syncOrphanTasksOnStartup'])('%s先核公共Invocat
 it('身份核验失败的旧controller条目不能借通用无PID分支获得alive',async()=>{
  const source=readFileSync(new URL('../executor.js',import.meta.url),'utf8'),task={id:'parent',task_type:'research',payload:{invocation:{},current_run_id:'wrong'}},suspects=new Map();
  const expression=source.match(/async function probeTaskLiveness\([^]*?^\}/m)[0];
- const fn=vm.runInNewContext(`(${expression})`,{isRetiredDevelopmentTask,hasBoundQaAuthor:async()=>false,hasNativeAgentOwner:async()=>false,pool:{query:async()=>({rows:[task]})},reconcileInvocationLiveness:async()=>null,activeProcesses:new Map([['parent',{source:'shared-activity-runner',runId:'old',invocationController:Promise.resolve()}]]),suspectProcesses:suspects,process:{env:{}},console:{log(){}},EXTERNAL_ACTIVITY_AGE_SQL:'0',externalStaleNoted:{prune(){}},CONTENT_PIPELINE_EXTERNAL_WORKER_TYPES:[],RECOVERY_HARNESS_TASK_TYPES:[],EXTERNAL_WATCHDOG_TASK_TYPES:[],isExternalRunMirror:()=>false,isExternallyExecuted:()=>false,REVIEW_TASK_TYPES:[],isPhoneDispatchTask:()=>false});
+ const fn=vm.runInNewContext(`(${expression})`,{isRetiredDevelopmentTask,hasBoundQaAuthor:async()=>false,hasNativeAgentOwner:async()=>false,pool:{query:async()=>({rows:[task]})},reconcileInvocationLiveness:async()=>null,activeProcesses:new Map([['parent',{source:'shared-activity-runner',runId:'old',invocationController:Promise.resolve()}]]),suspectProcesses:suspects,process:{env:{}},console:{log(){}},EXTERNAL_ACTIVITY_AGE_SQL:'0',externalStaleNoted:{prune(){}},CONTENT_PIPELINE_EXTERNAL_WORKER_TYPES:[],RECOVERY_HARNESS_TASK_TYPES:[],EXTERNAL_WATCHDOG_TASK_TYPES:[],isExternalRunMirror:()=>false,isExternallyExecuted:()=>false,REVIEW_TASK_TYPES:[],isStandaloneCodingReview,isPhoneDispatchTask:()=>false});
  await fn();expect(suspects.has('parent')).toBe(true);
 });
 it('startup同样不信任未通过身份核验的内存controller条目',async()=>{

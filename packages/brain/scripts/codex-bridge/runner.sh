@@ -23,7 +23,7 @@ done
 if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
     echo "用法: $0 --branch <branch> [--task-id <id>] [--skill <skill>] [--dry-run]" >&2
     echo "  --branch   功能分支名（如 cp-03131205-xxx-cx）" >&2
-    echo "  --task-id  Brain Task ID（用于从 Brain 读取 PRD）" >&2
+    echo "  --task-id  Brain Task ID（用于从 Brain 读取原始需求和已有 PrepPRD）" >&2
     echo "  --skill    执行的 Skill（默认 dev）" >&2
     echo "  --dry-run  不实际调用 codex-bin，只打印会执行的命令" >&2
     exit 1
@@ -105,51 +105,27 @@ fi
 CURRENT_ACCOUNT_IDX=0
 export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
 
-# 在 US 侧（有 Brain）预拉 PRD，避免 Codex 在 M4 侧尝试访问 localhost:5221
-PRD_TITLE=""
-PRD_CONTENT=""
 TASK_SNAPSHOT=""
 
 read_task() {
-    curl -fsS --max-time 5 "${BRAIN_API_URL}/api/brain/tasks/$TASK_ID" 2>/dev/null
-}
-
-fetch_task_prd() {
-    local task_id="$1"
-    local api_url="$2"
-
-    if [[ -z "$task_id" ]]; then
-        return 0
-    fi
-
-    echo "📋 从 Brain 预拉 PRD（task_id: ${task_id}）..."
-    local response
-    response=$(curl -fsS --max-time 10 "${api_url}/api/brain/tasks/${task_id}" 2>/dev/null || echo "")
-
-    if [[ -z "$response" ]]; then
-        echo "  ⚠️  Brain API 无响应（${api_url}），将使用 --task-id 方式（需要 Codex 侧有 Brain）" >&2
-        return 1
-    fi
-    TASK_SNAPSHOT="$response"
-
-    local title description
-    title=$(echo "$response" | jq -r '.title // ""' 2>/dev/null || echo "")
-    description=$(echo "$response" | jq -r '.description // ""' 2>/dev/null || echo "")
-
-    if [[ -z "$description" ]]; then
-        echo "  ⚠️  Task ${task_id} 没有 description 字段，无法注入 PRD" >&2
-        return 1
-    fi
-
-    PRD_TITLE="$title"
-    PRD_CONTENT=$(jq -r '.result.coding_pathway_prep_prd.prd // .description' <<< "$response")
-    echo "  ✅ PRD 预拉成功（标题: ${title:-（无）}，内容长度: ${#description} 字符）"
-    return 0
+    curl -fsS --max-time "${1:-5}" "${BRAIN_API_URL}/api/brain/tasks/$TASK_ID" 2>/dev/null
 }
 
 if [[ -n "$TASK_ID" ]]; then
-    fetch_task_prd "$TASK_ID" "$BRAIN_API_URL" || true
+    TASK_SNAPSHOT=$(read_task 10 || true)
 fi
+
+task_materials() {
+    [[ -n "$TASK_ID" ]] || return 0
+    jq -er '
+        def text: strings | select(test("[^[:space:]]"));
+        [
+            ("标题：" + (.title | text)),
+            ("原始需求：" + (.description | text)),
+            ("已登记 PrepPRD：" + (.result.coding_pathway_prep_prd.prd? | text))
+        ] | select(length > 0) | join("\n")
+    ' <<< "$TASK_SNAPSHOT" 2>/dev/null || echo '任务材料未取到，请从 Brain 读回原单。'
+}
 
 if [[ ! -x "$CODEX_BIN" && "$DRY_RUN" == "false" ]]; then
     echo "❌ Codex CLI 不存在或不可执行: ${CODEX_BIN:-codex}" >&2
@@ -205,6 +181,7 @@ coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
+        echo '按固定 /dev 的 PLAY 核实意图和验收标准。原始需求本身不代表规格已确定。读回原单，已有 PrepPRD 时沿用，从首个缺少证据的步骤继续。'
         echo '如果原始需求明确要求在根目录 AGENTS.md、CONTRIBUTING.md 或 README.md 新增一个确定的普通 Markdown 标题，且该验收项未被原需求逐字指定，可将这条合并前验收冻结为「独立验收：README.md 新增可见标题「标题原文」」格式。用真实文件名和标题，保留其余验收项。该项由独立端用固定模板验证基线缺失、候选出现。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。登记候选后由原负责人持续 Babysit。Brain 对此候选自动启动独立验收。交付前读回原任务同一基线、候选、运行的 registered_coding_qa_verified，核对 CI、评审和最新主干，再按 Shipping 合并、结单、回收本任务分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
@@ -384,50 +361,31 @@ build_comprehensive_prompt() {
     local task_id="$2"
     local skill="$3"
     local project_root="$4"
-    local prd_title="${5:-}"
-    local prd_content="${6:-}"
-
-    # 嵌入 PRD 时也保留正式任务标识，用于读取同一份 PLAY 和交接。
     local task_arg=""
-    local prd_section=""
     if [[ -n "$task_id" ]]; then
         task_arg=" --task-id $task_id"
     fi
-    if [[ -n "$prd_content" ]]; then
-        prd_section="
-任务 PRD（已从 Brain 预拉）:
-标题: ${prd_title:-（无标题）}
-
----PRD 开始---
-${prd_content}
----PRD 结束---
-"
-    elif [[ -n "$task_id" ]]; then
-        prd_section="
-注意: PRD 内容无法预拉，Codex 需从 Brain 读取（task_id: ${task_id}）。
-"
-    fi
 
     cat << PROMPT
-你是 Cecelia 开发代理，请执行完整的 /$skill 工作流，直到 PR 合并为止。
+你是 Cecelia 开发代理，请按原任务授权执行 /$skill 工作流。
 
 任务信息:
 - Task ID: ${task_id:-N/A}
 - 目标分支: $branch
 - 项目根目录: $project_root
 - 工作目录: $project_root
-${prd_section}
+$(task_materials)
 执行完整 /$skill 工作流（必须完成所有步骤才能停止）:
 
 /$skill${task_arg}
 $(coding_pathway_context "$skill" "$task_id")
 
 重要规则:
-1. 必须从头执行到 PR 合并才能停止，不允许中途退出
+1. 在授权范围内持续跟进到交付，按受保护交接要求结束当前轮次
 2. 在任务授权范围内处理可恢复错误
 3. 所有命令在 $project_root 目录下执行
 4. git 操作使用 origin 远端，分支名为 $branch
-5. 已提供的 PRD 直接使用，任务状态和验收证据以原任务读回为准
+5. 任务状态和验收证据以原任务读回为准
 PROMPT
 }
 
@@ -439,24 +397,9 @@ build_resume_prompt() {
     local current_reason="$5"
     local current_action="$6"
     local retry_num="$7"
-    local prd_title="${8:-}"
-    local prd_content="${9:-}"
-
     local entry="/$skill"
-    local prd_section=""
     if [[ -n "$task_id" ]]; then entry="$entry --task-id $task_id"; fi
     if [[ "$KNOWN_PR" == true ]]; then entry='沿用原任务执行者，不重新认领原单。'; fi
-    if [[ -n "$prd_content" ]]; then
-        prd_section="
-任务 PRD（已预拉，直接使用）:
-标题: ${prd_title:-（无标题）}
-
----PRD 开始---
-${prd_content}
----PRD 结束---
-"
-    fi
-
     cat << PROMPT
 你是 Cecelia 开发代理，正在恢复上一次中断的 /$skill 工作流（第 $retry_num 次恢复）。
 
@@ -467,7 +410,7 @@ ${prd_content}
 - Task ID: ${task_id:-N/A}
 - 目标分支: $branch
 - 项目根目录: $project_root
-${prd_section}
+$(task_materials)
 请从当前状态继续，核验原任务和 PR 的真实终态:
 
 $entry
@@ -479,7 +422,7 @@ $(coding_pathway_context "$skill" "$task_id")
 3. 在任务授权范围内处理可恢复错误
 4. 所有命令在 $project_root 目录下执行
 5. 当前未完成原因: $current_reason
-6. 已提供的 PRD 直接使用，任务状态和验收证据以原任务读回为准
+6. 任务状态和验收证据以原任务读回为准
 PROMPT
 }
 
@@ -506,7 +449,6 @@ echo "   账号数: ${#CODEX_ACCOUNT_LIST[@]}"
 echo "   当前账号: $CODEX_HOME"
 echo "   DryRun: $DRY_RUN"
 echo "   BrainAPI: $BRAIN_API_URL"
-echo "   PRD 预拉: $([ -n "$PRD_CONTENT" ] && echo "✅ 成功（${#PRD_CONTENT} 字符）" || echo "❌ 未拉取（将降级到 --task-id）")"
 echo ""
 
 RETRY_COUNT=0
@@ -549,17 +491,12 @@ while true; do
     if [[ -n "$DEVLOOP_ACTION" ]]; then
         KNOWN_PR=true
         CODEX_PROMPT="$(build_resume_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
-            '已登记交付候选' "$DEVLOOP_ACTION" "$RETRY_COUNT" "$PRD_TITLE" "$PRD_CONTENT")"
+            '已登记交付候选' "$DEVLOOP_ACTION" "$RETRY_COUNT")"
     elif [[ $RETRY_COUNT -eq 1 ]]; then
-        # 第一次：完整工作流 prompt（含预拉的 PRD 内容）
-        CODEX_PROMPT="$(build_comprehensive_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
-            "$PRD_TITLE" "$PRD_CONTENT")"
-        echo "  [第一次调用：发送完整工作流 prompt$([ -n "$PRD_CONTENT" ] && echo "（含预拉 PRD）" || echo "（--task-id 降级模式）")]"
+        CODEX_PROMPT="$(build_comprehensive_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT")"
     else
-        # 重试：带完整上下文的恢复 prompt（含预拉的 PRD 内容）
         CODEX_PROMPT="$(build_resume_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
-            "$DEVLOOP_REASON" "$DEVLOOP_ACTION" "$RETRY_COUNT" "$PRD_TITLE" "$PRD_CONTENT")"
-        echo "  [第 $RETRY_COUNT 次恢复：发送带上下文的恢复 prompt$([ -n "$PRD_CONTENT" ] && echo "（含预拉 PRD）" || echo "")]"
+            "$DEVLOOP_REASON" "$DEVLOOP_ACTION" "$RETRY_COUNT")"
     fi
 
     if [[ "$DRY_RUN" == "true" ]]; then

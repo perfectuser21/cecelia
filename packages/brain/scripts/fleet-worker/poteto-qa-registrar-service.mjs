@@ -157,10 +157,14 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
   };
 }
 
+function legacyReserved(cfg, repo, criterion) {
+  return repo !== CECELIA_QA_REPO && cfg.after_merge.includes(criterion);
+}
+
 export function createRegistrationReplay({cfg,ledger,stageStore,runAsQa}) {
   return async (r,stage=()=>{})=>{
     stage('STAGE_POLICY');
-    if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
+    if(r.proposals.some(p=>legacyReserved(cfg,r.repo,p.criterion))) throw Error('qa_registrar_post_merge_reserved');
     if (r.repo === CECELIA_QA_REPO) {
       stage('LIVE_AUTHORITY');
       const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
@@ -213,7 +217,7 @@ export function createProductionRegistration() {
   const save=entry=>{
     ensureActive();
     const {registration:r,case:c}=entry;
-    if (cfg.after_merge.includes(r.criterion)) throw Error('qa_registrar_post_merge_reserved');
+    if (legacyReserved(cfg,r.repo,r.criterion)) throw Error('qa_registrar_post_merge_reserved');
     const fixture=path.join(fixtures,c.fixture_sha256+'.js');
     try{fs.writeFileSync(fixture,c.fixtureBytes,{flag:'wx',mode:0o600});}
     catch(e){if(e.code!=='EEXIST')throw e;}

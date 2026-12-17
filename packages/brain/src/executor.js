@@ -45,8 +45,10 @@ import { loadCache as _loadCache, getCachedLocation, getCachedConfig, refreshCac
 import { updateTaskStatus } from './task-updater.js';
 import { finalizeWithQaGuard } from './lib/qa-author-mutation.js';
 import { loadSkillContent } from './execution-shared.js';
+import { codingReviewResult } from './lib/coding-review-result.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import {
+  isStandaloneCodingReview,
   isRetiredDevelopmentTask,
   isExternalWorkerTask,
   RETIRED_DEVELOPMENT_CODE,
@@ -1902,6 +1904,11 @@ async function preparePrompt(task) {
 
   if (_DECOMP_TYPES.has(task.payload?.decomposition)) return _prepareDecompositionPrompt(task);
 
+  if (isStandaloneCodingReview(task)) {
+    const { prepareCodingReviewPrompt } = await import('./lib/coding-review-prompt.js');
+    return prepareCodingReviewPrompt(task);
+  }
+
   const handler = _TASK_ROUTES[taskType];
   if (handler) return handler(task);
 
@@ -1999,7 +2006,9 @@ async function triggerCodexReview(task) {
     console.log(`[executor] triggerCodexReview: 使用本机 codex CLI task=${task.id} type=${task.task_type}`);
 
     // 派发到本机 codex CLI（容器内默认 /usr/local/bin/codex，host fallback /opt/homebrew/bin/codex）
-    // 使用 codex exec 非交互模式，prompt 通过 stdin 传入（避免 shell 转义问题）
+    // 独立编码评审只允许只读调查；其他隔离任务保持各自执行策略。
+    const codingReview = isStandaloneCodingReview(task);
+    const sandbox = codingReview ? ['--sandbox', 'read-only'] : [];
     const codexBin = process.env.CODEX_BIN || '/opt/homebrew/bin/codex';
 
     // 预检 codex binary 是否存在 — 容器漏装 codex CLI 时返回 configError，不发 FAIL callback、
@@ -2020,20 +2029,33 @@ async function triggerCodexReview(task) {
       };
     }
 
-    const child = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:process.env.CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn(codexBin, ['exec', '-c', 'approval_policy="never"', promptContent], {
+    const child = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:process.env.CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn(codexBin, ['exec', ...sandbox, '-c', 'approval_policy="never"', promptContent], {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: WORK_DIR,
       env: { ...process.env, TASK_ID: task.id, RUN_ID: runId, BRAIN_URL: process.env.BRAIN_URL || 'http://localhost:5221' },
     }));
 
-    // 收集 stdout，解析审查结果后回调 Brain
+    // 编码评审的 JSON 可能跨数据块和 exit 事件，等 close 后统一解码。
+    const chunks = [];
     let stdout = '';
-    child.stdout?.on('data', (d) => { stdout += d.toString(); });
+    child.stdout?.on('data', (d) => {
+      if (codingReview) chunks.push(Buffer.from(d));
+      else stdout += d.toString();
+    });
     let stderr = '';
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
 
+    let settled = false;
+    function beginCompletion() {
+      if (!codingReview) return true;
+      if (settled) return false;
+      settled = true;
+      return true;
+    }
+
     child.on('error', async (err) => {
+      if (!beginCompletion()) return;
       console.error(`[executor] codex spawn error: ${err.message} task=${task.id}`);
       try { unlinkSync(lockFile); } catch {}
       try {
@@ -2054,8 +2076,13 @@ async function triggerCodexReview(task) {
       }
     });
 
-    child.on('exit', async (code) => {
+    child.on(codingReview ? 'close' : 'exit', async (code) => {
+      if (!beginCompletion()) return;
       try { unlinkSync(lockFile); } catch {}
+      if (codingReview) {
+        try { stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
+        catch { stdout = ''; }
+      }
       console.log(`[executor] codex review exit code=${code} task=${task.id}`);
 
       // 环境级致命错误（config 不兼容/CLI 版本过旧/trust 拒绝）→ 不发 AI Failed callback
@@ -2104,14 +2131,16 @@ async function triggerCodexReview(task) {
 
       // 尝试从输出中提取 JSON verdict 并回调 Brain
       try {
-        const jsonMatch = stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
+        const jsonMatch = !codingReview && stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
         const verdict = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
         const brainUrl = process.env.BRAIN_URL || 'http://localhost:5221';
         const payload = {
           task_id: task.id,
           run_id: runId,
-          status: code === 0 ? 'AI Done' : 'AI Failed',
-          result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
+          ...(codingReview ? codingReviewResult(stdout, code) : {
+            status: code === 0 ? 'AI Done' : 'AI Failed',
+            result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
+          }),
           coding_type: 'codex-review',
         };
         await fetch(`${brainUrl}/api/brain/execution-callback`, {
@@ -2633,7 +2662,7 @@ async function _triggerCeceliaRunInner(task, toonflowClaim) {
   const dynamicExecutor = getCachedConfig(task.task_type)?.executor;
 
   // 0. Review 审查任务 → 独立 Codex Review 池（不占动态槽位）
-  if (REVIEW_TASK_TYPES.includes(task.task_type)) {
+  if (REVIEW_TASK_TYPES.includes(task.task_type) || isStandaloneCodingReview(task)) {
     console.log(`[executor] 路由决策: task_type=${task.task_type} → triggerCodexReview`);
     return triggerCodexReview(task);
   }
@@ -3000,7 +3029,7 @@ async function probeTaskLiveness() {
     //（issue f1d6840f：曾 60 秒宽限后恒判死，10~30 分钟审查结构性跑不完）。
     // 活性以 lock 文件为准，与合同层 codex-review-local 共用 SSOT；
     // lock 缺失/超龄 → 不 continue，落入下方既有 SUSPECT→DEAD 双确认流程（回队有出路）。
-    if (REVIEW_TASK_TYPES.includes(task.task_type)) {
+    if (REVIEW_TASK_TYPES.includes(task.task_type) || isStandaloneCodingReview(task)) {
       if (probeCodexReviewLock(task.id) === 'alive') {
         suspectProcesses.delete(task.id);
         continue;
