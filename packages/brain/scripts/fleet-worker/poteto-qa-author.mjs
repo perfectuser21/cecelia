@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import author from './qa-author-contract.cjs';
 import { selectProtectedCase, createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { manifestHasQaCase, POTETO_QA_REGISTRY_ROOT, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
-import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
+import { InvalidQaMessageJson, liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
 import { nodeBehaviorRuntime } from './poteto-qa-node-runtime.mjs';
 import { matchesAuthorPull, proposedCase, reviewSchema } from './poteto-qa-registrar.mjs';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
@@ -119,7 +119,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   const assertCurrent = async () => {
     if (!isDeepStrictEqual(await readContext(),initial)) fail(81,'identity');
   };
-  const requestTurn = async (role, input) => {
+  const requestTurn = async (role, input, {initialDraft=false}={}) => {
     await assertCurrent();
     const prompt = JSON.stringify(input);
     const proposing = role === 'author';
@@ -135,7 +135,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       fail(proposing ? 84 : 87, 'native_input_unconfirmed');
     let turn;
     try { turn = readQaNativeTurn(result.stdout); }
-    catch { fail(proposing ? 84 : 87, 'native_response_invalid'); }
+    catch (error) {
+      if (!proposing || !initialDraft || !(error instanceof InvalidQaMessageJson))
+        fail(proposing ? 84 : 87, 'native_response_invalid');
+      // 仅保留已验证的线程身份。缺失提案交给首稿校验，共用一次纠错机会。
+      turn = {thread_id:error.thread_id};
+    }
     if (threads.has(turn.thread_id)) fail(87,'review_response_invalid');
     threads.add(turn.thread_id);
     return turn;
@@ -173,9 +178,19 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     return {feedback:{kind,reason,criterion_sha256,proposal_sha256},index};
   };
 
-  let first=await requestTurn('author',context);
+  let first=await requestTurn('author',context,{initialDraft:true});
   let proposals=first.assessment?.proposals;
-  let entries=inspectProposals(binding,missing,proposals);
+  let entries;
+  try {
+    entries=inspectProposals(binding,missing,proposals);
+  } catch (error) {
+    if (!(error instanceof AuthorFailure) || ![85,92].includes(error.authorExitCode)) throw error;
+    const reason=error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效';
+    first=await requestTurn('author',{...context,
+      instruction:reason+'。请完整重写一次，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'});
+    proposals=first.assessment?.proposals;
+    entries=inspectProposals(binding,missing,proposals);
+  }
   let review=await reviewDraft(proposals,0);
   if (review.feedback) {
     const {feedback,index}=review;
