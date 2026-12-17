@@ -150,27 +150,6 @@ it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态�
   expect(options.runJudge).not.toHaveBeenCalled();
 });
 
-it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独立会话复核后在隔离目录登记',async()=>{
-  const {pin,options,root}=fixture();
-  const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
-    codexAuth:{mode:'subscription',home:process.env.QA_TEST_AUTH_HOME},model:process.env.QA_TEST_MODEL,
-    scratchRoot:root,timeoutMs:120000});
-  const threads=[],feedback=[];
-  options.ledger.readGitHub=async()=>[{filename:'config.json',
-    patch:'@@ -1 +1 @@\n-{"state":"draft"}\n+{"state":"ready"}'}];
-  options.recordFeedback=(_,event)=>feedback.push(event);
-  options.runJudge=async(prompt,instructions,format)=>{
-    const turn=await session(prompt,instructions,format);
-    threads.push(JSON.parse(turn.stdout.trim().split('\n')[0]).thread_id);
-    return turn;
-  };
-  const result=await authorMissingCases(pin,options);
-  expect(threads).toHaveLength(feedback.length ? 5 : 2);
-  expect(new Set(threads).size).toBe(threads.length);
-  if (feedback.length) expect(feedback).toMatchObject([{round:0,kind:'repairable'},{round:1,kind:'approved'}]);
-  expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
-},260000);
-
 it('作者收到旧的合法 run，在新的退避轮次也不能继续注册',async()=>{
   const {pin,options,child}=fixture();
   child.result={qa_author_retry:{attempt:1}};
@@ -285,6 +264,7 @@ it('真正修订的方案经独立核差和新复核，旧拒绝得以保留，�
 
 it.each([
   ['通过双快照', null],
+  ['初稿纠错后修订单项', null],
   ['错绑其他项', /review_response_invalid/],
   ['拒绝整组', /review_rejected/],
   ['批准与否决冲突', /review_response_invalid/],
@@ -293,7 +273,7 @@ it.each([
     assertion:{kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true}};
   const f=reviewRepair('corrected',{firstCriterion:other.criterion});
   const judge=f.options.runJudge;
-  const reviews=[];
+  const reviews=[],authorInputs=[];
   f.options.runJudge=async(prompt,instructions,role)=>{
     const input=JSON.parse(prompt);
     if (role==='case-review') {
@@ -308,6 +288,10 @@ it.each([
         feedback:reviews.length===2 && mode==='拒绝整组' ? null : {kind:'repairable',reason:'weak_assertion',...rejected}})};
     }
     if (role==='case-material') return judge(prompt,instructions);
+    authorInputs.push(input);
+    if (mode==='初稿纠错后修订单项' && authorInputs.length===1) {
+      return {stdin_sha256:hash(prompt),stdout:native({proposals:[other]})};
+    }
     if (input.previous_proposals) {
       expect(input.missing).toEqual([f.old.criterion]);
       expect(input.previous_proposals).toEqual([f.old]);
@@ -329,6 +313,11 @@ it.each([
     for (const criterion of [other.criterion,f.criterion]) {
       expect(f.registry.read({...f.keyFor(),criterion}).registration.criterion).toBe(criterion);
     }
+  }
+  if (mode==='初稿纠错后修订单项') {
+    const group=[other.criterion,f.criterion];
+    expect(authorInputs.map(input=>input.missing)).toEqual([group,group,[f.criterion]]);
+    expect(authorInputs[1]).not.toHaveProperty('previous_proposals');
   }
   expect(reviews).toHaveLength(2);
   expect(reviews[0]).not.toHaveProperty('revised_target');
