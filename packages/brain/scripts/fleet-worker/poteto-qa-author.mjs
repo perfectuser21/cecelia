@@ -175,7 +175,17 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
 
   let first=await requestTurn('author',context);
   let proposals=first.assessment?.proposals;
-  let entries=inspectProposals(binding,missing,proposals);
+  let entries;
+  try {
+    entries=inspectProposals(binding,missing,proposals);
+  } catch (error) {
+    if (!(error instanceof AuthorFailure) || ![85,92].includes(error.authorExitCode)) throw error;
+    const reason=error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效';
+    first=await requestTurn('author',{...context,
+      instruction:reason+'。请完整重写一次，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'});
+    proposals=first.assessment?.proposals;
+    entries=inspectProposals(binding,missing,proposals);
+  }
   let review=await reviewDraft(proposals,0);
   if (review.feedback) {
     const {feedback,index}=review;

@@ -150,27 +150,6 @@ it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态�
   expect(options.runJudge).not.toHaveBeenCalled();
 });
 
-it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独立会话复核后在隔离目录登记',async()=>{
-  const {pin,options,root}=fixture();
-  const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
-    codexAuth:{mode:'subscription',home:process.env.QA_TEST_AUTH_HOME},model:process.env.QA_TEST_MODEL,
-    scratchRoot:root,timeoutMs:120000});
-  const threads=[],feedback=[];
-  options.ledger.readGitHub=async()=>[{filename:'config.json',
-    patch:'@@ -1 +1 @@\n-{"state":"draft"}\n+{"state":"ready"}'}];
-  options.recordFeedback=(_,event)=>feedback.push(event);
-  options.runJudge=async(prompt,instructions,format)=>{
-    const turn=await session(prompt,instructions,format);
-    threads.push(JSON.parse(turn.stdout.trim().split('\n')[0]).thread_id);
-    return turn;
-  };
-  const result=await authorMissingCases(pin,options);
-  expect(threads).toHaveLength(feedback.length ? 5 : 2);
-  expect(new Set(threads).size).toBe(threads.length);
-  if (feedback.length) expect(feedback).toMatchObject([{round:0,kind:'repairable'},{round:1,kind:'approved'}]);
-  expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
-},260000);
-
 it('作者收到旧的合法 run，在新的退避轮次也不能继续注册',async()=>{
   const {pin,options,child}=fixture();
   child.result={qa_author_retry:{attempt:1}};

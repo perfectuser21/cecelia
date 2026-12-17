@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
+import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
@@ -26,6 +27,30 @@ it('作者和复核者都收到登记所需的双版本业务结果约束',async
     expect(instructions).toContain('不得借用无关功能制造失败');
   }
 });
+it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独立会话复核后在隔离目录登记',async()=>{
+  const {pin,options,root}=fixture();
+  const session=createReadOnlyQaSession({actor:'fixture:independent-qa',codexBin:process.env.QA_TEST_CODEX_BIN,
+    codexAuth:{mode:'subscription',home:process.env.QA_TEST_AUTH_HOME},model:process.env.QA_TEST_MODEL,
+    scratchRoot:root,timeoutMs:120000});
+  const threads=[],feedback=[],roles=[];
+  options.ledger.readGitHub=async()=>[{filename:'config.json',
+    patch:'@@ -1 +1 @@\n-{"state":"draft"}\n+{"state":"ready"}'}];
+  options.recordFeedback=(_,event)=>feedback.push(event);
+  options.runJudge=async(prompt,instructions,format)=>{
+    const input=JSON.parse(prompt);
+    roles.push(format ?? (input.instruction && !input.feedback ? 'rewrite' : 'author'));
+    const turn=await session(prompt,instructions,format);
+    threads.push(JSON.parse(turn.stdout.trim().split('\n')[0]).thread_id);
+    return turn;
+  };
+  const result=await authorMissingCases(pin,options);
+  expect(roles).toEqual(['author',...(roles[1]==='rewrite'?['rewrite']:[]),'case-review',
+    ...(feedback.length?['author','case-material','case-review']:[])]);
+  expect(new Set(threads).size).toBe(threads.length);
+  if (feedback.length) expect(feedback).toMatchObject([{round:0,kind:'repairable'},{round:1,kind:'approved'}]);
+  expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
+},260000);
+
 function draftResponse(response, proposals) {
   const lines=response.stdout.split('\n').map(line=>JSON.parse(line));
   lines.find(row=>row.type==='item.completed').item.text=JSON.stringify({proposals});
