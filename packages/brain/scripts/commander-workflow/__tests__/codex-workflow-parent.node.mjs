@@ -54,6 +54,9 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert.equal(native.invocations.length,1);
   const {args,options}=native.invocations[0];
   assert(args.includes('app-server'));
+  for(const setting of ['skills.include_instructions=false','tool_output_token_limit=1536']){
+    assert.equal(args[args.indexOf(setting)-1],'-c',setting);
+  }
   assert(!args.includes('exec'));
   assert(!args.includes('--ephemeral'));
   assert(args.includes('multi_agent_v2'));
@@ -64,7 +67,9 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert(!args.some(arg=>/^(default_permissions|permissions|approval_policy|sandbox_mode)=/.test(arg)));
   assert(!fs.existsSync(path.join(launch.runDir,'workflow-agent','session-auth')));
   const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
-  assert.match(prompt,/workflow\/SKILL\.md/);
+  assert.match(prompt,/分段完整读取.*workflow\/SKILL\.md/);
+  assert.match(prompt,/截断.*原件/);
+  assert.match(prompt,/task_id.*run_id.*作用域.*有效期.*evidence/);
   assert.match(prompt,/workflow-run-input\.json/);
   const input=JSON.parse(fs.readFileSync(path.join(options.cwd,'../frozen/workflow-run-input.json'),'utf8'));
   assert.equal(input.deadline_ms,launch.deadlineMs);
@@ -344,7 +349,7 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
   assert.match(prompt,/通用档案/);
   assert.match(prompt,/关注重试。/);
   assert.match(prompt,/spawn_agent.*fork_turns=none.*agent_type/);
-  assert.match(prompt,/wait_agent/);
+  assert.match(prompt,/wait_agent.*交件.*租约.*截止/);
   const map=JSON.parse(prompt.match(/Activity → agent_type：(\{.*\})/)[1]);
   assert.equal(map.collect,map.report);
   assert.notEqual(map.collect,map.check);

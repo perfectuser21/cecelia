@@ -115,6 +115,18 @@ function expectInvalid(result, field) {
 }
 
 describe('pure Fleet Node base admission', () => {
+  it.each([
+    ['us-mac-m4', 180, 90], ['xian-mac-m4', 10, 85], ['xian-mac-m1', 10, 85],
+  ])('%s 只在两项磁盘边界同时满足时接单', async (id, gib, percent) => {
+    const { contract, profile } = await fixture(id);
+    const evaluate = (disk_free_bytes, disk_used_percent) => contract.evaluateBaseAdmission(
+      completeReport(profile, { resources: { disk_free_bytes, disk_used_percent } }), { profile, nowMs: NOW_MS },
+    );
+    expect(evaluate(gib * GIB, percent).dispatch_ready).toBe(true);
+    expectDraining(evaluate(gib * GIB - 1, percent), 'disk_free_below_floor');
+    expectDraining(evaluate(gib * GIB, percent + 1), 'disk_usage_above_ceiling');
+  });
+
   it('declares a complete fresh report dispatch-ready from Brain-owned policy', async () => {
     const { contract, profile, report } = await fixture();
     const inputBefore = structuredClone(report);

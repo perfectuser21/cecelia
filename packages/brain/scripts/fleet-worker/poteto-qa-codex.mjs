@@ -58,7 +58,7 @@ export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scr
         args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
       });
       if (responseFormat==='case-review' || responseFormat==='case-material' || responseFormat==='stage-review') {
-        const decision=responseFormat==='case-review' ? authorContract.reviewDecisionSchema
+        const decision=responseFormat==='case-review' ? authorContract.caseReviewDecisionSchema(JSON.parse(stdin))
           : responseFormat==='case-material' ? authorContract.materialDecisionSchema(JSON.parse(stdin))
           : stageDecisionSchema(JSON.parse(stdin));
         const schema=path.join(sessionRoot,'decision-schema.json');
