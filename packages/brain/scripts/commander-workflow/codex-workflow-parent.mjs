@@ -302,7 +302,12 @@ export async function runCodexWorkflowParent({
   const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys);
   const reviewPolicy=JSON.parse(fs.readFileSync(new URL('./run-review-policy.json',import.meta.url),'utf8'));
   if(agentSelection?.review_instructions)reviewPolicy.push(agentSelection.review_instructions);
-  const prompt=`${roles.prompt}读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${progress}\n${reviewPolicy.join('\n')}`;
+  const handoff=[
+    '主子均须遵守权限规矩，分段读全本步必需的 Skill。关键文件按需分段读取，输出截断须回查原件补齐，保留完整证据。',
+    '交接带上本步主机说明、授权边界和上述读取要求，不传凭据。核对冻结输入中的 task_id、run_id，仅复用作用域匹配且在有效期内的证据，仅传增量及原件索引（冻结输入路径、工作目录 evidence 下的文件位置）。动态页面、租约与写后结果须重新核实。',
+    '派出子 Agent 后用 wait_agent 等交件，最早租约到期或任务截止前留足介入时间，避免频繁轮询，核实回执后继续。',
+  ].join('\n');
+  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${progress}\n${reviewPolicy.join('\n')}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
@@ -325,7 +330,8 @@ export async function runCodexWorkflowParent({
       }
       onActivityProgress(event);
     }:undefined;
-    const agent_sessions=await execute({activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,'--enable','multi_agent_v2',
+    const agent_sessions=await execute({activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
+      '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
       'app-server','--listen','stdio://'],taskId,runId,
       options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
       onStdout:progress?activityOutput(activityKeys,report):undefined});
