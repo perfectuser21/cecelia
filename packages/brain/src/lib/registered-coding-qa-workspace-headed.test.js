@@ -63,6 +63,7 @@ it('合法 Workspace 前台任务按失败回执的完整候选身份建立独�
 it('Workspace 身份任一字段不一致时拒绝作者绑定', () => {
   const { task } = workspaceFixture();
   for (const mutate of [
+    t => { t.payload.repo = [t.payload.repo]; },
     t => { t.result.ship_candidate.repo = 'perfectuser21/cecelia'; },
     t => { t.result.coding_pathway_qa_failure.repo = 'perfectuser21/cecelia'; },
     t => { t.result.ship_candidate.head_sha = 'c'.repeat(40); },
