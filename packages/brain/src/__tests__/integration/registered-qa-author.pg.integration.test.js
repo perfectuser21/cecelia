@@ -385,7 +385,8 @@ it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒�
   }
 });
 
-it.each(['zenithjoy-workspace','cecelia'])('%s 有头候选从合并门首次验收 78 到受控作者派发，原分支不符时不建子单', async slug => {
+it.each([['zenithjoy-workspace',false],['cecelia',false],['zenithjoy-workspace',true]])(
+  '%s 有头候选从合并门 78 到受控作者派发，原分支不符时不建子单（升级旧回执 %s）', async (slug,legacy) => {
   const {createFleetWorkerServer} = createRequire(import.meta.url)('../../../scripts/fleet-worker/fleet-worker.cjs');
   const repo='perfectuser21/'+slug, pr=41, head='9'.repeat(40), base='d'.repeat(40);
   const source=randomUUID(), branch='cp-workspace-'+source, url=`https://github.com/${repo}/pull/${pr}`;
@@ -434,18 +435,38 @@ it.each(['zenithjoy-workspace','cecelia'])('%s 有头候选从合并门首次验
       throw Error('未预期的外部请求');
     });
     await directory.withSnapshot({version:'fixture',nodes:[node],expiresAt:Date.now()+30000},async()=>{
-      const app=express();
-      app.use(createCodingMergeGateRouter({pool:db}));
+      const app=express().use(createCodingMergeGateRouter({pool:db}));
       const params={repo,pr,head,base,task_id:id}, auth='Bearer '+token;
-      const started=await request(app).post('/candidate/independent/start').query(params).set('Authorization',auth).expect(202);
-      const inspected=await request(app).get('/candidate/independent/inspect').query(params).set('Authorization',auth).expect(200);
-      expect(inspected.body).toMatchObject({exit_code:78,run_id:started.body.run_id});
-      const task=(await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
-      const binding=author.authorBinding(task);
-      expect(binding).toMatchObject({repo,head,base,pr,failed_qa_run_id:started.body.run_id,development_run_id:null,
-        criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
       const job=createRegisteredCodingQaJob({isolated:()=>false});
       const children=async()=> (await db.query('SELECT * FROM tasks WHERE parent_task_id=$1',[id])).rows;
+      let runId;
+      if(legacy){
+        const old={code:'CODING_MERGE_INDEPENDENT_CASE_MISSING',pr,head,base,development_run_id:null,
+          run_id:author.qaRunId([id,null,result.ship_candidate.actor,repo,pr,base,head]),exit_code:78,retry:null};
+        await db.query("UPDATE tasks SET result=jsonb_set(result,'{coding_pathway_qa_failure}',$2::jsonb) WHERE id=$1",[id,old]);
+        const failure=async()=> (await db.query('SELECT result FROM tasks WHERE id=$1',[id])).rows[0].result.coding_pathway_qa_failure;
+        pull.head.ref='cp-unrelated'; await job(db);
+        expect(potetoQaRunner.inspect).not.toHaveBeenCalled();
+        expect(await children()).toHaveLength(0);
+        pull.head.ref=branch; await job(db);
+        expect(await failure()).toEqual(old);
+        expect(await children()).toHaveLength(0);
+        expect(potetoQaRunner.start).toHaveBeenCalledTimes(1);
+        runId=potetoQaRunner.start.mock.calls[0][0].run_id;
+        expect(runId).not.toBe(old.run_id);
+        await job(db);
+        expect(await children()).toHaveLength(0);
+        expect(await failure()).toEqual({...old,repo,run_id:runId,criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
+      } else {
+        const started=await request(app).post('/candidate/independent/start').query(params).set('Authorization',auth).expect(202);
+        const inspected=await request(app).get('/candidate/independent/inspect').query(params).set('Authorization',auth).expect(200);
+        expect(inspected.body).toMatchObject({exit_code:78,run_id:started.body.run_id});
+        runId=started.body.run_id;
+      }
+      const task=(await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+      const binding=author.authorBinding(task);
+      expect(binding).toMatchObject({repo,head,base,pr,failed_qa_run_id:runId,development_run_id:null,
+        criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
       pull.head.ref='cp-unrelated';
       await job(db);
       expect(await children()).toHaveLength(0);
@@ -459,12 +480,12 @@ it.each(['zenithjoy-workspace','cecelia'])('%s 有头候选从合并门首次验
       expect(receipt.rows).toMatchObject([{repo:slug,source:'child',pipeline:'code_review',
         evidence:{parent_task_id:id,parent_routing_receipt_id:task.payload.routing_receipt_id,repo,base,head}}]);
       const inspectedRuns=potetoQaRunner.inspect.mock.calls.map(([pin])=>pin).filter(pin=>!pin.phase && pin.task_id===id);
-      expect(inspectedRuns).toHaveLength(3);
-      for(const pin of inspectedRuns) expect(pin).toMatchObject({run_id:started.body.run_id,
+      expect(inspectedRuns).toHaveLength(legacy?4:3);
+      for(const pin of inspectedRuns) expect(pin).toMatchObject({run_id:runId,
         criteria_sha256:binding.criteria_sha256,development_run_id:null,repo,pr,base,head});
       expect(potetoQaRunner.start).toHaveBeenCalledTimes(2);
       expect(potetoQaRunner.start.mock.calls[1][0]).toMatchObject({phase:'case-author',repo,pr,head,base,task_id:id,
-        author_task_id:binding.author_task_id,failed_qa_run_id:started.body.run_id,criteria_sha256:binding.criteria_sha256,
+        author_task_id:binding.author_task_id,failed_qa_run_id:runId,criteria_sha256:binding.criteria_sha256,
         run_id:author.authorRunId(task,binding,0)});
     });
   } finally {
