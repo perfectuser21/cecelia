@@ -33,7 +33,7 @@ export const MACHINE_ROLES = Object.freeze({
 export const MACHINES = Object.freeze([
   {
     id: 'us-mac-m4',
-    name: '美国 Mac mini M4',
+    name: '美国 Mac Studio（M5 Max）',
     location: '威斯康星',
     tailscaleIp: '100.71.151.105',
     publicIp: '38.23.47.81',
