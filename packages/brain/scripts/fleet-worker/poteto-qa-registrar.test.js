@@ -228,3 +228,51 @@ it.each([
       stage:'RESULT_VERIFY',outcome:'REJECTED',failure,...detail});
   } finally {await new Promise(resolve=>server.close(resolve));}
 });
+
+it.each([false,true])('双快照实际执行后核对 HTTP、落库和受限审计，第二项满足=%s',async ready=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'qa-two-revisions-'));
+  directories.push(root);
+  const file=path.join(root,'events');
+  const audit=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+  const {ledger,key,body}=reviewedPair();
+  const save=vi.fn(async entry=>entry);
+  const exits=[];
+  const replay=async(r,entries)=>{
+    for(const revision of [r.base,r.head]){
+      const folder=path.join(root,revision);
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder,'config.json'),JSON.stringify({
+        'private-first':revision===r.head,'private-second':revision===r.head && ready,
+      }));
+    }
+    return entries.map(entry=>{
+      const run=revision=>spawnSync(process.execPath,['-'],{
+        cwd:path.join(root,revision),input:entry.case.fixtureBytes,env:{}
+      }).status;
+      const base_exit=run(r.base),head_exit=run(r.head);
+      exits.push([base_exit,head_exit]);
+      return {criterion:entry.registration.criterion,fixture_sha256:entry.case.fixture_sha256,
+        base_revision:r.base,head_revision:r.head,base_exit,head_exit};
+    });
+  };
+  const server=http.createServer(createRegistrarHandler((envelope,stage)=>
+    registerReviewedCases({envelope,key,ledger,save,replay,stage}),null,{audit}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/v1/register',{method:'POST',body});
+    expect(exits).toEqual([[1,0],[1,ready?0:1]]);
+    if(ready){
+      expect(response.status).toBe(200);
+      expect((await response.json()).registrations).toHaveLength(2);
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(fs.existsSync(file)).toBe(false);
+      return;
+    }
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({error:'qa_registrar_registration_unconfirmed'});
+    expect(save).not.toHaveBeenCalled();
+    expect(fs.statSync(file).mode&0o777).toBe(0o600);
+    expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({time:expect.any(String),event_id:expect.any(String),
+      stage:'RESULT_VERIFY',outcome:'REJECTED',failure:'HEAD',case_index:1,base_exit:1,head_exit:1});
+  } finally {await new Promise(resolve=>server.close(resolve));}
+});
