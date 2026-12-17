@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
@@ -51,11 +53,12 @@ it.runIf(process.env.POTETO_REAL_CASE_AUTHOR === '1')('原生无工具 Codex 独
   expect(result).toMatchObject({status:'registered',head:pin.head,author_task_id:pin.author_task_id});
 },260000);
 
-function draftResponse(response, proposals) {
+function replaceAssessment(response, assessment) {
   const lines=response.stdout.split('\n').map(line=>JSON.parse(line));
-  lines.find(row=>row.type==='item.completed').item.text=JSON.stringify({proposals});
+  lines.find(row=>row.type==='item.completed').item.text=JSON.stringify(assessment);
   return {...response, stdout:lines.map(row=>JSON.stringify(row)).join('\n')};
 }
+const draftResponse=(response,proposals)=>replaceAssessment(response,{proposals});
 it.each([85,92])('初稿纠错 %i，重写后由独立线程复核，真实回放再登记', async code=>{
   const {pin,options,criterion}=fixture();
   const judge=options.runJudge;
@@ -82,6 +85,24 @@ it.each([85,92])('初稿纠错 %i，第二次仍错停止，不复核不登记',
   await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:code});
   expect(judge).toHaveBeenCalledTimes(2);
   expect(options.register).not.toHaveBeenCalled();
+});
+it.each([['换头',81],['复核拒绝',88],['双绿',90]])('初稿纠错后遇到%s仍拒绝入库',async (problem,code)=>{
+  const {pin,options,root,pull}=fixture({headed:true});
+  const judge=options.runJudge;
+  if(problem==='双绿') fs.writeFileSync(path.join(root,pin.base,'config.json'),JSON.stringify({state:'ready'}));
+  options.runJudge=async (...args)=>{
+    const response=await judge(...args);
+    if(judge.mock.calls.length===1) return draftResponse(response,[]);
+    if(judge.mock.calls.length===2 && problem==='换头') pull.head=pin.base;
+    if(args[2]==='case-review' && problem==='复核拒绝'){
+      return replaceAssessment(response,{approved:false,proposals_sha256:JSON.parse(args[0]).proposals_sha256,feedback:null});
+    }
+    return response;
+  };
+  await expect(authorMissingCases(pin,options)).rejects.toMatchObject({authorExitCode:code});
+  expect(judge).toHaveBeenCalledTimes(code===81?2:3);
+  expect(options.register).toHaveBeenCalledTimes(code===90?1:0);
+  expect(fs.readdirSync(path.join(root,'registry'))).toEqual([]);
 });
 it('初稿纠错不能重用首次作者线程', async()=>{
   const {pin,options}=fixture();
