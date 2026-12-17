@@ -9,7 +9,7 @@ import { selectProtectedCase, createPotetoQaCaseRegistry } from './poteto-qa-cas
 import { manifestHasQaCase, POTETO_QA_REGISTRY_ROOT, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
 import { nodeBehaviorRuntime } from './poteto-qa-node-runtime.mjs';
-import { matchesAuthorPull, proposedCase, reviewSchema } from './poteto-qa-registrar.mjs';
+import { matchesAuthorPull, proposedCase, reviewSchema, supportsPostgres } from './poteto-qa-registrar.mjs';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -115,6 +115,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
   const changes = await readCandidateChanges(ledger,binding,initial.pullChangedFiles,missing);
   const context = {criteria:binding.criteria,missing,changes,node_behavior_runtime:nodeBehaviorRuntime};
+  if (supportsPostgres(binding)) {
+    context.postgres_runtime = {
+      profile:'postgres-1g',version:15,network:false,PGHOST:'/tmp',PGPORT:'5432',PGDATABASE:'cecelia_scratch',PGUSER:'fixture',
+      instruction:'仅需要数据库的 node_behavior 可在 assertion 中增加 profile 字段且值为 postgres-1g。每次回放已启动全新的空白 PostgreSQL，使用 psql -X -v ON_ERROR_STOP=1 和默认 PG 环境，先建立最小表与数据。不要自行启动服务、指定镜像或联网。复核时检查真实数据库行为和业务断言。'
+    };
+  }
   const threads = new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]);
   const assertCurrent = async () => {
     if (!isDeepStrictEqual(await readContext(),initial)) fail(81,'identity');
@@ -124,7 +130,9 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const prompt = JSON.stringify(input);
     const proposing = role === 'author';
     let result;
-    try { result = await runJudge(prompt, proposing ? authorInstructions : role === 'material' ? materialInstructions : reviewInstructions,
+    const instructions = proposing ? authorInstructions : role === 'material' ? materialInstructions : reviewInstructions;
+    const pgInstructions = context.postgres_runtime && role!=='material' ? context.postgres_runtime.instruction : '';
+    try { result = await runJudge(prompt, instructions + pgInstructions,
       role === 'review' ? 'case-review' : role === 'material' ? 'case-material' : undefined); }
     catch (error) {
       if (['poteto_qa_codex_process_failed','poteto_qa_codex_stdin_failed'].includes(error?.message))

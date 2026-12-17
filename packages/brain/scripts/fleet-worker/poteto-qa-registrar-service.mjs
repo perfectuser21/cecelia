@@ -179,6 +179,11 @@ export function createRegistrationReplay({cfg,ledger,stageStore,runAsQa}) {
   };
 }
 
+export function registrationRequest({registration:r,case:c},fixture) {
+  return {repo:r.repo,task_id:r.task_id,criterion:r.criterion,candidate_revision:r.candidate_revision,
+    case_id:c.id,argv:c.argv,fixture,...(c.runtime ? {runtime:c.runtime} : {})};
+}
+
 export function createProductionRegistration() {
   if (process.getuid?.()!==0) throw Error('qa_registrar_root_required');
   const activePath=path.join(config,'poteto-qa-launcher.json');
@@ -222,8 +227,7 @@ export function createProductionRegistration() {
     try{fs.writeFileSync(fixture,c.fixtureBytes,{flag:'wx',mode:0o600});}
     catch(e){if(e.code!=='EEXIST')throw e;}
     if(!protectedFile(fixture).equals(c.fixtureBytes)) throw Error('qa_registrar_fixture_changed');
-    return registry.register({repo:r.repo,task_id:r.task_id,criterion:r.criterion,candidate_revision:r.candidate_revision,
-      case_id:c.id,argv:c.argv,fixture});
+    return registry.register(registrationRequest(entry,fixture));
   };
   const replay=createRegistrationReplay({cfg,ledger,stageStore,runAsQa});
   const registerCases = (envelope,stage=()=>{})=>{

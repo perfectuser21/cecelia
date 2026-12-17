@@ -1,9 +1,9 @@
 import { createHash, verify } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
-import { casePin, markdownHeadingFixture } from './poteto-qa-cases.mjs';
+import { casePin, markdownHeadingFixture, POSTGRES_PROFILE, CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 import authority from './qa-author-contract.cjs';
-import { nodeBehaviorArgv } from './poteto-qa-node-runtime.mjs';
+import { nodeBehaviorArgv, postgresBehaviorArgv } from './poteto-qa-node-runtime.mjs';
 
 export const reviewSchema = 'poteto-qa-case-review/v1';
 export const digest = value => createHash('sha256').update(value).digest('hex');
@@ -13,10 +13,22 @@ const text = (value, max) => typeof value === 'string' && value.length > 0 && Bu
 const fields = (value, names) => value && Object.keys(value).sort().join(',') === names.split(',').sort().join(',');
 const requireFact = (condition, code) => { if (!condition) throw new Error('qa_registrar_' + code); };
 
-export function compileAssertion(assertion) {
+// 发行代码固定环境，提案只可选择已知名称，不接收镜像、参数或资源值。
+const postgresRuntime = Object.freeze({
+  profile:POSTGRES_PROFILE, image:'sha256:4947eb7a72f5e413ad9fa8b78af3f8a11235d3e3474b9aae348f6f45e5c7610b',
+});
+
+export function supportsPostgres(binding) {
+  return binding?.repo===CECELIA_QA_REPO && Array.isArray(binding.criteria)
+    && binding.criteria.some(c=>/postgres(?:ql)?|\bpg(?:1[0-9])?\b/i.test(c));
+}
+
+export function compileAssertion(assertion,binding) {
   const kind = assertion?.kind;
   if (kind === 'node_behavior') {
-    requireFact(fields(assertion,'kind,source') && text(assertion.source,24000),'assertion_invalid');
+    const pg = fields(assertion,'kind,source,profile') && assertion.profile===POSTGRES_PROFILE
+      && supportsPostgres(binding);
+    requireFact((pg || fields(assertion,'kind,source')) && text(assertion.source,24000),'assertion_invalid');
     // This is a fixture delivered only to the existing unprivileged, offline probe container.
     return Buffer.from(assertion.source);
   }
@@ -65,7 +77,7 @@ export function readReviewedEnvelope(envelope, key) {
     && new Set(r.proposals.map(p=>p.criterion)).size===r.proposals.length,'binding_invalid');
   for (const p of r.proposals) {
     requireFact(fields(p,'criterion,assertion') && r.criteria.includes(p.criterion),'criterion_invalid');
-    compileAssertion(p.assertion);
+    compileAssertion(p.assertion,r);
   }
   return r;
 }
@@ -87,9 +99,13 @@ export async function assertLiveReview(ledger,r) {
 }
 
 export function proposedCase(r,p) {
-  const bytes=compileAssertion(p.assertion);
+  const bytes=compileAssertion(p.assertion,r);
   const argv = p.assertion.kind === 'node_behavior' ? nodeBehaviorArgv() : ['node','/poteto-qa-case'];
   const item={id:'reviewed-'+digest(p.criterion).slice(0,24),argv,fixtureBytes:bytes,fixture_sha256:digest(bytes)};
+  if (p.assertion.kind==='node_behavior' && p.assertion.profile===POSTGRES_PROFILE) {
+    item.runtime=postgresRuntime;
+    item.argv=postgresBehaviorArgv();
+  }
   return {case:item,registration:{repo:r.repo,task_id:r.task_id,criterion:p.criterion,candidate_revision:r.head,
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
