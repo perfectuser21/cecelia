@@ -46,5 +46,6 @@ it('Workspace 有头候选只允许当前独立签名批准的分期，补件重
     .rejects.toThrow('qa_registrar_post_merge_reserved');
   expect(runAsQa).not.toHaveBeenCalled();
   await replay(request);
-  expect(runAsQa).toHaveBeenCalledExactlyOnceWith(request);
+  expect(runAsQa).toHaveBeenCalledTimes(1);
+  expect(runAsQa).toHaveBeenCalledWith(request);
 });
