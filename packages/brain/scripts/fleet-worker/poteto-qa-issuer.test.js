@@ -1,3 +1,4 @@
+import authorContract from './qa-author-contract.cjs';
 import { casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
@@ -93,6 +94,38 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it.each([false,true])('用独立正本的准确阶段签发，仍真实执行一个合并前用例（含现行后置：%s）', async legacy => {
+    const f = fixture();
+    const recordedAt = '2026-12-10T16:00:00.000Z';
+    f.task.result.ship_candidate.recorded_at = recordedAt;
+    f.input.afterMerge = legacy ? [f.criteria[2]] : [];
+    f.input.formatStageInput = pending => JSON.stringify({ after_merge: pending });
+    const pending = f.criteria.slice(1);
+    const receiptSha = sha256('由既有独立签名者的受保护登记正本');
+    f.host.readStageApproval = vi.fn(async context => {
+      expect(context.candidateRecordedAt).toBe(recordedAt);
+      expect(context.identity).toMatchObject(f.pin);
+      return { pending_criteria: legacy ? [f.criteria[1]] : pending, receipt_sha256: receiptSha };
+    });
+    f.host.runRevision.mockImplementation(async request => {
+      if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {
+        throw Error('poteto_qa_probe_coverage_missing');
+      }
+      expect(JSON.parse(request.stdin).after_merge).toEqual(pending);
+      return f.run(request);
+    });
+    const signed = await f.issue();
+    const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
+    expect(proof.stage_approval_sha256).toBe(receiptSha);
+    expect(proof.evidence.map(({ pending: phase }) => phase ?? null)).toEqual([null, 'after_merge', 'after_merge']);
+    expect(proof.evidence.map(item => item.stage_approval_sha256 ?? null))
+      .toEqual([null, receiptSha, legacy ? null : receiptSha]);
+    expect(readIndependentE2E(f.task, f.pin, publicKey, pending)).toMatchObject({
+      stage_approval_sha256:receiptSha, stage_approval_pending_criteria:legacy?[pending[0]]:pending,
+    });
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+  });
+
   it.each([false, true])('无登记标题用例按原候选签名，错候选=%s', async wrongHead => {
     const criterion = '独立验收：README.md 新增可见标题「部署验证」';
     const f = fixture(true, 'perfectuser21/zenithjoy-workspace', criterion);
@@ -259,6 +292,22 @@ describe('受保护 Poteto QA 签发', () => {
     await expect(issue()).resolves.toHaveProperty('signature');
     expect(host.runRevision).toHaveBeenCalledTimes(2);
     expect(host.runRevision.mock.calls[0][0].criteria).toEqual([{ criterion: criteria[0] }]);
+  });
+
+  it('Workspace 有头任务未获阶段审批时禁止签发及执行任何验收', async () => {
+    const { input, host, task, pull, issue } = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    Object.assign(task, { executor_kind: 'headed-session', claimed_by: task.result.ship_candidate.actor });
+    Object.assign(task.payload, { repo: 'zenithjoy-workspace', work_kind: 'coding_mutation',
+      mode: 'headed', headed_manual: 'true', branch: 'cp-headed', routing_receipt_id: randomUUID() });
+    Object.assign(pull, { base_ref: 'refs/heads/main', head_ref: task.payload.branch });
+    Object.assign(input.pin, { development_run_id: null,
+      criteria_sha256: authorContract.criteriaDigest(task.result.coding_pathway_selection.acceptance) });
+    await expect(issue()).rejects.toThrow('poteto_qa_pending_not_approved');
+    delete input.pin.development_run_id;
+    delete input.pin.criteria_sha256;
+    await expect(issue()).rejects.toThrow('poteto_qa_headed_task_mismatch');
+    expect(host.runRevision).not.toHaveBeenCalled();
+    expect(host.writeProof).not.toHaveBeenCalled();
   });
 
   it('stage pending 未获 after_merge 授权时仍全部实际验收，不由 null 跳过', async () => {

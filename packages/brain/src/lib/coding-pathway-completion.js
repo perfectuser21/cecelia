@@ -5,6 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { RELAY_TERMINAL_STATUSES } from './task-status-transitions.js';
 import { CODING_QA_FAILURE } from './coding-qa-failure.js';
+import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
+import { investigationRevision } from './coding-investigation-contract.js';
+import { isPotetoPlaybook } from './poteto-playbooks.js';
 
 const revision = /^[a-f0-9]{40}$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -40,6 +43,9 @@ export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, QA_STAGE_SEAL)) {
+    return { code: 'CODING_QA_STAGE_RESERVED', error: '独立阶段和生产核验由受保护入口写入' };
+  }
   if (result != null && Object.hasOwn(result, REGISTERED_QA_SEAL)) {
     return {code:'REGISTERED_CODING_QA_RESERVED',error:'登记仓库的独立验收回执由受保护合并服务写入'};
   }
@@ -152,7 +158,8 @@ export function codingPathwayTerminalGateSql(statusExpression, urlParameter = nu
   const postMerge = durablePostMerge ? 'TRUE'
     : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}', false))`;
   return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
-    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}))`;
+    AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
+    AND NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false)))`;
 }
 
 function selectionActor(selection) {
@@ -199,11 +206,26 @@ function matchesArtifact(item, candidate) {
     && typeof artifact.sha256 === 'string' && artifact.sha256.toLowerCase() === item.sha256);
 }
 
+function coversFrozenAcceptance(task, proof) {
+  const selection = task.result?.[selectionKey];
+  return matchesSelection(task, proof) && proof.verdict === 'pass' && Array.isArray(proof.evidence)
+    && proof.evidence.length === selection.acceptance.length
+    && proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index]);
+}
+
+function isEarlierCandidateHead(task, candidate, proof) {
+  return proof?.task_id === task.id && proof.pr_url === candidate.pr_url && proof.actor === candidate.actor
+    && typeof proof.head_sha === 'string' && revision.test(proof.head_sha) && proof.head_sha !== candidate.head_sha;
+}
+
+export function hasEarlierCodingPathwayVerification(task, candidate) {
+  const proof = task.result?.[verificationKey];
+  return isEarlierCandidateHead(task, candidate, proof) && coversFrozenAcceptance(task, proof);
+}
+
 function validFullVerification(task) {
   const { [verificationKey]: proof, [selectionKey]: selection, ship_candidate: candidate, [stageKey]: stage } = task.result ?? {};
-  if (!matchesSelection(task, proof) || proof.verdict !== 'pass' || !Array.isArray(proof.evidence)
-    || proof.evidence.length !== selection.acceptance.length
-    || !proof.evidence.every((item, index) => validEvidence(item) && item.criterion === selection.acceptance[index])) return false;
+  if (!coversFrozenAcceptance(task, proof)) return false;
   if (candidate == null) return stage == null && (!Object.hasOwn(selection,'executor') || proof.actor === selectionActor(selection));
   return matchesCandidate(task, proof) && proof.evidence.every(item => matchesArtifact(item, candidate));
 }
@@ -294,6 +316,9 @@ export function codingPathwayMutationError(task, patch, status) {
   }
 
   const old = task.result ?? {};
+  if (Object.hasOwn(patch, QA_STAGE_SEAL) || (old[QA_STAGE_SEAL] && Object.hasOwn(patch, 'independent_e2e'))) {
+    return { code: 'CODING_QA_STAGE_RESERVED', error: '独立验收和阶段回执由受保护签发服务写入' };
+  }
   if (old[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending'
     && ['handoff', 'ship_terminal'].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(patch[key], old[key]))) {
     return { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING', error: 'Toonflow 合并后正在交接已登记的原任务' };
@@ -303,7 +328,9 @@ export function codingPathwayMutationError(task, patch, status) {
     if (selection != null || task.status !== 'in_progress') {
       return { code: 'CODING_PATHWAY_SELECTION_IMMUTABLE', error: '原任务的 Poteto PLAY 和 DoD 已冻结' };
     }
-    if (!validSelection(patch[selectionKey])) {
+    const firstSelection = patch[selectionKey];
+    if (!validSelection(firstSelection) || firstSelection.source_revision !== investigationRevision
+      || !isPotetoPlaybook(firstSelection.playbook)) {
       return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '须登记有效的 Poteto PLAY、版本和 DoD' };
     }
   }
@@ -343,9 +370,7 @@ export function codingPathwayMutationError(task, patch, status) {
   const previousFull = old[verificationKey];
   if (!touchesFull && !(touchesCandidate && previousFull != null)) return null;
   // 换头后保留原完整凭证供追溯。结单和合并校验仍按当前候选核对。
-  if (!touchesFull && validStageVerification(updatedTask)
-    && previousFull.task_id === task.id && previousFull.pr_url === candidate.pr_url && previousFull.actor === candidate.actor
-    && typeof previousFull.head_sha === 'string' && revision.test(previousFull.head_sha) && previousFull.head_sha !== candidate.head_sha) {
+  if (!touchesFull && validStageVerification(updatedTask) && isEarlierCandidateHead(task, candidate, previousFull)) {
     return null;
   }
 

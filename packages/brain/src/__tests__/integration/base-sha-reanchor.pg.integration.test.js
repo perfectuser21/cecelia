@@ -16,7 +16,8 @@ import {
   HAS_ANY_RUN_SQL,
   reanchorReceiptIfEmptyBranch,
 } from '../../orchestrator/preflight/base-sha-reanchor.js';
-import { prepareQueuedToonflowCandidate } from '../../lib/toonflow-queued-base.js';
+import * as queuedBase from '../../lib/toonflow-queued-base.js';
+const { prepareQueuedToonflowCandidate } = queuedBase;
 const transport = vi.hoisted(() => ({ calls: [], failure: null }));
 vi.mock('../../runtime-safety.js', async original => ({ ...await original(), assertExternalExecutionAllowed: () => {} }));
 vi.mock('../../execution-directory/coding-worker.js', async original => ({
@@ -128,11 +129,13 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-async function seedQueuedToonflow(evidence = {}) {
+async function seedQueuedToonflow(evidence = {}, repo = 'zenithjoy-toonflow') {
   const taskId = randomUUID(), receiptId = randomUUID();
   const branch = `cp-toonflow-queued-${taskId.slice(0, 8)}`;
-  const baseRef = 'refs/heads/master', scope = ['toonflow_managed_coding'];
-  const payload = { repo: 'zenithjoy-toonflow', base_repo: 'perfectuser21/zenithjoy-toonflow', base_ref: baseRef,
+  const workspace = repo === 'zenithjoy-workspace';
+  const baseRef = workspace ? 'refs/heads/main' : 'refs/heads/master';
+  const scope = workspace ? ['customer_first_success'] : ['toonflow_managed_coding'];
+  const payload = { repo, base_repo: `perfectuser21/${repo}`, base_ref: baseRef,
     branch, base_sha: OLD, map_scope: scope, routing_receipt_id: receiptId, change_kind: 'bugfix',
     work_kind: 'coding_mutation', orchestrator: 'codex-bridge', impact_contract_required: false,
     default_execution_profile: 'hotfix-v1' };
@@ -142,10 +145,10 @@ async function seedQueuedToonflow(evidence = {}) {
     id,task_id,source,source_id,work_kind,change_kind,pipeline,canonical_task_type,default_execution_profile,
     repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed
   ) VALUES ($1,$2,'api',$3,'coding_mutation','bugfix','agent_development','codex_dev','hotfix-v1',
-    'zenithjoy-toonflow',$4,false,'codex-bridge','work-router-v1','fixture',$5,'active-business-node-v1',$6)`,
+    $7,$4,false,'codex-bridge','work-router-v1','fixture',$5,'active-business-node-v1',$6)`,
   [receiptId, taskId, taskId, JSON.stringify(scope), { base_ref: baseRef, base_sha: OLD, branch, ...evidence },
     { contract_version: 'direct-profile-contract-seed/v1', title: 'fixture', objective: 'fixture',
-      execution_profile: 'hotfix-v1' }]);
+      execution_profile: 'hotfix-v1' }, repo]);
   return { taskId, receiptId, payload, branch };
 }
 
@@ -171,8 +174,10 @@ it('仅 GitHub 证明 Toonflow master 合法快进时，原排队任务和原分
   }
 });
 
-function fakeToonflowGitHub(branch, scenario, onCompare = async () => {}) {
-  const root = '/repos/perfectuser21/zenithjoy-toonflow';
+function fakeToonflowGitHub(branch, scenario, onCompare = async () => {}, workspace = false) {
+  const name = workspace ? 'zenithjoy-workspace' : 'zenithjoy-toonflow';
+  const defaultBranch = workspace ? 'main' : 'master';
+  const root = `/repos/perfectuser21/${name}`;
   const reads = [];
   let masterReads = 0, branchReads = 0, pullReads = 0;
   const fetchFn = async (url, options) => {
@@ -184,12 +189,12 @@ function fakeToonflowGitHub(branch, scenario, onCompare = async () => {}) {
     const path = target.pathname.slice(root.length);
     expect(target.pathname.startsWith(root)).toBe(true);
     reads.push(path);
-    if (path === '/git/ref/heads/master') {
+    if (path === `/git/ref/heads/${defaultBranch}`) {
       masterReads++;
       const sha = scenario === 'already-current' ? OLD : scenario === 'master-drift' && masterReads === 2 ? 'c'.repeat(40) : NEW;
-      return Response.json({ ref: 'refs/heads/master', object: { type: 'commit', sha } });
+      return Response.json({ ref: `refs/heads/${defaultBranch}`, object: { type: 'commit', sha } });
     }
-    if (path === '') return Response.json({ id: 1454083484, full_name: 'perfectuser21/zenithjoy-toonflow', default_branch: 'master' });
+    if (path === '') return Response.json({ id: workspace ? 1149378826 : 1454083484, full_name: `perfectuser21/${name}`, default_branch: defaultBranch });
     if (path === `/compare/${OLD}...${NEW}`) {
       await onCompare();
       return Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0,
@@ -222,6 +227,28 @@ async function storedQueueAnchor(task) {
     FROM tasks WHERE id=$1`, [task.taskId]);
   return row;
 }
+
+it.each(['eligible', 'has-pr', 'run', 'wrong-map', 'unauthorized'])('Workspace 原队列续锚实测 %s', async scenario => {
+  const task = await seedQueuedToonflow({}, 'zenithjoy-workspace');
+  const upstream = fakeToonflowGitHub(task.branch, scenario, undefined, true);
+  if (scenario === 'run') {
+    await pool.query("INSERT INTO task_runs(task_id,run_id,status) VALUES($1,$2,'failed')", [task.taskId, randomUUID()]);
+  }
+  const readMap = async () => ({ overall: 'healthy', projection_run_id: randomUUID(), freshness: { status: 'fresh', repos: {
+    'zenithjoy-workspace': { status: 'fresh', source_revision: scenario === 'wrong-map' ? OLD : NEW },
+  } } });
+  const result = await queuedBase.prepareQueuedWorkspaceCandidate(pool, queueCandidate(task), {
+    ...upstream.options, readMap, resolveScope: async () => {},
+    checkAuthority: async () => { if (scenario === 'unauthorized') throw Error('Workspace 未授权'); },
+  });
+  if (scenario === 'eligible') {
+    expect(result.payload).toMatchObject({ branch: task.branch, base_sha: NEW });
+    expect(await storedQueueAnchor(task)).toMatchObject({ status: 'queued', receipts: 2, events: 1, global_events: 1, claimed_by: null });
+  } else {
+    expect(result).toMatchObject(scenario === 'run' ? { payload: task.payload } : { reason: 'workspace_queued_base_unconfirmed' });
+    expect(await storedQueueAnchor(task)).toMatchObject({ payload: task.payload, status: 'queued', receipts: 1, events: 0, global_events: 0 });
+  }
+});
 
 it('正式派发预检读 GitHub，返回同一原单的新 payload，已经重锚后不重写接班收据', async () => {
   const task = await seedQueuedToonflow();

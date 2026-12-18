@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
+import { dispatchOwnerFixtureSql, privateFixtureDatabase } from '../fixtures/private-fixture-db.js';
 import { directory } from '../../execution-directory/directory.js';
 import { assertRegisteredCodingRoute } from '../../execution-directory/registered-coding-repository.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
@@ -32,7 +32,7 @@ beforeEach(async () => {
         router_version text DEFAULT 'work-router-v1', work_kind text DEFAULT 'coding_mutation',
         canonical_task_type text DEFAULT 'codex_dev', orchestrator text DEFAULT 'codex-bridge',
         impact_contract_required boolean DEFAULT false, change_kind text DEFAULT 'bugfix',
-        map_scope_validation_version text DEFAULT 'active-business-node-v1', supersedes_receipt_id uuid, evidence jsonb);
+        map_scope_validation_version text DEFAULT 'active-business-node-v1', supersedes_receipt_id uuid, evidence jsonb, source text, source_id text);
       CREATE TABLE system_registry(id uuid PRIMARY KEY,name text,metadata jsonb,status text);
       CREATE TABLE execution_nodes(machine_registry_id uuid PRIMARY KEY,canonical_id text,current_version_id uuid);
       CREATE TABLE execution_node_versions(id uuid PRIMARY KEY,state text,endpoints jsonb);
@@ -40,6 +40,7 @@ beforeEach(async () => {
         repo_scope text[],profile_id text,state text,expires_at timestamptz,evidence_task_id uuid);
       CREATE TABLE initiative_runs(current_task_id uuid, orchestrator_version text);
       CREATE TABLE map_scope_repositories(repo text,adapter_config jsonb);
+      ${dispatchOwnerFixtureSql}
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
       CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);`);
     await db.query("INSERT INTO system_registry VALUES ($1,'M4','{}','active')",[machine]);

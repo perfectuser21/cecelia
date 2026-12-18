@@ -9,13 +9,13 @@ import {
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
+import { investigationRevision } from './coding-investigation-contract.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
+import { assertHeadedQaRoute } from './dispatch-receipt-authority.js';
+import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
-
-// 与统一开发技能读取的 P-Stack 源版本一致。
-const POTETO_UPSTREAM_REVISION = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 
 export async function findCodingMergeCandidates(pool, identity, verifyBase, { lock = false } = {}) {
   const { rows } = await pool.query(
@@ -40,7 +40,7 @@ export function verifyCodingMergeCandidate(task, identity) {
     || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
     || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head) return null;
   const proof = codingPathwayCandidateVerification(task);
-  if (proof?.source_revision !== POTETO_UPSTREAM_REVISION) return null;
+  if (proof?.source_revision !== investigationRevision) return null;
   return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
     playbook: proof.playbook, source_revision: proof.source_revision,
     ...(proof.verdict === 'recorded' ? { stage: proof.stage, pending_criteria: proof.pending_criteria } : {}),
@@ -87,6 +87,14 @@ export async function verifyRegisteredHeadedCandidate(pool, task, identity, base
   );
   if (rows.length !== 1) return false;
   return verifyPullRefs(identity, base, payload.branch);
+}
+
+export async function verifyHeadedQaCandidate(pool, task, identity, base) {
+  if (identity.repo !== author.headedRepo(task) || !author.headedAuthorTask(task)
+    || task.result?.ship_candidate?.actor !== task.claimed_by
+    || task.result.ship_candidate.task_id !== task.id) return false;
+  await assertHeadedQaRoute(pool, task);
+  return verifyGitHubCandidate(identity, base, task.payload.branch);
 }
 
 async function verifyPullRefs({ repo, pr, head, url }, base, expectedBranch, managedBranch) {

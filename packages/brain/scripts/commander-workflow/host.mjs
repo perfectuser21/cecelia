@@ -20,6 +20,7 @@ import {startHostHeartbeat} from './host-heartbeat.mjs';
 import {withDelegatedRunOwnership} from './delegated-run-ownership.mjs';
 import {bindWorkerAdb} from './activity-adb.mjs';
 import {runCodexWorkflowParent} from './codex-workflow-parent.mjs';
+import {openAgentRootControl} from './agent-root-control.mjs';
 import {readWorkflowResult} from './workflow-result.mjs';
 import {runWorkflowVerifier} from './workflow-verifier.mjs';
 import {validNativeWorkflowVerification,validWorkflowResult} from '../../src/workflow-foundation/workflow-result.js';
@@ -30,7 +31,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['codex-workflow-parent.mjs','delegated-run-ownership.mjs','workflow-result.mjs','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])
@@ -58,6 +59,10 @@ export function loadCommanderManifest(filename) {
   return {profile:{...profile,cwd},verifySource,revision,run:{...manifest.run,runtime_revision:revision}};
 }
 async function runNativeCommanderHost({profile,verifySource,run,manifestPath,resultPath,url,schema,dbosSchema}) {
+  const agentRoot=openAgentRootControl(process.env.COMMANDER_AGENT_ROOT_SCOPE,run);
+  const readbackVerifier=process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
+  delete process.env.COMMANDER_AGENT_ROOT_SCOPE;
+  delete process.env.FOUNDATION_READBACK_VERIFIER_SHA256;
   const stopHeartbeat=startHostHeartbeat({task_id:run.task_id,run_id:run.run_id,definition_sha256:run.definition_sha256});
   const pool=new pg.Pool({...databaseConfig(url,{schema}),max:5});
   try {
@@ -71,7 +76,9 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       const executeParent=async(job,{deadlineMs})=>{
         const runDir=path.dirname(manifestPath);
         const {resource_provider:resourceEntry,result_verifier:verifierEntry}=profile.workflow_agent;
-        const {codex_auth:auth,commander,...publishedProfile}=profile;
+        const {codex_auth:auth,commander,agent_selection:agentSelection,...publishedProfile}=profile;
+        if(agentSelection!==undefined && agentSelection?.workflow!==job.contract.workflow)
+          throw Error('workflow_agent_selection_mismatch');
         const loadPublished=async entry=>{
           const file=fs.realpathSync(path.resolve(profile.cwd,entry));
           if(!file.startsWith(profile.cwd+path.sep)||hash(fs.readFileSync(file))!==profile.files[entry])
@@ -93,10 +100,18 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           }
           processReceipt=await runCodexWorkflowParent({
             codex:{command:commander.codexBin,command_sha256:commander.codexBinSha256},
-            codexAuth:auth,sourceDir:profile.cwd,runDir,
-            taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
+            codexAuth:auth,sourceDir:profile.cwd,runDir,agentSelection,
+            taskId:job.task_id,runId:job.run_id,input:job.input,resources:channel?.resources??profile.managed_resource_assignment,deadlineMs:job.deadline_ms,cleanupDeadlineMs:deadlineMs,signal,
+            registerAgentRoot:agentRoot?async pid=>{
+              await verify();
+              return agentRoot.registerAgentRoot(pid);
+            }:undefined,
             workflowSkill:pin(profile.workflow_agent.workflow_skill),
             supportFiles:(profile.workflow_agent.support_files??[]).map(pin),
+            activityKeys:job.contract.activities.map(activity=>activity.key),
+            onActivityProgress:process.connected?event=>{
+              if(process.connected)process.send({type:'foundation_activity_progress',...event},()=>{});
+            }:undefined,
           });
         } finally {
           if(typeof channel?.close==='function')await channel.close();
@@ -109,8 +124,15 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
           return result;
         await verify();
         try {
+          let businessReadback;
+          if(readbackVerifier!==undefined&&readbackVerifier===profile.files[verifierEntry]){
+            if(!agentRoot)throw Error('workflow_agent_root_readback_unavailable');
+            businessReadback=await agentRoot.readback(deadlineMs);
+            await verify();
+          }
           const checked=await runWorkflowVerifier({entry:verifierEntry,profile:publishedProfile,
-            run:job,runDir,result:workflow_result,deadlineMs},{signal});
+            run:job,runDir,result:workflow_result,deadlineMs,
+            ...(businessReadback===undefined?{}:{businessReadback})},{signal});
           const workflow_verification={verifier_sha256:profile.files[verifierEntry],definition_sha256:job.definition_sha256,
             result_sha256:digest(workflow_result),evidence:checked?.evidence};
           if(!signal.aborted&&Date.now()<deadlineMs&&checked?.verified===true&&
@@ -136,6 +158,7 @@ async function runNativeCommanderHost({profile,verifySource,run,manifestPath,res
       }
     }});
   } finally {
+    agentRoot?.close();
     stopHeartbeat();
     await pool.end();
   }

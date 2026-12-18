@@ -1,4 +1,4 @@
-import { validateNodeProfile,validateRegisteredAdmissionProfile } from './node-profile.js';
+import { resolveAdmissionProfile } from './node-profile.js';
 
 const GIB = 1024 ** 3;
 const MAX_REPORT_AGE_MS = 90_000;
@@ -209,20 +209,22 @@ function isUsable(invalidFields, report, field) {
 }
 
 export function evaluateBaseAdmission(report, options = {}) {
-  const profile = isRecord(options) ? options.profile : null;
+  const requestedProfile = isRecord(options) ? options.profile : null;
   const nowMs = isRecord(options) ? options.nowMs : undefined;
   const collector = createReasonCollector();
   const { reasons } = collector;
 
   if (report === null || report === undefined) {
     collector.add('health_report_missing', 'report', 'Fleet node health report is required.');
-    return resultFor(profile, report, reasons);
+    return resultFor(requestedProfile, report, reasons);
   }
   if (!isRecord(report)) {
     collector.add('health_report_malformed', 'report', 'Fleet node health report must be an object.');
-    return resultFor(profile, report, reasons);
+    return resultFor(requestedProfile, report, reasons);
   }
-  if (!validateNodeProfile(profile)&&!validateRegisteredAdmissionProfile(profile)) {
+  const effectiveProfile = resolveAdmissionProfile(requestedProfile);
+  const profile = effectiveProfile ?? requestedProfile;
+  if (!effectiveProfile) {
     collector.add(
       'admission_profile_invalid',
       'profile',

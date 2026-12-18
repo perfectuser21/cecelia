@@ -137,7 +137,8 @@ function markdownHeadingCriterion(repo, criterion) {
   return result && result[2] === result[2].trim() ? { file: result[1] + '.md', title: result[2] } : null;
 }
 
-function markdownHeadingFixture({ file, title }) {
+export function markdownHeadingFixture({ file, title, level }) {
+  const marks = level ? '#{' + level + '}' : '#{1,6}';
   return String.raw`const fs = require('node:fs');
 const target = ${JSON.stringify({ file, title })};
 let source;
@@ -168,7 +169,7 @@ for (const line of source.split(/\r?\n/)) {
   }
   if (marker) { fence = marker[1]; continue; }
   if (/^ {0,3}</.test(line)) process.exit(125);
-  const heading = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  const heading = /^ {0,3}${marks}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
   if (heading?.[1] === target.title) headings += 1;
 }
 const exit = headings > 0 ? 0 : 1;

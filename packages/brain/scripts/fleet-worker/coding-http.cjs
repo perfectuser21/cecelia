@@ -1,7 +1,8 @@
 'use strict';
 
 const { createHmac } = require('node:crypto');
-const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+const { CECELIA_REPO, authorOutcome, feedbackMatchesState } = require('./qa-author-contract.cjs');
+const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, WORKSPACE_REPO, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
@@ -38,12 +39,19 @@ function validCodingQa(input, registeredBaseBranch) {
   const postMerge = fields === 'base,head,machine_id,merge_sha,merge_tree,phase,pr,repo,request_nonce,run_id,task_id'
     && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
     && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
+  const authorIdentity = input.phase === 'case-author' && CODING_UUID.test(input.author_task_id ?? '')
+    && CODING_UUID.test(input.failed_qa_run_id ?? '')
+    && new Set([input.task_id,input.author_task_id,input.failed_qa_run_id,input.run_id,input.development_run_id]).size === 5;
+  const hashed = /^[a-f0-9]{64}$/.test(input.criteria_sha256 ?? '');
+  const pinned = hashed && (fields === 'base,criteria_sha256,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+    || (authorIdentity && fields === 'author_task_id,base,criteria_sha256,development_run_id,failed_qa_run_id,head,machine_id,phase,pr,repo,request_nonce,run_id,task_id'));
   const registered = Boolean(registeredBaseBranch) && !codingBaseBranch(input.repo)
-    && fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id'
+    && (fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id' || pinned)
     && typeof input.development_run_id === 'string' && CODING_UUID.test(input.development_run_id)
     && input.development_run_id !== input.run_id;
+  const headed = [CECELIA_REPO, WORKSPACE_REPO].includes(input.repo) && input.development_run_id === null && pinned;
   const original = Boolean(codingBaseBranch(input.repo)) && fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id';
-  return (original || registered || postMerge) && Number.isSafeInteger(input.pr) && input.pr > 0
+  return (original || registered || headed || postMerge) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER
     && [input.task_id, input.run_id, input.request_nonce].every(value => typeof value === 'string' && CODING_UUID.test(value))
     && [input.base, input.head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
@@ -102,9 +110,18 @@ async function handleCodingRequest(request, response, { readJson, writeJson, tok
       }
       const interrupted = qa && identity.phase === 'post-merge' && status === 'exited'
         && exit_code === null && signal == null && result.error === 'coding_supervisor_lost';
+      const outcome = qa && identity.phase === 'case-author' && status === 'exited'
+        ? authorOutcome(exit_code,signal ?? null,result.author_protocol !== undefined) : null;
+      const feedback = result?.author_feedback;
+      if (feedback !== undefined && !(qa && feedbackMatchesState(identity,feedback,status,exit_code))) {
+        writeJson(response,409,{error:'coding_inspect_unconfirmed'});
+        return;
+      }
       const receipt = { schema_version: qa ? 'fleet-coding-qa-inspect/v1' : 'fleet-coding-inspect/v1', ...identity, status,
         ...(status === 'exited' ? { exit_code: Number.isInteger(exit_code) ? exit_code : null,
           signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : null } : {}),
+        ...(outcome && { author_outcome: outcome }),
+        ...(feedback !== undefined && {author_feedback:feedback}),
         ...(interrupted && { interruption: 'supervisor_lost' }) };
       const signature = createHmac('sha256', token).update(JSON.stringify(receipt)).digest('hex');
       writeJson(response, 200, { receipt, signature });

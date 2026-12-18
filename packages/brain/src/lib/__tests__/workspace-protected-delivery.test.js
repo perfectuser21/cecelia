@@ -51,7 +51,7 @@ function signedCandidate(task, pending) {
 }
 
 function fixture({ pending = [], ready = true, overrideTask = {}, moved = false, badTree = false,
-  stageProof = { pending_criteria: pending }, enabled = true, oldMerged = false, paths = ['README.md'], realProof = false, beforeHook, request, replyLost = false } = {}) {
+  stageProof = { pending_criteria: pending }, enabled = true, ordinary = false, oldMerged = false, paths = ['README.md'], realProof = false, beforeHook, request, replyLost = false } = {}) {
   const task = { id, status: 'in_progress', claimed_by: actor, claimed_at: new Date(claimedAt), run_status: 'running', run_ended_at: null, executor_kind: 'external-worker', task_type: 'codex_dev',
     payload: { branch, repo: 'zenithjoy-workspace', base_repo: repo, base_sha: base, work_kind: 'coding_mutation',
       routing_receipt_id: route, current_run_id: run },
@@ -62,8 +62,9 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
     result: { independent_e2e: { signature: 'fixture qa signature' }, ship_candidate: { task_id: id, actor, repo, pr_number: 41, pr_url: pullUrl, head_sha: head },
       coding_pathway_stage_verification: { pending_criteria: pending } }, ...overrideTask };
   let closed = oldMerged;
+  let nativeReady = ready;
   const pull = () => ({ html_url: pullUrl, number: 41, state: closed ? 'closed' : 'open', draft: false, merged: closed,
-    changed_files: paths.length, mergeable: true, mergeable_state: ready ? 'clean' : 'blocked', head: { sha: head, ref: branch, repo: repoInfo },
+    changed_files: paths.length, mergeable: true, mergeable_state: nativeReady ? 'clean' : 'blocked', head: { sha: head, ref: branch, repo: repoInfo },
     base: { sha: base, ref: 'main', repo: repoInfo },
     merge_commit_sha: closed ? merge : null, merged_at: closed ? '2026-12-05T15:50:34Z' : null });
   const readGitHub = vi.fn(async (path, options) => {
@@ -115,7 +116,8 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
     }
     throw Error('未预期的数据库调用 ' + sql);
   }), release: vi.fn() };
-  const pool = { query: vi.fn(async () => ({ rows: [task] })), connect: vi.fn(async () => client) };
+  const pool = { query: vi.fn(async sql => ({ rows: sql.includes('ORDER BY CASE WHEN')
+    ? (task.status === 'in_progress' ? [{ id: task.id }] : []) : [task] })), connect: vi.fn(async () => client) };
   const finalize = vi.fn(async (_client, _id, status, options) => {
     task.status = status;
     task.result = { ...task.result, ...options.mergeResult };
@@ -132,15 +134,34 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
     task_id: id, run_id: run, repo, branch, pr: 41, base, head, ...request,
   }));
   const job = createWorkspaceProtectedDelivery({
-    env: enabled ? { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head } : {},
+    env: ordinary ? {} : enabled ? { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head } : { BRAIN_PREVIEW: 'true' },
     publicKey: qaKeys.publicKey, inspectShipping,
     readGitHub, getCandidate, finalize, terminalHook,
     ...(!realProof && { verifyCandidate: () => stageProof, verifyIndependent, fullEvidence: () => !pending.length }),
   });
-  return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping, qaKeys };
+  return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping, qaKeys, passNativeGate: () => { nativeReady = true; } };
 }
 
 describe('Workspace 受管同候选交付', () => {
+  it('从受保护的普通 Workspace 运行接收精确候选，无需为 PR 设置环境变量', async () => {
+    const f = fixture({ ordinary: true, realProof: true });
+    expect(await f.job(f.pool)).toMatchObject({ evaluated: 1, completed: 1 });
+    expect(f.task.shipping_authority).toMatchObject({ task_id: id, run_id: run, branch, head, base, request_nonce: qa });
+    expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(1);
+    expect(f.finalize).toHaveBeenCalledOnce();
+    expect(await f.job(f.pool)).toMatchObject({ evaluated: 0, completed: 0 });
+  });
+
+  it('原运行撤回已记账的请求时只能读回，不能在门禁稍后转绿后发起合并', async () => {
+    const f = fixture({ ready: false });
+    expect(await f.job(f.pool)).toBe('held');
+    expect(f.task.shipping_authority).toMatchObject({ task_id: id, run_id: run, head });
+    f.passNativeGate();
+    f.inspectShipping.mockResolvedValue(null);
+    expect(await f.job(f.pool)).toBe('held');
+    expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(0);
+  });
+
   it('签名、原生门禁和当前基线通过后按 HEAD 合并并自动结原单', async () => {
     const f = fixture();
     expect(await f.job(f.pool)).toBe('completed');

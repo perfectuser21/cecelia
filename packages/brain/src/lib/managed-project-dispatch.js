@@ -4,7 +4,7 @@ import { PROJECT_READ_ONLY_REVIEW_TYPES } from './task-type-registry.js';
 import { directory, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from '../execution-directory/directory.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './dispatch-receipt-authority.js';
-import { assertRegisteredCodingRoute, hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
+import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile } from '../execution-directory/registered-coding-repository.js';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -52,10 +52,16 @@ async function hasWorkspaceRoute(db, task) {
     && matchesRouteScope(route, p);
 }
 
-export async function canDispatchManagedProjectTask(db, task) {
+export function requestsScopedFleetCoding(task) {
+  const payload = task.payload;
+  return task.task_type === 'codex_dev' && (payload?.registered_coding === true
+    || payload?.base_repo === managed.WORKSPACE_REPO || Boolean(registeredProfile(payload?.base_repo, 'coding')));
+}
+
+export async function hasScopedManagedCodingAuthority(db, task) {
   const repo = task.payload?.base_repo;
   const workspace = repo === managed.WORKSPACE_REPO;
-  if (!uuid.test(task.payload?.routing_receipt_id) || (!workspace && !managed.isRegisteredCodingTask(task))) return false;
+  if (task.task_type !== 'codex_dev' || !uuid.test(task.payload?.routing_receipt_id) || (!workspace && !managed.isRegisteredCodingTask(task))) return false;
   // 选择时重新读取当前两份授权，外层 tick 持有的旧快照不能恢复已经撤销的权限。
   const fresh = await directory.refresh({pool:db});
   if (!directory.withSnapshot(fresh,() => workspace ? hasWorkspaceGrants(repo) : hasRegisteredGrants(repo))) return false;
@@ -70,6 +76,12 @@ export async function canDispatchManagedProjectTask(db, task) {
     if (error.message === 'route_violation' || error.code === 'registered_coding_identity_mismatch') return false;
     throw error;
   }
+  return true;
+}
+
+export async function canDispatchManagedProjectTask(db, task) {
+  if (!await hasScopedManagedCodingAuthority(db, task)) return false;
+  const repo = task.payload.base_repo;
   // 仅正式路由可以证明在途任务与当前仓独立。缺少收据或失去当前归属时沿用项目互斥。
   const {rows} = await db.query(`SELECT t.task_type, t.payload->>'routing_receipt_id' AS pinned,
       r.id::text AS receipt_id, r.canonical_task_type, r.router_version, r.work_kind, r.pipeline, r.orchestrator, r.repo,

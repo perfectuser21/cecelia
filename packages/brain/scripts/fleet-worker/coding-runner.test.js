@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -67,6 +67,28 @@ describe('Mac Studio 受管编码 Launcher', () => {
       expect(await waitForExit(restarted, identity)).toMatchObject({status:'exited',exit_code:0});
       expect(readFileSync(result,'utf8').trim().split('\n')).toHaveLength(1);
     } finally { rmSync(root,{recursive:true,force:true}); }
+  });
+
+  it('Workspace 只读取当前运行尚未过期的原候选请求', async () => {
+    const { root, options } = fixture(() => 'setTimeout(()=>{},2000);');
+    const identity = { ...request(), repo: 'perfectuser21/zenithjoy-workspace', account_id: 'team6' };
+    const runner = createCodingRunner(options);
+    try {
+      expect(await runner.start(identity)).toEqual({ status: 'accepted' });
+      for (let attempt = 0; attempt < 80 && runner.inspect(identity).status !== 'running'; attempt++) await delay(25);
+      expect(runner.inspect(identity)).toMatchObject({ status: 'running' });
+      const { task_id, run_id, repo } = identity;
+      const candidate = { pr: 14, head: 'a'.repeat(40), base: 'b'.repeat(40) };
+      const file = join(options.stateRoot, task_id, run_id, 'shipping-request.json');
+      writeFileSync(file, JSON.stringify({ action: 'request_merge', task_id, run_id, repo, ...candidate }), { mode: 0o600 });
+      expect(runner.inspectShipping({ ...identity, ...candidate })).toEqual({ status: 'requested' });
+      const stale = new Date(Date.now() - 11 * 60_000);
+      utimesSync(file, stale, stale);
+      expect(() => runner.inspectShipping({ ...identity, ...candidate })).toThrow('coding_shipping_unconfirmed');
+    } finally {
+      await waitForExit(runner, identity);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('同一后置运行持久化合并树身份，Worker 重建不重复启动', async () => {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
+import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, hasEarlierCodingPathwayVerification } from './coding-pathway-completion.js';
 import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy.js';
 
 const repo = CANVAS_SOURCE.source_repo;
@@ -125,9 +126,28 @@ export function assertToonflowBootstrapRoute(route) {
     || !matchesBootstrapEvidence(route.evidence, bootstrapProfile(route.map_scope))) reject();
 }
 
+// Shipping 在合并前登记候选，合并后只给同一候选补齐 DoD 的证明。
+function assertBootstrapProofAppend(task, candidate, patch) {
+  const saved = task.result;
+  const previous = saved?.ship_candidate;
+  const proof = patch?.coding_pathway_verification;
+  if (!previous || !proof || !isDeepStrictEqual(patch.ship_candidate, candidate) || Object.keys(patch).length !== 2
+    || !Array.isArray(previous.evidence) || !Array.isArray(candidate.evidence)
+    || !isDeepStrictEqual({ ...candidate, evidence: previous.evidence }, previous)
+    || !isDeepStrictEqual(candidate.evidence.slice(0, previous.evidence.length), previous.evidence)) reject();
+
+  const staged = codingPathwayCandidateVerification({ ...task, result: { ...saved, coding_pathway_verification: undefined } });
+  if (!staged || !hasCompleteCodingPathwayEvidence({ ...task, result: { ...saved, ...patch } })
+    || !staged.evidence.every(item => proof.evidence.some(binding => isDeepStrictEqual(binding, item)))) reject();
+  if (saved.coding_pathway_verification != null && !hasEarlierCodingPathwayVerification(task, candidate)
+    && (!isDeepStrictEqual(proof, saved.coding_pathway_verification)
+    || !isDeepStrictEqual(candidate, previous))) reject();
+}
+
 export async function assertToonflowBootstrapCandidate(task, route, candidate, {
   fetchFn = globalThis.fetch,
   resolveToken = resolveGitHubToken,
+  verificationPatch,
 } = {}) {
   assertToonflowBootstrapRoute(route);
   const revision = route.evidence.base_sha;
@@ -138,28 +158,50 @@ export async function assertToonflowBootstrapCandidate(task, route, candidate, {
     || candidate.repo !== repo || candidate.pr_url !== `https://github.com/${repo}/pull/${pr}`
     || candidate.pr_state !== 'OPEN' || candidate.merged !== false || candidate.stage !== 'candidate') reject();
 
-  let pull, token;
-  try {
-    token = await resolveToken();
-    const pullUrl = new URL('https://api.github.com');
-    pullUrl.pathname = `/repos/${repo}/pulls/${encodeURIComponent(String(pr))}`;
-    const response = await fetchFn(pullUrl, {
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
-      redirect: 'error', signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) throw Error('GitHub PR unavailable');
-    pull = await response.json();
-  } catch {
-    reject('canvas_diff_git_unavailable', 503);
+  let token;
+  async function readGitHub(suffix, perPage) {
+    try {
+      token ??= await resolveToken();
+      const url = new URL('https://api.github.com');
+      url.pathname = `/repos/${repo}${suffix}`;
+      if (perPage) url.searchParams.set('per_page', String(perPage));
+      const response = await fetchFn(url, {
+        headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
+        redirect: 'error', signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) throw Error('GitHub request failed');
+      return await response.json();
+    } catch {
+      reject('canvas_diff_git_unavailable', 503);
+    }
   }
-  if (pull?.number !== pr || pull.state !== 'open' || pull.draft !== false || pull.merged !== false
+  const pull = await readGitHub(`/pulls/${pr}`);
+  if (pull?.number !== pr || pull.draft !== false
     || pull.base?.repo?.full_name !== repo || `refs/heads/${pull.base?.ref}` !== baseRef || pull.base.sha !== revision
     || pull.head?.repo?.full_name !== repo || pull.head.ref !== route.payload_branch || pull.head.sha !== head) reject();
 
-  if (await readToonflowMaster(fetchFn, () => token) !== revision) {
-    throw new ToonflowBootstrapMasterError('toonflow_bootstrap_master_stale', 409);
+  const targets = new Set([head]);
+  if (pull.state === 'open' && pull.merged === false) {
+    if (await readToonflowMaster(fetchFn, () => token) !== revision) {
+      throw new ToonflowBootstrapMasterError('toonflow_bootstrap_master_stale', 409);
+    }
+  } else {
+    const merge = pull.merge_commit_sha;
+    if (pull.state !== 'closed' || pull.merged !== true || !Number.isFinite(Date.parse(pull.merged_at))
+      || typeof merge !== 'string' || !sha.test(merge) || merge === revision
+      || pull.base.repo.default_branch !== 'master' || !isDeepStrictEqual(task.payload?.map_scope, route.map_scope)) reject();
+    assertBootstrapProofAppend(task, candidate, verificationPatch);
+    const tip = await readToonflowMaster(fetchFn, () => token);
+    if (tip !== merge) {
+      const history = await readGitHub(`/compare/${merge}...${tip}`, 1);
+      if (history?.status !== 'ahead' || !Number.isSafeInteger(history.ahead_by) || history.ahead_by < 1
+        || history.behind_by !== 0 || history.base_commit?.sha !== merge || history.merge_base_commit?.sha !== merge) reject();
+    }
+    targets.add(merge);
   }
-  const paths = await readCanvasDiffPaths(head, { fetchFn, resolveToken: async () => token }, { identity: { repo, revision } });
-  const { paths: allowedPaths } = bootstrapProfile(route.map_scope);
-  if (paths.some(path => !allowedPaths.includes(path))) reject('canvas_diff_unverified');
+
+  for (const target of targets) {
+    const paths = await readCanvasDiffPaths(target, { fetchFn, resolveToken: () => token }, { identity: { repo, revision } });
+    if (paths.some(path => !route.evidence.config_paths.includes(path))) reject('canvas_diff_unverified');
+  }
 }
