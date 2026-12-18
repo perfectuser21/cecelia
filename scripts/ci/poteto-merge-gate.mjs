@@ -150,7 +150,7 @@ export async function checkPotetoMergeCandidate({
     if (!admittedTask) return null;
   }
   await status('pending', '核验原任务与当前候选提交');
-  let verdict, qaFailure;
+  let verdict, qaFailure, terminalDescription;
   try {
     let response = await requestBrain();
     let expectedQaRun, failedQaRun;
@@ -173,7 +173,7 @@ export async function checkPotetoMergeCandidate({
       const start = await requestBrain('/start', 'POST');
       if (start.status !== 202) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
       const started = await start.json();
-      if (!UUID.test(started.run_id ?? '') || !['accepted', 'already_accepted'].includes(started.status)) {
+      if (typeof started.run_id !== 'string' || !UUID.test(started.run_id) || !['accepted', 'already_accepted'].includes(started.status)) {
         throw Error('POTETO_MERGE_QA_UNAVAILABLE');
       }
       expectedQaRun = started.run_id;
@@ -196,7 +196,8 @@ export async function checkPotetoMergeCandidate({
           }
           const description = authorFailureDescription(pending.author_rejection, failedQaRun);
           if (description) {
-            qaFailure = description;
+            terminalDescription = description;
+            qaFailure = undefined;
             exited = true;
             break;
           }
@@ -237,18 +238,19 @@ export async function checkPotetoMergeCandidate({
       verdict = matchesCandidateProof(proof, identity)
         && (!toonflow || independent || proof.base === base)
         && (!admittedTask || (proof.task_id === admittedTask && (independent || proof.base === base)))
-        && (!independent || (qa?.base === base && qa.head === head && UUID.test(qa.qa_run_id ?? '')
+        && (!independent || (qa?.base === base && qa.head === head && typeof qa.qa_run_id === 'string' && UUID.test(qa.qa_run_id)
           && qa.qa_run_id !== failedQaRun
           && (!expectedQaRun || qa.qa_run_id === expectedQaRun)
           && ['PASS', 'PASS+NOTES'].includes(qa.verdict))) ? 'pass' : 'unverified';
     }
-    if (verdict === 'pass') {
+    if (verdict === 'pass' || terminalDescription) {
       const confirmed = await github(url);
       if (failedQaRun && now() >= deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
       if (confirmed?.head?.sha !== head || confirmed.state !== 'open' || confirmed.number !== prNumber
         || confirmed.base?.ref !== baseBranch || confirmed.base.repo?.full_name !== repo
         || confirmed.head.repo?.full_name !== repo || ((independent || expectedBase || toonflow) && confirmed.base.sha !== base)
         || ((completedCi || requireRegisteredCandidate || toonflow) && confirmed.draft !== false)) verdict = 'superseded';
+      else if (terminalDescription) qaFailure = terminalDescription;
     }
   } catch (error) {
     verdict = error.message === 'POTETO_MERGE_QA_DEADLINE_EXCEEDED' ? 'deadline' : 'unverified';
