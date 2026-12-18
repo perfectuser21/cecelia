@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -91,4 +91,26 @@ test('无差异、逆向、缩写或缺失提交不能获得分级', t => {
     assert.notEqual(result.status, 0);
     assert.equal(result.stdout, '');
   }
+});
+
+test('CI 影子模式对落后分支记录保守结论，不能接受缺失对象', t => {
+  const { base, put, run, commit } = fixture(t);
+  put('docs/file.txt', 'new');
+  const head = commit();
+  const result = run('--ci-shadow', head, base);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    shadow: true, base: head, head: base, route: 'independent', reason: 'base_not_ancestor',
+  });
+  assert.notEqual(run('--ci-shadow', base, 'f'.repeat(40)).status, 0);
+});
+
+test('PR scripts 组按事件双 SHA 报告影子分流，不改写签名', () => {
+  const workflow = readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const step = workflow.split('run: bash scripts/ci/check-brain-version-bump.sh\n')[1].split('      - name: Install test tools')[0];
+  assert.match(step, /if: matrix.component == 'scripts' && github.event_name == 'pull_request'/);
+  assert.ok(step.includes('BASE_REF: \'${{ github.event.pull_request.base.sha }}\''));
+  assert.ok(step.includes('HEAD_REF: \'${{ github.event.pull_request.head.sha }}\''));
+  assert.match(step, /run: node scripts\/ci\/qa-routing\.mjs --ci-shadow "\$BASE_REF" "\$HEAD_REF"\s*$/);
+  assert.doesNotMatch(step, /continue-on-error|\|\| true|GITHUB_TOKEN/);
 });
