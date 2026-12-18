@@ -1,11 +1,12 @@
+import author from './qa-author-contract.cjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
-import { compileAssertion, readReviewedEnvelope, registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { compileAssertion, readReviewedEnvelope, registerReviewedCases, reviewSchema } from './poteto-qa-registrar.mjs';
 import { createAuditWriter, createRegistrarHandler } from './poteto-qa-registrar-service.mjs';
 
 const directories=[];
@@ -163,4 +164,115 @@ it('审计文件仅含枚举，拒绝链接及宽松权限，并限制文件大�
   fs.linkSync(file,path.join(dir,'hardlink'));
   expect(()=>audit({stage:'SAVE',outcome:'REJECTED'})).toThrow();
   expect(()=>audit({stage:'sensitive-marker',outcome:'REJECTED'})).toThrow();
+});
+
+function reviewedPair() {
+  const repo=author.CECELIA_REPO,pr=41,id=randomUUID(),branch='cp-audit',actor='test-owner';
+  const base='a'.repeat(40),head='b'.repeat(40),criteria=['private-first','private-second'];
+  const parent={id,task_type:'dev',executor_kind:'headed-session',claimed_by:actor,status:'in_progress',
+    payload:{headed_manual:'true',repo:'cecelia',work_kind:'coding_mutation',branch,base_sha:base,routing_receipt_id:randomUUID()},
+    result:{
+      ship_candidate:{repo,actor,task_id:id,pr_number:pr,pr_url:`https://github.com/${repo}/pull/${pr}`,head_sha:head,pr_state:'OPEN',merged:false},
+      coding_pathway_selection:{acceptance:criteria},
+      coding_pathway_qa_failure:{code:'CODING_MERGE_INDEPENDENT_CASE_MISSING',exit_code:78,repo,pr,base,head,
+        development_run_id:null,run_id:randomUUID(),criteria_sha256:author.criteriaDigest(criteria)},
+    }};
+  const binding=author.authorBinding(parent);
+  const child={id:binding.author_task_id,parent_task_id:id,task_type:'codex_test_gen',executor_kind:'external-worker',
+    claimed_by:author.OWNER,status:'in_progress',payload:{registered_qa_author:binding}};
+  const ledger={readTask:async key=>key===id?parent:child,
+    readPullRequest:async()=>({repo,pr,base,head,state:'OPEN',merged:false,base_ref:'refs/heads/main',head_ref:branch})};
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const bytes=Buffer.from(JSON.stringify({...binding,schema_version:reviewSchema,author_thread_id:randomUUID(),
+    author_run_id:author.authorRunId(parent,binding,0),review_thread_id:randomUUID(),
+    proposals:criteria.map(criterion=>({criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:[criterion],equals:true}}))}));
+  return {ledger,key:publicKey,body:JSON.stringify({body:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')})};
+}
+
+it.each([
+  ['COUNT',null,{}],
+  ['IDENTITY',{criterion:'private-other'}, {case_index:1}],
+  ['INVALID_EXIT',{base_exit:'private-error'}, {case_index:1}],
+  ['INVALID_EXIT',{head_exit:256}, {case_index:1}],
+  ['BASE',{base_exit:0}, {case_index:1,base_exit:0,head_exit:0}],
+  ['HEAD',{head_exit:1}, {case_index:1,base_exit:1,head_exit:1}],
+  ['BOTH',{base_exit:2,head_exit:255}, {case_index:1,base_exit:2,head_exit:255}],
+])('回放失败 %s 只向受限审计写首个失败项，不登记也不向 HTTP 泄露',async(failure,change,detail)=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qa-replay-'));
+  directories.push(dir);
+  const file=path.join(dir,'events');
+  const audit=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+  const {ledger,key,body}=reviewedPair();
+  const verification=[];
+  const save=vi.fn();
+  const replay=async(r,entries)=>{
+    const pairs=entries.map(entry=>({criterion:entry.registration.criterion,fixture_sha256:entry.case.fixture_sha256,
+      base_revision:r.base,head_revision:r.head,base_exit:1,head_exit:0}));
+    if(change===null)pairs.pop();
+    else Object.assign(pairs[1],change);
+    return pairs;
+  };
+  const server=http.createServer(createRegistrarHandler((envelope,stage)=>
+    registerReviewedCases({envelope,key,ledger,save,replay,stage(name,diagnostic){
+      if(name==='RESULT_VERIFY') verification.push(diagnostic);
+      stage(name,diagnostic);
+    }}),null,{audit}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/v1/register',{method:'POST',body});
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({error:'qa_registrar_registration_unconfirmed'});
+    expect(save).not.toHaveBeenCalled();
+    expect(verification).toEqual([{failure,...detail}]);
+    expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({time:expect.any(String),event_id:expect.any(String),
+      stage:'RESULT_VERIFY',outcome:'REJECTED',failure,...detail});
+  } finally {await new Promise(resolve=>server.close(resolve));}
+});
+
+it.each([false,true])('双快照实际执行后核对 HTTP、落库和受限审计，第二项满足=%s',async ready=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'qa-two-revisions-'));
+  directories.push(root);
+  const file=path.join(root,'events');
+  const audit=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+  const {ledger,key,body}=reviewedPair();
+  const save=vi.fn(async entry=>entry);
+  const exits=[];
+  const replay=async(r,entries)=>{
+    for(const revision of [r.base,r.head]){
+      const folder=path.join(root,revision);
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder,'config.json'),JSON.stringify({
+        'private-first':revision===r.head,'private-second':revision===r.head && ready,
+      }));
+    }
+    return entries.map(entry=>{
+      const run=revision=>spawnSync(process.execPath,['-'],{
+        cwd:path.join(root,revision),input:entry.case.fixtureBytes,env:{}
+      }).status;
+      const base_exit=run(r.base),head_exit=run(r.head);
+      exits.push([base_exit,head_exit]);
+      return {criterion:entry.registration.criterion,fixture_sha256:entry.case.fixture_sha256,
+        base_revision:r.base,head_revision:r.head,base_exit,head_exit};
+    });
+  };
+  const server=http.createServer(createRegistrarHandler((envelope,stage)=>
+    registerReviewedCases({envelope,key,ledger,save,replay,stage}),null,{audit}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/v1/register',{method:'POST',body});
+    expect(exits).toEqual([[1,0],[1,ready?0:1]]);
+    if(ready){
+      expect(response.status).toBe(200);
+      expect((await response.json()).registrations).toHaveLength(2);
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(fs.existsSync(file)).toBe(false);
+      return;
+    }
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({error:'qa_registrar_registration_unconfirmed'});
+    expect(save).not.toHaveBeenCalled();
+    expect(fs.statSync(file).mode&0o777).toBe(0o600);
+    expect(JSON.parse(fs.readFileSync(file,'utf8'))).toEqual({time:expect.any(String),event_id:expect.any(String),
+      stage:'RESULT_VERIFY',outcome:'REJECTED',failure:'HEAD',case_index:1,base_exit:1,head_exit:1});
+  } finally {await new Promise(resolve=>server.close(resolve));}
 });

@@ -119,3 +119,8 @@ test('草稿转正式或改投 main 运行完整 CI，普通编辑不取消旧�
     }
   }
 });
+
+test('根 CI 直接声明 esbuild，避免依赖工作区的传递提升', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.devDependencies?.esbuild);
+});

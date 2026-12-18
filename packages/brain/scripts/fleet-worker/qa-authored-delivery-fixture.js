@@ -87,7 +87,7 @@ function fixture({ headed = false, workspace = false, noPending = false, firstCr
       base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
     save:async({registration,case:item})=>{
       const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
-      return registry.register({...keyFor(),criterion:registration.criterion,case_id:registration.case_id,argv:item.argv,fixture:name});
+      return registry.register({...keyFor(),criterion:registration.criterion,case_id:registration.case_id,argv:item.argv,fixture:name,...(item.runtime && {runtime:item.runtime})});
     }}));
   const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:stage.pending_criteria,readCase,
     lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
