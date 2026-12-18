@@ -47,6 +47,9 @@ function replay(revision, source, image) {
   } finally { rmSync(dir, {recursive:true,force:true}); }
 }
 
+// 公开夹具约定：通过退出 0，仅明确断言不符退出 42。普通异常、缺依赖等均不可作为复现证据。
+const assertionFailed = 42;
+
 function observe(args) {
   const [base, head, file, fixture_sha256, image] = args;
   if (args.length !== 5 || base === head || ![base,head].every(id => /^[a-f0-9]{40}$/.test(id))
@@ -64,9 +67,9 @@ function observe(args) {
   git('merge-base','--is-ancestor',base,head);
   const base_exit = replay(base, source, image);
   const head_exit = replay(head, source, image);
-  const outcome = ![base_exit,head_exit].every(code => code === 0 || code === 1) ? 'environment_error'
+  const outcome = ![base_exit,head_exit].every(code => code === 0 || code === assertionFailed) ? 'environment_error'
     : base_exit === 0 ? 'baseline_not_reproduced'
-    : head_exit === 1 ? 'both_failed' : 'reproduced_change';
+    : head_exit === assertionFailed ? 'both_failed' : 'reproduced_change';
   return {shadow:true, base, head, image, fixture_sha256, base_exit, head_exit, outcome};
 }
 
