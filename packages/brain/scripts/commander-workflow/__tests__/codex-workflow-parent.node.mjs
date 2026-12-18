@@ -499,3 +499,24 @@ test('复盘仅接受本轮受限文件，软硬链接、目录、畸形和越�
   fs.writeFileSync(file,JSON.stringify(review));
   assert.deepEqual(read(),review);
 });
+
+test('原生目标继续使用原线程核实未达标回执，不再启动一次任务',async t=>{
+  const launch=fixture(t);
+  const native=nativeFixture(`
+    const ids={task_id:'${launch.taskId}',run_id:'${launch.runId}'};
+    fs.writeFileSync('workflow-result.json',JSON.stringify({...ids,status:'needs_review'}));
+    fs.writeFileSync('run-review.json',JSON.stringify({...ids,goal_met:false,issues:[],suggestion:''}));
+    notify('turn/completed',{turn:{id:turnId,status:'completed',items:[]}});
+    process.stdin.on('end',()=>process.exit(0));
+    setTimeout(()=>{
+      fs.writeFileSync('workflow-result.json',JSON.stringify({...ids,status:'completed'}));
+      finishTurn();
+    },250);
+  `);
+  await runCodexWorkflowParent(launch,native);
+  assert.equal(native.invocations.length,1);
+  assert.equal(readWorkflowResult(launch.runDir).status,'completed');
+  const requests=fs.readFileSync(path.join(native.invocations[0].options.cwd,'requests.jsonl'),'utf8');
+  assert.deepEqual(requests.trim().split('\n').map(line=>JSON.parse(line).method),
+    ['initialize','initialized','thread/start','thread/goal/set','thread/goal/get','thread/goal/get']);
+});

@@ -7,6 +7,7 @@ import {workflowSession} from '../workflow-app-server.mjs';
 
 function run(t, threadId, workspace, prompt='读取本单 Skill',businessDeadlineMs=Date.now()+60000) {
   workspace ??=fs.mkdtempSync(path.join(os.tmpdir(),'workflow-session-'));
+  workspace=fs.realpathSync(workspace);
   t.after(()=>fs.rmSync(workspace,{force:true,recursive:true}));
   const sent=[], saved=[], terminal=[];
   const receive=workflowSession({
