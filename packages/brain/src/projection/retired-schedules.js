@@ -1,6 +1,12 @@
 // 轮转失败页，避免一批已删除页面持续占满名额。进程重启后从头扫描待同步行。
 const cursors = new WeakMap();
 
+function pageKey(value) {
+  if (typeof value !== 'string') return null;
+  return /^(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(value)
+    ? value.replaceAll('-', '').toLowerCase() : value;
+}
+
 export async function pushRetiredSchedules(pool, token, notionReq, logSyncError, deadline) {
   if (Date.now() >= deadline) return;
   const { rows } = await pool.query(
@@ -19,9 +25,13 @@ export async function pushRetiredSchedules(pool, token, notionReq, logSyncError,
     cursors.set(pool, row.id);
     try {
       // 退役页只改既有状态，404 也保留历史映射，不能触发通用投影的建页逻辑。
-      await notionReq(token, `/pages/${row.notion_id}`, 'PATCH', {
+      const page = await notionReq(token, `/pages/${row.notion_id}`, 'PATCH', {
         properties: { Status: { select: { name: 'offline' } } },
       });
+      if (!page?.id || pageKey(page.id) !== pageKey(row.notion_id) || page.archived || page.in_trash
+          || page.properties?.Status?.select?.name !== 'offline') {
+        throw new Error('未收到原排程页面的离线状态确认');
+      }
       await pool.query(
         `UPDATE ops_schedule_entries SET notion_synced_at = NOW(), notion_digest = NULL
           WHERE id = $1 AND notion_id = $2 AND updated_at = $3
