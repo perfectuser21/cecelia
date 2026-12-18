@@ -119,12 +119,17 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   const assertCurrent = async () => {
     if (!isDeepStrictEqual(await readContext(),initial)) fail(81,'identity');
   };
+  let coverageReview;
   const requestTurn = async (role, input, {initialDraft=false}={}) => {
     await assertCurrent();
-    const prompt = JSON.stringify(input);
+    const prompt = JSON.stringify(coverageReview ? {...input,coverage_review:coverageReview} : input);
     const proposing = role === 'author';
     let result;
-    try { result = await runJudge(prompt, proposing ? authorInstructions : role === 'material' ? materialInstructions : reviewInstructions,
+    const instructions = proposing ? authorInstructions : role === 'material' ? materialInstructions : reviewInstructions;
+    const coverage = coverageReview
+      ? ' 针对 coverage_review 绑定的覆盖不足项，逐句核对原判据。entrypoint 核实两版使用相同真实入口，all_conditions 逐条覆盖所有条件和例外，negative_controls 用不满足前提的反例排除误通过，observable_result 核对真实输出和副作用。修订须用可执行断言补全遗漏，核差和复核须独立比对判据与实际断言。清单本身不算证据。证据不全必须拒绝，返回格式不变。'
+      : '';
+    try { result = await runJudge(prompt, instructions + coverage,
       role === 'review' ? 'case-review' : role === 'material' ? 'case-material' : undefined); }
     catch (error) {
       if (['poteto_qa_codex_process_failed','poteto_qa_codex_stdin_failed'].includes(error?.message))
@@ -195,6 +200,10 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   if (review.feedback) {
     const {feedback,index}=review;
     const targetCriteria=[missing[index]];
+    if (feedback.reason==='incomplete_coverage') {
+      coverageReview={criterion_sha256:feedback.criterion_sha256,previous_proposal_sha256:feedback.proposal_sha256,
+        checks:['entrypoint','all_conditions','negative_controls','observable_result']};
+    }
     first=await requestTurn('author',{...context,missing:targetCriteria,previous_proposals:[proposals[index]],feedback,
       instruction:'仅返回 missing 对应的一条修订提案。其他判据由系统保留原文，并在下一轮一起复核。'});
     const replacement=first.assessment?.proposals;
