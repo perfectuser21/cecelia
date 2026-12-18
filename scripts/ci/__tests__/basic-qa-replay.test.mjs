@@ -55,8 +55,8 @@ esac
 
 test('影子回放用同一镜像隔离两个快照，只报告固定输入与观察结果', t => {
   const { run, base, head, hash, root } = setup(t);
-  assert.deepEqual(run(1, 0), { shadow:true, base, head, image, fixture_sha256:hash,
-    base_exit:1, head_exit:0, outcome:'reproduced_change' });
+  assert.deepEqual(run(42, 0), { shadow:true, base, head, image, fixture_sha256:hash,
+    base_exit:42, head_exit:0, outcome:'reproduced_change' });
   const calls = readFileSync(join(root, 'calls'), 'utf8').split('\n').filter(row => row.startsWith('run '));
   assert.equal(calls.length, 2);
   for (const row of calls) {
@@ -68,10 +68,12 @@ test('影子回放用同一镜像隔离两个快照，只报告固定输入与�
 
 test('双失败、未复现、环境失败、无有效归档均不认定可复现变化', t => {
   const { run } = setup(t);
-  assert.equal(run(1, 1).outcome, 'both_failed');
+  assert.equal(run(1, 0).outcome, 'environment_error');
+  assert.equal(run(42, 1).outcome, 'environment_error');
+  assert.equal(run(42, 42).outcome, 'both_failed');
   assert.equal(run(0, 0).outcome, 'baseline_not_reproduced');
-  assert.equal(run(1, 125).outcome, 'environment_error');
-  assert.equal(run(1, 0, { 1: 'f'.repeat(40) }).outcome, 'environment_error');
+  assert.equal(run(42, 125).outcome, 'environment_error');
+  assert.equal(run(42, 0, { 1: 'f'.repeat(40) }).outcome, 'environment_error');
 });
 
 test('拒绝不匹配的夹具、镜像选项、同版本以及工作区内夹具', t => {
@@ -79,7 +81,7 @@ test('拒绝不匹配的夹具、镜像选项、同版本以及工作区内夹�
   const path = join(repo, 'fixture.cjs');
   writeFileSync(path, readFileSync(join(root, 'fixture.cjs')));
   for (const patch of [{ 3:'e'.repeat(64) }, { 4:'--privileged' }, { 1:base }, { 2:path }, { 0:'HEAD' }]) {
-    assert.equal(run(1, 0, patch).outcome, 'environment_error');
+    assert.equal(run(42, 0, patch).outcome, 'environment_error');
   }
   assert.throws(() => readFileSync(join(root, 'calls')), {code:'ENOENT'});
 });
@@ -92,14 +94,14 @@ test('归档失败时不运行容器，容器客户端中断时仅清理本次�
 if [ "$2" = archive ]; then exit 17; fi
 exec "${git}" "$@"
 `, {mode:0o700});
-  assert.equal(run(1, 0).outcome, 'environment_error');
+  assert.equal(run(42, 0).outcome, 'environment_error');
   assert.throws(() => readFileSync(calls), {code:'ENOENT'});
   rmSync(shim);
   writeFileSync(join(root, 'docker'), `#!/bin/sh
 echo "$@" >> "$HOME/calls"
 if [ "$1" = run ]; then kill -TERM $$; fi
 `);
-  assert.equal(run(1, 0).outcome, 'environment_error');
+  assert.equal(run(42, 0).outcome, 'environment_error');
   const [start, cleanup] = readFileSync(calls, 'utf8').trim().split('\n');
   const name = start.match(/--name (qa-shadow-[a-f0-9-]+)/)[1];
   assert.equal(cleanup, 'kill ' + name);
