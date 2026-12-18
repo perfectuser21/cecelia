@@ -31,9 +31,12 @@ it('退役代理只同步既有页的状态，缺页不重建，失败批次不�
       },
     };
     const calls = [];
+    const compact='0123456789abcdef0123456789abcdef';
+    let receipt;
     notionReq.mockImplementation(async (_token, path, method, body) => {
       if (!path.startsWith('/pages')) return { properties: {} };
       calls.push([method, path, body.properties]);
+      if (path === '/pages/'+compact) return receipt;
       if (path.startsWith('/pages/gone-')) throw new Error('Notion PATCH → 404');
       if (path === '/pages/changed') await db.query("UPDATE ops_agents SET notion_id='replacement' WHERE name='changed'");
       return { id: path.split('/')[2] || 'new-page', properties: body.properties };
@@ -50,6 +53,23 @@ it('退役代理只同步既有页的状态，缺页不重建，失败批次不�
     expect(rows.slice(10).map(r => [r.notion_id, r.synced])).toEqual([
       [null, false], ['history', true], ['replacement', true], ['new-page', true], ['other', true],
     ]);
+    await db.query("DELETE FROM ops_agents WHERE name LIKE 'old-%'");
+    await db.query("INSERT INTO ops_agents(source,status,name,notion_id) VALUES ('openclaw','offline','verify',$1)",[compact]);
+    for (const result of [
+      null, {id:'other',properties:{Status:{select:{name:'offline'}}}},
+      {id:compact,properties:{Status:{select:{name:'active'}}}},
+      {id:compact,in_trash:true,properties:{Status:{select:{name:'offline'}}}},
+    ]) {
+      receipt=result;
+      await runOpsNotionPush(facade);
+      expect((await db.query("SELECT notion_synced_at,notion_digest FROM ops_agents WHERE name='verify'")).rows)
+        .toEqual([{notion_synced_at:null,notion_digest:'prior'}]);
+    }
+    receipt={id:'01234567-89ab-cdef-0123-456789abcdef',properties:{Status:{select:{name:'offline'}}}};
+    await runOpsNotionPush(facade);
+    await runOpsNotionPush(facade);
+    expect(calls.filter(([,path])=>path==='/pages/'+compact)).toHaveLength(5);
+    expect((await db.query("SELECT notion_synced_at FROM ops_agents WHERE name='verify'")).rows[0].notion_synced_at).not.toBeNull();
   } finally {
     await db.query('ROLLBACK');
     db.release();
