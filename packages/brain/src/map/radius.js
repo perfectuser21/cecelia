@@ -1,3 +1,7 @@
+import { MAX_PATH_LENGTH, pathOwnedCapabilities } from './path-ownership.js';
+import { resolveCanvasImpactRadius } from '../lib/canvas-batch-source.js';
+import { CANVAS_STORAGE_SCOPE_NAMES, WITNESS_REPO, canvasStorageAssertionKeys } from '../lib/canvas-storage-policy.js';
+import { CANVAS_SOURCE, isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import pool from '../db.js';
 import { getManifestById } from './manifest-store.js';
 import { getProjectionForRevision } from './projector.js';
@@ -16,7 +20,6 @@ import { TREE_NODES_SQL } from '../lib/tree-nodes-sql.js';
 
 const GIT_SHA = /^[0-9a-f]{40}$/i;
 const MAX_CHANGED_FILES = 1000;
-const MAX_PATH_LENGTH = 1024;
 // 毕业机械步（controller SKILL 2.7.0 graduate-sprint-tests.mjs）的目标池：设计内
 // 全局目录，无 per-capability 锚，unclaimed 判定豁免（前缀精确到带斜杠，防
 // tests/regression-fake/ 类相似前缀蹭豁免）。
@@ -100,24 +103,6 @@ function baseFreshness({ factHealth, actualRevision, expectedRevision }) {
   return { status: 'fresh', reason_code: null };
 }
 
-function pathOwnedCapabilities(file, projectionCapabilities) {
-  const candidates = [];
-  for (const node of projectionCapabilities) {
-    const attributes = node.attributes && typeof node.attributes === 'object'
-      ? node.attributes : {};
-    const exactPaths = Array.isArray(attributes.exact_paths) ? attributes.exact_paths : [];
-    const prefixes = Array.isArray(attributes.path_prefixes) ? attributes.path_prefixes : [];
-    if (exactPaths.includes(file)) candidates.push({ node, score: MAX_PATH_LENGTH + 1 });
-    for (const prefix of prefixes) {
-      if (typeof prefix === 'string' && prefix && file.startsWith(prefix)) {
-        candidates.push({ node, score: prefix.length });
-      }
-    }
-  }
-  const best = Math.max(0, ...candidates.map(item => item.score));
-  return candidates.filter(item => item.score === best).map(item => item.node);
-}
-
 function requiredAssertions(rows, capabilityIds) {
   const byAssertionId = new Map();
   let ambiguous = false;
@@ -181,6 +166,7 @@ function requiredAssertions(rows, capabilityIds) {
  */
 export async function resolveImpactRadius(input = {}, {
   db = pool,
+  canvasGitOptions,
   projectionForRevision = getProjectionForRevision,
   manifestForProjection = getManifestById,
   factHealth = getFactHealthSummary,
@@ -194,7 +180,21 @@ export async function resolveImpactRadius(input = {}, {
 } = {}) {
   const repo = normalizeRepoIdentity(input.repo);
   const requestedScope = String(input.scope ?? input.scope_key ?? '').trim() || null;
+  if (isCanvasRepository(input.repo) || isCanvasRepository(repo)) {
+    if (!isCanvasRepository(input.repo)) {
+      throw new MapRadiusError('map_repo_scope_unbound', 'Canvas repo identity is invalid', 409);
+    }
+    try {
+      return await resolveCanvasImpactRadius(db, input, canvasGitOptions);
+    } catch (error) {
+      if (!error.status) throw error;
+      throw new MapRadiusError(error.code, error.message, error.status);
+    }
+  }
   const scopeKey = repoScope(repo);
+  if ([requestedScope, scopeKey].some(scope => [CANVAS_SOURCE.scope_key, ...CANVAS_STORAGE_SCOPE_NAMES].includes(scope))) {
+    throw new MapRadiusError('map_repo_scope_unbound', 'Canvas scope requires the fixed source repository', 409);
+  }
   const expectedRevision = input.base_revision;
   const rawChangedFiles = input.changed_files;
   const rawCapabilityIds = input.capability_ids;
@@ -392,8 +392,12 @@ export async function resolveImpactRadius(input = {}, {
          JOIN ${TREE_NODES_SQL} AS journey ON journey.id = link.journey_id
         WHERE journey.capability_code = ANY($1::text[])
           AND link.assertion_ref IS NOT NULL
+          AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $2 AND COALESCE(link.cell_key = ANY($3::text[]), FALSE))
+          AND NOT (link.assertion_source_repo IS NOT DISTINCT FROM $4 AND COALESCE(link.cell_key = ANY($5::text[]), FALSE))
         ORDER BY journey.capability_code, link.id`,
-      [[...capabilityIds]],
+      [[...capabilityIds], CANVAS_SOURCE.source_repo,
+        [CANVAS_SOURCE.activity_key, ...canvasStorageAssertionKeys(CANVAS_SOURCE.source_repo)],
+        WITNESS_REPO, canvasStorageAssertionKeys(WITNESS_REPO)],
     );
     ({
       assertions,

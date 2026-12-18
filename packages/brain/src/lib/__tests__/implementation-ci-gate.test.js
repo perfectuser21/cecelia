@@ -125,3 +125,40 @@ it('纯治理仅在PR准入且完整固定快照时允许零业务回归，main�
  applyGovernanceCoverage(main,evidence);expect(()=>assertImplementationReport(main)).toThrow();
  report.head.graph_snapshot=null;expect(()=>assertImplementationReport(report)).toThrow('IMPACT_SNAPSHOT_UNKNOWN');
 });
+
+it('Canvas Bun 输出的成功摘要没有本轮报告时不能作为通过证据', async () => {
+  const { runCanvasBunAssertion } = await import('../../../../../scripts/ci/canvas-bun-assertion.mjs');
+  const result = await runCanvasBunAssertion(process.execPath, [
+    '-e', 'console.error(" 3 pass\\n 0 fail")', '--',
+  ], { encoding: 'utf8', timeout: 10000 });
+  expect(result.execution.status).toBe(0);
+  expect(result.execution.stderr).toContain('3 pass');
+  expect(result.report.error).toBe('IMPACT_BUN_ASSERTION_REPORT_MISSING');
+});
+
+it('Canvas Bun 报告须含同一固定文件中两个实际混剪用例和有效场景计数', async () => {
+  const { validateCanvasBunReport } = await import('../../../../../scripts/ci/canvas-bun-assertion.mjs');
+  const path = 'apps/server/src/utils/plugins/trustedNodeInitialization.test.ts';
+  const cases = [
+    'five ordered groups produce 108 distinct combinations and can stop after 102',
+    'resumes after the last persisted result, and refuses empty groups or an invalid limit',
+  ];
+  const report = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="2" assertions="8" failures="0" skipped="0">
+  <testsuite name="${path}" file="${path}" tests="2" assertions="8" failures="0" skipped="0">
+    <testcase name="${cases[0]}" file="${path}" line="155" assertions="4" />
+    <testcase name="${cases[1]}" file="${path}" line="165" assertions="4" />
+  </testsuite>
+</testsuites>`;
+  expect(validateCanvasBunReport(report)).toEqual({ passed: 2, skipped: 0, cases });
+  for (const invalid of [
+    report.replace(cases[0], 'different case'),
+    report.replace(cases[1], cases[0]),
+    report.replace('line="165"', 'line="166"'),
+    report.replace('failures="0"', 'failures="1"'),
+    report.replace('tests="2"', 'tests="6"'),
+    report.replace('assertions="4" />', 'assertions="0"><skipped /></testcase>'),
+    report.replace(`name="${path}"`, 'name="somewhere-else"'),
+    report + '<testsuite/>',
+  ]) expect(() => validateCanvasBunReport(invalid)).toThrow('IMPACT_BUN_ASSERTION_REPORT_INVALID');
+});

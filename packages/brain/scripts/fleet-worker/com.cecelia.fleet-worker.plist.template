@@ -47,6 +47,8 @@
     <string>@@WORKER_TOKEN_FILE@@</string>
     <key>CECELIA_FLEET_DATA_ROOT</key>
     <string>@@FLEET_DATA_ROOT@@</string>
+    <key>CECELIA_POTETO_QA_LAUNCHER_PROFILE</key>
+    <string>/usr/local/etc/cecelia/poteto-qa-launcher.json</string>
   </dict>
   <key>StandardOutPath</key>
   <string>@@STDOUT_LOG@@</string>

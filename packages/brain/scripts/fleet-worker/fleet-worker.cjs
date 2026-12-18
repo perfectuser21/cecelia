@@ -8,6 +8,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const process = require('node:process');
+const {execFile}=require('node:child_process');
+const {promisify}=require('node:util');
+const execFileAsync=promisify(execFile);
+async function defaultRunCommand(command,args,options){const {stdout=''}=await execFileAsync(command,args,{cwd:options?.cwd,encoding:'utf8',maxBuffer:1024*1024});return {stdout:String(stdout).trim()};}
 const {
   createAttemptRunner,
   createDockerAdapter,
@@ -33,6 +37,9 @@ const {createAppServerDocker}=require('./app-server-docker.cjs');
 const {loadAppServerProfiles}=require('./app-server-profile.cjs');
 const { createScriptRunner, loadProtectedScriptProfiles } = require('./script-runner.cjs');
 const { createScriptDockerAdapter } = require('./script-docker.cjs');
+const { handleCodingRequest, PRIMARY_CODING_WORKER } = require('./coding-http.cjs');
+const { createManagedInvestigationRunner, serveManagedInvestigation } = require('./managed-investigation.cjs');
+const { createCodingRunner, loadCodingLauncher } = require('./coding-runner.cjs');
 
 const MAX_STRING_LENGTH = 1_024;
 const MAX_RESPONSE_BYTES = 65_536;
@@ -40,7 +47,9 @@ const DEFAULT_MAX_REQUEST_BYTES = 1_048_576;
 const DEFAULT_HEALTH_CACHE_TTL_MS = 30_000;
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5_231;
+const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const ATTEMPT_ACTION_PATH = /^\/harness\/attempts\/([a-f0-9-]+)\/(inspect|start|cancel|terminal)$/;
+const ATTEMPT_ABSENCE_PATH = /^\/harness\/attempts\/([a-f0-9-]+)\/absence-proof$/;
 const ORCHESTRATOR_ACTION_PATH = /^\/harness\/orchestrators\/([a-f0-9-]+)\/(start|inspect|terminal)$/;
 // orchestrator 5xx 默认脱敏为通用码；以下稳定码不含内部细节，原样回给 Brain 以便写进 failure_reason。
 const ORCHESTRATOR_PASSTHROUGH_5XX = new Set([
@@ -223,6 +232,35 @@ function validBearer(request, token) {
   const expected = Buffer.from(`Bearer ${token}`, 'utf8');
   const actual = Buffer.from(String(request.headers?.authorization ?? ''), 'utf8');
   return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function createAttemptAbsenceProbe({roots,runCommand=defaultRunCommand}){
+  return async({attemptId})=>{
+    const rows=output=>String(output??'').split('\n').filter(Boolean);
+    const strictExists=target=>{try{fs.lstatSync(target);return true;}catch(error){if(error?.code==='ENOENT')return false;throw error;}};
+    const strictList=target=>{try{return fs.readdirSync(target);}catch(error){if(error?.code==='ENOENT')return [];throw error;}};
+    const dockerRows=async(kind,filter)=>rows((await runCommand('docker',[kind,'ls',...(kind==='container'?['-a']:[]),'--filter',filter,'--format',kind==='container'?'{{.ID}}|{{.Names}}':'{{.ID}}|{{.Name}}'],undefined)).stdout);
+    const short=attemptId.replaceAll('-','').slice(0,8),runner=`cecelia-fleet-${attemptId}`,legacyRunner=`cecelia-harness-${short}`,postgres=`cecelia-pg-${attemptId}`,network=`cecelia-attempt-${attemptId}`;
+    const labeledContainers=await dockerRows('container',`label=cecelia.fleet.attempt_id=${attemptId}`);
+    const namedContainers=await dockerRows('container','name=cecelia-');
+    const labeledNetworks=await dockerRows('network',`label=cecelia.fleet.attempt_id=${attemptId}`);
+    const namedNetworks=await dockerRows('network','name=cecelia-attempt-');
+    const relevantContainers=[...new Set([...labeledContainers,...namedContainers.filter(x=>x.includes(attemptId)||x.includes(runner)||x.includes(legacyRunner))])];
+    const relevantNetworks=[...new Set([...labeledNetworks,...namedNetworks.filter(x=>x.includes(attemptId)||x.includes(network))])];
+    const quarantineTargets=strictList(roots.quarantine).filter(name=>name.startsWith(`${attemptId}-`)&&(name.endsWith('.git-admin')||name.endsWith('.json')||!name.includes('.'))).map(name=>path.join(roots.quarantine,name));
+    const credentialTargets=[];
+    for(const name of strictList(roots.credentials).filter(name=>name.endsWith('.json'))){const target=path.join(roots.credentials,name),metadata=JSON.parse(fs.readFileSync(target,'utf8'));if(metadata?.attempt_id===attemptId)credentialTargets.push(target);}
+    const pathChecks={attempt_state:[path.join(roots.state,`${attemptId}.json`)],runtime_directory:[path.join(roots.runtime,attemptId)],workspace:[path.join(roots.worktrees,attemptId)],workspace_admin:[path.join(roots.worktrees,'.admin',`${attemptId}.git`)],workspace_ownership:[path.join(roots.worktrees,'.ownership',`${attemptId}.json`)]};
+    const checks=Object.entries(pathChecks).map(([kind,targets])=>({kind,status:targets.some(strictExists)?'present':'missing',targets}));
+    checks.push({kind:'quarantine',status:quarantineTargets.length?'present':'missing',targets:quarantineTargets.length?quarantineTargets:[path.join(roots.quarantine,`${attemptId}-*`)]});
+    checks.push({kind:'credential_consumption',status:credentialTargets.length?'present':'missing',targets:credentialTargets.length?credentialTargets:[path.join(roots.credentials,'*.json')]});
+    checks.push({kind:'runner_container',status:relevantContainers.some(x=>x.includes(runner))?'present':'missing',targets:[runner]});
+    checks.push({kind:'legacy_runner_container',status:relevantContainers.some(x=>x.includes(legacyRunner))?'present':'missing',targets:[legacyRunner]});
+    checks.push({kind:'postgres_container',status:relevantContainers.some(x=>x.includes(postgres))?'present':'missing',targets:[postgres]});
+    checks.push({kind:'postgres_network',status:relevantNetworks.some(x=>x.includes(network))?'present':'missing',targets:[network]});
+    const present=checks.filter(x=>x.status==='present').flatMap(x=>x.targets);
+    return {checks,discovered_targets:[...new Set([...relevantContainers,...relevantNetworks,...present])]};
+  };
 }
 
 function signAttestation(secret, attemptId, machineId, jobId) {
@@ -505,14 +543,53 @@ function createFleetWorkerRuntime({
     headers:env.CECELIA_WORKFLOW_BRAIN_TOKEN_FILE?{authorization:`Bearer ${protectedTokenFromFile(env.CECELIA_WORKFLOW_BRAIN_TOKEN_FILE)}`}:{},
   }),launchAdmission):null;
   }
+  let codingLauncher = null;
+  if (workerId === PRIMARY_CODING_WORKER) {
+    try {
+      codingLauncher = loadCodingLauncher(
+        env.CECELIA_CODING_LAUNCHER_PROFILE ?? '/usr/local/etc/cecelia/coding-launcher.json',
+      );
+    } catch {
+      console.warn('[fleet-worker] coding_launcher_config_invalid');
+    }
+  }
+  const codingRunner = codingLauncher
+    ? wrapLaunchRunner(createCodingRunner({
+      ...codingLauncher, stateRoot: path.join(dataRoot, 'coding-runs'), assertCanLaunch,
+    }), launchAdmission)
+    : null;
+  const qaProfile = env.CECELIA_POTETO_QA_LAUNCHER_PROFILE;
+  let qaLauncher = null;
+  if (workerId === PRIMARY_CODING_WORKER && qaProfile) {
+    try {
+      qaLauncher = loadCodingLauncher(qaProfile, { requireRelease: true });
+    } catch {
+      console.warn('[fleet-worker] poteto_qa_launcher_config_invalid');
+    }
+  }
+  const potetoQaRunner = qaLauncher ? wrapLaunchRunner(createCodingRunner({
+    ...qaLauncher, stateRoot: path.join(dataRoot, 'poteto-qa-runs'), assertCanLaunch,
+  }), launchAdmission) : null;
   const config={workerId,runnerImageDigest,postgresImageDigest,roots,healthDiskPaths,
     repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',repoAllowlist:createFleetRepoAllowlist(env),
     orchestratorMaxConcurrent:Number(env.CECELIA_ORCHESTRATOR_MAX_CONCURRENT??2),
     markerPath:env.CECELIA_DRAIN_MARKER??'/var/run/cecelia/fleet-worker.drain',
-    orbstackHome:env.CECELIA_ORBSTACK_HOME??null,scriptProfiles,appServerProfiles,workflowProfiles,workflowRoot};
+    orbstackHome:env.CECELIA_ORBSTACK_HOME??null,scriptProfiles,appServerProfiles,workflowProfiles,workflowRoot,...(codingLauncher?{codingLauncher}:{})};
   const baselineProbe=createBaselineProbe({root:path.join(dataRoot,'baseline-maintenance'),gate:launchAdmission,machineId:workerId,repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',workspaceBase:roots.runtime,getConfigDigest:()=>runtimeConfigDigest(config),...(runCommand?{runCommand}:{}),assertLocalResources:createLocalResourceAdmission({workerId,diskPaths:healthDiskPaths,...(runCommand?{runCommand}:{})})});
   return Object.freeze({
     baselineProbe,
+    attemptAbsenceProbe:createAttemptAbsenceProbe({roots,...(runCommand?{runCommand}:{})}),
+    codingRunner,
+    investigationRunner: workerId === PRIMARY_CODING_WORKER ? createManagedInvestigationRunner({
+      admission: launchAdmission,
+      assertLocalResources: createLocalResourceAdmission({workerId,diskPaths:healthDiskPaths,...(runCommand?{runCommand}:{})}),
+      resolveRelease: (sha, start, runId) => {
+        const releases = require('./managed-investigation-release.cjs');
+        return releases.resolveManagedInvestigationRun(sha,start,runId);
+      },
+      maintenance: () => require('./managed-investigation-release.cjs').managedInvestigationMaintenance(),
+    }) : null,
+    potetoQaRunner,
     workflowRunner,
     workflowProfileCatalog:profileId=>{
       const profile=workflowProfiles[profileId];if(!profile)throw Error('workflow_profile_unavailable');
@@ -654,6 +731,24 @@ function createFleetWorkerServer(options = {}) {
 
   const streamHub=options.appServerRunner?createStreamHub({runner:options.appServerRunner}):null;
   const server=http.createServer(async (request, response) => {
+    if (request.url === '/coding/investigation/native') {
+      if (!validBearer(request, attemptToken)) return writeJson(response, 401, {error:'unauthorized'});
+      return serveManagedInvestigation(request, response, {runner:options.investigationRunner,
+        token:attemptToken,machine:machineId,readJson,writeJson});
+    }
+    if (['/coding/runs/start', '/coding/runs/inspect', '/coding/runs/shipping', '/coding/qa/start', '/coding/qa/inspect'].includes(request.url)) {
+      if (!validBearer(request, attemptToken)) {
+        writeJson(response, 401, { error: 'unauthorized' });
+        return;
+      }
+      const qa = request.url.startsWith('/coding/qa/');
+      await handleCodingRequest(request, response, {
+        readJson, writeJson, token: attemptToken, machineId: options.machineId,
+        qa, runner: qa ? options.potetoQaRunner : options.codingRunner,
+        action: request.url.split('/').at(-1),
+      });
+      return;
+    }
     if(request.url==='/workflows/profile-catalog'){
       if(!validBearer(request,attemptToken)){writeJson(response,401,{error:'unauthorized'});return;}
       try{
@@ -737,6 +832,8 @@ function createFleetWorkerServer(options = {}) {
         const attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
         if([attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending].some(n=>n!==0))throw Error('worker_baseline_unconfirmed');
         if(options.workflowRunner&&(await options.workflowRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
+        if(options.investigationRunner && (await options.investigationRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
+        if([options.codingRunner,options.potetoQaRunner].some(runner=>runner&&runner.maintenance().pending!==0))throw Error('worker_baseline_unconfirmed');
         const receipt=await options.baselineProbe[request.url.endsWith('cleanup')?'cleanup':'run'](body);writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_baseline_unconfirmed'});}
       return;
@@ -751,14 +848,17 @@ function createFleetWorkerServer(options = {}) {
         const gate=options.launchAdmission;
         if(!gate||[attemptRunner,options.scriptRunner,options.orchestratorRunner,...(options.appServerRunner?[options.appServerRunner]:[])].some(r=>typeof r?.maintenance!=='function'))throw Error('maintenance_unconfigured');
         const configBefore=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
-        const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0},after=gate.snapshot();
-        const configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
+        const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
+        const investigation=options.investigationRunner?await options.investigationRunner.maintenance():{pending:0};
+        if(!Number.isSafeInteger(investigation.pending)||investigation.pending<0)throw Error('maintenance_unknown');
+        const coding={pending:(options.codingRunner?.maintenance().pending??0)+(options.potetoQaRunner?.maintenance().pending??0)+investigation.pending};
         const workflows=options.workflowRunner?await options.workflowRunner.maintenance():{pending:0};
+        const after=gate.snapshot(),configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
         const stable=before.activity_revision===after.activity_revision&&configBefore===configAfter;
-        const counts=[after.maintenance_pending??0,attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending,workflows.pending];
+        const counts=[after.maintenance_pending??0,attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending,workflows.pending,coding.pending];
         if(!counts.every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('maintenance_unknown');
         const receipt={schema_version:'fleet-maintenance/v1',machine_id:machineId,...after,observed_at:new Date().toISOString(),request_nonce:body.request_nonce,config_digest:configAfter,
-          in_flight_launches:Math.max(before.in_flight_launches,after.in_flight_launches),observation_stable:stable,attempts,scripts,orchestrators,app_servers:appServers,workflows,
+          in_flight_launches:Math.max(before.in_flight_launches,after.in_flight_launches),observation_stable:stable,attempts,scripts,orchestrators,app_servers:appServers,workflows,...(options.codingRunner||options.investigationRunner?{coding}:{}),
           quiescent:stable&&before.draining&&after.draining&&before.in_flight_launches===0&&after.in_flight_launches===0&&counts.every(n=>n===0)};
         writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_maintenance_unconfirmed'});}
@@ -909,6 +1009,19 @@ function createFleetWorkerServer(options = {}) {
     }
 
     try {
+      const absenceMatch=request.url.match(ATTEMPT_ABSENCE_PATH);
+      if(request.method==='POST'&&absenceMatch){
+        if(typeof options.attemptAbsenceProbe!=='function')throw new Error('attempt_absence_probe_unconfigured');
+        const body=await readJson(request,4096),attemptId=absenceMatch[1];
+        if(!UUID_PATTERN.test(attemptId)||typeof body.lease_owner!=='string'||!Number.isInteger(body.lease_generation)
+          ||!/^[a-f0-9-]{36}$/.test(body.request_nonce??''))throw new Error('attempt_absence_request_invalid');
+        const observed=await options.attemptAbsenceProbe({attemptId,machineId,leaseOwner:body.lease_owner,leaseGeneration:body.lease_generation});
+        const receipt={contract_version:'attempt-cleanup-absence-proof/v1',status:'absent',attempt_id:attemptId,
+          actual_machine_id:machineId,lease_owner:body.lease_owner,lease_generation:body.lease_generation,
+          observed_at:new Date(nowFn()).toISOString(),request_nonce:body.request_nonce,checks:observed.checks,discovered_targets:observed.discovered_targets};
+        if(!Array.isArray(receipt.checks)||!Array.isArray(receipt.discovered_targets)||receipt.discovered_targets.length)throw new Error('attempt_absence_proof_incomplete');
+        writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});return;
+      }
       if (
         request.method === 'POST'
         && request.url === '/harness/attempts/prepare'
@@ -987,9 +1100,13 @@ function main(env = process.env) {
     appServerRunner: runtime.appServerRunner,
     launchAdmission: runtime.launchAdmission,
     scriptRunner: runtime.scriptRunner,
+    codingRunner: runtime.codingRunner,
+    investigationRunner: runtime.investigationRunner,
+    potetoQaRunner: runtime.potetoQaRunner,
     workflowRunner: runtime.workflowRunner,
     workflowProfileCatalog:runtime.workflowProfileCatalog,
     attemptRunner: runtime.attemptRunner,
+    attemptAbsenceProbe: runtime.attemptAbsenceProbe,
     orchestratorRunner: runtime.orchestratorRunner,
     attemptToken: runtime.attemptToken,
     machineId: env.CECELIA_MACHINE_ID,
@@ -1008,6 +1125,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  createAttemptAbsenceProbe,
   createFleetRepoAllowlist,
   createFleetWorkerRuntime,
   createFleetWorkerServer,

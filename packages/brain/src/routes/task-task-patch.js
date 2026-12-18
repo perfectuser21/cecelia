@@ -1,8 +1,10 @@
+import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
+import {managedCiRecoveryMutationError,codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
 import {headedTaskMutation} from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
-import { afterTerminalTransition, isTerminalStatus } from '../lib/task-terminal.js';
+import { afterTerminalTransition, isRelayTerminalStatus, isTerminalStatus } from '../lib/task-terminal.js';
 import { authoringMutationError } from '../workflow-authoring/task-guard.js';
 
 /** 注册 tasks/:id 的字段更新与状态保护路由。 */
@@ -18,12 +20,13 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
         result: taskResult,
         description,
       } = req.body;
-      const reservedError = authoringMutationError(null, { result: taskResult });
+      const reservedError = authoringMutationError(null, { result: taskResult }) ?? managedCiRecoveryMutationError(taskResult);
       if (reservedError) return res.status(409).json(reservedError);
 
+      let stageResult;
       if (status !== undefined) {
         const current = await pool.query(
-          `SELECT status, claimed_by, payload, result,
+          `SELECT id, status, claimed_by, executor_kind, payload, result,
                   task_type,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
@@ -75,11 +78,18 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
             details: `Cannot transition from terminal status '${currentTask.status}' to '${status}'`,
           });
         }
+        if (status === 'in_progress') {
+          await assertCanvasClaim(pool, { ...currentTask, id: req.params.id }, currentTask.executor_kind ?? 'headed-session', { lock: true });
+        }
         if (status === 'completed' && currentTask.status !== 'completed') {
           if (currentTask.review_required_raw === 'true' && currentTask.review_status !== 'approved') {
             return res.status(422).json({code:'REVIEW_NOT_APPROVED',error:'完成前必须通过审核'});
           }
-          await verifyTaskCompletionPr(currentTask,req.body);
+          stageResult = (await verifyTaskCompletionPr(currentTask, req.body))?.stageResult;
+        }
+        if (isRelayTerminalStatus(status) && currentTask.status !== status) {
+          const codingError = codingPathwayCompletionError(currentTask, status);
+          if (codingError) return res.status(422).json(codingError);
         }
       }
 
@@ -110,6 +120,10 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           setClauses.push(`${column} = $${paramIndex++}`);
           params.push(value);
         }
+      }
+      if (stageResult) {
+        setClauses.push(`result = COALESCE(result, '{}'::jsonb) || $${paramIndex++}::jsonb`);
+        params.push(JSON.stringify(stageResult));
       }
       if (taskResult !== undefined) {
         setClauses.push(`success_metrics = $${paramIndex++}`);
@@ -152,6 +166,9 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       }
       return res.json(result.rows[0]);
     } catch (error) {
+      if (error.status && (error.code?.startsWith('canvas_') || error.code === 'agent_repo_unsupported')) {
+        return res.status(error.status).json({ error: error.code });
+      }
       if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(error.code)) return res.status(422).json({code:error.code,error:error.message});
       return res.status(500).json({ error: 'Failed to update task', details: error.message });
     }

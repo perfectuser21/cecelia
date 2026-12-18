@@ -1,3 +1,4 @@
+import { CANVAS_SOURCE } from './canvas-batch-source-policy.js';
 import { readMapBrainBindings, currentBrainBindingAttributes } from './map-brain-bindings.js';
 import { withConsistentSnapshot } from './consistent-read.js';
 import { loadMapImpactRadius } from './map-impact-radius.js';
@@ -436,6 +437,9 @@ export async function rebuild(pool, { scopeKey, now }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    if (scopeKey === CANVAS_SOURCE.scope_key) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`map-manifest:${scopeKey}`]);
+    }
     const manifestVersion = await loadActiveManifest(client, scopeKey, { lock: true });
     const result = await projectMapManifest({ client, manifestVersion, mode: 'rebuild' });
     const adapters = await loadMapRepoAdapters(client, scopeKey);

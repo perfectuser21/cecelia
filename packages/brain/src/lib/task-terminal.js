@@ -17,6 +17,8 @@ import { TERMINAL_STATUSES, RELAY_TERMINAL_STATUSES } from './task-status-transi
 import { bilibiliVerificationSource, standaloneSourceList } from '../workflow-foundation/standalone-source.js';
 
 /** 守卫用：唯一允许出现字面量终态 UPDATE 的模块（相对 src/）。 */
+import { codingPathwayTerminalGateSql, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
+
 export const TERMINAL_WRITE_HUB_MODULE = 'lib/task-terminal.js';
 
 /**
@@ -24,6 +26,7 @@ export const TERMINAL_WRITE_HUB_MODULE = 'lib/task-terminal.js';
  * may_write_terminal=true 的模块源码必须调用 afterTerminalTransition( 或 finalizeTask(。
  */
 export const TASK_STATUS_WRITER_REGISTRY = Object.freeze([
+  { module: 'lib/registered-qa-author.js', may_write_terminal: true, reason: '独立签名的作者回执与当前父子候选 CAS 成功后触发终态接棒' },
   { module: 'routes/tasks-status.js', may_write_terminal: true, reason: 'PATCH /api/brain/tasks/:id 动态 SET；终态写完调 afterTerminalTransition（含已 completed 补写 handoff）' },
   { module: 'routes/task-task-patch.js', may_write_terminal: true, reason: 'PATCH /:id 动态 SET；终态写完调 afterTerminalTransition' },
   { module: 'callback-processor.js', may_write_terminal: true, reason: '执行回调事务内 CAS 写 newStatus；COMMIT 后调 afterTerminalTransition' },
@@ -212,7 +215,10 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   const standaloneStartFailure=opts.standaloneStartFailureReconciliation;
   if(standaloneStartFailure!==undefined){
     const receiptReason=standaloneStartFailure.receiptReason??'standalone_start_unconfirmed';
-    const reviewSource = receiptReason==='standalone_business_unconfirmed' ? 'notion_leadgen_102' : 'notion_leadgen_101';
+    const collectionCleanup = standaloneStartFailure.collectionOpenAppTimeout === true
+      || standaloneStartFailure.collectionAccountFallback === true || standaloneStartFailure.collectionReviewVideoTimeout === true;
+    if(collectionCleanup && receiptReason!=='standalone_cleanup_unconfirmed')throw Error('standalone_terminal_proof_invalid');
+    const reviewSource = collectionCleanup || receiptReason==='standalone_business_unconfirmed' ? 'notion_leadgen_102' : 'notion_leadgen_101';
     if(!['standalone_start_unconfirmed','standalone_cleanup_unconfirmed','standalone_business_unconfirmed'].includes(receiptReason))throw Error('standalone_terminal_proof_invalid');
     if(foundation!==undefined||standalone!==undefined||taskId==null||status!=='failed'
       ||!/^[a-f0-9-]{36}$/.test(standaloneStartFailure.runId??'')||!/^[a-f0-9]{64}$/.test(standaloneStartFailure.requestSha??''))throw Error('standalone_terminal_proof_invalid');
@@ -251,6 +257,17 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
         AND result#>>'{foundation_reconciliation,dbos_status}'='SUCCESS'`);
     }
   }else where.push("payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1' AND NOT COALESCE(result ? 'foundation_runner',false)");
+  if (isRelayTerminalStatus(status)) {
+    const merge = status === 'completed' ? opts.codingMergeProof : null;
+    const currentStatus = `'${status}'`;
+    const durablePostMerge = opts.durablePostMerge === true;
+    if (durablePostMerge && (!merge || opts.mergeResult?.[TOONFLOW_POST_MERGE_RELAY]?.state !== 'pending')) {
+      throw Error('toonflow_post_merge_relay_required');
+    }
+    where.push(merge
+      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge })
+      : codingPathwayTerminalGateSql(currentStatus));
+  }
   const returning = ['id', 'status', ...toList(opts.returning).filter((c) => c !== 'id' && c !== 'status')];
   const sql = `UPDATE tasks SET ${sets.join(', ')} WHERE ${where.join(' AND ')} RETURNING ${returning.join(', ')}`;
   return { sql, params };

@@ -4,6 +4,8 @@ import pg from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { beforeAll, beforeEach, afterAll, describe, it, expect, vi } from 'vitest';
+import { CANVAS_SOURCE } from '../../lib/canvas-batch-source-policy.js';
+import { codingReceipt, codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 // These tests intentionally require a local scratch DB and an isolated schema.
 const url = validateTestDatabaseUrl(process.env.TEST_DATABASE_URL);
@@ -14,14 +16,9 @@ const { holder, dbProxy } = vi.hoisted(() => {
 });
 vi.mock('../../db.js', () => ({ default: dbProxy }));
 const mockCreateTask = vi.fn().mockResolvedValue({ success: true, task: { id: 'new-task-id' } });
-vi.mock('../../actions.js', () => ({
+vi.mock('../../actions.js', async original => ({
+  ...await original(),
   createTask: mockCreateTask,
-  updateTask: vi.fn(),
-  createGoal: vi.fn(),
-  updateGoal: vi.fn(),
-  triggerN8n: vi.fn(),
-  setMemory: vi.fn(),
-  batchUpdateTasks: vi.fn(),
 }));
 
 vi.mock('../../quarantine.js', () => ({ handleTaskFailure: vi.fn(async () => ({})), classifyFailure: vi.fn(() => ({})) }));
@@ -217,4 +214,58 @@ describe('suggestion plan callback with PostgreSQL', () => {
     expect(mockCreateTask).not.toHaveBeenCalled(); expect(runTickSafe).not.toHaveBeenCalled(); expect(handleTaskFailure).not.toHaveBeenCalled();
   });
 
+});
+
+describe('编码任务动作、执行回调与真实 PostgreSQL 结单门', () => {
+  async function prepare(result, repo) {
+    await pool.query("UPDATE tasks SET task_type='dev', result=$2, payload=$3 WHERE id=$1",
+      [taskId, result, { repo, headed_manual: true, current_run_id: runId }]);
+  }
+
+  async function readStatus() {
+    return (await pool.query('SELECT status FROM tasks WHERE id=$1', [taskId])).rows[0].status;
+  }
+
+  it.each(['单条动作', '批量动作'])('%s拒绝仅有阶段验收的 Canvas 任务，并允许已验证的无 PR 结单', async entry => {
+    const { updateTask, batchUpdateTasks } = await import('../../actions.js');
+    const execute = status => entry === '单条动作'
+      ? updateTask({ task_id: taskId, status })
+      : batchUpdateTasks({ filter: { status: 'in_progress' }, update: { status } });
+    const result = codingStageReceipt(taskId);
+    const repo = CANVAS_SOURCE.source_repo;
+    const { ship_candidate: candidate, coding_pathway_stage_verification: stage } = result;
+    const prUrl = `https://github.com/${repo}/pull/${candidate.pr_number}`;
+    Object.assign(candidate, { repo, pr_url: prUrl });
+    stage.pr_url = prUrl;
+    await prepare(result, repo);
+    await execute('completed');
+    expect(await readStatus()).toBe('in_progress');
+
+    const proof = codingReceipt(taskId).coding_pathway_verification;
+    Object.assign(proof, { actor: stage.actor, pr_url: stage.pr_url, head_sha: stage.head_sha });
+    proof.evidence = result.coding_pathway_selection.acceptance.map(criterion => ({ ...stage.evidence[0], criterion }));
+    await prepare({ ...result, coding_pathway_verification: proof }, repo);
+    await execute('completed');
+    expect(await readStatus()).toBe('in_progress');
+
+    await prepare(codingReceipt(taskId), 'perfectuser21/cecelia');
+    await execute('completed_no_pr');
+    expect(await readStatus()).toBe('completed_no_pr');
+  });
+
+  it.each(['HTTP 回调', '队列回调'])('%s拒绝用阶段凭证结单，并保留原候选', async entry => {
+    const result = codingStageReceipt(taskId);
+    await prepare(result, 'perfectuser21/cecelia');
+    const body = { task_id: taskId, run_id: runId, status: 'AI Done',
+      pr_url: result.ship_candidate.pr_url, result: { findings: '候选检查通过' } };
+    if (entry === 'HTTP 回调') {
+      await request(app).post('/api/brain/execution-callback').send(body);
+    } else {
+      const { processExecutionCallback } = await import('../../callback-processor.js');
+      await processExecutionCallback(body, pool);
+    }
+    const row = (await pool.query('SELECT status, result FROM tasks WHERE id=$1', [taskId])).rows[0];
+    expect(row.status).toBe('in_progress');
+    expect(row.result).toEqual(result);
+  });
 });

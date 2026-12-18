@@ -20,7 +20,7 @@ export async function startStandaloneSkillRun(pool,runId,input){
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const task=(await client.query('SELECT id,status,payload,result,claimed_by,claimed_at FROM tasks WHERE id=$1 FOR UPDATE',[input.task_id])).rows[0];
+  const task=(await client.query('SELECT id,tenant_id,status,payload,result,claimed_by,claimed_at FROM tasks WHERE id=$1 FOR UPDATE',[input.task_id])).rows[0];
   conflict(task?.status==='in_progress'&&task.claimed_at&&task.claimed_by===input.claimer&&Number.isFinite(Date.parse(input.claimed_at))
    &&new Date(task.claimed_at).toISOString()===new Date(input.claimed_at).toISOString(),'任务持有者或claim已变化');
   const reservation=task.result?.standalone_claim;
@@ -53,6 +53,21 @@ export async function startStandaloneSkillRun(pool,runId,input){
     &&evidenceHash(original.expected_path)===evidenceHash(definition.expected_path)
     &&definition.attempt_key===task.id+':1'
     &&scope.limit===1&&matchesBusiness,'原始派单或业务范围已变化');
+   if(stage==='104'){
+    const approved=task.result?.standalone_outreach_approval;
+    const confirmed=task.result?.standalone_outreach_order;
+    const originalOrder=reservation.outreach_scope;
+    conflict(approved&&confirmed?.scope&&confirmed.tenant_id===task.tenant_id&&originalOrder
+     &&reservation.outreach_approval&&scope.outreach_scope&&scope.outreach_approval
+     &&evidenceHash({...confirmed.scope,run_tag:runId})===evidenceHash(originalOrder)
+     &&evidenceHash(approved)===evidenceHash(reservation.outreach_approval)
+     &&evidenceHash(scope.outreach_approval)===evidenceHash(reservation.outreach_approval)
+     &&evidenceHash(scope.outreach_scope)===evidenceHash(originalOrder)
+     &&scope.task_id===task.id&&scope.run_tag===runId&&scope.profile===originalOrder.profile
+     &&scope.serial===originalOrder.serial&&scope.line===originalOrder.line_key
+     &&scope.expected_account===approved.sender_douyin_id&&scope.company?.company_id===originalOrder.company_id
+     &&Date.parse(approved.expires_at)>Date.now(),'触达原订单或批准正文范围已变化');
+   }
    conflict(!task.payload.scope||evidenceHash(task.payload.scope)===evidenceHash(scope)&&evidenceHash(task.payload.skill)===evidenceHash(skill),'起跑后不能修改范围或Skill');
    await client.query("UPDATE tasks SET payload=payload||$2::jsonb WHERE id=$1",[task.id,JSON.stringify({execution_mode:'standalone-skill',scope,skill})]);
   }

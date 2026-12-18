@@ -1,4 +1,4 @@
-vi.mock('../../lib/task-completion-pr.js',()=>({verifyTaskCompletionPr:async task=>{if(task.pr_url&&!task.pr_merged_at)throw Object.assign(Error('PR_NOT_MERGED'),{code:'PR_NOT_MERGED',pr_url:task.pr_url});return null;}}));
+vi.mock('../../lib/task-completion-pr.js',()=>({verifyTaskCompletionPr:async task=>{if(task.pr_url&&!task.pr_merged_at)throw Object.assign(Error('PR_NOT_MERGED'),{code:'PR_NOT_MERGED',pr_url:task.pr_url});return task.verifiedPr ?? null;}}));
 import { describe, expect, it, vi } from 'vitest';
 import { registerTaskPatchRoute } from '../task-task-patch.js';
 
@@ -39,6 +39,41 @@ function captureHandler(pool) {
 }
 
 describe('registerTaskPatchRoute', () => {
+  it('拒绝通过通用任务字段写入受管续跑记录', async () => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'task-1' }, body: { result: { managed_ci_recovery: null } }, headers: {},
+    }, response);
+    expect(response.statusCode).toBe(409);
+    expect(response.body.code).toBe('MANAGED_CI_RECOVERY_RESULT_RESERVED');
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('拒绝通过通用任务字段写入独立验收执行失败回执', async () => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'task-1' }, body: { result: { coding_pathway_qa_failure: {} } }, headers: {},
+    }, response);
+    expect(response.statusCode).toBe(409);
+    expect(response.body.code).toBe('CODING_QA_FAILURE_RESULT_RESERVED');
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('拒绝通过通用任务字段写入或清空权威合并请求', async () => {
+    const pool = { query: vi.fn() };
+    const handler = captureHandler(pool);
+    for (const request of [null, { run_id: 'fixture', head: 'a'.repeat(40) }]) {
+      const response = createResponse();
+      await handler({ params: { id: 'task-1' },
+        body: { result: { coding_pathway_shipping_request: request } }, headers: {} }, response);
+      expect(response.statusCode).toBe(409);
+      expect(response.body.code).toBe('CODING_SHIPPING_REQUEST_RESULT_RESERVED');
+    }
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('未完成硬依赖时拒绝 blocked → queued', async () => {
     const pool = {
       query: vi.fn().mockResolvedValue({
@@ -79,6 +114,76 @@ describe('registerTaskPatchRoute', () => {
 
 
 describe('dev字段更新入口的完成门', () => {
+  const selection = {
+    playbook: 'bug-fix', source_revision: 'a'.repeat(40), intent: '修复回归',
+    acceptance: ['原用例通过'], actor: 'headed:developer'
+  };
+  const verification = {
+    task_id: 'coding-task', playbook: selection.playbook,
+    source_revision: selection.source_revision, verdict: 'pass',
+    evidence: [{ criterion: '原用例通过', ref: 'https://github.com/example/project/actions/runs/1', sha256: 'b'.repeat(64) }]
+  };
+
+  it('结单时在同一写入中保留服务核验的原合并 SHA 与实际部署 SHA', async () => {
+    const seal = { head: 'a'.repeat(40), deployment: { merge_sha: 'b'.repeat(40), release_sha: 'c'.repeat(40) } };
+    const task = { id: 'coding-task', status: 'in_progress', task_type: 'dev',
+      result: { coding_pathway_selection: selection, coding_pathway_verification: verification },
+      verifiedPr: { stageResult: { qa_stage_seal: seal } } };
+    const pool = { query: vi.fn().mockResolvedValue({ rows: [task] }) };
+    const response = createResponse();
+    await captureHandler(pool)({ params: { id: task.id }, body: { status: 'completed' }, headers: {} }, response);
+    expect(response.statusCode).toBe(200);
+    const [sql, params] = pool.query.mock.calls.find(([query]) => query.startsWith('UPDATE tasks'));
+    expect(sql).toContain('result =');
+    expect(params).toContain(JSON.stringify({ qa_stage_seal: seal }));
+  });
+
+  it('拒绝通用字段重写受保护的部署核验', async () => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({ params: { id: 'coding-task' },
+      body: { result: { qa_stage_seal: null } }, headers: {} }, response);
+    expect(response.statusCode).toBe(409);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{}, 'CODING_PATHWAY_SELECTION_REQUIRED'],
+    [{ coding_pathway_selection: selection }, 'CODING_PATHWAY_VERIFICATION_REQUIRED'],
+    [{ coding_pathway_selection: selection,
+       coding_pathway_verification: { ...verification, task_id: 'another-task' } },
+    'CODING_PATHWAY_VERIFICATION_REQUIRED'],
+    [{ coding_pathway_selection: selection, coding_pathway_verification: verification }, null]
+  ])('只接受已保存且绑定原单的验收凭证，预期 %j %s', async (result, expectedCode) => {
+    const pool = { query: vi.fn().mockResolvedValue({
+      rows: [{ id: 'coding-task', status: 'in_progress', task_type: 'dev', result }]
+    }) };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'coding-task' },
+      body: { status: 'completed', result: { coding_pathway_verification: verification } },
+      headers: {},
+    }, response);
+    expect(response.statusCode).toBe(expectedCode ? 422 : 200);
+    if (expectedCode) expect(response.body.code).toBe(expectedCode);
+  });
+
+  it.each(['dev', 'codex_dev'])('缺少 Poteto PLAY 记录的 %s 任务不能完成', async task_type => {
+    const pool = {
+      query: vi.fn().mockResolvedValue({
+        rows: [{ id: 'coding-task', status: 'in_progress', task_type, result: {} }],
+      }),
+    };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'coding-task' },
+      body: { status: 'completed' },
+      headers: {},
+    }, response);
+    expect(response.statusCode).toBe(422);
+    expect(pool.query).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [{review_required_raw:'true',review_status:'rejected'},'REVIEW_NOT_APPROVED'],
     [{review_required_raw:'true',review_status:'pending'},'REVIEW_NOT_APPROVED'],

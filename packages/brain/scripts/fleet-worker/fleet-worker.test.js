@@ -1587,6 +1587,37 @@ describe('Fleet Worker production runtime assembly', () => {
     }
   });
 
+  it('keeps the Worker available when the optional Poteto QA profile is invalid', async () => {
+    const { createFleetWorkerRuntime } = await loadServerContract();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-worker-runtime-'));
+    const tokenFile = path.join(root, 'worker-token');
+    const invalidProfile = path.join(root, 'poteto-qa-launcher.json');
+    fs.writeFileSync(tokenFile, 'fleet-worker-token-at-least-32-bytes\n', { mode: 0o600 });
+    fs.writeFileSync(invalidProfile, '{"launcher":"relative"}\n', { mode: 0o600 });
+    const warnings = [];
+    const spy = vi.spyOn(console, 'warn').mockImplementation((...args) => warnings.push(args.join(' ')));
+
+    try {
+      const runtime = createFleetWorkerRuntime({
+        env: {
+          CECELIA_MACHINE_ID: 'us-mac-m4',
+          CECELIA_RUNNER_DIGEST: `sha256:${'a'.repeat(64)}`,
+          CECELIA_FLEET_WORKER_TOKEN_FILE: tokenFile,
+          CECELIA_FLEET_DATA_ROOT: path.join(root, 'data'),
+          CECELIA_POTETO_QA_LAUNCHER_PROFILE: invalidProfile,
+        },
+        runCommand: vi.fn(),
+      });
+
+      expect(runtime.attemptRunner).toBeTruthy();
+      expect(runtime.potetoQaRunner).toBeNull();
+      expect(warnings).toContain('[fleet-worker] poteto_qa_launcher_config_invalid');
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('separates OrbStack-mountable attempt data from protected state and credentials', async () => {
     const { createFleetWorkerRuntime } = await loadServerContract();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-worker-runtime-'));

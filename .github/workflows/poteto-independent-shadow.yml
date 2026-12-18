@@ -1,0 +1,108 @@
+name: Poteto 独立验收试验
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 独立验收试验 PR 编号
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  resolve-head:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.display_title != 'CI metadata edit' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      head: ${{ steps.resolve.outputs.head }}
+    steps:
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_HEAD: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          head=$EVENT_HEAD
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)
+          fi
+          [[ "$head" =~ ^[a-f0-9]{40}$ ]]
+          printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
+  independent-shadow:
+    needs: resolve-head
+    concurrency:
+      group: poteto-independent-shadow-${{ needs.resolve-head.outputs.head }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: 核对独立验收试验凭证
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POTETO_PR_NUMBER: ${{ inputs.pr_number }}
+          POTETO_EXPECTED_HEAD: ${{ needs.resolve-head.outputs.head }}
+          POTETO_CI_HEAD: ${{ github.event.workflow_run.head_sha }}
+          POTETO_CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          POTETO_INDEPENDENT_SHADOW: '1'
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+        run: node scripts/ci/poteto-merge-gate.mjs
+      - name: 补齐当前提交的候选核验
+        if: github.event_name == 'workflow_run' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+          POTETO_CI_HEAD: ${{ github.event.workflow_run.head_sha }}
+          POTETO_CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: node scripts/ci/poteto-merge-gate.mjs
+  recover-failed-managed:
+    if: >-
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.display_title != 'CI metadata edit' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'cp-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: 按原受管任务接续真实失败
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+        run: node scripts/ci/poteto-ci-recovery.mjs

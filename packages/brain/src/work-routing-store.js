@@ -1,12 +1,19 @@
+import { isDeepStrictEqual } from 'node:util';
+import {authorizedAuthorRoute} from './lib/registered-qa-author-route.js';
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { readRegisteredBase } from './execution-directory/registered-coding-repository.js';
+import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
+import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
+import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertGpuExecutionSupported} from './lib/gpu-execution-contract.js';
 import {assertAppServerAuthority} from './app-server/task-authority.js';
 import { assertJanitorAuthority } from './janitor-authority.js';
-import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-
+import { GIT_SHA_PATTERN, loadRepositoryFacts, resolveCanonicalRoutingEvidence } from './work-routing-repository.js';
 import { routeWork } from './work-router.js';
+import { assertInvestigationMapOwnership } from './lib/coding-investigation-relay.js';
+import { continuationSourcePrefix, trustedInvestigationContinuation, investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
 import { isCanonicalTaskBranch } from './orchestrator/workspace-spec.js';
 import {
   assertRouteSnapshotLaunchAuthority,
@@ -23,7 +30,8 @@ import {
 } from './lib/owner-decision.js';
 import { addTaskDependencies } from './lib/task-dependencies.js';
 
-const GIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
+const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
+export { loadRepositoryFacts, resolveCanonicalRoutingEvidence };
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return value.map(canonicalJson);
@@ -66,73 +74,8 @@ function normalizeDirectContractSeed(request, decision) {
   });
 }
 
-function repositoryRoot(repo, repositoryFacts) {
-  const fact = repositoryFacts.find((candidate) => candidate.repo === repo);
-  if (repo === 'cecelia' && process.env.REPO_ROOT) return process.env.REPO_ROOT;
-  if (repo === 'zenithjoy-workspace' && process.env.REPO_ROOT_ZENITHJOY) {
-    return process.env.REPO_ROOT_ZENITHJOY;
-  }
-  if (repo === 'zenithjoy-skills' && process.env.REPO_ROOT_ZENITHJOY_SKILLS) return process.env.REPO_ROOT_ZENITHJOY_SKILLS;
-  return fact?.path || process.cwd();
-}
-
-export async function resolveCanonicalRoutingEvidence(request, repositoryFacts) {
-  const branch = request.branch ?? [
-    'cp-route',
-    request.source,
-    createHash('sha256')
-      .update(`${request.source}:${request.source_id}`)
-      .digest('hex')
-      .slice(0, 8),
-  ].join('-');
-  let baseSha = request.base_sha ?? null;
-  if (!baseSha) {
-    try {
-      baseSha = execFileSync(
-        'git',
-        ['rev-parse', '--verify', 'origin/main^{commit}'],
-        {
-          cwd: repositoryRoot(request.repo, repositoryFacts),
-          encoding: 'utf8',
-          timeout: 10_000,
-          maxBuffer: 1024 * 1024,
-        },
-      ).trim();
-    } catch {
-      const error = new Error('routing_evidence_unavailable');
-      error.code = 'routing_evidence_unavailable';
-      throw error;
-    }
-  }
-  if (!isCanonicalTaskBranch(branch) || !GIT_SHA_PATTERN.test(baseSha)) {
-    const error = new Error('routing_evidence_invalid');
-    error.code = 'routing_evidence_invalid';
-    throw error;
-  }
-  return Object.freeze({ branch, base_sha: baseSha });
-}
-
-export async function loadRepositoryFacts(client) {
-  const result = await client.query(
-    `SELECT scope_key, repo, adapter_config
-       FROM map_scope_repositories
-      ORDER BY scope_key, repo`,
-  );
-  return result.rows.map((row) => ({
-    scope_key: row.scope_key,
-    repo: row.repo,
-    path: row.adapter_config?.path ?? null,
-    aliases: [...new Set([...(Array.isArray(row.adapter_config?.aliases) ? row.adapter_config.aliases : []),
-      ...(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.adapter_config?.source_repo || '')
-        // 来源投影只引用物理仓；不能自动占用物理仓的调用别名。
-        && [row.adapter_config.source_repo, row.adapter_config.source_repo.split('/')[1]].includes(row.repo)
-        ? [row.adapter_config.source_repo, row.adapter_config.source_repo.split('/')[1], `https://github.com/${row.adapter_config.source_repo}.git`, `git@github.com:${row.adapter_config.source_repo}.git`] : []),
-    ])],
-  }));
-}
-
-async function assertMutationMapScopeResolvable(client, decision) {
-  if (decision.work_kind !== 'coding_mutation') return;
+export async function assertMutationMapScopeResolvable(client, decision) {
+  if (decision.work_kind !== 'coding_mutation' || isCanvasRepository(decision.repo)) return;
   if (!Array.isArray(decision.map_scope) || decision.map_scope.length === 0) {
     const error = new Error('routing_map_scope_unresolved');
     error.code = 'routing_map_scope_unresolved';
@@ -192,11 +135,24 @@ export async function resolveParentTaskId(client, raw) {
 // 与接班收据实际写入的字段保持单一来源，不在此处重复硬编码键名。
 export function stripReanchorEvidence(evidence) {
   return Object.fromEntries(
-    Object.entries(evidence ?? {}).filter(([key]) => !REANCHOR_EVIDENCE_KEYS.includes(key)),
+    Object.entries(evidence ?? {}).filter(([key]) => key !== CANVAS_MIGRATION_EVIDENCE && !REANCHOR_EVIDENCE_KEYS.includes(key)),
   );
 }
 
 export async function createRoutedTask(db, request, repositoryFacts = null, options = {}) {
+  const qaAuthor = authorizedAuthorRoute(request,options,db);
+  const continuation = options[trustedInvestigationContinuation];
+  if (String(request.source_id ?? '').startsWith(continuationSourcePrefix) && !(continuation
+    && request.source === 'child' && request.source_id === continuationSourcePrefix + request.parent_task_id
+    && request.requested_task_type === 'codex_dev' && request.mutation_intent === 'write')) {
+    throw new Error('invalid_coding_investigation_source');
+  }
+  const investigation = options[trustedCodingInvestigation];
+  if (String(request.source_id ?? '').startsWith(investigationSourcePrefix) && !(investigation
+    && request.source === 'conversation' && request.requested_task_type === 'research'
+    && request.mutation_intent === 'read_only' && investigation === request.metadata?.coding_investigation)) {
+    throw new Error('invalid_coding_investigation_source');
+  }
   assertGpuExecutionSupported(request.metadata);
   assertActiveDevelopmentTask({kernel_continuation: request.kernel_continuation, task_type: request.requested_task_type ?? request.task?.task_type, payload:{...(request.metadata || {}), ...(request.task?.payload || {})}});
   assertGpuExecutionSupported(request.task?.payload);
@@ -238,15 +194,58 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         LIMIT 1`,
       [request.source, request.source_id, decision.router_version],
     );
+    const persistedReceipt = existing.rows[0]?.persisted_receipt;
+    if (investigation) {
+      decision.evidence = { ...decision.evidence, coding_investigation: persistedReceipt?.evidence?.coding_investigation ?? investigation };
+    }
+    const toonflowBootstrap = hasToonflowBootstrapScope(decision.map_scope);
+    const toonflowCoding = decision.repo === TOONFLOW.registry && decision.pipeline === 'agent_development'
+      && hasToonflowCodingScope(decision.map_scope);
+    const registeredRepo = decision.pipeline === 'agent_development'
+      && facts.find(fact => fact.repo === decision.repo)?.managed_coding_repo;
+    let registeredBase;
+    if (registeredRepo) {
+      registeredBase = persistedReceipt?.evidence ?? await readRegisteredBase(registeredRepo);
+      const suppliedRef = routedRequest.metadata?.base_ref;
+      if (registeredBase.base_repo !== registeredRepo || !registeredBase.base_ref?.startsWith('refs/heads/')
+        || (suppliedRef && suppliedRef !== registeredBase.base_ref)
+        || (routedRequest.base_sha && routedRequest.base_sha !== registeredBase.base_sha)) {
+        throw Object.assign(new Error('routing_evidence_invalid'), {code:'routing_evidence_invalid'});
+      }
+      routedRequest = {...routedRequest, base_sha:registeredBase.base_sha};
+    } else if (toonflowBootstrap) {
+      const baseSha = await resolveToonflowBootstrapBase(routedRequest, decision, persistedReceipt);
+      routedRequest = { ...routedRequest, base_sha: baseSha };
+    } else if (toonflowCoding) {
+      const suppliedRef = routedRequest.metadata?.base_ref;
+      const persisted = persistedReceipt?.evidence;
+      if ((suppliedRef != null && suppliedRef !== TOONFLOW.baseRef)
+        || (persisted && persisted.base_ref !== TOONFLOW.baseRef)) {
+        throw Object.assign(new Error('routing_evidence_invalid'), { code: 'routing_evidence_invalid' });
+      }
+      let baseSha = persisted?.base_sha;
+      if (!persisted) {
+        try {
+          baseSha = await readToonflowMaster();
+        } catch (error) {
+          if (!(error instanceof ToonflowBootstrapMasterError)) throw error;
+          throw new ToonflowBootstrapMasterError('toonflow_coding_master_unavailable', 503);
+        }
+      }
+      if (routedRequest.base_sha != null && routedRequest.base_sha !== baseSha) {
+        throw new ToonflowBootstrapMasterError('toonflow_coding_master_stale', 409);
+      }
+      routedRequest = { ...routedRequest, base_sha: baseSha };
+    }
     if (
       decision.work_kind === 'coding_mutation'
       && (!decision.evidence.branch || !decision.evidence.base_sha)
     ) {
-      const persistedEvidence = existing.rows[0]?.persisted_receipt?.evidence;
+      const persistedEvidence = persistedReceipt?.evidence;
       const evidence = persistedEvidence
         ? {
-            branch: request.branch ?? persistedEvidence.branch,
-            base_sha: request.base_sha ?? persistedEvidence.base_sha,
+            branch: routedRequest.branch ?? persistedEvidence.branch,
+            base_sha: routedRequest.base_sha ?? persistedEvidence.base_sha,
           }
         : await (options.resolveRoutingEvidence ?? resolveCanonicalRoutingEvidence)(
           { ...routedRequest, repo: decision.repo },
@@ -265,6 +264,44 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       const error = new Error('routing_evidence_invalid');
       error.code = 'routing_evidence_invalid';
       throw error;
+    }
+    if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
+      throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
+    }
+    const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap && !toonflowCoding;
+    if (registeredRepo) {
+      decision = {...decision, evidence:{...decision.evidence, base_repo:registeredRepo, base_ref:registeredBase.base_ref, registered_coding:true}};
+    } else if (toonflowBootstrap) {
+      decision = toonflowBootstrapRoutingEvidence(routedRequest, decision);
+    } else if (toonflowCoding) {
+      const identity = { ...decision.evidence, repo: decision.repo, base_repo: TOONFLOW.repo,
+        base_ref: TOONFLOW.baseRef, map_scope: decision.map_scope };
+      if (!matchesToonflowCodingPayload(identity)) {
+        throw Object.assign(new Error('routing_evidence_invalid'), { code: 'routing_evidence_invalid' });
+      }
+      decision = { ...decision, evidence: { ...decision.evidence, base_ref: TOONFLOW.baseRef } };
+    } else if (canvasRepo) {
+      decision = { ...decision, evidence: await canvasRoutingEvidence(client, decision) };
+    }
+    const directTargets = options.toonflowTargetScope;
+    if (directTargets !== undefined) {
+      const publishedTargets = persistedReceipt?.evidence?.toonflow_target_scope;
+      if (!toonflowCoding || request.source !== 'conversation' || !directTargets
+          || (publishedTargets !== undefined && !isDeepStrictEqual(directTargets, publishedTargets))) {
+        throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
+      }
+      if (!persistedReceipt || publishedTargets !== undefined) {
+        decision.evidence = { ...decision.evidence, toonflow_target_scope: directTargets };
+      }
+    }
+    if (continuation) {
+      if (persistedReceipt && persistedReceipt.evidence?.coding_investigation_task_id !== request.parent_task_id) {
+        throw new Error('invalid_coding_investigation_source');
+      }
+      const targetScope = persistedReceipt?.evidence?.toonflow_target_scope
+        ?? (!persistedReceipt && await assertInvestigationMapOwnership(client, decision, continuation));
+      decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id,
+        ...(targetScope && { toonflow_target_scope: targetScope }) };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），
@@ -296,10 +333,13 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       impact_contract_required: decision.impact_contract_required,
       ...(decision.evidence.branch ? { branch: decision.evidence.branch } : {}),
       ...(decision.evidence.base_sha ? { base_sha: decision.evidence.base_sha } : {}),
+      ...(toonflowCoding ? { base_ref: TOONFLOW.baseRef } : {}),
       ...(decision.pipeline === 'headed_development' ? {headed_manual:'true',orchestrator:'headed-session'} : {}),
       ...(decision.pipeline === 'agent_development' ? { orchestrator: 'codex-bridge',
-        base_repo: decision.repo.includes('/') ? decision.repo : `perfectuser21/${decision.repo}` } : {}),
+        base_repo: registeredRepo || (decision.repo.includes('/') ? decision.repo : `perfectuser21/${decision.repo}`),
+        ...(registeredRepo && {base_ref:registeredBase.base_ref,registered_coding:true}) } : {}),
     };
+    if (!registeredRepo) delete payload.registered_coding;
     // 调用方沿用旧 kernel 元数据（如 GP 签字 metadata）时不把 kernel-v1 标记带进现役开发单
     delete payload.harness_runtime;
     delete payload.harness_mode;
@@ -359,6 +399,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         direct_contract_seed: persisted.direct_contract_seed ?? null,
         decided_at: persisted.created_at,
       };
+      if (canvasRepo) await assertCanvasRoutingSourceCurrent(client, decision.evidence);
       if (ownsTransaction) await client.query('COMMIT');
       return {
         task_id: existing.rows[0].task_id,
@@ -390,11 +431,11 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
          domain, okr_initiative_id, ability_id, blocked_at,
          tags, prd_content, execution_profile, owner_role, delivery_type,
          created_by, dept, phase, executor_kind,
-         parent_task_id, sequence_no, kind, blocked_reason, blocked_detail
+         parent_task_id, sequence_no, kind, blocked_reason, blocked_detail, id
        ) VALUES (
          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,
          $16,$17,$18,$19,$20,$21,$22,$23,$24,
-         $25::uuid, $26::int, $27, $28, $29::jsonb
+         $25::uuid, $26::int, $27, $28, $29::jsonb, COALESCE($30::uuid,gen_random_uuid())
        ) RETURNING *`,
       [
         request.title,
@@ -426,6 +467,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         taskKind,
         task.blocked_reason ?? null,
         task.blocked_detail == null ? null : JSON.stringify(task.blocked_detail),
+        qaAuthor?.evidence.author_task_id ?? null,
       ],
     );
     const taskId = taskResult.rows[0].id;
@@ -458,6 +500,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (Array.isArray(payload.depends_on) && payload.depends_on.length > 0) {
       await addTaskDependencies(client, taskId, payload.depends_on, { strict: false });
     }
+    if (canvasRepo) await assertCanvasRoutingSourceCurrent(client, decision.evidence);
     if (ownsTransaction) await client.query('COMMIT');
     return {
       task_id: taskId,

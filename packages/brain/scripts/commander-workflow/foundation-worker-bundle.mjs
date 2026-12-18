@@ -1,10 +1,15 @@
+import {bindNotionExecution} from '../../src/workflow-foundation/notion-execution.js';
+import {modeLines} from '../../src/workflow-foundation/notion-mode-projection.js';
 import fs from 'node:fs';
+import {selectWorkflowAgents,validateAgentSelection} from './workflow-agent-bindings.mjs';
+import {projectManagedBinding} from './managed-resource-binding.mjs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {loadCommanderManifest} from './host.mjs';
 import {normalizeCommanderRun,normalizeCommanderPlaybook,digest,canonical} from '../../src/orchestrator/commander-decision.js';
 import {normalizeCodexAuth} from '../coding-workflow/lib/codex-auth.mjs';
+import {resolveAgentWorkflowSkills} from '../../src/workflow-foundation/contracts.js';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const HASH=/^[a-f0-9]{64}$/;
 const REPO=/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -51,17 +56,45 @@ function ensureDirectory(root,relative){
 function rejectTemplateAuthority(value){
  if(!object(value)&&!Array.isArray(value))return;
  for(const [key,item] of Object.entries(value)){
-  if(/^(cwd|runtimeRoot|codex_auth|codexHome|codexBin|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
+  if(/^(agent_selection|managed_resource_assignment|cwd|runtimeRoot|codex_auth|codex_auth_profiles|resolved_auth_mode|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
   if(key==='command'&&!['@node','@codex'].includes(item))fail('profile_command_rejected');
   rejectTemplateAuthority(item);
  }
 }
-function injectLocalConfiguration(template,config,cwd){
+export function validateAuthProfiles(profiles){
+ if(profiles===undefined)return;
+ if(!object(profiles)||!Object.keys(profiles).length)fail('auth_profile_invalid');
+ for(const [mode,profile] of Object.entries(profiles)){
+  if(normalizeCodexAuth(profile)?.mode!==mode)fail('auth_profile_invalid');
+ }
+}
+function localAuth(config,mode){
+ if(mode===undefined)return normalizeCodexAuth(config.codex_auth);
+ if(!['api-only','subscription'].includes(mode))fail('auth_profile_invalid');
+ const profiles=config.codex_auth_profiles;
+ validateAuthProfiles(profiles);
+ const selected=profiles?.[mode]??(config.codex_auth?.mode===mode?config.codex_auth:undefined);
+ if(!selected)fail('auth_profile_missing');
+ return normalizeCodexAuth(selected);
+}
+// 只检查给定环境下选择的本机档案，不读取登录凭据，不表示账号可用或已经扣费。
+export function previewNotionExecution(config,environment,modeProperty) {
+ const {executionMode,resolvedAuthMode}=bindNotionExecution(modeProperty,environment);
+ const selected=localAuth(config,resolvedAuthMode);
+ const route={execution_mode:executionMode,resolved_auth_mode:selected.mode};
+ return {...route,receipt:modeLines(route)[0]};
+}
+function injectLocalConfiguration(template,config,cwd,mode){
  const profile={...structuredClone(template),cwd,runtimeRoot:installedBrainRoot};
- if(config.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(config.codex_auth);
+ const auth=localAuth(config,mode);
+ if(auth)profile.codex_auth=auth;
  if(profile.commander?.provider==='codex'){
   if(!config.codex_command||!profile.codex_auth)fail('codex_configuration_required');
   profile.commander={...profile.commander,codexBin:config.codex_command,codexHome:profile.codex_auth.home,transcriptPath:path.join(cwd,'commander.jsonl')};
+  if(profile.workflow_agent!==undefined){
+   profile.commander.codexBin=fs.realpathSync(config.codex_command);
+   profile.commander.codexBinSha256=hash(fs.readFileSync(profile.commander.codexBin));
+  }
  }
  function commands(value){
   if(!object(value)&&!Array.isArray(value))return;
@@ -98,9 +131,9 @@ export function prepareFoundationJob(job,config){
  if(!object(document)||document.schema_version!==1||Object.keys(document).some(k=>!['schema_version','contract','playbook','profile'].includes(k))||!object(document.profile)||!object(document.profile.files))fail('profile_invalid');
  if(document.playbook!==undefined){try{document.playbook=normalizeCommanderPlaybook(document.playbook);}catch{fail('playbook_invalid');}}
  rejectTemplateAuthority(document.profile);
- const profile=document.profile,files=Object.entries(profile.files);
- if(files.length<1||files.length>200||!['adapter','codex'].includes(profile.commander?.provider)||!profile.files[profile.adapter])fail('profile_invalid');
- if(!Array.isArray(document.contract?.activities)||document.contract.activities.some(a=>!profile.files[a.runtime?.entry]))fail('activity_unfrozen');
+ const profile=document.profile,files=Object.entries(profile.files),native=profile.workflow_agent!==undefined;
+ if(files.length<1||files.length>200||!['adapter','codex'].includes(profile.commander?.provider)||!native&&!profile.files[profile.adapter])fail('profile_invalid');
+ if(!Array.isArray(document.contract?.activities)||!native&&document.contract.activities.some(a=>!profile.files[a.runtime?.entry]))fail('activity_unfrozen');
  const keys=document.contract.activities.map(a=>a.key),expected=declared.payload.activities?.map(a=>a.slot_key);
  if(digest(keys)!==digest(expected)||![declared.payload.contract?.key,declared.payload.contract?.workflow,declared.payload.key].includes(document.contract.workflow))fail('contract_mismatch');
  let size=read.length;const verified=new Map();
@@ -109,6 +142,9 @@ export function prepareFoundationJob(job,config){
   const bytes=sourceBytes(installed,file);size+=bytes.length;
   if(size>8*1024*1024)fail('source_oversized');if(hash(bytes)!==sha)fail('source_drift');verified.set(file,bytes);
  }
+ const agentWorkflow=resolveAgentWorkflowSkills(profile,components,ref,document.playbook);
+ if(job.resolved_auth_mode!==undefined&&!agentWorkflow)throw Error('foundation_native_agent_required');
+ if(agentWorkflow&&['agent_selection','codex_auth','codex_auth_profiles','resolved_auth_mode','execution_mode'].some(k=>Object.hasOwn(job.input,k)))fail('input_authority_rejected');
  const stateRoot=fs.realpathSync(config.state_root),runDirectory=ensureDirectory(stateRoot,job.run_id),cwd=ensureDirectory(runDirectory,'bundle');
  const manifestPath=path.join(runDirectory,'manifest.json'),existing=fs.existsSync(manifestPath);
  for(const [file,bytes] of verified){
@@ -120,13 +156,27 @@ export function prepareFoundationJob(job,config){
  const baseRun={schema_version:1,task_id:job.task_id,run_id:job.run_id,contract:document.contract,input:job.input,deadline_ms:job.deadline_ms,commander_timeout_ms:job.runtime.commander_timeout_ms??60000,
   ...(document.playbook===undefined?{}:{playbook:document.playbook}),
   ...(job.cleanup_deadline_ms===undefined?{}:{cleanup_deadline_ms:job.cleanup_deadline_ms})};
- const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd)};
+ const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd,job.resolved_auth_mode)};
+ if(agentWorkflow){
+  manifest.profile.workflow_agent.support_files=agentWorkflow.supportFiles.map(file=>file.path);
+  // 首次准备时读取本机档案。恢复时仅使用原清单，包含未使用档案的旧单。
+  if(existing && fs.lstatSync(manifestPath).isSymbolicLink())fail('symlink_rejected');
+  const selected=existing?JSON.parse(fs.readFileSync(manifestPath,'utf8')).profile.agent_selection
+   :selectWorkflowAgents(manifest.profile.codex_auth.home,document.contract.workflow,keys);
+  if(selected!==undefined){
+   if(validateAgentSelection(selected,keys).workflow!==document.contract.workflow)fail('agent_workflow_mismatch');
+   manifest.profile.agent_selection=selected;
+  }
+ }
+ if(agentWorkflow && profile.workflow_agent.resource_provider===undefined && job.managed_binding!==undefined){
+  manifest.profile.managed_resource_assignment=projectManagedBinding(job,config);
+ }
  const candidate=path.join(runDirectory,randomUUID()+'.preflight.json');
  try{
   fs.writeFileSync(candidate,JSON.stringify(manifest),{flag:'wx',mode:0o600});
   const loaded=loadCommanderManifest(candidate);manifest.run=normalizeCommanderRun(loaded.run);
  }finally{fs.rmSync(candidate,{force:true});}
  immutableFile(manifestPath,JSON.stringify(manifest));
- return {manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,
-  readyBody:{machine_id:config.machine_id,run_id:job.run_id,profile_document:profileDocument,runtime_revision:manifest.run.runtime_revision,definition_sha256:manifest.run.definition_sha256}};
+ return {manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,agentWorkflow,
+  readyBody:{...(job.resolved_auth_mode===undefined?{}:{resolved_auth_mode:manifest.profile.codex_auth.mode}),machine_id:config.machine_id,run_id:job.run_id,profile_document:profileDocument,runtime_revision:manifest.run.runtime_revision,definition_sha256:manifest.run.definition_sha256}};
 }

@@ -88,4 +88,3 @@ export async function cancelPendingTasks(pool, keepCritical, exemptTypes, trigge
     client.release();
   }
 }
-

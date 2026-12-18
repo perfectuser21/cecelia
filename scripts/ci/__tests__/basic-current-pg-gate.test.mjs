@@ -15,6 +15,7 @@ const required = [
   'src/__tests__/integration/graph-multi-repo-current.pg.integration.test.js',
   'src/__tests__/integration/org-map-current-contracts.pg.integration.test.js',
   'src/__tests__/integration/task-ability-compatibility.pg.integration.test.js',
+  'src/__tests__/integration/repository-onboarding.pg.integration.test.js',
   'src/__tests__/integration/reasoning-governance-contract.pg.integration.test.js',
   'src/__tests__/integration/task-lease-device-pool.pg.integration.test.js',
   'src/__tests__/integration/executor-startup-headed-owner.pg.integration.test.js',
@@ -22,6 +23,7 @@ const required = [
   'src/__tests__/integration/suggestion-plan-callback.pg.integration.test.js',
   'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
   'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
+  'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
 ];
 function selected() {
   const steps = commandsFor('brain-integration');
@@ -80,7 +82,7 @@ test('无 PR 交付 PG 回归从实际 PR 集成入口静态引入，删除或�
   selected();
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../packages/brain/src/__tests__/integration');
   const entry = readFileSync(join(dir, 'workflow-common-terminal.pg.integration.test.js'), 'utf8');
-  const requiredImports = ['./project-progress-no-pr.pg.integration.test.js', './metrics-pr-merged-no-pr.pg.integration.test.js', './postdeploy-snapshot.pg.integration.test.js', './retired-auto-qiumi-lock.pg.integration.test.js', './retired-auto-sweeper-race.pg.integration.test.js'];
+  const requiredImports = ['./project-progress-no-pr.pg.integration.test.js', './metrics-pr-merged-no-pr.pg.integration.test.js', './postdeploy-snapshot.pg.integration.test.js', './coding-pathway-completion.pg.integration.test.js', './retired-auto-qiumi-lock.pg.integration.test.js', './retired-auto-sweeper-race.pg.integration.test.js'];
   const check = (text, exists) => {
     const imports = parse(text, { ecmaVersion: 'latest', sourceType: 'module' }).body
       .filter(node => node.type === 'ImportDeclaration').map(node => node.source.value);

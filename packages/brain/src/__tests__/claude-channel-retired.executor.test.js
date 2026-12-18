@@ -66,7 +66,7 @@ describe('executor：claude 桥接派发下线', () => {
   it.each([
     ['claude 桥接任务', {}, {}],
     ['显式 executor=claude', {}, { task_type: 'codex_dev', payload: { executor: 'claude' } }],
-    ['西安 codex（location=xian）', { location: 'xian' }, { task_type: 'codex_dev' }],
+    ['西安 codex（location=xian）', { location: 'xian' }, { task_type: 'research' }],
     ['显式 executor=codex', {}, { payload: { executor: 'codex', machine: 'xian-m4' } }],
     ['动态 executor=codex', { dynamic: 'codex' }, {}],
   ])('checkCeceliaRunAvailable(%s) → 恒可用，不探活桥接、不预测路由', async (_label, env, patch) => {
@@ -113,9 +113,9 @@ describe('executor：claude 桥接派发下线', () => {
     expect(bridgeCalls()).toHaveLength(0);
   });
 
-  it('显式路由解析到 codex → 仍走 codex bridge（不受影响）', async () => {
+  it('非编码任务显式路由到 Codex 时仍使用原桥', async () => {
     resolveExecutorMock.mockResolvedValue({ machineId: 'xian-m4', executor: 'codex', url: 'http://100.86.57.69:13458' });
-    const r = await executor.triggerCeceliaRun({ ...CLAUDE_BOUND, task_type: 'codex_dev', payload: { machine: 'xian-m4', executor: 'codex' } });
+    const r = await executor.triggerCeceliaRun({ ...CLAUDE_BOUND, task_type: 'research', payload: { machine: 'xian-m4', executor: 'codex' } });
     expect(r.executor).toBe('codex-bridge');
     expect(fetchMock.mock.calls.some(([url]) => String(url) === 'http://100.86.57.69:13458/run')).toBe(true);
   });

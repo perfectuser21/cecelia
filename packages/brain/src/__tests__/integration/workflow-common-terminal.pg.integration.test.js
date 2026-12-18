@@ -4,6 +4,7 @@ import './acceptance-classification.pg.integration.test.js';
 import './project-progress-no-pr.pg.integration.test.js';
 import './metrics-pr-merged-no-pr.pg.integration.test.js';
 import './postdeploy-snapshot.pg.integration.test.js';
+import './coding-pathway-completion.pg.integration.test.js';
 import './retired-auto-qiumi-lock.pg.integration.test.js';
 import './retired-auto-sweeper-race.pg.integration.test.js';
 import pg from 'pg';
@@ -17,10 +18,10 @@ async function fixture(){
  db=new pg.Client({...DB_DEFAULTS,connectionTimeoutMillis:2000});await db.connect();
  expect((await db.query('SELECT current_database() db')).rows[0].db).toBe(DB_DEFAULTS.database);
  await db.query('BEGIN');
- await db.query('CREATE TEMP TABLE tasks(id uuid PRIMARY KEY,status text,claimed_by text,claimed_at timestamptz,updated_at timestamptz,completed_at timestamptz,payload jsonb,result jsonb) ON COMMIT DROP');
+ await db.query('CREATE TEMP TABLE tasks(id uuid PRIMARY KEY,task_type text,status text,claimed_by text,claimed_at timestamptz,updated_at timestamptz,completed_at timestamptz,payload jsonb,result jsonb) ON COMMIT DROP');
  await db.query('CREATE TEMP TABLE task_runs(task_id uuid,run_id uuid,status text,ended_at timestamptz,context jsonb) ON COMMIT DROP');
  const result={workflow_common_runner:{task_id:id,run_id:run},common_runner:{run_id:run},common_runner_observation:{evidence:{central_readback:{recording_status:'confirmed',status:'success'},authenticated_receipt:{run_id:run}}}};
- await db.query("INSERT INTO tasks VALUES($1,'in_progress','common-runner',NOW(),NOW(),NULL,$2,$3)",[id,{commander_protocol:'commander-v2'},result]);
+ await db.query("INSERT INTO tasks VALUES($1,'data','in_progress','common-runner',NOW(),NOW(),NULL,$2,$3)",[id,{commander_protocol:'commander-v2'},result]);
  await db.query("INSERT INTO task_runs VALUES($1,$2,'success',NOW(),$3)",[id,run,{source:'workflow-common-runner'}]);
 }
 it('真实PG迁移v2不伪造Commander final，同run中央确认才可完成',async()=>{

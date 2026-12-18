@@ -22,6 +22,25 @@ describe('Codex Bridge legacy /run 执行合同', () => {
     expect(bridge.buildCodexExecArgs('test prompt', 'read-only')).toContain('--skip-git-repo-check');
   });
 
+  it('旧 /run 和 /execute 拒绝直接启动编码，要求走认证 Worker', async () => {
+    const server = bridge.createBridgeServer();
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    try {
+      for (const endpoint of ['/run', '/execute']) {
+        const response = await fetch(origin + endpoint, {
+          method: 'POST', headers: {'content-type':'application/json'},
+          body: JSON.stringify({ task_id:'22222222-2222-4222-8222-222222222222', task_type:'codex_dev' }),
+        });
+        expect(response.status).toBe(410);
+        expect(await response.json()).toEqual({ ok:false, error:'coding_worker_required' });
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
   it('callback 必须回传原 attempt 的 run_id', () => {
     expect(typeof bridge.buildCallbackPayload).toBe('function');
     const payload = bridge.buildCallbackPayload({

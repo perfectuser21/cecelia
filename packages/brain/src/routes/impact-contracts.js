@@ -1,3 +1,5 @@
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
+import { assertCanvasImpactRoute } from '../lib/canvas-batch-source.js';
 /**
  * routes/impact-contracts.js — Impact Contract API 路由（FR-2）
  *
@@ -108,15 +110,28 @@ export async function evaluateImpactContractSubmission({
     };
   }
 
-  const result = await structureGate({
-    db,
-    task,
-    contract: {
-      ...parsed,
-      task_id: taskId,
-      contract_body: buildContractBody(parsed),
-    },
-  });
+  try {
+    await assertCanvasImpactRoute(db, taskId, parsed);
+  } catch (error) {
+    if (!error.status) throw error;
+    return { httpStatus: error.status, body: { gate: 'blocked', reason: error.code, retryable: false } };
+  }
+
+  let result;
+  try {
+    result = await structureGate({
+      db,
+      task,
+      contract: {
+        ...parsed,
+        task_id: taskId,
+        contract_body: buildContractBody(parsed),
+      },
+    });
+  } catch (error) {
+    if (!error.status || !error.code?.startsWith('canvas_')) throw error;
+    return { httpStatus: error.status, body: { gate: 'blocked', reason: error.code, retryable: false } };
+  }
 
   if (result.gate !== 'pass') {
     return {
@@ -168,8 +183,10 @@ router.get('/tasks/:taskId/impact-contract', async (req, res) => {
       });
     }
 
+    if (isCanvasRepository(contract.repo)) await assertCanvasImpactRoute(pool, taskId, contract);
     return res.status(200).json(contract);
   } catch (err) {
+    if (err.status && err.code?.startsWith('canvas_')) return res.status(err.status).json({ error: err.code });
     console.error('[impact-contracts] GET /tasks/:taskId/impact-contract error:', err);
     return res.status(500).json({ error: 'internal_server_error', message: err.message });
   }
@@ -260,6 +277,7 @@ router.post('/tasks/:taskId/impact-contract/diff-evaluate', internalAuthOrLoopba
       headRevision: head_revision,
       changedFiles: Array.isArray(changed_files) ? changed_files : [],
       repo: repo ?? undefined,
+      validateRoute: assertCanvasImpactRoute,
     });
 
     // 根据 gate 裁决确定 HTTP 状态码

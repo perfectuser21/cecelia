@@ -1,8 +1,52 @@
 # Cecelia 定义文档
 
-**Brain 版本**: 1.445.333
+**Brain 版本**: 1.445.558
 
-警觉指标的队列深度按现役 Tick 归属统计 queued/pending 候选；人工记账与专属消费者任务不再形成自动执行压力。低优先级降级暂停复用相同归属边界，既有阈值、正式代码豁免及紧急制动策略保留。
+队列告警区分可领取候选与全部待处理任务，并在采集失败时保留上次压力。
+
+提供固定来源和摘要校验的 Skill 包读取与显式 Agent API 调用；不自动启用调度或 Notion 入口。
+
+登记仓和 Workspace 的普通编码任务按各自正式路由与当前开发、QA 双授权判断能否并行。同项目中的异仓写入可以并行，同仓写入、身份不明及未完成的依赖继续阻挡派发。
+
+Brain 每小时对照 GitHub 所有者的非归档仓库，调用已有登记服务补齐新仓的物理身份，并将缺少现役地图的仓库交给只读 P-Stack 调查。
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
+
+Workflow 主 Agent 与子 Agent 使用 Worker 所选 Codex 账号的原生配置和工具。任务入口固定资源绑定时，受管 Worker 将本单匹配的设备与账号标识交给主 Agent，租约需实际领取。
+
+委派工作流的 ADB 终态控制回执保存在该 Activity 声明的验收目录，按操作序号独立归档。
+
+发布登记核对同一固定 Skill 的入口及 references 附件摘要。
+
+通用底座支持核验主 Codex 所用的冻结 Workflow Skill 和 Activity Skill。采用主 Agent 委派的发布配置在缺少受限运行权限时拒绝启动，防止按旧宿主模式执行。
+
+独立验收可用发布版固定模板检查根目录 Markdown 新增普通标题。用例绑定原任务、冻结标准和候选提交，基线已满足或候选未满足时不签发。
+
+已授权的 Toonflow 贡献指南链接复核接棒，从签名合并提交读取固定仓库文件，并在同一子任务写回核验结果。
+
+Toonflow 强制交付按数据库任务创建时刻划分。已启用试点继续按原路由回执精确匹配，历史普通任务重试维持原有交付策略。
+
+启用 Toonflow 原运行显式交付的任务须先在原单冻结 PrepPRD 和明确授权的下一棒。合并后独立验收结单，按原交接落账并读回子任务，再标记交付。
+
+英文 Notion Tasks 可以按授权绑定选择独立发布的 Workflow，通过通用 Worker 执行并回写原任务。
+
+中文 Notion 任务的设备关联按设备清单序列号绑定 Brain 手机台账。所选设备或当前抖音账号不匹配时停止派发，并在中文与英文任务页回写原因。
+
+已独立验签且精确候选 HEAD 已由 GitHub 原生确认合并的编码任务，如果仅被启动期 orphan 检测误记为 failed，可经内部 coding-merge 恢复入口重验冻结 DoD、签名与合并身份后原子结单。普通 failed、错签名、错 HEAD、未合并和快照漂移继续拒绝；重复调用只读返回既有审计回执。
+
+Poteto 独立验收由同仓非草稿 main PR 事件自动触发，只检出 base SHA；候选回执晚到时有界重试。常规编码验收由受保护 manifest v3 按 repo、Task、冻结 criterion 与候选 HEAD 登记固定 `case_id` 和 canonical SHA-256 case pin；issuer 从 Brain/GitHub 可信身份读回，候选不能授权命令、跨任务借用或以空回执通过。v1/v2 清单保持历史只读兼容，缺覆盖报告具体 criterion。
+
+独立验收方通过 root 专用 `poteto-qa-cases.mjs` 登记和读回用例。命令从实际 fixture 字节计算 SHA-256，并用独立 generation 目录和原子指针发布；登记树、release 与 active profile 由 root 独占写入，并向固定 Worker 组提供只读权限。probe 读取该目录加载新 Task，旧 v1/v2 manifest 不改写。相同命令只在 launcher、probe、manifest 和管理命令来自同一受保护 release 时原子切换 active profile。
+
+受保护探针使用 Worker 独立可写的同仓源码缓存按固定 SHA 无凭据同步，不复用旧生产源码镜像；独立 launcher 保留允许列表内具体且可操作的探针失败原因。
+
+Poteto 生产 E2E 的受控 Mac 基线入口精确允许现役 US/Xian M4，继续校验既有机器 UUID。固定 Runner 镜像的 proof 使用受信容器工具版本，宿主健康准入策略不变，未登记镜像仍拒绝。
+
+开发候选的 Poteto 阶段凭证按候选 HEAD 和冻结 DoD 核对，记录已覆盖项及待验收项。合并门可使用有证据的阶段凭证。结单要求覆盖全部 DoD 的完整凭证，并核对当前候选和合并记录。
+
+Poteto 独立验收的受保护探针只从固定 manifest 选择验收用例。v3 选择键包含 repo、Task、冻结 criterion 与候选 HEAD，并复核 case 定义的 canonical SHA-256。它把指定 Git 提交导入无网络、只读且无宿主挂载的固定镜像，返回与任务输入、提交和 case pin 绑定的真实退出及观察摘要。
+
+
 
 Nightly 的三处真实 PG 合同按现役 Codex Agent 路由核对。退役 coding_workflow 领单返回 410 且不创建租约；现役受保护类型继续禁止外部 worker 完成。普通开发任务与不可变回执按 codex_dev / agent_development / codex-bridge 原子登记，生产路由实现不变。
 
@@ -47,7 +91,7 @@ Cecelia 负责登记、调度和核对工作；具体执行交给有授权的外
 | qa | `us` |
 | audit | `us` |
 | codex_qa | `xian` |
-| codex_dev | `xian` |
+| codex_dev | `us` |
 | crystallize | `xian` |
 | crystallize_scope | `xian` |
 | crystallize_forge | `xian` |
@@ -86,7 +130,7 @@ Cecelia 负责登记、调度和核对工作；具体执行交给有授权的外
 | pipeline_rescue | `us` |
 | staging_e2e | `us` |
 
-普通任务派发依次受任务注册、资格检查和执行目录约束，入口见 [tick.js](packages/brain/src/tick.js)、[dispatcher.js](packages/brain/src/dispatcher.js) 与 [executor.js](packages/brain/src/executor.js)。`qiumi_task` 使用原生执行入口；`codex_dev` 保留普通 Bridge 派发能力；`script_run`、`app_server_run` 各有独立执行面。它们的来源身份、租约、账号和可用节点须查执行目录，不从旧固定主机表恢复。
+普通任务派发依次受任务注册、资格检查和执行目录约束，入口见 [tick.js](packages/brain/src/tick.js)、[dispatcher.js](packages/brain/src/dispatcher.js) 与 [executor.js](packages/brain/src/executor.js)。`qiumi_task` 使用原生执行入口；`codex_dev` 使用主工作机的受管编码入口，并从执行目录读取该入口的专用账号与仓库授权；`script_run`、`app_server_run` 各有独立执行面。它们的来源身份、租约、账号和可用节点须查执行目录，不从旧固定主机表恢复。
 
 旧自主开发与内容任务在注册表的 RETIRED_DEVELOPMENT_TASK_TYPES、RETIRED_CONTENT_TASK_TYPES 及 payload 守卫中拒绝。兼容类型名或历史行仍然存在不代表允许重启旧编排；`dev` 的有头会话开发与正常任务账本不因此退役。层级规划是否允许还受 [retired-decomposition.js](packages/brain/src/lib/retired-decomposition.js) 约束。
 
@@ -99,6 +143,8 @@ Cecelia 负责登记、调度和核对工作；具体执行交给有授权的外
 独立运行入口见 [standalone-skill](packages/brain/scripts/standalone-skill)，准入前失败的操作者复核见 [run-reconciliation.js](packages/brain/src/routes/run-reconciliation.js) 与 [standalone-start-reconciliation.js](packages/brain/src/workflow-foundation/standalone-start-reconciliation.js)。复核不替换原运行、不改写 worker 回执、不自动重试。
 
 历史日报读取仍由 [nightly-tick.js](packages/brain/src/nightly-tick.js) 的 getDailyReports 和 [goals.js](packages/brain/src/routes/goals.js) 的只读 daily-reports 路由提供；这不是创建新日报的入口，也不要求恢复旧日报生产者。
+
+[Agents API 内部入口](packages/brain/src/routes/openai-agents.js) 在 `POST /api/brain/llm-service/agents/run` 启动单次托管 Agent。部署用 `OPENAI_AGENTS_API_KEY` 供应专用项目密钥，`OPENAI_AGENTS_MODEL` 可指定模型。通过内部鉴权的调用方提供任务文本和可选时限。回执包含会话 ID、最终结果与会话清理状态。
 
 ## 后台开关与运行证据
 
@@ -136,8 +182,12 @@ canonical runner 的配置真身见 [node-profile.js](packages/brain/src/orchest
 
 ## 变更与验收
 
+Canvas 批量混剪使用独立地图范围 `zenithjoy-toonflow`。有头编码路由和影响合同共同读取现役 `video_batch_remix` 的固定 Git 源码切片、不可变图和回归断言绑定。登记协议只接受固定来源，基线后的候选改动以同仓 Git 比较核验。
+
 版本真身为 [packages/brain/package.json](packages/brain/package.json)。[check-version-sync.sh](scripts/check-version-sync.sh) 核 Brain lock、版本清单与本文首条版本；版本变动还需同步根 workspace lock 对应项。本文只保留一个当前 Brain 版本。
 
 开发边界见 [AGENTS.md](AGENTS.md) 与 [.agent-knowledge/engine.md](.agent-knowledge/engine.md)。Brain 代码变更前依次通过 facts、version-sync 与 [check-dod-mapping.cjs](scripts/devgate/check-dod-mapping.cjs)。测试须执行真实入口与业务断言，关键缺陷保留能触发失败的回归；删去退役专属测试时先核消费者，不删仍活跃的共享保护。
 
 DEFINITION 是受治理的文档；走实现验证入口时，变更后的来源 SHA、完整字节摘要及独立检查记录由 [implementation-ci-governance.js](packages/brain/src/lib/implementation-ci-governance.js) 和 [registry-lint.mjs](scripts/ci/registry-lint.mjs) 处理；历史证据仍绑定原 Git SHA，不改写历史摘要。实际生效的规则保留在执行现场，本文提供事实与源码导航。
+
+冻结的 executor.actor 选择只读兼容；已有顶层 actor 时必须同值，原 claim、候选与凭证身份保持一致，原 DoD 不归一化或改写。

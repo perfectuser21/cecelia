@@ -43,10 +43,20 @@ async function seedIntent(overrides = {}) {
   });
   const inserted = await testPool.query(
     `INSERT INTO harness_attempt_cleanup_outbox (
-       run_id,attempt_id,lease_generation,cleanup_cause,available_at
-     ) VALUES ($1,$2,0,'store_test',$3)
+       run_id,attempt_id,target_machine_id,execution_transport,remote_job_id,
+       lease_owner,lease_generation,cleanup_cause,available_at
+     ) VALUES ($1,$2,$4,$5,$6,$7,$8,'store_test',$3)
      RETURNING *`,
-    [runId, attemptId, overrides.availableAt ?? new Date(Date.now() - 1_000)],
+    [
+      runId,
+      attemptId,
+      overrides.availableAt ?? new Date(Date.now() - 1_000),
+      overrides.targetMachineId ?? null,
+      overrides.executionTransport ?? null,
+      overrides.remoteJobId ?? null,
+      overrides.leaseOwner ?? null,
+      overrides.leaseGeneration ?? 0,
+    ],
   );
   return inserted.rows[0];
 }
@@ -286,5 +296,105 @@ describe.sequential('attempt cleanup outbox claim/CAS store on PostgreSQL', () =
     }))[0];
     expect(claim.claim_generation).toBe('9007199254740993');
     expect(typeof claim.claim_generation).toBe('string');
+  });
+
+  it('reconciles an exact blocked snapshot through the real trigger and atomically appends its decision', async () => {
+    const intent = await seedIntent({
+      targetMachineId: 'us-mac-m4',
+      executionTransport: 'fleet-worker',
+      remoteJobId: 'historical-container-exact',
+      leaseOwner: 'attempt-dispatcher',
+      leaseGeneration: 7,
+    });
+    const store = createAttemptCleanupOutboxStore(testPool);
+    const claim = (await store.claimBatch({ claimOwner: 'automatic-cleanup', leaseSeconds: 30, limit: 1 }))[0];
+    await store.block(intent.id, {
+      claimOwner: claim.claim_owner,
+      claimGeneration: claim.claim_generation,
+      errorCode: 'cleanup_cancel_unsupported',
+      errorMessage: 'historical cleanup blocked',
+    });
+    const blocked = (await testPool.query(
+      `SELECT *,claim_generation::text AS claim_generation,
+              last_error_at::text AS last_error_at_text,blocked_at::text AS blocked_at_text
+         FROM harness_attempt_cleanup_outbox WHERE id=$1`,
+      [intent.id],
+    )).rows[0];
+    const receipt = {
+      contract_version: 'attempt-cleanup-confirmation/v1',
+      status: 'already_clean',
+      attempt_id: blocked.attempt_id,
+      run_id: blocked.run_id,
+      target_machine_id: blocked.target_machine_id,
+      execution_transport: blocked.execution_transport,
+      remote_job_id: blocked.remote_job_id,
+      lease_owner: blocked.lease_owner,
+      lease_generation: blocked.lease_generation,
+    };
+    const input = {
+      snapshot: {
+        outboxId: blocked.id,
+        runId: blocked.run_id,
+        targetMachineId: blocked.target_machine_id,
+        executionTransport: blocked.execution_transport,
+        remoteJobId: blocked.remote_job_id,
+        leaseOwner: blocked.lease_owner,
+        leaseGeneration: blocked.lease_generation,
+        claimGeneration: blocked.claim_generation,
+        lastErrorCode: blocked.last_error_code,
+        lastErrorMessage: blocked.last_error_message,
+        lastErrorAt: blocked.last_error_at_text,
+        blockedAt: blocked.blocked_at_text,
+      },
+      receipt,
+      reconciliationOwner: 'historical-cleanup-reconciliation',
+    };
+
+    await expect(store.reconcileBlocked(blocked.attempt_id, input))
+      .resolves.toMatchObject({ status: 'confirmed', receipt });
+    await expect(store.reconcileBlocked(blocked.attempt_id, input))
+      .resolves.toMatchObject({ status: 'confirmed', receipt });
+
+    const persisted = (await testPool.query(
+      `SELECT status,receipt,last_error_code,last_error_message,blocked_at,
+              claim_generation::text AS claim_generation
+         FROM harness_attempt_cleanup_outbox WHERE id=$1`,
+      [blocked.id],
+    )).rows[0];
+    expect(persisted).toMatchObject({
+      status: 'confirmed', receipt,
+      last_error_code: blocked.last_error_code,
+      last_error_message: blocked.last_error_message,
+    });
+    expect(persisted.blocked_at).not.toBeNull();
+    expect(persisted.claim_generation).toBe(String(BigInt(blocked.claim_generation) + 1n));
+    expect((await testPool.query(
+      `SELECT COUNT(*)::int AS count FROM orchestrator_decision_log
+        WHERE run_id=$1 AND action='effect:attempt_cleanup_confirmed'
+          AND detail->>'reconciliation'='true'`,
+      [blocked.run_id],
+    )).rows[0].count).toBe(1);
+  });
+
+  it('CAS-freezes identityless attempt terminal identity and run phase',async()=>{
+    const intent=await seedIntent({targetMachineId:'us-mac-m4',leaseOwner:'historical-owner',leaseGeneration:0});
+    await testPool.query(`UPDATE harness_attempts SET status='cancelled',error_code='parent_run_terminal',parent_run_terminal=true,
+      actual_machine_id=NULL,requested_machine_id='us-mac-m4',machine_id='us-mac-m4',execution_transport=NULL,remote_job_id=NULL,
+      lease_owner=NULL,lease_generation=0,local_container_naming='generation-v1' WHERE id=$1`,[intent.attempt_id]);
+    await testPool.query("UPDATE initiative_runs SET phase='failed' WHERE id=$1",[intent.run_id]);
+    const store=createAttemptCleanupOutboxStore(testPool),claim=(await store.claimBatch({claimOwner:'automatic',leaseSeconds:30,limit:1}))[0];
+    await store.block(intent.id,{claimOwner:claim.claim_owner,claimGeneration:claim.claim_generation,errorCode:'cleanup_cancel_unsupported',errorMessage:'historical cleanup blocked'});
+    const row=(await testPool.query(`SELECT *,claim_generation::text AS claim_generation,last_error_at::text AS last_error_at_text,blocked_at::text AS blocked_at_text FROM harness_attempt_cleanup_outbox WHERE id=$1`,[intent.id])).rows[0];
+    const receipt={contract_version:'attempt-cleanup-absence-proof/v1',status:'already_clean',attempt_id:row.attempt_id,run_id:row.run_id,target_machine_id:'us-mac-m4',execution_transport:null,remote_job_id:null,lease_owner:'historical-owner',lease_generation:0,requested_machine_id:'us-mac-m4',machine_id:'us-mac-m4',actual_machine_id:null,attempt_lease_owner:null,attempt_lease_generation:0,local_container_naming:'generation-v1',attempt_status:'cancelled',attempt_error_code:'parent_run_terminal',parent_run_terminal:true,run_phase:'failed',prior_error_code:row.last_error_code,prior_error_message:row.last_error_message,prior_error_at:row.last_error_at_text,blocked_at:row.blocked_at_text};
+    const input={snapshot:{outboxId:row.id,runId:row.run_id,targetMachineId:'us-mac-m4',executionTransport:null,remoteJobId:null,leaseOwner:'historical-owner',leaseGeneration:0,claimGeneration:row.claim_generation,lastErrorCode:row.last_error_code,lastErrorMessage:row.last_error_message,lastErrorAt:row.last_error_at_text,blockedAt:row.blocked_at_text,actualMachineId:null,requestedMachineId:'us-mac-m4',machineId:'us-mac-m4',attemptTransport:null,attemptRemoteJobId:null,attemptLeaseOwner:null,attemptLeaseGeneration:0,attemptStatus:'cancelled',attemptErrorCode:'parent_run_terminal',parentRunTerminal:true,localContainerNaming:'generation-v1',runPhase:'failed'},receipt,reconciliationOwner:'historical-cleanup-reconciliation'};
+    await testPool.query("UPDATE initiative_runs SET phase='planning' WHERE id=$1",[row.run_id]);
+    await expect(store.reconcileBlocked(row.attempt_id,input)).rejects.toThrow('blocked_cleanup_snapshot_cas_miss');
+    await testPool.query("UPDATE initiative_runs SET phase='failed' WHERE id=$1",[row.run_id]);
+    await testPool.query('ALTER TABLE harness_attempts DISABLE TRIGGER guard_harness_attempt_terminal_identity');
+    await testPool.query("UPDATE harness_attempts SET status='running' WHERE id=$1",[row.attempt_id]);
+    await expect(store.reconcileBlocked(row.attempt_id,input)).rejects.toThrow('blocked_cleanup_snapshot_cas_miss');
+    await testPool.query("UPDATE harness_attempts SET status='cancelled' WHERE id=$1",[row.attempt_id]);
+    await testPool.query('ALTER TABLE harness_attempts ENABLE TRIGGER guard_harness_attempt_terminal_identity');
+    await expect(store.reconcileBlocked(row.attempt_id,input)).resolves.toMatchObject({status:'confirmed',receipt});
   });
 });

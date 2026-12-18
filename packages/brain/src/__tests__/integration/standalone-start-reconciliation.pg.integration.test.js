@@ -1,8 +1,11 @@
 import { afterEach, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { foundationHttpFixture } from '../fixtures/workflow-foundation-http.js';
+import { prepareCollectionAccountFallbackDesktopReview, prepareCollectionOpenAppTimeoutReview, prepareCollectionReviewVideoTimeout, prepareDesktopCleanupReview } from '../fixtures/standalone-cleanup-review-fixture.js';
 import { createFoundationTask } from '../../workflow-foundation/registry.js';
 import { digest } from '../../orchestrator/commander-decision.js';
+import { assertNativeAgentResultWritable } from '../../lib/native-agent-task-control.js';
 
 const machine = 'us-mac-m4';
 const serial = 'fixture-physical-phone';
@@ -12,6 +15,7 @@ afterEach(async () => { await fixture?.close(); fixture = null; });
 
 async function blockedPhone({reason = 'standalone_start_unconfirmed', holdDevice = false, stage = '101'} = {}) {
   const collection = stage === '102';
+  const sourceRun = randomUUID();
   const workflowKey = collection ? 'douyin_video_processing' : 'douyin_video_discovery';
   fixture = await foundationHttpFixture({ workflowKey, releaseTarget: 'mmv', directInput: true });
   const { registration, release } = await fixture.publish();
@@ -19,7 +23,7 @@ async function blockedPhone({reason = 'standalone_start_unconfirmed', holdDevice
     const notionPageId = randomUUID();
     return (await createFoundationTask(fixture.pool, {
       workflow_id: registration.workflow_id, release_id: release.id,
-      input: { binding_key: 'fixture', business: collection ? { source_run: 'fixture-video-batch' } : { keyword: '验收', max_candidates: 1 } },
+      input: { binding_key: 'fixture', business: collection ? { source_run: sourceRun } : { keyword: '验收', max_candidates: 1 } },
       idempotency_key: `notion-${stage}:${notionPageId}`,
     }, { notionPageId, notionTenantId: randomUUID(), notionWorkflowKey: workflowKey })).task;
   };
@@ -30,8 +34,8 @@ async function blockedPhone({reason = 'standalone_start_unconfirmed', holdDevice
     task_id: task.id, claimer: job.claimer, claimed_at: job.claimed_at,
     definition: { ...job.definition, attempt_key: task.id+':1', actor: job.claimer },
     standalone: {
-      scope: { workflow_key: workflowKey, source_commit: sourceCommit, approved_keywords: collection ? [] : ['验收'], ...(collection ? {source_run:'fixture-video-batch'} : {}), limit: 1,
-        serial, line: 'fixture', company: { company_id: randomUUID(), tenant_id: task.tenant_id, version: 1, policy_id: 'fixture' } },
+      scope: { workflow_key: workflowKey, source_commit: sourceCommit, approved_keywords: collection ? [] : ['验收'], ...(collection ? {source_run:sourceRun} : {}), limit: 1,
+        serial, ...(collection ? { profile:'fixture-cloud' } : {}), line: 'fixture', company: { company_id: randomUUID(), tenant_id: task.tenant_id, version: 1, policy_id: 'fixture' } },
       skill: { name: 'douyin-leadgen-direct', version: '1.0.0', source_commit: sourceCommit, path: 'skill/SKILL.md', sha256: 'b'.repeat(64) },
     },
   });
@@ -179,35 +183,9 @@ it('拒绝他机、过期、漂移、原生效果及存活 holder/计划；末�
   expect(await f.run()).toMatchObject({status:'running',ended_at:null});
 },30000);
 
-async function desktopCleanupReview(holdDevice = true) {
-  const f = await blockedPhone({reason:'standalone_cleanup_unconfirmed',holdDevice});
-  const now = new Date();
-  const readOnly = [['version'],['version'],['-H','127.0.0.1','-P','5045','-s','127.0.0.1:15555','get-state']];
-  const makeLeaf = (args,index) => {
-    const at = +now + index;
-    return {sequence:index+1,argv_sha256:createHash('sha256').update(JSON.stringify(args)).digest('hex'),
-      intent_at:at,started_at:at,ended_at:at,boundary:'darwin-sandbox-deny-process-fork-v1',pid:40+index,
-      code:0,signal:null,tainted:false,dump_crash_returned:false,request_returned:true};
-  };
-  const cleanup = {task_id:f.task.id,run_id:f.job.run_id,execution_mode:'codex-direct',
-    native_return_unknown:true,quarantine_verified:true,local_released:false,central_released:false,desktop:null,
-    leaves:{complete:true,empty_complete:false,requests_returned:true,empty_requests_returned:false,epoch_fence_lost:false,
-      ledger:f.body.review.host_proof.run_directory+'/standalone-leaves/collection-leaves-abc123.jsonl',
-      leaves:readOnly.map(makeLeaf)}};
-  const readLock = async () => (await fixture.pool.query("SELECT device_name,locked_by,xmin::text AS version FROM device_locks WHERE device_name=$1",[serial])).rows[0];
-  const lock = await readLock();
-  // Fixture can freeze all observations at one instant. Production requires the original leaves before revocation.
-  const cutoff = new Date(+now + readOnly.length).toISOString();
-  const touched = await fixture.pool.query('UPDATE tasks SET blocked_at=$2 WHERE id=$1 RETURNING blocked_at',[f.task.id,cutoff]);
-  Object.assign(f.body,{blocked_at:touched.rows[0].blocked_at.toISOString()});
-  Object.assign(f.body.review,{protocol:'standalone-pre-native-cleanup-review/v1',admission_code:'DESKTOP_UNKNOWN',
-    observed_at:cutoff,revocation:{...f.body.review.revocation,reason:'DESKTOP_UNKNOWN',observed_at:cutoff}});
-  const seal = raw => ({raw,sha256:createHash('sha256').update(raw).digest('hex')});
-  f.body.review.cleanup_diagnostic = {
-    ...seal(JSON.stringify(cleanup)),adb_endpoint:'tcp:127.0.0.1:5045',adb_serial:'127.0.0.1:15555',central_lease_version:lock.version,
-    desktop_readback:{serial,default_home:'com.android.launcher3/.Launcher',focused_activity:'com.android.launcher3/com.android.launcher3.Launcher',observed_at:cutoff},
-  };
-  return {...f,readLock,cleanup,seal};
+async function desktopCleanupReview(holdDevice = true, stage = '101') {
+  const f = await blockedPhone({reason:'standalone_cleanup_unconfirmed',holdDevice,stage});
+  return prepareDesktopCleanupReview(f,fixture.pool,serial);
 }
 
 it('settles the original 101 after only returned read-only cleanup probes and releases its exact central lock', async () => {
@@ -439,7 +417,7 @@ it('keeps the account foreground refusal quarantined without exact diagnostics, 
 });
 
 
-it('102 已回桌面且零业务写入时结算原运行并解除新任务领取阻塞', async () => {
+it.each(['cleanup', 'launch', 'probes', 'mixed', 'account-no-xml', 'account-snapshot', 'candidate-open', 'candidate-visual-fallback'])('102 已回桌面且零业务写入时结算原运行（原生记录=%s）', async (mode) => {
   const f = await blockedPhone({stage:'102', reason:'standalone_business_unconfirmed'});
   const next = await f.submit();
   expect((await f.claim()).body).toEqual({job:null});
@@ -447,41 +425,164 @@ it('102 已回桌面且零业务写入时结算原运行并解除新任务领取
   const began = +(await f.run()).started_at;
   const endpoint = 'tcp:127.0.0.1:5045', transport = '127.0.0.1:15555';
   const target = ['-H','127.0.0.1','-P','5045','-s',transport], version = ['version'];
-  const commands = [version,version,[...target,'get-state'],version,
+  const cleanup = [version,version,[...target,'get-state'],version,
     [...target,'shell','cmd','package','resolve-activity','-a','android.intent.action.MAIN','-c','android.intent.category.HOME'],
     version,[...target,'shell','input','keyevent','3'],version,[...target,'shell','dumpsys','window','displays']];
+  const open = [version,version,[...target,'get-state'],version,[...target,'shell','getprop','ro.product.model'],version,
+    [...target,'shell','monkey','-p','com.ss.android.ugc.aweme','-c','android.intent.category.LAUNCHER','1'],version,
+    [...target,'shell','dumpsys','window','displays']];
+  const telephony=[...target,'shell','dumpsys','telephony.registry'];
+  const probe=[version,version,[...target,'get-state'],version,[...target,'shell','getprop','ro.product.model'],version,
+    telephony,version,[...target,'shell','dumpsys','window','displays'],version,telephony];
+  const snapshotMode = mode === 'account-snapshot';
+  const candidateVisualFallback = mode === 'candidate-visual-fallback';
+  const candidateMode = mode === 'candidate-open' || candidateVisualFallback;
+  const accountMode = mode === 'account-no-xml' || snapshotMode;
+  const profile = (await f.state()).payload.scope.profile;
+  const xml = '/sdcard/douyin-leadgen-ui-'+profile+'.xml';
+  const uiStat = [...target,'shell','stat','-c','%s',xml];
+  const foreground = [...target,'shell','dumpsys','window','displays'];
+  const account = [version,version,[...target,'get-state'],version,[...target,'shell','getprop','ro.product.model'],version,
+    foreground,version,foreground,version,[...target,'shell','rm','-f',xml],version,
+    [...target,'shell','uiautomator','dump','--compressed',xml],version,uiStat,version,
+    [...target,'shell',`if [ ! -e '${xml}' ] && [ ! -L '${xml}' ]; then printf '%s' 'REMOTE_UI_ABSENT_V1'; else exit 1; fi`]];
+  const snapshotId = f.job.run_id+'-acct-shot';
+  const remoteShot = '/sdcard/douyin-leadgen-shot-'+profile+'.png';
+  const localShot = '/private/tmp/openclaw-phone/evidence/'+profile+'/'+snapshotId+'.png';
+  const snapshot = [version,version,[...target,'get-state'],version,
+    [...target,'shell','screencap','-p',remoteShot],version,[...target,'pull',remoteShot,localShot]];
+  const videoId = '1234567890123456789';
+  const accountId = f.job.run_id+'-account', openId = f.job.run_id+'-review';
+  const evidence = '/private/tmp/openclaw-phone/evidence/'+profile+'/';
+  const shell = (...args) => [...target,'shell',...args];
+  const hierarchy = '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node bounds="[0,0][720,1280]"><node package="com.ss.android.ugc.aweme" enabled="true" content-desc="我，按钮" bounds="[630,1150][660,1190]"/></node></hierarchy>';
+  const identification = open.slice(0,6);
+  const uiCapture = [shell('rm','-f',xml),version,shell('uiautomator','dump','--compressed',xml),version,uiStat,version];
+  const candidate = [...probe,...open,...identification,foreground,version,foreground,version,...uiCapture,
+    [...target,'pull',xml,evidence+accountId+'-before.xml'],version,shell('input','tap','645','1170'),version,
+    ...uiCapture,[...target,'pull',xml,evidence+accountId+'-profile.xml'],
+    ...identification,shell('am','start','-a','android.intent.action.VIEW','-d','snssdk1128://aweme/detail/'+videoId),
+    version,foreground,version,foreground,version,shell('input','keyevent','127'),version,foreground,version,...uiCapture,
+    [...target,'pull',xml,evidence+openId+'-openvideo-w1.xml'],version,foreground,version,[...target,'exec-out','screencap','-p'],version,foreground];
+  const missingVisualTree = shell('stat','-c','%s',xml);
+  // 真实 102 的取链仅暂停播放、检查新 UI 树并截图，无分享或剪贴板操作。
+  const candidateVisual = [
+    ...candidate,...identification,foreground,version,shell('input','keyevent','127'),version,
+    foreground,version,...uiCapture.slice(0,4),missingVisualTree,version,account.at(-1),
+    version,foreground,version,[...target,'exec-out','screencap','-p'],version,foreground,
+  ];
+  const prelude={cleanup:[],launch:open,probes:[...probe,...probe],mixed:[...probe,...open,version],
+    'account-no-xml':[...probe,...open,...account],
+    'account-snapshot':[...probe,...open,...account,...snapshot], 'candidate-open':candidate,'candidate-visual-fallback':candidateVisual}[mode];
+  const commands = [...prelude,...cleanup];
   const sha = value => createHash('sha256').update(value).digest('hex');
   const boundary = 'darwin-sandbox-deny-process-fork-v1';
-  const leaves = commands.map((cmd,index)=>({sequence:index+1,argv_sha256:sha(JSON.stringify(cmd)),intent_at:began,boundary,
-    pid:index+10,started_at:began,ended_at:began,code:0,signal:null,tainted:false,dump_crash_returned:false,request_returned:true}));
-  const ledger = leaves.flatMap(leaf=>{
-    const {sequence,argv_sha256,intent_at,pid,started_at}=leaf;
-    const intent={sequence,argv_sha256,intent_at,boundary};
-    return [{...intent,phase:'intent'},{...intent,pid,started_at,phase:'started'},{...leaf,phase:'exit'}];
-  }).map(row=>JSON.stringify(row)).join('\n')+'\n';
-  const raw = JSON.stringify({task_id:f.task.id,run_id:f.job.run_id,execution_mode:'codex-direct',
-    native_return_unknown:false,quarantine_verified:false,local_released:true,central_released:true,
-    desktop:'launcher=com.android.launcher3\nforeground_package=com.android.launcher3\nforeground=  mCurrentFocus=Window{aa u0 com.android.launcher3/.Launcher}\n',
-    leaves:{complete:true,empty_complete:false,requests_returned:true,empty_requests_returned:false,epoch_fence_lost:false,leaves,
-      ledger:f.body.review.host_proof.run_directory+'/standalone-leaves/collection-leaves-a.jsonl'}});
   const [device] = (await fixture.pool.query('SELECT xmin::text AS version FROM device_locks WHERE device_name=$1',[serial])).rows;
+  const proofFor = argv => {
+    const leaves = argv.map((cmd,index)=>({sequence:index+1,argv_sha256:sha(JSON.stringify(cmd)),intent_at:began,boundary,
+      pid:index+10,started_at:began,ended_at:began,code:(accountMode&&cmd===uiStat)||(candidateVisualFallback&&cmd===missingVisualTree)?1:0,signal:null,tainted:false,dump_crash_returned:false,request_returned:true}));
+    const ledger = leaves.flatMap(leaf=>{
+      const {sequence,argv_sha256,intent_at,pid,started_at}=leaf;
+      const intent={sequence,argv_sha256,intent_at,boundary};
+      return [{...intent,phase:'intent'},{...intent,pid,started_at,phase:'started'},{...leaf,phase:'exit'}];
+    }).map(row=>JSON.stringify(row)).join('\n')+'\n';
+    const raw = JSON.stringify({task_id:f.task.id,run_id:f.job.run_id,execution_mode:'codex-direct',
+      native_return_unknown:false,quarantine_verified:false,local_released:true,central_released:true,
+      desktop:'launcher=com.android.launcher3\nforeground_package=com.android.launcher3\nforeground=  mCurrentFocus=Window{aa u0 com.android.launcher3/.Launcher}\n',
+      leaves:{complete:!accountMode&&!candidateVisualFallback,empty_complete:false,requests_returned:true,empty_requests_returned:false,epoch_fence_lost:false,leaves,
+        ledger:f.body.review.host_proof.run_directory+'/standalone-leaves/collection-leaves-a.jsonl'}});
+    return {raw,sha256:sha(raw),adb_endpoint:endpoint,adb_serial:transport,central_lease_version:device.version,
+      ...(accountMode?{account_profile:profile}:{}),
+      ...(snapshotMode?{account_snapshot_id:snapshotId}:{}),
+      ...(candidateMode?{candidate_review:{profile,video_id:videoId,open_evidence_id:openId,
+        ...(candidateVisualFallback?{link_visual_fallback:true}:{}),
+        account_navigation:{evidence_id:accountId,hierarchy:{raw:hierarchy,sha256:sha(hierarchy)}}}}:{}),
+      terminal_ack_ledger:candidateMode ? {gzip_base64:gzipSync(ledger).toString('base64'),sha256:sha(ledger)}
+        : {raw:ledger,sha256:sha(ledger)}};
+  };
   const {revocation,...review}=f.body.review;
   const body={...f.body,review:{...review,protocol:'standalone-released-no-effect-review/v1',admission_code:'CLEANUP_VERIFIED_NO_BUSINESS',
-    observed_at:observedAt,local_lock:{owner:null,review_required:false},
-    cleanup_diagnostic:{raw,sha256:sha(raw),adb_endpoint:endpoint,adb_serial:transport,central_lease_version:device.version,
-      terminal_ack_ledger:{raw:ledger,sha256:sha(ledger)}}}};
+    observed_at:observedAt,local_lock:{owner:null,review_required:false},cleanup_diagnostic:proofFor(commands)}};
 
   expect((await f.reconcile(body,{auth:false})).status).toBe(401);
   const diagnostic = body.review.cleanup_diagnostic;
   expect((await f.reconcile({...body,review:{...body.review,local_lock:{owner:f.job.run_id,review_required:true}}})).status).toBe(400);
   expect((await f.reconcile({...body,review:{...body.review,cleanup_diagnostic:{...diagnostic,sha256:'0'.repeat(64)}}})).status).toBe(400);
-  const missingAck = ledger.trimEnd().split('\n').slice(0,-1).join('\n')+'\n';
+  const completeLedger = candidateMode ? gunzipSync(Buffer.from(diagnostic.terminal_ack_ledger.gzip_base64,'base64')).toString('utf8') : diagnostic.terminal_ack_ledger.raw;
+  const missingAck = completeLedger.trimEnd().split('\n').slice(0,-1).join('\n')+'\n';
   expect((await f.reconcile({...body,review:{...body.review,cleanup_diagnostic:{...diagnostic,
-    terminal_ack_ledger:{raw:missingAck,sha256:sha(missingAck)}}}})).status).toBe(400);
+    terminal_ack_ledger:candidateMode ? {gzip_base64:gzipSync(missingAck).toString('base64'),sha256:sha(missingAck)}
+      : {raw:missingAck,sha256:sha(missingAck)}}}})).status).toBe(400);
+  if (prelude.length) {
+    const replaceCommand = (index,command) => commands.map((original,position)=>position===index?command:original);
+    for (const invalidCommands of [
+      replaceCommand(6,[...target,'shell','input','tap','100','100']),
+      replaceCommand(commands.length-3,[...target,'shell','input','keyevent','4']),
+      [...prelude,...cleanup.slice(0,-1)],
+      [...commands,version],
+      [open[6],...cleanup],
+      [...open,...open,...cleanup],
+      replaceCommand(2,['-H','127.0.0.1','-P','5044','-s',transport,'get-state']),
+      ...(accountMode?[
+        replaceCommand(probe.length+open.length+10,[...target,'shell','rm','-f','/sdcard/foreign.xml']),
+        [...probe,...open,...account,...account,...cleanup],
+        [...prelude.slice(0,-1),...cleanup],
+      ]:[]),
+      ...(candidateMode?[
+        replaceCommand(38,shell('input','tap','640','1170')),
+        replaceCommand(53,shell('input','keyevent','85')),
+        [...prelude,shell('input','tap','200','300'),...cleanup],
+      ]:[]),
+      ...(snapshotMode?[
+        replaceCommand(prelude.length-1,[...target,'pull',remoteShot,localShot.replace(f.job.run_id,randomUUID())]),
+        replaceCommand(prelude.length-1,[...target,'pull',remoteShot,'/tmp/foreign.png']),
+        replaceCommand(prelude.length-3,[...target,'shell','input','tap','100','100']),
+        [...prelude,...snapshot,...cleanup],
+      ]:[]),
+    ]) {
+      expect((await f.reconcile({...body,review:{...body.review,cleanup_diagnostic:proofFor(invalidCommands)}})).status).toBe(400);
+    }
+  }
   expect((await f.reconcile({...body,review:{...body.review,cleanup_diagnostic:{...diagnostic,
     central_lease_version:device.version+'0'}}})).status).toBe(409);
   expect(await f.state()).toMatchObject({status:'blocked'});
   expect(await f.run()).toMatchObject({status:'running'});
+  if(candidateMode){
+    expect(commands).toHaveLength(candidateVisualFallback ? 110 : 85);
+    expect((await f.reconcile(body)).body).toMatchObject({error:'standalone_start_review_navigation_evidence_conflict'});
+    const evidence = {
+      protocol:'standalone-navigation-review-evidence/v1',run_id:f.job.run_id,task_run_id:body.review.host_proof.task_run_id,
+      serial,profile,screen:[720,1280],frame_evidence_id:accountId,
+      frame_sha256:sha(hierarchy),ledger_sha256:diagnostic.terminal_ack_ledger.sha256,
+      cleanup_route:{adb_endpoint:endpoint,adb_serial:transport},
+    };
+    const route = `/runs/${f.job.run_id}/standalone-navigation-review-evidence`;
+    const anchor = {task_id:f.task.id,machine_id:machine,expected_receipt_sha256:body.expected_receipt_sha256,evidence};
+    expect((await fixture.request(route,anchor,{auth:false})).status).toBe(401);
+    expect((await fixture.request(route,anchor)).body).toMatchObject({recorded:true});
+    expect((await f.reconcile(body)).body).toMatchObject({error:'standalone_start_review_video_origin_conflict'});
+    const original=await f.state();
+    const {source_run:sourceRun, company, line}=original.payload.scope;
+    const producerId=randomUUID();
+    const upstream={task_id:producerId,run_id:sourceRun,status:'completed',business_pass:true,
+      receipts:[{activity_key:'collect_videos',status:'completed',outputs:{Video:[{
+        video_id:videoId,video_url:'https://www.douyin.com/video/'+videoId,line_key:line,author:'fixture author',
+        discovery_metrics:{digest:'a'.repeat(64),company_binding:{...company,line_key:line,run_id:sourceRun}},
+      }]}}]};
+    await fixture.pool.query("INSERT INTO tasks(id,title,status,payload,result,tenant_id) VALUES($1,'fixture 101','completed',$2,$3,$4)",
+      [producerId,{workflow_key:'douyin_video_discovery'},{foundation_result:upstream},original.tenant_id]);
+    await fixture.pool.query("INSERT INTO task_runs(task_id,run_id,status,ended_at) VALUES($1,$2,'success',NOW())",[producerId,sourceRun]);
+    const mutateEvidence = value => fixture.pool.query(
+      "UPDATE tasks SET result=result || jsonb_build_object('standalone_navigation_review_evidence',$2::jsonb) WHERE id=$1",
+      [f.task.id,JSON.stringify({...value,recorded_by:'authenticated-operator'})]);
+    await mutateEvidence({...evidence,cleanup_route:{adb_endpoint:'tcp:127.0.0.1:5044',adb_serial:transport}});
+    expect((await f.reconcile(body)).body).toMatchObject({error:'standalone_start_review_navigation_evidence_conflict'});
+    await mutateEvidence({...evidence,frame_sha256:'e'.repeat(64)});
+    expect((await f.reconcile(body)).body).toMatchObject({error:'standalone_start_review_navigation_evidence_conflict'});
+    await mutateEvidence(evidence);
+    expect((await f.reconcile({...body,review:{...body.review,cleanup_diagnostic:{...diagnostic,
+      central_lease_version:device.version+'0'}}})).body).toMatchObject({error:'standalone_start_review_active_resources'});
+  }
   const first = await f.reconcile(body);
   expect(first.status, JSON.stringify(first.body)).toBe(200);
   expect(first.body).toMatchObject({status:'failed',retry_safe:false,replayed:false});
@@ -493,3 +594,185 @@ it('102 已回桌面且零业务写入时结算原运行并解除新任务领取
   expect(await f.run()).toMatchObject({status:'failed'});
   expect((await f.claim()).body.job.task_id).toBe(next.id);
 },30000);
+
+it.each([[false,false],[true,false],[true,true]])(
+  '102 候选打开或取链守卫超时且已归位时结算原运行，曾恢复账号=%s，成功打开后的取链=%s',
+  async (recoveredAccount, linkAfterOpen) => {
+  const f = prepareCollectionReviewVideoTimeout(await desktopCleanupReview(true,'102'),recoveredAccount,linkAfterOpen);
+  if (linkAfterOpen) {
+    expect(f.cleanup.leaves.leaves).toHaveLength(140);
+    const wrongStage = structuredClone(f.body);
+    delete wrongStage.review.cleanup_diagnostic.collection_review_video.link_after_open;
+    expect((await f.reconcile(wrongStage)).status).toBe(400);
+    const wrongLeaf = structuredClone(f.body);
+    const d = wrongLeaf.review.cleanup_diagnostic;
+    const raw = JSON.parse(d.raw);
+    raw.leaves.leaves[138].argv_sha256 = '0'.repeat(64);
+    Object.assign(d,f.seal(JSON.stringify(raw)));
+    expect((await f.reconcile(wrongLeaf)).status).toBe(400);
+  }
+  if (recoveredAccount) {
+    const badNavigation = structuredClone(f.body);
+    badNavigation.review.cleanup_diagnostic.collection_review_video.account_recovery.tap = [1,1];
+    expect((await f.reconcile(badNavigation)).status).toBe(400);
+    const tooLarge = structuredClone(f.body);
+    tooLarge.review.cleanup_diagnostic.collection_review_video.leaf_ledger.gzip_base64 =
+      gzipSync(Buffer.alloc(linkAfterOpen ? 120_000 : 100_000)).toString('base64');
+    expect((await f.reconcile(tooLarge)).status).toBe(400);
+    expect((await f.state()).status).toBe('blocked');
+  }
+  const wrongVideo = structuredClone(f.body);
+  wrongVideo.review.cleanup_diagnostic.collection_review_video.video_id = '2234567890123456789';
+  expect((await f.reconcile(wrongVideo)).status).toBe(400);
+  expect((await f.reconcile()).status).toBe(409);
+  const original = await f.state();
+  const {source_run:sourceRun, company, line} = original.payload.scope;
+  const producerId = randomUUID();
+  const videoId = f.body.review.cleanup_diagnostic.collection_review_video.video_id;
+  const video = {video_id:videoId,video_url:'https://www.douyin.com/video/'+videoId,line_key:line,author:'fixture author',
+    discovery_metrics:{digest:'a'.repeat(64),company_binding:{...company,line_key:line,run_id:sourceRun}}};
+  const upstream = {task_id:producerId,run_id:sourceRun,status:'completed',business_pass:true,
+    receipts:[{activity_key:'collect_videos',status:'completed',outputs:{Video:[video]}}]};
+  await fixture.pool.query("INSERT INTO tasks(id,title,status,payload,result,tenant_id) VALUES($1,'fixture 101','completed',$2,$3,$4)",
+    [producerId,{workflow_key:'douyin_video_discovery'},{foundation_result:upstream},original.tenant_id]);
+  await fixture.pool.query("INSERT INTO task_runs(task_id,run_id,status,ended_at) VALUES($1,$2,'success',NOW())",[producerId,sourceRun]);
+  const wrongProof = structuredClone(f.body);
+  const diagnostic = wrongProof.review.cleanup_diagnostic, proof = diagnostic.collection_review_video;
+  proof.video_id = '2234567890123456789';
+  const hash = id => createHash('sha256').update(JSON.stringify(['-H','127.0.0.1','-P','5045','-s','127.0.0.1:15555','shell',
+    'am','start','-a','android.intent.action.VIEW','-d','snssdk1128://aweme/detail/'+id])).digest('hex');
+  const replaceVideo = raw => raw.replaceAll(hash(videoId),hash(proof.video_id));
+  Object.assign(diagnostic,f.seal(replaceVideo(diagnostic.raw)));
+  const ledger = recoveredAccount
+    ? gunzipSync(Buffer.from(proof.leaf_ledger.gzip_base64,'base64')).toString('utf8') : proof.leaf_ledger.raw;
+  const replaced = f.seal(replaceVideo(ledger));
+  proof.leaf_ledger = recoveredAccount
+    ? {gzip_base64:gzipSync(replaced.raw).toString('base64'),sha256:replaced.sha256} : replaced;
+  expect((await f.reconcile(wrongProof)).status).toBe(409);
+  expect((await f.state()).status).toBe('blocked');
+  const wrongLease = structuredClone(f.body);
+  wrongLease.review.cleanup_diagnostic.central_lease_version = '1';
+  expect((await f.reconcile(wrongLease)).status).toBe(409);
+  if (recoveredAccount) {
+    expect((await f.reconcile()).status).toBe(409);
+    const proof = f.body.review.cleanup_diagnostic.collection_review_video;
+    const evidence = {
+      protocol:'standalone-navigation-review-evidence/v1',run_id:f.job.run_id,task_run_id:f.body.review.host_proof.task_run_id,
+      serial,profile:proof.profile,screen:proof.account_recovery.screen,frame_evidence_id:proof.account_recovery.back_id,
+      ledger_sha256:proof.leaf_ledger.sha256,frame_sha256:'e'.repeat(64),
+    };
+    const setEvidence = value => fixture.pool.query(
+      "UPDATE tasks SET result=result || jsonb_build_object('standalone_navigation_review_evidence',$2::jsonb) WHERE id=$1",
+      [f.task.id,JSON.stringify(value)]);
+    await setEvidence({...evidence,screen:[360,640]});
+    expect((await f.reconcile()).status).toBe(409);
+    await setEvidence({...evidence,ledger_sha256:'f'.repeat(64)});
+    expect((await f.reconcile()).status).toBe(409);
+    await setEvidence(evidence);
+    const route = `/runs/${f.job.run_id}/standalone-navigation-review-evidence`;
+    const body = {task_id:f.task.id,machine_id:machine,expected_receipt_sha256:f.body.expected_receipt_sha256,evidence};
+    expect((await fixture.request(route,body,{auth:false})).status).toBe(401);
+    expect(()=>assertNativeAgentResultWritable({standalone_navigation_review_evidence:evidence})).toThrow('native_agent_control_reserved');
+    expect((await f.reconcile()).status).toBe(409);
+    expect((await fixture.request(route,{...body,evidence:{...evidence,screen:[360,640]}})).status).toBe(409);
+    expect((await fixture.request(route,body)).status).toBe(200);
+    expect((await fixture.request(route,body)).body).toMatchObject({recorded:true,replayed:true});
+    expect((await f.reconcile(wrongProof)).body).toMatchObject({error:'standalone_start_review_navigation_evidence_conflict'});
+    await setEvidence({...evidence,ledger_sha256:replaced.sha256,recorded_by:'authenticated-operator'});
+    expect((await f.reconcile(wrongProof)).body).toMatchObject({error:'standalone_start_review_video_origin_conflict'});
+    await setEvidence({...evidence,recorded_by:'authenticated-operator'});
+    expect((await f.reconcile(wrongLease)).body).toMatchObject({error:'standalone_start_review_active_resources'});
+  }
+  const result = await f.reconcile();
+  expect(result.status,JSON.stringify(result.body)).toBe(200);
+  expect(result.body).toMatchObject({status:'failed',retry_safe:false,replayed:false});
+  const task = await f.state();
+  expect(task.result.standalone_start_review).toMatchObject({central_release_performed:true});
+  expect((await f.run()).status).toBe('failed');
+  expect((await f.readLock()).locked_by).toBeNull();
+  expect((await f.finish()).body).toMatchObject({status:'blocked'});
+});
+
+it('102 已完成截图和原生账号复核后，确认归位并结算原失败运行', async () => {
+  const f = prepareCollectionAccountFallbackDesktopReview(await desktopCleanupReview(true,'102'));
+  const input = structuredClone(f.body);
+  input.review.cleanup_diagnostic.account_fallback.tap = [30,30];
+  expect((await f.reconcile(input)).status).toBe(400);
+  const moved = structuredClone(f.body);
+  const artifact = moved.review.cleanup_diagnostic;
+  const cleanup = JSON.parse(artifact.raw);
+  cleanup.leaves.ledger = cleanup.leaves.ledger.replace('/collection-leaves-','/nested/../collection-leaves-');
+  Object.assign(artifact,f.seal(JSON.stringify(cleanup)));
+  expect((await f.reconcile(moved)).status).toBe(400);
+  const wrongOwner = structuredClone(f.body);
+  wrongOwner.review.cleanup_diagnostic.account_fallback.snapshot_id = randomUUID()+'-snapshot';
+  expect((await f.reconcile(wrongOwner)).status).toBe(400);
+  const result = await f.reconcile();
+  expect(result.status,JSON.stringify(result.body)).toBe(200);
+  expect(result.body).toMatchObject({status:'failed',retry_safe:false,replayed:false});
+  const task = await f.state();
+  expect(task.result.standalone_start_review).toMatchObject({central_release_performed:true});
+  expect((await f.run()).status).toBe('failed');
+  expect((await f.readLock()).locked_by).toBeNull();
+  expect((await f.finish()).body).toMatchObject({status:'blocked'});
+});
+
+it('102 结算及时处理含合法长空白的账号控件树', async () => {
+  const f = prepareCollectionOpenAppTimeoutReview(await desktopCleanupReview(false,'102'), {
+    uiProfile: 'fixture-cloud', accountRead: true, accountNavigation: true, trailingAttributePadding: 32_000,
+  });
+  const start = performance.now();
+  const result = await f.reconcile();
+  expect(result.status, JSON.stringify(result.body)).toBe(200);
+  expect(performance.now() - start).toBeLessThan(400);
+});
+
+it.each([{}, { uiProfile:'fixture-cloud' }, { uiProfile:'fixture-cloud', accountRead:true }, { uiProfile:'fixture-cloud', accountRead:true, accountNavigation:true }])('102 受管手机超时后，仅凭原回执和现场归位结算 %j',async(options)=>{
+  const f = prepareCollectionOpenAppTimeoutReview(await desktopCleanupReview(false,'102'),options);
+  const pending = await f.submit();
+  expect((await f.claim()).body).toEqual({job:null});
+  const wrongDesktop = structuredClone(f.body);
+  wrongDesktop.review.cleanup_diagnostic.desktop_readback.focused_activity = 'com.ss.android.ugc.aweme/.MainActivity';
+  expect((await f.reconcile(wrongDesktop)).status).toBe(400);
+  const wrongLedger = structuredClone(f.body);
+  const artifact = wrongLedger.review.cleanup_diagnostic[options.accountRead?'account_read_timeout':'open_app_timeout'];
+  Object.assign(artifact.leaf_ledger,f.seal(artifact.leaf_ledger.raw.replace('"phase":"exit"','"phase":"unknown"')));
+  expect((await f.reconcile(wrongLedger)).status).toBe(400);
+  if (options.accountNavigation) {
+    const wrongNavigation = structuredClone(f.body);
+    const proof = wrongNavigation.review.cleanup_diagnostic.account_read_timeout.account_navigation;
+    proof.hierarchy = f.seal(proof.hierarchy.raw.replace('[630,1150][660,1190]', '[630,1150][670,1190]'));
+    expect((await f.reconcile(wrongNavigation)).status).toBe(400);
+    const wrongOwner = structuredClone(f.body);
+    wrongOwner.review.cleanup_diagnostic.account_read_timeout.account_navigation.evidence_id = randomUUID()+'-account';
+    expect((await f.reconcile(wrongOwner)).status).toBe(400);
+    const malformedNavigation = structuredClone(f.body);
+    const malformedProof = malformedNavigation.review.cleanup_diagnostic.account_read_timeout.account_navigation;
+    const original = malformedProof.hierarchy.raw;
+    for (const malformed of [
+      original.replace(' />','  >'),
+      original.replace('<node package=', '<?node package=').replace(' />','?>'),
+      original.replace('text="pass"', 'text="&#0;"'),
+      original.replace('content-desc="我，按钮"', "content-desc='我，按钮'"),
+    ]) {
+      expect(Buffer.byteLength(malformed)).toBe(Buffer.byteLength(original));
+      malformedProof.hierarchy = f.seal(malformed);
+      expect((await f.reconcile(malformedNavigation)).status).toBe(400);
+    }
+  }
+  const busy = await fixture.pool.query("UPDATE device_locks SET locked_by=$2 WHERE device_name=$1 RETURNING xmin::text AS version",[serial,pending.id]);
+  f.body.review.cleanup_diagnostic.central_lease_version = busy.rows[0].version;
+  expect((await f.reconcile()).status).toBe(409);
+  expect(await f.state()).toMatchObject({status:'blocked'});
+  expect(await f.run()).toMatchObject({status:'running'});
+  const released = await fixture.pool.query("UPDATE device_locks SET locked_by=NULL WHERE device_name=$1 RETURNING xmin::text AS version",[serial]);
+  f.body.review.cleanup_diagnostic.central_lease_version = released.rows[0].version;
+  const result = await f.reconcile();
+  expect(result.status,JSON.stringify(result.body)).toBe(200);
+  expect(result.body).toMatchObject({status:'failed',retry_safe:false,replayed:false});
+  expect((await f.reconcile()).body).toMatchObject({status:'failed',replayed:true});
+  expect((await f.finish()).body).toMatchObject({status:'blocked'});
+  expect(await f.state()).toMatchObject({status:'failed',claimed_by:null,result:{standalone_receipt:f.receipt}});
+  expect(await f.run()).toMatchObject({status:'failed'});
+  expect((await f.claim()).body.job.task_id).toBe(pending.id);
+});

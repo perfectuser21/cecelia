@@ -42,7 +42,6 @@ services:
       - /root/zenithjoy-skills-dist:/root/zenithjoy-skills-dist:ro
       # OpenClaw 排单模板（Notion 执行方分流 → n8n V4 获客画布，2026-09-14）
       - /opt/openclaw/dispatch:/opt/openclaw/dispatch:ro
-      # openclaw-guards（决策 95477a66 收编）：守卫 job 需要读写网关配置/路由 conf/agent 教义
       - /opt/openclaw/state:/opt/openclaw/state
       - /opt/openclaw/workspaces-root:/opt/openclaw/workspaces-root
       # 凭据：DB/内部服务凭据 SSOT。下方 environment 段显式 override HOME=/root，
@@ -92,9 +91,9 @@ services:
       - CECELIA_LINUX_SCRIPT_DEPLOYMENTS_FILE=/run/cecelia-fleet-control/scripts.json
       - NODE_ENV=production
       - TZ=Asia/Shanghai
+      # 与通用 Worker 的 Activity 回执使用同一个命名空间。
+      - COMMANDER_DATABASE_SCHEMA=${COMMANDER_DATABASE_SCHEMA:-commander_workflow_actions}
       - ENV_REGION=${ENV_REGION:-us}
-      # OpenClaw 已迁 Mac Studio：退役 US 本地控制，保留远端触达观测。
-      - OPENCLAW_GUARD_MODE=remote
       # Universal Map repo→scope 身份绑定；拒绝仅 basename 相同的跨仓证据冒用。
       - CECELIA_MAP_REPO_SCOPES=${CECELIA_MAP_REPO_SCOPES:-perfectuser21/cecelia=cecelia,cecelia=cecelia}
       # Kernel controller 固定留在 US M4；Docker hostname 不是可调度机器身份。
@@ -127,6 +126,8 @@ services:
       # Phase 4B: all canonical machines use the authenticated Fleet Worker
       # Attempt API. An absent/short token remains fail-closed in the transport.
       - KERNEL_FLEET_REMOTE_ENABLED=${KERNEL_FLEET_REMOTE_ENABLED:-true}
+      - HISTORICAL_CLEANUP_RECONCILIATION_ATTEMPT_IDS=${HISTORICAL_CLEANUP_RECONCILIATION_ATTEMPT_IDS:-}
+      - HISTORICAL_CLEANUP_ABSENCE_PROOF_ATTEMPT_IDS=${HISTORICAL_CLEANUP_ABSENCE_PROOF_ATTEMPT_IDS:-}
       # KERNEL_FLEET_BRIDGE_TOKEN 只来自 env_file(.env.docker)——不要在这里写
       # `${KERNEL_FLEET_BRIDGE_TOKEN:-}`：environment 优先级高于 env_file，任何不带
       # --env-file 的 compose up 都会把 token 盖成空串（2026-08-16 09:38Z 生产实证，

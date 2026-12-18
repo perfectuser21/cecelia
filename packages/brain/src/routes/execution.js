@@ -1,3 +1,4 @@
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import {assertNativeAgentResultWritable} from '../lib/native-agent-task-control.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { CALLBACK_COOLDOWN_MS, waitForCallbackCooldown } from '../lib/callback-cooldown.js';
@@ -41,6 +42,8 @@ import { isTransientClass } from '../lib/retry-policy.js';
 import { checkAnchor } from '../anchor-check.js';
 import { checkDeviceLockForManualDispatch, releaseDeviceLockNonFatal } from '../lib/manual-dispatch-device-gate.js';
 import { dispatchManualQiumi } from '../lib/manual-qiumi-dispatch.js';
+import { codingPathwayTerminalGateSql } from '../lib/coding-pathway-completion.js';
+import { RELAY_TERMINAL_STATUSES } from '../lib/task-status-transitions.js';
 import { afterTerminalTransition } from '../lib/task-terminal.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { rateLimit } from 'express-rate-limit';
@@ -395,6 +398,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
           AND status IN ('in_progress', 'queued', 'dispatched')
           AND NOT (COALESCE(payload,'{}'::jsonb) ? 'headed_takeover')
           AND ($14::text IS NULL OR payload->>'current_run_id' = $14::text)
+          ${RELAY_TERMINAL_STATUSES.includes(newStatus) ? `AND ${codingPathwayTerminalGateSql('$2')}` : ''}
         RETURNING task_type, payload
       `, [task_id, newStatus, JSON.stringify(lastRunResult), status, resolvedPrUrl || null, isCompleted, findingsValue, prNumber, errorMessage, blockedDetail, isQuotaExhausted, execMetaJson, isTerminal, run_id || null]);
 
@@ -2549,6 +2553,9 @@ router.post('/dispatch-now', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), brainL
     }
 
     let task = result.rows[0];
+    if (isCanvasRepository(task.payload?.repo)) {
+      return res.status(409).json({ error: 'agent_repo_unsupported' });
+    }
 
     if (isExternalWorkerTask(task)) {
       return res.status(409).json({ error: 'external_consumer_required', id: task_id, status: task.status });

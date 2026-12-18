@@ -84,6 +84,9 @@ export function resolveDispatchRoute(task, { dynamic = null } = {}) {
   if (isCommanderVerification(task)) return ok('openclaw-agent', 'openclaw-agent');
   if (type === 'qiumi_task') return ok('native-agent', 'native-agent');
   if (type === 'script_run') return ok('script', 'script');
+  if (type === 'codex_dev') {
+    return payload.executor === 'claude' ? none('claude-retired') : ok('codex-bridge', 'bridge');
+  }
   // 显式 override（payload.machine/executor）：executor=claude 强制落退役收口；其余（codex / 只给 machine）
   // 由 resolveExecutor 在派发时决定，解析失败在派发点 loud-fail，不在建单时猜。
   if ((payload.machine || payload.executor)) {

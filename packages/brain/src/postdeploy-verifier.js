@@ -27,6 +27,9 @@ import { raise } from './alerting.js';
 import { pushCaptureAtom } from './capture-inbox.js';
 import { finalizeTask } from './lib/task-terminal.js';
 import { isOrdinaryDevWithoutPr } from './lib/callback-utils.js';
+import { verifyTaskCompletionPr } from './lib/task-completion-pr.js';
+import { codingPathwayCompletionError } from './lib/coding-pathway-completion.js';
+import { CODING_MUTATION_TASK_TYPES } from './lib/task-type-registry.js';
 
 const MAX_RETRIES = 3;
 const DEFAULT_TIMEOUT_S = 30;
@@ -96,7 +99,7 @@ export function runVerifyCommand(command, timeoutS = DEFAULT_TIMEOUT_S) {
  */
 async function fetchPendingBatch(dbPool) {
   const { rows } = await dbPool.query(
-    `SELECT id, task_type, title, payload, pr_url,
+    `SELECT id, task_type, title, payload, result, pr_url,
             COALESCE((payload->>'postdeploy_retry_count')::int, 0) AS retry_count
      FROM tasks
      WHERE status = 'pending_postdeploy'
@@ -122,15 +125,19 @@ function verificationSnapshot(task) {
       AND jsonb_build_object('postdeploy_check',payload->'postdeploy_check', 'decomposition',payload->'decomposition',
         'next_action',payload->'next_action', 'harness_mode',payload->'harness_mode',
         'pr_url',payload->'pr_url', 'existing_pr_url',payload->'existing_pr_url')=$3::jsonb
-      AND COALESCE((payload->>'postdeploy_retry_count')::int,0)=$4::int`,
-    params: [task.task_type, task.pr_url ?? null, JSON.stringify(captured), task.retry_count ?? 0],
+      AND COALESCE((payload->>'postdeploy_retry_count')::int,0)=$4::int
+      AND result->'coding_pathway_verification' IS NOT DISTINCT FROM $5::jsonb`,
+    params: [task.task_type, task.pr_url ?? null, JSON.stringify(captured), task.retry_count ?? 0,
+      task.result?.coding_pathway_verification == null ? null : JSON.stringify(task.result.coding_pathway_verification)],
   };
 }
 
-async function markCompleted(dbPool, task, verifyResult) {
-  const noPr = isOrdinaryDevWithoutPr(task);
+async function markCompleted(dbPool, task, verifyResult, mergedPr) {
+  const noPr = !mergedPr && isOrdinaryDevWithoutPr(task);
+  const prFields = mergedPr ? { pr_url: mergedPr.url, pr_merged_at: mergedPr.mergedAt, pr_status: 'merged' } : {};
   const result = await finalizeTask(dbPool, task.id, noPr ? 'completed_no_pr' : 'completed', {
-    set: { completed_at: 'now' },
+    set: { completed_at: 'now', ...prFields },
+    ...(mergedPr ? { codingMergeProof: { prUrl: mergedPr.url, headSha: mergedPr.headSha } } : {}),
     mergePayload: {
       postdeploy_verified: true,
       postdeploy_verify_at: new Date().toISOString(),
@@ -216,7 +223,7 @@ async function recordRetryOrFail(dbPool, task, verifyResult) {
  * @param {import('pg').Pool} [dbPool]
  * @returns {Promise<{ triggered: boolean, verified: number, failed: number, skipped: number }>}
  */
-export async function runPostdeployVerifier(dbPool = pool) {
+export async function runPostdeployVerifier(dbPool = pool, { readPr } = {}) {
   // 内部节流：5 分钟最多跑一次
   const now = Date.now();
   if (now - _lastRunAt < MIN_INTERVAL_MS) {
@@ -234,10 +241,25 @@ export async function runPostdeployVerifier(dbPool = pool) {
   let skipped = 0;
 
   for (const task of tasks) {
+    const coding = CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation';
+    const verification = task.result?.coding_pathway_verification;
+    let mergedPr;
+    if (coding && (verification?.pr_url != null || verification?.head_sha != null)) {
+      const acceptanceError = codingPathwayCompletionError(task, 'completed');
+      try {
+        if (acceptanceError) throw Object.assign(new Error(acceptanceError.error), { code: acceptanceError.code });
+        mergedPr = await verifyTaskCompletionPr(task, {}, { readPr });
+        if (!mergedPr?.headSha) throw Object.assign(new Error('缺少合并 HEAD'), { code: 'PR_MERGE_UNVERIFIED' });
+      } catch (error) {
+        console.warn(`[postdeploy-verifier] task=${task.id} 结单证据未通过: ${error.code ?? 'PR_MERGE_UNVERIFIED'}`);
+        skipped++;
+        continue;
+      }
+    }
     const check = task.payload?.postdeploy_check;
     if (!check?.command) {
       // 没有 command 但状态是 pending_postdeploy → 直接放行（兜底）
-      await markCompleted(dbPool, task, { stdout: '（无验证命令，自动放行）' });
+      await markCompleted(dbPool, task, { stdout: '（无验证命令，自动放行）' }, mergedPr);
       skipped++;
       continue;
     }
@@ -261,7 +283,7 @@ export async function runPostdeployVerifier(dbPool = pool) {
     const verifyResult = runVerifyCommand(check.command, timeoutS);
 
     if (verifyResult.passed) {
-      if (await markCompleted(dbPool, task, verifyResult)) verified++;
+      if (await markCompleted(dbPool, task, verifyResult, mergedPr)) verified++;
       else skipped++;
     } else {
       const updated = await recordRetryOrFail(dbPool, task, verifyResult);

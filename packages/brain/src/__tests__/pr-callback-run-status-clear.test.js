@@ -48,6 +48,34 @@ function makeClientPool(inProgressRows, overrideQuery) {
 }
 
 describe('handlePrMerged — 清除活跃 run 标记', () => {
+  it('合并先到时保留 PR 真相，凭证补齐前不结单、不清活跃运行', async () => {
+    const task = { id: 'pending-proof', title: '修复回归', status: 'in_progress', task_type: 'codex_dev' };
+    const { pool, calls } = makeClientPool([task], async (sql, _params, target) => {
+      if (target === 'pool') return { rows: [task], rowCount: 1 };
+      if (sql.includes("status = 'completed'")) return { rows: [], rowCount: 0 };
+      if (/UPDATE tasks SET pr_url/.test(sql)) return { rows: [{ id: task.id }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const prUrl = 'https://github.com/owner/repo/pull/1';
+    const result = await handlePrMerged(pool, {
+      repo: 'owner/repo', prNumber: 1, branchName: 'cp-fixture', prUrl,
+      mergedAt: '2026-08-01T00:00:00Z', title: 'fix: regression', headSha: 'd'.repeat(40),
+    });
+
+    expect(result).toMatchObject({ matched: true, completionDeferred: true, krProgressUpdated: false });
+    const completion = calls.find(call => call.sql.includes("status = 'completed'") && call.target === 'client');
+    expect(completion.sql).toContain("{coding_pathway_verification,head_sha}");
+    expect(completion.params).toContain('d'.repeat(40));
+    const mergeFact = calls.find(call => /UPDATE tasks SET pr_url/.test(call.sql));
+    expect(mergeFact.params.slice(0, 2)).toEqual([task.id, prUrl]);
+    const where = mergeFact.sql.indexOf('WHERE');
+    expect(where).toBeGreaterThan(0);
+    expect(mergeFact.sql.slice(0, where)).not.toMatch(/\b(?:payload|status)\s*=/i);
+    expect(mergeFact.sql.slice(where)).toContain('AND NOT');
+    expect(mergeFact.sql.slice(where)).toContain("tasks.payload->>'current_run_id'");
+    expect(calls.some(call => call.sql === 'COMMIT')).toBe(true);
+  });
+
   it('in_progress 任务合并时 UPDATE SQL 应清除 current_run_id', async () => {
     const inProgressTask = {
       id: 'task-abc',
@@ -77,12 +105,8 @@ describe('handlePrMerged — 清除活跃 run 标记', () => {
     );
     expect(taskUpdate).toBeDefined();
 
-    // 修复前：UPDATE 不含 current_run_id 清除逻辑
-    // 修复后：UPDATE 必须清除 current_run_id（用 - 'current_run_id' 或设为 null）
-    const hasClearRunId =
-      /current_run_id/i.test(taskUpdate.sql) ||
-      /- 'current_run_id'/i.test(taskUpdate.sql);
-    expect(hasClearRunId).toBe(true);
+    const writes = taskUpdate.sql.split(/\bWHERE\b/i, 1)[0];
+    expect(writes).toContain("- 'current_run_id'");
   });
 
   it('in_progress 任务合并时 UPDATE SQL 应将 run_status 设为终态', async () => {
@@ -156,8 +180,8 @@ describe('handlePrMerged — 清除活跃 run 标记', () => {
         c.target === 'client'
       );
       expect(taskUpdate, `provider=${provider} 应有 tasks UPDATE`).toBeDefined();
-      const hasClearRunId = /current_run_id/i.test(taskUpdate.sql) || /- 'current_run_id'/i.test(taskUpdate.sql);
-      expect(hasClearRunId, `provider=${provider} 应清除 current_run_id`).toBe(true);
+      const writes = taskUpdate.sql.split(/\bWHERE\b/i, 1)[0];
+      expect(writes, `provider=${provider} 应清除 current_run_id`).toContain("- 'current_run_id'");
     }
   });
 });

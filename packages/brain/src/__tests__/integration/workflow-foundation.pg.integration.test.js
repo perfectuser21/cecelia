@@ -1,3 +1,10 @@
+import '../fixtures/coordination-case.js';
+import '../fixtures/foundation-review-subscriptions-case.js';
+import '../fixtures/foundation-report-case.js';
+import '../fixtures/foundation-agent-sessions-case.js';
+import '../fixtures/foundation-preclaim-recovery-case.js';
+import '../fixtures/foundation-device-diagnostic-case.js';
+import '../fixtures/notion-registered-dispatch-case.js';
 import {afterAll,afterEach,it,expect,vi} from 'vitest';
 
 // 深度回归有两座隔离库。API 的私有 schema 与 DBOS 宿主必须使用同一座 scratch。
@@ -21,13 +28,22 @@ import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {runStandaloneWorkerOnce} from '../../../scripts/standalone-skill/worker.mjs';
 import {digest} from '../../orchestrator/commander-decision.js';
+import {reconcileSteps} from '../../lib/step-reconcile.js';
 import {createFoundationTask} from '../../workflow-foundation/registry.js';
 import {dispatchNotionLeadgen,ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
+import {dispatchNotionBilibili} from '../../notion-bilibili-dispatch.js';
+import {pushEnglishTask} from '../../lib/notion-english-task-sync.js';
+import {PUSH_QIUMI_QUERY,pushQiumiStatus} from '../../notion-gtd-sync.js';
+import {activityProgressOf} from '../../lib/notion-activity-progress.js';
+import {buildTaskProgressBlock} from '../../projection/task-progress.js';
 import path from 'node:path';
 import {foundationHttpFixture,until} from '../fixtures/workflow-foundation-http.js';
 import {verifyFoundationPausedRecovery} from '../fixtures/workflow-foundation-recovery.js';
 import processState from '../../orchestrator/activity-supervisor-state.cjs';
 import {unblockTask} from '../../task-updater.js';
+import {claimFoundationTask} from '../../workflow-foundation/claim.js';
+import {reconcileFoundationTask} from '../../workflow-foundation/reconcile.js';
+import {preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 let fixture;
 afterEach(async()=>{await fixture?.close();fixture=null;});
 
@@ -70,6 +86,186 @@ it('认证API登记→冻结Release→幂等Task→真实Worker/DBOS/产物→�
  expect((await fixture.request(`/workflow-foundation/tasks/${taskId}/reconcile`,{machine_id:'fixture-host',run_id:run,status:'completed'})).status).toBe(400);
 },90000);
 
+it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退出时按业务验收处理原单（%s）',async scenario=>{
+ const hasResult=scenario!=='process',hasVerification=['verified','wrong_verifier'].includes(scenario);
+ fixture=await foundationHttpFixture();
+ const {registration,release}=await fixture.publish();
+ const {task}=await createFoundationTask(fixture.pool,{
+  workflow_id:registration.workflow_id,release_id:release.id,input:{label:'仅记录进程'},idempotency_key:'agent-exit-fixture',
+ });
+ const machine_id='fixture-host';
+ const {job}=await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id});
+ const profile=JSON.parse(fixture.profileDocument);
+ const run=preparedFoundationRun(job,profile.contract,'f'.repeat(64));
+ const verifierDigest='c'.repeat(64);
+ const prepared={...job,run,execution_mode:'native-parent',...(hasVerification?{result_verifier_sha256:verifierDigest}:{})};
+ await fixture.pool.query("UPDATE tasks SET result=jsonb_build_object('foundation_runner',$2::jsonb) WHERE id=$1",[task.id,JSON.stringify(prepared)]);
+ const agent_process={exit_code:0,transcript_path:'/fixture/native.jsonl'};
+ const receipt={task_id:task.id,run_id:job.run_id,status:'agent_exited',agent_process};
+ if(hasResult)receipt.workflow_result={task_id:task.id,run_id:job.run_id,status:'completed',
+  summary:'活动已提交真实产物',evidence:[{ref:'record:42'}],
+  deliveries:[{activity_key:run.contract.activities[0].key,outputs:{Report:[{id:'record:42'}]}}]};
+ if(hasVerification)receipt.workflow_verification={verifier_sha256:scenario==='verified'?verifierDigest:'d'.repeat(64),
+  definition_sha256:run.definition_sha256,result_sha256:digest(receipt.workflow_result),evidence:[{ref:'store:readback:42'}]};
+ const readWorkflow=async()=>({workflowID:`commander-foundation:${job.run_id}`,applicationVersion:run.runtime_revision,
+  status:'SUCCESS',input:[run,'native-parent'],output:receipt});
+ const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});
+ const expected=scenario==='verified'?'completed':hasResult?'blocked':'in_progress';
+ expect((await reconcile()).status).toBe(expected);
+ expect((await reconcile()).status).toBe(expected);
+ expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
+ const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
+ expect(saved.status).toBe(expected);
+ if(scenario==='verified'){
+  expect(saved.result).toMatchObject({summary:'活动已提交真实产物',
+   foundation_reconciliation:{status:'completed',dbos_status:'SUCCESS'},foundation_result:{workflow_verification:receipt.workflow_verification}});
+  expect(saved.result.evidence).toContainEqual({ref:'store:readback:42'});
+  const {rows:runs}=await fixture.pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1',[job.run_id]);
+  expect(runs).toEqual([{status:'success',ended_at:expect.any(Date)}]);
+ }else if(hasResult){
+  expect(saved.result).toMatchObject({summary:'Workflow 已交件，待独立业务验收',
+   foundation_reconciliation:{status:'blocked',dbos_status:'SUCCESS'},foundation_result:{workflow_result:receipt.workflow_result}});
+  expect(saved.result.evidence).toContainEqual({ref:'record:42'});
+  const {rows:runs}=await fixture.pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1',[job.run_id]);
+  expect(runs).toEqual([{status:'failed',ended_at:expect.any(Date)}]);
+ }else{
+  expect(saved.result.foundation_agent_process).toEqual({run_id:job.run_id,...agent_process});
+  expect(saved.result.foundation_reconciliation).toBeUndefined();
+ }
+},30000);
+
+it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口按登记运行 %s 并保留回写目标',async workflowKey=>{
+ fixture=await foundationHttpFixture({workflowKey});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID();
+ const request={workflow_id:registration.workflow_id,release_id:release.id,input:{label:'通用 Notion'},idempotency_key:pageId};
+ const options={notionFoundation:{pageId,tenantId,workflowKey}};
+ await expect(createFoundationTask(fixture.pool,request,{notionFoundation:{...options.notionFoundation,workflowKey:'wrong_workflow'}}))
+  .rejects.toMatchObject({code:'foundation_notion_workflow_invalid'});
+ const first=await createFoundationTask(fixture.pool,request,options);
+ expect(first.task).toMatchObject({tenant_id:tenantId,payload:{source:'notion_foundation',notion_page_id:pageId,workflow_key:workflowKey}});
+ expect((await createFoundationTask(fixture.pool,request,options)).task.id).toBe(first.task.id);
+ expect((await fixture.worker(first.task.id).done).code).toBe(0);
+ const rows=(await fixture.pool.query(PUSH_QIUMI_QUERY)).rows;
+ const projected=rows.find(row=>row.id===first.task.id);
+ expect(projected).toMatchObject({status:'completed',en_page_id:pageId});
+ const patches=new Map();
+ let block;
+ const notion=async(_token,url,method,payload)=>{
+  if(method==='PATCH')patches.set(url,payload);
+  if(method==='GET'&&url===`/pages/${pageId}`)return {properties:{Status:{status:{name:'Delegated'}}}};
+  if(method==='PATCH'&&url===`/blocks/${pageId}/children`)block={...payload.children[0],id:'progress-block'};
+  if(method==='GET'&&url.startsWith(`/blocks/${pageId}/children?`))return {results:block?[block]:[],has_more:false};
+  if(method==='GET'&&url.startsWith('/blocks/progress-block/children?'))return {results:block.toggle.children,has_more:false};
+  return {};
+ };
+ expect(await pushEnglishTask('isolated-test',projected,notion)).toBe('pushed');
+ expect(patches.get(`/pages/${pageId}`).properties.Status.status.name).toBe('Done');
+ expect(JSON.stringify(block)).toContain('100%');
+},90000);
+
+it('旧版已投影的 Foundation 失败从同一运行补齐双语根因，下一轮去重', async () => {
+ fixture=await workflowFoundationDatabase();
+ const id=randomUUID(),runId=randomUUID(),zh=randomUUID(),en=randomUUID();
+ const failure='依赖服务返回 HTTP 503';
+ const final={task_id:id,run_id:runId,status:'failed',reason:failure};
+ const result={foundation_runner:{task_id:id,run_id:runId},
+  foundation_reconciliation:{run_id:runId,status:'failed',result_sha256:digest(final)},foundation_result:final,
+  activity_events:[{id:'check',action:'fail',source:'native_agent'}]};
+ const payload={source:'notion_foundation',notion_page_id:en,notion_zh_page_id:zh,
+  workflow_activities:[{id:'check',label:'预检'}]};
+ await fixture.pool.query(`INSERT INTO tasks(id,title,status,task_type,payload,result,notion_props)
+  VALUES($1,'历史失败单','failed','workflow_dispatch',$2,$3,'{}')`,[id,payload,result]);
+ // 保存发布前的真实旧版指纹，模拟两页已收到过终态。
+ const stampOld=await fixture.pool.query(`UPDATE tasks SET notion_props=jsonb_build_object(
+    'qiumi_pushed_receipt', md5(jsonb_build_array(status,error_message,blocked_reason,blocked_detail,result,
+     payload->>'next_run_at',payload->'device_busy',notion_props->>'qiumi_control_feedback',
+     payload->'workflow_activities')::text))
+   WHERE id=$1 RETURNING notion_props->>'qiumi_pushed_receipt' AS fingerprint`,[id]);
+ const title='历史失败单';
+ const progress=activityProgressOf({status:'failed',result,workflow_activities:payload.workflow_activities});
+ const oldBlock=(page,status,summary)=>({...buildTaskProgressBlock({title,status,result:{summary}}),id:`old-${page}`});
+ const manual={id:'manual',type:'paragraph',paragraph:{rich_text:[]}};
+ const blocks=new Map([
+  [zh,[manual,oldBlock(zh,'执行失败',`${progress}\n${failure}`)]],
+  [en,[oldBlock(en,'Failed',progress)]],
+ ]);
+ const notionReq=vi.fn(async(_token,url,method,body)=>{
+  if(method==='GET'&&url===`/pages/${zh}`)return {properties:{状态:{status:{name:'执行失败'}}}};
+  for(const [page,entries] of blocks){
+   if(method==='PATCH'&&url===`/blocks/${page}/children`){entries.push({...body.children[0],id:`new-${page}`});return {};}
+   if(method==='GET'&&url.startsWith(`/blocks/${page}/children?`))return {results:entries,has_more:false};
+   for(const block of entries){
+    if(method==='GET'&&url.startsWith(`/blocks/${block.id}/children?`))return {results:block.toggle.children,has_more:false};
+    if(method==='DELETE'&&url===`/blocks/${block.id}`){blocks.set(page,entries.filter(entry=>entry!==block));return {};}
+   }
+  }
+  return {};
+ });
+ const sync=()=>pushQiumiStatus(fixture.pool,'isolated-test',{notionReq});
+ expect((await sync()).pushed).toBe(1);
+ const first=notionReq.mock.calls.length;
+ expect(blocks.get(zh)).toContainEqual(manual);
+ for(const entries of blocks.values()){
+  const managed=entries.filter(block=>block.type==='toggle');
+  expect(managed).toHaveLength(1);
+  expect(JSON.stringify(managed[0])).toContain(failure);
+  expect(JSON.stringify(managed[0])).toContain('0%');
+ }
+ const read=async()=>(await fixture.pool.query(`SELECT result,notion_props->>'qiumi_pushed_receipt' AS fingerprint
+   FROM tasks WHERE id=$1`,[id])).rows[0];
+ const saved=await read();
+ expect(saved.result).toEqual(result);
+ expect(saved.fingerprint).not.toBe(stampOld.rows[0].fingerprint);
+ expect((await sync()).pushed).toBe(0);
+ expect(notionReq).toHaveBeenCalledTimes(first);
+ expect(await read()).toEqual(saved);
+});
+
+it('通用任务尚未收尾时，用原运行的动作账显示最新 Activity，排除其他冻结版本', async () => {
+ fixture=await foundationHttpFixture();
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID();
+ const {task}=await createFoundationTask(fixture.pool,{
+  workflow_id:registration.workflow_id,release_id:release.id,input:{label:'进度验收'},idempotency_key:pageId,
+ },{notionFoundation:{pageId,tenantId:randomUUID(),workflowKey:fixture.key}});
+ const runId=randomUUID();
+ const definition='f'.repeat(64);
+ await fixture.pool.query(`UPDATE tasks SET status='in_progress', result=$2 WHERE id=$1`,[
+  task.id,{foundation_runner:{run_id:runId,run:{definition_sha256:definition}}},
+ ]);
+ const read=async ()=>(await fixture.pool.query(PUSH_QIUMI_QUERY)).rows.find(row=>row.id===task.id);
+ const before=await read();
+ expect(activityProgressOf(before)).toContain('第 1/2 项：prepare 待执行');
+ const actionSchema='qa_actions_'+randomUUID().replaceAll('-','');
+ await fixture.pool.query(`CREATE SCHEMA ${actionSchema}`);
+ try {
+  await fixture.pool.query(`CREATE TABLE ${actionSchema}.commander_activity_actions (LIKE commander_activity_actions INCLUDING ALL)`);
+  const addAction=async (key,state,receipt,revision=definition,attempt=1)=>fixture.pool.query(
+   `INSERT INTO ${actionSchema}.commander_activity_actions(action_id,run_id,activity_key,identity,state,result,deadline_ms,attempt)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+   [digest({runId,key,attempt}),runId,key,{task_id:task.id,run_id:runId,definition_sha256:revision,activity_key:key},state,receipt,Date.now()+60000,attempt],
+  );
+  await addAction('prepare','settled',{scope:'activity',activity_key:'prepare',status:'completed',activities:[
+   {key:'prepare',validator_verdict:{verdict:'pass'},attempts:[{status:'completed'}]},
+  ]});
+  await addAction('double','settled',{scope:'activity',activity_key:'double',status:'completed',activities:[
+   {key:'double',validator_verdict:{verdict:'pass'},attempts:[{status:'completed'}]},
+  ]},'e'.repeat(64),2);
+  await addAction('double','reserved',null);
+  let during;
+  const projectionReader={query:async text=>{
+   const {rows}=await fixture.pool.query(text);
+   during=rows.find(row=>row.id===task.id);
+   return {rows:[]};
+  }};
+  await pushQiumiStatus(projectionReader,'isolated',{actionSchema});
+  expect(during.receipt_fingerprint).not.toBe(before.receipt_fingerprint);
+  expect(activityProgressOf(during)).toContain('50% · 第 2/2 项：double 执行中');
+  expect(during.result.foundation_result).toBeUndefined();
+ } finally { await fixture.pool.query(`DROP SCHEMA ${actionSchema} CASCADE`); }
+},30000);
+
 it('同一 Notion 页并发仅登记一个轻量任务并保留租户与原页，改输入须拒绝',async()=>{
  fixture=await foundationHttpFixture({workflowKey:'douyin_video_discovery',releaseTarget:'mmv'});
  const {registration,release}=await fixture.publish();
@@ -88,10 +284,11 @@ it('同一 Notion 页并发仅登记一个轻量任务并保留租户与原页�
  await expect(submit(input,{...source,notionTenantId:'other'})).rejects.toMatchObject({code:'foundation_idempotency_conflict'});
 },30000);
 
-it.each(['production','staging:'+'b'.repeat(40)])('B站只读任务在%s通过原 worker 状态账保留一次原生证据',async environment=>{
+it.each(['production','staging:'+'b'.repeat(40)])('B站只读任务在%s用同一原生清单交付 Activity 和规范 Step',async environment=>{
  const source='android_bilibili_verify_existing',machine_id='xian-m4',bvid='BV1cLpG6cEHH';
  fixture=await foundationHttpFixture({workflowKey:source,releaseTarget:machine_id,readonlyVerification:true});
- const {registration,release}=await fixture.publish({environment});
+ const archivedRepoRevision=environment.startsWith('staging:')?'c'.repeat(40):undefined;
+ const {registration,release}=await fixture.publish({environment,archivedRepoRevision});
  const gate=(await fixture.request('/releases/'+release.id+'/gate')).body;
  const request={workflow_id:registration.workflow_id,release_id:release.id,observation_id:gate.current_observation_id,bvid};
  const path='/workflow-foundation/standalone';
@@ -100,11 +297,28 @@ it.each(['production','staging:'+'b'.repeat(40)])('B站只读任务在%s通过�
  expect((await admit({...request,bvid:'BV1cLpG6cEHJ'})).status).toBe(400);
  expect((await admit({...request,action:'publish'})).status).toBe(400);
  expect((await admit({...request,observation_id:randomUUID()})).status).toBe(409);
- const pair=await Promise.all([admit(),admit()]);
- expect(pair.map(r=>r.status).sort()).toEqual([200,201]);
- const task=pair[0].body.task;
- expect(pair[1].body.task.id).toBe(task.id);
+ let task;
+ if(environment.startsWith('staging:')){
+  const page_id=randomUUID(),tenant_id=randomUUID();
+  const order={pageId:page_id,sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'default',
+   binding:{...request,page_id,tenant_id,source_tenant_id:'default'}};
+  const dispatch=()=>dispatchNotionBilibili(fixture.pool,order);
+  const pair=await Promise.all([dispatch(),dispatch()]);
+  expect(pair[1].taskId).toBe(pair[0].taskId);
+  task=(await fixture.pool.query('SELECT * FROM tasks WHERE id=$1',[pair[0].taskId])).rows[0];
+  expect(task).toMatchObject({tenant_id,payload:{notion_page_id:page_id}});
+  expect((await admit()).status).toBe(409);
+ }else{
+  const pair=await Promise.all([admit(),admit()]);
+  expect(pair.map(r=>r.status).sort()).toEqual([200,201]);
+  task=pair[0].body.task;
+  expect(pair[1].body.task.id).toBe(task.id);
+ }
  expect(task.payload).toMatchObject({source,workflow_key:source,scope:{workflow_key:source,bvid,operation:'verify_existing',environment}});
+ const expectedPath=task.payload.workflow_definition.expected_path;
+ expect(expectedPath).toHaveLength(2);
+ expect(expectedPath[1]).toEqual({...expectedPath[0],step_id:task.payload.scope.step_id});
+ expect(task.payload.scope.step_id).toMatch(/^[a-f0-9-]{36}$/);
  expect((await fixture.request('/workflow-foundation/claim',{machine_id,task_id:task.id})).body).toEqual({job:null});
  const claim=(machine_id,sources,task_id)=>fixture.request(path+'/claim',{machine_id,sources,task_id});
  expect((await claim(machine_id)).body).toEqual({job:null});
@@ -169,7 +383,44 @@ it.each(['production','staging:'+'b'.repeat(40)])('B站只读任务在%s通过�
  const runs=(await fixture.pool.query('SELECT status,ended_at,run_id FROM task_runs WHERE task_id=$1',[task.id])).rows;
  expect(runs).toMatchObject([{status:'success',run_id:job.run_id,ended_at:expect.any(Date)}]);
  const reconciliation=await fixture.request('/runs/'+job.run_id+'/reconciliation');
- expect(reconciliation.body).toMatchObject({business_outcome:'pass',evidence_status:'verified',span_count:1,gaps:[]});
+ expect(reconciliation.body).toMatchObject({business_outcome:'pass',evidence_status:'verified',span_count:2,expected_count:2,gaps:[]});
+ if(task.payload.notion_page_id){
+  const page=task.payload.notion_page_id;
+  const {rows}=await fixture.pool.query(PUSH_QIUMI_QUERY);
+  const order=rows.find(row=>row.id===task.id);
+  expect(order).toMatchObject({en_page_id:page,status:'completed'});
+  let receiptBlock;
+  const notion=vi.fn(async(_token,path,method,body)=>{
+   if(method==='GET'&&path===`/pages/${page}`)return {properties:{Status:{status:{name:'Delegated'}}}};
+   if(method==='PATCH'&&path===`/blocks/${page}/children`)receiptBlock={...body.children[0],id:'receipt-block'};
+   const results=path.startsWith('/blocks/receipt-block/children?')?receiptBlock.toggle.children
+    : path.startsWith(`/blocks/${page}/children?`)&&receiptBlock?[receiptBlock]:[];
+   return {results,has_more:false};
+  });
+  expect(await pushEnglishTask('fixture',order,notion)).toBe('pushed');
+  expect(notion).toHaveBeenCalledWith('fixture',`/pages/${page}`,'PATCH',{properties:{Status:{status:{name:'Done'}}}});
+  expect(JSON.stringify(notion.mock.calls)).toContain(job.run_id);
+  expect(JSON.stringify(notion.mock.calls)).toContain(receipt.evidence[0]);
+ }
+ const spans=(await fixture.pool.query('SELECT run_id,step_id,evidence,outcome,started_at FROM spans WHERE run_id=$1 ORDER BY step_id NULLS FIRST',[job.run_id])).rows;
+ expect(spans).toMatchObject([
+  {step_id:null,outcome:'pass',evidence:{manifest_sha256:receipt.evidence[0]}},
+  {step_id:task.payload.scope.step_id,outcome:'pass',evidence:{manifest_sha256:receipt.evidence[0],observed:1}},
+ ]);
+ const steps=(await fixture.pool.query('SELECT id,key,readback FROM steps WHERE id=$1',[task.payload.scope.step_id])).rows;
+ expect(reconcileSteps({steps,spans:[spans[1]],runsWanted:1,requiredGreen:1})).toMatchObject({
+  verdict:'converged',runs:[{run_id:job.run_id,steps:[{step_id:task.payload.scope.step_id,status:'verified'}]}],issues:[],
+ });
+},30000);
+
+it.each([null,'unrelated_step'])('B站拒绝缺失或错误的规范私密播放 Step %s',async verificationStep=>{
+ const source='android_bilibili_verify_existing';
+ fixture=await foundationHttpFixture({workflowKey:source,releaseTarget:'xian-m4',readonlyVerification:true,verificationStep});
+ const {registration,release}=await fixture.publish({environment:'production'});
+ const gate=(await fixture.request('/releases/'+release.id+'/gate')).body;
+ const body={workflow_id:registration.workflow_id,release_id:release.id,observation_id:gate.current_observation_id,bvid:'BV1cLpG6cEHH'};
+ const response=await fixture.request('/workflow-foundation/standalone/bilibili-verify-existing',body);
+ expect(response).toMatchObject({status:409,body:{error:'bilibili_verification_release_invalid'}});
 },30000);
 
 it('B站候选与生产各限一单，候选环境必须完全匹配冻结来源 SHA',async()=>{
@@ -225,6 +476,111 @@ it.each([
 },30000);
 
 it.each([
+ ['101','douyin_video_discovery','关键词：验收'],
+ ['102','douyin_video_processing','来源运行：accepted-discovery-101'],
+])('Notion %s 使用受信发布目标在实体 M4 派单和领单',async(stage,workflowKey,fields)=>{
+ fixture=await foundationHttpFixture({workflowKey,releaseTarget:'xian-m4',directInput:true});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID();
+ const request={stage,pageId,title:'实体 M4 验收',body:'公司：悦升\n'+fields,tenantId:'default',sourceDatabaseId:ENGLISH_TASKS_DB,
+  bindings:{悦升:{source_tenant_id:'default',tenant_id:tenantId,...(stage==='101'?{}:{source_tenant_stage:stage}),
+   workflow_id:registration.workflow_id,release_id:release.id,binding_key:'approved-'+stage}}};
+ const {taskId}=await dispatchNotionLeadgen(fixture.pool,request);
+ const replay=await dispatchNotionLeadgen(fixture.pool,request);
+ expect(replay.taskId).toBe(taskId);
+ const task=(await fixture.pool.query('SELECT tenant_id,payload FROM tasks WHERE id=$1',[taskId])).rows[0];
+ expect(task).toMatchObject({tenant_id:tenantId,payload:{notion_page_id:pageId,source:'notion_leadgen_'+stage,
+  foundation_request:{machine_id:'xian-mac-m4'},workflow_definition:{release_id:release.id}}});
+ const claim=machine_id=>fixture.request('/workflow-foundation/standalone/claim',{machine_id,sources:['notion_leadgen_'+stage]});
+ expect((await claim('us-mac-m4')).body).toEqual({job:null});
+ const receipts=await Promise.all([claim('xian-mac-m4'),claim('xian-mac-m4')]);
+ const jobs=receipts.flatMap(result=>result.body.job?[result.body.job]:[]);
+ expect(jobs).toHaveLength(1);
+ expect(jobs[0]).toMatchObject({task_id:taskId,machine_id:'xian-mac-m4',release_id:release.id});
+ const job=jobs[0];
+ const sourceCommit='b'.repeat(40);
+ const started=await fixture.request('/runs/'+job.run_id+'/start-skill',{
+  task_id:taskId,claimer:job.claimer,claimed_at:job.claimed_at,
+  definition:{...job.definition,attempt_key:taskId+':1',actor:job.claimer},
+  standalone:{
+   scope:{workflow_key:workflowKey,source_commit:sourceCommit,approved_keywords:stage==='101'?['验收']:[],limit:1,
+    ...(stage==='102'?{source_run:'accepted-discovery-101'}:{}),
+    company:{company_id:randomUUID(),tenant_id:tenantId,version:1,policy_id:'fixture'}},
+   skill:{name:'douyin-leadgen-direct',version:'1.0.0',source_commit:sourceCommit,path:'skill/SKILL.md',sha256:'b'.repeat(64)},
+  },
+ });
+ expect(started.status,JSON.stringify(started.body)).toBe(201);
+ expect(started.body.task_run_id).toBeTruthy();
+},30000);
+
+function outreachFixtureAuthorization({taskId,tenantId,order}) {
+ const scope={schema_version:1,record_id:order,comment_id:randomUUID(),company_id:randomUUID(),source_run:'source-102',
+  mark_run:'source-103',target_douyin_id:'fixture-recipient',line_key:'yuesheng',profile:'registered-phone',serial:'registered-serial'};
+ const approval={protocol:'standalone-outreach-approval/v1',task_id:taskId,record_id:order,sender_douyin_id:'fixture-sender',
+  target_douyin_id:scope.target_douyin_id,message_sha256:'d'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()};
+ return {standalone_outreach_order:{tenant_id:tenantId,scope},standalone_outreach_approval:approval};
+}
+
+it('104 原订单只能由同租户的受信 M4 发布领取',async()=>{
+ const workflowKey='douyin_lead_outreach', stage='104', order='recFixtureOrder';
+ fixture=await foundationHttpFixture({workflowKey,releaseTarget:'xian-m4',directInput:true});
+ const {registration,release}=await fixture.publish();
+ const pageId=randomUUID(),tenantId=randomUUID();
+ const binding={tenant_id:tenantId,workflow_id:registration.workflow_id,release_id:release.id,binding_key:'registered-outreach'};
+ const request={stage,pageId,title:'实体设备 104 原订单验收',body:'公司：悦升\n原订单：'+order,tenantId,
+  sourceDatabaseId:ENGLISH_TASKS_DB,bindings:{悦升:binding}};
+ await expect(dispatchNotionLeadgen(fixture.pool,{...request,tenantId:'default',
+  bindings:{悦升:{...binding,source_tenant_id:'default',source_tenant_stage:stage}}}))
+  .rejects.toMatchObject({code:'notion_leadgen_binding_unavailable'});
+ const {taskId}=await dispatchNotionLeadgen(fixture.pool,request);
+ expect((await dispatchNotionLeadgen(fixture.pool,request)).taskId).toBe(taskId);
+ const claim=machine_id=>fixture.request('/workflow-foundation/standalone/claim',{machine_id,sources:['notion_leadgen_104']});
+ expect((await claim('us-mac-m4')).body).toEqual({job:null});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ const {standalone_outreach_order:{scope},standalone_outreach_approval:approval}=outreachFixtureAuthorization({taskId,tenantId,order});
+ const qualify=(tenant,approved)=>fixture.pool.query('UPDATE tasks SET result=$2 WHERE id=$1',[taskId,{
+  standalone_outreach_order:{tenant_id:tenant,scope},standalone_outreach_approval:approved,
+ }]);
+ await qualify(randomUUID(),approval);
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ await qualify(tenantId,{...approval,target_douyin_id:'wrong-recipient'});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ await qualify(tenantId,{...approval,expires_at:new Date(0).toISOString()});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ const route='/workflow-foundation/standalone/outreach/authorize';
+ const intent={task_id:taskId,tenant_id:tenantId,scope,approval};
+ expect((await fixture.request(route,intent,{auth:false})).status).toBe(401);
+ expect((await fixture.request(route,{...intent,tenant_id:randomUUID()})).status).toBe(409);
+ expect((await fixture.request(route,{...intent,approval:{...approval,target_douyin_id:'wrong-recipient'}})).status).toBe(409);
+ await fixture.pool.query('UPDATE tasks SET result=NULL WHERE id=$1',[taskId]);
+ const authorized=await fixture.request(route,intent);
+ expect(authorized.status,JSON.stringify(authorized.body)).toBe(201);
+ expect((await fixture.request(route,intent)).status).toBe(200);
+ expect((await fixture.request(route,{...intent,approval:{...approval,message_sha256:'e'.repeat(64)}})).status).toBe(409);
+ const claimed=await claim('xian-mac-m4');
+ expect(claimed.status,JSON.stringify(claimed.body)).toBe(200);
+ expect(claimed.body.job).toMatchObject({task_id:taskId,tenant_id:tenantId,machine_id:'xian-mac-m4',release_id:release.id,
+  workflow_key:workflowKey,input:{binding_key:'registered-outreach',business:{order_id:order}},
+  outreach_scope:{...scope,run_tag:claimed.body.job.run_id},outreach_approval:approval});
+ expect((await claim('xian-mac-m4')).body).toEqual({job:null});
+ expect((await fixture.pool.query('SELECT count(*)::int AS n FROM task_runs WHERE task_id=$1',[taskId])).rows[0].n).toBe(0);
+},30000);
+
+it.each([
+ ['103','douyin_comment_scoring',{source_run:'collection-source'}],
+])('Notion %s 保持在 Mac Studio 的评分执行范围',async(stage,workflowKey,business)=>{
+ fixture=await foundationHttpFixture({workflowKey,releaseTarget:'xian-m4',directInput:true});
+ const {registration,release}=await fixture.publish();
+ const notionPageId=randomUUID();
+ await expect(createFoundationTask(fixture.pool,{
+  workflow_id:registration.workflow_id,release_id:release.id,input:{binding_key:'test_phone',business},
+  idempotency_key:'notion-'+stage+':'+notionPageId,
+ },{notionPageId,notionTenantId:'tenant-fixture',notionWorkflowKey:workflowKey}))
+  .rejects.toMatchObject({code:'standalone_release_target_invalid'});
+ expect((await fixture.pool.query("SELECT id FROM tasks WHERE payload->>'notion_page_id'=$1",[notionPageId])).rows).toEqual([]);
+},30000);
+
+it.each([
  ['101','douyin_video_discovery',{keyword:'验收',max_candidates:1},['验收']],
  ['102','douyin_video_processing',{source_run:'discovery-source-1'},[]],
  ['103','douyin_comment_scoring',{source_run:'comment-source-1'},[]],
@@ -244,6 +600,8 @@ it.each([
  expect((await fixture.request('/workflow-foundation/standalone/claim',{machine_id:'other'})).body).toEqual({job:null});
  if(stage!=='101')expect((await fixture.request('/workflow-foundation/standalone/claim',{machine_id:'us-mac-m4'})).body).toEqual({job:null});
  const take=()=>fixture.request('/workflow-foundation/standalone/claim',{machine_id:'us-mac-m4',sources:[`notion_leadgen_${stage}`]});
+ if(stage==='104')await fixture.pool.query('UPDATE tasks SET result=$2 WHERE id=$1',
+  [task.id,outreachFixtureAuthorization({taskId:task.id,tenantId:'tenant-fixture',order:business.order_id})]);
  const pair=await Promise.all([take(),take()]);
  const jobs=pair.map(value=>value.body.job).filter(Boolean);
  expect(jobs,JSON.stringify(pair)).toHaveLength(1);
@@ -257,11 +615,24 @@ it.each([
   task_id:task.id,claimer:job.claimer,claimed_at:job.claimed_at,
   definition:{...job.definition,attempt_key:task.id+':1',actor:job.claimer},
   standalone:{
-   scope:{workflow_key:workflowKey,source_commit:sourceCommit,approved_keywords:approvedKeywords,limit:1,...(stage==='101'?{}:business),company:{company_id:randomUUID(),tenant_id:randomUUID(),version:1,policy_id:'fixture'}},
+   scope:{workflow_key:workflowKey,source_commit:sourceCommit,approved_keywords:approvedKeywords,
+    limit:1,...(stage==='101'?{}:business),company:{company_id:job.outreach_scope?.company_id??randomUUID(),tenant_id:randomUUID(),version:1,policy_id:'fixture'},
+    ...(stage==='104'?{task_id:task.id,run_tag:job.run_id,profile:job.outreach_scope.profile,
+     serial:job.outreach_scope.serial,line:job.outreach_scope.line_key,expected_account:job.outreach_approval.sender_douyin_id,
+     outreach_scope:job.outreach_scope,outreach_approval:job.outreach_approval}:{})},
    skill:{name:'douyin-leadgen-direct',version:'1.0.0',source_commit:sourceCommit,path:'skill/SKILL.md',sha256:'b'.repeat(64)},
   }
  };
  const start=body=>fixture.request('/runs/'+job.run_id+'/start-skill',body);
+ if(stage==='104'){
+  const scope=startBody.standalone.scope;
+  for(const change of [
+   {outreach_approval:undefined},
+   {outreach_approval:{...scope.outreach_approval,message_sha256:'e'.repeat(64)}},
+   {outreach_scope:{...scope.outreach_scope,target_douyin_id:'different-target'}},
+   {expected_account:'different-sender'},
+  ])expect((await start({...startBody,standalone:{...startBody.standalone,scope:{...scope,...change}}})).status).toBe(409);
+ }
  expect((await start({...startBody,standalone:{...startBody.standalone,scope:{...startBody.standalone.scope,limit:2}}})).status).toBe(409);
  if(stage!=='101')expect((await start({...startBody,standalone:{...startBody.standalone,scope:{...startBody.standalone.scope,[Object.keys(business)[0]]:'drift'}}})).status).toBe(409);
  let localReceipt, modelCalls=0;
@@ -336,7 +707,10 @@ it('冻结Profile字节漂移在执行前失败，原Task/Run收口且无副作�
  expect((await fixture.worker(taskId).done).code).toBe(0);
  const task=(await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0];
  expect(task.status).toBe('failed');expect(task.result.foundation_reconciliation.dbos_status).toBe('NOT_STARTED');
- expect((await fixture.pool.query('SELECT status FROM task_runs WHERE task_id=$1',[taskId])).rows).toEqual([{status:'failed'}]);
+ const runs=await fixture.pool.query('SELECT status,result FROM task_runs WHERE task_id=$1',[taskId]);
+ expect(runs.rows).toMatchObject([{status:'failed',result:{run_report:{
+  status:'failed',launch_state:'not_started',review:null,definition_sha256:null,
+ }}}]);
  expect(fs.existsSync(path.join(fixture.stateRoot,task.result.foundation_runner.run_id,'bundle','prepare.effects'))).toBe(false);
 },30000);
 

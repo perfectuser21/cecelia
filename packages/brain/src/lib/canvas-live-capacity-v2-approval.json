@@ -1,0 +1,79 @@
+{
+  "status": "approved",
+  "decision_id": "7e948c6d-7d37-4284-b1ad-92a8b6aff445",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "product": {
+    "revision": "2db20d185150baed191f85ad0398abd321124e7e",
+    "tree": "92a0b3d514dff85fbcc5779f0407b1ab58f7bbdb",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "bb3808dcb7f6c3bd3e482b6670d05d4a349a0cf2",
+        "sha256": "0a5406633b03b491b6100846c56a08e95954d8956e00a141c238e14f2ec10a6b"
+      },
+      "apps/server/src/routes/workspaces/files/write.ts": {
+        "blob_sha": "da0f1705d34056f05c7f09229385629bc584c81b",
+        "sha256": "47967482b8099919dee6aa843c7b4c3565c725ec8b0079b74ac040757996d0a3"
+      },
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+        "blob_sha": "c3f3a713abe81ee13c1719ff78b684287efa0387",
+        "sha256": "62956517874428b28126ccd3b8788da65652a9a136945ccdc8de55f4ec8020e2"
+      },
+      "apps/server/src/utils/workspace/projectQuota.ts": {
+        "blob_sha": "5bb2530975a41e26660a0a2de15eeb19b0f582a3",
+        "sha256": "d8e84dc6b92b29e426f5d5f38e0bfa5b1f6b998d2afe86f984657a1d0d076b25"
+      },
+      "apps/server/src/utils/workspace/quota.ts": {
+        "blob_sha": "20cdc1bc057f053f7cce0ed89ac2f60d817b86e2",
+        "sha256": "ed7f7109547ee0c1b48d54c6676cc3aa2f007318502a77cc2fc3f4a8d9ca7b4c"
+      },
+      "apps/web/src/lib/workspaceFiles.ts": {
+        "blob_sha": "6581f21631ba0edd50cf043a39ba4a32f5cf0dea",
+        "sha256": "f10d7fefc358d6ce2589a64727404dadea3360e938c1cff24138709da4b0131c"
+      },
+      "deploy/delivery/readme.md": {
+        "blob_sha": "f312d9cf87cae4d2edf9f29c69ea3f615a3f6d31",
+        "sha256": "eecf57af462a9f92c2c54ebc975e5ee7811f952fd6b84718bf8d68777aa6bf81"
+      },
+      "deploy/delivery/restoreVolume.py": {
+        "blob_sha": "22f2f7de1bc251815838bad9f7ca56d2cb0ffaca",
+        "sha256": "e78aae01be3c0758d0ca3c8fb8749f682d8ef90889c3e85f9047b47f8a418be2"
+      },
+      "deploy/quota/quotaHelper.py": {
+        "blob_sha": "cd0a844899efb08d6166ec77d451dc5a764ac178",
+        "sha256": "83795a8cf36b33376985c9f709e402590a53996828063cfebf24a0d0ad7fa456"
+      },
+      "deploy/quota/readme.md": {
+        "blob_sha": "9b02b86294141cf64117a42bee0a3b33888ac7c6",
+        "sha256": "d6af5c2c3ec2fb3f4fe085d0ba6447ca1577fc20cf1798993a418ab85ef45089"
+      },
+      "packages/nodeShared/src/concatVideo.ts": {
+        "blob_sha": "d19d88d7ab945ef0173ad6040473ee22dcebab1b",
+        "sha256": "956a41a38c312f9be3206c9a3071600f45ba8c1c17ba1e6ca3d4329bd2c2b931"
+      },
+      "packages/nodes/mashupNode/readme.md": {
+        "blob_sha": "0c19af0675b4b5da45093116eb30b9c6b92fdf80",
+        "sha256": "b9debad2f8df4c2549a738fe22ff8458daf0ac508e06f16ff064f07c27fb35cb"
+      }
+    }
+  },
+  "witness": {
+    "revision": "2db20d185150baed191f85ad0398abd321124e7e",
+    "tree": "92a0b3d514dff85fbcc5779f0407b1ab58f7bbdb",
+    "blobs": {
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+        "blob_sha": "c3f3a713abe81ee13c1719ff78b684287efa0387",
+        "sha256": "62956517874428b28126ccd3b8788da65652a9a136945ccdc8de55f4ec8020e2"
+      }
+    }
+  },
+  "native_regression": {
+    "blob_sha": "bb3808dcb7f6c3bd3e482b6670d05d4a349a0cf2",
+    "sha256": "0a5406633b03b491b6100846c56a08e95954d8956e00a141c238e14f2ec10a6b"
+  },
+  "candidate_tree": "170b9163e9148f687159215da8e2e56455e53f73",
+  "candidate_test": {
+    "blob_sha": "8cf338745d92161de34ce823c3bb8bd201eae0a6",
+    "sha256": "18a1a101bea26d6d4a8386fbba13e570de076b67915d04da1d653e16ec3c8f4a"
+  }
+}

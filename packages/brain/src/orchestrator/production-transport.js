@@ -84,6 +84,10 @@ function guardWorkerConfiguration(worker, {
       assertAvailable(input);
       return worker.terminal(input);
     },
+    async proveAbsence(input) {
+      assertAvailable(input);
+      return worker.proveAbsence(input);
+    },
   });
 }
 
@@ -175,4 +179,31 @@ export function createProductionExecutionTransport({
     });
   }])));
 
+}
+
+export function createHistoricalCleanupTransport({
+  env = {},
+  fetchFn,
+  remoteBridgeTimeoutMs = DEFAULT_REMOTE_BRIDGE_TIMEOUT_MS,
+} = {}) {
+  const enabled = env.KERNEL_FLEET_REMOTE_ENABLED === 'true';
+  const sharedSecret = env.KERNEL_FLEET_BRIDGE_TOKEN;
+  return Object.freeze(Object.fromEntries(['inspect', 'terminal', 'proveAbsence'].map((method) => [method, async (input) => {
+    assertExternalExecutionAllowed();
+    assertExternalExecutionAllowed(env);
+    const workerUrls = currentWorkerUrls();
+    const worker = createRemoteBridgeTransport({
+      enabled,
+      bridgeUrls: workerUrls,
+      sharedSecret,
+      fetchFn,
+      timeoutMs: remoteBridgeTimeoutMs,
+    });
+    return guardWorkerConfiguration(worker, {
+      env,
+      enabled,
+      workerUrls,
+      sharedSecret,
+    })[method](input);
+  }])));
 }

@@ -60,13 +60,13 @@ async function lockSourceDecision(client, decisionId) {
   }
 }
 
-export async function submitMapManifest(pool, input) {
+export async function submitMapManifest(pool, input, { transactionClient } = {}) {
   const manifest = requireValidManifest(input);
   const digest = digestMapManifest(manifest);
-  const client = await pool.connect();
+  const client = transactionClient ?? await pool.connect();
 
   try {
-    await begin(client);
+    if (!transactionClient) await begin(client);
     await lockScope(client, manifest.scope_key);
     await lockSourceDecision(client, manifest.source_decision_id);
     await validateMapBrainBindings(client, manifest);
@@ -79,7 +79,7 @@ export async function submitMapManifest(pool, input) {
       [manifest.scope_key, digest],
     );
     if (existing.rows[0]) {
-      await client.query('COMMIT');
+      if (!transactionClient) await client.query('COMMIT');
       return { manifest_version: existing.rows[0], created: false };
     }
 
@@ -102,13 +102,13 @@ export async function submitMapManifest(pool, input) {
         digest,
       ],
     );
-    await client.query('COMMIT');
+    if (!transactionClient) await client.query('COMMIT');
     return { manifest_version: inserted.rows[0], created: true };
   } catch (error) {
-    await rollback(client);
+    if (!transactionClient) await rollback(client);
     throw error;
   } finally {
-    client.release();
+    if (!transactionClient) client.release();
   }
 }
 
@@ -126,7 +126,7 @@ async function selectManifestVersion(client, id, lock = false) {
 export async function activateMapManifest(
   pool,
   id,
-  { projector = projectMapManifest, expectedActive, beforeCommit } = {},
+  { projector = projectMapManifest, expectedActive, beforeCommit, transactionClient } = {},
 ) {
   if (typeof id !== 'string' || !UUID_PATTERN.test(id)) {
     throw new MapManifestError(
@@ -135,9 +135,9 @@ export async function activateMapManifest(
       422,
     );
   }
-  const client = await pool.connect();
+  const client = transactionClient ?? await pool.connect();
   try {
-    await begin(client);
+    if (!transactionClient) await begin(client);
     const candidate = await selectManifestVersion(client, id);
     if (!candidate) {
       throw new MapManifestError('MAP_MANIFEST_NOT_FOUND', 'Map manifest version not found', 404);
@@ -158,7 +158,7 @@ export async function activateMapManifest(
     if (manifestVersion.status === 'active') {
       if (hasBrainBindings(manifestVersion.manifest)) await projector({ client, manifestVersion, mode: 'rebuild' });
       if (beforeCommit) await beforeCommit();
-      await client.query('COMMIT');
+      if (!transactionClient) await client.query('COMMIT');
       return { manifest_version: manifestVersion, activated: false };
     }
     if (manifestVersion.status !== 'draft') {
@@ -188,12 +188,12 @@ export async function activateMapManifest(
       [manifestVersion.id],
     );
     if (beforeCommit) await beforeCommit();
-    await client.query('COMMIT');
+    if (!transactionClient) await client.query('COMMIT');
     return { manifest_version: activated.rows[0], activated: true };
   } catch (error) {
-    await rollback(client);
+    if (!transactionClient) await rollback(client);
     throw error;
   } finally {
-    client.release();
+    if (!transactionClient) client.release();
   }
 }

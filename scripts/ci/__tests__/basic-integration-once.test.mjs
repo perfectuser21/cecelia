@@ -45,20 +45,46 @@ function inspect(mode){
  const result=JSON.parse(receipt.slice('ONCE_RESULT='.length));inspectionCache.set(mode,result);return result;
 }
 
-test('PR原PG入口与新增用户交办仍可选；汇总六叶在deep只登记一次',()=>{
+test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,23);
+ assert.equal(pr.length,44);
+ for (const n of ['diagnosis','claim','bounded','native','brake','history']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/alertness-queue-${n}.pg.integration.test.js`).length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-chain.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-liveness.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-watchdog-race.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-locking.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/startup-native-owner.pg.integration.test.js').length,1,'原生执行权竞态必须在 PR 上执行一次');
+ for (const name of ['registered-product-grants','registered-qa-author']) {
+  const path = 'src/__tests__/integration/'+name+'.pg.integration.test.js';
+  assert.equal(pr.filter(file=>file===path).length,1,'登记仓独立授权与缺项补件各运行一次');
+ }
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/repository-onboarding.pg.integration.test.js').length,1,'新仓调查真实路由只由必需 CI 执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/base-sha-reanchor.pg.integration.test.js').length,1,'同一原单重锚的实际 PostgreSQL 原子回归必须由必需 CI 执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/registered-project-gate.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/registered-fleet-dispatch.pg.integration.test.js').length,1);
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/toonflow-project-gate.pg.integration.test.js').length,1,'Toonflow 普通编码队列回归必须由必需 CI 执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-coding-pause.pg.integration.test.js').length,1,'受管编码容量恢复的并发 PG 回归必须由必需 CI 执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/managed-ci-recovery.pg.integration.test.js').length,1,'原任务受管续跑的并发PG回归必须由必需CI执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/canvas-batch-source.pg.integration.test.js').length,1,'Canvas 真实路由、启动与影响合同回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/auto-pool-ownership.pg.integration.test.js').length,1,'真实独立记账/自动池PG回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/staging-snapshot.pg.integration.test.js').length,1,'完整快照真实PG回归必须由必需CI实际选择且只执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/directory-projection.pg.integration.test.js').length,1,'目录临时空间回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/task-intake.pg.integration.test.js').length,1,'真实用户交办PG回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js').length,1,'历史固定地图回归必须由必需CI执行一次');
  for(const file of pr)assert.ok(files.includes(root+'packages/brain/'+file),`PR不能丢合同 ${file}`);
- assert.equal(imports.length,6,'保留原六份叶合同');
+ assert.deepEqual(new Set(imports), new Set([
+  'src/__tests__/integration/acceptance-classification.pg.integration.test.js',
+  'src/__tests__/integration/project-progress-no-pr.pg.integration.test.js',
+  'src/__tests__/integration/metrics-pr-merged-no-pr.pg.integration.test.js',
+  'src/__tests__/integration/postdeploy-snapshot.pg.integration.test.js',
+  'src/__tests__/integration/retired-auto-qiumi-lock.pg.integration.test.js',
+  'src/__tests__/integration/retired-auto-sweeper-race.pg.integration.test.js',
+  'src/__tests__/integration/coding-pathway-completion.pg.integration.test.js',
+ ]), '保留原有叶合同与新增编码终态合同');
  for(const file of imports)assert.ok(!files.includes(root+'packages/brain/'+file),`叶合同不得重复独立发现：${file}`);
 });
-test('真实收集汇总保留六叶全部用例各一次，另保留14个中央终态合同',()=>{
+test('真实收集汇总保留叶合同全部用例各一次，另保留14个中央终态合同',()=>{
  const actual=inspect('aggregate').tasks,expected=inspect('leaves').tasks;
  const aggregateCases=actual.filter(task=>task.file.endsWith('/'+aggregate)).map(task=>task.name);
  assert.ok(expected.length>0);

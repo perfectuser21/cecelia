@@ -1,3 +1,5 @@
+import { assertCanvasImpactRoute } from '../lib/canvas-batch-source.js';
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 /**
  * contract-store.js — Impact Contract 持久化层（FR-2）
  *
@@ -130,6 +132,12 @@ export async function persistImpactContract(db, input) {
       const err = new Error(`task_not_found: ${task_id}`);
       err.code = 'task_not_found';
       throw err;
+    }
+
+    if (isCanvasRepository(repo)) {
+      await assertCanvasImpactRoute(client, task_id, {
+        repo, base_revision, manifest_digest, projection_digest, contract_body: canonicalContractBody,
+      }, repo, { lock: true });
     }
 
     // 幂等检查：同 (task_id, contract_hash) 是否已存在

@@ -188,7 +188,7 @@ describe('F1 step3 造完真验 — publisher 发布后 generator-fix 仍能基�
             'memory_pressure -Q': `System-wide memory free percentage: ${memoryFreePercent}%`,
             'docker info --format {{json .}}': JSON.stringify({ NCPU: 8, MemTotal: 12 * 1024 ** 3 }),
           };
-          return { stdout: command === 'df' ? 'Filesystem Blocks Used Available Capacity Mount\n/dev/test 100000000 10000000 90000000 10% /test' : output[key] };
+          return { stdout: command === 'df' ? 'Filesystem Blocks Used Available Capacity Mount\n/dev/test 300000000 30000000 270000000 10% /test' : output[key] };
         },
       }),
       workspaceManager,

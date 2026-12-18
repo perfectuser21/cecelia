@@ -3,8 +3,7 @@
 import { canonicalAssertionCommandText } from '../lib/gp-assertion-command.js';
 import { assertionDigest } from '../lib/journey-assertion-receipt.js';
 
-const DEFAULT_ENDPOINT = process.env.CECELIA_MAP_RADIUS_URL
-  || 'http://localhost:5221/api/brain/map/radius';
+const DEFAULT_ENDPOINT = 'http://localhost:5221/api/brain/map/radius';
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 class ImpactMapError extends Error {
@@ -123,7 +122,7 @@ export async function queryImpactRadius(
     repo, baseRevision, headRevision, changedFiles = [], capabilityIds = [],
     manifestDigest, projectionDigest,
   } = {},
-  { fetchImpl = globalThis.fetch, endpoint = DEFAULT_ENDPOINT, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+  { fetchImpl = globalThis.fetch, endpoint = process.env.CECELIA_MAP_RADIUS_URL || DEFAULT_ENDPOINT, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
 ) {
   if (typeof fetchImpl !== 'function') {
     throw new ImpactMapError('mapper_unavailable', '运行环境没有可用的 fetch');

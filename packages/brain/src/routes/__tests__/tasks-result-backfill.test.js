@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { codingReceipt } from './helpers/coding-pathway-receipt.js';
 
 const mockQuery = vi.fn();
 
@@ -29,6 +30,14 @@ describe('PATCH /api/brain/tasks/:task_id — result 补写 [BEHAVIOR]', () => {
     app.use(express.json());
     const { default: router } = await import('../tasks.js');
     app.use('/api/brain', router);
+  });
+
+  it('常规补写不能修改由独立 QA 维护的子单结果', async () => {
+    mockQuery.mockResolvedValueOnce({rows:[{id:'t1',status:'in_progress',payload:{registered_qa_author:{}}}]});
+    const res=await request(app).patch('/api/brain/tasks/t1').send({result:{note:'本地读取确认'}});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('REGISTERED_QA_AUTHOR_OWNED');
+    expect(mockQuery.mock.calls.some(([sql])=>/UPDATE tasks/.test(sql))).toBe(false);
   });
 
   it('completed task + body.result → 200 且 UPDATE 含 result COALESCE merge（补写场景，原 409）', async () => {
@@ -65,7 +74,7 @@ describe('PATCH /api/brain/tasks/:task_id — result 补写 [BEHAVIOR]', () => {
 
   it('in_progress→completed 带 result → 200 且 status 与 result 同时进 UPDATE', async () => {
     mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 't3', status: 'in_progress', task_type: 'dev',
+      .mockResolvedValueOnce({ rows: [{ id: 't3', status: 'in_progress', task_type: 'dev', result: codingReceipt('t3'),
         pr_url: 'https://github.com/owned/repo/pull/2', pr_merged_at: '2026-11-14T00:00:00Z' }] })
       .mockResolvedValueOnce({ rows: [{ status: 'completed', updated_at: 'x' }] });
 

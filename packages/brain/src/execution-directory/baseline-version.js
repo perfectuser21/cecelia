@@ -15,7 +15,7 @@ function validate(input,compensating=false){
 export function baselineHealthValid(report,profile){const evaluated=evaluateBaseAdmission(report,{profile,nowMs:Date.now()});return evaluated.reasons.every(r=>['node_drained','os_version_drift'].includes(r.code));}
 export function createBaselineVersionStore({pool,client=createBaselineEvidenceClient(),checkHealth=baselineHealthValid,actor='brain-existing-mac-baseline-v1'}={}){
  async function mutate(machineId,input,compensating=false){
-  validate(input,compensating);input={...input};const binding=machineId==='xian-mac-m4'&&LEGACY_BINDINGS.find(b=>b[0]===machineId);if(!binding)throw Error('execution_baseline_existing_mac_required');
+  validate(input,compensating);input={...input};const binding=['xian-mac-m4','us-mac-m4'].includes(machineId)&&LEGACY_BINDINGS.find(b=>b[0]===machineId);if(!binding)throw Error('execution_baseline_existing_mac_required');
   const deadline=Date.now()+35000;
   const bounded=async fn=>{const left=deadline-Date.now();if(left<=0)throw Error('execution_baseline_deadline');let timer;try{return await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('execution_baseline_deadline')),left);})]);}finally{clearTimeout(timer);}};
   const result=await baselineTransaction(pool,deadline,async c=>{

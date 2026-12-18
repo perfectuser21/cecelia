@@ -13,16 +13,19 @@ describe('attempt cleanup delivery server wiring', () => {
     expect(end).toBeGreaterThan(start);
     const pool = { query: vi.fn() };
     const createProductionExecutionTransport = vi.fn(() => ({}));
+    const createHistoricalCleanupTransport = vi.fn(() => ({}));
 
     runInNewContext(server.slice(start, end), {
       pool,
       process: { env: {} },
       globalThis: { fetch: vi.fn() },
       createProductionExecutionTransport,
+      createHistoricalCleanupTransport,
     });
 
     expect(createProductionExecutionTransport).toHaveBeenCalledTimes(1);
     expect(createProductionExecutionTransport.mock.calls[0][0].pool).toBe(pool);
+    expect(createHistoricalCleanupTransport).toHaveBeenCalledTimes(1);
   });
 
   it('constructs one production transport and reuses it for terminal and cleanup delivery', () => {

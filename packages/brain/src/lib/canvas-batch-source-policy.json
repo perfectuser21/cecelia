@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "scope_key": "zenithjoy-toonflow",
+  "source_repo": "perfectuser21/zenithjoy-toonflow",
+  "source_revision": "4c6075e767188fd7f3031ec3a5f253ce7849127c",
+  "source_tree": "f55557123a662f6bbc7f881a74ee388f77ecb07d",
+  "decision_id": "0c2772f5-b9b2-4893-a2d8-a52156cdbe4d",
+  "workflow_id": "82896175-b0e1-46aa-b746-e14e13d5e65f",
+  "workflow_key": "video_batch_remix",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "capability_code": "video_editing",
+  "stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "stream_key": "public_exposure",
+  "node_key": "batch_mashup",
+  "activity_key": "canvas_batch_source_regression",
+  "implementation_paths": [
+    "apps/server/src/routes/workspaces/files/mashupZip.ts",
+    "apps/server/src/routes/workspaces/files/prepareMashupZip.ts",
+    "apps/server/src/utils/workspace/mashupZip.ts",
+    "packages/nodes/mashupNode/package.json",
+    "packages/nodes/mashupNode/readme.md",
+    "packages/nodes/mashupNode/src/index.vue",
+    "packages/nodes/mashupNode/src/mashupBatch.ts",
+    "packages/nodes/mashupNode/src/mashupDownload.ts",
+    "packages/nodes/mashupNode/tsconfig.json",
+    "packages/nodes/mashupNode/vite.config.ts"
+  ],
+  "implementation_entry": "packages/nodes/mashupNode/src/mashupBatch.ts",
+  "assertion_path": "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts",
+  "assertion_ci_path": ".github/workflows/serverBuild.yml",
+  "blobs": {
+    ".github/workflows/serverBuild.yml": {
+      "blob_sha": "f7cbc51b70fe3489af76d44f13c9b8ee4c9e2a80",
+      "sha256": "ccf8c5b5d50bd9f3081846e1a9c11f346c41d6d764cd0a0785901c2af5673d19"
+    },
+    "apps/server/src/routes/workspaces/files/mashupZip.ts": {
+      "blob_sha": "e8cfad9fe680c5910315a70b101b308e1cfddf4c",
+      "sha256": "d5ac0c32eee77ca04b0ab7e4e082e10c25f36d1e6ed4b78b82916a019df12efa"
+    },
+    "apps/server/src/routes/workspaces/files/prepareMashupZip.ts": {
+      "blob_sha": "125d58bdcb47627e267590d0cfc55f95962f1ee8",
+      "sha256": "55acb8a21894cb9ac962b0121bc11b4eedb649b00c81f7f60e13a628194d4d50"
+    },
+    "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+      "blob_sha": "c3f3a713abe81ee13c1719ff78b684287efa0387",
+      "sha256": "62956517874428b28126ccd3b8788da65652a9a136945ccdc8de55f4ec8020e2"
+    },
+    "apps/server/src/utils/workspace/mashupZip.ts": {
+      "blob_sha": "5b872befe527398f5ebb41a02dac47f5b5ca64db",
+      "sha256": "7cf74c55959226a8c46aa520819bef204e645e0c44c6e9163c676e93ccfab9d0"
+    },
+    "packages/nodes/mashupNode/package.json": {
+      "blob_sha": "456babf1247950a9aaa00eab51f98c89c28629ed",
+      "sha256": "71135be5333c8c497d360bd2a7cc6621ea8323bf9f478e08bd9e41779b5a31cb"
+    },
+    "packages/nodes/mashupNode/readme.md": {
+      "blob_sha": "0c19af0675b4b5da45093116eb30b9c6b92fdf80",
+      "sha256": "b9debad2f8df4c2549a738fe22ff8458daf0ac508e06f16ff064f07c27fb35cb"
+    },
+    "packages/nodes/mashupNode/src/index.vue": {
+      "blob_sha": "3a4294fd7689bf509fba5376be687d419059eed0",
+      "sha256": "e3d90ecdb358029f17c903985b58ccfd5e2767e51ddbd26e10d5fd49ca9559ce"
+    },
+    "packages/nodes/mashupNode/src/mashupBatch.ts": {
+      "blob_sha": "61c5e6cfc29278bd4e224ba47a00ff17a3e1e7e1",
+      "sha256": "b756e6edbdb5d90106e9f91ae6863efe3e4a3d8de38debd20161c51bfbcbb975"
+    },
+    "packages/nodes/mashupNode/src/mashupDownload.ts": {
+      "blob_sha": "a87d6187db87f308c18efc7f4d717a677644b898",
+      "sha256": "3c6e57dc507cc980122765c0c3fefe20f76bf8b6ee3eaa2a886aff241ba62fc6"
+    },
+    "packages/nodes/mashupNode/tsconfig.json": {
+      "blob_sha": "3d960fb70beea0c9aead4b940f027009b41b0a90",
+      "sha256": "c42de46b4e21ed9bf2674a22aefea87ccb3f10bdbfb21088307a263ddee14165"
+    },
+    "packages/nodes/mashupNode/vite.config.ts": {
+      "blob_sha": "991d0badde6da339f3bdebe20d7125ff39fb8c46",
+      "sha256": "1333c475303d535c78899ecaf1dd9c5f2597a7fdd70260cfbb0f50752816436c"
+    }
+  },
+  "imports": [
+    [
+      "packages/nodes/mashupNode/src/index.vue",
+      "packages/nodes/mashupNode/src/mashupBatch.ts",
+      "./mashupBatch"
+    ],
+    [
+      "packages/nodes/mashupNode/src/index.vue",
+      "packages/nodes/mashupNode/src/mashupDownload.ts",
+      "./mashupDownload"
+    ],
+    [
+      "packages/nodes/mashupNode/src/mashupDownload.ts",
+      "packages/nodes/mashupNode/src/mashupBatch.ts",
+      "./mashupBatch"
+    ],
+    [
+      "apps/server/src/routes/workspaces/files/mashupZip.ts",
+      "apps/server/src/utils/workspace/mashupZip.ts",
+      "@/utils/workspace/mashupZip"
+    ],
+    [
+      "apps/server/src/routes/workspaces/files/prepareMashupZip.ts",
+      "apps/server/src/utils/workspace/mashupZip.ts",
+      "@/utils/workspace/mashupZip"
+    ],
+    [
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts",
+      "packages/nodes/mashupNode/src/mashupBatch.ts",
+      "../../../../../packages/nodes/mashupNode/src/mashupBatch"
+    ]
+  ]
+}

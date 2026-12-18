@@ -225,6 +225,7 @@ describe('remote Bridge prepare', () => {
       attempt_id: 'attempt-1',
       actual_machine_id: MACHINE,
       attestation_status: 'verified',
+      attestation_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
 
     expect(fetchFn.mock.calls[0][0]).toBe(
@@ -247,6 +248,7 @@ describe('remote Bridge prepare', () => {
       attempt_id: 'attempt-1',
       actual_machine_id: MACHINE,
       attestation_status: 'verified',
+      attestation_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 

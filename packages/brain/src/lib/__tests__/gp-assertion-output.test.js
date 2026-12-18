@@ -102,3 +102,13 @@ describe('GP assertion output evidence', () => {
     });
   });
 });
+
+it('Bun 的真实汇总计算已运行用例，过滤和空执行不会增加数目', () => {
+  expect(scenarioEvidenceFromOutput('bun', '', ' 3 pass\n 17 filtered out\n 0 fail\nRan 3 tests across 1 file.')).toEqual({
+    scenarioCount: 3, scenarioEvidence: { kind: 'bun', passed: 3, failed: 0 },
+  });
+  expect(scenarioEvidenceFromOutput('bun', '', ' 0 pass\n 1 fail\nRan 1 test across 1 file.')).toEqual({
+    scenarioCount: 1, scenarioEvidence: { kind: 'bun', passed: 0, failed: 1 },
+  });
+  expect(scenarioEvidenceFromOutput('bun', '3 passed')).toMatchObject({ scenarioCount: 0 });
+});

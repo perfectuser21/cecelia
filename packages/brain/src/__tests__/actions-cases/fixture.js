@@ -42,6 +42,7 @@ export function mockTaskMutation(rows, rowCount = rows.length) {
       if(sql.includes('AS native_owned'))return {rows:[{native_owned:false}]};
       if(sql.includes('FOR UPDATE'))return {rows:sql.includes('ORDER BY id')?rows:[]};
       if (/SELECT id, payload, result FROM tasks/.test(sql)) return { rows: [] };
+      if (sql === 'SELECT id, payload FROM tasks WHERE id=$1') return { rows };
       if (/UPDATE tasks/.test(sql)) return { rows, rowCount };
       throw new Error(`Unexpected task mutation query: ${sql}`);
     });

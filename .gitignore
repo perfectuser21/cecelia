@@ -142,6 +142,10 @@ apps/dashboard/.dev-preview.log
 /.skills-source/
 /.skills-source-state.json
 /.claude/skills/dev/SKILL.md
+/.claude/skills/foundation-hash-challenge/SKILL.md
+/.claude/skills/foundation-hash-challenge-digest/SKILL.md
+/.claude/skills/foundation-run-optimization/SKILL.md
+/.claude/skills/foundation-run-optimization-analyze/SKILL.md
 /packages/workflows/agents/autumnrice/SKILL.md
 /packages/workflows/agents/cecelia-brain/SKILL.md
 /packages/workflows/agents/cecelia/SKILL.md
@@ -183,3 +187,8 @@ apps/dashboard/.dev-preview.log
 
 # 中心技能仓固定版本生成，正文不在业务仓维护
 /packages/brain/skills/runner-commander/
+/.claude/skills/engine-ship/
+/.claude/skills/engine-worktree/
+/.claude/skills/engine-pr-watchdog/
+/.claude/skills/scripts/ci-poll.sh
+/.claude/skills/dev/scripts/read-poteto-play.sh

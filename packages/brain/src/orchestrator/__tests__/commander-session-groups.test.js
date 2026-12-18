@@ -1,6 +1,7 @@
 import {test,expect,afterEach} from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {createRuntime} from '../../../scripts/commander-workflow/skill-adapter.mjs';
@@ -11,16 +12,17 @@ const roots=[];
 afterEach(()=>{for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,force:true});});
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const hash=file=>sha(fs.readFileSync(file));
-function fixture(){
+function fixture(beforeProposal=''){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'commander-session-groups-'));roots.push(root);
  const home=path.join(root,'api-home');fs.mkdirSync(home,{mode:0o700});
  fs.writeFileSync(path.join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'synthetic-key'}),{mode:0o600});
  const bin=path.join(root,'codex'),capture=path.join(root,'calls.jsonl'),mode=path.join(root,'mode.json');
  fs.writeFileSync(bin,`#!${process.execPath}
 const fs=require('fs'),crypto=require('crypto');let prompt='';
-process.stdin.on('data',d=>prompt+=d);process.stdin.on('end',()=>{
- const args=process.argv.slice(2),resume=args.includes('resume'),thread=resume?args.at(-2):crypto.randomUUID();
- fs.appendFileSync(${JSON.stringify(capture)},JSON.stringify({args,thread,prompt})+'\\n');
+process.stdin.on('data',d=>prompt+=d);process.stdin.on('end',async()=>{
+ const args=process.argv.slice(2),resume=args.includes('resume'),thread=resume?args[args.indexOf('-o')+2]:crypto.randomUUID();
+ fs.appendFileSync(${JSON.stringify(capture)},JSON.stringify({args,thread,prompt,adbSocket:process.env.ADB_SERVER_SOCKET,adbSerial:process.env.ANDROID_SERIAL})+'\\n');
+ ${beforeProposal}
  fs.writeFileSync(args[args.indexOf('-o')+1],'{}');
  const mode=fs.existsSync(${JSON.stringify(mode)})?JSON.parse(fs.readFileSync(${JSON.stringify(mode)},'utf8')):{};
  if(mode.block_file){fs.rmSync(mode.block_file);fs.mkdirSync(mode.block_file);}
@@ -118,4 +120,104 @@ test('会话组配置参与冻结运行定义，改组必须改变revision',()=>
  const f=fixture(),a=f.activity('one','work');f.profile.adapter='work.js';f.profile.commander={provider:'codex',model:'fixture',codexBin:path.join(f.root,'codex')};f.run.contract.activities=[a];
  const manifest=path.join(f.root,'manifest.json'),save=()=>fs.writeFileSync(manifest,JSON.stringify({profile:f.profile,run:f.run}));save();
  const before=loadCommanderManifest(manifest).revision;f.profile.skill_runtime.activities.one.session_group='qa';save();expect(loadCommanderManifest(manifest).revision).not.toBe(before);
+});
+
+test.each(['source','finalize'])('registered_only 为无返工的 %s Activity 启动纯宿主工具模式',async phase=>{
+ const f=fixture(),activity=f.activity(phase);
+ activity.runtime.phase=phase;
+ Object.assign(f.profile.skill_runtime,{
+  tool_isolation:'registered_only',
+  host_tools:{...frozenNodeCommand(f.root),entry:'work.js',response_paths:['state'],kinds:['observe'],timeout_ms:2000}
+ });
+ expect((await f.execute(activity)).status).toBe('completed');
+ const [{args}]=f.calls();
+ expect(args).toContain('shell_tool');
+ expect(args).toContain('unified_exec');
+ expect(args).toContain('view_image');
+ expect(args).toContain('goals');
+ expect(args).toContain('mcp_servers.commander_host_tools.enabled_tools=["invoke"]');
+ expect(args.filter(v=>v.startsWith('permissions=')).at(-1)).toContain('"enabled"=false');
+});
+
+test.each(['registered_only','registered_ony'])('不完整或未知的注册工具模式 %s 在启动进程前拒绝',async mode=>{
+ const f=fixture();f.profile.skill_runtime.tool_isolation=mode;
+ await expect(f.execute(f.activity('one'))).rejects.toThrow('skill_tool_isolation_invalid');
+ expect(f.calls()).toEqual([]);
+});
+
+
+test('冻结的 Activity 经实际 Worker 把临时原生端点交给 Codex，下一 Activity 不继承',async()=>{
+ const f=fixture(),native=f.activity('native'),standard=f.activity('standard');
+ Object.assign(f.profile.skill_runtime,{
+  tool_isolation:'registered_only',
+  host_tools:{...frozenNodeCommand(f.root),entry:'work.js',response_paths:['state'],kinds:['observe'],timeout_ms:2000}
+ });
+ const provider='fixture-adb.mjs',providerPath=path.join(f.root,provider);
+ fs.writeFileSync(providerPath,'export function bindActivityAdb(){return {serial:"fixture-device",port:15045,authorize:()=>true}}');
+ f.profile.files[provider]=hash(providerPath);
+ f.profile.skill_runtime.activities.native.native_adb={entry:provider,access:'observe'};
+ expect((await f.execute(native)).status).toBe('completed');
+ expect((await f.execute(standard)).status).toBe('completed');
+ const [first,second]=f.calls();
+ expect(first.adbSocket).toMatch(/^localfilesystem:.*adb\.sock$/);
+ expect(first.adbSerial).toBe('fixture-device');
+ expect(fs.existsSync(first.adbSocket.slice('localfilesystem:'.length))).toBe(false);
+ expect(first.args).toContain('network_proxy');
+ expect(second.adbSerial).toBeUndefined();
+ expect(second.adbSocket).toBeUndefined();
+ expect(second.args).not.toContain('network_proxy');
+});
+
+test('实际 Worker 遇到原生动作退出码缺失时，把未确认副作用传给调度器',async()=>{
+ const f=fixture(`
+ const net=require('node:net');
+ const frame=v=>Buffer.from(v.length.toString(16).padStart(4,'0')+v);
+ async function adb(command){
+  const client=net.connect(process.env.ADB_SERVER_SOCKET.slice('localfilesystem:'.length));
+  const finished=new Promise((resolve,reject)=>{client.once('end',resolve);client.once('error',reject);});
+  client.on('data',()=>{});
+  client.write(Buffer.concat([frame('host:tport:serial:fixture-device'),frame(command)]));
+  return finished;
+ }
+ await adb('shell,v2,raw:uiautomator dump /dev/tty');
+ await adb('shell,v2,raw:input tap 20 30');
+ `);
+ const activity=f.activity('native'),provider='fixture-adb.mjs',providerPath=path.join(f.root,provider);
+ const commands=[];
+ const upstream=net.createServer(socket=>{
+  let pending=Buffer.alloc(0);
+  socket.on('data',data=>{
+   pending=Buffer.concat([pending,data]);
+   while(pending.length>=4){
+    const size=parseInt(pending.subarray(0,4).toString(),16);
+    if(pending.length<size+4)return;
+    const command=pending.subarray(4,size+4).toString();
+    pending=pending.subarray(size+4);
+    commands.push(command);
+    if(command.startsWith('host:tport:'))socket.write(Buffer.concat([Buffer.from('OKAY'),Buffer.alloc(8,1)]));
+    else if(command.includes('uiautomator')){
+     const xml=Buffer.from('<hierarchy><node/></hierarchy>'),header=Buffer.alloc(5);
+     header[0]=1;header.writeUInt32LE(xml.length,1);
+     socket.end(Buffer.concat([Buffer.from('OKAY'),header,xml,Buffer.from([3,1,0,0,0,0])]));
+    }else socket.end('OKAY');
+   }
+  });
+ });
+ await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+ try{
+  Object.assign(f.profile.skill_runtime,{
+   tool_isolation:'registered_only',
+   host_tools:{...frozenNodeCommand(f.root),entry:'work.js',response_paths:['state'],kinds:['observe'],timeout_ms:2000}
+  });
+  fs.writeFileSync(providerPath,`export function bindActivityAdb(){
+   return {serial:'fixture-device',port:${upstream.address().port},authorize:()=>true,withOperation:fn=>fn(),captureObservation:()=>({}),recordControl:()=>{}};
+  }`);
+  f.profile.files[provider]=hash(providerPath);
+  f.profile.skill_runtime.activities.native.native_adb={entry:provider,access:'control'};
+  const result=await f.execute(activity);
+  expect(commands.filter(command=>command.includes('input tap'))).toHaveLength(1);
+  expect(result).toMatchObject({status:'needs_review',execution_stopped:true,external_effect:'unknown',reason_code:'activity_adb_control_unconfirmed'});
+ }finally{
+  await new Promise(resolve=>upstream.close(resolve));
+ }
 });

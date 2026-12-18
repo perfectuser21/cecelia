@@ -26,7 +26,23 @@ const PORT = process.env.CODEX_BRIDGE_PORT || 3458;
 // 必须显式绑定到 Tailscale IP 才能正常接受来自 Tailscale 的连接
 const BRIDGE_HOST = process.env.BRIDGE_HOST || '100.86.57.69';
 const BRAIN_URL = process.env.BRAIN_URL || 'http://100.71.151.105:5221';
-const CODEX_BIN = process.env.CODEX_BIN || '/opt/homebrew/bin/codex-bin';
+function resolveCodexBin(env = process.env, legacyPath = '/opt/homebrew/bin/codex-bin') {
+  if (env.CODEX_BIN) return env.CODEX_BIN;
+  const candidates = [
+    legacyPath,
+    ...(env.PATH ?? '').split(path.delimiter).filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, 'codex')),
+  ];
+  return candidates.find(candidate => {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return fs.statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  }) ?? legacyPath;
+}
+
+const CODEX_BIN = resolveCodexBin();
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const RUNNER_TIMEOUT_MS = 25 * 60 * 1000; // 25 minutes for full /dev loop
 const MAX_EXECUTION_TIMEOUT_MS = RUNNER_TIMEOUT_MS;
@@ -374,6 +390,7 @@ function executeRunner(codexHome, taskId, branch, workDir, options = {}) {
     const args = [RUNNER_SH, '--task-id', taskId, '--branch', branch];
     const env = Object.assign({}, process.env, {
       CODEX_HOME: codexHome,
+      CODEX_BIN,
       BRAIN_API_URL: BRAIN_URL,  // US Brain 地址
       CODEX_PROJECT_ROOT: cwd,
     });
@@ -607,6 +624,10 @@ async function handleBridgeRequest(
     } else if (req.method === 'POST' && req.url === '/run') {
       const { task_id, run_id, checkpoint_id, prompt, work_dir, base_repo, sandbox, timeout_ms, task_type, accounts } = await parseBody(req);
 
+      if (task_type === 'codex_dev') {
+        sendJSON(res, 410, { ok: false, error: 'coding_worker_required' });
+        return;
+      }
       if (!task_id || !prompt) {
         sendJSON(res, 400, { ok: false, error: 'Missing task_id or prompt' });
         return;
@@ -615,12 +636,11 @@ async function handleBridgeRequest(
       const resolvedWorkDir = resolveLegacyWorkDir({ baseRepo: base_repo, workDir: work_dir });
 
       // 账号选择：优先使用 US Brain 注入的 accounts，否则降级到本地选账号
-      let primaryHome, codexHomes, tmpDir = null;
+      let primaryHome, tmpDir = null;
       if (accounts && accounts.length > 0) {
         // 注入模式：写临时目录
         const injected = setupInjectedAccounts(task_id, accounts);
         primaryHome = injected.primaryHome;
-        codexHomes = injected.allHomes;
         tmpDir = injected.tmpDir;
         console.log(`[codex-bridge] 注入账号模式: ${accounts.map(a => a.id).join(', ')} tmpDir=${tmpDir}`);
       } else {
@@ -636,7 +656,6 @@ async function handleBridgeRequest(
         }
         const injected = injectLocalAccount(task_id, account.accountId);
         primaryHome = injected.primaryHome;
-        codexHomes = injected.allHomes;
         tmpDir = injected.tmpDir;
         console.log(`[codex-bridge] 本地账号模式(已隔离注入): ${account.accountId} tmpDir=${tmpDir}`);
       }
@@ -646,51 +665,33 @@ async function handleBridgeRequest(
 
       const startTime = Date.now();
 
-      if (task_type === 'codex_dev') {
-        // codex_dev 保留 Brain 自有的 legacy runner 入口。
-        const branch = req.headers['x-branch']
-          || `cp-${new Date().toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}).replace(/[/:\s]/g,'').slice(0,8)}-${task_id.slice(0,8)}-cx`;
-
-        try {
-          const result = await executeRunner(primaryHome, task_id, branch, resolvedWorkDir, {
-            timeoutMs: timeout_ms || RUNNER_TIMEOUT_MS,
-            codexHomes,
-          });
-          await callbackBrain(task_id, checkpoint_id, 'completed', result.output, result.elapsed, run_id);
-        } catch (err) {
-          const elapsed = Date.now() - startTime;
-          console.error(`[codex-bridge] runner 失败: task=${task_id} error=${err.error || err.message}`);
-          await callbackBrain(task_id, checkpoint_id, 'failed',
-            `Error: ${err.error}\nStderr: ${err.stderr || ''}\nStdout: ${err.stdout || ''}`,
-            err.elapsed || elapsed, run_id);
-        } finally {
-          cleanupTmpDir(tmpDir);
-        }
-      } else {
-        // 其他任务类型 → 直接 codex exec（read-only 沙箱）
-        const effectiveSandbox = sandbox || 'read-only';
-        try {
-          const result = await executeCodex(primaryHome, prompt, {
-            workDir: resolvedWorkDir,
-            sandbox: effectiveSandbox,
-            timeoutMs: timeout_ms || DEFAULT_TIMEOUT_MS,
-          });
-          await callbackBrain(task_id, checkpoint_id, 'completed', result.output, result.elapsed, run_id);
-        } catch (err) {
-          const elapsed = Date.now() - startTime;
-          console.error(`[codex-bridge] /run 失败: task=${task_id} error=${err.error || err.message}`);
-          await callbackBrain(task_id, checkpoint_id, 'failed',
-            `Error: ${err.error}\nStderr: ${err.stderr || ''}\nStdout: ${err.stdout || ''}`,
-            err.elapsed || elapsed, run_id);
-        } finally {
-          cleanupTmpDir(tmpDir);
-        }
+      // 其他任务类型 → 直接 codex exec（read-only 沙箱）
+      const effectiveSandbox = sandbox || 'read-only';
+      try {
+        const result = await executeCodex(primaryHome, prompt, {
+          workDir: resolvedWorkDir,
+          sandbox: effectiveSandbox,
+          timeoutMs: timeout_ms || DEFAULT_TIMEOUT_MS,
+        });
+        await callbackBrain(task_id, checkpoint_id, 'completed', result.output, result.elapsed, run_id);
+      } catch (err) {
+        const elapsed = Date.now() - startTime;
+        console.error(`[codex-bridge] /run 失败: task=${task_id} error=${err.error || err.message}`);
+        await callbackBrain(task_id, checkpoint_id, 'failed',
+          `Error: ${err.error}\nStderr: ${err.stderr || ''}\nStdout: ${err.stdout || ''}`,
+          err.elapsed || elapsed, run_id);
+      } finally {
+        cleanupTmpDir(tmpDir);
       }
 
     // POST /execute — 执行 Codex 任务
     } else if (req.method === 'POST' && req.url === '/execute') {
-      const { task_id, checkpoint_id, prompt, work_dir, sandbox, timeout_ms, accounts } = await parseBody(req);
+      const { task_id, checkpoint_id, prompt, work_dir, sandbox, timeout_ms, accounts, task_type } = await parseBody(req);
 
+      if (task_type === 'codex_dev') {
+        sendJSON(res, 410, { ok: false, error: 'coding_worker_required' });
+        return;
+      }
       if (!task_id || !prompt) {
         sendJSON(res, 400, { ok: false, error: 'Missing task_id or prompt' });
         return;
@@ -856,6 +857,7 @@ module.exports = {
   loadRawAuth,
   normalizeExecutionTimeoutMs,
   normalizeRepoSlug,
+  resolveCodexBin,
   resolveLegacyWorkDir,
   setupInjectedAccounts,
 };

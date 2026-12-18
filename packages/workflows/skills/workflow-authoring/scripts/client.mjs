@@ -28,7 +28,7 @@ export function createAuthoringClient({ fetch = globalThis.fetch,
     const created = existingTaskId ? {id:taskId(existingTaskId)} : await call('/tasks','POST', {
       title:`创建或更新流程：${request.goal.slice(0,100)} [${request.request_key}]`, description:request.goal,
       task_type:'research', trigger_source:'user', source_id:`workflow-authoring:${request.request_key}`,
-      payload:{workflow_authoring:true,source:'openclaw',mode:'headed'},
+      payload:{workflow_authoring:true,source:'workflow-authoring',mode:'headed'},
     });
     const id = taskId(created.task?.id || created.id);
     const rowResult = await call(`/tasks/${id}`), row = rowResult.task || rowResult;
