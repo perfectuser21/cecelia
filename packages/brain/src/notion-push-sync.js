@@ -9,6 +9,7 @@ import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './proje
 import { taskRunReportBlocks } from './projection/task-run-report.js';
 import { taskRunSessionBlocks } from './projection/task-run-sessions.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
+import { pushRetiredSchedules } from './projection/retired-schedules.js';
 import { notionReq, getToken } from './recurring-notion-sync.js';
 import { createRoutedTask } from './work-routing-store.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -16,6 +17,7 @@ import { execFileSync as nodeExecFileSync } from 'child_process';
 import { sshTargetFor } from './machine-registry.js';
 import { computeProgress } from './advancement-progress.js';
 import { buildWorkflowPageBlocks } from './ops-collector.js';
+import { pushRetiredAgents } from './projection/retired-agents.js';
 import { pushRegisteredRows, resolveDbId, isPageGoneError, isWrongDatabaseError } from './lib/notion-projection-engine.js';
 import {formatWorkflowFailure} from './lib/workflow-failure.js';
 import { OPS_DB_PROPS, buildTaskRunDbProps, buildTasksDbProps, buildStepLinkDbProps, diffMissingProps } from './ops-notion-schema.js';
@@ -1323,6 +1325,9 @@ async function upsertOpsRows(pool, token, { table, dbId, rows, buildProps }) {
  * 故只把 ops 这一段接到现代调度层。
  */
 export async function runOpsNotionPush(pool) {
+  const startedAt = Date.now();
+  // 120 秒调度窗口内，为一次 30 秒请求及回执预留 40 秒。
+  const deadline = startedAt + 80_000;
   let token;
   try {
     token = getToken();
@@ -1334,7 +1339,9 @@ export async function runOpsNotionPush(pool) {
   const dbs = await getOpsNotionDbs(pool);
   if (!dbs?.graph_db) return { ok: false, reason: 'not_configured' };
   if (dbs.disabled) return { ok: false, reason: 'disabled' };
-  await pushOpsGraph(pool, token);
+  await pushOpsGraph(pool, token, startedAt);
+  await pushRetiredSchedules(pool, token, notionReq, logSyncError, deadline)
+    .catch(err => logSyncError(pool, `[ops-push] 退役排程同步失败: ${err.message}`));
   return { ok: true };
 }
 
@@ -1357,7 +1364,9 @@ async function ensureOpsDbsProps(pool, token, dbs) {
 }
 
 // 合并推送：agent 行（带 role/workflow/合并调度）+ 孤儿排程行，全推同一个 graph_db。
-async function pushOpsGraph(pool, token) {
+async function pushOpsGraph(pool, token, startedAt = Date.now()) {
+  // 120 秒调度时限内，为单次 30 秒请求与回执留出余量。
+  const retiredDeadline = startedAt + 80_000;
   const dbs = await getOpsNotionDbs(pool);
   if (!dbs?.graph_db || dbs.disabled) return;
 
@@ -1393,7 +1402,8 @@ async function pushOpsGraph(pool, token) {
   // 1. agent 行（合并对应调度）
   const agentRows = (await pool.query(
     `SELECT * FROM ops_agents
-     WHERE notion_synced_at IS NULL OR updated_at > notion_synced_at
+     WHERE NOT (source = 'openclaw' AND status = 'offline')
+       AND (notion_synced_at IS NULL OR updated_at > notion_synced_at)
      ORDER BY updated_at LIMIT 50`)).rows;
   await upsertOpsRows(pool, token, {
     table: 'ops_agents', dbId: dbs.graph_db, rows: agentRows,
@@ -1440,6 +1450,8 @@ async function pushOpsGraph(pool, token) {
   await pushOpsWorkflows(pool, token);   // 业务流程库（刀4）
   await pushOpsRuns(pool, token);        // run 记录库（刀6）
   await pushOpsSkills(pool, token);      // 技能池（此前无任何推送代码，靠手动灌数据）
+  await pushRetiredAgents(pool, token, notionReq, logSyncError, retiredDeadline)
+    .catch(err => logSyncError(pool, `[ops-push] 退役代理同步失败: ${err.message}`));
 }
 
 // ─── 技能池「Ops Skills」──────────────────────────────────
@@ -1645,9 +1657,10 @@ async function pushOpsRuns(pool, token) {
 /** 给有召唤权限的 agent 补 CanCall relation（同库自关联，反向=CalledBy）。目标页未建则下轮自愈。 */
 async function syncOpsMembersRelation(pool, token) {
   const { rows } = await pool.query(
-    `SELECT name, meta, notion_id FROM ops_agents WHERE notion_id IS NOT NULL`);
+    `SELECT name, meta, notion_id, source, status FROM ops_agents WHERE notion_id IS NOT NULL`);
   const idByName = new Map(rows.map((r) => [r.name, r.notion_id]));
-  const orchestrators = rows.filter((r) => (r.meta?.orchestrates || []).length > 0);
+  const orchestrators = rows.filter((r) => !(r.source === 'openclaw' && r.status === 'offline')
+    && (r.meta?.orchestrates || []).length > 0);
   for (const o of orchestrators) {
     try {
       const props = buildOpsRelationProperties({ name: o.name, orchestrates: o.meta.orchestrates }, idByName);

@@ -1,20 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import yaml from 'js-yaml';
-import { runOpenclawGuards } from '../openclaw-guards.js';
+import { runOutreachHealth } from '../outreach-health.js';
 let now = 9000000000000;
 const options = (extra = {}) => ({
   io: Object.fromEntries(['read','write','append','listDirs','exec'].map(k => [k, () => { throw Error('local forbidden'); }])),
-  nowMs: now += 600000, env: { OPENCLAW_GUARD_MODE: 'remote' }, inContainer: false,
+  nowMs: now += 600000, inContainer: false,
   ...extra,
 });
-describe('US 本地 OpenClaw 退役', () => {
+describe('触达线远端观察', () => {
   it('remote路径不执行本地控制与文件IO，触达日志通过Mac读取', async () => {
     const touches = []; let command;
     const io = Object.fromEntries(['read','write','append','listDirs','exec'].map(k => [k, () => {
       touches.push(k); throw Error('local forbidden');
     }]));
-    const out = await runOpenclawGuards(null, options({ io, remoteExecFn: async cmd => {
+    const out = await runOutreachHealth(null, options({ io, remoteExecFn: async cmd => {
       command = cmd; return '[now] 无待触达单';
     } }));
     expect(touches).toEqual([]);
@@ -27,25 +25,25 @@ describe('US 本地 OpenClaw 退役', () => {
   });
   it('空转仍按原规则告警一次，远端失败/空日志为unknown且不泄密', async () => {
     const raised = [];
-    const stalled = await runOpenclawGuards(null, options({
+    const stalled = await runOutreachHealth(null, options({
       remoteExecFn: async () => Array(3).fill('[now] 话术缺失: NO_SCRIPT B').join('\n'),
       raiseFn: async (...args) => raised.push(args),
     }));
     expect(stalled.outreach.verdict).toBe('stalled');
     expect(raised).toHaveLength(1);
     expect(raised[0][1]).toBe('outreach_stalled');
-    const bad = await runOpenclawGuards(null, options({ remoteExecFn: async () => { throw Error('secret'); } }));
+    const bad = await runOutreachHealth(null, options({ remoteExecFn: async () => { throw Error('secret'); } }));
     expect(bad.outreach).toEqual({ verdict: 'unknown', error: 'outreach_evidence_unavailable' });
-    expect(await runOpenclawGuards(null, options({ remoteExecFn: async () => '' })))
+    expect(await runOutreachHealth(null, options({ remoteExecFn: async () => '' })))
       .toMatchObject({ outreach: { verdict: 'unknown' } });
   });
-  it('错误mode必须拒绝，不能回到本地旧职责', async () => {
-    await expect(runOpenclawGuards(null, options({ env: { OPENCLAW_GUARD_MODE: 'remtoe' } })))
-      .rejects.toThrow('invalid_openclaw_guard_mode');
-  });
-  it('US compose明确采用remote，其他部署默认不改', () => {
-    const source = readFileSync(new URL('../../../../docker-compose.us-vps.yml', import.meta.url), 'utf8');
-    const config = yaml.load(source);
-    expect(Object.values(config.services).some(s => s.environment?.includes('OPENCLAW_GUARD_MODE=remote'))).toBe(true);
+  it('5分钟内重复调用不再执行远端观察', async () => {
+    let calls = 0; const time = now += 600000;
+    const remoteExecFn = async () => { calls++; return '[now] 无待触达单'; };
+    await runOutreachHealth(null, options({ nowMs: time, remoteExecFn }));
+    expect(await runOutreachHealth(null, options({ nowMs: time + 299999, remoteExecFn }))).toEqual({ skipped: true });
+    expect(calls).toBe(1);
+    await runOutreachHealth(null, options({ nowMs: time + 300000, remoteExecFn }));
+    expect(calls).toBe(2);
   });
 });
