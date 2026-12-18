@@ -1,3 +1,4 @@
+import { receiveCommanderEvent } from '../commander-v2-feedback.js';
 import { archiveProof } from './fixtures/commander-archive-proof.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
@@ -93,22 +94,35 @@ it('信封有位置但控制记录缺失时不联系远端', async () => {
   expect(f.sshProbe).not.toHaveBeenCalled();
 });
 
-it.each(['相同','控制记录不同','摘要不同','任务已结束','缺官方终态'])('历史交付停止前核对原事件与锁内记录 %s', async mode => {
+it.each(['相同','控制记录不同','摘要不同','任务已结束','缺官方终态','已拒绝','篡改输出','篡改拒绝序号','恢复成功','篡改原事件'])('历史交付停止前核对原事件与锁内记录 %s', async mode => {
   const f = fixture();
   const { protocol, run_id, attempt, owner_epoch } = f.envelope;
   const { digest } = await import('../commander-v2-contract.js');
-  const delivery = {protocol,run_id,attempt,owner_epoch,task_id:f.taskId,status:'completed',outputs:{},
+  const rejected = ['已拒绝','篡改输出','篡改拒绝序号','恢复成功','篡改原事件'].includes(mode);
+  const frozen = { input: {}, input_sha256: digest({}), definition: {} };
+  Object.assign(f.envelope, frozen, { contract: rejected ? {output_schema:{type:'object',required:['report']}} : {} });
+  const delivery = {...frozen,protocol,run_id,attempt,owner_epoch,task_id:f.taskId,status:'completed',outputs:{},
     evidence:['source'], effects:[], cleanup:{completed:true,evidence:['cleanup']}};
   const event = {protocol,run_id,attempt,owner_epoch,seq:1,type:'delivery',data:delivery};
-  f.control.phase = 'awaiting_stop';
-  f.control.last_seq = 1;
-  f.control.delivery = mode === '控制记录不同' ? {...delivery,status:'failed'} : delivery;
+  await receiveCommanderEvent(f.pool, f.taskId, event);
+  const saved = f.db.query.mock.calls.find(([sql]) => sql.includes("jsonb_build_object('workflow_control'"));
+  Object.assign(f.control, JSON.parse(saved[1][1]));
+  const sha256 = digest(event);
+  if (rejected) expect(f.control.success_claim_rejected).toMatchObject({code:'output_contract_invalid',seq:1});
+  if (mode === '控制记录不同') f.control.delivery.status = 'failed';
+  if (mode === '篡改输出') f.control.delivery.outputs = {report:'fake'};
+  if (mode === '篡改拒绝序号') f.control.success_claim_rejected.seq = 2;
+  if (mode === '恢复成功') {
+    f.control.delivery = delivery;
+    delete f.control.success_claim_rejected;
+  }
+  if (mode === '篡改原事件') delivery.outputs = {forged:true};
   f.sshProbe.mockResolvedValue(JSON.stringify({envelope:f.envelope,delivery,events:[event],
     ...(mode === '缺官方终态' ? {} : archiveProof(f.envelope)),
     runtime:{phase:'awaiting_verify',execution_stopped:true}}));
   f.db.query.mockImplementation(async sql => {
     if (sql.startsWith('SELECT payload FROM task_events')) return {rows:[{payload:{...event,
-      sha256:mode === '摘要不同' ? 'different' : digest(event)}}]};
+      sha256:mode === '摘要不同' ? 'different' : sha256}}]};
     if (sql.startsWith('SELECT * FROM tasks')) {
       const row=structuredClone(f.task);
       if (sql.includes('FOR UPDATE') && mode === '任务已结束') row.status='completed';
@@ -118,6 +132,10 @@ it.each(['相同','控制记录不同','摘要不同','任务已结束','缺官�
   });
   const finishRun=vi.fn();
   await reconcileCommanderTask(f.pool,f.taskId,{sshProbe:f.sshProbe,finishRun,releaseLease:f.releaseLease,releaseLock:f.releaseLock});
-  for (const fn of [finishRun,f.releaseLease,f.releaseLock]) expect(fn).toHaveBeenCalledTimes(mode === '相同' ? 1 : 0);
+  for (const fn of [finishRun,f.releaseLease,f.releaseLock]) expect(fn).toHaveBeenCalledTimes(
+    ['相同','已拒绝'].includes(mode) ? 1 : 0);
+  if (mode === '已拒绝') expect(finishRun.mock.calls[0][0]).toMatchObject({
+    status:'failed',result:{delivery:{status:'failed',failure:{code:'output_contract_invalid'}}},
+  });
   expect(f.db.query.mock.calls.some(([sql])=>/status\s*=\s*'completed'/.test(sql))).toBe(false);
 });

@@ -2,7 +2,7 @@
 import { digest, isCommanderV2, PROTOCOL, requireCommander, recoveryAllowed } from './commander-v2-contract.js';
 import { transaction, writeControl, event, duplicateEvent } from './commander-v2-store.js';
 import { statusCommander } from './commander-v2-dispatch.js';
-import { receiveCommanderEvent } from './commander-v2-feedback.js';
+import { deriveDelivery, receiveCommanderEvent } from './commander-v2-feedback.js';
 import { finishRun } from './task-run.js';
 import { releaseTaskLease } from './task-lease.js';
 import { releaseDeviceLocksHeldBy } from '../device-lock-helpers.js';
@@ -74,8 +74,11 @@ async function advanceStopped(pool, taskId, observed, deps, snapshot) {
       const terminal = observed.events.at(-1);
       if (digest(e) !== digest(snapshot.envelope) || !c.execution_location
         || digest(c.execution_location) !== digest(snapshot.execution_location)
-        || c.last_seq !== terminal.seq || !c.delivery || digest(c.delivery) !== digest(terminal.data)
+        || c.last_seq !== terminal.seq || !c.delivery
         || !await duplicateEvent(db, taskId, terminal)) return;
+      const expected = deriveDelivery(terminal, e);
+      if (digest(c.delivery) !== digest(expected.delivery)
+        || digest(c.success_claim_rejected ?? null) !== digest(expected.success_claim_rejected ?? null)) return;
     }
     c.execution_stopped = true;
     if (!c.delivery) { c.phase = 'blocked'; c.resume_condition = 'terminal_delivery_readback'; await writeControl(db, taskId, c); return; }
