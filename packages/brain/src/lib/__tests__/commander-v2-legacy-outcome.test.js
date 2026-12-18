@@ -14,7 +14,7 @@ import { writeSpans } from '../span-ingestion.js';
 
 beforeEach(() => vi.clearAllMocks());
 
-function fixture({ shell = false } = {}) {
+function fixture({ shell = false, by = shell ? 'shell' : 'agent' } = {}) {
   const taskId = randomUUID();
   const path = { reference_id: randomUUID(), activity_id: randomUUID(), activity_definition_version_id: randomUUID() };
   const envelope = {
@@ -36,7 +36,7 @@ function fixture({ shell = false } = {}) {
     return { rows: [] };
   }), release: vi.fn() };
   getRunDefinitionBinding.mockResolvedValue({ binding: { id: randomUUID() }, activities: [{
-    id: path.activity_definition_version_id, activity_id: path.activity_id, payload: { contract: { by: shell ? 'shell' : 'agent' } },
+    id: path.activity_definition_version_id, activity_id: path.activity_id, payload: { contract: { by } },
   }] });
   const input = { protocol: envelope.protocol, run_id: envelope.run_id, attempt: envelope.attempt,
     owner_epoch: envelope.owner_epoch, seq: 13, type: 'activity_completed', data: {
@@ -76,12 +76,41 @@ it('仅兼容旧结束事件，其他非法结果仍被拒绝', async () => {
   await expect(receiveCommanderEvent(f.pool, f.taskId, { ...f.input, data: { ...f.input.data, outcome: 'unrecognized' } })).rejects.toThrow('outcome must be one of');
   expect(f.events).toHaveLength(0);
   expect(writeSpans).not.toHaveBeenCalled();
+  expect(f.db.query.mock.calls.filter(([sql]) => sql === 'ROLLBACK')).toHaveLength(2);
 });
 
-it('正常 pass 结果继续按 pass 入账', async () => {
-  const f = fixture();
-  await receiveCommanderEvent(f.pool, f.taskId, { ...f.input, data: { ...f.input.data, outcome: 'pass' } });
-  expect(writeSpans.mock.calls[0][1][0].normalized.outcome).toBe('pass');
+it.each(['agent','shell'])('冻结 %s 活动保留现行结果、事件及摘要', async by => {
+  for (const outcome of ['pass','fail','skipped','unknown']) {
+    vi.clearAllMocks();
+    const f = fixture({by});
+    const evidence = outcome === 'skipped' ? {skip_reason:'fixture'} : {source:'original'};
+    const input = {...f.input, data:{...f.input.data, outcome, evidence}};
+    const original = structuredClone(input);
+    expect(await receiveCommanderEvent(f.pool, f.taskId, input)).toMatchObject({accepted:true, seq:13});
+    expect(input).toEqual(original);
+    expect(f.events).toEqual([{...original, sha256:digest(original)}]);
+    expect(writeSpans).toHaveBeenCalledTimes(1);
+    expect(writeSpans.mock.calls[0][1][0].normalized.outcome).toBe(outcome);
+    expect(f.db.query.mock.calls.some(([sql]) => sql === 'COMMIT')).toBe(true);
+  }
+});
+
+it.each(['owner','sequence'])('身份或顺序无效时拒绝旧结果 %s', async kind => {
+  const f=fixture();
+  if (kind === 'owner') f.input.owner_epoch += 1;
+  else f.input.seq += 1;
+  await expect(receiveCommanderEvent(f.pool,f.taskId,f.input)).rejects.toMatchObject({status:409});
+  expect(getRunDefinitionBinding).not.toHaveBeenCalled();
+  expect(writeSpans).not.toHaveBeenCalled();
+  expect(f.events).toHaveLength(0);
+  expect(f.db.query.mock.calls.some(([sql]) => sql === 'ROLLBACK')).toBe(true);
+});
+
+it('缺少冻结执行类型不得按旧 Agent 处理', async () => {
+  const f=fixture({by:null});
+  await expect(receiveCommanderEvent(f.pool,f.taskId,f.input)).rejects.toMatchObject({status:422});
+  expect(f.events).toHaveLength(0);
+  expect(writeSpans).not.toHaveBeenCalled();
 });
 
 it('shell 活动不适用 agent 历史结果兼容', async () => {
