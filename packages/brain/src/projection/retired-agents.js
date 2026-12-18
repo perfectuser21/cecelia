@@ -1,6 +1,12 @@
 // 按连接池轮转，避免持续 404 的旧页占满每批名额。进程重启后由未同步行重新开始。
 const cursors = new WeakMap();
 
+function pageKey(value) {
+  if (typeof value !== 'string') return null;
+  return /^(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(value)
+    ? value.replaceAll('-', '').toLowerCase() : value;
+}
+
 export async function pushRetiredAgents(pool, token, notionReq, logSyncError, deadline) {
   if (Date.now() >= deadline) return;
   const { rows } = await pool.query(
@@ -15,9 +21,13 @@ export async function pushRetiredAgents(pool, token, notionReq, logSyncError, de
     if (Date.now() >= deadline) return;
     cursors.set(pool, row.id);
     try {
-      await notionReq(token, `/pages/${row.notion_id}`, 'PATCH', {
+      const page = await notionReq(token, `/pages/${row.notion_id}`, 'PATCH', {
         properties: { Status: { select: { name: 'offline' } } },
       });
+      if (!page?.id || pageKey(page.id) !== pageKey(row.notion_id) || page.archived || page.in_trash
+          || page.properties?.Status?.select?.name !== 'offline') {
+        throw new Error('未收到原代理页面的离线状态确认');
+      }
       // 仅确认原页面和原版本。清除全量指纹，以便恢复为现役时重新投影。
       await pool.query(
         `UPDATE ops_agents SET notion_synced_at = NOW(), notion_digest = NULL
