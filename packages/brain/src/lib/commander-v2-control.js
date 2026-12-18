@@ -1,6 +1,6 @@
 /** 通用闭环：停止证据→独立核验→最终判定，失败在原task恢复。 */
 import { digest, isCommanderV2, PROTOCOL, requireCommander, recoveryAllowed } from './commander-v2-contract.js';
-import { transaction, writeControl, event } from './commander-v2-store.js';
+import { transaction, writeControl, event, duplicateEvent } from './commander-v2-store.js';
 import { statusCommander } from './commander-v2-dispatch.js';
 import { receiveCommanderEvent } from './commander-v2-feedback.js';
 import { finishRun } from './task-run.js';
@@ -10,20 +10,8 @@ import { finalizeTask, afterTerminalTransition } from './task-terminal.js';
 import { recordCommanderFailure } from './commander-v2-failures.js';
 import { readSystemRunEvidence } from './capability-system-evidence.js';
 import { verificationMetadata, isCommanderVerification, verifiedRuntime } from './commander-verification-transport.js';
-import { commanderRuntimeHelpers, PRODUCTION_COMMANDER_ROOT, validateExecutionLocation } from './commander-runtime-location.js';
+import { commanderRuntimeHelpers, validateExecutionLocation } from './commander-runtime-location.js';
 
-function statusEnvelope(control) {
-  const envelope = control.envelope;
-  const location = control.execution_location;
-  validateExecutionLocation(control);
-  requireCommander(location && typeof location === 'object' && !Array.isArray(location), '缺少冻结执行位置');
-  requireCommander(typeof location.ssh_target === 'string' && /^[a-zA-Z0-9_.@-]+$/.test(location.ssh_target), '冻结执行宿主非法');
-  requireCommander(typeof envelope.run_id === 'string' && /^wfd-[a-f0-9-]+$/.test(envelope.run_id)
-    && location.run_directory === `~/wf-agent-runs/${envelope.run_id}`, '冻结运行目录非法');
-  if (envelope.execution_location !== undefined) return envelope;
-  requireCommander(location.runtime_root === undefined || location.runtime_root === PRODUCTION_COMMANDER_ROOT, '历史运行根非法');
-  return { ...envelope, execution_location: { ...location, runtime_root: PRODUCTION_COMMANDER_ROOT } };
-}
 export function verificationRequest(task, c) {
   const e = c.envelope;
   validateExecutionLocation(c);
@@ -82,6 +70,10 @@ async function advanceStopped(pool, taskId, observed, deps) {
     const c = task.result?.workflow_control, e = c?.envelope;
     if (!e || observed.run_id !== e.run_id || observed.protocol !== PROTOCOL) return;
     if (observed.execution_stopped !== true) return;
+    if (observed.archived) {
+      const terminal = observed.events.at(-1);
+      requireCommander(c.last_seq === terminal.seq && await duplicateEvent(db, taskId, terminal), '历史交付未入账');
+    }
     c.execution_stopped = true;
     if (!c.delivery) { c.phase = 'blocked'; c.resume_condition = 'terminal_delivery_readback'; await writeControl(db, taskId, c); return; }
     if (!['awaiting_verify', 'final', 'recovering'].includes(c.phase)) {
@@ -140,7 +132,17 @@ export async function reconcileCommanderTask(pool, taskId, deps = {}) {
   if (c.phase === 'awaiting_verify' || (c.phase === 'blocked' && c.verification)) return advanceVerification(pool, taskId, deps);
   if (c.phase === 'final') return;
   let observed;
-  try { observed = await statusCommander(statusEnvelope(c), deps); }
+  try {
+    requireCommander(c.envelope.task_id === taskId, '冻结任务身份不符');
+    observed = await statusCommander(c.envelope, deps, c.execution_location);
+    if (observed.archived) {
+      const count = c.last_seq ?? 0;
+      requireCommander(observed.events.length >= count, '历史反馈缺失');
+      for (const item of observed.events.slice(0, count)) {
+        requireCommander(await duplicateEvent(pool, taskId, item), '历史反馈未入账');
+      }
+    }
+  }
   catch {
     await transaction(pool, taskId, async (db, current) => {
       const state = current.result?.workflow_control;
