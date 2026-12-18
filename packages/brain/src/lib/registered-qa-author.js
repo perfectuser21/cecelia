@@ -118,18 +118,20 @@ async function readBoundChild(pool,task,binding) {
   return child;
 }
 
-// 只向等待本次补件的合并门报告确定的拒绝。保留原有受保护回执和成功验签路径。
+// 只向等待本次补件的合并门报告已终止的失败。保留原有受保护回执和成功验签路径。
 export async function readAuthorRejection(pool,task,base,failedRun) {
   const binding=author.authorBinding(task);
   if (!binding || binding.base!==base || binding.failed_qa_run_id!==failedRun) return null;
   const child=await readBoundChild(pool,task,binding);
   if (!author.matchesChild(child,binding) || child.status!=='failed' || child.result?.actor!==author.OWNER) return null;
   const receipt=child.result.evidence?.worker_receipt;
-  if (receipt?.status!=='exited' || receipt.signal!==null || ![88,90].includes(receipt.exit_code)
+  if (receipt?.status!=='exited' || receipt.signal!==null || ![83,84,85,86,87,88,90,92].includes(receipt.exit_code)
     || !author.validAuthorOutcome(receipt.exit_code,receipt.signal,receipt.author_outcome)) return null;
   const attempt=child.result.qa_author_retry?.attempt ?? 0;
   if (receipt.schema_version!=='fleet-coding-qa-inspect/v1' || !matchesAuthorRun(task,binding,attempt,receipt)) return null;
-  return {run_id:failedRun,stage:receipt.author_outcome.stage};
+  const {stage,category}=receipt.author_outcome;
+  const rejection={run_id:failedRun,stage};
+  return category==='rejected' ? rejection : {...rejection,category};
 }
 
 // Return the protected child's observations through its original task. Recheck both

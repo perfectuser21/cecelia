@@ -8,6 +8,28 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const RETRY = /^[1-9][0-9]{0,19}$/;
 const NOT_REGISTERED = ['CODING_MERGE_CANDIDATE_MISSING', 'CODING_MERGE_CANDIDATE_UNVERIFIED'];
 
+const AUTHOR_FAILURES = new Map([
+  ['author', new Map([
+    ['insufficient_proposals', '独立验收用例生成缺项'],
+    ['invalid_proposal', '独立验收用例格式无效'],
+    ['model_unavailable', '独立验收用例生成模型不可用'],
+    ['invalid_response', '独立验收用例生成响应无效'],
+  ])],
+  ['review', new Map([
+    [undefined, '独立验收用例复核被拒绝'],
+    ['model_unavailable', '独立验收用例复核模型不可用'],
+    ['invalid_response', '独立验收用例复核响应无效'],
+  ])],
+  ['registrar', new Map([[undefined, '独立验收用例登记被拒绝']])],
+]);
+
+function authorFailureDescription(rejection, runId) {
+  if (rejection?.run_id !== runId) return;
+  const expectedKeys = rejection.category === undefined ? 2 : 3;
+  if (Object.keys(rejection).length !== expectedKeys) return;
+  return AUTHOR_FAILURES.get(rejection.stage)?.get(rejection.category);
+}
+
 function matchesCandidateProof(proof, { repo, pr, head }) {
   return proof?.verdict === 'pass' && proof.repo === repo && proof.pr === pr && proof.head === head
     && typeof proof.task_id === 'string' && UUID.test(proof.task_id)
@@ -172,10 +194,9 @@ export async function checkPotetoMergeCandidate({
           if (pending?.verdict !== 'blocked' || pending.code !== 'CODING_MERGE_INDEPENDENT_UNVERIFIED') {
             throw Error('POTETO_MERGE_QA_UNAVAILABLE');
           }
-          const rejection = pending.author_rejection;
-          if (rejection?.run_id === failedQaRun && Object.keys(rejection).length === 2
-            && ['review', 'registrar'].includes(rejection.stage)) {
-            qaFailure = rejection.stage === 'review' ? '独立验收用例复核被拒绝' : '独立验收用例登记被拒绝';
+          const description = authorFailureDescription(pending.author_rejection, failedQaRun);
+          if (description) {
+            qaFailure = description;
             exited = true;
             break;
           }
