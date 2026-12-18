@@ -58,9 +58,10 @@ it('作者阶段只打开专用复核私钥，不能打开最终验收签发私�
 
 
 it.each([
-  ['perfectuser21/cecelia', []],
-  ['perfectuser21/zenithjoy-workspace', ['原仓合后核验']],
-])('候选与用例作者的真实启动入口使用同一分期边界 %s', async (repo, expected) => {
+  ['perfectuser21/cecelia', [], undefined],
+  ['perfectuser21/zenithjoy-workspace', [], null],
+  ['perfectuser21/zenithjoy-workspace', ['原仓合后核验'], undefined],
+])('候选与用例作者的真实启动入口使用同一分期边界 %s', async (repo, expected, development_run_id) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-stage-launch-'));
   roots.push(root);
   const fixture = (name, value) => {
@@ -86,8 +87,12 @@ it.each([
   const runAuthor = vi.spyOn(author, 'authorMissingCases').mockResolvedValue(undefined);
   const judge = vi.spyOn(qaCodex, 'createReadOnlyQaSession').mockReturnValue(async () => {});
   try {
-    await launchPotetoQa({ repo }, profile);
-    await launchPotetoQa({ repo, phase: 'case-author' }, profile);
+    const pin = { repo, development_run_id, ...(development_run_id === null && { criteria_sha256: 'a'.repeat(64) }) };
+    await launchPotetoQa(pin, profile);
+    await launchPotetoQa({ ...pin, phase: 'case-author' }, profile);
+    for (const entry of [runIssuer, runAuthor]) {
+      expect(entry.mock.calls[0][1].readStageApproval).toEqual(expected.length ? undefined : expect.any(Function));
+    }
     expect(runIssuer.mock.calls[0][0].afterMerge).toEqual(expected);
     expect(JSON.parse(runIssuer.mock.calls[0][0].stdin).after_merge).toEqual(expected);
     expect(runAuthor.mock.calls[0][1].afterMerge).toEqual(expected);

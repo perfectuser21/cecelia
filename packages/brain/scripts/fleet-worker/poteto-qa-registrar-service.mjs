@@ -8,7 +8,7 @@ import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import { CECELIA_QA_REPO, createPotetoQaCaseRegistry, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { manifestHasQaCase, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { registerReviewedCases, replayExitFailure } from './poteto-qa-registrar.mjs';
-import { liveQaStageContext } from './poteto-qa-issuer.mjs';
+import { liveQaStageContext, usesScopedQaStage } from './poteto-qa-issuer.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
   verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
 
@@ -148,6 +148,13 @@ export function createRegistrarHandler(registerCases, registerStage, {audit=()=>
   };
 }
 
+function requireWorkspaceStage(context, review) {
+  if (context.identity.repo !== CECELIA_QA_REPO
+    && !context.stagePending.every(item => review?.pending_criteria.includes(item))) {
+    throw Error('qa_registrar_stage_delivery_unsupported');
+  }
+}
+
 export function createStageRegistration({ ledger, publicKey, store, readCase, ensureActive, reviewer }) {
   return async (envelope,stage=()=>{}) => {
     ensureActive();
@@ -155,12 +162,13 @@ export function createStageRegistration({ ledger, publicKey, store, readCase, en
     const review = verifiedStageEnvelope(envelope, publicKey);
     stage('STAGE_POLICY');
     const { task_id, repo, pr, base, head, criteria_sha256 } = review;
-    if (repo !== CECELIA_QA_REPO) throw Error('qa_registrar_stage_delivery_unsupported');
+    if (!usesScopedQaStage(review)) throw Error('qa_registrar_stage_delivery_unsupported');
     if (review.reviewer !== reviewer) throw Error('qa_registrar_stage_reviewer_invalid');
     stage('LIVE_AUTHORITY');
     const [task, pull] = await Promise.all([ledger.readTask(task_id), ledger.readPullRequest(repo, pr)]);
     stage('STAGE_POLICY');
     const context = liveQaStageContext(task, { task_id, repo, pr, base, head, criteria_sha256 }, pull);
+    requireWorkspaceStage(context, review);
     if (review.pending_criteria.some(criterion => {
       const key = { repo, task_id, criterion, candidate_revision: head };
       return selectProtectedCase(repo, criterion, null, key) || readCase(key);
@@ -180,17 +188,14 @@ export function createRegistrationReplay({cfg,ledger,stageStore,runAsQa}) {
   return async (r,stage=()=>{})=>{
     stage('STAGE_POLICY');
     if(r.proposals.some(p=>legacyReserved(cfg,r.repo,p.criterion))) throw Error('qa_registrar_post_merge_reserved');
-    if (r.repo === 'perfectuser21/zenithjoy-workspace' && r.development_run_id === null) {
+    if (usesScopedQaStage(r)) {
       stage('LIVE_AUTHORITY');
       const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
       stage('STAGE_POLICY');
-      if (liveQaStageContext(task, r, pull).stagePending.length) throw Error('qa_registrar_stage_delivery_unsupported');
-    }
-    if (r.repo === CECELIA_QA_REPO) {
-      stage('LIVE_AUTHORITY');
-      const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
-      stage('STAGE_POLICY');
-      const stageResult = stageStore.read(liveQaStageContext(task, r, pull));
+      const context = liveQaStageContext(task, r, pull);
+      const stageResult = r.repo === CECELIA_QA_REPO ? stageStore.read(context)
+        : context.stagePending.length ? stageStore?.read?.(context) : null;
+      requireWorkspaceStage(context, stageResult);
       if (r.proposals.some(p => stageResult?.pending_criteria.includes(p.criterion))) {
         throw Error('qa_registrar_post_merge_reserved');
       }

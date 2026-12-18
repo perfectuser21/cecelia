@@ -70,6 +70,7 @@ function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, develo
     || (pin.repo === managedRepositories.WORKSPACE_REPO && task.task_type === 'dev'
       && task.executor_kind === 'headed-session')) {
     assert(pin.repo === authorContract.headedRepo(task) && authorContract.headedAuthorTask(task)
+      && (pin.repo !== managedRepositories.WORKSPACE_REPO || candidate.actor === task.claimed_by)
       && baseRef === 'refs/heads/main' && headRef === task.payload.branch
       && developmentRun === null && matches(/^[a-f0-9]{64}$/, criteriaHash)
       && criteriaHash === authorContract.criteriaDigest(selection?.acceptance), 'headed_task_mismatch');
@@ -103,9 +104,15 @@ function stageContext(identity, binding) {
   };
 }
 
+export function usesScopedQaStage(pin) {
+  return pin.repo === authorContract.CECELIA_REPO
+    || (pin.repo === managedRepositories.WORKSPACE_REPO && pin.development_run_id === null);
+}
+
 export function liveQaStageContext(task, identity, pull) {
   checkPull(pull, identity);
-  const explicitBinding = !isBuiltInQaRepository(identity.repo) || authorContract.headedAuthorTask(task);
+  const explicitBinding = !isBuiltInQaRepository(identity.repo) || identity.repo === managedRepositories.WORKSPACE_REPO
+    || authorContract.headedAuthorTask(task);
   const developmentRun = explicitBinding ? task.payload?.current_run_id ?? null : undefined;
   const criteriaHash = explicitBinding ? identity.criteria_sha256 : undefined;
   const binding = taskBinding(task, identity, pull, developmentRun, criteriaHash);
