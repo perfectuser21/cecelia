@@ -139,3 +139,18 @@ test('旧运行、未知阶段及格式错误的拒绝记录不干扰有效的�
     assert.ok(!JSON.stringify(descriptions).includes('private'));
   }
 });
+
+test('补件终止时基线已移动，不把旧基线的失败原因写给新候选', async () => {
+  const {run,statuses,descriptions,polls}=scenario({moved:true,missing:true,
+    rejection:{run_id:failed,stage:'author',category:'insufficient_proposals'}});
+  await assert.rejects(run(), /POTETO_MERGE_/);
+  assert.deepEqual(polls,[task]);
+  assert.deepEqual(statuses,['pending','failure']);
+  assert.equal(descriptions.at(-1),'PR 提交已变化');
+});
+
+test('补件未签发时不接受非字符串的运行标识', async () => {
+  const {run,statuses}=scenario({qa:{qa_run_id:[replacement]}});
+  await assert.rejects(run(), /POTETO_MERGE_/);
+  assert.ok(!statuses.includes('success'));
+});
