@@ -1,8 +1,9 @@
+import { cleanupAgentSession } from './openai-agents-cleanup.js';
+
 const SESSION_URL = 'https://api.openai.com/v1/agents/sessions';
 const SESSION_ID = /^sess_[A-Za-z0-9_-]{1,128}$/;
 const STREAM_LIMIT_BYTES = 2 * 1024 * 1024;
 const TEXT_LIMIT_CHARS = 64 * 1024;
-const CLEANUP_TIMEOUT_MS = 5_000;
 const SKILL_MAX_FILES = 100;
 const SKILL_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -124,21 +125,6 @@ function recordText(parts, event) {
   parts.push({ outputIndex, contentIndex, text: event.text });
 }
 
-async function deleteSession(fetchImpl, headers, sessionId) {
-  try {
-    const response = await fetchImpl(`${SESSION_URL}/${sessionId}`, {
-      method: 'DELETE',
-      headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
-    });
-    void response.body?.cancel().catch(() => {});
-    return response.ok ? 'deleted' : 'unconfirmed';
-  } catch {
-    return 'unconfirmed';
-  }
-}
-
 export function runOpenAIAgent(options) {
   return runAgent(options, { type: 'none' });
 }
@@ -217,7 +203,7 @@ async function runAgent({ apiKey, model, prompt, timeoutMs, fetchImpl = fetch },
       : failure(Object.hasOwn(ERRORS, cause?.code) ? cause.code : 'AGENTS_UPSTREAM_ERROR');
   }
 
-  const cleanupStatus = sessionId ? await deleteSession(fetchImpl, headers, sessionId) : 'unconfirmed';
+  const cleanupStatus = sessionId ? await cleanupAgentSession(fetchImpl, headers, sessionId, turnId, error?.code === 'AGENTS_TIMEOUT') : 'unconfirmed';
   if (error) throw Object.assign(error, { sessionId, cleanupStatus });
   return { text, sessionId, cleanupStatus };
 }
