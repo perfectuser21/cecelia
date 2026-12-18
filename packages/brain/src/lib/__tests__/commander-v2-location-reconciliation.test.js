@@ -28,7 +28,9 @@ describe('历史 Commander 对账执行宿主冻结', () => {
       releaseLease: f.releaseLease, releaseLock: f.releaseLock });
     expect(f.sshProbe).toHaveBeenCalledTimes(1);
     expect(f.sshProbe.mock.calls[0][0].at(-2)).toBe('worker@recorded-host');
-    expect(f.sshProbe.mock.calls[0][0].at(-1)).toBe(`~/.openclaw/commander/wf-status.sh ${f.runId}`);
+    const command = f.sshProbe.mock.calls[0][0].at(-1);
+    expect(command).toContain(f.runId);
+    expect(command).not.toMatch(/openclaw|wf-status|wf-v2/);
     expect(f.task.status).toBe('in_progress');
     expect(f.envelope).toEqual(before);
     expect(f.releaseLease).not.toHaveBeenCalled();
@@ -50,6 +52,7 @@ describe('历史 Commander 对账执行宿主冻结', () => {
 
   it.each([
     ['缺少位置', () => undefined],
+    ['参数不能作为宿主', location => ({...location, ssh_target: '-V'})],
     ['空宿主', (location) => ({ ...location, ssh_target: '' })],
     ['非法宿主', (location) => ({ ...location, ssh_target: 'invalid host' })],
     ['运行目录与原运行不符', (location) => ({ ...location, run_directory: '~/wf-agent-runs/wfd-other' })],
