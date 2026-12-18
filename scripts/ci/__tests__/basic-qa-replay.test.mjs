@@ -32,6 +32,7 @@ function setup(t) {
 echo "$@" >> "$HOME/calls"
 [ "$1" = run ] || exit 0
 echo private-output
+read -r fixture || exit 125
 case "$(tar -xOf - input)" in
 base) exit "$BASE_RESULT" ;;
 head) exit "$HEAD_RESULT" ;;
@@ -81,4 +82,25 @@ test('拒绝不匹配的夹具、镜像选项、同版本以及工作区内夹�
     assert.equal(run(1, 0, patch).outcome, 'environment_error');
   }
   assert.throws(() => readFileSync(join(root, 'calls')), {code:'ENOENT'});
+});
+
+test('归档失败时不运行容器，容器客户端中断时仅清理本次命名实例', t => {
+  const { run, root } = setup(t);
+  const shim = join(root, 'git'), calls = join(root, 'calls');
+  const git = execFileSync('sh', ['-c', 'command -v git'], {encoding:'utf8'}).trim();
+  writeFileSync(shim, `#!/bin/sh
+if [ "$2" = archive ]; then exit 17; fi
+exec "${git}" "$@"
+`, {mode:0o700});
+  assert.equal(run(1, 0).outcome, 'environment_error');
+  assert.throws(() => readFileSync(calls), {code:'ENOENT'});
+  rmSync(shim);
+  writeFileSync(join(root, 'docker'), `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$1" = run ]; then kill -TERM $$; fi
+`);
+  assert.equal(run(1, 0).outcome, 'environment_error');
+  const [start, cleanup] = readFileSync(calls, 'utf8').trim().split('\n');
+  const name = start.match(/--name (qa-shadow-[a-f0-9-]+)/)[1];
+  assert.equal(cleanup, 'kill ' + name);
 });
