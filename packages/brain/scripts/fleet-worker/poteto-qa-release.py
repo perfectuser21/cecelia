@@ -346,7 +346,12 @@ def compare_release(native, bundle, lock):
         return json.loads((root / name).read_bytes())
     expected = read(native, contract)
     actual = read(bundle, contract)
-    binding = actual.pop('brain_image', None)
+    binding = actual.get('brain_image')
+    incumbent_image = expected.get('brain_image', {}).get('image')
+    if binding and 'brain_image_inherited_from' not in actual:
+        # 主线重建默认继承已批准的镜像。显式换镜只替换该绑定，不继承原发行来源。
+        expected.pop('brain_image_inherited_from', None)
+        expected['brain_image'] = binding
     check(actual == expected, '发行源或现役记录不一致')
     if binding:
         check_image(binding, lock)
@@ -356,7 +361,7 @@ def compare_release(native, bundle, lock):
         profile = f'contract/expected-{lane}-profile.json'
         manifest = read(native, cases)
         if binding:
-            check(manifest['image'] in (binding['base'], binding['image']), '镜像基线不符')
+            check(manifest['image'] == (incumbent_image or binding['base']), '镜像基线不符')
             manifest['image'] = binding['image']
         check(read(bundle, cases) == manifest, '用例清单发生变化')
         target = read(native, profile)
