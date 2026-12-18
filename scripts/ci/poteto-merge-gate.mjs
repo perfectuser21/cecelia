@@ -182,7 +182,7 @@ export async function checkPotetoMergeCandidate({
       for (let attempt = 0; attempt < 40; attempt++) {
         // 最后一次只读核验留出网络时间。总预算到期后不接受任何回执。
         const remaining = deadline - now();
-        const finalRead = failedQaRun && (remaining <= 20000 || attempt === 39);
+        const finalRead = failedQaRun && remaining <= 20000;
         await waitForQa(finalRead ? Math.min(15000, Math.max(0, remaining - 5000)) : 15000);
         if (failedQaRun) {
           // Brain schedules the replacement run. Only read the pinned candidate.
@@ -209,8 +209,7 @@ export async function checkPotetoMergeCandidate({
             qaFailure = pending.author_rejection
               ? '独立验收未取得与当前运行匹配的终止回执'
               : '独立验收补件未返回终止回执或有效签名';
-            exited = true;
-            break;
+            throw Error('POTETO_MERGE_QA_UNAVAILABLE');
           }
           continue;
         }
