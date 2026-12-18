@@ -69,6 +69,7 @@ describe.sequential('队列压力只计算现役tick归属需求', () => {
     expect((await fx.pool.query("SELECT count(*)::int AS n FROM tasks WHERE status='queued'")).rows[0].n).toBe(74);
     const metric = await queueMetric();
     expect(metric.value).toBe(2);
+    expect(metric).toMatchObject({ tickDemand: 2, total: 74 });
     expect((await queueDiagnosis(metric)).issues).not.toContain('queue_blockage');
   });
 
@@ -85,6 +86,7 @@ describe.sequential('队列压力只计算现役tick归属需求', () => {
     await seedTask(fx.pool, { task_type: 'qiumi_task' });
     const metric = await queueMetric();
     expect(metric.value).toBe(61);
+    expect(metric.tickDemand).toBe(61);
     expect((await queueDiagnosis(metric)).issues).toContain('queue_blockage');
   });
 
@@ -98,7 +100,9 @@ describe.sequential('队列压力只计算现役tick归属需求', () => {
     await seedTask(fx.pool, { claimed_by: '' });
     await seedTask(fx.pool, { task_type: 'unknown-future-automatic' });
     await seedTask(fx.pool, { status: 'pending', task_type: 'research' });
-    expect((await queueMetric()).value).toBe(2);
+    const metric = await queueMetric();
+    expect(metric.tickDemand).toBe(2);
+    expect(metric).toMatchObject({ value: 1, total: 10 });
   });
 
   it('真实降级UPDATE不得暂停明确人工记账，普通自动任务仍暂停并留痕', async () => {
