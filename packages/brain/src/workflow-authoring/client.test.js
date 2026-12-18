@@ -35,6 +35,51 @@ describe('OpenClaw 工作流管理调用器', () => {
     expect(claim[1]).toBe('POST');
     expect(claim[2]).toEqual({claimer:'workflow-authoring:2bee6aa1a78cb9560202ec07'});
   });
+  it.each(['workflow-authoring', 'openclaw'])('续接 %s 来源任务，保留登记身份并回读完成状态', async source => {
+    const request = { request_key:'session-one', operation:'create', goal:'创建分析流程', actor:'openclaw' };
+    const receipt = { key:'analysis', version:'1.0.0', workflow_id:'22222222-2222-4222-8222-222222222222',
+      definition_sha256:'b'.repeat(64), readback_verified:true };
+    const registered = { stage:'completed', request, outputs:{ register:receipt } };
+    const legacy = source === 'openclaw';
+    let task = legacy ? { id:ID, status:'in_progress', payload:{ workflow_authoring:true, source },
+      claimed_by:'workflow-authoring:2bee6aa1a78cb9560202ec07' } : undefined;
+    const writes = [];
+    const fetch = async (url, { method, body }) => {
+      const path = new URL(url).pathname;
+      const data = body && JSON.parse(body);
+      if (method !== 'GET') writes.push([method, path, data]);
+      let result;
+      if (method === 'POST' && path === '/tasks') {
+        expect(task).toBeUndefined();
+        task = { ...data, id:ID, status:'queued' };
+        result = task;
+      } else if (method === 'POST' && path === `/tasks/${ID}/claim`) {
+        task.claimed_by = data.claimer;
+        result = task;
+      } else if (path === `/tasks/${ID}` && ['GET','PATCH'].includes(method)) {
+        if (method === 'PATCH') Object.assign(task, data);
+        result = task;
+      } else if (method === 'POST' && path === `/workflow-authoring/runs/${ID}/init`) {
+        result = { stage:'intake' };
+      } else if (method === 'GET' && path === `/workflow-authoring/runs/${ID}`) {
+        result = registered;
+      } else throw Error(`意外请求 ${method} ${path}`);
+      return { ok:true, json:async () => structuredClone(result) };
+    };
+    const client = createAuthoringClient({ fetch, base:'http://fixture.invalid', token:'' });
+    const id = legacy ? task.id : (await client.start(request)).task_id;
+    expect(task.payload.source).toBe(source);
+    writes.length = 0;
+    const resumed = await client.start(request, id);
+    expect(writes).toEqual([['POST', `/workflow-authoring/runs/${ID}/init`, request]]);
+    await client.finish(resumed.task_id);
+    expect(task).toMatchObject({ id:ID, status:'completed', payload:{ source },
+      result:{ actor:request.actor, evidence:[`workflows:${receipt.workflow_id}`, `definition:${receipt.definition_sha256}`] } });
+    expect(writes[1].slice(0,2)).toEqual(['PATCH', `/tasks/${ID}`]);
+    expect(writes[1][2]).not.toHaveProperty('payload');
+    expect(await client.start(request, id)).toEqual({ task_id:ID, state:registered });
+    expect(writes).toHaveLength(2);
+  });
   it('未注册完成不能收尾任务', async () => {
     const fetch = vi.fn(async () => ({ok:true,json:async()=>({stage:'verify'})}));
     const c = createAuthoringClient({fetch});
