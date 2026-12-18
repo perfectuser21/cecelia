@@ -15,6 +15,7 @@ import { verificationTaskSql } from './lib/commander-verification-transport.js';
  */
 
 import pool from './db.js';
+import { nativeAgentOwnerSql } from './lib/native-agent-authority.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { deterministicScriptSql } from './lib/code-script-policy.js';
 import { updateTask, createTask } from './actions.js';
@@ -78,12 +79,17 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
     queryParams.push(excludeIds);
     excludeClause = `AND t.id != ALL($${queryParams.length})`;
   }
+  const investigationRoute = `(t.task_type='research' AND EXISTS (
+      SELECT 1 FROM work_routing_receipts ci WHERE ci.task_id=t.id AND ci.source='conversation'
+        AND ci.work_kind='research' AND ci.canonical_task_type='research'
+        AND ci.source_id ~ '^coding-investigation:[a-f0-9]{64}$' AND ci.evidence ? 'coding_investigation'))`;
   let onlyTypesClause = '';
   if (Array.isArray(onlyTaskTypes) && onlyTaskTypes.length > 0) {
     queryParams.push(onlyTaskTypes);
-    onlyTypesClause = options.includeCommanderVerification
-      ? `AND (t.task_type = ANY($${queryParams.length}::text[]) OR ${verificationTaskSql('t')})`
-      : `AND t.task_type = ANY($${queryParams.length}::text[])`;
+    const permitted = [`t.task_type = ANY($${queryParams.length}::text[])`];
+    if (options.includeCommanderVerification) permitted.push(verificationTaskSql('t'));
+    if (options.includeCodingInvestigations) permitted.push(investigationRoute);
+    onlyTypesClause = permitted.length===1 ? `AND ${permitted[0]}` : `AND (${permitted.join(' OR ')})`;
   }
   queryParams.push([...TICK_DISPATCH_EXCLUDED]);
   const excludedTypesIdx = queryParams.length;
@@ -104,12 +110,13 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
       )`;
   const result = await pool.query(`
     SELECT t.id, t.title, t.description, t.prd_content, t.status, t.priority, t.started_at, t.updated_at, t.payload,
-           t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id
-           ${codeOnly ? '' : `, ${managedToonflow} AS needs_toonflow_route, (${scopedCandidate}) AS needs_scoped_route`}
+           t.queued_at, t.task_type, t.created_at, t.metadata, t.project_id, t.xmin::text AS task_version
+           ${codeOnly ? '' : `, ${managedToonflow} AS needs_toonflow_route, (${scopedCandidate}) AS needs_scoped_route, ${investigationRoute} AS coding_investigation_selected`}
     FROM tasks t
     WHERE ${goalCondition}
       AND t.status = 'queued'
       AND t.claimed_by IS NULL
+      AND NOT ${nativeAgentOwnerSql('t.id')}
       -- Explicit common runner tasks belong to the HTTP completion job, never a legacy executor.
       AND NOT COALESCE(t.payload ? 'common_runner',false)
       -- headed_manual 消费语义（task 94ee0ec4，铁律 9f14c074）：建单方标记

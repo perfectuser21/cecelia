@@ -18,6 +18,8 @@ import { getFleetStatus } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
 import { validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
+import { nativeAgentOwnerSql } from './lib/native-agent-authority.js';
+import { transaction } from './execution-directory/store.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './lib/dispatch-receipt-authority.js';
 import { isGlobalQuotaCooling, getQuotaCoolingState } from './quota-cooling.js';
 import { isDraining, getDrainStartedAt, beginBrainLaunch, finishBrainLaunch } from './drain.js';
@@ -28,6 +30,7 @@ import {
   getBillingPause,
 } from './executor.js';
 import { calculateSlotBudget } from './slot-allocator.js';
+import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from './lib/managed-project-dispatch.js';
 import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
 import { isQueuedToonflowCandidate, isQueuedWorkspaceCandidate, prepareQueuedToonflowCandidate,
   prepareQueuedWorkspaceCandidate } from './lib/toonflow-queued-base.js';
@@ -430,7 +433,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       if (slotBudget.user.mode !== 'team' && slotBudget.managedCoding?.available) eligibleTypes.push('codex_dev');
       try {
         const poolProbe = await selectNextDispatchableTask(goalIds, [], {
-          priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true,
+          priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true, includeCodingInvestigations: true,
         });
         if (poolProbe) {
           tickLog(`[tick] 通用池已满，任务 ${poolProbe.id} 由独立执行容量准入`);
@@ -473,6 +476,8 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   const duplicateSkipIds = []; // IDs skipped due to duplicate-title sibling already queued/in_progress
   const resourceSkipIds = [];  // IDs skipped because a referenced resource is offline/restricted（不计入 HOL 上限）
   let nextTask = null;
+  let scopedFleet;
+  let investigation;
   let claimStamp = null;
 
   const resourceSkipCapped = async () => {
@@ -498,13 +503,22 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
             await releaseDeviceLockIfHeld(nextTask);
           }
         } else {
-          await pool.query(
-            `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-            [nextTask.id]
-          );
-          await releaseDeviceLockIfHeld(nextTask);
-          await finalizeTask(pool, nextTask.id, 'failed', {
-            set: { error_message: String(err.message || 'dispatch_exception').slice(0, 500) },
+          // 单语句快照中的 xmin 在等行锁后仍是旧值，可拦住刚提交的原生预约。
+          // 终态与放锁共用事务，新认领不能在两步之间继承锁。
+          await transaction(pool, async db => {
+            const failed = await finalizeTask(db, nextTask.id, 'failed', {
+              onlyIfStatus: ['queued', 'in_progress'],
+              where: {
+                sql: `claimed_by = $1 AND claimed_at = $2::timestamptz
+                  AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $3)
+                  AND NOT ${nativeAgentOwnerSql('tasks.id')}`,
+                params: [claimerId, claimStamp, nextTask.id],
+              },
+              set: { error_message: String(err.message || 'dispatch_exception').slice(0, 500) },
+            });
+            if (failed.rowCount === 1 && nextTask.payload?.device_serial) {
+              await releaseDeviceLocksHeldBy(nextTask.id, db);
+            }
           });
         }
       } catch (cleanupErr) {
@@ -527,8 +541,8 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     let candidate = await selectNextDispatchableTask(goalIds, skipIds, {
       priorityFilter: null,
       ...(codeOnly ? {codeOnly:true} : {}),
-      ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'] } : {}),
-      ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true } : {}),
+      ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'], includeCodingInvestigations: true } : {}),
+      ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true, includeCodingInvestigations: true } : {}),
     });
     if (!candidate) {
       if (breakerSkipIds.length > 0 && noExecutorSkipIds.length === 0) {
@@ -590,47 +604,28 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     if (!checkResult.passed) {
       const currentStrikes = (candidate.metadata?.pre_flight_fail_count ?? 0);
       const newStrikes = currentStrikes + 1;
-      const PRE_FLIGHT_MAX_STRIKES = 3;
-
-      console.warn(`[dispatch] Pre-flight check failed for task ${candidate.id} (strike ${newStrikes}/${PRE_FLIGHT_MAX_STRIKES}):`, checkResult.issues);
-
-      if (newStrikes >= PRE_FLIGHT_MAX_STRIKES) {
-        // 三振出局：置 blocked，告警一次后因 blocked 不再入候选，自然止血
-        const blockedDetail = {
-          issues: checkResult.issues,
-          suggestions: checkResult.suggestions,
-          strikes: newStrikes,
-        };
-        await pool.query(
-          `UPDATE tasks
-           SET status = 'blocked',
-               blocked_reason = 'pre_flight_rejected',
-               blocked_at = NOW(),
-               blocked_detail = $2::jsonb,
-               metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb
-           WHERE id = $1`,
-          [
-            candidate.id,
-            JSON.stringify(blockedDetail),
-            JSON.stringify({ pre_flight_fail_count: newStrikes, pre_flight_issues: checkResult.issues }),
-          ]
-        );
-        await alertOnPreFlightFail(pool, candidate, { ...checkResult, strikes: newStrikes, blocked: true });
-      } else {
-        // 尚未三振：累加计数，继续跳过
-        await pool.query(
-          `UPDATE tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE id = $1`,
-          [candidate.id, JSON.stringify({
-            pre_flight_fail_count: newStrikes,
-            pre_flight_failed: true,
-            pre_flight_issues: checkResult.issues,
-            pre_flight_suggestions: checkResult.suggestions,
-            failed_at: new Date().toISOString()
-          })]
-        );
-        await alertOnPreFlightFail(pool, candidate, checkResult);
+      const blocked = newStrikes >= 3;
+      const metadata = { pre_flight_fail_count: newStrikes, pre_flight_issues: checkResult.issues };
+      if (!blocked) {
+        metadata.pre_flight_failed = true;
+        metadata.pre_flight_suggestions = checkResult.suggestions;
+        metadata.failed_at = new Date().toISOString();
       }
-
+      const args = [candidate.id, JSON.stringify(metadata), candidate.task_version];
+      if (blocked) {
+        args.push(JSON.stringify({ issues: checkResult.issues, suggestions: checkResult.suggestions, strikes: newStrikes }));
+      }
+      const changed = await pool.query(
+        `UPDATE tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+          ${blocked ? ", status = 'blocked', blocked_reason = 'pre_flight_rejected', blocked_at = NOW(), blocked_detail = $4::jsonb" : ''}
+         WHERE id = $1 AND xmin::text = $3 AND status = 'queued' AND claimed_by IS NULL
+           AND NOT ${nativeAgentOwnerSql('tasks.id')}`, args,
+      );
+      if (changed.rowCount !== 1) {
+        return { dispatched: false, reason: 'candidate_changed', task_id: candidate.id, actions };
+      }
+      console.warn(`[dispatch] Pre-flight check failed for task ${candidate.id} (strike ${newStrikes}/3):`, checkResult.issues);
+      await alertOnPreFlightFail(pool, candidate, blocked ? { ...checkResult, strikes: newStrikes, blocked: true } : checkResult);
       await recordDispatchResult(pool, false, 'pre_flight_check_failed');
       preFlightFailedIds.push(candidate.id);
       continue;
@@ -677,10 +672,12 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
     // 3c'. C1 Atomic claim: 确保没被其他 runner（如外部 autonomous agent）抢先 claim
     //      放在 pre-flight / initiative lock 之后、mark in_progress 之前，
-    //      让 UPDATE...WHERE claimed_by IS NULL 的原子性承担"同一 task 只能派给一个 runner"的保证。
+    //      原生预约在同一事务中写 TaskRun 和任务行；等行锁时变更的 xmin 也让本次认领失效。
     const claimResult = await pool.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
-       WHERE id = $2 AND claimed_by IS NULL${toonflow || workspace ? " AND status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb" : ''}
+       WHERE id = $2 AND claimed_by IS NULL AND status = 'queued'${toonflow || workspace ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
+         AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)
+         AND NOT ${nativeAgentOwnerSql('tasks.id')}
        RETURNING id, claimed_at::text AS claim_stamp`,
       [claimerId, candidate.id, ...(toonflow || workspace ? [candidate.payload] : [])]
     );
@@ -929,7 +926,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   });
 
   // 5. Check executor availability and trigger
-  const needsBridgeCheck = !toonflowClaim && !isOpenclawSurface(nextTask)
+  scopedFleet = requestsScopedFleetCoding(nextTask);
+  investigation = nextTask.task_type === 'research' && nextTask.coding_investigation_selected === true;
+  const needsBridgeCheck = !investigation && !scopedFleet && !toonflowClaim && !isOpenclawSurface(nextTask)
     && !isScriptSurface(nextTask.task_type);
 
   // 注意：此检查在 atomic claim 和 mark in_progress 之后，
@@ -951,9 +950,16 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   }
 
   // 按候选任务判定：经桥接拉起 claude 的路径已退役（任务 76a160b3）→ no_executor 跳过
-  const ceceliaAvailable = needsBridgeCheck
-    ? await checkCeceliaRunAvailable(nextTask)
-    : { available: true };
+  let ceceliaAvailable = { available: true };
+  if (scopedFleet) {
+    const available = await hasScopedManagedCodingAuthority(pool, nextTask).catch(error => {
+      console.warn(`[dispatch] 无法核验 Fleet 编程授权 task=${nextTask.id}: ${error.message}`);
+      return false;
+    });
+    ceceliaAvailable = { available, error: 'managed_coding_authority_unavailable' };
+  } else if (needsBridgeCheck) {
+    ceceliaAvailable = await checkCeceliaRunAvailable(nextTask);
+  }
   if (!ceceliaAvailable.available) {
     // Revert task to queued so it can be retried next tick
     await updateTask({ task_id: nextTask.id, status: 'queued' });
@@ -963,11 +969,11 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       [nextTask.id]
     );
     await releaseDeviceLockIfHeld(nextTask);
+    const warning = scopedFleet ? 'Fleet 编程授权不可用，任务已回队' : 'cecelia-run not available, task reverted to queued';
     await logTickDecision(
-      'tick',
-      `cecelia-run not available, task reverted to queued`,
+      'tick', warning,
       { action: 'no-executor', task_id: nextTask.id, reason: ceceliaAvailable.error },
-      { success: false, warning: 'cecelia-run not available, task reverted to queued' }
+      { success: false, warning }
     );
     await recordDispatchResult(pool, false, 'no_executor', undefined, nextTask.id);
 
@@ -997,6 +1003,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   }
 
   let taskToDispatch = fullTaskResult.rows[0];
+  if (scopedFleet && (!requestsScopedFleetCoding(taskToDispatch)
+    || taskToDispatch.payload.routing_receipt_id !== nextTask.payload.routing_receipt_id
+    || taskToDispatch.payload.base_repo !== nextTask.payload.base_repo)) throw Error('route_violation');
   if (toonflowClaim) toonflowDispatchSnapshot = taskToDispatch;
   try {
     const budgetState = slotBudget?.budgetState?.state || 'abundant';
@@ -1070,7 +1079,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   } else {
     workerDispatchEntered = true;
     execResult = await triggerCeceliaRun(taskToDispatch, {
-      drainAdmission: options.drainAdmission, ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
+      drainAdmission: options.drainAdmission,
+      ...(taskToDispatch.task_type==='research' && typeof nextTask.coding_investigation_selected==='boolean'
+        ? {selectedInvestigation:investigation} : {}), ...(toonflowClaim ? { toonflowDispatchClaim: toonflowClaim } : {}),
     });
   }
   if (toonflowClaim && !execResult.success) {
@@ -1085,7 +1096,10 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     return { dispatched: false, reason, task_id: nextTask.id, actions };
   }
 
-  if(taskToDispatch.task_type==='qiumi_task'){
+  if(taskToDispatch.task_type==='qiumi_task'||investigation){
+    if(investigation && execResult.admissionRejected)await pool.query(
+      "UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL,updated_at=NOW() WHERE id=$1 AND status='in_progress' AND claimed_by=$2 AND claimed_at=$3::timestamptz AND result->'native_agent' IS NULL",
+      [nextTask.id,claimerId,claimStamp]);
     try{await recordDispatchResult(pool,execResult.success===true,execResult.reason??'native_agent_'+(execResult.status??'accepted'),undefined,nextTask.id);}
     catch(error){console.warn(`[dispatch] native observation stats unavailable: ${error.message}`);}
     return {dispatched:execResult.success===true,reason:execResult.reason??null,task_id:nextTask.id,run_id:execResult.runId??null,execution_unknown:execResult.dispatchUncertain===true,needs_review:execResult.needs_review===true,actions};
@@ -1097,7 +1111,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     try {
       parked = await parkClaimedRetiredDecomposition(pool, taskToDispatch, claimerId, claimStamp);
     } catch (error) {
-      // 不能进入通用 post-claim 清理：后者按 id 释放，可能破坏新认领。
+      // 停放结果未知，保留当前认领供重查。
       console.error(`[dispatch] retired decomposition parking failed: ${error.message}`);
       return { dispatched: false, reason: RETIRED_DECOMPOSITION, task_id: nextTask.id, parked: false, stateUnknown: true, actions };
     }
@@ -1232,7 +1246,9 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       console.warn(`[dispatch] spawn_deduplicated detected — skipping cecelia-run breaker count`);
 
     } else {
-      await recordFailure(isOpenclawSurface(nextTask) ? 'openclaw-agent' : isScriptSurface(nextTask.task_type) ? SCRIPT_BREAKER_KEY : 'cecelia-run');
+      if (!scopedFleet) {
+        await recordFailure(isOpenclawSurface(nextTask) ? 'openclaw-agent' : isScriptSurface(nextTask.task_type) ? SCRIPT_BREAKER_KEY : 'cecelia-run');
+      }
 
       // dispatch-fail-autoblock：连续失败计数 + 自动隔离
       // configError / spawn_deduplicated 已在上方 early-return，此处只处理真实执行失败。

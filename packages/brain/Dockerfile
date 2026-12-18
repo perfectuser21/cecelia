@@ -94,6 +94,11 @@ COPY packages/brain/src/ ./src/
 COPY packages/brain/scripts/native-agent/ ./scripts/native-agent/
 COPY packages/brain/scripts/native-agent-release.mjs ./scripts/
 COPY packages/brain/scripts/coding-workflow/lib/codex-auth.mjs ./scripts/coding-workflow/lib/
+COPY packages/brain/scripts/coding-workflow/lib/codex-session.mjs ./scripts/coding-workflow/lib/
+COPY packages/brain/scripts/coding-workflow/lib/provenance-path.mjs ./scripts/coding-workflow/lib/
+COPY packages/brain/scripts/coding-workflow/lib/preview-bridge.mjs ./scripts/coding-workflow/lib/
+COPY packages/brain/scripts/coding-workflow/lib/preview-browser.mjs ./scripts/coding-workflow/lib/
+COPY packages/brain/scripts/coding-workflow/lib/production-targets.mjs ./scripts/coding-workflow/lib/
 # 与同一冻结Git构建源绑定的说明书；不从宿主可变工作区补读。
 COPY docs/instruction-book/ ./docs/instruction-book/
 ENV INSTRUCTION_BOOK_DOCS_ROOT=/app/docs/instruction-book

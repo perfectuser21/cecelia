@@ -79,7 +79,44 @@ function verifyActiveRelease(cfg,plan) {
   return [runtime,launcherDir,path.dirname(qa.launcher)];
 }
 
-export function prepareRegisteredWorker(plan,{apply=false,files=defaults,ownerUid=0,verifyRelease=verifyActiveRelease}={}) {
+const researchRoot='/usr/local/libexec/cecelia';
+function registeredResearchReceipt(cfg,files,options={}) {
+  const policy=path.join(path.dirname(files.runner),'managed-investigation-policy.json');
+  const releases=options.releases??path.join(researchRoot,'managed-investigation-releases');
+  // 历史主机没有部署受管调查；已经启用的主机不能因策略丢失而退回旧路径。
+  if(!fs.lstatSync(policy,{throwIfNoEntry:false}) && !fs.lstatSync(releases,{throwIfNoEntry:false}))return null;
+  const root=options.authority??path.join(researchRoot,'pstack-combined-rollout');
+  const relative='packages/brain/scripts/deploy-managed-investigation.mjs';
+  const file=path.join(root,cfg.release_commit,'authority',relative);
+  const protectedRoot=options.protectedRoot??'/',uid=options.owner??0;
+  function protectedFile(name){
+    check(fs.realpathSync(name)===name,'investigation_authority_invalid');
+    const stat=fs.lstatSync(name);
+    check(stat.isFile() && stat.nlink===1 && stat.uid===uid && !(stat.mode&0o022),'investigation_authority_invalid');
+    for(let dir=path.dirname(name);;dir=path.dirname(dir)){
+      const parent=fs.lstatSync(dir);
+      check(parent.isDirectory() && [0,uid].includes(parent.uid) && !(parent.mode&0o022),'investigation_authority_invalid');
+      if(dir===protectedRoot)break;
+      check(dir!=='/','investigation_authority_invalid');
+    }
+    return fs.readFileSync(name);
+  }
+  protectedFile(policy);
+  check(protectedFile(file).equals(git(cfg.release_repo,'cat-file','blob',cfg.release_commit+':'+relative)),'investigation_authority_invalid');
+  const activate=options.activate??(script=>JSON.parse(execFileSync(process.execPath,[script,'--apply'],{
+    cwd:'/',env:{PATH:'/usr/bin:/bin',HOME:'/var/empty'},timeout:120_000,maxBuffer:65536,encoding:'utf8'})));
+  const receipt=activate(file);
+  check(/^[0-9a-f]{64}$/.test(receipt.bundle_sha256),'investigation_profile_unverified');
+  const dir=path.join(releases,receipt.bundle_sha256);
+  const config=JSON.parse(protectedFile(receipt.config_path)),pin=sha(JSON.stringify(config));
+  check([path.join(dir,'operator-config.json'),path.join(dir,'profiles',pin,'operator-config.json')].includes(receipt.config_path)
+    && config.bundle_sha256===receipt.bundle_sha256 && config.profiles?.length===1
+    && isDeepStrictEqual(config.profiles[0].managed_product_worktrees,{root:cfg.worktree_root,registered:Object.keys(cfg.registered_products).sort()}),
+    'investigation_profile_unverified');
+  return {bundle_sha256:receipt.bundle_sha256,config_digest:pin};
+}
+
+export function prepareRegisteredWorker(plan,{apply=false,files=defaults,ownerUid=0,verifyRelease=verifyActiveRelease,research}={}) {
   checkProductPlan(plan);
   if (ownerUid===0) {
     check(!apply || process.getuid()===0,'operator_required');
@@ -127,12 +164,14 @@ export function prepareRegisteredWorker(plan,{apply=false,files=defaults,ownerUi
   check(registry.resolveRegisteredWorkerBaseBranch(next,plan.repo)===plan.base_branch
     && isDeepStrictEqual(readRegisteredQaRepository(plan.repo,()=>qaNext),qaProduct)
     && Buffer.byteLength(JSON.stringify(next,null,2)+'\n')<=16384 && Buffer.byteLength(JSON.stringify(qaNext,null,2)+'\n')<=65536,'config_invalid');
+  let confirmed;
   if (apply) {
     if(!isDeepStrictEqual(qaNext,profiles)) atomicJson(files.qa,qaNext);
     if(!isDeepStrictEqual(next,cfg)) atomicJson(files.runner,next);
     check(isDeepStrictEqual(readOperatorFile(files.runner,ownerUid),next)
       && isDeepStrictEqual(readOperatorFile(files.qa,ownerUid),qaNext),'config_readback_failed');
+    confirmed=registeredResearchReceipt(next,files,research);
   }
   return {schema_version:'pstack-worker-enrollment/v1',status:apply?'applied':'planned',
-    plan_sha256:productPlanDigest(plan),operator:os.userInfo().username};
+    plan_sha256:productPlanDigest(plan),operator:os.userInfo().username,...(confirmed?{managed_investigation:confirmed}:{})};
 }

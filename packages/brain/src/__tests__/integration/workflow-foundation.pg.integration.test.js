@@ -1,3 +1,8 @@
+import '../fixtures/coordination-case.js';
+import '../fixtures/foundation-review-subscriptions-case.js';
+import '../fixtures/foundation-report-case.js';
+import '../fixtures/foundation-agent-sessions-case.js';
+import '../fixtures/foundation-preclaim-recovery-case.js';
 import '../fixtures/foundation-device-diagnostic-case.js';
 import '../fixtures/notion-registered-dispatch-case.js';
 import {afterAll,afterEach,it,expect,vi} from 'vitest';
@@ -30,6 +35,7 @@ import {dispatchNotionBilibili} from '../../notion-bilibili-dispatch.js';
 import {pushEnglishTask} from '../../lib/notion-english-task-sync.js';
 import {PUSH_QIUMI_QUERY,pushQiumiStatus} from '../../notion-gtd-sync.js';
 import {activityProgressOf} from '../../lib/notion-activity-progress.js';
+import {buildTaskProgressBlock} from '../../projection/task-progress.js';
 import path from 'node:path';
 import {foundationHttpFixture,until} from '../fixtures/workflow-foundation-http.js';
 import processState from '../../orchestrator/activity-supervisor-state.cjs';
@@ -110,7 +116,7 @@ it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退
  expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
  const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
  expect(saved.status).toBe(expected);
- // 模拟旧投影已经写回并记住同一行，只有新增的原生终态格式需要重投。
+ // 模拟旧投影已写回，验收完成与待审核的终态各按自己的新格式重投一次。
  await fixture.pool.query(`UPDATE tasks SET notion_props=jsonb_build_object('qiumi_pushed_receipt',
    md5(jsonb_build_array(status,error_message,blocked_reason,blocked_detail,result,payload->>'next_run_at',
        payload->'device_busy',notion_props->>'qiumi_control_feedback',payload->'workflow_activities')::text))
@@ -119,6 +125,13 @@ it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退
  const pending=await readProjection();
  if(scenario==='verified'){
   expect(activityProgressOf(pending)).toContain('100% · 2/2 已完成');
+ }else if(expected==='blocked'){
+  expect(pending.receipt_fingerprint).toMatch(/^foundation-terminal-v2:/);
+  expect(activityProgressOf(pending)).not.toContain('100%');
+ }else{
+  expect(pending).toBeUndefined();
+ }
+ if(expected==='completed'||expected==='blocked'){
   await fixture.pool.query("UPDATE tasks SET notion_props=notion_props||jsonb_build_object('qiumi_pushed_receipt',$2::text) WHERE id=$1",[task.id,pending.receipt_fingerprint]);
  }
  expect(await readProjection()).toBeUndefined();
@@ -169,6 +182,64 @@ it.each(['fixture_workflow_a','fixture_workflow_b'])('同一 Notion 通用入口
  expect(patches.get(`/pages/${pageId}`).properties.Status.status.name).toBe('Done');
  expect(JSON.stringify(block)).toContain('100%');
 },90000);
+
+it('旧版已投影的 Foundation 失败从同一运行补齐双语根因，下一轮去重', async () => {
+ fixture=await workflowFoundationDatabase();
+ const id=randomUUID(),runId=randomUUID(),zh=randomUUID(),en=randomUUID();
+ const failure='依赖服务返回 HTTP 503';
+ const final={task_id:id,run_id:runId,status:'failed',reason:failure};
+ const result={foundation_runner:{task_id:id,run_id:runId},
+  foundation_reconciliation:{run_id:runId,status:'failed',result_sha256:digest(final)},foundation_result:final,
+  activity_events:[{id:'check',action:'fail',source:'native_agent'}]};
+ const payload={source:'notion_foundation',notion_page_id:en,notion_zh_page_id:zh,
+  workflow_activities:[{id:'check',label:'预检'}]};
+ await fixture.pool.query(`INSERT INTO tasks(id,title,status,task_type,payload,result,notion_props)
+  VALUES($1,'历史失败单','failed','workflow_dispatch',$2,$3,'{}')`,[id,payload,result]);
+ // 保存发布前的真实旧版指纹，模拟两页已收到过终态。
+ const stampOld=await fixture.pool.query(`UPDATE tasks SET notion_props=jsonb_build_object(
+    'qiumi_pushed_receipt', md5(jsonb_build_array(status,error_message,blocked_reason,blocked_detail,result,
+     payload->>'next_run_at',payload->'device_busy',notion_props->>'qiumi_control_feedback',
+     payload->'workflow_activities')::text))
+   WHERE id=$1 RETURNING notion_props->>'qiumi_pushed_receipt' AS fingerprint`,[id]);
+ const title='历史失败单';
+ const progress=activityProgressOf({status:'failed',result,workflow_activities:payload.workflow_activities});
+ const oldBlock=(page,status,summary)=>({...buildTaskProgressBlock({title,status,result:{summary}}),id:`old-${page}`});
+ const manual={id:'manual',type:'paragraph',paragraph:{rich_text:[]}};
+ const blocks=new Map([
+  [zh,[manual,oldBlock(zh,'执行失败',`${progress}\n${failure}`)]],
+  [en,[oldBlock(en,'Failed',progress)]],
+ ]);
+ const notionReq=vi.fn(async(_token,url,method,body)=>{
+  if(method==='GET'&&url===`/pages/${zh}`)return {properties:{状态:{status:{name:'执行失败'}}}};
+  for(const [page,entries] of blocks){
+   if(method==='PATCH'&&url===`/blocks/${page}/children`){entries.push({...body.children[0],id:`new-${page}`});return {};}
+   if(method==='GET'&&url.startsWith(`/blocks/${page}/children?`))return {results:entries,has_more:false};
+   for(const block of entries){
+    if(method==='GET'&&url.startsWith(`/blocks/${block.id}/children?`))return {results:block.toggle.children,has_more:false};
+    if(method==='DELETE'&&url===`/blocks/${block.id}`){blocks.set(page,entries.filter(entry=>entry!==block));return {};}
+   }
+  }
+  return {};
+ });
+ const sync=()=>pushQiumiStatus(fixture.pool,'isolated-test',{notionReq});
+ expect((await sync()).pushed).toBe(1);
+ const first=notionReq.mock.calls.length;
+ expect(blocks.get(zh)).toContainEqual(manual);
+ for(const entries of blocks.values()){
+  const managed=entries.filter(block=>block.type==='toggle');
+  expect(managed).toHaveLength(1);
+  expect(JSON.stringify(managed[0])).toContain(failure);
+  expect(JSON.stringify(managed[0])).toContain('0%');
+ }
+ const read=async()=>(await fixture.pool.query(`SELECT result,notion_props->>'qiumi_pushed_receipt' AS fingerprint
+   FROM tasks WHERE id=$1`,[id])).rows[0];
+ const saved=await read();
+ expect(saved.result).toEqual(result);
+ expect(saved.fingerprint).not.toBe(stampOld.rows[0].fingerprint);
+ expect((await sync()).pushed).toBe(0);
+ expect(notionReq).toHaveBeenCalledTimes(first);
+ expect(await read()).toEqual(saved);
+});
 
 it('通用任务尚未收尾时，用原运行的动作账显示最新 Activity，排除其他冻结版本', async () => {
  fixture=await foundationHttpFixture();
@@ -683,7 +754,10 @@ it('冻结Profile字节漂移在执行前失败，原Task/Run收口且无副作�
  expect((await fixture.worker(taskId).done).code).toBe(0);
  const task=(await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[taskId])).rows[0];
  expect(task.status).toBe('failed');expect(task.result.foundation_reconciliation.dbos_status).toBe('NOT_STARTED');
- expect((await fixture.pool.query('SELECT status FROM task_runs WHERE task_id=$1',[taskId])).rows).toEqual([{status:'failed'}]);
+ const runs=await fixture.pool.query('SELECT status,result FROM task_runs WHERE task_id=$1',[taskId]);
+ expect(runs.rows).toMatchObject([{status:'failed',result:{run_report:{
+  status:'failed',launch_state:'not_started',review:null,definition_sha256:null,
+ }}}]);
  expect(fs.existsSync(path.join(fixture.stateRoot,task.result.foundation_runner.run_id,'bundle','prepare.effects'))).toBe(false);
 },30000);
 

@@ -89,11 +89,12 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     const task = taskResult.rows[0];
-    const authoringError = authoringMutationError(task, { status });
+    const authoringError = authoringMutationError(task, { status, result });
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
-    if (proofMutationError && (!isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
+    if (proofMutationError && (proofMutationError.code === 'CODING_QA_STAGE_RESERVED'
+      || !isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
       return res.status(422).json({ success: false, ...proofMutationError });
     }
     if (result && Object.hasOwn(result, TOONFLOW_PREPARATION) && !task.result?.[TOONFLOW_PREPARATION]) {
@@ -127,7 +128,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
         }
         if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
           if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });
-          await assertToonflowBootstrapCandidate(task, route, result.ship_candidate);
+          await assertToonflowBootstrapCandidate(task, route, result.ship_candidate, {
+            verificationPatch: Object.keys(req.body).length === 1 ? result : undefined,
+          });
         }
       } catch (error) {
         if (!error.status) throw error;
@@ -221,7 +224,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
         // "合法等待审核"误判成"进程死了"，触发 requeueTask 完整重新派发——
         // 产出多个重复 PR。转 blocked 后 liveness probe 不会再碰到它；
         // review 通过后由外部流程重新 PATCH completed，届时此闸放行。
-        await blockTask(task_id, { reason: 'review_not_approved', detail: 'review_status 非 approved，等待人工审核通过' });
+        pool.blockOnRejection('REVIEW_NOT_APPROVED', completionDb => blockTask(task_id, {
+          reason: 'review_not_approved', detail: 'review_status 非 approved，等待人工审核通过', completionDb,
+        }));
         return res.status(422).json({
           success: false,
           error: 'review_required=true 但 review_status 非 approved — 需先通过审核',
@@ -231,7 +236,8 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       }
 
     }
-    if (status === 'completed' && !isStatusNoop) await verifyTaskCompletionPr(task,req.body);
+    const stageResult = status === 'completed' && !isStatusNoop
+      ? (await verifyTaskCompletionPr(task, req.body))?.stageResult : null;
 
     if (isRelayTerminalStatus(status) && !isStatusNoop) {
       const codingError = codingPathwayCompletionError(task, status);
@@ -283,9 +289,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       setClauses.push('completed_at = COALESCE(completed_at, NOW())');
     }
 
-    if (result !== undefined) {
+    if (result !== undefined || stageResult) {
       setClauses.push(`result = COALESCE(result, '{}'::jsonb) || $${paramIdx++}::jsonb`);
-      params.push(JSON.stringify(result));
+      params.push(JSON.stringify(stageResult ? { ...result, ...stageResult } : result));
     }
 
     params.push(task_id);
@@ -396,7 +402,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
-      await blockTask(req.params.task_id,{reason:'pr_not_merged',detail:err.message});
+      pool.blockOnRejection(err.code, completionDb => blockTask(req.params.task_id, {
+        reason:'pr_not_merged', detail:err.message, completionDb,
+      }));
       return res.status(422).json({success:false,code:err.code,error:err.message,...(err.pr_url?{pr_url:err.pr_url}:{})});
     }
     console.error('Failed to update task:', err);

@@ -170,3 +170,47 @@ test('现役qiumi任务无真实native owner仍须completed_no_pr销账',async()
  expect(accepted.status).toBe(200);expect((await read(h.id)).status).toBe('completed_no_pr');
  expect((await read(h.id)).completed_at).not.toBeNull();
 });
+
+test('重启恢复只把没有原生 TaskRun 所有权的调查放回队列', async () => {
+  const { syncOrphanTasksOnStartup } = await import('../../executor.js');
+  const owned = await seed();
+  const unowned = await seed({ source: 'ordinary-worker' });
+  for (const task of [owned, unowned]) {
+    await state.pool.query(`UPDATE tasks SET task_type='research',
+      payload=payload || jsonb_build_object('current_run_id',$2::text) WHERE id=$1`, [task.id, task.runId]);
+  }
+
+  await syncOrphanTasksOnStartup();
+
+  expect((await read(owned.id)).status).toBe('in_progress');
+  expect((await read(unowned.id)).status).toBe('queued');
+  const runs = await state.pool.query('SELECT run_id,ended_at FROM task_runs WHERE task_id=$1', [owned.id]);
+  expect(runs.rows).toEqual([{ run_id: owned.runId, ended_at: null }]);
+});
+
+test.each([
+  [{review_required: true}, null, 'REVIEW_NOT_APPROVED', 'review_not_approved'],
+  [{}, 'invalid', 'PR_MERGE_UNVERIFIED', 'pr_not_merged'],
+])('普通任务结单被拒后持久化阻塞且不写入被拒的结果 %j', async (payload, url, code, reason) => {
+  // 为这个用例的独立连接池设置锁等待上限，旧实现二次借连接时也能正常结束测试。
+  const clients = await Promise.all(Array.from({length: state.pool.options.max}, () => state.pool.connect()));
+  try {
+    await Promise.all(clients.map(client => client.query("SET lock_timeout = '1s'")));
+  } finally {
+    for (const client of clients) client.release();
+  }
+  const id = randomUUID();
+  await state.pool.query(
+    "INSERT INTO tasks(id,title,task_type,status,executor_kind,payload,result,pr_url) VALUES($1,$2,'research','in_progress','headed-session',$3,$4,$5)",
+    [id, '拒绝结单 '+id, payload, {original:true}, url],
+  );
+  const response = await request(app).patch('/engine/tasks/'+id)
+    .send({status:'completed', result:{attempted:true}});
+  expect(response.status).toBe(422);
+  expect(response.body.code).toBe(code);
+  const row = await read(id);
+  expect(row.status).toBe('blocked');
+  expect(row.blocked_reason).toBe(reason);
+  expect(row.result).toEqual({original:true});
+  expect(row.completed_at).toBeNull();
+});

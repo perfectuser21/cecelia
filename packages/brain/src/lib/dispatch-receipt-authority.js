@@ -1,4 +1,5 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import qaAuthor from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import {assertRouteSnapshotLaunchAuthority} from '../orchestrator/route-snapshot-authority.js';
 import {isRetiredDevelopmentTask} from './task-type-registry.js';
 
@@ -25,6 +26,16 @@ export async function readDispatchRoutingReceipt(db, task, { latest = false } = 
     [receiptId, task.id],
   );
   return receipt ?? null;
+}
+
+export async function assertHeadedQaRoute(db, task) {
+  if (!qaAuthor.headedAuthorTask(task)) throw Error('headed_qa_route_mismatch');
+  const receipt = await readDispatchRoutingReceipt(db, task, { latest: true });
+  assertDispatchRoutingReceipt(task, receipt, { hasV2Run: receipt?.has_v2_run === true });
+  if (receipt.evidence?.base_sha !== task.payload.base_sha || receipt.evidence?.branch !== task.payload.branch) {
+    throw Error('headed_qa_route_mismatch');
+  }
+  return receipt;
 }
 
 export function assertDispatchRoutingReceipt(task, receipt, {hasV2Run=false}={}) {

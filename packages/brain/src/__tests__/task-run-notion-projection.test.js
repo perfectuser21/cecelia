@@ -266,3 +266,51 @@ it('正式Run推送也同步已有页来源正文，保人工块且幂等唯一'
  expect(blocks).toHaveLength(2);expect(blocks[0].id).toBe('human');expect(next).toBe(1);
  expect(mockNotionReq.mock.calls.some(c=>c[1]==='/blocks/stale-owned'&&c[2]==='DELETE')).toBe(true);
 });
+
+describe('主子 Agent 运行页', () => {
+  it('新建和变动排在已同步的历史关联核对之前，仍按上轮同步时间轮转', async () => {
+    const { pushTaskRunsForTest } = await import('../notion-push-sync.js');
+    mockNotionReq.mockResolvedValue({ properties: {} });
+    const pool = makePool({ registered: true });
+    await pushTaskRunsForTest(pool, 'fake-token');
+    const sql = pool.calls.find(c => /FROM task_runs r/.test(c.sql)).sql.replace(/\s+/g, ' ');
+    expect(sql).toContain('ORDER BY (r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at) DESC NULLS LAST, r.notion_synced_at ASC NULLS FIRST');
+    expect(sql).toContain('OR pl.external_id IS NOT NULL');
+  });
+
+  it('正文区分主 Agent 和同一步多次尝试，列出北京时间和用量，缓存不重复加，隐藏会话身份', async () => {
+    const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+    const session = { thread_id: 'private-session-id', activity_id: 'scan', attempt: 1,
+      started_at: '2026-12-14T15:59:59.012Z', ended_at: '2026-12-14T16:00:01.023Z',
+      duration_ms: 2011, status: 'completed', outcome: 'fail', model: 'agent-sub',
+      tokens_in: 120, cached_tokens: 100, tokens_out: 7, extra: 'private-agent-output' };
+    const block = buildTaskRunNotionBodyBlock({ ...RUN, result: { agent_sessions: [
+      { ...session, activity_id: null, model: 'agent-main', status: 'aborted', outcome: 'blocked' },
+      session, { ...session, attempt: 2, outcome: 'delivered' },
+    ] } });
+    const text = JSON.stringify(block);
+    for (const item of ['主 Agent', 'agent-main', '受阻', 'scan · 第 1 次', '失败', 'scan · 第 2 次',
+      '已交付', 'agent-sub', '北京时间', '2026-12-14 23:59:59.012', '2026-12-15 00:00:01.023',
+      '2.011 秒', 'Token 127', '输入 120', '缓存 100', '输出 7']) expect(text).toContain(item);
+    expect(text).not.toMatch(/private-session-id|private-agent-output|Token 227/);
+  });
+
+  it('未知不算成零，长流程末步仍可见，单片文本符合 Notion 上限', async () => {
+    const { buildTaskRunNotionBodyBlock } = await import('../notion-push-sync.js');
+    const sessions = Array.from({ length: 120 }, (_, i) => ({ activity_id: 'step-' + i, attempt: 1,
+      started_at: null, ended_at: null, duration_ms: null, model: null, outcome: 'unknown',
+      status: 'unknown', tokens_in: null, tokens_out: 0, cached_tokens: null }));
+    const block = buildTaskRunNotionBodyBlock({ ...RUN, result: { agent_sessions: sessions } });
+    const text = JSON.stringify(block);
+    expect(text).toContain('step-119');
+    expect(text).toContain('Token 未知');
+    expect(text).toContain('输出 0');
+    expect(text).not.toMatch(/1970-01-01|Invalid Date|Token 0/);
+    expect(block.toggle.children.length).toBeLessThanOrEqual(100);
+    for (const child of block.toggle.children) {
+      const pieces = child[child.type].rich_text;
+      expect(pieces.length).toBeLessThanOrEqual(100);
+      for (const piece of pieces) expect(piece.text.content.length).toBeLessThanOrEqual(2000);
+    }
+  });
+});
