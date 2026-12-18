@@ -110,6 +110,29 @@ export function proposedCase(r,p) {
     case_id:item.id,case_pin:{kind:'sha256',value:casePin(item)}}};
 }
 
+export function replayExitFailure(base,head) {
+  if (![base,head].every(code=>Number.isInteger(code) && code>=0 && code<=255)) return 'INVALID_EXIT';
+  if (base===1 && head===0) return null;
+  return base===1 ? 'HEAD' : head===0 ? 'BASE' : 'BOTH';
+}
+
+function replayFailure(results, entries, review) {
+  if (!Array.isArray(results) || results.length!==entries.length) return {failure:'COUNT'};
+  for (const [index,{registration,case:item}] of entries.entries()) {
+    const pair=results[index];
+    if (pair?.criterion!==registration.criterion || pair.fixture_sha256!==item.fixture_sha256
+      || pair.base_revision!==review.base || pair.head_revision!==review.head) {
+      return {failure:'IDENTITY',case_index:index};
+    }
+    const {base_exit,head_exit}=pair;
+    const failure=replayExitFailure(base_exit,head_exit);
+    if (!failure) continue;
+    if (failure==='INVALID_EXIT') return {failure,case_index:index};
+    return {failure,case_index:index,base_exit,head_exit};
+  }
+  return null;
+}
+
 export async function registerReviewedCases({envelope,key,ledger,replay,save,stage=()=>{}}) {
   stage('REVIEW_ENVELOPE');
   const r=readReviewedEnvelope(envelope,key);
@@ -120,12 +143,9 @@ export async function registerReviewedCases({envelope,key,ledger,replay,save,sta
   // Check every proposal before authorizing the first persistent registration.
   stage('REPLAY');
   const results=await replay(r,entries);
-  stage('RESULT_VERIFY');
-  requireFact(Array.isArray(results) && results.length===entries.length && entries.every(({registration,case:item},i)=>{
-    const pair=results[i];
-    return pair?.criterion===registration.criterion && pair.fixture_sha256===item.fixture_sha256
-      && pair.base_revision===r.base && pair.head_revision===r.head && pair.base_exit===1 && pair.head_exit===0;
-  }),'replay_failed');
+  const failure=replayFailure(results,entries,r);
+  stage('RESULT_VERIFY',failure ?? undefined);
+  if (failure) throw Error('qa_registrar_replay_failed');
   const registrations=[];
   for(const entry of entries) {
     stage('LIVE_AUTHORITY');
