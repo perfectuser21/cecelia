@@ -94,7 +94,7 @@ async function doubleConfirmProbe() {
 }
 
 describe('liveness 不该把「在别的机器上跑着的活」判死回队 [BEHAVIOR]', () => {
-  it('外部独立补测重审保留认领，绑定错误和普通补测仍按本机探活', async () => {
+  it('仅有重审标识没有正式路由、绑定错误和普通补测均按本机探活', async () => {
     const parent = await seedDeviceJob();
     const seed = async (claimedBy, boundParent) => {
       const id = await seedDeviceJob({ taskType: 'codex_test_gen', claimedBy, claimedMinutesAgo: 90 });
@@ -105,13 +105,13 @@ describe('liveness 不该把「在别的机器上跑着的活」判死回队 [BE
         payload=$3, result='{"qa_author_retry":{"attempt":1}}' WHERE id=$1`, [id, parent, payload]);
       return id;
     };
-    const active = await seed(author.OWNER, parent);
+    const missingReceipt = await seed(author.OWNER, parent);
     const other = await seed(author.OWNER, randomUUID());
     const ordinary = await seed('ordinary', parent);
     await doubleConfirmProbe();
     expect(await readTask(other)).toEqual({status:'queued', claimed_by:null});
     expect(await readTask(ordinary)).toEqual({status:'queued', claimed_by:null});
-    expect(await readTask(active)).toEqual({status:'in_progress', claimed_by:author.OWNER});
+    expect(await readTask(missingReceipt)).toEqual({status:'queued', claimed_by:null});
   });
 
   it('认领新鲜的 device_job → 不回队（0923 单 e8c1dbce 的原样复现）', async () => {
