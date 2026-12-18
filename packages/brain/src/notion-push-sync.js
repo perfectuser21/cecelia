@@ -9,6 +9,7 @@ import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './proje
 import { taskRunReportBlocks } from './projection/task-run-report.js';
 import { taskRunSessionBlocks } from './projection/task-run-sessions.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
+import { pushRetiredSchedules } from './projection/retired-schedules.js';
 import { notionReq, getToken } from './recurring-notion-sync.js';
 import { createRoutedTask } from './work-routing-store.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -1325,6 +1326,8 @@ async function upsertOpsRows(pool, token, { table, dbId, rows, buildProps }) {
  */
 export async function runOpsNotionPush(pool) {
   const startedAt = Date.now();
+  // 120 秒调度窗口内，为一次 30 秒请求及回执预留 40 秒。
+  const deadline = startedAt + 80_000;
   let token;
   try {
     token = getToken();
@@ -1337,6 +1340,8 @@ export async function runOpsNotionPush(pool) {
   if (!dbs?.graph_db) return { ok: false, reason: 'not_configured' };
   if (dbs.disabled) return { ok: false, reason: 'disabled' };
   await pushOpsGraph(pool, token, startedAt);
+  await pushRetiredSchedules(pool, token, notionReq, logSyncError, deadline)
+    .catch(err => logSyncError(pool, `[ops-push] 退役排程同步失败: ${err.message}`));
   return { ok: true };
 }
 
