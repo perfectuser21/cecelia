@@ -1,3 +1,4 @@
+import {recoveryTests} from './workflow-recovery.node.mjs';
 import './workflow-app-server.node.mjs';
 import './capability-cli.node.mjs';
 import {capabilityTests} from './workflow-capabilities.node.mjs';
@@ -11,7 +12,7 @@ import {spawn} from 'node:child_process';
 import {appServerFixture} from './app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {runWorkflowVerifier} from '../workflow-verifier.mjs';
-import {readWorkflowResult,readRunReview} from '../workflow-result.mjs';
+import {readWorkflowResult} from '../workflow-result.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
@@ -478,45 +479,4 @@ test('主 Agent 单独收到历史统计和复盘格式，复盘与业务输入�
   assert.equal(result.workflow_result,undefined);
 });
 
-test('复盘仅接受本轮受限文件，软硬链接、目录、畸形和越界内容均不参与交付',async t=>{
-  const launch=fixture(t);
-  const workspace=path.join(launch.runDir,'workflow-agent','workspace');
-  fs.mkdirSync(workspace,{recursive:true});
-  const file=path.join(workspace,'run-review.json');
-  const other=path.join(launch.runDir,'outside.json');
-  const job={task_id:launch.taskId,run_id:launch.runId,contract:{activities:[]}};
-  const review={task_id:job.task_id,run_id:job.run_id,goal_met:false,issues:[],suggestion:'完善验证'};
-  fs.writeFileSync(other,JSON.stringify(review));
-  const read=()=>readRunReview(launch.runDir,job);
-  assert.equal(read(),null);
-  for (const make of [()=>fs.symlinkSync(other,file),()=>fs.linkSync(other,file),()=>fs.mkdirSync(file),
-    ...['{',JSON.stringify(review)+' '.repeat(32769),JSON.stringify({...review,run_id:randomUUID()}),
-      JSON.stringify({...review,suggestion:'密码=不可入库'})].map(data=>()=>fs.writeFileSync(file,data))]) {
-    make();
-    assert.equal(read(),null);
-    fs.rmSync(file,{recursive:true});
-  }
-  fs.writeFileSync(file,JSON.stringify(review));
-  assert.deepEqual(read(),review);
-});
-
-test('原生目标继续使用原线程核实未达标回执，不再启动一次任务',async t=>{
-  const launch=fixture(t);
-  const native=nativeFixture(`
-    const ids={task_id:'${launch.taskId}',run_id:'${launch.runId}'};
-    fs.writeFileSync('workflow-result.json',JSON.stringify({...ids,status:'needs_review'}));
-    fs.writeFileSync('run-review.json',JSON.stringify({...ids,goal_met:false,issues:[],suggestion:''}));
-    notify('turn/completed',{turn:{id:turnId,status:'completed',items:[]}});
-    process.stdin.on('end',()=>process.exit(0));
-    setTimeout(()=>{
-      fs.writeFileSync('workflow-result.json',JSON.stringify({...ids,status:'completed'}));
-      finishTurn();
-    },250);
-  `);
-  await runCodexWorkflowParent(launch,native);
-  assert.equal(native.invocations.length,1);
-  assert.equal(readWorkflowResult(launch.runDir).status,'completed');
-  const requests=fs.readFileSync(path.join(native.invocations[0].options.cwd,'requests.jsonl'),'utf8');
-  assert.deepEqual(requests.trim().split('\n').map(line=>JSON.parse(line).method),
-    ['initialize','initialized','thread/start','thread/goal/set','thread/goal/get','thread/goal/get']);
-});
+recoveryTests(fixture,nativeFixture);
