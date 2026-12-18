@@ -4,7 +4,8 @@ import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fixture } from '../../../scripts/fleet-worker/qa-authored-delivery-fixture.js';
 import { investigationRevision } from '../../lib/coding-investigation-contract.js';
-import { createCodingMergeGateRouter, workspaceWatchdogReceipt } from '../coding-merge-gate.js';
+import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
+import { registerTaskInspectionRoutes } from '../tasks-inspection.js';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -56,12 +57,12 @@ it('Workspace 有头候选只写入完整独立批准，验签回读与看护都
   const cfg = { pool, independentPublicKey: keys.publicKey };
   const app = express();
   app.use(express.json(), createCodingMergeGateRouter(cfg));
-  app.get('/watch/:taskId', workspaceWatchdogReceipt(cfg));
+  registerTaskInspectionRoutes(app, { receiptPool: pool, independentPublicKey: keys.publicKey });
   const post = independent_e2e => request(app).post('/candidate/independent').query({ repo, pr, head, base })
     .set('Authorization', 'Bearer ' + token).send({ independent_e2e });
   const read = () => request(app).get('/candidate/independent').query({ repo, pr, head, base })
     .set('Authorization', 'Bearer ' + token);
-  const watch = () => request(app).get('/watch/' + task.id).query({ pr, head, base });
+  const watch = () => request(app).get('/tasks/' + task.id + '/coding-merge-receipt').query({ pr, head, base });
   const signed = receipt();
   await post(receipt([])).expect(409);
   await post(receipt(stage.pending_criteria.slice(1))).expect(409);
