@@ -314,13 +314,20 @@ describe('scheduler-jobs 注册表', () => {
     expect(runSchedulerLiveness).toHaveBeenCalledWith(pool, expect.objectContaining({ jobs: JOBS, self: 'scheduler-liveness' }));
   });
 
+  it('触达监控保留五分钟调度且不再登记旧网关守卫', () => {
+    expect(JOBS.filter(j => j.name === 'openclaw-guards')).toHaveLength(0);
+    const jobs = JOBS.filter(j => j.name === 'outreach-health');
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].cadence).toEqual({ everySec: 300 });
+  });
+
   it('runSchedulerJobsOnce 调用全部 job，needsPool 决定传参', async () => {
     const { runOpsCollector } = await import('../ops-collector.js');
-    const { runOpenclawGuards } = await import('../openclaw-guards.js');
+    const { runOutreachHealth } = await import('../outreach-health.js');
     const pool = makePool();
     const results = await runSchedulerJobsOnce(pool);
     expect(runOpsCollector).toHaveBeenCalledWith(pool);
-    expect(runOpenclawGuards).toHaveBeenCalledWith(pool, expect.objectContaining({ raiseFn: expect.any(Function) }));
+    expect(runOutreachHealth).toHaveBeenCalledWith(pool, expect.objectContaining({ raiseFn: expect.any(Function) }));
     expect(scheduleDailyBackup).toHaveBeenCalledWith(pool);
     expect(maybeRunLedgerHygiene).toHaveBeenCalledWith(pool);
     expect(runCaptureTriage).toHaveBeenCalledWith(pool);

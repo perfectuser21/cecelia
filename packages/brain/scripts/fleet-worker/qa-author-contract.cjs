@@ -6,6 +6,7 @@ const { isRegisteredCodingTask, validBaseBranch } = require('./managed-coding-re
 
 const OWNER = 'poteto:independent-qa-author';
 const CECELIA_REPO = 'perfectuser21/cecelia';
+const HEADED_REPOS = Object.freeze({ cecelia: CECELIA_REPO, 'zenithjoy-workspace': 'perfectuser21/zenithjoy-workspace' });
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -21,10 +22,15 @@ function childId(parts) {
   return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-${((parseInt(hash[16],16)&3)|8).toString(16)}${hash.slice(17,20)}-${hash.slice(20,32)}`;
 }
 
+function headedRepo(task) {
+  const repo = task?.payload?.repo;
+  return typeof repo === 'string' && Object.hasOwn(HEADED_REPOS, repo) ? HEADED_REPOS[repo] : null;
+}
+
 function headedAuthorTask(task) {
   const payload = task?.payload;
   return task?.task_type === 'dev' && task.executor_kind === 'headed-session'
-    && payload?.repo === 'cecelia' && payload.work_kind === 'coding_mutation'
+    && headedRepo(task) !== null && payload.work_kind === 'coding_mutation'
     && payload.headed_manual === 'true' && (payload.mode == null || payload.mode === 'headed')
     && payload.current_run_id == null && UUID.test(payload.routing_receipt_id ?? '')
     && SHA.test(payload.base_sha ?? '') && /^cp-[a-z0-9][a-z0-9_-]{0,119}$/.test(payload.branch ?? '');
@@ -44,7 +50,7 @@ function authorBinding(task) {
     || !checksum || !candidate
     || criteria.length > 64 || !criteria.every(c => Buffer.byteLength(c) <= 4096)
     || candidate.task_id !== task.id || !task.claimed_by || candidate.actor !== task.claimed_by
-    || candidate.repo !== (headed ? CECELIA_REPO : payload.base_repo)
+    || candidate.repo !== (headed ? headedRepo(task) : payload.base_repo)
     || !Number.isSafeInteger(candidate.pr_number) || candidate.pr_number <= 0
     || candidate.pr_state !== 'OPEN' || candidate.merged !== false
     || candidate.pr_url !== `https://github.com/${candidate.repo}/pull/${candidate.pr_number}`) return null;
@@ -134,6 +140,23 @@ const reviewDecisionSchema={type:'object',additionalProperties:false,
     feedback:{anyOf:[{type:'null'},{type:'object',additionalProperties:false,required:Object.keys(decisionFields),properties:decisionFields}]}}};
 const FEEDBACK_SHA = /^[0-9a-f]{64}$/;
 
+function caseReviewDecisionSchema(input) {
+  if (!Object.hasOwn(input,'revised_target')) return reviewDecisionSchema;
+  const {revised_target:target,targets,proposals_sha256:group} = input;
+  const names=['criterion_sha256','proposal_sha256'];
+  const validHash=value=>typeof value==='string' && FEEDBACK_SHA.test(value);
+  if (!validHash(group) || !target || Object.keys(target).length!==names.length
+    || !names.every(name=>validHash(target[name])) || !Array.isArray(targets)
+    || targets.filter(item=>isDeepStrictEqual(item,target)).length!==1)
+    throw Error('poteto_qa_review_binding_invalid');
+
+  const schema=structuredClone(reviewDecisionSchema);
+  schema.properties.proposals_sha256.enum=[group];
+  const rejection=schema.properties.feedback.anyOf.find(option=>option.type==='object');
+  for (const name of names) rejection.properties[name].enum=[target[name]];
+  return schema;
+}
+
 function materialDecisionSchema(comparison) {
   const names=['criterion_sha256','previous_proposal_sha256','proposal_sha256','reason'];
   if (!names.slice(0,3).every(k=>typeof comparison[k]==='string' && FEEDBACK_SHA.test(comparison[k]))
@@ -175,7 +198,10 @@ function writeAuthorFeedback(pin, event) {
     throw Error('poteto_qa_author_feedback_invalid');
   }
   const bytes=Buffer.from(JSON.stringify(row)+'\n');
-  if (require('node:fs').writeSync(3,bytes)!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
+  let written;
+  try { written = require('node:fs').writeSync(3,bytes); }
+  catch (cause) { throw Error('poteto_qa_author_feedback_unconfirmed',{cause}); }
+  if (written!==bytes.length) throw Error('poteto_qa_author_feedback_unconfirmed');
 }
 
-module.exports = { materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };
+module.exports = { caseReviewDecisionSchema, materialDecisionSchema, reviewDecisionSchema, authorFeedbackBinding, validAuthorFeedback, feedbackMatchesState, writeAuthorFeedback, authorOutcome, validAuthorOutcome, retryableAuthorOutcome, OWNER, CECELIA_REPO, headedRepo, criteriaDigest, headedAuthorTask, authorBinding, qaRunId, authorRunId, matchesChild };

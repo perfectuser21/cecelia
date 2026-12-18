@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -46,22 +47,49 @@ describe('交办Git证据夹具', () => {
   });
 });
 
-describe('Workspace 自动开发分支', () => {
-  it('两种可信规范标识生成现役 L1 命名，显式分支和其他仓的旧行为保留', async () => {
-    const request = { source: 'api', source_id: 'fixture', base_sha: 'a'.repeat(40) };
-    const l1Branch = /^cp-[0-9]{8,10}-[a-z0-9-]+$/;
-    for (const repo of ['zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace']) {
+describe('自动开发分支与提交保护', () => {
+  const request = { source: 'child', source_id: 'fixture', base_sha: 'a'.repeat(40) };
+
+  it.each(['cecelia', 'ci-templates', 'zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace',
+    'other/zenithjoy-workspace', 'zenithjoy-toonflow'])('%s 缺省名兼容 Workspace L1，显式分支不改名', async repo => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-16T01:02:00+08:00'));
+      for (const source of ['inbox', 'conversation', 'api', 'thalamus', 'discovery', 'scheduler', 'child']) {
+        const suffix = createHash('sha256').update(source + ':fixture').digest('hex').slice(0, 8);
+        const result = await resolveCanonicalRoutingEvidence({ ...request, repo, source }, []);
+        expect(result).toEqual({branch: 'cp-12151702-route-' + suffix, base_sha: request.base_sha});
+      }
       const a = await resolveCanonicalRoutingEvidence({ ...request, repo }, []);
       const b = await resolveCanonicalRoutingEvidence({ ...request, repo, source_id: 'other' }, []);
-      expect(a.branch).toMatch(l1Branch);
-      expect(b.branch).toMatch(l1Branch);
       expect(a.branch).not.toBe(b.branch);
-      const explicit = await resolveCanonicalRoutingEvidence({ ...request, repo, branch: 'cp-12040930-provided' }, []);
-      expect(explicit.branch).toBe('cp-12040930-provided');
+      for (const branch of ['cp-12040930-provided', 'cp-route-child-5dfc1707']) {
+        const explicit = await resolveCanonicalRoutingEvidence({ ...request, repo, branch }, []);
+        expect(explicit.branch).toBe(branch);
+      }
+    } finally {
+      vi.useRealTimers();
     }
-    for (const repo of ['cecelia', 'other/zenithjoy-workspace']) {
-      const result = await resolveCanonicalRoutingEvidence({ ...request, repo }, []);
-      expect(result.branch).toMatch(/^cp-route-api-[a-f0-9]{8}$/);
+  });
+
+  it('新仓生成的分支仅在对应 .dev-mode 存在时通过真实 pre-commit', async () => {
+    const { branch } = await resolveCanonicalRoutingEvidence({ ...request, repo: 'ci-templates' }, []);
+    const cwd = mkdtempSync(join(tmpdir(), 'intake-precommit-'));
+    try {
+      git(cwd, ['init', '--template=', '-b', branch]);
+      const env = { ...process.env };
+      delete env.VITEST;
+      delete env.JEST_WORKER_ID;
+      const check = () => spawnSync('git', ['-c', 'core.hooksPath=' + join(repository, 'scripts/dev/hooks'),
+        'hook', 'run', 'pre-commit'], {cwd, env, encoding:'utf8'});
+      writeFileSync(join(cwd, '.dev-mode.cp-12040930-other'), '其他任务');
+      const missing = check();
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain('.dev-mode 文件缺失');
+      writeFileSync(join(cwd, '.dev-mode.' + branch), 'branch: ' + branch);
+      expect(check().status).toBe(0);
+    } finally {
+      rmSync(cwd, {recursive:true, force:true});
     }
   });
 });

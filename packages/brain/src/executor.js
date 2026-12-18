@@ -43,10 +43,12 @@ import { isCommanderVerification } from './lib/commander-verification-transport.
 import { resolveExecutor } from './routing/resolve-executor.js';
 import { loadCache as _loadCache, getCachedLocation, getCachedConfig, refreshCache as _refreshCache } from './task-type-config-cache.js';
 import { updateTaskStatus } from './task-updater.js';
-import { finalizeTask } from './lib/task-terminal.js';
+import { finalizeWithQaGuard } from './lib/qa-author-mutation.js';
 import { loadSkillContent } from './execution-shared.js';
+import { codingReviewResult } from './lib/coding-review-result.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import {
+  isStandaloneCodingReview,
   isRetiredDevelopmentTask,
   isExternalWorkerTask,
   RETIRED_DEVELOPMENT_CODE,
@@ -67,6 +69,8 @@ const EXTERNAL_CLAIM_GRACE_MS = Number(process.env.EXTERNAL_CLAIM_GRACE_MS || 45
 import { classifyCodexFailure } from './lib/codex-fatal-patterns.js';
 import { raise } from './alerting.js';
 import { EXECUTOR_KIND_FOR, isExternallyExecuted, assessTaskLiveness } from './executor-contracts.js';
+import { hasBoundQaAuthor } from './lib/qa-author-liveness.js';
+import { queryWithQaGuard } from './lib/qa-author-mutation.js';
 import {
   isExternalRunMirror,
   externalActivityAgeMs,
@@ -1900,6 +1904,11 @@ async function preparePrompt(task) {
 
   if (_DECOMP_TYPES.has(task.payload?.decomposition)) return _prepareDecompositionPrompt(task);
 
+  if (isStandaloneCodingReview(task)) {
+    const { prepareCodingReviewPrompt } = await import('./lib/coding-review-prompt.js');
+    return prepareCodingReviewPrompt(task);
+  }
+
   const handler = _TASK_ROUTES[taskType];
   if (handler) return handler(task);
 
@@ -1997,7 +2006,9 @@ async function triggerCodexReview(task) {
     console.log(`[executor] triggerCodexReview: 使用本机 codex CLI task=${task.id} type=${task.task_type}`);
 
     // 派发到本机 codex CLI（容器内默认 /usr/local/bin/codex，host fallback /opt/homebrew/bin/codex）
-    // 使用 codex exec 非交互模式，prompt 通过 stdin 传入（避免 shell 转义问题）
+    // 独立编码评审只允许只读调查；其他隔离任务保持各自执行策略。
+    const codingReview = isStandaloneCodingReview(task);
+    const sandbox = codingReview ? ['--sandbox', 'read-only'] : [];
     const codexBin = process.env.CODEX_BIN || '/opt/homebrew/bin/codex';
 
     // 预检 codex binary 是否存在 — 容器漏装 codex CLI 时返回 configError，不发 FAIL callback、
@@ -2018,20 +2029,33 @@ async function triggerCodexReview(task) {
       };
     }
 
-    const child = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:process.env.CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn(codexBin, ['exec', '-c', 'approval_policy="never"', promptContent], {
+    const child = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:process.env.CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn(codexBin, ['exec', ...sandbox, '-c', 'approval_policy="never"', promptContent], {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: WORK_DIR,
       env: { ...process.env, TASK_ID: task.id, RUN_ID: runId, BRAIN_URL: process.env.BRAIN_URL || 'http://localhost:5221' },
     }));
 
-    // 收集 stdout，解析审查结果后回调 Brain
+    // 编码评审的 JSON 可能跨数据块和 exit 事件，等 close 后统一解码。
+    const chunks = [];
     let stdout = '';
-    child.stdout?.on('data', (d) => { stdout += d.toString(); });
+    child.stdout?.on('data', (d) => {
+      if (codingReview) chunks.push(Buffer.from(d));
+      else stdout += d.toString();
+    });
     let stderr = '';
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
 
+    let settled = false;
+    function beginCompletion() {
+      if (!codingReview) return true;
+      if (settled) return false;
+      settled = true;
+      return true;
+    }
+
     child.on('error', async (err) => {
+      if (!beginCompletion()) return;
       console.error(`[executor] codex spawn error: ${err.message} task=${task.id}`);
       try { unlinkSync(lockFile); } catch {}
       try {
@@ -2052,8 +2076,13 @@ async function triggerCodexReview(task) {
       }
     });
 
-    child.on('exit', async (code) => {
+    child.on(codingReview ? 'close' : 'exit', async (code) => {
+      if (!beginCompletion()) return;
       try { unlinkSync(lockFile); } catch {}
+      if (codingReview) {
+        try { stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
+        catch { stdout = ''; }
+      }
       console.log(`[executor] codex review exit code=${code} task=${task.id}`);
 
       // 环境级致命错误（config 不兼容/CLI 版本过旧/trust 拒绝）→ 不发 AI Failed callback
@@ -2102,14 +2131,16 @@ async function triggerCodexReview(task) {
 
       // 尝试从输出中提取 JSON verdict 并回调 Brain
       try {
-        const jsonMatch = stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
+        const jsonMatch = !codingReview && stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
         const verdict = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
         const brainUrl = process.env.BRAIN_URL || 'http://localhost:5221';
         const payload = {
           task_id: task.id,
           run_id: runId,
-          status: code === 0 ? 'AI Done' : 'AI Failed',
-          result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
+          ...(codingReview ? codingReviewResult(stdout, code) : {
+            status: code === 0 ? 'AI Done' : 'AI Failed',
+            result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
+          }),
           coding_type: 'codex-review',
         };
         await fetch(`${brainUrl}/api/brain/execution-callback`, {
@@ -2631,7 +2662,7 @@ async function _triggerCeceliaRunInner(task, toonflowClaim) {
   const dynamicExecutor = getCachedConfig(task.task_type)?.executor;
 
   // 0. Review 审查任务 → 独立 Codex Review 池（不占动态槽位）
-  if (REVIEW_TASK_TYPES.includes(task.task_type)) {
+  if (REVIEW_TASK_TYPES.includes(task.task_type) || isStandaloneCodingReview(task)) {
     console.log(`[executor] 路由决策: task_type=${task.task_type} → triggerCodexReview`);
     return triggerCodexReview(task);
   }
@@ -2858,7 +2889,7 @@ async function probeTaskLiveness() {
 
   // Get all in_progress tasks from DB
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, task_type, executor_kind, error_message, claimed_by, claimed_at, updated_at, xmin::text AS task_version,
+    SELECT id, title, payload, started_at, task_type, executor_kind, error_message, claimed_by, claimed_at, updated_at, parent_task_id, xmin::text AS task_version,
            ${EXTERNAL_ACTIVITY_AGE_SQL} AS external_activity_age_sec
     FROM tasks
     WHERE status = 'in_progress'
@@ -2871,6 +2902,10 @@ async function probeTaskLiveness() {
       continue;
     }
     if (isRetiredDevelopmentTask(task)) continue;
+    if (await hasBoundQaAuthor(pool, task)) {
+      suspectProcesses.delete(task.id);
+      continue;
+    }
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
       suspectProcesses.delete(task.id);continue;
@@ -2994,7 +3029,7 @@ async function probeTaskLiveness() {
     //（issue f1d6840f：曾 60 秒宽限后恒判死，10~30 分钟审查结构性跑不完）。
     // 活性以 lock 文件为准，与合同层 codex-review-local 共用 SSOT；
     // lock 缺失/超龄 → 不 continue，落入下方既有 SUSPECT→DEAD 双确认流程（回队有出路）。
-    if (REVIEW_TASK_TYPES.includes(task.task_type)) {
+    if (REVIEW_TASK_TYPES.includes(task.task_type) || isStandaloneCodingReview(task)) {
       if (probeCodexReviewLock(task.id) === 'alive') {
         suspectProcesses.delete(task.id);
         continue;
@@ -3052,9 +3087,10 @@ async function probeTaskLiveness() {
     }
     const isHeadedManual =
       task.payload?.headed_manual === true || task.payload?.headed_manual === 'true';
-    if (!hasSpawnEvidence) {
+    const qaAuthorCandidate = task.task_type === 'codex_test_gen' && Boolean(task.payload?.registered_qa_author);
+    if (!hasSpawnEvidence || qaAuthorCandidate) {
       const safeEventType = isHeadedManual ? 'watchdog_headed_requeue' : 'watchdog_safe_requeue';
-      const safeUpdate = await pool.query(
+      const safeUpdate = await queryWithQaGuard(pool, task,
         `UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_at = NULL, started_at = NULL
          WHERE id = $1 AND status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')} AND xmin::text = $2`,
         [task.id, task.task_version]
@@ -3064,14 +3100,14 @@ async function probeTaskLiveness() {
         continue;
       }
       await recordTaskEventSafe(pool, task.id, safeEventType, {
-        reason: 'no_spawn_evidence',
+        reason: hasSpawnEvidence ? 'qa_author_binding_unconfirmed' : 'no_spawn_evidence',
         headed_manual: isHeadedManual,
         suspect_since: suspect.firstSeen,
         probe_ticks: suspect.tickCount + 1,
-        evidence: { active_process: false, process_log: false, dispatch_receipt: false },
+        evidence: hasSpawnEvidence ? { binding_unconfirmed: true } : { active_process: false, process_log: false, dispatch_receipt: false },
       });
       console.log(
-        `[liveness] Task ${task.id} 零 spawn 证据（无进程条目/无日志/无派发回执）→ 安全回队不 kill（headed_manual=${isHeadedManual}, requeued=${safeUpdate.rowCount > 0}）`
+        `[liveness] Task ${task.id} 安全回队不 kill（headed_manual=${isHeadedManual}, requeued=${safeUpdate.rowCount > 0}）`
       );
       actions.push({
         action: 'liveness_safe_requeue',
@@ -3324,7 +3360,7 @@ async function syncOrphanTasksOnStartup() {
   }
   const localOrphan = `status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')}`;
   const result = await pool.query(`
-    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by,
+    SELECT id, title, payload, started_at, error_message, task_type, executor_kind, claimed_by, parent_task_id,
            xmin::text AS task_version, ${nativeAgentOwnerSql('tasks.id')} AS native_owned
     FROM tasks
     WHERE status = 'in_progress'
@@ -3341,6 +3377,7 @@ async function syncOrphanTasksOnStartup() {
       continue;
     }
     if (isRetiredDevelopmentTask(task)) continue;
+    if (await hasBoundQaAuthor(pool, task)) { externalSkipped++; continue; }
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
       externalSkipped++;continue;
@@ -3392,7 +3429,7 @@ async function syncOrphanTasksOnStartup() {
       // should always be requeued rather than quarantined, because no process
       // actually died; the task was simply running inline when Brain stopped.
       if (!runId) {
-        const updated = await pool.query(
+        const updated = await queryWithQaGuard(pool, task,
           `UPDATE tasks SET
             status = 'queued',
             error_message = NULL,
@@ -3416,7 +3453,7 @@ async function syncOrphanTasksOnStartup() {
       if (canRetry) {
         // Brain restart interrupted the task — requeue for another attempt
         const newRetryCount = watchdogRetryCount + 1;
-        const updated = await pool.query(
+        const updated = await queryWithQaGuard(pool, task,
           `UPDATE tasks SET
             status = 'queued',
             error_message = $2,
@@ -3445,7 +3482,7 @@ async function syncOrphanTasksOnStartup() {
           diagnostic_info: diagnostic_info,
         };
 
-        const updated = await finalizeTask(pool, task.id, 'failed', {
+        const updated = await finalizeWithQaGuard(pool, task, 'failed', {
           where: { sql: `${localOrphan} AND xmin::text = $1`, params: [task.task_version] },
           set: { error_message: `[orphan_detected] reason=${reason} at ${new Date().toISOString()}` },
           mergePayload: { error_details: errorDetails },

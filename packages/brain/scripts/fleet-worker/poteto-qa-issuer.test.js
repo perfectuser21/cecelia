@@ -1,3 +1,4 @@
+import authorContract from './qa-author-contract.cjs';
 import { casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
@@ -291,6 +292,22 @@ describe('受保护 Poteto QA 签发', () => {
     await expect(issue()).resolves.toHaveProperty('signature');
     expect(host.runRevision).toHaveBeenCalledTimes(2);
     expect(host.runRevision.mock.calls[0][0].criteria).toEqual([{ criterion: criteria[0] }]);
+  });
+
+  it('Workspace 有头任务未获阶段审批时禁止签发及执行任何验收', async () => {
+    const { input, host, task, pull, issue } = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    Object.assign(task, { executor_kind: 'headed-session', claimed_by: task.result.ship_candidate.actor });
+    Object.assign(task.payload, { repo: 'zenithjoy-workspace', work_kind: 'coding_mutation',
+      mode: 'headed', headed_manual: 'true', branch: 'cp-headed', routing_receipt_id: randomUUID() });
+    Object.assign(pull, { base_ref: 'refs/heads/main', head_ref: task.payload.branch });
+    Object.assign(input.pin, { development_run_id: null,
+      criteria_sha256: authorContract.criteriaDigest(task.result.coding_pathway_selection.acceptance) });
+    await expect(issue()).rejects.toThrow('poteto_qa_pending_not_approved');
+    delete input.pin.development_run_id;
+    delete input.pin.criteria_sha256;
+    await expect(issue()).rejects.toThrow('poteto_qa_headed_task_mismatch');
+    expect(host.runRevision).not.toHaveBeenCalled();
+    expect(host.writeProof).not.toHaveBeenCalled();
   });
 
   it('stage pending 未获 after_merge 授权时仍全部实际验收，不由 null 跳过', async () => {

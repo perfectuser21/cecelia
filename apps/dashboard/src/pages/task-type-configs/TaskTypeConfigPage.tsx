@@ -8,6 +8,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import { TASKS_BY_CATEGORY, type Category, type TaskDef } from './taskDefinitions';
 
 // ─── 类型定义 ────────────────────────────────────────────────────────────────
 
@@ -20,21 +21,10 @@ interface DynamicConfig {
   updated_at: string;
 }
 
-type Category = 'A' | 'B' | 'C' | 'D';
-
-interface TaskDef {
-  task_type: string;
-  location: string;
-  skill: string;
-  desc: string;
-  editable?: boolean;        // C类动态任务（切换机器）
-  editableExecutor?: boolean; // B类任务（切换 executor：Claude Code / Codex）
-}
-
 // ─── 静态数据 ─────────────────────────────────────────────────────────────────
 
 const DEVICE_LABELS: Record<string, string> = {
-  us: '美国M4', hk: '香港VPS', xian: '西安M4', xian_m1: '西安M1',
+  us: '美国 Mac Studio（M5 Max）', hk: '香港VPS', xian: '西安M4', xian_m1: '西安M1',
 };
 
 const DEVICE_COLORS: Record<string, string> = {
@@ -47,17 +37,17 @@ const DEVICE_COLORS: Record<string, string> = {
 const CATEGORY_META: Record<Category, { label: string; tag: string; desc: string; color: string; border: string; iconBg: string }> = {
   A: {
     label: 'A类', tag: '锁机器 + 锁模型',
-    desc: '必须在美国M4上，必须用 Claude Code，不可替换',
+    desc: `必须在 ${DEVICE_LABELS.us} 上使用 Claude Code，不可替换`,
     color: 'bg-blue-50', border: 'border-blue-200', iconBg: 'bg-blue-500',
   },
   B: {
-    label: 'B类', tag: '锁机器（美国M4）',
+    label: 'B类', tag: `锁定 ${DEVICE_LABELS.us}`,
     desc: '需要本机代码/worktree/Brain DB 上下文，Claude Code 或 Codex 均可',
     color: 'bg-indigo-50', border: 'border-indigo-200', iconBg: 'bg-indigo-500',
   },
   C: {
     label: 'C类', tag: '锁模型（Codex），不锁机器',
-    desc: '美国M4 或 西安M4 均可，动态任务可实时切换机器',
+    desc: `${DEVICE_LABELS.us} 或 ${DEVICE_LABELS.xian} 均可，动态任务可实时切换机器`,
     color: 'bg-amber-50', border: 'border-amber-200', iconBg: 'bg-amber-500',
   },
   D: {
@@ -65,48 +55,6 @@ const CATEGORY_META: Record<Category, { label: string; tag: string; desc: string
     desc: '香港VPS，MiniMax / N8N，无需大模型推理',
     color: 'bg-red-50', border: 'border-red-200', iconBg: 'bg-red-500',
   },
-};
-
-const TASKS_BY_CATEGORY: Record<Category, TaskDef[]> = {
-  A: [
-    { task_type: 'dev', location: 'us', skill: '/dev', desc: '主力开发，Opus + /dev 全流程' },
-  ],
-  B: [
-    { task_type: 'initiative_execute',  location: 'us', skill: '/dev',                desc: 'Initiative 执行，/dev 全流程',          editableExecutor: true },
-    { task_type: 'initiative_plan',     location: 'us', skill: '/decomp',             desc: 'Initiative 规划，读现有代码',            editableExecutor: true },
-    { task_type: 'initiative_verify',   location: 'us', skill: '/arch-review verify', desc: 'Initiative 验收，核查代码实现',          editableExecutor: true },
-    { task_type: 'intent_expand',       location: 'us', skill: '/intent-expand',      desc: '意图扩展，读 Brain DB 补全 PRD',        editableExecutor: true },
-    { task_type: 'pipeline_rescue',     location: 'us', skill: '/dev',                desc: 'Pipeline 救援，读 .dev-mode + worktree', editableExecutor: true },
-    { task_type: 'code_review',         location: 'us', skill: '/code-review',        desc: '代码审查，读代码上下文',                editableExecutor: true },
-    { task_type: 'code_review_gate',    location: 'us', skill: '/code-review-gate',   desc: '代码质量门禁（push 前审查）',           editableExecutor: true },
-    { task_type: 'prd_review',          location: 'us', skill: '/prd-review',         desc: 'PRD 审查',                              editableExecutor: true },
-    { task_type: 'spec_review',         location: 'us', skill: '/spec-review',        desc: 'Spec 审查',                             editableExecutor: true },
-    { task_type: 'initiative_review',   location: 'us', skill: '/initiative-review',  desc: 'Initiative 整体审查',                   editableExecutor: true },
-    { task_type: 'decomp_review',       location: 'us', skill: '/decomp-check',       desc: '拆解审查（Vivian 角色）',               editableExecutor: true },
-    { task_type: 'architecture_design', location: 'us', skill: '/architect design',   desc: '架构设计，读代码',                      editableExecutor: true },
-    { task_type: 'architecture_scan',   location: 'us', skill: '/architect scan',     desc: '系统扫描，读代码',                      editableExecutor: true },
-    { task_type: 'arch_review',         location: 'us', skill: '/arch-review review', desc: '架构巡检，读代码',                      editableExecutor: true },
-    { task_type: 'dept_heartbeat',      location: 'us', skill: '/cecelia',            desc: '部门心跳',                              editableExecutor: true },
-  ],
-  C: [
-    // 所有 C类任务均可编辑（editable: true），UPSERT 写 DB
-    { task_type: 'codex_dev',          location: 'xian', skill: '/dev',              desc: 'Codex /dev，runner.sh 执行',          editable: true },
-    { task_type: 'codex_qa',           location: 'xian', skill: '/codex',            desc: 'Codex 免疫检查',                      editable: true },
-    { task_type: 'codex_playwright',   location: 'xian', skill: '/playwright',       desc: 'Playwright 自动化 → CDP 控制西安PC', editable: true },
-    { task_type: 'codex_test_gen',     location: 'xian', skill: '/codex-test-gen',   desc: '自动生成测试',                        editable: true },
-    { task_type: 'pr_review',          location: 'xian', skill: '/review',           desc: '异步 PR 审查（独立账号）',            editable: true },
-    { task_type: 'suggestion_plan',    location: 'xian', skill: '/plan',             desc: '层级识别',                           editable: true },
-    { task_type: 'strategy_session',   location: 'xian', skill: '/strategy-session', desc: '战略会议',                           editable: true },
-    { task_type: 'knowledge',          location: 'xian', skill: '/knowledge',        desc: '知识记录',                           editable: true },
-    { task_type: 'scope_plan',         location: 'xian', skill: '/decomp',           desc: 'Scope 规划',                         editable: true },
-    { task_type: 'project_plan',       location: 'xian', skill: '/decomp',           desc: 'Project 规划',                       editable: true },
-  ],
-  D: [
-    { task_type: 'explore',  location: 'hk', skill: '/explore',  desc: '快速调研（MiniMax）' },
-    { task_type: 'talk',     location: 'hk', skill: '/cecelia',  desc: '对话（MiniMax）' },
-    { task_type: 'research', location: 'hk', skill: '/research', desc: '深度调研（MiniMax）' },
-    { task_type: 'data',     location: 'hk', skill: '/sync-hk',  desc: '数据处理（N8N）' },
-  ],
 };
 
 // ─── 子组件 ──────────────────────────────────────────────────────────────────
@@ -258,17 +206,17 @@ function DetailPanel({ task, dynamicConfig, onSave, saving, saved, error }: {
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">机器约束</div>
           {isEditable ? (
             <div className="text-xs text-amber-700 bg-amber-50 rounded px-3 py-2 border border-amber-200">
-              C类任务，不锁机器。可在美国M4 / 西安M4 / 西安M1 之间切换，保存后 Brain 立即生效。
+              C类任务，不锁机器。可在 {DEVICE_LABELS.us} / {DEVICE_LABELS.xian} / {DEVICE_LABELS.xian_m1} 之间切换，保存后 Brain 立即生效。
             </div>
           ) : isExecutorEditable ? (
             <div className="text-xs text-indigo-700 bg-indigo-50 rounded px-3 py-2 border border-indigo-200">
-              B类任务，锁定美国M4，不可切换机器。可选择执行器：Claude Code（默认）或 Codex CLI。
+              B类任务，锁定 {DEVICE_LABELS.us}，不可切换机器。可选择执行器：Claude Code（默认）或 Codex CLI。
             </div>
           ) : (
             <div className="text-xs text-gray-500 bg-gray-50 rounded px-3 py-2 border border-gray-200">
               {task.location === 'hk'
                 ? 'D类任务，固定香港VPS。纯脚本执行，不涉及大模型路由。'
-                : 'A类任务，锁定美国M4 + Claude Code，不可更改。'}
+                : `A类任务，锁定 ${DEVICE_LABELS.us} + Claude Code，不可更改。`}
             </div>
           )}
         </section>
@@ -365,7 +313,7 @@ function DetailPanel({ task, dynamicConfig, onSave, saving, saved, error }: {
                   <div>
                     <div className="text-sm font-medium">{DEVICE_LABELS[loc]}</div>
                     <div className="text-xs text-gray-400">
-                      {loc === 'us' ? '美国 Mac mini M4 · 38.23.47.81'
+                      {loc === 'us' ? '38.23.47.81'
                         : loc === 'xian' ? '西安 Mac mini M4 · Tailscale 100.86.57.69'
                         : '西安 Mac mini M1 · Tailscale 100.88.166.55'}
                     </div>

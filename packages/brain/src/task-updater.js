@@ -189,10 +189,11 @@ function broadcastTaskUpdate(task) {
  * @param {Object} options
  * @param {string} options.reason - Short reason code (e.g. 'billing_cap', 'rate_limit')
  * @param {string} [options.detail] - Human-readable detail / raw error string
+ * @param {object} [options.completionDb] - 仅供结单拒绝持锁事务使用，调用方在提交后运行返回的 afterCommit。
  * @param {Date|string|null} [options.until] - When to auto-unblock (null = manual only)
  * @returns {Promise<Object>} - { success, task? }
  */
-export async function blockTask(taskId, { reason, detail = null, until = null } = {}) {
+export async function blockTask(taskId, { reason, detail = null, until = null, completionDb } = {}) {
   try {
     // 守卫 2（决策 105a5868）：owner_decision 必须带协议，缺项直接拒，不写库
     assertOwnerDecisionProtocol({ reason, detail });
@@ -202,7 +203,7 @@ export async function blockTask(taskId, { reason, detail = null, until = null } 
       ? JSON.stringify(typeof detail === 'string' ? { message: detail } : detail)
       : null;
 
-    const result = await withNativeAgentMutationGuard(pool,taskId,db=>db.query(`
+    const result = await withNativeAgentMutationGuard(completionDb ?? pool,taskId,db=>db.query(`
       UPDATE tasks
       SET status = 'blocked',
           blocked_at = NOW(),
@@ -215,6 +216,7 @@ export async function blockTask(taskId, { reason, detail = null, until = null } 
     `, [taskId, reason || null, blockedDetail, blockedUntil]));
 
     if (result.rows.length === 0) {
+      if (completionDb) return { success: true, task: null }; // 重试已阻塞的任务，保留原拒绝响应
       throw new Error(`Task ${taskId} not found or not in blockable state`);
     }
 
@@ -229,7 +231,7 @@ export async function blockTask(taskId, { reason, detail = null, until = null } 
       }
     }
 
-    await emit('task:blocked', 'task-updater', {
+    const notify = () => emit('task:blocked', 'task-updater', {
       task_id: taskId,
       task_title: task.title,
       reason,
@@ -237,6 +239,8 @@ export async function blockTask(taskId, { reason, detail = null, until = null } 
       blocked_until: blockedUntil,
     });
 
+    if (completionDb) return { success: true, task, afterCommit: notify };
+    await notify();
     console.log(`[task-updater] Task ${taskId} blocked: reason=${reason}, until=${blockedUntil || 'manual'}`);
     return { success: true, task };
   } catch (err) {
