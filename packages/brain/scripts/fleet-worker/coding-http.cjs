@@ -2,7 +2,7 @@
 
 const { createHmac } = require('node:crypto');
 const { CECELIA_REPO, authorOutcome, feedbackMatchesState } = require('./qa-author-contract.cjs');
-const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+const { codingBaseBranch, supportsProtectedShipping, TOONFLOW, WORKSPACE_REPO, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 
 const PRIMARY_CODING_WORKER = 'us-mac-m4';
 const CODING_START_FIELDS = 'account_id,branch,machine_id,repo,request_nonce,run_id,task_id';
@@ -49,7 +49,7 @@ function validCodingQa(input, registeredBaseBranch) {
     && (fields === 'base,development_run_id,head,machine_id,pr,repo,request_nonce,run_id,task_id' || pinned)
     && typeof input.development_run_id === 'string' && CODING_UUID.test(input.development_run_id)
     && input.development_run_id !== input.run_id;
-  const headed = input.repo === CECELIA_REPO && input.development_run_id === null && pinned;
+  const headed = [CECELIA_REPO, WORKSPACE_REPO].includes(input.repo) && input.development_run_id === null && pinned;
   const original = Boolean(codingBaseBranch(input.repo)) && fields === 'base,head,machine_id,pr,repo,request_nonce,run_id,task_id';
   return (original || registered || headed || postMerge) && Number.isSafeInteger(input.pr) && input.pr > 0
     && input.machine_id === PRIMARY_CODING_WORKER

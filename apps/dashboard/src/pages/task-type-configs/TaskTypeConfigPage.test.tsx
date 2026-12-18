@@ -28,6 +28,13 @@ describe('TaskTypeConfigPage', () => {
     expect(screen.getByText('任务路由配置')).toBeInTheDocument();
   });
 
+  it('任务卡区分美国 Mac Studio 和西安 M4', async () => {
+    await act(async () => { render(<TaskTypeConfigPage />); });
+    expect(screen.getByText('锁定 美国 Mac Studio（M5 Max）')).toBeInTheDocument();
+    expect(screen.getByText(/美国 Mac Studio（M5 Max） 或 西安M4/)).toBeInTheDocument();
+    expect(screen.queryByText(/美国\s*(?:Mac mini\s*)?M4/)).not.toBeInTheDocument();
+  });
+
   it('渲染四个分类按钮（A/B/C/D 字母圆圈）', async () => {
     await act(async () => { render(<TaskTypeConfigPage />); });
     await act(async () => {});

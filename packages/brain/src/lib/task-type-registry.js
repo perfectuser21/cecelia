@@ -58,6 +58,7 @@ const AUTHSKIP = 'auth_recovery_skip'; // credential-expiry-checker SKIP_TASK_TY
 const NOGOAL = 'no_goal_required';   // actions.js isSystemTask systemTypes
 const ASYNCCB = 'async_callback';    // task-router.js ASYNC_CALLBACK_TYPES
 const REVIEWISO = 'review_isolation';
+const CODE_REVIEW = 'standalone_coding_review';
 const REVIEW_SKILL = 'review_skill_binding';
 const RECMUT = 'recurring_coding_mutation';
 
@@ -82,21 +83,21 @@ export function assertActiveDevelopmentTask(task) {
 export const TASK_TYPE_REGISTRY = Object.freeze({
   'content-pipeline': workflow(T('external', false, false, 'external-worker', 'external-worker', true, false, 'none', true, [V, ANC])),
   dev:                 T('none', true,  true,  'headed-session', 'none', true, true, 'none', true, [V, BP, GUIDE, CM, FK, RECMUT, GPSCOPE, DEVDASH, WARROOM, GPIMPL]),
-  review:              T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, DEVDASH]),
+  review:              T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW, DEVDASH]),
   talk:                T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR]),
   data:                T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC]),
   research:            T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR, CX, NOGOAL, ASYNCCB, PROJECT_REVIEW]),
   exploratory:         T('none', false, false, null, 'none', true, false, 'none', true, []),
   explore:             T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, ANC, FR, ASYNCCB]),
   knowledge:           T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, FR]),
-  qa:                  T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, PROJECT_REVIEW]),
-  audit:               T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV]),
+  qa:                  T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW, PROJECT_REVIEW]),
+  audit:               T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW]),
   decomp_review:       T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, REVIEWISO]),
   codex_qa:            T('codex-review', false, false, null, 'kernel', true, true, 'recurring', true, [V, SYS, ANC, CODEX, FV, RECUR]),
   codex_dev:           T('codex-bridge', true,  true,  null, 'kernel', true, true, 'none', true, [V, ANC, CODEX, CM, FK, RECMUT]),
   codex_test_gen:      T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, ANC, CODEX, FV]),
-  pr_review:           T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV]),
-  code_review:         T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO, PROJECT_REVIEW]),
+  pr_review:           T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW]),
+  code_review:         T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, CODE_REVIEW, REVIEWISO, PROJECT_REVIEW]),
   initiative_plan:     T('none', false, false, null, 'none', true, true, 'protected', true, [V, SYS, ANC, FR, PROT, REVIEWISO]),
   initiative_verify:   T('codex-review', false, false, null, 'none', true, true, 'protected', true, [V, SYS, ANC, FV, PROT, REVIEWISO]),
   initiative_execute:  T('none', true,  true,  null, 'kernel', true, true, 'none', true, [V, CM, FK, RECMUT]),
@@ -233,6 +234,13 @@ export const NO_GOAL_TASK_TYPES = tagged(NOGOAL);
 export const ASYNC_CALLBACK_TASK_TYPES = tagged(ASYNCCB);
 
 export const REVIEW_ISOLATION_TASK_TYPES = tagged(REVIEWISO);
+
+// 共享任务类型只在路由明确为编码评审时加入只读池，兼容早期不带 work_kind 的 code_review。
+export function isStandaloneCodingReview(task) {
+  const kind = task.payload?.work_kind;
+  if (kind == null) return task.task_type === 'code_review';
+  return kind === 'coding_review' && getTaskType(task.task_type)?.tags?.includes(CODE_REVIEW) === true;
+}
 
 export const RECURRING_CODING_MUTATION_TASK_TYPES = tagged(RECMUT);
 export const DB_WHITELISTED_TASK_TYPES = Object.freeze(
