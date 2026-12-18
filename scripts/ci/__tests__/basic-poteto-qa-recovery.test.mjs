@@ -104,8 +104,31 @@ for (const [stage, label] of [['review', '复核'], ['registrar', '登记']]) {
   });
 }
 
+for (const [stage, category, description] of [
+  ['author', 'insufficient_proposals', '独立验收用例生成缺项'],
+  ['author', 'invalid_proposal', '独立验收用例格式无效'],
+  ['author', 'model_unavailable', '独立验收用例生成模型不可用'],
+  ['review', 'model_unavailable', '独立验收用例复核模型不可用'],
+  ['author', 'invalid_response', '独立验收用例生成响应无效'],
+  ['review', 'invalid_response', '独立验收用例复核响应无效'],
+]) {
+  test(description + '应立即终止，既不超时也不放行', async () => {
+    const { run, statuses, polls, descriptions } = scenario({
+      rejection: { run_id: failed, stage, category }, missing: true,
+    });
+    await assert.rejects(run(), /POTETO_MERGE_QA_FAILED/);
+    assert.deepEqual(polls, [task]);
+    assert.deepEqual(statuses, ['pending', 'failure']);
+    assert.equal(descriptions.at(-1), description);
+  });
+}
+
 test('旧运行、未知阶段及格式错误的拒绝记录不干扰有效的新签名', async () => {
   for (const rejection of [
+    { run_id: failed, stage: 'author', category: 'private' },
+    { run_id: failed, stage: 'review', category: 'invalid_proposal' },
+    { run_id: failed, stage: 'author', category: 'invalid_proposal', detail: 'private' },
+    { run_id: replacement, stage: 'author', category: 'invalid_proposal' },
     { run_id: replacement, stage: 'review' }, { run_id: failed, stage: 'private' },
     { run_id: failed, stage: 'registrar', detail: 'private' }, { stage: 'review' },
   ]) {

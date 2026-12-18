@@ -321,7 +321,12 @@ it('原负责人从同一父单读回首轮和终态签名判断，重启不能�
   expect(await read(pool,f.id)).toBeNull();
 });
 
-it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒绝阶段 %i',async(exit_code,stage)=>{
+it.each([
+  [88,'review',null],[90,'registrar',null],
+  [83,'author','model_unavailable'],[86,'review','model_unavailable'],
+  [84,'author','invalid_response'],[87,'review','invalid_response'],
+  [85,'author','insufficient_proposals'],[92,'author','invalid_proposal'],
+])('合并门仅报告当前补件的终态 %i',async(exit_code,stage,category)=>{
   const {default:express}=await import('express');
   const {default:request}=await import('supertest');
   const {createCodingMergeGateRouter}=await import('../../routes/coding-merge-gate.js');
@@ -354,14 +359,23 @@ it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒�
     const blocked={verdict:'blocked',code:'CODING_MERGE_INDEPENDENT_UNVERIFIED'};
     const observed={...binding,schema_version:'fleet-coding-qa-inspect/v1',phase:'case-author',
       run_id:author.authorRunId(task,binding,0),status:'running'};
-    const advance=()=>advanceRegisteredQaAuthor({pool,task,candidate,dispatch:async()=>observed});
+    let now=0;
+    const advance=()=>advanceRegisteredQaAuthor({pool,task,candidate,dispatch:async()=>observed,now:()=>now});
     await advance();
     expect(await read()).toEqual(blocked);
     Object.assign(observed,{status:'exited',exit_code,signal:null,author_outcome:author.authorOutcome(exit_code,null,true)});
+    if (category==='model_unavailable') {
+      for (const attempt of [1,2]) {
+        await advance();
+        expect(await read()).toEqual(blocked);
+        now+=60000;
+        observed.run_id=author.authorRunId(task,binding,attempt);
+      }
+    }
     await advance();
     expect(await read({failed_qa_run_id:randomUUID()})).toEqual(blocked);
     expect(await read({base:'c'.repeat(40)})).toEqual(blocked);
-    const accepted={...blocked,author_rejection:{stage,run_id:failed_qa_run_id}};
+    const accepted={...blocked,author_rejection:{stage,run_id:failed_qa_run_id,...(category && {category})}};
     expect(await read()).toEqual(accepted);
     const setActor=actor=>pool.query("UPDATE tasks SET result=jsonb_set(result,'{actor}',to_jsonb($2::text)) WHERE id=$1",
       [binding.author_task_id,actor]);
