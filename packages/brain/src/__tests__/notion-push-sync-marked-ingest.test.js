@@ -584,6 +584,36 @@ describe('Notion 通用 Workflow 入账', () => {
   const page = (description) => ({ ...enPage(description), id: pageId, parent: { type: 'database_id', database_id: database } });
   const body = (text) => ({ results: [{ type: 'paragraph', paragraph: { rich_text: [{ plain_text: text }] } }], has_more: false });
   it.each([
+    [true, '订阅', 'subscription'], [true, 'API', 'api-only'], [true, '自动', 'auto'],
+    [false, 'Subscription', 'subscription'], [false, 'Auto', 'auto'], [false, 'API', 'api-only'],
+    [false, '未知', null],
+  ])('执行方式从原单读取 zh=%s %s', async (zh, label, expected) => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
+    const marker = '[workflow:demo]';
+    const original = {...zhPage, id:'78900000-0000-4000-8000-000000000001',
+      parent:{type:'database_id',database_id:GTD_DB_ID}, properties:{
+        ...zhPage.properties, 备注:{rich_text:[{plain_text:marker}]}, 状态:{status:{name:'委派'}},
+        OpenClaw任务号:{rich_text:[{plain_text:'en:'+pageId.replaceAll('-','')}]},
+        执行方式:{select:{name:label}},'执行 Agent / Workflow':{relation:[]},
+      }};
+    const en = page(zh ? '[zh:'+original.id.replaceAll('-','')+'] '+marker : marker);
+    en.properties['Execution Mode']={select:{name:zh?'API':label}};
+    mockNotionReq.mockImplementation(async (_, route, method) => method==='PATCH' ? {}
+      : route==='/pages/'+original.id ? original : body('{}'));
+    mockQuery.mockResolvedValue({rows:[{workflow_id:release,release_id:release,target:'studio/demo',
+      environment:'production',runtime:{profile_ref:{repo:'org/skills'}}}]});
+    const createFoundationTask=vi.fn().mockResolvedValue({task:{id:release}});
+    const result=await ingestDelegatedPage({query:mockQuery},'tok',en,{createFoundationTask,env:{
+      NOTION_FOUNDATION_SCOPES:JSON.stringify([{source_database_id:zh?GTD_DB_ID:database,
+        source_tenant_id:'default',tenant_id:targetTenant,machine_id:'studio',repo:'org/skills'}]),
+    }});
+    expect(result.kind).toBe(expected?'workflow_dispatch':'blocked');
+    if(expected)expect(createFoundationTask.mock.calls[0][2].notionFoundation.executionMode).toBe(expected);
+    else expect(createFoundationTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['registered_alpha', { source_tenant_id: 'default' }],
     ['registered_beta', { source_tenant_id: 'default' }],
     ['registered_alpha', { source_tenant_ids: ['default', 'team-zh'] }],

@@ -225,7 +225,7 @@ vi.mock('../../ops-scheduler-liveness.js', () => ({
   runSchedulerLiveness: vi.fn().mockResolvedValue({ ok: true, jobs: 0, flippedDead: 0, recovered: 0 }),
 }));
 
-// ops-collector / openclaw-guards 真实 handler 会 ssh 逃逸 + execFileSync docker（后者甚至会 docker restart 生产网关）——
+// ops-collector / outreach-health 真实 handler 会发起远端命令——
 // 单测绝不能碰真机；行为由各自的测试覆盖。部分 mock：只替换 handler，保留其它导出给 notion-push-sync 等模块用。
 vi.mock('../../ops-collector.js', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -246,9 +246,9 @@ vi.mock('../../bypass-audit.js', async (importOriginal) => ({
   ...(await importOriginal()),
   runBypassAudit: vi.fn().mockResolvedValue({ scan: { skipped: true }, rollup: { skipped: true } }),
 }));
-vi.mock('../../openclaw-guards.js', async (importOriginal) => ({
+vi.mock('../../outreach-health.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  runOpenclawGuards: vi.fn().mockResolvedValue({ skipped: true }),
+  runOutreachHealth: vi.fn().mockResolvedValue({ skipped: true }),
 }));
 
 

@@ -145,7 +145,7 @@ vi.mock('child_process', () => ({
 }));
 
 import router from '../../routes/execution.js';
-export { default as callbackRouter } from '../../routes/execution.js';
+export { router as callbackRouter };
 export const nativeFetch = globalThis.fetch;
 beforeEach(() => {
   boundary.forbidden.length = 0;

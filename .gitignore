@@ -142,6 +142,10 @@ apps/dashboard/.dev-preview.log
 /.skills-source/
 /.skills-source-state.json
 /.claude/skills/dev/SKILL.md
+/.claude/skills/foundation-hash-challenge/SKILL.md
+/.claude/skills/foundation-hash-challenge-digest/SKILL.md
+/.claude/skills/foundation-run-optimization/SKILL.md
+/.claude/skills/foundation-run-optimization-analyze/SKILL.md
 /packages/workflows/agents/autumnrice/SKILL.md
 /packages/workflows/agents/cecelia-brain/SKILL.md
 /packages/workflows/agents/cecelia/SKILL.md

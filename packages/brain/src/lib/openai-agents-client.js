@@ -3,6 +3,45 @@ const SESSION_ID = /^sess_[A-Za-z0-9_-]{1,128}$/;
 const STREAM_LIMIT_BYTES = 2 * 1024 * 1024;
 const TEXT_LIMIT_CHARS = 64 * 1024;
 const CLEANUP_TIMEOUT_MS = 5_000;
+const SKILL_MAX_FILES = 100;
+const SKILL_MAX_BYTES = 2 * 1024 * 1024;
+
+function skillEnvironment(skill) {
+  if (!skill || typeof skill !== 'object' || Array.isArray(skill)
+      || Object.keys(skill).some(key => !['name', 'files'].includes(key))
+      || typeof skill.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)
+      || skill.name.length > 64 || !Array.isArray(skill.files)
+      || skill.files.length === 0 || skill.files.length > SKILL_MAX_FILES) {
+    throw new TypeError('无效的 Skill 包');
+  }
+  const paths = new Set();
+  let bytes = 0;
+  const files = skill.files.map(file => {
+    if (!file || typeof file !== 'object' || Array.isArray(file)
+        || Object.keys(file).some(key => !['path', 'content'].includes(key))
+        || typeof file.path !== 'string' || file.path.length > 1024
+        || typeof file.content !== 'string' || [...file.path].some(char => char === '\\' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
+        || file.path.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
+      throw new TypeError('无效的 Skill 文件');
+    }
+    if (paths.has(file.path)) throw new TypeError('Skill 文件路径重复');
+    paths.add(file.path);
+    if (file.content.length > SKILL_MAX_BYTES - bytes) throw new TypeError('Skill 文件总大小超限');
+    const data = Buffer.from(file.content, 'utf8');
+    bytes += data.length;
+    if (bytes > SKILL_MAX_BYTES) throw new TypeError('Skill 文件总大小超限');
+    return { type: 'inline', path: `/workspace/capabilities/${skill.name}/${file.path}`, data: data.toString('base64') };
+  });
+  if (!paths.has('SKILL.md') || [...paths].some(path => {
+    const segments = path.split('/');
+    segments.pop();
+    return segments.some((_, index) => paths.has(segments.slice(0, index + 1).join('/')));
+  })) throw new TypeError('Skill 文件结构无效');
+  return {
+    type: 'openai_hosted', container_size: 'small', network: { access: 'disabled' },
+    capability_directories: ['/workspace/capabilities'], files,
+  };
+}
 
 const ERRORS = {
   AGENTS_TIMEOUT: [504, '等待 OpenAI Agent 完成超时'],
@@ -100,7 +139,15 @@ async function deleteSession(fetchImpl, headers, sessionId) {
   }
 }
 
-export async function runOpenAIAgent({ apiKey, model, prompt, timeoutMs, fetchImpl = fetch }) {
+export function runOpenAIAgent(options) {
+  return runAgent(options, { type: 'none' });
+}
+
+export function runOpenAIAgentWithSkill(options, skill) {
+  return runAgent(options, skillEnvironment(skill));
+}
+
+async function runAgent({ apiKey, model, prompt, timeoutMs, fetchImpl = fetch }, environment) {
   const signal = AbortSignal.timeout(timeoutMs);
   const headers = {
     Authorization: `Bearer ${apiKey}`,
@@ -116,7 +163,7 @@ export async function runOpenAIAgent({ apiKey, model, prompt, timeoutMs, fetchIm
     const response = await fetchImpl(SESSION_URL, {
       method: 'POST',
       headers: { ...headers, Accept: 'text/event-stream' },
-      body: JSON.stringify({ agent: { model }, environment: { type: 'none' }, input: prompt, stream: true }),
+      body: JSON.stringify({ agent: { model }, environment, input: prompt, stream: true }),
       redirect: 'error',
       signal,
     });

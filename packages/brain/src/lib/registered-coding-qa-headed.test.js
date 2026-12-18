@@ -88,3 +88,32 @@ it('拒绝不匹配的已签回执；历史无仓库绑定记录只发起重新�
     expect(advanceAuthor).not.toHaveBeenCalled();
   });
 });
+
+it('Workspace 前台候选只在回执与候选重新鉴定后派发补件', async () => {
+  const { task, worker } = fixture();
+  const workspace = 'perfectuser21/zenithjoy-workspace';
+  const workspaceUrl = `https://github.com/${workspace}/pull/${pr}`;
+  task.payload.repo = 'zenithjoy-workspace';
+  Object.assign(task.result.ship_candidate, { repo: workspace, pr_url: workspaceUrl });
+  task.result.coding_pathway_stage_verification.pr_url = workspaceUrl;
+  task.result.coding_pathway_qa_failure.repo = workspace;
+  worker.repo = workspace;
+  const pool = { query: vi.fn(async () => ({ rows: [task] })) };
+  const verifyHeadedCandidate = vi.fn(async () => true);
+  const dispatch = vi.fn(async () => worker);
+  const advanceAuthor = vi.fn(async () => true);
+  const job = createRegisteredCodingQaJob({ isolated: () => false, dispatch, verifyHeadedCandidate, advanceAuthor });
+  await directory.withSnapshot(snapshot, async () => {
+    await expect(job(pool)).resolves.toMatchObject({ started: 1, unavailable: 0 });
+    expect(verifyHeadedCandidate).toHaveBeenCalledWith(pool, task,
+      { repo: workspace, pr, base, head, url: workspaceUrl }, base);
+    expect(advanceAuthor).toHaveBeenCalledWith({ pool, task,
+      candidate: { repo: workspace, pr, base, head, url: workspaceUrl, headedCaseRepair: true }, dispatch });
+    verifyHeadedCandidate.mockResolvedValue(false);
+    dispatch.mockClear();
+    advanceAuthor.mockClear();
+    await expect(job(pool)).resolves.toMatchObject({ started: 0 });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(advanceAuthor).not.toHaveBeenCalled();
+  });
+});

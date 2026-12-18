@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 async function fixture(options = {}) {
-  const dir = realpathSync(await mkdtemp(path.join(os.tmpdir(), 'activity-adb-')));
+  const dir = realpathSync(await mkdtemp(path.join(options.worker ? process.cwd() : os.tmpdir(), '.activity-adb-')));
   listeners.push(() => rm(dir, {recursive: true, force: true}));
   const device = 'test-device';
   const seen = [];
