@@ -107,7 +107,7 @@ test('CI 影子模式对落后分支记录保守结论，不能接受缺失对�
 
 test('PR scripts 组按事件双 SHA 报告影子分流，不改写签名', () => {
   const workflow = readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const step = workflow.split('run: bash scripts/ci/check-brain-version-bump.sh\n')[1].split('      - name: Install test tools')[0];
+  const step = workflow.split('run: node scripts/ci/run-basic-check.mjs "$COMPONENT" "$SHARD"\n')[1].split('\n    if: github.event_name !=')[0];
   assert.match(step, /if: matrix.component == 'scripts' && github.event_name == 'pull_request'/);
   assert.ok(step.includes('BASE_REF: \'${{ github.event.pull_request.base.sha }}\''));
   assert.ok(step.includes('HEAD_REF: \'${{ github.event.pull_request.head.sha }}\''));
