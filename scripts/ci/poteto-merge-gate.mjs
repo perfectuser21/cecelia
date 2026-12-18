@@ -37,6 +37,17 @@ function matchesCandidateProof(proof, { repo, pr, head }) {
     && typeof proof.playbook === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(proof.playbook);
 }
 
+async function readTerminalResponse(response, runId) {
+  const pending = await response.json();
+  if (pending?.verdict !== 'blocked' || pending.code !== 'CODING_MERGE_INDEPENDENT_UNVERIFIED') {
+    throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+  }
+  return {
+    description: authorFailureDescription(pending.author_rejection, runId),
+    hasReceipt: Boolean(pending.author_rejection),
+  };
+}
+
 async function checkRegisteredCandidate(readCandidate, wait, identity) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const response = await readCandidate().catch(() => null);
@@ -58,7 +69,7 @@ async function checkRegisteredCandidate(readCandidate, wait, identity) {
 export async function checkPotetoMergeCandidate({
   repo, number, githubToken, brainToken, fetchFn = globalThis.fetch, independent = false, launchQa = false,
   wait = delay, now = Date.now, deadlineMs = 10 * 60 * 1000, retry, completedCi, expectedHead, expectedBase,
-  requireRegisteredCandidate = false,
+  requireRegisteredCandidate = false, reportProgress = () => {},
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? '')
     || !githubToken || !brainToken
@@ -194,11 +205,10 @@ export async function checkPotetoMergeCandidate({
             break;
           }
           if (response.status !== 409) throw Error('POTETO_MERGE_QA_UNAVAILABLE');
-          const pending = await response.json();
-          if (pending?.verdict !== 'blocked' || pending.code !== 'CODING_MERGE_INDEPENDENT_UNVERIFIED') {
-            throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+          const { description, hasReceipt } = await readTerminalResponse(response, failedQaRun);
+          if (attempt % 4 === 0 || hasReceipt || finalRead) {
+            reportProgress({ phase:'case-author', attempt, hasReceipt, matched:Boolean(description) });
           }
-          const description = authorFailureDescription(pending.author_rejection, failedQaRun);
           if (description) {
             terminalDescription = description;
             qaFailure = undefined;
@@ -206,7 +216,7 @@ export async function checkPotetoMergeCandidate({
             break;
           }
           if (finalRead) {
-            qaFailure = pending.author_rejection
+            qaFailure = hasReceipt
               ? '独立验收未取得与当前运行匹配的终止回执'
               : '独立验收补件未返回终止回执或有效签名';
             throw Error('POTETO_MERGE_QA_UNAVAILABLE');
@@ -218,6 +228,22 @@ export async function checkPotetoMergeCandidate({
         const observed = await read.json();
         if (observed.run_id !== started.run_id || !['reserved', 'submitted', 'running', 'exited'].includes(observed.status)) {
           throw Error('POTETO_MERGE_QA_UNAVAILABLE');
+        }
+        // 执行器和补件账本独立更新。只允许此旁路提前报告拒绝，成功仍由正常验签路径判定。
+        if (recoverMissingCases && observed.status !== 'exited' && attempt % 4 === 1 && now() < deadline) {
+          const check = await requestBrain('', 'GET', true, started.run_id).catch(() => null);
+          const terminal = check?.status === 409
+            ? await readTerminalResponse(check, started.run_id).catch(() => null) : null;
+          if (check && !check.bodyUsed) await check.body?.cancel();
+          reportProgress({ phase:observed.status, attempt, http:check?.status ?? 0,
+            hasReceipt:Boolean(terminal?.hasReceipt), matched:Boolean(terminal?.description) });
+          if (now() >= deadline) throw Error('POTETO_MERGE_QA_DEADLINE_EXCEEDED');
+          if (terminal?.description) {
+            response = check;
+            terminalDescription = terminal.description;
+            exited = true;
+            break;
+          }
         }
         if (observed.status === 'exited') {
           if (observed.exit_code === 78 && recoverMissingCases) {
@@ -285,6 +311,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       brainToken: process.env.CECELIA_INTERNAL_TOKEN,
       independent,
       launchQa: independent,
+      reportProgress: event => process.stderr.write(JSON.stringify({ qa_progress:event }) + '\n'),
       expectedHead: process.env.POTETO_EXPECTED_HEAD,
       expectedBase: process.env.POTETO_EXPECTED_BASE,
       requireRegisteredCandidate: process.env.POTETO_REQUIRE_REGISTERED_CANDIDATE === '1',

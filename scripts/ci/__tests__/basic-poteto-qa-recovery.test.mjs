@@ -8,7 +8,7 @@ const task = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const failed = 'ab1f01f5-b4de-4955-993b-407f95e4a8bf';
 const replacement = 'ac1f01f5-b4de-4955-993b-407f95e4a8bf';
 
-function scenario({ finalRejection, deadlineMs, rejection, exit = 78, proof = {}, qa = {}, missing = false, late = false, moved = false } = {}) {
+function scenario({ workerRunning = false, finalRejection, deadlineMs, rejection, exit = 78, proof = {}, qa = {}, missing = false, late = false, moved = false } = {}) {
   const pull = { number, state: 'open', draft: false,
     head: { sha: head, ref: branch, repo: { full_name: repo } },
     base: { sha: base, ref: 'main', repo: { full_name: repo } } };
@@ -43,7 +43,7 @@ function scenario({ finalRejection, deadlineMs, rejection, exit = 78, proof = {}
     if (path.endsWith('/independent/inspect')) {
       pins.push(url.searchParams.get('task_id'));
       exited = true;
-      return Response.json({ run_id: failed, status: 'exited', exit_code: exit });
+      return Response.json({ run_id: failed, status: workerRunning ? 'running' : 'exited', exit_code: exit });
     }
     assert.ok(path.endsWith('/candidate/independent'));
     if (exited) polls.push(url.searchParams.get('task_id'));
@@ -163,4 +163,13 @@ test('最后一个轮询周期内收到拒绝，预算内读回并报告，不�
   assert.deepEqual(polls,[task,task]);
   assert.deepEqual(statuses,['pending','failure']);
   assert.equal(descriptions.at(-1),'独立验收用例复核被拒绝');
+});
+
+test('执行器仍在运行时，旧拒绝与提前出现的通过响应均不能决定合并结果',async()=>{
+  const {run,descriptions,statuses,polls}=scenario({workerRunning:true,deadlineMs:100000,
+    rejection:{run_id:replacement,stage:'review'}});
+  await assert.rejects(run(),/POTETO_MERGE_/);
+  assert.deepEqual(polls,[task,task]);
+  assert.deepEqual(statuses,['pending','error']);
+  assert.equal(descriptions.at(-1),'独立验收等待超出总预算');
 });
