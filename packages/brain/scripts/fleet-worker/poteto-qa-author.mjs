@@ -140,7 +140,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const coverage = coverageReview
       ? ' 针对 coverage_review 绑定的覆盖不足项，逐句核对原判据。entrypoint 核实两版使用相同真实入口，all_conditions 逐条覆盖所有条件和例外，negative_controls 用不满足前提的反例排除误通过，observable_result 核对真实输出和副作用。修订须用可执行断言补全遗漏，核差和复核须独立比对判据与实际断言。清单本身不算证据。证据不全必须拒绝，返回格式不变。'
       : '';
-    try { result = await runJudge(prompt, instructions + coverage,
+    try { result = await runJudge(prompt, instructions + pgInstructions + coverage,
       role === 'review' ? 'case-review' : role === 'material' ? 'case-material' : undefined); }
     catch (error) {
       if (['poteto_qa_codex_process_failed','poteto_qa_codex_stdin_failed'].includes(error?.message))
