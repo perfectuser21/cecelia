@@ -186,27 +186,34 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     return {feedback:{kind,reason,criterion_sha256,proposal_sha256},index};
   };
 
-  let first=await requestTurn('author',context,{initialDraft:true});
-  let proposals=first.assessment?.proposals;
-  let entries;
-  try {
-    entries=inspectProposals(binding,missing,proposals);
-  } catch (error) {
-    if (!(error instanceof AuthorFailure) || ![85,92].includes(error.authorExitCode)) throw error;
-    const reason=error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效';
-    first=await requestTurn('author',{...context,
-      instruction:reason+'。请完整重写一次，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'});
-    proposals=first.assessment?.proposals;
-    entries=inspectProposals(binding,missing,proposals);
-  }
+  let correctionUsed=false;
+  const draft=async input=>{
+    const initialDraft=!input.previous_proposals;
+    const inspect=turn=>{
+      const proposals=turn.assessment?.proposals;
+      return {turn,proposals,entries:inspectProposals(binding,input.missing,proposals)};
+    };
+    const turn=await requestTurn('author',input,{initialDraft});
+    try {
+      return inspect(turn);
+    } catch (error) {
+      if (correctionUsed || !(error instanceof AuthorFailure)
+        || !(error.authorExitCode===92 || (initialDraft && error.authorExitCode===85))) throw error;
+      correctionUsed=true;
+      const reason=initialDraft
+        ? (error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效')+'。请完整重写一次'
+        : '修订提案格式或断言无效。按原反馈仅修正指定的一条提案，不得返回其他判据';
+      return inspect(await requestTurn('author',{...input,
+        instruction:reason+'，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'}));
+    }
+  };
+  let {turn:first,proposals,entries}=await draft(context);
   let review=await reviewDraft(proposals,0);
   if (review.feedback) {
     const {feedback,index}=review;
-    const targetCriteria=[missing[index]];
-    first=await requestTurn('author',{...context,missing:targetCriteria,previous_proposals:[proposals[index]],feedback,
+    const {turn,proposals:replacement}=await draft({...context,missing:[missing[index]],previous_proposals:[proposals[index]],feedback,
       instruction:'仅返回 missing 对应的一条修订提案。其他判据由系统保留原文，并在下一轮一起复核。'});
-    const replacement=first.assessment?.proposals;
-    inspectProposals(binding,targetCriteria,replacement);
+    first=turn;
     const revised=proposals.map((original,i)=>i===index ? replacement[0] : original);
     const revisedEntries=inspectProposals(binding,missing,revised);
     if (!proposals.every((p,i)=>i===index || isDeepStrictEqual(p,revised[i]))
