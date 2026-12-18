@@ -48,6 +48,25 @@ it('只同步已绑定的退役排程状态，失败或并发换页不确认，�
     request.mockClear();
     expect(await runOpsNotionPush(facade)).toEqual({ ok: true });
     expect(request.mock.calls.map(c => c[1]).sort()).toEqual(['/pages/gone','/pages/replacement']);
+    const compact='0123456789abcdef0123456789abcdef';
+    await db.query("INSERT INTO ops_schedule_entries(source,active,notion_id) VALUES ('openclaw',false,$1)",[compact]);
+    for (const receipt of [
+      null, {id:'wrong',properties:{Status:{select:{name:'offline'}}}},
+      {id:compact,properties:{}}, {id:compact,properties:{Status:{select:{name:'online'}}}},
+      {id:compact,archived:true,properties:{Status:{select:{name:'offline'}}}},
+    ]) {
+      request.mockClear().mockResolvedValue(receipt);
+      await runOpsNotionPush(facade);
+      expect(request.mock.calls.map(c=>c[1])).toContain('/pages/'+compact);
+      expect((await db.query('SELECT notion_synced_at, notion_digest FROM ops_schedule_entries WHERE notion_id=$1',[compact])).rows)
+        .toEqual([{notion_synced_at:null,notion_digest:'active'}]);
+    }
+    request.mockClear().mockResolvedValue({id:'01234567-89ab-cdef-0123-456789abcdef',properties:{Status:{select:{name:'offline'}}}});
+    await runOpsNotionPush(facade);
+    expect((await db.query('SELECT notion_synced_at FROM ops_schedule_entries WHERE notion_id=$1',[compact])).rows[0].notion_synced_at).not.toBeNull();
+    request.mockClear();
+    await runOpsNotionPush(facade);
+    expect(request.mock.calls.map(c=>c[1])).not.toContain('/pages/'+compact);
     await db.query("INSERT INTO ops_schedule_entries(source,active,notion_id) SELECT 'openclaw',false,'retry-'||n FROM generate_series(1,11) n");
     request.mockClear().mockImplementation(async () => { throw new Error('页面不可用'); });
     await runOpsNotionPush(facade);
