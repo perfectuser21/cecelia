@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""M4 独立验收登记器。使用受保护发行的 /usr/bin/python3 -I 运行。
+"""独立验收登记器。使用受保护发行的 /usr/bin/python3 -I 运行。
 apply 从已批准的活动 QA 发行安装服务。首次 --node-source 只读取已固定的 arm64 Node 发行字节。
 --review-key-stdin 接收凭据管理器映射的 Ed25519 私钥。密钥映射独立于各发行生命周期。
 rollback 恢复此次安装前的配置与 launchd 状态。已有上一版时，先走原生 QA 发行回退。

@@ -1,5 +1,33 @@
 import { digest } from '../orchestrator/commander-decision.js';
 import { acceptsFoundationActivity, preflightDiagnostic } from '../workflow-foundation/receipts.js';
+import { SKILL_DELIVERIES_MODE } from '../workflow-foundation/workflow-result.js';
+
+import { redactFailureText } from './workflow-failure.js';
+
+export function publicFoundationFailureOf(task) {
+  if ((task.source ?? task.payload?.source) !== 'notion_foundation'
+    || !['failed', 'blocked'].includes(task.status)) return null;
+  const { foundation_runner: runner, foundation_reconciliation: receipt, foundation_result: result } = task.result ?? {};
+  if (!runner?.run_id || runner.task_id !== task.id || receipt?.run_id !== runner.run_id
+    || receipt.status !== task.status) return '';
+  if (task.status === 'failed' && receipt.dbos_status === 'NOT_STARTED' && !runner.run && result === undefined) {
+    const reason = receipt.reason_code;
+    if (reason === 'foundation_worker_auth_profile_missing') return '未配置所选身份，任务未启动，也未切换账号';
+    if (reason === 'foundation_auth_mode_conflict') return '执行身份与派单不匹配，任务未启动';
+    return typeof reason === 'string' && /^[a-z][a-z0-9_]{1,100}$/.test(reason) ? reason : '';
+  }
+  if (result !== null && (result?.task_id !== task.id || result.run_id !== runner.run_id)) return '';
+  try {
+    if (digest(result) !== receipt.result_sha256) return '';
+  } catch { return ''; }
+
+  const reported = result?.workflow_result;
+  const reason = task.status === 'blocked' && task.blocked_detail?.run_id === runner.run_id
+    ? task.blocked_detail.reason
+    : reported?.status === 'failed' ? reported.summary : result?.reason;
+  if (typeof reason !== 'string') return '';
+  return redactFailureText(reason).trim().split(/\r?\n/, 1)[0].slice(0, 600);
+}
 
 // 中英文页面使用同一份工作流活动定义和执行回执。
 export function preflightBlockOf(task) {
@@ -29,7 +57,7 @@ function activityCountOf(task) {
       const verdict = receipt.activities[0]?.validator_verdict?.verdict;
       return verdict === 'pass' || verdict === 'fail' ? [{ id: receipt.activity_key, action: verdict }] : [];
     });
-  if (!Array.isArray(activities) || activities.length === 0 || !Array.isArray(events)) return '';
+  if (!Array.isArray(activities) || activities.length === 0) return '';
 
   const ids = new Set();
   for (const activity of activities) {
@@ -37,6 +65,17 @@ function activityCountOf(task) {
       || typeof activity.label !== 'string' || !activity.label.trim()) return '';
     ids.add(activity.id);
   }
+  const reconciliation = task.result?.foundation_reconciliation;
+  const receipt = task.result?.foundation_result?.workflow_result;
+  if (task.status === 'completed' && reconciliation?.status === 'completed'
+    && reconciliation.completion_mode === SKILL_DELIVERIES_MODE && reconciliation.dbos_status === 'SUCCESS'
+    && receipt?.task_id === task.id && receipt.run_id === reconciliation.run_id && receipt.status === 'completed'
+    && Array.isArray(receipt.deliveries) && receipt.deliveries.length === ids.size
+    && new Set(receipt.deliveries.map(delivery => delivery?.activity_key)).size === ids.size
+    && receipt.deliveries.every(delivery => ids.has(delivery?.activity_key))) {
+    return `██████████ 100% · ${ids.size}/${ids.size} 已完成`;
+  }
+  if (!Array.isArray(events)) return '';
   const outcomes = new Map();
   for (const event of events) {
     if (!ids.has(event?.id) || !['start', 'pass', 'fail', 'delivered'].includes(event.action)

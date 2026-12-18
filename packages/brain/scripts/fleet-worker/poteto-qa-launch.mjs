@@ -12,7 +12,9 @@ import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_
 import { createStageDecisionJournal, POTETO_QA_STAGE_DECISION_ROOT } from './poteto-qa-stage-decision.mjs';
 import { createStageDecisionOutbox } from './poteto-qa-stage-outbox.mjs';
 import { readApplicableStage, sampleProtectedStage } from './poteto-qa-stage-sampling.mjs';
-import { submitStageDecision } from './poteto-qa-stage-submit.mjs';
+import { usesScopedQaStage } from './poteto-qa-issuer.mjs';
+import { reviewAndReadQaStage } from './poteto-qa-stage-review.mjs';
+import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-submit.mjs';
 
 const reviewKeyFile = '/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
 
@@ -64,7 +66,7 @@ export async function launchPotetoQa(pin, profileFile) {
     githubToken: protectedFile(profile.github_token_file).trim() };
   const codex = { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
     model: profile.model, scratchRoot: profile.scratch_root };
-  const scoped = pin.repo === CECELIA_QA_REPO;
+  const scoped = usesScopedQaStage(pin);
   const legacyAfterMerge = scoped ? [] : profile.after_merge ?? [];
   const stageKey = () => createPublicKey(protectedFile(POTETO_QA_STAGE_PUBLIC_KEY, { publicRead: true }));
   const readStoredStage = context => {
@@ -75,6 +77,23 @@ export async function launchPotetoQa(pin, profileFile) {
     let reviewAttempted = false;
     return scoped ? async (context, authorIntent) => {
       if (!context.stagePending.length) return null;
+      if (context.identity.repo !== pin.repo) throw Error('poteto_qa_stage_repo_mismatch');
+      if (pin.repo !== CECELIA_QA_REPO) {
+        const stored = readStoredStage(context);
+        if (stored || reviewAttempted) return stored;
+        reviewAttempted = true;
+        try {
+          return await reviewAndReadQaStage(context, {
+            intent: authorIntent ?? intent, reviewer: codex.actor, reviewKey: reviewKey ?? createPrivateKey(protectedFile(reviewKeyFile)),
+            runJudge: runJudge ?? createReadOnlyQaSession(codex), readCase: readCaseRegistration,
+            registerStage: submitStageApproval, readStageApproval: readStoredStage,
+          });
+        } catch (error) {
+          if (pin.phase !== 'case-author' && ['qa_stage_submit_unavailable', 'qa_stage_submit_registration_unconfirmed',
+            'poteto_qa_codex_process_failed', 'poteto_qa_codex_stdin_failed'].includes(error?.message)) return null;
+          throw error;
+        }
+      }
       const local = readCaseAuthorQaManifest(pin.repo);
       const readCase = key => readCaseRegistration(key) ?? manifestHasQaCase(local, key);
       const options = { readCase, readStageApproval: readStoredStage,

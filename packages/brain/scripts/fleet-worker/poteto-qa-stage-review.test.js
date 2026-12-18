@@ -9,7 +9,7 @@ import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
 import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { liveQaStageContext, issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
-import { createRegistrarHandler, createStageDecisionRegistration, createStageRegistration } from './poteto-qa-registrar-service.mjs';
+import { createRegistrarHandler, createRegistrationReplay, createStageDecisionRegistration, createStageRegistration } from './poteto-qa-registrar-service.mjs';
 import { reviewAndReadQaStage, reviewQaStage } from './poteto-qa-stage-review.mjs';
 import { createPotetoQaStageStore } from './poteto-qa-stage-store.mjs';
 import { createStageDecisionJournal } from './poteto-qa-stage-decision.mjs';
@@ -25,7 +25,7 @@ const events = assessment => [{ type: 'thread.started', thread_id: randomUUID() 
   { type: 'turn.completed' }].map(event => JSON.stringify(event)).join('\n');
 afterEach(() => directories.splice(0).forEach(directory => fs.rmSync(directory, { recursive: true, force: true })));
 
-function fixture(productionCriterion) {
+function fixture(productionCriterion, repo = 'cecelia') {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-phase-review-')));
   directories.push(directory);
   const taskId = randomUUID();
@@ -33,12 +33,14 @@ function fixture(productionCriterion) {
   const candidate = result.ship_candidate;
   candidate.recorded_at = new Date(Date.now() - 1000).toISOString();
   const stage = result.coding_pathway_stage_verification;
+  candidate.repo = 'perfectuser21/' + repo;
+  candidate.pr_url = stage.pr_url = 'https://github.com/' + candidate.repo + '/pull/' + candidate.pr_number;
   const { acceptance } = result.coding_pathway_selection;
   if (productionCriterion) acceptance[2] = productionCriterion;
   stage.evidence.push({ ...stage.evidence[0], criterion: acceptance[1] });
   stage.pending_criteria = acceptance.slice(2);
   const task = { id: taskId, status: 'in_progress', task_type: 'dev', executor_kind: 'headed-session',
-    claimed_by: candidate.actor, payload: { repo: 'cecelia', headed_manual: 'true', work_kind: 'coding_mutation',
+    claimed_by: candidate.actor, payload: { repo, headed_manual: 'true', work_kind: 'coding_mutation',
       branch: 'cp-original', routing_receipt_id: randomUUID(), base_sha: 'f'.repeat(40) }, result };
   const identity = { task_id: taskId, repo: candidate.repo, pr: candidate.pr_number, base: 'b'.repeat(40),
     head: candidate.head_sha, criteria_sha256: author.criteriaDigest(acceptance) };
@@ -90,7 +92,7 @@ async function withJournaledSocket(f, body) {
   const active = new Promise(resolve => { started = resolve; });
   const handle = createRegistrarHandler(async () => { started(); await occupied; return {}; },
     createStageRegistration({ ...registration, store: f.store }),
-    createStageDecisionRegistration(registration));
+    { registerDecision: createStageDecisionRegistration(registration) });
   let drop = 2;
   const socket = path.join(f.directory, 'registrar.sock');
   const server = http.createServer((req, res) => {
@@ -119,11 +121,25 @@ async function withJournaledSocket(f, body) {
   } finally { release(); await new Promise(resolve => server.close(resolve)); }
 }
 
+it('Workspace 有头授权不能用于 Cecelia 的独立决定预约，也不得触发抽样', async () => {
+  const f = fixture(undefined, 'zenithjoy-workspace');
+  const journal = createStageDecisionJournal({ root: path.join(f.directory, 'journal'), publicKey: f.keys.publicKey,
+    ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
+  const submit = vi.fn();
+  await expect(sampleProtectedStage(f.context, { ...f.review, journal, submit, readStageApproval: f.store.read }))
+    .rejects.toThrow('poteto_qa_stage_decision_context_invalid');
+  expect(submit).not.toHaveBeenCalled();
+  expect(f.runJudge).not.toHaveBeenCalled();
+  expect(f.store.read(f.context)).toBeNull();
+});
+
 it('真实 Unix 丢失全部领取回执仍只由原受控签发者实跑，空决定保留，新增合前用例使旧后置凭证失效', async () => {
   const f = fixture();
   await withJournaledSocket(f, async ({ registeredCriteria, ...ctl }) => {
     const runJudge = vi.fn(async prompt => {
       const input = JSON.parse(prompt);
+      expect(input.candidate).toEqual({ pr: f.identity.pr, head: f.identity.head, base: f.identity.base });
+      expect(input.registered_before_merge).toEqual([...registeredCriteria]);
       const approved = input.independently_registered_cases.length > 1;
       if (approved) expect(input.previous_stage_decision.pending_criteria).toEqual([]);
       return { stdin_sha256: sha(prompt), stdout: events({ input_sha256: input.input_sha256,
@@ -189,8 +205,25 @@ it('历史 v1 正本只在未获得当前合前用例时继续适用，新增登
   expect(f.store.read(f.context)).toMatchObject(legacy);
 });
 
-it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {
+it('Cecelia 补件只按该候选的独立授权预留，其他仓仍保留原名单', async () => {
   const f = fixture();
+  await reviewQaStage(f.context, f.review);
+  const runAsQa = vi.fn(async () => 'replayed');
+  const replay = createRegistrationReplay({ cfg: { after_merge: [f.acceptance[0]] },
+    ledger: f.ledger, stageStore: f.store, runAsQa });
+  const request = { ...f.identity, proposals: [{ criterion: f.acceptance[0] }] };
+  const stages = [];
+  await expect(replay(request, stage => stages.push(stage))).resolves.toBe('replayed');
+  expect(stages).toEqual(['STAGE_POLICY', 'LIVE_AUTHORITY', 'STAGE_POLICY', 'REPLAY']);
+  await expect(replay({ ...request, proposals: [{ criterion: f.acceptance[2] }] }))
+    .rejects.toThrow('qa_registrar_post_merge_reserved');
+  await expect(replay({ ...request, repo: 'perfectuser21/zenithjoy-workspace' }))
+    .rejects.toThrow('qa_registrar_post_merge_reserved');
+  expect(runAsQa).toHaveBeenCalledTimes(1);
+});
+
+it.each(['cecelia', 'zenithjoy-workspace'])('%s 独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async repo => {
+  const f = fixture(undefined, repo);
   const judge = vi.fn();
   const review = vi.fn(async (context,intent) => {
     await reviewQaStage(context, { ...f.review,intent });
@@ -335,4 +368,15 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
   await expect(reviewQaStage(f.context, { ...f.review, runJudge })).resolves.toMatchObject({
     pending_criteria: f.acceptance.slice(2),
   });
+});
+
+it('阶段审查绑定当前候选和已登记合前用例，明确区分生产回执与可提前测试的逻辑', async () => {
+  const f = fixture('正式发布后读回该次上线的实际回执，发布前保持未完成');
+  await reviewQaStage(f.context, f.review);
+  const [prompt] = f.runJudge.mock.calls[0];
+  const { input_sha256, ...input } = JSON.parse(prompt);
+  expect(input.candidate).toEqual({ pr: f.identity.pr, head: f.identity.head, base: f.identity.base });
+  expect(input.registered_before_merge).toEqual(f.acceptance.slice(0, 2));
+  expect(input.eligible).toEqual(f.acceptance.slice(2));
+  expect(sha(JSON.stringify(input))).toBe(input_sha256);
 });

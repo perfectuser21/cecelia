@@ -3,7 +3,7 @@
 #
 # 设计目标：
 #   西安 M4（本脚本运行处）= 同事交互式使用发起点
-#   美国 M4 = token 的家（唯一持久存储、唯一写者）
+#   美国 Mac Studio（M5 Max） = token 的家（唯一持久存储、唯一写者）
 #   模型：只读快照 —— 每次用前从美国拉最新，用完不回传、不覆盖美国侧。
 #         美国侧 crontab 的自动续期脚本是唯一负责刷新与持久化的角色。
 #
@@ -44,7 +44,7 @@ usage() {
   scripts/codex-request.sh --team <${ALLOWED_TEAMS_STR}>
 
 流程:
-  1. 反向 SSH 探活美国 M4
+  1. 反向 SSH 探活美国 Mac Studio（M5 Max）
   2. scp 从美国拉取该账号最新 auth.json（覆盖本地）
   3. 校验剩余有效期 >= ${MIN_REMAINING_SECONDS} 秒，不足则拒绝运行
   4. 前台运行 codex
@@ -93,7 +93,7 @@ ssh_cmd() {
 
 assert_ssh() {
   if ! ssh_cmd 'echo ok' >/dev/null 2>&1; then
-    die "无法反向 SSH 到美国 M4（${US_HOST}）。请检查 Tailscale 连通性。"
+    die "无法反向 SSH 到美国 Mac Studio（M5 Max）（${US_HOST}）。请检查 Tailscale 连通性。"
   fi
 }
 

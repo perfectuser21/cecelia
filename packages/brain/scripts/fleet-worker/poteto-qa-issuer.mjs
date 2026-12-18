@@ -66,8 +66,11 @@ function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, develo
       && payload.base_ref === baseRef && managedRepositories.validBaseBranch(baseRef?.slice(11))
       && (criteriaHash === undefined || criteriaHash === authorContract.criteriaDigest(selection?.acceptance))
       && matches(uuid, developmentRun) && developmentRun === payload.current_run_id, 'registered_task_mismatch');
-  } else if (developmentRun !== undefined || criteriaHash !== undefined) {
-    assert(pin.repo === authorContract.CECELIA_REPO && authorContract.headedAuthorTask(task)
+  } else if (developmentRun !== undefined || criteriaHash !== undefined
+    || (pin.repo === managedRepositories.WORKSPACE_REPO && task.task_type === 'dev'
+      && task.executor_kind === 'headed-session')) {
+    assert(pin.repo === authorContract.headedRepo(task) && authorContract.headedAuthorTask(task)
+      && (pin.repo !== managedRepositories.WORKSPACE_REPO || candidate.actor === task.claimed_by)
       && baseRef === 'refs/heads/main' && headRef === task.payload.branch
       && developmentRun === null && matches(/^[a-f0-9]{64}$/, criteriaHash)
       && criteriaHash === authorContract.criteriaDigest(selection?.acceptance), 'headed_task_mismatch');
@@ -101,14 +104,27 @@ function stageContext(identity, binding) {
   };
 }
 
+export function usesScopedQaStage(pin) {
+  return pin.repo === authorContract.CECELIA_REPO
+    || (pin.repo === managedRepositories.WORKSPACE_REPO && pin.development_run_id === null);
+}
+
 export function liveQaStageContext(task, identity, pull) {
   checkPull(pull, identity);
-  const explicitBinding = !isBuiltInQaRepository(identity.repo) || authorContract.headedAuthorTask(task);
+  const explicitBinding = !isBuiltInQaRepository(identity.repo) || identity.repo === managedRepositories.WORKSPACE_REPO
+    || authorContract.headedAuthorTask(task);
   const developmentRun = explicitBinding ? task.payload?.current_run_id ?? null : undefined;
   const criteriaHash = explicitBinding ? identity.criteria_sha256 : undefined;
   const binding = taskBinding(task, identity, pull, developmentRun, criteriaHash);
   assert(binding.development_actor === task.claimed_by, 'actor_changed');
   return stageContext(identity, binding);
+}
+
+export class InvalidQaMessageJson extends Error {
+  constructor(threadId) {
+    super('poteto_qa_native_verdict_invalid');
+    this.thread_id = threadId;
+  }
 }
 
 export function readQaNativeTurn(stdout) {
@@ -127,9 +143,10 @@ export function readQaNativeTurn(stdout) {
     && end?.type === 'turn.completed' && turn.every(event => /^item\.(started|updated|completed)$/.test(event?.type)
       && ['reasoning', 'agent_message'].includes(event.item?.type)), 'native_turn_invalid');
   const final = turn.findLast(event => event.type === 'item.completed' && event.item.type === 'agent_message');
+  assert(text(final?.item.text), 'native_verdict_invalid');
   let assessment;
-  try { assessment = JSON.parse(final?.item.text); }
-  catch { throw new Error('poteto_qa_native_verdict_invalid'); }
+  try { assessment = JSON.parse(final.item.text); }
+  catch { throw new InvalidQaMessageJson(thread.thread_id); }
   return { thread_id:thread.thread_id, events_sha256:hash(stdout), assessment };
 }
 
@@ -191,6 +208,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   const stageApproval = await stageApprovalFor(binding);
+  assert(identity.repo !== managedRepositories.WORKSPACE_REPO || pin.development_run_id !== null
+    || binding.stage_pending.every(criterion => stageApproval?.pending_criteria?.includes(criterion)), 'pending_not_approved');
   assert(stageApproval === null || matches(/^[a-f0-9]{64}$/, stageApproval.receipt_sha256), 'stage_receipt_invalid');
   const scopedPending = new Set(stageApproval?.pending_criteria ?? []);
   const pending = new Set([...afterMerge, ...scopedPending]);

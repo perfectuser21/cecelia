@@ -1,3 +1,6 @@
+import {tenantBoard} from '../workflow-foundation/coordination-board.js';
+import {registryFromEnvironment} from '../workflow-foundation/coordination-runtime.js';
+import {idleReviewPoll} from '../workflow-foundation/run-memory.js';
 import {setFoundationRuntimeStatus} from '../workflow-foundation/runtime-status.js';
 import {failFoundationPreflight} from '../workflow-foundation/preflight.js';
 import {Router,json} from 'express';
@@ -6,7 +9,7 @@ import {TASK_MUTATION_RATE_LIMIT_OPTIONS} from './task-mutation-rate-limit.js';
 import defaultPool from '../db.js';
 import {internalAuth,internalAuthOrLoopback} from '../middleware/internal-auth.js';
 import {listFoundationCatalog,createFoundationTask} from '../workflow-foundation/registry.js';
-import {claimFoundationTask,prepareFoundationTask} from '../workflow-foundation/claim.js';
+import {claimFoundationTask,prepareFoundationTask,resumePreclaimTask} from '../workflow-foundation/claim.js';
 import {attestStandaloneNotionTask,authorizeStandaloneOutreach,claimStandaloneNotionTask,finishStandaloneNotionTask} from '../workflow-foundation/standalone-notion.js';
 import {attestBilibiliVerification,createBilibiliVerificationTask} from '../workflow-foundation/standalone-bilibili.js';
 import {reconcileFoundationTask} from '../workflow-foundation/reconcile.js';
@@ -17,6 +20,9 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
  const operator=(req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN
   ? internalAuth(req,res,next):res.status(503).json({error:'bilibili_verification_auth_unconfigured'});
  router.post('/workflows/:id/runtime-status',handle(req=>setFoundationRuntimeStatus(pool,req.params.id,req.body)));
+ router.post('/coordination/:tenant/:request/confirm',
+  (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'coordination_auth_unconfigured'}),
+  handle(req=>tenantBoard(pool,registryFromEnvironment(),req.params.tenant).confirm(req.params.request,req.body)));
  router.get('/catalog',handle(()=>listFoundationCatalog(pool)));
  router.post('/tasks',handle(req=>createFoundationTask(pool,req.body,services)));
  router.post('/standalone/claim',handle(req=>claimStandaloneNotionTask(pool,req.body)));
@@ -27,7 +33,15 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
  router.post('/standalone/finish',handle(req=>finishStandaloneNotionTask(pool,req.body)));
  router.post('/standalone/bilibili-verify-existing',operator,handle(req=>createBilibiliVerificationTask(pool,req.body)));
  router.post('/standalone/attest-bilibili-verify-existing',operator,handle(req=>attestBilibiliVerification(pool,req.body)));
- router.post('/claim',handle(req=>claimFoundationTask(pool,req.body,services)));
+ const reviewIdle = idleReviewPoll(pool);
+ router.post('/claim',handle(async req=>{
+  const result=await claimFoundationTask(pool,req.body,services);
+  await reviewIdle(req.body,result);
+  return result;
+ }));
+ router.post('/tasks/:id/resume-preclaim',
+  (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'foundation_recovery_auth_unconfigured'}),
+  handle(req=>resumePreclaimTask(pool,req.params.id,req.body)));
  router.post('/tasks/:id/ready',handle(req=>prepareFoundationTask(pool,req.params.id,req.body)));
  router.post('/tasks/:id/activity-progress',
   (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'foundation_activity_progress_auth_unconfigured'}),
