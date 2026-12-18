@@ -11,15 +11,18 @@ async function activityFact(db, c, input) {
   requireCommander(path && (!d.activity_id || path.activity_id === d.activity_id), '活动不属于冻结路径');
   const activity = context.activities.find(a => a.id === path.activity_definition_version_id && a.activity_id === path.activity_id);
   requireCommander(activity, '冻结活动定义缺失');
-  const shell = activity.payload.contract?.by === 'shell';
+  const executor = activity.payload.contract?.by;
+  const shell = executor === 'shell';
+  // 旧版 agent 只报告活动结束。冻结合同未指明 agent 时，禁止从回执推定执行类型。
+  const legacy = input.type === 'activity_completed' && d.outcome === 'completed';
+  requireCommander(!legacy || executor === 'agent', 'outcome must be one of pass|fail|skipped|unknown');
   const evidence = { ...(d.evidence ?? {}), runtime_snapshot_sha256: e.definition.runtime_snapshot_sha256 };
   const span = normalizeSpan({ run_id: e.run_id, workflow_id: e.definition.workflow_id,
     activity_id: path.activity_id, step_id: path.step_id, started_at: d.started_at,
     ended_at: input.type === 'activity_completed' ? d.ended_at : null,
     executor_kind: shell ? 'code' : 'agent', executor_id: shell ? 'commander-shell' : 'work-commander',
-    // 旧版 agent 用 completed 表示活动结束，并不证明独立验收通过。
     model: shell ? null : (d.model ?? 'codex'),
-    outcome: !shell && input.type === 'activity_completed' && d.outcome === 'completed' ? 'unknown' : (d.outcome ?? 'unknown'),
+    outcome: legacy ? 'unknown' : (d.outcome ?? 'unknown'),
     evidence, occurrence_key: `commander:${e.attempt}:${input.seq}`, identity_protocol: 2,
     run_binding_id: context.binding.id, reference_id: path.reference_id,
     workflow_definition_version_id: e.definition.workflow_definition_version_id,
