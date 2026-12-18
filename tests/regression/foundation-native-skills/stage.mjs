@@ -2,21 +2,23 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const revisionPattern = /^[a-f0-9]{40}$/;
 const regressionPath = 'tests/regression/foundation-native-skills/run.mjs';
 const minutes = 60_000;
 const versionPattern = /^[0-9]+\.[0-9]+\.[0-9]+$/;
-const required = ['repository', 'worker-sha', 'worker-config', 'skills-root', 'skills-sha',
+export const required = ['repository', 'worker-sha', 'worker-config', 'skills-root', 'skills-sha',
   'node-version', 'npm-version', 'output-dir'];
 
-function readOptions() {
+export function readOptions(args = process.argv.slice(2)) {
   const options = Object.fromEntries(required.map(name => [name, { type: 'string' }]));
-  const { values } = parseArgs({ options: { ...options, help: { type: 'boolean' } } });
+  const { values } = parseArgs({ args, options: { ...options, help: { type: 'boolean' } } });
   if (values.help) {
     console.log('用法：node tests/regression/foundation-native-skills/stage.mjs ' +
       required.map(name => `--${name} <值>`).join(' '));
+    console.log('受管发布入口：node scripts/ops/release-native-worker.mjs --help');
     console.log('从本地 origin/main 的固定 Git SHA 暂存 Mac Worker。输出目录须新建。\n' +
       '此命令只负责暂存和回归。发行方须读回 ready.json 并核对 Worker、Skill 和报告身份后决定是否激活。');
     return null;
@@ -67,7 +69,7 @@ function writeJson(file, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 }
 
-function stage(values) {
+export function stage(values) {
   if (process.platform !== 'darwin') throw Error('macos_required');
   const repository = fs.realpathSync(values.repository);
   const skillsRepository = fs.realpathSync(values['skills-root']);
@@ -115,10 +117,20 @@ function stage(values) {
     runStage(stages, 'regression', process.execPath, [runner, '--worker-root', candidate,
       '--worker-config', config, '--skills-root', skillsRepository, '--skills-revision', skillsSha,
       '--output-dir', regressionOutput], { log, timeout: 20 * minutes, env: regression });
+    if (gitRead(repository, ['hash-object', runner]) !== runnerBlob) throw Error('runner_blob_mismatch');
     const report = path.join(regressionOutput, 'report.json');
     const reportBytes = fs.readFileSync(report);
-    const { centralRevision, runs } = JSON.parse(reportBytes);
-    if (centralRevision !== skillsSha || !Array.isArray(runs) || runs.length === 0) throw Error('report_invalid');
+    const { centralRevision, runs, closeoutProbe } = JSON.parse(reportBytes);
+    const complete = Array.isArray(runs) && runs.length === 4 && runs.every((item, i) =>
+      item?.number === 101 + i && item.mcpActivityDigestMatches === true && item.adbCli === true &&
+      item.noRolloutErrors === true && item.businessResources === false &&
+      item.agentStatus === 'needs_review' && item.closeout === 'blocked');
+    if (centralRevision !== skillsSha || !complete ||
+        closeoutProbe?.synthetic_reported_status !== 'completed' ||
+        closeoutProbe.synthetic_reconciled_status !== 'blocked' ||
+        closeoutProbe.synthetic_reconciliation_reason !== 'foundation_workflow_verification_required') {
+      throw Error('report_invalid');
+    }
     const receipt = {
       schema: 'foundation-native-worker-staging/v1', status: 'ready', ...identity,
       candidate, report, report_sha256: createHash('sha256').update(reportBytes).digest('hex'),
@@ -137,12 +149,12 @@ function stage(values) {
   } finally {
     fs.closeSync(log);
   }
-  console.log(JSON.stringify({ status: 'ready', worker_sha: workerSha, output }));
+  return { status: 'ready', worker_sha: workerSha, output };
 }
 
-try {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) try {
   const values = readOptions();
-  if (values) stage(values);
+  if (values) console.log(JSON.stringify(stage(values)));
 } catch (error) {
   const reason = /^[a-z]+(?:_[a-z]+)+$/.test(error.message) ? error.message : 'staging_input_error';
   console.error(`原生 Worker 暂存失败（${reason}）。已建输出目录时请查看 failed.json 和 stage.log。`);
