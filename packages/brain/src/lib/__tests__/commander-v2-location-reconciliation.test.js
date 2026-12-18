@@ -83,3 +83,39 @@ describe('历史 Commander 对账执行宿主冻结', () => {
     expect(f.releaseLock).not.toHaveBeenCalled();
   });
 });
+
+it('信封有位置但控制记录缺失时不联系远端', async () => {
+  const f = fixture();
+  f.envelope.execution_location = { ...f.location, runtime_root:'~/.openclaw/commander' };
+  delete f.control.execution_location;
+  await reconcileCommanderTask(f.pool, f.taskId, { sshProbe: f.sshProbe });
+  expect(f.sshProbe).not.toHaveBeenCalled();
+});
+
+it.each(['相同','控制记录不同','摘要不同','任务已结束'])('历史交付停止前核对原事件与锁内记录 %s', async mode => {
+  const f = fixture();
+  const { protocol, run_id, attempt, owner_epoch } = f.envelope;
+  const { digest } = await import('../commander-v2-contract.js');
+  const delivery = {protocol,run_id,attempt,owner_epoch,task_id:f.taskId,status:'completed',outputs:{},
+    evidence:['source'], effects:[], cleanup:{completed:true,evidence:['cleanup']}};
+  const event = {protocol,run_id,attempt,owner_epoch,seq:1,type:'delivery',data:delivery};
+  f.control.phase = 'awaiting_stop';
+  f.control.last_seq = 1;
+  f.control.delivery = mode === '控制记录不同' ? {...delivery,status:'failed'} : delivery;
+  f.sshProbe.mockResolvedValue(JSON.stringify({envelope:f.envelope,delivery,events:[event],
+    runtime:{phase:'awaiting_verify',execution_stopped:true}}));
+  f.db.query.mockImplementation(async sql => {
+    if (sql.startsWith('SELECT payload FROM task_events')) return {rows:[{payload:{...event,
+      sha256:mode === '摘要不同' ? 'different' : digest(event)}}]};
+    if (sql.startsWith('SELECT * FROM tasks')) {
+      const row=structuredClone(f.task);
+      if (sql.includes('FOR UPDATE') && mode === '任务已结束') row.status='completed';
+      return {rows:[row]};
+    }
+    return {rows:[]};
+  });
+  const finishRun=vi.fn();
+  await reconcileCommanderTask(f.pool,f.taskId,{sshProbe:f.sshProbe,finishRun,releaseLease:f.releaseLease,releaseLock:f.releaseLock});
+  for (const fn of [finishRun,f.releaseLease,f.releaseLock]) expect(fn).toHaveBeenCalledTimes(mode === '相同' ? 1 : 0);
+  expect(f.db.query.mock.calls.some(([sql])=>/status\s*=\s*'completed'/.test(sql))).toBe(false);
+});
