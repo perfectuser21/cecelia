@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {normalizeRunReview} from '../../src/workflow-foundation/run-report.js';
 
-// The Workflow writes this data file as its final action. The host only transports it.
+export function readWorkspaceResult(workspace) {
+  return readWorkspaceJson(workspace,'workflow-result.json',32 * 1024);
+}
 export function readWorkflowResult(runDir) {
   return readLocalJson(runDir,'workflow-result.json',32 * 1024);
 }
@@ -18,6 +20,10 @@ export function readRunReview(runDir,job) {
 
 function readLocalJson(runDir,name,limit) {
   const workspace = path.join(fs.realpathSync(runDir), 'workflow-agent', 'workspace');
+  return readWorkspaceJson(workspace,name,limit);
+}
+
+function readWorkspaceJson(workspace,name,limit) {
   if (fs.realpathSync(workspace) !== workspace) throw Error('workflow_result_workspace_invalid');
   const file = path.join(workspace, name);
   let fd;

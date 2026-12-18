@@ -187,7 +187,7 @@ async function execute(config) {
   }
 }
 
-function startServer({spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot},session) {
+function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,options,prompt,deadlineMs,signal,registerAgentRoot},session) {
   return new Promise((resolve,reject)=>{
     const child=spawnProcess(command,args,{...options,detached:true,stdio:['pipe','pipe','pipe']});
     let reason,closed=false,finished=false,accept;
@@ -251,7 +251,7 @@ function startServer({spawnProcess,command,args,options,prompt,deadlineMs,signal
       if(reason||closed)return;
       accept=workflowSession({
         send:message=>child.stdin.write(JSON.stringify(message)+'\n'),
-        workspace:options.cwd,prompt,onThread:session.onThread,threadId:session.threadId,
+        taskId,runId,businessDeadlineMs,workspace:options.cwd,prompt,onThread:session.onThread,threadId:session.threadId,
         finish(){finished=true;child.stdin.end();},fail:stop,
       });
     }).catch(()=>stop('workflow_parent_registration_failed'));
@@ -337,7 +337,7 @@ export async function runCodexWorkflowParent({
     const agent_sessions=await execute({activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
       '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
       'app-server','--listen','stdio://'],taskId,runId,
-      options:{cwd:workspace,env},prompt,stdout,stderr,deadlineMs:stopDeadline,signal,registerAgentRoot,
+      options:{cwd:workspace,env},prompt,stdout,stderr,businessDeadlineMs:deadlineMs,deadlineMs:stopDeadline,signal,registerAgentRoot,
       onStdout:progress?activityOutput(activityKeys,report):undefined});
     const run_review=readRunReview(root,{task_id:taskId,run_id:runId,
       contract:{activities:activityKeys.map(key=>({key}))}});
