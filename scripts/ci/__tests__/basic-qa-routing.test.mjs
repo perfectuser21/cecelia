@@ -111,6 +111,26 @@ test('PR scripts 组按事件双 SHA 报告影子分流，不改写签名', () =
   assert.match(step, /if: matrix.component == 'scripts' && github.event_name == 'pull_request'/);
   assert.ok(step.includes('BASE_REF: \'${{ github.event.pull_request.base.sha }}\''));
   assert.ok(step.includes('HEAD_REF: \'${{ github.event.pull_request.head.sha }}\''));
-  assert.match(step, /run: node scripts\/ci\/qa-routing\.mjs --ci-shadow "\$BASE_REF" "\$HEAD_REF"\s*$/);
+  assert.match(step, /run: node scripts\/ci\/run-basic-check\.mjs qa-shadow "\$BASE_REF" "\$HEAD_REF"\s*$/);
   assert.doesNotMatch(step, /continue-on-error|\|\| true|GITHUB_TOKEN/);
+});
+
+test('共享 CI 命令以同一对提交分流与回放，缺少完整回放输入时拒绝',t=>{
+  const {cwd,put,commit,base}=fixture(t);
+  put('scripts/ci/foo.mjs','export default 1');
+  const head=commit();
+  const runner=fileURLToPath(new URL('../run-basic-check.mjs',import.meta.url));
+  const run=(...args)=>spawnSync(process.execPath,[runner,...args],{cwd,encoding:'utf8'});
+  const result=run('qa-shadow',base,head);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout),{shadow:true,base,head,route:'self-repair',changedFiles:1});
+  const missing=run('qa-shadow',base,head,'/tmp/no-case');
+  assert.notEqual(missing.status,0);
+  assert.equal(missing.stdout,'');
+  const replay=['/tmp/public.cjs','c'.repeat(64),'sha256:'+'d'.repeat(64)];
+  const steps=JSON.parse(run('--list','qa-shadow',base,head,...replay).stdout);
+  assert.equal(steps.length,2);
+  assert.deepEqual(steps[0].args.slice(-2),[base,head]);
+  assert.deepEqual(steps[1].args.slice(1),[base,head,...replay]);
+  assert.doesNotMatch(JSON.stringify(steps),/signature|independent_e2e|merge-gate/);
 });
