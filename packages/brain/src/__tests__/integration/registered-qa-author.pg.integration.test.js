@@ -352,7 +352,8 @@ it.each([
     await recordCodingQaFailure(pool,await get(),candidate,{status:'exited',exit_code:78,signal:null,repo,
       development_run_id:null,run_id:failed_qa_run_id,criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
     const task=await get(), binding=author.authorBinding(task);
-    const app=express().use(createCodingMergeGateRouter({pool}));
+    const dispatchQa=async({action})=>({run_id:failed_qa_run_id,status:action==='start'?'already_accepted':'running'});
+    const app=express().use(createCodingMergeGateRouter({pool,dispatchQa}));
     const query={repo,pr,head,base,task_id:id,failed_qa_run_id};
     const read=async(extra={})=>(await request(app).get('/candidate/independent').query({...query,...extra})
       .set('Authorization','Bearer '+token).expect(409)).body;
@@ -379,10 +380,54 @@ it.each([
     expect(await read()).toEqual(accepted);
     const setActor=actor=>pool.query("UPDATE tasks SET result=jsonb_set(result,'{actor}',to_jsonb($2::text)) WHERE id=$1",
       [binding.author_task_id,actor]);
+    // 真实路由和数据库回执接入轮询器。执行器状态落后时仍只接受本次已验证的拒绝。
+    const gate=async()=>{
+      const {checkPotetoMergeCandidate}=await import('../../../../../scripts/ci/poteto-merge-gate.mjs');
+      const branch=task.payload.branch;
+      const pull={number:pr,state:'open',draft:false,merged:false,html_url:url,
+        base:{repo:{full_name:repo,default_branch:'main'},ref:'main',sha:base},head:{repo:{full_name:repo},ref:branch,sha:head}};
+      const github=async address=>Response.json(String(address).endsWith('/git/ref/heads/main')
+        ? {ref:'refs/heads/main',object:{type:'commit',sha:base}} : pull);
+      const updates=[], reads=[];
+      let elapsed=0;
+      const fetchFn=async(raw,options)=>{
+        const u=new URL(raw);
+        if (u.hostname==='api.github.com') {
+          if (options.method==='POST') {
+            updates.push(JSON.parse(options.body));
+            return new Response(null,{status:201});
+          }
+          return u.pathname.endsWith('/pulls') ? Response.json([pull]) : github(raw);
+        }
+        const path=u.pathname.slice('/api/brain/internal/coding-merge'.length)+u.search;
+        if (u.searchParams.has('failed_qa_run_id')) reads.push(u.searchParams.get('failed_qa_run_id'));
+        const response=await request(app)[options.method.toLowerCase()](path).set(options.headers);
+        return Response.json(response.body,{status:response.status});
+      };
+      vi.stubEnv('GITHUB_TOKEN',randomUUID());
+      vi.stubGlobal('fetch',github);
+      try {
+        await expect(checkPotetoMergeCandidate({repo,completedCi:{head,branch},independent:true,launchQa:true,
+          githubToken:'fixture',brainToken:token,fetchFn,deadlineMs:61000,now:()=>elapsed,wait:async ms=>{elapsed+=ms;}}))
+          .rejects.toThrow(/POTETO_MERGE_/);
+      } finally {vi.unstubAllGlobals();}
+      expect(updates.map(row=>row.state)).not.toContain('success');
+      return {updates,reads,elapsed};
+    };
     await setActor('wrong-owner');
     expect(await read()).toEqual(blocked);
+    if (exit_code===88) {
+      const pending=await gate();
+      expect(pending.updates.at(-1).description).toBe('独立验收等待超出总预算');
+    }
     await setActor(author.OWNER);
     expect(await read()).toEqual(accepted);
+    if (exit_code===88 || exit_code===85) {
+      const terminal=await gate();
+      expect(terminal.updates.at(-1).description).toBe(exit_code===88?'独立验收用例复核被拒绝':'独立验收用例生成缺项');
+      expect(terminal.reads).toEqual([failed_qa_run_id]);
+      expect(terminal.elapsed).toBeLessThan(61000);
+    }
     await pool.query("UPDATE tasks SET result=jsonb_set(result,'{evidence,worker_receipt,run_id}',to_jsonb($2::text)) WHERE id=$1",
       [binding.author_task_id,randomUUID()]);
     expect(await read()).toEqual(blocked);
