@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
-import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
+import { usesScopedQaStage } from './poteto-qa-issuer.mjs';
 import launcherPolicy from './coding-runner.cjs';
 import { createPotetoQaLedger, runManagedPotetoQa, runManagedToonflowPostMerge } from './poteto-qa-ledger.mjs';
 import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY } from './poteto-qa-stage-store.mjs';
@@ -62,7 +62,7 @@ export async function launchPotetoQa(pin, profileFile) {
   const codex = { actor: profile.actor, codexBin: profile.codex_bin, codexAuth: profile.codex_auth,
     model: profile.model, scratchRoot: profile.scratch_root };
   const taskLedger = createPotetoQaLedger(ledger);
-  const scoped = pin.repo === CECELIA_QA_REPO;
+  const scoped = usesScopedQaStage(pin);
   const legacyAfterMerge = scoped ? [] : profile.after_merge ?? [];
   const readStoredStage = context => {
     if (!context.stagePending.length) return null;

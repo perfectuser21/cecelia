@@ -14,7 +14,13 @@ it('Workspace 有头候选只允许当前独立签名批准的分期，补件重
   const publicKey = reviewKeys.publicKey;
   const store = createPotetoQaStageStore({ root: path.join(fs.realpathSync(root), 'stage'), publicKey,
     ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
+  const original = liveQaStageContext(task, pin, pull);
+  const stage = task.result.coding_pathway_stage_verification;
+  const extra = { criterion: stage.pending_criteria.shift(), ref: '/fixture/checks.json', sha256: '7'.repeat(64) };
+  stage.evidence.push(extra);
+  task.result.ship_candidate.evidence.push({ path: extra.ref, sha256: extra.sha256 });
   const context = liveQaStageContext(task, pin, pull);
+  expect(context.stagePending).toEqual(original.stagePending.slice(1));
   const registerStage = createStageRegistration({ ledger, publicKey, store, reviewer, readCase, ensureActive() {} });
   const runAsQa = vi.fn();
   const replay = createRegistrationReplay({ cfg: { after_merge: [] }, ledger, stageStore: store, runAsQa });

@@ -20,19 +20,21 @@ const events = assessment => [{ type: 'thread.started', thread_id: randomUUID() 
   { type: 'turn.completed' }].map(event => JSON.stringify(event)).join('\n');
 afterEach(() => directories.splice(0).forEach(directory => fs.rmSync(directory, { recursive: true, force: true })));
 
-function fixture(productionCriterion) {
+function fixture(productionCriterion, repo = 'cecelia') {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-phase-review-')));
   directories.push(directory);
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const candidate = result.ship_candidate;
   const stage = result.coding_pathway_stage_verification;
+  candidate.repo = 'perfectuser21/' + repo;
+  candidate.pr_url = stage.pr_url = 'https://github.com/' + candidate.repo + '/pull/' + candidate.pr_number;
   const { acceptance } = result.coding_pathway_selection;
   if (productionCriterion) acceptance[2] = productionCriterion;
   stage.evidence.push({ ...stage.evidence[0], criterion: acceptance[1] });
   stage.pending_criteria = acceptance.slice(2);
   const task = { id: taskId, status: 'in_progress', task_type: 'dev', executor_kind: 'headed-session',
-    claimed_by: candidate.actor, payload: { repo: 'cecelia', headed_manual: 'true', work_kind: 'coding_mutation',
+    claimed_by: candidate.actor, payload: { repo, headed_manual: 'true', work_kind: 'coding_mutation',
       branch: 'cp-original', routing_receipt_id: randomUUID(), base_sha: 'f'.repeat(40) }, result };
   const identity = { task_id: taskId, repo: candidate.repo, pr: candidate.pr_number, base: 'b'.repeat(40),
     head: candidate.head_sha, criteria_sha256: author.criteriaDigest(acceptance) };
@@ -84,8 +86,8 @@ it('Cecelia 补件只按该候选的独立授权预留，其他仓仍保留原�
   expect(runAsQa).toHaveBeenCalledTimes(1);
 });
 
-it('独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async () => {
-  const f = fixture();
+it.each(['cecelia', 'zenithjoy-workspace'])('%s 独立复核登记同一候选，首次签发和补件都只取合并前的真实用例', async repo => {
+  const f = fixture(undefined, repo);
   const judge = vi.fn();
   const review = vi.fn(async (context,intent) => {
     await reviewQaStage(context, { ...f.review,intent });

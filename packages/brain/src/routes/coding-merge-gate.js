@@ -18,7 +18,7 @@ import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
 import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
-import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyRegisteredHeadedCandidate, verifyRegisteredWorkerCandidate } from '../lib/managed-github-candidate.js';
+import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyHeadedQaCandidate, verifyRegisteredHeadedCandidate, verifyRegisteredWorkerCandidate } from '../lib/managed-github-candidate.js';
 
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
@@ -60,6 +60,25 @@ function mergeIdentity(query, allowRegistered = false) {
   return { repo, pr: Number(pr), head, url: `https://github.com/${repo}/pull/${pr}` };
 }
 
+function matchesStageSeal(task, identity, base, proof) {
+  const seal = task.result?.[QA_STAGE_SEAL];
+  return Boolean(seal) && seal.approval_sha256 === proof.stage_approval_sha256
+    && isDeepStrictEqual(seal.approved_criteria, proof.stage_approval_pending_criteria)
+    && seal.signature === task.result.independent_e2e?.signature && seal.head === identity.head
+    && seal.base === base && seal.task_id === task.id && seal.repo === identity.repo
+    && seal.pr === identity.pr && seal.pr_url === identity.url;
+}
+
+async function verifyWorkspaceStage(pool, task, identity, base, pending, proof) {
+  if (!proof.stage_approval_sha256 || !isDeepStrictEqual(proof.stage_approval_pending_criteria, pending)) return false;
+  return verifyHeadedQaCandidate(pool, task, identity, base);
+}
+
+function requiresWorkspaceStage(task, identity, pending, proof) {
+  return identity.repo === WORKSPACE_REPO && (Boolean(proof.stage_approval_sha256)
+    || (task.task_type === 'dev' && task.executor_kind === 'headed-session' && pending?.length > 0));
+}
+
 // 与任务详情使用相同的只读权限，只返回合并所需的已核验身份。
 export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY }) {
   return async (req, res) => {
@@ -72,12 +91,16 @@ export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.
     }
     try {
       const { rows: [task] } = await pool.query(
-        'SELECT id, status, claimed_by, task_type, payload, result FROM tasks WHERE id = $1', [taskId],
+        'SELECT id, status, claimed_by, task_type, executor_kind, payload, result FROM tasks WHERE id = $1', [taskId],
       );
       if (!task) return res.status(404).json({ code: 'CODING_MERGE_TASK_MISSING' });
       const receipt = verifyCodingMergeCandidate(task, identity);
       const proof = receipt && readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
-      if (!proof || !await verifyGitHubCandidate(identity, base)) {
+      const scoped = proof && requiresWorkspaceStage(task, identity, receipt.pending_criteria, proof);
+      if (!proof || (scoped
+        ? !matchesStageSeal(task, identity, base, proof)
+          || !await verifyWorkspaceStage(pool, task, identity, base, receipt.pending_criteria, proof)
+        : !await verifyGitHubCandidate(identity, base))) {
         return res.status(409).json({ code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
       }
       return res.json({ task_id: task.id, repo: identity.repo, pr: identity.pr, head, base,
@@ -158,15 +181,14 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const approval = proof.stage_approval_sha256;
         const approvedCriteria = proof.stage_approval_pending_criteria;
         const priorStage = task.result?.[QA_STAGE_SEAL];
-        if (!writing && approval && (priorStage?.approval_sha256 !== approval
-          || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)
-          || priorStage.signature !== task.result?.independent_e2e?.signature
-          || priorStage.head !== identity.head || priorStage.base !== base || priorStage.task_id !== task.id)) {
+        const scoped = requiresWorkspaceStage(task, identity, receipt.pending_criteria, proof);
+        if ((scoped && !await verifyWorkspaceStage(pool, task, identity, base, receipt.pending_criteria, proof))
+          || (!writing && approval && !matchesStageSeal(task, identity, base, proof))) {
           return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
         }
         if (writing) {
           const sealed = toonflow || registeredWorker;
-          if ((approval && identity.repo !== 'perfectuser21/cecelia')
+          if ((approval && !scoped && identity.repo !== 'perfectuser21/cecelia')
             || (priorStage?.head === identity.head && priorStage.base === base
               && (priorStage.approval_sha256 !== approval || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)))) {
             return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
