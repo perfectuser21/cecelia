@@ -179,21 +179,9 @@ Sub Area 对应关系：`packages/brain/` → brain，`scripts/dev/` → 开发�
 
 ## 9. 任务完成后必须回写（CRITICAL）
 
-PR 合并后，必须执行以下两件事：
+原任务执行者按本次加载的团队 `/dev` 核对实际合并结果、目标分支和全部验收证据。仍有部署或业务验收待完成时保留原任务，完成后按原单写回事实、证据、执行者和交接，核对本任务分支回收结果。
 
-**回写 Brain 任务状态**：
-```bash
-curl -X PATCH localhost:5221/api/brain/tasks/{task_id} \
-  -H "Content-Type: application/json" \
-  -d '{"status":"completed","result":{"pr_url":"...","merged":true}}'
-```
-
-**更新文档路由表**（如果本次 PR 改变了系统状态）：
-- 巡检状态变了 → 更新 `docs/current/README.md` 的巡检表
-- 新增了系统能力 → 更新 `docs/current/SYSTEM_MAP.md`
-- 文档不用 /dev，直接改直接 commit
-
-**不需要用户提醒**，这是每次任务结束的标准动作。
+若任务改变系统状态，按实际影响更新 `docs/current/README.md` 的巡检表或 `docs/current/SYSTEM_MAP.md`，文档变更同样遵守仓库分支与 PR 规则。
 
 ## 硬规则摘要（Hard Rules Summary — Codex/Grok 同步锚点）
 
@@ -221,7 +209,7 @@ curl -X PATCH localhost:5221/api/brain/tasks/{task_id} \
 10. 不允许凭记忆/猜测编造架构、跳过 DevGate、引用已废弃的旧路径。
 
 ### 任务追踪
-11. 改代码走 `/dev` 流程（bug 修复 / 小改动 / 大功能三条路径）。
+11. 编程从团队 `/dev` 读取固定 P-Stack 的 Poteto Mode 和适用 PLAY。先核实意图与验收，按原剧本推进。授权明确时 PrepPRD 后继续，原负责人按 Babysit 和 Shipping 跟进至约定交付。
 12. 任务生命周期状态通过 Brain API（`localhost:5221`）管理，不使用临时 ad-hoc 状态记录。
 
 ### 决策留痕

@@ -81,6 +81,7 @@ export const EXTERNALLY_EXECUTED_KINDS = Object.freeze([
 export function isExternallyExecuted(task) {
   if (!task) return false;
   if (isExternalWorkerTask(task)) return true;
+  // 独立补测由 hasBoundQaAuthor 核对父任务、当前提交和路由，子单自身不能证明绑定。
   // 受管编码的持久化执行体由实际 Worker 派发写入，原 run 归签名 Worker 回执裁决。
   if (task.task_type === 'codex_dev' && task.executor_kind === 'external-worker') return true;
   if (isCommanderVerification(task)) return true;

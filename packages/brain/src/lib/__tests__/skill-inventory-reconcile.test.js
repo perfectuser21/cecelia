@@ -13,13 +13,8 @@ const inv = (over = {}) => ({
   contents: { d1: '---\ndescription: 甲描述\n---\n# a', d2: '# 旧副本', d3: '---\ndescription: |\n  多行\n  描述\n---\n', d4: '# bs' },
   sources: {
     claude: { status: 'ok', items: [item('alpha', 'd1', { real_path: '/h/perfect21/zenithjoy-skills/alpha/SKILL.md' }), item('solo', 'd3')], broken: ['ghost'] },
-    agents: { status: 'ok', items: [item('brainstorming', 'd4', { real_path: '/h/.claude-account1/plugins/cache/superpowers/x/brainstorming/SKILL.md' })], broken: [] },
+    agents: { status: 'ok', items: [item('openclaw/alpha', 'd2'), item('brainstorming', 'd4', { real_path: '/h/.claude-account1/plugins/cache/superpowers/x/brainstorming/SKILL.md' })], broken: [] },
     repo: { status: 'ok', items: [item('alpha', 'd1', { path: '/h/perfect21/zenithjoy-skills/alpha/SKILL.md' })] },
-    openclaw: { status: 'ok', items: [
-      { ...item('alpha', 'd2', { path: '/ws/skills/alpha/SKILL.md' }), source: 'openclaw-workspace', agents: ['a'], assigned: ['a'] },
-      { ...item('openclaw/beta', 'd2', { path: '/ws/skills/beta/SKILL.md' }), source: 'openclaw-workspace', agents: ['a', 'b'], assigned: ['a'] },
-      { ...item('brainstorming', 'd4'), source: 'agents-skills-personal', agents: ['a'], assigned: [] },
-    ] },
     ...over,
   },
 });
@@ -42,13 +37,12 @@ describe('基础函数', () => {
     expect(frontmatterDescription('---\ndescription: |\n  多行\n  描述\n---\n')).toBe('多行 描述');
     expect(frontmatterDescription('# 无 frontmatter')).toBeNull();
   });
-  it('suggestTier：已在 OpenClaw → null；研发链 → C；CC 专属机制 → B；其余 A', () => {
-    expect(suggestTier('beta', '', ['openclaw'])).toBeNull();
-    expect(suggestTier('harness-planner', '', ['claude-code'])).toBe('C');
-    expect(suggestTier('x', '然后 Skill({"skill":"dev"})', ['claude-code'])).toBe('C');
-    expect(suggestTier('x', '读 ~/.claude/skills/y', ['claude-code'])).toBe('B');
-    expect(suggestTier('x', '用 mcp__notion__search', ['claude-code'])).toBe('B');
-    expect(suggestTier('nas', '普通说明', ['claude-code'])).toBe('A');
+  it('suggestTier：研发链 → C；CC 专属机制 → B；其余 A', () => {
+    expect(suggestTier('harness-planner', '')).toBe('C');
+    expect(suggestTier('x', '然后 Skill({"skill":"dev"})')).toBe('C');
+    expect(suggestTier('x', '读 ~/.claude/skills/y')).toBe('B');
+    expect(suggestTier('x', '用 mcp__notion__search')).toBe('B');
+    expect(suggestTier('nas', '普通说明')).toBe('A');
   });
 });
 
@@ -57,23 +51,28 @@ describe('buildRecords', () => {
   const by = Object.fromEntries(records.map((r) => [r.name, r]));
 
   it('同名归一行，前缀去掉', () => {
-    expect(Object.keys(by).sort()).toEqual(['alpha', 'beta', 'brainstorming', 'review', 'solo']);
+    expect(Object.keys(by).sort()).toEqual(['alpha', 'brainstorming', 'review', 'solo']);
   });
-  it('原件优先 repo，OpenClaw 旧副本记漂移', () => {
+  it('原件优先 repo，Agents 旧副本记漂移', () => {
     expect(by.alpha.source_kind).toBe('repo');
     expect(by.alpha.content_digest).toBe('d1');
     expect(by.alpha.drift_copies).toBe(1);
-    expect(by.alpha.platforms_installed).toEqual(['claude-code', 'codex', 'openclaw']);
+    expect(by.alpha.platforms_installed).toEqual(['claude-code', 'codex']);
     expect(by.alpha.description).toBe('甲描述');
   });
-  it('OpenClaw 独有 → 原件取在用那份，标 openclaw-workspace，assigned 汇总', () => {
-    expect(by.beta.source_kind).toBe('openclaw-workspace');
-    expect(by.beta.source_path).toBe('/ws/skills/beta/SKILL.md');
-    expect(by.beta.assigned_agents).toEqual(['a']);
-    expect(by.beta.platforms_installed).toEqual(['openclaw']);
+  it('旧快照不再增加技能、平台、指派或漂移，不影响在用来源的健康度', () => {
+    const retired = { status: 'ok', items: [
+      item('solo', 'd2', { source: 'openclaw-managed', assigned: ['a'] }),
+      item('beta', 'd2', { source: 'openclaw-workspace' }),
+    ] };
+    const mixed = buildRecords(inv({ openclaw: retired }), { driftState: drift() });
+    expect(mixed.records).toEqual(records);
+    expect(mixed.counts).toEqual(counts);
+    expect(by.solo.assigned_agents).toEqual([]);
+    expect(buildRecords(inv({ openclaw: { status: 'fail' } }), { driftState: drift() }).sourcesOk).toBe(true);
   });
   it('superpowers：插件缓存路径 → 同时算 claude-code；~/.agents → codex', () => {
-    expect(by.brainstorming.platforms_installed).toEqual(['claude-code', 'codex', 'openclaw']);
+    expect(by.brainstorming.platforms_installed).toEqual(['claude-code', 'codex']);
     expect(by.brainstorming.source_kind).toBe('agents-personal');
   });
   it('Codex：跑场机 codex-gwremote missing 清单里的不算 codex', () => {
@@ -87,10 +86,12 @@ describe('buildRecords', () => {
   it('断链、来源健康度、计数', () => {
     expect([...brokenNames]).toEqual(['ghost']);
     expect(sourcesOk).toBe(true);
-    expect(counts).toEqual({ claude: 2, agents: 1, openclaw: 3, repo: 1 });
+    expect(counts).toEqual({ claude: 2, agents: 2, repo: 1 });
   });
   it('任一来源 fail 或跑场机清单过期 → sourcesOk=false', () => {
-    expect(buildRecords(inv({ openclaw: { status: 'fail', error: 'x' } }), { driftState: drift(), now: Date.now() }).sourcesOk).toBe(false);
+    for (const key of ['agents', 'claude', 'repo']) {
+      expect(buildRecords(inv({ [key]: { status: 'fail', error: 'x' } }), { driftState: drift() }).sourcesOk).toBe(false);
+    }
     const stale = drift({ checked_at: new Date(Date.now() - 4 * 3600e3).toISOString() });
     expect(buildRecords(inv(), { driftState: stale, now: Date.now() }).sourcesOk).toBe(false);
     expect(buildRecords(inv(), { driftState: null, now: Date.now() }).sourcesOk).toBe(false);
@@ -105,7 +106,7 @@ describe('buildRecords', () => {
 
 describe('熔断与缺席判定', () => {
   it('某来源比上轮少 >10% 就熔断', () => {
-    expect(trippedSources({ claude: 100, openclaw: 50 }, { claude: 89, openclaw: 50 })).toEqual(['claude']);
+    expect(trippedSources({ claude: 100, openclaw: 50 }, { claude: 89 })).toEqual(['claude']);
     expect(trippedSources({ claude: 100 }, { claude: 91 })).toEqual([]);
     expect(trippedSources(null, { claude: 1 })).toEqual([]);
   });

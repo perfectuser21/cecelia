@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "workflow": "foundation_run_optimization",
+    "goal": "按同一工作流截止本批的运行统计核对版本、异常和用量，提出可验证建议及隔离回归计划",
+    "activities": [
+      {
+        "key": "analyze",
+        "order": 1,
+        "budget": {
+          "max_duration_s": 420,
+          "heartbeat_s": 10
+        },
+        "acceptance": {
+          "description": "主 Agent 复核分析子 Agent 实际交付，目标与截止标识、终态分母和样本覆盖一致，建议有隔离对照及通过标准"
+        },
+        "failure": {
+          "empty_ok": [],
+          "retryable": [],
+          "fatal": [
+            "invalid_input"
+          ],
+          "needs_human": {
+            "cases": [
+              "invalid_evidence"
+            ]
+          }
+        },
+        "runtime": {
+          "phase": "source",
+          "protocol": "json-stdio-v1",
+          "entry": "packages/brain/scripts/commander-workflow/codex-workflow-parent.mjs",
+          "executor_kind": "agent"
+        }
+      }
+    ]
+  },
+  "profile": {
+    "commander": {
+      "provider": "codex"
+    },
+    "workflow_agent": {
+      "workflow_skill": ".claude/skills/foundation-run-optimization/SKILL.md",
+      "support_files": [
+        ".claude/skills/foundation-run-optimization-analyze/SKILL.md"
+      ]
+    },
+    "files": {
+      ".claude/skills/foundation-run-optimization-analyze/SKILL.md": "da141ecaef52df5850c617782b0d02fc6f851355de88105166060687a7bb0e7a",
+      ".claude/skills/foundation-run-optimization/SKILL.md": "11f6df20ff48a564e727cf8a22635d85bf907f1da7e2187663d2480862215d81"
+    }
+  }
+}
