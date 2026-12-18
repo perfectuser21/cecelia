@@ -1,3 +1,5 @@
+import { registerTerminalScenarios } from './qa-terminal-scenarios.js';
+import { registerWorkspaceAuthorScenarios } from './workspace-author-scenarios.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -34,6 +36,8 @@ beforeAll(async () => {
   }
   await pool.query("INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config) VALUES('qa','zenithjoy-skills','git-v1',jsonb_build_object('source_repo','perfectuser21/zenithjoy-skills')) ON CONFLICT DO NOTHING");
   await seedActiveF1(pool,'qa','F1');
+  await pool.query("INSERT INTO map_scope_repositories(scope_key,repo,adapter_key) VALUES('cecelia','cecelia','legacy-ledger-v1') ON CONFLICT DO NOTHING");
+  await seedActiveF1(pool,'cecelia','F1');
 });
 afterAll(async () => {
   await pool?.end();
@@ -87,6 +91,48 @@ it('同一签名缺项并发只入一张子单、一次作者运行，受控登�
   expect(proof).toMatchObject({status:'completed',result:{actor:author.OWNER,evidence:{worker_receipt:{exit_code:0}}}});
   expect(calls.at(-1)).toMatchObject({action:'start',phase:'qa',candidate:{...f.candidate,retry:'1'}});
   expect(runs.size).toBe(2);
+});
+
+it('Cecelia 前台原单变基后按实际 QA 基线登记同一子单，并复验同一候选', async () => {
+  const repo = 'perfectuser21/cecelia', pr = 37, base = 'd'.repeat(40), head = 'e'.repeat(40);
+  const startingBase = 'a'.repeat(40);
+  const sourceId = randomUUID();
+  const criteria = ['读回应用实际配置'];
+  const created = await createRoutedTask(pool, {
+    source: 'api', source_id: sourceId, title: '前台独立验收夹具 ' + sourceId,
+    mutation_intent: 'write', declared_change_kind: 'new_capability', repo_hint: repo, map_scope_hint: ['F1'],
+    branch: 'cp-headed-qa-' + sourceId, base_sha: startingBase, metadata: { headed_manual: 'true', mode: 'headed' },
+    task: { executor_kind: 'headed-session' },
+  }, [{ repo: 'cecelia', aliases: [repo] }]);
+  const id = created.task_id;
+  const get = async () => (await pool.query('SELECT * FROM tasks WHERE id=$1', [id])).rows[0];
+  const candidate = { repo, pr, base, head, url: `https://github.com/${repo}/pull/${pr}` };
+  const result = {
+    coding_pathway_selection: { acceptance: criteria },
+    ship_candidate: { task_id: id, pr_state: 'OPEN', actor: 'headed-coder',
+      merged: false, pr_number: pr, pr_url: candidate.url, head_sha: head, repo },
+  };
+  await pool.query("UPDATE tasks SET status='in_progress',claimed_by='headed-coder',result=$2 WHERE id=$1", [id, result]);
+  await recordCodingQaFailure(pool, await get(), { ...candidate, retry: '25' }, {
+    repo, development_run_id: null, run_id: randomUUID(), criteria_sha256: author.criteriaDigest(criteria),
+    status: 'exited', exit_code: 78, signal: null,
+  });
+  const task = await get();
+  expect(task.payload.base_sha).toBe(startingBase);
+  const dispatch = vi.fn(async ({candidate: requested, action}) => requested.phase === 'case-author'
+    ? { status: 'exited', exit_code: 0, signal: null, run_id: randomUUID() }
+    : { status: action === 'inspect' ? 'not_found' : 'accepted' });
+  const invoke = () => advanceRegisteredQaAuthor({pool, task, candidate, dispatch});
+  await invoke();
+  await invoke();
+
+  const {rows: [child, duplicate]} = await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1', [id]);
+  expect(duplicate).toBeUndefined();
+  expect(child).toMatchObject({
+    status: 'completed', claimed_by: author.OWNER,
+    payload: { registered_qa_author: { repo, base, head, development_run_id: null } },
+  });
+  expect(dispatch).toHaveBeenCalledWith({pool, task, candidate: { ...candidate, retry: '26' }, action: 'start'});
 });
 
 it('原单在查询后换头，拒绝旧补件并保持原单和开发 run',async()=>{
@@ -171,3 +217,199 @@ it('普通来源不能伪造独立作者路由；原单缺合法收据也不能�
     .rejects.toThrow('route_violation');
   expect((await pool.query('SELECT id FROM tasks WHERE parent_task_id=$1',[id])).rowCount).toBe(0);
 });
+
+it('旧版失败必须经新版正式回读才获一次重新诊断，并发保持同一子单及固定运行身份',async()=>{
+  const f=await fixture(), bound=author.authorBinding(f.task);
+  const history={schema_version:'fleet-coding-qa-inspect/v1',status:'exited',phase:'case-author',exit_code:1,
+    signal:null,repo:bound.repo,pr:bound.pr,base:bound.base,head:bound.head,task_id:f.id,author_task_id:bound.author_task_id,
+    criteria_sha256:bound.criteria_sha256,failed_qa_run_id:bound.failed_qa_run_id,development_run_id:bound.development_run_id,
+    machine_id:'us-mac-m4',run_id:author.authorRunId(f.task,bound,0),request_nonce:randomUUID()};
+  let current=history;
+  const calls=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,
+    dispatch:async({action,candidate})=>{
+      calls.push([action,candidate.author_attempt]);
+      return candidate.author_attempt===0 ? current : {status:'running'};
+    }});
+  const read=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[bound.author_task_id])).rows[0];
+  await invoke();
+  expect((await read()).status).toBe('failed');
+  current={...history,request_nonce:randomUUID()};
+  await invoke();
+  expect((await read()).status).toBe('failed');
+  const known={...current,author_outcome:{stage:'launcher',category:'unclassified'}};
+  current={...known,run_id:randomUUID()};
+  await invoke();
+  expect((await read()).status).toBe('failed');
+  current=known;
+  await Promise.all(Array.from({length:4},invoke));
+  const recovered=await read();
+  expect(recovered).toMatchObject({status:'in_progress',result:{qa_author_retry:{attempt:1},
+    qa_author_legacy_recheck:{run_id:history.run_id},evidence:{worker_receipt:history}}});
+  await invoke();
+  expect(calls.at(-1)).toEqual(['inspect',1]);
+});
+
+it('基础设施失败超过两次正规接续后持久保存失败，重复轮询不会重新派单',async()=>{
+  const f=await fixture();let t=1000;
+  const seen=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,now:()=>t,
+    dispatch:async({candidate})=>{
+      seen.push(candidate.author_attempt);
+      return {status:'exited',exit_code:75,signal:null,run_id:author.authorRunId(f.task,author.authorBinding(f.task),candidate.author_attempt)};
+    }});
+  for(let i=0;i<5;i++){await invoke();t+=300001;}
+  expect(seen).toEqual([0,1,2]);
+  const {rows:[child]}=await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id]);
+  expect(child).toMatchObject({status:'failed',result:{qa_author_retry:{attempt:2},handoff:{verdict:'FAIL'}}});
+});
+
+it('复核驳回保持终态，每次可恢复的登记端失败在原作者子单保留固定诊断',async()=>{
+  const f=await fixture();
+  let now=1000;
+  const attempts=[];
+  const invoke=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,now:()=>now,
+    dispatch:async({candidate:{author_attempt:attempt}})=>{
+      attempts.push(attempt);
+      return {status:'exited',signal:null,run_id:author.authorRunId(f.task,author.authorBinding(f.task),attempt),
+        ...(attempt===0 ? {exit_code:89,author_outcome:{stage:'registrar',category:'unavailable'}}
+          : {exit_code:88,author_outcome:{stage:'review',category:'rejected'}})};
+    }});
+  const read=async()=>(await pool.query('SELECT status,result FROM tasks WHERE parent_task_id=$1',[f.id])).rows[0];
+  await invoke();
+  expect(await read()).toMatchObject({status:'in_progress',result:{qa_author_retry:{attempt:1,
+    author_outcome:{stage:'registrar',category:'unavailable'}}}});
+  now+=300001;
+  await invoke();
+  await invoke();
+  expect(attempts).toEqual([0,1]);
+  expect(await read()).toMatchObject({status:'failed',result:{evidence:{worker_receipt:{
+    author_outcome:{stage:'review',category:'rejected'}}},handoff:{verdict:'FAIL'}}});
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{coding_pathway_qa_failure,run_id}',to_jsonb($2::text)) WHERE id=$1",[f.id,randomUUID()]);
+  const dispatch=vi.fn(async()=>({status:'running'}));
+  await advanceRegisteredQaAuthor({pool,task:await f.get(),candidate:f.candidate,dispatch});
+  expect(dispatch).not.toHaveBeenCalled();
+  expect((await read()).status).toBe('failed');
+
+});
+
+it('原负责人从同一父单读回首轮和终态签名判断，重启不能重复发起修订',async()=>{
+  const {createHash}=await import('node:crypto');
+  const {readRegisteredQaAuthorFeedback:read}=await import('../../lib/registered-qa-author.js');
+  const f=await fixture(), binding=author.authorBinding(f.task);
+  const run_id=author.authorRunId(f.task,binding,0);
+  const pin={...binding,phase:'case-author',run_id};
+  const first={round:0,kind:'repairable',reason:'weak_assertion',criteria_sha256:binding.criteria_sha256,
+    binding_sha256:author.authorFeedbackBinding(pin),criterion_sha256:createHash('sha256').update(binding.criteria[0]).digest('hex'),
+    proposal_sha256:'1'.repeat(64)};
+  const second={...first,round:1,proposal_sha256:'2'.repeat(64),kind:'terminal',reason:'unrelated_scope'};
+  let observed={...pin,status:'running',author_feedback:[first]};
+  const dispatch=vi.fn(async()=>observed), step=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,dispatch});
+  await step();
+  expect(await read(pool,f.id)).toMatchObject({task_id:f.id,head:binding.head,author_task_id:binding.author_task_id,
+    feedback:[{criterion:binding.criteria[0],round:0,reason:'weak_assertion'}]});
+  observed={...pin,status:'exited',exit_code:86,signal:null,author_outcome:author.authorOutcome(86,null,true),author_feedback:[first,second]};
+  await Promise.all([step(),step()]);
+  expect((await pool.query('SELECT status,result FROM tasks WHERE id=$1',[binding.author_task_id])).rows[0]).toMatchObject({status:'failed'});
+  expect((await read(pool,f.id)).feedback.map(r=>r.kind)).toEqual(['repairable','terminal']);
+  const calls=dispatch.mock.calls.length;
+  await step();
+  expect(dispatch).toHaveBeenCalledTimes(calls);
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{coding_pathway_qa_failure,run_id}',to_jsonb($2::text)) WHERE id=$1",[f.id,randomUUID()]);
+  await advanceRegisteredQaAuthor({pool,task:await f.get(),candidate:f.candidate,dispatch});
+  expect(dispatch).toHaveBeenCalledTimes(calls);
+  expect((await read(pool,f.id)).run_id).toBe(run_id);
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',to_jsonb($2::text)) WHERE id=$1",[f.id,'c'.repeat(40)]);
+  expect(await read(pool,f.id)).toBeNull();
+});
+
+it.each([87,88])('复核退出 %i 后只恢复经同一 Worker 确认的无效响应，保留原单和失败记录',async code=>{
+  const {createHash}=await import('node:crypto');
+  const f=await fixture(), binding=author.authorBinding(f.task);
+  const {criteria,...identity}=binding;
+  const receipt=attempt=>{
+    const pin={...identity,phase:'case-author',run_id:author.authorRunId(f.task,binding,attempt)};
+    const feedback={round:0,kind:'repairable',reason:'wrong_entrypoint',criteria_sha256:binding.criteria_sha256,
+      binding_sha256:author.authorFeedbackBinding(pin),criterion_sha256:createHash('sha256').update(criteria[0]).digest('hex'),
+      proposal_sha256:'2'.repeat(64)};
+    return {...pin,schema_version:'fleet-coding-qa-inspect/v1',machine_id:'us-mac-m4',request_nonce:randomUUID(),
+      status:'exited',signal:null,exit_code:code,author_outcome:author.authorOutcome(code,null,true),author_feedback:[feedback]};
+  };
+  const original=receipt(0), calls=[];
+  let current=original;
+  const step=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push([action,candidate.author_attempt]);
+    return current;
+  }});
+  const read=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[binding.author_task_id])).rows[0];
+  await step();
+  const failed=await read();
+  expect(failed.status).toBe('failed');
+  current={...original,run_id:randomUUID()};
+  await step();
+  expect((await read()).status).toBe('failed');
+  current={...original,request_nonce:randomUUID()};
+  await step();
+  if(code===88){
+    expect((await read()).status).toBe('failed');
+    expect(calls).toEqual([['inspect',0]]);
+    return;
+  }
+  expect(await read()).toMatchObject({status:'in_progress',result:{
+    qa_author_retry:{attempt:1},qa_author_review_recovery:{worker_receipt:original,handoff:failed.result.handoff},
+  }});
+  current={status:'not_found'};
+  await step();
+  expect(calls.slice(-2)).toEqual([['inspect',1],['start',1]]);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
+  current=receipt(1);
+  expect(current.run_id).not.toBe(original.run_id);
+  await step();
+  expect(calls.at(-1)).toEqual(['inspect',1]);
+  expect((await read()).status).toBe('failed');
+  const count=calls.length;
+  await step();
+  expect(calls).toHaveLength(count);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
+});
+
+it('启动误退队且保留领取的补测只查询原运行，不重建、不重发，不恢复已释放的单',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:'running'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  const binding=author.authorBinding(f.task);
+  const queued=await pool.query(`UPDATE tasks SET status='queued',
+    payload=payload || '{"watchdog_retry_count":0}'::jsonb WHERE id=$1 RETURNING *`,[binding.author_task_id]);
+  expect(queued.rows[0].claimed_by).toBe(author.OWNER);
+  await advanceRegisteredQaAuthor(input);
+  const read=async()=> (await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id])).rows;
+  expect(await read()).toMatchObject([{status:'in_progress',claimed_by:author.OWNER,
+    id:binding.author_task_id,payload:queued.rows[0].payload}]);
+  expect(calls).toEqual([{action:'inspect',candidate:calls[0].candidate},calls[0]]);
+  await pool.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL WHERE id=$1",[binding.author_task_id]);
+  await advanceRegisteredQaAuthor(input).catch(error=>expect(error.message).toContain('receipt_mismatch'));
+  expect(await read()).toMatchObject([{status:'queued',claimed_by:null}]);
+  expect(calls).toHaveLength(2);
+});
+
+it('误退队后原运行暂时查不到，后续轮询仍只查同一运行，不能重新启动',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:calls.length===1?'running':'not_found'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  await pool.query(`UPDATE tasks SET status='queued',payload=payload || '{"watchdog_retry_count":0}'::jsonb
+    WHERE id=$1`,[author.authorBinding(f.task).author_task_id]);
+  for(let i=0;i<2;i++) await advanceRegisteredQaAuthor(input);
+  expect(calls.map(c=>c.action)).toEqual(['inspect','inspect','inspect']);
+  expect(calls.every(c=>c.candidate.author_attempt===0)).toBe(true);
+});
+
+registerTerminalScenarios(() => pool);
+registerWorkspaceAuthorScenarios(() => pool);

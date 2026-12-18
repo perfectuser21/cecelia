@@ -1,18 +1,35 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, randomUUID } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
-import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
-import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
-import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { CECELIA_QA_REPO, createPotetoQaCaseRegistry, selectProtectedCase } from './poteto-qa-cases.mjs';
+import { manifestHasQaCase, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
+import { registerReviewedCases, replayExitFailure } from './poteto-qa-registrar.mjs';
+import { liveQaStageContext, usesScopedQaStage } from './poteto-qa-issuer.mjs';
+import { createPotetoQaStageStore, POTETO_QA_STAGE_ROOT, POTETO_QA_STAGE_PUBLIC_KEY,
+  verifiedStageEnvelope } from './poteto-qa-stage-store.mjs';
 
 const config='/usr/local/etc/cecelia';
 const registryPath='/usr/local/var/cecelia/poteto-qa-registrations';
 const socket='/usr/local/var/run/cecelia/poteto-qa-registration.sock';
 const sizeLimit=360000;
+const auditStages=new Set(['REGISTER','STAGE','REQUEST_PARSE','REVIEW_ENVELOPE','LIVE_AUTHORITY',
+  'CASE_BUILD','STAGE_POLICY','REPLAY','RESULT_VERIFY','SAVE','BUSY','REQUEST_SIZE']);
+const auditOutcomes=new Set(['REJECTED','UNAVAILABLE']);
+function resultDiagnostic(stage,outcome,detail) {
+  if (stage!=='RESULT_VERIFY' || outcome!=='REJECTED' || !detail) return {};
+  const {failure,case_index,base_exit,head_exit}=detail;
+  if (failure==='COUNT') return {failure};
+  if (!Number.isInteger(case_index) || case_index<0 || case_index>=64) return {};
+  if (failure==='IDENTITY' || failure==='INVALID_EXIT') return {failure,case_index};
+  if (!['BASE','HEAD','BOTH'].includes(failure)
+      || replayExitFailure(base_exit,head_exit)!==failure) return {};
+  return {failure,case_index,base_exit,head_exit};
+}
+
 function ownedAncestors(file) {
   let dir=path.dirname(file);
   if (!path.isAbsolute(dir) || fs.realpathSync(dir)!==dir) throw Error('qa_registrar_path_untrusted');
@@ -59,31 +76,138 @@ function runAsQa(binding) {
   });
 }
 
-export function createRegistrarHandler(operation) {
+export function createAuditWriter(file, {ownerUid=0, ensureParents=ownedAncestors}={}) {
+  return record=>{
+    if (!auditStages.has(record.stage) || !auditOutcomes.has(record.outcome)) throw Error('qa_registrar_audit_invalid');
+    ensureParents(file);
+    const flags=fs.constants.O_WRONLY|fs.constants.O_APPEND|fs.constants.O_CREAT|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK;
+    let fd=fs.openSync(file,flags,0o600);
+    try {
+      const stat=fs.fstatSync(fd);
+      if (!stat.isFile() || stat.uid!==ownerUid || stat.nlink!==1 || stat.mode&0o077) throw Error('qa_registrar_audit_unprotected');
+      const line=JSON.stringify({time:new Date().toISOString(),event_id:randomUUID(),stage:record.stage,outcome:record.outcome,
+        ...resultDiagnostic(record.stage,record.outcome,record)})+'\n';
+      if (stat.size+Buffer.byteLength(line)>1048576) {
+        const archive=file+'.1';
+        const previous=fs.lstatSync(archive,{throwIfNoEntry:false});
+        if (previous && (!previous.isFile() || previous.uid!==ownerUid || previous.nlink!==1 || previous.mode&0o077)) {
+          throw Error('qa_registrar_audit_unprotected');
+        }
+        fs.renameSync(file,archive);
+        fs.closeSync(fd);
+        fd=null;
+        fd=fs.openSync(file,flags|fs.constants.O_EXCL,0o600);
+      }
+      fs.writeSync(fd,line);
+    } finally {if(fd!==null)fs.closeSync(fd);}
+  };
+}
+
+export function createRegistrarHandler(registerCases, registerStage, {audit=()=>{}}={}) {
   let active=false;
+  const auditFailure=(stage,outcome,detail)=>{
+    try {audit({stage,outcome,...resultDiagnostic(stage,outcome,detail)});} catch {
+      try {process.stderr.write('qa_registrar_audit_unavailable\n');} catch {}
+    }
+  };
   return async (req,res)=>{
     const send=(status,response)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(response));};
-    if (req.method!=='POST' || req.url!=='/v1/register') return send(404,{error:'not_found'});
-    if (active) return send(429,{error:'qa_registrar_busy'});
+    const operation = req.url === '/v1/register' ? registerCases
+      : req.url === '/v1/stage' ? registerStage : null;
+    if (req.method !== 'POST' || typeof operation !== 'function') return send(404,{error:'not_found'});
+    if (active) {auditFailure('BUSY','REJECTED');return send(429,{error:'qa_registrar_busy'});}
     active=true;
+    let stage=req.url==='/v1/register'?'REGISTER':'STAGE';
+    let detail;
+    const setStage=(value,diagnostic)=>{
+      if (auditStages.has(value)) {stage=value;detail=diagnostic;}
+    };
     try {
       let total=0;const chunks=[];
       for await(const chunk of req) {
-        total+=chunk.length;if(total>sizeLimit) return send(413,{error:'qa_registrar_request_too_large'});
+        total+=chunk.length;if(total>sizeLimit) {auditFailure('REQUEST_SIZE','REJECTED');return send(413,{error:'qa_registrar_request_too_large'});}
         chunks.push(chunk);
       }
-      const result=await operation(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      const initialStage=stage;
+      stage='REQUEST_PARSE';
+      const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      stage=initialStage;
+      const result=await operation(input,setStage);
       return send(200,result);
     } catch (error) {
       const retryable = ['qa_registrar_replay_unavailable','poteto_qa_ledger_read_unavailable',
         'qa_registrar_maintenance','EIO','ENOSPC','EMFILE','EAGAIN','ECONNRESET','ETIMEDOUT'];
-      if (retryable.includes(error.message) || retryable.includes(error.code)
-        || error.name==='TimeoutError' || error instanceof TypeError && error.message==='fetch failed') {
+      const unavailable=retryable.includes(error.message) || retryable.includes(error.code)
+        || error.name==='TimeoutError' || error instanceof TypeError && error.message==='fetch failed';
+      auditFailure(stage,unavailable?'UNAVAILABLE':'REJECTED',detail);
+      if (unavailable) {
         return send(503,{error:'qa_registrar_unavailable'});
       }
       return send(409,{error:'qa_registrar_registration_unconfirmed'});
     } finally {active=false;}
   };
+}
+
+function requireWorkspaceStage(context, review) {
+  if (context.identity.repo !== CECELIA_QA_REPO
+    && !context.stagePending.every(item => review?.pending_criteria.includes(item))) {
+    throw Error('qa_registrar_stage_delivery_unsupported');
+  }
+}
+
+export function createStageRegistration({ ledger, publicKey, store, readCase, ensureActive, reviewer }) {
+  return async (envelope,stage=()=>{}) => {
+    ensureActive();
+    stage('REVIEW_ENVELOPE');
+    const review = verifiedStageEnvelope(envelope, publicKey);
+    stage('STAGE_POLICY');
+    const { task_id, repo, pr, base, head, criteria_sha256 } = review;
+    if (!usesScopedQaStage(review)) throw Error('qa_registrar_stage_delivery_unsupported');
+    if (review.reviewer !== reviewer) throw Error('qa_registrar_stage_reviewer_invalid');
+    stage('LIVE_AUTHORITY');
+    const [task, pull] = await Promise.all([ledger.readTask(task_id), ledger.readPullRequest(repo, pr)]);
+    stage('STAGE_POLICY');
+    const context = liveQaStageContext(task, { task_id, repo, pr, base, head, criteria_sha256 }, pull);
+    requireWorkspaceStage(context, review);
+    if (review.pending_criteria.some(criterion => {
+      const key = { repo, task_id, criterion, candidate_revision: head };
+      return selectProtectedCase(repo, criterion, null, key) || readCase(key);
+    })) throw Error('qa_registrar_pre_merge_case_present');
+    ensureActive();
+    stage('SAVE');
+    const { receipt_sha256 } = store.register(envelope, context);
+    return { receipt_sha256 };
+  };
+}
+
+function legacyReserved(cfg, repo, criterion) {
+  return repo !== CECELIA_QA_REPO && cfg.after_merge.includes(criterion);
+}
+
+export function createRegistrationReplay({cfg,ledger,stageStore,runAsQa}) {
+  return async (r,stage=()=>{})=>{
+    stage('STAGE_POLICY');
+    if(r.proposals.some(p=>legacyReserved(cfg,r.repo,p.criterion))) throw Error('qa_registrar_post_merge_reserved');
+    if (usesScopedQaStage(r)) {
+      stage('LIVE_AUTHORITY');
+      const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
+      stage('STAGE_POLICY');
+      const context = liveQaStageContext(task, r, pull);
+      const stageResult = r.repo === CECELIA_QA_REPO ? stageStore.read(context)
+        : context.stagePending.length ? stageStore?.read?.(context) : null;
+      requireWorkspaceStage(context, stageResult);
+      if (r.proposals.some(p => stageResult?.pending_criteria.includes(p.criterion))) {
+        throw Error('qa_registrar_post_merge_reserved');
+      }
+    }
+    stage('REPLAY');
+    return runAsQa(r);
+  };
+}
+
+export function registrationRequest({registration:r,case:c},fixture) {
+  return {repo:r.repo,task_id:r.task_id,criterion:r.criterion,candidate_revision:r.candidate_revision,
+    case_id:c.id,argv:c.argv,fixture,...(c.runtime ? {runtime:c.runtime} : {})};
 }
 
 export function createProductionRegistration() {
@@ -103,36 +227,46 @@ export function createProductionRegistration() {
   if (!Array.isArray(cfg.after_merge) || !cfg.after_merge.every(v=>typeof v==='string') || cfg.release!==path.basename(releaseRoot)) {
     throw Error('qa_registrar_config_invalid');
   }
-  const key=createPublicKey(protectedFile(path.join(config,'poteto-qa-review-public.pem')));
+  const key=createPublicKey(protectedFile(POTETO_QA_STAGE_PUBLIC_KEY));
   const ledger=createPotetoQaLedger({brainUrl:'http://127.0.0.1:5221',
     brainToken:protectedFile(path.join(config,'poteto-qa-brain-token'),{secret:true}).toString().trim(),
     githubToken:protectedFile(path.join(config,'poteto-qa-github-token'),{secret:true}).toString().trim()});
   const registry=createPotetoQaCaseRegistry({root:registryPath,lookupRegisteredRepo:readRegisteredQaRepository});
+  const stageStore = createPotetoQaStageStore({ root: POTETO_QA_STAGE_ROOT, publicKey: key });
+  const stageReviewer = JSON.parse(protectedFile(path.join(releaseRoot, 'staging', 'issuer.json'), { secret: true })).actor;
+  const readCase = request => {
+    if (manifestHasQaCase(readCaseAuthorQaManifest(request.repo), request)) return true;
+    try { return registry.read(request).registration; }
+    catch (error) {
+      if (error.message === 'poteto_qa_case_unknown') return null;
+      throw error;
+    }
+  };
   const fixtures=path.join(path.dirname(registryPath),'poteto-qa-reviewed-fixtures');
   fs.mkdirSync(fixtures,{recursive:true,mode:0o700});
   ownedAncestors(path.join(fixtures,'probe'));
   const save=entry=>{
     ensureActive();
     const {registration:r,case:c}=entry;
-    if (cfg.after_merge.includes(r.criterion)) throw Error('qa_registrar_post_merge_reserved');
+    if (legacyReserved(cfg,r.repo,r.criterion)) throw Error('qa_registrar_post_merge_reserved');
     const fixture=path.join(fixtures,c.fixture_sha256+'.js');
     try{fs.writeFileSync(fixture,c.fixtureBytes,{flag:'wx',mode:0o600});}
     catch(e){if(e.code!=='EEXIST')throw e;}
     if(!protectedFile(fixture).equals(c.fixtureBytes)) throw Error('qa_registrar_fixture_changed');
-    return registry.register({repo:r.repo,task_id:r.task_id,criterion:r.criterion,candidate_revision:r.candidate_revision,
-      case_id:c.id,argv:c.argv,fixture});
+    return registry.register(registrationRequest(entry,fixture));
   };
-  return envelope=>{
+  const replay=createRegistrationReplay({cfg,ledger,stageStore,runAsQa});
+  const registerCases = (envelope,stage=()=>{})=>{
     ensureActive();
-    return registerReviewedCases({envelope,key,ledger,save,replay:r=>{
-      if(r.proposals.some(p=>cfg.after_merge.includes(p.criterion))) throw Error('qa_registrar_post_merge_reserved');
-      return runAsQa(r);
-    }});
+    return registerReviewedCases({envelope,key,ledger,save,stage,replay:r=>replay(r,stage)});
   };
+  return { registerCases, registerStage: createStageRegistration({
+    ledger, publicKey: key, store: stageStore, ensureActive, readCase, reviewer: stageReviewer,
+  }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
-  const operation=createProductionRegistration();
+  const { registerCases, registerStage } = createProductionRegistration();
   ownedAncestors(socket);
   if(fs.existsSync(socket)) {
     const stat=fs.lstatSync(socket);
@@ -148,7 +282,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
     fs.unlinkSync(socket);
   }
   process.umask(0o077);
-  const server=http.createServer({requestTimeout:300000,headersTimeout:10000},createRegistrarHandler(operation));
+  const auditDir=path.join(path.dirname(registryPath),'poteto-qa-registrar-audit');
+  const writeAudit=createAuditWriter(path.join(auditDir,'events'));
+  const audit=record=>{
+    fs.mkdirSync(auditDir,{recursive:true,mode:0o700});
+    ownedAncestors(path.join(auditDir,'events'));
+    const stat=fs.lstatSync(auditDir);
+    if (!stat.isDirectory() || stat.uid!==0 || stat.mode&0o077) throw Error('qa_registrar_audit_unprotected');
+    writeAudit(record);
+  };
+  const server=http.createServer({requestTimeout:300000,headersTimeout:10000},createRegistrarHandler(registerCases, registerStage,{audit}));
   server.listen(socket,()=>{
     const gid=Number(execFileSync('/usr/bin/id',['-g','_cecelia'],{encoding:'utf8'}).trim());
     fs.chownSync(socket,0,gid);fs.chmodSync(socket,0o660);

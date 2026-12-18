@@ -39,6 +39,12 @@ export function foundationFixture(t,options={}){
   p.commander={provider:'codex'};p.workflow_agent={workflow_skill:parentSkill};
   p.skill_source={repository:lock.repository,revision:central};p.files[parentSkill]=hash('parent');p.files[support]=hash('reference');
  }
+ if(options.nativeVerifier){
+  const file=options.nativeVerifier;
+  put(root,file,'throw Error("Pilot must only read verifier bytes")');
+  profile.profile.workflow_agent.result_verifier=file;
+  profile.profile.files[file]=hash('throw Error("Pilot must only read verifier bytes")');
+ }
  const hybridAgent={workflow_skill:parentSkill,resource_provider:host,result_verifier:host};
  if(options.hybrid){
   profile.profile.commander={provider:'codex'};profile.profile.workflow_agent={...hybridAgent};
@@ -51,7 +57,7 @@ export function foundationFixture(t,options={}){
  const activityContract={key:'run',implementation_bindings:[...rawHost,rawSkill]};
  const contract={runtime:{kind:'commander-foundation-v1',profile_ref:profileRef},activities:[activityContract],
   ...(options.registered||options.native?{implementation:{foundation_registration:{protocol:'commander-foundation-v1',profile:profilePath,
-   binding_env_prefix:'DEMO',resource_scope:'demo-resource',...(options.native?{workflow_agent:{workflow_skill:parentSkill}}:options.hybrid?{workflow_agent:hybridAgent}:{})}}}:{})};
+   binding_env_prefix:'DEMO',resource_scope:'demo-resource',...(options.native?{workflow_agent:{workflow_skill:parentSkill,...(options.nativeVerifier?{result_verifier:options.nativeVerifier}:{})}}:options.hybrid?{workflow_agent:hybridAgent}:{})}}}:{})};
  if(options.lock)put(root,'.skills-source.json',JSON.stringify(options.lock(structuredClone(lock))));put(root,'contract.json',JSON.stringify(contract));put(root,'scripts/smoke/pilot.sh','#!/bin/bash\nset -e\nprintf verified > output-regression\n');put(root,host,'export const host = "B must not replace A";\n');const B=commit(root);
  git(root,'remote','add','origin',`https://github.com/${repo}.git`);git(root,'update-ref','refs/remotes/origin/main',B);
  const normalized=(b,index)=>({...b,raw:b,revision:b.revision==='contract'?B:b.revision,scope:'activity',field:'implementation_bindings',index,status:'verified',content_sha256:b.digest?.slice(7)||hash(content),digest:b.digest||'sha256:'+hash(content),validation_scope:'reference_only',...(b.kind==='skill'?{resolved_source:{repo:lock.repository,path:entries.find(item=>item.path===b.path)?.source??source,revision:central}}:{})});

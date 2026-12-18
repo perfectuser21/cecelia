@@ -34,7 +34,10 @@ export async function installNativeBundle(request){
  }
  const source=await readOperatorFile(configPath);
  if(!source||typeof source!=='object'||Array.isArray(source))fail('config_invalid');
- if(seen.has('scripts/native-agent/investigation.mjs')){
+ const managed=seen.has('scripts/fleet-worker/managed-investigation-release.cjs');
+ if(request.managedInvestigation===true && (!managed||!Array.isArray(source.profiles)||source.profiles.length))fail('investigation_profile_invalid');
+ if(managed && request.managedInvestigation!==true && (!Array.isArray(source.profiles)||source.profiles.some(p=>p?.department==='coding-investigation')))fail('profile_conflict');
+ if(seen.has('scripts/native-agent/investigation.mjs') && (!managed||request.managedInvestigation===true)){
   if(typeof investigationProfilePath!=='string'||!path.isAbsolute(investigationProfilePath)
     ||investigationProfilePath.includes('\0'))fail('investigation_profile_required');
   let profile;

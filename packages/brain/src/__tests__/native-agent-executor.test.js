@@ -130,7 +130,7 @@ test('服务端仍有同Task原生Run时，外部JSON抹绑定也不能重新启
  expect(f.requests).toHaveLength(1);expect(f.task.status).toBe('in_progress');
 });
 
-test('已授权官方调查原单跳过普通正文参数，接受当前只读执行并在同一个 run 取回真实 handoff',async()=>{
+function investigationFixture(){
  const f=setup();
  Object.assign(f.task,{task_type:'research',tenant_id:null,payload:{},result:{}});
  f.deps.env={};
@@ -141,6 +141,10 @@ test('已授权官方调查原单跳过普通正文参数，接受当前只读�
    ?Promise.resolve({rows:consent?[{coding_investigation:origin,receipt_id:f.task.id,source_id:"coding-investigation:"+sha}]:[]}):originalQuery(sql,params));
  const files=[{path:'a.yml',blob_sha:'2'.repeat(40),scope:'ci',content:'name: 收尾'}];
  f.deps.collectMaterials=async()=>({files,method:[],...origin});
+ return {f,files,revoke:()=>{consent=false;}};
+}
+test('已授权官方调查原单跳过普通正文参数，接受当前只读执行并在同一个 run 取回真实 handoff',async()=>{
+ const {f,files,revoke}=investigationFixture();
  const wire=f.deps.transport;
  f.deps.transport=async(...args)=>{
    const receipt=await wire(...args);
@@ -161,8 +165,25 @@ test('已授权官方调查原单跳过普通正文参数，接受当前只读�
  expect(f.requests.map(x=>x.request.action)).toEqual(['start','inspect']);
  expect(f.deps.finalizeTask).toHaveBeenCalledWith(f.pool,f.task.id,'completed',expect.objectContaining({mergeResult:expect.objectContaining({
    handoff:expect.objectContaining({verdict:'PASS',next_steps:[expect.objectContaining({map_scope_hint:['ci']})]})})}));
- consent=false;
+ revoke();
  const count=f.requests.length;
  expect((await triggerNativeAgent(f.task,f.deps)).success).toBe(false);
  expect(f.requests).toHaveLength(count);
+});
+
+test('历史受管原运行过期后，只有匹配宿主证明其缺失才核对原预约的未启动拒绝',async()=>{
+ const {f}=investigationFixture();
+ const managedHost={transport:'fleet-investigation/v1',machine_id:'us-mac-m4',bundle_sha256:sha};
+ f.deps.resolveHost=async()=>managedHost;
+ f.deps.transport=vi.fn(async()=>{throw Error('native_agent_transport_unconfirmed');});
+ expect(await triggerNativeAgent(f.task,f.deps)).toMatchObject({dispatchUncertain:true});
+ const original=f.task.result.native_agent.request;
+ f.deps.now=()=>original.deadline_ms+1000;
+ f.deps.transport=vi.fn(async (_host,request)=>request.action==='inspect'
+   ?{...request,error:'native_agent_run_not_found',status:'unknown',launch_state:'unknown',execution_stopped:false}
+   :{...request,error:'native_agent_deadline_invalid',status:'rejected',launch_state:'not_started',execution_stopped:true});
+ expect(await triggerNativeAgent(f.task,f.deps)).toMatchObject({nativePreflightBlocked:true,reason:'native_agent_deadline_invalid'});
+ expect(f.deps.transport.mock.calls[1]).toEqual([managedHost,original]);
+ expect(f.task.result.native_agent.request).toEqual(original);
+ expect(f.task.status).toBe('blocked');
 });

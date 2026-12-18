@@ -5,6 +5,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {test,onTestFinished} from 'vitest';
 import {spawn} from 'node:child_process';
+import {appServerFixture} from '../../../scripts/commander-workflow/__tests__/app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../../../scripts/commander-workflow/codex-workflow-parent.mjs';
 import {projectManagedBinding} from '../../../scripts/commander-workflow/managed-resource-binding.mjs';
 
@@ -34,10 +35,11 @@ test('无关工作流从同一受管源取得归属本单的资源；拒绝换�
     fs.writeFileSync(path.join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'fixture'}),{mode:0o600});
     const skill=workflow+' 工作流，读取本次资源并交接。';
     fs.writeFileSync(path.join(sourceDir,'SKILL.md'),skill);
-    const child=`const fs=require('fs'); process.stdin.resume(); process.stdin.on('end',()=>{
+    const child=appServerFixture(`
       const input=JSON.parse(fs.readFileSync('../frozen/workflow-run-input.json'));
       fs.writeFileSync('seen.json',JSON.stringify({resources:input.resources,skill:fs.readFileSync('../frozen/SKILL.md','utf8')}));
-    });`;
+      finishTurn();
+    `);
     await runCodexWorkflowParent({codex:{command:process.execPath,command_sha256:digest(fs.readFileSync(process.execPath))},
       codexAuth:{mode:'api-only',home},sourceDir,runDir,taskId:job.task_id,runId:job.run_id,workflowSkill:{path:'SKILL.md',sha256:digest(skill)},
       input:job.input,resources:assignment,deadlineMs:Date.now()+15000},{spawnProcess:(_command,_args,options)=>spawn(process.execPath,['-e',child],options)});

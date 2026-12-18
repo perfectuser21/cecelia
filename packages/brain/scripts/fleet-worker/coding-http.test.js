@@ -1,4 +1,7 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -188,4 +191,167 @@ it('登记仓 QA 要求独立运行与开发运行分别绑定，按原身份回
     {...identity,repo:'perfectuser21/not-enrolled'},...['cecelia','zenithjoy-workspace','zenithjoy-toonflow'].map(name=>({...identity,repo:'perfectuser21/'+name}))]){
     expect((await call(pin)).status).toBe(400);
   }
+});
+
+it('Cecelia 交互式候选的独立补件请求携带真实空开发运行和冻结验收摘要', async () => {
+  const { handleCodingRequest } = require('./coding-http.cjs');
+  const identity = { task_id: randomUUID(), run_id: randomUUID(), request_nonce: randomUUID(),
+    machine_id: primary, repo: 'perfectuser21/cecelia', pr: 41, base: 'a'.repeat(40), head: 'b'.repeat(40),
+    development_run_id: null, criteria_sha256: 'c'.repeat(64) };
+  const author = { ...identity, phase: 'case-author', author_task_id: randomUUID(), failed_qa_run_id: randomUUID() };
+  const runner = { start: vi.fn(async () => ({ status: 'accepted' })), inspect: vi.fn(async () => ({ status: 'exited', exit_code: 78 })) };
+  async function call(pin, action) {
+    const response = {};
+    await handleCodingRequest({ method: 'POST' }, response, { readJson: async () => pin,
+      writeJson: (_, status, body) => Object.assign(response, { status, body }),
+      machineId: primary, token, runner, action, qa: true, readQaBranch: async () => null });
+    return response;
+  }
+  const started = await call(author, 'start');
+  expect(started.status).toBe(202);
+  expect(started.body.receipt).toMatchObject(author);
+  expect(started.body.signature).toBe(createHmac('sha256', token).update(JSON.stringify(started.body.receipt)).digest('hex'));
+  const inspected = await call(identity, 'inspect');
+  expect(inspected.status).toBe(200);
+  expect(inspected.body.receipt).toMatchObject({ ...identity, status: 'exited', exit_code: 78 });
+  const workspace = await call({ ...author, repo: 'perfectuser21/zenithjoy-workspace' }, 'start');
+  expect(workspace.status).toBe(202);
+  expect(workspace.body.receipt.repo).toBe('perfectuser21/zenithjoy-workspace');
+  for (const change of [{ repo: 'perfectuser21/other' }, { development_run_id: randomUUID() },
+    { author_task_id: author.task_id }, { failed_qa_run_id: author.run_id }, { criteria_sha256: undefined }]) {
+    expect((await call({ ...author, ...change }, 'start')).status).toBe(400);
+  }
+  expect(runner.start).toHaveBeenCalledTimes(2);
+  expect(runner.inspect).toHaveBeenCalledTimes(1);
+});
+
+
+it('真实作者启动、退出及重启后的签名检查只传固定失败类别', async () => {
+  const { createCodingRunner } = require('./coding-runner.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'author-http-outcome-'));
+  const launcher = path.join(root, 'launcher');
+  const source = '#!' + process.execPath + '\nprocess.stderr.write("secret-model-message"); process.stdout.write("fake-success"); process.exit(88);';
+  fs.writeFileSync(launcher, source, { mode:0o700 });
+  const config = { stateRoot:path.join(root,'runs'), launcher, launcherSha256:createHash('sha256').update(source).digest('hex') };
+  const pin = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(), machine_id:primary,
+    repo:'perfectuser21/cecelia', pr:41, head:'b'.repeat(40), base:'a'.repeat(40), phase:'case-author',
+    author_task_id:randomUUID(), failed_qa_run_id:randomUUID(), development_run_id:null, criteria_sha256:'c'.repeat(64) };
+  const inspect = call => call({...pin,request_nonce:randomUUID()},token,'/coding/qa/inspect').then(r=>r.json());
+  try {
+    await withServer({potetoQaRunner:createCodingRunner(config)}, async call=>{
+      expect((await call(pin,token,'/coding/qa/start')).status).toBe(202);
+      await vi.waitFor(async()=>expect((await inspect(call)).receipt.status).toBe('exited'),{timeout:5000,interval:30});
+    });
+    await withServer({potetoQaRunner:createCodingRunner(config)}, async call=>{
+      const {receipt,signature}=await inspect(call);
+      expect(receipt).toMatchObject({exit_code:88,author_outcome:{stage:'review',category:'rejected'}});
+      expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+      expect(JSON.stringify(receipt)).not.toMatch(/secret-model-message|fake-success/);
+      const stateFile=path.join(config.stateRoot,pin.task_id,pin.run_id,'state.json');
+      expect(JSON.parse(fs.readFileSync(stateFile,'utf8')).author_protocol).toBe(1);
+      expect(fs.readFileSync(stateFile,'utf8')).not.toMatch(/secret-model-message|fake-success/);
+      for (const [state,category] of [[{author_protocol:1},'incompatible_launcher'],[{},'unclassified']]) {
+        fs.writeFileSync(stateFile,JSON.stringify({...state,status:'exited',exit_code:1,signal:null}));
+        expect((await inspect(call)).receipt.author_outcome).toEqual({stage:'launcher',category});
+      }
+      const forged=await call({...pin,author_outcome:{stage:'review',category:'rejected'}},token,'/coding/qa/inspect');
+      expect(forged.status).toBe(400);
+    });
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+
+it('真实受保护 QA 启动程序的初始化错误经 Worker HTTP 保持为固定失败', async () => {
+  const { createCodingRunner } = require('./coding-runner.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'qa-author-launch-'));
+  try {
+    const launcher = path.join(root,'run-poteto-qa');
+    const program = require.resolve('./poteto-qa-launch.mjs');
+    // The release launcher execs Node and preserves its code. This profile is deliberately absent.
+    const source = '#!/bin/sh\nexec "' + process.execPath + '" "' + program + '" "' + root + '/absent-profile" "$1"\n';
+    fs.writeFileSync(launcher,source,{mode:0o700});
+    const runner = createCodingRunner({stateRoot:path.join(root,'runs'), launcher,
+      launcherSha256:createHash('sha256').update(source).digest('hex')});
+    const identity = {task_id:randomUUID(),run_id:randomUUID(),request_nonce:randomUUID(),machine_id:primary,
+      repo:'perfectuser21/cecelia',pr:41,head:'b'.repeat(40),base:'a'.repeat(40),phase:'case-author',
+      author_task_id:randomUUID(),failed_qa_run_id:randomUUID(),development_run_id:null,criteria_sha256:'c'.repeat(64)};
+    await withServer({potetoQaRunner:runner},async call=>{
+      expect((await call(identity,token,'/coding/qa/start')).status).toBe(202);
+      await vi.waitFor(async()=>{
+        const {receipt,signature}=await call({...identity,request_nonce:randomUUID()},token,'/coding/qa/inspect').then(r=>r.json());
+        expect(receipt).toMatchObject({status:'exited',exit_code:80,author_outcome:{stage:'launcher',category:'internal_failure'}});
+        expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+        expect(JSON.stringify(receipt)).not.toContain(root);
+      },{timeout:5000,interval:30});
+    });
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+});
+
+describe('受保护作者反馈 fd3',()=>{
+  const makePin=()=>({machine_id:primary,repo:'perfectuser21/cecelia',pr:42,task_id:randomUUID(),
+    author_task_id:randomUUID(),run_id:randomUUID(),failed_qa_run_id:randomUUID(),development_run_id:null,
+    request_nonce:randomUUID(),phase:'case-author',criteria_sha256:'a'.repeat(64),base:'c'.repeat(40),head:'d'.repeat(40)});
+  function rows(pin) {
+    const parts=['task_id','author_task_id','run_id','development_run_id','failed_qa_run_id','repo','pr','base','head','criteria_sha256'];
+    const binding_sha256=createHash('sha256').update(JSON.stringify(['poteto-qa-author-feedback/v1',...parts.map(k=>pin[k])])).digest('hex');
+    const initial={round:0,binding_sha256,criteria_sha256:pin.criteria_sha256,criterion_sha256:'d'.repeat(64),
+      proposal_sha256:'e'.repeat(64),kind:'repairable',reason:'weak_assertion'};
+    return [initial,{...initial,round:1,proposal_sha256:'f'.repeat(64),kind:'approved',reason:'accepted'}];
+  }
+  async function execute(pin,source,expected,code,observeFirst=false) {
+    const { createCodingRunner }=require('./coding-runner.cjs');
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-author-feedback-'));
+    try {
+      const launcher=path.join(root,'launcher'),bytes='#!'+process.execPath+'\n'+source;
+      fs.writeFileSync(launcher,bytes,{mode:0o700});
+      const config={stateRoot:path.join(root,'runs'),launcher,launcherSha256:createHash('sha256').update(bytes).digest('hex')};
+      const inspect=call=>call({...pin,request_nonce:randomUUID()},token,'/coding/qa/inspect').then(r=>r.json());
+      await withServer({potetoQaRunner:createCodingRunner(config)},async call=>{
+        expect((await call(pin,token,'/coding/qa/start')).status).toBe(202);
+        if (observeFirst) {
+          await vi.waitFor(async()=>{
+            const {receipt,signature}=await inspect(call);
+            expect(receipt).toMatchObject({status:'running',author_feedback:[expected[0]]});
+            expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+          },{timeout:6000,interval:25});
+          fs.writeFileSync(path.join(config.stateRoot,pin.task_id,pin.run_id,'continue'),'');
+        }
+        await vi.waitFor(async()=>expect((await inspect(call)).receipt.status).toBe('exited'),{timeout:6000,interval:25});
+      });
+      await withServer({potetoQaRunner:createCodingRunner(config)},async call=>{
+        const {receipt,signature}=await inspect(call);
+        expect(signature).toBe(createHmac('sha256',token).update(JSON.stringify(receipt)).digest('hex'));
+        expect(receipt.exit_code).toBe(code);
+        expect(receipt.author_feedback).toEqual(expected);
+        expect(JSON.stringify(receipt)).not.toContain('SECRET_RAW_CONTENT');
+      });
+      const saved=fs.readFileSync(path.join(config.stateRoot,pin.task_id,pin.run_id,'state.json'),'utf8');
+      expect(saved).not.toContain('SECRET_RAW_CONTENT');
+    } finally {fs.rmSync(root,{recursive:true,force:true});}
+  }
+  const write = value=>'fs.writeSync(3,'+JSON.stringify(typeof value==='string'?value:JSON.stringify(value)+'\n')+');';
+  const start='const fs=require("node:fs");';
+  it('首轮与修订独立事实只从专用描述符读回；模型子进程、标准输出及标准错误均无法添加事件',async()=>{
+    const pin=makePin(),events=rows(pin);
+    const child='try { require("fs").writeSync(3,"SECRET_RAW_CONTENT"); process.exit(1); } catch {process.exit(0)}';
+    const producer=require.resolve('./qa-author-contract.cjs');
+    const source=start+'const send=require('+JSON.stringify(producer)+').writeAuthorFeedback;'+
+      'const pin=JSON.parse(fs.readFileSync(process.argv[2]));const events='+JSON.stringify(events)+';'+
+      'const run=require("node:child_process").spawnSync(process.execPath,["-e",'+JSON.stringify(child)+']);if(run.status!==0)process.exit(81);'+
+      'process.stderr.write("SECRET_RAW_CONTENT"); process.stdout.write("SECRET_RAW_CONTENT");send(pin,events[0]);'+
+      'const timer=setInterval(()=>{if(fs.existsSync("continue")){clearInterval(timer);send(pin,events[1]);}},10);';
+    await execute(pin,source,events,0,true);
+  });
+  it.each(['extra','wrong-pin','criteria-drift','oversized','duplicate','wrong-target','same-proposal','order','truncated','signal','early-success','first-approved'])(
+    '无效、不完整或敏感的 %s 不能成为成功依据',async mode=>{
+      const pin=makePin(),[first,last]=rows(pin);
+      const second=mode==='duplicate'?first:mode==='wrong-target'?{...last,criterion_sha256:'c'.repeat(64)}:
+        mode==='same-proposal'?{...last,proposal_sha256:first.proposal_sha256}:last;
+      const lines=mode==='first-approved'?[{...last,round:0}]:mode==='extra'?[{...first,note:'SECRET_RAW_CONTENT'}]:mode==='wrong-pin'?[{...first,binding_sha256:'0'.repeat(64)}]:
+        mode==='criteria-drift'?[{...first,criteria_sha256:'0'.repeat(64)}]:mode==='order'?[last]:mode==='oversized'?[first,' '.repeat(4097)]:
+        mode==='truncated'?[first,'{']:mode==='signal'||mode==='early-success'?[first]:[first,second];
+      const goodFirst=['oversized','duplicate','wrong-target','same-proposal','truncated','signal','early-success'].includes(mode);
+      await execute(pin,start+lines.map(write).join('')+(mode==='signal'?';process.kill(process.pid,"SIGTERM");':''),
+        goodFirst?[first]:undefined,mode==='signal'?null:87);
+    });
 });

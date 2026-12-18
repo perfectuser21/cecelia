@@ -8,6 +8,7 @@ import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROF
 import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile, isExactRegisteredGrant } from './registered-coding-repository.js';
 import { authorize } from './store.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { assertHeadedQaRoute } from '../lib/dispatch-receipt-authority.js';
 
 const { TOONFLOW, WORKSPACE_REPO, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const MAX_RECEIPT_BYTES = 4096;
@@ -66,6 +67,12 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
   const { receipt, signature } = envelope ?? {};
   const isExit = action === 'inspect' && receipt?.status === 'exited';
   const hasInterruption = receipt?.interruption !== undefined;
+  const hasAuthorFeedback = receipt?.author_feedback !== undefined;
+  const validAuthorFeedback = hasAuthorFeedback && qa && action === 'inspect'
+    && authorContract.feedbackMatchesState(identity,receipt.author_feedback,receipt.status,receipt.exit_code);
+  const hasAuthorOutcome = receipt?.author_outcome !== undefined;
+  const validAuthorOutcome = hasAuthorOutcome && qa && identity.phase === 'case-author' && isExit
+    && authorContract.validAuthorOutcome(receipt.exit_code, receipt.signal, receipt.author_outcome);
   const validInterruption = qa && identity.phase === 'post-merge' && isExit
     && receipt.interruption === 'supervisor_lost' && receipt.exit_code === null && receipt.signal === null;
   const validStatus = action === 'shipping' ? receipt?.status === 'requested' : action === 'start'
@@ -78,8 +85,8 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
-    || (hasInterruption && !validInterruption)
-    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption)
+    || (hasInterruption && !validInterruption) || (hasAuthorOutcome && !validAuthorOutcome) || (hasAuthorFeedback && !validAuthorFeedback)
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption) + Number(hasAuthorOutcome) + Number(hasAuthorFeedback)
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
@@ -175,9 +182,12 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   }
   const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
   const registered = registeredProfile(repo,'qa');
-  const criteriaHash = registered && authorContract.criteriaDigest(task.result?.coding_pathway_selection?.acceptance);
-  if (registered && !criteriaHash) throw fail('registered_coding_identity_mismatch');
-  if (registered) seed.push(criteriaHash);
+  const headed = repo === authorContract.headedRepo(task)
+    && authorContract.headedAuthorTask(task);
+  const bound = registered || headed;
+  const criteriaHash = bound && authorContract.criteriaDigest(task.result?.coding_pathway_selection?.acceptance);
+  if (bound && !criteriaHash) throw fail(registered ? 'registered_coding_identity_mismatch' : 'headed_qa_identity_mismatch');
+  if (bound) seed.push(criteriaHash);
   if (phase === 'post-merge') seed.push(phase, merge_sha);
   if (retry !== undefined) seed.push(retry);
   const run_id = authorRun ?? authorContract.qaRunId(seed);
@@ -185,15 +195,17 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
   }, async ({ node, grant }, db) => {
     requireScopedGrant(repo, grant, 'qa');
-    if (registeredProfile(repo,'qa')) {
+    if (registered) {
       if (task.payload?.base_sha !== base || !UUID.test(task.payload.current_run_id ?? '') || task.payload.current_run_id === run_id) {
         throw fail('registered_coding_identity_mismatch');
       }
       await assertRegisteredCodingRoute(db,task,repo);
+    } else if (headed) {
+      await assertHeadedQaRoute(db, task);
     }
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
       identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
-        ...(registered && {development_run_id:task.payload.current_run_id,criteria_sha256:criteriaHash}), ...postMerge } });
+        ...(bound && {development_run_id:task.payload.current_run_id ?? null,criteria_sha256:criteriaHash}), ...postMerge } });
   });
 }
 

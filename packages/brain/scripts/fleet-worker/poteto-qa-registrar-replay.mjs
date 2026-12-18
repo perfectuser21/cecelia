@@ -1,17 +1,16 @@
+import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createPotetoQaProbe, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
+import { createPotetoQaProbe, readCaseAuthorQaManifest } from './poteto-qa-probe.mjs';
 import { digest, proposedCase } from './poteto-qa-registrar.mjs';
 
 // The registrar launches this fixed entry point as the existing unprivileged QA service account.
-export async function replayReviewedCases(binding, {lookup = readRegisteredQaRepository, probeFactory = createPotetoQaProbe}={}) {
-  const profile=lookup(binding.repo);
-  if (!profile || profile.repo!==binding.repo) throw Error('qa_registrar_repo_missing');
+export async function replayReviewedCases(binding, {readManifest = readCaseAuthorQaManifest, probeFactory = createPotetoQaProbe}={}) {
+  const manifest=readManifest(binding.repo);
+  if (manifest?.repo!==binding.repo) throw Error('qa_registrar_repo_missing');
   const entries=binding.proposals.map(p=>proposedCase(binding,p));
   const byCriterion=new Map(entries.map(e=>[e.registration.criterion,e]));
-  const manifest={schema_version:'poteto-qa-cases/v3',repo:profile.repo,repository:profile.repository,
-    image:profile.image,cases:[],registrations:[]};
-  const probe=probeFactory({manifest,lookupRegisteredRepo:lookup,loadRegistration:key=>{
+  const probe=probeFactory({manifest,loadRegistration:key=>{
     const e=byCriterion.get(key.criterion);
     if (!e || key.repo!==binding.repo || key.task_id!==binding.task_id || key.candidate_revision!==binding.head) {
       throw Error('poteto_qa_case_unknown');
@@ -28,6 +27,10 @@ export async function replayReviewedCases(binding, {lookup = readRegisteredQaRep
       || result.qa_run_id!==binding.author_run_id || result.observations.length!==entries.length) throw Error('qa_registrar_observation_invalid');
     return result.observations.map((observation,i)=>{
       const item=entries[i], bytes=JSON.parse(observation.bytes.toString('utf8'));
+      const runtime = item.case.runtime;
+      if (runtime && !isDeepStrictEqual(bytes.runtime, { ...runtime, memory: '1g' })) {
+        throw Error('qa_registrar_observation_invalid');
+      }
       if (observation.criterion!==item.registration.criterion || observation.case_pin?.value!==item.registration.case_pin.value
         || bytes.revision!==revision || bytes.fixture_sha256!==item.case.fixture_sha256 || bytes.case_id!==item.case.id
         || bytes.task_input_sha256!==input.stdin_sha256) throw Error('qa_registrar_observation_invalid');

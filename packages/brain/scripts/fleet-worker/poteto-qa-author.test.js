@@ -39,6 +39,49 @@ describe('冻结候选的独立补件身份', () => {
   });
 });
 
+describe('Cecelia 交互式开发的独立补件身份', () => {
+  function headedSeed() {
+    const task = seed();
+    const repo = 'perfectuser21/cecelia';
+    task.task_type = 'dev';
+    task.executor_kind = 'headed-session';
+    task.payload = {
+      repo: 'cecelia', work_kind: 'coding_mutation', headed_manual: 'true', mode: 'headed',
+      routing_receipt_id: randomUUID(), branch: 'cp-agents', base_sha: 'c'.repeat(40),
+    };
+    Object.assign(task.result.ship_candidate, { repo, pr_url: `https://github.com/${repo}/pull/2` });
+    Object.assign(task.result.coding_pathway_qa_failure, { repo, development_run_id: null });
+    return task;
+  }
+
+  it('用变基后的 PR 基线绑定补件，并保留交互式任务无开发 Worker run 的语义', () => {
+    const task = headedSeed();
+    const binding = contract.authorBinding(task);
+    expect(binding).toMatchObject({
+      task_id: task.id, repo: 'perfectuser21/cecelia', base, head, development_run_id: null,
+      failed_qa_run_id: task.result.coding_pathway_qa_failure.run_id,
+    });
+    expect(contract.authorRunId(task, binding, 0)).toEqual(expect.any(String));
+    expect(contract.authorBinding(structuredClone(task))).toEqual(binding);
+    const rebased = structuredClone(task);
+    rebased.result.coding_pathway_qa_failure.base = 'd'.repeat(40);
+    expect(contract.authorBinding(rebased).author_task_id).not.toBe(binding.author_task_id);
+  });
+
+  it.each([
+    t => { t.payload.routing_receipt_id = null; },
+    t => { t.payload.current_run_id = randomUUID(); },
+    t => { t.payload.repo = 'zenithjoy-workspace'; },
+    t => { t.executor_kind = 'external-worker'; },
+    t => { t.result.coding_pathway_qa_failure.criteria_sha256 = null; },
+    t => { t.result.coding_pathway_qa_failure.development_run_id = randomUUID(); },
+  ])('拒绝超出受管交互式补件身份的任务', change => {
+    const task = headedSeed();
+    change(task);
+    expect(contract.authorBinding(task)).toBeNull();
+  });
+});
+
 it('普通任务状态回写不能替独立作者结单或推进退避游标',()=>{
   expect(authoringMutationError({payload:{registered_qa_author:{}}},{status:'completed'})?.code).toBe('REGISTERED_QA_AUTHOR_OWNED');
   expect(authoringMutationError(null,{result:{qa_author_retry:{attempt:42}}})?.code).toBe('REGISTERED_QA_AUTHOR_OWNED');

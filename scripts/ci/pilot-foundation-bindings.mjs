@@ -5,6 +5,7 @@ import {readFixedImplementationBinding} from '../../packages/brain/src/workflow-
 import {resolveAgentWorkflowSkills} from '../../packages/brain/src/workflow-foundation/contracts.js';
 import {pilotPlanHash} from '../../packages/brain/src/lib/pilot-release-verification.js';
 const REPO='perfectuser21/zenithjoy-workspace',SKILLS='services/phone-adb-controller/skills/';
+const SHARED_READBACK='services/phone-adb-controller/registered-activity/business-readback-verifier.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const same=(a,b)=>pilotPlanHash(a)===pilotPlanHash(b);
 const key=b=>JSON.stringify([b.kind,b.repo,b.revision,b.path,b.digest]);
@@ -22,7 +23,8 @@ async function verifyNativeOrigin({profile,definition,ref,workflow,components,lo
  need(profile.schema_version===1&&profile.contract?.workflow===workflow
   &&definition?.protocol==='commander-foundation-v1'&&definition.profile===ref.path
   &&same(agent,definition.workflow_agent??null)&&agent&&typeof agent==='object'
-  &&Object.keys(agent).every(k=>['workflow_skill','support_files'].includes(k))
+  &&Object.keys(agent).every(k=>['workflow_skill','support_files','result_verifier'].includes(k))
+  &&(agent.result_verifier===undefined||agent.result_verifier===SHARED_READBACK)
   &&Object.keys(p).every(k=>['commander','workflow_agent','skill_runtime','skill_source','files'].includes(k))
   &&same(p.skill_source??null,{repository:lock.repository,revision:lock.revision})
   &&same(Object.keys(p.skill_runtime).sort(),['activities']),'SKILL_ORIGIN');
@@ -40,7 +42,13 @@ async function verifyNativeOrigin({profile,definition,ref,workflow,components,lo
   for(const path of support)declared.add(path);
  }
  need(components.filter(c=>c.kind==='skill').every(c=>c.resolved_source?.repo===lock.repository&&c.resolved_source.revision===lock.revision),'SKILL_ORIGIN');
- need([...declared].every(path=>safe(path)&&path.startsWith(SKILLS))&&same([...declared].sort(),Object.keys(p.files).sort()),'SKILL_ORIGIN');
+ need([...declared].every(path=>safe(path)&&path.startsWith(SKILLS)),'SKILL_ORIGIN');
+ if(agent.result_verifier===SHARED_READBACK){
+  const binding=components.find(b=>b.kind==='code'&&b.path===SHARED_READBACK);
+  need(binding&&binding.repo===ref.repo&&binding.revision===ref.revision&&sha(await read(binding))===p.files[SHARED_READBACK],'SKILL_ORIGIN');
+  declared.add(SHARED_READBACK);
+ }
+ need(same([...declared].sort(),Object.keys(p.files).sort()),'SKILL_ORIGIN');
  resolveAgentWorkflowSkills(p,components,ref,profile.playbook);
 }
 async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}){
@@ -49,7 +57,7 @@ async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}
  if(Object.hasOwn(p,'workflow_agent')||Object.hasOwn(definition??{},'workflow_agent')){
   const declared=definition?.workflow_agent;
   need(declared&&p.workflow_agent&&same(declared,p.workflow_agent),'SKILL_ORIGIN');
-  if(!Object.hasOwn(declared,'resource_provider')&&!Object.hasOwn(declared,'result_verifier')){
+  if(declared.result_verifier===SHARED_READBACK||(!Object.hasOwn(declared,'resource_provider')&&!Object.hasOwn(declared,'result_verifier'))){
    return verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read});
   }
   // 旧发布在登记时明确冻结了宿主钩子，并仍使用原适配器合同。

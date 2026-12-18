@@ -78,7 +78,6 @@ notion-inlet-ingest-smoke.sh
 notion-projection-map-smoke.sh
 notion-projection-watch-smoke.sh
 openclaw-cron-ledger-smoke.sh
-openclaw-runner-pool-smoke.sh
 ops-graph-smoke.sh
 ops-notion-schema-smoke.sh
 ops-panorama-smoke.sh

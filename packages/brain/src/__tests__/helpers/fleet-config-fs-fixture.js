@@ -33,7 +33,7 @@ export function completeReport(profile, overrides = {}, nowMs = Date.now()) {
     resources: {
       cpu_cores: 6,
       memory_bytes: 8 * GIB,
-      disk_free_bytes: 40 * GIB,
+      disk_free_bytes: profile.resources.disk_min_free_gib * GIB,
       disk_used_percent: 85,
       cpu_pressure_percent: profile.resources.cpu_pressure_max_percent - 1,
       memory_pressure_percent: profile.resources.memory_pressure_max_percent - 1,

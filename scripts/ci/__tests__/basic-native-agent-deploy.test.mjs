@@ -50,7 +50,7 @@ test('默认SSH stdin路径实际运行安装程序，传输不把包源码拼�
  const result=await module.publishNativeAgentRelease({brainRoot:path.resolve('packages/brain'),env:{BRAIN_NATIVE_AGENT_MACHINE_ID:'us-mac-m4',BRAIN_NATIVE_AGENT_RELEASE_ROOT:f.root,
    BRAIN_NATIVE_AGENT_OPERATOR_CONFIG:f.configPath,BRAIN_NATIVE_AGENT_INVESTIGATION_PROFILE:f.investigationProfilePath},spawnFn:(_command,_args,options)=>spawn(process.execPath,['--input-type=module','-'],options)});
  const snapshot=JSON.parse(await fs.readFile(result.config_path,'utf8'));
- assert.deepEqual(snapshot.profiles,[...profiles,identity]);
+ assert.deepEqual(snapshot.profiles,profiles);
  assert.equal(snapshot.bundle_sha256,result.bundle_sha256);
  assert.equal(await fs.readFile(path.join(result.directory,'scripts/native-agent/cli.mjs'),'utf8'),await fs.readFile('packages/brain/scripts/native-agent/cli.mjs','utf8'));
 });
@@ -104,4 +104,17 @@ test('研究包缺正式配置、错身份、技能、重名或配置目录暴�
  const unsafe=path.join(elsewhere,'profile.json');await fs.writeFile(unsafe,JSON.stringify(identity),{mode:0o600});
  await assert.rejects(install({...next,investigationProfilePath:unsafe}),/unprotected/);
  await assert.rejects(fs.stat(path.join(next.root,next.sha256)),{code:'ENOENT'});
+});
+test('迁入受管服务后，普通发布只冻结原有角色，可单独核验旧调查运行',async t=>{
+ const install=await api(),{original,next,profiles}=await investigationFixture(t);
+ const legacy=await install(next), oldBytes=await fs.readFile(legacy.config_path);
+ const body=Buffer.from('module.exports = {};\n');
+ const files=[...next.files,{path:'scripts/fleet-worker/managed-investigation-release.cjs',sha256:hash(body),content_base64:body.toString('base64')}];
+ const fresh={...next,files,sha256:hash(JSON.stringify(files.map(f=>[f.path,f.sha256])))};
+ await fs.unlink(next.investigationProfilePath);
+ const current=await install(fresh);
+ assert.deepEqual(JSON.parse(await fs.readFile(current.config_path)).profiles,profiles);
+ assert.deepEqual(await fs.readFile(legacy.config_path),oldBytes);
+ await fs.writeFile(original.configPath,JSON.stringify({protocol:'native-agent-config/v1',profiles:[...profiles,identity]}));
+ await assert.rejects(install(fresh),/profile_conflict/);
 });

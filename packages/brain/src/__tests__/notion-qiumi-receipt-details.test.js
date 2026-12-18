@@ -111,3 +111,54 @@ it('错运行、错原件、已恢复及任意消息保持原进度',async()=>{
    expect(activityProgressOf(entry)).toBe('');
  }
 });
+
+it('原生十项在第二项执行时两张 Notion 都显示相同上报进度',async()=>{
+ const ZH='11111111-2222-3333-4444-555555555555',EN='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+ const row={id:'task',title:'通用原生十项',status:'in_progress',source:'notion_foundation',zh_page_id:ZH,en_page_id:EN,
+   workflow_activities:Array.from({length:10},(_,index)=>({id:'step'+(index+1),label:'活动 '+(index+1)})),
+   result:{activity_events:[
+     {id:'step1',action:'start',source:'native_agent'},{id:'step1',action:'delivered',source:'native_agent'},
+     {id:'step2',action:'start',source:'native_agent'},
+   ]}};
+ const blocks=new Map();
+ const req=async(_token,route,method,payload)=>{
+  if(route===`/pages/${ZH}`&&method==='GET')return {properties:{状态:{status:{name:'进行中'}}}};
+  if(route===`/pages/${EN}`&&method==='GET')return {properties:{Status:{status:{name:'Delegated'}}}};
+  for(const id of [ZH,EN]){
+   if(method==='PATCH'&&route===`/blocks/${id}/children`){blocks.set(id,{...payload.children[0],id:'native-'+id});return {};}
+   if(route.startsWith(`/blocks/${id}/children?`))return {results:blocks.has(id)?[blocks.get(id)]:[],has_more:false};
+   if(route.startsWith(`/blocks/native-${id}/children?`))return {results:blocks.get(id).toggle.children,has_more:false};
+  }
+  return {};
+ };
+ const query=vi.fn().mockResolvedValueOnce({rows:[row]}).mockResolvedValue({rows:[]});
+ expect((await pushQiumiStatus({query},'tok',{notionReq:req})).pushed).toBe(1);
+ const summary=id=>JSON.parse(blocks.get(id).toggle.children.at(-1).paragraph.rich_text[0].text.content).summary;
+ expect(summary(ZH)).toContain('10% · 第 2/10 项：活动 2 执行中（已交接 1/10）');
+ expect(summary(EN)).toBe(summary(ZH));
+ const {activityProgressOf}=await import('../lib/notion-activity-progress.js');
+ const all=row.workflow_activities.flatMap(({id})=>[
+   {id,action:'start',source:'native_agent'},{id,action:'delivered',source:'native_agent'},
+ ]);
+ expect(activityProgressOf({...row,result:{activity_events:all}})).toContain('100% · 10/10 已交接，待独立验收');
+});
+
+it('原生收尾实时可见，结束后保留失败位置，未执行项不计入交接',async()=>{
+ const {activityProgressOf}=await import('../lib/notion-activity-progress.js');
+ const workflow_activities=[{id:'a',label:'预检'},{id:'b',label:'处理'},{id:'c',label:'资源释放'}];
+ const render=(outcome,status,finalAction)=>activityProgressOf({status,workflow_activities,result:{activity_events:[
+  {id:'a',action:'start',source:'native_agent'}, {id:'a',action:outcome,source:'native_agent'},
+  {id:'c',action:'start',source:'native_agent',phase:'finalize'},
+  ...(finalAction?[{id:'c',action:finalAction,source:'native_agent',phase:'finalize'}]:[]),
+ ]}});
+ expect(render('fail','in_progress')).toContain('0% · 第 3/3 项：资源释放 执行中（已交接 0/3）');
+ expect(render('fail','in_progress')).toContain('第 1/3 项：预检 失败');
+ const blocked=render('fail','blocked','fail');
+ expect(blocked).toContain('0% · 第 1/3 项：预检 受阻（已交接 0/3）');
+ expect(blocked).toContain('第 3/3 项：资源释放 失败');
+ expect(blocked).toContain('1 项未执行');
+ const completed=render('delivered','completed','delivered');
+ expect(completed).toContain('66% · 第 3/3 项：资源释放 已交接（已交接 2/3）');
+ expect(completed).toContain('1 项未执行');
+ expect(completed).not.toContain('处理 待执行');
+});
