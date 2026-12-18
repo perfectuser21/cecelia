@@ -1,3 +1,4 @@
+import { archiveProof } from './fixtures/commander-archive-proof.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { reconcileCommanderTask } from '../commander-v2-control.js';
@@ -92,7 +93,7 @@ it('信封有位置但控制记录缺失时不联系远端', async () => {
   expect(f.sshProbe).not.toHaveBeenCalled();
 });
 
-it.each(['相同','控制记录不同','摘要不同','任务已结束'])('历史交付停止前核对原事件与锁内记录 %s', async mode => {
+it.each(['相同','控制记录不同','摘要不同','任务已结束','缺官方终态'])('历史交付停止前核对原事件与锁内记录 %s', async mode => {
   const f = fixture();
   const { protocol, run_id, attempt, owner_epoch } = f.envelope;
   const { digest } = await import('../commander-v2-contract.js');
@@ -103,6 +104,7 @@ it.each(['相同','控制记录不同','摘要不同','任务已结束'])('历�
   f.control.last_seq = 1;
   f.control.delivery = mode === '控制记录不同' ? {...delivery,status:'failed'} : delivery;
   f.sshProbe.mockResolvedValue(JSON.stringify({envelope:f.envelope,delivery,events:[event],
+    ...(mode === '缺官方终态' ? {} : archiveProof(f.envelope)),
     runtime:{phase:'awaiting_verify',execution_stopped:true}}));
   f.db.query.mockImplementation(async sql => {
     if (sql.startsWith('SELECT payload FROM task_events')) return {rows:[{payload:{...event,
