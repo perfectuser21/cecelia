@@ -86,6 +86,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       || new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]).size !== 5
       || codingPathwayCandidateVerification(task)?.actor !== task.claimed_by
       || !matchesAuthorPull(task,binding,pull)) fail(81,'identity');
+    const verification = codingPathwayCandidateVerification(task);
     let stage = null;
     if (readStageApproval) {
       try {
@@ -100,6 +101,9 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
         throw error;
       }
     }
+    if (pin.repo === 'perfectuser21/zenithjoy-workspace' && binding.development_run_id === null
+      && verification?.verdict === 'recorded' && !verification.pending_criteria
+        .every(criterion => stage?.pending_criteria?.includes(criterion))) fail(81,'identity');
     return {binding,stage,pullChangedFiles:pull.changed_files};
   };
   const initial = await readContext();

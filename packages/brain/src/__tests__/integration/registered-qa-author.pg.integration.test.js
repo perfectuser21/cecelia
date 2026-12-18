@@ -1,3 +1,4 @@
+import { registerWorkspaceAuthorScenarios } from './workspace-author-scenarios.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -465,3 +466,5 @@ it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒�
     await pool.query("UPDATE tasks SET status='cancelled' WHERE id=$1",[id]);
   }
 });
+
+registerWorkspaceAuthorScenarios(() => pool);

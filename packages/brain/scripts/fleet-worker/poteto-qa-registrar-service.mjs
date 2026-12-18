@@ -180,6 +180,12 @@ export function createRegistrationReplay({cfg,ledger,stageStore,runAsQa}) {
   return async (r,stage=()=>{})=>{
     stage('STAGE_POLICY');
     if(r.proposals.some(p=>legacyReserved(cfg,r.repo,p.criterion))) throw Error('qa_registrar_post_merge_reserved');
+    if (r.repo === 'perfectuser21/zenithjoy-workspace' && r.development_run_id === null) {
+      stage('LIVE_AUTHORITY');
+      const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);
+      stage('STAGE_POLICY');
+      if (liveQaStageContext(task, r, pull).stagePending.length) throw Error('qa_registrar_stage_delivery_unsupported');
+    }
     if (r.repo === CECELIA_QA_REPO) {
       stage('LIVE_AUTHORITY');
       const [task, pull] = await Promise.all([ledger.readTask(r.task_id), ledger.readPullRequest(r.repo, r.pr)]);

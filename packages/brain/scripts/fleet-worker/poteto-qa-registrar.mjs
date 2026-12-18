@@ -67,7 +67,7 @@ export function readReviewedEnvelope(envelope, key) {
   requireFact(fields(r,'schema_version,task_id,author_task_id,repo,pr,base,head,development_run_id,failed_qa_run_id,criteria_sha256,criteria,author_run_id,author_thread_id,review_thread_id,proposals')
     && r.schema_version===reviewSchema,'binding_invalid');
   const identities = [r.task_id,r.author_task_id,r.failed_qa_run_id,r.author_run_id,r.author_thread_id,r.review_thread_id];
-  const headed = r.repo === authority.CECELIA_REPO && r.development_run_id === null;
+  const headed = [authority.CECELIA_REPO, 'perfectuser21/zenithjoy-workspace'].includes(r.repo) && r.development_run_id === null;
   if (!headed) identities.push(r.development_run_id);
   requireFact(identities.every(value=>uuid.test(value ?? '')) && new Set(identities).size===identities.length
     && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(r.repo)
