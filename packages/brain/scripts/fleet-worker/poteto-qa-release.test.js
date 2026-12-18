@@ -101,6 +101,9 @@ with tempfile.TemporaryDirectory() as tmp:
     def local_inspect(argv, **kwargs):
         if argv[:3] == ['docker','image','inspect']:
             assert argv[-1] == image
+            if len(argv) == 4:
+                return r.packed([dict(Id=image, Os='linux', Architecture='arm64', Config=dict(Labels={
+                    'org.cecelia.qa.base':base, 'org.cecelia.qa.lock':lock}))])
             return r.packed({'id':image, 'base':base, 'lock':lock, 'os':'linux', 'arch':'arm64'})
         return original(argv, **kwargs)
     original = subprocess.check_output
@@ -207,6 +210,14 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(subprocess,'check_output',local_inspect):
         r.stage(repo,revision,cache,initial,brain_image=image)
     activate_fixture(initial,revision)
+    unchanged = git('rev-parse','HEAD')
+    native = root/'unchanged-native'
+    unchanged_bundle = root/'unchanged-candidate'
+    r.stage(repo,unchanged,cache,native)
+    r.stage(repo,unchanged,cache,unchanged_bundle)
+    r.verify(unchanged_bundle,unchanged)
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.compare_release(native,unchanged_bundle,lock)
     second = next_revision('2')
     image = 'sha256:' + 'd'*64
     lock = r.digest((repo/'package-lock.json').read_bytes())
@@ -218,6 +229,13 @@ with tempfile.TemporaryDirectory() as tmp:
     middle_contract = json.loads((middle/'contract/source-and-incumbent.json').read_bytes())
     assert middle_contract['brain_image'] == binding
     assert middle_contract['source_sha256_by_path']['package-lock.json'] == lock != binding['lock_sha256']
+    with patch.object(subprocess,'check_output',local_inspect):
+        r.compare_release(middle,root/'direct',lock)
+    try:
+        r.compare_release(middle,middle,lock)
+        raise AssertionError('stale image lock')
+    except ValueError as exc:
+        assert '镜像未绑定当前锁文件' in str(exc)
     approved = activate_fixture(middle,second)
     third = next_revision('3')
     lock = r.digest((repo/'package-lock.json').read_bytes())
