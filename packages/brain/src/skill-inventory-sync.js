@@ -1,5 +1,5 @@
 /**
- * skill-inventory-sync.js — 三平台 skill 扫描入账（Skill 台账投影 PR1a，任务 47def5bb，F5 指挥舱 f20ec1cb）
+ * skill-inventory-sync.js — 现役来源技能 扫描入账（Skill 台账投影 PR1a，任务 47def5bb，F5 指挥舱 f20ec1cb）
  *
  * 每 2h：经 ssh mmv 执行自包含采集程序（lib/skill-inventory-remote.js）→ 归并判定（lib/skill-inventory-reconcile.js）
  * → 事务内写 skill_registry 机器列与 presence。人管列与 status 一律不碰（列级分权，决策 19391396）。
@@ -138,10 +138,17 @@ export async function runSkillInventorySync(pool, opts = {}) {
     let marked = 0;
     await client.query('BEGIN');
     try {
-      for (const r of records) upserted += await upsertRecord(client, r, nowIso);
-      const seen = records.map((r) => r.name);
+      // 退役来源不参与缺席判断。只有读到同名正文才接管，跑场机名称不能覆盖存档。
+      const { rows } = await client.query("SELECT name FROM skill_registry WHERE source_kind LIKE 'openclaw-%'");
+      const archived = new Set(rows.map(row => row.name));
+      const seen = [];
+      for (const r of records) {
+        if (archived.has(r.name) && (!r.content_md?.trim() || r.content_truncated)) continue;
+        upserted += await upsertRecord(client, r, nowIso);
+        seen.push(r.name);
+      }
       await client.query('UPDATE skill_registry SET last_seen_at = $2, last_scanned_at = $2 WHERE name = ANY($1::text[])', [seen, nowIso]);
-      marked = await markAbsent(client, { brokenNames, canJudge, now, seen });
+      marked = await markAbsent(client, { brokenNames, canJudge, now, seen: [...seen, ...archived] });
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch((rollbackErr) => {
@@ -155,7 +162,7 @@ export async function runSkillInventorySync(pool, opts = {}) {
       .map(([k, v]) => [k, { status: v?.status, count: counts[k], ...(v?.error ? { error: String(v.error).slice(0, 200) } : {}) }]));
     await writeState(client, {
       ...state, finished_at: new Date().toISOString(), sources, counts, tripped, upserted, marked,
-      ...(sourcesOk ? { last_ok_at: nowIso, last_ok_counts: counts } : {}),
+      ...(canJudge ? { last_ok_at: nowIso, last_ok_counts: counts } : {}),
     });
     if (!canJudge) console.warn(`[skill-inventory-sync] 本轮不判缺席：来源齐=${sourcesOk} 熔断=${tripped.join(',') || '-'}`);
     return { ok: true, upserted, marked, sourcesOk, tripped };

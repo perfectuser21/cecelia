@@ -217,13 +217,13 @@ function loadWorkflows() {
 
 function mainEvents(workflow) {
   const main = {branches: ['main']};
-  return isDeepStrictEqual(workflow.on?.pull_request, {...main,types:['opened','synchronize','reopened']}) && isDeepStrictEqual(workflow.on?.push, main);
+  return isDeepStrictEqual(workflow.on?.pull_request, {...main,types:['opened','synchronize','reopened','ready_for_review','edited']}) && isDeepStrictEqual(workflow.on?.push, main);
 }
 
 // 只接受当前已审核的完整shell形状；不是通用shell解释器，也不扫描注释、heredoc或死分支。
 function knownStep(workflow, jobId, expected) {
   const job = workflow.jobs?.[jobId];
-  if (!job || (Object.hasOwn(job, 'if') && job.if !== "github.event_name != 'schedule' && github.event.action != 'closed'") || job['runs-on'] !== (expected.runsOn || 'ubuntu-latest')) return false;
+  if (!job || (Object.hasOwn(job, 'if') && job.if !== "github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)") || job['runs-on'] !== (expected.runsOn || 'ubuntu-latest')) return false;
   return job.steps?.some(step => {
     if (step.if !== expected.if || step.uses || typeof step.run !== 'string') return false;
     const cwd = step['working-directory'] ?? job.defaults?.run?.['working-directory'] ?? workflow.defaults?.run?.['working-directory'] ?? '.';

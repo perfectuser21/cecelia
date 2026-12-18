@@ -7,7 +7,7 @@ const base = 'd'.repeat(40), newBase = 'e'.repeat(40);
 const id = 'aa1f01f5-b4de-4955-993b-407f95e4a8bf';
 const githubToken = 'example-github-fixture', brainToken = 'example-brain-fixture';
 
-function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, draft = false, branch = 'cp-original',
+function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, draft = false, nextDraft = draft, branch = 'cp-original',
   independent = false, nextBase = base, proofBase = base } = {}) {
   const requests = [], statuses = [];
   let reads = 0;
@@ -21,7 +21,7 @@ function fixture({ next = head, proofHead = head, gate = 200, headRepo = repo, d
       if (url.pathname.includes('/pulls/')) {
         assert.equal(url.pathname, `/repos/${repo}/pulls/${number}`);
         const firstRead = reads++ === 0;
-        return Response.json({ state:'open',number,draft,base:{sha:firstRead?base:nextBase,ref:'main',repo:{full_name:repo}},
+        return Response.json({ state:'open',number,draft:firstRead?draft:nextDraft,base:{sha:firstRead?base:nextBase,ref:'main',repo:{full_name:repo}},
           head:{sha:firstRead?head:next,ref:branch,repo:{full_name:headRepo}} });
       }
       assert.equal(url.pathname, `/repos/${repo}/statuses/${head}`);
@@ -106,6 +106,12 @@ test('独立核验拒绝旧基线或 GitHub 二次读回的基线漂移', async 
   }
 });
 
+function admission(url) {
+  assert.equal(url.searchParams.get('base'), base);
+  return Response.json({ verdict: 'pass', repo, pr: number, head, base, task_id: id,
+    playbook: 'feature', source_revision: 'c'.repeat(40) });
+}
+
 test('显式复查只对启动和轮询发送同一个重试标识，读回签名凭证后才通过', async () => {
   const f = fixture({ independent: true });
   const seen = [];
@@ -122,6 +128,7 @@ test('显式复查只对启动和轮询发送同一个重试标识，读回签�
     const suffix = url.pathname.split('/').at(-1);
     seen.push(suffix);
     assert.equal(url.searchParams.get('retry'), ['start', 'inspect'].includes(suffix) ? retry : null);
+    if (suffix === 'candidate') return admission(url);
     if (suffix === 'start') return Response.json({ status: 'already_accepted', run_id: id }, { status: 202 });
     if (suffix === 'inspect') {
       const wasRunning = !signed;
@@ -135,7 +142,7 @@ test('显式复查只对启动和轮询发送同一个重试标识，读回签�
       : Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
   };
   await checkPotetoMergeCandidate({ repo, number, githubToken, brainToken, fetchFn, independent: true, launchQa: true, retry, wait: async () => {} });
-  assert.deepEqual(seen, ['independent', 'independent', 'independent', 'start', 'inspect', 'inspect', 'independent']);
+  assert.deepEqual(seen, ['independent', 'independent', 'independent', 'candidate', 'start', 'inspect', 'inspect', 'independent']);
   assert.deepEqual(f.statuses, ['pending', 'success']);
 });
 
@@ -157,6 +164,7 @@ test('独立验收共享总预算，耗尽时给当前 HEAD 写 error 终态', a
       return new Response(null, { status: 201 });
     }
     assert.equal(url.searchParams.has('retry'), false);
+    if (url.pathname.endsWith('/candidate')) return admission(url);
     if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
     if (url.pathname.endsWith('/inspect')) assert.fail('总预算耗尽后不应继续轮询独立验收');
     candidateReads += 1;
@@ -196,6 +204,7 @@ for (const [exitCode, reason] of [
       descriptions.push([state, description]);
       return new Response(null, { status: 201 });
     }
+    if (url.pathname.endsWith('/candidate')) return admission(url);
     if (url.pathname.endsWith('/start')) return Response.json({ status: 'accepted', run_id: id }, { status: 202 });
     if (url.pathname.endsWith('/inspect')) return Response.json({ status: 'exited', exit_code: exitCode, run_id: id });
     return Response.json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' }, { status: 409 });
@@ -209,24 +218,43 @@ for (const [exitCode, reason] of [
   ]);
 });
 
-for (const independent of [false, true]) test(`常规 CI 完成后继续${independent ? '独立验收' : '候选核验'}同一个 PR 提交`, async () => {
-  const f = fixture({ independent });
+function afterCi(independent, options = {}) {
+  const f = fixture({ independent, ...options });
   const calls = [];
-  const fetchFn = async (raw, options) => {
+  const fetchFn = async (raw, request) => {
     const url = new URL(raw);
     if (url.pathname === `/repos/${repo}/pulls`) {
       calls.push(Object.fromEntries(url.searchParams));
       return Response.json([{ number, head: { sha: head, ref: 'cp-original', repo: { full_name: repo } },
         base: { ref: 'main', repo: { full_name: repo } } }]);
     }
-    return f.fetchFn(raw, options);
+    return f.fetchFn(raw, request);
   };
-  const result = await checkPotetoMergeCandidate({ repo, githubToken, brainToken, fetchFn, independent,
-    completedCi: { head, branch: 'cp-original' } });
-  assert.equal(result.pr, number);
-  assert.deepEqual(calls, [{ state: 'open', base: 'main', head: 'perfectuser21:cp-original', per_page: '2' }]);
-  assert.deepEqual(f.statuses, ['pending', 'success']);
-});
+  return { ...f, calls, run: () => checkPotetoMergeCandidate({ repo, githubToken, brainToken, fetchFn, independent,
+    completedCi: { head, branch: 'cp-original' } }) };
+}
+
+for (const independent of [false, true]) {
+  const kind = independent ? '独立验收' : '候选核验';
+  test(`常规 CI 完成后继续${kind}同一个 PR 提交`, async () => {
+    const f = afterCi(independent);
+    assert.equal((await f.run()).pr, number);
+    assert.deepEqual(f.calls, [{ state: 'open', base: 'main', head: 'perfectuser21:cp-original', per_page: '2' }]);
+    assert.deepEqual(f.statuses, ['pending', 'success']);
+  });
+
+  test(`CI 成功时 PR 仍为草稿，不启动${kind}`, async () => {
+    const f = afterCi(independent, { draft: true });
+    assert.equal(await f.run(), null);
+    assert.deepEqual(f.requests.map(r => r.url.pathname), [`/repos/${repo}/pulls/${number}`]);
+  });
+
+  test(`${kind}期间 PR 转为草稿，不能签发成功凭证`, async () => {
+    const f = afterCi(independent, { nextDraft: true });
+    await assert.rejects(f.run(), /POTETO_MERGE_CANDIDATE_UNVERIFIED/);
+    assert.deepEqual(f.statuses, ['pending', 'failure']);
+  });
+}
 
 test('旧 CI 事件不会给更新后的 PR 发凭证或启动独立验收', async () => {
   const f = fixture({ independent: true });

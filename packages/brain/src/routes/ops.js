@@ -1,5 +1,5 @@
 import {registerInstructionBookRoute} from './instruction-book.js';
-import { loadDeploymentRetentionRuntime } from '../lib/deploy-retention-runtime.js';
+import { canReadDeploymentSettlement, loadDeploymentRetentionRuntime } from '../lib/deploy-retention-runtime.js';
 import {randomUUID} from 'node:crypto';
 import {rateLimit} from 'express-rate-limit';
 import express, { Router } from 'express';
@@ -2566,7 +2566,7 @@ router.get('/deploy/status', async (req, res) => {
   const cancel = () => { if (!res.writableEnded) controller.abort(); };
   res.once('close', cancel);
   // running/rollback/failed 不能被上一份成功收据覆盖；锁忙或核验未知保持未结算。
-  if (['idle', 'success', 'succeeded'].includes(deployState.status)) {
+  if (canReadDeploymentSettlement(deployState.status)) {
     try {
       const { createRuntime } = await loadDeploymentRetentionRuntime();
       const runtime = await createRuntime();
@@ -2575,7 +2575,7 @@ router.get('/deploy/status', async (req, res) => {
   }
   res.removeListener('close', cancel);
   if (controller.signal.aborted) return;
-  if (!['idle', 'success', 'succeeded'].includes(deployState.status)) settlement = null;
+  if (!canReadDeploymentSettlement(deployState.status)) settlement = null;
   res.json({ ...deployState, git_sha: gitSha, settled: settlement !== null, settlement });
 });
 

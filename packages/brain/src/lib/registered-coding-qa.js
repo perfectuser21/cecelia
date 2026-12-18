@@ -52,21 +52,22 @@ export function createRegisteredCodingQaJob({isolated=isIsolatedRuntime, dispatc
           AND result #>> '{ship_candidate,repo}'=payload->>'base_repo'
           AND (result #>> '{coding_pathway_qa_failure,head}' IS DISTINCT FROM result #>> '{ship_candidate,head_sha}'
             OR result #>> '{coding_pathway_qa_failure,code}'=$2))
-        OR (task_type='dev' AND executor_kind='headed-session' AND payload->>'repo'='cecelia'
-          AND result #>> '{ship_candidate,repo}'=$3
+        OR (task_type='dev' AND executor_kind='headed-session'
+          AND ((payload->>'repo'='cecelia' AND result #>> '{ship_candidate,repo}'=$3)
+            OR (payload->>'repo'='zenithjoy-workspace' AND result #>> '{ship_candidate,repo}'=$4))
           AND result #>> '{coding_pathway_qa_failure,code}'=$2
           AND result #>> '{coding_pathway_qa_failure,head}'=result #>> '{ship_candidate,head_sha}'))
-      ORDER BY updated_at,id`,[repos,missingCase,author.CECELIA_REPO]);
+      ORDER BY updated_at,id`,[repos,missingCase,author.CECELIA_REPO, 'perfectuser21/zenithjoy-workspace']);
     const eligible = rows.filter(row => {
       const repo = row.result?.ship_candidate?.repo;
-      return repo === author.CECELIA_REPO || repos.includes(repo);
+      return repo === author.headedRepo(row) || repos.includes(repo);
     });
     if (!repos.length && !eligible.length) return {started:0};
     let started=0, unavailable=0;
     for (const observed of eligible) {
       try {
         const shipped=observed.result.ship_candidate;
-        const headed = shipped.repo === author.CECELIA_REPO;
+        const headed = shipped.repo === author.headedRepo(observed);
         const base = headed ? observed.result.coding_pathway_qa_failure.base : observed.payload.base_sha;
         const candidate={repo:shipped.repo,pr:shipped.pr_number,head:shipped.head_sha,url:shipped.pr_url,base};
         const matches=await findCodingMergeCandidates(pool,candidate,true);
