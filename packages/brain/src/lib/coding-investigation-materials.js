@@ -5,9 +5,14 @@ import { investigationRevision } from './coding-investigation-contract.js';
 
 const sha = /^[a-f0-9]{40}$/;
 const upstream = 'cursor/plugins';
-const method = [
+const reviewMethod = [
   ['pstack/skills/poteto-mode/SKILL.md', '057af2d980ae336d8a64910b7ca95946e2c1bbdf',11227],
   ['pstack/skills/poteto-mode/playbooks/investigation.md', '854d56f69388e24d0d9262cb6b545e1484873ca1',920],
+];
+const investigationMethod = [
+  ...reviewMethod,
+  ['pstack/skills/sharpen/SKILL.md', '2a03402b704012a626e9351b4db9c05cfd3afd20', 816],
+  ['pstack/skills/unslop/SKILL.md', '583fe48499c8f8f71bd2deef4228d1f0129c03c7', 2380],
 ];
 const textSource = /(?:\.(?:md|ya?ml|[cm]?[jt]sx?|vue|css|html|py|sh|rb|rs|go|java|sql|toml|json)|(?:^|\/)(?:Makefile|Dockerfile))$/i;
 const exclude = /(?:^|\/)(?:\.env(?:\.|$)|\.git\/|node_modules\/|vendor\/|dist\/|credentials?(?:\.|\/)|secrets?(?:\.|\/)|package-lock\.json|.*\.lock$)/i;
@@ -19,9 +24,13 @@ async function verifiedText(read, repo, blobSha) {
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
-async function readMethod(revision) {
+export function readMethod(revision) {
+  return readVerifiedMethod(revision, reviewMethod);
+}
+
+async function readVerifiedMethod(revision, manifest) {
   if (revision !== investigationRevision) throw Error('coding_investigation_method_unverified');
-  return Promise.all(method.map(async ([path, blob, size]) => {
+  return Promise.all(manifest.map(async ([path, blob, size]) => {
     try {
       const response = await fetch(`https://raw.githubusercontent.com/${upstream}/${revision}/${path}`,
         {redirect:'error',signal:AbortSignal.timeout(8000)});
@@ -89,8 +98,10 @@ export async function collectInvestigationMaterials(db, origin, deps = {}) {
     }));
     files.push(...group.filter(Boolean));
   }
-  const plays = await (deps.readMethod ?? readMethod)(origin.source_revision);
+  const plays = deps.readMethod
+    ? await deps.readMethod(origin.source_revision)
+    : await readVerifiedMethod(origin.source_revision, investigationMethod);
   return {source_repo:origin.source_repo,base_ref:origin.base_ref,base_sha:origin.base_sha,
     original_input:origin.original_input, eligible_files:candidates.length, requested_paths_complete:origin.requested_paths_complete ?? true, requested_paths:origin.requested_paths ?? [], source_revision:origin.source_revision,
-    method:method.map(([path,blob_sha],i) => ({path,blob_sha,content:plays[i]})), files};
+    method:investigationMethod.map(([path,blob_sha],i) => ({path,blob_sha,content:plays[i]})), files};
 }

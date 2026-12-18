@@ -1,10 +1,12 @@
+import {eligibleCoordinationTasks} from './coordination-runtime.js';
+import {attachRunInsights} from './run-memory.js';
 import {getCurrentResponseLevel} from '../alertness/escalation.js';
 import {randomUUID} from 'node:crypto';
 import {startRun} from '../lib/task-run.js';
 import {getRelease} from '../lib/release-index.js';
 import {digest} from '../orchestrator/commander-decision.js';
 import {FOUNDATION_PROTOCOL,UUID,onlyKeys,requireFoundation,validateFoundationInput,parseFoundationProfile,preparedFoundationRun} from './contracts.js';
-import {foundationTransaction,resolveFoundationRelease,NOTION_FOUNDATION_SOURCE} from './registry.js';
+import {foundationTransaction,resolveFoundationRelease,resolveFoundationAuth,NOTION_FOUNDATION_SOURCE} from './registry.js';
 import {standaloneWorkerSourceList} from './standalone-source.js';
 import {SKILL_DELIVERIES_MODE} from './workflow-result.js';
 export const allAgentActivities=contract=>contract.activities.every(activity=>activity.runtime.executor_kind==='agent');
@@ -31,24 +33,43 @@ async function resolveClaimTarget(db,row,input){
   return {fixed,assignment};
 }
 export async function claimFoundationTask(pool,input,services={}){
- validateMachineRequest(input,['machine_id','task_id']);if(input.task_id!==undefined)requireFoundation(UUID.test(input.task_id),'foundation_identity_invalid',400);
+ validateMachineRequest(input,['machine_id','task_id','auth_routing']);
+ requireFoundation(input.auth_routing===undefined||input.auth_routing===true,'foundation_input_invalid',400);
+ if(input.task_id!==undefined)requireFoundation(UUID.test(input.task_id),'foundation_identity_invalid',400);
  return foundationTransaction(pool,'foundation-claim:'+input.machine_id,async db=>{
+  const eligible=await eligibleCoordinationTasks(db,input.machine_id);
   const row=(await db.query(`SELECT * FROM tasks WHERE task_type='workflow_dispatch' AND payload->>'commander_protocol'=$1
    AND COALESCE(payload->>'source','') NOT IN (${standaloneWorkerSourceList})
    AND payload->'foundation_request'->>'machine_id'=$2 AND status IN ('queued','in_progress')
    AND (result#>>'{foundation_agent_process,run_id}' IS NULL
      OR result#>>'{foundation_agent_process,run_id}' IS DISTINCT FROM result#>>'{foundation_runner,run_id}')
-   AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null])).rows[0];
+   AND ($4::boolean OR NOT payload ? 'resolved_auth_mode')
+   AND (payload->>'source' IS DISTINCT FROM 'foundation_coordination' OR id=ANY($5::uuid[]))
+   AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY (status='in_progress') DESC,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[FOUNDATION_PROTOCOL,input.machine_id,input.task_id??null,input.auth_routing===true,eligible])).rows[0];
   if(!row)return {job:null};
+  if(row.payload?.source==='foundation_coordination'){
+   const locked=await db.query(`SELECT 1 FROM tenant_coordination WHERE task_id=$1 AND tenant_id=$2
+     AND NOT paused AND due_at>clock_timestamp() FOR SHARE`,[row.id,row.tenant_id]);
+   if(!locked.rowCount)return {job:null};
+  }
   if(row.result?.foundation_runner){
-   const job=row.result.foundation_runner;requireFoundation(row.status==='in_progress'&&row.claimed_by==='foundation:'+input.machine_id&&job.task_id===row.id&&job.machine_id===input.machine_id,'foundation_task_owner_conflict');return {job};
+   const job=row.result.foundation_runner;requireFoundation(job.resolved_auth_mode===row.payload.resolved_auth_mode&&row.status==='in_progress'&&row.claimed_by==='foundation:'+input.machine_id&&job.task_id===row.id&&job.machine_id===input.machine_id,'foundation_task_owner_conflict');return {job};
   }
   requireFoundation(row.status==='queued'&&!row.claimed_by,'foundation_task_owner_conflict');
   const {fixed,assignment}=await resolveClaimTarget(db,row,input);
   const runId=randomUUID(),now=(services.now??Date.now)();
   const definition={...fixed.definition,attempt_key:`${row.id}:1`,actor:'commander-foundation'};
   const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,...(row.tenant_id?{tenant_id:row.tenant_id}:{}),...(assignment?{managed_binding:assignment}:{}),runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
-  const registered=await (services.startRun??startRun)({taskId:row.id,runId,source:'commander-foundation',definition,context:{workflow_key:row.payload.workflow_key}},{pool,transactionClient:db});
+  const routing={};
+  if(row.payload.resolved_auth_mode!==undefined){
+   const {execution_mode,resolved_auth_mode}=row.payload;
+   requireFoundation(row.payload.source===NOTION_FOUNDATION_SOURCE&&row.payload.requires_native_agent
+    &&resolveFoundationAuth(execution_mode,fixed.release.environment)===resolved_auth_mode,'foundation_auth_mode_conflict');
+   job.resolved_auth_mode=resolved_auth_mode;
+   Object.assign(routing,{execution_mode,resolved_auth_mode});
+  }
+  if(row.payload.requires_native_agent)await attachRunInsights(db,job);
+  const registered=await (services.startRun??startRun)({taskId:row.id,runId,source:'commander-foundation',definition,context:{workflow_key:row.payload.workflow_key,...routing}},{pool,transactionClient:db});
   requireFoundation(registered?.binding?.run_id===runId,'foundation_run_registration_failed');
   await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_runner',$2::jsonb),status='in_progress',claimed_by=$3,claimed_at=NOW(),executor_kind='script',started_at=COALESCE(started_at,NOW()),updated_at=NOW() WHERE id=$1",[row.id,JSON.stringify(job),'foundation:'+input.machine_id]);
   return {job};
@@ -86,7 +107,7 @@ export async function recoverPausedFoundationTasks(db, responseLevel) {
 }
 
 export async function prepareFoundationTask(pool,taskId,input){
- validateMachineRequest(input,['machine_id','run_id','profile_document','runtime_revision','definition_sha256']);
+ validateMachineRequest(input,['machine_id','run_id','profile_document','runtime_revision','definition_sha256','resolved_auth_mode']);
  return foundationTransaction(pool,'foundation-task:'+taskId,async db=>{
   const {task,job}=await loadFoundationTask(db,taskId,input);
   requireFoundation(task.status==='in_progress','foundation_task_not_running');
@@ -95,6 +116,8 @@ export async function prepareFoundationTask(pool,taskId,input){
   const doc=parseFoundationProfile(input.profile_document,job.runtime,release,workflow);
   if(task.payload.requires_native_agent)requireFoundation(doc.profile.workflow_agent!==undefined
    && doc.profile.adapter===undefined,'foundation_native_agent_required');
+  requireFoundation(job.resolved_auth_mode===task.payload.resolved_auth_mode
+   &&input.resolved_auth_mode===job.resolved_auth_mode,'foundation_auth_mode_conflict');
   const run=preparedFoundationRun(job,doc.contract,input.runtime_revision,doc.playbook);
   requireFoundation(run.definition_sha256===input.definition_sha256,'foundation_manifest_identity_conflict');
   if(job.run){requireFoundation(digest(job.run)===digest(run),'foundation_manifest_identity_conflict');return {run:job.run};}

@@ -14,7 +14,7 @@ const payload = () => ({
 });
 
 describe('Brain 校验编码启动回执', () => {
-  it('Cecelia 交互式 PR 的普通独立验收继续发送现役 Worker 可读的旧格式', async () => {
+  it('Cecelia 交互式 PR 缺原路由时首次验收和补件均不得派发', async () => {
     const repo = 'perfectuser21/cecelia';
     const candidate = { repo, pr: 21, base: 'b'.repeat(40), head: 'a'.repeat(40) };
     const task = {
@@ -35,12 +35,10 @@ describe('Brain 校验编码启动回执', () => {
     try {
       await directory.withSnapshot({ version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, async () => {
         await expect(dispatchCodingQa({ pool, task, candidate, action: 'start', token }))
-          .resolves.toMatchObject({ ...candidate, status: 'accepted' });
-        expect(start.mock.calls[0][0]).not.toHaveProperty('criteria_sha256');
-        expect(start.mock.calls[0][0]).not.toHaveProperty('development_run_id');
+          .rejects.toThrow('route_violation');
         await expect(dispatchCodingQa({ pool, task, candidate: { ...candidate, headedCaseRepair: true }, action: 'start', token }))
-          .rejects.toThrow();
-        expect(start).toHaveBeenCalledTimes(1);
+          .rejects.toThrow('route_violation');
+        expect(start).not.toHaveBeenCalled();
       });
     } finally {
       server.closeAllConnections();
@@ -113,6 +111,29 @@ describe('Brain 校验编码启动回执', () => {
         expect(codingRunner.start).not.toHaveBeenCalled();
         expect(beforeStart).not.toHaveBeenCalled();
         expect(potetoQaRunner.start.mock.calls[0][0]).toMatchObject({ ...candidate, task_id: task.id });
+
+        // 首次验收尚无补件标记，也须使用与签发器一致的冻结判据和路由。
+        const acceptance = ['从实际输出读回部署状态'];
+        const headed = { ...task, task_type:'dev', executor_kind:'headed-session', status:'in_progress',
+          payload: { repo:'zenithjoy-workspace', branch:'cp-original', base_sha:candidate.base,
+            headed_manual:'true', work_kind:'coding_mutation', routing_receipt_id:randomUUID(), change_kind:'capability_change' },
+          result:{ ...task.result, coding_pathway_selection:{ acceptance } } };
+        const route = { id:headed.payload.routing_receipt_id, task_id:task.id, repo:headed.payload.repo,
+          work_kind:'coding_mutation', canonical_task_type:'dev', pipeline:'headed_development',
+          change_kind:headed.payload.change_kind, orchestrator:'headed-session', router_version:'work-router-v1',
+          impact_contract_required:true, map_scope_validation_version:'active-business-node-v1',
+          evidence:{base_sha:candidate.base,branch:headed.payload.branch} };
+        const routed = {query:(sql,args)=>sql.includes('FROM work_routing_receipts')
+          ? Promise.resolve({rows:[route]}) : pool.query(sql,args)};
+        const qa = action=>dispatchCodingQa({pool:routed,task:headed,candidate,action,token});
+        const first = await qa('start');
+        const digest = require('../../scripts/fleet-worker/qa-author-contract.cjs').criteriaDigest(acceptance);
+        expect(first).toMatchObject({development_run_id:null,criteria_sha256:digest});
+        expect(first.run_id).not.toBe(started.run_id);
+        expect(await qa('inspect')).toMatchObject({run_id:first.run_id,criteria_sha256:digest});
+        route.superseded=true;
+        await expect(qa('start')).rejects.toThrow('route_violation');
+        expect(potetoQaRunner.start).toHaveBeenCalledTimes(2);
       });
     } finally {
       server.closeAllConnections();

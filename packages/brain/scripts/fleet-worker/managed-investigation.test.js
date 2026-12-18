@@ -102,7 +102,7 @@ function pressuredAdmission(pressure) {
     'sysctl -n vm.loadavg':pressure === 'CPU' ? '{ 43 20 18 }' : '{ 2 2 2 }',
     'memory_pressure -Q':'System-wide memory free percentage: 82%',
     'docker info --format {{json .}}':JSON.stringify({NCPU:6, MemTotal:8 * 1024 ** 3}),
-    'df -kP /state':'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 2000000000 1800000000 139000000 ' + (pressure === '磁盘' ? '93%' : '40%') + ' /state',
+    'df -kP /state':'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 3000000000 ' + (pressure === '磁盘' ? '2790000000 210000000 93%' : '1200000000 1800000000 40%') + ' /state',
   };
   const runCommand = async (file,args) => ({stdout:samples[[file,...args].join(' ')]});
   return createLocalResourceAdmission({workerId:'us-mac-m4', platform:'darwin', diskPaths:['/state'],runCommand});

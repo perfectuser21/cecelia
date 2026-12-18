@@ -1,10 +1,15 @@
+import { createModeProjection, modeLines } from './workflow-foundation/notion-mode-projection.js';
 import { dispatchNotionLeadgen, ENGLISH_TASKS_DB, explicitLeadgenStages, inactiveLeadgenReason, resolveNotionLeadgenBinding } from './notion-leadgen-dispatch.js';
 import { BILIBILI_VERIFY_MARKER, dispatchNotionBilibili } from './notion-bilibili-dispatch.js';
 import { notionScopes } from './workflow-foundation/notion-scope.js';
+import { enterpriseSubmission, requestReconfirmation } from './workflow-foundation/notion-submission.js';
 import { notionFoundationSelection, dispatchNotionFoundation, resolveNotionFoundationMirror, selectedDirectoryWorkflow } from './notion-foundation-dispatch.js';
 import { standaloneSourceList } from './workflow-foundation/standalone-source.js';
 import {syncTaskProgress,findCreatedTaskPage,TASK_PROGRESS_FIELDS} from './projection/task-progress.js';
+import { taskRunReportBlocks } from './projection/task-run-report.js';
+import { taskRunSessionBlocks } from './projection/task-run-sessions.js';
 import {syncManagedBodyBlock} from './projection/workflow-body.js';
+import { pushRetiredSchedules } from './projection/retired-schedules.js';
 import { notionReq, getToken } from './recurring-notion-sync.js';
 import { createRoutedTask } from './work-routing-store.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -12,6 +17,7 @@ import { execFileSync as nodeExecFileSync } from 'child_process';
 import { sshTargetFor } from './machine-registry.js';
 import { computeProgress } from './advancement-progress.js';
 import { buildWorkflowPageBlocks } from './ops-collector.js';
+import { pushRetiredAgents } from './projection/retired-agents.js';
 import { pushRegisteredRows, resolveDbId, isPageGoneError, isWrongDatabaseError } from './lib/notion-projection-engine.js';
 import {formatWorkflowFailure} from './lib/workflow-failure.js';
 import { OPS_DB_PROPS, buildTaskRunDbProps, buildTasksDbProps, buildStepLinkDbProps, diffMissingProps } from './ops-notion-schema.js';
@@ -539,6 +545,13 @@ async function ingestQiumiPage(pool, token, page, en, { env, now = () => new Dat
     zhPage = await findZhPageByEnMark(token, en.id32);
   }
   const zh = zhPage ? parseZhPage(zhPage) : null;
+  if (zh && env.CECELIA_ENTERPRISE_INTAKE) {
+    const db = env.NOTION_GTD_DB_ID || GTD_DB_ID;
+    if (enterpriseSubmission(db, env)) {
+      await writeStatusReceipt(token, page, en.description, 'Workflow 未派发：缺少中文原任务标记。', 'Blocked');
+      return { taskId: null, kind: 'blocked' };
+    }
+  }
   if (zh && (zh.agentWorkflowIds.length || zh.hasMoreAgentWorkflows)
     && hasFoundationScope(env, env.NOTION_GTD_DB_ID || GTD_DB_ID)) {
     const selected = await selectedDirectoryWorkflow(pool, zh);
@@ -629,7 +642,8 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
     await writeStatusReceipt(token, page, description, message, 'Blocked');
     return { taskId: null, kind: 'blocked' };
   };
-  if (!selection.key || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
+  const intake = opts.enterpriseSubmission;
+  if (intake?.invalid || (!selection.key && !intake?.infer) || explicitLeadgenStages(description).length || description.includes(BILIBILI_VERIFY_MARKER)) {
     return blocked('Workflow 未派发：每页只能指定一个 Workflow。');
   }
   const at = (opts.now ?? (() => new Date()))();
@@ -640,7 +654,7 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   const sourceDatabaseId = page.parent?.type === 'database_id' ? page.parent.database_id : undefined;
   const zhDb = env.NOTION_GTD_DB_ID || GTD_DB_ID;
   const mirror = await resolveNotionFoundationMirror(pool, {
-    en, sourceDatabaseId, zhDb, workflowKey: selection.key, resolveRelation: en.zhId32 && hasFoundationScope(env, zhDb),
+    en, sourceDatabaseId, zhDb, workflowKey: selection.key, intake: intake?.select, resolveRelation: en.zhId32 && hasFoundationScope(env, zhDb),
     readPage: async id => {
       try { return await notionReq(token, `/pages/${id}`, 'GET'); }
       catch (error) {
@@ -657,21 +671,29 @@ async function ingestFoundationNotion(pool, token, page, en, selection, opts) {
   }
   const zhPageId = mirror.zhPageId;
   const body = await fetchNotionPageContent(token, zhPageId ?? page.id, { requireComplete: true });
+  const submission = intake?.confirm(body);
+  if (submission?.retry && await requestReconfirmation(submission, (...args) => notionReq(token, ...args))) {
+    return { taskId: null, kind: 'scheduled' };
+  }
+  if (submission?.reason) return blocked(submission.reason);
   let result;
   try {
     result = await dispatchNotionFoundation(pool, {
-      key: selection.key, pageId: page.id, zhPageId, title: en.name, sourceDatabaseId,
+      key: submission?.key ?? selection.key, pageId: page.id, zhPageId, title: submission?.title ?? en.name, sourceDatabaseId,
       sourceTenantId: tenantFor(env, zhPageId ? zhDb : NOTION_TASKS_DB), originDatabaseId: zhPageId ? zhDb : NOTION_TASKS_DB,
-      body, phone: mirror.phone, bindingJson: env.NOTION_FOUNDATION_BINDINGS, scopesJson: env.NOTION_FOUNDATION_SCOPES,
-    }, { createTask: opts.createFoundationTask });
+      modeProperty: zhPageId ? mirror.modeProperty : page.properties?.['Execution Mode'],
+      body: submission?.body ?? body, phone: mirror.phone, bindingJson: env.NOTION_FOUNDATION_BINDINGS, scopesJson: env.NOTION_FOUNDATION_SCOPES,
+    }, { createTask: opts.createFoundationTask, expectedWorkflow: submission?.expected });
   } catch (error) {
     if (error.status !== 400 && error.status !== 404 && error.status !== 409) throw error;
+    if (error.code === 'notion_execution_mode_invalid') return blocked('Workflow 未派发：请使用已登记的原生流程，执行方式可选自动、订阅或 API。');
     const invalidInput = ['notion_foundation_input_invalid', 'foundation_input_schema_mismatch'].includes(error.code);
     return blocked(invalidInput ? 'Workflow 未派发：正文须是符合该流程要求的 JSON 对象。'
       : 'Workflow 未派发：请核对执行绑定、独立发布版本或已有派单。');
   }
-  await writeStatusReceipt(token, page, description, `brain:${result.taskId} ✓已接管`);
-  return result;
+  const receipt = [...modeLines(result), `brain:${result.taskId} ✓已接管`].join(' · ');
+  await writeStatusReceipt(token, page, description, receipt);
+  return { taskId: result.taskId, kind: result.kind };
 }
 
 /** 已有接管收据幂等；显式 Workflow 选择与普通原生任务分别入账。 */
@@ -685,6 +707,11 @@ export async function ingestDelegatedPage(pool, token, page, opts = {}) {
 
   const en = parseEnPage(page);
   const foundation = notionFoundationSelection(desc);
+  const environment = opts.env ?? process.env;
+  if (en.zhId32 && environment.CECELIA_ENTERPRISE_INTAKE) {
+    const submission = enterpriseSubmission(environment.NOTION_GTD_DB_ID || GTD_DB_ID, environment, !foundation);
+    if (submission) return ingestFoundationNotion(pool, token, page, en, foundation ?? {}, { ...opts, enterpriseSubmission: submission });
+  }
   if (foundation) return ingestFoundationNotion(pool, token, page, en, foundation, opts);
   const stages = explicitLeadgenStages(desc);
   if (desc.includes(BILIBILI_VERIFY_MARKER)) {
@@ -853,9 +880,17 @@ export const pullMarkedNotionTasks = (pool, token, opts = {}) => ingestDelegated
 export const pullNotionTasks = (pool, token, opts = {}) => ingestDelegatedBatch(pool, token, opts, [null]);
 
 /** 正式入口：由 legacy-notion-push-scheduler 与 push 并联周期调用 */
+const ensureModeProjection = createModeProjection();
 export async function runNotionTaskPull(pool) {
   const token = getToken();
   if (!token) return;
+  await ensureModeProjection({
+    sources: [[GTD_DB_ID, '执行方式', ['自动', '订阅', 'API']],
+      [NOTION_TASKS_DB, 'Execution Mode', ['Auto', 'Subscription', 'API']]],
+    enabled: db => hasFoundationScope(process.env, db),
+    ensure: (db, props) => ensureOpsDbProps(token, db, props, { notionReq }),
+    onError: column => console.warn('[tasks-pull] 无法核对派单列', column),
+  });
   await pullNotionTasks(pool, token);
   await syncOpenClawRuns(pool, token);
   await reapSshWorkflowRuns(pool, token);
@@ -1290,6 +1325,9 @@ async function upsertOpsRows(pool, token, { table, dbId, rows, buildProps }) {
  * 故只把 ops 这一段接到现代调度层。
  */
 export async function runOpsNotionPush(pool) {
+  const startedAt = Date.now();
+  // 120 秒调度窗口内，为一次 30 秒请求及回执预留 40 秒。
+  const deadline = startedAt + 80_000;
   let token;
   try {
     token = getToken();
@@ -1301,7 +1339,9 @@ export async function runOpsNotionPush(pool) {
   const dbs = await getOpsNotionDbs(pool);
   if (!dbs?.graph_db) return { ok: false, reason: 'not_configured' };
   if (dbs.disabled) return { ok: false, reason: 'disabled' };
-  await pushOpsGraph(pool, token);
+  await pushOpsGraph(pool, token, startedAt);
+  await pushRetiredSchedules(pool, token, notionReq, logSyncError, deadline)
+    .catch(err => logSyncError(pool, `[ops-push] 退役排程同步失败: ${err.message}`));
   return { ok: true };
 }
 
@@ -1324,7 +1364,9 @@ async function ensureOpsDbsProps(pool, token, dbs) {
 }
 
 // 合并推送：agent 行（带 role/workflow/合并调度）+ 孤儿排程行，全推同一个 graph_db。
-async function pushOpsGraph(pool, token) {
+async function pushOpsGraph(pool, token, startedAt = Date.now()) {
+  // 120 秒调度时限内，为单次 30 秒请求与回执留出余量。
+  const retiredDeadline = startedAt + 80_000;
   const dbs = await getOpsNotionDbs(pool);
   if (!dbs?.graph_db || dbs.disabled) return;
 
@@ -1360,7 +1402,8 @@ async function pushOpsGraph(pool, token) {
   // 1. agent 行（合并对应调度）
   const agentRows = (await pool.query(
     `SELECT * FROM ops_agents
-     WHERE notion_synced_at IS NULL OR updated_at > notion_synced_at
+     WHERE NOT (source = 'openclaw' AND status = 'offline')
+       AND (notion_synced_at IS NULL OR updated_at > notion_synced_at)
      ORDER BY updated_at LIMIT 50`)).rows;
   await upsertOpsRows(pool, token, {
     table: 'ops_agents', dbId: dbs.graph_db, rows: agentRows,
@@ -1407,6 +1450,8 @@ async function pushOpsGraph(pool, token) {
   await pushOpsWorkflows(pool, token);   // 业务流程库（刀4）
   await pushOpsRuns(pool, token);        // run 记录库（刀6）
   await pushOpsSkills(pool, token);      // 技能池（此前无任何推送代码，靠手动灌数据）
+  await pushRetiredAgents(pool, token, notionReq, logSyncError, retiredDeadline)
+    .catch(err => logSyncError(pool, `[ops-push] 退役代理同步失败: ${err.message}`));
 }
 
 // ─── 技能池「Ops Skills」──────────────────────────────────
@@ -1612,9 +1657,10 @@ async function pushOpsRuns(pool, token) {
 /** 给有召唤权限的 agent 补 CanCall relation（同库自关联，反向=CalledBy）。目标页未建则下轮自愈。 */
 async function syncOpsMembersRelation(pool, token) {
   const { rows } = await pool.query(
-    `SELECT name, meta, notion_id FROM ops_agents WHERE notion_id IS NOT NULL`);
+    `SELECT name, meta, notion_id, source, status FROM ops_agents WHERE notion_id IS NOT NULL`);
   const idByName = new Map(rows.map((r) => [r.name, r.notion_id]));
-  const orchestrators = rows.filter((r) => (r.meta?.orchestrates || []).length > 0);
+  const orchestrators = rows.filter((r) => !(r.source === 'openclaw' && r.status === 'offline')
+    && (r.meta?.orchestrates || []).length > 0);
   for (const o of orchestrators) {
     try {
       const props = buildOpsRelationProperties({ name: o.name, orchestrates: o.meta.orchestrates }, idByName);
@@ -1672,11 +1718,14 @@ const RUN_SOURCE_MARKER='🤖 运行源码（机器维护';
 export function buildTaskRunNotionBodyBlock(row){
  const run=observedRun(row,{script:row.script});
  const sources={...run,control_source_revision:row.context?.workflow_snapshot?.control_source_revision||'未知'};
- const lines=[`定义版本：${run.definition_version_id}`,`流程版本：${run.workflow_version}`,
+ const lines=[...modeLines(row.context),`定义版本：${run.definition_version_id}`,`流程版本：${run.workflow_version}`,
   ...Object.entries({'执行入口源码':'entry_source_revision','手机执行源码':'phone_source_revision','控制器源码':'control_source_revision','定义来源':'definition_source_revision'})
    .map(([label,key])=>`${label}：${sources[key]}`)].join('\n');
- return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(`${RUN_SOURCE_MARKER}：改事实请改 Brain）`),
-  children:[{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
+ const sessions = taskRunSessionBlocks(row.result?.agent_sessions);
+ const reports = taskRunReportBlocks(row.result?.run_report);
+ const label = reports.length ? '）与运行报告' : sessions.length ? '）与 Agent 执行明细' : '：改事实请改 Brain）';
+ return {object:'block',type:'toggle',toggle:{rich_text:buildRichText(RUN_SOURCE_MARKER + label),
+  children:[...reports,...sessions,{object:'block',type:'paragraph',paragraph:{rich_text:buildRichText(lines)}}]}};
 }
 
 /**
@@ -1729,7 +1778,8 @@ async function pushTaskRuns(pool, token) {
            AND (NOT COALESCE(r.context->'workflow_snapshot' ? 'workflow_id',false) OR lower(r.context->'workflow_snapshot'->>'workflow_id')=pl.entity_id::text)))
       WHERE r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at
          OR pl.external_id IS NOT NULL
-      ORDER BY r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
+      ORDER BY (r.notion_id IS NULL OR r.notion_synced_at IS NULL OR r.updated_at > r.notion_synced_at) DESC NULLS LAST,
+               r.notion_synced_at ASC NULLS FIRST, r.started_at DESC
       LIMIT 100`);
   if (rows.length === 0) return;
   // 直接走统一引擎、不经 upsertOpsRows：后者的 onFatal 会把「库不可达」写成 ops_notion_dbs.disabled，

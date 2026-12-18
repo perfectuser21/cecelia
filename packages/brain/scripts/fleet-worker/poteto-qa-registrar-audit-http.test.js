@@ -58,3 +58,36 @@ it('审计路径为符号链接时不写目标，忙态及超限响应不变',as
     expect(stderr.mock.calls.flat().join('')).not.toContain('input-sentinel');
   } finally {stderr.mockRestore();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+it('只允许结果核对阶段记录受限诊断，拒绝跨阶段字段和非法退出码',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qa-result-audit-'));
+  try {
+    const file=path.join(dir,'events');
+    const audit=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+    const record={stage:'RESULT_VERIFY',outcome:'REJECTED',failure:'HEAD',case_index:0,
+      base_exit:1,head_exit:1,extra:'private-data'};
+    audit(record);
+    audit({...record,stage:'SAVE'});
+    audit({...record,head_exit:'private-data'});
+    audit({...record,failure:'private-data'});
+    const contents=fs.readFileSync(file,'utf8');
+    expect(contents).not.toContain('private-data');
+    const [first,...others]=contents.trim().split('\n').map(line=>JSON.parse(line));
+    expect(first).toMatchObject({failure:'HEAD',case_index:0,base_exit:1,head_exit:1});
+    for(const row of others)expect(Object.keys(row).sort()).toEqual(['event_id','outcome','stage','time']);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+it('受限审计不能把符合要求的结果或互相矛盾的退出码标为候选失败',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qa-result-side-'));
+  try {
+    const file=path.join(dir,'events');
+    const write=createAuditWriter(file,{ownerUid:process.getuid(),ensureParents:()=>{}});
+    for(const [base_exit,head_exit,failure] of [[1,0,'HEAD'],[0,0,'HEAD'],[1,1,'BASE'],[0,1,'BASE'],[1,1,'BOTH']]){
+      write({stage:'RESULT_VERIFY',outcome:'REJECTED',case_index:0,base_exit,head_exit,failure});
+    }
+    const rows=fs.readFileSync(file,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    expect(rows).toHaveLength(5);
+    for(const row of rows)expect(Object.keys(row).sort()).toEqual(['event_id','outcome','stage','time']);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});

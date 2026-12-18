@@ -61,14 +61,18 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('真实bridge适配器使用Brain runner和显式workspace，注入账号/PRD并如实返回非零', async () => {
+  it.each([
+    ['仅有原话', '请优化首页', undefined],
+    ['原话与已登记规格', '请优化首页', '首屏必须显示最近三条任务'],
+    ['仅有已登记规格', '', '首页按创建时间排序'],
+  ])('真实bridge适配器在首次和恢复时保留%s，注入账号并如实返回非零', async (_, description, prd) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-bridge-'));
     const requests = [];
     const server = createServer(async (req, res) => {
       let body = ''; for await (const chunk of req) body += chunk;
       requests.push({ method: req.method, url: req.url, body });
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ title: '本地任务', description: '本地PRD内容' }));
+      res.end(JSON.stringify({ title: '本地任务', description, result: { coding_pathway_prep_prd: { prd } } }));
     });
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     try {
@@ -90,7 +94,13 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const launches = readFileSync(resultFile, 'utf8').trim().split('\n').map(JSON.parse);
       expect(launches).toHaveLength(2);
       for (const launch of launches) {
-        expect(launch.args.at(-1)).toContain('/dev --task-id task-fixture');
+        const prompt = launch.args.at(-1);
+        expect(prompt).toContain('/dev --task-id task-fixture');
+        expect(prompt).not.toMatch(/任务 PRD（已|PRD 直接使用/);
+        if (description) expect(prompt).toContain('原始需求：' + description);
+        if (prd) expect(prompt).toContain('已登记 PrepPRD：' + prd);
+        else expect(prompt).not.toContain('已登记 PrepPRD：');
+        expect(prompt).toContain('核实意图和验收标准');
         expect(launch.args.at(-1)).toContain('coding_pathway_selection');
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
@@ -100,7 +110,6 @@ describe('Brain 自有 legacy Codex adapter', () => {
       expect(actual.args[0]).toBe('exec');
       expect(actual.args).toContain('danger-full-access');
       expect(actual.args).not.toContain('--cwd');
-      expect(actual.args.at(-1)).toContain('本地PRD内容');
       expect(actual.args.at(-1)).toContain('cp-owned');
       expect(actual.home).toBe(join(root, 'account')); expect(actual.homes).toBe(actual.home);
       expect(requests.map(r => r.url)).toEqual(Array(4).fill('/api/brain/tasks/task-fixture'));

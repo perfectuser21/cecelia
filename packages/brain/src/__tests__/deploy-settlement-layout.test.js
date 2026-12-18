@@ -17,6 +17,9 @@ const call = tree.body.find(n => n.type === 'ExpressionStatement'
   && n.expression.callee?.property?.name === 'get'
   && n.expression.arguments[0]?.value === '/deploy/status').expression;
 const handler = source.slice(call.arguments[1].start, call.arguments[1].end);
+const retentionImport = tree.body.find(node => node.type === 'ImportDeclaration'
+  && node.source.value === '../lib/deploy-retention-runtime.js');
+const routeImport = source.slice(retentionImport.start, retentionImport.end);
 const sha = 'a'.repeat(40);
 const runtimeLoader = await readFile(new URL('../lib/deploy-retention-runtime.js', import.meta.url), 'utf8');
 
@@ -44,7 +47,7 @@ async function invoke(layout, { present = true, outcome = 'success', status = 'i
       } } };
     }`);
   }
-  await writeFile(route, `import {loadDeploymentRetentionRuntime} from '../lib/deploy-retention-runtime.js';
+  await writeFile(route, `${routeImport}
     const deployState = {status:${JSON.stringify(status)}};
     const readDeployStatusFile = () => null;
     export const handler = ${handler};`);
