@@ -102,7 +102,7 @@ jobs:
       - name: 仅记录验收分流建议，保留独立签名要求
         if: matrix.component == 'scripts' && github.event_name == 'pull_request'
         env: {BASE_REF: '${{ github.event.pull_request.base.sha }}', HEAD_REF: '${{ github.event.pull_request.head.sha }}'}
-        run: node scripts/ci/qa-routing.mjs --ci-shadow "$BASE_REF" "$HEAD_REF"
+        run: node scripts/ci/run-basic-check.mjs qa-shadow "$BASE_REF" "$HEAD_REF"
       - name: Install test tools
         if: matrix.component == 'scripts'
         env: {COMPONENT: '${{ matrix.component }}'}

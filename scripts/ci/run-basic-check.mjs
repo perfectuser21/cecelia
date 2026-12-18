@@ -92,6 +92,23 @@ export function commandsFor(component, shard) {
       return [vitest('apps/api'), vitest('apps/dashboard'), step('apps/dashboard', 'npm', 'run', 'build')];
     case 'mcp': return [vitest('packages/mcp-readonly')];
     case 'ops': return opsChecks(root);
+    case 'qa-shadow': {
+      if (!Array.isArray(shard) || ![2,5].includes(shard.length)) {
+        throw new Error('用法：run-basic-check.mjs qa-shadow BASE HEAD [公开夹具 SHA256 镜像摘要]');
+      }
+      const [base,head,...replay] = shard;
+      if (![base,head].every(value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value))) {
+        throw new Error('验收诊断需要两个完整提交编号');
+      }
+      // 固定工具来源，读取调用目录的提交。CI 只做分流，显式给出三项回放输入才运行断网容器。
+      const diagnostic = (file,...args) => ({
+        cwd:process.cwd(), command:process.execPath, args:[resolve(root,'scripts/ci',file),...args],
+      });
+      return [
+        diagnostic('qa-routing.mjs','--ci-shadow',base,head),
+        ...(replay.length ? [diagnostic('qa-replay.mjs',base,head,...replay)] : []),
+      ];
+    }
     case 'scripts': {
       const tests = readdirSync(resolve(root, 'scripts/ci/__tests__'), { withFileTypes: true })
         .filter(entry => /^(basic-.*|run-basic-check|brain-source-only-deploy)\.test\.mjs$/.test(entry.name))
@@ -146,8 +163,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const args = process.argv.slice(2);
     const list = args[0] === '--list';
     if (list) args.shift();
-    if (args.length < 1 || args.length > 2) throw new Error('用法：run-basic-check.mjs [--list] component [shard]');
-    const steps = commandsFor(args[0], args[1]);
+    if (args.length < 1 || (args[0] !== 'qa-shadow' && args.length > 2)) throw new Error('用法：run-basic-check.mjs [--list] component [shard]');
+    const steps = commandsFor(args[0], args[0] === 'qa-shadow' ? args.slice(1) : args[1]);
     if (list) process.stdout.write(`${JSON.stringify(steps)}\n`);
     else process.exitCode = runSteps(steps);
   } catch (error) {
