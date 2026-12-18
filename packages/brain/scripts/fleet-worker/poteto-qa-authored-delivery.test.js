@@ -218,7 +218,7 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
 });
 
 const digestJson = value => hash(JSON.stringify(value));
-function reviewRepair(mode,options) {
+function reviewRepair(mode,options,repairReason='weak_assertion') {
   const f=fixture(options);
   const submitted=[], feedback=[];
   const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
@@ -235,12 +235,12 @@ function reviewRepair(mode,options) {
       if (!input.previous_proposals) thread=firstThread;
     } else if (input.previous_proposal_sha256) {
       response={material_change:mode!=='unrelated',criterion_sha256:target,
-        previous_proposal_sha256:input.previous_proposal_sha256,proposal_sha256:input.proposal_sha256,reason:'weak_assertion'};
+        previous_proposal_sha256:input.previous_proposal_sha256,proposal_sha256:input.proposal_sha256,reason:repairReason};
       if (mode==='same-reviewer') thread=firstThread;
     } else {
       const isFirst=input.proposals[0].assertion.equals==='incomplete';
       const kind=mode==='decision'?'product_decision':mode==='terminal'?'terminal':'repairable';
-      const reason={repairable:'weak_assertion',product_decision:'ambiguous_requirement',terminal:'unrelated_scope'}[kind];
+      const reason={repairable:repairReason,product_decision:'ambiguous_requirement',terminal:'unrelated_scope'}[kind];
       response={approved:!isFirst && mode!=='twice',proposals_sha256:input.proposals_sha256};
       if (!response.approved) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
         proposal_sha256:digestJson(input.proposals[0])};
@@ -486,4 +486,13 @@ it('首轮复核同时批准与退回时停止，不写反馈或登记', async()
   expect(f.feedback).toEqual([]);
   expect(f.options.register).not.toHaveBeenCalled();
   expect(f.options.readCase(f.keyFor())).toBeNull();
+});
+
+it('覆盖不足时将冻结判据核对清单绑定至修订、核差和复核，保留二次否决',async()=>{
+  const f=reviewRepair('twice',undefined,'incomplete_coverage');
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(/review_rejected/);
+  const expected={criterion_sha256:f.target,previous_proposal_sha256:digestJson(f.old),
+    checks:['entrypoint','all_conditions','negative_controls','observable_result']};
+  expect(f.submitted.slice(2).map(row=>row.coverage_review)).toEqual([expected,expected,expected]);
+  expect(f.options.register).not.toHaveBeenCalled();
 });
