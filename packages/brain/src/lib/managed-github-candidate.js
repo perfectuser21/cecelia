@@ -90,7 +90,7 @@ export async function verifyRegisteredHeadedCandidate(pool, task, identity, base
 }
 
 export async function verifyHeadedQaCandidate(pool, task, identity, base) {
-  if (identity.repo !== author.CECELIA_REPO || !author.headedAuthorTask(task)
+  if (identity.repo !== author.headedRepo(task) || !author.headedAuthorTask(task)
     || task.result?.ship_candidate?.actor !== task.claimed_by
     || task.result.ship_candidate.task_id !== task.id) return false;
   await assertHeadedQaRoute(pool, task);

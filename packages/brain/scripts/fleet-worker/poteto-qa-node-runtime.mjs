@@ -54,3 +54,21 @@ export function nodeBehaviorArgv() {
     'cd "$1" || exit 125; exec node --no-global-search-paths --experimental-vm-modules --input-type="$2" -e "$3" < "$4"',
     'poteto-qa-node', nodeBehaviorRuntime.module_base, nodeBehaviorRuntime.format, loadFromSnapshot, nodeBehaviorRuntime.fixture];
 }
+
+// 只在固定 PG 镜像内运行。每个用例独占容器，退出时探针回收容器及其内存盘。
+const startPostgres = `
+umask 077
+bin="$1"
+data=$(mktemp -d "$2/.qa-pg.XXXXXXXX") || exit 125
+shift 2
+export PATH="$bin:$PATH" PGHOST=/tmp PGPORT=5432 PGDATABASE=cecelia_scratch PGUSER=fixture
+"$bin/initdb" -D "$data" --no-locale --encoding=UTF8 -U "$PGUSER" --auth=trust --no-sync >/dev/null || exit 125
+"$bin/pg_ctl" -D "$data" -l "$data/server.log" -o "-k /tmp -h '' -p 5432 -c shared_buffers=12MB" -w start >/dev/null || exit 125
+"$bin/createdb" --maintenance-db=postgres "$PGDATABASE" || exit 125
+exec "$@"
+`;
+
+export function postgresBehaviorArgv() {
+  return ['/bin/sh', '-c', startPostgres, 'poteto-qa-postgres', '/usr/lib/postgresql/15/bin',
+    nodeBehaviorRuntime.snapshot, ...nodeBehaviorArgv()];
+}

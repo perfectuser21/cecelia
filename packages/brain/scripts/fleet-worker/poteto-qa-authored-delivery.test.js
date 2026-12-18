@@ -1,99 +1,33 @@
 import { fileURLToPath } from 'node:url';
-import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
+import { randomUUID, verify } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
-import { codingStageReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
+import { expect, it, vi } from 'vitest';
+import { readIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { readReviewedEnvelope } from './poteto-qa-registrar.mjs';
 import author from './qa-author-contract.cjs';
-import { createPotetoQaCaseRegistry } from './poteto-qa-cases.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { authorFailureExitCode, authorMissingCases } from './poteto-qa-author.mjs';
-import { registerReviewedCases } from './poteto-qa-registrar.mjs';
+import { createRegistrationReplay } from './poteto-qa-registrar-service.mjs';
 import { issuePotetoQa, potetoQaObservationDigest } from './poteto-qa-issuer.mjs';
 import { contextCases } from './qa-author-context-cases.js';
+import { fixture, hash, native, work } from './qa-authored-delivery-fixture.js';
 
-const work = [];
-afterEach(()=>{for(const dir of work.splice(0)) fs.rmSync(dir,{recursive:true,force:true});});
-const hash = text => createHash('sha256').update(text).digest('hex');
-const native = (item,id=randomUUID())=>[{type:'thread.started',thread_id:id},{type:'turn.started'},
-  {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(item)}},{type:'turn.completed'}].map(x=>JSON.stringify(x)).join('\n');
-
-function fixture({ headed = false, firstCriterion } = {}) {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'protected-qa-author-'));
-  work.push(root);
-  const repo=headed ? 'perfectuser21/cecelia' : 'perfectuser21/zenithjoy-skills';
-  const id=randomUUID(), base='b'.repeat(40), development=headed ? null : randomUUID();
-  const result=codingStageReceipt(id), candidate=result.ship_candidate;
-  const criterion='配置文件 config.json 的 state 读取为 ready';
-  const assertion={kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'};
-  candidate.repo=repo; candidate.pr_url=`https://github.com/${repo}/pull/${candidate.pr_number}`;
-  const stage=result.coding_pathway_stage_verification;
-  stage.pr_url=candidate.pr_url; stage.evidence[0].criterion=criterion;
-  result.coding_pathway_selection.acceptance[0]=criterion;
-  if (firstCriterion) {
-    result.coding_pathway_selection.acceptance.unshift(firstCriterion);
-    stage.evidence.unshift({...stage.evidence[0],criterion:firstCriterion});
-  }
-  const branch='cp-headed-delivery';
-  const task={id,task_type:headed ? 'dev' : 'codex_dev',status:'in_progress',
-    executor_kind:headed ? 'headed-session' : 'external-worker',claimed_by:candidate.actor,result,
-    payload:headed
-      ? {repo:'cecelia',work_kind:'coding_mutation',mode:'headed',headed_manual:'true',
-        base_sha:'c'.repeat(40),branch,routing_receipt_id:randomUUID()}
-      : {registered_coding:true,work_kind:'coding_mutation',base_repo:repo,repo:'zenithjoy-skills',
-        base_sha:base,base_ref:'refs/heads/main',mode:'headless',current_run_id:development}};
-  result.coding_pathway_qa_failure={code:'CODING_MERGE_INDEPENDENT_CASE_MISSING',exit_code:78,repo,pr:candidate.pr_number,
-    base,head:candidate.head_sha,development_run_id:development,run_id:randomUUID(),
-    criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)};
-  const binding=author.authorBinding(task);
-  const child={id:binding.author_task_id,parent_task_id:id,status:'in_progress',executor_kind:'external-worker',
-    task_type:'codex_test_gen',claimed_by:author.OWNER,payload:{registered_qa_author:binding}};
-  const pull={repo,pr:binding.pr,base,head:binding.head,changed_files:1,state:'OPEN',merged:false,base_ref:'refs/heads/main',
-    ...(headed && {head_ref:branch})};
-  const ledger={readTask:async key=>structuredClone(key===id?task:child),readPullRequest:async()=>({...pull}),
-    readGitHub:async()=>[{filename:'config.json',patch:'state changed from draft to ready'}]};
-  const {criteria,...wire}=binding;
-  const pin={...wire,phase:'case-author',run_id:author.authorRunId(task,binding,0)};
-  const location=path.join(root,'registry'); fs.mkdirSync(location,{mode:0o700});
-  const registry=createPotetoQaCaseRegistry({root:location,ownerUid:process.getuid(),readerGid:process.getgid(),
-    protectParents:false,lookupRegisteredRepo:name=>name===repo?{repo}:null});
-  const readCase=key=>{try{return registry.read(key).registration;}catch(error){if(error.message!=='poteto_qa_case_unknown')throw error;return null;}};
-  const keyFor=()=>({repo,task_id:id,candidate_revision:binding.head,criterion});
-  const keys=generateKeyPairSync('ed25519'), reviewKeys=generateKeyPairSync('ed25519');
-  const runJudge=vi.fn(async(prompt, instructions)=>{
-    const input=JSON.parse(prompt);
-    const reply=instructions.includes('验收用例作者')?{proposals:[{criterion,assertion}]}:
-      {approved:true,proposals_sha256:input.proposals_sha256};
-    return {stdin_sha256:hash(prompt),stdout:native(reply)};
-  });
-  for(const [revision,state] of [[base,'draft'],[binding.head,'ready']]) {
-    fs.mkdirSync(path.join(root,revision));fs.writeFileSync(path.join(root,revision,'config.json'),JSON.stringify({state,...(firstCriterion && {enabled:state==='ready'})}));
-  }
-  function execute(bytes,revision){
-    const filename=path.join(root,'fixture.cjs');fs.writeFileSync(filename,bytes);
-    return spawnSync(process.execPath,[filename],{cwd:path.join(root,revision),encoding:'utf8',env:{PATH:'/usr/bin:/bin'}}).status;
-  }
-  const register=vi.fn(envelope=>registerReviewedCases({envelope,key:reviewKeys.publicKey,ledger,
-    replay:async(r,entries)=>entries.map(({registration,case:item})=>({criterion:registration.criterion,fixture_sha256:item.fixture_sha256,
-      base_revision:r.base,head_revision:r.head,base_exit:execute(item.fixtureBytes,r.base),head_exit:execute(item.fixtureBytes,r.head)})),
-    save:async({registration,case:item})=>{
-      const name=path.join(root,'reviewed-case.cjs');fs.writeFileSync(name,item.fixtureBytes);
-      return registry.register({...keyFor(),criterion:registration.criterion,case_id:registration.case_id,argv:item.argv,fixture:name});
-    }}));
-  const options={ledger,runJudge,reviewKey:reviewKeys.privateKey,afterMerge:stage.pending_criteria,readCase,
-    lookupRepo:()=>({repo,image:'sha256:'+'c'.repeat(64)}),register};
-  return {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion,root,child,pull};
-}
-
-it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed25519 独立验收回执（交互式：$headed）',async(mode)=>{
+it.each([{ headed: false, workspace:false },{ headed: true, workspace:false },{ headed: true, workspace: true, noPending: true }])('从冻结缺项、独立复核与红绿登记到 Brain 验签并拒绝跨任务凭证（交互式：$headed，Workspace：$workspace）',async(mode)=>{
   const {pin,options,task,registry,keys,reviewKeys,execute,keyFor,criterion}=fixture(mode);
   const registered=await authorMissingCases(pin,options);
   expect(registered.registrations[0]).toMatchObject({criterion,case_id:expect.stringMatching(/^reviewed-/)});
   expect(options.runJudge).toHaveBeenCalledTimes(2);
   const saved=registry.read(keyFor());
+  const envelope=options.register.mock.calls[0][0];
+  const review=readReviewedEnvelope(envelope,reviewKeys.publicKey);
+  expect(review).toMatchObject({task_id:pin.task_id,repo:pin.repo,base:pin.base,head:pin.head,author_run_id:pin.run_id});
+  expect(review.author_thread_id).not.toBe(review.review_thread_id);
+  expect(()=>readReviewedEnvelope(envelope,keys.publicKey)).toThrow('review_invalid');
+  expect(()=>registry.read({...keyFor(),task_id:randomUUID()})).toThrow('case_unknown');
   const stdin=JSON.stringify(task.result.coding_pathway_selection.acceptance), qaRun=randomUUID();
   const proof=await issuePotetoQa({pin:{task_id:pin.task_id,repo:pin.repo,base:pin.base,head:pin.head,pr:pin.pr,
     development_run_id:pin.development_run_id,criteria_sha256:pin.criteria_sha256,run_id:qaRun},
@@ -110,6 +44,15 @@ it.each([{ headed: false },{ headed: true }])('从冻结缺项到原候选 Ed255
       return {...result,stdout:native({verdict:exit?'FAIL':'PASS',evidence_sha256:potetoQaObservationDigest(result)})};
     }});
   expect(task.result.independent_e2e).toEqual(proof);
+  const read=(row=task,identity=pin,key=keys.publicKey)=>readIndependentE2E(row,identity,key,options.afterMerge);
+  expect(read()).toMatchObject({qa_run_id:qaRun,base:pin.base,head:pin.head,verdict:'PASS'});
+  expect(read({...task,id:randomUUID()})).toBeNull();
+  expect(read(task,{...pin,base:'e'.repeat(40)})).toBeNull();
+  expect(read(task,{...pin,head:'f'.repeat(40)})).toBeNull();
+  expect(read(task,pin,reviewKeys.publicKey)).toBeNull();
+  const altered=structuredClone(task);
+  altered.result.coding_pathway_selection.acceptance[0]+='变更';
+  expect(read(altered)).toBeNull();
   expect(verify(null,Buffer.from(proof.body,'base64url'),keys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(true);
   expect(verify(null,Buffer.from(proof.body,'base64url'),reviewKeys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(false);
   expect(JSON.parse(Buffer.from(proof.body,'base64url'))).toMatchObject({qa_run_id:qaRun,development_run_id:pin.development_run_id,head:pin.head,repo:pin.repo});
@@ -383,6 +326,21 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
     session(prompt,instructions,...options):stub(prompt,instructions);
   await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
   expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
+});
+
+
+it('Workspace 前台待部署项未经受保护阶段审查时作者与登记重放均拒绝', async () => {
+  const { pin, options, task } = fixture({ headed: true, workspace: true });
+  await expect(authorMissingCases(pin, options)).rejects.toThrow();
+  expect(options.runJudge).not.toHaveBeenCalled();
+  expect(options.register).not.toHaveBeenCalled();
+  await expect(authorMissingCases(pin, { ...options, readStageApproval: async () => null })).rejects.toThrow();
+  const replay = vi.fn();
+  const registration = createRegistrationReplay({ cfg: { after_merge: [] }, ledger: options.ledger,
+    stageStore: {}, runAsQa: replay });
+  await expect(registration({ ...pin, proposals: [{ criterion: task.result.coding_pathway_selection.acceptance[0] }] }))
+    .rejects.toThrow('qa_registrar_stage_delivery_unsupported');
+  expect(replay).not.toHaveBeenCalled();
 });
 
 it('首次作者与另一个复核会话从可信输入读到同一 Node 用例执行合同',async()=>{

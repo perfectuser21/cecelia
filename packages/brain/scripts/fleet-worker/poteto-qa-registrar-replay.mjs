@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createPotetoQaProbe, readCaseAuthorQaManifest } from './poteto-qa-probe.mjs';
@@ -26,6 +27,10 @@ export async function replayReviewedCases(binding, {readManifest = readCaseAutho
       || result.qa_run_id!==binding.author_run_id || result.observations.length!==entries.length) throw Error('qa_registrar_observation_invalid');
     return result.observations.map((observation,i)=>{
       const item=entries[i], bytes=JSON.parse(observation.bytes.toString('utf8'));
+      const runtime = item.case.runtime;
+      if (runtime && !isDeepStrictEqual(bytes.runtime, { ...runtime, memory: '1g' })) {
+        throw Error('qa_registrar_observation_invalid');
+      }
       if (observation.criterion!==item.registration.criterion || observation.case_pin?.value!==item.registration.case_pin.value
         || bytes.revision!==revision || bytes.fixture_sha256!==item.case.fixture_sha256 || bytes.case_id!==item.case.id
         || bytes.task_input_sha256!==input.stdin_sha256) throw Error('qa_registrar_observation_invalid');

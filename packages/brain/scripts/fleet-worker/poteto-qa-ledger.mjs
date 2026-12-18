@@ -42,6 +42,7 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
     },
     async readPullRequest(repo, pr) {
       const builtIn = isBuiltInQaRepository(repo);
+      const checkLiveBase = !builtIn || repo === managedRepositories.WORKSPACE_REPO;
       const baseBranch = builtIn
         ? managedRepositories.codingBaseBranch(repo) : lookupRegisteredRepo(repo)?.base_branch;
       if (!baseBranch || !Number.isSafeInteger(pr) || pr <= 0) {
@@ -49,7 +50,7 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       }
       const headers = { authorization: `Bearer ${githubToken}` };
       let currentBase;
-      if (!builtIn) {
+      if (checkLiveBase) {
         const metadata = await checked(new URL(`/repos/${repo}`, 'https://api.github.com'), headers);
         if (metadata.full_name !== repo || metadata.default_branch !== baseBranch) return null;
         const branchPath = baseBranch.split('/').map(encodeURIComponent).join('/');
@@ -59,12 +60,12 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       }
       const github = new URL(`/repos/${repo}/pulls/${pr}`, 'https://api.github.com');
       const pull = await checked(github, headers);
-      if ((!builtIn && currentBase !== pull.base?.sha) || pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
-      if ((repo === managedRepositories.TOONFLOW.repo || !builtIn) && pull.draft !== false) return null;
-      const cecelia = repo === CECELIA_QA_REPO;
+      if ((checkLiveBase && currentBase !== pull.base?.sha) || pull.base?.ref !== baseBranch || pull.head?.repo?.full_name !== repo || pull.base.repo?.full_name !== repo) return null;
+      if ((repo === managedRepositories.TOONFLOW.repo || checkLiveBase) && pull.draft !== false) return null;
+      const headedRepo = repo === CECELIA_QA_REPO || repo === managedRepositories.WORKSPACE_REPO;
       return { repo, pr: pull.number, base: pull.base.sha, head: pull.head.sha, changed_files: pull.changed_files,
-        ...((!builtIn || cecelia) && { base_ref: `refs/heads/${baseBranch}` }),
-        ...(cecelia && { head_ref: pull.head.ref }),
+        ...((!builtIn || headedRepo) && { base_ref: `refs/heads/${baseBranch}` }),
+        ...(headedRepo && { head_ref: pull.head.ref }),
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };
     },
     readTask(taskId) {

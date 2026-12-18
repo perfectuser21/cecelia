@@ -9,7 +9,7 @@ import { selectProtectedCase, createPotetoQaCaseRegistry } from './poteto-qa-cas
 import { manifestHasQaCase, POTETO_QA_REGISTRY_ROOT, readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { InvalidQaMessageJson, liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
 import { nodeBehaviorRuntime } from './poteto-qa-node-runtime.mjs';
-import { matchesAuthorPull, proposedCase, reviewSchema } from './poteto-qa-registrar.mjs';
+import { matchesAuthorPull, proposedCase, reviewSchema, supportsPostgres } from './poteto-qa-registrar.mjs';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -86,6 +86,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       || new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]).size !== 5
       || codingPathwayCandidateVerification(task)?.actor !== task.claimed_by
       || !matchesAuthorPull(task,binding,pull)) fail(81,'identity');
+    const verification = codingPathwayCandidateVerification(task);
     let stage = null;
     if (readStageApproval) {
       try {
@@ -100,6 +101,9 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
         throw error;
       }
     }
+    if (pin.repo === 'perfectuser21/zenithjoy-workspace' && binding.development_run_id === null
+      && verification?.verdict === 'recorded' && !verification.pending_criteria
+        .every(criterion => stage?.pending_criteria?.includes(criterion))) fail(81,'identity');
     return {binding,stage,pullChangedFiles:pull.changed_files};
   };
   const initial = await readContext();
@@ -115,6 +119,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
   const changes = await readCandidateChanges(ledger,binding,initial.pullChangedFiles,missing);
   const context = {criteria:binding.criteria,missing,changes,node_behavior_runtime:nodeBehaviorRuntime};
+  if (supportsPostgres(binding)) {
+    context.postgres_runtime = {
+      profile:'postgres-1g',version:15,network:false,PGHOST:'/tmp',PGPORT:'5432',PGDATABASE:'cecelia_scratch',PGUSER:'fixture',
+      instruction:'仅需要数据库的 node_behavior 可在 assertion 中增加 profile 字段且值为 postgres-1g。每次回放已启动全新的空白 PostgreSQL，使用 psql -X -v ON_ERROR_STOP=1 和默认 PG 环境，先建立最小表与数据。不要自行启动服务、指定镜像或联网。复核时检查真实数据库行为和业务断言。'
+    };
+  }
   const threads = new Set([pin.run_id,pin.author_task_id,pin.task_id,pin.development_run_id,pin.failed_qa_run_id]);
   const assertCurrent = async () => {
     if (!isDeepStrictEqual(await readContext(),initial)) fail(81,'identity');
@@ -126,6 +136,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const proposing = role === 'author';
     let result;
     const instructions = proposing ? authorInstructions : role === 'material' ? materialInstructions : reviewInstructions;
+    const pgInstructions = context.postgres_runtime && role!=='material' ? context.postgres_runtime.instruction : '';
     const coverage = coverageReview
       ? ' 针对 coverage_review 绑定的覆盖不足项，逐句核对原判据。entrypoint 核实两版使用相同真实入口，all_conditions 逐条覆盖所有条件和例外，negative_controls 用不满足前提的反例排除误通过，observable_result 核对真实输出和副作用。修订须用可执行断言补全遗漏，核差和复核须独立比对判据与实际断言。清单本身不算证据。证据不全必须拒绝，返回格式不变。'
       : '';
@@ -183,19 +194,28 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     return {feedback:{kind,reason,criterion_sha256,proposal_sha256},index};
   };
 
-  let first=await requestTurn('author',context,{initialDraft:true});
-  let proposals=first.assessment?.proposals;
-  let entries;
-  try {
-    entries=inspectProposals(binding,missing,proposals);
-  } catch (error) {
-    if (!(error instanceof AuthorFailure) || ![85,92].includes(error.authorExitCode)) throw error;
-    const reason=error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效';
-    first=await requestTurn('author',{...context,
-      instruction:reason+'。请完整重写一次，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'});
-    proposals=first.assessment?.proposals;
-    entries=inspectProposals(binding,missing,proposals);
-  }
+  let correctionUsed=false;
+  const draft=async input=>{
+    const initialDraft=!input.previous_proposals;
+    const inspect=turn=>{
+      const proposals=turn.assessment?.proposals;
+      return {turn,proposals,entries:inspectProposals(binding,input.missing,proposals)};
+    };
+    const turn=await requestTurn('author',input,{initialDraft});
+    try {
+      return inspect(turn);
+    } catch (error) {
+      if (correctionUsed || !(error instanceof AuthorFailure)
+        || !(error.authorExitCode===92 || (initialDraft && error.authorExitCode===85))) throw error;
+      correctionUsed=true;
+      const reason=initialDraft
+        ? (error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效')+'。请完整重写一次'
+        : '修订提案格式或断言无效。按原反馈仅修正指定的一条提案，不得返回其他判据';
+      return inspect(await requestTurn('author',{...input,
+        instruction:reason+'，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'}));
+    }
+  };
+  let {turn:first,proposals,entries}=await draft(context);
   let review=await reviewDraft(proposals,0);
   if (review.feedback) {
     const {feedback,index}=review;
@@ -204,10 +224,9 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       coverageReview={criterion_sha256:feedback.criterion_sha256,previous_proposal_sha256:feedback.proposal_sha256,
         checks:['entrypoint','all_conditions','negative_controls','observable_result']};
     }
-    first=await requestTurn('author',{...context,missing:targetCriteria,previous_proposals:[proposals[index]],feedback,
+    const {turn,proposals:replacement}=await draft({...context,missing:targetCriteria,previous_proposals:[proposals[index]],feedback,
       instruction:'仅返回 missing 对应的一条修订提案。其他判据由系统保留原文，并在下一轮一起复核。'});
-    const replacement=first.assessment?.proposals;
-    inspectProposals(binding,targetCriteria,replacement);
+    first=turn;
     const revised=proposals.map((original,i)=>i===index ? replacement[0] : original);
     const revisedEntries=inspectProposals(binding,missing,revised);
     if (!proposals.every((p,i)=>i===index || isDeepStrictEqual(p,revised[i]))

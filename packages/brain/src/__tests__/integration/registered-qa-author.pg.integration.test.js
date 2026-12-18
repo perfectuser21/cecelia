@@ -1,3 +1,5 @@
+import { registerTerminalScenarios } from './qa-terminal-scenarios.js';
+import { registerWorkspaceAuthorScenarios } from './workspace-author-scenarios.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -321,118 +323,93 @@ it('原负责人从同一父单读回首轮和终态签名判断，重启不能�
   expect(await read(pool,f.id)).toBeNull();
 });
 
-it.each([
-  [88,'review',null],[90,'registrar',null],
-  [83,'author','model_unavailable'],[86,'review','model_unavailable'],
-  [84,'author','invalid_response'],[87,'review','invalid_response'],
-  [85,'author','insufficient_proposals'],[92,'author','invalid_proposal'],
-])('合并门仅报告当前补件的终态 %i',async(exit_code,stage,category)=>{
-  const {default:express}=await import('express');
-  const {default:request}=await import('supertest');
-  const {createCodingMergeGateRouter}=await import('../../routes/coding-merge-gate.js');
-  const {codingStageReceipt}=await import('../../routes/__tests__/helpers/coding-pathway-receipt.js');
-  const {investigationRevision}=await import('../../lib/coding-investigation-contract.js');
-  const repo=author.CECELIA_REPO, source=randomUUID(), base='d'.repeat(40);
-  const {task_id:id}=await createRoutedTask(pool,{
-    source:'api',source_id:source,title:'补件拒绝 '+source,mutation_intent:'write',
-    declared_change_kind:'new_capability',repo_hint:repo,map_scope_hint:['F1'],
-    branch:'cp-rejection-'+source,base_sha:base,metadata:{headed_manual:'true',mode:'headed'},
-    task:{executor_kind:'headed-session'},
-  },[{repo:'cecelia',aliases:[repo]}]);
-  const result=codingStageReceipt(id);
-  const {pr_number:pr,pr_url:url,head_sha:head,actor}=result.ship_candidate;
-  result.coding_pathway_selection.source_revision=investigationRevision;
-  result.coding_pathway_stage_verification.source_revision=investigationRevision;
-  const candidate={repo,pr,base,head,url}, failed_qa_run_id=randomUUID();
-  const get=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
-  const token=randomUUID();
-  vi.stubEnv('CECELIA_INTERNAL_TOKEN',token);
-  try {
-    await pool.query("UPDATE tasks SET status='in_progress',claimed_by=$3,result=$2 WHERE id=$1",[id,result,actor]);
-    await recordCodingQaFailure(pool,await get(),candidate,{status:'exited',exit_code:78,signal:null,repo,
-      development_run_id:null,run_id:failed_qa_run_id,criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
-    const task=await get(), binding=author.authorBinding(task);
-    const dispatchQa=async({action})=>({run_id:failed_qa_run_id,status:action==='start'?'already_accepted':'running'});
-    const app=express().use(createCodingMergeGateRouter({pool,dispatchQa}));
-    const query={repo,pr,head,base,task_id:id,failed_qa_run_id};
-    const read=async(extra={})=>(await request(app).get('/candidate/independent').query({...query,...extra})
-      .set('Authorization','Bearer '+token).expect(409)).body;
-    const blocked={verdict:'blocked',code:'CODING_MERGE_INDEPENDENT_UNVERIFIED'};
-    const observed={...binding,schema_version:'fleet-coding-qa-inspect/v1',phase:'case-author',
-      run_id:author.authorRunId(task,binding,0),status:'running'};
-    let now=0;
-    const advance=()=>advanceRegisteredQaAuthor({pool,task,candidate,dispatch:async()=>observed,now:()=>now});
-    await advance();
-    expect(await read()).toEqual(blocked);
-    Object.assign(observed,{status:'exited',exit_code,signal:null,author_outcome:author.authorOutcome(exit_code,null,true)});
-    if (category==='model_unavailable') {
-      for (const attempt of [1,2]) {
-        await advance();
-        expect(await read()).toEqual(blocked);
-        now+=60000;
-        observed.run_id=author.authorRunId(task,binding,attempt);
-      }
-    }
-    await advance();
-    expect(await read({failed_qa_run_id:randomUUID()})).toEqual(blocked);
-    expect(await read({base:'c'.repeat(40)})).toEqual(blocked);
-    const accepted={...blocked,author_rejection:{stage,run_id:failed_qa_run_id,...(category && {category})}};
-    expect(await read()).toEqual(accepted);
-    const setActor=actor=>pool.query("UPDATE tasks SET result=jsonb_set(result,'{actor}',to_jsonb($2::text)) WHERE id=$1",
-      [binding.author_task_id,actor]);
-    // 真实路由和数据库回执接入轮询器。执行器状态落后时仍只接受本次已验证的拒绝。
-    const gate=async()=>{
-      const {checkPotetoMergeCandidate}=await import('../../../../../scripts/ci/poteto-merge-gate.mjs');
-      const branch=task.payload.branch;
-      const pull={number:pr,state:'open',draft:false,merged:false,html_url:url,
-        base:{repo:{full_name:repo,default_branch:'main'},ref:'main',sha:base},head:{repo:{full_name:repo},ref:branch,sha:head}};
-      const github=async address=>Response.json(String(address).endsWith('/git/ref/heads/main')
-        ? {ref:'refs/heads/main',object:{type:'commit',sha:base}} : pull);
-      const updates=[], reads=[];
-      let elapsed=0;
-      const fetchFn=async(raw,options)=>{
-        const u=new URL(raw);
-        if (u.hostname==='api.github.com') {
-          if (options.method==='POST') {
-            updates.push(JSON.parse(options.body));
-            return new Response(null,{status:201});
-          }
-          return u.pathname.endsWith('/pulls') ? Response.json([pull]) : github(raw);
-        }
-        const path=u.pathname.slice('/api/brain/internal/coding-merge'.length)+u.search;
-        if (u.searchParams.has('failed_qa_run_id')) reads.push(u.searchParams.get('failed_qa_run_id'));
-        const response=await request(app)[options.method.toLowerCase()](path).set(options.headers);
-        return Response.json(response.body,{status:response.status});
-      };
-      vi.stubEnv('GITHUB_TOKEN',randomUUID());
-      vi.stubGlobal('fetch',github);
-      try {
-        await expect(checkPotetoMergeCandidate({repo,completedCi:{head,branch},independent:true,launchQa:true,
-          githubToken:'fixture',brainToken:token,fetchFn,deadlineMs:61000,now:()=>elapsed,wait:async ms=>{elapsed+=ms;}}))
-          .rejects.toThrow(/POTETO_MERGE_/);
-      } finally {vi.unstubAllGlobals();}
-      expect(updates.map(row=>row.state)).not.toContain('success');
-      return {updates,reads,elapsed};
-    };
-    await setActor('wrong-owner');
-    expect(await read()).toEqual(blocked);
-    if (exit_code===88) {
-      const pending=await gate();
-      expect(pending.updates.at(-1).description).toBe('独立验收等待超出总预算');
-    }
-    await setActor(author.OWNER);
-    expect(await read()).toEqual(accepted);
-    if (exit_code===88 || exit_code===85) {
-      const terminal=await gate();
-      expect(terminal.updates.at(-1).description).toBe(exit_code===88?'独立验收用例复核被拒绝':'独立验收用例生成缺项');
-      expect(terminal.reads).toEqual([failed_qa_run_id]);
-      expect(terminal.elapsed).toBeLessThan(61000);
-    }
-    await pool.query("UPDATE tasks SET result=jsonb_set(result,'{evidence,worker_receipt,run_id}',to_jsonb($2::text)) WHERE id=$1",
-      [binding.author_task_id,randomUUID()]);
-    expect(await read()).toEqual(blocked);
-  } finally {
-    vi.unstubAllEnvs();
-    await pool.query("UPDATE tasks SET status='cancelled' WHERE id=$1",[id]);
+it.each([87,88])('复核退出 %i 后只恢复经同一 Worker 确认的无效响应，保留原单和失败记录',async code=>{
+  const {createHash}=await import('node:crypto');
+  const f=await fixture(), binding=author.authorBinding(f.task);
+  const {criteria,...identity}=binding;
+  const receipt=attempt=>{
+    const pin={...identity,phase:'case-author',run_id:author.authorRunId(f.task,binding,attempt)};
+    const feedback={round:0,kind:'repairable',reason:'wrong_entrypoint',criteria_sha256:binding.criteria_sha256,
+      binding_sha256:author.authorFeedbackBinding(pin),criterion_sha256:createHash('sha256').update(criteria[0]).digest('hex'),
+      proposal_sha256:'2'.repeat(64)};
+    return {...pin,schema_version:'fleet-coding-qa-inspect/v1',machine_id:'us-mac-m4',request_nonce:randomUUID(),
+      status:'exited',signal:null,exit_code:code,author_outcome:author.authorOutcome(code,null,true),author_feedback:[feedback]};
+  };
+  const original=receipt(0), calls=[];
+  let current=original;
+  const step=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push([action,candidate.author_attempt]);
+    return current;
+  }});
+  const read=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[binding.author_task_id])).rows[0];
+  await step();
+  const failed=await read();
+  expect(failed.status).toBe('failed');
+  current={...original,run_id:randomUUID()};
+  await step();
+  expect((await read()).status).toBe('failed');
+  current={...original,request_nonce:randomUUID()};
+  await step();
+  if(code===88){
+    expect((await read()).status).toBe('failed');
+    expect(calls).toEqual([['inspect',0]]);
+    return;
   }
+  expect(await read()).toMatchObject({status:'in_progress',result:{
+    qa_author_retry:{attempt:1},qa_author_review_recovery:{worker_receipt:original,handoff:failed.result.handoff},
+  }});
+  current={status:'not_found'};
+  await step();
+  expect(calls.slice(-2)).toEqual([['inspect',1],['start',1]]);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
+  current=receipt(1);
+  expect(current.run_id).not.toBe(original.run_id);
+  await step();
+  expect(calls.at(-1)).toEqual(['inspect',1]);
+  expect((await read()).status).toBe('failed');
+  const count=calls.length;
+  await step();
+  expect(calls).toHaveLength(count);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
 });
+
+it('启动误退队且保留领取的补测只查询原运行，不重建、不重发，不恢复已释放的单',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:'running'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  const binding=author.authorBinding(f.task);
+  const queued=await pool.query(`UPDATE tasks SET status='queued',
+    payload=payload || '{"watchdog_retry_count":0}'::jsonb WHERE id=$1 RETURNING *`,[binding.author_task_id]);
+  expect(queued.rows[0].claimed_by).toBe(author.OWNER);
+  await advanceRegisteredQaAuthor(input);
+  const read=async()=> (await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id])).rows;
+  expect(await read()).toMatchObject([{status:'in_progress',claimed_by:author.OWNER,
+    id:binding.author_task_id,payload:queued.rows[0].payload}]);
+  expect(calls).toEqual([{action:'inspect',candidate:calls[0].candidate},calls[0]]);
+  await pool.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL WHERE id=$1",[binding.author_task_id]);
+  await advanceRegisteredQaAuthor(input).catch(error=>expect(error.message).toContain('receipt_mismatch'));
+  expect(await read()).toMatchObject([{status:'queued',claimed_by:null}]);
+  expect(calls).toHaveLength(2);
+});
+
+it('误退队后原运行暂时查不到，后续轮询仍只查同一运行，不能重新启动',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:calls.length===1?'running':'not_found'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  await pool.query(`UPDATE tasks SET status='queued',payload=payload || '{"watchdog_retry_count":0}'::jsonb
+    WHERE id=$1`,[author.authorBinding(f.task).author_task_id]);
+  for(let i=0;i<2;i++) await advanceRegisteredQaAuthor(input);
+  expect(calls.map(c=>c.action)).toEqual(['inspect','inspect','inspect']);
+  expect(calls.every(c=>c.candidate.author_attempt===0)).toBe(true);
+});
+
+registerTerminalScenarios(() => pool);
+registerWorkspaceAuthorScenarios(() => pool);
