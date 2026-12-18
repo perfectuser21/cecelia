@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { fixture, hash, native } from './qa-authored-delivery-fixture.js';
@@ -11,7 +12,7 @@ it('Workspace 有头候选只允许当前独立签名批准的分期，补件重
   const { ledger, readCase } = options;
   const reviewer = 'independent:stages';
   const publicKey = reviewKeys.publicKey;
-  const store = createPotetoQaStageStore({ root: path.join(root, 'stage'), publicKey,
+  const store = createPotetoQaStageStore({ root: path.join(fs.realpathSync(root), 'stage'), publicKey,
     ownerUid: process.getuid(), readerGid: process.getgid(), protectParents: false });
   const context = liveQaStageContext(task, pin, pull);
   const registerStage = createStageRegistration({ ledger, publicKey, store, reviewer, readCase, ensureActive() {} });
