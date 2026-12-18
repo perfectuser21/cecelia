@@ -106,7 +106,7 @@ afterEach(() => {
   if (savedOpenAiKey !== undefined) process.env.OPENAI_API_KEY = savedOpenAiKey;
 });
 
-describe.sequential('POST /projects/locate（真库，关键词回退）', () => {
+describe('POST /projects/locate（真库，关键词回退）', { concurrent: false }, () => {
   it('语义相关的 project 排在前面（关键词打分），reason=keyword_bigram_coverage，且长描述也判 attach', async () => {
     // 任务 912c1143：旧 Jaccard 打分被长描述稀释，真项目排第一却判 create；改覆盖率后必须 attach
     await mkProject({ name: '智能获客链路优化', description: '抖音快手小红书获客第三期，评论区线索分级、私信触达与每日复盘，采收批次对账' });
@@ -180,7 +180,7 @@ describe.sequential('POST /projects/locate（真库，关键词回退）', () =>
   });
 });
 
-describe.sequential('POST /projects/:id/tasks（真库：建单闸 + sequence_no + depends_on）', () => {
+describe('POST /projects/:id/tasks（真库：建单闸 + sequence_no + depends_on）', { concurrent: false }, () => {
   it('project 下建第一棒：sequence_no=1，project_id 回填，无前置任务时 depends_on=[]', async () => {
     const pid = await mkProject({ name: '接力棒真库测试-A' });
     const res = await request(app).post(`/projects/${pid}/tasks`).send({

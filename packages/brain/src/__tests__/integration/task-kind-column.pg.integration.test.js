@@ -68,7 +68,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('tasks.kind against real PostgreSQL', () => {
+describe('tasks.kind against real PostgreSQL', { concurrent: false }, () => {
   it('466/467 之后：kind 列存在、tasks_kind_check 已 validated', async () => {
     const col = await pool.query(
       `SELECT data_type, is_nullable, column_default FROM information_schema.columns

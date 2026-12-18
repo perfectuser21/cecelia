@@ -274,7 +274,7 @@ describe('I2: Golden Path — 注册→认领→守护刀两轮不误杀→完�
   });
 
   it('workflows/index.js 只预热 consciousness，不做任何 workflow 注册', async () => {
-    vi.mock('../../workflows/consciousness.graph.js', () => ({
+    vi.doMock('../../workflows/consciousness.graph.js', () => ({
       getCompiledConsciousnessGraph: vi.fn().mockResolvedValue({ invoke: vi.fn() }),
     }));
 

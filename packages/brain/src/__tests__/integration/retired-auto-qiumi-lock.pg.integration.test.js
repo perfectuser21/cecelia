@@ -9,7 +9,7 @@ async function deviceGate(task){
   if(afterAcquire) await afterAcquire(task);
   return {pass:r.result==='acquired',acquired:r.result==='acquired',acquisitionVersion:r.lock?.acquisition_version};
 }
-describe.sequential('旧拆解未启动的手机锁版本',()=>{
+describe('旧拆解未启动的手机锁版本', { concurrent: false }, ()=>{
   beforeEach(async()=>{fixture=await deviceLockFixture();pool=fixture.pool;afterAcquire=null;
     await pool.query('ALTER TABLE tasks ADD COLUMN blocked_at timestamptz, ADD COLUMN blocked_reason text, ADD COLUMN metadata jsonb');});
   afterEach(async()=>{if(fixture)await fixture.close();fixture=null;});

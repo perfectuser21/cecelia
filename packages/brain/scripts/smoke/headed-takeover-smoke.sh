@@ -23,8 +23,8 @@ fi
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # 原生HTTP Bearer/session/CAS接管与legacy PATCH、实际COMMIT后saveHandoff查库；
 # 同时验证真实065/448/509设备锁迁移和ordinary删除→清扫，不接触生产执行体。
-exec node "$(node -p 'require.resolve("vitest/vitest.mjs")')" run \
+exec node ./node_modules/vitest/vitest.mjs run \
   --config vitest.integration.config.js \
   src/__tests__/integration/headed-takeover.pg.integration.test.js \
   src/__tests__/integration/device-lock-helpers.test.js \
-  --maxWorkers=1 --minWorkers=1
+  --maxWorkers=1 --no-file-parallelism

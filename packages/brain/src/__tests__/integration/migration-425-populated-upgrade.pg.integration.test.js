@@ -137,7 +137,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('migration 425 populated upgrade and outbox guards on PostgreSQL', () => {
+describe('migration 425 populated upgrade and outbox guards on PostgreSQL', { concurrent: false }, () => {
   it('rolls an empty 425 schema down twice and can restore it', async () => {
     await expect(testPool.query(rollback425)).resolves.toBeDefined();
     await expect(testPool.query(rollback425)).resolves.toBeDefined();

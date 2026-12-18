@@ -149,7 +149,7 @@ jobs:
         run: >-
           npx vitest run src/node-onboarding/__tests__/service.test.js src/node-onboarding/__tests__/settlement.test.js
           src/node-onboarding/__tests__/registry-adoption.test.js --maxWorkers=1
-          --minWorkers=1
+          --no-file-parallelism
       - name: Linux自动接入与续验真实数据库回归
         working-directory: packages/brain
         env:
@@ -158,17 +158,17 @@ jobs:
           npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js
           src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js
           src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js
-          --maxWorkers=1 --minWorkers=1
+          --maxWorkers=1 --no-file-parallelism
       - name: 登记产品单仓授权的数据库回归
         working-directory: packages/brain
         env:
           TEST_DATABASE_URL: postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch
-        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-product-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1
+        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-product-grants.pg.integration.test.js --maxWorkers=1 --no-file-parallelism
       - name: 登记仓库有头候选的数据库回归
         working-directory: packages/brain
         env:
           TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch
-        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-headed-candidate.pg.integration.test.js --maxWorkers=1 --minWorkers=1
+        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-headed-candidate.pg.integration.test.js --maxWorkers=1 --no-file-parallelism
       - name: Verify real process recovery without replay
         env:
           TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch
@@ -204,7 +204,7 @@ jobs:
           src/__tests__/integration/foundation-activity-progress.pg.integration.test.js
           src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js
           src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js
-          --maxWorkers=1 --minWorkers=1
+          --maxWorkers=1 --no-file-parallelism
         if: '!cancelled()'
       - name: Verify audited Commander failure boundaries
         working-directory: packages/brain
@@ -214,7 +214,7 @@ jobs:
           npx vitest run --config vitest.integration.config.js
           src/orchestrator/__tests__/commander-foundation-audit.pg.integration.test.js
           src/durable/__tests__/commander-action-store.pg.integration.test.js
-          --maxWorkers=1 --minWorkers=1
+          --maxWorkers=1 --no-file-parallelism
         if: '!cancelled()'
     if: github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
   codeql:

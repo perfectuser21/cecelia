@@ -32,7 +32,7 @@ if (process.env.TEST_DATABASE_URL) {
 NODE
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-exec node "$(node -p 'require.resolve("vitest/vitest.mjs")')" run \
+exec node ./node_modules/vitest/vitest.mjs run \
   --config vitest.integration.config.js \
   src/__tests__/integration/attempt-weighted-reservation.pg.integration.test.js \
-  --maxWorkers=1 --minWorkers=1
+  --maxWorkers=1 --no-file-parallelism

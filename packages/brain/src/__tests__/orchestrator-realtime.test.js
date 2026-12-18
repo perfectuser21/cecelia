@@ -226,7 +226,7 @@ describe('handleRealtimeWebSocket (D4)', () => {
     }));
 
     // Mock WebSocket constructor
-    MockWebSocket = vi.fn().mockImplementation(() => {
+    MockWebSocket = vi.fn().mockImplementation(function () {
       const listeners = {};
       return {
         readyState: 1, // WebSocket.OPEN

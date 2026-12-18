@@ -117,7 +117,7 @@ describe('断链#3: architecture_design(design) 完成 → 告警逻辑', () => 
     app.use('/api/brain', router);
   });
 
-  it('D1: architecture_design(design) 完成 + 无任何 dev 任务 → 创建 cecelia_events 告警', async () => {
+  it('D1: architecture_design(design) 完成 + 无任何 dev 任务 → 创建 cecelia_events 告警', { timeout: 10000 }, async () => {
     setupAdDesignMock({ activeDevCnt: 0, histDevCnt: 0 });
 
     const res = await request(app)
@@ -131,9 +131,9 @@ describe('断链#3: architecture_design(design) 完成 → 告警逻辑', () => 
         trigger_source: 'execution_callback_断链3',
       })
     );
-  }, { timeout: 10000 });
+  });
 
-  it('D2: architecture_design(design) 完成 + 历史有 dev 任务（全部完成）→ 不创建告警', async () => {
+  it('D2: architecture_design(design) 完成 + 历史有 dev 任务（全部完成）→ 不创建告警', { timeout: 10000 }, async () => {
     setupAdDesignMock({ activeDevCnt: 0, histDevCnt: 3 });
 
     const res = await request(app)
@@ -146,9 +146,9 @@ describe('断链#3: architecture_design(design) 完成 → 告警逻辑', () => 
       call => call[0]?.task_type === 'cecelia_events' && call[0]?.trigger_source === 'execution_callback_断链3'
     );
     expect(ceceliaEventsCall).toBeUndefined();
-  }, { timeout: 10000 });
+  });
 
-  it('D3: dev task 完成（在 initiative 内）→ 不创建 initiative_plan（5e 已删除）', async () => {
+  it('D3: dev task 完成（在 initiative 内）→ 不创建 initiative_plan（5e 已删除）', { timeout: 10000 }, async () => {
     const devTaskId = 'dev-in-initiative-001';
 
     mockPool.query.mockImplementation((sql, params) => {
@@ -181,5 +181,5 @@ describe('断链#3: architecture_design(design) 完成 → 告警逻辑', () => 
       call => call[0]?.task_type === 'initiative_plan' && call[0]?.trigger_source === 'execution_callback'
     );
     expect(initiativePlanCall).toBeUndefined();
-  }, { timeout: 10000 });
+  });
 });

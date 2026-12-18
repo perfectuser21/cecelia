@@ -176,7 +176,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "接入结算与隔离回归（含真实数据库）",
-    "run": "npx vitest run src/node-onboarding/__tests__/service.test.js src/node-onboarding/__tests__/settlement.test.js src/node-onboarding/__tests__/registry-adoption.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run src/node-onboarding/__tests__/service.test.js src/node-onboarding/__tests__/settlement.test.js src/node-onboarding/__tests__/registry-adoption.test.js --maxWorkers=1 --no-file-parallelism",
     "env": {
       "NODE_ONBOARDING_TEST_DB": "postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch"
     },
@@ -184,7 +184,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Linux自动接入与续验真实数据库回归",
-    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --no-file-parallelism",
     "env": {
       "TEST_DATABASE_URL": "postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch"
     },
@@ -221,7 +221,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Verify Workflow registration to Brain and real DBOS execution",
-    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js src/__tests__/integration/foundation-activity-progress.pg.integration.test.js src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js src/__tests__/integration/foundation-activity-progress.pg.integration.test.js src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js --maxWorkers=1 --no-file-parallelism",
     "env": {
       "DB_NAME": "cecelia_scratch",
       "DB_HOST": "127.0.0.1",
@@ -235,7 +235,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Verify audited Commander failure boundaries",
-    "run": "npx vitest run --config vitest.integration.config.js src/orchestrator/__tests__/commander-foundation-audit.pg.integration.test.js src/durable/__tests__/commander-action-store.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run --config vitest.integration.config.js src/orchestrator/__tests__/commander-foundation-audit.pg.integration.test.js src/durable/__tests__/commander-action-store.pg.integration.test.js --maxWorkers=1 --no-file-parallelism",
     "env": {
       "TEST_DB_URL": "postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch"
     },
@@ -308,7 +308,7 @@ test('统一CI真实合并runner，保持独有命令和产物并隔离安全权
   const settlement=runtime.steps.find(step=>step.name==='接入结算与隔离回归（含真实数据库）');
   assert.equal(settlement['working-directory'], 'packages/brain');
   assert.deepEqual(settlement.env, {NODE_ONBOARDING_TEST_DB:'postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch'});
-  assert.equal(settlement.run, 'npx vitest run src/node-onboarding/__tests__/service.test.js src/node-onboarding/__tests__/settlement.test.js src/node-onboarding/__tests__/registry-adoption.test.js --maxWorkers=1 --minWorkers=1');
+  assert.equal(settlement.run, 'npx vitest run src/node-onboarding/__tests__/service.test.js src/node-onboarding/__tests__/settlement.test.js src/node-onboarding/__tests__/registry-adoption.test.js --maxWorkers=1 --no-file-parallelism');
   const onboarding=runtime.steps.find(step=>step.run?.startsWith('node --test'));
   assert.equal(onboarding.run,'node --test --test-concurrency=1 scripts/ops/__tests__/node-onboarding*.test.mjs');
   assert.equal(onboarding.if,undefined);
@@ -316,7 +316,7 @@ test('统一CI真实合并runner，保持独有命令和产物并隔离安全权
   assert.equal(linux.env.TEST_DATABASE_URL,'postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch');
   assert.equal(linux['working-directory'],'packages/brain');
   assert.equal(linux.if,undefined);
-  assert.equal(linux.run,'npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1');
+  assert.equal(linux.run,'npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --no-file-parallelism');
   const recovery=runtime.steps.find(step => step.run?.includes('commander-dbos-recovery-smoke.mjs'));
   assert.equal(recovery.if, '!cancelled()');
   assert.equal(recovery.env.TEST_DB_URL, 'postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch');

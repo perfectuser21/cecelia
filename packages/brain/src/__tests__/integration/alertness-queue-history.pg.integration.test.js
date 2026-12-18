@@ -3,7 +3,7 @@ import { deviceLockFixture } from '../helpers/headed-device-pg-fixture.js';
 
 let fixture;
 let collectMetrics;
-describe.sequential('告警队列口径', () => {
+describe('告警队列口径', { concurrent: false }, () => {
   beforeEach(async () => {
     fixture = await deviceLockFixture();
     const pool = fixture.pool;

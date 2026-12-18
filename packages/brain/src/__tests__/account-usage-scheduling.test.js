@@ -24,6 +24,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
 
 function minutesFromNow(n) {
   return new Date(Date.now() + n * 60 * 1000).toISOString();
@@ -112,7 +113,6 @@ describe('S: selectBestAccount reset-aware 调度', () => {
   // S1: 30min 内重置账号应被优先选择（effectivePct=0）
   // ============================================================
   it('S1: 即将重置账号（30min内）effectivePct=0，优先于低用量账号', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -139,7 +139,6 @@ describe('S: selectBestAccount reset-aware 调度', () => {
   // S2: 即将重置但实际用量 >= 80% 的账号仍应被过滤
   // ============================================================
   it('S2: 实际用量 >= 80% 账号被过滤，即使即将重置', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -164,7 +163,6 @@ describe('S: selectBestAccount reset-aware 调度', () => {
   // S3: 无即将重置账号，按 sonnet 7d 升序选择
   // ============================================================
   it('S3: 无即将重置账号，按 seven_day_sonnet_pct 升序选择', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -189,7 +187,6 @@ describe('S: selectBestAccount reset-aware 调度', () => {
   // S4: 所有账号 5h 满载 → Sonnet/Opus/Haiku 全无 → null
   // ============================================================
   it('S4: 所有账号 5h 满载时返回 null', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -214,7 +211,6 @@ describe('S: selectBestAccount reset-aware 调度', () => {
   // H14: ACCOUNTS=2，account3 退订；account2 持 sonnet=0% 应被选中
   // ============================================================
   it('S5: 5h ePct 相同时，按 seven_day_sonnet_pct 升序选择', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -245,7 +241,6 @@ describe('SC: Spending Cap 账号级过滤（v1.197.0）', () => {
   // v1.197.0: 恢复 spending cap 过滤，避免同一 capped 账号反复失败触发熔断
   // ============================================================
   it('SC1: spending-capped 账号被跳过，选未 cap 的最优', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -274,7 +269,6 @@ describe('SC: Spending Cap 账号级过滤（v1.197.0）', () => {
   // v1.197.0: 三阶段全部过滤 capped 账号，全 cap 时返回 null
   // ============================================================
   it('SC2: 所有账号 spending-capped 时返回 null（降级 MiniMax）', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -310,7 +304,6 @@ describe('M: 三阶段模型降级链', () => {
   // M1: 所有账号 Sonnet 7d 满 → 升级 Opus
   // ============================================================
   it('M1: 所有账号 seven_day_sonnet >= 95% → 升级 Opus (model=opus)', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -339,7 +332,6 @@ describe('M: 三阶段模型降级链', () => {
   // M2: Sonnet 全满 + Opus 全满 → 降级 Haiku
   // ============================================================
   it('M2: Sonnet 全满 + 所有账号 seven_day >= 95% → 降级 Haiku (model=haiku)', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -366,7 +358,6 @@ describe('M: 三阶段模型降级链', () => {
   // M3: 正常情况返回 model=sonnet
   // ============================================================
   it('M3: 正常情况（Sonnet 未满）返回 model=sonnet', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -391,7 +382,6 @@ describe('M: 三阶段模型降级链', () => {
   // 复现日志中的实际场景：sonnet 7d = 100%, 100%, 98%
   // ============================================================
   it('M4: 所有账号 seven_day_sonnet 在 95-99% 范围（未达100%）→ 降级 Opus', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -421,7 +411,6 @@ describe('M: 三阶段模型降级链', () => {
   // M5: Sonnet 7d 刚好在阈值边界（94% < 95%）→ 仍选 Sonnet
   // ============================================================
   it('M5: 有账号 seven_day_sonnet=94%（< 95%阈值）→ 仍走 Sonnet 阶段', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     pool.query.mockImplementation((sql, params) => {
@@ -451,7 +440,6 @@ describe('M: 三阶段模型降级链', () => {
 describe('AF: Auth Failure source 区分', () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
   });
 
   // AF1: api_error 设置的熔断在 token 有效时不被 proactiveTokenCheck 清除
@@ -516,7 +504,6 @@ describe('AF: Auth Failure source 区分', () => {
 describe('P: Spending Cap 持久化', () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
   });
 
   it('P1: markSpendingCap 同时写内存 Map 和 DB', async () => {
@@ -619,7 +606,6 @@ describe('H: Haiku 独立模式', () => {
   });
 
   it('H1: Haiku 模式只看 5h + spending cap，不看 sonnet 7d', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     const t0 = Date.now();
@@ -647,7 +633,6 @@ describe('H: Haiku 独立模式', () => {
   });
 
   it('H2: Haiku 模式返回 { accountId, model: haiku }', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     const t0 = Date.now();
@@ -673,7 +658,6 @@ describe('H: Haiku 独立模式', () => {
   });
 
   it('H3: selectBestAccountForHaiku 兼容别名返回 string', async () => {
-    vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
     const { default: pool } = await import('../db.js');
     pool.query.mockReset();
     const t0 = Date.now();

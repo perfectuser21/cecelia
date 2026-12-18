@@ -32,7 +32,7 @@ describe('MemoryService', () => {
     };
 
     // Mock SimilarityService constructor
-    SimilarityService.mockImplementation(() => mockSimilarity);
+    SimilarityService.mockImplementation(function () { return mockSimilarity; });
 
     // Create service instance
     service = new MemoryService(pool);

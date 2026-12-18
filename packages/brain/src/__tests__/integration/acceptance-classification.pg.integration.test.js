@@ -37,7 +37,7 @@ async function greenAll() {
   }
 }
 
-describe.sequential('真实17列表的验收分类来源与裁决', () => {
+describe('真实17列表的验收分类来源与裁决', { concurrent: false }, () => {
   beforeAll(async () => {
     expect((await pool.query('SELECT current_database() AS db')).rows[0].db).toBe('cecelia_scratch');
     await pool.query(`CREATE SCHEMA "${schema}"`);

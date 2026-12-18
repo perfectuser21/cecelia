@@ -46,7 +46,7 @@ test('headed smoke实际原守卫核测试DB后执行唯一隔离PG入口，不�
  await transport(async({smoke,env,calls,requests})=>{
   const r=await smoke('headed-takeover',{...env,SMOKE_ALLOW_WRITE:'1'});assert.equal(r.code,0,r.output);
   const recorded=await calls();assert.equal(recorded.length,1);
-  assert.deepEqual(recorded[0].args,['run','--config','vitest.integration.config.js',entry,deviceEntry,'--maxWorkers=1','--minWorkers=1']);
+  assert.deepEqual(recorded[0].args,['run','--config','vitest.integration.config.js',entry,deviceEntry,'--maxWorkers=1','--no-file-parallelism']);
   assert.equal(recorded[0].url,'');assert.equal(recorded[0].db,'cecelia_test');assert.equal(recorded[0].nodeEnv,'test');
   assert.ok(requests.some(r=>r.url.endsWith('/health')));
   assert.ok(requests.every(r=>r.url.endsWith('/health')),'不向共享Brain创建任务或驱动全局tick；真实API在PG私有服务中');

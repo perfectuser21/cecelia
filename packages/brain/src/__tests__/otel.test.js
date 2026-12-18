@@ -43,13 +43,13 @@ describe('otel - with HONEYCOMB_API_KEY', () => {
     vi.resetModules();
     mockStart = vi.fn();
     vi.doMock('@opentelemetry/sdk-node', () => ({
-      NodeSDK: vi.fn().mockImplementation(() => ({
-        start: mockStart,
-        shutdown: vi.fn().mockResolvedValue(undefined),
-      })),
+      NodeSDK: vi.fn(function () {
+        this.start = mockStart;
+        this.shutdown = vi.fn().mockResolvedValue(undefined);
+      }),
     }));
     vi.doMock('@opentelemetry/exporter-otlp-http', () => ({
-      OTLPTraceExporter: vi.fn().mockImplementation(() => ({})),
+      OTLPTraceExporter: vi.fn(function () {}),
     }));
     vi.doMock('@opentelemetry/auto-instrumentations-node', () => ({
       getNodeAutoInstrumentations: vi.fn().mockReturnValue([]),

@@ -26,7 +26,7 @@ function inspect(mode){
    ?{...brain.test,...opts,config:false,include:${JSON.stringify(imports)},exclude:['**/node_modules/**']}
    :{...opts,config:${JSON.stringify(mode==='unit-glob'||mode==='callback-unit'?root+'packages/brain/vitest.config.js':root+'scripts/ci/deep-integration.config.mjs')}});
  try{
-  const files=(await ctx.globTestFiles()).map(([,file])=>file);
+  const files=(await ctx.globTestSpecifications()).map(spec=>spec.moduleId);
   let tasks=[];
   if(!['glob','unit-glob'].includes(${JSON.stringify(mode)})){
    await ctx.start(${JSON.stringify(selected)});

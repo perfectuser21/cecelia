@@ -145,7 +145,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('attempt cleanup outbox claim/CAS store on PostgreSQL', () => {
+describe('attempt cleanup outbox claim/CAS store on PostgreSQL', { concurrent: false }, () => {
   it('lets only one concurrent claimant own a due row', async () => {
     const intent = await seedIntent();
     const firstClient = await testPool.connect();

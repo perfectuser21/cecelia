@@ -8,4 +8,4 @@ npx vitest run --config vitest.integration.config.js \
   src/lib/__tests__/skill-registry-notion-props.test.js \
   src/__tests__/skill-registry-projection.test.js \
   src/lib/__tests__/integration/skill-business-ownership.pg.integration.test.js \
-  --maxWorkers=1 --minWorkers=1
+  --maxWorkers=1 --no-file-parallelism

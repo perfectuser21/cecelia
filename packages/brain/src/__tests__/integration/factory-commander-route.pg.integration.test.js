@@ -40,7 +40,7 @@ async function setDelivery(change) {
 }
 const eventCount = async () => Number((await fx.pool.query('SELECT count(*) FROM cecelia_events')).rows[0].count);
 
-describe.sequential('固定工厂开关：真实 PG 证据与事务', () => {
+describe('固定工厂开关：真实 PG 证据与事务', { concurrent: false }, () => {
   it('默认关闭；完整系统交付+正式独立核验才能开启，并数据库回读与审计', async () => {
     expect((await readFactoryCommanderRoute(fx.pool)).enabled).toBe(false);
     const result = await updateFactoryCommanderRoute(fx.pool, body());

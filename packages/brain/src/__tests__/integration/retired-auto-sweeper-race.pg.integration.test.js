@@ -4,7 +4,7 @@ import { deviceLockFixture } from '../helpers/headed-device-pg-fixture.js';
 import { sweepStaleDeviceLocks } from '../../device-lock-helpers.js';
 const PHONE='ANGYVB4311010223';let fixture,testPool;
 async function seedTask(status){const id=randomUUID();await testPool.query('INSERT INTO tasks(id,title,status) VALUES($1,$2,$3)',[id,`sweep test ${id}`,status]);return id;}
-describe.sequential('清理器运行状态并发',()=>{
+describe('清理器运行状态并发', { concurrent: false }, ()=>{
 beforeEach(async()=>{fixture=await deviceLockFixture();testPool=fixture.pool;});
 afterEach(async()=>{if(fixture)await fixture.close();fixture=null;});
   it('sweeper 不得清除并发恢复运行并重新持有的同任务设备锁', async () => {

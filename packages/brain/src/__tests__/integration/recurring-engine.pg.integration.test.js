@@ -86,7 +86,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('recurring 引擎（真库）', () => {
+describe('recurring 引擎（真库）', { concurrent: false }, () => {
   it('迁移 489：skip_streak 列存在且默认 0', async () => {
     const id = await mkTemplate();
     expect((await getTpl(id)).skip_streak).toBe(0);

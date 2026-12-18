@@ -43,10 +43,10 @@ describe('alertness/escalation', () => {
     vi.resetModules();
 
     // 重新注册 mock（resetModules 后需要重新 mock）
-    vi.mock('../../db.js', () => ({
+    vi.doMock('../../db.js', () => ({
       default: { connect: mockConnect }
     }));
-    vi.mock('../../event-bus.js', () => ({
+    vi.doMock('../../event-bus.js', () => ({
       emit: mockEmit
     }));
 

@@ -31,7 +31,7 @@ afterAll(async () => {
   await client.end();
 });
 
-describe.sequential('迁移 554 项目档位与 Notion 唯一关联', () => {
+describe('迁移 554 项目档位与 Notion 唯一关联', { concurrent: false }, () => {
   it('已有与新建项目默认知情，合法档位持久化，非法值和 null 被 DB 拒绝', async () => {
     await client.query(readMigration());
     expect((await client.query('SELECT ai_tier FROM projects')).rows[0].ai_tier).toBe('知情');
