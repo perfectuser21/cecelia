@@ -7,6 +7,37 @@ import { authorMissingCases } from './poteto-qa-author.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 
 export function contextCases(fixture) {
+it('自动作者和复核方只对声明 PostgreSQL 的 Cecelia 验收共享离线数据库约定',async()=>{
+  const firstCriterion='隔离 PostgreSQL 的业务行为';
+  for (const headed of [false,true]) {
+    const {pin,options,registry,keyFor}=fixture({headed,firstCriterion});
+    const run=options.runJudge;
+    options.runJudge=vi.fn(async (prompt,...rest)=>{
+      const reply=await run(prompt,...rest);
+      const input=JSON.parse(prompt);
+      if (input.proposals) return reply;
+      const lines=reply.stdout.split('\n').map(line=>JSON.parse(line));
+      const row=lines.find(line=>line.type==='item.completed').item;
+      const body=JSON.parse(row.text);
+      const assertion=headed ? {kind:'node_behavior',profile:'postgres-1g',
+        source:"require('node:assert/strict').equal(require(process.cwd()+'/config.json').enabled,true)"}
+        : {kind:'json_scalar',path:'config.json',pointer:['enabled'],equals:true};
+      body.proposals.unshift({criterion:firstCriterion,assertion});
+      row.text=JSON.stringify(body);
+      return {...reply,stdout:lines.map(line=>JSON.stringify(line)).join('\n')};
+    });
+    await authorMissingCases(pin,options);
+    expect(options.runJudge).toHaveBeenCalledTimes(2);
+    const saved=registry.read({...keyFor(),criterion:firstCriterion});
+    expect(saved.case.runtime?.profile).toBe(headed ? 'postgres-1g' : undefined);
+    for (const [input,instructions] of options.runJudge.mock.calls) {
+      expect(instructions.includes('postgres-1g')).toBe(headed);
+      const pg=JSON.parse(input).postgres_runtime;
+      if (headed) expect(pg).toMatchObject({profile:'postgres-1g',PGDATABASE:'cecelia_scratch',network:false});
+      else expect(pg).toBeUndefined();
+    }
+  }
+});
 it('作者和复核者能分清探针脚本位置与仓库工作目录',async()=>{
   const {pin,options}=fixture();
   await authorMissingCases(pin,options);
@@ -59,6 +90,56 @@ function replaceAssessment(response, assessment) {
   return {...response, stdout:lines.map(row=>JSON.stringify(row)).join('\n')};
 }
 const draftResponse=(response,proposals)=>replaceAssessment(response,{proposals});
+it.each([
+  ['修正通过',0,2],['仍旧无效',92,2],['初稿已用预算',92,1],['证据不足',85,1],
+  ['核差失败',88,2],['整组拒绝',88,2],['复核无效',87,2],
+])('单项修订格式纠错 %s',async(mode,code,count)=>{
+  const firstCriterion='隔离 PostgreSQL 的业务行为';
+  const {pin,options,criterion,registry,keyFor}=fixture({headed:true,firstCriterion});
+  const old={criterion:firstCriterion,assertion:{kind:'node_behavior',profile:'postgres-1g',
+    source:"require('node:assert/strict').equal(require(process.cwd()+'/config.json').enabled,false)"}};
+  const fixed={criterion:firstCriterion,assertion:{...old.assertion,source:old.assertion.source.replace('false','true')}};
+  const other={criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'ready'}};
+  const judge=options.runJudge, feedback=[], repairs=[], reviews=[], comparisons=[];
+  options.recordFeedback=(_,event)=>feedback.push(event);
+  options.runJudge=async(prompt,instructions,role)=>{
+    const input=JSON.parse(prompt);
+    const response=await judge(prompt,instructions,role);
+    if(role==='case-review'){
+      reviews.push(input);
+      if(reviews.length===1) return replaceAssessment(response,{approved:false,proposals_sha256:input.proposals_sha256,
+        feedback:{kind:'repairable',reason:'missing_observation',...input.targets[0]}});
+      return replaceAssessment(response,{approved:mode!=='整组拒绝',feedback:null,
+        proposals_sha256:mode==='复核无效'?'wrong':input.proposals_sha256});
+    }
+    if(role==='case-material'){
+      comparisons.push(input);
+      const {criterion_sha256,previous_proposal_sha256,proposal_sha256,reason}=input;
+      return replaceAssessment(response,{material_change:mode!=='核差失败',criterion_sha256,previous_proposal_sha256,proposal_sha256,reason});
+    }
+    if(!input.previous_proposals) return draftResponse(response,mode==='初稿已用预算' && judge.mock.calls.length===1 ? [old] : [old,other]);
+    repairs.push(input);
+    if(mode==='证据不足') return draftResponse(response,[]);
+    return draftResponse(response,repairs.length===1 || mode==='仍旧无效' ? [{...fixed,extra:true}] : [fixed]);
+  };
+  const result=authorMissingCases(pin,options);
+  if(code) await expect(result).rejects.toMatchObject({authorExitCode:code});
+  else {
+    await expect(result).resolves.toMatchObject({status:'registered'});
+    expect(registry.read({...keyFor(),criterion:firstCriterion}).case.runtime.profile).toBe('postgres-1g');
+    expect(registry.read(keyFor()).case.runtime).toBeUndefined();
+  }
+  expect(repairs).toHaveLength(count);
+  for(const input of repairs) {
+    expect(input).toMatchObject({missing:[firstCriterion],previous_proposals:[old],postgres_runtime:{profile:'postgres-1g'},
+      feedback:{...reviews[0].targets[0],reason:'missing_observation',kind:'repairable'}});
+  }
+  expect(comparisons).toHaveLength([85,92].includes(code)?0:1);
+  expect(reviews).toHaveLength([85,92].includes(code)||mode==='核差失败'?1:2);
+  if(reviews.length===2) expect(reviews[1].proposals).toEqual([fixed,other]);
+  expect(feedback.map(item=>item.kind)).toEqual(code?['repairable']:['repairable','approved']);
+  expect(options.register).toHaveBeenCalledTimes(code?0:1);
+});
 it.each(['corrected','again','reused','transport'])('初稿纠错只允许修复已验证会话的非 JSON 正文 %s',async mode=>{
   const {pin,options}=fixture({headed:true});
   const judge=options.runJudge;
