@@ -321,6 +321,94 @@ it('原负责人从同一父单读回首轮和终态签名判断，重启不能�
   expect(await read(pool,f.id)).toBeNull();
 });
 
+it.each([87,88])('复核退出 %i 后只恢复经同一 Worker 确认的无效响应，保留原单和失败记录',async code=>{
+  const {createHash}=await import('node:crypto');
+  const f=await fixture(), binding=author.authorBinding(f.task);
+  const {criteria,...identity}=binding;
+  const receipt=attempt=>{
+    const pin={...identity,phase:'case-author',run_id:author.authorRunId(f.task,binding,attempt)};
+    const feedback={round:0,kind:'repairable',reason:'wrong_entrypoint',criteria_sha256:binding.criteria_sha256,
+      binding_sha256:author.authorFeedbackBinding(pin),criterion_sha256:createHash('sha256').update(criteria[0]).digest('hex'),
+      proposal_sha256:'2'.repeat(64)};
+    return {...pin,schema_version:'fleet-coding-qa-inspect/v1',machine_id:'us-mac-m4',request_nonce:randomUUID(),
+      status:'exited',signal:null,exit_code:code,author_outcome:author.authorOutcome(code,null,true),author_feedback:[feedback]};
+  };
+  const original=receipt(0), calls=[];
+  let current=original;
+  const step=()=>advanceRegisteredQaAuthor({pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push([action,candidate.author_attempt]);
+    return current;
+  }});
+  const read=async()=>(await pool.query('SELECT * FROM tasks WHERE id=$1',[binding.author_task_id])).rows[0];
+  await step();
+  const failed=await read();
+  expect(failed.status).toBe('failed');
+  current={...original,run_id:randomUUID()};
+  await step();
+  expect((await read()).status).toBe('failed');
+  current={...original,request_nonce:randomUUID()};
+  await step();
+  if(code===88){
+    expect((await read()).status).toBe('failed');
+    expect(calls).toEqual([['inspect',0]]);
+    return;
+  }
+  expect(await read()).toMatchObject({status:'in_progress',result:{
+    qa_author_retry:{attempt:1},qa_author_review_recovery:{worker_receipt:original,handoff:failed.result.handoff},
+  }});
+  current={status:'not_found'};
+  await step();
+  expect(calls.slice(-2)).toEqual([['inspect',1],['start',1]]);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
+  current=receipt(1);
+  expect(current.run_id).not.toBe(original.run_id);
+  await step();
+  expect(calls.at(-1)).toEqual(['inspect',1]);
+  expect((await read()).status).toBe('failed');
+  const count=calls.length;
+  await step();
+  expect(calls).toHaveLength(count);
+  expect((await read()).result.qa_author_review_recovery.worker_receipt).toEqual(original);
+});
+
+it('启动误退队且保留领取的补测只查询原运行，不重建、不重发，不恢复已释放的单',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:'running'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  const binding=author.authorBinding(f.task);
+  const queued=await pool.query(`UPDATE tasks SET status='queued',
+    payload=payload || '{"watchdog_retry_count":0}'::jsonb WHERE id=$1 RETURNING *`,[binding.author_task_id]);
+  expect(queued.rows[0].claimed_by).toBe(author.OWNER);
+  await advanceRegisteredQaAuthor(input);
+  const read=async()=> (await pool.query('SELECT * FROM tasks WHERE parent_task_id=$1',[f.id])).rows;
+  expect(await read()).toMatchObject([{status:'in_progress',claimed_by:author.OWNER,
+    id:binding.author_task_id,payload:queued.rows[0].payload}]);
+  expect(calls).toEqual([{action:'inspect',candidate:calls[0].candidate},calls[0]]);
+  await pool.query("UPDATE tasks SET status='queued',claimed_by=NULL,claimed_at=NULL WHERE id=$1",[binding.author_task_id]);
+  await advanceRegisteredQaAuthor(input).catch(error=>expect(error.message).toContain('receipt_mismatch'));
+  expect(await read()).toMatchObject([{status:'queued',claimed_by:null}]);
+  expect(calls).toHaveLength(2);
+});
+
+it('误退队后原运行暂时查不到，后续轮询仍只查同一运行，不能重新启动',async()=>{
+  const f=await fixture();
+  const calls=[];
+  const input={pool,task:f.task,candidate:f.candidate,dispatch:async({action,candidate})=>{
+    calls.push({action,candidate});
+    return {status:calls.length===1?'running':'not_found'};
+  }};
+  await advanceRegisteredQaAuthor(input);
+  await pool.query(`UPDATE tasks SET status='queued',payload=payload || '{"watchdog_retry_count":0}'::jsonb
+    WHERE id=$1`,[author.authorBinding(f.task).author_task_id]);
+  for(let i=0;i<2;i++) await advanceRegisteredQaAuthor(input);
+  expect(calls.map(c=>c.action)).toEqual(['inspect','inspect','inspect']);
+  expect(calls.every(c=>c.candidate.author_attempt===0)).toBe(true);
+});
+
 it.each([[88,'review'],[90,'registrar']])('合并门仅报告当前补件的拒绝阶段 %i',async(exit_code,stage)=>{
   const {default:express}=await import('express');
   const {default:request}=await import('supertest');

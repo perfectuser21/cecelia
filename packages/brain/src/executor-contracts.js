@@ -1,3 +1,4 @@
+import qaAuthor from '../scripts/fleet-worker/qa-author-contract.cjs';
 import { isCommanderVerification } from './lib/commander-verification-transport.js';
 import {LINUX_POOL_EXECUTOR_KIND} from './linux-pool/task-authority.js';
 /**
@@ -81,6 +82,9 @@ export const EXTERNALLY_EXECUTED_KINDS = Object.freeze([
 export function isExternallyExecuted(task) {
   if (!task) return false;
   if (isExternalWorkerTask(task)) return true;
+  // 独立补测与普通 codex_test_gen 共用类型，仅登记并认领的子单交由 Worker 回执判活。
+  const binding = task.payload?.registered_qa_author;
+  if (binding && task.parent_task_id && task.payload.routing_receipt_id && qaAuthor.matchesChild(task, binding)) return true;
   // 受管编码的持久化执行体由实际 Worker 派发写入，原 run 归签名 Worker 回执裁决。
   if (task.task_type === 'codex_dev' && task.executor_kind === 'external-worker') return true;
   if (isCommanderVerification(task)) return true;

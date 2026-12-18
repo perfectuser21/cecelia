@@ -26,6 +26,8 @@
  *
  * 禁 mock 被测边：真连 Postgres、真 executor.js、真 ps 探测（随机 UUID 天然无进程）。
  */
+import { randomUUID } from 'node:crypto';
+import author from '../../../scripts/fleet-worker/qa-author-contract.cjs';
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 
 process.env.NODE_ENV = process.env.NODE_ENV || 'test';
@@ -92,6 +94,26 @@ async function doubleConfirmProbe() {
 }
 
 describe('liveness 不该把「在别的机器上跑着的活」判死回队 [BEHAVIOR]', () => {
+  it('外部独立补测重审保留认领，绑定错误和普通补测仍按本机探活', async () => {
+    const parent = await seedDeviceJob();
+    const seed = async (claimedBy, boundParent) => {
+      const id = await seedDeviceJob({ taskType: 'codex_test_gen', claimedBy, claimedMinutesAgo: 90 });
+      const payload = { routing_receipt_id: randomUUID(), registered_qa_author: {
+        task_id: boundParent, author_task_id: id, failed_qa_run_id: randomUUID(),
+      }};
+      await pool.query(`UPDATE tasks SET parent_task_id=$2, executor_kind='external-worker',
+        payload=$3, result='{"qa_author_retry":{"attempt":1}}' WHERE id=$1`, [id, parent, payload]);
+      return id;
+    };
+    const active = await seed(author.OWNER, parent);
+    const other = await seed(author.OWNER, randomUUID());
+    const ordinary = await seed('ordinary', parent);
+    await doubleConfirmProbe();
+    expect(await readTask(other)).toEqual({status:'queued', claimed_by:null});
+    expect(await readTask(ordinary)).toEqual({status:'queued', claimed_by:null});
+    expect(await readTask(active)).toEqual({status:'in_progress', claimed_by:author.OWNER});
+  });
+
   it('认领新鲜的 device_job → 不回队（0923 单 e8c1dbce 的原样复现）', async () => {
     const id = await seedDeviceJob({ claimedMinutesAgo: 5 });
     await doubleConfirmProbe();
