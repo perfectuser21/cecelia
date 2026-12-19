@@ -81,11 +81,16 @@ describe('Vitest 在真实 npm 安装布局下解析 Dashboard 依赖', () => {
     installPackage(rootModules, 'react-dom', '19.2.4', 'index.js');
     const react = installPackage(dashboardModules, 'react', '18.3.1', 'index.js');
     const reactDom = installPackage(dashboardModules, 'react-dom', '18.3.1', 'index.js');
-    const routerDom = installPackage(dashboardModules, 'react-router-dom', '6.30.6', 'dist/index.js');
+    const routerDom = installPackage(dashboardModules, 'react-router-dom', '7.18.7', 'dist/index.js');
     const routerModules = layout === '根目录提升' ? rootModules
       : layout === 'workspace独立安装' ? dashboardModules : join(routerDom, 'node_modules');
     if (layout !== '根目录提升') installPackage(rootModules, 'react-router', '7.13.0', 'dist/index.js');
-    const router = installPackage(routerModules, 'react-router', '6.30.6', 'dist/index.js');
+    const router = installPackage(routerModules, 'react-router', '7.18.7', 'dist/index.js');
+    writeFileSync(join(router, 'package.json'), JSON.stringify({
+      name: 'react-router', version: '7.18.7',
+      exports: { '.': './dist/index.js', './dom': './dist/dom.js' },
+    }));
+    writeFileSync(join(router, 'dist/dom.js'), 'export {};');
     // CI 的 npm ci 可只在 Dashboard 本地安装图标包，根目录没有这个文件。
     const lucide = installPackage(layout === '根目录提升' ? rootModules : dashboardModules,
       'lucide-react', '0.294.0', 'dist/esm/lucide-react.js');
@@ -93,6 +98,7 @@ describe('Vitest 在真实 npm 安装布局下解析 Dashboard 依赖', () => {
     const expected = {
       react, 'react-dom': reactDom,
       'react-router-dom': join(routerDom, 'dist/index.js'),
+      'react-router/dom': join(router, 'dist/dom.js'),
       'react-router': join(router, 'dist/index.js'),
       'lucide-react': join(lucide, 'dist/esm/lucide-react.js'),
     };

@@ -1,0 +1,39 @@
+{
+  "status": "approved",
+  "decision_id": "4afcbbcd-b315-4c13-ba33-da9ee4c759de",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "candidate_tree": "4326d33f515364f20632c042afa1f6c5f4face51",
+  "product": {
+    "revision": "b3e8b292f00a9bb5708a6093d3019f4c4456ee24",
+    "tree": "82fd441540895a9a50ce62fe32614da51037b5ba",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "59eab5667f83cd5ce7d3138ab80ca2b183e0ad30",
+        "sha256": "78bea889f73051b28942d1dee191e5cdaf888084522829131a586f22ee28d558"
+      },
+      "deploy/delivery/readme.md": {
+        "blob_sha": "7bf6f7beaf5d63c93fddcdd9ddb204bd0f98e259",
+        "sha256": "ac1eb152251ad2ac29b897de9be08a5cb8b35c3c942e275df399cb7d9932cea5"
+      },
+      "deploy/delivery/releaseHost.py": {
+        "blob_sha": "b5ffe3fd11419c270100770692401942582f6111",
+        "sha256": "e26969b2841cadb1b45d68fb71b7bb8a2dbff0c90e4d534e6f6b8e4d1ac150c3"
+      }
+    }
+  },
+  "native_regression": {
+    "blob_sha": "37801b80b2843404671fb7e78efff389a287aad8",
+    "sha256": "8dfe87ef7aef58aaf081cc913b4d29116f17ef5fe58ea63a7a4d063da44be30f"
+  },
+  "witness": {
+    "revision": "954d54bcc959304d9f360485428a7d70e21e495f",
+    "tree": "c8f625706cd659e4675c96b1734914b5b24c3818",
+    "blobs": {
+      "packages/brain/canvas-storage-witness/test_staging_wan_rejection.py": {
+        "blob_sha": "eb2234839013d6395a865358fc8dc986c38715b7",
+        "sha256": "c0db53961392df24c4ca01a13b273be331c52c54fc2f0784d0b6778c9c92b36d"
+      }
+    }
+  }
+}

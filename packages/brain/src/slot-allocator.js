@@ -11,7 +11,8 @@
  */
 import os from 'os';
 import pool from './db.js';
-import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueDepth, countCodexInProgress } from './lib/slot-ownership-count.js';
+import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueDepth, countCodexInProgress, countManagedCodingInProgress } from './lib/slot-ownership-count.js';
+import { resolvePrimaryWorkerId } from './machine-registry.js';
 import { MAX_SEATS, checkServerResources, getActiveProcessCount as _getActiveProcessCount, getEffectiveMaxSeats, PHYSICAL_CAPACITY as _PHYSICAL_CAPACITY, getBudgetCap } from './executor.js';
 import { BACKPRESSURE_BYPASS_TASK_TYPES } from './lib/task-type-registry.js';
 import {
@@ -43,6 +44,14 @@ function getCodexMaxConcurrent() {
   const m1 = getRemoteCapacity('xian-mac-m1');
   const remoteSlots = (m4?.online ? m4.effectiveSlots : 0) + (m1?.online ? m1.effectiveSlots : 0);
   return Math.min(remoteSlots, CODEX_ACCOUNT_COUNT);
+}
+
+async function getManagedCodingBudget() {
+  const worker = getRemoteCapacity(resolvePrimaryWorkerId());
+  const max = worker?.online && Number.isSafeInteger(worker.effectiveSlots) && worker.effectiveSlots > 0
+    ? Math.min(worker.effectiveSlots, CODEX_ACCOUNT_COUNT) : 0;
+  const running = max > 0 ? await countManagedCodingInProgress() : null;
+  return { running, max, available: running !== null && running < max };
 }
 const BACKPRESSURE_THRESHOLD = 20;          // 队列深度超过此值时触发降速（从5调到20，防止正常KR拆解任务卡死系统）
 const BACKPRESSURE_BURST_LIMIT = 3;         // 背压激活时 burst limit（动态检测已做防雪崩，不需要压到 1）
@@ -378,6 +387,7 @@ async function calculateSlotBudget() {
   const codexRunning = await countCodexInProgress();
   const codexMax = getCodexMaxConcurrent();
   const codexAvailable = codexRunning < codexMax;
+  const managedCoding = await getManagedCodingBudget();
 
   // Capacity info from dual-layer model
   const capInfo = getBudgetCap();
@@ -406,6 +416,7 @@ async function calculateSlotBudget() {
       max: codexMax,
       available: codexAvailable,
     },
+    managedCoding,
     fleet: getFleetStatus(),
     pressure: resources.metrics.max_pressure,
     resources: {

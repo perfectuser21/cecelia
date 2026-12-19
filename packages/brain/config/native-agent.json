@@ -3,6 +3,7 @@
   "machine_role": "primary",
   "release_root": "/Users/administrator/.local/share/cecelia/native-agent/releases",
   "operator_config": "/Users/administrator/.config/cecelia/native-agent/profiles.json",
+  "investigation_profile": "/Users/administrator/.config/cecelia/native-agent/coding-investigation-profile.json",
   "default_account_ref": "brain-default",
   "default_model": "gpt-6.2-sol",
   "default_thinking": "medium",

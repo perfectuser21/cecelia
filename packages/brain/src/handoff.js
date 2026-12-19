@@ -10,6 +10,7 @@
  * harness-report 是给人看的报告；handoff 沉淀"进度与意图"。
  * Spec: docs/superpowers/specs/2026-07-02-handoff-automation-design.md
  */
+import { TOONFLOW_POST_MERGE_RELAY } from './lib/coding-pathway-completion.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pushCaptureAtom } from './capture-inbox.js';
@@ -198,11 +199,20 @@ export async function saveHandoff({ pool }, handoff) {
                             ) tail
                         )),
             updated_at = NOW()
-      WHERE id = $1::uuid`,
+      WHERE id = $1::uuid AND result #>> '{${TOONFLOW_POST_MERGE_RELAY},state}' IS DISTINCT FROM 'pending'`,
     [handoff.task_id, JSON.stringify(handoff), JSON.stringify(entry)]
   );
   // task 不存在 → UPDATE 影响 0 行：抛错（也就不写镜像），防"DB 没写成却有镜像"的分裂态
-  if (res.rowCount === 0) throw new Error(`saveHandoff: task not found: ${handoff.task_id}`);
+  if (res.rowCount === 0) {
+    const { rows: [state] = [] } = await pool.query(
+      `SELECT result #>> '{${TOONFLOW_POST_MERGE_RELAY},state}' AS post_merge_relay_state FROM tasks WHERE id = $1::uuid`,
+      [handoff.task_id],
+    );
+    if (state?.post_merge_relay_state === 'pending') {
+      throw Object.assign(new Error('Toonflow 原交接正在接棒'), { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING' });
+    }
+    throw new Error(`saveHandoff: task not found: ${handoff.task_id}`);
+  }
   // 接力棒：已 completed 的任务补写 handoff → 立刻落下一棒（幂等；synthesized 的不再递归）
   if (!handoff.synthesized) {
     try {

@@ -5,6 +5,11 @@ export async function prepareActionsWriterSchema(client) {
   const schema = `actions_fields_${randomUUID().replaceAll('-', '')}`;
   await client.query(`CREATE SCHEMA ${schema}`);
   await client.query(`SET LOCAL search_path TO ${schema}`);
+  await createActionsWriterTables(client);
+  return schema;
+}
+
+export async function createActionsWriterTables(client) {
   await client.query(`
     CREATE TABLE tasks (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), title text, description text,
@@ -27,5 +32,4 @@ export async function prepareActionsWriterSchema(client) {
     );
     CREATE TABLE cecelia_events (event_type text, source text, payload jsonb);
   `);
-  return schema;
 }

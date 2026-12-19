@@ -2,19 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   parseLaunchctlList, parsePlistDump, computeNextRunUTC,
   extractOpenclawAgents, parseGhaCron,
-  parseOpenclawCrons, OPENCLAW_CRON_CMD, OPENCLAW_CONFIG_CMD,
+  parseOpenclawCrons,
 } from '../ops-collector.js';
 
-// ── OpenClaw cron 台账化（0921，task 8fc40bfb）─────────────────────────
-// 背景：ops_schedule_entries 21 条里 0 条是 OpenClaw —— 41 条 OpenClaw cron
-// （含 18 条业务）从来没进过台账，Notion 上零留痕。主理人要「团队能调用
-// OpenClaw 的全部任务」，前提是先看得见。
-//
-// 同时修一个两度复发的 bug：采集命令写死 `docker exec openclaw-gateway`。
-// 它在 hk-vps→us-vps 迁移时坏过一次（源码注释里记着「迁移后必然
-// No such container，腿常年 unreachable」），0920 us-vps→MMV 迁移后又坏一次。
-// 改走 mmv 别名，迁移只需改别名不必改代码。
-describe('OpenClaw cron → 排程台账', () => {
+describe('历史 OpenClaw cron → 排程台账', () => {
   const RAW = JSON.stringify({
     jobs: [
       {
@@ -63,13 +54,6 @@ describe('OpenClaw cron → 排程台账', () => {
 
   it('非法 JSON 抛 parse_error，交上层归类', () => {
     expect(() => parseOpenclawCrons('not json')).toThrow(/parse_error/);
-  });
-
-  it('采集命令指向 MMV，不再是本机容器（两度复发的迁移 bug）', () => {
-    expect(OPENCLAW_CRON_CMD).toMatch(/\bmmv\b/);
-    expect(OPENCLAW_CRON_CMD).toContain('cron list --all --json');
-    expect(OPENCLAW_CONFIG_CMD).toMatch(/\bmmv\b/);
-    expect(OPENCLAW_CONFIG_CMD).not.toContain('docker exec openclaw-gateway');
   });
 });
 

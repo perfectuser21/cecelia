@@ -9,7 +9,7 @@ import {apiKeyIdentityFingerprint} from '../bundle.mjs';
 import {stopGroup,groupMembers} from '../process.mjs';
 import {observeProcess} from '../store.mjs';
 const brainRoot=path.resolve(import.meta.dirname,'../../..');
-const bundleFiles=['scripts/native-agent/bundle.mjs','scripts/native-agent/config.mjs','scripts/native-agent/store.mjs','scripts/native-agent/process.mjs','scripts/native-agent/worker.mjs','scripts/native-agent/cli.mjs','scripts/coding-workflow/lib/codex-auth.mjs','src/orchestrator/activity-supervisor-state.cjs'];
+import {BUNDLE_FILES as bundleFiles} from '../bundle.mjs';
 const bundleDigest=root=>hash(JSON.stringify(bundleFiles.map(p=>[p,fs.existsSync(path.join(root,p))?hash(fs.readFileSync(path.join(root,p))):'missing'])));
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -107,7 +107,7 @@ test('world-readable配置和不可用认证均拒绝且不读取其它账号',a
  const g=fixture(t);fs.unlinkSync(path.join(g.root,'auth/auth.json'));assert.notEqual((await g.call(g.request())).code,0);assert.equal(g.launches().length,0);
 });
 for(const birth of ['not-the-recorded-process',null])test(`监督PID复用或身份unknown不终止原外进程、不伪造成功停止：${birth}`,async t=>{
- const f=fixture(t),r=f.request('MODE_HANG');await f.call(r);await f.poll(r,v=>v?.launch_state==='running');
+ const f=fixture(t),r=f.request('MODE_HANG');await f.call(r);await f.poll(r,v=>v?.launch_state==='running'&&f.launches().length===1);
  const file=path.join(f.root,'state',r.run_id,'state.json'),state=JSON.parse(fs.readFileSync(file));state.worker.birth=birth;fs.writeFileSync(file,JSON.stringify(state),{mode:0o600});
  const reply=await f.call(f.control(r,'cancel'));assert.equal(reply.value?.launch_state,'unknown');assert.equal(reply.value?.execution_stopped,false);
  assert.equal(fs.existsSync(path.join(f.root,'state',r.run_id,'cancel.json')),false);
@@ -245,4 +245,49 @@ test('API身份旧SHA、缺失或畸形salt及漂移salt均零启动拒绝',asyn
   assert.equal(x.value.launch_state,expectedState);assert.equal(x.value.execution_stopped,expectedState==='not_started');
   assert.equal(f.launches().length,0);
  }
+});
+
+test('受管只读调查仅接受权威产品工作树的规范追加记账，并保留原批准字节及实际观测',async t=>{
+ const {context,profileFor}=await import('../config.mjs');
+ const f=fixture(t),p=f.config.profiles[0],base='model = "fixture-model"\n';
+ const products=path.join(f.root,'worktrees');fs.mkdirSync(products,{mode:0o700});
+ const task=randomUUID(),run=randomUUID();
+ const known=path.join(products,'toonflow-managed',task,'repository');
+ const other=path.join(products,'registered-products','actual','repo',task,run,'repository');
+ const block=target=>'\n[projects."'+target+'"]\ntrust_level = "trusted"\n';
+ const origin={tenant:'default',department:'coding-investigation',role:'research',account_ref:'brain-default'};
+ Object.assign(p,origin,{auth_mode:'subscription',auth_identity_sha256:hash('subscription:fixture-subscription-a'),
+   codex_config_present:true,codex_config_sha256:hash(base),skill_roots:[],skills:{},
+   managed_product_worktrees:{root:products,registered:['actual/repo']}});
+ const configFile=path.join(p.codex_home,'config.toml'),write=body=>fs.writeFileSync(configFile,body,{mode:0o600});
+ fs.writeFileSync(path.join(p.codex_home,'auth.json'),JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'offline-fixture',account_id:'fixture-subscription-a'}}),{mode:0o600});
+ const ctx={file:f.file,config:f.config,bundle:f.config.bundle_sha256,config_digest:hash(JSON.stringify(f.config)),managed_service:true};
+ const r={...f.request('isolated research'),...origin,access:'coding-investigation-read-only/v1',skill_ids:[]};
+ write(base);const initial=profileFor(ctx,r);
+ const modified=base+block(known)+block(other);
+ write(modified);
+ const changed=profileFor(ctx,r);
+ assert.deepEqual(changed.frozen,initial.frozen);
+ assert.deepEqual(changed.configObservation,{approved_sha256:hash(base),observed_sha256:hash(modified),appended_project_tables:2});
+ assert(changed.invocation.args.includes('--ignore-user-config'));
+ assert(changed.invocation.args.includes('--ignore-rules'));
+ for(const feature of ['shell_tool','unified_exec','code_mode','code_mode_host','hooks']) {
+   assert(changed.invocation.args.some((arg,i,args)=>arg==='--disable' && args[i+1]===feature));
+ }
+ assert(changed.invocation.args.includes('projects={'+JSON.stringify(changed.invocation.cwd)+'={"trust_level"="untrusted"}}'));
+ assert.equal(changed.invocation.args.some(a=>a.startsWith('mcp_servers.')),false);
+ fs.chmodSync(configFile,0o644);assert.throws(()=>profileFor(ctx,r),/native_agent_codex_config_mismatch/);fs.chmodSync(configFile,0o600);
+ for(const invalid of [base.replace('fixture-model','different')+block(known), modified+'model="changed"\n',
+    base+block(f.config.state_dir),base+block(path.join(products,'toonflow-managed',task,'..','repository')),
+    base+block(path.join(products,'registered-products','unknown','repo',task,run,'repository')),
+    base+block(known).replace('trust_level = "trusted"','trust_level = "trusted"\nextra = true'),
+    base+block(known).replace('trust_level','\ntrust_level'),base+block(known).replace('trusted','untrusted'),
+    base+block(known)+block(known)]) {
+   write(invalid);assert.throws(()=>profileFor(ctx,r),/native_agent_codex_config_mismatch/);
+ }
+ write(modified);
+ assert.throws(()=>profileFor({...ctx,managed_service:false},r),/native_agent_codex_config_mismatch/);
+ f.save();
+ const realNonservice=context(f.file,f.config.bundle_sha256);
+ assert.throws(()=>profileFor(realNonservice,r),/native_agent_codex_config_mismatch/);
 });

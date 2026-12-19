@@ -96,3 +96,25 @@ it('真实HTTP写入口60次每分钟限流，超额拒绝但只读snapshot仍�
  expect((await request(app).post('/ci/refresh').send({})).status).toBe(429);
  expect((await request(app).get('/ci/snapshot').query({scope:'phones',repo:IMPACT_REPO,revision:'a'.repeat(40)})).status).toBe(200);
 });
+
+it('新仓巡检并发与重试只产一条物理身份，正式路由可按完整仓名找到它', async () => {
+  const {reconcileOwnedRepositories} = await import('../../../cron/repository-discovery.js');
+  const {resolveRepo} = await import('../../../work-router.js');
+  const {loadRepositoryFacts} = await import('../../../work-routing-store.js');
+  fixture = await implementationImpactDatabase();
+  const db = fixture.createPool(4);
+  const source = 'perfectuser21/new-reconciliation-test';
+  const repository = {id: 120, name: 'new-reconciliation-test', full_name: source,
+    owner: {login: 'perfectuser21'}, archived: false};
+  const options = {getToken: async () => 'fixture', fetchFn: async url => Response.json(
+    new URL(url).pathname === '/user' ? {login: 'perfectuser21'} : [repository])};
+  const before = await loadRepositoryFacts(db);
+  expect(() => resolveRepo({repo_hint: source}, before)).toThrow('repo_unknown');
+  const results = await Promise.all([reconcileOwnedRepositories(db, options),
+    reconcileOwnedRepositories(db, options)]);
+  expect(results.reduce((total, run) => total + run.created, 0)).toBe(1);
+  expect((await reconcileOwnedRepositories(db, options)).created).toBe(0);
+  const after = await loadRepositoryFacts(db);
+  expect(after).toHaveLength(before.length + 1);
+  expect(resolveRepo({repo_hint: source}, after)).toBe(repository.name);
+});

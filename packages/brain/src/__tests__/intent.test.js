@@ -32,7 +32,6 @@ const { Pool } = pg;
 // Use test database configuration
 let pool;
 let testDatabase;
-const codingOptions = () => ({ mapScope: ['F1'], repoHint: 'cecelia', repoRoot: testDatabase.repositoryPath });
 
 // The fixture owns an isolated schema; close() removes tasks and immutable receipts together.
 
@@ -42,8 +41,6 @@ describe('Intent Recognition Module', () => {
     try { await verifyDebt02Scratch(guardPool); } finally { await guardPool.end(); }
     testDatabase = await createIntakeTestDatabase();
     pool = testDatabase.pool;
-    const config = (await pool.query("SELECT adapter_config FROM map_scope_repositories WHERE repo='cecelia'")).rows[0].adapter_config;
-    testDatabase.repositoryPath = config.path;
     for (const table of ['projects', 'key_results']) {
       await pool.query(`CREATE TABLE ${testDatabase.schema}.${table} (LIKE public.${table} INCLUDING ALL)`);
     }
@@ -420,12 +417,12 @@ describe('Intent Recognition Module', () => {
 
   describe('parseAndCreate', () => {
     it('creates project and tasks in database', async () => {
-      const result = await parseAndCreate('我想做一个测试项目 Test Project', codingOptions());
+      const result = await parseAndCreate('我想做一个客户访谈项目');
 
       expect(result.parsed).toBeDefined();
       expect(result.created.project).toBeDefined();
-      expect(result.created.tasks.length).toBeGreaterThan(0);
-
+      expect(result.created.tasks).toHaveLength(1);
+      expect(result.created.tasks[0].description).toBe('我想做一个客户访谈项目');
 
       // GTD projects is the current authority (migration 497); retired OKR layers are read-only.
       const projectQuery = await pool.query('SELECT id FROM projects WHERE id = $1', [result.created.project.id]);
@@ -445,11 +442,10 @@ describe('Intent Recognition Module', () => {
 
     it('reuses existing project with similar name', async () => {
       // First create a project
-      const firstResult = await parseAndCreate('做一个 Widget Dashboard', codingOptions());
+      const firstResult = await parseAndCreate('做一个客户访谈项目');
 
-      // Then try to create with the same name (LIKE '%widget-dashboard%' matches)
-      const secondResult = await parseAndCreate('做一个 Widget Dashboard', {
-        ...codingOptions(),
+      // Then try to create with the same name (按项目名复用)
+      const secondResult = await parseAndCreate('做一个客户访谈项目', {
         createProject: true,
         createTasks: true
       });
@@ -469,8 +465,10 @@ describe('Intent Recognition Module', () => {
       expect(result.created.tasks.length).toBe(0);
     });
 
-    it('rejects coding creation without map scope before creating tasks', async () => {
-      await expect(parseAndCreate('修复测试 bug', { createProject: false })).rejects.toThrow('system_coding_map_scope_required');
+    it('returns missing map scope before creating coding tasks', async () => {
+      const result = await parseAndCreate('修复测试 bug', { createProject: false, repoHint: 'cecelia' });
+      expect(result.codingIntake).toMatchObject({ status: 'read_only', missingContext: ['map_scope'] });
+      expect(result.created.tasks).toEqual([]);
     });
 
     it('links tasks to specified goal', async () => {
@@ -482,7 +480,6 @@ describe('Intent Recognition Module', () => {
       const goalId = goalResult.rows[0].id;
 
       const result = await parseAndCreate('做一个关联目标的任务', {
-        ...codingOptions(),
         goalId,
         createProject: false
       });

@@ -103,8 +103,8 @@ describe('脚本收尾独立周期', () => {
     expect(SERIAL_JOBS).not.toContain(job('notion-gtd-sync'));
   });
 
-  it('原生Agent收尾不被慢串行轮拖住，每30秒观察且不同时进入串行队列', async () => {
-    const native = job('native-agent-reaper');
+  it.each(['native-agent-reaper', 'registered-coding-qa'])('%s 每30秒独立收尾，慢串行任务运行时继续观察', async (name) => {
+    const native = job(name);
     hang(job('machine-vitals'));
     startSchedulerJobsLoop(pool);
     await vi.advanceTimersByTimeAsync(10_000);
