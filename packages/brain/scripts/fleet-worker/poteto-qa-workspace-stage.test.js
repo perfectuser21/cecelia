@@ -21,9 +21,10 @@ it('Workspace 有头候选只允许当前独立签名批准的分期，补件重
   task.result.ship_candidate.evidence.push({ path: extra.ref, sha256: extra.sha256 });
   const context = liveQaStageContext(task, pin, pull);
   expect(context.stagePending).toEqual(original.stagePending.slice(1));
-  const registerStage = createStageRegistration({ ledger, publicKey, store, reviewer, readCase, ensureActive() {} });
+  const journal = { read: vi.fn(() => { throw Error('unexpected_workspace_journal'); }) };
+  const registerStage = createStageRegistration({ journal, ledger, publicKey, store, reviewer, readCase, ensureActive() {} });
   const runAsQa = vi.fn();
-  const replay = createRegistrationReplay({ cfg: { after_merge: [] }, ledger, stageStore: store, runAsQa });
+  const replay = createRegistrationReplay({ journal, cfg: { after_merge: [] }, ledger, stageStore: store, runAsQa });
   const request = { ...pin, proposals: [{ criterion }] };
   await expect(replay(request)).rejects.toThrow('qa_registrar_stage_delivery_unsupported');
   const readStageApproval = ctx => store.read(ctx);
@@ -48,4 +49,5 @@ it('Workspace 有头候选只允许当前独立签名批准的分期，补件重
   await replay(request);
   expect(runAsQa).toHaveBeenCalledTimes(1);
   expect(runAsQa).toHaveBeenCalledWith(request);
+  expect(journal.read).not.toHaveBeenCalled();
 });
