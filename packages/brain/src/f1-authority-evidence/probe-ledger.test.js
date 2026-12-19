@@ -123,3 +123,22 @@ describe('QA ledger authoritative F1 read',()=>{
   await expect(ledger.readAuthority(identity)).rejects.toThrow('poteto_qa_ledger_authority_unconfirmed');
  });
 });
+
+it('发行探针在独立目录仅凭受保护的两个模块即可加载', async () => {
+  const { copyFileSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const cwd = mkdtempSync(join(tmpdir(), 'standalone-qa-probe-'));
+  try {
+    for (const file of ['poteto-qa-probe.mjs', 'poteto-qa-cases.mjs']) {
+      copyFileSync(new URL('../../scripts/fleet-worker/' + file, import.meta.url), join(cwd, file));
+    }
+    const load = spawnSync(process.execPath, ['--input-type=module', '-e',
+      "import {createPotetoQaProbe} from './poteto-qa-probe.mjs'; if (typeof createPotetoQaProbe !== 'function') process.exit(2)"],
+    { cwd, encoding: 'utf8', timeout: 5000 });
+    expect(load.status, load.stderr).toBe(0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
