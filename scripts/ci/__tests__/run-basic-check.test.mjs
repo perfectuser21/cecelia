@@ -318,3 +318,20 @@ test('F1 real source/runtime/probe regressions are required with the protected i
   const probe=steps.findIndex(step=>step.args.includes('packages/brain/scripts/f1-authority/probe.integration.mjs'));
   assert.ok(build>=0&&build<probe);
 });
+
+test('脚本检查实际执行匿名历史回放，输入保持只读，错批次必须被识别', () => {
+  const result = spawnSync(process.execPath, [cli.pathname, '--list', 'scripts'], {encoding: 'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  const steps = JSON.parse(result.stdout).filter(s => s.args.includes('scripts/offline-eval/replay.py'));
+  assert.equal(steps.length, 1);
+  const [{command, args, cwd}] = steps;
+  const history = join(cwd, 'scripts/offline-eval/history.json');
+  const before = readFileSync(history);
+  const run = spawnSync(command, args, {cwd, encoding: 'utf8'});
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.historical, 3);
+  assert.equal(report.reason.identity_mismatch, 1);
+  assert.deepEqual(report.changed, []);
+  assert.deepEqual(readFileSync(history), before);
+});

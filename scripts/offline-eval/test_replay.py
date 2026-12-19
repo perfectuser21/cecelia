@@ -67,3 +67,22 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(report["path"], {"happy": 1, "boundary": 1, "recovery": 1, "failure": 2})
         self.assertEqual(report["reason"]["identity_mismatch"], 1)
         self.assertEqual(report["reason"]["failed"], 1)
+
+    def test_history_cannot_be_passed_off_as_an_unverified_snapshot(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from replay import replay
+
+        source = Path(__file__).with_name("history.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "history.json"
+            for field in ("origin", "evidence_count"):
+                data = json.loads(source.read_text())
+                if field == "origin":
+                    data["origin"]["historical"] = []
+                else:
+                    data["cases"][0]["evidence_count"] = 1
+                copy.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    replay(copy)
