@@ -144,7 +144,7 @@ async function routingFixture(x){
  const db=x.db;
  await db.query(`ALTER TABLE tasks ADD COLUMN location text,ADD COLUMN trigger_source text,ADD COLUMN domain text,ADD COLUMN okr_initiative_id uuid,ADD COLUMN ability_id uuid,ADD COLUMN blocked_at timestamptz,ADD COLUMN prd_content text,ADD COLUMN execution_profile text,ADD COLUMN owner_role text,ADD COLUMN delivery_type text,ADD COLUMN created_by text,ADD COLUMN dept text,ADD COLUMN phase text,ADD COLUMN executor_kind text,ADD COLUMN sequence_no int,ADD COLUMN kind text,ADD COLUMN blocked_reason text,ADD COLUMN blocked_detail jsonb`);
  await db.query(migrationSql('413_work_routing_receipts.sql'));
- await db.query('ALTER TABLE work_routing_receipts ADD COLUMN anchor_generation int DEFAULT 1,ADD COLUMN map_scope_validation_version text,ADD COLUMN direct_contract_seed jsonb');
+ await db.query('ALTER TABLE work_routing_receipts ADD COLUMN anchor_generation int DEFAULT 1,ADD COLUMN map_scope_validation_version text,ADD COLUMN direct_contract_seed jsonb,ADD COLUMN audio_source_plan_id uuid');
  await db.query(migrationTable('000_base_schema.sql','cecelia_events'));
  await db.query('CREATE TABLE initiative_runs(current_task_id uuid,orchestrator_version text)');
 }

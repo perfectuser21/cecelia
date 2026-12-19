@@ -114,13 +114,28 @@ test('现役strategy真实回调文件由自动私有PG选中，清债不能靠�
   }
 });
 
+test('scratch-only integration suites run exactly once in the default private PostgreSQL lane', () => {
+  const collect = config => glob.sync(config.test.include, { cwd: resolve(root, 'packages/brain'),
+    absolute: true, ignore: config.test.exclude }).map(path => relative(root, path));
+  const paths = [
+    ['packages/brain/src/__tests__/integration/workspace-exact-file-scope.pg.integration.test.js', 'empty'],
+    ['packages/brain/src/__tests__/integration/natural-language-coding-intake.pg.integration.test.js', 'full'],
+    ['packages/brain/src/__tests__/integration/workspace-headed-qa-query.pg.integration.test.js', 'empty'],
+  ];
+  for (const [path, mode] of paths) {
+    assert.deepEqual(readManifest().tests.find(row => row.path === path), {path, mode, status: 'ready'});
+    assert.equal(collect(privatePg).filter(file => file === path).length, 1);
+    for (const config of [brain, deep]) assert.equal(collect(config).includes(path), false);
+  }
+});
+
 test('two dormant contracts retain private ownership without falling into any default lane', () => {
   const manual = ['rumination-dedup.test.js', 'initiative-orchestration-migration.test.js']
     .map(name => 'packages/brain/src/__tests__/' + name);
   const collect = config => glob.sync(config.test.include, { cwd: resolve(root, 'packages/brain'),
     absolute: true, ignore: config.test.exclude }).map(path => relative(root, path));
-  assert.equal(privatePgTests.length, 46);
-  assert.equal(collect(privatePg).length, 44);
+  assert.equal(privatePgTests.length, 49);
+  assert.equal(collect(privatePg).length, 47);
   for (const file of manual) {
     assert.ok(privatePgTests.includes(file));
     for (const config of [brain, deep, privatePg]) assert.equal(collect(config).includes(file), false);
@@ -148,6 +163,6 @@ test('real Vitest discovery keeps both explicit contracts out of default unit/de
     assert.ok(line, 'actual Vitest discovery must return a receipt');
     const selected = JSON.parse(line.slice('DISCOVERY='.length));
     for (const file of files) assert.equal(selected.includes(file), explicit, config);
-    if (config.endsWith('debt-pg.config.mjs')) assert.equal(selected.length, explicit ? 46 : 44);
+    if (config.endsWith('debt-pg.config.mjs')) assert.equal(selected.length, explicit ? 49 : 47);
   }
 });
