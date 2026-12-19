@@ -175,7 +175,9 @@ jobs:
         run: node packages/brain/scripts/smoke/commander-dbos-recovery-smoke.mjs
         if: '!cancelled()'
       - name: 通用运行评测离线回归
-        run: python3 -B -m unittest discover -s scripts/offline-eval
+        run: |
+          python3 -B -m unittest discover -s scripts/offline-eval
+          python3 -B scripts/offline-eval/replay.py scripts/offline-eval/history.json
       - name: Verify Commander decisions and activity recovery
         env:
           TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch

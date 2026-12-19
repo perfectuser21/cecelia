@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "actual": [
+        "step3",
+        "step4",
+        "step5",
+        "step6",
+        "step7"
+      ],
+      "evidence_count": 23,
+      "expected": [
+        "step3",
+        "step4",
+        "step5",
+        "step6",
+        "step7"
+      ],
+      "facts": {
+        "batch_match": true,
+        "comment": "comment8",
+        "count": 1,
+        "identity_verified": true,
+        "kind": "collection",
+        "recovery_from": "empty",
+        "source": "recovered",
+        "target": 1
+      },
+      "outcome": "completed",
+      "run": "recovered",
+      "version": "version2",
+      "workflow": "workflow1"
+    },
+    {
+      "actual": [
+        "step3",
+        "step4",
+        "step5",
+        "step7"
+      ],
+      "evidence_count": 20,
+      "expected": [
+        "step3",
+        "step4",
+        "step5",
+        "step6",
+        "step7"
+      ],
+      "facts": {
+        "batch_match": true,
+        "comment": null,
+        "count": 0,
+        "identity_verified": false,
+        "kind": "collection",
+        "source": null,
+        "target": 1
+      },
+      "outcome": "failed",
+      "run": "empty",
+      "version": "version9",
+      "workflow": "workflow1"
+    },
+    {
+      "actual": [
+        "step12",
+        "step13"
+      ],
+      "evidence_count": 11,
+      "expected": [
+        "step12",
+        "step13"
+      ],
+      "facts": {
+        "batch_match": true,
+        "comment": "comment8",
+        "count": 1,
+        "identity_verified": true,
+        "kind": "scoring",
+        "source": "recovered"
+      },
+      "outcome": "completed",
+      "run": "scored",
+      "version": "version11",
+      "workflow": "workflow10"
+    }
+  ],
+  "grades": {
+    "empty": {
+      "path": "boundary",
+      "verdict": "fail",
+      "reason": "zero_records"
+    },
+    "recovered": {
+      "path": "recovery",
+      "verdict": "pass",
+      "reason": "verified_retry"
+    },
+    "scored": {
+      "path": "happy",
+      "verdict": "pass",
+      "reason": "verified_handoff"
+    }
+  }
+}
