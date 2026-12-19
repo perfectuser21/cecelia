@@ -17,7 +17,7 @@ import { pullNotionTasks, fetchNotionPageContent } from './notion-push-sync.js';
 import {pushEnglishTask, readEnglishControls, acknowledgeEnglishControls, resultTextOf} from './lib/notion-english-task-sync.js';
 export {resultTextOf} from './lib/notion-english-task-sync.js';
 import { withBackoff } from './lib/notion-backoff.js';
-import { activityProgressOf, preflightBlockOf, publicFoundationFailureOf } from './lib/notion-activity-progress.js';
+import { activityProgressOf, preflightBlockOf, publicFoundationFailureOf, verifiedNativeResult } from './lib/notion-activity-progress.js';
 import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
 import { NOTION_FOUNDATION_SOURCE } from './workflow-foundation/registry.js';
@@ -193,7 +193,10 @@ function qiumiReceiptQuery(actionSchema) {
              -- 新版终态文案通过原指纹扫描重投，仍由原有人工态守卫和写回去重。
              CASE WHEN status IN ('failed', 'blocked') AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
                   THEN 'foundation-terminal-v2:' ELSE '' END ||
-             CASE WHEN live.actions IS NOT NULL
+             CASE WHEN status = 'completed' AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                       AND result#>'{foundation_result,workflow_verification}' IS NOT NULL
+                  THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, 'verified-native-progress-v1')::text)
+                  WHEN live.actions IS NOT NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
                   WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL})::text)
@@ -345,11 +348,12 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         resultText: terminalReason !== null ? '' : t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
     const diagnostic = preflightBlockOf(t);
+    const nativeResult = verifiedNativeResult(t);
     const route = t.source === NOTION_FOUNDATION_SOURCE ? modeLines(t) : [];
-    const progress = [...route, activityProgressOf(t, diagnostic)].filter(Boolean).join('\n');
+    const progress = [...route, activityProgressOf(t, diagnostic, nativeResult)].filter(Boolean).join('\n');
     const deviceBlock = terminalReason === null && t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
-    const summary = [progress, terminalReason].filter(Boolean).join('\n');
+    const summary = [progress, nativeResult?.summary, terminalReason].filter(Boolean).join('\n');
     if (write && !alreadyDiscarded) {
       if (t.source === NOTION_FOUNDATION_SOURCE && parseZhPage(zhPage).taskNo === `en:${id32(t.en_page_id)}`) {
         write.properties['OpenClaw任务号'] = { rich_text: text(`brain:${t.id}`) };

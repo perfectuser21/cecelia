@@ -39,7 +39,7 @@ function stream(events, delimiter = '\n\n', chunkSize = 11) {
 
 function mockRequest(response, cleanupStatus = 200) {
   return vi.fn().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce(new Response(null, { status: cleanupStatus }));
+    .mockResolvedValueOnce(cleanupStatus === 200 ? Response.json({ id: SESSION, object: 'agent.session.deleted', deleted: true }) : new Response(null, { status: cleanupStatus }));
 }
 
 describe('runOpenAIAgent', () => {
@@ -122,12 +122,14 @@ describe('runOpenAIAgent', () => {
     const hold = setTimeout(() => {}, 250);
     try {
       await expect(runOpenAIAgent({ ...OPTS, timeoutMs: 30, fetchImpl })).rejects.toMatchObject({
-        code: 'AGENTS_TIMEOUT', status: 504, sessionId: SESSION, cleanupStatus: 'deleted',
+        code: 'AGENTS_TIMEOUT', status: 504, sessionId: SESSION, cleanupStatus: 'unconfirmed',
       });
     } finally {
       clearTimeout(hold);
     }
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(fetchImpl.mock.calls[1][0]).toBe(URL + '/' + SESSION + '/events');
+    expect(fetchImpl.mock.calls[2][0]).toBe(URL + '/' + SESSION + '/turns?limit=100');
   });
 
   it('已完成回合的清理失败作为单独状态返回', async () => {
