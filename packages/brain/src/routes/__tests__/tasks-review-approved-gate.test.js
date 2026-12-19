@@ -90,7 +90,8 @@ describe('真实PATCH完成审查门只允许明确approved', () => {
     task.pr_url='https://github.com/owned/repo/pull/1';task.pr_merged_at=null;
     effects.verifyPr.mockResolvedValue({url:task.pr_url,mergedAt:'2026-11-14T00:00:00Z'});
     const res=await patch({status:'completed',result:{pr_url:task.pr_url}});
-    expect(res.status).toBe(200);expect(updates).toHaveLength(1);expect(effects.verifyPr).toHaveBeenCalledWith(expect.objectContaining({pr_url:task.pr_url,pr_merged_at:null}),expect.any(Object));
+    expect(res.status).toBe(200);expect(updates).toHaveLength(1);expect(effects.verifyPr).toHaveBeenCalledWith(expect.objectContaining({pr_url:task.pr_url,pr_merged_at:null}),expect.any(Object),
+      {workspace:{db:expect.objectContaining({query:expect.any(Function)})}});
   });
   it.each(['code_review','pr_review','research'])('%s可完成合并前评审，OPEN嵌套引用不调用PR查询',async task_type=>{
     const {verifyTaskCompletionPr}=await vi.importActual('../../lib/task-completion-pr.js');
