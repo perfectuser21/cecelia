@@ -72,6 +72,7 @@ let projectId;
 let taskId;
 let slice;
 let contract;
+let resetImplementationCi;
 const prior = {};
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
@@ -100,6 +101,7 @@ async function post(path, body, status) {
   expect(result.status, `${path} ${body.base_revision ?? ''}: ${JSON.stringify(result.body)}`).toBe(status);
   return result.body;
 }
+
 const regPath = '/implementation-ci/repositories';
 const radiusPath = '/map/radius';
 const taskPath = () => `/projects/${projectId}/tasks`;
@@ -132,6 +134,10 @@ beforeAll(async () => {
     'SELECT current_database() AS database, inet_server_port() AS port, (SELECT MAX(version::int) FROM schema_version) AS schema_version',
   );
   expect(identity).toMatchObject({ database: databaseName, port: DB_DEFAULTS.port });
+  const migration = await holder.pool.query(
+    "SELECT version FROM schema_version WHERE description='Canvas 固定来源 v3 与逐代前滚历史'",
+  );
+  expect(migration.rows).toEqual([{ version: '572' }]);
   observations.push({ identity });
   const gitOptions = { fetchFn: fixtureFetch, resolveToken: async () => 'fixture-transport' };
   const app = express();
@@ -153,7 +159,9 @@ beforeAll(async () => {
   const capacityV2Router = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const outputActionsRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const failedBackupRetentionRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  const implementationRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const makeImplementationCi = () => createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  let implementationRouter = makeImplementationCi();
+  resetImplementationCi = () => { implementationRouter = makeImplementationCi(); };
   app.use('/api/brain/implementation-ci', (req, res, next) => {
     if (req.path.startsWith('/canvas-storage/')) return storageRouter(req, res, next);
     if (req.path.startsWith('/canvas-staging-wan-release-recovery/')) return recoveryRouter(req, res, next);
@@ -210,6 +218,7 @@ afterAll(async () => {
   }
   if (holder.pool) await holder.pool.end();
   if (admin) {
+    await admin.query(`DROP DATABASE IF EXISTS ${databaseName}_scope`);
     await admin.query(`DROP DATABASE IF EXISTS ${databaseName}`);
     await admin.end();
   }
@@ -552,7 +561,19 @@ canvasStorageReviewCases({
 canvasSourceForwardCases({
   registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,
   db: () => holder.pool, http: () => http, projectTaskBody, taskPath, contractBody, post,
+  // v2 的越界测试会故意破坏有效范围。独立副本避免串改 v3 前滚所需的原清单及投影。
+  forkDatabase: async () => {
+    await holder.pool.end();
+    await admin.query(`CREATE DATABASE ${databaseName}_scope TEMPLATE ${databaseName}`);
+    holder.pool = new pg.Pool({ ...DB_DEFAULTS, database: `${databaseName}_scope`, max: 8 });
+    return holder.pool;
+  },
+  restoreDatabase: async () => {
+    await holder.pool.end();
+    holder.pool = new pg.Pool({ ...DB_DEFAULTS, database: databaseName, max: 8 });
+    return holder.pool;
+  },
   initialSlice: async () => slice ?? (await post(regPath, registration, 201)).slice,
-  mutateGit: fn => { mutateResponse = fn; },
+  mutateGit: fn => { mutateResponse = fn; }, resetImplementationCi: () => resetImplementationCi(),
   record: (...items) => observations.push(...items),
 });

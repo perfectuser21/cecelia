@@ -33,12 +33,13 @@ export function workflowSession({send, taskId, runId, businessDeadlineMs, worksp
     pending.set(id,callback);
     send({id,method,params});
   }
-  function checkGoal({goal},next){
+  function checkGoal({goal},next,{firstActivation=false}={}){
     if(goal?.threadId!==threadId||goal.objective!==objective)return stop('workflow_parent_goal_mismatch');
     if(['complete','blocked'].includes(goal.status))return stop();
     if(goal.status==='paused')return stop('workflow_parent_goal_paused');
     if(goal.status!=='active')return stop('workflow_parent_goal_unavailable');
-    if(fs.existsSync(path.join(workspace,'workflow-result.json'))){
+    // 新目标可能已写完首轮回执，先消费排队的活动通知，在父轮完成后再核对。
+    if(!firstActivation&&fs.existsSync(path.join(workspace,'workflow-result.json'))){
       // 只在当前活跃线程继续核查。重启遇到回执时交回宿主，防止重放。
       if(!running||!taskId||!runId||!(Date.now()<businessDeadlineMs))return stop();
       let result;
@@ -59,9 +60,7 @@ export function workflowSession({send, taskId, runId, businessDeadlineMs, worksp
         onThread(threadId,model);
         if(fs.existsSync(path.join(workspace,'workflow-result.json')))return stop();
         request('thread/goal/set',{threadId,status:'active',objective},result=>{
-          // 激活即启动首轮，回执可能比本进程接收应答更早写入。重启路径仍须先读目标。
-          running=true;
-          checkGoal(result);
+          checkGoal(result,()=>{running=true;},{firstActivation:true});
         });
       }else running=true;
     });

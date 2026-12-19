@@ -23,7 +23,7 @@ function run(t, threadId, workspace, prompt='读取本单 Skill',businessDeadlin
   assert.equal(sent.shift().method,'initialized');
   const thread={id:'original',cwd:workspace,ephemeral:false};
   if (!threadId) reply('thread/start',{thread});
-  const goal={threadId:thread.id,status:'active',objective:sent[0].params.objective};
+  const goal={threadId:thread.id,status:'active',objective:sent[0]?.params.objective};
   const done=(id='original',status='completed')=>receive({method:'turn/completed',params:{threadId:id,turn:{id:'turn',status}}});
   return {sent, saved, terminal, receive, reply, goal, thread, workspace, done};
 }
@@ -143,13 +143,46 @@ test('业务到期、归属异常和重启均不重放待复核回执',t=>{
   }
 });
 
-test('首次目标激活的应答与本轮回执同时到达时，仅本人有效的未达标结果继续',t=>{
+test('首次激活回复与回执的先后顺序不影响首轮子活动接收',t=>{
+  for(const early of [true,false]){
+    for(const status of ['completed','needs_review','failed']){
+      const r=run(t);
+      const write=()=>fs.writeFileSync(path.join(r.workspace,'workflow-result.json'),
+        JSON.stringify({task_id:'task',run_id:'run',status}));
+      if(early)write();
+      r.reply('thread/goal/set',{goal:r.goal});
+      if(!early)write();
+      r.done('child');
+      assert.deepEqual(r.terminal,[]);
+      assert.deepEqual(r.sent,[]);
+      r.done();
+      r.reply('thread/goal/get',{goal:r.goal});
+      assert.deepEqual(r.terminal,status==='completed'?['finished']:[]);
+      assert.deepEqual(r.sent,[]);
+    }
+  }
+});
+
+test('首次设目标前已有回执不得再次激活',t=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'workflow-previous-'));
+  fs.writeFileSync(path.join(workspace,'workflow-result.json'),JSON.stringify({
+    task_id:'task',run_id:'run',status:'needs_review'
+  }));
+  const r=run(t,undefined,workspace);
+  assert.deepEqual(r.sent,[]);
+  assert.deepEqual(r.terminal,['finished']);
+});
+
+test('首次应答前写入的回执在父轮结束时核验归属、时限和状态',t=>{
   for(const reason of ['early','foreign','expired','completed']){
     const r=run(t,undefined,undefined,undefined,reason==='expired'?1:Date.now()+60000);
     fs.writeFileSync(path.join(r.workspace,'workflow-result.json'),JSON.stringify({
       task_id:'task',run_id:reason==='foreign'?'other':'run',status:reason==='completed'?'completed':'needs_review'
     }));
     r.reply('thread/goal/set',{goal:r.goal});
+    assert.deepEqual(r.terminal,[]);
+    r.done();
+    r.reply('thread/goal/get',{goal:r.goal});
     assert.deepEqual(r.terminal,reason==='early'?[]:['finished']);
     assert.deepEqual(r.sent,[]);
     if(reason==='early'){
