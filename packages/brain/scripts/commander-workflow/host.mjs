@@ -31,7 +31,7 @@ const runtimeFiles = ['runtime-support.mjs','host-heartbeat.mjs','supervisor-clo
   '../coding-workflow/lib/codex-judge.mjs','../coding-workflow/lib/claude.mjs','../coding-workflow/lib/codex-session.mjs',
   '../coding-workflow/lib/provenance-path.mjs','../coding-workflow/lib/preview-bridge.mjs','../../../../package-lock.json',
   '../../src/orchestrator/activity-runtime.js','../../src/orchestrator/activity-contract.js','../../src/orchestrator/activity-process.js','../../src/orchestrator/activity-judgment.js'];
-const nativeLaunchFiles = ['capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
+const nativeLaunchFiles = ['capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','activity-progress-mcp.mjs','workflow-app-server.mjs','workflow-agent-bindings.mjs','workflow-agent-roles.mjs','agent-root-control.mjs','delegated-run-ownership.mjs','workflow-result.mjs','run-review-policy.json','../../src/workflow-foundation/run-report.js','workflow-verifier.mjs','../../src/workflow-foundation/workflow-result.js'];
 export function loadCommanderManifest(filename) {
   const manifest = JSON.parse(fs.readFileSync(filename,'utf8')), profile = manifest.profile;
   if (!profile || !path.isAbsolute(profile.cwd) || profile.workflow_agent===undefined&&(typeof profile.adapter !== 'string' || !profile.files?.[profile.adapter])

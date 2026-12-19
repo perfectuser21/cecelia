@@ -58,6 +58,7 @@ export function workflowSession({send, taskId, runId, businessDeadlineMs, worksp
       if(!resuming){
         threadId=thread.id;
         onThread(threadId,model);
+        if(fs.existsSync(path.join(workspace,'workflow-result.json')))return stop();
         request('thread/goal/set',{threadId,status:'active',objective},result=>{
           checkGoal(result,()=>{running=true;},{firstActivation:true});
         });
