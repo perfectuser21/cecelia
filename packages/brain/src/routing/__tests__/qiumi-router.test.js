@@ -47,5 +47,5 @@ it('缺完整正文等原生准入阻塞保留blocked原因，不失败或自动
  await persistDecision({query},task(),{outcome:'blocked',reason:'native_agent_body_incomplete'});
  const [sql,args]=query.mock.calls[0];
  expect(sql).toContain("status='blocked'");expect(sql).toContain("status='queued'");expect(sql).toContain('blocked_until=NULL');
- expect(args).toEqual([task().id,'native_agent_body_incomplete']);
+ expect(args).toEqual([task().id,'native_agent_body_incomplete','native_agent_body_incomplete']);
 });

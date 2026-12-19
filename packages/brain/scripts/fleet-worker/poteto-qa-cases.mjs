@@ -9,24 +9,227 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const WORKER_GID = 450;
 const REGISTER_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,task_id';
+const REGISTER_RUNTIME_FIELDS = 'argv,candidate_revision,case_id,criterion,fixture,repo,runtime,task_id';
+export const POSTGRES_PROFILE = 'postgres-1g';
+export const CECELIA_QA_REPO = 'perfectuser21/cecelia';
+export const TOONFLOW_QA_REPO = 'perfectuser21/zenithjoy-toonflow';
+export const WORKSPACE_QA_REPO = 'perfectuser21/zenithjoy-workspace';
 const READ_FIELDS = 'candidate_revision,criterion,repo,task_id';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = reason => { throw new Error(`poteto_qa_case_${reason}`); };
 const exactFields = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === fields;
 
-function validateKey(value) {
-  if (!exactFields(value, READ_FIELDS) || value.repo !== 'perfectuser21/cecelia'
+const workspaceHandoffCases = Object.freeze([
+  {
+    id: 'workspace-protected-handoff-red-green', mode: 'red-green',
+    criterion: 'Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。',
+  },
+  {
+    id: 'workspace-protected-handoff-keep-green', mode: 'keep-green',
+    criterion: 'Workspace 开发入口继续保留已登记候选的 L3 后独立验收说明和原任务回执查询。',
+  },
+]);
+const workspaceHandoffOutputs = ['poteto-workspace-handoff:satisfied\n', 'poteto-workspace-handoff:unsatisfied\n'];
+
+// 用例字节随受保护 Worker release 固定，仓库快照只提供待检查的文件内容。
+const workspaceHandoffFixture = String.raw`const fs = require('node:fs');
+let instructions;
+try {
+  const fd = fs.openSync('AGENTS.md', fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65536) process.exit(125);
+    instructions = fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+} catch { process.exit(125); }
+const sections = instructions.split(/^## P-Stack 候选交付[ \t]*\r?$/m);
+const handoff = sections[1]?.split(/^## /m)[0];
+const expectations = [
+  /L3 Code Gate/,
+  /\[签名验收(?:试点)?\]\(\.github\/workflows\/workspace-poteto-qa-pilot\.yml\)/,
+  /poteto\/independent-e2e-v1/,
+  /原任务.*独立签名回执/,
+];
+const exactHead = /当前\s*(?:PR\s*的?\s*)?(?:完整|40\s*位)\s*(?:提交\s*)?SHA/.test(handoff)
+  || (/核对当前\s*PR\s*的基线和提交/.test(handoff)
+    && /确认当前提交\s*SHA\s*的\s*\x60?poteto\/independent-e2e-v1\x60?\s*通过/.test(handoff));
+const exit = sections.length === 2 && exactHead && expectations.every(check => check.test(handoff)) ? 0 : 1;
+process.stdout.write(${JSON.stringify(workspaceHandoffOutputs)}[exit]);
+process.exitCode = exit;
+`;
+
+const toonflowContributingCases = [
+  {
+    id: 'toonflow-protected-contributing-red-green', mode: 'red-green',
+    criterion: '贡献指南的本地开发准备段能直接进入 Toonflow 现有中央开发技能步骤。',
+  },
+  {
+    id: 'toonflow-protected-contributing-keep-green', mode: 'keep-green',
+    criterion: 'Toonflow 贡献指南的本地开发准备段继续保留中央开发技能直达入口。',
+  },
+];
+const toonflowContributingOutputs = [
+  'poteto-toonflow-contributing:satisfied\n',
+  'poteto-toonflow-contributing:unsatisfied\n',
+];
+
+const toonflowContributingFixture = String.raw`const fs = require('node:fs');
+function readDocument(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 65536) process.exit(125);
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
+function section(document, title) {
+  const lines = [];
+  let fence;
+  for (const line of document.replace(/<!--[^]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        fence = undefined;
+      }
+    } else if (marker) {
+      fence = marker[1];
+    } else {
+      lines.push(line);
+    }
+  }
+  const headings = lines.flatMap((line, index) => line.trimEnd() === '## ' + title ? [index] : []);
+  if (headings.length !== 1) return '';
+  const start = headings[0] + 1;
+  const end = lines.findIndex((line, index) => index >= start && /^ {0,3}#{1,2}\s/.test(line));
+  return lines.slice(start, end < 0 ? undefined : end).join('\n');
+}
+let passed;
+try {
+  const guide = section(readDocument('CONTRIBUTING.md'), '准备开发环境');
+  const skills = section(readDocument('AGENTS.md'), '中央开发技能');
+  const scripts = fs.lstatSync('scripts', { throwIfNoEntry: false });
+  const setup = scripts?.isDirectory() && fs.lstatSync('scripts/ensureCodingSkillsSource.sh', { throwIfNoEntry: false });
+  const visibleGuide = guide.replace(/(\x60+)[^\n]*?\1(?!\x60)/g, ' ');
+  const directLink = /^[-*] +[^\n]*?(?<![!\\])\[[^\]\n]+\]\((?:\.\/)?AGENTS\.md#中央开发技能\)/m;
+  passed = directLink.test(visibleGuide) && skills.includes('\x60bash scripts/ensureCodingSkillsSource.sh\x60')
+    && skills.includes('\x60.claude/skills/dev/SKILL.md\x60') && setup?.isFile() && Boolean(setup.mode & 0o111);
+} catch { process.exit(125); }
+const exit = passed ? 0 : 1;
+process.stdout.write(${JSON.stringify(toonflowContributingOutputs)}[exit]);
+process.exitCode = exit;
+`;
+
+const protectedCaseFamilies = [
+  { repo: WORKSPACE_QA_REPO, cases: workspaceHandoffCases,
+    fixture: workspaceHandoffFixture, outputs: workspaceHandoffOutputs },
+  { repo: TOONFLOW_QA_REPO, cases: toonflowContributingCases,
+    fixture: toonflowContributingFixture, outputs: toonflowContributingOutputs },
+];
+
+const MARKDOWN_HEADING = 'protected-markdown-heading-added-v1';
+const MARKDOWN_CRITERION = /^独立验收：(AGENTS|CONTRIBUTING|README)\.md 新增可见标题「([\p{L}\p{N}][\p{L}\p{N} _-]{0,79})」$/u;
+const headingOutput = ['poteto-markdown-heading:present\n', 'poteto-markdown-heading:absent\n'];
+
+function markdownHeadingCriterion(repo, criterion) {
+  if (![CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(repo) || typeof criterion !== 'string') return null;
+  const result = MARKDOWN_CRITERION.exec(criterion);
+  return result && result[2] === result[2].trim() ? { file: result[1] + '.md', title: result[2] } : null;
+}
+
+export function markdownHeadingFixture({ file, title, level }) {
+  const marks = level ? '#{' + level + '}' : '#{1,6}';
+  return String.raw`const fs = require('node:fs');
+const target = ${JSON.stringify({ file, title })};
+let source;
+try {
+  const fd = fs.openSync(target.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const state = fs.fstatSync(fd);
+    if (!state.isFile() || state.size > 65536) process.exit(125);
+    source = fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+} catch (error) {
+  if (error.code !== 'ENOENT') process.exit(125);
+  source = '';
+}
+let fence = null;
+let comment = false;
+let headings = 0;
+for (const line of source.split(/\r?\n/)) {
+  const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+  if (fence) {
+    if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+    continue;
+  }
+  if (comment || line.includes('<!--')) {
+    const start = comment ? 0 : line.indexOf('<!--') + 4;
+    comment = !line.slice(start).includes('-->');
+    continue;
+  }
+  if (marker) { fence = marker[1]; continue; }
+  if (/^ {0,3}</.test(line)) process.exit(125);
+  const heading = /^ {0,3}${marks}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  if (heading?.[1] === target.title) headings += 1;
+}
+const exit = headings > 0 ? 0 : 1;
+process.stdout.write(${JSON.stringify(headingOutput)}[exit]);
+process.exitCode = exit;`;
+}
+
+export function isBoundProtectedCriterion(repo, criterion) {
+  return markdownHeadingCriterion(repo, criterion) !== null;
+}
+
+export function protectedCaseDefinition(id, repo, criterion) {
+  if (id === MARKDOWN_HEADING && markdownHeadingCriterion(repo, criterion)) {
+    return { repo, criterion, id, mode: 'red-green', outputs: headingOutput };
+  }
+  for (const family of protectedCaseFamilies) {
+    const selected = family.cases.find(item => item.id === id);
+    if (selected) return { repo: family.repo, ...selected, outputs: family.outputs };
+  }
+}
+
+export function selectProtectedCase(repo, criterion, image, binding) {
+  const heading = markdownHeadingCriterion(repo, criterion);
+  if (heading) {
+    if (!UUID.test(binding?.task_id ?? '') || !SHA.test(binding?.candidate_revision ?? '')) return undefined;
+    const fixtureBytes = Buffer.from(markdownHeadingFixture(heading));
+    return { id: MARKDOWN_HEADING, criterion, argv: ['node', '/poteto-qa-case'], fixtureBytes,
+      fixture_sha256: hash(fixtureBytes), recipe: { mode: 'red-green', image },
+      binding: [repo, binding.task_id, criterion, binding.candidate_revision] };
+  }
+  const family = protectedCaseFamilies.find(item => item.repo === repo);
+  const selected = family?.cases.find(item => item.criterion === criterion);
+  if (!selected) return undefined;
+  const { id, mode } = selected;
+  const fixtureBytes = Buffer.from(family.fixture);
+  return { id, criterion, argv: ['node', '/poteto-qa-case'], fixtureBytes,
+    fixture_sha256: hash(fixtureBytes), recipe: { mode, image } };
+}
+
+export function isBuiltInQaRepository(repo) {
+  return [CECELIA_QA_REPO, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO].includes(repo);
+}
+
+function validateKey(value, lookupRegisteredRepo) {
+  if (!exactFields(value, READ_FIELDS) || typeof value.repo !== 'string'
+    || (!isBuiltInQaRepository(value.repo) && lookupRegisteredRepo?.(value.repo)?.repo !== value.repo)
     || !UUID.test(value.task_id ?? '') || !SHA.test(value.candidate_revision ?? '')
     || typeof value.criterion !== 'string' || value.criterion.length === 0
     || value.criterion.trim() !== value.criterion) fail('request_invalid');
   return value;
 }
 
-function validateRegistration(value) {
-  if (!exactFields(value, REGISTER_FIELDS)) fail('request_invalid');
+const validRuntime = value => exactFields(value, 'image,profile') && value.profile === POSTGRES_PROFILE
+  && typeof value.image === 'string' && /^sha256:[a-f0-9]{64}$/.test(value.image);
+
+function validateRegistration(value, lookupRegisteredRepo) {
+  const runtimeRequest = exactFields(value, REGISTER_RUNTIME_FIELDS) && validRuntime(value.runtime);
+  if (!exactFields(value, REGISTER_FIELDS) && !runtimeRequest) fail('request_invalid');
   validateKey({ repo: value.repo, task_id: value.task_id, criterion: value.criterion,
-    candidate_revision: value.candidate_revision });
+    candidate_revision: value.candidate_revision }, lookupRegisteredRepo);
   if (!CASE_ID.test(value.case_id ?? '') || !Array.isArray(value.argv) || value.argv.length === 0
     || value.argv.some(item => typeof item !== 'string' || item.length === 0 || item.includes('\0'))
     || typeof value.fixture !== 'string' || !path.isAbsolute(value.fixture)) fail('request_invalid');
@@ -37,8 +240,12 @@ function keyFor(value) {
   return hash(JSON.stringify([value.repo, value.task_id, value.criterion, value.candidate_revision]));
 }
 
-function casePin(item) {
-  return hash(JSON.stringify([item.id, item.argv, item.fixture_sha256]));
+export function casePin(item) {
+  const payload = [item.id ?? null, item.argv, item.fixture_sha256];
+  if (item.runtime) payload.push([item.runtime.profile, item.runtime.image]);
+  if (item.recipe) payload.push(['protected-case/v1', item.recipe.mode, item.recipe.image]);
+  if (item.binding) payload.push(['protected-case-binding/v1', ...item.binding]);
+  return hash(JSON.stringify(payload));
 }
 
 function fsyncFile(file) {
@@ -122,7 +329,7 @@ export function activatePotetoQaRelease({ release, profile, getuid = process.get
 }
 
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
-  readerGid = WORKER_GID,
+  readerGid = WORKER_GID, lookupRegisteredRepo,
   onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
   wait = milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
   protectParents = true }) {
@@ -142,7 +349,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
   }
 
   function read(keyInput) {
-    const key = validateKey(keyInput);
+    const key = validateKey(keyInput, lookupRegisteredRepo);
     const resolvedRoot = assertProtected(root, ownerUid);
     if (protectParents) assertProtectedParents(resolvedRoot, ownerUid);
     const name = keyFor(key);
@@ -167,6 +374,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
         || expectedKey.candidate_revision !== key.candidate_revision || entry.key !== name
         || entry.generation !== generation || entry.registration?.case_id !== entry.case?.id
         || entry.registration?.case_pin?.kind !== 'sha256'
+        || (Object.hasOwn(entry.case, 'runtime') && !validRuntime(entry.case.runtime))
         || entry.registration.case_pin.value !== casePin(entry.case)) fail('entry_invalid');
       const fixture = readFixture(path.join(directory, generation, 'fixture'));
       if (hash(fixture) !== entry.case.fixture_sha256) fail('fixture_changed');
@@ -193,7 +401,7 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
 
   function register(input) {
     authorize();
-    const value = validateRegistration(input);
+    const value = validateRegistration(input, lookupRegisteredRepo);
     const fixture = readFixture(value.fixture);
     const resolvedRoot = ensureRoot();
     const key = keyFor(value);
@@ -213,7 +421,8 @@ export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, owne
     try {
     const generation = randomUUID();
     const caseItem = { id: value.case_id, criterion: value.criterion, argv: value.argv,
-      fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture) };
+      fixture: path.join(directory, generation, 'fixture'), fixture_sha256: hash(fixture),
+      ...(value.runtime && { runtime: { profile: value.runtime.profile, image: value.runtime.image } }) };
     const entry = { schema_version: 'poteto-qa-registration/v1', key, generation,
       case: caseItem, registration: { repo: value.repo, task_id: value.task_id,
         criterion: value.criterion, candidate_revision: value.candidate_revision,
@@ -262,15 +471,17 @@ function cliInput(file) {
   try { return JSON.parse(bytes); } catch { fail('request_invalid'); }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+async function main() {
   try {
     if (process.argv.length !== 5 || !['activate', 'register', 'read'].includes(process.argv[2])) fail('request_invalid');
     const input = cliInput(process.argv[4]);
+    const lookupRegisteredRepo = process.argv[2] !== 'activate' && !isBuiltInQaRepository(input.repo)
+      ? (await import('./poteto-qa-probe.mjs')).readRegisteredQaRepository : undefined;
     const result = process.argv[2] === 'activate'
       ? (exactFields(input, 'release') && typeof input.release === 'string'
         ? activatePotetoQaRelease({ release: input.release, profile: process.argv[3] })
         : fail('request_invalid'))
-      : createPotetoQaCaseRegistry({ root: process.argv[3] })[process.argv[2]](input);
+      : createPotetoQaCaseRegistry({ root: process.argv[3], lookupRegisteredRepo })[process.argv[2]](input);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     const reason = String(error?.message ?? '');
@@ -278,3 +489,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main();

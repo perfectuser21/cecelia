@@ -54,6 +54,8 @@ vi.mock('../fleet-resource-cache.js', () => ({
 
 import { execSync } from 'child_process';
 import { checkServerResources } from '../executor.js';
+import { getRemoteCapacity } from '../fleet-resource-cache.js';
+import { resolvePrimaryWorkerId } from '../machine-registry.js';
 import pool from '../db.js';
 import {
   _resetSlotBuffer,
@@ -70,6 +72,30 @@ describe('Slot Accounting — DB-authoritative in_progress 对齐', () => {
       metrics: { max_pressure: 0.1 },
     });
     pool.query.mockResolvedValue({ rows: [{ count: '0' }] });
+    getRemoteCapacity.mockReturnValue(null);
+  });
+
+  it('受管编码从实际 Worker 取容量，旧池仍可独立不可用', async () => {
+    getRemoteCapacity.mockImplementation(id => id === resolvePrimaryWorkerId() ? { online: true, effectiveSlots: 3 } : null);
+    const budget = await calculateSlotBudget();
+    expect(budget.codex).toMatchObject({ max: 0, available: false });
+    expect(budget.managedCoding).toEqual({ running: 0, max: 3, available: true });
+  });
+
+  it.each([
+    [{ online: false, effectiveSlots: 9 }, '0', false],
+    [{ online: true, effectiveSlots: 2 }, '2', false],
+    [{ online: true, effectiveSlots: 2 }, null, false],
+  ])('主 Worker 不满足准入时，受管编码保持关闭（%j）', async (primary, running, available) => {
+    getRemoteCapacity.mockImplementation(id => id === resolvePrimaryWorkerId() ? primary : null);
+    pool.query.mockImplementation(async sql => {
+      if (sql.includes("executor_kind = 'external-worker'")) {
+        if (running === null) throw Error('managed capacity unavailable');
+        return { rows: [{ count: running }] };
+      }
+      return { rows: [{ count: '0', independent_tasks: [] }] };
+    });
+    expect((await calculateSlotBudget()).managedCoding?.available).toBe(available);
   });
 
   // (a) DB in_progress=N → task_pool.used 准确反映 DB 值

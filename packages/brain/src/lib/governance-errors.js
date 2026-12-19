@@ -6,12 +6,16 @@ import { GoalGuardError } from './goal-guard.js';
 import { OwnerDecisionProtocolError } from './owner-decision.js';
 import { TaskDependencyError } from './task-dependencies.js';
 import { ProjectRootGateError } from './project-root-gate.js';
+import { ToonflowBootstrapMasterError } from './toonflow-coding-bootstrap.js';
 
 /**
  * @param {unknown} err
  * @returns {{status: number, body: object} | null} 非治理守卫错误返回 null，由调用方按原逻辑处理
  */
 export function governanceErrorResponse(err) {
+  if (err instanceof ToonflowBootstrapMasterError) {
+    return { status: err.status, body: { error: err.code, reason_code: err.code } };
+  }
   if (err instanceof GoalGuardError) {
     return { status: 400, body: { error: err.code, reason_code: err.code, message: err.message, details: err.details } };
   }

@@ -7,6 +7,7 @@ import { getRealtimeConfig, handleRealtimeTool } from '../orchestrator-realtime.
 import { getActiveProfile } from '../model-profile.js';
 import { getAccountUsage, selectBestAccount } from '../account-usage.js';
 import { handleChat, handleChatStream } from '../orchestrator-chat.js';
+import { handleCodingChat } from './coding-intent-auth.js';
 import { acquireDeviceLock } from '../device-lock-helpers.js';
 import { noteDeviceLockAcquire } from '../bypass-audit.js';
 import { rateLimit } from 'express-rate-limit';
@@ -708,6 +709,9 @@ router.post('/orchestrator/chat', async (req, res) => {
       });
     }
 
+    const coding = await handleCodingChat(req, message);
+    if (coding) return res.json(coding);
+
     // 构建图片 content block（如有）
     const imageContent = image_base64
       ? [{ type: 'image', source: { type: 'base64', media_type: image_media_type || 'image/jpeg', data: image_base64 } }]
@@ -755,6 +759,16 @@ router.post('/orchestrator/chat/stream', async (req, res) => {
   res.on('close', () => { closed = true; });
 
   try {
+    const coding = await handleCodingChat(req, message);
+    if (coding) {
+      if (!closed) {
+        const { reply, task_id, codingIntake } = coding;
+        res.write(`data: ${JSON.stringify({ delta: reply, task_id, codingIntake })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+      return;
+    }
     if (streamImageContent) {
       // 有图片：stream provider 不支持 vision，降级为非流式 handleChat
       const result = await handleChat(message, context || {}, Array.isArray(messages) ? messages : [], streamImageContent);

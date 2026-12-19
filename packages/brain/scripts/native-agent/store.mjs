@@ -42,5 +42,5 @@ export function response(run,state){
  const r=run.request;
  return {protocol:'native-agent/v1',...common(r.input),model:r.input.model,actual_cli_model:r.actual_cli_model,thinking:r.input.thinking,skill_ids:r.input.skill_ids,timeout_ms:r.input.timeout_ms,deadline_ms:r.input.deadline_ms,frozen:r.frozen,...state,
  summary:state.status==='completed'?'本次原生会话已退出，业务效果未核验':'原生会话状态：'+state.status,
- evidence:{run_id:r.input.run_id,input_digest:r.input.input_digest,child_exited:state.result?.child_exited===true,termination_scope:state.termination_scope||null,external_effects:'unconfirmed'}};
+ evidence:{...(r.config_observation?{codex_config_observation:r.config_observation}:{}),run_id:r.input.run_id,input_digest:r.input.input_digest,child_exited:state.result?.child_exited===true,termination_scope:state.termination_scope||null,external_effects:'unconfirmed'}};
 }

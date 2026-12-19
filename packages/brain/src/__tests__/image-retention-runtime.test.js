@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { loadImageRetentionEngine } from '../image-retention-runtime.js';
 it('仓库与镜像打包位置均加载固定runtime，无受信配置保持关闭',async()=>{
  expect(await loadImageRetentionEngine()).toBeNull();
- const root=await mkdtemp(join(tmpdir(),'image-runtime-package-'));
+ const root=await mkdtemp(join(process.cwd(),'.image-runtime-package-'));
  try{
   await mkdir(join(root,'src'));await mkdir(join(root,'scripts'));
   await copyFile(new URL('../image-retention-runtime.js',import.meta.url),join(root,'src/runtime.mjs'));

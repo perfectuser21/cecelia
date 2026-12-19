@@ -30,37 +30,71 @@ test('所有启用工作流都能解析，新增文件也自动检查', () => {
 test('Poteto 独立验收自动覆盖同仓非草稿 main PR，并只运行受信任 base 代码', () => {
   const shadow = yaml.load(readFileSync(new URL('../../../.github/workflows/poteto-independent-shadow.yml', import.meta.url), 'utf8'));
   const current = yaml.load(readFileSync(new URL('../../../.github/workflows/poteto-merge-gate.yml', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(shadow.on), ['pull_request_target', 'workflow_dispatch']);
-  assert.deepEqual(shadow.on.pull_request_target, {
+  assert.deepEqual(Object.keys(shadow.on), ['workflow_run', 'workflow_dispatch']);
+  assert.deepEqual(workflow.on.pull_request, {
     branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
   });
   const job = shadow.jobs['independent-shadow'];
+  const resolver = shadow.jobs['resolve-head'];
   const repository = 'perfectuser21/cecelia';
-  const condition = job.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
-  function runs({ action = 'opened', changes, draft = false, actor = 'human', head = repository,
-    base = 'main', name = 'pull_request_target' } = {}) {
-    const event = name === 'pull_request_target'
-      ? { action, changes, pull_request: { draft, base: { ref: base }, head: { repo: { full_name: head } } } }
-      : {};
+  const condition = resolver.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
+  function runs({ actor = 'human', head = repository, title = 'CI · refs/pull/42/merge',
+    base = 'main', name = 'workflow_run', source = 'pull_request', conclusion = 'success' } = {}) {
+    const event = { workflow_run: { event: source, conclusion, display_title: title, head_repository: { full_name: head } } };
     return Boolean(runInNewContext(condition, { github: {
       actor, event_name: name, repository, ref: `refs/heads/${base}`, event,
     } }));
   }
-  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review']) assert.equal(runs({ action }), true, action);
-  assert.equal(runs({ action: 'edited', changes: { base: { ref: { from: 'release' } } } }), true);
-  assert.equal(runs({ action: 'edited', changes: { title: { from: 'old' } } }), false);
-  assert.equal(runs({ draft: true }), false);
-  assert.equal(runs({ head: 'external/fork' }), false);
+  assert.equal(runs({ name: 'pull_request' }), false);
+  assert.equal(runs({ title: 'CI metadata edit' }), false);
+  assert.equal(runs({ name: 'workflow_dispatch', base: 'other' }), false);
+  assert.equal(runs({ conclusion: 'cancelled' }), false);
   assert.equal(runs({ actor: 'dependabot[bot]' }), true, 'Dependabot 不得靠豁免冒充验收');
   assert.equal(runs({ name: 'workflow_dispatch' }), true);
+  assert.deepEqual(shadow.on.workflow_run, { workflows: ['CI'], types: ['completed'] });
+  assert.equal(runs({ name: 'workflow_run' }), true);
+  assert.equal(runs({ name: 'workflow_run', source: 'push' }), false);
+  assert.equal(runs({ name: 'workflow_run', conclusion: 'failure' }), false);
+  assert.equal(runs({ name: 'workflow_run', head: 'external/fork' }), false);
   assert.deepEqual(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with, {
-    ref: '${{ github.event.pull_request.base.sha || github.sha }}', 'persist-credentials': false,
+    ref: '${{ github.sha }}', 'persist-credentials': false,
   });
-  assert.equal(job.concurrency.group, 'poteto-independent-shadow-${{ github.event.pull_request.number || inputs.pr_number }}');
-  assert.equal(job.steps.at(-1).env.POTETO_INDEPENDENT_SHADOW, '1');
-  assert.equal(job.steps.at(-1).env.POTETO_PR_NUMBER, '${{ github.event.pull_request.number || inputs.pr_number }}');
+  assert.equal(job.needs, 'resolve-head');
+  assert.deepEqual(resolver.permissions, { 'pull-requests': 'read' });
+  assert.doesNotMatch(JSON.stringify(resolver), /secrets\./);
+  assert.deepEqual(job.concurrency, {
+    group: 'poteto-independent-shadow-${{ needs.resolve-head.outputs.head }}', 'cancel-in-progress': false,
+  });
+  const [independent, candidate] = job.steps.slice(-2);
+  assert.equal(independent.env.POTETO_INDEPENDENT_SHADOW, '1');
+  assert.equal(independent.env.POTETO_PR_NUMBER, '${{ inputs.pr_number }}');
+  assert.equal(independent.env.POTETO_EXPECTED_HEAD, '${{ needs.resolve-head.outputs.head }}');
+  assert.equal(independent.env.POTETO_CI_HEAD, '${{ github.event.workflow_run.head_sha }}');
+  assert.equal(independent.env.POTETO_CI_BRANCH, '${{ github.event.workflow_run.head_branch }}');
+  assert.equal(candidate.if, "github.event_name == 'workflow_run' && !cancelled()");
+  assert.equal(candidate.run, 'node scripts/ci/poteto-merge-gate.mjs');
+  assert.equal(candidate.env.POTETO_CI_HEAD, independent.env.POTETO_CI_HEAD);
+  assert.equal(candidate.env.POTETO_CI_BRANCH, independent.env.POTETO_CI_BRANCH);
+  assert.equal(candidate.env.POTETO_INDEPENDENT_SHADOW, undefined);
+  const recovery = shadow.jobs['recover-failed-managed'];
+  assert.deepEqual(recovery.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.match(recovery.if, /github\.event\.workflow_run\.conclusion == 'failure'/);
+  assert.match(recovery.if, /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
+  function recovers(title, conclusion) {
+    const event = {workflow_run:{event:'pull_request',head_branch:'cp-job',head_repository:{full_name:repository},
+      display_title:title,conclusion}};
+    return runInNewContext(recovery.if, {github:{event_name:'workflow_run', repository, event},
+      startsWith:(value,prefix)=>value.startsWith(prefix)});
+  }
+  assert.equal(recovers('CI metadata edit','failure'),false);
+  assert.equal(recovers('CI','failure'),true);
+  assert.equal(recovers('CI','success'),false);
+  assert.deepEqual(recovery.steps[0].with, { ref: '${{ github.sha }}', 'persist-credentials': false });
+  assert.equal(recovery.steps.at(-1).run, 'node scripts/ci/poteto-ci-recovery.mjs');
   assert.equal(JSON.stringify(current).includes('POTETO_INDEPENDENT_SHADOW'), false);
 });
+
+const metadataPrefix = "${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}";
 
 test('每个声明的源码检查都必须抵达同一个最终结果，没有孤儿任务', () => {
   const reached = new Set();
@@ -73,11 +107,11 @@ test('每个声明的源码检查都必须抵达同一个最终结果，没有�
   }
   visit('ci-passed');
   assert.deepEqual([...reached].sort(), Object.keys(workflow.jobs).filter(id => !['foundation-release-verification','brain-deploy'].includes(id)).sort());
-  assert.equal(workflow.jobs['ci-passed'].if, "always() && github.event_name != 'schedule' && github.event.action != 'closed'");
-  assert.equal(workflow.jobs['ci-passed'].name, '源码保底通过');
+  assert.equal(workflow.jobs['ci-passed'].if, "always() && github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)");
+  assert.equal(workflow.jobs['ci-passed'].name, metadataPrefix + '源码保底通过');
   assert.equal(workflow.jobs.checks.strategy['fail-fast'], false);
-  assert.equal(workflow.jobs.checks.name, "${{ format('Check ({0} {1})', matrix.component, matrix.shard) }}");
-  assert.equal(workflow.jobs.checks.if, "github.event_name != 'schedule' && github.event.action != 'closed'");
+  assert.equal(workflow.jobs.checks.name, metadataPrefix + "${{ format('Check ({0} {1})', matrix.component, matrix.shard) }}");
+  assert.equal(workflow.jobs.checks.if, "github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)");
   const run = workflow.jobs.checks.steps.find(step => step.name === 'Run actual checks');
   assert.equal(run.run, 'node scripts/ci/run-basic-check.mjs "$COMPONENT" "$SHARD"');
   const scripts = commandsFor('scripts');
@@ -150,7 +184,7 @@ const requiredRuntimeChecks=[
   },
   {
     "name": "Linux自动接入与续验真实数据库回归",
-    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
     "env": {
       "TEST_DATABASE_URL": "postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch"
     },
@@ -181,8 +215,13 @@ const requiredRuntimeChecks=[
     "if": "!cancelled()"
   },
   {
+    "name": "Verify native Workflow root registration and revocation",
+    "run": "node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs",
+    "if": "!cancelled()"
+  },
+  {
     "name": "Verify Workflow registration to Brain and real DBOS execution",
-    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
+    "run": "npx vitest run --config vitest.integration.config.js src/__tests__/integration/workflow-foundation.pg.integration.test.js src/__tests__/integration/foundation-activity-progress.pg.integration.test.js src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js --maxWorkers=1 --minWorkers=1",
     "env": {
       "DB_NAME": "cecelia_scratch",
       "DB_HOST": "127.0.0.1",
@@ -236,42 +275,18 @@ test('通用 PR 检查与 Poteto 合并凭证分别使用对应的触发器和�
     }).map(({ file }) => file);
   }
   assert.deepEqual(triggeredBy('pull_request'), ['ci.yml']);
-  assert.deepEqual(triggeredBy('pull_request_target'), ['poteto-independent-shadow.yml', 'poteto-merge-gate.yml']);
+  assert.deepEqual(triggeredBy('pull_request_target'), []);
 
   const gate = workflows.find(({ file }) => file === 'poteto-merge-gate.yml').config;
-  const trigger = gate.on.pull_request_target;
-  assert.deepEqual(trigger.branches, ['main']);
+  assert.deepEqual(Object.keys(gate.on), ['workflow_dispatch']);
   assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read', statuses: 'write' });
   assert.deepEqual(Object.keys(gate.jobs), ['verify']);
   const verify = gate.jobs.verify;
-  const repository = 'perfectuser21/cecelia';
-  const condition = verify.if.replace(/\bgithub(?:\.\w+)+/g, path => path.replaceAll('.', '?.'));
-  function verifies({ action, changes, base = 'main', head = repository, name = 'pull_request_target' }) {
-    if (name === 'pull_request_target' && (!trigger.types.includes(action) || !trigger.branches.includes(base))) return false;
-    const event = name === 'pull_request_target'
-      ? { action, changes, pull_request: { base: { ref: base }, head: { repo: { full_name: head } } } }
-      : {};
-    const github = { event_name: name, repository, ref: `refs/heads/${base}`, event };
-    return Boolean(runInNewContext(condition, { github }));
-  }
-  const retarget = { action: 'edited', changes: { base: { ref: { from: 'release' }, sha: { from: 'old-sha' } } } };
-  assert.equal(verifies(retarget), true, '同仓 PR 改投 main 必须运行验收');
-  assert.equal(verifies({ ...retarget, base: 'release' }), false, '改投非 main 不验收');
-  assert.equal(verifies({ ...retarget, head: 'fork/cecelia' }), false, 'fork 改投 main 不验收');
-  assert.equal(verifies({ action: 'edited', changes: { title: { from: '原标题' } } }), false, '标题编辑不验收');
-  assert.equal(verifies({ action: 'edited', changes: { body: { from: '原正文' } } }), false, '正文编辑不验收');
-  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review']) {
-    assert.equal(verifies({ action }), true, action);
-  }
-  assert.equal(verifies({ name: 'workflow_dispatch' }), true);
-  assert.equal(verifies({ name: 'workflow_dispatch', base: 'release' }), false);
-  assert.deepEqual(trigger.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited']);
-  assert.equal(gate.concurrency, undefined, '不验收的编辑不能取消进行中的验收');
-  assert.equal(verify.concurrency?.['cancel-in-progress'], true);
-  assert.match(verify.if, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
-  assert.match(verify.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(verify.if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'");
+  assert.deepEqual(verify.concurrency, {group:'poteto-merge-${{ inputs.pr_number }}', 'cancel-in-progress':true});
+  assert.equal(gate.on.workflow_dispatch.inputs.pr_number.required, true);
   assert.deepEqual(verify.steps.filter(step => step.uses === 'actions/checkout@v4').map(step => step.with), [{
-    ref: '${{ github.event.pull_request.base.sha || github.sha }}',
+    ref: '${{ github.sha }}',
     'persist-credentials': false,
   }]);
   const commands = verify.steps.filter(step => step.run);
@@ -301,7 +316,7 @@ test('统一CI真实合并runner，保持独有命令和产物并隔离安全权
   assert.equal(linux.env.TEST_DATABASE_URL,'postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch');
   assert.equal(linux['working-directory'],'packages/brain');
   assert.equal(linux.if,undefined);
-  assert.equal(linux.run,'npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js --maxWorkers=1 --minWorkers=1');
+  assert.equal(linux.run,'npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1');
   const recovery=runtime.steps.find(step => step.run?.includes('commander-dbos-recovery-smoke.mjs'));
   assert.equal(recovery.if, '!cancelled()');
   assert.equal(recovery.env.TEST_DB_URL, 'postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch');
@@ -321,14 +336,14 @@ test('统一CI真实合并runner，保持独有命令和产物并隔离安全权
 });
 
 test('周扫描仅CodeQL执行，全部CI无PR评论写权限', () => {
-  const normal="github.event_name != 'schedule' && github.event.action != 'closed'";
+  const normal="github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)";
   for(const [id,job]of Object.entries(workflow.jobs)) {
     if(!['codeql','foundation-release-verification','brain-deploy'].includes(id)) assert.equal(job.if,(['ci-passed','skill-passed'].includes(id)?'always() && ':'')+normal,id);
     assert.notEqual(job.permissions?.['pull-requests'],'write',id);
     if(id!=='codeql')assert.notEqual(job.permissions?.['security-events'],'write',id);
   }
   assert.deepEqual(workflow.on.schedule,[{cron:'0 3 * * 1'}]);
-  assert.equal(workflow.jobs.codeql.if,"github.event.action != 'closed'");
+  assert.equal(workflow.jobs.codeql.if,"github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)");
   assert.deepEqual(workflow.jobs.codeql.strategy.matrix.language,['actions','javascript-typescript','python']);
   const init=workflow.jobs.codeql.steps.find(step=>step.uses==='github/codeql-action/init@v4');
   const inputs = {...init.with};
@@ -376,6 +391,14 @@ test('真实YAML事件表达式隔离closed/weekly，普通PR push manual严格�
     const ctx=context(event,event==='pull_request'?'opened':'');
     for(const [id,job]of Object.entries(workflow.jobs)) assert.equal(evaluate(job.if,ctx),id!=='foundation-release-verification'&&(id!=='brain-deploy'||event==='push'),event+':'+id);
   }
+  for (const changes of [null, {base:{ref:{from:'release'}}}, {body:{from:'old'}}, {title:{from:'old'}}]) {
+    const ctx=context('pull_request',changes?'edited':'ready_for_review');
+    ctx.github.event.changes={base:{ref:{}}, ...changes};
+    for(const id of ['security','checks','runtime-integration','codeql','ci-passed']) {
+      assert.equal(evaluate(workflow.jobs[id].if,ctx),!changes||!!changes.base,id);
+      assert.ok(workflow.jobs[id].name.startsWith(metadataPrefix),id);
+    }
+  }
   const closed=context('pull_request','closed'),scheduled=context('schedule');
   for(const [id,job]of Object.entries(workflow.jobs)) {
     assert.equal(evaluate(job.if,closed),false,'closed:'+id);
@@ -416,5 +439,14 @@ test('自动Preview已退役，PR关闭不再触发任何CI或写预览评论',(
   for(const [id,job]of Object.entries(workflow.jobs)){
     assert.notEqual(job.permissions?.['pull-requests'],'write',id);
     assert.ok(!(job.steps??[]).some(step=>/preview-(deploy|cleanup)|preview-ui/.test(step.uses??step.run??'')),id);
+  }
+});
+
+test('公开仓库的两份受保护工作流不依赖 pull_request_target', () => {
+  for (const file of ['poteto-independent-shadow', 'poteto-merge-gate']) {
+    const config = yaml.load(readFileSync(new URL('../../../.github/workflows/' + file + '.yml', import.meta.url), 'utf8'));
+    assert.equal(config.on.pull_request_target, undefined, file);
+    assert.equal(config.on.pull_request, undefined, file);
+    assert.deepEqual(config.permissions, { contents: 'read', 'pull-requests': 'read', statuses: 'write' });
   }
 });

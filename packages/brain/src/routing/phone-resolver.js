@@ -31,7 +31,7 @@ const MIN_NICK_BASE_LEN = 3;
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const lc = (s) => String(s ?? '').toLowerCase();
 
-function deviceLineValues(text) {
+export function deviceLineValues(text) {
   const out = [];
   for (const m of String(text ?? '').matchAll(DEVICE_LINE_RE)) out.push(m[1]);
   return out;

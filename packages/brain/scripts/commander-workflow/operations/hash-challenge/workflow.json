@@ -1,0 +1,124 @@
+{
+  "key": "foundation_hash_challenge",
+  "name": "通用底座随机摘要验收",
+  "capability_id": "2fa4d085-1451-4f3f-8fa1-b6d4bacdb1b6",
+  "channel": "internal",
+  "form": "commander_foundation",
+  "version": "1.1.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "challenge": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+      }
+    },
+    "required": [
+      "challenge"
+    ],
+    "additionalProperties": false
+  },
+  "runtime": {
+    "kind": "commander-foundation-v1",
+    "profile_ref": {
+      "repo": "perfectuser21/cecelia",
+      "path": "packages/brain/scripts/commander-workflow/operations/hash-challenge/profile-skill.json",
+      "revision": "692f7d609ab840939e34d6b1615bbbff0a307ba9",
+      "digest": "sha256:ec1634dcede126ac736a74e7dac19210c7c89fb026c00eb774911ce0c50b6fb7"
+    },
+    "timeout_ms": 300000,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "challenge": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "challenge"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "activities": [
+    {
+      "key": "digest",
+      "name": "计算并读回本单摘要",
+      "order": 1,
+      "executor_kind": "agent",
+      "acceptance": [
+        "独立读回真实父子线程与随机挑战摘要，验证任务和运行身份。"
+      ],
+      "implementation": {
+        "kind": "skill",
+        "repo": "perfectuser21/cecelia",
+        "path": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+        "revision": "692f7d609ab840939e34d6b1615bbbff0a307ba9",
+        "digest": "sha256:ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484",
+        "ref": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+        "version": "1.0.0",
+        "skill_id": "b911efae-785a-4321-ab64-094aa4fa8cdd"
+      },
+      "implementation_bindings": [
+        {
+          "kind": "skill",
+          "repo": "perfectuser21/cecelia",
+          "path": ".claude/skills/foundation-hash-challenge/SKILL.md",
+          "revision": "692f7d609ab840939e34d6b1615bbbff0a307ba9",
+          "digest": "sha256:101dfa17952bd9c0214c87c13bd110c41f62085dcd62b6b805dbd366a01f26c2",
+          "purpose": "foundation_host"
+        },
+        {
+          "kind": "skill",
+          "repo": "perfectuser21/cecelia",
+          "path": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+          "revision": "692f7d609ab840939e34d6b1615bbbff0a307ba9",
+          "digest": "sha256:ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484",
+          "purpose": "foundation_host"
+        },
+        {
+          "kind": "code",
+          "repo": "perfectuser21/cecelia",
+          "path": "packages/brain/scripts/commander-workflow/operations/hash-challenge/profile-skill.json",
+          "revision": "692f7d609ab840939e34d6b1615bbbff0a307ba9",
+          "digest": "sha256:ec1634dcede126ac736a74e7dac19210c7c89fb026c00eb774911ce0c50b6fb7",
+          "purpose": "foundation_host"
+        }
+      ],
+      "steps": [
+        {
+          "key": "verify_digest",
+          "name": "核对本单摘要与主子线程回执",
+          "order": 1,
+          "reads": [
+            "challenge"
+          ],
+          "implementation": {
+            "kind": "skill",
+            "repo": "perfectuser21/cecelia",
+            "path": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+            "revision": "692f7d609ab840939e34d6b1615bbbff0a307ba9",
+            "digest": "sha256:ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484",
+            "ref": ".claude/skills/foundation-hash-challenge-digest/SKILL.md",
+            "version": "1.0.0",
+            "skill_id": "b911efae-785a-4321-ab64-094aa4fa8cdd"
+          },
+          "on_fail": "abort",
+          "dod": {
+            "mode": "checkpoint",
+            "readback": {
+              "type": "file",
+              "path": "workflow-result.json",
+              "checks": [
+                "sha256",
+                "native_agent_wait",
+                "task_and_run"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

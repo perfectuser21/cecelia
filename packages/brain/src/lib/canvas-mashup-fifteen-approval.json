@@ -1,0 +1,55 @@
+{
+  "status": "approved",
+  "decision_id": "9d0d174f-ece4-4ce9-95c4-c97ba1f84902",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "product": {
+    "revision": "f8833f683c00d435ccba748be157187fcd2d1233",
+    "tree": "4d6dd2cd1b9c8836418d008f2b911b5c92c68ff1",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "bb3808dcb7f6c3bd3e482b6670d05d4a349a0cf2",
+        "sha256": "0a5406633b03b491b6100846c56a08e95954d8956e00a141c238e14f2ec10a6b"
+      },
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+        "blob_sha": "c3f3a713abe81ee13c1719ff78b684287efa0387",
+        "sha256": "62956517874428b28126ccd3b8788da65652a9a136945ccdc8de55f4ec8020e2"
+      },
+      "packages/nodeShared/src/concatVideo.ts": {
+        "blob_sha": "d19d88d7ab945ef0173ad6040473ee22dcebab1b",
+        "sha256": "956a41a38c312f9be3206c9a3071600f45ba8c1c17ba1e6ca3d4329bd2c2b931"
+      },
+      "packages/nodes/mashupNode/src/index.vue": {
+        "blob_sha": "3a05866fa5d3de01986be0162e909973a33e468b",
+        "sha256": "2e04e1e602812e4df0b70d8e96b346319d0b6908479191e85f9285794206277a"
+      },
+      "packages/nodes/mashupNode/src/mashupBatch.ts": {
+        "blob_sha": "61c5e6cfc29278bd4e224ba47a00ff17a3e1e7e1",
+        "sha256": "b756e6edbdb5d90106e9f91ae6863efe3e4a3d8de38debd20161c51bfbcbb975"
+      },
+      "packages/nodes/videoConcatNode/src/index.vue": {
+        "blob_sha": "346cb51115b0c37340f29184da5eb916b4e6562c",
+        "sha256": "6c441f0d219cd0d40814c9430f34e3f3cac92c02965bf93bf36457ecdee0148e"
+      }
+    }
+  },
+  "witness": {
+    "revision": "f8833f683c00d435ccba748be157187fcd2d1233",
+    "tree": "4d6dd2cd1b9c8836418d008f2b911b5c92c68ff1",
+    "blobs": {
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+        "blob_sha": "c3f3a713abe81ee13c1719ff78b684287efa0387",
+        "sha256": "62956517874428b28126ccd3b8788da65652a9a136945ccdc8de55f4ec8020e2"
+      }
+    }
+  },
+  "native_regression": {
+    "blob_sha": "bb3808dcb7f6c3bd3e482b6670d05d4a349a0cf2",
+    "sha256": "0a5406633b03b491b6100846c56a08e95954d8956e00a141c238e14f2ec10a6b"
+  },
+  "candidate_tree": "341cfba302b577e82d232121b7643651964f2073",
+  "candidate_test": {
+    "blob_sha": "5898f2189cce303baa557375853165331f7b8f0a",
+    "sha256": "c7cf01a1b79e2cb682edca1f2f4ba1e6aa1dff889af8308c921b3a6c560515ea"
+  }
+}

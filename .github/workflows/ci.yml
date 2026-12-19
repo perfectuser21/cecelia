@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'CI metadata edit' || format('CI · {0}', github.ref) }}
 'on':
   pull_request:
     branches:
@@ -7,6 +8,8 @@ name: CI
       - opened
       - synchronize
       - reopened
+      - ready_for_review
+      - edited
   push:
     branches:
       - main
@@ -16,16 +19,21 @@ name: CI
         description: 验证已正式登记的发布就绪报告Workflow
         type: boolean
         default: false
+      foundation_release_scope:
+        description: 已在 Brain 登记的正式发布范围
+        type: string
+        default: foundation-release-readiness
   schedule:
     - cron: 0 3 * * 1
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'weekly-codeql' || github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot' || github.ref }}
+  group: ci-${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && format('metadata-{0}', github.ref) || github.event_name == 'schedule' && 'weekly-codeql' || github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot' || github.ref }}
   queue: ${{ (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') && 'max' || 'single' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.user.login != 'dependabot[bot]' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null) && github.event.pull_request.user.login != 'dependabot[bot]' }}
 jobs:
   security:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}security
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,9 +51,9 @@ jobs:
         run: |
           bash scripts/ci/dep-audit-runtime-high.sh
           bash scripts/ci/dep-audit-critical.sh
-    if: github.event_name != 'schedule' && github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
   checks:
-    name: ${{ format('Check ({0} {1})', matrix.component, matrix.shard) }}
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}${{ format('Check ({0} {1})', matrix.component, matrix.shard) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -97,14 +105,20 @@ jobs:
         run: bash scripts/ci/prepare-host-tools.sh "$COMPONENT"
       - name: Install locked dependencies
         if: matrix.component != 'image'
+        shell: bash --noprofile --norc scripts/ci/install-locked-dependencies.sh {0}
         run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/dockerhub-mirror
         if: matrix.component == 'image'
       - name: Run actual checks
         env: {COMPONENT: '${{ matrix.component }}', SHARD: '${{ matrix.shard }}'}
         run: node scripts/ci/run-basic-check.mjs "$COMPONENT" "$SHARD"
-    if: github.event_name != 'schedule' && github.event.action != 'closed'
+      - name: 仅记录验收分流建议，保留独立签名要求
+        if: matrix.component == 'scripts' && github.event_name == 'pull_request'
+        env: {BASE_REF: '${{ github.event.pull_request.base.sha }}', HEAD_REF: '${{ github.event.pull_request.head.sha }}'}
+        run: node scripts/ci/run-basic-check.mjs qa-shadow "$BASE_REF" "$HEAD_REF"
+    if: github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
   runtime-integration:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}runtime-integration
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -126,6 +140,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: 真实采集与凭据生命周期回归
         run: node --test --test-concurrency=1 scripts/ops/__tests__/node-onboarding*.test.mjs
+      - name: 已退役服务回归检查
+        run: node --test scripts/ops/__tests__/retired-openclaw-services.test.mjs
       - name: 接入结算与隔离回归（含真实数据库）
         working-directory: packages/brain
         env:
@@ -141,7 +157,18 @@ jobs:
         run: >-
           npx vitest run --config vitest.integration.config.js src/__tests__/integration/linux-controller-contract.pg.integration.test.js
           src/__tests__/integration/linux-onboarding-flow.pg.integration.test.js src/__tests__/integration/linux-script-authorization.pg.integration.test.js
+          src/__tests__/integration/toonflow-coding-grants.pg.integration.test.js
           --maxWorkers=1 --minWorkers=1
+      - name: 登记产品单仓授权的数据库回归
+        working-directory: packages/brain
+        env:
+          TEST_DATABASE_URL: postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch
+        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-product-grants.pg.integration.test.js --maxWorkers=1 --minWorkers=1
+      - name: 登记仓库有头候选的数据库回归
+        working-directory: packages/brain
+        env:
+          TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@localhost:5432/cecelia_scratch
+        run: npx vitest run --config vitest.integration.config.js src/__tests__/integration/registered-headed-candidate.pg.integration.test.js --maxWorkers=1 --minWorkers=1
       - name: Verify real process recovery without replay
         env:
           TEST_DB_URL: postgresql://onboarding_ci:onboarding_ci@127.0.0.1:5432/cecelia_scratch
@@ -159,6 +186,9 @@ jobs:
           node --test packages/brain/scripts/smoke/__tests__/commander-repair-replay.node-test.mjs
           node packages/brain/scripts/smoke/commander-repair-smoke.mjs
         if: '!cancelled()'
+      - name: Verify native Workflow root registration and revocation
+        run: node --test packages/brain/scripts/commander-workflow/__tests__/codex-workflow-parent.node.mjs
+        if: '!cancelled()'
       - name: Verify Workflow registration to Brain and real DBOS execution
         working-directory: packages/brain
         env:
@@ -171,6 +201,7 @@ jobs:
         run: >-
           npx vitest run --config vitest.integration.config.js
           src/__tests__/integration/workflow-foundation.pg.integration.test.js
+          src/__tests__/integration/foundation-activity-progress.pg.integration.test.js
           src/__tests__/integration/standalone-start-reconciliation.pg.integration.test.js
           src/__tests__/integration/foundation-legacy-entrances.pg.integration.test.js
           --maxWorkers=1 --minWorkers=1
@@ -185,10 +216,10 @@ jobs:
           src/durable/__tests__/commander-action-store.pg.integration.test.js
           --maxWorkers=1 --minWorkers=1
         if: '!cancelled()'
-    if: github.event_name != 'schedule' && github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
   codeql:
-    name: CodeQL (${{ matrix.language }})
-    if: github.event.action != 'closed'
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}CodeQL (${{ matrix.language }})
+    if: github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: {contents: read, security-events: write}
@@ -233,8 +264,12 @@ jobs:
         uses: tailscale/github-action@v2
         with: {authkey: '${{ secrets.TS_AUTHKEY }}'}
       - name: 获取本次main的正式Workflow快照
-        env: {CECELIA_INTERNAL_TOKEN: '${{ secrets.CECELIA_INTERNAL_TOKEN }}'}
+        env:
+          CECELIA_INTERNAL_TOKEN: ${{ secrets.CECELIA_INTERNAL_TOKEN }}
+          FOUNDATION_RELEASE_SCOPE: ${{ inputs.foundation_release_scope }}
         run: node scripts/ci/foundation-release-snapshot.mjs "$GITHUB_SHA" "$RUNNER_TEMP/foundation-release/snapshot.json"
+      - name: 准备快照固定的实现与中央 Skill 源码
+        run: node scripts/ci/prepare-foundation-sources.mjs "$RUNNER_TEMP/foundation-release/snapshot.json"
       - name: 执行全部已登记发布回归
         run: node scripts/ci/pilot-release-verification.mjs --repo-root . --snapshot "$RUNNER_TEMP/foundation-release/snapshot.json" --output-dir "$RUNNER_TEMP/foundation-release/proof" --event workflow_dispatch --ref refs/heads/main
       - name: 保留原始发布报告与失败证据
@@ -245,13 +280,13 @@ jobs:
           path: ${{ runner.temp }}/foundation-release/
           if-no-files-found: error
   ci-passed:
-    name: 源码保底通过
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}源码保底通过
     needs:
       - security
       - checks
       - runtime-integration
       - codeql
-    if: always() && github.event_name != 'schedule' && github.event.action != 'closed'
+    if: always() && github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

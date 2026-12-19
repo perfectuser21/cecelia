@@ -68,8 +68,11 @@ describe('handlePrMerged — 清除活跃 run 标记', () => {
     expect(completion.params).toContain('d'.repeat(40));
     const mergeFact = calls.find(call => /UPDATE tasks SET pr_url/.test(call.sql));
     expect(mergeFact.params.slice(0, 2)).toEqual([task.id, prUrl]);
-    expect(mergeFact.sql).toContain('NOT');
-    expect(mergeFact.sql).not.toContain('current_run_id');
+    const where = mergeFact.sql.indexOf('WHERE');
+    expect(where).toBeGreaterThan(0);
+    expect(mergeFact.sql.slice(0, where)).not.toMatch(/\b(?:payload|status)\s*=/i);
+    expect(mergeFact.sql.slice(where)).toContain('AND NOT');
+    expect(mergeFact.sql.slice(where)).toContain("tasks.payload->>'current_run_id'");
     expect(calls.some(call => call.sql === 'COMMIT')).toBe(true);
   });
 
@@ -102,12 +105,8 @@ describe('handlePrMerged — 清除活跃 run 标记', () => {
     );
     expect(taskUpdate).toBeDefined();
 
-    // 修复前：UPDATE 不含 current_run_id 清除逻辑
-    // 修复后：UPDATE 必须清除 current_run_id（用 - 'current_run_id' 或设为 null）
-    const hasClearRunId =
-      /current_run_id/i.test(taskUpdate.sql) ||
-      /- 'current_run_id'/i.test(taskUpdate.sql);
-    expect(hasClearRunId).toBe(true);
+    const writes = taskUpdate.sql.split(/\bWHERE\b/i, 1)[0];
+    expect(writes).toContain("- 'current_run_id'");
   });
 
   it('in_progress 任务合并时 UPDATE SQL 应将 run_status 设为终态', async () => {
@@ -181,8 +180,8 @@ describe('handlePrMerged — 清除活跃 run 标记', () => {
         c.target === 'client'
       );
       expect(taskUpdate, `provider=${provider} 应有 tasks UPDATE`).toBeDefined();
-      const hasClearRunId = /current_run_id/i.test(taskUpdate.sql) || /- 'current_run_id'/i.test(taskUpdate.sql);
-      expect(hasClearRunId, `provider=${provider} 应清除 current_run_id`).toBe(true);
+      const writes = taskUpdate.sql.split(/\bWHERE\b/i, 1)[0];
+      expect(writes, `provider=${provider} 应清除 current_run_id`).toContain("- 'current_run_id'");
     }
   });
 });

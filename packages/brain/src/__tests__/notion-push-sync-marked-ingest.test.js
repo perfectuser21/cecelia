@@ -85,6 +85,60 @@ describe('ingestDelegatedPage：[zh:] 标记行 → qiumi_task', () => {
     expect(enPatch.properties.Description.rich_text[0].text.content).toMatch(/brain:15f42776-8d1b-430d-b27a-38a480b93151 ✓已接管$/);
   });
 
+  it('中文选择的设备及账号进入 Brain，并绑定西安 M4；错账号与设备正文冲突被阻断', async () => {
+    const devicePageId = '3dbc40c2-ba63-817c-8239-f5a4cba3c0ac';
+    const targetPage = { id: devicePageId, parent: { database_id: '3d4c40c2-ba63-816d-b72d-d520f2cd090a' },
+      properties: { 序列号: { rich_text: [{ plain_text: 'ANGYVB4311010223' }] } } };
+    const selectedPage = { ...zhPage, properties: { ...zhPage.properties, '执行 Agent / Workflow': { relation: [] },
+      设备: { relation: [{ id: devicePageId }] }, 使用账号: { rich_text: [{ plain_text: '抖音：90915521618' }] } } };
+    mockNotionReq.mockImplementation(async (_, path, method) => {
+      if (method === 'GET' && path === `/pages/${zhPage.id}`) return selectedPage;
+      if (method === 'GET' && path === `/pages/${devicePageId}`) return targetPage;
+      if (method === 'GET') return { results: [], has_more: false };
+      return {};
+    });
+    mockCreateRoutedTask.mockResolvedValue({ task: { id: '15f42776-8d1b-430d-b27a-38a480b93151' } });
+    mockQuery.mockResolvedValue({ rows: [] });
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    await ingestDelegatedPage({ query: mockQuery }, 'tok', enPage(`[zh:${ZH32}] 只读核对`), { env: {} });
+    const payload = mockCreateRoutedTask.mock.calls[0][1].metadata;
+    expect(payload.notion_phone_selection).toMatchObject({ device_page_id: devicePageId,
+      serial: 'ANGYVB4311010223', account: '抖音：90915521618' });
+    const phones = [{ serial: 'ANGYVB4311010223', nickname: '小彩', host: 'xian-m4', profile: 'xiaolongxia',
+      douyin_accounts: [{ id: '90915521618', nickname: 'Ai办公室', current: true }] },
+      { serial: 'OTHER-PHONE', nickname: '小黄', host: 'xian-m4',
+        douyin_accounts: [{ id: '44997267357', current: true }] }];
+    const pool = { query: async (sql) => ({ rows: sql.includes('FROM phone_registry') ? phones : [] }) };
+    const { routeNativeQiumiTask } = await import('../routing/native-qiumi-route.js');
+    const route = () => routeNativeQiumiTask({ id: 'test-task', title: '只读核对', payload }, { pool });
+    const good = await route();
+    expect(good.payloadPatch?.qiumi_route.device_hint).toMatchObject({ serial: 'ANGYVB4311010223',
+      host: 'xian-m4', account: { id: '90915521618' } });
+    const { nativeAgentStartRequest } = await import('../lib/native-agent-protocol.js');
+    const request = nativeAgentStartRequest({
+      id: 'test-task', tenant_id: 'test-tenant', payload: { ...payload, ...good.payloadPatch },
+    }, Date.now(), {});
+    expect(request.prompt).toContain('"device":{"is_device":true,"serial":"ANGYVB4311010223","host":"xian-m4"');
+    expect(request.prompt).toContain('"id":"90915521618"');
+    payload.notion_phone_selection.account = '44997267357';
+    const wrongAccount = await route();
+    expect(wrongAccount).toMatchObject({ outcome: 'blocked', reason: 'notion_phone_account_mismatch' });
+    const { persistDecision } = await import('../routing/qiumi-router.js');
+    await persistDecision({ query: mockQuery }, { id: 'test-task' }, wrongAccount);
+    expect(mockQuery.mock.lastCall[1]).toEqual(['test-task', 'notion_phone_account_mismatch', wrongAccount.note]);
+    payload.notion_phone_selection.account = 'Ai办公室';
+    expect((await route()).payloadPatch?.device_serial).toBe('ANGYVB4311010223');
+    payload.notion_phone_selection.serial = 'missing-from-registry';
+    expect(await route()).toMatchObject({ outcome: 'blocked', reason: 'notion_phone_unavailable' });
+    payload.notion_phone_selection.serial = 'ANGYVB4311010223';
+    payload.qiumi_source.body = '【执行参数】\n设备：小黄\n【执行参数结束】';
+    payload.native_agent_content.empty_body = false;
+    expect(await route()).toMatchObject({ outcome: 'blocked', reason: 'notion_phone_device_conflict' });
+    delete payload.notion_phone_selection;
+    payload.qiumi_source.body = '【执行参数】\n设备：小彩\n【执行参数结束】\n抖音账号：44997267357';
+    expect(await route()).toMatchObject({ outcome: 'unresolved', reason: 'device_unresolved' });
+  });
+
   it('QIUMI_DISPATCH_ENABLED 未开 → 入账写 headed_manual=true（第一道闸，任务落地即不被 tick 抢跑）', async () => {
     mockNotionReq
       .mockResolvedValueOnce({ results: [], has_more: false })
@@ -513,5 +567,177 @@ describe('Notion 102、103、104 保留独立派单入口', () => {
     expect(mockNotionReq.mock.calls[1][1]).toBe('/pages/'+page.id);
     expect(mockNotionReq.mock.calls[1][3].properties.Description.rich_text[0].text.content).toContain(`brain:${id}`);
     expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+  });
+});
+
+describe('Notion 通用 Workflow 入账', () => {
+  const database = 'd5bc40c2-ba63-82ef-965a-8153b7ad81a0';
+  const pageId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const release = '12345678-4321-4234-8234-123456781234';
+  const targetTenant = 'tenant-authorized';
+  const definition = {
+    source_tenant_id: 'default', tenant_id: targetTenant, release_id: release,
+    fixed_input: { binding_key: 'team-route' },
+  };
+  beforeEach(() => { mockQuery.mockReset(); mockNotionReq.mockReset(); mockCreateRoutedTask.mockReset(); });
+
+  const page = (description) => ({ ...enPage(description), id: pageId, parent: { type: 'database_id', database_id: database } });
+  const body = (text) => ({ results: [{ type: 'paragraph', paragraph: { rich_text: [{ plain_text: text }] } }], has_more: false });
+  it.each([
+    [true, '订阅', 'subscription'], [true, 'API', 'api-only'], [true, '自动', 'auto'],
+    [false, 'Subscription', 'subscription'], [false, 'Auto', 'auto'], [false, 'API', 'api-only'],
+    [false, '未知', null],
+  ])('执行方式从原单读取 zh=%s %s', async (zh, label, expected) => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
+    const marker = '[workflow:demo]';
+    const original = {...zhPage, id:'78900000-0000-4000-8000-000000000001',
+      parent:{type:'database_id',database_id:GTD_DB_ID}, properties:{
+        ...zhPage.properties, 备注:{rich_text:[{plain_text:marker}]}, 状态:{status:{name:'委派'}},
+        OpenClaw任务号:{rich_text:[{plain_text:'en:'+pageId.replaceAll('-','')}]},
+        执行方式:{select:{name:label}},'执行 Agent / Workflow':{relation:[]},
+      }};
+    const en = page(zh ? '[zh:'+original.id.replaceAll('-','')+'] '+marker : marker);
+    en.properties['Execution Mode']={select:{name:zh?'API':label}};
+    mockNotionReq.mockImplementation(async (_, route, method) => method==='PATCH' ? {}
+      : route==='/pages/'+original.id ? original : body('{}'));
+    mockQuery.mockResolvedValue({rows:[{workflow_id:release,release_id:release,target:'studio/demo',
+      environment:'production',runtime:{profile_ref:{repo:'org/skills'}}}]});
+    const createFoundationTask=vi.fn().mockResolvedValue({task:{id:release}});
+    const result=await ingestDelegatedPage({query:mockQuery},'tok',en,{createFoundationTask,env:{
+      NOTION_FOUNDATION_SCOPES:JSON.stringify([{source_database_id:zh?GTD_DB_ID:database,
+        source_tenant_id:'default',tenant_id:targetTenant,machine_id:'studio',repo:'org/skills'}]),
+    }});
+    expect(result.kind).toBe(expected?'workflow_dispatch':'blocked');
+    if(expected)expect(createFoundationTask.mock.calls[0][2].notionFoundation.executionMode).toBe(expected);
+    else expect(createFoundationTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['registered_alpha', { source_tenant_id: 'default' }],
+    ['registered_beta', { source_tenant_id: 'default' }],
+    ['registered_alpha', { source_tenant_ids: ['default', 'team-zh'] }],
+  ])('按已绑定的 %s 调用同一通用入口', async (key, source) => {
+    const workflowId = '12345678-1234-4234-8234-123456781234';
+    const createFoundationTask = vi.fn().mockResolvedValue({ task: { id: workflowId } });
+    mockNotionReq.mockResolvedValueOnce(body('{"business":{"label":"只读验收"}}')).mockResolvedValue({});
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[workflow:${key}]`), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: {
+        tenant_id: targetTenant, release_id: release, fixed_input: definition.fixed_input, workflow_id: workflowId, ...source,
+      } }) },
+      createFoundationTask,
+    })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
+    expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      workflow_id: workflowId, release_id: release, input: { binding_key: 'team-route', business: { label: '只读验收' } },
+    }), { notionFoundation: { pageId, tenantId: targetTenant, workflowKey: key, managedBindingKey:'team-route' } });
+    expect(mockNotionReq.mock.calls[1][3].properties.Description.rich_text[0].text.content).toContain(`brain:${workflowId}`);
+    expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['default', { source_tenant_id: 'default' }],
+    ['team-zh', { source_tenant_ids: ['default', 'team-zh'] }],
+  ])('中文来源 %s 只从配对原页读取输入并登记同一个通用 Workflow', async (tenant, source) => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
+    const workflowId = '12345678-1234-4234-8234-123456781234';
+    const key = 'registered_alpha';
+    const marker = `[workflow:${key}]`;
+    const sourcePage = {
+      ...zhPage, id: '78900000-0000-4000-8000-000000000001', parent: { type: 'database_id', database_id: GTD_DB_ID },
+      properties: {
+        ...zhPage.properties,
+        备注: { rich_text: [{ plain_text: marker }] },
+        状态: { status: { name: '委派' } },
+        OpenClaw任务号: { rich_text: [{ plain_text: 'en:' + pageId.replaceAll('-', '') }] },
+      },
+    };
+    const createFoundationTask = vi.fn().mockResolvedValue({ task: { id: workflowId } });
+    mockNotionReq.mockImplementation(async (_token, route, method) => {
+      if (method === 'PATCH') return {};
+      if (route === '/pages/' + sourcePage.id) return sourcePage;
+      if (route.startsWith('/blocks/' + sourcePage.id + '/children')) return body('{"business":{"label":"中文原页"}}');
+      throw Error('读取了错误的输入页面');
+    });
+
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[zh:${sourcePage.id.replaceAll('-', '')}] ${marker}`), {
+      env: {
+        NOTION_TENANT_MAP: JSON.stringify({ [GTD_DB_ID]: tenant }),
+        NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: {
+          tenant_id: targetTenant, release_id: release, fixed_input: definition.fixed_input, workflow_id: workflowId, ...source,
+        } }),
+      },
+      createFoundationTask,
+    })).toEqual({ kind: 'workflow_dispatch', taskId: workflowId });
+    expect(createFoundationTask).toHaveBeenCalledTimes(1);
+    expect(createFoundationTask).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      workflow_id: workflowId, release_id: release,
+      input: { binding_key: 'team-route', business: { label: '中文原页' } },
+    }), { notionFoundation: { pageId, zhPageId: sourcePage.id, tenantId: targetTenant, workflowKey: key, managedBindingKey:'team-route' } });
+    expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { source_tenant_ids: ['other'] },
+    { source_tenant_id: 'default', source_tenant_ids: ['default', 'team-zh'] },
+    { source_tenant_ids: ['default', null] },
+  ])('来源未获明确授权或配置存在歧义时拒绝派单 %j', async source => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const createFoundationTask = vi.fn();
+    mockNotionReq.mockResolvedValueOnce(body('{}')).mockResolvedValueOnce({});
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page('[workflow:known]'), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ known: {
+        tenant_id: targetTenant, release_id: release, workflow_id: release, ...source,
+      } }) }, createFoundationTask,
+    })).toEqual({ kind: 'blocked', taskId: null });
+    expect(createFoundationTask).not.toHaveBeenCalled();
+  });
+
+  it('中文原页绑定了其他英文页时，不接受抄录的镜像标记', async () => {
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const { GTD_DB_ID } = await import('../notion-gtd-sync.js');
+    const zhId = '78900000-0000-4000-8000-000000000001';
+    const key = 'registered_alpha';
+    const marker = `[workflow:${key}]`;
+    const createFoundationTask = vi.fn();
+    mockNotionReq.mockResolvedValueOnce({
+      ...zhPage, id: zhId, parent: { type: 'database_id', database_id: GTD_DB_ID },
+      properties: {
+        ...zhPage.properties,
+        备注: { rich_text: [{ plain_text: marker }] },
+        状态: { status: { name: '委派' } },
+        OpenClaw任务号: { rich_text: [{ plain_text: 'en:' + '0'.repeat(32) }] },
+      },
+    }).mockResolvedValueOnce({});
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(`[zh:${zhId.replaceAll('-', '')}] ${marker}`), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ [key]: {
+        ...definition, workflow_id: '12345678-1234-4234-8234-123456781234',
+      } }) }, createFoundationTask,
+    })).toEqual({ kind: 'blocked', taskId: null });
+    expect(createFoundationTask).not.toHaveBeenCalled();
+    expect(mockNotionReq.mock.calls.map(([, route, method]) => [route, method])).toEqual([
+      ['/pages/' + zhId, 'GET'],
+      ['/pages/' + pageId, 'PATCH'],
+    ]);
+  });
+
+  it.each([
+    ['[workflow:missing]', '{}'],
+    ['[workflow:known] [leadgen-101]', '{}'],
+    ['[workflow:known] [workflow:known]', '{}'],
+    ['[workflow:known]', '{"binding_key":"another-tenant"}'],
+  ])('无授权或输入冲突时留在原页并拒绝派单 %s %s', async (description, input) => {
+    mockNotionReq.mockImplementation(async (_token, _path, method) => method === 'PATCH' ? {} : body(input));
+    const { ingestDelegatedPage } = await import('../notion-push-sync.js');
+    const createFoundationTask = vi.fn();
+    expect(await ingestDelegatedPage({ query: mockQuery }, 'tok', page(description), {
+      env: { NOTION_FOUNDATION_BINDINGS: JSON.stringify({ known: {
+        ...definition, workflow_id: '12345678-1234-4234-8234-123456781234',
+      } }) }, createFoundationTask,
+    })).toEqual({ kind: 'blocked', taskId: null });
+    expect(createFoundationTask).not.toHaveBeenCalled();
+    expect(mockCreateRoutedTask).not.toHaveBeenCalled();
+    expect(mockNotionReq.mock.lastCall[3].properties.Status.status.name).toBe('Blocked');
   });
 });

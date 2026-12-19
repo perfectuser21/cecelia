@@ -1,7 +1,12 @@
-import { createHash, randomUUID, sign } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
+import authorContract from './qa-author-contract.cjs';
+import managedRepositories from './managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
 import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
+import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
+import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from '../../src/lib/toonflow-post-merge-context.js';
+import { casePin, isBuiltInQaRepository, isBoundProtectedCriterion, protectedCaseDefinition, selectProtectedCase } from './poteto-qa-cases.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -19,18 +24,57 @@ function assert(ok, reason) {
   if (!ok) throw new Error(`poteto_qa_${reason}`);
 }
 
+function checkProtectedCasePair(identity, base, head) {
+  const { repo } = identity;
+  const definition = protectedCaseDefinition(base.case_id, repo, base.criterion);
+  const bound = isBoundProtectedCriterion(repo, base.criterion);
+  if (!definition && !bound && !protectedCaseDefinition(head.case_id, repo, head.criterion)
+    && !base.recipe && !head.recipe) return;
+  if (bound) {
+    const expected = selectProtectedCase(repo, base.criterion, base.recipe?.image,
+      { task_id: identity.task_id, candidate_revision: identity.head });
+    assert(definition && expected && base.case_pin.value === casePin(expected), 'recipe_binding_mismatch');
+  }
+  const mode = definition?.mode;
+  const baseExit = mode === 'red-green' ? 1 : 0;
+  assert(definition?.repo === repo && base.criterion === definition.criterion && head.criterion === definition.criterion
+    && base.case_id === head.case_id
+    && base.case_pin.value === head.case_pin.value
+    && base.recipe?.mode === mode && head.recipe?.mode === mode
+    && matches(/^sha256:[a-f0-9]{64}$/, base.recipe.image) && base.recipe.image === head.recipe.image
+    && base.recipe.exit_code === baseExit && head.recipe.exit_code === 0
+    && base.passed === (baseExit === 0) && head.passed === true
+    && base.observation === `exit=${baseExit}` && head.observation === 'exit=0', 'recipe_observation_mismatch');
+}
+
 function checkPull(actual, pin) {
   assert(actual?.repo === pin.repo && actual?.pr === pin.pr && actual?.base === pin.base
     && actual?.head === pin.head && actual?.state === 'OPEN' && actual?.merged === false, 'pull_changed');
 }
 
-function taskBinding(task, pin) {
+function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, developmentRun, criteriaHash) {
   const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
     && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
     && candidate.head_sha === pin.head && candidate.pr_state === 'OPEN' && candidate.merged === false
     && candidate.pr_url === `https://github.com/${pin.repo}/pull/${pin.pr}`, 'candidate_changed');
+  if (!isBuiltInQaRepository(pin.repo)) {
+    const payload = task.payload ?? {};
+    assert(managedRepositories.isRegisteredCodingTask(task) && payload.base_repo === pin.repo
+      && [pin.repo, pin.repo.split('/')[1]].includes(payload.repo) && payload.base_sha === pin.base
+      && payload.base_ref === baseRef && managedRepositories.validBaseBranch(baseRef?.slice(11))
+      && (criteriaHash === undefined || criteriaHash === authorContract.criteriaDigest(selection?.acceptance))
+      && matches(uuid, developmentRun) && developmentRun === payload.current_run_id, 'registered_task_mismatch');
+  } else if (developmentRun !== undefined || criteriaHash !== undefined
+    || (pin.repo === managedRepositories.WORKSPACE_REPO && task.task_type === 'dev'
+      && task.executor_kind === 'headed-session')) {
+    assert(pin.repo === authorContract.headedRepo(task) && authorContract.headedAuthorTask(task)
+      && (pin.repo !== managedRepositories.WORKSPACE_REPO || candidate.actor === task.claimed_by)
+      && baseRef === 'refs/heads/main' && headRef === task.payload.branch
+      && developmentRun === null && matches(/^[a-f0-9]{64}$/, criteriaHash)
+      && criteriaHash === authorContract.criteriaDigest(selection?.acceptance), 'headed_task_mismatch');
+  }
   const verification = codingPathwayCandidateVerification(task);
   assert(verification?.actor === candidate.actor && text(candidate.actor), 'candidate_unverified');
   const run = task.payload?.current_run_id ?? null;
@@ -44,10 +88,46 @@ function taskBinding(task, pin) {
     source_revision: selection.source_revision,
     acceptance: [...selection.acceptance],
     stage_pending: stagePending,
+    candidate_recorded_at: candidate.recorded_at,
   };
 }
 
-function codexVerdict(stdout) {
+function stageContext(identity, binding) {
+  const { task_id, repo, pr, base, head } = identity;
+  return {
+    identity: { task_id, repo, pr, base, head, criteria_sha256: authorContract.criteriaDigest(binding.acceptance) },
+    acceptance: binding.acceptance,
+    stagePending: binding.stage_pending,
+    developmentActor: binding.development_actor,
+    developmentRunId: binding.development_run_id,
+    candidateRecordedAt: binding.candidate_recorded_at,
+  };
+}
+
+export function usesScopedQaStage(pin) {
+  return pin.repo === authorContract.CECELIA_REPO
+    || (pin.repo === managedRepositories.WORKSPACE_REPO && pin.development_run_id === null);
+}
+
+export function liveQaStageContext(task, identity, pull) {
+  checkPull(pull, identity);
+  const explicitBinding = !isBuiltInQaRepository(identity.repo) || identity.repo === managedRepositories.WORKSPACE_REPO
+    || authorContract.headedAuthorTask(task);
+  const developmentRun = explicitBinding ? task.payload?.current_run_id ?? null : undefined;
+  const criteriaHash = explicitBinding ? identity.criteria_sha256 : undefined;
+  const binding = taskBinding(task, identity, pull, developmentRun, criteriaHash);
+  assert(binding.development_actor === task.claimed_by, 'actor_changed');
+  return stageContext(identity, binding);
+}
+
+export class InvalidQaMessageJson extends Error {
+  constructor(threadId) {
+    super('poteto_qa_native_verdict_invalid');
+    this.thread_id = threadId;
+  }
+}
+
+export function readQaNativeTurn(stdout) {
   assert(text(stdout) && Buffer.byteLength(stdout) <= 4 * 1024 * 1024, 'native_stream_invalid');
   let rows;
   try { rows = stdout.trim().split('\n').map(line => JSON.parse(line)); }
@@ -63,12 +143,18 @@ function codexVerdict(stdout) {
     && end?.type === 'turn.completed' && turn.every(event => /^item\.(started|updated|completed)$/.test(event?.type)
       && ['reasoning', 'agent_message'].includes(event.item?.type)), 'native_turn_invalid');
   const final = turn.findLast(event => event.type === 'item.completed' && event.item.type === 'agent_message');
+  assert(text(final?.item.text), 'native_verdict_invalid');
   let assessment;
-  try { assessment = JSON.parse(final?.item.text); }
-  catch { throw new Error('poteto_qa_native_verdict_invalid'); }
+  try { assessment = JSON.parse(final.item.text); }
+  catch { throw new InvalidQaMessageJson(thread.thread_id); }
+  return { thread_id:thread.thread_id, events_sha256:hash(stdout), assessment };
+}
+
+function codexVerdict(stdout) {
+  const {thread_id,events_sha256,assessment} = readQaNativeTurn(stdout);
   assert(['PASS', 'PASS+NOTES', 'FAIL'].includes(assessment?.verdict)
     && (assessment.verdict !== 'PASS+NOTES' || text(assessment.notes)), 'native_verdict_invalid');
-  return { thread_id: thread.thread_id, events_sha256: hash(stdout), verdict: assessment.verdict,
+  return { thread_id, events_sha256, verdict: assessment.verdict,
     evidence_sha256: assessment.evidence_sha256,
     ...(assessment.verdict === 'PASS+NOTES' ? { notes: assessment.notes } : {}) };
 }
@@ -89,7 +175,7 @@ function checkExecution(result, request, inputHash, isHead) {
     return { observation: item.observation, sha256: hash(item.bytes), case_id: item.case_id, case_pin: item.case_pin };
   });
   assert(native.evidence_sha256 === potetoQaObservationDigest(result), 'native_evidence_mismatch');
-  return { native, outputs };
+  return { native, outputs, observations: result.observations };
 }
 
 /**
@@ -103,8 +189,8 @@ function checkExecution(result, request, inputHash, isHead) {
  * stdin 是两次运行完全相同的验收输入；运行版本通过隔离上下文提供，不得把 SHA 拼进 stdin。
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
-export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey,
+export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
   assert(matches(uuid, identity.task_id) && matches(repoName, identity.repo) && Number.isSafeInteger(identity.pr)
@@ -113,39 +199,54 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
     && Array.isArray(afterMerge), 'input_invalid');
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
-  const pending = new Set(afterMerge);
-  const readPull = async () => checkPull(await readPullRequest(identity.repo, identity.pr), identity);
-  const readBinding = async () => taskBinding(await readTask(identity.task_id), identity);
-  await readPull();
+  const readBinding = async () => {
+    const pull = await readPullRequest(identity.repo, identity.pr);
+    checkPull(pull, identity);
+    return taskBinding(await readTask(identity.task_id), identity, pull, pin.development_run_id, pin.criteria_sha256);
+  };
+  const stageApprovalFor = binding => readStageApproval?.(stageContext(identity, binding)) ?? null;
   const binding = await readBinding();
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
+  const stageApproval = await stageApprovalFor(binding);
+  assert(identity.repo !== managedRepositories.WORKSPACE_REPO || pin.development_run_id !== null
+    || binding.stage_pending.every(criterion => stageApproval?.pending_criteria?.includes(criterion)), 'pending_not_approved');
+  assert(stageApproval === null || matches(/^[a-f0-9]{64}$/, stageApproval.receipt_sha256), 'stage_receipt_invalid');
+  const scopedPending = new Set(stageApproval?.pending_criteria ?? []);
+  const pending = new Set([...afterMerge, ...scopedPending]);
+  assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
   assert(criteria.length > 0, 'no_actual_criterion');
+  const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
+  assert(text(input) && Buffer.byteLength(input) <= 1024 * 1024, 'input_invalid');
   const qaRun = pin.run_id ?? randomUUID();
   assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
-  const inputHash = hash(stdin);
+  const inputHash = hash(input);
   const execute = async (revision, isHead) => {
     const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
-      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria });
+      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin: input, criteria });
     return checkExecution(await runRevision(request), request, inputHash, isHead);
   };
   const base = await execute(identity.base, false);
   const head = await execute(identity.head, true);
   assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
-  await readPull();
-  assert(isDeepStrictEqual(await readBinding(), binding), 'task_changed');
+  const currentBinding = await readBinding();
+  assert(isDeepStrictEqual(currentBinding, binding), 'task_changed');
+  assert(isDeepStrictEqual(await stageApprovalFor(currentBinding), stageApproval), 'stage_receipt_changed');
 
-  const { acceptance, stage_pending, ...development } = binding;
+  const { acceptance, stage_pending, candidate_recorded_at, ...development } = binding;
   let index = 0;
   const evidence = acceptance.map(criterion => {
-    if (pending.has(criterion)) return { criterion, pending: 'after_merge' };
+    if (pending.has(criterion)) return { criterion, pending: 'after_merge',
+      ...(scopedPending.has(criterion) && { stage_approval_sha256: stageApproval.receipt_sha256 }) };
     const offset = index++;
+    checkProtectedCasePair(identity, base.observations[offset], head.observations[offset]);
     return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };
   });
   const proof = {
     schema_version: 'poteto-independent-e2e/v1', ...identity, ...development,
     qa_run_id: qaRun, qa_actor: qaActor, verdict: head.native.verdict,
+    ...(stageApproval && { stage_approval_sha256: stageApproval.receipt_sha256 }),
     ...(head.native.notes ? { notes: head.native.notes } : {}), evidence,
     codex: { base: base.native, head: head.native },
   };
@@ -156,4 +257,43 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [] }, {
   const expected = { ...identity, ...binding };
   assert(await writeProof({ task_id: identity.task_id, expected, independent_e2e }) === true, 'write_not_confirmed');
   return independent_e2e;
+}
+
+export async function issueToonflowPostMerge({ pin, qaActor }, {
+  readTask, readGitHub, runRevision, writePostMergeProof, signingKey,
+}) {
+  assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519', 'authority_invalid');
+  const publicKey = createPublicKey(signingKey);
+  const readContext = async () => toonflowPostMergeContext(await readTask(pin.task_id), publicKey);
+  const context = await readContext();
+  assert(context && context.binding.task_id === pin.task_id && Object.entries(context.identity)
+    .every(([key, value]) => pin[key] === value), 'post_merge_candidate_changed');
+  assert(text(qaActor) && qaActor.trim() === qaActor && qaActor !== context.binding.development_actor, 'actor_not_independent');
+  const qaRun = pin.run_id ?? randomUUID();
+  assert(matches(uuid, qaRun) && qaRun !== context.preRun && qaRun !== context.binding.development_run_id, 'run_not_independent');
+
+  const readMerge = () => readToonflowMergedRevision(context.identity, context.branch, readGitHub, context.mergeSha);
+  const merged = await readMerge();
+  const pinnedMerge = pin.merge_sha !== undefined || pin.merge_tree !== undefined;
+  assert(merged && (!pinnedMerge || (pin.merge_sha === merged.merge_sha && pin.merge_tree === merged.merge_tree)),
+    'post_merge_revision_unverified');
+  assert(context.pending.every(criterion => !isBoundProtectedCriterion(pin.repo, criterion)), 'recipe_phase_invalid');
+  const criteria = context.pending.map(criterion => ({ criterion }));
+  const stdin = JSON.stringify({ intent: context.selection.intent, acceptance: context.pending, ...merged });
+  const invocation = { repo: pin.repo, task_id: pin.task_id, revision: merged.merge_sha, candidate_revision: pin.head,
+    qa_actor: qaActor, qa_run_id: qaRun, stdin, criteria };
+  const inputHash = hash(stdin);
+  const { native, outputs } = checkExecution(await runRevision(invocation), invocation, inputHash, true);
+  assert(native.verdict === 'PASS' && outputs.every(item => item.case_id), 'post_merge_observation_unverified');
+  assert(isDeepStrictEqual(await readMerge(), merged) && isDeepStrictEqual(await readContext(), context), 'post_merge_candidate_changed');
+
+  const proof = { schema_version: TOONFLOW_POST_MERGE_SCHEMA, ...context.binding, ...merged,
+    qa_run_id: qaRun, qa_actor: qaActor, input_sha256: inputHash, codex: native,
+    evidence: outputs.map((item, index) => ({ criterion: criteria[index].criterion, ...item })) };
+  const bytes = Buffer.from(JSON.stringify(proof));
+  const body = bytes.toString('base64url');
+  assert(body.length <= 65536, 'proof_too_large');
+  const post_merge = Object.freeze({ body, signature: sign(null, bytes, signingKey).toString('base64url') });
+  assert(await writePostMergeProof({ task_id: pin.task_id, ...merged, post_merge }) === true, 'write_not_confirmed');
+  return post_merge;
 }

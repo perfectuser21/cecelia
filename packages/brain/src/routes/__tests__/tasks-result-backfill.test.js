@@ -32,6 +32,14 @@ describe('PATCH /api/brain/tasks/:task_id — result 补写 [BEHAVIOR]', () => {
     app.use('/api/brain', router);
   });
 
+  it('常规补写不能修改由独立 QA 维护的子单结果', async () => {
+    mockQuery.mockResolvedValueOnce({rows:[{id:'t1',status:'in_progress',payload:{registered_qa_author:{}}}]});
+    const res=await request(app).patch('/api/brain/tasks/t1').send({result:{note:'本地读取确认'}});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('REGISTERED_QA_AUTHOR_OWNED');
+    expect(mockQuery.mock.calls.some(([sql])=>/UPDATE tasks/.test(sql))).toBe(false);
+  });
+
   it('completed task + body.result → 200 且 UPDATE 含 result COALESCE merge（补写场景，原 409）', async () => {
     mockQuery
       .mockResolvedValueOnce({ rows: [{ id: 't1', status: 'completed' }] }) // SELECT

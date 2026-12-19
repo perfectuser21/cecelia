@@ -5,22 +5,17 @@
  * 极易写炸（本 smoke 第一版就炸在这），拆出来可单独跑、可读可调。
  */
 import pg from 'pg';
-import {
-  parseOpenclawCrons, OPENCLAW_CONFIG_CMD, OPENCLAW_CRON_CMD,
-} from '../../src/ops-collector.js';
+import * as collector from '../../src/ops-collector.js';
+const { parseOpenclawCrons } = collector;
 
 let bad = 0;
 const fail = (s) => { console.error('  ❌ ' + s); bad += 1; };
 const ok = (s) => console.log('  ✅ ' + s);
 
-// ① 落点不许写死（两度复发：hk-vps→us-vps 坏一次，us-vps→MMV 又坏一次）
-for (const [name, cmd] of [['CONFIG', OPENCLAW_CONFIG_CMD], ['CRON', OPENCLAW_CRON_CMD]]) {
-  if (!/\bmmv\b/.test(cmd)) fail(`${name} 未走 ssh 别名 mmv: ${cmd}`);
-  else if (/docker exec/.test(cmd)) fail(`${name} 仍绑定某台机的容器: ${cmd}`);
-  else if (/\b\d{1,3}(\.\d{1,3}){3}\b/.test(cmd)) fail(`${name} 写死了 IP: ${cmd}`);
-  else if (/\b(hk-vps|us-vps)\b/.test(cmd)) fail(`${name} 写死了历史落点: ${cmd}`);
-  else ok(`${name} 走别名、未写死落点`);
-}
+// ① 历史解析器仍可使用，采集器不再提供旧命令。
+if ('OPENCLAW_CONFIG_CMD' in collector || 'OPENCLAW_CRON_CMD' in collector) {
+  fail('采集器仍导出 OpenClaw 命令');
+} else ok('OpenClaw 采集命令已移除');
 
 // ② 解析结果真写进真表并读得回
 // 单测用 fakePool 只记 SQL 字符串，证明不了列类型/约束吃不吃得下这些值。

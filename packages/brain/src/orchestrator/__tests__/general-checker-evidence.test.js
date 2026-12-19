@@ -56,3 +56,20 @@ test('an already viewed image receipt can be retrieved without sending the image
   expect(()=>tools.readCheckerImageReceipt(binding,{path:imagePath})).toThrow('checker_evidence_image_receipt_ambiguous');
  } finally { f.close(); }
 });
+
+test('独立检查器可接收同等上限的原 PNG，大型非图证据仍遵循原上限',()=>{
+ const f=fixture();
+ try {
+  delete f.config.provider;
+  const b=f.binding(),file='evidence/full.png';
+  const bytes=Buffer.alloc(3*1024*1024);
+  const result=()=>tools.readCheckerEvidence(b,{path:file});
+  fs.writeFileSync(path.join(f.cwd,file),bytes);
+  expect(result().receipt.status).toBe('unavailable');
+  Buffer.from('89504e470d0a1a0a','hex').copy(bytes);
+  fs.writeFileSync(path.join(f.cwd,file),bytes);
+  expect(result().image.data).toBe(bytes.toString('base64'));
+  fs.truncateSync(path.join(f.cwd,file),4*1024*1024+1);
+  expect(result().receipt.status).toBe('unavailable');
+ } finally {f.close();}
+});
