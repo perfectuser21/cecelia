@@ -25,6 +25,7 @@ describePg('Map radius × Impact Contract [PostgreSQL]', () => {
     fixture = await versionsDatabase();
     client = fixture.client;
     await minimumMapSchema(client);
+    await client.query(migrationSql('537_assertion_source_repo.sql'));
     await client.query(migrationSql('295_journey_features_kind_group.sql'));
     await client.query(migrationSlice('343_journey_features_guard_ref.sql',
       'ALTER TABLE journey_features ADD COLUMN', '-- 扩展 status CHECK'));

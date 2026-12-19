@@ -1,8 +1,10 @@
-// 真 PG：迁移 535 + 认领端点对 coding-workflow-runner 强制写 kind（覆盖历史 headed-session 残留），
+// 真 PG：迁移 535 允许历史 kind，但现役 HTTP 认领入口必须拒绝已退役的 coding-workflow-runner。
 // 其他 kind 保持 COALESCE；rollback 535 去掉该 kind 且保留原有约束。
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import express from 'express';
+import request from 'supertest';
 import { beforeAll, afterAll, it, expect, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
 
@@ -19,7 +21,8 @@ const admin = new pg.Client(options);
 const pool = new pg.Pool({ ...options, options: `-c search_path=${schema}` });
 state.pool = pool;
 const sql = (rel) => readFileSync(new URL(`../../../migrations/${rel}`, import.meta.url), 'utf8');
-let claim;
+const app = express();
+app.use(express.json());
 
 beforeAll(async () => {
   await admin.connect();
@@ -32,7 +35,7 @@ beforeAll(async () => {
     CREATE TABLE device_locks(device_name TEXT PRIMARY KEY,locked_by TEXT)`);
   await pool.query(sql('535_coding_workflow_runner_executor_kind.sql'));
   const { default: router } = await import('../../routes/task-tasks.js');
-  claim = router.stack.find((l) => l.route?.path === '/:id/claim' && l.route.methods.post).route.stack[0].handle;
+  app.use('/api/brain/tasks', router);
 });
 
 afterAll(async () => {
@@ -41,19 +44,17 @@ afterAll(async () => {
   await admin.end();
 });
 
-async function claimAs(id, body) {
-  const res = { code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
-  await claim({ params: { id }, body }, res);
-  return res;
+function claimAs(id, body) {
+  return request(app).post(`/api/brain/tasks/${id}/claim`).send(body);
 }
 
 const kindOf = async (id) => (await pool.query('SELECT executor_kind FROM tasks WHERE id=$1', [id])).rows[0].executor_kind;
 
-it('预置 headed-session 的 queued 任务被 coding-workflow-runner 认领后 kind 变为 coding-workflow-runner', async () => {
+it('退役的 coding-workflow-runner 无法认领任务或覆盖原 headed-session', async () => {
   const id = randomUUID();
   await pool.query("INSERT INTO tasks(id, executor_kind) VALUES($1, 'headed-session')", [id]);
   const res = await claimAs(id, { claimer: 'coding-workflow-runner@h', executor_kind: 'coding-workflow-runner' });
-  expect(res.code, JSON.stringify(res.body)).toBe(410);
+  expect(res.status, JSON.stringify(res.body)).toBe(410);
   expect((await pool.query('SELECT claimed_by FROM tasks WHERE id=$1', [id])).rows[0].claimed_by).toBeNull();
   expect(res.body.error).toBe('executor_kind_retired');
   expect(await kindOf(id)).toBe('headed-session');
@@ -64,16 +65,20 @@ it('其他 kind 认领行为不变：已有 kind 不覆盖，空 kind 写入请�
   const filled = randomUUID();
   const defaulted = randomUUID();
   await pool.query("INSERT INTO tasks(id, executor_kind) VALUES($1, 'headed-session'), ($2, NULL), ($3, NULL)", [kept, filled, defaulted]);
-  await claimAs(kept, { claimer: 'r', executor_kind: 'brain-local' });
-  await claimAs(filled, { claimer: 'r', executor_kind: 'brain-local' });
-  await claimAs(defaulted, { claimer: 'r' });
+  await claimAs(kept, { claimer: 'r', executor_kind: 'brain-local' }).expect(200);
+  await claimAs(filled, { claimer: 'r', executor_kind: 'brain-local' }).expect(200);
+  await claimAs(defaulted, { claimer: 'r' }).expect(200);
   expect(await kindOf(kept)).toBe('headed-session');
   expect(await kindOf(filled)).toBe('brain-local');
   expect(await kindOf(defaulted)).toBe('headed-session');
 });
 
 it('rollback 535：coding-workflow-runner 行回落 headed-session，约束去掉该 kind、保留原有值', async () => {
+  // 现役认领已拒绝该 kind，需显式模拟历史数据，避免回滚测试对空集通过。
+  const legacy = randomUUID();
+  await pool.query("INSERT INTO tasks(id, executor_kind) VALUES($1, 'coding-workflow-runner')", [legacy]);
   await pool.query(sql('rollback/535_coding_workflow_runner_executor_kind.down.sql'));
+  expect(await kindOf(legacy)).toBe('headed-session');
   await expect(pool.query("INSERT INTO tasks(id, executor_kind) VALUES($1, 'coding-workflow-runner')", [randomUUID()]))
     .rejects.toThrow('tasks_executor_kind_check');
   await pool.query("INSERT INTO tasks(id, executor_kind) VALUES($1, 'brain-local')", [randomUUID()]);
