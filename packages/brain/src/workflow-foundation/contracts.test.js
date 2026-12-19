@@ -1,7 +1,25 @@
 import {it,expect} from 'vitest';
 import {validateDefinition,validateReferences} from '../workflow-authoring/registration.js';
 import {authoringMutationError} from '../workflow-authoring/task-guard.js';
+import {dispatchNotionFoundation,notionFoundationSelection} from '../notion-foundation-dispatch.js';
+import {ENGLISH_TASKS_DB} from '../notion-leadgen-dispatch.js';
 const id='11111111-1111-4111-8111-111111111111';
+it('Notion 选择的已发布 Workflow 使用冻结的 API Skill 配置领单',async()=>{
+ const f=delegatedProfileFixture();
+ f.doc.profile.commander={provider:'openai_agents',model:'fixture-model'};
+ let selectedProfile;
+ const marker=notionFoundationSelection('请执行 [workflow:api-report]');
+ const bindingJson=JSON.stringify({'api-report':{workflow_id:id,release_id:id,source_tenant_id:'team',tenant_id:'tenant'}});
+ let dispatched;
+ const result=await dispatchNotionFoundation({}, {key:marker.key,pageId:id,title:'报告',sourceDatabaseId:ENGLISH_TASKS_DB,
+  sourceTenantId:'team',bindingJson,body:'{"subject":"核验"}'},
+ {createTask:async(_db,job,origin)=>{dispatched={job,origin};if(job.release_id===id)selectedProfile=f.parse().profile;return {task:{id}};}});
+ expect(result).toEqual({taskId:id,kind:'workflow_dispatch'});
+ expect(dispatched.job).toMatchObject({workflow_id:id,release_id:id,idempotency_key:id,input:{subject:'核验'}});
+ expect(dispatched.origin.notionFoundation).toMatchObject({pageId:id,workflowKey:'api-report'});
+ expect(selectedProfile.commander).toEqual({provider:'openai_agents',model:'fixture-model'});
+ expect(selectedProfile.workflow_agent.workflow_skill).toBe('skills/report/SKILL.md');
+});
 export const runtime=()=>({kind:'commander-foundation-v1',profile_ref:{repo:'example/workflows',path:'workflows/report/profile.json',revision:'a'.repeat(40),digest:'sha256:'+'b'.repeat(64)},timeout_ms:60000,input_schema:{type:'object',properties:{value:{type:'integer'}},required:['value'],additionalProperties:false}});
 const definition=()=>({key:'example_report',name:'报告',capability_id:id,channel:'internal',form:'pipeline',version:'1.0.0',source:{ref:'workflows/report/definition.json',revision:'a'.repeat(40)},runtime:runtime(),activities:[{key:'report',name:'生成报告',executor_kind:'code',acceptance:['真实报告与输入一致'],implementation:{kind:'code',ref:'workflows/report/run.mjs',version:'1.0.0'}}]});
 it('新底座定义不强制伪造OpenClaw skill_id，仍通过真实登记校验',async()=>{
@@ -205,6 +223,23 @@ it('主 Agent 绑定只需要冻结的 Workflow Skill 和资源文件', () => {
   expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
 
+it('API 执行要求固定模型并拒绝宿主资源提供方', () => {
+  const f=delegatedProfileFixture();
+  f.doc.profile.commander={provider:'openai_agents'};
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+  f.doc.profile.commander.model='fixture-model';
+  f.doc.profile.workflow_agent.resource_provider='work.mjs';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
+it('Workflow 底座允许通过发布配置选择 Agents API，并继续核验冻结的 Skill', () => {
+  const f = delegatedProfileFixture();
+  f.doc.profile.commander = { provider: 'openai_agents', model: 'fixture-model' };
+  expect(f.parse().profile.commander.provider).toBe('openai_agents');
+  f.doc.profile.workflow_agent.workflow_skill = 'skills/unpublished/SKILL.md';
+  expect(f.parse).toThrow('foundation_workflow_agent_binding_invalid');
+});
+
 it('Workflow 可声明已发布的通用资源提供方，拒绝把 Skill 或未发布入口当成提供方', () => {
   const f=delegatedProfileFixture(), entry='work.mjs';
   f.doc.profile.workflow_agent.resource_provider=entry;
@@ -253,4 +288,34 @@ it('原生未交件的失败和待复核保留原状态及说明，完成仍拒�
  expect(verifyFoundationObservation(job,observed)).toMatchObject({status:'failed',result:{workflow_result:failed}});
  observed.output.workflow_result={...result,status:'completed',evidence:[{ref:'evidence:1'}]};
  expect(()=>verifyFoundationObservation(job,observed)).toThrow('foundation_workflow_receipt_invalid');
+});
+
+function apiPairFixture(){
+ const f=delegatedProfileFixture(),p=f.doc.profile;
+ const workflow_skill=p.workflow_agent.workflow_skill;
+ delete p.workflow_agent;
+ p.commander={provider:'openai_agents',model:'fixture'};
+ f.doc.contract.activities[0].runtime.executor_kind='agent';
+ p.skill_runtime={workflow_skill,tools:'work.mjs',activity_provider:'openai_agents',tool_isolation:'registered_only',
+  host_tools:{command:'@node',entry:'work.mjs'},activities:{report:{skill:'skills/create-report/SKILL.md',checker:{command:'@node',entry:'work.mjs'}}}};
+ return f;
+}
+it('同一发布内绑定两个 API Skill，拒绝混用订阅、重复角色和未发布子 Skill',()=>{
+ const f=apiPairFixture();
+ expect(f.parse().profile.commander.provider).toBe('openai_agents');
+ for(const change of [
+  p=>p.commander.provider='codex',
+  p=>p.skill_runtime.activity_provider='codex',
+  p=>p.skill_runtime.activities.report.skill=p.skill_runtime.workflow_skill,
+  p=>p.skill_runtime.activities.report.skill='missing/SKILL.md',
+  p=>p.adapter='work.mjs',
+  p=>p.skill_runtime.tool_isolation='none',
+  p=>p.skill_runtime.activities.report.checker.command='@codex',
+ ]){
+  const invalid=apiPairFixture();change(invalid.doc.profile);
+  expect(invalid.parse).toThrow('foundation_workflow_agent_binding_invalid');
+ }
+ const wrongKind=apiPairFixture();
+ wrongKind.release.payload.components.find(c=>c.path==='skills/create-report/SKILL.md').kind='code';
+ expect(wrongKind.parse).toThrow('foundation_workflow_agent_binding_invalid');
 });
