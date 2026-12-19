@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
@@ -142,7 +143,9 @@ export async function launchPotetoQa(pin, profileFile) {
     return { status: 'recorded', ...pin };
   }
   const task = await createPotetoQaLedger(ledger).readTask(pin.task_id);
-  const { acceptance, intent } = task.result.coding_pathway_selection;
+  const selection = readCodingSelection(task.result?.coding_pathway_selection);
+  if (!selection) throw new Error('poteto_qa_selection_invalid');
+  const { acceptance, intent } = selection;
   const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
