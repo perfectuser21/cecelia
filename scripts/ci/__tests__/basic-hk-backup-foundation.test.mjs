@@ -207,7 +207,8 @@ function receiptFixture() {
       failure: { injected: true, automatically_thawed: true, writable: true, thawed_after_ms: 300000 },
       source_change: { injected_after_freeze: true, rejected: true, backup_published: false,
         automatically_thawed: true, writable: true, thawed_after_ms: 50000 },
-      thaw_guard: { independent: true, timeout_ms: 300000 },
+      thaw_guard: { independent: true, timeout_ms: 300000, termination_signal: 'SIGKILL',
+        automatically_thawed: true, writable: true, writable_after_ms: 300000 },
     },
   };
   return { receipt: structuredClone(receipt), run };
@@ -249,6 +250,24 @@ test('签名、专用权限、一次性租约及恢复和解冻证据缺失均�
     change(changed);
     assert.throws(() => validateOnMount(changed), reason);
   }
+});
+
+test('独立解冻须实测强杀后可写，拒绝仅配置计时器与超出300秒的回执', async () => {
+  const { validateReceipt } = await import(new URL('verify.mjs', directory));
+  const { receipt, run } = receiptFixture();
+  const verify = guard => validateReceipt({
+    ...receipt, observations: { ...receipt.observations, thaw_guard: guard },
+  }, run, { now: 499, mountId: 34 });
+  const measured = receipt.observations.thaw_guard;
+  assert.doesNotThrow(() => verify(measured));
+  for (const value of [300623, 300001, -1, 0, 0.5, '300000', null, undefined]) {
+    assert.throws(() => verify({ ...measured, writable_after_ms: value }), /thaw_invalid/);
+  }
+  for (const patch of [{ termination_signal: 'SIGTERM' }, { termination_signal: undefined },
+    { writable: false }, { automatically_thawed: false }, { independent: false }]) {
+    assert.throws(() => verify({ ...measured, ...patch }), /thaw_invalid/);
+  }
+  assert.throws(() => verify({ independent: true, timeout_ms: 300000 }), /thaw_invalid/);
 });
 
 test('只读一次性目录必须是独立挂载，拒绝读写挂载和嵌套覆盖', async () => {
