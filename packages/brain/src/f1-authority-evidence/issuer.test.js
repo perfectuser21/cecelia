@@ -16,10 +16,10 @@ function setup(){
  const host={signingKey:privateKey,readPullRequest:vi.fn(async()=>({...pin,state:'OPEN',merged:false})),readTask:vi.fn(async()=>structuredClone(task)),readAuthority:vi.fn(async()=>structuredClone(authority)),writeProof:vi.fn(async({independent_e2e})=>{task.result.independent_e2e=independent_e2e;return true;})};
  const run=request=>{
   const isHead=request.revision===pin.head,stdin_sha256=sha(request.stdin);
-  const observations=request.criteria.map(criterion=>{
+  const observations=request.criteria.map(({criterion})=>{
    const layer=authority.layers.find(item=>item.criterion===criterion),exit=isHead?0:1;
    const f1_layer=layer?f1LayerObservation(authority,layer,{...request,stdin_sha256},exit,Buffer.from('local controlled output'),Buffer.alloc(0)):null;
-   return {criterion,passed:isHead,observation:`fixture exit=${exit}`,bytes:Buffer.from(JSON.stringify({exit_code:exit,...(f1_layer?{f1_layer}:{})})),...(f1_layer?{f1_layer}:{})};
+   return {criterion,case_id:null,case_pin:{kind:"sha256",value:"b".repeat(64)},passed:isHead,observation:`fixture exit=${exit}`,bytes:Buffer.from(JSON.stringify({exit_code:exit,...(f1_layer?{f1_layer}:{})})),...(f1_layer?{f1_layer}:{})};
   });
   const execution={provider:'codex',code:0,repo:request.repo,revision:request.revision,actor:input.qaActor,qa_run_id:request.qa_run_id,stdin_sha256,observations};
   const verdict={verdict:isHead?'PASS':'FAIL',evidence_sha256:potetoQaObservationDigest(execution)};
@@ -34,7 +34,7 @@ describe('F1 protected issuer typed chain',()=>{
  it('signs full typed observations from protected execution and keeps generic pending DoD',async()=>{
   const f=setup(),envelope=await f.issue(),proof=JSON.parse(Buffer.from(envelope.body,'base64url'));
   expect(proof.f1_authority.layers.map(item=>item.layer)).toEqual(['scripted','unexpected_observation','exploration']);
-  expect(f.host.runRevision.mock.calls[0][0].criteria).toEqual([f.task.result.coding_pathway_selection.acceptance[0],...f.authority.layers.map(item=>item.criterion)]);
+  expect(f.host.runRevision.mock.calls[0][0].criteria.map(x=>x.criterion)).toEqual([f.task.result.coding_pathway_selection.acceptance[0],...f.authority.layers.map(item=>item.criterion)]);
   expect(readIndependentE2E(f.task,f.pin,f.publicKey,f.input.afterMerge,f.authority)?.verdict).toBe('PASS');
   expect(proof.evidence).toHaveLength(3);
   expect(f.host.readAuthority).toHaveBeenCalledTimes(2);

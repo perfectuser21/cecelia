@@ -15,6 +15,7 @@ export const F1_POLICY_PATHS = Object.freeze([
   'packages/brain/src/map/radius.js',
   'packages/brain/src/f1-authority-evidence/evidence.js',
   'packages/brain/src/routes/coding-merge-gate.js',
+  'packages/brain/src/lib/managed-github-candidate.js',
   'packages/brain/src/lib/poteto-independent-e2e.js',
   'packages/brain/scripts/fleet-worker/poteto-qa-probe.mjs',
   'packages/brain/scripts/fleet-worker/poteto-qa-issuer.mjs',

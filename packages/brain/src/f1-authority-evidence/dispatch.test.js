@@ -1,7 +1,7 @@
 import {createHash,createHmac} from 'node:crypto';
 import {afterEach,describe,it,expect,vi} from 'vitest';
 vi.mock('../machine-registry.js',()=>({resolveMachineId:value=>value,resolvePrimaryWorkerId:()=> 'fixture-machine'}));
-vi.mock('../execution-directory/directory.js',()=>({MANAGED_CODING_PROFILE:'coding',endpointValid:()=>true,directory:{current:()=>({version:1}),targets:()=>[{machine:'fixture-machine',provider:'codex',account:'fixture-account'}],matches:()=>true}}));
+vi.mock('../execution-directory/directory.js',()=>({MANAGED_CODING_PROFILE:'coding',WORKSPACE_CODING_PROFILE:'workspace',WORKSPACE_CODING_QA_PROFILE:'workspace-qa',endpointValid:()=>true,directory:{current:()=>({version:1}),targets:()=>[{machine:'fixture-machine',provider:'codex',account:'fixture-account'}],matches:()=>true}}));
 vi.mock('../execution-directory/store.js',()=>({authorize:async(_pool,_identity,work)=>work({node:{endpoints:{worker:'http://127.0.0.1:18999'}}})}));
 import {dispatchCodingQa} from '../execution-directory/coding-worker.js';
 const token='fixture-coding-qa-token-with-32-characters';

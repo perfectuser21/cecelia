@@ -15,8 +15,10 @@ function fixture(){
  const support_files=['runtime','sandbox'].map(name=>{const bytes=Buffer.from(`protected ${name} support fixture`);files.set('/protected/'+name,bytes);return {path:`packages/brain/scripts/f1-authority/${name}.mjs`,content_sha256:hash(bytes)};});
  const authority={schema_version:'f1-authority/v1',digest:'9'.repeat(64),activity_id:'aad25bdb-bdd6-47f4-9a99-e1176e23ac8b',workflow_id:'3c55862e-8507-4e8f-a249-a2db302a0c69',capability_id:'e6f803f2-8c48-4cce-a7a1-5b1bda5e9c29',activity_version_id:'235ca88b-7d28-4897-ac7d-0bb743f33167',workflow_version_id:'135ca88b-7d28-4897-ac7d-0bb743f33167',revision:'e'.repeat(40),source_set_sha256:'b'.repeat(64),contract_sha256:'c'.repeat(64),layers,support_files};
  const manifest={schema_version:'poteto-qa-cases/v1',repo:'perfectuser21/cecelia',repository:'/protected/repository',image:'sha256:'+'c'.repeat(64),f1_authority:authority,cases:layers.map(layer=>({...layer,fixture:'/protected/'+layer.layer,fixture_sha256:layer.content_sha256,argv:['node','/poteto-qa-case','/poteto-qa-input']}))};
- const input={repo:manifest.repo,revision:'a'.repeat(40),qa_run_id:'339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24',stdin:'protected input',stdin_sha256:hash('protected input'),criteria:layers.map(layer=>layer.criterion),f1_authority:authority};
+ const input={task_id:'aa1f01f5-b4de-4955-993b-407f95e4a8bf',candidate_revision:'a'.repeat(40),repo:manifest.repo,revision:'a'.repeat(40),qa_run_id:'339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24',stdin:'protected input',stdin_sha256:hash('protected input'),criteria:layers.map(({criterion})=>({criterion})),f1_authority:authority};
  const command=vi.fn(async(_bin,args)=>{
+  if(args[2]==='remote')return {code:0,stdout:Buffer.from('https://github.com/'+manifest.repo+'.git')};
+  if(args[2]==='fetch')return {code:0};
   if(args[0]==='-C'){
    const layer=layers.find(layer=>args[3]===`${authority.revision}:${layer.driver_path}`);
    const support=support_files.find(file=>args[3]===`${authority.revision}:${file.path}`);
@@ -34,7 +36,7 @@ function fixture(){
 describe('F1 protected probe pins',()=>{
  it('reads all fixed driver sources then annotates actual observed exits with typed identity',async()=>{
   const f=fixture(),report=await f.probe()(f.input);
-  expect(f.command.mock.calls.filter(([,args])=>args[0]==='-C')).toHaveLength(5);
+  expect(f.command.mock.calls.filter(([,args])=>args[2]==='show')).toHaveLength(5);
   expect(f.streamArchive).toHaveBeenCalledTimes(3);
   const typed=buildF1Evidence(f.authority,{head:f.input.revision,input_sha256:f.input.stdin_sha256,qa_run_id:f.input.qa_run_id},report.observations);
   expect(typed.layers.map(layer=>layer.layer)).toEqual(['scripted','unexpected_observation','exploration']);
@@ -50,7 +52,7 @@ describe('F1 protected probe pins',()=>{
   const f=fixture(),bytes=Buffer.from('ordinary transport fixture');
   f.files.set('/protected/ordinary',bytes);
   f.manifest.cases.push({criterion:'ordinary',fixture:'/protected/ordinary',fixture_sha256:hash(bytes),argv:['/usr/bin/printf','ordinary']});
-  f.input.criteria.push('ordinary');
+  f.input.criteria.push({criterion:'ordinary'});
   f.manifest.cases[0].argv=['/candidate/arbitrary-command','untrusted argument'];
   const original=f.streamArchive.getMockImplementation();
   f.streamArchive.mockImplementation(async options=>options.targetArgs.at(-1).endsWith('-3')?{sourceCode:0,code:0,stdout:Buffer.from('ordinary output'),stderr:Buffer.alloc(0)}:original(options));
@@ -75,12 +77,14 @@ describe('F1 protected probe pins',()=>{
   const f=fixture();change(f);await expect(f.probe()(f.input)).rejects.toThrow('poteto_qa_probe_f1_authority_untrusted');expect(f.streamArchive).not.toHaveBeenCalled();
  });
  it('rejects a different source blob even with a protected fixture',async()=>{
-  const f=fixture();f.command.mockResolvedValueOnce({code:0,stdout:Buffer.from('different fixed Git source')});
+  const f=fixture();f.command.mockResolvedValueOnce({code:0,stdout:Buffer.from('https://github.com/'+f.manifest.repo+'.git')}).mockResolvedValueOnce({code:0}).mockResolvedValueOnce({code:0,stdout:Buffer.from('different fixed Git source')});
   await expect(f.probe()(f.input)).rejects.toThrow('poteto_qa_probe_f1_driver_source_changed');expect(f.streamArchive).not.toHaveBeenCalled();
  });
  it('retains a real nonzero exit in typed observations and cannot build passing evidence',async()=>{
   const f=fixture();f.command.mockImplementation(async(_bin,args)=>{
-   if(args[0]==='-C'){const layer=f.authority.layers.find(layer=>args[3].endsWith(layer.driver_path));const support=f.authority.support_files.find(file=>args[3].endsWith(file.path));return {code:0,stdout:f.files.get('/protected/'+(layer?.layer??support.path.split('/').at(-1).replace('.mjs','')))};}
+   if(args[2]==='remote')return {code:0,stdout:Buffer.from('https://github.com/'+f.manifest.repo+'.git')};
+  if(args[2]==='fetch')return {code:0};
+  if(args[0]==='-C'){const layer=f.authority.layers.find(layer=>args[3].endsWith(layer.driver_path));const support=f.authority.support_files.find(file=>args[3].endsWith(file.path));return {code:0,stdout:f.files.get('/protected/'+(layer?.layer??support.path.split('/').at(-1).replace('.mjs','')))};}
    return {code:0,stdout:args[0]==='inspect'?Buffer.from('{"Status":"exited","ExitCode":1}'):Buffer.alloc(0)};
   });f.streamArchive.mockImplementation(async options=>{const index=Number(options.targetArgs.at(-1).split('-').at(-1));return {sourceCode:0,code:1,stdout:Buffer.from(JSON.stringify({schema_version:'f1-driver-result/v1',layer:f.authority.layers[index].layer,scope:'isolated-backend-http-pg',input_sha256:f.input.stdin_sha256,status:'FAIL',trace:[{action:'controlled business failure',observed:false}]})),stderr:Buffer.alloc(0)};});
   const report=await f.probe()(f.input);expect(report.observations.every(item=>item.passed===false)).toBe(true);

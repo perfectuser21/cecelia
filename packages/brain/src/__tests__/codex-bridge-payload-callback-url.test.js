@@ -50,7 +50,7 @@ vi.mock('../trace.js', () => ({
 
 // ── 其余副作用依赖最小化 mock ────────────────────────────────────────────
 vi.mock('../decisions-context.js', () => ({ getDecisionsSummary: vi.fn(async () => '') }));
-const dbQueryMock = vi.hoisted(() => vi.fn(async () => ({ rows: [] })));
+const dbQueryMock = vi.hoisted(() => vi.fn(async () => ({ rows: [], rowCount: 1 })));
 vi.mock('../db.js', () => ({ default: { query: dbQueryMock } }));
 vi.mock('../task-updater.js', () => ({
   updateTaskStatus: vi.fn(async () => {}),

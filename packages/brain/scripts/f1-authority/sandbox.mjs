@@ -71,7 +71,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
    CREATE TABLE workflow_activity_refs(id uuid PRIMARY KEY,workflow_id uuid,activity_id uuid,slot_key text,sequence_no integer,active boolean);
    CREATE TABLE activity_cells(id uuid PRIMARY KEY,step_id uuid,journey_id uuid,assertion_ref text,assertion_revision integer);
    CREATE TABLE schema_version(version text PRIMARY KEY,description text);
-   CREATE TABLE tasks(id uuid PRIMARY KEY,status text,claimed_by text,task_type text,payload jsonb,result jsonb,updated_at timestamptz DEFAULT now());
+   CREATE TABLE tasks(id uuid PRIMARY KEY,status text,claimed_by text,task_type text,executor_kind text,description text,payload jsonb,result jsonb,updated_at timestamptz DEFAULT now());
    CREATE TABLE harness_impact_contracts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),task_id uuid,status text,contract_body jsonb);
    CREATE TABLE work_routing_receipts(id uuid PRIMARY KEY,task_id uuid,map_scope jsonb,canonical_task_type text,supersedes_receipt_id uuid);
   `);
@@ -190,7 +190,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
     const qa='339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24',input=inputSha256;
     const proof={schema_version:'poteto-independent-e2e/v1',task_id:id,repo,pr,base,head,development_run_id:null,development_actor:selection.actor,qa_run_id:qa,qa_actor:'fixture:independent-qa',playbook:selection.playbook,source_revision:poteto,verdict:'PASS',
      codex:{base:{thread_id:'375ca88b-7d28-4897-ac7d-0bb743f33167',events_sha256:'4'.repeat(64),verdict:'FAIL'},head:{thread_id:'0d3a4f59-2921-4ac3-a7ff-4657c542589f',events_sha256:'5'.repeat(64),verdict:'PASS'}},
-     evidence:selection.acceptance.map(criterion=>({criterion,input_sha256:input,base:{observation:'fixture baseline',sha256:'2'.repeat(64)},head:{observation:'fixture target response',sha256:'3'.repeat(64)}})),
+     evidence:selection.acceptance.map(criterion=>({criterion,input_sha256:input,base:{case_id:null,case_pin:{kind:'sha256',value:'9'.repeat(64)},observation:'fixture baseline',sha256:'2'.repeat(64)},head:{case_id:null,case_pin:{kind:'sha256',value:'9'.repeat(64)},observation:'fixture target response',sha256:'3'.repeat(64)}})),
      f1_authority:{schema_version:'f1-qa-evidence/v1',authority_digest:authority.digest,authority_revision:authority.revision,
       activity_version_id:authority.activity_version_id,workflow_version_id:authority.workflow_version_id,source_set_sha256:authority.source_set_sha256,
       contract_sha256:authority.contract_sha256,head,input_sha256:input,qa_run_id:qa,layers:authority.layers.map(layer=>({...layer,revision:head,exit_code:0,artifact_sha256:'5'.repeat(64),observation_sha256:'6'.repeat(64)}))}};

@@ -119,8 +119,8 @@ test('two dormant contracts retain private ownership without falling into any de
     .map(name => 'packages/brain/src/__tests__/' + name);
   const collect = config => glob.sync(config.test.include, { cwd: resolve(root, 'packages/brain'),
     absolute: true, ignore: config.test.exclude }).map(path => relative(root, path));
-  assert.equal(privatePgTests.length, 45);
-  assert.equal(collect(privatePg).length, 43);
+  assert.equal(privatePgTests.length, 46);
+  assert.equal(collect(privatePg).length, 44);
   for (const file of manual) {
     assert.ok(privatePgTests.includes(file));
     for (const config of [brain, deep, privatePg]) assert.equal(collect(config).includes(file), false);
@@ -148,6 +148,6 @@ test('real Vitest discovery keeps both explicit contracts out of default unit/de
     assert.ok(line, 'actual Vitest discovery must return a receipt');
     const selected = JSON.parse(line.slice('DISCOVERY='.length));
     for (const file of files) assert.equal(selected.includes(file), explicit, config);
-    if (config.endsWith('debt-pg.config.mjs')) assert.equal(selected.length, explicit ? 45 : 43);
+    if (config.endsWith('debt-pg.config.mjs')) assert.equal(selected.length, explicit ? 46 : 44);
   }
 });

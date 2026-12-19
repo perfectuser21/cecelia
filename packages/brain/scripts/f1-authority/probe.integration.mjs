@@ -28,7 +28,7 @@ test('protected probe executes three real Docker drivers at fixed Git revisions,
    manifest.cases.push({...layer,fixture,fixture_sha256:layer.content_sha256,argv:['node','/poteto-qa-case','/poteto-qa-input']});
   }
   const actualDriverReports=[];
-  const probe=createPotetoQaProbe({manifest,command:observedDocker(actualDriverReports),docker:process.env.F1_DOCKER_BIN||'docker'});
+  const probe=createPotetoQaProbe({manifest,command:fixtureTransport(s,observedDocker(actualDriverReports)),docker:process.env.F1_DOCKER_BIN||'docker'});
   const executions=[];
   const stdin=JSON.stringify({purpose:'isolated F1 backend contract verification',seed:0xF12026});
   const envelope=await issuePotetoQa({pin:{task_id:s.id,...s.match,authority_digest:authority.digest},qaActor:'fixture:independent-qa',stdin},{
@@ -37,7 +37,7 @@ test('protected probe executes three real Docker drivers at fixed Git revisions,
    readTask:async()=> (await s.pool.query('SELECT * FROM tasks WHERE id=$1',[s.id])).rows[0],
    readAuthority:async()=>{const response=await s.client('get','/candidate/authority').query(s.match);assert.equal(response.status,200);return response.body.authority;},
    runRevision:async input=>{
-    const report=await probe({repo:input.repo,revision:input.revision,qa_run_id:input.qa_run_id,stdin:input.stdin,
+    const report=await probe({repo:input.repo,task_id:input.task_id,candidate_revision:input.candidate_revision,revision:input.revision,qa_run_id:input.qa_run_id,stdin:input.stdin,
      stdin_sha256:createHash('sha256').update(input.stdin).digest('hex'),criteria:input.criteria,f1_authority:input.f1_authority});
     assert.equal(report.observations.length,3);assert.ok(report.observations.every(item=>item.passed),JSON.stringify(actualDriverReports));
     const result={provider:'codex',code:0,...report,actor:input.qa_actor};
@@ -80,7 +80,7 @@ test('protected real Docker observers reject broken business validation and cand
    }
    return new Promise(resolve=>execFile(bin,args,{encoding:'buffer',maxBuffer:4*1024*1024,timeout:90000},(error,stdout,stderr)=>resolve({code:error?(Number.isInteger(error.code)?error.code:null):0,stdout,stderr})));
   };
-  const probe=createPotetoQaProbe({manifest:{schema_version:'poteto-qa-cases/v1',repo:s.match.repo,repository:s.source,image,f1_authority:authority,cases},command,docker:process.env.F1_DOCKER_BIN||'docker'});
+  const probe=createPotetoQaProbe({manifest:{schema_version:'poteto-qa-cases/v1',repo:s.match.repo,repository:s.source,image,f1_authority:authority,cases},command:fixtureTransport(s,command),docker:process.env.F1_DOCKER_BIN||'docker'});
   const results=[];
   for(const mutation of [
    {name:'validation-bypass',file:'packages/brain/src/f1-authority-evidence/evidence.js',change:bytes=>bytes.replace('export function validateF1Evidence(proof,authority,identity){','export function validateF1Evidence(proof,authority,identity){ return true;')},
@@ -93,7 +93,7 @@ test('protected real Docker observers reject broken business validation and cand
    const revision=execFileSync('/usr/bin/git',['-C',s.source,'commit-tree',tree,'-p',s.revision,'-m',mutation.name],{encoding:'utf8'}).trim();
    const stdin='{"purpose":"controlled real implementation mutation"}';
    const reportStart=driverReports.length;
-   const report=await probe({repo:s.match.repo,revision,qa_run_id:randomUUID(),stdin,stdin_sha256:createHash('sha256').update(stdin).digest('hex'),criteria:authority.layers.map(item=>item.criterion),f1_authority:authority});
+   const report=await probe({repo:s.match.repo,task_id:s.id,candidate_revision:revision,revision,qa_run_id:randomUUID(),stdin,stdin_sha256:createHash('sha256').update(stdin).digest('hex'),criteria:authority.layers.map(({criterion})=>({criterion})),f1_authority:authority});
    assert.equal(report.observations.length,3);
    const failed=report.observations.filter(item=>!item.passed);assert.ok(failed.length>=1);
    const expected=mutation.name==='validation-bypass'?/missing observed layer|explore missing/:/F1_CANDIDATE_EXIT:0/;
@@ -116,3 +116,14 @@ function observedDocker(reports){return async(bin,args)=>{
  }
  return new Promise(resolve=>execFile(bin,args,{encoding:'buffer',maxBuffer:4*1024*1024,timeout:90000},(error,stdout,stderr)=>resolve({code:error?(Number.isInteger(error.code)?error.code:null):0,stdout,stderr})));
 };}
+
+// The production probe verifies the canonical origin, but both fixture commits only exist in the private local repository.
+function fixtureTransport(s,run){
+ return async(bin,args)=>{
+  if(args[2]!=='fetch')return run(bin,args);
+  assert.equal(bin,'/usr/bin/git');
+  assert.deepEqual(args.slice(0,-1),['-C',s.source,'fetch','--no-tags','--force','https://github.com/'+s.match.repo+'.git']);
+  assert.match(args.at(-1),/^[0-9a-f]{40}$/);
+  return run(bin,['-C',s.source,'fetch','--no-tags','--force',s.source,args.at(-1)]);
+ };
+}

@@ -11,6 +11,7 @@ export const TASK_CREATION_INVENTORY = Object.freeze([
   { module: 'linux-pool/onboarding-flow.js', source: 'scheduler', creates_executable_task: false, migration_status: 'routed' },
   { module: 'linux-pool/runtime-service.js', source: 'scheduler', creates_executable_task: false, migration_status: 'routed' },
   { module: 'node-onboarding/service.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
+  { module: 'lib/registered-qa-author.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   { module: 'actions.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
   // 公共Runner按固定Activity创建独立子运行；同API路由边界，父回执不得代替子执行。
   { module: 'invocations/activity-worker.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
@@ -26,6 +27,8 @@ export const TASK_CREATION_INVENTORY = Object.freeze([
   { module: 'dispatch-helpers.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   { module: 'golden-path-contracts.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },
   { module: 'intent.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },
+  { module: 'coding-investigation-intake.js', source: 'conversation', creates_executable_task: true, migration_status: 'routed' },
+  { module: 'natural-language-coding-intake.js', source: 'conversation', creates_executable_task: true, migration_status: 'routed' },
   { module: 'impact-contract/gap-dependencies.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   // 棒4（决策 ee4842a6/3feeae3e）：scope/initiative 层退役，闭环检测清空为 no-op，不再建任务
   { module: 'learning.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },
@@ -35,6 +38,7 @@ export const TASK_CREATION_INVENTORY = Object.freeze([
   { module: 'proposal.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },
   // 2026-09-14 Notion 排单接手（双向·pull）：主理人 Notion Tasks 库 Delegated → createRoutedTask
   { module: 'notion-push-sync.js', source: 'inbox', creates_executable_task: true, migration_status: 'routed' },
+  { module: 'notion-foundation-dispatch.js', source: 'inbox', creates_executable_task: true, migration_status: 'routed', delegates_to: 'workflow-foundation/registry.js' },
   // 2026-09-23 接力棒（主理人拍板）：handoff.next_steps kind=task → 自动登记下一棒挂根；
   // 「决策」库草案改已决定 → 自动登记「执行拍板」子任务。都是 child 来源、source_id 幂等
   { module: 'lib/relay-baton.js', source: 'child', creates_executable_task: true, migration_status: 'routed' },

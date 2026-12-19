@@ -1,15 +1,19 @@
-import { createPublicKey, verify } from 'node:crypto';
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
+import { createPublicKey, verify } from 'node:crypto';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const encoding = /^[A-Za-z0-9_-]+$/;
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const hash = value => typeof value === 'string' && digest.test(value);
+const caseId = /^[a-z][a-z0-9-]{0,63}$/;
+const caseBinding = value => (value?.case_id === null || caseId.test(value?.case_id ?? ''))
+  && value?.case_pin?.kind === 'sha256' && hash(value.case_pin.value);
 const run = value => typeof value === 'string' && runId.test(value);
 const output = value => text(value?.observation) && hash(value.sha256);
 const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
+export const QA_STAGE_SEAL = 'qa_stage_seal';
 
 export function readIndependentE2E(task, identity, publicKey, stagePending = [], authority = null) {
   const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;
@@ -42,14 +46,31 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [],
     || !Array.isArray(proof.evidence) || proof.evidence.length !== selection.acceptance.length) return null;
 
   const pending = [];
+  const independentlyApproved = [];
+  const approvalHash = proof.stage_approval_sha256;
+  if (approvalHash !== undefined && !hash(approvalHash)) return null;
   for (const [index, item] of proof.evidence.entries()) {
     if (item?.criterion !== selection.acceptance[index]) return null;
+    if (item.stage_approval_sha256 !== undefined) {
+      if (item.pending !== 'after_merge' || item.stage_approval_sha256 !== approvalHash) return null;
+      independentlyApproved.push(item.criterion);
+    }
     if (item.pending === 'after_merge' && stagePending.includes(item.criterion)) pending.push(item.criterion);
     else if (item.pending !== undefined || !hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
+    else {
+      const legacyCases = item.base.case_id === undefined && item.base.case_pin === undefined
+        && item.head.case_id === undefined && item.head.case_pin === undefined;
+      if (!legacyCases && (!caseBinding(item.base) || !caseBinding(item.head)
+        || item.base.case_id !== item.head.case_id
+        || item.base.case_pin.kind !== item.head.case_pin.kind
+        || item.base.case_pin.value !== item.head.case_pin.value)) return null;
+    }
   }
-  if (pending.length === proof.evidence.length) return null;
-  if(authority&&!validateF1Evidence(proof,authority,identity))return null;
+  if (authority && !validateF1Evidence(proof, authority, identity)) return null;
+  if (pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
-    base: proof.base, head: proof.head, pending_criteria: pending };
+    base: proof.base, head: proof.head, pending_criteria: pending,
+    ...(approvalHash && { stage_approval_sha256: approvalHash,
+      stage_approval_pending_criteria: independentlyApproved }) };
 }

@@ -1,5 +1,6 @@
 /** 空类型当前合同：真实prompt默认解析；旧Claude派发拒绝，不复活已删task_type修正。 */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+vi.mock('../lib/coding-investigation-materials.js', () => ({ readMethod: async () => ['固定模式', '固定调查'] }));
 const io = vi.hoisted(() => ({ query: vi.fn(), spawn: vi.fn(() => { throw new Error('禁止真实spawn'); }) }));
 vi.mock('../db.js', () => ({ default: { query: io.query } }));
 vi.mock('../runtime-safety.js', async (original) => ({ ...await original(), assertExternalExecutionAllowed: vi.fn() }));
@@ -56,7 +57,9 @@ describe('空task_type真实消费者合同', () => {
   });
   it('已有非dev类型经真实handler，不被payload.skill改派', async () => {
     const task = { id: 'owned-review', task_type: 'code_review', payload: { skill: '/dev', repo_path: '/owned/repo', since_hours: 4 } };
-    expect(await executor.preparePrompt(task)).toBe('/code-review /owned/repo --since=4h');
+    const prompt = await executor.preparePrompt(task);
+    for (const part of ['固定调查', '/owned/repo', '4h']) expect(prompt).toContain(part);
+    expect(prompt).not.toMatch(/^\s*\/dev/);
     expect(task.task_type).toBe('code_review');
   });
   it('空类型旧派发当前明确拒绝退役Claude通道，不恢复旧null修正', async () => {

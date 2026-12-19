@@ -1,7 +1,7 @@
 import { promisify } from 'node:util';
 import { access, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { CANVAS_ASSERTION_REF, CANVAS_SOURCE } from './canvas-batch-source-policy.js';
+import { CANVAS_ASSERTION_REF, CANVAS_MASHUP_OUTPUT_ASSERTION_REF, CANVAS_SOURCE } from './canvas-batch-source-policy.js';
 import { EXECUTOR_KIND, PROBE_REF_PREFIX, parseProbeRef } from './step-probe-spec.js';
 const SHA256 = /^sha256:[0-9a-f]{64}$/;
 const SHELL_META = /[;&|`$<>()"'\\]/;
@@ -55,7 +55,7 @@ function classify(ref) {
     if (!parsed) fail('ASSERTION_PROBE_KEY_INVALID', `Probe assertion key invalid: ${ref}`);
     return { kind: 'probe', key: parsed.keys.join(','), keys: parsed.keys, executor_kind: EXECUTOR_KIND };
   }
-  if (ref === CANVAS_ASSERTION_REF) {
+  if (ref === CANVAS_ASSERTION_REF || ref === CANVAS_MASHUP_OUTPUT_ASSERTION_REF) {
     return { kind: 'bun', path: CANVAS_SOURCE.assertion_path };
   }
   if (ref.startsWith('manual:')) {
@@ -98,7 +98,7 @@ export function canonicalAssertionCommandText(assertionRef) {
   const pathRef = assertCanonicalLedgerPath(shape.path);
   if (shape.kind === 'vitest') return `npx vitest run ${pathRef}`;
   if (shape.kind === 'node') return `node --test ${pathRef}`;
-  if (shape.kind === 'bun') return CANVAS_ASSERTION_REF.slice(7);
+  if (shape.kind === 'bun') return assertionRef.slice(7);
   if (shape.kind === 'pytest') return `python3 -m pytest ${pathRef}`;
   if (shape.kind === 'bash') return `bash ${pathRef}`;
   fail('ASSERTION_NOT_RUNNABLE');
@@ -108,7 +108,7 @@ export function canonicalAssertionArgv(assertionRef) {
   const pathRef = assertCanonicalLedgerPath(shape.path);
   if (shape.kind === 'vitest') return ['npx', 'vitest', 'run', pathRef];
   if (shape.kind === 'node') return ['node', '--test', pathRef];
-  if (shape.kind === 'bun') return CANVAS_ASSERTION_REF.slice(7).split(' ');
+  if (shape.kind === 'bun') return assertionRef.slice(7).split(' ');
   if (shape.kind === 'pytest') return ['python3', '-m', 'pytest', pathRef];
   if (shape.kind === 'bash') return ['bash', pathRef];
   fail('ASSERTION_NOT_RUNNABLE');

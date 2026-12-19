@@ -1,3 +1,5 @@
+import {authorizedAuthorRoute} from './lib/registered-qa-author-route.js';
+import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertAppServerAuthority} from './app-server/task-authority.js';
@@ -120,8 +122,6 @@ export function isHeadedLedgerRequest(request = {}) {
   return request.task?.executor_kind === 'headed-session';
 }
 
-const AGENT_DEVELOPMENT_REPOS = new Set(['cecelia', 'perfectuser21/cecelia', 'zenithjoy-workspace', 'perfectuser21/zenithjoy-workspace']);
-
 export function selectPipeline(input) {
   const axes = {
     artifact_kind: input.artifact_kind ?? 'code',
@@ -180,6 +180,7 @@ export function selectPipeline(input) {
 
 export function routeWork(input, repositoryFacts = [], context = {}) {
   assertActiveDevelopmentTask({kernel_continuation: input.kernel_continuation, task_type: input.requested_task_type ?? input.task?.task_type, payload:{...(input.metadata || {}), ...(input.task?.payload || {})}});
+  const authorRoute = authorizedAuthorRoute(input,context);
   const previewCache = assertLinuxPoolAuthority(input, context) || assertJanitorAuthority(input, context) || assertAppServerAuthority(input, context);
   const request = normalizeWorkRequest(input);
   const work_kind = previewCache ? 'operations' : classifyWork(request);
@@ -187,9 +188,15 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
   const answer_known = classifyAnswerKnown(request);
   // execution 类交付物是 run,不强制解析 repo(map/impact 尺子不适用)
   const codingCode = work_kind === 'coding_mutation' && artifact_kind === 'code';
-  const repo = codingCode ? resolveRepo(request, repositoryFacts) : null;
+  const repo = authorRoute?.repo ?? (codingCode ? resolveRepo(request, repositoryFacts) : null);
   const headed = codingCode && isHeadedLedgerRequest(input);
-  if (codingCode && !headed && !AGENT_DEVELOPMENT_REPOS.has(repo)) {
+  const { TOONFLOW, hasToonflowCodingScope, supportsOrdinaryManagedCoding } = managedRepositories;
+  const toonflow = repo === TOONFLOW.registry && request.repo_hint === TOONFLOW.repo
+    && hasToonflowCodingScope(input.map_scope_hint);
+  const registered = repositoryFacts.some(fact => fact.repo === repo && typeof fact.managed_coding_repo === 'string'
+    && [fact.managed_coding_repo, fact.managed_coding_repo.split('/')[1]].includes(repo));
+  if ((request.map_scope_hint.includes(TOONFLOW.scope) && (!codingCode || headed || !toonflow))
+    || (codingCode && !headed && !supportsOrdinaryManagedCoding(repo) && !toonflow && !registered)) {
     const error = new Error('agent_repo_unsupported');
     error.code = 'agent_repo_unsupported';error.repo = repo;throw error;
   }
@@ -206,8 +213,9 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
     repo,
     map_scope: request.map_scope_hint || [],
     router_version: ROUTER_VERSION,
-    route_reason: `mutation_intent:${request.mutation_intent}`,
+    route_reason: authorRoute ? 'registered_qa_case_author' : `mutation_intent:${request.mutation_intent}`,
     evidence: {
+      ...(authorRoute?.evidence ?? {}),
       source: request.source,
       ...(request.branch ? { branch: request.branch } : {}),
       ...(request.base_sha ? { base_sha: request.base_sha } : {}),

@@ -1,0 +1,102 @@
+import { generateKeyPairSync } from 'node:crypto';
+import * as author from './poteto-qa-author.mjs';
+import * as qaLedger from './poteto-qa-ledger.mjs';
+import * as qaCodex from './poteto-qa-codex.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import launcherPolicy from './coding-runner.cjs';
+import { createIsolatedProbe, launchPotetoQa } from './poteto-qa-launch.mjs';
+
+const roots = [];
+afterEach(() => roots.splice(0).forEach(root => fs.rmSync(root, { recursive: true, force: true })));
+
+describe('Poteto QA protected launcher', () => {
+  it('preserves an allowlisted protected-probe failure reason', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-launch-'));
+    roots.push(root);
+    fs.chmodSync(root, 0o700);
+    const launcher = path.join(root, 'probe.sh');
+    fs.writeFileSync(launcher, '#!/bin/sh\ncat >/dev/null\nprintf %s\\n poteto_qa_probe_revision_sync_failed >&2\nexit 1\n', { mode: 0o700 });
+    const policy = {
+      loadCodingLauncher: () => ({ launcher, launcherSha256: 'fixture', launcherUid: process.getuid() }),
+      verifiedLauncher: () => {},
+    };
+
+    await expect(createIsolatedProbe('fixture-profile', policy)({ criterion: 'fixture' }))
+      .rejects.toThrow('poteto_qa_probe_revision_sync_failed');
+  });
+});
+
+it('作者阶段只打开专用复核私钥，不能打开最终验收签发私钥', async () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-review-key-'));
+  roots.push(root);
+  const fixture=(name, value)=>{
+    const file=path.join(root,name);
+    fs.writeFileSync(file,value,{mode:0o600});
+    return file;
+  };
+  const finalKey=path.join(root,'final-key'), reviewKey='/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
+  const profile=fixture('profile',JSON.stringify({brain_token_file:fixture('brain','b'),
+    github_token_file:fixture('git','g'),brain_url:'http://localhost:5221/api/brain',signing_key_file:finalKey,case_review_key_file:finalKey}));
+  const opened=[];
+  const open=fs.openSync;
+  const spy=vi.spyOn(fs,'openSync').mockImplementation((file,...args)=>{
+    opened.push(file);
+    if (file===reviewKey) throw Error('隔离夹具读到专用钥匙');
+    return open(file,...args);
+  });
+  const policy=vi.spyOn(launcherPolicy,'requireProtectedParents').mockImplementation(()=>{});
+  const judge=vi.spyOn(qaCodex,'createReadOnlyQaSession').mockReturnValue(async () => {});
+  try {
+    await expect(launchPotetoQa({phase:'case-author'},profile)).rejects.toThrow('隔离夹具读到专用钥匙');
+    expect(opened).toContain(reviewKey);
+    expect(opened).not.toContain(finalKey);
+  } finally {judge.mockRestore(); spy.mockRestore(); policy.mockRestore();}
+});
+
+
+it.each([
+  ['perfectuser21/cecelia', [], undefined],
+  ['perfectuser21/zenithjoy-workspace', [], null],
+  ['perfectuser21/zenithjoy-workspace', ['原仓合后核验'], undefined],
+])('候选与用例作者的真实启动入口使用同一分期边界 %s', async (repo, expected, development_run_id) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-stage-launch-'));
+  roots.push(root);
+  const fixture = (name, value) => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, value, { mode: 0o600 });
+    return file;
+  };
+  const criterion = '原仓合后核验';
+  const key = fixture('key', generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  const profile = fixture('profile', JSON.stringify({
+    brain_token_file: fixture('brain', 'fixture'), github_token_file: fixture('git', 'fixture'),
+    signing_key_file: key, after_merge: [criterion],
+  }));
+  const open = fs.openSync;
+  const readKey = vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) =>
+    open(file === '/usr/local/etc/cecelia/poteto-qa-case-review-key.pem' ? key : file, ...args));
+  const validateParents = vi.spyOn(launcherPolicy, 'requireProtectedParents').mockImplementation(() => {});
+  const loadProbe = vi.spyOn(launcherPolicy, 'loadCodingLauncher').mockReturnValue({ launcher: '/fixture' });
+  const readLedger = vi.spyOn(qaLedger, 'createPotetoQaLedger').mockReturnValue({
+    readTask: async () => ({ result: { coding_pathway_selection: { acceptance: [criterion] } } }),
+  });
+  const runIssuer = vi.spyOn(qaLedger, 'runManagedPotetoQa').mockResolvedValue(undefined);
+  const runAuthor = vi.spyOn(author, 'authorMissingCases').mockResolvedValue(undefined);
+  const judge = vi.spyOn(qaCodex, 'createReadOnlyQaSession').mockReturnValue(async () => {});
+  try {
+    const pin = { repo, development_run_id, ...(development_run_id === null && { criteria_sha256: 'a'.repeat(64) }) };
+    await launchPotetoQa(pin, profile);
+    await launchPotetoQa({ ...pin, phase: 'case-author' }, profile);
+    for (const entry of [runIssuer, runAuthor]) {
+      expect(entry.mock.calls[0][1].readStageApproval).toEqual(expected.length ? undefined : expect.any(Function));
+    }
+    expect(runIssuer.mock.calls[0][0].afterMerge).toEqual(expected);
+    expect(JSON.parse(runIssuer.mock.calls[0][0].stdin).after_merge).toEqual(expected);
+    expect(runAuthor.mock.calls[0][1].afterMerge).toEqual(expected);
+  } finally {
+    for (const spy of [judge, runAuthor, runIssuer, readLedger, loadProbe, validateParents, readKey]) spy.mockRestore();
+  }
+});

@@ -11,18 +11,38 @@ async function activityFact(db, c, input) {
   requireCommander(path && (!d.activity_id || path.activity_id === d.activity_id), '活动不属于冻结路径');
   const activity = context.activities.find(a => a.id === path.activity_definition_version_id && a.activity_id === path.activity_id);
   requireCommander(activity, '冻结活动定义缺失');
-  const shell = activity.payload.contract?.by === 'shell';
+  const executor = activity.payload.contract?.by;
+  const shell = executor === 'shell';
+  // 旧版 agent 只报告活动结束。冻结合同未指明 agent 时，禁止从回执推定执行类型。
+  const legacy = input.type === 'activity_completed' && d.outcome === 'completed';
+  requireCommander(!legacy || executor === 'agent', 'outcome must be one of pass|fail|skipped|unknown');
   const evidence = { ...(d.evidence ?? {}), runtime_snapshot_sha256: e.definition.runtime_snapshot_sha256 };
   const span = normalizeSpan({ run_id: e.run_id, workflow_id: e.definition.workflow_id,
     activity_id: path.activity_id, step_id: path.step_id, started_at: d.started_at,
     ended_at: input.type === 'activity_completed' ? d.ended_at : null,
     executor_kind: shell ? 'code' : 'agent', executor_id: shell ? 'commander-shell' : 'work-commander',
-    model: shell ? null : (d.model ?? 'codex'), outcome: d.outcome ?? 'unknown',
+    model: shell ? null : (d.model ?? 'codex'),
+    outcome: legacy ? 'unknown' : (d.outcome ?? 'unknown'),
     evidence, occurrence_key: `commander:${e.attempt}:${input.seq}`, identity_protocol: 2,
     run_binding_id: context.binding.id, reference_id: path.reference_id,
     workflow_definition_version_id: e.definition.workflow_definition_version_id,
     activity_definition_version_id: path.activity_definition_version_id, attempt_key: e.definition.attempt_key }, 0);
   if (input.type === 'activity_completed') await writeSpans(db, [span], { transactionClient: db });
+}
+// 接收与历史对账从同一份原始事件、冻结合同派生交付；拒绝成功声明不改变原件摘要。
+export function deriveDelivery(input, envelope) {
+  try {
+    validateDelivery(input.data, envelope);
+    return { delivery: input.data };
+  } catch (err) {
+    if (err.code !== 'COMMANDER_OUTPUT_CONTRACT_INVALID') throw err;
+    const code = 'output_contract_invalid';
+    const failure = { code, message: err.message, claimed_status: input.data.status, original_failure: input.data.failure ?? null };
+    return {
+      delivery: { ...input.data, status: 'failed', failure },
+      success_claim_rejected: { code, reason: err.message, seq: input.seq },
+    };
+  }
 }
 export async function receiveCommanderEvent(pool, taskId, input) {
   bounded(input, 210000, '反馈'); bounded(input?.data, 200000, '事件data');
@@ -36,14 +56,7 @@ export async function receiveCommanderEvent(pool, taskId, input) {
     requireCommander(!c.delivery, '终态交付后只允许原样重放', 409);
     if (input.type.startsWith('activity_')) await activityFact(db, c, input);
     if (input.type === 'delivery') {
-      try { validateDelivery(input.data, c.envelope); c.delivery = input.data; }
-      catch (err) {
-        if (err.code !== 'COMMANDER_OUTPUT_CONTRACT_INVALID') throw err;
-        // 身份及结构已验证：按原hash接受事件，拒绝成功声明而非卡住不可变反馈队列。
-        c.delivery = { ...input.data, status: 'failed', failure: { code: 'output_contract_invalid', message: err.message,
-          claimed_status: input.data.status, original_failure: input.data.failure ?? null } };
-        c.success_claim_rejected = { code: 'output_contract_invalid', reason: err.message, seq: input.seq };
-      }
+      Object.assign(c, deriveDelivery(input, c.envelope));
       c.phase = 'awaiting_stop';
       c.resume_condition = 'official_status_execution_stopped';
     } else if (input.type === 'blocked') {

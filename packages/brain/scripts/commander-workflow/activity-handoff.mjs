@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import Ajv from 'ajv';
 import {canonical,digest} from '../../src/orchestrator/commander-decision.js';
 import {durableWrite} from '../../src/orchestrator/activity-supervisor.js';
 import {prepareCheckerEvidence,readCheckerEvidence} from './checker-evidence.mjs';
 import {hostToolsAreQuiescent} from './skill-tools-mcp.mjs';
+import {nativeAdbControlJournal,nativeAdbReceiptDirectory} from './activity-adb.mjs';
 
 const isRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const checksum=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -33,7 +35,32 @@ function syncDirectory(directory){
   try{fs.fsyncSync(file);}finally{fs.closeSync(file);}
 }
 
-export function archiveActivityHandoff({delivery,identity,proposal,config,cwd,directory,deadlineMs,denied=[]}){
+function readNativeControlJournal(directory){
+  const journal=path.join(directory,nativeAdbControlJournal);
+  try{
+    const fd=fs.openSync(journal,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+    let records;
+    try{
+      const stat=fs.fstatSync(fd);
+      requireHandoff(stat.isFile()&&stat.nlink===1&&stat.uid===process.getuid()&&(stat.mode&0o077)===0&&stat.size<=1024*1024,
+        'delivery_native_control_receipt_unverified');
+      records=fs.readFileSync(fd,'utf8').trimEnd().split('\n').map(line=>JSON.parse(line));
+    }finally{fs.closeSync(fd);}
+    requireHandoff(records.length%2===0,'delivery_native_control_receipt_unverified');
+    const terminal=new Map();
+    for(let i=0;i<records.length;i+=2){
+      const [attempt,result]=records.slice(i,i+2),sequence=i/2+1;
+      requireHandoff(attempt?.state==='attempted'&&result?.state==='terminal'&&attempt.sequence===sequence&&result.sequence===sequence
+        &&typeof attempt.operation==='string'&&attempt.operation===result.operation&&Number.isSafeInteger(attempt.at_ms)
+        &&Number.isSafeInteger(result.at_ms)&&Number.isInteger(result.exit_code)
+        &&result.exit_code>=0&&result.exit_code<=255,'delivery_native_control_receipt_unverified');
+      terminal.set(sequence+'.json',result);
+    }
+    return terminal;
+  }catch{throw Error('delivery_native_control_receipt_unverified');}
+}
+
+export function archiveActivityHandoff({delivery,identity,proposal,config,cwd,directory,deadlineMs,denied=[],allowNativeAdbControlReceipt=false}){
   const schema=delivery.schema;
   requireHandoff(isRecord(schema)&&schema.type==='object'&&Buffer.byteLength(JSON.stringify(schema))<=32768,'delivery_schema_invalid');
   // The existing execution envelope may already carry the declared evidence map.
@@ -70,7 +97,14 @@ export function archiveActivityHandoff({delivery,identity,proposal,config,cwd,di
     assertDeliverySchema();
   }
   requireItemEvidence(delivery.item_scope,payload);
-  const actionDirectory=fs.realpathSync(directory);
+  const actionDirectory=fs.realpathSync(directory),cwdRoot=fs.realpathSync(cwd);
+  const nativeReceiptRoot=path.relative(cwdRoot,path.join(actionDirectory,nativeAdbReceiptDirectory));
+  const nativeReceiptPrefix=nativeReceiptRoot+path.sep;
+  const nativeReceipts=entries.filter(({source})=>typeof source==='string'&&source.startsWith(nativeReceiptPrefix));
+  if(nativeReceipts.length)requireHandoff(allowNativeAdbControlReceipt===true&&!path.isAbsolute(nativeReceiptRoot)
+    &&!nativeReceiptRoot.split(path.sep).includes('..')
+    &&nativeReceipts.every(({source})=>/^[1-9]\d*\.json$/.test(source.slice(nativeReceiptPrefix.length))),
+  'delivery_native_control_receipt_unverified');
   const final=path.join(actionDirectory,'handoff'), manifestPath=path.join(final,'manifest.json');
   if(fs.existsSync(final)){
     requireHandoff(fs.realpathSync(final)===final&&fs.realpathSync(manifestPath)===manifestPath,'delivery_archive_invalid');
@@ -87,7 +121,6 @@ export function archiveActivityHandoff({delivery,identity,proposal,config,cwd,di
     return manifest;
   }
 
-  const cwdRoot=fs.realpathSync(cwd);
   const receiptRoot=path.relative(cwdRoot,path.join(actionDirectory,'host-tools'));
   const receiptPrefix=receiptRoot+path.sep;
   const brokerReceipts=entries.filter(({source})=>typeof source==='string'&&source.startsWith(receiptPrefix));
@@ -102,6 +135,11 @@ export function archiveActivityHandoff({delivery,identity,proposal,config,cwd,di
     roots=[...new Set([...roots,receiptRoot])];
   }
 
+  const nativeTerminal=nativeReceipts.length?readNativeControlJournal(actionDirectory):undefined;
+  if(nativeTerminal){
+    requireHandoff(Array.isArray(roots),'checker_evidence_config_invalid');
+    roots=[...new Set([...roots,nativeReceiptRoot])];
+  }
   const temporary=fs.mkdtempSync(path.join(actionDirectory,'.handoff-'));
   try{
     fs.mkdirSync(path.join(temporary,'files'),{mode:0o700});
@@ -115,6 +153,12 @@ export function archiveActivityHandoff({delivery,identity,proposal,config,cwd,di
       if(!fetched.has(source)){
         const {receipt,bytes}=readCheckerEvidence(reader,{path:source},{includeBytes:true});
         requireHandoff(receipt.status==='available'&&bytes,'delivery_evidence_unavailable:'+scope+':'+role);
+        if(nativeTerminal&&source.startsWith(nativeReceiptPrefix)){
+          const event=nativeTerminal.get(source.slice(nativeReceiptPrefix.length));
+          requireHandoff(event&&isDeepStrictEqual(JSON.parse(bytes.toString('utf8')),
+            {...event,action_name:'adb-control-'+identity.action_id+'-'+event.sequence,path:source,identity}),
+          'delivery_native_control_receipt_unverified');
+        }
         totalBytes+=bytes.length;
         requireHandoff(totalBytes<=32*1024*1024,'delivery_evidence_bytes_exceeded');
         const file='files/'+receipt.sha256;
