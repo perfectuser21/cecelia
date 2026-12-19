@@ -43,6 +43,12 @@ function mockRequest(response, cleanupStatus = 200) {
 }
 
 describe('runOpenAIAgent', () => {
+  it('收尾期限已过时不越过底座期限并报告未确认', async () => {
+    const fetchImpl = mockRequest(stream([created, turn, part('答复'), done]));
+    const result = await runOpenAIAgent({ ...OPTS, cleanupDeadlineMs: Date.now() - 1, fetchImpl });
+    expect(result.cleanupStatus).toBe('unconfirmed');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
   it('读取分块 UTF-8 及 CRLF，按顺序返回最终根回合文本并清理会话', async () => {
     const fetchImpl = mockRequest(stream([
       created, turn,
@@ -80,9 +86,9 @@ describe('runOpenAIAgent', () => {
   ])('%s不会报成功，并尽力清理', async (_, events, code) => {
     const fetchImpl = mockRequest(stream(events, '\n\n', 1024));
     await expect(runOpenAIAgent({ ...OPTS, fetchImpl })).rejects.toMatchObject({
-      code, status: 502, sessionId: SESSION, cleanupStatus: 'deleted',
+      code, status: 502, sessionId: SESSION, cleanupStatus: 'unconfirmed',
     });
-    expect(fetchImpl).toHaveBeenNthCalledWith(2, URL + '/' + SESSION, expect.objectContaining({ method: 'DELETE' }));
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, URL + '/' + SESSION + '/events', expect.objectContaining({ method: 'POST' }));
   });
 
   it('拒绝未经本次新建事件绑定的会话，不删除任意会话', async () => {

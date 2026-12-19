@@ -1,3 +1,4 @@
+import { assertNoAudioPlanImplementationRoute, isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import { assertCanvasImpactRoute } from '../lib/canvas-batch-source.js';
 /**
@@ -175,6 +176,7 @@ router.get('/tasks/:taskId/impact-contract', async (req, res) => {
   try {
     const { taskId } = req.params;
     const contract = await getActiveImpactContract(pool, taskId);
+    await assertNoAudioPlanImplementationRoute(pool, taskId);
 
     if (!contract) {
       return res.status(404).json({
@@ -186,7 +188,7 @@ router.get('/tasks/:taskId/impact-contract', async (req, res) => {
     if (isCanvasRepository(contract.repo)) await assertCanvasImpactRoute(pool, taskId, contract);
     return res.status(200).json(contract);
   } catch (err) {
-    if (err.status && err.code?.startsWith('canvas_')) return res.status(err.status).json({ error: err.code });
+    if (isAudioPlanFailure(err) || (err.status && err.code?.startsWith('canvas_'))) return res.status(err.status).json({ error: err.code });
     console.error('[impact-contracts] GET /tasks/:taskId/impact-contract error:', err);
     return res.status(500).json({ error: 'internal_server_error', message: err.message });
   }
@@ -271,6 +273,7 @@ router.post('/tasks/:taskId/impact-contract/diff-evaluate', internalAuthOrLoopba
       });
     }
 
+    await assertNoAudioPlanImplementationRoute(pool, taskId);
     const result = await evaluateDiffGate({
       db: pool,
       taskId,
@@ -292,6 +295,7 @@ router.post('/tasks/:taskId/impact-contract/diff-evaluate', internalAuthOrLoopba
 
     return res.status(httpStatus).json(result);
   } catch (err) {
+    if (isAudioPlanFailure(err)) return res.status(err.status).json({ gate: 'impact_unknown', reason: err.code, retryable: false });
     console.error('[impact-contracts] POST /tasks/:taskId/impact-contract/diff-evaluate error:', err);
     return res.status(500).json({ error: 'internal_server_error', message: err.message });
   }

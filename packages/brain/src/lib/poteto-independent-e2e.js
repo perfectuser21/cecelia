@@ -1,4 +1,6 @@
+import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createPublicKey, verify } from 'node:crypto';
+import { readTaskCodingSelection } from './coding-pathway-completion.js';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -14,25 +16,32 @@ const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
 export const QA_STAGE_SEAL = 'qa_stage_seal';
 
-export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
-  const { coding_pathway_selection: selection, independent_e2e: envelope } = task.result;
-  if (!publicKey || identity.base === identity.head
-    || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
+export function readSignedIndependentBody(envelope, publicKey) {
+  if (!publicKey || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
     || typeof envelope.signature !== 'string' || envelope.signature.length !== 86 || !encoding.test(envelope.signature)) return null;
 
-  let proof;
   try {
     const key = publicKey.type === 'public' ? publicKey : createPublicKey(publicKey);
     const body = Buffer.from(envelope.body, 'base64url');
     if (key.asymmetricKeyType !== 'ed25519' || !verify(null, body, key, Buffer.from(envelope.signature, 'base64url'))) return null;
-    proof = JSON.parse(body.toString('utf8'));
+    return JSON.parse(body.toString('utf8'));
   } catch {
     return null;
   }
+}
 
+export function readIndependentE2E(task, identity, publicKey, stagePending = [], authority = null) {
+  const proof = readSignedIndependentBody(task.result.independent_e2e, publicKey);
+  return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending, authority) : null;
+}
+
+export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
+  if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
+  const selection = readTaskCodingSelection(task);
+  if (!selection) return null;
   const developmentRun = task.payload?.current_run_id ?? null;
   const developmentActor = task.result.ship_candidate.actor;
-  if (proof?.schema_version !== 'poteto-independent-e2e/v1' || proof.task_id !== task.id
+  if (proof.task_id !== task.id
     || proof.repo !== identity.repo || proof.pr !== identity.pr || proof.base !== identity.base || proof.head !== identity.head
     || proof.development_run_id !== developmentRun || (developmentRun !== null && !run(developmentRun))
     || (developmentRun === null && task.payload?.mode === 'headless') || proof.development_actor !== developmentActor
@@ -65,6 +74,7 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [])
         || item.base.case_pin.value !== item.head.case_pin.value)) return null;
     }
   }
+  if (authority && !validateF1Evidence(proof, authority, identity)) return null;
   if (pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,

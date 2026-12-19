@@ -10,9 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import { registeredProductCases } from './coding-poteto-registered.cases.js';
+import { codingReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 
 const require = createRequire(import.meta.url);
-const { launchPoteto } = require('./coding-poteto.cjs');
+const { launchPoteto, RECEIPT_FILES } = require('./coding-poteto.cjs');
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const shellRunner = 'packages/brain/scripts/codex-bridge/runner.sh';
 const authModule = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
@@ -47,15 +48,27 @@ async function fixture(run, { workspace = false, toonflow = false, registered = 
     ? join(worktrees, 'registered-products', ...job.repo.split('/'), job.task_id, job.run_id, 'repository', 'model.json')
     : join(repo,'model.json');
   const done = () => existsSync(modelOutput);
-  const select = {playbook:'bug-fix', source_revision:'a'.repeat(40)};
   let currentRunId=job.run_id;
   let task = { task_type: 'codex_dev', executor_kind: 'external-worker', claimed_by: 'brain-tick-7' };
   let binding = { base_repo: job.repo, branch: job.branch };
   const brain = createServer((_req,res)=>{
     res.setHeader('content-type','application/json');
+    const result = codingReceipt(job.task_id);
+    result.coding_pathway_selection.actor = task.claimed_by;
+    if (done() && (registered || toonflow)) {
+      const actor = task.claimed_by, head = 'a'.repeat(40), pr_url = 'https://github.com/' + job.repo + '/pull/41';
+      const proof = result.coding_pathway_verification;
+      Object.assign(proof, { actor, head_sha: head, pr_url });
+      result.ship_candidate = { task_id: job.task_id, stage: 'candidate', actor, head_sha: head, pr_url,
+        evidence: proof.evidence.map(item => ({path:item.ref,sha256:item.sha256})) };
+      result.independent_e2e = { signature: 'fixture' };
+      result[registered ? 'registered_coding_qa_verified' : 'toonflow_coding_qa_verified'] = {
+        task_id: job.task_id, repo: job.repo, pr_url, base: binding.base_sha, head, run_id: currentRunId, signature: 'fixture',
+      };
+    }
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
       payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
-      result:{coding_pathway_selection:select,coding_pathway_verification:{...select,task_id:job.task_id,verdict:'pass'}}}));
+      result}));
   });
   try {
     for (const folder of [release,repo,worktrees,account,skills,home,config,runDir]) mkdirSync(folder,{mode:0o700,recursive:true});
@@ -65,6 +78,7 @@ async function fixture(run, { workspace = false, toonflow = false, registered = 
       'scripts/skills-source.py':'# launcher fixture\n',
       'scripts/ensure-skills-source.sh': `set -e\ntest "$SKILLS_SOURCE_DIR" = ${JSON.stringify(skills)}\nmkdir -p "$1/.claude/skills/dev"\necho "固定开发方法" > "$1/.claude/skills/dev/SKILL.md"\n`,
     };
+    for (const file of RECEIPT_FILES) files['packages/brain/' + file] = readFileSync(join(source,'packages/brain',file));
     const git = (cwd,args) => execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-C',cwd,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
     const skillFiles = ['dev/SKILL.md', 'engine-ship/SKILL.md', 'engine-pr-watchdog/SKILL.md'];
     let toonflowPin;

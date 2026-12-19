@@ -77,11 +77,11 @@ export function createPotetoQaRunRevision(options) {
   const {actor, readIsolatedEvidence} = options;
   if (typeof readIsolatedEvidence !== 'function') throw new Error('poteto_qa_codex_config_invalid');
   const runJudge = createReadOnlyQaSession(options);
-  return async ({ repo, task_id, revision, candidate_revision, qa_run_id, qa_actor, stdin, criteria }) => {
+  return async ({ repo, task_id, revision, candidate_revision, qa_run_id, qa_actor, stdin, criteria, f1_authority }) => {
     if (qa_actor !== actor) throw new Error('poteto_qa_codex_actor_mismatch');
     const stdin_sha256 = sha256(stdin);
     const report = await readIsolatedEvidence(Object.freeze({ repo, task_id, revision, candidate_revision,
-      qa_run_id, stdin_sha256, stdin, criteria }));
+      qa_run_id, stdin_sha256, stdin, criteria, ...(f1_authority && { f1_authority }) }));
     if (report?.repo !== repo || report.task_id !== task_id || report.revision !== revision
       || report.candidate_revision !== candidate_revision || report.qa_run_id !== qa_run_id
       || report.stdin_sha256 !== stdin_sha256 || !Array.isArray(report.observations)
@@ -98,6 +98,7 @@ export function createPotetoQaRunRevision(options) {
       }
       return { criterion, case_id: item.case_id, case_pin: item.case_pin,
         passed: item.passed, bytes: Buffer.from(item.bytes), observation: item.observation,
+        ...(item.f1_layer && { f1_layer: structuredClone(item.f1_layer) }),
         ...(item.recipe && { recipe: item.recipe }) };
     });
     const binding = { actor, repo, revision, qa_run_id, stdin_sha256, observations };

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { canvasSourceV3Cases } from './canvas-source-v3-cases.js';
 import { activateMapManifest, submitMapManifest } from '../../lib/map-manifest-store.js';
 
 const newBase = '3d78ec80b2810be4bf32fb23e9279b3944066828';
@@ -48,7 +49,7 @@ export function canvasSourceForwardCases(fixture) {
     };
     const sourceId = 'canvas-claim-migration-' + randomUUID();
     const originalBranch = 'cp-canvas-original-work';
-    let db, oldSlice, newSlice, task, idle, claim, oldContract;
+    let db, oldSlice, newSlice, task, idle, v1Only, claim, oldContract;
     const intake = base_sha => ({
       source_id: sourceId, title: 'Canvas 迁移重入 ' + randomUUID(), task_type: 'dev', change_kind: 'capability_change',
       repo_hint: physicalRepo, map_scope_hint: [node], branch: originalBranch, base_sha,
@@ -81,6 +82,8 @@ export function canvasSourceForwardCases(fixture) {
       task = await post('/tasks', intake(base), 201);
       claim = await post(claimPath(task.id), { claimer: runner, start: true, lease_seconds: 3600 }, 200);
       idle = await post(fixture.taskPath(), taskRequest(base), 201);
+      v1Only = await post(fixture.taskPath(), taskRequest(base), 201);
+      await post(claimPath(v1Only.id), { claimer: runner, start: true, lease_seconds: 3600 }, 200);
       oldContract = await post(contracts(task.id), contract(base), 201);
     });
 
@@ -90,6 +93,8 @@ export function canvasSourceForwardCases(fixture) {
       await fixture.http().post('/api/brain' + advancePath).set('X-Internal-Token', fixture.token)
         .set('X-Tenant-Id', 'wrong-tenant').send(advance).expect(400);
       await fixture.http().get('/api/brain' + historyPath).set('X-Internal-Token', fixture.token).expect(404);
+      const empty = await fixture.http().get('/api/brain' + historyPath + 's').set('X-Internal-Token', fixture.token).expect(200);
+      expect(empty.body).toEqual({ transitions: [] });
       for (const [side, field, value] of [
         ['expected', 'repo', 'other/zenithjoy-toonflow'],
         ['expected', 'revision', newBase],
@@ -362,7 +367,12 @@ export function canvasSourceForwardCases(fixture) {
       expect((await post(radiusPath, radius(), 200)).manifest_digest).toBe(newSlice.manifest_digest);
     });
 
-    it('新增画布横切能力后，批量混剪继续使用原验收证据，修改原范围则拒绝', async () => {
+    it('新增画布横切能力后，批量混剪继续使用原验收证据，修改原范围则拒绝', async ({ onTestFinished }) => {
+      db = await fixture.forkDatabase();
+      onTestFinished(async () => {
+        db = await fixture.restoreDatabase();
+        expect((await post(radiusPath, radius(), 200)).manifest_digest).toBe(newSlice.manifest_digest);
+      });
       const active = (await db.query(
         "SELECT manifest FROM map_manifest_versions WHERE scope_key=$1 AND status='active'", [registry],
       )).rows[0].manifest;
@@ -395,6 +405,13 @@ export function canvasSourceForwardCases(fixture) {
         capabilities: additive.capabilities.map(item => ({ ...item, exact_paths: [...item.exact_paths, 'unrelated.js'] })),
       });
       expect((await post(radiusPath, radius(), 409)).code).toBe('canvas_source_slice_unavailable');
+    });
+
+    canvasSourceV3Cases(fixture, {
+      firstAdvance: advance,
+      v2Slice: () => newSlice,
+      migratedTaskId: () => task.id,
+      v1OnlyTaskId: () => v1Only.id,
     });
   });
 }

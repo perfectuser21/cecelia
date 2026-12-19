@@ -142,6 +142,19 @@ export function authorizedToonflowPostMergeRetry(task, candidate) {
     && Object.entries(identity).every(([key, value]) => retry[key] === value && original[key] === value);
 }
 
+export async function authorizeToonflowRecoveryQaWorker(db, worker, operation) {
+  const machineId = resolvePrimaryWorkerId();
+  if (worker?.machine_id !== machineId || machineId !== 'us-mac-m4'
+    || worker.account_id !== 'team6' || worker.profile_id !== TOONFLOW.qaProfile) return false;
+  return authorize(db, {
+    snapshotVersion: directory.current()?.version, machineId, surface: 'harness',
+    provider: 'codex', account: worker.account_id, profileId: TOONFLOW.qaProfile, repo: TOONFLOW.repo,
+  }, ({ grant }, client) => {
+    requireScopedGrant(TOONFLOW.repo, grant, 'qa');
+    return operation(client);
+  });
+}
+
 export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
   const machineId = resolvePrimaryWorkerId();
   const repo = codingRepository(candidate.repo);
@@ -180,6 +193,9 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     }
     postMerge = { phase, merge_sha, merge_tree };
   }
+  const { authority_digest } = candidate;
+  if (authority_digest !== undefined && (repo !== authorContract.CECELIA_REPO || phase !== undefined
+    || typeof authority_digest !== 'string' || !/^[a-f0-9]{64}$/.test(authority_digest))) throw fail('coding_authority_invalid');
   const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
   const registered = registeredProfile(repo,'qa');
   const headed = repo === authorContract.headedRepo(task)
@@ -187,6 +203,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
   const bound = registered || headed;
   const criteriaHash = bound && authorContract.criteriaDigest(task.result?.coding_pathway_selection?.acceptance);
   if (bound && !criteriaHash) throw fail(registered ? 'registered_coding_identity_mismatch' : 'headed_qa_identity_mismatch');
+  if (authority_digest !== undefined) seed.push(authority_digest);
   if (bound) seed.push(criteriaHash);
   if (phase === 'post-merge') seed.push(phase, merge_sha);
   if (retry !== undefined) seed.push(retry);
@@ -205,6 +222,7 @@ export async function dispatchCodingQa({ pool, task, candidate, action, token = 
     }
     return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
       identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
+        ...(authority_digest && { authority_digest }),
         ...(bound && {development_run_id:task.payload.current_run_id ?? null,criteria_sha256:criteriaHash}), ...postMerge } });
   });
 }

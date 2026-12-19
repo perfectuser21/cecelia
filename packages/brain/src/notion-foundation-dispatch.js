@@ -1,3 +1,4 @@
+import { permitsSourceTenant } from './workflow-foundation/server-binding.js';
 import {bindNotionExecution} from './workflow-foundation/notion-execution.js';
 import { createFoundationTask } from './workflow-foundation/registry.js';
 import { notionScopes, scopedFoundationBinding } from './workflow-foundation/notion-scope.js';
@@ -16,15 +17,6 @@ const hostResourceFields = [
   'host','profile','source_sha256','authorization','authorization_intent','authorization_asset',
 ];
 
-function permitsSourceTenant(binding, tenantId) {
-  if (typeof tenantId !== 'string' || !tenantId) return false;
-  if (!Object.hasOwn(binding, 'source_tenant_ids')) return binding.source_tenant_id === tenantId;
-  const allowed = binding.source_tenant_ids;
-  return !Object.hasOwn(binding, 'source_tenant_id')
-    && Array.isArray(allowed)
-    && allowed.every(id => typeof id === 'string' && id)
-    && allowed.includes(tenantId);
-}
 
 export function notionFoundationSelection(description) {
   const fragments = description.match(/\[workflow:/gi);

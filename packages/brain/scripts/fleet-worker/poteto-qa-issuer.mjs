@@ -1,8 +1,9 @@
+import {validF1Authority,readF1LayerObservations,buildF1Evidence} from '../../src/f1-authority-evidence/evidence.js';
 import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import authorContract from './qa-author-contract.cjs';
 import managedRepositories from './managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
-import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
+import { codingPathwayCandidateVerification, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
 import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from '../../src/lib/toonflow-post-merge-context.js';
@@ -53,7 +54,8 @@ function checkPull(actual, pin) {
 }
 
 function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, developmentRun, criteriaHash) {
-  const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
+  const { ship_candidate: candidate } = task?.result ?? {};
+  const selection = readCodingSelection(task?.result?.coding_pathway_selection);
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
     && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
@@ -175,7 +177,70 @@ function checkExecution(result, request, inputHash, isHead) {
     return { observation: item.observation, sha256: hash(item.bytes), case_id: item.case_id, case_pin: item.case_pin };
   });
   assert(native.evidence_sha256 === potetoQaObservationDigest(result), 'native_evidence_mismatch');
+  if(request.f1_authority)readF1LayerObservations(request.f1_authority,{head:revision,input_sha256:inputHash,qa_run_id},result.observations,isHead);
   return { native, outputs, observations: result.observations };
+}
+
+async function collectPremergeClaims({
+  identity, binding, qaActor, stdin, pending, requestedRun, runRevision, readCurrent, stageApproval = null, authority = null,
+}) {
+  assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
+  assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
+  const scopedPending = new Set(stageApproval?.pending_criteria ?? []);
+  const actual = binding.acceptance.filter(criterion => !pending.has(criterion));
+  assert(actual.length > 0, 'no_actual_criterion');
+  assert(!authority || authority.layers.every(layer => !pending.has(layer.criterion)), 'f1_layer_pending');
+  const criteria = Object.freeze([...new Set([...actual, ...(authority?.layers.map(layer => layer.criterion) ?? [])])]
+    .map(criterion => ({ criterion })));
+  const input = stdin;
+  assert(text(input) && Buffer.byteLength(input) <= 1024 * 1024, 'input_invalid');
+  const qaRun = requestedRun ?? randomUUID();
+  assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
+  const inputHash = hash(input);
+  const execute = async (revision, isHead) => {
+    const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
+      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin: input, criteria, ...(authority && { f1_authority: authority }) });
+    return checkExecution(await runRevision(request), request, inputHash, isHead);
+  };
+  const base = await execute(identity.base, false);
+  const head = await execute(identity.head, true);
+  assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
+  await readCurrent();
+  const { acceptance, stage_pending, candidate_recorded_at, ...development } = binding;
+  let index = 0;
+  const evidence = acceptance.map(criterion => {
+    if (pending.has(criterion)) return { criterion, pending: 'after_merge',
+      ...(scopedPending.has(criterion) && { stage_approval_sha256: stageApproval.receipt_sha256 }) };
+    const offset = index++;
+    checkProtectedCasePair(identity, base.observations[offset], head.observations[offset]);
+    return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };
+  });
+  return {
+    schema_version: 'poteto-independent-e2e/v1', ...identity, ...development,
+    qa_run_id: qaRun, qa_actor: qaActor, verdict: head.native.verdict,
+    ...(authority ? { f1_authority: buildF1Evidence(authority, { head: identity.head, input_sha256: inputHash, qa_run_id: qaRun }, head.observations) } : {}),
+    ...(stageApproval && { stage_approval_sha256: stageApproval.receipt_sha256 }),
+    ...(head.native.notes ? { notes: head.native.notes } : {}), evidence,
+    codex: { base: base.native, head: head.native },
+  };
+}
+
+// Recovery uses the same checks as ordinary pre-merge QA, but returns unsigned
+// claims. Only the recovery launcher can wrap them in its purpose-bound proof.
+export function collectToonflowRecoveryQaClaims(binding, { qaActor, runRevision, readCurrent }) {
+  const identity = {
+    task_id: binding.task_id, repo: binding.repo, pr: binding.pr, base: binding.next_base, head: binding.next_head,
+  };
+  const { acceptance, stage_pending, playbook, source_revision, intent } = binding;
+  const pending = new Set(stage_pending);
+  assert(stage_pending.every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
+  const stdin = JSON.stringify({ intent, acceptance, after_merge: stage_pending });
+  assert(Buffer.byteLength(stdin) <= 1024 * 1024, 'input_invalid');
+  return collectPremergeClaims({
+    identity, qaActor, stdin, pending, runRevision, readCurrent,
+    binding: { acceptance, stage_pending, playbook, source_revision,
+      development_actor: binding.actor, development_run_id: binding.run_id },
+  });
 }
 
 /**
@@ -190,9 +255,12 @@ function checkExecution(result, request, inputHash, isHead) {
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null,
 }) {
-  const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head });
+  const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head,
+    ...(pin?.authority_digest === undefined ? {} : { authority_digest: pin.authority_digest }) });
+  assert(identity.authority_digest === undefined || (identity.repo === authorContract.CECELIA_REPO &&
+    matches(/^[a-f0-9]{64}$/, identity.authority_digest)), 'pin_invalid');
   assert(matches(uuid, identity.task_id) && matches(repoName, identity.repo) && Number.isSafeInteger(identity.pr)
     && identity.pr > 0 && matches(sha, identity.base) && matches(sha, identity.head) && identity.base !== identity.head, 'pin_invalid');
   assert(text(qaActor) && qaActor === qaActor.trim() && text(stdin) && Buffer.byteLength(stdin) <= 1024 * 1024
@@ -202,10 +270,16 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const readBinding = async () => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
-    return taskBinding(await readTask(identity.task_id), identity, pull, pin.development_run_id, pin.criteria_sha256);
+    const task = await readTask(identity.task_id);
+    const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
+    return { binding, frozen: structuredClone(task.result.coding_pathway_selection) };
   };
+  const authority=await readAuthority(identity);
+  assert(authority===null||validF1Authority(authority),'f1_authority_invalid');
+  assert(authority?identity.authority_digest===authority.digest:identity.authority_digest===undefined,'f1_authority_pin_mismatch');
   const stageApprovalFor = binding => readStageApproval?.(stageContext(identity, binding)) ?? null;
-  const binding = await readBinding();
+  const original = await readBinding();
+  const { binding } = original;
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   const stageApproval = await stageApprovalFor(binding);
   assert(identity.repo !== managedRepositories.WORKSPACE_REPO || pin.development_run_id !== null
@@ -215,41 +289,16 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  const criteria = Object.freeze(binding.acceptance.flatMap(criterion => pending.has(criterion) ? [] : [{ criterion }]));
-  assert(criteria.length > 0, 'no_actual_criterion');
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
-  assert(text(input) && Buffer.byteLength(input) <= 1024 * 1024, 'input_invalid');
-  const qaRun = pin.run_id ?? randomUUID();
-  assert(matches(uuid, qaRun) && qaRun !== binding.development_run_id, 'run_not_independent');
-  const inputHash = hash(input);
-  const execute = async (revision, isHead) => {
-    const request = Object.freeze({ repo: identity.repo, task_id: identity.task_id, revision,
-      candidate_revision: identity.head, qa_actor: qaActor, qa_run_id: qaRun, stdin: input, criteria });
-    return checkExecution(await runRevision(request), request, inputHash, isHead);
-  };
-  const base = await execute(identity.base, false);
-  const head = await execute(identity.head, true);
-  assert(base.native.thread_id !== head.native.thread_id, 'reused_native_thread');
-  const currentBinding = await readBinding();
-  assert(isDeepStrictEqual(currentBinding, binding), 'task_changed');
-  assert(isDeepStrictEqual(await stageApprovalFor(currentBinding), stageApproval), 'stage_receipt_changed');
-
-  const { acceptance, stage_pending, candidate_recorded_at, ...development } = binding;
-  let index = 0;
-  const evidence = acceptance.map(criterion => {
-    if (pending.has(criterion)) return { criterion, pending: 'after_merge',
-      ...(scopedPending.has(criterion) && { stage_approval_sha256: stageApproval.receipt_sha256 }) };
-    const offset = index++;
-    checkProtectedCasePair(identity, base.observations[offset], head.observations[offset]);
-    return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };
+  const proof = await collectPremergeClaims({
+    identity, binding, qaActor, stdin: input, pending, stageApproval, authority, requestedRun: pin.run_id, runRevision,
+    readCurrent: async () => {
+      const current = await readBinding();
+      assert(isDeepStrictEqual(current, original), 'task_changed');
+      assert(isDeepStrictEqual(await stageApprovalFor(current.binding), stageApproval), 'stage_receipt_changed');
+      assert(isDeepStrictEqual(await readAuthority(identity), authority), 'f1_authority_changed');
+    },
   });
-  const proof = {
-    schema_version: 'poteto-independent-e2e/v1', ...identity, ...development,
-    qa_run_id: qaRun, qa_actor: qaActor, verdict: head.native.verdict,
-    ...(stageApproval && { stage_approval_sha256: stageApproval.receipt_sha256 }),
-    ...(head.native.notes ? { notes: head.native.notes } : {}), evidence,
-    codex: { base: base.native, head: head.native },
-  };
   const bytes = Buffer.from(JSON.stringify(proof));
   const body = bytes.toString('base64url');
   assert(body.length <= 65536, 'proof_too_large');
