@@ -142,3 +142,24 @@ it('发行探针在独立目录仅凭受保护的两个模块即可加载', asyn
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it('开发运行器按 RECEIPT_FILES 生成的隔离副本可读冻结的结单规则', async () => {
+  const { copyFileSync, mkdirSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { dirname, join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { RECEIPT_FILES } = await import('../../scripts/fleet-worker/coding-poteto.cjs');
+  const cwd = mkdtempSync(join(tmpdir(), 'coding-receipt-isolated-'));
+  try {
+    for (const file of RECEIPT_FILES) {
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      copyFileSync(new URL('../../' + file, import.meta.url), join(cwd, file));
+    }
+    const load = spawnSync(process.execPath, ['--input-type=module', '-e',
+      "import {readCodingSelection} from './src/lib/coding-pathway-completion.js'; if (typeof readCodingSelection !== 'function') process.exit(2)"],
+    { cwd, encoding: 'utf8', timeout: 5000 });
+    expect(load.status, load.stderr).toBe(0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
