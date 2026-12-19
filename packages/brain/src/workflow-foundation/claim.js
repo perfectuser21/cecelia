@@ -61,6 +61,12 @@ export async function claimFoundationTask(pool,input,services={}){
   const definition={...fixed.definition,attempt_key:`${row.id}:1`,actor:'commander-foundation'};
   const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,...(row.tenant_id?{tenant_id:row.tenant_id}:{}),...(assignment?{managed_binding:assignment}:{}),runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
   const routing={};
+  if(row.payload.source===NOTION_FOUNDATION_SOURCE){
+   const page=row.payload.notion_page_id;
+   routing.foundation_notion=row.tenant_id&&row.tenant_id===row.payload.tenant_id&&UUID.test(page)
+    &&row.payload.foundation_request?.source_id==='foundation:notion:'+page
+    ?{task_id:row.id,tenant_id:row.tenant_id,notion_page_id:page}:null;
+  }
   if(row.payload.resolved_auth_mode!==undefined){
    const {execution_mode,resolved_auth_mode}=row.payload;
    requireFoundation(row.payload.source===NOTION_FOUNDATION_SOURCE&&row.payload.requires_native_agent

@@ -364,3 +364,23 @@ describe('主子 Agent 运行页', () => {
     }
   });
 });
+
+it('底座运行冻结任务、租户和来源页，后续同时改载荷和来源标识也不能改绑旧交件',async()=>{
+ const {foundationTaskRunPageId,NOTION_TASKS_DB,buildTaskRunNotionBodyBlock}=await import('../notion-push-sync.js');
+ const page='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
+ const payload=id=>({source:'notion_foundation',commander_protocol:'commander-foundation-v1',workflow_key:'flow',
+  tenant_id:'tenant',notion_page_id:id,foundation_request:{source_id:'foundation:notion:'+id}});
+ const snapshot={task_id:RUN.task_id,tenant_id:'tenant',notion_page_id:page};
+ const row={...RUN,task_tenant_id:'tenant',task_page_id:null,task_payload:payload(page),
+  context:{source:'commander-foundation',workflow_key:'flow',foundation_notion:snapshot},
+  result:{foundation_result:{workflow_result:{task_id:RUN.task_id,run_id:RUN.run_id,status:'completed',summary:'旧任务交件'}}}};
+ expect(foundationTaskRunPageId(row,NOTION_TASKS_DB)).toBe(page);
+ expect(JSON.stringify(buildTaskRunNotionBodyBlock(row))).toContain('旧任务交件');
+ for(const patch of [{task_payload:payload(other)},{task_id:'other-task'},
+  {task_tenant_id:'other',task_payload:{...payload(page),tenant_id:'other'}},
+  {task_page_id:other,task_payload:{source:'other'}},{context:{...row.context,foundation_notion:null}}]){
+  const changed={...row,...patch};
+  expect(foundationTaskRunPageId(changed,NOTION_TASKS_DB)).toBeNull();
+  expect(JSON.stringify(buildTaskRunNotionBodyBlock(changed))).not.toContain('旧任务交件');
+ }
+});

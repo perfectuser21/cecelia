@@ -54,6 +54,7 @@ it('Notion 入口经真实底座 Worker 调用 API 并在运行账本和投影�
  const delivery=run.result.foundation_result.workflow_result;
  const expected=createHash('sha256').update(challenge).digest('hex');
  expect(delivery).toMatchObject({task_id:taskId,run_id:run.run_id,deliveries:[{activity_key:'digest',outputs:{sha256:expected}}]});
+ expect(run.context.foundation_notion).toEqual({task_id:taskId,tenant_id:tenantId,notion_page_id:pageId});
  const projection={...run,task_payload:task.payload,task_tenant_id:task.tenant_id,task_page_id:null};
  expect(foundationTaskRunPageId(projection,ENGLISH_TASKS_DB)).toBe(pageId);
  expect(JSON.stringify(buildTaskRunNotionBodyBlock(projection))).toContain(expected);
@@ -77,6 +78,7 @@ it.each([['通过',false],['拒绝',true]])('Notion 入口经 API Activity、独
  const outcome=task.result?.foundation_reconciliation;
  const diagnostic={dbos:outcome?.dbos_status,status:run.status,reason:outcome?.reason_code??task.blocked_detail?.reason?.match?.(/^[a-z_]{1,80}$/)?.[0]};
  expect(task.status,JSON.stringify(diagnostic)).toBe(apiReject?'blocked':'completed');expect(run.status).toBe(apiReject?'failed':'success');
+ expect(run.context.foundation_notion).toEqual({task_id:taskId,tenant_id:tenantId,notion_page_id:pageId});
  const projection={...run,task_payload:task.payload,task_tenant_id:task.tenant_id,task_page_id:null};
  expect(foundationTaskRunPageId(projection,ENGLISH_TASKS_DB)).toBe(pageId);
  const body=JSON.stringify(buildTaskRunNotionBodyBlock(projection));

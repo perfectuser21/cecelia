@@ -1679,6 +1679,11 @@ async function syncOpsMembersRelation(pool, token) {
  * 没发生的事不编造：running 行无 EndedAt/ExitCode/Minutes。
  */
 export function foundationTaskRunPageId(row,tasksDb) {
+  // 老运行沿用原校验。新运行不允许用已修改的任务载荷重定向关联和交件。
+  const frozen=row.context?.foundation_notion;
+  if(frozen!==undefined&&(!frozen||row.task_payload?.source!=='notion_foundation'
+    ||frozen.task_id!==row.task_id||frozen.tenant_id!==row.task_tenant_id
+    ||frozen.notion_page_id!==row.task_payload.notion_page_id))return null;
   if(row.task_payload?.source!=='notion_foundation')return row.task_page_id ?? null;
   const payload=row.task_payload,page=payload.notion_page_id;
   const normalized=value=>typeof value==='string'?value.toLowerCase().replaceAll('-',''):'';
