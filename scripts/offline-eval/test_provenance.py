@@ -57,3 +57,7 @@ class ProvenanceTest(unittest.TestCase):
         self.data["cases"][2]["facts"]["comment"] = "unrelated"
         with self.assertRaises(ValueError):
             match_source(self.data["cases"][:3], self.reference)
+
+    def test_other_workflow_does_not_require_a_three_run_chain(self):
+        row = {"run": "origin", "facts": {}, "expected": ["a"], "actual": ["a"]}
+        self.assertEqual(match_source([dict(row, run="alias")], [row]), 1)

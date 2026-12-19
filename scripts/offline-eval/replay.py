@@ -1,9 +1,12 @@
 """仅对已保存的事实评分，不调用模型或业务工具。"""
 
 import argparse
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
+
+from provenance import match_source, verify_history
 
 
 def verdict(path, result, reason):
@@ -70,18 +73,45 @@ def summary(grades):
             for key in ("path", "verdict", "reason")}
 
 
-def replay(dataset):
+def historical_cases(data):
+    frozen = json.loads(Path(__file__).with_name("historical-digests.json").read_text())
+    reference = []
+    for row in data["cases"]:
+        if row["run"] in frozen:
+            encoded = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+            if hashlib.sha256(encoded).hexdigest() != frozen[row["run"]]:
+                raise ValueError("匿名历史事实与冻结摘要不一致")
+            reference.append(row)
+    if not frozen or len(reference) != len(frozen):
+        raise ValueError("缺少历史样本")
+    verify_history(data, reference)
+    return reference
+
+
+def replay(dataset, source=None):
     data = json.loads(dataset.read_text())
     if data["schema"] != 1 or not data["cases"]:
         raise ValueError("需要非空的第一版评测集")
+    reference = []
+    if dataset.name == "history.json" or "origin" in data or source is not None:
+        reference = historical_cases(data)
+    verified = 0
+    if source is not None:
+        verified = match_source(json.loads(source.read_text())["cases"], reference)
     actual = grade_all(data["cases"])
     changed = compare(data["grades"], actual)
-    return dict(summary(actual), changed=changed, regressions=data.get("regressions", []))
+    return dict(summary(actual), changed=changed, regressions=data.get("regressions", []),
+                historical=len(reference), source_matches=verified)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="离线复评，默认回放匿名历史和反例，也可传入本机快照")
+    parser = argparse.ArgumentParser(description="只读回放匿名历史及反例，也可传入本机快照")
     parser.add_argument("dataset", nargs="?", type=Path, default=Path(__file__).with_name("history.json"))
-    report = replay(parser.parse_args().dataset)
+    parser.add_argument("--source", type=Path, help="本机重新采集的脱敏快照，用于核实历史来源")
+    args = parser.parse_args()
+    try:
+        report = replay(args.dataset, args.source)
+    except (ValueError, KeyError, TypeError, OSError):
+        parser.exit(1, "历史来源或评测集核验未通过\n")
     print(json.dumps(report, ensure_ascii=False))
     raise SystemExit(int(bool(report["changed"] or report["regressions"])))
