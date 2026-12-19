@@ -123,7 +123,7 @@ def incumbent(active):
     return old
 
 
-def inspect_brain_image(image, lock):
+def read_brain_image(image):
     check(IMAGE_ID.fullmatch(image) and image != BRAIN_BASE, '需要固定的 Brain 依赖镜像 ID')
     template = ('{"id":{{json .Id}},"os":{{json .Os}},"arch":{{json .Architecture}},'
                 '"base":{{json (index .Config.Labels "org.cecelia.qa.base")}},'
@@ -133,9 +133,17 @@ def inspect_brain_image(image, lock):
                                                   stderr=subprocess.PIPE, timeout=30))
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise ValueError('无法读回本机 Brain 依赖镜像和标签') from error
-    check(info == {'id': image, 'os': 'linux', 'arch': 'arm64', 'base': BRAIN_BASE, 'lock': lock},
+    lock = info.get('lock') if isinstance(info, dict) else None
+    check(isinstance(lock, str) and DIGEST.fullmatch(lock) and
+          info == {'id': image, 'os': 'linux', 'arch': 'arm64', 'base': BRAIN_BASE, 'lock': lock},
           'Brain 依赖镜像身份、平台、基础镜像或工作区锁文件不符')
     return {'image': image, 'base': BRAIN_BASE, 'lock_sha256': lock}
+
+
+def inspect_brain_image(image, lock):
+    binding = read_brain_image(image)
+    check(binding['lock_sha256'] == lock, 'Brain 依赖镜像工作区锁文件不符')
+    return binding
 
 
 def check_binding(binding):
@@ -161,9 +169,22 @@ def approved_binding(revision, frozen):
           '原合同与批准清单不符')
     contract = json.loads(body)
     check(contract.get('revision') == revision, '原审批版本不符')
-    binding = contract.get('brain_image')
-    check_binding(binding)
-    return binding
+    if 'brain_image' in contract:
+        check_binding(contract['brain_image'])
+        return contract['brain_image']
+    # 旧发行的源码锁并非镜像构建锁；双层清单必须逐字节命中批准清单，才可读该镜像的构建标签。
+    check('brain_image_inherited_from' not in contract, '缺少继承镜像绑定')
+    images = set()
+    for lane in ('launcher', 'probe'):
+        relative = lane + '/poteto-qa-cases.json'
+        file = RELEASES / revision / relative
+        frozen[file] = live(file)
+        suffix = '  release/' + relative
+        check([line for line in inventory.decode().splitlines() if line.endswith(suffix)]
+              == [digest(frozen[file]) + suffix], '旧发行用例与批准清单不符')
+        images.add(manifest_image(frozen[file]))
+    check(len(images) == 1, '旧发行两层镜像不一致')
+    return read_brain_image(images.pop())
 
 
 def manifest_image(data):
@@ -208,6 +229,10 @@ def stage(repo, revision, cache, out, brain_image=None):
     if current != BRAIN_BASE:
         previous = approved_binding(old.name, frozen)
         check(previous['image'] == current, '现役验收镜像与批准合同不符')
+        for lane, inputs in profiles.items():
+            path = old / lane / 'poteto-qa-cases.json'
+            if path in frozen:
+                check(inputs['poteto-qa-cases.json'] == frozen[path], '现役用例与批准清单不符')
         if binding is None:
             # 仅源码变更时保留镜像的构建锁摘要，不用新版本的锁文件冒充原构建输入。
             binding = previous
