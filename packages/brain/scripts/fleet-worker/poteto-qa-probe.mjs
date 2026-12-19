@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import {isDeepStrictEqual} from 'node:util';
-import {validF1Authority,f1LayerObservation,parseF1DriverReport} from '../../src/f1-authority-evidence/evidence.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -15,6 +14,44 @@ const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 export const POTETO_QA_REGISTRY_ROOT = '/usr/local/var/cecelia/poteto-qa-registrations';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export const F1_LAYERS=Object.freeze(['scripted','unexpected_observation','exploration']);
+export const F1_SUPPORT_PATHS=Object.freeze(['packages/brain/scripts/f1-authority/runtime.mjs','packages/brain/scripts/f1-authority/sandbox.mjs']);
+const text=value=>typeof value==='string'&&value.trim().length>0;
+const matches=(pattern,value)=>typeof value==='string'&&pattern.test(value);
+export function validF1Authority(authority){
+ return authority?.schema_version==='f1-authority/v1'&&matches(DIGEST,authority.digest)
+  &&matches(SHA,authority.revision)&&matches(DIGEST,authority.source_set_sha256)&&matches(DIGEST,authority.contract_sha256)
+  &&['activity_id','workflow_id','capability_id','activity_version_id','workflow_version_id'].every(key=>matches(UUID,authority[key]))
+  &&Array.isArray(authority.layers)&&authority.layers.length===3
+  &&authority.layers.every((item,index)=>item.layer===F1_LAYERS[index]&&text(item.case_id)&&text(item.criterion)
+   &&typeof item.driver_path==='string'&&/^[A-Za-z0-9_./-]+$/.test(item.driver_path)
+   &&!item.driver_path.startsWith('/')&&!item.driver_path.split('/').some(part=>!part||part==='.'||part==='..')&&matches(DIGEST,item.content_sha256))
+  &&new Set(authority.layers.map(item=>item.case_id)).size===3&&new Set(authority.layers.map(item=>item.criterion)).size===3
+  &&(authority.support_files===undefined||Array.isArray(authority.support_files)&&authority.support_files.length===2
+   &&authority.support_files.every((item,index)=>item?.path===F1_SUPPORT_PATHS[index]&&matches(DIGEST,item.content_sha256)));
+}
+
+export function parseF1DriverReport(stdout,layer,input,exitCode){
+ let report;
+ try{if(!Buffer.isBuffer(stdout)||!stdout.length||stdout.length>1024*1024)throw Error();report=JSON.parse(stdout.toString('utf8'));}catch{throw Error('poteto_qa_f1_driver_report_invalid');}
+ if(report?.schema_version!=='f1-driver-result/v1'||report.layer!==layer.layer||report.scope!=='isolated-backend-http-pg'
+  ||report.input_sha256!==input.stdin_sha256||report.status!==(exitCode===0?'PASS':'FAIL')
+  ||!Array.isArray(report.trace)||!report.trace.length||report.trace.length>1000
+  ||report.trace.some(item=>!item||!text(item.action)||!Object.hasOwn(item,'observed')||item.observed===null)){
+  throw Error('poteto_qa_f1_driver_report_invalid');
+ }
+ return report;
+}
+
+export function f1LayerObservation(authority,layer,input,exitCode,stdout,stderr){
+ if(!validF1Authority(authority)||!authority.layers.includes(layer))throw Error('poteto_qa_f1_authority_invalid');
+ return {authority_digest:authority.digest,layer:layer.layer,case_id:layer.case_id,criterion:layer.criterion,
+  driver_path:layer.driver_path,content_sha256:layer.content_sha256,revision:input.revision,
+  input_sha256:input.stdin_sha256,qa_run_id:input.qa_run_id,exit_code:exitCode,
+  artifact_sha256:hash(JSON.stringify({exit_code:exitCode,stdout_sha256:hash(stdout),stderr_sha256:hash(stderr)}))};
+}
+
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
 async function systemCommand(bin, args, options = {}) {
