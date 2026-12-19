@@ -19,8 +19,20 @@ async function advanceHeadedAuthor({pool, task, candidate, dispatch, advanceAuth
   if (retry != null && (typeof retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(retry))) return false;
   const repairCandidate = { ...candidate, headedCaseRepair: true };
   const prior = { ...repairCandidate, ...(retry != null && { retry }) };
+  // 仅复查已有验收运行。作者子任务的身份单独生成，不可沿用来源摘要。
+  if (Object.hasOwn(failure,'authority_digest')) {
+    const digest = failure.authority_digest;
+    const binding = author.authorBinding(task);
+    if (!binding || binding.repo !== author.CECELIA_REPO || typeof digest !== 'string'
+      || !/^[a-f0-9]{64}$/.test(digest)) return false;
+    const seed = [task.id,null,task.claimed_by,binding.repo,binding.pr,binding.base,binding.head,digest,binding.criteria_sha256];
+    if (retry != null) seed.push(retry);
+    if (author.qaRunId(seed) !== binding.failed_qa_run_id) return false;
+    prior.authority_digest = digest;
+  }
   const worker = await dispatch({ pool, task, candidate: prior, action: 'inspect' });
   if (worker.status === 'not_found') {
+    if (prior.authority_digest) return false;
     await dispatch({pool, task, candidate: prior, action: 'start'});
     return true;
   }

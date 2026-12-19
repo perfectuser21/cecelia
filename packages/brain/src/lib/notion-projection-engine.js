@@ -65,6 +65,7 @@ export function isPageGoneError(err) {
  * @param {Function} [o.buildChildren] (row) => children blocks（仅创建时附带）
  * @param {Function} [o.syncBody] (row,pageId) => 正文同步并读回；成功后才标整行完成
  * @param {boolean} [o.snapshotGuard] 逐行保护数据库原样快照
+ * @param {boolean} [o.snapshotTaskRelation] 完成同步前锁定并核对关联任务页
  * @param {number} [o.budgetMs] 本批预算，未开始的行不触碰
  * @param {Function} o.notionReq      (token, path, method, body) => json
  * @param {Function} [o.logSyncError] (pool, msg)
@@ -75,7 +76,7 @@ export function isPageGoneError(err) {
  */
 export async function pushRegisteredRows(pool, token, o) {
   const {
-    table, dbId, rows, buildProps, buildChildren, notionReq, syncBody, snapshotGuard=false, budgetMs=Infinity,
+    table, dbId, rows, buildProps, buildChildren, notionReq, syncBody, snapshotGuard=false, snapshotTaskRelation=false, budgetMs=Infinity,
     logSyncError = async () => {}, isStaleRelationError = () => false,
     isWrongDatabaseError = () => false, onFatal = () => false, label = typeof table === 'function' ? 'rows' : table,
   } = o;
@@ -85,7 +86,7 @@ export async function pushRegisteredRows(pool, token, o) {
   const deadline=Date.now()+budgetMs;
   for (const r of rows) {
     if(Date.now()>=deadline)break;
-    const guard = snapshotGuard ? projectionSnapshot(pool, tableFor(r), r) : null;
+    const guard = snapshotGuard ? projectionSnapshot(pool, tableFor(r), r, snapshotTaskRelation) : null;
     let db=pool, ready=false, properties,bodyPhase=false;
     const finish = (sql, params) => guard ? guard.finish(sql, params) : db.query(sql, params);
     try {

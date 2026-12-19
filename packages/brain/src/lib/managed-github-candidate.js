@@ -1,3 +1,4 @@
+import { F1_TASK_REQUIRED_SQL, F1_TASK_ROUTE_VALID_SQL } from '../f1-authority-source/source.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { assertRegisteredCodingRoute, hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
@@ -17,9 +18,11 @@ import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
 
-export async function findCodingMergeCandidates(pool, identity, verifyBase, { lock = false } = {}) {
+export async function findCodingMergeCandidates(pool, identity, verifyBase, { lock = false, includeF1 = false } = {}) {
   const { rows } = await pool.query(
     `SELECT id, status, claimed_by, task_type, executor_kind, description, payload, result
+       ${includeF1 ? `, ${F1_TASK_REQUIRED_SQL} AS canonical_f1_required,
+         ${F1_TASK_ROUTE_VALID_SQL} AS canonical_f1_route_valid` : ''}
      FROM tasks
      WHERE status = 'in_progress' AND (
        result #>> '{ship_candidate,pr_url}' = $1

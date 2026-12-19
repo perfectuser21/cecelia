@@ -1,3 +1,5 @@
+import {readCandidateF1Impact} from '../f1-authority-source/candidate-impact.js';
+import { readF1AuthorityForTask, readF1Registry, registerF1AuthoritySource } from '../f1-authority-source/source.js';
 import { timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Router } from 'express';
@@ -112,7 +114,21 @@ export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.
   };
 }
 
+async function withTaskTransaction(pool,taskId,action){
+  const db=await pool.connect();
+  try{
+    await db.query('BEGIN');
+    await db.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[taskId]);
+    const result=await action(db);
+    await db.query('COMMIT');
+    return result;
+  }catch(error){await db.query('ROLLBACK');throw error;}
+  finally{db.release();}
+}
+const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
+  f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
+  verifyPull = verifyGitHubCandidate,
   dispatchQa = dispatchCodingQa, reconcileMerge = reconcileVerifiedMerge, observeCiFailure = readManagedCiFailure,
   recoverCi = recoverManagedCiRun, ensureRecoveryAllowed = assertExternalExecutionAllowed }) {
   const router = Router();
@@ -154,82 +170,127 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
           || !matchesToonflowCodingPayload(payload) || payload.base_sha !== base))
         || (registeredWorker && !await verifyRegisteredWorkerCandidate(pool, rows[0], identity, base))
         || (registeredRepo && !registeredWorker && !await verifyRegisteredHeadedCandidate(pool, rows[0], identity, base))
-        || (!registeredRepo && verifyGitHub && !await verifyGitHubCandidate(identity, base, toonflow ? payload.branch : undefined))) {
+        || (!registeredRepo && verifyGitHub && !await verifyPull(identity, base, toonflow ? payload.branch : undefined))) {
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
       }
-      if (action) {
-        const task = rows[0];
-        const worker = await dispatchQa({ pool, task, candidate: { ...identity, base, retry }, action });
+      const decide = async (db, task, authority) => {
+        if (action === 'authority') return reply(200, { ...receipt, base, authority });
+        if (action) return { dispatch: { task, authority, candidate: {
+          ...identity, base, retry, ...(authority && { authority_digest: authority.digest }),
+        } } };
+        if (independent || authority) {
+          const writing = req.method === 'POST';
+          const independent_e2e = req.body?.independent_e2e;
+          const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
+          const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria, authority);
+          if (!proof) {
+            const failedRun = req.query.failed_qa_run_id;
+            const rejection = !writing && taskId && typeof failedRun === 'string' && UUID.test(failedRun)
+              ? await readAuthorRejection(db, task, base, failedRun) : null;
+            return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED',
+              ...(authority && { f1_required: true, candidate: { ...receipt, base } }), ...(rejection && { author_rejection: rejection }) });
+          }
+          const approval = proof.stage_approval_sha256;
+          const approvedCriteria = proof.stage_approval_pending_criteria;
+          const priorStage = task.result?.[QA_STAGE_SEAL];
+          const scoped = requiresWorkspaceStage(task, identity, receipt.pending_criteria, proof);
+          if ((scoped && !await verifyWorkspaceStage(db, task, identity, base, receipt.pending_criteria, proof))
+            || (!writing && approval && !matchesStageSeal(task, identity, base, proof))) {
+            return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+          }
+          if (writing) {
+            const sealed = toonflow || registeredWorker;
+            if ((approval && !scoped && identity.repo !== 'perfectuser21/cecelia')
+              || (priorStage?.head === identity.head && priorStage.base === base
+                && (priorStage.approval_sha256 !== approval || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)))) {
+              return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+            }
+            const seal = {
+              ...(sealed && {
+                [toonflow ? TOONFLOW_QA_SEAL : REGISTERED_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
+                  run_id: task.payload.current_run_id, signature: independent_e2e.signature },
+              }),
+              ...(approval && { [QA_STAGE_SEAL]: {
+                task_id: task.id, repo: identity.repo, pr_url: identity.url, pr: identity.pr, base, head: identity.head,
+                approval_sha256: approval, approved_criteria:approvedCriteria, signature: independent_e2e.signature,
+              } }),
+            };
+            const writeSeal = sealed || Boolean(approval);
+            if (sealed && !UUID.test(task.payload.current_run_id ?? '')) {
+              return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+            }
+            const { rows: updated } = await db.query(
+              `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure'${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
+                 ${writeSeal ? '|| $6::jsonb' : ''}, updated_at = NOW()
+               WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
+                 AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
+               RETURNING result->'independent_e2e' AS independent_e2e`,
+              [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(writeSeal ? [seal] : [])],
+            );
+            const saved = updated[0]?.independent_e2e;
+            if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {
+              return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_WRITE_UNCONFIRMED' });
+            }
+          }
+          return reply(200, { ...receipt, independent: proof, ...(authority && { f1_required: true, base }) });
+        }
+        return reply(200, verifyBase ? { ...receipt, base } : receipt);
+      };
+      const guarded = async () => {
+        const impact = await readCandidateImpact(pool, { ...identity, base });
+        if (typeof impact?.required !== 'boolean') return reply(409, { verdict: 'blocked', code: 'F1_CANDIDATE_IMPACT_UNAVAILABLE' });
+        return transaction(pool, rows[0].id, async db => {
+          const current = await findCodingMergeCandidates(db, identity, verifyBase, { includeF1: true });
+          if (current.length !== 1) return reply(409, { verdict: 'blocked',
+            code: current.length ? 'CODING_MERGE_TASK_AMBIGUOUS' : 'CODING_MERGE_CANDIDATE_MISSING' });
+          const { canonical_f1_required, canonical_f1_route_valid, ...fresh } = current[0];
+          const { canonical_f1_required: _priorRequired, canonical_f1_route_valid: _priorValid, ...prior } = rows[0];
+          if (!isDeepStrictEqual(fresh, prior) || !verifyCodingMergeCandidate(fresh, identity)) {
+            return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_CHANGED' });
+          }
+          if (canonical_f1_route_valid !== true || typeof canonical_f1_required !== 'boolean') {
+            return reply(409, { verdict: 'blocked', code: 'F1_AUTHORITY_UNAVAILABLE' });
+          }
+          const required = canonical_f1_required || impact.required;
+          if (required) {
+            if (!base || (impact.provenance?.base_revision && impact.provenance.base_revision !== base)) {
+              return reply(400, { verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
+            }
+            await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['existing-factory-consumer-evidence']);
+            await readF1Registry(db, { lock: true });
+          }
+          const authority = await readF1AuthorityForTask(db, { ...current[0], canonical_f1_required: required });
+          if (required && !authority) return reply(409, { verdict: 'blocked', code: 'F1_AUTHORITY_UNAVAILABLE' });
+          return decide(db, current[0], authority);
+        });
+      };
+      const decision = identity.repo === 'perfectuser21/cecelia' ? await guarded() : await decide(pool, rows[0], null);
+      if (decision.dispatch) {
+        const { task, candidate, authority } = decision.dispatch;
+        const worker = await dispatchQa({ pool, task, candidate, action });
         if (action === 'inspect' && worker.status === 'exited' && worker.exit_code !== 0
-          && !readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria)) {
-          await recordCodingQaFailure(pool, task, { ...identity, base, retry }, worker);
+          && !readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria, authority)) {
+          await recordCodingQaFailure(pool, task, candidate, worker);
         }
         return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
           status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });
       }
-      if (independent) {
-        const task = rows[0];
-        const writing = req.method === 'POST';
-        const independent_e2e = req.body?.independent_e2e;
-        const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
-        const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
-        if (!proof) {
-          const failedRun = req.query.failed_qa_run_id;
-          const rejection = !writing && taskId && typeof failedRun === 'string' && UUID.test(failedRun)
-            ? await readAuthorRejection(pool, task, base, failedRun) : null;
-          return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED',
-            ...(rejection && { author_rejection: rejection }) });
-        }
-        const approval = proof.stage_approval_sha256;
-        const approvedCriteria = proof.stage_approval_pending_criteria;
-        const priorStage = task.result?.[QA_STAGE_SEAL];
-        const scoped = requiresWorkspaceStage(task, identity, receipt.pending_criteria, proof);
-        if ((scoped && !await verifyWorkspaceStage(pool, task, identity, base, receipt.pending_criteria, proof))
-          || (!writing && approval && !matchesStageSeal(task, identity, base, proof))) {
-          return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
-        }
-        if (writing) {
-          const sealed = toonflow || registeredWorker;
-          if ((approval && !scoped && identity.repo !== 'perfectuser21/cecelia')
-            || (priorStage?.head === identity.head && priorStage.base === base
-              && (priorStage.approval_sha256 !== approval || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)))) {
-            return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
-          }
-          const seal = {
-            ...(sealed && {
-              [toonflow ? TOONFLOW_QA_SEAL : REGISTERED_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
-                run_id: task.payload.current_run_id, signature: independent_e2e.signature },
-            }),
-            ...(approval && { [QA_STAGE_SEAL]: {
-              task_id: task.id, repo: identity.repo, pr_url: identity.url, pr: identity.pr, base, head: identity.head,
-              approval_sha256: approval, approved_criteria:approvedCriteria, signature: independent_e2e.signature,
-            } }),
-          };
-          const writeSeal = sealed || Boolean(approval);
-          if (sealed && !UUID.test(task.payload.current_run_id ?? '')) {
-            return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
-          }
-          const { rows: updated } = await pool.query(
-            `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure'${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
-               ${writeSeal ? '|| $6::jsonb' : ''}, updated_at = NOW()
-             WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
-               AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
-             RETURNING result->'independent_e2e' AS independent_e2e`,
-            [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(writeSeal ? [seal] : [])],
-          );
-          const saved = updated[0]?.independent_e2e;
-          if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {
-            return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_WRITE_UNCONFIRMED' });
-          }
-        }
-        return res.json({ ...receipt, independent: proof });
-      }
-      return res.json(verifyBase ? { ...receipt, base } : receipt);
-    } catch {
+      return res.status(decision.status).json(decision.body);
+    } catch (error) {
+      if (error.code?.startsWith('F1_')) return res.status(error.status ?? 409).json({ verdict: 'blocked', code: error.code });
       return res.status(503).json({ verdict: 'blocked', code: 'CODING_MERGE_AUTHORITY_UNAVAILABLE' });
     }
   };
   const limiter = rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS);
+  router.get('/f1-authority/registry', limiter, internalAuthOrLoopback, async (_req, res) => {
+    try { res.json(await readF1Registry(pool)); }
+    catch (error) { res.status(error.status ?? 503).json({ code: error.code ?? 'F1_REGISTRY_UNAVAILABLE' }); }
+  });
+  router.post('/f1-authority/sources', limiter, internalAuthOrLoopback, async (req, res) => {
+    try { res.json(await registerF1AuthoritySource(pool, req.body, f1SourceOptions)); }
+    catch (error) { res.status(error.status ?? 503).json({ code: error.code ?? 'F1_SOURCE_UNAVAILABLE' }); }
+  });
+  router.get('/candidate/authority', limiter, internalAuthOrLoopback, candidate(true, 'authority'));
   router.get('/candidate', limiter, toonflowCandidateAuth('GET', '/candidate'), candidate(false));
   router.get('/candidate/independent', limiter, toonflowCandidateAuth('GET', '/candidate/independent'), candidate(true));
   router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));

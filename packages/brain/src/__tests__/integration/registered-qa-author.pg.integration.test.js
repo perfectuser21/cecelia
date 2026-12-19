@@ -14,6 +14,16 @@ vi.mock('../../execution-directory/registered-coding-repository.js',async origin
   ...await original(),readRegisteredBase:async repo=>({base_repo:repo,base_sha:'a'.repeat(40),base_ref:'refs/heads/main'}),
 }));
 
+// GitHub 与生产来源使用隔离快照。真实路由仍须从任务行和回执查出 F1。
+vi.mock('../../f1-authority-source/source.js',async original=>({
+  ...await original(),
+  readF1Registry:async()=>({registry_sha256:'8'.repeat(64)}),
+  readF1AuthorityForTask:async(_db,task)=>{
+    if(!task.canonical_f1_required || !task.canonical_f1_route_valid) throw Error('缺少原 F1 路由');
+    return {digest:'9'.repeat(64)};
+  },
+}));
+
 const schema='registered_qa_author_'+randomUUID().replaceAll('-','');
 let admin, pool;
 beforeAll(async () => {
@@ -29,7 +39,7 @@ beforeAll(async () => {
   } else {
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool=new pg.Pool({...config,options:`-c search_path=${schema}`});
-    for (const table of ['tasks','work_routing_receipts','cecelia_events','initiative_runs','map_scope_repositories',
+    for (const table of ['tasks','harness_impact_contracts','work_routing_receipts','cecelia_events','initiative_runs','map_scope_repositories',
       'map_projection_runs','map_projection_nodes','map_manifest_versions','decisions']) {
       await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`);
     }

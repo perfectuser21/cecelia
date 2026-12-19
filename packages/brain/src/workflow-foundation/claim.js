@@ -61,6 +61,12 @@ export async function claimFoundationTask(pool,input,services={}){
   const definition={...fixed.definition,attempt_key:`${row.id}:1`,actor:'commander-foundation'};
   const job={task_id:row.id,run_id:runId,machine_id:input.machine_id,...(row.tenant_id?{tenant_id:row.tenant_id}:{}),...(assignment?{managed_binding:assignment}:{}),runtime:fixed.runtime,definition,release:fixed.release,input:{...row.payload.workflow_input,run_tag:runId},deadline_ms:now+fixed.runtime.timeout_ms,...(fixed.runtime.cleanup_timeout_ms?{cleanup_deadline_ms:now+fixed.runtime.timeout_ms+fixed.runtime.cleanup_timeout_ms}:{})};
   const routing={};
+  if(row.payload.source===NOTION_FOUNDATION_SOURCE){
+   const page=row.payload.notion_page_id;
+   routing.foundation_notion=row.tenant_id&&row.tenant_id===row.payload.tenant_id&&UUID.test(page)
+    &&row.payload.foundation_request?.source_id==='foundation:notion:'+page
+    ?{task_id:row.id,tenant_id:row.tenant_id,notion_page_id:page}:null;
+  }
   if(row.payload.resolved_auth_mode!==undefined){
    const {execution_mode,resolved_auth_mode}=row.payload;
    requireFoundation(row.payload.source===NOTION_FOUNDATION_SOURCE&&row.payload.requires_native_agent
@@ -114,10 +120,12 @@ export async function prepareFoundationTask(pool,taskId,input){
   const release=await getRelease(db,job.definition.release_id),workflow=release.payload.workflows.find(w=>w.id===job.definition.workflow_definition_version_id&&w.workflow_id===job.definition.workflow_id);
   requireFoundation(workflow&&workflow.payload_sha256===job.definition.snapshot_sha256,'foundation_definition_changed');
   const doc=parseFoundationProfile(input.profile_document,job.runtime,release,workflow);
-  if(task.payload.requires_native_agent)requireFoundation(doc.profile.workflow_agent!==undefined
+  if(task.payload.requires_native_agent)requireFoundation((doc.profile.workflow_agent!==undefined||doc.profile.skill_runtime?.workflow_skill!==undefined)
    && doc.profile.adapter===undefined,'foundation_native_agent_required');
   requireFoundation(job.resolved_auth_mode===task.payload.resolved_auth_mode
-   &&input.resolved_auth_mode===job.resolved_auth_mode,'foundation_auth_mode_conflict');
+   &&input.resolved_auth_mode===job.resolved_auth_mode
+   &&!(doc.profile.commander?.provider==='openai_agents'&&job.resolved_auth_mode==='subscription'),
+   'foundation_auth_mode_conflict');
   const run=preparedFoundationRun(job,doc.contract,input.runtime_revision,doc.playbook);
   requireFoundation(run.definition_sha256===input.definition_sha256,'foundation_manifest_identity_conflict');
   if(job.run){requireFoundation(digest(job.run)===digest(run),'foundation_manifest_identity_conflict');return {run:job.run};}

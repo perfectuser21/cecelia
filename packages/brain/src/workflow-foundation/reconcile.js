@@ -73,8 +73,11 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
    return {task_id:taskId,run_id:job.run_id,status:'in_progress'};
   }
   const finalRunStatus=proof.status==='completed'?'success':'failed';
-  const metrics=agentRunMetrics(proof,job.run.contract,task.result.activity_events);
-  const run_report=buildRunReport(job,proof,task.payload.workflow_key,{
+  // 仅在 verifyFoundationObservation 核准全部 Activity 后统计成功交件。
+  const reportProof=proof.status==='completed' && job.execution_mode===undefined
+   ? {...proof,verifiedActivityKeys:proof.result.receipts.map(receipt=>receipt.activity_key)} : proof;
+  const metrics=agentRunMetrics(reportProof,job.run.contract,task.result.activity_events);
+  const run_report=buildRunReport(job,reportProof,task.payload.workflow_key,{
    sessions:metrics.agent_sessions,events:task.result.activity_events,rateConfig:(services.env??process.env).FOUNDATION_AGENT_RATES_JSON,
   });
   const result={foundation_result:proof.result??null,dbos_status:proof.workflow_status,run_report,...metrics};

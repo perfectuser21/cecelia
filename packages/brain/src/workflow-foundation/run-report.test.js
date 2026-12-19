@@ -1,3 +1,4 @@
+import {agentRunMetrics} from './agent-sessions.js';
 import {describe,expect,it} from 'vitest';
 import {normalizeRunReview,buildRunReport} from './run-report.js';
 import {taskRunReportBlocks} from '../projection/task-run-report.js';
@@ -87,4 +88,18 @@ it('保留中文并列术语，仍拒绝路径',()=>{
   const suggestion='核对输入/输出，单独统计主/子 Agent 的耗时';
   expect(normalizeRunReview({...review,suggestion},job)?.suggestion).toBe(suggestion);
   expect(normalizeRunReview({...review,suggestion:'参考/private/trace'},job)).toBeNull();
+});
+
+it('API 明细只采纳同任务同运行已派发的调用，过滤错绑与未启动记录',()=>{
+ const call={call_id:'11111111-1111-4111-8111-111111111111',provider:'openai_agents',auth_mode:'api',
+  dispatch_status:'dispatched',role:'activity',activity_key:'digest',started_at_ms:10,ended_at_ms:16,status:'completed'};
+ const ledger={identity:ids,calls:[call]};
+ const result={...ids,run_report:{...ids,ledger}};
+ const read=()=>agentRunMetrics({result},contract,[]);
+ expect(read().agent_sessions[0]).toMatchObject({activity_id:'digest',duration_ms:6,tokens_in:null});
+ ledger.identity={...ids,run_id:'other'};
+ expect(read()).toEqual({});
+ ledger.identity=ids;
+ call.dispatch_status='not_started';
+ expect(read()).toEqual({});
 });

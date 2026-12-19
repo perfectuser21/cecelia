@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {isDeepStrictEqual} from 'node:util';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -13,6 +14,44 @@ const CASE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const REQUEST_FIELDS = 'candidate_revision,criteria,qa_run_id,repo,revision,stdin,stdin_sha256,task_id';
 export const POTETO_QA_REGISTRY_ROOT = '/usr/local/var/cecelia/poteto-qa-registrations';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export const F1_LAYERS=Object.freeze(['scripted','unexpected_observation','exploration']);
+export const F1_SUPPORT_PATHS=Object.freeze(['packages/brain/scripts/f1-authority/runtime.mjs','packages/brain/scripts/f1-authority/sandbox.mjs']);
+const text=value=>typeof value==='string'&&value.trim().length>0;
+const matches=(pattern,value)=>typeof value==='string'&&pattern.test(value);
+export function validF1Authority(authority){
+ return authority?.schema_version==='f1-authority/v1'&&matches(DIGEST,authority.digest)
+  &&matches(SHA,authority.revision)&&matches(DIGEST,authority.source_set_sha256)&&matches(DIGEST,authority.contract_sha256)
+  &&['activity_id','workflow_id','capability_id','activity_version_id','workflow_version_id'].every(key=>matches(UUID,authority[key]))
+  &&Array.isArray(authority.layers)&&authority.layers.length===3
+  &&authority.layers.every((item,index)=>item.layer===F1_LAYERS[index]&&text(item.case_id)&&text(item.criterion)
+   &&typeof item.driver_path==='string'&&/^[A-Za-z0-9_./-]+$/.test(item.driver_path)
+   &&!item.driver_path.startsWith('/')&&!item.driver_path.split('/').some(part=>!part||part==='.'||part==='..')&&matches(DIGEST,item.content_sha256))
+  &&new Set(authority.layers.map(item=>item.case_id)).size===3&&new Set(authority.layers.map(item=>item.criterion)).size===3
+  &&(authority.support_files===undefined||Array.isArray(authority.support_files)&&authority.support_files.length===2
+   &&authority.support_files.every((item,index)=>item?.path===F1_SUPPORT_PATHS[index]&&matches(DIGEST,item.content_sha256)));
+}
+
+export function parseF1DriverReport(stdout,layer,input,exitCode){
+ let report;
+ try{if(!Buffer.isBuffer(stdout)||!stdout.length||stdout.length>1024*1024)throw Error();report=JSON.parse(stdout.toString('utf8'));}catch{throw Error('poteto_qa_f1_driver_report_invalid');}
+ if(report?.schema_version!=='f1-driver-result/v1'||report.layer!==layer.layer||report.scope!=='isolated-backend-http-pg'
+  ||report.input_sha256!==input.stdin_sha256||report.status!==(exitCode===0?'PASS':'FAIL')
+  ||!Array.isArray(report.trace)||!report.trace.length||report.trace.length>1000
+  ||report.trace.some(item=>!item||!text(item.action)||!Object.hasOwn(item,'observed')||item.observed===null)){
+  throw Error('poteto_qa_f1_driver_report_invalid');
+ }
+ return report;
+}
+
+export function f1LayerObservation(authority,layer,input,exitCode,stdout,stderr){
+ if(!validF1Authority(authority)||!authority.layers.includes(layer))throw Error('poteto_qa_f1_authority_invalid');
+ return {authority_digest:authority.digest,layer:layer.layer,case_id:layer.case_id,criterion:layer.criterion,
+  driver_path:layer.driver_path,content_sha256:layer.content_sha256,revision:input.revision,
+  input_sha256:input.stdin_sha256,qa_run_id:input.qa_run_id,exit_code:exitCode,
+  artifact_sha256:hash(JSON.stringify({exit_code:exitCode,stdout_sha256:hash(stdout),stderr_sha256:hash(stderr)}))};
+}
+
 const fail = reason => { throw new Error(`poteto_qa_probe_${reason}`); };
 
 async function systemCommand(bin, args, options = {}) {
@@ -102,6 +141,13 @@ function validateManifest(manifest, lookupRegisteredRepo) {
     || (!v1 && new Set(manifest.cases.map(item => item.id)).size !== manifest.cases.length)
     || (v3 && (!Array.isArray(registrations) || !registrations.every(validRegistration)
       || new Set(registrationKeys).size !== registrationKeys.length))) fail('manifest_invalid');
+  if(manifest.f1_authority!==undefined){
+    if(registrationOnly||!validF1Authority(manifest.f1_authority)||!manifest.f1_authority.support_files||!manifest.f1_authority.layers.every(layer=>{
+      const item=manifest.cases.find(item=>item.criterion===layer.criterion);
+      return item&&['layer','case_id','driver_path','content_sha256'].every(key=>item[key]===layer[key])
+        &&item.fixture_sha256===layer.content_sha256;
+    }))fail('f1_manifest_invalid');
+  }
 }
 
 function requireRootProtected(file) {
@@ -215,7 +261,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 }
 
 function validateRequest(input, manifest, loadRegistration) {
-  if (!input || Object.keys(input).sort().join(',') !== REQUEST_FIELDS || input.repo !== manifest.repo
+  const hasF1 = input && Object.hasOwn(input, 'f1_authority');
+  const fields = hasF1 ? REQUEST_FIELDS.replace('criteria,', 'criteria,f1_authority,') : REQUEST_FIELDS;
+  if (!input || Object.keys(input).sort().join(',') !== fields || input.repo !== manifest.repo
     || !SHA.test(input.revision ?? '') || !SHA.test(input.candidate_revision ?? '')
     || !UUID.test(input.qa_run_id ?? '') || !UUID.test(input.task_id ?? '')
     || typeof input.stdin !== 'string' || Buffer.byteLength(input.stdin) > 1024 * 1024
@@ -224,9 +272,15 @@ function validateRequest(input, manifest, loadRegistration) {
     || input.criteria.some(item => !item || Object.keys(item).sort().join(',') !== 'criterion'
       || typeof item.criterion !== 'string' || !item.criterion.trim())
     || new Set(input.criteria.map(item => item.criterion)).size !== input.criteria.length) fail('criteria_untrusted');
+  if(hasF1&&(!validF1Authority(input.f1_authority)||!isDeepStrictEqual(input.f1_authority,manifest.f1_authority)
+    ||!input.f1_authority.layers.every(layer=>input.criteria.some(item=>item.criterion===layer.criterion))))fail('f1_authority_untrusted');
   const cases = new Map(manifest.cases.map(item => [item.id, item]));
   const legacyCases = new Map(manifest.cases.map(item => [item.criterion, item]));
   return input.criteria.map(({ criterion }) => {
+    if (input.f1_authority?.layers.some(layer => layer.criterion === criterion)) {
+      const selected = legacyCases.get(criterion);
+      return { ...selected, registration: { case_pin: { kind: 'sha256', value: casePin(selected) } } };
+    }
     const protectedCase = selectProtectedCase(input.repo, criterion, manifest.image, input);
     if (protectedCase) return { ...protectedCase,
       registration: { case_pin: { kind: 'sha256', value: casePin(protectedCase) } } };
@@ -324,6 +378,24 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
       return bytes;
     });
 
+    const support=[];
+    if(input.f1_authority){
+      for(const layer of input.f1_authority.layers){
+        const source=await command(git,['-C',manifest.repository,'show',`${input.f1_authority.revision}:${layer.driver_path}`]);
+        if(source.code!==0||!Buffer.isBuffer(source.stdout)||hash(source.stdout)!==layer.content_sha256)fail('f1_driver_source_changed');
+      }
+      let supportBytes=0;
+      for(const file of input.f1_authority.support_files){
+        const source=await command(git,['-C',manifest.repository,'show',`${input.f1_authority.revision}:${file.path}`]);
+        if(source.code!==0||!Buffer.isBuffer(source.stdout)||!source.stdout.length
+          ||(supportBytes+=source.stdout.length)>65536||hash(source.stdout)!==file.content_sha256)fail('f1_support_source_changed');
+        support.push(source.stdout.toString('base64'));
+      }
+      const encodedBytes=support.reduce((sum,value)=>sum+value.length,0)+Math.max(...fixtures.map(bytes=>bytes.toString('base64').length))
+        +Buffer.from(input.stdin).toString('base64').length+Buffer.byteLength(JSON.stringify(input.f1_authority));
+      if(encodedBytes>128*1024)fail('f1_payload_too_large');
+    }
+
     const observations = [];
     for (let index = 0; index < cases.length; index += 1) {
       const testCase = cases[index];
@@ -331,7 +403,33 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
       const memory = runtime ? '1g' : '512m';
       const image = runtime?.image ?? manifest.image;
       const name = `poteto-qa-${input.qa_run_id}-${input.revision.slice(0, 12)}-${index}`;
-      const create = await command(docker, ['create', '--name', name, '--interactive', '--pull=never', '--network=none', '--read-only',
+      const layer = input.f1_authority?.layers.find(item => item.criterion === testCase.criterion);
+      const f1Case = Boolean(layer);
+      const create = f1Case ? await command(docker, ['create', '--name', name, '--interactive', '--pull=never', '--network=none', '--read-only',
+        '--cap-drop=ALL', '--cap-add=SETUID','--cap-add=SETGID','--cap-add=DAC_OVERRIDE','--cap-add=KILL','--user=0:0', '--security-opt=no-new-privileges', '--memory=512m',
+        '--memory-swap=512m', '--pids-limit=128', '--cpus=1', '--tmpfs=/tmp:rw,noexec,nosuid,size=128m',
+        '--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=0,gid=0,mode=0755', '--workdir=/workspace', '--env=HOME=/tmp',
+        '--env=LANG=C.UTF-8', `--env=POTETO_QA_FIXTURE=${fixtures[index].toString('base64')}`,
+        `--env=POTETO_QA_INPUT=${Buffer.from(input.stdin).toString('base64')}`,
+          `--env=POTETO_F1_RUNTIME_BYTES=${support[0]}`,`--env=POTETO_F1_SANDBOX_BYTES=${support[1]}`,
+          '--env=POTETO_F1_SUPPORT=/tmp/f1-protected','--env=POTETO_F1_RUNTIME=/tmp/f1-protected/runtime.mjs',
+          '--env=POTETO_F1_INPUT=/tmp/poteto-qa-input',`--env=POTETO_F1_AUTHORITY=${JSON.stringify(input.f1_authority)}`,
+        '--entrypoint=/bin/sh', manifest.image, '-ceu',
+        [
+          'umask 077', 'mkdir /tmp/f1-protected',
+          'printf %s "$POTETO_F1_RUNTIME_BYTES" | base64 -d > /tmp/f1-protected/runtime.mjs',
+          'printf %s "$POTETO_F1_SANDBOX_BYTES" | base64 -d > /tmp/f1-protected/sandbox.mjs',
+          'unset POTETO_F1_RUNTIME_BYTES POTETO_F1_SANDBOX_BYTES',
+          'printf %s "$POTETO_QA_FIXTURE" | base64 -d > /tmp/poteto-qa-case',
+          'printf %s "$POTETO_QA_INPUT" | base64 -d > /tmp/poteto-qa-input',
+          'umask 022', 'tar --no-same-owner -xf - -C /workspace',
+          // Use the image's nested workspace dependencies. Never follow candidate symlinks as the launcher.
+          'test ! -L packages && test ! -L packages/brain && test ! -L node_modules && test ! -e node_modules',
+          'ln -sT /opt/qa/packages/brain/node_modules packages/brain/node_modules',
+          'exec "$@"',
+        ].join(' || exit 125; '),
+        'poteto-qa', '/usr/local/bin/node', '/tmp/poteto-qa-case'])
+        : await command(docker, ['create', '--name', name, '--interactive', '--pull=never', '--network=none', '--read-only',
         '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534', `--memory=${memory}`,
         `--memory-swap=${memory}`, '--pids-limit=128', '--cpus=1', '--tmpfs=/tmp:rw,noexec,nosuid,size=16m',
         '--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=65534,gid=65534,mode=0700', '--workdir=/workspace', '--env=HOME=/tmp',
@@ -349,22 +447,24 @@ export function createPotetoQaProbe({ manifest, command = systemCommand, streamA
         let state;
         try { state = JSON.parse(Buffer.from(inspected.stdout ?? '').toString('utf8')); } catch {}
         if (inspected.code !== 0 || state?.Status !== 'exited') fail('exit_unconfirmed');
-        if ((runtime || testCase.recipe) && state.OOMKilled === true) fail('runtime_oom');
+        if ((runtime || testCase.recipe || layer) && state.OOMKilled === true) fail('runtime_oom');
         const exitCode = state.ExitCode;
         if (run.code !== exitCode || !Number.isSafeInteger(exitCode)
           || exitCode < 0 || exitCode > 255 || [125, 126, 127].includes(exitCode)) fail('exit_unconfirmed');
         if (testCase.recipe && Buffer.from(run.stdout ?? '').toString('utf8') !== protectedCaseDefinition(testCase.id, input.repo, testCase.criterion)?.outputs[exitCode]) {
           fail('recipe_observation_unconfirmed');
         }
+        if(layer)parseF1DriverReport(run.stdout,layer,input,exitCode);
+        const f1_layer=layer?f1LayerObservation(input.f1_authority,layer,input,exitCode,run.stdout??Buffer.alloc(0),run.stderr??Buffer.alloc(0)):null;
         const recipe = testCase.recipe && { ...testCase.recipe, exit_code: exitCode };
         const evidence = Buffer.from(JSON.stringify({ task_input_sha256: input.stdin_sha256, repo: input.repo,
           revision: input.revision, criterion: testCase.criterion, case_id: testCase.id ?? null,
           fixture_sha256: hash(fixtures[index]), exit_code: exitCode,
           stdout_sha256: hash(run.stdout ?? Buffer.alloc(0)), stderr_sha256: hash(run.stderr ?? Buffer.alloc(0)),
-          ...(runtime && { runtime: { ...runtime, memory } }), ...(recipe && { recipe }) }));
+          ...(runtime && { runtime: { ...runtime, memory } }), ...(f1_layer && { f1_layer }), ...(recipe && { recipe }) }));
         observations.push({ criterion: testCase.criterion, case_id: testCase.id ?? null,
           case_pin: testCase.registration.case_pin, passed: exitCode === 0,
-          observation: `exit=${exitCode}`, bytes: evidence, ...(recipe && { recipe }) });
+          observation: `exit=${exitCode}`, bytes: evidence, ...(f1_layer && { f1_layer }), ...(recipe && { recipe }) });
       } finally {
         const removed = await command(docker, ['rm', '--force', name]);
         if (removed.code !== 0) fail('cleanup_unconfirmed');

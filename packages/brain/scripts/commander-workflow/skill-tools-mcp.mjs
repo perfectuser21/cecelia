@@ -47,16 +47,19 @@ function requestCheck(b,r){
   ||!Array.isArray(r.args)||r.args.length>64||r.args.some(a=>typeof a!=='string'||a.includes('\0')||Buffer.byteLength(a)>65536)||Buffer.byteLength(json(r))>262144)fail('host_tool_request_invalid');
 }
 function killGroup(child){if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch(e){if(e.code!=='ESRCH')throw e;}}
-async function execute(b,r){
+async function execute(b,r,signal){
  return new Promise((resolve,reject)=>{
   let child,stdout='',stderr='',reason,closed=false;
   const stop=code=>{reason??=code;if(child)killGroup(child);};
+  const abort=()=>stop('cancelled');
+  if(signal?.aborted){reject(Error('host_tool_stopping'));return;}
   const timer=setTimeout(()=>stop('timeout'),Math.min(b.timeout_ms,b.deadline_ms-Date.now()));
   try{child=spawn(b.command,[sourceFile(b.cwd,b.entry),r.kind,r.action_name,...r.args],{cwd:b.cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,LANG:process.env.LANG,
     COMMANDER_ACTIVITY_KEY:b.activity_key,COMMANDER_ACTIVITY_INPUT_FILE:b.input_file},detached:true,stdio:['ignore','pipe','pipe']});active.add(child);}catch{clearTimeout(timer);reject(Error('host_tool_spawn_failed'));return;}
+  signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   const collect=(key,data)=>{if(key==='stdout')stdout+=data;else stderr+=data;if(Buffer.byteLength(stdout)+Buffer.byteLength(stderr)>1024*1024)stop('output_limit');};
   child.stdout.on('data',d=>collect('stdout',d));child.stderr.on('data',d=>collect('stderr',d));child.once('error',()=>{reason='spawn_failed';});
-  child.once('close',(code,signal)=>{if(closed)return;closed=true;clearTimeout(timer);active.delete(child);killGroup(child);resolve({code,signal,reason,stdout,stderr});});
+  child.once('close',(code,exitSignal)=>{if(closed)return;closed=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);active.delete(child);killGroup(child);resolve({code,signal:exitSignal,reason,stdout,stderr});});
  });
 }
 function project(value,paths){
@@ -67,8 +70,8 @@ function project(value,paths){
 }
 export function createHostToolCaller(binding,{isStopping=()=>false}={}){
  if(!binding)fail('host_tool_config_invalid');
- return {async call(r){
-  if(isStopping())fail('host_tool_stopping');requestCheck(binding,r);verify(binding);fs.mkdirSync(binding.directory,{recursive:true,mode:0o700});
+ return {async call(r,{signal}={}){
+  if(isStopping()||signal?.aborted)fail('host_tool_stopping');requestCheck(binding,r);verify(binding);fs.mkdirSync(binding.directory,{recursive:true,mode:0o700});
   const file=path.join(binding.directory,r.action_name+'.json'),bindingHash=sha(json(binding)),requestHash=sha(json({kind:r.kind,action_name:r.action_name,args:r.args}));
   const prior=()=>{if(!fs.existsSync(file))return null;const old=JSON.parse(fs.readFileSync(file));if(old.binding_sha256!==bindingHash||old.request_sha256!==requestHash)fail('host_tool_action_conflict');if(old.state!=='terminal')fail('host_tool_unknown');return old.response;};
   const old=prior();if(old)return old;
@@ -76,8 +79,8 @@ export function createHostToolCaller(binding,{isStopping=()=>false}={}){
   try{
    const again=prior();if(again)return again;verify(binding);
    const record={binding_sha256:bindingHash,request_sha256:requestHash,state:'unknown'};atomic(file,record);
-   if(isStopping())fail('host_tool_stopping');
-   const result=await execute(binding,r);fs.writeFileSync(file+'.stdout',result.stdout,{mode:0o600});fs.writeFileSync(file+'.stderr',result.stderr,{mode:0o600});
+   if(isStopping()||signal?.aborted)fail('host_tool_stopping');
+   const result=await execute(binding,r,signal);fs.writeFileSync(file+'.stdout',result.stdout,{mode:0o600});fs.writeFileSync(file+'.stderr',result.stderr,{mode:0o600});
    if(result.reason||result.signal||result.code===null)fail('host_tool_unknown');
    let parsed;try{parsed=JSON.parse(result.stdout);}catch{fail('host_tool_unknown');}
    const response={state:'terminal',exit_code:result.code,output:project(parsed,binding.response_paths),evidence_ref:file,stdout_sha256:sha(result.stdout)};
