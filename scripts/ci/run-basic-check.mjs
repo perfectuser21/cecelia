@@ -73,6 +73,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/directory-projection.pg.integration.test.js',
           'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
           'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
+          'src/__tests__/integration/audio-source-plans.pg.integration.test.js',
           'src/__tests__/integration/task-ability-compatibility.pg.integration.test.js',
           'src/__tests__/integration/repository-onboarding.pg.integration.test.js',
           'src/__tests__/integration/reasoning-governance-contract.pg.integration.test.js', '--reporter=dot'), ciScratchDatabase: true },
