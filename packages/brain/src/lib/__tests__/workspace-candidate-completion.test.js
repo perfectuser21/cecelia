@@ -103,3 +103,13 @@ it('GitHub 核验期间最新观测换批不能沿用上一次成功', async()=>
   x.workspace.readObservations.mockResolvedValueOnce(x.observations).mockResolvedValueOnce({...x.observations,attempt:2});
   await expect(x.check()).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
 });
+
+it.each(['missing','wrong'])('验签公钥 %s 时拒绝，不得使用请求传入的公钥', async fault=>{
+  const x=setup();
+  const captured=process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY;
+  const other=generateKeyPairSync('ed25519').publicKey.export({format:'pem',type:'spki'});
+  vi.stubEnv('POTETO_INDEPENDENT_E2E_PUBLIC_KEY',fault==='missing'?undefined:other);
+  await expect(x.check({publicKey:captured,result:{independent_e2e:x.result.independent_e2e}}))
+    .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  expect(x.workspace.readObservations).not.toHaveBeenCalled();
+});

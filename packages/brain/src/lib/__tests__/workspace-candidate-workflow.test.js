@@ -83,3 +83,9 @@ describe('Workspace 候选安装来源', () => {
     await expect(s.verify()).rejects.toThrow();
   });
 });
+
+it('GitHub 未授权时不得将已保存的候选元数据当成交付依据', async()=>{
+  const {pr,observations}=scenario();
+  const denied=async()=>{throw Error('HTTP 401');};
+  await expect(verifyWorkspaceWorkflow(pr,observations,denied)).rejects.toThrow('HTTP 401');
+});
