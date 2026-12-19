@@ -1,8 +1,8 @@
 /** 通用闭环：停止证据→独立核验→最终判定，失败在原task恢复。 */
 import { digest, isCommanderV2, PROTOCOL, requireCommander, recoveryAllowed } from './commander-v2-contract.js';
-import { transaction, writeControl, event } from './commander-v2-store.js';
+import { transaction, writeControl, event, duplicateEvent } from './commander-v2-store.js';
 import { statusCommander } from './commander-v2-dispatch.js';
-import { receiveCommanderEvent } from './commander-v2-feedback.js';
+import { deriveDelivery, receiveCommanderEvent } from './commander-v2-feedback.js';
 import { finishRun } from './task-run.js';
 import { releaseTaskLease } from './task-lease.js';
 import { releaseDeviceLocksHeldBy } from '../device-lock-helpers.js';
@@ -11,6 +11,7 @@ import { recordCommanderFailure } from './commander-v2-failures.js';
 import { readSystemRunEvidence } from './capability-system-evidence.js';
 import { verificationMetadata, isCommanderVerification, verifiedRuntime } from './commander-verification-transport.js';
 import { commanderRuntimeHelpers, validateExecutionLocation } from './commander-runtime-location.js';
+
 export function verificationRequest(task, c) {
   const e = c.envelope;
   validateExecutionLocation(c);
@@ -64,11 +65,21 @@ async function requestRecovery(db, task, c, reason, deps) {
   }
   await event(db, task.id, 'commander_recovery', { run_id: c.envelope.run_id, phase: c.phase, reason, resume_condition: c.resume_condition });
 }
-async function advanceStopped(pool, taskId, observed, deps) {
+async function advanceStopped(pool, taskId, observed, deps, snapshot) {
   return transaction(pool, taskId, async (db, task) => {
     const c = task.result?.workflow_control, e = c?.envelope;
-    if (!e || observed.run_id !== e.run_id || observed.protocol !== PROTOCOL) return;
+    if (task.status !== 'in_progress' || !e || observed.run_id !== e.run_id || observed.protocol !== PROTOCOL) return;
     if (observed.execution_stopped !== true) return;
+    if (observed.archived) {
+      const terminal = observed.events.at(-1);
+      if (digest(e) !== digest(snapshot.envelope) || !c.execution_location
+        || digest(c.execution_location) !== digest(snapshot.execution_location)
+        || c.last_seq !== terminal.seq || !c.delivery
+        || !await duplicateEvent(db, taskId, terminal)) return;
+      const expected = deriveDelivery(terminal, e);
+      if (digest(c.delivery) !== digest(expected.delivery)
+        || digest(c.success_claim_rejected ?? null) !== digest(expected.success_claim_rejected ?? null)) return;
+    }
     c.execution_stopped = true;
     if (!c.delivery) { c.phase = 'blocked'; c.resume_condition = 'terminal_delivery_readback'; await writeControl(db, taskId, c); return; }
     if (!['awaiting_verify', 'final', 'recovering'].includes(c.phase)) {
@@ -127,11 +138,23 @@ export async function reconcileCommanderTask(pool, taskId, deps = {}) {
   if (c.phase === 'awaiting_verify' || (c.phase === 'blocked' && c.verification)) return advanceVerification(pool, taskId, deps);
   if (c.phase === 'final') return;
   let observed;
-  try { observed = await statusCommander(c.envelope, deps); }
+  try {
+    requireCommander(c.envelope.task_id === taskId, '冻结任务身份不符');
+    requireCommander(c.execution_location, '缺少冻结执行位置');
+    observed = await statusCommander(c.envelope, deps, c.execution_location);
+    if (observed.archived) {
+      const count = c.last_seq ?? 0;
+      requireCommander(observed.events.length >= count, '历史反馈缺失');
+      for (const item of observed.events.slice(0, count)) {
+        requireCommander(await duplicateEvent(pool, taskId, item), '历史反馈未入账');
+      }
+    }
+  }
   catch {
     await transaction(pool, taskId, async (db, current) => {
       const state = current.result?.workflow_control;
-      if (state?.envelope.run_id === c.envelope.run_id && ['running', 'blocked'].includes(state.phase)) {
+      // 保留已阻塞记录的原始原因与受控对账摘要，不能覆盖并发进展。
+      if (current.status === 'in_progress' && state?.phase === 'running' && digest(state) === digest(c)) {
         state.phase = 'blocked'; state.resume_condition = 'official_child_wait_or_delivery';
         state.failure = { reason: 'liveness_unknown' }; await writeControl(db, taskId, state);
       }
@@ -143,7 +166,7 @@ export async function reconcileCommanderTask(pool, taskId, deps = {}) {
     if (feedback.seq <= (c.last_seq ?? 0)) continue;
     await receiveCommanderEvent(pool, taskId, feedback);
   }
-  await advanceStopped(pool, taskId, observed, deps);
+  await advanceStopped(pool, taskId, observed, deps, c);
 }
 export async function reconcileCommanderV2(pool, deps = {}) {
   const tasks = (await pool.query(`SELECT id FROM tasks WHERE task_type='workflow_dispatch' AND status='in_progress'
