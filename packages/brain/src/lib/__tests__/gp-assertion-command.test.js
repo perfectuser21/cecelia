@@ -271,6 +271,7 @@ describe('trusted GP assertion command policy', () => {
 
 const CANVAS_TEST_PATH = 'apps/server/src/utils/plugins/trustedNodeInitialization.test.ts';
 const CANVAS_REF = `manual:bun test ${CANVAS_TEST_PATH} --test-name-pattern=groups`;
+const MASHUP_OUTPUT_REF = `manual:bun test ${CANVAS_TEST_PATH} --test-name-pattern=authorized`;
 
 it('固定 Canvas Bun 断言使用可信绝对可执行路径和无 shell 参数', async () => {
   const toolchains = { bun: { path: '/tools/bun', sha256: SHA } };
@@ -293,12 +294,26 @@ it('固定 Canvas Bun 断言使用可信绝对可执行路径和无 shell 参数
   })).rejects.toMatchObject({ code: 'ASSERTION_PATH_UNTRACKED' });
 });
 
+it('混剪成片动作只运行固定的浏览器回归', async () => {
+  expect(canonicalAssertionCommandText(MASHUP_OUTPUT_REF)).toBe(MASHUP_OUTPUT_REF.slice(7));
+  expect(canonicalAssertionArgv(MASHUP_OUTPUT_REF)).toEqual([
+    'bun', 'test', CANVAS_TEST_PATH, '--test-name-pattern=authorized',
+  ]);
+  await expect(assertionCommand(MASHUP_OUTPUT_REF, ROOT, {
+    ...deps, toolchains: { bun: { path: '/tools/bun', sha256: SHA } },
+  })).resolves.toMatchObject({
+    executable: '/tools/bun', argv: ['test', CANVAS_TEST_PATH, '--test-name-pattern=authorized'],
+    options: { cwd: ROOT, shell: false },
+  });
+});
+
 it.each([
   `manual:bun test ${CANVAS_TEST_PATH}`,
   CANVAS_REF.replace('groups', '.*'),
   CANVAS_REF.replace(CANVAS_TEST_PATH, 'other.test.ts'),
   CANVAS_REF + ' --preload ./arbitrary.js',
   CANVAS_REF + ' && true',
+  MASHUP_OUTPUT_REF + ' --preload ./arbitrary.js',
 ])('普通回归调用不能扩大 Canvas Bun 断言命令 %s', ref => {
   expect(() => canonicalAssertionArgv(ref)).toThrow();
 });

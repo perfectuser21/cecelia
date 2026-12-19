@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,14 +61,18 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('真实bridge适配器使用Brain runner和显式workspace，注入账号/PRD并如实返回非零', async () => {
+  it.each([
+    ['仅有原话', '请优化首页', undefined],
+    ['原话与已登记规格', '请优化首页', '首屏必须显示最近三条任务'],
+    ['仅有已登记规格', '', '首页按创建时间排序'],
+  ])('真实bridge适配器在首次和恢复时保留%s，注入账号并如实返回非零', async (_, description, prd) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-bridge-'));
     const requests = [];
     const server = createServer(async (req, res) => {
       let body = ''; for await (const chunk of req) body += chunk;
       requests.push({ method: req.method, url: req.url, body });
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ title: '本地任务', description: '本地PRD内容' }));
+      res.end(JSON.stringify({ title: '本地任务', description, result: { coding_pathway_prep_prd: { prd } } }));
     });
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     try {
@@ -89,7 +94,13 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const launches = readFileSync(resultFile, 'utf8').trim().split('\n').map(JSON.parse);
       expect(launches).toHaveLength(2);
       for (const launch of launches) {
-        expect(launch.args.at(-1)).toContain('/dev --task-id task-fixture');
+        const prompt = launch.args.at(-1);
+        expect(prompt).toContain('/dev --task-id task-fixture');
+        expect(prompt).not.toMatch(/任务 PRD（已|PRD 直接使用/);
+        if (description) expect(prompt).toContain('原始需求：' + description);
+        if (prd) expect(prompt).toContain('已登记 PrepPRD：' + prd);
+        else expect(prompt).not.toContain('已登记 PrepPRD：');
+        expect(prompt).toContain('核实意图和验收标准');
         expect(launch.args.at(-1)).toContain('coding_pathway_selection');
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
@@ -99,7 +110,6 @@ describe('Brain 自有 legacy Codex adapter', () => {
       expect(actual.args[0]).toBe('exec');
       expect(actual.args).toContain('danger-full-access');
       expect(actual.args).not.toContain('--cwd');
-      expect(actual.args.at(-1)).toContain('本地PRD内容');
       expect(actual.args.at(-1)).toContain('cp-owned');
       expect(actual.home).toBe(join(root, 'account')); expect(actual.homes).toBe(actual.home);
       expect(requests.map(r => r.url)).toEqual(Array(4).fill('/api/brain/tasks/task-fixture'));
@@ -110,13 +120,13 @@ describe('Brain 自有 legacy Codex adapter', () => {
   it.each([
     ['blocked', { status: 'blocked', blocked_reason: 'skill_pin_regression' }, 1],
     ['cancelled', { status: 'cancelled', error_message: 'cancelled by operator' }, 1],
-    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 2],
-    ['Brain 读回失败', null, 2],
+    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 1, 1],
+    ['Brain 读回失败', null, 1, 1],
     ['缺少凭证的 completed', { status: 'completed', result: {} }, 2],
     ['PLAY 版本不匹配的 completed', { status: 'completed' }, 2],
     ['已验证的 completed', {}, 1],
     ['已验证的 completed_no_pr', { status: 'completed_no_pr' }, 1],
-  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls) => {
+  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls, expectedExit = 0) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
     const requests = [];
     const id = 'original-coding-order';
@@ -151,10 +161,117 @@ describe('Brain 自有 legacy Codex adapter', () => {
         CODEX_MANAGED_ARGS_FILE: managedArgs, CALLS: calls,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.status, result.stdout + result.stderr).toBe(expectedExit);
       expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(expectedCalls);
       expect(requests).toEqual(Array.from({ length: expectedCalls + 1 }, () => ['GET', `/api/brain/tasks/${id}`]));
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['exact', 'tool-log', 'wrong-head'])('Toonflow 仅交接可信 CLI 原候选最终消息（%s）', async (mode) => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-toonflow-shipping-'));
+    const id = randomUUID(), runId = randomUUID(), branch = 'cp-toonflow-proof', repoName = 'perfectuser21/zenithjoy-toonflow';
+    const head = 'a'.repeat(40), base = 'b'.repeat(40), pr = 17, url = `https://github.com/${repoName}/pull/${pr}`;
+    const privateRun = join(root, 'state', id, runId), marker = join(privateRun, 'shipping-request.json');
+    const declaration = { action: 'request_merge', task_id: id, run_id: runId, repo: repoName, pr, head, base };
+    const received = [];
+    let reads = 0;
+    const server = createServer((_req, res) => {
+      reads += 1;
+      if (existsSync(marker)) received.push(JSON.parse(readFileSync(marker, 'utf8')));
+      res.end(JSON.stringify({ id, title: 'fixture', description: 'fixture', claimed_by: 'actor',
+        status: reads > 2 ? 'blocked' : 'in_progress', payload: { branch, current_run_id: runId, base_sha: base, base_ref: 'refs/heads/master' },
+        result: { ship_candidate: { task_id: id, repo: repoName, pr_number: pr, pr_url: url, head_sha: head,
+          actor: 'actor', pr_state: 'OPEN', merged: false },
+        coding_pathway_stage_verification: { task_id: id, pr_url: url, head_sha: head, evidence: [{}] } } }));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const bin = join(root, 'bin'), managed = join(root, 'managed.json'), provider = join(bin, 'codex-fixture');
+      mkdirSync(bin); mkdirSync(privateRun, { recursive: true });
+      writeFileSync(managed, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
+      const final = mode === 'wrong-head' ? { ...declaration, head: 'c'.repeat(40) } : declaration;
+      writeFileSync(provider, `#!${process.execPath}\nconst i = process.argv.indexOf('--output-last-message');
+const prompt = process.argv.at(-1);
+if (!prompt.includes('开始改代码前 PATCH') || !prompt.includes('coding_pathway_prep_prd')
+  || !prompt.includes('dispatch_headless')) process.exit(1);
+console.log(${JSON.stringify(JSON.stringify(declaration))});
+if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFileSync(process.argv[i+1], ${JSON.stringify(JSON.stringify(final))});\n`, { mode: 0o755 });
+      writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ number: pr, url, state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}'\n`, { mode: 0o755 });
+      const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_MANAGED_ARGS_FILE: managed,
+        CODEX_HOME: join(root, 'account'), POTETO_TOONFLOW_SHIPPING_RUN_ROOT: privateRun, POTETO_TOONFLOW_MANAGED_BASE: base,
+        BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
+      expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
+      expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
+      const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(received).toEqual(mode === 'exact' ? [declaration] : []);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['code-failure', 'passed', 'infrastructure-failure'])('Workspace 原运行只把实际源码失败交给可信 CI（%s）', async scenario => {
+    const root = realpathSync(mkdtempSync('/tmp/codex-workspace-handoff-'));
+    const id = 'original-workspace-pilot';
+    const runId = '0f63c036-0ba4-4f5b-8598-b74621adb73c';
+    const branch = 'cp-workspace-pilot';
+    const repoName = 'perfectuser21/zenithjoy-workspace';
+    const url = `https://github.com/${repoName}/pull/17`;
+    const head = 'b'.repeat(40);
+    const methods = [];
+    const server = createServer((req, res) => {
+      methods.push(req.method);
+      const result = methods.length === 1 ? {} : {
+        ship_candidate: { task_id: id, repo: repoName, pr_number: 17, pr_url: url, head_sha: head,
+          actor: 'fixture-owner', pr_state: 'OPEN', merged: false },
+        coding_pathway_stage_verification: { task_id: id, pr_url: url, head_sha: head, evidence: [{ criterion: 'fixture' }] },
+      };
+      res.end(JSON.stringify({ id, status: methods.length > 2 ? 'blocked' : 'in_progress', claimed_by: 'fixture-owner',
+        payload: { branch, current_run_id: runId }, result }));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const bin = join(root, 'bin'), calls = join(root, 'calls'), managed = join(root, 'managed.json');
+      mkdirSync(bin);
+      writeFileSync(managed, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
+      const provider = join(bin, 'codex-fixture');
+      writeFileSync(provider, '#!/bin/sh\nprintf "launch\\n" >> "$CALLS"\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const githubRun = { databaseId: 876, headSha: head, status: 'completed', headBranch: branch,
+        event: 'pull_request', conclusion: scenario === 'passed' ? 'success' : 'failure' };
+      const githubJobs = { ...githubRun, jobs: [{ name: 'Dashboard Lint, Typecheck and Build',
+        status: 'completed', conclusion: 'failure', steps: [{ name: scenario === 'infrastructure-failure'
+          ? 'Install dependencies' : 'Typecheck Dashboard', status: 'completed', conclusion: 'failure' }] }] };
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '%s/%s\\n' "$1" "$2" >> "$GITHUB_CALLS"\ncase "$1/$2" in
+pr/view) printf '%s\\n' '${JSON.stringify({ number: 17, url,
+        state: 'OPEN', headRefName: branch, headRefOid: head, isCrossRepository: false })}' ;;
+run/list) printf '%s\\n' '${JSON.stringify([githubRun])}' ;;
+run/view) printf '%s\\n' '${JSON.stringify(githubJobs)}' ;;
+*) exit 1 ;;
+esac\n`, { mode: 0o755 });
+      const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_MANAGED_ARGS_FILE: managed,
+        CODEX_HOME: join(root, 'account'), CALLS: calls, GITHUB_CALLS: join(root, 'github-calls'),
+        POTETO_WORKSPACE_HANDOFF_RUN: runId,
+        BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
+      expect((await execute('git', ['init', '-q'], { cwd: root, env })).status).toBe(0);
+      expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
+      const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const handedOff = scenario === 'code-failure';
+      const githubCalls = existsSync(env.GITHUB_CALLS) ? readFileSync(env.GITHUB_CALLS, 'utf8') : '';
+      const trace = `Brain: ${methods.join(', ')}\nGitHub:\n${githubCalls}\n${result.stdout}\n${result.stderr}`;
+      expect(readFileSync(calls, 'utf8'), trace).toBe(handedOff ? 'launch\n' : 'launch\nlaunch\n');
+      expect(methods).toEqual(handedOff ? ['GET', 'GET'] : ['GET', 'GET', 'GET']);
+      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(handedOff);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([{ args: [] }, { args: ['--unknown-arg', 'fixture'] }])('私有CLI拒绝缺参数或未知参数：%j', async ({ args }) => {

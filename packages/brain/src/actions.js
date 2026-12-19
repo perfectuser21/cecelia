@@ -1,4 +1,5 @@
-import { assertCanvasClaim } from './lib/canvas-batch-source.js';
+import { assertCanvasClaim, assertManagedToonflowRoute } from './lib/canvas-batch-source.js';
+import { toonflowClaimBinding, toonflowClaimPredicate } from './lib/toonflow-dispatch-claim.js';
 import {withNativeAgentMutationGuard,assertNoNativeAgentOwner} from './lib/native-agent-task-control.js';
 import {transaction} from './execution-directory/store.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
@@ -75,6 +76,9 @@ function legacyWorkContract({ taskType, mutationIntent, workDomain }) {
  */
 async function createTask({ title, description, priority, project_id, area_id, goal_id, okr_initiative_id, ability_id, blocked_at, tags, task_type, status, location, context, prd_content, execution_profile, payload, trigger_source, domain: domainInput, owner_role: ownerRoleInput, delivery_type, created_by, dept, phase, executor_kind, journey_id, dedupe_key, dedupe_ttl_sec, source, source_id, mutation_intent, declared_domain, declared_change_kind, execution_profile_override_request, repo_hint, map_scope_hint, branch, base_sha, parent_task_id, sequence_no = null, allow_unscoped = false, db = pool }, internal = {}) {
   const requestedTaskType = task_type || 'dev';
+  if (payload && Object.hasOwn(payload,'registered_qa_author')) {
+    return {success:false,error:'REGISTERED_QA_AUTHOR_OWNED',message:'独立补件原单由受保护验收运行创建'};
+  }
   assertActiveDevelopmentTask({task_type:requestedTaskType,payload});
 
   // scope/initiative 层退役（决策 ee4842a6/3feeae3e，接力棒链 2afa6d69 棒4）：这几个
@@ -183,7 +187,7 @@ async function createTask({ title, description, priority, project_id, area_id, g
       },
     }, null, typeof db.connect === 'function' && db.constructor?.name !== 'Client'
       ? { imageRetentionAuthority: internal.imageRetentionAuthority, appServerAuthority: internal.appServerAuthority, linuxPoolAuthority: internal.linuxPoolAuthority }
-      : { transaction: 'existing', imageRetentionAuthority: internal.imageRetentionAuthority, appServerAuthority: internal.appServerAuthority, linuxPoolAuthority: internal.linuxPoolAuthority });
+      : { transaction: 'existing', toonflowTargetScope: internal.toonflowTargetScope, imageRetentionAuthority: internal.imageRetentionAuthority, appServerAuthority: internal.appServerAuthority, linuxPoolAuthority: internal.linuxPoolAuthority });
 
     const task = routed.task;
     console.log(`[Action] Created task: ${task.id} - ${title} (type: ${task.task_type})`);
@@ -301,7 +305,15 @@ async function createProject({ name, description, repo_path, repo_paths, kr_ids,
 /**
  * Update task status/priority
  */
-async function updateTask({ task_id, status, priority }) {
+async function updateTask({ task_id, status, priority }, { toonflowDispatchClaim } = {}) {
+  let claimBinding = [];
+  if (toonflowDispatchClaim !== undefined) {
+    const binding = toonflowClaimBinding(toonflowDispatchClaim);
+    if (status !== 'in_progress' || priority !== undefined || !binding) {
+      return { success: false, error: 'Toonflow dispatch claim invalid' };
+    }
+    claimBinding = binding;
+  }
   await assertAuthoringCompletion(pool, status, 'id = $1', [task_id]);
   const updates = [];
   const values = [];
@@ -340,13 +352,30 @@ async function updateTask({ task_id, status, priority }) {
   let whereClause = `id = $${idx}`;
   if (status === 'in_progress') {
     whereClause += ` AND status = 'queued'`;
+    if (claimBinding.length) {
+      whereClause += ` AND ${toonflowClaimPredicate(values.length + 1)}`;
+      values.push(...claimBinding);
+    }
   } else if (status === 'queued') {
     whereClause += ` AND status NOT IN ('completed', 'cancelled')`;
   } else if (RELAY_TERMINAL_STATUSES.includes(status)) {
     whereClause += ` AND ${codingPathwayTerminalGateSql('$1')}`;
   }
   const write=async db=>{
-    if (status === 'in_progress') {
+    if (claimBinding.length) {
+      // Only the scheduler's internal options can authorize this transition. The outer guard owns the row lock.
+      const { rows: [task] } = await db.query(
+        `SELECT id, task_type, payload, executor_kind FROM tasks
+          WHERE id=$1 AND status='queued' AND ${toonflowClaimPredicate(2)}`, [task_id, ...claimBinding],
+      );
+      if (!task || (task.executor_kind != null && task.executor_kind !== 'external-worker')
+        || task.payload?.work_kind !== 'coding_mutation'
+        || [true, 'true'].includes(task.payload.headed_manual) || [true, 'true'].includes(task.payload.parallel_worker)
+        || ['common_runner', 'headed_takeover', 'commander_protocol'].some(key => Object.hasOwn(task.payload, key))) {
+        return { rows: [] };
+      }
+      await assertManagedToonflowRoute(db, task);
+    } else if (status === 'in_progress') {
       const { rows: [task] } = await db.query('SELECT id, payload FROM tasks WHERE id=$1', [task_id]);
       await assertCanvasClaim(db, task, 'action');
     }

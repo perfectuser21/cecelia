@@ -1,0 +1,79 @@
+{
+  "status": "approved",
+  "decision_id": "a520596f-a0b4-48ba-8f20-04d085f14887",
+  "value_stream_id": "1489c4e5-7806-4152-a091-b7d32e202ce7",
+  "capability_id": "24504f18-bea5-4c36-a663-4c94c9baeee2",
+  "product": {
+    "revision": "e15cdd6373804ba7edcc0ad1d0b3866ff013c273",
+    "tree": "9fd35d6fa6f8f9daf4b62d232fee6a533fedc18e",
+    "blobs": {
+      ".github/workflows/serverBuild.yml": {
+        "blob_sha": "2a5cfcfe3d6e6b59fa5e8152c2141c13ac80e245",
+        "sha256": "a51eda1985382c4c334fe36599d11317a50f46aed2412489921187ad37c244e0"
+      },
+      "apps/server/src/router.ts": {
+        "blob_sha": "662980d77c8ebb8f8d4d1e168f999dee3bbeb774",
+        "sha256": "c0ae5eb1e1d670fce218bc76e473f31973926f630d78550bed6385b8b4d4191a"
+      },
+      "apps/server/src/utils/assets/index.ts": {
+        "blob_sha": "992157b0008dff6c9de9e7c3d1d4d6ae37ca8bd5",
+        "sha256": "4fd4a5f6c3ecb9c558fbc37e741d3929b70428e8da53a6d549f0ffd1555017be"
+      },
+      "apps/server/src/utils/multiTenant/runtime.ts": {
+        "blob_sha": "949ab7dfea5bb3880251a5fff20212b23ab017d0",
+        "sha256": "8e6c394cc26f557b9de8a0efaa2bc98c23039dbb8f6ada18baab1c416a6d1774"
+      },
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+        "blob_sha": "8cf338745d92161de34ce823c3bb8bd201eae0a6",
+        "sha256": "18a1a101bea26d6d4a8386fbba13e570de076b67915d04da1d653e16ec3c8f4a"
+      },
+      "apps/server/src/utils/workspace/mashupZip.ts": {
+        "blob_sha": "5b872befe527398f5ebb41a02dac47f5b5ca64db",
+        "sha256": "7cf74c55959226a8c46aa520819bef204e645e0c44c6e9163c676e93ccfab9d0"
+      },
+      "apps/web/src/pages/workspace/canvasFile.ts": {
+        "blob_sha": "6d63cfb1955f9d70202c651c36e47f2868f49734",
+        "sha256": "6ff03b6e57e56c2c6d5bab65aebca21e0f018d418568253f3fcc2d27df5c4219"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/canvasHost.vue": {
+        "blob_sha": "30a1290c31b0537ec0d2510f43a38f5698e47839",
+        "sha256": "44d7772433b183278ec0c6a1eda1b9ae3f5e28de6cf376eafebb000653c57266"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue": {
+        "blob_sha": "d79c02fe05587506c651de35cffdf5924d59b787",
+        "sha256": "51081d13a118562865c45065a354a45e76898647dfd98d852efdd2c79b213abc"
+      },
+      "apps/web/src/pages/workspace/panels/canvas/index.vue": {
+        "blob_sha": "c660d3efdcb2e895117aae332e9dba09be511b2b",
+        "sha256": "a04ca7b1e298051ca2af044fa3fe3de38e75c522e4a2d3134a1a496ec8d714a7"
+      },
+      "packages/nodeScaffold/src/nodeDocument.ts": {
+        "blob_sha": "54c9d4913b4c49cacee690ffd553b490855c6916",
+        "sha256": "a2047a784a0c43068a4cd1f4ffd32bd7e58d4a5dd3309299560375be109be29b"
+      },
+      "packages/nodes/mashupNode/src/index.vue": {
+        "blob_sha": "3a05866fa5d3de01986be0162e909973a33e468b",
+        "sha256": "2e04e1e602812e4df0b70d8e96b346319d0b6908479191e85f9285794206277a"
+      }
+    }
+  },
+  "witness": {
+    "revision": "e15cdd6373804ba7edcc0ad1d0b3866ff013c273",
+    "tree": "9fd35d6fa6f8f9daf4b62d232fee6a533fedc18e",
+    "blobs": {
+      "apps/server/src/utils/plugins/trustedNodeInitialization.test.ts": {
+        "blob_sha": "8cf338745d92161de34ce823c3bb8bd201eae0a6",
+        "sha256": "18a1a101bea26d6d4a8386fbba13e570de076b67915d04da1d653e16ec3c8f4a"
+      }
+    }
+  },
+  "native_regression": {
+    "blob_sha": "2a5cfcfe3d6e6b59fa5e8152c2141c13ac80e245",
+    "sha256": "a51eda1985382c4c334fe36599d11317a50f46aed2412489921187ad37c244e0"
+  },
+  "candidate_tree": "85eeed361e13a60936041345fa02bf57bfaa821a",
+  "candidate_test": {
+    "blob_sha": "6e62a6591455b94a051594e32d1d537b48e62230",
+    "sha256": "c3fcebae7854b3296a84e042550e3f8ba37568a1f71f0eaeb121fa65bb9d2c01"
+  }
+}

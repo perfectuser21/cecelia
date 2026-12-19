@@ -5,10 +5,12 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
+const { supportsProtectedShipping, WORKSPACE_REPO } = require('./managed-coding-repositories.cjs');
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const SHA = /^[a-f0-9]{64}$/;
 const LIVE = new Set(['reserved', 'submitted', 'running']);
+const WORKSPACE_SHIPPING_WINDOW_MS = 10 * 60_000;
 const failure = (code, statusCode = 409) => Object.assign(new Error(code), { statusCode });
 
 function readJson(file) {
@@ -110,7 +112,7 @@ function processGroupGone(pid) {
 }
 
 function sameRun(left, right) {
-  return ['machine_id', 'repo', 'account_id', 'branch', 'task_id', 'run_id', 'base', 'head', 'pr'].every(key => left[key] === right[key]);
+  return ['machine_id', 'repo', 'account_id', 'branch', 'task_id', 'run_id', 'development_run_id', 'author_task_id', 'failed_qa_run_id', 'criteria_sha256', 'base', 'head', 'pr', 'phase', 'merge_sha', 'merge_tree'].every(key => left[key] === right[key]);
 }
 
 function createCodingRunner({
@@ -148,13 +150,48 @@ function createCodingRunner({
       if (processGroupGone(submitted.supervisor_pid)) {
         const latest = readJson(run.state);
         if (latest?.status === 'exited') return latest;
-        const ended = { status: 'exited', exit_code: null, error: 'coding_supervisor_lost' };
+        const ended = { status: 'exited', exit_code: null, error: 'coding_supervisor_lost',
+          ...(identity.phase === 'case-author' && latest?.author_feedback ? {author_feedback:latest.author_feedback} : {}) };
         writeJson(run.state, ended);
         return ended;
       }
       if (state.status === 'reserved') return { status: 'submitted' };
     }
     return state ?? { status: 'unknown' };
+  }
+
+  function inspectShipping(identity) {
+    const { pr, head, base, ...launch } = identity;
+    if (!supportsProtectedShipping(launch.repo) || launch.account_id !== 'team6') throw failure('coding_shipping_unconfirmed');
+    const run = files(launch);
+    if (readJson(run.owner)?.run_id !== launch.run_id || readJson(run.submitted)?.run_id !== launch.run_id
+      || inspect(launch).status !== 'running') throw failure('coding_shipping_unconfirmed');
+
+    // Only the protected launcher publishes this file from the CLI final response.
+    // Refuse mutable/shared files and never interpret process logs as requests.
+    const file = path.join(run.root, 'shipping-request.json');
+    let fd;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      const age = Date.now() - Math.trunc(stat.mtimeMs);
+      if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077)
+        || stat.size > 1024 || (launch.repo === WORKSPACE_REPO && (age < 0 || age >= WORKSPACE_SHIPPING_WINDOW_MS))) {
+        throw failure('coding_shipping_unconfirmed');
+      }
+      const declaration = JSON.parse(fs.readFileSync(fd, 'utf8'));
+      const expected = { action: 'request_merge', task_id: launch.task_id, run_id: launch.run_id, repo: launch.repo, pr, head, base };
+      if (!declaration || Object.keys(declaration).length !== Object.keys(expected).length
+        || !Object.entries(expected).every(([key, value]) => declaration[key] === value)
+        || inspect(launch).status !== 'running') {
+        throw failure('coding_shipping_unconfirmed');
+      }
+      return { status: 'requested' };
+    } catch {
+      throw failure('coding_shipping_unconfirmed');
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
   }
 
   async function start(identity) {
@@ -228,7 +265,41 @@ function createCodingRunner({
     return { pending };
   }
 
-  return Object.freeze({ start, inspect, maintenance });
+  return Object.freeze({ start, inspect, inspectShipping, maintenance });
+}
+
+// fd 3 belongs only to the verified case-author launcher. Never parse process logs.
+function collectAuthorFeedback(stream, pin, persist) {
+  const { validAuthorFeedback } = require('./qa-author-contract.cjs');
+  const rows = [];
+  let pending = '';
+  let total = 0;
+  let invalid = false;
+  stream.on('error', () => { invalid = true; });
+  stream.on('data', chunk => {
+    if (invalid) return;
+    const remaining = 4096 - total;
+    total += chunk.length;
+    // Parse complete earlier lines even if the same read contains an oversized tail.
+    pending += chunk.subarray(0,remaining).toString('utf8');
+    try {
+      let newline;
+      while ((newline = pending.indexOf('\n')) !== -1) {
+        const line = pending.slice(0,newline);
+        pending = pending.slice(newline+1);
+        const row = JSON.parse(line);
+        // Canonical JSON also prevents duplicate object keys from hiding a rejected value.
+        if (JSON.stringify(row)!==line || !validAuthorFeedback(pin,[...rows,row])) {
+          invalid = true;
+          return;
+        }
+        rows.push(row);
+        persist(rows);
+      }
+      if (total > 4096) invalid = true;
+    } catch { invalid = true; }
+  });
+  return () => ({ rows, invalid:invalid || pending.length!==0 });
 }
 
 async function supervise(root, launcher, digest, uid) {
@@ -237,9 +308,26 @@ async function supervise(root, launcher, digest, uid) {
   try {
     verifiedLauncher(launcher, digest, uid);
     writeJson(state, { status: 'running' });
-    const child = spawn(launcher, [path.join(root, 'request.json')], { cwd: root, stdio: 'ignore' });
-    const [exitCode, signal] = await once(child, 'exit');
-    writeJson(state, { status: 'exited', exit_code: exitCode, signal });
+    const requestFile = path.join(root, 'request.json');
+    const pin = readJson(requestFile);
+    if (pin?.phase !== 'case-author') {
+      const child = spawn(launcher,[requestFile],{cwd:root,stdio:'ignore'});
+      const [exitCode,signal] = await once(child,'exit');
+      writeJson(state,{status:'exited',exit_code:exitCode,signal});
+      return;
+    }
+
+    const child = spawn(launcher,[requestFile],{cwd:root,stdio:['ignore','ignore','ignore','pipe']});
+    const finish = collectAuthorFeedback(child.stdio[3],pin,rows=>{
+      writeJson(state,{status:'running',author_protocol:1,author_feedback:rows});
+    });
+    // close, unlike exit, follows consumption of all feedback written by the child.
+    const [exitCode,signal] = await once(child,'close');
+    const {rows,invalid} = finish();
+    const feedback = rows.length ? {author_feedback:rows} : {};
+    const inconsistent = exitCode===0 && rows.length && rows.at(-1).kind!=='approved';
+    writeJson(state,{status:'exited',exit_code:invalid || inconsistent ? 87 : exitCode,signal,
+      author_protocol:1,...feedback});
   } catch {
     writeJson(state, { status: 'exited', exit_code: null, error: 'coding_launcher_failed' });
   }

@@ -29,7 +29,7 @@ beforeAll(async()=>{await admin.connect();await admin.query(`CREATE SCHEMA ${sch
 beforeEach(async()=>directory.refresh({pool}));
 afterAll(async()=>{await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();});
 it('真实迁移与导入保留18个通用派发目标，重复启动不会复活撤销授权',async()=>{
- expect(directory.targets()).toHaveLength(18);expect(Number((await pool.query('SELECT count(*) FROM execution_grants')).rows[0].count)).toBe(21);
+ expect(directory.targets()).toHaveLength(18);expect(Number((await pool.query('SELECT count(*) FROM execution_grants')).rows[0].count)).toBe(22);
  const auth=await authorize(pool,request());await revokeGrant({pool,grantId:auth.grantId});await importLegacyPolicy({pool,env});
  await expect(authorize(pool,request())).rejects.toThrow('execution_grant_denied');
  expect((await pool.query('SELECT state FROM execution_grants WHERE id=$1',[auth.grantId])).rows[0].state).toBe('revoked');
@@ -52,6 +52,38 @@ it('升级已有目录时，实际迁移只添加已配置的受管编码授权'
   await client.query('DROP TABLE IF EXISTS pg_temp.execution_grants,pg_temp.schema_version');
   client.release();
  }
+});
+it('迁移只给 Workspace 独立验收权限，并保留撤销状态', async () => {
+ const client = await pool.connect();
+ try {
+  await client.query(`CREATE TEMP TABLE execution_grants (LIKE ${schema}.execution_grants INCLUDING ALL);
+   INSERT INTO execution_grants SELECT * FROM ${schema}.execution_grants WHERE profile_id<>'managed-coding-qa';
+   CREATE TEMP TABLE schema_version (LIKE ${schema}.schema_version INCLUDING ALL);`);
+  const migration = readFileSync(new URL('../../../migrations/564_workspace_coding_qa_grant.sql', import.meta.url), 'utf8');
+  await client.query(migration);
+  await client.query(migration);
+  const select = "SELECT account_id,repo_scope,state FROM execution_grants WHERE profile_id='managed-coding-qa'";
+  expect((await client.query(select)).rows).toEqual([
+    { account_id: 'team6', repo_scope: ['perfectuser21/zenithjoy-workspace'], state: 'active' },
+  ]);
+  expect((await client.query("SELECT repo_scope FROM execution_grants WHERE profile_id='managed-coding'")).rows)
+    .toEqual([{ repo_scope: ['perfectuser21/cecelia'] }]);
+  await client.query("UPDATE execution_grants SET state='revoked' WHERE profile_id='managed-coding-qa'");
+  await client.query(migration);
+  expect((await client.query(select)).rows[0].state).toBe('revoked');
+ } finally {
+  await client.query('ROLLBACK');
+  await client.query('DROP TABLE IF EXISTS pg_temp.execution_grants,pg_temp.schema_version');
+  client.release();
+ }
+});
+it('新执行目录的验收授权只认可指定仓库、账号和 profile', async () => {
+ const qa = { ...request(), profileId: 'managed-coding-qa', account: 'team6',
+  repo: 'perfectuser21/zenithjoy-workspace' };
+ expect(await authorize(pool, qa)).toMatchObject({ grant: { profile_id: qa.profileId, repo_scope: [qa.repo] } });
+ await expect(authorize(pool, { ...qa, profileId: MANAGED_CODING_PROFILE })).rejects.toThrow('execution_grant_denied');
+ await expect(authorize(pool, { ...qa, profileId: '' })).rejects.toThrow('execution_grant_denied');
+ await expect(authorize(pool, { ...qa, repo: 'perfectuser21/cecelia' })).rejects.toThrow('execution_grant_denied');
 });
 it('真实数据库的受管编码授权与通用 Harness 隔离，重复迁移不复活撤销授权',async()=>{
  const managed={...request(),profileId:MANAGED_CODING_PROFILE,account:'team6'};

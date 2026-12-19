@@ -200,6 +200,16 @@ export async function executeAction(action) {
  * @returns {Promise<string>} 追加到 reply 末尾的文本，无动作时返回 ''
  */
 export async function detectAndExecuteAction(message, llmIntent = null) {
+  if (typeof message === 'string' && message.trim() && message.trim().length <= 10000) {
+    try {
+      const parsed = await parseIntent(message);
+      if (parsed.codingRequest) return formatIntentResult(await parseAndCreate(message, {}, parsed));
+    } catch (err) {
+      console.warn('[chat-action-dispatcher] Coding intake failed:', err.message);
+      return '\n\n编码请求登记失败。';
+    }
+  }
+
   // Layer 1: 关键词快速通道（零延迟）
   const action = detectAction(message);
   if (action) return executeAction(action);
@@ -421,7 +431,20 @@ async function executeViaIntentPipeline(message) {
  * 格式化 Intent 管道执行结果为用户可读文本
  */
 function formatIntentResult(result) {
-  const { created } = result;
+  const { created, codingIntake } = result;
+  if (codingIntake?.status === 'read_only') {
+    const fields = {
+      repo: '唯一的已登记目标仓库',
+      project: '有效的关联项目',
+      write_authorization: '明确的改动授权',
+      change_target: '具体的改动目标',
+      map_scope: '目标仓库的地图范围',
+      change_kind: '已支持的改动类型',
+      base_revision: '可信开发基线',
+      repo_delegation: '目标仓库的派发授权',
+    };
+    return '\n\n编码请求仅供只读分析，缺少' + codingIntake.missingContext.map(field => fields[field]).join('、') + '。';
+  }
   const parts = [];
 
   if (created.project) {

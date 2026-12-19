@@ -21,6 +21,112 @@ const deps = { notionReq: mockNotionReq, today: () => '2026-09-23' };
 
 describe('pushQiumiStatus', () => {
   beforeEach(() => { mockNotionReq.mockReset(); });
+  it('中文来源的同一进度写入中文结果及中英文页的任务进度块', async () => {
+    const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
+    const activities = Array.from({ length: 10 }, (_, i) => ({ id: String(i + 1), label: `活动 ${i + 1}` }));
+    const row = taskRow({
+      title: '同一任务', source: 'notion_foundation', workflow_activities: activities,
+      foundation_activity_actions: ['1', '2'].map(id => ({
+        id, state: 'settled', receipt: { scope: 'activity', activity_key: id, status: 'completed',
+          activities: [{ key: id, validator_verdict: { verdict: 'pass' }, attempts: [{ status: 'completed' }] }] },
+      })).concat({ id: '3', state: 'reserved', receipt: null }),
+    });
+    const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
+    const blocks = new Map();
+    mockNotionReq.mockImplementation(async (_, route, method, payload) => {
+      if (route === `/pages/${ZH}` && method === 'GET') {
+        const page = zhPageWith('进行中');
+        page.properties['OpenClaw任务号'] = { rich_text: [{ plain_text: 'en:' + EN.replaceAll('-', '') }] };
+        return page;
+      }
+      for (const id of [ZH, EN]) {
+        if (route === `/blocks/${id}/children` && method === 'PATCH') {
+          blocks.set(id, { ...payload.children[0], id: 'progress-' + id });
+        }
+        if (route.startsWith(`/blocks/${id}/children?`)) return { results: blocks.has(id) ? [blocks.get(id)] : [], has_more: false };
+        if (route.startsWith(`/blocks/progress-${id}/children?`)) return { results: blocks.get(id).toggle.children, has_more: false };
+      }
+      return {};
+    });
+    expect((await pushQiumiStatus({ query }, 'tok', deps)).pushed).toBe(1);
+    const progress = '██░░░░░░░░ 20% · 第 3/10 项：活动 3 执行中（已完成 2/10）';
+    const zhPatch = mockNotionReq.mock.calls.find(call => call[1] === `/pages/${ZH}` && call[2] === 'PATCH')[3];
+    expect(zhPatch.properties['OpenClaw结果'].rich_text[0].text.content).toBe(progress);
+    expect(zhPatch.properties.OpenClaw任务号.rich_text[0].text.content).toBe('brain:' + TID);
+    for (const id of [ZH, EN]) expect(JSON.stringify(blocks.get(id)?.toggle.children)).toContain(progress);
+  });
+
+  it.each(['匹配原运行', '错任务', '错运行', '错摘要', '受管预检拒绝', '预检错运行'])('双关联页共用受管终态原因（%s）', async scenario => {
+    const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
+    const { digest } = await import('../orchestrator/commander-decision.js');
+    const id = '12345678-9abc-4123-8abc-123456789abc';
+    const beforeStart = scenario.includes('预检');
+    const cause = beforeStart ? 'foundation_prepare_unavailable' : '预检无法读取业务设置，HTTP 503';
+    const reason = (beforeStart ? '不可公开原诊断' : cause) + ' Authorization: Bearer fixture-private-token';
+    const runResult = {
+      task_id: scenario === '错任务' ? ZH : TID,
+      run_id: scenario === '错运行' ? ZH : id, status: 'agent_exited',
+      workflow_result: { status: 'failed', summary: reason },
+      agent_process: { transcript_path: '/private/worker/fixture-transcript' },
+    };
+    const row = taskRow({ status: 'failed', source: 'notion_foundation', title: '终态验收', error_message: reason,
+      workflow_activities: [{ id: 'preflight', label: '预检' }],
+      result: {
+        activity_events: [{ id: 'preflight', action: 'fail' }],
+        summary: '裸摘要 fixture-private-raw-summary',
+        foundation_runner: { task_id: TID, run_id: id },
+        foundation_reconciliation: beforeStart
+          ? { run_id: scenario === '预检错运行' ? ZH : id, status: 'failed', dbos_status: 'NOT_STARTED', reason_code: cause }
+          : { run_id: id, status: 'failed', dbos_status: 'SUCCESS', result_sha256: scenario === '错摘要' ? 'bad' : digest(runResult) },
+        ...(beforeStart ? {} : { foundation_result: runResult }),
+      },
+    });
+    const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValue({ rows: [] });
+    const blocks = new Map();
+    mockNotionReq.mockImplementation(async (_, route, method, payload) => {
+      if (route === `/pages/${ZH}` && method === 'GET') return zhPageWith('进行中');
+      for (const id of [ZH, EN]) {
+        if (route === `/blocks/${id}/children` && method === 'PATCH') {
+          blocks.set(id, { ...payload.children[0], id: 'progress-' + id });
+        }
+        if (route.startsWith(`/blocks/${id}/children?`)) return { results: blocks.has(id) ? [blocks.get(id)] : [], has_more: false };
+        if (route.startsWith(`/blocks/progress-${id}/children?`)) return { results: blocks.get(id).toggle.children, has_more: false };
+      }
+      return {};
+    });
+    expect((await pushQiumiStatus({ query }, 'tok', deps)).pushed).toBe(1);
+    const property = mockNotionReq.mock.calls.find(call => call[1] === `/pages/${ZH}` && call[2] === 'PATCH')[3];
+    const visible = [...[EN, ZH].map(id => JSON.stringify(blocks.get(id)?.toggle.children)),
+      property.properties['OpenClaw结果'].rich_text[0].text.content];
+    for (const text of visible) {
+      expect(text).toContain('第 1/1 项');
+      if (['匹配原运行', '受管预检拒绝'].includes(scenario)) expect(text).toContain(cause);
+      else expect(text).not.toContain(cause);
+      expect(text).not.toMatch(/fixture-private|fixture-transcript|不可公开原诊断/);
+    }
+  });
+
+  it('设备和账号不一致时，中英文都显示受阻原因', async () => {
+    const { pushQiumiStatus } = await import('../notion-gtd-sync.js');
+    const reason = '指定的抖音号或昵称和所选设备当前登记的账号不一致';
+    const query = vi.fn().mockResolvedValueOnce({ rows: [taskRow({
+      title: '核对设备', status: 'blocked', blocked_reason: 'notion_phone_account_mismatch', error_message: reason,
+    })] }).mockResolvedValue({ rows: [] });
+    let block;
+    mockNotionReq.mockImplementation(async (_, path, method, payload) => {
+      if (method === 'GET' && path === `/pages/${ZH}`) return zhPageWith('排队中');
+      if (method === 'PATCH' && path === `/blocks/${EN}/children`) block = { ...payload.children[0], id: 'progress-en' };
+      if (method === 'GET' && path.startsWith(`/blocks/${EN}/children?`)) return { results: block ? [block] : [], has_more: false };
+      if (method === 'GET' && path.startsWith('/blocks/progress-en/children?')) return { results: block.toggle.children, has_more: false };
+      return {};
+    });
+    expect((await pushQiumiStatus({ query }, 'tok', deps)).pushed).toBe(1);
+    const patch = path => mockNotionReq.mock.calls.find(call => call[1] === path && call[2] === 'PATCH')?.[3];
+    expect(patch(`/pages/${ZH}`).properties['OpenClaw结果'].rich_text[0].text.content).toContain(reason);
+    expect(JSON.stringify(patch(`/blocks/${EN}/children`))).toContain(reason);
+    expect(patch(`/pages/${EN}`).properties.Status.status.name).toBe('Blocked');
+  });
+
   it('completed_no_pr → 中文已完成+勾选+日期，英文 Done，指纹更新', async () => {
     const { pushQiumiStatus, PUSH_QIUMI_QUERY } = await import('../notion-gtd-sync.js');
     const query = vi.fn()

@@ -49,14 +49,31 @@ export async function foundationHttpFixture(options={}){
   }
   return {registration,release,spec};
  }
- function worker(taskId){
+ function launchWorker(args){
   let stdout='',stderr='';
-  const child=spawn(process.execPath,[path.join(db.brain,'scripts/commander-workflow/foundation-worker.mjs'),'--config',config,'--once','--task-id',taskId],{env,detached:true,stdio:['ignore','pipe','pipe']});children.push(child);
+  const child=spawn(process.execPath,[path.join(db.brain,'scripts/commander-workflow/foundation-worker.mjs'),'--config',config,...args],{env,detached:true,stdio:['ignore','pipe','pipe']});children.push(child);
   child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);
   const done=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal,stdout,stderr}));});
   return {child,done};
  }
- return {...db,env,request,publish,worker,async close(){
+ function worker(taskId){return launchWorker(['--once','--task-id',taskId]);}
+ function workerLoop(){
+  const {child,done}=launchWorker(['--loop']);
+  return {
+   async waitFor(taskId,timeout=20000){
+    const deadline=Date.now()+timeout;
+    while(Date.now()<deadline){
+     if(child.exitCode!==null||child.signalCode!==null)throw Error('fixture_loop_stopped');
+     const {rows:[task]}=await db.pool.query('SELECT status FROM tasks WHERE id=$1',[taskId]);
+     if(task&&!['queued','in_progress'].includes(task.status))return task.status;
+     await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    throw Error('fixture_loop_timeout');
+   },
+   async stop(){child.kill('SIGTERM');return done;},
+  };
+ }
+ return {...db,env,request,publish,worker,workerLoop,async close(){
   for(const child of children)if(child.exitCode===null&&child.signalCode===null){try{process.kill(-child.pid,'SIGKILL');}catch{}}
   // 宿主是supervise创建的独立进程组，仅清理本夹具状态文件记录的pid。
   for(const run of fs.readdirSync(db.stateRoot)){

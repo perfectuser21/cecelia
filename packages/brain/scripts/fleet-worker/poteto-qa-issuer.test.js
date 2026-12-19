@@ -1,3 +1,5 @@
+import authorContract from './qa-author-contract.cjs';
+import { casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,15 +22,33 @@ function nativeEvents(thread, verdict, extraEvents = []) {
   ].map(event => JSON.stringify(event)).join('\n');
 }
 
-function fixture(headless = false) {
+const workspace = 'perfectuser21/zenithjoy-workspace';
+const toonflow = 'perfectuser21/zenithjoy-toonflow';
+const workspaceCriteria = {
+  'red-green': 'Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。',
+  'keep-green': 'Workspace 开发入口继续保留已登记候选的 L3 后独立验收说明和原任务回执查询。',
+};
+const toonflowCriteria = {
+  'red-green': '贡献指南的本地开发准备段能直接进入 Toonflow 现有中央开发技能步骤。',
+  'keep-green': 'Toonflow 贡献指南的本地开发准备段继续保留中央开发技能直达入口。',
+};
+
+function fixture(headless = false, repo = 'perfectuser21/cecelia', criterion) {
   const taskId = randomUUID();
   const result = codingStageReceipt(taskId);
   const candidate = result.ship_candidate;
+  candidate.repo = repo;
+  candidate.pr_url = `https://github.com/${repo}/pull/${candidate.pr_number}`;
+  result.coding_pathway_stage_verification.pr_url = candidate.pr_url;
   const pin = { task_id: taskId, repo: candidate.repo, pr: candidate.pr_number, base: 'e'.repeat(40), head: candidate.head_sha };
   const payload = { base_sha: 'd'.repeat(40), ...(headless ? { mode: 'headless', current_run_id: randomUUID() } : {}) };
   const task = { id: taskId, task_type: 'dev', status: 'in_progress', payload, result };
   const pull = { repo: pin.repo, pr: pin.pr, base: pin.base, head: pin.head, state: 'OPEN', merged: false };
   const criteria = result.coding_pathway_selection.acceptance;
+  if (criterion) {
+    criteria[0] = criterion;
+    result.coding_pathway_stage_verification.evidence[0].criterion = criterion;
+  }
   result.coding_pathway_stage_verification.evidence[0].protected_case = 'repository-ci';
   const input = { pin, qaActor: 'codex:protected-qa', stdin: '冻结输入：同样的断言和样本\n', afterMerge: criteria.slice(1) };
   const baseBytes = Buffer.from('fixture: business output differs');
@@ -57,7 +77,121 @@ function fixture(headless = false) {
   return { input, host, pin, pull, task, criteria, run, baseBytes, headBytes, baseThread, headThread, issue: () => issuePotetoQa(input, host) };
 }
 
+function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, headExit = 0,
+  family = 'workspace-protected-handoff', mutate = item => item } = {}) {
+  const result = f.run(request);
+  const isHead = request.revision === f.pin.head;
+  const exit = isHead ? headExit : baseExit;
+  result.observations = result.observations.map(item => mutate({ ...item,
+    case_id: `${family}-${mode}`,
+    recipe: { mode, image: `sha256:${'d'.repeat(64)}`, exit_code: exit },
+    passed: exit === 0, observation: `exit=${exit}`,
+  }, isHead));
+  result.stdout = nativeEvents(isHead ? f.headThread : f.baseThread, {
+    verdict: exit === 0 ? 'PASS' : 'FAIL', evidence_sha256: potetoQaObservationDigest(result),
+  });
+  return result;
+}
+
 describe('受保护 Poteto QA 签发', () => {
+  it.each([false,true])('用独立正本的准确阶段签发，仍真实执行一个合并前用例（含现行后置：%s）', async legacy => {
+    const f = fixture();
+    const recordedAt = '2026-12-10T16:00:00.000Z';
+    f.task.result.ship_candidate.recorded_at = recordedAt;
+    f.input.afterMerge = legacy ? [f.criteria[2]] : [];
+    f.input.formatStageInput = pending => JSON.stringify({ after_merge: pending });
+    const pending = f.criteria.slice(1);
+    const receiptSha = sha256('由既有独立签名者的受保护登记正本');
+    f.host.readStageApproval = vi.fn(async context => {
+      expect(context.candidateRecordedAt).toBe(recordedAt);
+      expect(context.identity).toMatchObject(f.pin);
+      return { pending_criteria: legacy ? [f.criteria[1]] : pending, receipt_sha256: receiptSha };
+    });
+    f.host.runRevision.mockImplementation(async request => {
+      if (request.criteria.some(({ criterion }) => pending.includes(criterion))) {
+        throw Error('poteto_qa_probe_coverage_missing');
+      }
+      expect(JSON.parse(request.stdin).after_merge).toEqual(pending);
+      return f.run(request);
+    });
+    const signed = await f.issue();
+    const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
+    expect(proof.stage_approval_sha256).toBe(receiptSha);
+    expect(proof.evidence.map(({ pending: phase }) => phase ?? null)).toEqual([null, 'after_merge', 'after_merge']);
+    expect(proof.evidence.map(item => item.stage_approval_sha256 ?? null))
+      .toEqual([null, receiptSha, legacy ? null : receiptSha]);
+    expect(readIndependentE2E(f.task, f.pin, publicKey, pending)).toMatchObject({
+      stage_approval_sha256:receiptSha, stage_approval_pending_criteria:legacy?[pending[0]]:pending,
+    });
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('无登记标题用例按原候选签名，错候选=%s', async wrongHead => {
+    const criterion = '独立验收：README.md 新增可见标题「部署验证」';
+    const f = fixture(true, 'perfectuser21/zenithjoy-workspace', criterion);
+    const image = `sha256:${'d'.repeat(64)}`;
+    const binding = { task_id: f.pin.task_id, candidate_revision: wrongHead ? '9'.repeat(40) : f.pin.head };
+    const testCase = selectProtectedCase(f.pin.repo, criterion, image, binding);
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
+      mutate: item => ({ ...item, case_id: testCase.id, case_pin: { kind: 'sha256', value: casePin(testCase) } }),
+    }));
+    if (wrongHead) {
+      await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_binding_mismatch');
+      expect(f.host.writeProof).not.toHaveBeenCalled();
+    } else {
+      await expect(f.issue()).resolves.toMatchObject({ signature: expect.any(String) });
+      expect(f.host.writeProof).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    ['red-green', 1, true], ['red-green', 0, false], ['red-green', 125, false],
+    ['keep-green', 0, true], ['keep-green', 1, false],
+  ])('固定模式 %s 基线退出 %i 后按真实结果决定是否签发', async (mode, baseExit, accepted) => {
+    const f = fixture(false, workspace, workspaceCriteria[mode]);
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, { mode, baseExit }));
+    if (accepted) await expect(f.issue()).resolves.toHaveProperty('signature');
+    else await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
+    expect(f.host.writeProof).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+
+  it.each([
+    item => ({ ...item, recipe: undefined }),
+    item => ({ ...item, case_pin: { kind: 'sha256', value: 'a'.repeat(64) } }),
+    item => ({ ...item, recipe: { ...item.recipe, image: `sha256:${'a'.repeat(64)}` } }),
+    item => ({ ...item, recipe: { ...item.recipe, mode: 'keep-green' } }),
+  ])('固定用例两侧必须具有相同受信绑定及有效观测', async change => {
+    const f = fixture(false, workspace, workspaceCriteria['red-green']);
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
+      mutate: (item, isHead) => isHead ? change(item) : item,
+    }));
+    await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [toonflow, toonflowCriteria['red-green'], 'red-green', 1, true],
+    [toonflow, toonflowCriteria['keep-green'], 'keep-green', 0, true],
+    [toonflow, toonflowCriteria['red-green'], 'red-green', 0, false],
+    [toonflow, toonflowCriteria['keep-green'], 'keep-green', 1, false],
+    [toonflow, '未经批准的贡献指南验收', 'red-green', 1, false],
+    [workspace, toonflowCriteria['red-green'], 'red-green', 1, false],
+  ])('Toonflow 固定用例按原验收、仓库和基线实际结果签发', async (repo, criterion, mode, baseExit, accepted) => {
+    const f = fixture(false, repo, criterion);
+    f.host.runRevision.mockImplementation(async request => protectedRecipeResult(f, request, {
+      family: 'toonflow-protected-contributing', mode, baseExit,
+    }));
+    if (accepted) {
+      const proof = await f.issue();
+      expect(readIndependentE2E(f.task, f.pin, publicKey, f.criteria.slice(1))?.verdict).toBe('PASS');
+      expect(JSON.parse(Buffer.from(proof.body, 'base64url')).evidence[0]).toMatchObject({
+        criterion, head: { case_id: `toonflow-protected-contributing-${mode}` } });
+    } else {
+      await expect(f.issue()).rejects.toThrow('poteto_qa_recipe_observation_mismatch');
+    }
+    expect(f.host.writeProof).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+
   it.each([true, false])('只接受已知启动元数据提示（known=%s）', async known => {
     const { host, run, issue } = fixture();
     host.runRevision.mockImplementation(async request => {
@@ -160,6 +294,22 @@ describe('受保护 Poteto QA 签发', () => {
     expect(host.runRevision.mock.calls[0][0].criteria).toEqual([{ criterion: criteria[0] }]);
   });
 
+  it('Workspace 有头任务未获阶段审批时禁止签发及执行任何验收', async () => {
+    const { input, host, task, pull, issue } = fixture(false, 'perfectuser21/zenithjoy-workspace');
+    Object.assign(task, { executor_kind: 'headed-session', claimed_by: task.result.ship_candidate.actor });
+    Object.assign(task.payload, { repo: 'zenithjoy-workspace', work_kind: 'coding_mutation',
+      mode: 'headed', headed_manual: 'true', branch: 'cp-headed', routing_receipt_id: randomUUID() });
+    Object.assign(pull, { base_ref: 'refs/heads/main', head_ref: task.payload.branch });
+    Object.assign(input.pin, { development_run_id: null,
+      criteria_sha256: authorContract.criteriaDigest(task.result.coding_pathway_selection.acceptance) });
+    await expect(issue()).rejects.toThrow('poteto_qa_pending_not_approved');
+    delete input.pin.development_run_id;
+    delete input.pin.criteria_sha256;
+    await expect(issue()).rejects.toThrow('poteto_qa_headed_task_mismatch');
+    expect(host.runRevision).not.toHaveBeenCalled();
+    expect(host.writeProof).not.toHaveBeenCalled();
+  });
+
   it('stage pending 未获 after_merge 授权时仍全部实际验收，不由 null 跳过', async () => {
     const { input, host, issue, criteria } = fixture();
     input.afterMerge = [];
@@ -202,8 +352,8 @@ describe('受保护 Poteto QA 签发', () => {
   it('走真实子进程边界，传相同 stdin、逐版探针摘要，不继承宿主环境', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-process-test-'));
     const authHome = path.join(root, 'auth'), scratchRoot = path.join(root, 'scratch'), codexBin = path.join(root, 'codex-fixture');
-    const fixtureData = fixture();
-    const { input, task, pin, criteria, host, run, issue } = fixtureData;
+    const fixtureData = fixture(false, workspace, workspaceCriteria['red-green']);
+    const { input, task, pin, criteria, host, issue } = fixtureData;
     vi.stubEnv('POTETO_ISSUER_TEST_SECRET', 'must-not-cross');
     try {
       fs.mkdirSync(authHome, { mode: 0o700 });
@@ -223,7 +373,8 @@ const probe = JSON.parse(instructions.split('Probe: ')[1]);
 const verdict = { verdict: probe.checks.every(Boolean) ? 'PASS' : 'FAIL', evidence_sha256: probe.evidence_sha256 };
 process.stdout.write((${nativeEvents.toString()})(require('node:crypto').randomUUID(), verdict));
 `, { mode: 0o700 });
-      const readIsolatedEvidence = vi.fn(async request => ({ ...request, observations: run(request).observations }));
+      const readIsolatedEvidence = vi.fn(async request => ({ ...request,
+        observations: protectedRecipeResult(fixtureData, request).observations }));
       host.runRevision = createPotetoQaRunRevision({ actor: input.qaActor, codexBin, scratchRoot, model: 'fixture',
         codexAuth: { mode: 'api-only', home: authHome }, readIsolatedEvidence });
       await issue();
@@ -239,5 +390,54 @@ process.stdout.write((${nativeEvents.toString()})(require('node:crypto').randomU
       vi.unstubAllEnvs();
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('登记仓签发绑定受管原单和开发运行', () => {
+  function enrolled() {
+    const repo = 'perfectuser21/zenithjoy-skills';
+    const f = fixture(true, repo);
+    f.task.task_type = 'codex_dev';
+    f.pull.base_ref = 'refs/heads/release/live';
+    Object.assign(f.task.payload, { registered_coding: true, work_kind: 'coding_mutation', repo: 'zenithjoy-skills',
+      base_repo: repo, base_ref: f.pull.base_ref, base_sha: f.pin.base });
+    f.pin.development_run_id = f.task.payload.current_run_id;
+    f.pin.run_id = randomUUID();
+    return f;
+  }
+
+  it('同任务双版本验收签名区分独立 QA 与原开发 run', async () => {
+    const f = enrolled();
+    const signed = await f.issue();
+    const proof = JSON.parse(Buffer.from(signed.body, 'base64url'));
+    expect(proof).toMatchObject({ repo: f.pin.repo, development_run_id: f.pin.development_run_id, qa_run_id: f.pin.run_id });
+  });
+
+  it.each([
+    ['未登记', f => { delete f.task.payload.registered_coding; }],
+    ['文本标志', f => { f.task.payload.registered_coding = 'true'; }],
+    ['旧有头任务', f => { f.task.task_type = 'dev'; }],
+    ['他仓实际身份', f => { f.task.payload.base_repo = 'another/zenithjoy-skills'; }],
+    ['错误任务仓', f => { f.task.payload.repo = 'another/skills'; }],
+    ['基线漂移', f => { f.task.payload.base_sha = '3'.repeat(40); }],
+    ['默认分支漂移', f => { f.pull.base_ref = 'refs/heads/main'; }],
+    ['缺开发运行', f => { delete f.pin.development_run_id; }],
+    ['开发运行轮转', f => { f.task.payload.current_run_id = randomUUID(); }],
+  ])('拒绝%s，签发器和容器均未启动', async (_, change) => {
+    const f = enrolled();
+    change(f);
+    await expect(f.issue()).rejects.toThrow('registered_task_mismatch');
+    expect(f.host.runRevision).not.toHaveBeenCalled();
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+  });
+
+  it('第二次原单读回已撤销登记时拒绝签发', async () => {
+    const f = enrolled();
+    const current = structuredClone(f.task);
+    f.host.readTask.mockResolvedValueOnce(current);
+    f.task.payload.registered_coding = false;
+    await expect(f.issue()).rejects.toThrow('registered_task_mismatch');
+    expect(f.host.runRevision).toHaveBeenCalledTimes(2);
+    expect(f.host.writeProof).not.toHaveBeenCalled();
   });
 });

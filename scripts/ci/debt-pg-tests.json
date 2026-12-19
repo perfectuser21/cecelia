@@ -2,6 +2,11 @@
   "schema_version": 1,
   "tests": [
     {
+      "path": "packages/brain/src/__tests__/integration/central-toonflow-shipping-policy.pg.integration.test.js",
+      "mode": "full",
+      "status": "ready"
+    },
+    {
       "path": "packages/brain/src/__tests__/quarantine-classification.test.js",
       "mode": "empty",
       "status": "ready"

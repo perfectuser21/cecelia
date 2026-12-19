@@ -1,0 +1,11 @@
+{
+  "revision": "9394d0da8b39cc859e67f097d5036a0f5fb7abd1",
+  "tree": "444b003366c2833f33d0109a97880849a73296c9",
+  "predecessorTree": "85eeed361e13a60936041345fa02bf57bfaa821a",
+  "additionalPath": "apps/server/src/agent/assets.ts",
+  "decisionId": "08f59629-6cfb-4ad5-b34a-eb939f1afe99",
+  "test": {
+    "blob_sha": "643949b439293aa1119ad2509627ea5cb1d405d9",
+    "sha256": "8de1c8ed11abf512c6f46ba1ec3b308f25b83486d60a7e909658d66600500c58"
+  }
+}
