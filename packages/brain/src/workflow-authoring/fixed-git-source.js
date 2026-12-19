@@ -9,6 +9,25 @@ const MAX_FILE = 1024 * 1024;
 const CENTRAL_REPO = 'perfectuser21/zenithjoy-skills';
 const DIGEST = /^[a-f0-9]{64}$/;
 const fail = message => { throw Object.assign(new Error(`冻结来源：${message}`), { code:'definition_source_invalid',status:422 }); };
+const CANVAS_IMAGE_SOURCE = Object.freeze({
+  protocol: 'canvas-image-source-v1',
+  repo: 'perfectuser21/zenithjoy-toonflow',
+  revision: 'd099d780ad5c0fe76b54cc63a5ddf0034090d7a8',
+  tree: 'd8c1c71fb5b94ec228b13dea92426d0973c149b2',
+  items: Object.freeze({
+    6: Object.freeze({
+      path: 'packages/nodes/imageNode/src/imageInpaint.ts',
+      blob_sha: '514d39e6389d1a568b7515346aab6d5a27af54bb',
+      sha256: 'f9d8ee2f303f22b43649887cc2240ce235f199c8de968c26cf4528737bc1d76c',
+    }),
+    8: Object.freeze({
+      path: 'packages/nodes/imageNode/src/index.vue',
+      blob_sha: '55d8d055fa9f7e39113c691d09e551bc4a60ae14',
+      sha256: '7c5cfeebd14e89ed4bc9976cc440b90ddd35f1407a788134a0d21698e675e01f',
+    }),
+  }),
+});
+const CANVAS_IMAGE_REQUEST_FIELDS = ['protocol', 'repo', 'revision', 'item', 'path'];
 const gitSessions=new WeakMap();
 const objectCache=(maxObjects,maxBytes)=>({objects:new Map(),bytes:0,maxObjects,maxBytes});
 export function createFixedGitReadSession({reuseBlobs=false}={}){
@@ -113,6 +132,31 @@ export async function readCanvasBatchGitFile(path, options={}, version=CANVAS_IN
     repo: identity.repo, revision: identity.revision, path,
   }, options, false, { ...pin, tree: identity.tree, predecessor: policy.predecessor });
   if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_source_digest_mismatch', 422);
+  return bytes;
+}
+
+export async function readCanvasImageGitFile(request, { fetchFn, resolveToken, signal, deadline } = {}) {
+  if (!request || typeof request !== 'object'
+    || Reflect.ownKeys(request).length !== CANVAS_IMAGE_REQUEST_FIELDS.length
+    || !CANVAS_IMAGE_REQUEST_FIELDS.every(field => Object.hasOwn(request, field))) {
+    fail('图片固定来源请求字段不符');
+  }
+
+  const { protocol, repo, revision, tree, items } = CANVAS_IMAGE_SOURCE;
+  const { item } = request;
+  const pin = Number.isInteger(item) && Object.hasOwn(items, item) && items[item];
+  if (!pin || request.protocol !== protocol || request.repo !== repo
+    || request.revision !== revision || request.path !== pin.path) {
+    fail('图片固定来源身份不符');
+  }
+
+  const bytes = await readGitFile(
+    { repo, revision, path: pin.path },
+    { fetchFn, resolveToken, signal, deadline },
+    false,
+    { ...pin, tree },
+  );
+  if (sha256(bytes) !== pin.sha256) fail('图片固定来源摘要不符');
   return bytes;
 }
 
