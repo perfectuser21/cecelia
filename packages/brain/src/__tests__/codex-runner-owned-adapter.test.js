@@ -5,6 +5,9 @@ import { spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codingReceipt, withLegacySelectionFields } from '../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { RECEIPT_FILES } from '../../scripts/fleet-worker/coding-poteto.cjs';
+import { legacyTask } from '../routes/__tests__/helpers/legacy-executor-task.js';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const bridge = join(repo, 'packages/brain/scripts/codex-bridge/codex-bridge.cjs');
@@ -25,6 +28,11 @@ function releaseRunner(root) {
   const target = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(runner, target);
+  for (const file of RECEIPT_FILES) {
+    const path = join(root, 'packages/brain', file);
+    mkdirSync(dirname(path), { recursive: true });
+    copyFileSync(join(repo, 'packages/brain', file), path);
+  }
   mkdirSync(join(root, 'scripts'));
   writeFileSync(join(root, '.skills-source.json'), '{}');
   writeFileSync(join(root, 'scripts/ensure-skills-source.sh'), [
@@ -33,6 +41,14 @@ function releaseRunner(root) {
     'printf "%s\\n" "fixed skill" > "$1/.claude/skills/dev/SKILL.md"',
   ].join('\n'));
   return target;
+}
+
+function withLegacyExecutor(change) {
+  return task => {
+    task.result = legacyTask(true).result;
+    Object.assign(task.result.ship_candidate, { repo:'perfectuser21/cecelia', pr_number:41 });
+    change?.(task, task.result.coding_pathway_verification, task.result.ship_candidate);
+  };
 }
 
 describe('Brain 自有 legacy Codex adapter', () => {
@@ -118,35 +134,51 @@ describe('Brain 自有 legacy Codex adapter', () => {
   });
 
   it.each([
-    ['blocked', { status: 'blocked', blocked_reason: 'skill_pin_regression' }, 1],
-    ['cancelled', { status: 'cancelled', error_message: 'cancelled by operator' }, 1],
-    ['错任务的 blocked', { id: 'other-order', status: 'blocked' }, 1, 1],
-    ['Brain 读回失败', null, 1, 1],
-    ['缺少凭证的 completed', { status: 'completed', result: {} }, 2],
-    ['PLAY 版本不匹配的 completed', { status: 'completed' }, 2],
-    ['已验证的 completed', {}, 1],
-    ['已验证的 completed_no_pr', { status: 'completed_no_pr' }, 1],
-  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (label, readback, expectedCalls, expectedExit = 0) => {
+    ['blocked', 1, task => { task.status = 'blocked'; }],
+    ['cancelled', 1, task => { task.status = 'cancelled'; }],
+    ['错任务的 blocked', 1, task => { Object.assign(task, { id: 'other-order', status: 'blocked' }); }, 1],
+    ['Brain 读回失败', 1, (_task, res) => { res.statusCode = 503; }, 1],
+    ['缺少凭证的 completed', 2, task => { task.result = {}; }],
+    ['PLAY 版本不匹配的 completed', 2, task => { task.result.coding_pathway_verification.source_revision = 'b'.repeat(40); }],
+    ['已验证的 completed', 1],
+    ['历史字段已验证的 completed', 1, task => {
+      withLegacySelectionFields(task.result);
+      task.result.coding_pathway_verification.actor = task.result.coding_pathway_selection.actor;
+    }],
+    ['历史字段的凭证执行者不符', 2, task => {
+      withLegacySelectionFields(task.result);
+      task.result.coding_pathway_verification.actor = 'other:actor';
+    }],
+    ['历史字段与现代冲突的 completed', 2, task => {
+      withLegacySelectionFields(task.result, true).coding_pathway_selection.play = 'feature';
+    }],
+    ['已清认领的历史执行者 completed', 1, withLegacyExecutor()],
+    ['历史候选阶段 DoD 仍待验收', 2, withLegacyExecutor(task => {
+      task.status = 'in_progress';
+      delete task.result.coding_pathway_verification;
+    })],
+    ['历史凭证无证据的 completed', 2, withLegacyExecutor((_task, proof) => { delete proof.evidence; })],
+    ['历史凭证执行者不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.actor = 'other:actor'; })],
+    ['历史认领者不符的 completed', 2, withLegacyExecutor(task => { task.claimed_by = 'other:actor'; })],
+    ['历史凭证 HEAD 不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.head_sha = 'c'.repeat(40); })],
+    ['历史凭证 PR 不符的 completed', 2, withLegacyExecutor((_task, proof) => { proof.pr_url += '2'; })],
+    ['历史候选 HEAD 不符的 completed', 1, withLegacyExecutor((_task, _proof, candidate) => { candidate.head_sha = 'c'.repeat(40); }), 1],
+    ['历史候选 PR 不符的 completed', 1, withLegacyExecutor((_task, _proof, candidate) => {
+      candidate.pr_url = 'https://github.com/perfectuser21/cecelia/pull/42';
+    }), 1],
+    ['带 PR 的 completed_no_pr', 2, withLegacyExecutor(task => { task.status = 'completed_no_pr'; })],
+    ['已验证的 completed_no_pr', 1, task => { task.status = 'completed_no_pr'; }],
+  ])('编码 Runner 对 %s 按 Brain 原任务读回决定是否重试', async (_label, expectedCalls, change, expectedExit = 0) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-verified-terminal-'));
     const requests = [];
-    const id = 'original-coding-order';
-    const revision = 'a'.repeat(40);
+    const id = legacyTask().id;
     const server = createServer((req, res) => {
       requests.push([req.method, req.url]);
       res.setHeader('Content-Type', 'application/json');
-      const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed',
-        result: { coding_pathway_selection: { playbook: 'bug-fix', source_revision: revision },
-          coding_pathway_verification: { task_id: id, playbook: 'bug-fix', source_revision: revision, verdict: 'pass' } } };
+      const task = { id, title: '编码验收', description: '恢复原任务', status: 'completed', claimed_by: null,
+        result: codingReceipt(id) };
       if (requests.length === 1) task.status = 'in_progress';
-      if (requests.length === 2) {
-        if (readback === null) {
-          res.statusCode = 503;
-          res.end('{}');
-          return;
-        }
-        if (label === 'PLAY 版本不匹配的 completed') task.result.coding_pathway_verification.source_revision = 'b'.repeat(40);
-        Object.assign(task, readback);
-      }
+      if (requests.length === 2) change?.(task, res);
       res.end(JSON.stringify(task));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -157,11 +189,18 @@ describe('Brain 自有 legacy Codex adapter', () => {
       writeFileSync(managedArgs, JSON.stringify(['-c', 'default_permissions="fixture"', '-c', 'permissions={}']));
       writeFileSync(provider, '#!/bin/sh\nprintf "launch\\n" >> "$CALLS"\n', { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const pull = {number:41,url:'https://github.com/perfectuser21/cecelia/pull/41',state:'OPEN',
+        headRefName:'cp-fixture',headRefOid:'a'.repeat(40),isCrossRepository:false};
+      writeFileSync(join(bin,'gh'), `#!/bin/sh\necho '${JSON.stringify(pull)}'\n`, {mode:0o755});
+      const gitEnv = environment(root);
+      expect((await execute('git', ['init','-q',root], {env:gitEnv})).status).toBe(0);
+      expect((await execute('git', ['-C',root,'remote','add','origin','https://github.com/perfectuser21/cecelia.git'], {env:gitEnv})).status).toBe(0);
       const env = environment(root, { CODEX_BIN: provider, CODEX_MAX_RETRIES: '2', CODEX_HOME: join(root, 'account'),
         CODEX_MANAGED_ARGS_FILE: managedArgs, CALLS: calls,
         BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` });
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', 'cp-fixture'], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(expectedExit);
+      if (_label.startsWith('历史候选') && expectedExit) expect(result.stderr).toContain('coding_pr_resume_unconfirmed');
       expect(readFileSync(calls, 'utf8').trim().split('\n')).toHaveLength(expectedCalls);
       expect(requests).toEqual(Array.from({ length: expectedCalls + 1 }, () => ['GET', `/api/brain/tasks/${id}`]));
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
