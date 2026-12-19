@@ -18,7 +18,7 @@ function fixture(change=()=>{},expected=authorityFixture()){
   layers:expected.layers.map(item=>({...item,revision:identity.head,exit_code:0,artifact_sha256:'7'.repeat(64),observation_sha256:'8'.repeat(64)}))};
  change(proof);
  const bytes=Buffer.from(JSON.stringify(proof));
- const task={id:proof.task_id,payload:{mode:'headed'},result:{coding_pathway_selection:{playbook:proof.playbook,source_revision:proof.source_revision,acceptance},ship_candidate:{actor:'developer'},independent_e2e:{body:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')}}};
+ const task={id:proof.task_id,payload:{mode:'headed'},result:{coding_pathway_selection:{playbook:proof.playbook,source_revision:proof.source_revision,acceptance,actor:'developer',intent:'核验固定来源的三层签名凭证'},ship_candidate:{actor:'developer'},independent_e2e:{body:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')}}};
  return readIndependentE2E(task,identity,publicKey,[],expected);
 }
 
