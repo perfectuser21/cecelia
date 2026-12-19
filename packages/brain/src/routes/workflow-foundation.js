@@ -1,3 +1,4 @@
+import {createOperatorFoundationTask} from '../workflow-foundation/operator-intake.js';
 import {tenantBoard} from '../workflow-foundation/coordination-board.js';
 import {registryFromEnvironment} from '../workflow-foundation/coordination-runtime.js';
 import {idleReviewPoll} from '../workflow-foundation/run-memory.js';
@@ -25,6 +26,9 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
   handle(req=>tenantBoard(pool,registryFromEnvironment(),req.params.tenant).confirm(req.params.request,req.body)));
  router.get('/catalog',handle(()=>listFoundationCatalog(pool)));
  router.post('/tasks',handle(req=>createFoundationTask(pool,req.body,services)));
+ router.post('/operator/tasks',
+  (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'operator_foundation_auth_unconfigured'}),
+  handle(req=>createOperatorFoundationTask(pool,req.body,services)));
  router.post('/standalone/claim',handle(req=>claimStandaloneNotionTask(pool,req.body)));
  router.post('/standalone/outreach/authorize',
   (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'standalone_outreach_auth_unconfigured'}),
