@@ -1,3 +1,4 @@
+import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createPublicKey, verify } from 'node:crypto';
 import { readTaskCodingSelection } from './coding-pathway-completion.js';
 
@@ -29,12 +30,12 @@ export function readSignedIndependentBody(envelope, publicKey) {
   }
 }
 
-export function readIndependentE2E(task, identity, publicKey, stagePending = []) {
+export function readIndependentE2E(task, identity, publicKey, stagePending = [], authority = null) {
   const proof = readSignedIndependentBody(task.result.independent_e2e, publicKey);
-  return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending) : null;
+  return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending, authority) : null;
 }
 
-export function verifyIndependentE2EClaims(task, identity, proof, stagePending = []) {
+export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
   if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
   const selection = readTaskCodingSelection(task);
   if (!selection) return null;
@@ -73,6 +74,7 @@ export function verifyIndependentE2EClaims(task, identity, proof, stagePending =
         || item.base.case_pin.value !== item.head.case_pin.value)) return null;
     }
   }
+  if (authority && !validateF1Evidence(proof, authority, identity)) return null;
   if (pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,

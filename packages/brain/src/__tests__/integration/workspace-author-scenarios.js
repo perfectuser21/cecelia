@@ -45,12 +45,12 @@ export function registerWorkspaceAuthorScenarios(getPool) {
         profile_id:slug==='cecelia'?'managed-coding':'managed-coding-qa',repo_scope:[repo]};
       const node={id:'worker-version',canonical_id:machine,state:'active',machine_status:'active',grants:[grant],
         endpoints:{worker:'http://127.0.0.1:'+server.address().port}};
-      const db={query:async(sql,args)=>{
+      const db={connect:async()=>({query:db.query,release:()=>{}}),query:async(sql,args)=>{
         if(sql.includes('FROM execution_nodes'))return {rows:[node]};
         if(sql.includes('FROM execution_grants'))return {rows:args[4]===grant.profile_id && args[5]===repo?[grant]:[]};
         return client.query(sql,args);
       }};
-      const pull={number:pr,html_url:url,state:'open',draft:false,merged:false,head:{sha:head,ref:branch,repo:{full_name:repo}},
+      const pull={changed_files:1,number:pr,html_url:url,state:'open',draft:false,merged:false,head:{sha:head,ref:branch,repo:{full_name:repo}},
         base:{sha:base,ref:'main',repo:{full_name:repo,default_branch:'main'}}};
       const fetchLocal=globalThis.fetch;
       vi.stubEnv('GITHUB_TOKEN',token);
@@ -59,6 +59,8 @@ export function registerWorkspaceAuthorScenarios(getPool) {
       vi.stubGlobal('fetch',async(target,options)=>{
         if(String(target).startsWith(node.endpoints.worker+'/'))return fetchLocal(target,options);
         if(String(target).endsWith('/git/ref/heads/main'))return Response.json({ref:'refs/heads/main',object:{type:'commit',sha:base}});
+        if(String(target).endsWith('/pulls/'+pr+'/files?per_page=100&page=1'))
+          return Response.json([{status:'modified',filename:'README.md'}]);
         if(String(target).endsWith('/pulls/'+pr))return Response.json(pull);
         throw Error('未预期的外部请求');
       });
@@ -92,6 +94,10 @@ export function registerWorkspaceAuthorScenarios(getPool) {
           runId=started.body.run_id;
         }
         const task=(await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+        if(slug==='cecelia'){
+          expect(potetoQaRunner.start.mock.calls[0][0].authority_digest).toBe('9'.repeat(64));
+          expect(task.result.coding_pathway_qa_failure.authority_digest).toBe('9'.repeat(64));
+        }
         const binding=author.authorBinding(task);
         expect(binding).toMatchObject({repo,head,base,pr,failed_qa_run_id:runId,development_run_id:null,
           criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});

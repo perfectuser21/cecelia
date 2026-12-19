@@ -22,6 +22,7 @@ it.each([
   const lib = 'packages/brain/src/lib';
   try {
     const archive = spawnSync('git', ['archive', 'HEAD', 'packages/brain/package.json', 'packages/brain/scripts', lib,
+      'packages/brain/src/f1-authority-evidence/evidence.js',
       'packages/brain/src/routes/__tests__/helpers/coding-pathway-receipt.js'],
       { cwd: root, maxBuffer: 128 * 1024 * 1024 });
     expect(archive.status, String(archive.stderr)).toBe(0);
