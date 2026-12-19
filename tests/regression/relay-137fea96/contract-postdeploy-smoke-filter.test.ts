@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 import { runPostdeployVerifier, _resetThrottleForTest } from '../../../packages/brain/src/postdeploy-verifier.js';
 import { DB_DEFAULTS } from '../../../packages/brain/src/db-config.js';
+import { codingReceipt } from '../../../packages/brain/src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import { assertPrivateFixtureTarget } from '../../../packages/brain/src/__tests__/fixtures/private-fixture-db.js';
 
 /**
@@ -52,6 +53,11 @@ beforeAll(async () => {
     [`contract-filter-test-control-${RUN_TAG}`]
   );
   controlTaskId = r2.rows[0].id;
+
+  // 两条任务都满足开发验收门禁，仅由标题前缀决定批次是否消费。
+  for (const id of [smokeTaskId, controlTaskId]) {
+    await client.query('UPDATE tasks SET result=$2::jsonb WHERE id=$1', [id, codingReceipt(id)]);
+  }
 
   _resetThrottleForTest();
   await runPostdeployVerifier(client);

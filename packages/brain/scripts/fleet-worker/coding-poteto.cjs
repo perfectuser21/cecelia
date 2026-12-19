@@ -17,7 +17,15 @@ const RUNNER = 'packages/brain/scripts/codex-bridge/runner.sh';
 const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const RELEASE_LOCK = '.skills-source.json';
 const SKILL_BOOTSTRAP = 'scripts/ensure-skills-source.sh';
-const SOURCES = [RUNNER, AUTH, RELEASE_LOCK, SKILL_BOOTSTRAP, 'scripts/skills-source.py'];
+const RECEIPT_FILES = Object.freeze([
+  'src/f1-authority-evidence/evidence.js', 'scripts/fleet-worker/poteto-qa-probe.mjs', 'scripts/fleet-worker/poteto-qa-cases.mjs',
+  'package.json', 'scripts/fleet-worker/managed-coding-repositories.cjs', 'scripts/fleet-worker/qa-author-contract.cjs',
+  ...['coding-pathway-completion.js', 'task-type-registry.js', 'task-status-transitions.js', 'toonflow-preparation.js',
+    'toonflow-link-review.js', 'coding-qa-failure.js', 'poteto-independent-e2e.js', 'coding-investigation-contract.js',
+    'poteto-playbooks.js', 'poteto-playbooks.tree'].map(file => 'src/lib/' + file),
+]);
+const SOURCES = [RUNNER, AUTH, RELEASE_LOCK, SKILL_BOOTSTRAP, 'scripts/skills-source.py',
+  ...RECEIPT_FILES.map(file => 'packages/brain/' + file)];
 const WORKSPACE_CODING_LOCK = '.claude/skills/.skills-source.json';
 const TOONFLOW_CODING_LOCK = '.claude/skills/skillsSource.json';
 const SKILLS_CATALOG = 'distribution/catalog.json';
@@ -470,4 +478,4 @@ if (require.main === module) {
   launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
 }
 
-module.exports = { launchPoteto };
+module.exports = { launchPoteto, RECEIPT_FILES };

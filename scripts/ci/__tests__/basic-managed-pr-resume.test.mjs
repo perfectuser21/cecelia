@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { RECEIPT_FILES } from '../../../packages/brain/scripts/fleet-worker/coding-poteto.cjs';
 
 const runner = fileURLToPath(new URL('../../../packages/brain/scripts/codex-bridge/runner.sh', import.meta.url));
 const taskId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b31';
@@ -22,6 +23,11 @@ async function run(t, { candidateAt = 1, remote = {}, rejectRemote = false, firs
   const bin = join(root, 'bin');
   for (const path of [dirname(controller), scripts, bin]) mkdirSync(path, { recursive: true });
   copyFileSync(runner, controller);
+  for (const file of RECEIPT_FILES) {
+    const target = join(root, 'packages/brain', file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(dirname(runner), '../..', file), target);
+  }
   writeFileSync(join(root, '.skills-source.json'), '{}');
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
     'mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"\n');

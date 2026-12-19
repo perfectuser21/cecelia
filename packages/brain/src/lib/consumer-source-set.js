@@ -69,7 +69,11 @@ export async function readConsumerSourceMainWitness(input,{fetchFn=globalThis.fe
  try {
   const token=await (resolveToken||((await import('../github-credentials.js')).resolveGitHubToken))();
   const request=async(path,accept='application/vnd.github+json')=>{
-   const response=await fetchFn(`https://api.github.com/repos/${path}`,{redirect:'error',headers:{Accept:accept,Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});
+   const target=new URL('https://api.github.com');
+   const [pathname,query]=path.split('?');
+   target.pathname='/repos/'+pathname;
+   target.search=query||'';
+   const response=await fetchFn(target.href,{redirect:'error',headers:{Accept:accept,Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});
    if(!response.ok)throw Error('CONSUMER_MAIN_SOURCE_UNAVAILABLE');return response;
   };
   const json=async path=>(await request(path)).json();
@@ -82,7 +86,9 @@ export async function readConsumerSourceMainWitness(input,{fetchFn=globalThis.fe
   const artifact=artifacts[0];
   if(!Number.isSafeInteger(artifact.id)||artifact.id<=0)throw Error('CONSUMER_MAIN_ARTIFACT_UNKNOWN');
   // GitHub 的 archive API 仅把下载重定向到签名存储URL；第二跳不发送GitHub凭据。
-  const redirect=await fetchFn(`https://api.github.com/repos/${anchor.repo}/actions/artifacts/${artifact.id}/zip`,{redirect:'manual',headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});
+  const artifactUrl=new URL('https://api.github.com');
+  artifactUrl.pathname=`/repos/${anchor.repo}/actions/artifacts/${artifact.id}/zip`;
+  const redirect=await fetchFn(artifactUrl.href,{redirect:'manual',headers:{Authorization:`Bearer ${token}`},signal:AbortSignal.timeout(15000)});
   if(redirect.status!==302)throw Error('CONSUMER_MAIN_ARCHIVE_UNKNOWN');
   const location=new URL(redirect.headers.get('location'));
   if(location.protocol!=='https:'||location.username||location.password

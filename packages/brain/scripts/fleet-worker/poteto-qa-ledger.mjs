@@ -71,6 +71,16 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
     readTask(taskId) {
       return checked(new URL(`/api/brain/tasks/${encodeURIComponent(taskId)}`, brain), brainHeaders);
     },
+    async readAuthority(identity){
+      const {task_id,repo,pr,base,head}=identity;
+      if (repo !== CECELIA_QA_REPO) return null;
+      const url=new URL('/api/brain/internal/coding-merge/candidate/authority',brain);
+      url.search=new URLSearchParams({repo,pr:String(pr),base,head}).toString();
+      const result=await checked(url,brainHeaders);
+      if(result?.verdict!=='pass'||result.task_id!==task_id||result.repo!==repo||result.pr!==pr||result.head!==head
+        ||result.base!==base||!Object.hasOwn(result,'authority'))throw Error('poteto_qa_ledger_authority_unconfirmed');
+      return result.authority;
+    },
     async writePostMergeProof({ task_id, merge_sha, merge_tree, post_merge }) {
       const url = new URL('/api/brain/internal/coding-merge/candidate/independent/post-merge', brain);
       const response = await request(url, brainHeaders, { task_id, post_merge });
