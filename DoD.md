@@ -1,3 +1,17 @@
+# 共享离线验收镜像的双安装验证
+
+Task: 6a0092be-998e-47b1-821b-7e212db3d35f
+GP-Anchor: none(infra)
+
+RELEASE、BASE 和 HEAD 分别是发布、升级前和升级后的完整 Git 提交。RUNTIME 是原 build-qa-brain-image.sh 按 RELEASE 根锁构建的正式依赖镜像 ID。CACHE 是含 _cacache 的本地 npm 缓存根。以下构建输出的完整镜像 ID 用作 IMAGE。构建自检不产生独立验收回执。
+
+- [x] 原镜像与默认构建入口保持不变。新入口只复制已校验的官方锁包。基线和候选相同、单边升级、缺包或缓存摘要漂移时拒绝。
+  Test: manual:node --test scripts/ci/__tests__/basic-qa-brain-image.test.mjs scripts/ci/__tests__/basic-qa-vitest-image.test.mjs
+- [x] 使用 Node 22.23.5 和 npm 10.8.2 在断网构建中按基线及候选各执行根安装和 Brain 独立安装，镜像清单绑定四份锁摘要。
+  Test: manual:python3 packages/brain/scripts/fleet-worker/build-qa-vitest-image.py "$RELEASE" "$RUNTIME" "$BASE" "$HEAD" "$CACHE"
+- [x] 无宿主挂载的只读断网容器从发布归档加载原运行入口，再对照基线及候选归档核验锁与实际模块路径，各自两套依赖均能加载 Vitest 及对应版本的覆盖率包。
+  Test: manual:bash packages/brain/scripts/fleet-worker/verify-qa-vitest-image.sh "$IMAGE" "$RELEASE" "$RUNTIME" "$BASE" "$HEAD"
+
 # Cecelia 独立验收运行依赖
 
 Task: b2d409a0-76f5-4436-a236-468cd5a07cc6
