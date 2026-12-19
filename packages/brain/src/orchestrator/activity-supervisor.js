@@ -49,6 +49,20 @@ export async function waitSupervisedActivity(directory,binding,{signal,onHeartbe
 export async function startSupervisedActivity(directory,binding,activity,input,options,deadline){
  if(options.signal?.aborted)throw Object.assign(Error('run_cancelled'),{executionStopped:true});
  if(!Number.isFinite(deadline)||deadline<=Date.now())throw Object.assign(Error('activity_deadline_elapsed'),{executionStopped:true});
+ const credentials=options.agentCredentials;
+ const childEnv={...process.env};
+ for(const key of ['OPENAI_AGENTS_API_KEY','OPENAI_AGENTS_MODEL','FOUNDATION_ACTIVITY_OWNER'])delete childEnv[key];
+ if(credentials!==undefined){
+  const expected=fileURLToPath(new URL('../../scripts/commander-workflow/agents-activity-worker.mjs',import.meta.url));
+  const owner=credentials?.owner;
+  if(path.resolve(options.cwd,activity.runtime.entry)!==expected || !credentials || Object.keys(credentials).sort().join(',')!=='apiKey,model,owner'
+    || typeof credentials.apiKey!=='string'||!credentials.apiKey.trim()||credentials.apiKey.length>4096
+    || typeof credentials.model!=='string'||!/^[A-Za-z0-9._-]{1,100}$/.test(credentials.model)
+    || !owner || Object.keys(owner).sort().join(',')!=='socketPath,token'||!path.isAbsolute(owner.socketPath??'')
+    || !/^[a-f0-9]{64}$/.test(owner.token??''))throw Object.assign(Error('activity_supervisor_credentials_invalid'),{executionStopped:true});
+  childEnv.OPENAI_AGENTS_API_KEY=credentials.apiKey;childEnv.OPENAI_AGENTS_MODEL=credentials.model;
+  childEnv.FOUNDATION_ACTIVITY_OWNER=JSON.stringify(owner);
+ }
  fs.mkdirSync(path.dirname(directory),{recursive:true,mode:0o700});
  fs.mkdirSync(directory,{mode:0o700});
  const startupDeadline=Math.min(deadline,Date.now()+STARTUP_PROOF_WINDOW_MS);
@@ -56,7 +70,7 @@ export async function startSupervisedActivity(directory,binding,activity,input,o
  durableWrite(path.join(directory,'manifest.json'),manifest);
  // 不序列化环境或凭据；子进程沿用既有环境，磁盘仅保存本次输入和固定执行描述。
  durableWrite(path.join(directory,'request.json'),{activity,input,cwd:options.cwd});
- const child=spawn(process.execPath,[fileURLToPath(import.meta.url),'--supervise',directory],{cwd:options.cwd,detached:true,stdio:'ignore'});
+ const child=spawn(process.execPath,[fileURLToPath(import.meta.url),'--supervise',directory],{cwd:options.cwd,detached:true,stdio:'ignore',env:childEnv});
  let spawnFailed=false;
  child.once('error',()=>{spawnFailed=true;});
  child.unref();
