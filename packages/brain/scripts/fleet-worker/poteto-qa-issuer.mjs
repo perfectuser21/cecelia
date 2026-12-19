@@ -3,7 +3,7 @@ import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import authorContract from './qa-author-contract.cjs';
 import managedRepositories from './managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
-import { codingPathwayCandidateVerification } from '../../src/lib/coding-pathway-completion.js';
+import { codingPathwayCandidateVerification, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
 import { readToonflowMergedRevision } from '../../src/lib/central-toonflow-merge.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from '../../src/lib/toonflow-post-merge-context.js';
@@ -54,7 +54,8 @@ function checkPull(actual, pin) {
 }
 
 function taskBinding(task, pin, { base_ref: baseRef, head_ref: headRef }, developmentRun, criteriaHash) {
-  const { ship_candidate: candidate, coding_pathway_selection: selection } = task?.result ?? {};
+  const { ship_candidate: candidate } = task?.result ?? {};
+  const selection = readCodingSelection(task?.result?.coding_pathway_selection);
   assert(task?.id === pin.task_id && task.status === 'in_progress'
     && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation')
     && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
@@ -269,13 +270,16 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const readBinding = async () => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
-    return taskBinding(await readTask(identity.task_id), identity, pull, pin.development_run_id, pin.criteria_sha256);
+    const task = await readTask(identity.task_id);
+    const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
+    return { binding, frozen: structuredClone(task.result.coding_pathway_selection) };
   };
   const authority=await readAuthority(identity);
   assert(authority===null||validF1Authority(authority),'f1_authority_invalid');
   assert(authority?identity.authority_digest===authority.digest:identity.authority_digest===undefined,'f1_authority_pin_mismatch');
   const stageApprovalFor = binding => readStageApproval?.(stageContext(identity, binding)) ?? null;
-  const binding = await readBinding();
+  const original = await readBinding();
+  const { binding } = original;
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   const stageApproval = await stageApprovalFor(binding);
   assert(identity.repo !== managedRepositories.WORKSPACE_REPO || pin.development_run_id !== null
@@ -289,9 +293,9 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const proof = await collectPremergeClaims({
     identity, binding, qaActor, stdin: input, pending, stageApproval, authority, requestedRun: pin.run_id, runRevision,
     readCurrent: async () => {
-      const currentBinding = await readBinding();
-      assert(isDeepStrictEqual(currentBinding, binding), 'task_changed');
-      assert(isDeepStrictEqual(await stageApprovalFor(currentBinding), stageApproval), 'stage_receipt_changed');
+      const current = await readBinding();
+      assert(isDeepStrictEqual(current, original), 'task_changed');
+      assert(isDeepStrictEqual(await stageApprovalFor(current.binding), stageApproval), 'stage_receipt_changed');
       assert(isDeepStrictEqual(await readAuthority(identity), authority), 'f1_authority_changed');
     },
   });

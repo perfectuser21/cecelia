@@ -1,5 +1,6 @@
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createPublicKey, verify } from 'node:crypto';
+import { readTaskCodingSelection } from './coding-pathway-completion.js';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -36,7 +37,8 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [],
 
 export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
   if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
-  const { coding_pathway_selection: selection } = task.result;
+  const selection = readTaskCodingSelection(task);
+  if (!selection) return null;
   const developmentRun = task.payload?.current_run_id ?? null;
   const developmentActor = task.result.ship_candidate.actor;
   if (proof.task_id !== task.id
