@@ -87,7 +87,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           if (currentTask.review_required_raw === 'true' && currentTask.review_status !== 'approved') {
             return res.status(422).json({code:'REVIEW_NOT_APPROVED',error:'完成前必须通过审核'});
           }
-          stageResult = (await verifyTaskCompletionPr(currentTask, req.body))?.stageResult;
+          stageResult = (await verifyTaskCompletionPr(currentTask, req.body, {workspace:{db:pool}}))?.stageResult;
         }
         if (isRelayTerminalStatus(status) && currentTask.status !== status) {
           const codingError = codingPathwayCompletionError(currentTask, status);
