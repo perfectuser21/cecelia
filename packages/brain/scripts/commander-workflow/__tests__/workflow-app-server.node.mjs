@@ -142,3 +142,23 @@ test('业务到期、归属异常和重启均不重放待复核回执',t=>{
     assert.deepEqual(session.sent,[]);
   }
 });
+
+test('首次激活回复与回执的先后顺序不影响首轮子活动接收',t=>{
+  for(const early of [true,false]){
+    for(const status of ['completed','needs_review','failed']){
+      const r=run(t);
+      const write=()=>fs.writeFileSync(path.join(r.workspace,'workflow-result.json'),
+        JSON.stringify({task_id:'task',run_id:'run',status}));
+      if(early)write();
+      r.reply('thread/goal/set',{goal:r.goal});
+      if(!early)write();
+      r.done('child');
+      assert.deepEqual(r.terminal,[]);
+      assert.deepEqual(r.sent,[]);
+      r.done();
+      r.reply('thread/goal/get',{goal:r.goal});
+      assert.deepEqual(r.terminal,status==='completed'?['finished']:[]);
+      assert.deepEqual(r.sent,[]);
+    }
+  }
+});

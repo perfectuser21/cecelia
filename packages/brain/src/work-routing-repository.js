@@ -1,3 +1,4 @@
+import { isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { registeredPhysicalRepo, readRegisteredBase, registeredProfile } from './execution-directory/registered-coding-repository.js';
@@ -71,4 +72,44 @@ export async function loadRepositoryFacts(client) {
     ])],
     };
   });
+}
+
+export async function assertMutationMapScopeResolvable(client, decision) {
+  if (decision.work_kind !== 'coding_mutation' || isCanvasRepository(decision.repo)) return;
+  if (!Array.isArray(decision.map_scope) || decision.map_scope.length === 0) {
+    const error = new Error('routing_map_scope_unresolved');
+    error.code = 'routing_map_scope_unresolved';
+    throw error;
+  }
+  const result = await client.query(
+    `WITH authoritative_scope AS (
+       SELECT mapping.scope_key
+         FROM map_scope_repositories AS mapping
+        WHERE mapping.repo = $1
+        FOR SHARE OF mapping
+     ), requested(node_key) AS (
+       SELECT UNNEST($2::text[])
+     )
+     SELECT requested.node_key
+       FROM requested
+       JOIN authoritative_scope ON TRUE
+       JOIN map_projection_runs run
+         ON run.scope_key = authoritative_scope.scope_key
+        AND run.status = 'active'
+       JOIN map_projection_nodes node
+         ON node.run_id = run.id
+        AND node.node_key = requested.node_key
+        AND node.node_type IN (
+          'value_stream','capability','crosscut','prerequisite','backbone','feature'
+        )
+      ORDER BY requested.node_key
+      FOR SHARE OF run, node`,
+    [decision.repo, decision.map_scope],
+  );
+  const resolved = new Set(result.rows.map((row) => row.node_key));
+  if (decision.map_scope.some((nodeKey) => !resolved.has(nodeKey))) {
+    const error = new Error('routing_map_scope_unresolved');
+    error.code = 'routing_map_scope_unresolved';
+    throw error;
+  }
 }
