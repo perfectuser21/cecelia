@@ -11,7 +11,7 @@ function fixture(overrides = {}) {
     'sysctl -n hw.memsize': String(16 * 1024 ** 3),
     'sysctl -n vm.loadavg': '{ 1.20 0.80 0.50 }',
     'memory_pressure -Q': 'System-wide memory free percentage: 60%',
-    'df -kP /controlled': 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 100000000 10000000 90000000 10% /controlled',
+    'df -kP /controlled': 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 1000000000 100000000 900000000 10% /controlled',
     'docker info --format {{json .}}': JSON.stringify({ NCPU: 8, MemTotal: 12 * 1024 ** 3 }),
     ...overrides,
   };
@@ -26,6 +26,22 @@ function fixture(overrides = {}) {
   }) };
 }
 describe('本机即时资源准入', () => {
+  it.each([
+    ['us-mac-m4', 180, 90], ['xian-mac-m4', 10, 85], ['xian-mac-m1', 10, 85],
+  ])('%s 按实际节点配置检查容量和占用', async (workerId, gib, percent) => {
+    const check = (freeKiB, used) => {
+      const { runCommand } = fixture({
+        'df -kP /controlled': `Filesystem\n/dev/test 2000000000 1800000000 ${freeKiB} ${used}% /controlled`,
+      });
+      return createLocalResourceAdmission({ workerId, diskPaths: ['/controlled'], platform: 'darwin', runCommand })();
+    };
+    const floor = gib * 1024 ** 2;
+    const exhausted = { statusCode: 429, code: 'attempt_local_capacity_exhausted' };
+    await expect(check(floor, percent)).resolves.toBeUndefined();
+    await expect(check(floor - 1, percent)).rejects.toMatchObject(exhausted);
+    await expect(check(floor, percent + 1)).rejects.toMatchObject(exhausted);
+  });
+
   it('源码检出时默认读取仓库登记，正常资源样本获准', async () => {
     const { runCommand } = fixture();
     const guard = createLocalResourceAdmission({ workerId: 'us-mac-m4', diskPaths: ['/controlled'],
@@ -125,4 +141,18 @@ describe('本机即时资源准入', () => {
       await expect(guard()).rejects.toMatchObject({ statusCode: 429 });
     }
   });
+});
+
+it('只有完整有效的测量越过容量阈值时才标记容量不足', async () => {
+  const high = { 'sysctl -n vm.loadavg': '{ 100.00 2.00 1.00 }' };
+  await expect(fixture(high).guard()).rejects.toMatchObject({ message: 'attempt_local_resources_unavailable', statusCode: 429, code: 'attempt_local_capacity_exhausted' });
+  for (const overrides of [
+    { ...high, 'df -kP /controlled': 'invalid' },
+    { ...high, 'docker info --format {{json .}}': '{' },
+    { 'memory_pressure -Q': new Error('probe failed') },
+  ]) {
+    const error = await fixture(overrides).guard().catch(e => e);
+    expect(error.statusCode).toBe(429);
+    expect(error.code).toBeUndefined();
+  }
 });

@@ -33,6 +33,7 @@ import { runFactoryCycle } from './lib/factory-cycle.js';
 import { runDiskGuard } from './cron/disk-guard.js';
 import { LINUX_ROOT_DISK_INTERVAL_SEC, runLinuxRootDisk } from './cron/linux-root-disk.js';
 import { runPromiseMapNightly } from './promise-map-nightly.js';
+import { runRepositoryDiscovery } from './cron/repository-discovery.js';
 import { runRescanStalenessPatrol } from './cron/rescan-staleness-patrol.js';
 import { sampleMachineVitals } from './machine-vitals.js';
 import { runCaptureAging } from './capture-aging.js';
@@ -55,7 +56,7 @@ import { runSchedulerLiveness } from './ops-scheduler-liveness.js';
 import { runWorkflowRunLostDeadline } from './workflow-run-lost-deadline.js';
 import { runCommanderWatchdog, runWorkflowTrendBark } from './commander-watchdog.js';
 import { runModelAccountsCollector } from './ops-model-accounts-collector.js';
-import { runOpenclawGuards } from './openclaw-guards.js';
+import { runOutreachHealth } from './outreach-health.js';
 import { maybeRunCredentialFreshness } from './credential-freshness.js';
 import { raise as raiseAlert, flushAlertsIfNeeded } from './alerting.js';
 import { runOpsNotionPush } from './notion-push-sync.js';
@@ -118,6 +119,7 @@ export const JOBS = [
   { name: 'us-linux-root-disk', cadence: { everySec: LINUX_ROOT_DISK_INTERVAL_SEC }, needsPool: false, timeoutMs: 15_000, handler: runLinuxRootDisk, description: 'US Linux 根卷只读观测（生产部署挂载，80% P2 / 90% P1）' },
   { name: 'disk-guard', cadence: { everySec: 900 }, needsPool: false, timeoutMs: 120_000, handler: runDiskGuard, description: '磁盘哨兵（15min自gate，宿主SSH逃逸df检测，80/85/90%三级响应，[disk_check]日志）' },
   { name: 'promise-map-nightly', cadence: { cron: '0 2 * * *', tz: 'UTC' }, needsPool: false, timeoutMs: DEFAULT_TIMEOUT_MS, handler: runPromiseMapNightly, description: 'MJ5 S4 承诺地图保鲜对账（每日 UTC 02:00，4 条断言，失败 Bark，刀4）' },
+  { name: 'owned-repository-discovery', cadence: { everySec: 3600 }, needsPool: true, timeoutMs: 60_000, handler: runRepositoryDiscovery, description: '按 GitHub owner 仓库清单补登记新的编程仓库身份' },
   { name: 'rescan-staleness-patrol', cadence: { everySec: 300 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => runRescanStalenessPatrol(pool), description: '地图照相层 rescan 停滞哨兵（自带5min gate，fact_snapshot_headers 账龄>30min即 P1+晨报AMBER，与派发闸账龄预算同源，P0 9dfd873a 案）' },
   { name: 'capture-aging', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 30_000, handler: runCaptureAging, description: '账龄哨兵：超7天告警+llm_failed重试(≤3次)+超限转parked' },
 
@@ -141,7 +143,7 @@ export const JOBS = [
   { name: 'projection-outbox', cadence: { everySec: 60 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: runProjectionOutbox, description: '本地数据库到 Notion/Obsidian 等可拆卸 projection 的通用 outbox' },
   { name: 'notion-company-key-results', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120000, handler: runCompanyKrWorkflow, description: '经营KR正式指标同步：5min回灌人工正式值并保留收据；自动分析与派单已退役' },
   { name: 'notion-kr-projection', cadence: { everySec: 300 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: runNotionKrProjection, description: 'Brain KR → 独立注册的只读镜子（5min 自 gate；经营 KR 库禁写；Current/Target/Progress 分列，02148cef）' },
-  { name: 'ops-collector', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runOpsCollector(pool), description: '运行舱采集器（5min自gate，宿主launchctl+HK OpenClaw+GHA cron→ops_*投影，per-source心跳，G1 S1 刀1，task 6fcb5356）' },
+  { name: 'ops-collector', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runOpsCollector(pool), description: '运行舱采集器（5min自gate，宿主launchctl+GHA cron+MMV及us-vps的crontab→ops_*投影，per-source心跳，G1 S1 刀1，task 6fcb5356）' },
   { name: 'runs-notion-push', cadence: { everySec: 120 }, needsPool: true, timeoutMs: 110_000, handler: (pool) => runRunsNotionPush(pool), description: '运行记录投影 Notion「最近执行」库（决策 9ec7a010）：OpenClaw 7天全量+失败30天，Brain 内部只放失败' },
   { name: 'skill-factory-board', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 110_000, handler: (pool) => runSkillFactoryBoardPush(pool), description: '技能工厂看板投影 Notion（任务 1b3c0000）：阶段任务→一条流程一行（阶段/skill 版本/连续通过/运行结果/卡点/裁判/生产版本），自 gate 5 分钟，库按注册表 vessel 找，未登记跳过' },
   { name: 'bypass-audit', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runBypassAudit(pool), description: '旁路报警（派发总闸 H，任务 865b502c）：保留手机旁路事件及历史计数，按天汇总 runs bypass-audit:<日期>，对外类达阈值 Bark（自 gate 5 分钟）' },
@@ -158,7 +160,7 @@ export const JOBS = [
     }),
     description: '模型账号配额采集（注册6项：Codex×5/Grok；host-exec 到 mmv 读取 usage 后写入 ops_model_accounts；5min 自 gate、单轮60s预算、失败保留读数与连续失败告警）',
   },
-  { name: 'openclaw-guards', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 180_000, handler: (pool) => runOpenclawGuards(pool, { raiseFn: raiseAlert }), description: 'us-vps 零执行守卫（决策95477a66收编）：网关内存回收/配置漂移还原/agent教义补种/会话跑场探活路由/触达线活性告警，5min自gate，前身为宿主散装crontab' },
+  { name: 'outreach-health', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 180_000, handler: (pool) => runOutreachHealth(pool, { raiseFn: raiseAlert }), description: '触达线活性远端观察及告警，5分钟自限频' },
   { name: 'credential-freshness', cadence: { everySec: 86400 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => maybeRunCredentialFreshness(pool), description: '凭据保鲜守卫：每日探活关键凭据(Tailscale/GitHub/飞书)+到期体检+auth key 自动续期。2026-09-16 实证 Tailscale API key 过期 18 天无人知、备用 PAT 元数据没写却已 401 —— 元数据只是声明，活性探测才是真相' },
   // 顺序要紧：先采集再推送，否则推的是上一轮的旧数（尤其 liveness 要用最新 last_run_at 算）
   { name: 'ops-notion-push', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runOpsNotionPush(pool), description: '运行舱四表推 Notion 驾驶舱（机器列单向覆盖含活性告警）。旧链挂在无人import的legacy-notion-push-scheduler上从不执行，致Notion停更两天，故单独接现代调度层' },
@@ -194,8 +196,20 @@ export const JOBS = [
   { name: 'qiumi-device-reconcile', cadence: { everySec: 60 }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => reconcileDelegatedDeviceJobs(pool), description: '秋米设备任务对账（60s，子 device_job 终态回写父 qiumi_task，PR3 补充五）' },
   { name: 'owner-decision-deadline', cadence: { everySec: 600 }, needsPool: true, timeoutMs: 120_000, livenessIntervalSec: 60, handler: (pool) => runOwnerDecisionDeadline(pool), description: '主理人决策到期兑现（决策105a5868三档协议，任务8aa79219）：blocked owner_decision(waiting_on=human)到期未应答→可逆按default走(同批准同一内部函数，via=default_on_deadline，decisions made_by=system，Bark P2「可推翻」)；不可逆不自动执行→blocked_until顺延24h+留痕次数+Bark P1再催。进程内10min自gate，调度轮60s都会调用故活性尺子=60s；整轮有界（query_timeout/statement_timeout/取连接超时/90s预算），不重演09-24 notion-gtd-sync卡死案' },
   { name: 'skill-dist-drift', cadence: { everySec: 1800 }, needsPool: true, timeoutMs: 120_000, livenessIntervalSec: 60, handler: (pool) => runSkillDistDrift(pool), description: 'skill 分发漂移检测（链 bf5088a3 棒8，任务 1141f101）：真身 MMV ~/.claude/skills 与跑场机 xian-m4/xian-m1 的 skill 清单哈希（跟随符号链接按内容算，悬空链接单列）30min 自 gate 比对，结果写 working_memory.skill_manifest_drift，晨报/日报出 🟡 AMBER。us-vps 零执行：只经 ssh(mmv 跳板) 送脚本到目标机执行、读回 JSON；ssh 失败/超时=unreachable（未核对），绝不当零个 skill' },
-  { name: 'skill-inventory-sync', cadence: { everySec: 7200 }, needsPool: true, timeoutMs: 200_000, livenessIntervalSec: 60, handler: (pool) => runSkillInventorySync(pool), description: 'skill 三平台扫描入账（Skill 台账投影 PR1a，任务 47def5bb，决策 19391396）：2h 自 gate + advisory lock，经 ssh mmv 送自包含 node 采集程序扫 ~/.claude/skills、OpenClaw 各 agent 实际加载、~/.agents/skills、zenithjoy-skills 仓库，归并写 skill_registry 机器列与 presence（人管列/status 不碰）；探不到≠零个：来源 fail/跑场机清单过期/骤降>10% 熔断时不判缺席，缺席满 24h 才 gone，断链即 broken' },
+  { name: 'skill-inventory-sync', cadence: { everySec: 7200 }, needsPool: true, timeoutMs: 200_000, livenessIntervalSec: 60, handler: (pool) => runSkillInventorySync(pool), description: '现役技能扫描入账（Skill 台账投影 PR1a，任务 47def5bb，决策 19391396）：2h 自 gate + advisory lock，经 ssh mmv 送自包含 node 采集程序扫 ~/.claude/skills、~/.agents/skills、zenithjoy-skills 仓库，归并写 skill_registry 机器列与 presence（人管列/status 不碰）；探不到≠零个：来源 fail/跑场机清单过期/骤降>10% 熔断时不判缺席，缺席满 24h 才 gone，断链即 broken' },
   { name: 'skill-registry-projection', cadence: { everySec: 120 }, needsPool: true, timeoutMs: 120_000, livenessIntervalSec: 60, handler: (pool) => runSkillRegistryProjection(pool), description: 'skill_registry → Notion Skill Registry 投影（Skill 台账投影 PR1b，任务 47def5bb，决策 19391396）：2min 自 gate + advisory lock，每轮最多 25 行；列账按列 id 认列（人改名照写、人删列不补建、改类型跳过），机器列单向覆盖，人管列三方基线合并（人改过的不覆盖，判定点 24736022）；建页前按标题查重认领，失败指数退避不解绑，每日归档机器人建的孤儿页。取代 notion-push-sync.pushSkillRegistry' },
+  { name: 'notion-daily-goals', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 55000,
+    handler: async pool => {
+      if (!process.env.CECELIA_NOTION_GOAL_SOURCES) return {};
+      const { tickDailyGoals } = await import('./workflow-foundation/notion-goal-runtime.js');
+      return tickDailyGoals(pool);
+    }, description: '每日经营目标接收与交接回填，试算来源不派单' },
+  { name: 'tenant-coordination', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 25000,
+    handler: async pool => {
+      if(!process.env.CECELIA_COORDINATION_ORGS)return {};
+      const {tickOrganizations}=await import('./workflow-foundation/coordination-runtime.js');
+      return tickOrganizations(pool);
+    },description:'按企业处理经营交接、收件和验收，未配置时关闭' },
   { name: 'recurring-tasks', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 120_000, completionCadenceMs: 30_000, handler: async (pool) => {
     const summary = await runRecurringTasksJob(pool);
     // 闹钟总账（任务 fe10d1a0）：模板投影进 ops_schedule_entries，取代 agent-ops API 层的临时拼接；失败不影响建单主业
@@ -211,7 +225,7 @@ export const JOBS = [
   { name: 'backbone-contract-sync', cadence: { everySec: 1800 }, needsPool: true, timeoutMs: 120_000, livenessIntervalSec: 60, handler: (pool) => runBackboneContractJob(pool), description: '主干活动契约 git→Brain→Notion（决策 0834e2fb / 92f6226b，任务 2fdd5f12）：真身 zenithjoy-workspace product-map/contracts/*.yaml，30min 自 gate 只读 GitHub API 比 contracts.json 活动哈希，变了才拉 YAML 写 journey_steps 只读副本（钉 commit 的正本链接），仓库删掉的活动标 deprecated；每轮把变更行推 Notion「Backbone Activities」镜子；同步连续失败超 2h 告 P1 一次' },
   { name: 'phone-registry-sync', cadence: { everySec: 1800 }, needsPool: true, timeoutMs: 180_000, livenessIntervalSec: 60, handler: pool => runPhoneRegistrySync(pool), description: '手机人写台账入口（任务cda0e3e8）：30min内容基线回灌；经MMV同代下发；每日持锁核验空闲设备账号，错号只提醒' },
   { name: 'notion-mirror-labels', cadence: { everySec: 72000 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runMirrorLabelJob(pool), description: '镜子库只读说明由注册表生成（任务 a7a6b8b4，交接单第5步）：notion_projection_map 里 active 推送镜子的库描述开头写「🔒 只读镜子：由 Brain <表> 经 <血管> 推送…」，已是同样说明零写，两面库/无 Brain 表的跳过；进程内 20h 自 gate' },
-  { name: 'workflow-run-lost-deadline', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runWorkflowRunLostDeadline(pool), description: '整批总时限到期判 lost（任务 c2d73868，决策 3c98fb36；09-30 三部手机各卡 6h 无人判死案）：in_progress 的 workflow_run / device_job 镜像(source=cron) 起跑超 4h+30min（env 可配）仍无 finalize → failed(lost_deadline) + task_events；善后 fail-open：ssh 执行机 douyin-phone-adb lock-release <TAG> / return-safe-desktop、MMV openclaw cron rm <escort>，只做一次；能力名只认 payload.wf_id 不认账本 run_id 前缀。5min 自 gate，单批 ≤20' },
+  { name: 'workflow-run-lost-deadline', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runWorkflowRunLostDeadline(pool), description: '整批总时限到期判 lost（任务 c2d73868，决策 3c98fb36；09-30 三部手机各卡 6h 无人判死案）：in_progress 的 workflow_run / device_job 镜像(source=cron) 起跑超 4h+30min（env 可配）仍无 finalize → failed(lost_deadline) + task_events；善后 fail-open：ssh 执行机 douyin-phone-adb lock-release <TAG> / return-safe-desktop，只做一次；能力名只认 payload.wf_id 不认账本 run_id 前缀。5min 自 gate，单批 ≤20' },
   { name: 'commander-watchdog', cadence: { everySec: 300 }, needsPool: true, timeoutMs: 120_000, handler: (pool) => runCommanderWatchdog(pool), description: '每5分钟检查在途Workflow与设备任务的Commander心跳；过期时记录事件并告警，成功告警后去重；不创建或重启执行会话' },
   { name: 'workflow-trend-bark', cadence: { cron: '30 8 * * *', tz: BJ_TZ }, needsPool: true, timeoutMs: 60_000, handler: (pool) => runWorkflowTrendBark(pool), description: 'workflow 趋势 Bark（任务 17ea4536，PRD 叫人边界）：北京 08:30–10:00 窗口、working_memory 当日去重；同一 wf（payload.wf_id/capability/cap，不认账本 run_id 前缀）连续 2 个自然日有批但零线索 → Bark；一台 serial 近 72h 有批但 24h 无 completed → Bark。单批 0 线索/单次接班/单批 lost 不叫' },
   { name: 'scheduler-liveness', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 60_000, handler: (pool) => runSchedulerLiveness(pool, { jobs: JOBS, self: 'scheduler-liveness' }), description: 'Brain 调度 job 入运行舱：working_memory 哨兵→ops_workflows(source=scheduler)，活性按声明间隔算，翻转 dead 按轮合并一条 Bark（无 BARK_TOKEN 兜底 P1）、恢复 P2（09-24 notion-gtd-sync 卡死 8.4h 无告警案，决策 69cd802f，task 50a2c256）' },
@@ -223,12 +237,13 @@ const PROJECTION_JOB_NAME_SET = new Set([
   'projection-outbox',
   'notion-company-key-results',
   'notion-kr-projection',
+  'notion-daily-goals',
 ]);
 
 export const PROJECTION_JOBS = JOBS.filter(job => PROJECTION_JOB_NAME_SET.has(job.name));
 // GTD幂等初始化、窄授权手机派发和收尾共用独立循环，避免重启入口排在慢job后。
 // recurring-tasks 也在这里：定时到点建单不能排在串行慢轮后面（轮长 3-9 分钟 = 定时误差，任务 942491c2）。
-const COMPLETION_JOB_NAMES = new Set(['common-runner-dispatch', 'script-reaper', 'managed-script-reaper', 'node-onboarding', 'node-execution-onboarding', 'phone-rpa-dispatch', 'openclaw-agent-reaper', 'native-agent-reaper', 'toonflow-managed-qa', 'workspace-protected-delivery', 'notion-gtd-sync', 'recurring-tasks', 'workflow-assembly-reconcile', 'workflow-commander-dispatch']);
+const COMPLETION_JOB_NAMES = new Set(['common-runner-dispatch', 'script-reaper', 'managed-script-reaper', 'node-onboarding', 'node-execution-onboarding', 'phone-rpa-dispatch', 'openclaw-agent-reaper', 'native-agent-reaper', 'registered-coding-qa', 'toonflow-managed-qa', 'workspace-protected-delivery', 'notion-gtd-sync', 'recurring-tasks', 'workflow-assembly-reconcile', 'workflow-commander-dispatch']);
 export const COMPLETION_JOBS = JOBS.filter(job => COMPLETION_JOB_NAMES.has(job.name));
 export const SERIAL_JOBS = JOBS.filter(job => !PROJECTION_JOB_NAME_SET.has(job.name) && !COMPLETION_JOB_NAMES.has(job.name));
 

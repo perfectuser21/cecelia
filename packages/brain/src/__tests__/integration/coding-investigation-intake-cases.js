@@ -19,7 +19,73 @@ const tree = '3'.repeat(40);
 const path = 'src/test/refresh.js';
 const input = '给 perfectuser21/zenithjoy-workspace 修复导入清单后刷新白屏的问题。';
 
+async function verifyReplayBeforeDelivery(db, post, id) {
+  await db.query('SAVEPOINT replay_before_delivery');
+  const question = '导入清单后应保留原有筛选，还是清除筛选？';
+  const handoff = buildHandoff({task_id:id, verdict:'NEEDS_INPUT', not_done:[question]});
+  const privateText = '内部调试内容不可返回';
+  const chat = async () => (await post('orchestrator/chat', {message:input}).expect(200)).body;
+  const setState = (status, result = {}, message = privateText) =>
+    db.query(`UPDATE tasks SET status=$2::varchar,result=$3,error_message=$4,blocked_at=CASE WHEN $2='blocked' THEN now() END WHERE id=$1`, [id,status,result,message]);
+  const receipt = {status:'waiting_resources',execution_state:'not_started',detail:privateText};
+  await setState('in_progress', {native_agent:{request:{prompt:privateText},capacity_wait:{receipt}}});
+  expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining('资源'),codingIntake:{status:'waiting_resources'}});
+  expect(JSON.stringify((await post('intent/create',{input})).body)).not.toContain(privateText);
+  await setState('in_progress', {native_agent:{request:{prompt:privateText}}});
+  expect((await chat()).codingIntake.status).toBe('investigating');
+  await setState('completed', {handoff, native_agent:{request:{prompt:privateText}}});
+  expect(await chat()).toMatchObject({task_id:id, reply:expect.stringContaining(question),
+    codingIntake:{status:'needs_input', investigationTaskId:id, question}});
+  expect((await post('orchestrator/chat/stream',{message:input})).text).toContain(question);
+  const execution = (await post('intent/execute',{input})).body;
+  expect(execution.codingIntake).toMatchObject({status:'needs_input',question});
+  expect(JSON.stringify(execution)).not.toContain(privateText);
+  expect(JSON.stringify((await post('orchestrator/chat',{message:input},false)).body)).not.toContain(question);
+  await setState('queued', {}, 'native_agent_investigation_waiting_resources');
+  expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining('资源'),codingIntake:{status:'waiting_resources'}});
+  for (const status of ['failed','blocked','cancelled','completed']) {
+    await setState(status, {coding_investigation_delivery:{state:'delivered',child_task_id:id}});
+    const response = await chat();
+    expect(response).toMatchObject({task_id:id,codingIntake:{status}});
+    expect(response.codingIntake.childTaskId).toBeUndefined();
+    expect(response.reply).not.toContain('已登记');
+    expect(JSON.stringify(response)).not.toContain(privateText);
+  }
+  await setState('completed', {handoff:{...handoff, task_id:'unrelated'}});
+  expect(JSON.stringify(await chat())).not.toContain(question);
+  await setState('completed', {handoff:{...handoff, synthesized:true}});
+  expect(JSON.stringify(await chat())).not.toContain(question);
+  await setState('completed', {coding_investigation_delivery:{state:'pending',reason:privateText}});
+  expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining('等待开发任务接棒'),
+    codingIntake:{status:'completed',handoffPending:true}});
+  await db.query('ROLLBACK TO SAVEPOINT replay_before_delivery');
+}
+
+async function verifyReplayAfterDelivery(db, post, id, child) {
+  const chat = async () => (await post('orchestrator/chat',{message:input}).expect(200)).body;
+  for (const status of ['in_progress','failed','completed']) {
+    await db.query('UPDATE tasks SET status=$2 WHERE id=$1',[child,status]);
+    expect(await chat()).toMatchObject({task_id:id,reply:expect.stringContaining(child),
+      codingIntake:{status:'handed_off',investigationTaskId:id,childTaskId:child,childStatus:status}});
+  }
+  expect(JSON.stringify((await post('orchestrator/chat',{message:input},false)).body)).not.toContain(child);
+  await db.query('UPDATE tasks SET parent_task_id=NULL WHERE id=$1',[child]);
+  expect((await chat()).codingIntake.childTaskId).toBeUndefined();
+}
+
 export function checkInvestigationIntake(getClient) {
+  it.each([
+    '在 GitHub 仓库 perfectuser21/zenithjoy-toonflow，请修改文件`apps/server/src/routes/workspaces/files/mashupZip.ts`和 `Dockerfile`。',
+    '在 GitHub 仓库 perfectuser21/zenithjoy-toonflow，请修改根目录`CODE_OF_CONDUCT.md`。',
+    '请修复 Toonflow 的 Dockerfile。',
+    '在 GitHub 仓库 perfectuser21/zenithjoy-toonflow，请修复 Dockerfile 的构建脚本报错。',
+    '请修改 perfectuser21/zenithjoy-toonflow 的文件 `Dockerfile`。',
+  ])('已授予仓级执行权仍需核实点名文件的实际归属：%s', async input => {
+    const response = await request(app).post('/api/brain/intent/create').send({ input, options: { createTasks: false, createProject: false } });
+    expect(response.body.created).toEqual({ project: null, tasks: [] });
+    expect(response.body.codingIntake).toMatchObject({ status: 'read_only', missingContext: expect.arrayContaining(['map_scope']) });
+  });
+
   describe('受信原请求的 P-Stack 调查接力', () => {
     it('带仓库位置助词的原始报障沿普通只读预览核实归属', async () => {
       const repo = 'ci-templates';
@@ -96,6 +162,7 @@ export function checkInvestigationIntake(getClient) {
         await expect(createRoutedTask(db, { source: 'conversation', source_id: rows[0].source_id,
           title: '伪造调查', mutation_intent: 'read_only', requested_task_type: 'research', declared_domain: 'research',
           metadata: { coding_investigation: frozen } })).rejects.toThrow(/investigation/);
+        await verifyReplayBeforeDelivery(db, post, id);
         const owner = 'intake_developer_documentation';
         const node = await db.query(`UPDATE map_projection_nodes SET attributes=jsonb_build_object('exact_paths',$2::jsonb)
           WHERE node_key=$1 RETURNING node_id`, [owner, JSON.stringify([path])]);
@@ -117,6 +184,7 @@ export function checkInvestigationIntake(getClient) {
         await patch({ result: { handoff } }).expect(200);
         expect((await children()).rows).toEqual(first);
         expect((await post('orchestrator/chat', { message: input })).body.task_id).toBe(id);
+        await verifyReplayAfterDelivery(db, post, id, first[0].id);
         expect(await count()).toBe(before + 2);
       } finally {
         vi.stubGlobal('fetch', originalFetch);

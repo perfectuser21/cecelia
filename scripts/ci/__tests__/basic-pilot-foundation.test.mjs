@@ -74,3 +74,51 @@ for(const [label,options] of [
  ['执行Skill不是业务Skill',{profile:p=>{p.profile.skill_runtime.activities.run.skill='services/phone-adb-controller/skills/other/SKILL.md';}}],
  ['profile活动集合错位',{profile:p=>{p.contract.activities[0].key='other';}}],
 ])test(`实际Git拒绝${label}`,async t=>{const f=foundationFixture(t,options);await assert.rejects(run(f));});
+
+test('原生主 Skill 与活动 Skill 都来自固定中央仓时可以完成实际发布回归',async t=>{
+ const f=foundationFixture(t,{native:true});
+ assert.equal((await run(f)).receipt.verdict,'PASS');
+});
+for(const [name,mutate] of [
+ ['代码适配器',p=>{p.adapter='adapter.mjs';}],
+ ['执行工具限制',p=>{p.skill_runtime.tool_isolation='registered_only';}],
+ ['未声明的活动 checker',p=>{p.skill_runtime.activities.run.checker={};}],
+ ['错误中央源',p=>{p.skill_source.revision='0'.repeat(40);}],
+ ['工作流身份变更',p=>{p.workflow_agent.workflow_skill=p.skill_runtime.activities.run.skill;}],
+ ['中央 Skill 声明的支持材料未冻结',p=>{delete p.files['services/phone-adb-controller/skills/demo/references/method.md'];}],
+ ['额外冻结的脚本',p=>{p.files['arbitrary.mjs']='a'.repeat(64);}],
+])test('纯 Skill 发布拒绝'+name,async t=>{
+ const f=foundationFixture(t,{native:true,profile:doc=>mutate(doc.profile)});
+ await assert.rejects(run(f));
+});
+
+test('已登记的混合主 Agent 仍按原适配器与冻结的钩子验收',async t=>{
+ const f=foundationFixture(t,{registered:true,hybrid:true});
+ assert.equal((await run(f)).receipt.verdict,'PASS');
+});
+test('冻结定义中的纯 Skill 不能靠在 profile 伪造旧钩子改走兼容分支',async t=>{
+ const f=foundationFixture(t,{native:true,profile:doc=>{doc.profile.workflow_agent.resource_provider='runtime.mjs';}});
+ await assert.rejects(run(f));
+});
+test('旧混合声明必须与 profile 的钩子完全一致',async t=>{
+ const f=foundationFixture(t,{registered:true,hybrid:true,profile:doc=>{delete doc.profile.workflow_agent.resource_provider;}});
+ await assert.rejects(run(f));
+});
+
+const sharedReadback='services/phone-adb-controller/registered-activity/business-readback-verifier.mjs';
+test('固定的共享结单核验器原文作为唯一代码组件随原生 Skill 发布',async t=>{
+ const f=foundationFixture(t,{native:true,nativeVerifier:sharedReadback});
+ assert.equal((await run(f)).receipt.verdict,'PASS');
+});
+for(const [label,file,mutate] of [
+ ['其他核验代码', 'services/phone-adb-controller/registered-activity/other.mjs'],
+ ['错误核验代码摘要',sharedReadback,p=>{p.files[sharedReadback]='f'.repeat(64);}],
+ ['夹带适配器',sharedReadback,p=>{p.adapter=sharedReadback;}],
+ ['夹带活动执行器',sharedReadback,p=>{p.skill_runtime.activities.run.executor=sharedReadback;}],
+ ['夹带执行提供者',sharedReadback,p=>{p.workflow_agent.resource_provider=sharedReadback;}],
+]){
+ test('原生结单来源拒绝'+label,async t=>{
+  const f=foundationFixture(t,{native:true,nativeVerifier:file,profile:doc=>mutate?.(doc.profile)});
+  await assert.rejects(run(f));
+ });
+}

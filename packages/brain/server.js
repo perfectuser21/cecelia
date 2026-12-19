@@ -71,6 +71,7 @@ import registryRoutes from './src/routes/registry.js';
 import notesRoutes from './src/routes/notes.js';
 import backupRoutes from './src/routes/backup.js';
 import llmServiceRoutes from './src/routes/llm-service.js';
+import openAIAgentsRoutes from './src/routes/openai-agents.js';
 import featuresRoutes from './src/routes/features.js';
 import clipsRoutes from './src/routes/clips.js';
 import journeysRouter from './src/routes/journeys.js';
@@ -481,6 +482,7 @@ app.use('/api/brain/backup', backupRoutes);
 // 独立 body parser limit 4MB：vision 端点要传 image_base64，单张图 500KB-2MB 是常态，
 // 全局 256kb 限制会让 vision 请求直接 413 request entity too large。
 app.use('/api/brain/clips', clipsRoutes);
+app.use('/api/brain/llm-service/agents', openAIAgentsRoutes);
 app.use('/api/brain/llm-service', internalAuth, express.json({ limit: '4mb' }), llmServiceRoutes);
 
 app.get('/api/brain/autonomous/sessions', createAutonomousRouter(join(dirname(fileURLToPath(import.meta.url)), '.')));

@@ -1,3 +1,5 @@
+import { syncIntakeDrafts } from './workflow-foundation/notion-intake-drafts.js';
+import { modeLines } from './workflow-foundation/notion-mode-projection.js';
 /**
  * notion-gtd-sync.js — 秋米中文 GTD 表 ↔ 英文 Tasks 库 双向同步（决策 b8abd28c，PR2 入口刀）
  *
@@ -6,7 +8,7 @@
  *           → 中文任务号写 en:<id32> 占位（谁先写谁赢，与旧 us-vps 脚本并存期互斥）
  *  - 入账：普通英文 Delegated 严格读取完整正文 → Brain qiumi_task，无需内部标记；不复制中文页。
  *  - 回写/急停（Task 5）：pushQiumiStatus / applyOwnerStops
- * 铁律：中文「收集/下一个行动/阻塞」永不写、除急停外永不读（ZH_QUERY_FILTER 只含 委派）；
+ * 铁律：收集页仅在企业入口启用后单独处理；中文「下一个行动/阻塞」永不写、除急停外永不读（ZH_QUERY_FILTER 只含 委派）；
  *       「淘汰」仅在 Brain 任务已 cancelled 时回写，急停读到已终态任务的淘汰页不再触发变更（见 lib/qiumi-status-map.js 文件头）。
  * 页 id 只放 payload，不碰 tasks.notion_id（canonical 投影 projection/notion.js 会覆盖它）。
  */
@@ -15,7 +17,7 @@ import { pullNotionTasks, fetchNotionPageContent } from './notion-push-sync.js';
 import {pushEnglishTask, readEnglishControls, acknowledgeEnglishControls, resultTextOf} from './lib/notion-english-task-sync.js';
 export {resultTextOf} from './lib/notion-english-task-sync.js';
 import { withBackoff } from './lib/notion-backoff.js';
-import { activityProgressOf, preflightBlockOf } from './lib/notion-activity-progress.js';
+import { activityProgressOf, preflightBlockOf, publicFoundationFailureOf } from './lib/notion-activity-progress.js';
 import { syncTaskProgress } from './projection/task-progress.js';
 import { standaloneWorkerSourceList } from './workflow-foundation/standalone-source.js';
 import { NOTION_FOUNDATION_SOURCE } from './workflow-foundation/registry.js';
@@ -71,6 +73,7 @@ export function parseZhPage(page) {
     createdById: page?.created_by?.id ?? null,
     channel: p['执行通道']?.select?.name ?? null,
     agentWorkflowIds: rel(p['执行 Agent / Workflow']),
+    hasMoreAgentWorkflows: p['执行 Agent / Workflow']?.has_more === true,
     deviceIds: rel(p['设备']),
     hasMoreDevices: p['设备']?.has_more === true,
     platformAccount: plain(p['使用账号']?.rich_text),
@@ -183,9 +186,13 @@ function qiumiReceiptQuery(actionSchema) {
              payload->>'notion_zh_page_id' AS zh_page_id,
              payload->>'notion_page_id' AS en_page_id,
              payload->>'source' AS source,
+             payload->>'execution_mode' AS execution_mode, payload->>'resolved_auth_mode' AS resolved_auth_mode,
              ${ACTIVITY_DECLARATION_SQL} AS workflow_activities,
              live.actions AS foundation_activity_actions,
              payload->>'next_run_at' AS next_run_at, payload->'device_busy' AS device_busy,
+             -- 新版终态文案通过原指纹扫描重投，仍由原有人工态守卫和写回去重。
+             CASE WHEN status IN ('failed', 'blocked') AND payload->>'source' = '${NOTION_FOUNDATION_SOURCE}'
+                  THEN 'foundation-terminal-v2:' ELSE '' END ||
              CASE WHEN live.actions IS NOT NULL
                   THEN md5(jsonb_build_array(${RECEIPT_FIELDS_SQL}, ${ACTIVITY_DECLARATION_SQL}, live.actions)::text)
                   WHEN ${ACTIVITY_DECLARATION_SQL} IS NULL
@@ -330,15 +337,19 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
     }
     // 排队中但没到预期开始时间：中文写排队中并附已排期/手机忙提示（决策 51c09285）
     const scheduled = t.status === 'queued' && isFuture(t.next_run_at, now());
+    const terminalReason = publicFoundationFailureOf(t);
     const write = scheduled
       ? { properties: { '状态': { status: { name: map.zh } }, 'OpenClaw结果': { rich_text: text(waitingNoteOf(t)) } } }
       : withDeviceBusyExpiredNote(zhWriteFor(t.status, {
-        reason: reasonTextOf(t), resultText: t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
+        reason: terminalReason ?? reasonTextOf(t),
+        resultText: terminalReason !== null ? '' : t.status === 'in_progress' ? readableReason(t.result?.dispatch_uncertain) : resultTextOf(t.result), today: today(), blockedReason: t.blocked_reason ?? null,
       }), t);
     const diagnostic = preflightBlockOf(t);
-    const progress = activityProgressOf(t, diagnostic);
-    const deviceBlock = t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
+    const route = t.source === NOTION_FOUNDATION_SOURCE ? modeLines(t) : [];
+    const progress = [...route, activityProgressOf(t, diagnostic)].filter(Boolean).join('\n');
+    const deviceBlock = terminalReason === null && t.status === 'blocked' && t.blocked_reason?.startsWith('notion_phone_')
       ? reasonTextOf(t) : '';
+    const summary = [progress, terminalReason].filter(Boolean).join('\n');
     if (write && !alreadyDiscarded) {
       if (t.source === NOTION_FOUNDATION_SOURCE && parseZhPage(zhPage).taskNo === `en:${id32(t.en_page_id)}`) {
         write.properties['OpenClaw任务号'] = { rich_text: text(`brain:${t.id}`) };
@@ -348,12 +359,12 @@ async function pushOneQiumiRow(pool, token, t, { notionReq, today, now }) {
         write.properties['OpenClaw结果'] = { rich_text: text([progress, prior].filter(Boolean).join('\n')) };
       }
       await withBackoff(() => notionReq(token, `/pages/${t.zh_page_id}`, 'PATCH', write));
-      if (progress) await syncTaskProgress(token, t.zh_page_id, {
-        title: t.title, status: map.zh, result: { summary: progress },
+      if (summary) await syncTaskProgress(token, t.zh_page_id, {
+        title: t.title, status: map.zh, result: { summary },
       }, notionReq);
     }
-    if ((progress || deviceBlock) && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
-      title: t.title, status: enStatus, result: { summary: [progress, deviceBlock].filter(Boolean).join('\n') },
+    if ((summary || deviceBlock) && t.en_page_id) await syncTaskProgress(token, t.en_page_id, {
+      title: t.title, status: enStatus, result: { summary: [summary, deviceBlock].filter(Boolean).join('\n') },
     }, notionReq);
     await patchEn();
   } catch (err) {
@@ -435,6 +446,13 @@ export async function runGtdSyncOnce(pool, {
   ];
   const out = {};
   const keys = ['zhToEn', 'ingest', 'stops', 'push'];
+  if (env.CECELIA_ENTERPRISE_INTAKE) {
+    stepNames.unshift('收集草稿');
+    keys.unshift('drafts');
+    stepFns.unshift(() => syncIntakeDrafts({
+      databaseId: GTD_DB_ID, token: tok, env, notionReq, queryAll, abandoned: isAbandoned,
+    }));
+  }
   for (let i = 0; i < stepNames.length; i += 1) {
     if (isAbandoned()) {
       onStep(null);

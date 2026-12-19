@@ -294,15 +294,15 @@ describe('执行路径接线钉子（漏接即红）', () => {
     const src = read('src/executor.js');
     expect(src).toMatch(/from '\.\/lib\/task-run\.js'/);
     const wrapper = src.match(/^async function triggerCeceliaRun\(task, options = \{\}\) \{[\s\S]*?^\}/m)?.[0];
-    const admitted = src.match(/^async function triggerAdmittedCeceliaRun\(task, toonflowClaim\) \{[\s\S]*?^\}/m)?.[0];
+    const admitted = src.match(/^async function triggerAdmittedCeceliaRun\(task, toonflowClaim, selectedInvestigation\) \{[\s\S]*?^\}/m)?.[0];
     expect(wrapper).toBeDefined();
     expect(admitted).toBeDefined();
     // 范围限定为各自真实函数体，不允许跨到其它函数找到同名调用蒙过。
     expect(wrapper).toContain('const borrowed = ownsBrainLaunch(options.drainAdmission, task?.id);');
     expect(wrapper).toContain('const admission = borrowed ? options.drainAdmission : beginBrainLaunch(task?.id);');
     expect(wrapper).toMatch(/if \(!admission\) return \{ success: false, reason: 'draining'/);
-    expect(wrapper).toMatch(/try \{\s*return await triggerAdmittedCeceliaRun\(task, options\.toonflowDispatchClaim\);\s*\} finally \{\s*if \(!borrowed\) finishBrainLaunch\(admission\);\s*\}/);
-    expect(admitted).toMatch(/^async function triggerAdmittedCeceliaRun\(task, toonflowClaim\)\s*\{\s*assertExternalExecutionAllowed\(\);/);
+    expect(wrapper).toMatch(/try \{\s*return await triggerAdmittedCeceliaRun\(task, options\.toonflowDispatchClaim, options\.selectedInvestigation\);\s*\} finally \{\s*if \(!borrowed\) finishBrainLaunch\(admission\);\s*\}/);
+    expect(admitted).toMatch(/^async function triggerAdmittedCeceliaRun\(task, toonflowClaim, selectedInvestigation\)\s*\{\s*assertExternalExecutionAllowed\(\);/);
     expect(admitted).toMatch(/if \(isRetiredDecomposition\(task\)\)\s*\{\s*return \{ success: false,/);
     const execution = 'const execResult = await _triggerCeceliaRunInner(task, toonflowClaim);';
     const run = 'const runId = await startRunForExecResult({ task, execResult, source });';

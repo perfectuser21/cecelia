@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import { validateInvestigationAccess, investigationInvocation, investigationAccess, countManagedTrustAppend } from './investigation.mjs';
 import path from 'node:path';
+import managedRelease from '../fleet-worker/managed-investigation-release.cjs';
 import os from 'node:os';
 import {prepareCodexAuth,codexAuthEnvironment} from '../coding-workflow/lib/codex-auth.mjs';
 import {computeBundleDigest,sha256,apiKeyIdentityFingerprint} from './bundle.mjs';
@@ -8,7 +10,7 @@ export const brainRoot=path.resolve(import.meta.dirname,'../..');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const hex=/^[a-f0-9]{64}$/;
 const plain=x=>x&&typeof x==='object'&&!Array.isArray(x);
-const profileKeys=['tenant','department','role','account_ref','codex_home','auth_mode','auth_identity_sha256','auth_identity_salt','codex_config_sha256','codex_config_present','home','command','command_sha256','cwd','models','model_aliases','thinking','timeout_ms','terminate_grace_ms','skill_roots','skills'];
+const profileKeys=['tenant','department','role','account_ref','codex_home','auth_mode','auth_identity_sha256','auth_identity_salt','codex_config_sha256','codex_config_present','home','command','command_sha256','cwd','models','model_aliases','thinking','timeout_ms','terminate_grace_ms','skill_roots','skills','managed_product_worktrees'];
 function configShape(c){
  if(!plain(c)||Object.keys(c).some(k=>!['protocol','bundle_sha256','state_dir','profiles'].includes(k))||!Array.isArray(c.profiles))throw Error('native_agent_config_invalid');
  for(const p of c.profiles){
@@ -19,25 +21,53 @@ function configShape(c){
 }
 export function context(file,expected){
  if(!path.isAbsolute(file)||!hex.test(expected||''))throw Error('native_agent_trusted_transport_required');
- const config=protectedRead(file),bundle=computeBundleDigest(brainRoot);configShape(config);
+ const managedRoot=path.join(managedRelease.defaults.releaseRoot,expected);
+ const service=brainRoot===managedRoot;
+ if(service && file!==path.join(managedRoot,'operator-config.json')){
+  const pin=path.basename(path.dirname(file));
+  if(!hex.test(pin) || file!==managedRelease.profileFile(managedRoot,pin)
+    || digest(JSON.parse(managedRelease.protectedBytes(file,managedRelease.defaults)))!==pin)throw Error('native_agent_profile_mapping_required');
+ }
+ const config=service?JSON.parse(managedRelease.protectedBytes(file,managedRelease.defaults)):protectedRead(file);
+ const bundle=computeBundleDigest(brainRoot);configShape(config);
+ if(service && (config.profiles.length!==1 || config.profiles[0].tenant!=='default' || config.profiles[0].department!=='coding-investigation'
+   || config.profiles[0].role!=='research' || config.profiles[0].account_ref!=='brain-default' || config.profiles[0].auth_mode!=='subscription'
+   || config.state_dir!==path.join(managedRelease.defaults.serviceRoot,'sessions')))throw Error('native_agent_profile_mapping_required');
  if(config.protocol!=='native-agent-config/v1'||config.bundle_sha256!==expected||bundle!==expected)throw Error('native_agent_bundle_mismatch');
  if(!path.isAbsolute(config.state_dir||'')||!Array.isArray(config.profiles))throw Error('native_agent_config_invalid');
  privateDir(config.state_dir,true);
- return {file,config,bundle,config_digest:digest(config)};
+ return {file,config,bundle,config_digest:digest(config),managed_service:service};
 }
 export function validateInput(r){
- const start=r?.action==='start';const allowed=['protocol','action',...commonKeys,...(start?['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms']:[])];
+ const start=r?.action==='start';const allowed=['protocol','action',...commonKeys,...(start?['prompt','model','thinking','skill_ids','timeout_ms','deadline_ms','access']:[])];
  if(!r||r.protocol!=='native-agent/v1'||!['start','inspect','cancel'].includes(r.action)||Object.keys(r).some(k=>!allowed.includes(k))||commonKeys.some(k=>typeof r[k]!=='string'||!r[k]))throw Error('native_agent_request_invalid');
  if(![r.task_id,r.run_id,r.request_nonce].every(x=>uuid.test(x))||!hex.test(r.input_digest))throw Error('native_agent_request_invalid');
  if(start&&(typeof r.prompt!=='string'||sha256(r.prompt)!==r.input_digest||r.prompt.length>8*1024*1024||!Array.isArray(r.skill_ids)||new Set(r.skill_ids).size!==r.skill_ids.length||r.skill_ids.some(x=>typeof x!=='string'||!x)))throw Error('native_agent_input_digest_or_skills_invalid');
+ if(start)validateInvestigationAccess(r);
 }
-function codexConfigFor(p){
- const file=path.join(p.codex_home,'config.toml');let stat;
- try{stat=fs.lstatSync(file);}catch(e){if(e.code!=='ENOENT')throw Error('native_agent_codex_config_mismatch');}
- const present=stat!==undefined;
- if(present!==p.codex_config_present||present&&(!stat.isFile()||stat.isSymbolicLink()||stat.uid!==process.getuid()||stat.nlink!==1||(stat.mode&0o022)))throw Error('native_agent_codex_config_mismatch');
- const hash=sha256(present?fs.readFileSync(file):'');if(hash!==p.codex_config_sha256)throw Error('native_agent_codex_config_mismatch');
- return {codex_config_sha256:hash,codex_config_present:present};
+function codexConfigFor(p,ctx,r){
+ const file=path.join(p.codex_home,'config.toml');
+ let fd,bytes,privateFile=false;
+ try{
+  try{fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  if(fd!==undefined){
+   const stat=fs.fstatSync(fd);
+   if(!stat.isFile()||stat.uid!==process.getuid()||stat.nlink!==1||(stat.mode&0o022))throw Error();
+   privateFile=(stat.mode&0o777)===0o600;
+   bytes=fs.readFileSync(fd);
+  }
+ }catch{throw Error('native_agent_codex_config_mismatch');}
+ finally{if(fd!==undefined)fs.closeSync(fd);}
+ const present=bytes!==undefined,observed=sha256(bytes??'');
+ const frozen={codex_config_sha256:p.codex_config_sha256,codex_config_present:present};
+ if(present!==p.codex_config_present)throw Error('native_agent_codex_config_mismatch');
+ if(observed===p.codex_config_sha256)return {frozen};
+ const scoped=ctx.managed_service && privateFile && bytes.length<=1024*1024 && r.access===investigationAccess &&
+   p.tenant==='default' && p.department==='coding-investigation' && p.role==='research' && p.account_ref==='brain-default' && p.auth_mode==='subscription';
+ const count=scoped && countManagedTrustAppend(bytes,p.codex_config_sha256,p.managed_product_worktrees,ctx.config.state_dir);
+ if(!count)throw Error('native_agent_codex_config_mismatch');
+ return {frozen,observation:{approved_sha256:p.codex_config_sha256,observed_sha256:observed,appended_project_tables:count}};
 }
 export function authFor(p){
  const prepared=prepareCodexAuth({mode:p.auth_mode,home:p.codex_home},{codex:{args:[],env_keys:[]}});
@@ -79,9 +109,14 @@ export function profileFor(ctx,r){
   const actual=fs.realpathSync(s.path);if(actual!==s.path||!p.skill_roots.some(root=>path.isAbsolute(root)&&actual.startsWith(path.resolve(root)+path.sep)))throw Error('native_agent_skill_root_mismatch');
   const bytes=fs.readFileSync(actual);if(sha256(bytes)!==s.sha256)throw Error('native_agent_skill_drift');return {id,sha256:s.sha256,body:bytes.toString('utf8')};
  });
- const codexConfig=codexConfigFor(p);
- const auth=authFor(p);const policy=fixedAuthorityPolicy(ctx,p,auth);auth.args=policy.args;
+ const codexConfig=codexConfigFor(p,ctx,r);
+ const auth=authFor(p);
+ const invocation=r.access?investigationInvocation(ctx,p,r):null;
+ if(codexConfig.observation && (!invocation?.args.includes('--ignore-user-config') || !invocation.args.includes('--ignore-rules')
+   || invocation.cwd!==path.join(ctx.config.state_dir,r.run_id,'empty-workspace')))throw Error('native_agent_codex_config_mismatch');
+ const policy=invocation?{permissions_digest:digest(invocation.args)}:fixedAuthorityPolicy(ctx,p,auth);
+ if(!invocation)auth.args=policy.args;
  const stdin=skills.map(s=>'[Bound Skill '+s.id+' sha256='+s.sha256+']\n'+s.body+'\n').join('')+r.prompt;
  const env=codexAuthEnvironment({HOME:p.home,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:'/tmp'},auth.auth);
- return {p,auth,env,skills,stdin,cli_model,frozen:{...codexConfig,permissions_digest:policy.permissions_digest,config_digest:ctx.config_digest,profile_digest:digest(p),command_digest:p.command_sha256,skills_digest:digest(skills.map(({id,sha256})=>({id,sha256}))),source_digest:ctx.bundle,stdin_digest:sha256(stdin),auth_identity_sha256:p.auth_identity_sha256}};
+ return {p,auth,env,skills,stdin,cli_model,invocation,configObservation:codexConfig.observation,frozen:{...(invocation?{access:r.access}:{}),...codexConfig.frozen,permissions_digest:policy.permissions_digest,config_digest:ctx.config_digest,profile_digest:digest(p),command_digest:p.command_sha256,skills_digest:digest(skills.map(({id,sha256})=>({id,sha256}))),source_digest:ctx.bundle,stdin_digest:sha256(stdin),auth_identity_sha256:p.auth_identity_sha256}};
 }

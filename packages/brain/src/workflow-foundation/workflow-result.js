@@ -1,5 +1,6 @@
 import {digest} from '../orchestrator/commander-decision.js';
 
+export const SKILL_DELIVERIES_MODE='skill-deliveries-v1';
 const verifierFields=['verifier_sha256','definition_sha256','result_sha256','evidence'];
 const sha256=/^[a-f0-9]{64}$/;
 const text = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
@@ -22,7 +23,8 @@ function validDeliveries(deliveries, contract) {
 export function validWorkflowResult(receipt, {task_id, run_id, contract}) {
   const includesDeliveries = Object.hasOwn(receipt ?? {}, 'deliveries');
   const valid=(includesDeliveries
-    ? hasFields(receipt, [...fields, 'deliveries']) && validDeliveries(receipt.deliveries, contract)
+    ? hasFields(receipt, [...fields, 'deliveries']) && (validDeliveries(receipt.deliveries, contract)
+      || receipt.status !== 'completed' && Array.isArray(receipt.deliveries) && receipt.deliveries.length === 0)
     : hasFields(receipt, fields))
     && receipt.task_id === task_id && receipt.run_id === run_id
     && ['completed', 'failed', 'needs_review'].includes(receipt.status)

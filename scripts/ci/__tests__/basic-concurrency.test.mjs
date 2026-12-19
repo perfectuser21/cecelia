@@ -89,3 +89,38 @@ test('所有真实事件分支都不生成max+canceltrue非法组合', () => {
     assert.ok(!(current.queue === 'max' && current['cancel-in-progress'] === true));
   }
 });
+
+test('草稿转正式或改投 main 运行完整 CI，普通编辑不取消旧提交或覆盖其检查', () => {
+  const trigger = parsed.value.find('on').find('pull_request');
+  assert.deepEqual(trigger.find('branches').seq.map(t => t.value), ['main']);
+  const events = trigger.find('types').seq.map(t => t.value);
+  for (const action of ['opened','synchronize','reopened','ready_for_review','edited']) {
+    assert.ok(events.includes(action), action);
+  }
+  const summary = parsed.value.find('jobs').find('ci-passed').find('name');
+  const runName = parsed.value.find('run-name');
+  for (const login of ['human', 'dependabot[bot]']) {
+    const normal = pr(login, 'refs/pull/42/merge');
+    function event(action, changes) {
+      return {...normal, event: {...normal.event, action, changes}};
+    }
+    const update = event('synchronize');
+    for (const current of [update, event('ready_for_review'), event('edited', {base:{ref:{from:'release'}}})]) {
+      assert.deepEqual(policy(current), policy(update));
+      assert.equal(evaluate(summary, current), '源码保底通过');
+      assert.notEqual(evaluate(runName, current), 'CI metadata edit');
+    }
+    for (const field of ['title','body']) {
+      const edit = event('edited', {[field]: {from:'old'}});
+      assert.notEqual(policy(edit).group, policy(update).group);
+      assert.equal(policy(edit)['cancel-in-progress'], false);
+      assert.notEqual(evaluate(summary, edit), '源码保底通过');
+      assert.equal(evaluate(runName, edit), 'CI metadata edit');
+    }
+  }
+});
+
+test('根 CI 直接声明 esbuild，避免依赖工作区的传递提升', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
+  assert.ok(manifest.devDependencies?.esbuild);
+});

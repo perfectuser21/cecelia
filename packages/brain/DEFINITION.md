@@ -1,6 +1,22 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.469
+**Brain 版本**: 1.445.560
+
+Toonflow 同一原单的交付恢复在核实旧运行退出、范围与版本后独立验收，预约与普通合并凭证隔离。
+
+旧 Commander 的 Agent 活动结束回执保留原文并按未知结果入账。历史对账只读冻结执行机的原始记录，缺少可靠停止证明时保留执行权。
+
+Agent API 超时后取消活动回合，确认终态并核验删除回执，无法确认时记录未确认。
+
+Workspace 有头开发任务可按原路由、分支及候选身份进入受保护独立验收补件流程；部署后验收条件须经独立签名阶段审查，凭证绑定当前候选、基线和完整后置项，合前补件不得占用后置项。
+
+提供固定来源和摘要校验的 Skill 包读取与显式 Agent API 调用；不自动启用调度或 Notion 入口。
+
+登记仓和 Workspace 的普通编码任务按各自正式路由与当前开发、QA 双授权判断能否并行。同项目中的异仓写入可以并行，同仓写入、身份不明及未完成的依赖继续阻挡派发。
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
+
+`NOTION_FOUNDATION_SCOPES` 为组织级接入数组。每项须有 `source_database_id`、`source_tenant_id`、`tenant_id`、`machine_id` 和 `repo`。可选 `fixed_input` 用于所有同范围任务的受信业务参数，按所选输入契约注入。有设备选择时，`phone_registry_host` 须匹配启用设备的台账主机，Skill 输入须声明 `phone_selection`。中文备注支持 `[workflow:正式键]`，工作流关系按正式目录投影页 ID 解析。
 
 中央调度核验已登记的 Toonflow 普通候选与同提交的官方 CI，随后使用同一原任务接力到受保护独立 QA。
 

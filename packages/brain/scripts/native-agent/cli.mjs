@@ -15,12 +15,12 @@ try{
    const original={...run.request.input};if(digest(original)!==digest({...input,action:'start'}))throw Error('native_agent_run_binding_conflict');
   }
  }else{
-  if(input.action!=='start')throw Error('native_agent_run_not_found');
+  if(input.action!=='start' || process.argv[4]==='--existing-run')throw Error('native_agent_run_not_found');
   launchState='not_started';
   const profile=profileFor(ctx,input);
   launchState='unknown';
   try{fs.mkdirSync(dir,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw Error('native_agent_start_unconfirmed');throw e;}
-  const request={input,actual_cli_model:profile.cli_model,frozen:profile.frozen};
+  const request={input,actual_cli_model:profile.cli_model,frozen:profile.frozen,...(profile.configObservation?{config_observation:profile.configObservation}:{})};
   write(path.join(dir,'request.json'),request);write(path.join(dir,'state.json'),{request_digest:digest(request),status:'running',launch_state:'unknown',execution_stopped:false});
   const worker=spawn(process.execPath,[path.join(import.meta.dirname,'worker.mjs'),ctx.file,input.run_id,ctx.bundle],{cwd:'/',env:{PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:profile.p.home,LANG:'C.UTF-8'},detached:true,stdio:'ignore'});worker.on('error',()=>{});worker.unref();
   run={dir,request};

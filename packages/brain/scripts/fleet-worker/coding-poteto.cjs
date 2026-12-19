@@ -82,6 +82,25 @@ function readProductCodingLock(repo, revision, product) {
   throw Error(`poteto_${product}_skills_lock_invalid`);
 }
 
+function productSkillsCheckout(lock, configured, checkout, ownerUid, product) {
+  const pinned = /^skills-checkout-([a-f0-9]{40})$/.exec(path.basename(checkout));
+  if (configured !== checkout || !pinned || pinned[1] === lock.revision) return checkout;
+
+  // Only the canonical checkout family under the protected profile's own path
+  // can supply another release. The product lock contributes a commit, never a path.
+  try {
+    const parent = path.dirname(checkout);
+    const stat = fs.lstatSync(parent);
+    if (!stat.isDirectory() || stat.uid !== ownerUid || stat.mode & 0o022) throw Error('family');
+    if (ownerUid === 0) requireProtectedParents(checkout);
+    const selected = path.join(parent, 'skills-checkout-' + lock.revision);
+    if (fs.realpathSync(selected) !== selected) throw Error('checkout');
+    return selected;
+  } catch {
+    throw Error(`poteto_${product}_skills_source_unverified`);
+  }
+}
+
 function stageProductCodingSkills(lock, skills, adapter, ownerUid, product) {
   const metadata = path.join(skills, '.git');
   try {
@@ -152,7 +171,10 @@ function workspaceProject(worktrees, source, remote, taskId, base = {}) {
   if (directory(root) !== root) throw Error('poteto_workspace_directory_mismatch');
   const repository = path.join(root, 'repository');
   const git = args => execFileSync('/usr/bin/git', args, {
-    env: { PATH: '/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/var/empty', GIT_CONFIG_NOSYSTEM: '1',
+      ...(base.token && { GH_TOKEN: base.token, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.https://github.com.helper',
+        GIT_CONFIG_VALUE_0: '!gh auth git-credential' }) },
     timeout: 120_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
   const toonflow = base.branch === TOONFLOW.branch;
@@ -165,6 +187,13 @@ function workspaceProject(worktrees, source, remote, taskId, base = {}) {
     try {
       git(['clone', '--template=', '--no-hardlinks', '--no-tags', '--single-branch', '--branch', base.branch ?? 'main', '--', toonflow ? canonicalSource : source, staging]);
       git(['-C', staging, 'remote', 'set-url', 'origin', remote]);
+      if (!toonflow && base.sha && git(['-C', staging, 'rev-parse', 'HEAD']) !== base.sha) {
+        const fixedRemote = `https://github.com/${WORKSPACE}.git`;
+        git(['-C', staging, 'fetch', '--no-tags', '--', fixedRemote, 'refs/heads/main']);
+        if (git(['-C', staging, 'rev-parse', 'FETCH_HEAD']) !== base.sha) throw Error('poteto_workspace_base_stale');
+        git(['-C', staging, 'update-ref', 'refs/remotes/origin/main', base.sha]);
+        git(['-C', staging, 'reset', '--hard', base.sha]);
+      }
       fs.renameSync(staging, repository);
     } finally {
       if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
@@ -258,6 +287,8 @@ async function launchPoteto(requestFile, {
   const root = directory(path.dirname(requestFile));
   if (path.basename(root) !== job.run_id || path.basename(path.dirname(root)) !== job.task_id) throw Error('poteto_request_binding_invalid');
   const workspace = job.repo === WORKSPACE;
+  const workspaceShipping = workspace && (Object.hasOwn(cfg, 'workspace_shipping_task_id')
+    ? cfg.workspace_shipping_task_id === job.task_id : cfg.workspace_shipping_proof === true);
   const toonflow = job.repo === TOONFLOW.repo;
   const isolatedProduct = workspace || toonflow || Boolean(registeredBranch);
   if (registeredBranch && job.account_id !== 'team6') throw Error('poteto_registered_coding_disabled');
@@ -295,8 +326,9 @@ async function launchPoteto(requestFile, {
   if (workspaceSkillsCheckout !== skills) privateRoots.push(workspaceSkillsCheckout);
   if (toonflowSkillsCheckout) privateRoots.push(toonflowSkillsCheckout);
   const overlaps = (a, b) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
+  const writableRoots = [repo, worktrees];
   if (registeredBranch && overlaps(repo, worktrees)) throw Error('poteto_workspace_overlaps_authority');
-  if ([repo, worktrees].some(workspace => [...privateRoots].some(authority => overlaps(workspace, authority)))) {
+  if (writableRoots.some(workspace => privateRoots.some(authority => overlaps(workspace, authority)))) {
     throw Error('poteto_workspace_overlaps_authority');
   }
   const remote = execFileSync('/usr/bin/git', ['-C', repo, 'config', '--get', 'remote.origin.url'], {
@@ -314,6 +346,7 @@ async function launchPoteto(requestFile, {
     || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
   if (isolatedProduct) {
     const boundRepo = task.payload.base_repo ?? task.payload.repo;
+    if (workspaceShipping && !REVISION.test(task.payload.base_sha ?? '')) throw Error('poteto_workspace_base_stale');
     if (task.task_type !== 'codex_dev' || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
       || typeof task.claimed_by !== 'string' || !task.claimed_by.trim() || task.payload.branch !== job.branch
       || (toonflow && !matchesToonflowCodingPayload(task.payload))
@@ -328,8 +361,13 @@ async function launchPoteto(requestFile, {
       if (credential.file) privateRoots.push(credential.file);
       isolated = registeredProject(worktrees, job, task.payload.base_sha, registeredBranch, githubToken, registeredTransport);
     } else {
-      isolated = prepareProduct(worktrees, repo, remote, job.task_id,
-        toonflow ? { branch: TOONFLOW.branch, sha: task.payload.base_sha } : undefined);
+      const fixedBase = toonflow ? { branch: TOONFLOW.branch, sha: task.payload.base_sha }
+        : workspaceShipping ? { branch: 'main', sha: task.payload.base_sha, token: githubToken } : undefined;
+      isolated = prepareProduct(worktrees, repo, remote, job.task_id, fixedBase);
+      if (workspaceShipping && execFileSync('/usr/bin/git', ['-C', isolated.repository, 'rev-parse', 'refs/heads/main'],
+        { timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== fixedBase.sha) {
+        throw Error('poteto_workspace_base_stale');
+      }
     }
     privateRoots.push(repo);
     repo = isolated.repository;
@@ -340,10 +378,18 @@ async function launchPoteto(requestFile, {
   fs.mkdirSync(path.dirname(adapter), { mode: 0o700, recursive: true });
   fs.mkdirSync(adapter, { mode: 0o700 });
   const product = toonflow ? 'toonflow' : 'workspace';
-  const productLock = workspace || toonflow ? readProductCodingLock(repo, toonflow ? task.payload.base_sha : 'HEAD', product) : null;
-  const productSkills = productLock
-    ? stageProductCodingSkills(productLock.lock, toonflow ? toonflowSkillsCheckout : workspaceSkillsCheckout,
-      adapter, profileUid, product) : null;
+  const productLock = workspace || toonflow ? readProductCodingLock(repo, toonflow || workspaceShipping ? task.payload.base_sha : 'HEAD', product) : null;
+  let productSkills = null;
+  if (productLock) {
+    const configured = toonflow ? cfg.toonflow_skills_repo : cfg.workspace_skills_repo;
+    const checkout = toonflow ? toonflowSkillsCheckout : workspaceSkillsCheckout;
+    const selected = productSkillsCheckout(productLock.lock, configured, checkout, profileUid, product);
+    if ([...writableRoots, repo, worktrees].some(workspace => overlaps(workspace, selected))) {
+      throw Error('poteto_workspace_overlaps_authority');
+    }
+    if (!privateRoots.includes(selected)) privateRoots.push(selected);
+    productSkills = stageProductCodingSkills(productLock.lock, selected, adapter, profileUid, product);
+  }
   if (toonflow) {
     const skillRoot = path.join(adapter, '.claude/skills');
     fs.mkdirSync(skillRoot, { recursive: true, mode: 0o700 });
@@ -405,7 +451,7 @@ async function launchPoteto(requestFile, {
         ...(registeredBranch ? { POTETO_REGISTERED_BASE_REF: task.payload.base_ref, POTETO_REGISTERED_BASE_SHA: task.payload.base_sha } : {}),
         ...(toonflow ? { POTETO_TOONFLOW_MANAGED_BASE: task.payload.base_sha } : {}),
         ...(toonflow && cfg.toonflow_shipping_proof === true ? { POTETO_TOONFLOW_SHIPPING_RUN_ROOT: root } : {}),
-        ...(workspace && cfg.workspace_shipping_task_id === job.task_id && REVISION.test(task.payload.base_sha ?? '')
+        ...(workspaceShipping && REVISION.test(task.payload.base_sha ?? '')
           ? { POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: task.payload.base_sha } : {}),
         ...(productSkills ? { CODING_SKILLS_SOURCE_DIR: productSkills } : {}),
         ...(workspace ? { POTETO_WORKSPACE_MANAGED: '1' } : {}),

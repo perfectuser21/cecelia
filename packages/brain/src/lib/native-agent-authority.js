@@ -14,7 +14,7 @@ export function nativeAgentAuthoritySql(alias='tasks'){
 }
 /** 真正原生执行所有权只从服务端TaskRun与清场事件读，外部Task JSON不能授予或抹去。 */
 export function nativeAgentOwnerSql(taskExpr='tasks.id'){
- if(!['tasks.id','$1'].includes(taskExpr))throw Error('native_agent_authority_alias');
+ if(!['tasks.id','t.id','$1'].includes(taskExpr))throw Error('native_agent_authority_alias');
  const settlement="nr.result->'native_agent_resource_settlement'";
  const identity="jsonb_build_object('task_id',nr.task_id::text,'run_id',nr.run_id,'input_digest',nr.context#>>'{native_agent,input_digest}','request_nonce',nr.context#>>'{native_agent,request_nonce}','host',nr.context#>'{native_agent,host}')";
  const reviewed=`(${settlement}->>'basis'='operator-cleanup-review' AND nr.status IN ('success','failed','timeout','cancelled')
@@ -31,7 +31,8 @@ export function nativeAgentOwnerSql(taskExpr='tasks.id'){
   AND ((${settlement}->>'basis'='not-started' AND nr.status='failed') OR ${reviewed})
   AND NOT EXISTS(SELECT 1 FROM device_locks nd WHERE nd.locked_by=nr.task_id::text
     AND NOT COALESCE(${settlement}->'devices' @> jsonb_build_array(jsonb_build_object('device_name',nd.device_name,'acquisition_version',nd.xmin::text)),false)))`;
- return `EXISTS(SELECT 1 FROM task_runs nr WHERE nr.task_id::text=(${taskExpr})::text AND nr.context->>'source'='native-agent'
+ const sameTask = taskExpr === '$1' ? 'nr.task_id::text=($1)::text' : `nr.task_id=${taskExpr}`;
+ return `EXISTS(SELECT 1 FROM task_runs nr WHERE ${sameTask} AND nr.context->>'source'='native-agent'
   AND (nr.ended_at IS NULL OR (nr.context#>>'{native_agent,resource_bound}'='true' AND NOT COALESCE(${settled},false))))`;
 }
 export async function hasNativeAgentOwner(pool,taskId){
