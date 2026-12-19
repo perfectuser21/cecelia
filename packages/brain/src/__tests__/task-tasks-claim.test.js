@@ -42,7 +42,7 @@ vi.mock('../quarantine.js', () => ({
 }));
 
 // Import router to extract POST /:id/claim handler
-const { default: router } = await import('../routes/task-tasks.js');
+const { default: router } = await import('../routes/task-lease.js');
 
 function findClaimHandler() {
   for (const layer of router.stack) {
@@ -56,7 +56,7 @@ function findClaimHandler() {
 const claimHandler = findClaimHandler();
 
 function mockReqRes(params, body) {
-  const req = { params, body };
+  const req = { params, body, get: () => undefined };
   const res = {
     _status: 200,
     _json: null,

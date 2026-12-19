@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { CANVAS_INITIAL_VERSION, canvasSourceFailure, sha256 } from '../lib/canvas-batch-source-policy.js';
+import { AUDIO_PLANNED_SOURCE } from '../lib/audio-source-plan-policy.js';
 import { validateImplementationBindings } from '../lib/implementation-bindings.js';
+import { isValidRecursiveGitTree } from './fixed-git-tree.js';
 
 const SKILL_PROFILES = Object.freeze({'perfectuser21/cecelia':'cecelia','perfectuser21/zenithjoy-workspace':'zenithjoy'});
 const REPOS = new Set(Object.keys(SKILL_PROFILES));
@@ -9,6 +11,25 @@ const MAX_FILE = 1024 * 1024;
 const CENTRAL_REPO = 'perfectuser21/zenithjoy-skills';
 const DIGEST = /^[a-f0-9]{64}$/;
 const fail = message => { throw Object.assign(new Error(`冻结来源：${message}`), { code:'definition_source_invalid',status:422 }); };
+const CANVAS_IMAGE_SOURCE = Object.freeze({
+  protocol: 'canvas-image-source-v1',
+  repo: 'perfectuser21/zenithjoy-toonflow',
+  revision: 'd099d780ad5c0fe76b54cc63a5ddf0034090d7a8',
+  tree: 'd8c1c71fb5b94ec228b13dea92426d0973c149b2',
+  items: Object.freeze({
+    6: Object.freeze({
+      path: 'packages/nodes/imageNode/src/imageInpaint.ts',
+      blob_sha: '514d39e6389d1a568b7515346aab6d5a27af54bb',
+      sha256: 'f9d8ee2f303f22b43649887cc2240ce235f199c8de968c26cf4528737bc1d76c',
+    }),
+    8: Object.freeze({
+      path: 'packages/nodes/imageNode/src/index.vue',
+      blob_sha: '55d8d055fa9f7e39113c691d09e551bc4a60ae14',
+      sha256: '7c5cfeebd14e89ed4bc9976cc440b90ddd35f1407a788134a0d21698e675e01f',
+    }),
+  }),
+});
+const CANVAS_IMAGE_REQUEST_FIELDS = ['protocol', 'repo', 'revision', 'item', 'path'];
 const gitSessions=new WeakMap();
 const objectCache=(maxObjects,maxBytes)=>({objects:new Map(),bytes:0,maxObjects,maxBytes});
 export function createFixedGitReadSession({reuseBlobs=false}={}){
@@ -27,8 +48,8 @@ export function validateGitSource({ repo, path, revision } = {}, { central = fal
 }
 
 /** token 只发往固定 GitHub API；commit/tree/blob 身份均回读，禁止重定向。 */
-async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=async()=>(await import('../github-credentials.js')).resolveGitHubToken(),signal,deadline=Date.now()+60000,allowMissing=false,gitSession } = {}, central=false, canvasPin) {
-  if (!canvasPin) validateGitSource(source,{central});
+async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=async()=>(await import('../github-credentials.js')).resolveGitHubToken(),signal,deadline=Date.now()+60000,allowMissing=false,gitSession } = {}, central=false, fixedPin) {
+  if (!fixedPin) validateGitSource(source,{central});
   const check=()=>{if(signal?.aborted||Date.now()>=deadline)throw Object.assign(Error('固定来源读取已取消或超时'),{code:'readiness_deadline_exceeded',status:503});};
   check();
   const memo=gitSession===undefined?null:gitSessions.get(gitSession);
@@ -80,19 +101,22 @@ async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=asyn
     try{return await result;}finally{pending.delete(key);}
   }
   const commit=await readObject('commits',revision,value=>{
-    if(value.sha!==revision||!SHA.test(value.tree?.sha||'')||(canvasPin?.tree&&value.tree.sha!==canvasPin.tree))fail('commit不匹配');
-    if(canvasPin?.predecessor&&(value.parents?.length!==1||value.parents[0]?.sha!==canvasPin.predecessor))fail('Canvas前驱不匹配');
+    if(value.sha!==revision||!SHA.test(value.tree?.sha||'')||(fixedPin?.tree&&value.tree.sha!==fixedPin.tree))fail('commit不匹配');
+    if(fixedPin?.predecessor&&(value.parents?.length!==1||value.parents[0]?.sha!==fixedPin.predecessor))fail('Canvas前驱不匹配');
     return Object.freeze({sha:value.sha,tree:Object.freeze({sha:value.tree.sha})});
   });
   const tree=await readObject('trees',commit.tree.sha,value=>{
     if(value.sha!==commit.tree.sha||value.truncated||!Array.isArray(value.tree)||value.tree.some(entry=>!entry||typeof entry!=='object'||Array.isArray(entry)))fail('tree不完整');
+    if (fixedPin?.completeTree && (value.truncated !== false ||
+        !isValidRecursiveGitTree(commit.tree.sha, value.tree))) fail('tree摘要不完整');
     const scalar=value=>typeof value==='string'||typeof value==='number'?value:undefined;
     return Object.freeze({sha:value.sha,tree:Object.freeze(value.tree.map(entry=>Object.freeze(Object.fromEntries(['path','sha','type','mode','size'].map(key=>[key,scalar(entry?.[key])])))))});
   });
   const entries=tree.tree.filter(entry=>entry.path===path);
   if(entries.length===0&&allowMissing){check();return null;}
+  if(fixedPin?.forbidPresent)fail('规划路径已被占用');
   if(entries.length!==1||entries[0].type!=='blob'||!['100644','100755'].includes(entries[0].mode))fail('文件缺失或不是常规文件');
-  if(canvasPin&&entries[0].sha!==canvasPin.blob_sha)fail('Canvas固定blob不匹配');
+  if(fixedPin&&entries[0].sha!==fixedPin.blob_sha)fail('Canvas固定blob不匹配');
   if(entries[0].size>MAX_FILE)fail('文件超过上限');
   const bytes=await readObject('blobs',entries[0].sha,blob=>{
     if(blob.sha!==entries[0].sha||blob.encoding!=='base64'||!Number.isSafeInteger(blob.size)||blob.size<1||blob.size>MAX_FILE
@@ -113,6 +137,58 @@ export async function readCanvasBatchGitFile(path, options={}, version=CANVAS_IN
     repo: identity.repo, revision: identity.revision, path,
   }, options, false, { ...pin, tree: identity.tree, predecessor: policy.predecessor });
   if (!bytes || sha256(bytes) !== pin.sha256) throw canvasSourceFailure('canvas_source_digest_mismatch', 422);
+  return bytes;
+}
+
+export async function verifyAudioPlannedGitBaseline(options = {}) {
+  const { repo, baseline: { revision, tree }, paths } = AUDIO_PLANNED_SOURCE;
+  const readOptions = {
+    ...options,
+    deadline: options.deadline ?? Date.now() + 60000,
+    gitSession: createFixedGitReadSession(),
+  };
+  const mismatch = () => Object.assign(new Error('audio_source_git_mismatch'), {
+    code: 'audio_source_git_mismatch', status: 422,
+  });
+  for (const entry of paths) {
+    const planned = entry.kind === 'planned_path';
+    const pin = { tree, completeTree: true, ...(planned ? { forbidPresent: true } : { blob_sha: entry.blob }) };
+    let bytes;
+    try {
+      bytes = await readGitFile(
+        { repo, revision, path: entry.path }, { ...readOptions, allowMissing: planned },
+        false, pin,
+      );
+    } catch (error) {
+      if (error.code === 'definition_source_invalid') throw mismatch();
+      throw error;
+    }
+    if (planned ? bytes !== null : !bytes || sha256(bytes) !== entry.sha256) throw mismatch();
+  }
+}
+
+export async function readCanvasImageGitFile(request, { fetchFn, resolveToken, signal, deadline } = {}) {
+  if (!request || typeof request !== 'object'
+    || Reflect.ownKeys(request).length !== CANVAS_IMAGE_REQUEST_FIELDS.length
+    || !CANVAS_IMAGE_REQUEST_FIELDS.every(field => Object.hasOwn(request, field))) {
+    fail('图片固定来源请求字段不符');
+  }
+
+  const { protocol, repo, revision, tree, items } = CANVAS_IMAGE_SOURCE;
+  const { item } = request;
+  const pin = Number.isInteger(item) && Object.hasOwn(items, item) && items[item];
+  if (!pin || request.protocol !== protocol || request.repo !== repo
+    || request.revision !== revision || request.path !== pin.path) {
+    fail('图片固定来源身份不符');
+  }
+
+  const bytes = await readGitFile(
+    { repo, revision, path: pin.path },
+    { fetchFn, resolveToken, signal, deadline },
+    false,
+    { ...pin, tree },
+  );
+  if (sha256(bytes) !== pin.sha256) fail('图片固定来源摘要不符');
   return bytes;
 }
 

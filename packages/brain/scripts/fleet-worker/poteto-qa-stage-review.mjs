@@ -15,23 +15,24 @@ export function stageDecisionSchema({ eligible, input_sha256 }) {
     } };
 }
 
-export async function reviewQaStage(context, { intent, reviewer, reviewKey, runJudge, registerStage,
-  readCase, now = Date.now }) {
-  const { identity, acceptance, stagePending, developmentActor, developmentRunId } = context;
-  if (reviewer === developmentActor || reviewKey?.asymmetricKeyType !== 'ed25519') {
-    throw Error('poteto_qa_stage_reviewer_invalid');
-  }
-  const eligible = stagePending.filter(criterion => {
+export function eligibleQaStageCriteria({ identity, stagePending }, readCase) {
+  return stagePending.filter(criterion => {
     const key = { repo: identity.repo, task_id: identity.task_id, criterion, candidate_revision: identity.head };
     return !selectProtectedCase(identity.repo, criterion, null, key) && !readCase(key);
   });
+}
+
+export async function judgeQaStage(context, { intent, runJudge, readCase, materials, previous }) {
+  const { identity, acceptance, stagePending } = context;
+  const eligible = eligibleQaStageCriteria(context, readCase);
   if (!eligible.length) return null;
 
   const { repo, pr, head, base } = identity;
   const registeredCases = acceptance.filter(criterion => !stagePending.includes(criterion)
     && readCase({ repo, task_id: identity.task_id, criterion, candidate_revision: head }));
   const input = { intent, acceptance, eligible, repo, candidate: { pr, head, base },
-    registered_before_merge: registeredCases };
+    registered_before_merge: registeredCases,
+    ...(materials && { independently_registered_cases: materials, previous_stage_decision: previous }) };
   const inputSha = digest(JSON.stringify(input));
   const prompt = JSON.stringify({ ...input, input_sha256: inputSha });
   const result = await runJudge(prompt, instructions, 'stage-review');
@@ -43,8 +44,12 @@ export async function reviewQaStage(context, { intent, reviewer, reviewKey, runJ
     || !isDeepStrictEqual(eligible.filter(criterion => pending.includes(criterion)), pending)) {
     throw Error('poteto_qa_stage_review_invalid');
   }
-  if (!pending.length) return null;
+  return { pending_criteria: pending, review_thread_id: reviewThreadId };
+}
 
+async function publishQaStage(context, decision, { reviewer, reviewKey, now = Date.now, registerStage }) {
+  const { identity, developmentActor, developmentRunId } = context;
+  const { pending_criteria: pending, review_thread_id: reviewThreadId } = decision;
   const body = Buffer.from(JSON.stringify({ schema_version: stageReviewSchema, ...identity,
     development_actor: developmentActor, development_run_id: developmentRunId,
     pending_criteria: pending, review_thread_id: reviewThreadId, reviewer,
@@ -56,6 +61,15 @@ export async function reviewQaStage(context, { intent, reviewer, reviewKey, runJ
     throw Error('poteto_qa_stage_registration_unconfirmed');
   }
   return { ...registered, pending_criteria: pending };
+}
+
+export async function reviewQaStage(context, options) {
+  if (options.reviewer === context.developmentActor || options.reviewKey?.asymmetricKeyType !== 'ed25519') {
+    throw Error('poteto_qa_stage_reviewer_invalid');
+  }
+  const decision = await judgeQaStage(context, options);
+  if (!decision?.pending_criteria.length) return null;
+  return publishQaStage(context, decision, options);
 }
 
 export async function reviewAndReadQaStage(context, {readStageApproval, registerStage, ...options}) {

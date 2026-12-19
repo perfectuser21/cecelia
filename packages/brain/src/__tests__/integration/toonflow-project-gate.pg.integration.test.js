@@ -24,8 +24,8 @@ beforeEach(async () => {
       started_at timestamptz, updated_at timestamptz DEFAULT now(), queued_at timestamptz DEFAULT now(),
       created_at timestamptz DEFAULT now(), payload jsonb, task_type text, metadata jsonb DEFAULT '{}',
       project_id uuid, goal_id uuid, claimed_by text, claimed_at timestamptz, executor_kind text);
-      CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, anchor_generation integer DEFAULT 1,
-        created_at timestamptz DEFAULT now(), repo text, pipeline text, map_scope jsonb,
+      CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, audio_source_plan_id uuid, anchor_generation integer DEFAULT 1,
+        created_at timestamptz DEFAULT now(), repo text, pipeline text, map_scope jsonb, map_scope_validation_version text,
         impact_contract_required boolean, evidence jsonb, source text, source_id text, work_kind text, canonical_task_type text);
       ${dispatchOwnerFixtureSql}
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);

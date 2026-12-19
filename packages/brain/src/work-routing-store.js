@@ -1,16 +1,21 @@
+import { normalizeDirectContractSeed } from './direct-contract-seed.js';
 import { isDeepStrictEqual } from 'node:util';
 import {authorizedAuthorRoute} from './lib/registered-qa-author-route.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { readRegisteredBase } from './execution-directory/registered-coding-repository.js';
 import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
-import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence } from './lib/canvas-batch-source.js';
+import {
+  assertAudioPlanRoute, audioPlanFailure, prepareAudioPlanRouting, bindAudioPlanRouting,
+} from './lib/audio-source-plan-authority.js';
+import { AUDIO_PLANNED_SOURCE, AUDIO_PLAN_ROUTING_VERSION } from './lib/audio-source-plan-policy.js';
+import { assertCanvasRoutingSourceCurrent, canvasRoutingEvidence, readCanvasRoute } from './lib/canvas-batch-source.js';
 import { CANVAS_MIGRATION_EVIDENCE, isCanvasRepository } from './lib/canvas-batch-source-policy.js';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
 import {assertGpuExecutionSupported} from './lib/gpu-execution-contract.js';
 import {assertAppServerAuthority} from './app-server/task-authority.js';
 import { assertJanitorAuthority } from './janitor-authority.js';
-import { GIT_SHA_PATTERN, loadRepositoryFacts, resolveCanonicalRoutingEvidence } from './work-routing-repository.js';
+import { assertMutationMapScopeResolvable, GIT_SHA_PATTERN, loadRepositoryFacts, resolveCanonicalRoutingEvidence } from './work-routing-repository.js';
 import { routeWork } from './work-router.js';
 import { assertInvestigationMapOwnership } from './lib/coding-investigation-relay.js';
 import { continuationSourcePrefix, trustedInvestigationContinuation, investigationSourcePrefix, trustedCodingInvestigation } from './lib/coding-investigation-contract.js';
@@ -31,7 +36,7 @@ import {
 import { addTaskDependencies } from './lib/task-dependencies.js';
 
 const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
-export { loadRepositoryFacts, resolveCanonicalRoutingEvidence };
+export { assertMutationMapScopeResolvable, loadRepositoryFacts, resolveCanonicalRoutingEvidence };
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return value.map(canonicalJson);
@@ -41,77 +46,6 @@ function canonicalJson(value) {
     );
   }
   return value;
-}
-
-const DIRECT_EXECUTION_PROFILES = new Set(['hotfix-v1', 'parameter-only-v1']);
-const DIRECT_SEED_TITLE_MAX_BYTES = 4 * 1024;
-const DIRECT_SEED_OBJECTIVE_MAX_BYTES = 64 * 1024;
-
-function assertDirectSeedByteLimits(title, objective) {
-  if (
-    Buffer.byteLength(title, 'utf8') > DIRECT_SEED_TITLE_MAX_BYTES
-    || Buffer.byteLength(objective, 'utf8') > DIRECT_SEED_OBJECTIVE_MAX_BYTES
-  ) {
-    const error = new Error('DIRECT_PROFILE_CONTRACT_SEED_SIZE_LIMIT');
-    error.code = 'DIRECT_PROFILE_CONTRACT_SEED_SIZE_LIMIT';
-    throw error;
-  }
-}
-
-function normalizeDirectContractSeed(request, decision) {
-  const executionProfile = decision.execution_profile_override
-    ?? decision.default_execution_profile;
-  if (decision.work_kind !== 'coding_mutation'
-      || !DIRECT_EXECUTION_PROFILES.has(executionProfile)) return null;
-  const title = String(request.title ?? '').trim();
-  const objective = String(request.description ?? '').trim() || title;
-  assertDirectSeedByteLimits(title, objective);
-  return Object.freeze({
-    contract_version: 'direct-profile-contract-seed/v1',
-    title,
-    objective,
-    execution_profile: executionProfile,
-  });
-}
-
-export async function assertMutationMapScopeResolvable(client, decision) {
-  if (decision.work_kind !== 'coding_mutation' || isCanvasRepository(decision.repo)) return;
-  if (!Array.isArray(decision.map_scope) || decision.map_scope.length === 0) {
-    const error = new Error('routing_map_scope_unresolved');
-    error.code = 'routing_map_scope_unresolved';
-    throw error;
-  }
-  const result = await client.query(
-    `WITH authoritative_scope AS (
-       SELECT mapping.scope_key
-         FROM map_scope_repositories AS mapping
-        WHERE mapping.repo = $1
-        FOR SHARE OF mapping
-     ), requested(node_key) AS (
-       SELECT UNNEST($2::text[])
-     )
-     SELECT requested.node_key
-       FROM requested
-       JOIN authoritative_scope ON TRUE
-       JOIN map_projection_runs run
-         ON run.scope_key = authoritative_scope.scope_key
-        AND run.status = 'active'
-       JOIN map_projection_nodes node
-         ON node.run_id = run.id
-        AND node.node_key = requested.node_key
-        AND node.node_type IN (
-          'value_stream','capability','crosscut','prerequisite','backbone','feature'
-        )
-      ORDER BY requested.node_key
-      FOR SHARE OF run, node`,
-    [decision.repo, decision.map_scope],
-  );
-  const resolved = new Set(result.rows.map((row) => row.node_key));
-  if (decision.map_scope.some((nodeKey) => !resolved.has(nodeKey))) {
-    const error = new Error('routing_map_scope_unresolved');
-    error.code = 'routing_map_scope_unresolved';
-    throw error;
-  }
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -165,7 +99,11 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     : db;
   try {
     if (ownsTransaction) await client.query('BEGIN');
-    const facts = repositoryFacts ?? await loadRepositoryFacts(client);
+    const audioPlan = await prepareAudioPlanRouting(client, request, options.audioPlanCaller);
+    // 计划只为当前请求提供已验真的物理仓身份。普通请求仍从 Map 仓目录解析。
+    const facts = audioPlan
+      ? [{ repo: AUDIO_PLANNED_SOURCE.repo }]
+      : repositoryFacts ?? await loadRepositoryFacts(client);
     // 借壳老形状归一（任务 0a70684f）：research+factory_dispatch → skill_factory_run；旧自主coding标记已在入口拒绝。
     // payload.requested_task_type 仍记调用方原值（下方取 request.requested_task_type），便于追溯。
     const borrowedPayload = { ...(request.metadata || {}), ...(request.task?.payload || {}) };
@@ -268,8 +206,10 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     if (decision.repo && isCanvasRepository(request.repo_hint) && !isCanvasRepository(decision.repo)) {
       throw Object.assign(new Error('routing_map_scope_unresolved'), { code: 'routing_map_scope_unresolved' });
     }
-    const canvasRepo = isCanvasRepository(decision.repo) && !toonflowBootstrap && !toonflowCoding;
-    if (registeredRepo) {
+    const canvasRepo = !audioPlan && isCanvasRepository(decision.repo) && !toonflowBootstrap && !toonflowCoding;
+    if (audioPlan) {
+      decision = await bindAudioPlanRouting(client, decision, audioPlan, existing);
+    } else if (registeredRepo) {
       decision = {...decision, evidence:{...decision.evidence, base_repo:registeredRepo, base_ref:registeredBase.base_ref, registered_coding:true}};
     } else if (toonflowBootstrap) {
       decision = toonflowBootstrapRoutingEvidence(routedRequest, decision);
@@ -344,7 +284,16 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     delete payload.harness_runtime;
     delete payload.harness_mode;
     if (existing.rows[0]) {
-      const persisted = existing.rows[0].persisted_receipt;
+      const previous = existing.rows[0];
+      const persisted = previous.persisted_receipt;
+      if (audioPlan || persisted.audio_source_plan_id) {
+        if (!audioPlan || previous.title !== request.title
+          || previous.project_id !== task.project_id || (previous.goal_id ?? null) !== (task.goal_id ?? null)
+          || request.branch !== persisted.evidence?.branch) {
+          throw audioPlanFailure('audio_source_plan_task_conflict');
+        }
+        await assertAudioPlanRoute(client, await readCanvasRoute(client, previous.task_id), audioPlan);
+      }
       const persistedDirectSeed = persisted.direct_contract_seed ?? null;
       const legacyDirectSeed = directContractSeed != null && persistedDirectSeed == null;
       const sameRoute = persisted.work_kind === decision.work_kind
@@ -375,7 +324,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         throw conflict;
       }
       // 只读任务没有地图写入锚；仅编码重放需要该权威校验。
-      if (persisted.work_kind === 'coding_mutation') assertRouteSnapshotLaunchAuthority({
+      if (!audioPlan && persisted.work_kind === 'coding_mutation') assertRouteSnapshotLaunchAuthority({
         taskStatus: existing.rows[0].status,
         validationVersion: legacyDirectSeed
           ? null
@@ -409,7 +358,16 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         deduplicated: true,
       };
     }
-    await assertMutationMapScopeResolvable(client, decision);
+    if (audioPlan) {
+      const titleMatch = await client.query(
+        `SELECT 1 FROM tasks WHERE title=$1 AND project_id=$2 AND goal_id IS NOT DISTINCT FROM $3
+          AND status IN ('queued','in_progress','blocked','paused') FOR NO KEY UPDATE`,
+        [request.title, task.project_id, task.goal_id ?? null],
+      );
+      if (titleMatch.rowCount) throw audioPlanFailure('audio_source_plan_task_conflict');
+    } else {
+      await assertMutationMapScopeResolvable(client, decision);
+    }
     // 决策分档机械守卫（决策 105a5868，链 bf5088a3 棒5）：幂等命中之后、物化 task 之前。
     // ① goal_id 给了必须是 KR 级（Objective id 会被 tick 派发白名单静默过滤）
     // ② blocked_reason=owner_decision 必须带协议（缺项抛，事务 ROLLBACK，不留半截任务）
@@ -461,7 +419,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         task.created_by ?? null,
         task.dept ?? null,
         task.phase ?? 'dev',
-        task.executor_kind ?? null,
+        audioPlan ? 'headed-session' : task.executor_kind ?? null,
         parentTaskId,
         sequenceNo,
         taskKind,
@@ -472,12 +430,16 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     );
     const taskId = taskResult.rows[0].id;
     const receiptResult = await client.query(
-      `INSERT INTO work_routing_receipts (task_id,source,source_id,work_kind,change_kind,pipeline,canonical_task_type,default_execution_profile,execution_profile_override,repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed,created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
-      [taskId, request.source, request.source_id, decision.work_kind, decision.change_kind, decision.pipeline, decision.canonical_task_type, decision.default_execution_profile, decision.execution_profile_override ?? null, decision.repo, JSON.stringify(decision.map_scope), decision.impact_contract_required, decision.orchestrator, decision.router_version, decision.route_reason, JSON.stringify(decision.evidence), decision.work_kind === 'coding_mutation' ? MAP_SCOPE_VALIDATION_VERSION : null, directContractSeed == null ? null : JSON.stringify(directContractSeed), decision.decided_at],
+      `INSERT INTO work_routing_receipts (task_id,source,source_id,work_kind,change_kind,pipeline,canonical_task_type,default_execution_profile,execution_profile_override,repo,map_scope,impact_contract_required,orchestrator,router_version,route_reason,evidence,map_scope_validation_version,direct_contract_seed,created_at,audio_source_plan_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
+      [taskId, request.source, request.source_id, decision.work_kind, decision.change_kind, decision.pipeline, decision.canonical_task_type, decision.default_execution_profile, decision.execution_profile_override ?? null, decision.repo, JSON.stringify(decision.map_scope), decision.impact_contract_required, decision.orchestrator, decision.router_version, decision.route_reason, JSON.stringify(decision.evidence), audioPlan ? AUDIO_PLAN_ROUTING_VERSION : decision.work_kind === 'coding_mutation' ? MAP_SCOPE_VALIDATION_VERSION : null, directContractSeed == null ? null : JSON.stringify(directContractSeed), decision.decided_at, audioPlan?.request_id ?? null],
     );
     const receiptId = receiptResult.rows[0].id;
-    await client.query('UPDATE tasks SET payload = payload || $2::jsonb WHERE id=$1', [taskId, JSON.stringify({ routing_receipt_id: receiptId })]);
+    const routeProjection = {
+      routing_receipt_id: receiptId,
+      ...(audioPlan ? { audio_source_plan: audioPlan } : {}),
+    };
+    await client.query('UPDATE tasks SET payload = payload || $2::jsonb WHERE id=$1', [taskId, JSON.stringify(routeProjection)]);
     await client.query(
       `INSERT INTO cecelia_events (event_type,source,payload)
        VALUES ($1,'work-router',$2::jsonb)`,
@@ -507,7 +469,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       routing_receipt_id: receiptId,
       task: {
         ...taskResult.rows[0],
-        payload: { ...payload, routing_receipt_id: receiptId },
+        payload: { ...payload, ...routeProjection },
       },
       decision,
     };
