@@ -94,6 +94,20 @@ function protectedRecipeResult(f, request, { mode = 'red-green', baseExit = 1, h
 }
 
 describe('受保护 Poteto QA 签发', () => {
+  it('标准签发拒绝失败的 Toonflow 原单，且旧开发运行的凭证不能交给新运行', async () => {
+    const f = fixture(true, toonflow);
+    f.task.status = 'failed';
+    await expect(f.issue()).rejects.toThrow('poteto_qa_candidate_changed');
+    expect(f.host.runRevision).not.toHaveBeenCalled();
+    expect(f.host.writeProof).not.toHaveBeenCalled();
+
+    f.task.status = 'in_progress';
+    await expect(f.issue()).resolves.toHaveProperty('signature');
+    expect(readIndependentE2E(f.task, f.pin, publicKey, f.criteria.slice(1))).toMatchObject({ verdict: 'PASS+NOTES' });
+    f.task.payload.current_run_id = randomUUID();
+    expect(readIndependentE2E(f.task, f.pin, publicKey, f.criteria.slice(1))).toBeNull();
+  });
+
   it.each([false,true])('用独立正本的准确阶段签发，仍真实执行一个合并前用例（含现行后置：%s）', async legacy => {
     const f = fixture();
     const recordedAt = '2026-12-10T16:00:00.000Z';
