@@ -25,7 +25,7 @@ async function addFoundationTaskSchema(db){
  await db.query(migrationTable('007_pending_actions.sql','pending_actions'));
  await db.query('ALTER TABLE pending_actions ADD COLUMN signature text');
  await db.query(migrationSql('465_work_routing_receipt_supersession.sql'));
- await db.query('ALTER TABLE work_routing_receipts ADD COLUMN IF NOT EXISTS map_scope_validation_version text,ADD COLUMN IF NOT EXISTS direct_contract_seed jsonb');
+ await db.query('ALTER TABLE work_routing_receipts ADD COLUMN IF NOT EXISTS map_scope_validation_version text,ADD COLUMN IF NOT EXISTS direct_contract_seed jsonb,ADD COLUMN IF NOT EXISTS audio_source_plan_id uuid');
  // 本夹具只读取旧接力状态，不启动旧Harness。
  await db.query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_type text, ADD COLUMN IF NOT EXISTS location text,
   ADD COLUMN IF NOT EXISTS trigger_source text,ADD COLUMN IF NOT EXISTS domain text,ADD COLUMN IF NOT EXISTS okr_initiative_id uuid,
