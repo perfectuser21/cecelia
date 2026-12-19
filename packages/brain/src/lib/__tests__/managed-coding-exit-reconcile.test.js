@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { reconcileManagedCodingExit } from '../managed-coding-exit-reconcile.js';
 import { createManagedCodingExitReaper } from '../managed-coding-exit-reaper.js';
 
@@ -126,9 +126,14 @@ it('离线验收快照不安装外部依赖也能载入真实对账入口', asyn
     await writeFile(join(dir, 'package.json'), '{"type":"module"}');
     await writeFile(join(dir, 'managed-coding-exit-identity.js'), await readFile(new URL('../managed-coding-exit-identity.js', import.meta.url)));
     await writeFile(file, await readFile(new URL('../managed-coding-exit-reconcile.js', import.meta.url)));
-    const api = await import(pathToFileURL(file).href);
-    const pool = { query: vi.fn().mockResolvedValue({ rows: [] }) };
-    expect(await api.reconcileManagedCodingExit({ pool, taskId })).toEqual({ status: 'unconfirmed' });
-    expect(pool.query).toHaveBeenCalledOnce();
+    // 让原生 Node 在快照目录解析依赖，避免 Vitest 的工作区加载器代替离线环境。
+    const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { reconcileManagedCodingExit } from './entry.mjs';
+      let calls = 0;
+      const pool = { query: async () => { calls++; return { rows: [] }; } };
+      const outcome = await reconcileManagedCodingExit({ pool, taskId: process.argv[1] });
+      process.stdout.write(JSON.stringify({ outcome, calls }));
+    `, taskId], { cwd: dir, env: {}, encoding: 'utf8', timeout: 5000 });
+    expect(JSON.parse(result)).toEqual({ outcome: { status: 'unconfirmed' }, calls: 1 });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
