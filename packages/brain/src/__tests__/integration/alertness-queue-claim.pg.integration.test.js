@@ -52,7 +52,7 @@ describe.sequential('告警队列口径', () => {
     const { rows } = await fixture.pool.query(`INSERT INTO tasks (id,title,status,task_type,payload)
       VALUES (gen_random_uuid(),'pending','pending','research','{}') RETURNING id`);
     const taskId = rows[0].id;
-    expect((await collectMetrics()).queueDepth).toMatchObject({ value: 0, total: 1 });
+    expect((await collectMetrics()).queueDepth).toMatchObject({ value: 0, total: 1, tickDemand: 1 });
     expect((await claimTaskWithLease(fixture.pool, { taskId, claimer: 'test', start: true, leaseSeconds: 60 })).status).toBe(409);
     expect((await claimTaskWithLease(fixture.pool, { taskId, claimer: 'test' })).status).toBe(200);
   });

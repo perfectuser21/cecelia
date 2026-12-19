@@ -104,8 +104,8 @@ describe('Task WebSocket Integration', () => {
 
   beforeAll(async () => {
     const result = await pool.query(`
-      INSERT INTO tasks (title, description, status, priority)
-      VALUES ('Test WebSocket Task', 'Test task for WebSocket integration', 'queued', 'P2')
+      INSERT INTO tasks (title, description, status, priority, task_type)
+      VALUES ('Test WebSocket Task', 'Test task for WebSocket integration', 'queued', 'P2', 'research')
       RETURNING id
     `);
     testTaskId = result.rows[0].id;
@@ -154,7 +154,8 @@ describe('Task WebSocket Integration', () => {
     const { ws, nextMessage } = await createClient(serverPort);
     clients.push(ws);
 
-    await updateTaskStatus(testTaskId, 'completed');
+    const completed = await updateTaskStatus(testTaskId, 'completed');
+    expect(completed.success, completed.error).toBe(true);
     const msg = await nextMessage();
 
     expect(msg.event).toBe('task:completed');

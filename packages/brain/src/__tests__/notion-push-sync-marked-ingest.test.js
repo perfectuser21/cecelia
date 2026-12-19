@@ -313,15 +313,12 @@ describe('双闸守卫：QIUMI_DISPATCH_ENABLED 未开时 qiumi_task 不可被 t
   });
 
   it('候选 SQL 仍带排除 headed_manual 的谓词（门的读方还在）', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { join, dirname } = await import('node:path');
-    const { fileURLToPath } = await import('node:url');
-    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'dispatch-helpers.js'), 'utf8')
-      .split('\n')
-      .filter((line) => !/^\s*(--|\/\/|\*|\/\*)/.test(line))
-      .join('\n');
+    const { selectNextDispatchableTask } = await import('../dispatch-helpers.js');
+    mockQuery.mockResolvedValueOnce({rows: []});
+    await selectNextDispatchableTask(null, []);
+    const [sql] = mockQuery.mock.calls.at(-1);
     expect(
-      src,
+      sql,
       'dispatch-helpers 的候选 SQL 不再读 payload.headed_manual——第一道闸整条失效',
     ).toMatch(/COALESCE\(t\.payload->>'headed_manual', 'false'\)\s*<>\s*'true'/);
   });
