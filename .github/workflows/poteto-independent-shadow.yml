@@ -1,9 +1,6 @@
 name: Poteto 独立验收试验
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -22,8 +19,8 @@ permissions:
 jobs:
   resolve-head:
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false && (github.event.action != 'edited' || github.event.changes.base.ref.from)) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.display_title != 'CI metadata edit' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -35,7 +32,7 @@ jobs:
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_HEAD: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          EVENT_HEAD: ${{ github.event.workflow_run.head_sha }}
           PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           head=$EVENT_HEAD
@@ -55,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -66,7 +63,7 @@ jobs:
       - name: 核对独立验收试验凭证
         env:
           GH_TOKEN: ${{ github.token }}
-          POTETO_PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          POTETO_PR_NUMBER: ${{ inputs.pr_number }}
           POTETO_EXPECTED_HEAD: ${{ needs.resolve-head.outputs.head }}
           POTETO_CI_HEAD: ${{ github.event.workflow_run.head_sha }}
           POTETO_CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -84,6 +81,7 @@ jobs:
   recover-failed-managed:
     if: >-
       github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.display_title != 'CI metadata edit' &&
       github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'cp-')

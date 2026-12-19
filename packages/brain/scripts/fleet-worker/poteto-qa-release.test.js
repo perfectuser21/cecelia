@@ -86,6 +86,24 @@ with tempfile.TemporaryDirectory() as tmp:
     contract = json.loads((out / 'contract/source-and-incumbent.json').read_bytes())
     assert contract['issuer']['replace_only']['probe_profile'] == str(r.RELEASES/revision/'staging/probe.json')
     assert contract['preserved_input_sha256'][str(r.ACTIVE)] == r.digest(r.ACTIVE.read_bytes())
+    stage_store = r.MODULES + 'poteto-qa-stage-store.mjs'
+    stage_submit = r.MODULES + 'poteto-qa-stage-submit.mjs'
+    assert stage_submit not in contract['source_sha256_by_path']
+    service = repo/r.MODULES/'poteto-qa-registrar-service.mjs'
+    service.write_bytes(b"import { version } from './poteto-qa-stage-store.mjs';")
+    r.put(repo/stage_store, b'export const version = 1;')
+    git('add', r.MODULES)
+    git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','missing sender')
+    missing = git('rev-parse','HEAD')
+    try:
+        r.source_tree(repo, missing, root/'missing-sender', cache)
+        raise AssertionError('a stage release may not omit its sender')
+    except subprocess.CalledProcessError: pass
+    r.put(repo/stage_submit, b'export const submit = 1;')
+    git('add', r.MODULES)
+    git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','complete stage bundle')
+    new_files, _ = r.source_tree(repo, git('rev-parse','HEAD'), root/'complete-sender', cache)
+    assert all(item in new_files for item in (stage_store, stage_submit))
     (out/'release/probe/poteto-qa-cases.mjs').write_bytes(b'drift')
     try:
         r.verify(out, revision)

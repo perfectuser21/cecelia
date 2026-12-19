@@ -169,7 +169,10 @@ export function selectPotetoQaManifest(repo, { legacyFile, workspaceFile, toonfl
 
 export function readCaseAuthorQaManifest(repo) {
   const release = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
-  return selectPotetoQaManifest(repo, { legacyFile: path.join(release, 'probe', 'poteto-qa-cases.json') });
+  return selectPotetoQaManifest(repo, {
+    legacyFile: path.join(release, 'probe', 'poteto-qa-cases.json'),
+    workspaceFile: path.join(release, 'probe', 'workspace-cases.json'),
+  });
 }
 
 export function manifestHasQaCase(manifest, key) {

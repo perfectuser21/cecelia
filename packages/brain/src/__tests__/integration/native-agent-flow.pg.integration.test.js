@@ -1,3 +1,4 @@
+import {nativeInvestigationCapacityCases} from './helpers/native-investigation-capacity-cases.js';
 import {beforeAll,afterAll,expect,test,vi} from 'vitest';
 import express from 'express';
 import request from 'supertest';
@@ -450,3 +451,5 @@ test.each(Object.entries(leaseConflicts))('存在冲突的租约续留保留原�
  expect((await read(id)).status).toBe('failed');
  expect(sent).toHaveLength(0);
 });
+
+nativeInvestigationCapacityCases(state,createResearch,read);

@@ -214,11 +214,14 @@ it('Cecelia 交互式候选的独立补件请求携带真实空开发运行和�
   const inspected = await call(identity, 'inspect');
   expect(inspected.status).toBe(200);
   expect(inspected.body.receipt).toMatchObject({ ...identity, status: 'exited', exit_code: 78 });
-  for (const change of [{ repo: 'perfectuser21/zenithjoy-workspace' }, { development_run_id: randomUUID() },
+  const workspace = await call({ ...author, repo: 'perfectuser21/zenithjoy-workspace' }, 'start');
+  expect(workspace.status).toBe(202);
+  expect(workspace.body.receipt.repo).toBe('perfectuser21/zenithjoy-workspace');
+  for (const change of [{ repo: 'perfectuser21/other' }, { development_run_id: randomUUID() },
     { author_task_id: author.task_id }, { failed_qa_run_id: author.run_id }, { criteria_sha256: undefined }]) {
     expect((await call({ ...author, ...change }, 'start')).status).toBe(400);
   }
-  expect(runner.start).toHaveBeenCalledTimes(1);
+  expect(runner.start).toHaveBeenCalledTimes(2);
   expect(runner.inspect).toHaveBeenCalledTimes(1);
 });
 

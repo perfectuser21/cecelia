@@ -19,12 +19,13 @@ export function activityProgressMcpArgs(keys) {
     '-c', `${prefix}.enabled_tools=["report"]`];
 }
 
-export function readActivityProgress(event, keys) {
-  const item = event?.item;
-  if (event?.type !== 'item.completed' || item?.type !== 'mcp_tool_call' || item.server !== progressServer
-    || item.tool !== 'report' || item.status !== 'completed' || item.error != null
+export function readActivityProgress(event, keys, threadId) {
+  const item = event?.params?.item;
+  if (!threadId || event?.method !== 'item/completed' || event.params?.threadId !== threadId
+    || item?.type !== 'mcpToolCall' || item.pluginId != null || item.server !== progressServer
+    || item.tool !== 'report' || item.status !== 'completed' || item.error != null || item.result?.isError === true
     || !validProgress(item.arguments, keys)) return null;
-  const result = item.result?.structured_content;
+  const result = item.result?.structuredContent;
   if (result?.protocol !== protocol || Object.keys(result).sort().join() !== 'action,id,protocol'
     || result.id !== item.arguments.id || result.action !== item.arguments.action) return null;
   return { id: result.id, action: result.action };

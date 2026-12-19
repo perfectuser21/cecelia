@@ -16,10 +16,11 @@ export async function resolveNativeAgentHost(env=process.env,{investigation=fals
  if(investigation){
   if(machine_id!=='us-mac-m4')throw Error('native_agent_investigation_host_invalid');
   const host={machine_id,bundle_sha256:digest,transport:investigationTransport};
-  try{
-   const receipt=await callManagedInvestigation(host,{action:'ready'},{token:env.KERNEL_FLEET_BRIDGE_TOKEN,timeoutMs:5000});
-   if(receipt.ready!==true||receipt.bundle_sha256!==digest)throw Error();
-  }catch{throw Error('native_agent_investigation_service_unavailable');}
+  let receipt;
+  try{receipt=await callManagedInvestigation(host,{action:'ready'},{token:env.KERNEL_FLEET_BRIDGE_TOKEN,timeoutMs:7000});}
+  catch{throw Error('native_agent_investigation_service_unavailable');}
+  if(receipt?.status==='waiting_resources')throw Error('native_agent_investigation_waiting_resources');
+  if(receipt?.ready!==true||receipt.bundle_sha256!==digest)throw Error('native_agent_investigation_service_unavailable');
   return host;
  }
  const release=settings.release_root+'/'+digest;

@@ -2,7 +2,7 @@
 # packages/brain/scripts/smoke/workflow-run-lost-deadline-smoke.sh
 # Smoke: 整批总时限到期判 lost + 收割器放锁回桌面（任务 c2d73868，决策 3c98fb36）
 #   1. proven-to-fire（进程内假库 + 桩 ssh）：5h 前起跑的 device_job 镜像单 → failed(lost_deadline)，
-#      三条善后命令（lock-release <TAG> / return-safe-desktop / openclaw cron rm <escort>）被调；新鲜行不动
+#      两条执行机善后命令（lock-release <TAG> / return-safe-desktop）被调；新鲜行不动
 #   2. 有库（DATABASE_URL/PG*）时：真表事务内插一条 5h 前的镜像单跑 job，读回 status/result.reason，ROLLBACK 不留痕
 #   3. JOBS 注册：workflow-run-lost-deadline 在 scheduler-liveness 之前（liveness 自动把它入 ops_workflows）
 set -euo pipefail
@@ -34,7 +34,7 @@ const upd = calls.find((c) => /UPDATE tasks/.test(c.sql) && c.params[0] === 'smo
 want(upd && upd.sql.includes(\"status = 'failed'\") && upd.params.join('\\n').includes('\"reason\":\"' + LOST_REASON + '\"'), 'failed + result.reason=lost_deadline');
 want(ssh.some((r) => r.includes('lock-release cmd09300200')), 'ssh lock-release <TAG>');
 want(ssh.some((r) => r.includes('return-safe-desktop')), 'ssh return-safe-desktop');
-want(ssh.some((r) => r.includes('openclaw cron rm esc-smoke-1')), 'ssh openclaw cron rm <escort>');
+want(ssh.length === 2 && !ssh.some((r) => /openclaw/i.test(r)), '旧陪跑编号不触发网关命令');
 want(calls.some((c) => /INSERT INTO task_events/.test(c.sql) && c.params[1] === LOST_REASON), 'task_events lost_deadline');
 // run 终态经 lib/task-run.js finishRun 写（单一写口守卫扫 scripts/ 文本，这里的匹配串拆开拼，不冒充写口）
 want(calls.some((c) => new RegExp('UPDATE task_' + 'runs').test(c.sql) && c.params[1] === 'timeout'), 'task_runs timeout（经 finishRun）');

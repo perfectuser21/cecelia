@@ -96,6 +96,7 @@ describe('projection 独立调度 loop', () => {
       'projection-outbox',
       'notion-company-key-results',
       'notion-kr-projection',
+      'notion-daily-goals',
     ]);
     expect(schedulerJobsModule.SERIAL_JOBS.map(job => job.name)).not.toEqual(
       expect.arrayContaining(independentNames),
@@ -124,6 +125,7 @@ describe('projection 独立调度 loop', () => {
       'projection-outbox',
       'notion-company-key-results',
       'notion-kr-projection',
+      'notion-daily-goals',
     ]);
   });
 

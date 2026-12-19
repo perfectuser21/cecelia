@@ -2,46 +2,19 @@
  * ops-collector.js — 运行舱采集器（指挥舱 G1 S1 刀1，task 6fcb5356）
  * 拉取模型：scheduler job 复用 host-exec ssh 逃逸，无宿主 daemon/写端点。
  * 契约（PrepPRD D1-D3）：0条=可疑须 source_status 佐证；失败 reason_code+last_error 双写；
- * 宁 stale 不假数据；next_run 绝对 UTC 或 NULL；OpenClaw 只读 docker exec 写死路径；
+ * 宁 stale 不假数据；next_run 绝对 UTC 或 NULL；
  * launchd 只认已加载；meta 白名单禁凭据。
  */
 import { existsSync } from 'fs';
 import { defaultExecAsync, buildHostCmd } from './host-exec.js';
 import { statusFromCollectorState } from './ops-alarm-ledger.js';
 
-import { OWN_LABEL_RE, parseLaunchctlList, parsePlistDump, computeNextRunUTC, extractOpenclawAgents, extractOpenclawSkills, inferAgentOrg, inferAgentRoleType, parseGhaCron, OPENCLAW_CONFIG_CMD, OPENCLAW_CRON_CMD, parseOpenclawCrons, PLIST_DUMP_CMD, parseCrontab, CRONTAB_CMD_MMV, CRONTAB_CMD_USVPS, CRONTAB_HOST_EXPECT, parseCrontabWithHost, GHA_CRON_CMD } from './ops-collector-hosts.js';
-export { OWN_LABEL_RE, parseLaunchctlList, parsePlistDump, computeNextRunUTC, extractOpenclawAgents, extractOpenclawSkills, inferAgentOrg, inferAgentRoleType, parseGhaCron, OPENCLAW_CONFIG_CMD, OPENCLAW_CRON_CMD, parseOpenclawCrons, PLIST_DUMP_CMD, parseCrontab, CRONTAB_CMD_MMV, CRONTAB_CMD_USVPS, CRONTAB_HOST_EXPECT, parseCrontabWithHost, GHA_CRON_CMD };
+import { OWN_LABEL_RE, parseLaunchctlList, parsePlistDump, computeNextRunUTC, extractOpenclawAgents, extractOpenclawSkills, inferAgentOrg, inferAgentRoleType, parseGhaCron, parseOpenclawCrons, PLIST_DUMP_CMD, parseCrontab, CRONTAB_CMD_MMV, CRONTAB_CMD_USVPS, CRONTAB_HOST_EXPECT, parseCrontabWithHost, GHA_CRON_CMD } from './ops-collector-hosts.js';
+export { OWN_LABEL_RE, parseLaunchctlList, parsePlistDump, computeNextRunUTC, extractOpenclawAgents, extractOpenclawSkills, inferAgentOrg, inferAgentRoleType, parseGhaCron, parseOpenclawCrons, PLIST_DUMP_CMD, parseCrontab, CRONTAB_CMD_MMV, CRONTAB_CMD_USVPS, CRONTAB_HOST_EXPECT, parseCrontabWithHost, GHA_CRON_CMD };
 import { DISCO_STAGES, DISCO_MIN_RUNS, DISCO_CONVERGED_RATE, parseEvalScore, inferDiscoStage, rollupAgentMaturity, rollupWorkflowMaturity, detectPostcondition, buildStageFlow, buildWorkflowMermaid, buildWorkflowPageBlocks } from './ops-collector-n8n.js';
 export { DISCO_STAGES, DISCO_MIN_RUNS, DISCO_CONVERGED_RATE, parseEvalScore, inferDiscoStage, rollupAgentMaturity, rollupWorkflowMaturity, detectPostcondition, buildStageFlow, buildWorkflowMermaid, buildWorkflowPageBlocks };
 
 export const INTERVAL_MS = parseInt(process.env.OPS_COLLECTOR_INTERVAL_MS || String(5 * 60 * 1000), 10);
-
-/**
- * 版本历史（刀7）：只在 eval 分数或 DisCo 档位**真的变了**时追加一代。
- * 采集器每 5 分钟跑一次，若无条件追加会灌成流水账——历史要的是"演进节点"不是心跳。
- */
-async function recordSkillVersionIfChanged(pool, skillRow, name, ev, st) {
-  const { rows: [last] } = await pool.query(
-    `SELECT generation, eval_score, disco_stage FROM ops_skill_versions
-     WHERE skill_id=$1 ORDER BY generation DESC LIMIT 1`, [skillRow.id]);
-  const changed = !last
-    || last.eval_score !== ev.score
-    || last.disco_stage !== st.stage;
-  if (!changed) return;
-  const gen = (last?.generation ?? 0) + 1;
-  const note = !last ? '首次记录'
-    : [last.eval_score !== ev.score ? `分数 ${last.eval_score ?? '-'}→${ev.score ?? '-'}` : null,
-       last.disco_stage !== st.stage ? `档位 ${last.disco_stage ?? '-'}→${st.stage}` : null]
-      .filter(Boolean).join('；');
-  await pool.query(
-    `INSERT INTO ops_skill_versions (skill_id, skill_name, generation, eval_score, eval_baseline,
-                                     eval_raw, disco_stage, stage_reason, change_note)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-     ON CONFLICT (skill_id, generation) DO NOTHING`,
-    [skillRow.id, name, gen, ev.score, ev.baseline, ev.raw || null, st.stage, st.reason, note]);
-  await pool.query(`UPDATE ops_skills SET generation=$1 WHERE id=$2`, [gen, skillRow.id]);
-}
-
 
 let lastRunAt = 0;
 let running = false;
@@ -131,6 +104,16 @@ export async function runOpsCollector(pool, opts = {}) {
     const run = (cmd) => exec(buildHostCmd(cmd, inContainer, opts.keyExistsFn));
     const collectedAt = new Date(now).toISOString();
     const results = {};
+    // 延后上报心跳写入异常，避免某一来源失联时连带中止其他现役采集。
+    let heartbeatError;
+    const reportFailure = async (source, host, error) => {
+      const [status, code] = classifyError(error);
+      try {
+        await writeHeartbeat(pool, source, host, status, code, error.message);
+      } catch (writeError) {
+        heartbeatError ??= writeError;
+      }
+    };
 
     // —— 腿1: launchd@local ——（只认已加载；0行=可疑判失败）
     try {
@@ -169,102 +152,33 @@ export async function runOpsCollector(pool, opts = {}) {
       await writeHeartbeat(pool, 'launchd', 'local', 'ok', null, null, collectedAt);
       results.launchd = { ok: true, agents: agents.length, schedules: schedules.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'launchd', 'local', status, code, e.message);
+      await reportFailure('launchd', 'local', e);
       results.launchd = { ok: false };
     }
 
-    // —— 腿2: openclaw@mmv ——（解析失败整份丢弃，沿用上轮+stale）
-    // 0921 起落点是 MMV，经 host 逃逸 + ssh 别名 mmv 取数（见 OPENCLAW_CONFIG_CMD 注释）。
-    try {
-      const raw = await run(OPENCLAW_CONFIG_CMD);
-      let cfg;
-      try { cfg = JSON.parse(raw); } catch { throw new Error(`parse_error: clawdbot.json 非法 JSON（前100字符: ${String(raw).slice(0, 100)}）`); }
-      const agents = extractOpenclawAgents(cfg);
-      await writeAgentsSnapshot(pool, 'openclaw', 'mmv', agents, collectedAt);
-
-      // cron 台账（0921 新增）：41 条 OpenClaw cron 此前从不进台账、Notion 零留痕。
-      // 与 agents 同一条腿但独立 try —— cron 取数失败不该把 agents/skills 一起拖废。
-      try {
-        const crons = parseOpenclawCrons(await run(OPENCLAW_CRON_CMD));
-        await writeSchedulesSnapshot(pool, 'openclaw', 'mmv', crons, collectedAt);
-        results.openclaw_crons = { ok: true, schedules: crons.length };
-      } catch (ce) {
-        results.openclaw_crons = { ok: false, error: String(ce.message).slice(0, 160) };
-      }
-      // skill 投影（最小执行单元，与 agent 多对多）
-      // 双写消除（刀7）：真相源是 ops_agents.meta.skills（直接来自 clawdbot.json 的 agent 定义）；
-      // ops_skills.used_by 是它的**派生反向索引**，每轮由 extractOpenclawSkills 从同一份 cfg 现算，
-      // 不接受任何其他写入方——避免两处各写一份而分叉。
-      const skills = extractOpenclawSkills(cfg);
-      // eval 分数来自 skill_registry.metadata.eval_score（180 个 skill 中 14 个有真分数；
-      // skill_evals 表 19 条全是 e2e 测试垃圾，不可用）
-      const evalRows = (await pool.query(
-        `SELECT name, metadata->>'eval_score' AS es FROM skill_registry WHERE metadata->>'eval_score' IS NOT NULL`)).rows;
-      const evalByName = new Map(evalRows.map((r) => [String(r.name).replace(/^\//, ''), r.es]));
-      for (const sk of skills) {
-        const ev = parseEvalScore(evalByName.get(sk.name));
-        // 用上刀8-A 归因出的真实运行数据（上一轮写入），使档位可自动判定
-        const { rows: [prev] } = await pool.query(
-          `SELECT runs, run_success_rate, doc_excerpt FROM ops_skills WHERE source='openclaw' AND name=$1`,
-          [sk.name]);
-        // 探针从 SKILL.md 正文现判（doc_excerpt 由 SKILL.md 采集写入）
-        const hasProbe = prev?.doc_excerpt ? detectPostcondition(prev.doc_excerpt) : null;
-        const st = inferDiscoStage({
-          name: sk.name,
-          runs: prev?.runs ?? null,
-          successRate: prev?.run_success_rate ?? null,
-          hasPostcondition: hasProbe,
-        });
-        const { rows: [row] } = await pool.query(
-          `INSERT INTO ops_skills (source, name, used_by, eval_score, eval_baseline, eval_raw,
-                                   disco_stage, stage_reason, stage_confident, has_postcondition, updated_at)
-           VALUES ('openclaw',$1,$2,$3,$4,$5,$6,$7,$8,$10,$9)
-           ON CONFLICT (source, name) DO UPDATE SET
-             used_by=EXCLUDED.used_by, eval_score=EXCLUDED.eval_score,
-             eval_baseline=EXCLUDED.eval_baseline, eval_raw=EXCLUDED.eval_raw,
-             disco_stage=EXCLUDED.disco_stage, stage_reason=EXCLUDED.stage_reason,
-             stage_confident=EXCLUDED.stage_confident,
-             has_postcondition=EXCLUDED.has_postcondition, updated_at=EXCLUDED.updated_at
-           RETURNING id, generation`,
-          [sk.name, JSON.stringify(sk.used_by), ev.score, ev.baseline, ev.raw || null,
-           st.stage, st.reason, st.confident, collectedAt, hasProbe]);
-        // 版本历史：只在**分数或档位真变了**时追加一代，避免每 5 分钟灌一行流水
-        if (row) await recordSkillVersionIfChanged(pool, row, sk.name, ev, st);
-      }
-      await writeHeartbeat(pool, 'openclaw', 'mmv', 'ok', null, null, collectedAt);
-      results.openclaw = { ok: true, agents: agents.length, skills: skills.length };
-    } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'openclaw', 'mmv', status, code, e.message);
-      results.openclaw = { ok: false };
-    }
-
-    // —— 腿3: gha@github（静态解析宿主 checkout，失败不阻塞）——
+    // —— 腿2: gha@github（静态解析宿主 checkout，失败不阻塞）——
     try {
       const entries = parseGhaCron(await run(GHA_CRON_CMD));
       await writeSchedulesSnapshot(pool, 'gha', 'github', entries, collectedAt);
       await writeHeartbeat(pool, 'gha', 'github', 'ok', null, null, collectedAt);
       results.gha = { ok: true, schedules: entries.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'gha', 'github', status, code, e.message);
+      await reportFailure('gha', 'github', e);
       results.gha = { ok: false };
     }
 
-    // —— 腿4a: crontab@mmv ——（buildHostCmd 的逃逸目标就是 MMV，见 CRONTAB_CMD_MMV 注释）
+    // —— 腿3a: crontab@mmv ——（buildHostCmd 的逃逸目标就是 MMV，见 CRONTAB_CMD_MMV 注释）
     try {
       const entries = parseCrontabWithHost(await run(CRONTAB_CMD_MMV), CRONTAB_HOST_EXPECT.mmv);
       await writeSchedulesSnapshot(pool, 'crontab', 'mmv', entries, collectedAt);
       await writeHeartbeat(pool, 'crontab', 'mmv', 'ok', null, null, collectedAt);
       results.crontab_mmv = { ok: true, schedules: entries.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'crontab', 'mmv', status, code, e.message);
+      await reportFailure('crontab', 'mmv', e);
       results.crontab_mmv = { ok: false };
     }
 
-    // —— 腿4b: crontab@us-vps ——（显式 ssh 回本机宿主；host-exec 的默认逃逸到不了这里）
+    // —— 腿3b: crontab@us-vps ——（显式 ssh 回本机宿主；host-exec 的默认逃逸到不了这里）
     // 这才是本次要补的缺口：22 条活（Notion 派单轮询、opc-* 五个同步、守卫、备份）零留痕。
     // 两腿都用 parseCrontabWithHost 自证落点：采到别的机器立刻抛错，不入错机器的数据。
     try {
@@ -277,11 +191,11 @@ export async function runOpsCollector(pool, opts = {}) {
       await writeHeartbeat(pool, 'crontab', 'us-vps', 'ok', null, null, collectedAt);
       results.crontab_usvps = { ok: true, schedules: entries.length };
     } catch (e) {
-      const [status, code] = classifyError(e);
-      await writeHeartbeat(pool, 'crontab', 'us-vps', status, code, e.message);
+      await reportFailure('crontab', 'us-vps', e);
       results.crontab_usvps = { ok: false };
     }
 
+    if (heartbeatError) throw heartbeatError;
     return { ok: true, results };
   } finally {
     running = false;
