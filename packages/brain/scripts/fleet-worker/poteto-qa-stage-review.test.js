@@ -167,6 +167,32 @@ it('真实 Unix 丢失全部领取回执仍只由原受控签发者实跑，空�
   });
 });
 
+it('判断中断且未产生签名时，新增材料也不能解除预约、重抽或被认作空决定', async () => {
+  const f = fixture();
+  await withJournaledSocket(f, async ({ registeredCriteria, openOutbox, ...ctl }) => {
+    const options = { ...f.review, ...ctl };
+    f.runJudge.mockRejectedValueOnce(Error('judge_interrupted'));
+    await expect(sampleProtectedStage(f.context, options)).rejects.toThrow('judge_interrupted');
+    const pending = ctl.journal.read(f.context);
+    expect(pending).toMatchObject({ state: 'in_progress', claim: {
+      materials: [{ criterion: f.acceptance[0], sha256: sha(f.acceptance[0]) }],
+    } });
+    expect(pending.decision).toBeFalsy();
+    const submit = vi.fn(ctl.submit);
+    for (const criterion of f.acceptance.slice(0, 2)) {
+      registeredCriteria.add(criterion);
+      const outbox = openOutbox();
+      expect(outbox.read(f.context, pending.claim)).toBeNull();
+      await expect(sampleProtectedStage(f.context, { ...options, outbox, submit })).resolves.toBeNull();
+      expect(ctl.journal.read(f.context)).toEqual(pending);
+      expect(readApplicableStage(f.context, options)).toBeNull();
+      expect(f.store.read(f.context)).toBeNull();
+    }
+    expect(f.runJudge).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+  });
+});
+
 it('独立裁决生成后登记器连续忙碌，另一入口只重送已签结果，模型始终只判断一次', async () => {
   const f = fixture();
   await withJournaledSocket(f, async ({ openOutbox, occupy, ...ctl }) => {
