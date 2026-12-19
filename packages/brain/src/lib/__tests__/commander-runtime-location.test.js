@@ -38,11 +38,11 @@ for(const [name,environment,components] of [
 ]) it(`${name}冻结来源拒绝，不回落生产`,()=>{
  expect(()=>fixture(environment,components??undefined)).toThrow();
 });
-it('历史生产路径与旧无runtime_root信封仍可读取状态',async()=>{
+it('无冻结位置的旧信封不得回落当前主机或调用已退役的脚本',async()=>{
  const c=fixture('production');expect(c.execution_location.runtime_root).toBe('~/.openclaw/commander');
  const sshProbe=vi.fn(async()=>'{"execution_stopped":true}');
- await statusCommander({run_id:'wfd-1111'},{target:'worker',sshProbe});
- expect(sshProbe.mock.calls[0][0].at(-1)).toBe('~/.openclaw/commander/wf-status.sh wfd-1111');
+ await expect(statusCommander({run_id:'wfd-1111'},{target:'worker',sshProbe})).rejects.toThrow();
+ expect(sshProbe).not.toHaveBeenCalled();
 });
 for(const bad of ['/tmp/arbitrary','~/.openclaw/commander; touch /tmp/x',root+'/../other'])it(`冻结runtime路径白名单拒绝 ${bad}`,async()=>{
  const sshProbe=vi.fn();await expect(statusCommander({run_id:'wfd-1111',execution_location:{runtime_root:bad}},{sshProbe})).rejects.toThrow();expect(sshProbe).not.toHaveBeenCalled();
