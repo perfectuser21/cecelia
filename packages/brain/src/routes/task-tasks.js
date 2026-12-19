@@ -1,3 +1,6 @@
+import { registerTaskReadRoutes } from './task-read-routes.js';
+import { assertAudioPlanStatusChange, isAudioPlanFailure, readAudioPlanCreation } from '../lib/audio-source-plan-authority.js';
+import { registerAudioPlanEvaluationRoute } from './task-audio-source-plan.js';
 import {authoringMutationError} from '../workflow-authoring/task-guard.js';
 import {assertActiveDevelopmentTask} from '../lib/task-type-registry.js';
 import {registerHeadedTakeoverRoute,headedTaskMutation} from './task-headed-takeover.js';
@@ -18,8 +21,6 @@ import pool from '../db.js';
 import { detectDomain } from '../domain-detector.js';
 import taskErrorReportRoutes from './task-error-report.js';
 import taskLeaseRoutes from './task-lease.js';
-import { claimTaskWithLease } from '../lib/task-lease.js';
-import { queueLaneSql } from '../task-queue-lanes.js';
 import { normalizeChangeKind, CHANGE_KINDS } from '../impact-contract/change-kind.js';
 import { registerTaskPatchRoute } from './task-task-patch.js';
 import { createRoutedTask } from '../work-routing-store.js';
@@ -32,7 +33,6 @@ import { assertProjectRootForMultiTask } from '../lib/project-root-gate.js';
 import { governanceErrorResponse } from '../lib/governance-errors.js';
 import { registerTaskDependencyRoutes } from './task-dependencies.js';
 import { ACTIVE_DEDUP_STATUSES, findTaskTitleMatch, readTaskTitleWinner } from './task-title-dedup.js';
-import { parseTaskListQuery } from '../lib/task-list-query.js';
 
 const router = Router();
 registerHeadedTakeoverRoute(router,{pool,path:'/:id/headed-takeover'});
@@ -42,12 +42,11 @@ registerHeadedTakeoverRoute(router,{pool,path:'/:id/headed-takeover'});
 const TERMINAL_STATUSES = ['completed', 'cancelled'];
 // 名单见 lib/task-type-registry.js（CODING_MUTATION_TASK_TYPES）。
 const CODING_MUTATION_TASK_TYPES = new Set(_CM);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
 
 // POST /tasks — 创建新任务（供外部 agent 如 /architect 注册任务到 Brain 队列）
 router.post('/', async (req, res) => {
   try {
+    const audioPlan = readAudioPlanCreation(req);
     if([req.body?.payload,req.body?.metadata].some(value=>value&&typeof value==='object'&&(value.commander_protocol==='commander-foundation-v1'||Object.hasOwn(value,'foundation_request')))){
       return res.status(400).json({code:'FOUNDATION_CONTROL_RESERVED',error:'底座派单请使用已发布Workflow专用入口'});
     }
@@ -275,7 +274,7 @@ router.post('/', async (req, res) => {
       scope: mapScopeHintInput ?? payload?.map_scope ?? [],
       headed: [true, 'true'].includes(payload?.headed_manual),
     };
-    const identityMatch = await findTaskTitleMatch(pool, dedupIdentity, canvasReplay);
+    const identityMatch = audioPlan.pointer ? null : await findTaskTitleMatch(pool, dedupIdentity, canvasReplay);
     if (identityMatch && ACTIVE_DEDUP_STATUSES.includes(identityMatch.status)) {
       return res.status(200).json({ ...identityMatch, deduplicated: true });
     }
@@ -292,6 +291,7 @@ router.post('/', async (req, res) => {
       const routed = await createRoutedTask(pool, {
         source: 'api',
         source_id: String(sourceIdInput ?? req.get('idempotency-key') ?? randomUUID()),
+        ...(audioPlan.pointer ? { audio_source_plan: audioPlan.pointer } : {}),
         title: title.trim(),
         description,
         requested_task_type: task_type,
@@ -323,10 +323,12 @@ router.post('/', async (req, res) => {
           sequence_no: sequenceNoInput,
           ...(kindInput != null ? { kind: kindInput } : {}),
         },
-      });
+      }, null, { audioPlanCaller: audioPlan.caller });
+      if (audioPlan.pointer && routed.deduplicated) return res.status(200).json({ ...routed.task, deduplicated: true });
       result = { rows: [routed.task] };
     } catch (insertError) {
       if (insertError.code !== '23505' || insertError.constraint !== 'idx_tasks_dedup_active') throw insertError;
+      if (audioPlan.pointer) return res.status(409).json({ error: 'audio_source_plan_task_conflict' });
       const winner = await readTaskTitleWinner(pool, dedupIdentity, canvasReplay);
       if (!winner) throw insertError;
       return res.status(200).json({ ...winner, deduplicated: true });
@@ -339,7 +341,7 @@ router.post('/', async (req, res) => {
     if (resolvedChangeKind !== null) responseBody.change_kind = resolvedChangeKind;
     res.status(201).json(responseBody);
   } catch (err) {
-    if (err.status && err.code?.startsWith('canvas_')) return res.status(err.status).json({ error: err.code, reason_code: err.code });
+    if (isAudioPlanFailure(err) || (err.status && err.code?.startsWith('canvas_'))) return res.status(err.status).json({ error: err.code, reason_code: err.code });
     if (err.code === 'task_type_retired') return res.status(410).json({error:err.code,task_type:err.task_type});
     const governance = governanceErrorResponse(err);
     if (governance) return res.status(governance.status).json(governance.body);
@@ -375,140 +377,7 @@ router.post('/', async (req, res) => {
   }
 });
 
-// GET /tasks — 列出任务
-router.get('/', async (req, res) => {
-  const parsed = parseTaskListQuery(req.query, { defaultLimit: 200 });
-  if (!parsed.ok) return res.status(parsed.status).json(parsed.body);
-  try {
-    const { status, limit } = parsed;
-    const { area_id, project_id, task_type, journey_id, offset = '0' } = req.query;
-
-    const conditions = [];
-    const params = [];
-    let paramIndex = 1;
-
-    if (status) {
-      conditions.push(`status = $${paramIndex++}`);
-      params.push(status);
-    }
-    if (area_id) {
-      conditions.push(`area_id = $${paramIndex++}`);
-      params.push(area_id);
-    }
-    if (project_id) {
-      conditions.push(`project_id = $${paramIndex++}`);
-      params.push(project_id);
-    }
-    if (task_type) {
-      conditions.push(`task_type = $${paramIndex++}`);
-      params.push(task_type);
-    }
-    // journey_id 存于 payload JSONB（tasks 表无顶层 journey_id 列），不能当普通列名处理
-    if (journey_id) {
-      conditions.push(`payload->>'journey_id' = $${paramIndex++}`);
-      params.push(journey_id);
-    }
-
-    let query = `SELECT id, title, status, priority, task_type, project_id, area_id,
-                        claimed_by, executor_kind, created_at, completed_at, updated_at,
-                        ${queueLaneSql('tasks')} AS queue_lane
-                 FROM tasks`;
-    if (conditions.length > 0) {
-      query += ' WHERE ' + conditions.join(' AND ');
-    }
-    query += ` ORDER BY created_at DESC LIMIT $${paramIndex++} OFFSET $${paramIndex++}`;
-    params.push(limit, parseInt(offset));
-
-    const result = await pool.query(query, params);
-    res.json(result.rows);
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to list tasks', details: err.message });
-  }
-});
-
-// GET /tasks/:id — 获取单个 task
-router.get('/:id', async (req, res) => {
-  if (!UUID_RE.test(req.params.id)) return res.status(400).json(INVALID_TASK_ID);
-  try {
-    const result = await pool.query(
-      'SELECT * FROM tasks WHERE id = $1',
-      [req.params.id]
-    );
-    if (!result.rows.length) {
-      return res.status(404).json({ error: 'Task not found', id: req.params.id });
-    }
-    res.json(result.rows[0]);
-  } catch (err) {
-    if (err.code === '22P02') return res.status(400).json(INVALID_TASK_ID);
-    res.status(500).json({ error: 'Failed to get task', details: err.message });
-  }
-});
-
-// GET /tasks/:id/chain — 接力棒：这条任务所在的整条链（根 / 有序子任务 / 交接日志）。
-// 给人看也给下一个大脑看：根目标 + 每棒做到哪 + 最近 handoff。
-router.get('/:id/chain', async (req, res) => {
-  if (!UUID_RE.test(req.params.id)) return res.status(400).json(INVALID_TASK_ID);
-  try {
-    const { getChainContext } = await import('../handoff.js');
-    const ctx = await getChainContext({ pool }, req.params.id, { limit: 10 });
-    if (!ctx) return res.status(404).json({ error: 'Task not found', id: req.params.id });
-    let children;
-    let logRows;
-    if (ctx.root.kind === 'project') {
-      // 新路径：根 = projects 行（棒1，决策 ee4842a6/3feeae3e）。children/log 按 project_id 取，
-      // 不走旧的 parent_task_id 递归（root.id 是 projects.id，不是 task id）。
-      ({ rows: children } = await pool.query(
-        `SELECT id, title, status, task_type, sequence_no, completed_at,
-                result->'handoff'->'verdict' AS verdict,
-                (result->'handoff'->'done'->>0) AS last_done,
-                result->'handoff'->'next_steps' AS next_steps
-           FROM tasks WHERE project_id = $1::uuid AND task_type <> 'project'
-          ORDER BY sequence_no NULLS LAST, created_at`,
-        [ctx.root.id]
-      ));
-      ({ rows: logRows } = await pool.query(
-        `SELECT e AS entry FROM tasks t,
-              jsonb_array_elements(COALESCE(t.result->'handoff_log', '[]'::jsonb)) e
-         WHERE t.project_id = $1::uuid AND t.task_type <> 'project'
-         ORDER BY e->>'at' DESC LIMIT 50`,
-        [ctx.root.id]
-      ));
-    } else {
-      ({ rows: children } = await pool.query(
-        `SELECT id, title, status, task_type, sequence_no, completed_at,
-                result->'handoff'->'verdict' AS verdict,
-                (result->'handoff'->'done'->>0) AS last_done,
-                result->'handoff'->'next_steps' AS next_steps
-           FROM tasks WHERE parent_task_id = $1::uuid
-          ORDER BY sequence_no NULLS LAST, created_at`,
-        [ctx.root.id]
-      ));
-      ({ rows: logRows } = await pool.query(
-        `WITH RECURSIVE down AS (
-           SELECT id, 0 AS depth FROM tasks WHERE id = $1::uuid
-           UNION ALL
-           SELECT t.id, down.depth + 1 FROM tasks t JOIN down ON t.parent_task_id = down.id WHERE down.depth < 12
-         )
-         SELECT e AS entry FROM tasks t JOIN down d ON d.id = t.id,
-              jsonb_array_elements(COALESCE(t.result->'handoff_log', '[]'::jsonb)) e
-          ORDER BY e->>'at' DESC LIMIT 50`,
-        [ctx.root.id]
-      ));
-    }
-    res.json({
-      root: ctx.root,
-      self: ctx.self,
-      is_chained: ctx.is_chained,
-      position: ctx.position,
-      children,
-      log: logRows.map((r) => r.entry),
-      recent_handoffs: ctx.recent,
-    });
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to get chain', details: err.message });
-  }
-});
-
+registerTaskReadRoutes(router, pool);
 registerTaskPatchRoute(router, { pool, terminalStatuses: TERMINAL_STATUSES });
 registerTaskDependencyRoutes(router, { pool });
 
@@ -521,6 +390,7 @@ router.delete('/:id', headedTaskMutation(pool,async (req, res, pool) => {
     if (!current.rows.length) {
       return res.status(404).json({ error: 'Task not found', id: req.params.id });
     }
+    assertAudioPlanStatusChange(current.rows[0], 'cancelled');
     const owned=authoringMutationError(current.rows[0],{status:'cancelled'});
     if(owned)return res.status(409).json(owned);
     const currentStatus = current.rows[0].status;
@@ -543,28 +413,12 @@ router.delete('/:id', headedTaskMutation(pool,async (req, res, pool) => {
     }
     res.json(result.rows[0]);
   } catch (err) {
+    if (isAudioPlanFailure(err)) return res.status(err.status).json({ error: err.code });
     res.status(500).json({ error: 'Failed to delete task', details: err.message });
   }
 }));
 
-// POST /tasks/:id/claim — C1 atomic claim，防止并行 dispatch 重复派发。
-// 统一领单（派发总闸 G，任务 c5f6e683）：外部执行者带 lease_seconds（30~14400）即落租约，
-// 之后 POST /tasks/:id/heartbeat 续约；on_lease_expire=auto|requeue|fail 指定过期处置（默认按任务类型语义）。
-// start:true 要求 lease_seconds，同事务领取并进入 in_progress；默认保持旧状态。
-// 返回 200 表示 claim 成功（带租约时含 lease_until）；返回 409 表示无法领取。
-router.post('/:id/claim', async (req, res) => {
-  try {
-    const { claimer, executor_kind: executorKind, lease_seconds: leaseSeconds, on_lease_expire: onExpire, start } = req.body || {};
-    const r = await claimTaskWithLease(pool, { taskId: req.params.id, claimer, executorKind, leaseSeconds, onExpire, start });
-    res.status(r.status).json(r.body);
-  } catch (err) {
-    if (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported')) {
-      return res.status(err.status).json({ error: err.code });
-    }
-    res.status(500).json({ error: 'Failed to claim task', details: err.message });
-  }
-});
-
+registerAudioPlanEvaluationRoute(router, pool);
 router.use('/', taskLeaseRoutes);
 router.use('/', taskErrorReportRoutes);
 

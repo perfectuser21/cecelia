@@ -6,7 +6,7 @@ import { rateLimit } from 'express-rate-limit';
 import defaultPool from '../db.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { exportImplementationSnapshot,refreshImplementationSnapshot,registerImplementationRepository } from '../lib/implementation-ci-snapshot.js';
-import { advanceCanvasBatchSource, readCanvasSourceTransition } from '../lib/canvas-batch-source-registration.js';
+import { advanceCanvasBatchSource, readCanvasSourceTransitions } from '../lib/canvas-batch-source-registration.js';
 import { migrateClaimedCanvasTask, readCanvasTaskMigrationContext } from '../lib/canvas-batch-source-task-migration.js';
 import { registerCanvasStorageSource } from '../lib/canvas-storage-source.js';
 import {
@@ -17,8 +17,10 @@ import {
   CANVAS_FAILED_BACKUP_RETENTION_SCOPE,
 } from '../lib/canvas-storage-policy.js';
 import { canvasSourceFailure } from '../lib/canvas-batch-source-policy.js';
+import { AUDIO_SOURCE_ACTOR } from '../lib/audio-source-plan-policy.js';
+import { readAudioSourcePlan, registerAudioSourcePlan } from '../lib/audio-source-plan-registration.js';
 
-export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bootstrapOptions,canvasGitOptions}={}){
+export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bootstrapOptions,canvasGitOptions,audioGitOptions}={}){
   const router=Router();
   router.use(rateLimit({windowMs:60000,limit:120,standardHeaders:'draft-7',legacyHeaders:false}));
   router.use(rateLimit({windowMs:60000,limit:60,standardHeaders:'draft-7',legacyHeaders:false,skip:req=>req.method!=='POST'}));
@@ -61,14 +63,40 @@ export function createImplementationCiRouter({pool=defaultPool,refreshOptions,bo
     registerCanvasStorageSource(pool, req.body, canvasGitOptions, CANVAS_FAILED_BACKUP_RETENTION_SCOPE)));
   router.post('/canvas-source/advance', canvas(201, req => advanceCanvasBatchSource(pool, req.body, canvasGitOptions)));
   router.get('/canvas-source/transition', canvas(200, async () => {
-    const transition = await readCanvasSourceTransition(pool);
+    const [transition] = await readCanvasSourceTransitions(pool);
     if (!transition) throw canvasSourceFailure('canvas_source_transition_not_found', 404);
     return transition;
   }));
+  router.get('/canvas-source/transitions', canvas(200, async () => ({
+    transitions: await readCanvasSourceTransitions(pool),
+  })));
   router.get('/canvas-source/tasks/:taskId/migration-context', canvas(200,
     req => readCanvasTaskMigrationContext(pool, req.params.taskId)));
   router.post('/canvas-source/tasks/:taskId/migrate', canvas(201,
     req => migrateClaimedCanvasTask(pool, req.params.taskId, req.body)));
+  const audio = handler => async (req, res) => {
+    if (!process.env.CECELIA_INTERNAL_TOKEN) {
+      return res.status(503).json({ error: { code: 'INTERNAL_AUTH_NOT_CONFIGURED' } });
+    }
+    if (Object.hasOwn(req.headers, 'x-tenant-id')) {
+      return res.status(400).json({ error: { code: 'audio_source_global_scope_required' } });
+    }
+    if (req.get('X-Session-Id') !== AUDIO_SOURCE_ACTOR) {
+      return res.status(403).json({ error: { code: 'audio_source_actor_mismatch' } });
+    }
+    try {
+      const result = await handler(req);
+      return res.status(result.replayed === false ? 201 : 200).json(result);
+    } catch (error) {
+      return res.status(error.status ?? 500).json({
+        error: { code: error.status ? error.code : 'IMPLEMENTATION_CI_INTERNAL_ERROR' },
+      });
+    }
+  };
+  router.post('/audio-source/plans', audio(req => registerAudioSourcePlan(pool, req.body, audioGitOptions)));
+  router.get('/audio-source/plans/:requestId', audio(async req => ({
+    receipt: await readAudioSourcePlan(pool, req.params.requestId),
+  })));
   router.post('/infra/bootstrap',async(req,res)=>{try{
     if(req.headers['x-tenant-id'])return res.status(400).json({error:{code:'INFRA_BOOTSTRAP_GLOBAL_SCOPE_REQUIRED'}});
     const result=await bootstrapInfraRegistry(pool,req.body,bootstrapOptions);
