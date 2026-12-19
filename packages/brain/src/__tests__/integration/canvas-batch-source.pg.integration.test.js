@@ -8,11 +8,26 @@ import pg from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { verifyToonflowOrdinaryPathProtection, verifyToonflowOrdinaryRouting } from '../fixtures/toonflow-managed-routing-cases.js';
+import { verifyToonflowBootstrap } from '../fixtures/toonflow-bootstrap-review-cases.js';
+import { canvasStorageReviewCases } from '../fixtures/canvas-storage-review-cases.js';
 import { canvasSourceForwardCases, withoutCanvasGraphEdge } from '../fixtures/canvas-source-forward-cases.js';
 import { seedActiveF1 } from '../fixtures/work-routing-fixture.js';
 import { verifyCanvasDispatchNow, verifyCanvasExecutionCallbacks } from '../fixtures/canvas-task-entrypoint-cases.js';
-
-const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn() }));
+const holder = vi.hoisted(() => ({ pool: null, launch: vi.fn(), storage: null, scopes: new Map() }));
+vi.mock('../../lib/canvas-storage-policy.js', async original => {
+  const policy = await original();
+  return {
+    ...policy,
+    readCanvasStoragePolicy: (_record, scope) => {
+      const fixture = scope && scope !== policy.CANVAS_STORAGE_SCOPE ? holder.scopes.get(scope) : holder.storage;
+      const source = policy.readCanvasStoragePolicy(fixture?.approval ?? null, scope);
+      return fixture?.candidateSuccessor
+        ? { ...source, profile: { ...source.profile, candidateSuccessor: fixture.candidateSuccessor } }
+        : source;
+    },
+  };
+});
 vi.mock('../../executor.js', async original => ({
   ...await original(),
   triggerCeceliaRun: holder.launch,
@@ -21,7 +36,6 @@ vi.mock('../../db.js', () => ({ default: {
   query: (...args) => holder.pool.query(...args),
   connect: (...args) => holder.pool.connect(...args),
 } }));
-
 const registry = 'zenithjoy-toonflow';
 const physicalRepo = 'perfectuser21/zenithjoy-toonflow';
 const base = '4c6075e767188fd7f3031ec3a5f253ce7849127c';
@@ -63,8 +77,10 @@ const prior = {};
 function fixtureFetch(url, options) {
   expect(options.redirect).toBe('error');
   let body;
-  if (url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
-  if (url.startsWith(realCompare)) {
+  for (const fixture of [...holder.scopes.values()].reverse()) body ??= fixture.github[url];
+  body ??= holder.storage?.github[url];
+  if (!body && url.startsWith(realGitObjects)) body = gitFixture[url.slice(realGitObjects.length)];
+  if (!body && url.startsWith(realCompare)) {
     const entry = Object.values(comparisons).find(item => (
       url === `${realCompare}${item.response.base_commit.sha}...${item.head}?per_page=100`
     ));
@@ -75,16 +91,14 @@ function fixtureFetch(url, options) {
   mutateResponse?.(url, document);
   return Response.json(document);
 }
-
 function setEnv(key, value) {
   prior[key] = process.env[key];
   process.env[key] = value;
 }
-
 async function post(path, body, status) {
   const result = await http.post('/api/brain' + path).set('X-Internal-Token', token).send(body);
   observations.push({ path, status: result.status, body: result.body });
-  expect(result.status, JSON.stringify(result.body)).toBe(status);
+  expect(result.status, `${path} ${body.base_revision ?? ''}: ${JSON.stringify(result.body)}`).toBe(status);
   return result.body;
 }
 
@@ -120,6 +134,10 @@ beforeAll(async () => {
     'SELECT current_database() AS database, inet_server_port() AS port, (SELECT MAX(version::int) FROM schema_version) AS schema_version',
   );
   expect(identity).toMatchObject({ database: databaseName, port: DB_DEFAULTS.port });
+  const migration = await holder.pool.query(
+    "SELECT version FROM schema_version WHERE description='Canvas 固定来源 v3 与逐代前滚历史'",
+  );
+  expect(migration.rows).toEqual([{ version: '572' }]);
   observations.push({ identity });
   const gitOptions = { fetchFn: fixtureFetch, resolveToken: async () => 'fixture-transport' };
   const app = express();
@@ -134,10 +152,35 @@ beforeAll(async () => {
     import('../../routes/impact-contracts.js'), import('../../routes/tasks.js'), import('../../routes/actions.js'),
     import('../../routes/execution.js'),
   ]);
+  const storageRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const recoveryRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const mashupRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const capacityRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const capacityV2Router = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const outputActionsRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
+  const failedBackupRetentionRouter = createImplementationCiRouter({ canvasGitOptions: gitOptions });
   const makeImplementationCi = () => createImplementationCiRouter({ canvasGitOptions: gitOptions });
-  let implementationCi = makeImplementationCi();
-  resetImplementationCi = () => { implementationCi = makeImplementationCi(); };
-  app.use('/api/brain/implementation-ci', (req, res, next) => implementationCi(req, res, next));
+  let implementationRouter = makeImplementationCi();
+  resetImplementationCi = () => { implementationRouter = makeImplementationCi(); };
+  app.use('/api/brain/implementation-ci', (req, res, next) => {
+    if (req.path.startsWith('/canvas-storage/')) return storageRouter(req, res, next);
+    if (req.path.startsWith('/canvas-staging-wan-release-recovery/')) return recoveryRouter(req, res, next);
+    if (req.path.startsWith('/canvas-mashup-fifteen/')) return mashupRouter(req, res, next);
+    const scope = req.path === '/repositories' ? req.body?.scope_key : undefined;
+    if (scope === 'toonflow-live-capacity' || req.path.startsWith('/canvas-live-capacity/')) {
+      return capacityRouter(req, res, next);
+    }
+    if (scope === 'toonflow-live-capacity-v2' || req.path.startsWith('/canvas-live-capacity-v2/')) {
+      return capacityV2Router(req, res, next);
+    }
+    if (scope === 'toonflow-mashup-output-actions' || req.path.startsWith('/canvas-mashup-output-actions/')) {
+      return outputActionsRouter(req, res, next);
+    }
+    if (scope === 'toonflow-failed-backup-retention' || req.path.startsWith('/canvas-failed-backup-retention/')) {
+      return failedBackupRetentionRouter(req, res, next);
+    }
+    return implementationRouter(req, res, next);
+  });
   app.use('/api/brain/map', createMapRouter({ canvasGitOptions: gitOptions }));
   app.use('/api/brain/projects', projects);
   app.use('/api/brain/tasks', tasks);
@@ -164,7 +207,6 @@ beforeAll(async () => {
     [workflowId, capabilityId],
   );
 }, 120_000);
-
 afterAll(async () => {
   for (const [key, value] of Object.entries(prior)) {
     if (value === undefined) delete process.env[key];
@@ -176,6 +218,7 @@ afterAll(async () => {
   }
   if (holder.pool) await holder.pool.end();
   if (admin) {
+    await admin.query(`DROP DATABASE IF EXISTS ${databaseName}_scope`);
     await admin.query(`DROP DATABASE IF EXISTS ${databaseName}`);
     await admin.end();
   }
@@ -183,7 +226,6 @@ afterAll(async () => {
     writeFileSync(process.env.CANVAS_CANDIDATE_OBSERVATIONS, JSON.stringify(observations, null, 2) + '\n');
   }
 });
-
 it('拒绝未登记来源、通用仓库登记抢占、调用者证据和遭篡改的固定 Git 对象', async () => {
   expect((await post(taskPath(), projectTaskBody(), 400)).reason_code).toBe('repo_unknown');
   expect((await post(radiusPath, radiusBody(), 409)).code).toBe('canvas_source_slice_unavailable');
@@ -201,7 +243,6 @@ it('拒绝未登记来源、通用仓库登记抢占、调用者证据和遭篡�
     { adapter_config: { ...registration.adapter_config, source_repo: 'other/' + registry } },
     { adapter_config: { ...registration.adapter_config, paths: ['anything'] } },
   ]) expect((await post(regPath, { ...registration, ...change }, 409)).error.code).toBe('canvas_source_policy_mismatch');
-
   const mutations = [
     (url, body) => { if (url.includes('/commits/')) body.tree.sha = 'c'.repeat(40); },
     (url, body) => { if (url.includes('/trees/')) body.truncated = true; },
@@ -274,6 +315,20 @@ it('项目入口只允许现役批量混剪有头开发，并通过同一真实�
     [{ ...request.payload, headed_manual: false }, 'agent_repo_unsupported'],
     [{ ...request.payload, base_sha: 'b'.repeat(40) }, 'canvas_source_revision_mismatch'],
   ]) expect((await post(taskPath(), { ...request, payload }, 500)).details).toBe(code);
+});
+
+it('Toonflow 中央技能配置从真实 master 取得基线并保留回执', async () => {
+  await verifyToonflowBootstrap({
+    http, post, taskPath, projectTaskBody, projectId, pool: holder.pool, token, physicalRepo, registry, node, base,
+  });
+});
+
+it('Toonflow 普通受管任务在隔离 PostgreSQL 原子绑定当时 master 和原收据', async () => {
+  await verifyToonflowOrdinaryRouting({ pool: holder.pool, projectId, physicalRepo, registry });
+});
+
+it('普通 Toonflow 候选拒绝两组启动配置及越界重命名', async () => {
+  await verifyToonflowOrdinaryPathProtection(physicalRepo);
 });
 
 it('真实按基线的 map/radius 读固定路径、源码、图边和 Bun 绑定；错误输入保持拒绝', async () => {
@@ -457,7 +512,6 @@ function taskEntrypointFixtures() {
     claimCanvasTask: (id, claimer) => post(`/tasks/${id}/claim`, { claimer }, 200),
   };
 }
-
 it('dispatch-now 在锚合规时仍拒绝 Canvas，普通任务继续派发', async () => {
   await seedActiveF1(holder.pool);
   await verifyCanvasDispatchNow(taskEntrypointFixtures());
@@ -491,9 +545,34 @@ it('持久化证据残缺后拒绝新建、影响合同和登记重放', async (
     expect((await post(claimPath, { claimer: 'isolation-denied' }, 409)).error).toBe('canvas_source_slice_unavailable');
   });
 });
+it("共享素材准入拒绝自行声明目录范围", async () => {
+  const result = await http.post("/api/brain/implementation-ci/canvas-shared-assets/source")
+    .set("X-Internal-Token", token)
+    .send({ policy_digest: "0".repeat(64), path_prefixes: ["apps/"] });
+  expect(result.status).toBe(409);
+  expect(result.body.error.code).toBe('canvas_storage_policy_unavailable');
+});
+
+canvasStorageReviewCases({
+  token, physicalRepo, registry, base, streamId, capabilityId, post, db: () => holder.pool, http: () => http,
+  configure: storage => { holder.storage = storage; },
+  configureScoped: (scope, fixture) => fixture ? holder.scopes.set(scope, fixture) : holder.scopes.delete(scope),
+});
 canvasSourceForwardCases({
   registry, physicalRepo, base, node, assertionPath, comparisons, radiusPath, regPath, registration, token,
   db: () => holder.pool, http: () => http, projectTaskBody, taskPath, contractBody, post,
+  // v2 的越界测试会故意破坏有效范围。独立副本避免串改 v3 前滚所需的原清单及投影。
+  forkDatabase: async () => {
+    await holder.pool.end();
+    await admin.query(`CREATE DATABASE ${databaseName}_scope TEMPLATE ${databaseName}`);
+    holder.pool = new pg.Pool({ ...DB_DEFAULTS, database: `${databaseName}_scope`, max: 8 });
+    return holder.pool;
+  },
+  restoreDatabase: async () => {
+    await holder.pool.end();
+    holder.pool = new pg.Pool({ ...DB_DEFAULTS, database: databaseName, max: 8 });
+    return holder.pool;
+  },
   initialSlice: async () => slice ?? (await post(regPath, registration, 201)).slice,
   mutateGit: fn => { mutateResponse = fn; }, resetImplementationCi: () => resetImplementationCi(),
   record: (...items) => observations.push(...items),

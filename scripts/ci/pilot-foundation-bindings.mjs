@@ -1,8 +1,11 @@
 /** 可信发布入口验证已声明固定宿主全集；不执行被测仓库自己的校验代码。 */
+import yaml from 'js-yaml';
 import {createHash} from 'node:crypto';
 import {readFixedImplementationBinding} from '../../packages/brain/src/workflow-authoring/fixed-git-source.js';
+import {resolveAgentWorkflowSkills} from '../../packages/brain/src/workflow-foundation/contracts.js';
 import {pilotPlanHash} from '../../packages/brain/src/lib/pilot-release-verification.js';
 const REPO='perfectuser21/zenithjoy-workspace',SKILLS='services/phone-adb-controller/skills/';
+const SHARED_READBACK='services/phone-adb-controller/registered-activity/business-readback-verifier.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const same=(a,b)=>pilotPlanHash(a)===pilotPlanHash(b);
 const key=b=>JSON.stringify([b.kind,b.repo,b.revision,b.path,b.digest]);
@@ -14,6 +17,67 @@ function declaration(b){
  need(b&&same(Object.keys(b).sort(),keys)&&host(b),'DECLARATION');
  need(!b.resolved_source||b.kind==='skill','DECLARATION');
  return b;
+}
+async function verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read}){
+ const p=profile.profile,agent=p.workflow_agent;
+ need(profile.schema_version===1&&profile.contract?.workflow===workflow
+  &&definition?.protocol==='commander-foundation-v1'&&definition.profile===ref.path
+  &&same(agent,definition.workflow_agent??null)&&agent&&typeof agent==='object'
+  &&Object.keys(agent).every(k=>['workflow_skill','support_files','result_verifier'].includes(k))
+  &&(agent.result_verifier===undefined||agent.result_verifier===SHARED_READBACK)
+  &&Object.keys(p).every(k=>['commander','workflow_agent','skill_runtime','skill_source','files'].includes(k))
+  &&same(p.skill_source??null,{repository:lock.repository,revision:lock.revision})
+  &&same(Object.keys(p.skill_runtime).sort(),['activities']),'SKILL_ORIGIN');
+ const activities=Object.values(p.skill_runtime.activities);
+ need(activities.every(a=>a&&same(Object.keys(a),['skill'])&&safe(a.skill)&&a.skill.endsWith('/SKILL.md')),'SKILL_ORIGIN');
+ const skills=[agent.workflow_skill,...activities.map(a=>a.skill)];
+ const declared=new Set([...skills,...(agent.support_files??[])]);
+ for(const file of new Set(skills)){
+  const binding=components.find(b=>b.path===file&&b.kind==='skill');
+  need(binding&&binding.resolved_source?.repo===lock.repository&&binding.resolved_source.revision===lock.revision,'SKILL_ORIGIN');
+  const bytes=await read(binding);
+  const front=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(bytes.toString('utf8'));
+  const support=front?yaml.load(front[1],{schema:yaml.JSON_SCHEMA})?.metadata?.support_files??[]:[];
+  need(Array.isArray(support)&&support.every(path=>safe(path)&&/\.(?:json|md)$/.test(path)),'SKILL_ORIGIN');
+  for(const path of support)declared.add(path);
+ }
+ need(components.filter(c=>c.kind==='skill').every(c=>c.resolved_source?.repo===lock.repository&&c.resolved_source.revision===lock.revision),'SKILL_ORIGIN');
+ need([...declared].every(path=>safe(path)&&path.startsWith(SKILLS)),'SKILL_ORIGIN');
+ if(agent.result_verifier===SHARED_READBACK){
+  const binding=components.find(b=>b.kind==='code'&&b.path===SHARED_READBACK);
+  need(binding&&binding.repo===ref.repo&&binding.revision===ref.revision&&sha(await read(binding))===p.files[SHARED_READBACK],'SKILL_ORIGIN');
+  declared.add(SHARED_READBACK);
+ }
+ need(same([...declared].sort(),Object.keys(p.files).sort()),'SKILL_ORIGIN');
+ resolveAgentWorkflowSkills(p,components,ref,profile.playbook);
+}
+async function verifySkillOrigin({doc,ref,profile,workflow,lock,components,read}){
+ const p=profile.profile;
+ const definition=doc.implementation?.foundation_registration;
+ if(Object.hasOwn(p,'workflow_agent')||Object.hasOwn(definition??{},'workflow_agent')){
+  const declared=definition?.workflow_agent;
+  need(declared&&p.workflow_agent&&same(declared,p.workflow_agent),'SKILL_ORIGIN');
+  if(declared.result_verifier===SHARED_READBACK||(!Object.hasOwn(declared,'resource_provider')&&!Object.hasOwn(declared,'result_verifier'))){
+   return verifyNativeOrigin({profile,definition,ref,workflow,components,lock,read});
+  }
+  // 旧发布在登记时明确冻结了宿主钩子，并仍使用原适配器合同。
+  resolveAgentWorkflowSkills(p,components,ref,profile.playbook);
+ }
+ const registered=p.registered_activity;
+ if(!definition&&!Object.hasOwn(p,'registered_activity')&&!Object.hasOwn(p,'skill_source')){
+  need(p.leadgen?.method_repository===lock.repository&&p.leadgen?.method_revision===lock.revision,'SKILL_ORIGIN');
+  return;
+ }
+ const source=p.skill_source;
+ need(definition?.protocol==='commander-foundation-v1'&&definition.profile===ref.path
+  &&profile.schema_version===1&&profile.contract?.workflow===workflow&&p.skill_runtime.tool_isolation==='registered_only'
+  &&registered?.resource_scope===definition.resource_scope&&typeof registered?.resource_scope==='string'&&registered.resource_scope.length>0
+  &&registered.binding_env_prefix===definition.binding_env_prefix&&/^[A-Z][A-Z0-9_]{0,63}$/.test(registered.binding_env_prefix??'')
+  &&!Object.hasOwn(p,'leadgen')&&source&&same(Object.keys(source).sort(),['repository','revision'])
+  &&source.repository===lock.repository&&source.revision===lock.revision,'SKILL_ORIGIN');
+ const capabilities=registered.capabilities;
+ need(capabilities&&typeof capabilities==='object'&&!Array.isArray(capabilities)
+  &&[p.adapter,...Object.values(capabilities)].every(path=>safe(path)&&Object.hasOwn(p.files,path)),'SKILL_ORIGIN');
 }
 export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
  const approved=new Set(),activities=snapshot.definitions.activities;
@@ -62,8 +126,8 @@ export async function verifyPilotFoundationBindings(snapshot,sourceOptions){
    &&collected.every(b=>wanted.has(key(b))),'COMPONENT_SET');
   const lock=async revision=>JSON.parse(await read({kind:'code',repo:REPO,revision,path:'.skills-source.json'}));
   const old=await lock(ref.revision),current=await lock(snapshot.revision);
-  need(['version','repository','revision','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k])
-   &&p.leadgen?.method_repository===old.repository&&p.leadgen?.method_revision===old.revision,'SKILL_ORIGIN');
+  need(['version','repository','revision','profile','loader_sha256'].every(k=>old[k]!==undefined&&old[k]===current[k]),'SKILL_ORIGIN');
+  await verifySkillOrigin({doc,ref,profile,workflow:workflow.payload.key,lock:old,components:collected,read});
   for(const b of collected)approved.add(b);
  }
  for(const a of activities)for(const b of a.payload.implementation_bindings??[])

@@ -1,6 +1,6 @@
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
+import {managedCiRecoveryMutationError,codingPathwayCompletionError} from '../lib/coding-pathway-completion.js';
 import {headedTaskMutation} from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -20,9 +20,10 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
         result: taskResult,
         description,
       } = req.body;
-      const reservedError = authoringMutationError(null, { result: taskResult });
+      const reservedError = authoringMutationError(null, { result: taskResult }) ?? managedCiRecoveryMutationError(taskResult);
       if (reservedError) return res.status(409).json(reservedError);
 
+      let stageResult;
       if (status !== undefined) {
         const current = await pool.query(
           `SELECT id, status, claimed_by, executor_kind, payload, result,
@@ -84,7 +85,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           if (currentTask.review_required_raw === 'true' && currentTask.review_status !== 'approved') {
             return res.status(422).json({code:'REVIEW_NOT_APPROVED',error:'完成前必须通过审核'});
           }
-          await verifyTaskCompletionPr(currentTask,req.body);
+          stageResult = (await verifyTaskCompletionPr(currentTask, req.body))?.stageResult;
         }
         if (isRelayTerminalStatus(status) && currentTask.status !== status) {
           const codingError = codingPathwayCompletionError(currentTask, status);
@@ -119,6 +120,10 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           setClauses.push(`${column} = $${paramIndex++}`);
           params.push(value);
         }
+      }
+      if (stageResult) {
+        setClauses.push(`result = COALESCE(result, '{}'::jsonb) || $${paramIndex++}::jsonb`);
+        params.push(JSON.stringify(stageResult));
       }
       if (taskResult !== undefined) {
         setClauses.push(`success_metrics = $${paramIndex++}`);

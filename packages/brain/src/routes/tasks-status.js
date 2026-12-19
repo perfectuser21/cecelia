@@ -1,6 +1,11 @@
-import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
+import { TOONFLOW_PREPARATION } from '../lib/toonflow-preparation.js';
+import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
+import { assertCanvasClaim, assertManagedToonflowRoute, readCanvasRoute } from '../lib/canvas-batch-source.js';
+import { assertToonflowBootstrapCandidate, hasToonflowBootstrapScope } from '../lib/toonflow-coding-bootstrap.js';
+import { verifyGitHubCandidate, assertToonflowOrdinaryPaths } from '../lib/managed-github-candidate.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
-import {codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
+import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -47,7 +52,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       });
     }
 
-    const reservedError = authoringMutationError(null, { result });
+    const reservedError = authoringMutationError(null, { result }) ?? managedCiRecoveryMutationError(result);
     if (reservedError) return res.status(409).json(reservedError);
 
     // Validate status value if provided
@@ -68,7 +73,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
 
     // Get current task
     const taskResult = await pool.query(
-      `SELECT id, status, claimed_by, executor_kind, task_type,
+      `SELECT id, status, claimed_by, executor_kind, task_type, description,
               payload->>'orchestrator' AS orchestrator,
               payload->>'review_required' AS review_required_raw,
               review_status, pr_url, pr_merged_at, payload, result
@@ -84,12 +89,53 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     const task = taskResult.rows[0];
-    const authoringError = authoringMutationError(task, { status });
+    const authoringError = authoringMutationError(task, { status, result });
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
-    if (proofMutationError && !isRelayTerminalStatus(status)) {
+    if (proofMutationError && (proofMutationError.code === 'CODING_QA_STAGE_RESERVED'
+      || !isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
       return res.status(422).json({ success: false, ...proofMutationError });
+    }
+    if (result && Object.hasOwn(result, TOONFLOW_PREPARATION) && !task.result?.[TOONFLOW_PREPARATION]) {
+      await assertManagedToonflowRoute(pool, task);
+    }
+    const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
+    if ((writesCandidate || status === 'completed_no_pr') && (
+      isCanvasRepository(task.payload?.repo) || hasToonflowBootstrapScope(task.payload?.map_scope)
+    )) {
+      try {
+        const route = await readCanvasRoute(pool, task.id);
+        if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)) {
+          await assertManagedToonflowRoute(pool, task);
+          if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_REQUIRES_PR' });
+          const candidate = result.ship_candidate;
+          const repo = managedRepositories.TOONFLOW.repo;
+          const pr = candidate?.pr_number, head = candidate?.head_sha;
+          const url = `https://github.com/${repo}/pull/${pr}`;
+          if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !task.claimed_by
+            || !Number.isSafeInteger(pr) || pr <= 0 || !/^[a-f0-9]{40}$/.test(head ?? '') || head === task.payload.base_sha
+            || candidate?.actor !== task.claimed_by || candidate?.task_id !== task.id
+            || candidate?.repo !== repo || candidate?.pr_url !== url || candidate?.stage !== 'candidate'
+            || candidate?.pr_state !== 'OPEN' || candidate?.merged !== false) {
+            return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_MISMATCH' });
+          }
+          const verified = await verifyGitHubCandidate({ repo, pr, head, url }, task.payload.base_sha, task.payload.branch)
+            .catch(() => null);
+          if (verified !== true) return res.status(verified === null ? 503 : 409)
+            .json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_UNVERIFIED' });
+          await assertToonflowOrdinaryPaths(head, task.payload.base_sha);
+        }
+        if (hasToonflowBootstrapScope(route?.map_scope) || hasToonflowBootstrapScope(task.payload?.map_scope)) {
+          if (status === 'completed_no_pr') return res.status(409).json({ success: false, code: 'TOONFLOW_BOOTSTRAP_REQUIRES_PR' });
+          await assertToonflowBootstrapCandidate(task, route, result.ship_candidate, {
+            verificationPatch: Object.keys(req.body).length === 1 ? result : undefined,
+          });
+        }
+      } catch (error) {
+        if (!error.status) throw error;
+        return res.status(error.status).json({ success: false, code: error.code });
+      }
     }
     const currentStatus = task.status;
     // 看门狗误阻断后的有头恢复必须先走原子 claim。否则 PATCH 会把空 owner
@@ -178,7 +224,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
         // "合法等待审核"误判成"进程死了"，触发 requeueTask 完整重新派发——
         // 产出多个重复 PR。转 blocked 后 liveness probe 不会再碰到它；
         // review 通过后由外部流程重新 PATCH completed，届时此闸放行。
-        await blockTask(task_id, { reason: 'review_not_approved', detail: 'review_status 非 approved，等待人工审核通过' });
+        pool.blockOnRejection('REVIEW_NOT_APPROVED', completionDb => blockTask(task_id, {
+          reason: 'review_not_approved', detail: 'review_status 非 approved，等待人工审核通过', completionDb,
+        }));
         return res.status(422).json({
           success: false,
           error: 'review_required=true 但 review_status 非 approved — 需先通过审核',
@@ -188,7 +236,8 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       }
 
     }
-    if (status === 'completed' && !isStatusNoop) await verifyTaskCompletionPr(task,req.body);
+    const stageResult = status === 'completed' && !isStatusNoop
+      ? (await verifyTaskCompletionPr(task, req.body))?.stageResult : null;
 
     if (isRelayTerminalStatus(status) && !isStatusNoop) {
       const codingError = codingPathwayCompletionError(task, status);
@@ -240,9 +289,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       setClauses.push('completed_at = COALESCE(completed_at, NOW())');
     }
 
-    if (result !== undefined) {
+    if (result !== undefined || stageResult) {
       setClauses.push(`result = COALESCE(result, '{}'::jsonb) || $${paramIdx++}::jsonb`);
-      params.push(JSON.stringify(result));
+      params.push(JSON.stringify(stageResult ? { ...result, ...stageResult } : result));
     }
 
     params.push(task_id);
@@ -353,7 +402,9 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
-      await blockTask(req.params.task_id,{reason:'pr_not_merged',detail:err.message});
+      pool.blockOnRejection(err.code, completionDb => blockTask(req.params.task_id, {
+        reason:'pr_not_merged', detail:err.message, completionDb,
+      }));
       return res.status(422).json({success:false,code:err.code,error:err.message,...(err.pr_url?{pr_url:err.pr_url}:{})});
     }
     console.error('Failed to update task:', err);

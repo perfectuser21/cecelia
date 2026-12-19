@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "workflow": "foundation_hash_challenge",
+    "goal": "按本单挑战计算摘要并验证主 Agent 与 Activity 子 Agent 的执行证据",
+    "activities": [
+      {
+        "key": "digest",
+        "order": 1,
+        "budget": {
+          "max_duration_s": 240,
+          "heartbeat_s": 10
+        },
+        "acceptance": {
+          "description": "同一任务的子 Agent 交付与独立计算一致的摘要"
+        },
+        "failure": {
+          "empty_ok": [],
+          "retryable": [],
+          "fatal": [
+            "invalid_input"
+          ],
+          "needs_human": {
+            "cases": [
+              "invalid_evidence"
+            ]
+          }
+        },
+        "runtime": {
+          "phase": "source",
+          "protocol": "json-stdio-v1",
+          "entry": "packages/brain/scripts/commander-workflow/codex-workflow-parent.mjs",
+          "executor_kind": "agent"
+        }
+      }
+    ]
+  },
+  "profile": {
+    "commander": {
+      "provider": "codex"
+    },
+    "workflow_agent": {
+      "workflow_skill": ".claude/skills/foundation-hash-challenge/SKILL.md",
+      "support_files": [
+        ".claude/skills/foundation-hash-challenge-digest/SKILL.md"
+      ]
+    },
+    "files": {
+      ".claude/skills/foundation-hash-challenge/SKILL.md": "101dfa17952bd9c0214c87c13bd110c41f62085dcd62b6b805dbd366a01f26c2",
+      ".claude/skills/foundation-hash-challenge-digest/SKILL.md": "ce2e177a994506534d96b5f7bc6148995abb0cfb8c9e844558d25ed31f4b5484"
+    }
+  }
+}

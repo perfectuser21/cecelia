@@ -18,6 +18,7 @@ export const CANVAS_SOURCE_PROTOCOL = 'canvas-batch-source-v1';
 export const CANVAS_MIGRATION_EVIDENCE = 'canvas_source_migration';
 export const CANVAS_REQUEST_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const CANVAS_ASSERTION_REF = `manual:bun test ${CANVAS_SOURCE.assertion_path} --test-name-pattern=groups`;
+export const CANVAS_MASHUP_OUTPUT_ASSERTION_REF = `manual:bun test ${CANVAS_SOURCE.assertion_path} --test-name-pattern=authorized`;
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const successorPolicy = freeze({
   ...CANVAS_SOURCE,
@@ -59,6 +60,7 @@ function sourceVersion(policy) {
 
 export const CANVAS_INITIAL_VERSION = sourceVersion(CANVAS_SOURCE);
 const v2 = sourceVersion(successorPolicy);
+export { v2 as CANVAS_SUCCESSOR_VERSION };
 const v3 = sourceVersion(v3Policy);
 export const CANVAS_SOURCE_VERSIONS = Object.freeze([CANVAS_INITIAL_VERSION, v2, v3]);
 export const CANVAS_SOURCE_EDGES = freeze([

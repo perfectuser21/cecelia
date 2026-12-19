@@ -110,6 +110,15 @@ describe('saveHandoff', () => {
     expect(fs.readdirSync(tmpDir)).toHaveLength(0);
   });
 
+  it('已完成的 Toonflow 原交接待接棒期间，有头会话不能覆盖和触发另一棒', async () => {
+    const pool = { query: vi.fn().mockResolvedValueOnce({ rowCount: 0 })
+      .mockResolvedValueOnce({ rows: [{ post_merge_relay_state: 'pending' }] }) };
+    const replacement = buildHandoff({ task_id: TASK_ID, next_steps: [{ kind: 'dispatch_headless', title: '另一棒' }] });
+    await expect(saveHandoff({ pool }, replacement)).rejects.toMatchObject({ code: 'TOONFLOW_POST_MERGE_RELAY_PENDING' });
+    expect(pool.query).toHaveBeenCalledTimes(2);
+    expect(fs.readdirSync(tmpDir)).toHaveLength(0);
+  });
+
   it('DB 失败 → 抛错且不写镜像文件（防分裂态）', async () => {
     const pool = { query: vi.fn(async () => { throw new Error('db down'); }) };
     const h = buildHandoff({ task_id: TASK_ID });

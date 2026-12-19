@@ -1,6 +1,36 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.367
+**Brain 版本**: 1.445.562
+
+原生 Workflow 验收完成后，中英文任务页依据同一运行、冻结活动和独立验收回执同步业务摘要与完成进度。
+
+旧 Commander 的 Agent 活动结束回执保留原文并按未知结果入账。历史对账只读冻结执行机的原始记录，缺少可靠停止证明时保留执行权。
+
+Agent API 超时后取消活动回合，确认终态并核验删除回执，无法确认时记录未确认。
+
+Workspace 有头开发任务可按原路由、分支及候选身份进入受保护独立验收补件流程；部署后验收条件须经独立签名阶段审查，凭证绑定当前候选、基线和完整后置项，合前补件不得占用后置项。
+
+提供固定来源和摘要校验的 Skill 包读取与显式 Agent API 调用；不自动启用调度或 Notion 入口。
+
+登记仓和 Workspace 的普通编码任务按各自正式路由与当前开发、QA 双授权判断能否并行。同项目中的异仓写入可以并行，同仓写入、身份不明及未完成的依赖继续阻挡派发。
+
+Notion 委派按来源库、租户、机器与受管仓库查找当前实测部署的 Workflow。通用接入固定实际发布版本，Worker 核验原生 Workflow Skill 后启动 Codex。
+
+`NOTION_FOUNDATION_SCOPES` 为组织级接入数组。每项须有 `source_database_id`、`source_tenant_id`、`tenant_id`、`machine_id` 和 `repo`。可选 `fixed_input` 用于所有同范围任务的受信业务参数，按所选输入契约注入。有设备选择时，`phone_registry_host` 须匹配启用设备的台账主机，Skill 输入须声明 `phone_selection`。中文备注支持 `[workflow:正式键]`，工作流关系按正式目录投影页 ID 解析。
+
+中央调度核验已登记的 Toonflow 普通候选与同提交的官方 CI，随后使用同一原任务接力到受保护独立 QA。
+
+Workspace 独立验收采用单独的受管 QA 授权，按仓库核验并派发固定候选。受管开发和通用 Harness 独立授权。
+
+Workspace 受管编码失败观察核验同仓 PR 当前提交、与基线相同的固定 L3 工作流及已失败的 Dashboard 或 API 代码检查步骤。依赖安装、安全审计和汇总结果不能单独触发续跑。
+
+受管编码可在当前 PR 的真实源码 CI 失败、旧 Worker 已签名退出时恢复原任务。续跑沿用原账号与分支，重复事件共享同一个运行编号。
+
+`POST /api/brain/internal/coding-merge/reconcile` 是 orphan 误报后的窄恢复边界。它先在无锁阶段重验完整 coding pathway、独立 Ed25519 PASS 及 GitHub 原生 PR URL、HEAD、MERGED、merge SHA，再以 failed orphan 快照 CAS 在短事务内保留原证据、写 completed/合并事实和单次 task event；replay 不重复写入。
+
+Poteto QA 受保护清单 v3 以 `repo + task_id + frozen criterion + candidate_revision` 唯一登记 `case_id` 与 case 定义的 canonical SHA-256。issuer 只从 Brain 原单和 GitHub pin 注入身份，隔离 probe 精确读回并把 case pin 纳入签名证据；v1/v2 清单继续只读兼容，当前变更不启用强制门禁。
+
+`poteto-qa-cases.mjs` 是独立 root 管理入口。它拒绝调用者提供 fixture 摘要，从实际非空 fixture 计算 SHA-256，以 fsync 和 rename 原子发布不可变 generation，并在读回时按字段值复核指针、case pin 和 fixture 字节。登记树、release 与 active profile 保持 root 独占写，并向固定 Worker 组开放只读。probe 可从独立登记目录加载新 Task，旧清单和旧镜像保持独立。release 激活要求同目录 launcher、probe、manifest 和管理命令完整且受保护。
 
 开发任务无 PR 的终态不触发项目接棒，也不计入项目完成数；非开发任务的无 PR 完成仍保持原语义。
 未经 GitHub 验真的 metrics 合并声明不得改变 dev 任务；可信合并回调提升无 PR 任务时刷新对应 KR 进度。

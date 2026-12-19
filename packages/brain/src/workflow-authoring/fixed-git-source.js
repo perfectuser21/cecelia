@@ -80,7 +80,7 @@ async function readGitFile(source, { fetchFn=globalThis.fetch, resolveToken=asyn
     try{return await result;}finally{pending.delete(key);}
   }
   const commit=await readObject('commits',revision,value=>{
-    if(value.sha!==revision||!SHA.test(value.tree?.sha||'')||(canvasPin&&value.tree.sha!==canvasPin.tree))fail('commit不匹配');
+    if(value.sha!==revision||!SHA.test(value.tree?.sha||'')||(canvasPin?.tree&&value.tree.sha!==canvasPin.tree))fail('commit不匹配');
     if(canvasPin?.predecessor&&(value.parents?.length!==1||value.parents[0]?.sha!==canvasPin.predecessor))fail('Canvas前驱不匹配');
     return Object.freeze({sha:value.sha,tree:Object.freeze({sha:value.tree.sha})});
   });

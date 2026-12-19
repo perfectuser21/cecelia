@@ -4,7 +4,8 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {afterEach,expect,test,vi} from 'vitest';
 import {prepareFoundationJob} from '../../../scripts/commander-workflow/foundation-worker-bundle.mjs';
-import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest} from '../../../scripts/commander-workflow/foundation-worker.mjs';
+import {loadCommanderManifest} from '../../../scripts/commander-workflow/host.mjs';
+import {runFoundationWorkerOnce,readWorkerConfig,createFoundationRequest,inheritedAgentRootFd} from '../../../scripts/commander-workflow/foundation-worker.mjs';
 import {parseFoundationProfile,preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 const roots=[];const hash=data=>createHash('sha256').update(data).digest('hex');
 function fixture(){
@@ -43,6 +44,27 @@ test('发布包复制到每run独立目录，身份与截止时间由Brain固定
  expect(p.readyBody.profile_document).toBe(f.text);expect(p.readyBody.definition_sha256).toMatch(/^[a-f0-9]{64}$/);
  const nextId=randomUUID(),other=prepareFoundationJob({...f.job,run_id:nextId,input:{run_tag:nextId}},f.config);expect(other.manifest.profile.cwd).not.toBe(p.manifest.profile.cwd);
 });
+test('原生启动的运行版本绑定启动器和所有权，旧模式不受这些文件漂移影响',()=>{
+ const f=fixture(),prepared=prepareFoundationJob(f.job,f.config);
+ const native=structuredClone(prepared.manifest);
+ native.profile.workflow_agent={workflow_skill:'workflow/SKILL.md'};
+ const nativePath=path.join(f.root,'native.json');
+ fs.writeFileSync(nativePath,JSON.stringify(native));
+ const baseNative=loadCommanderManifest(nativePath);
+ const baseLegacy=loadCommanderManifest(prepared.manifestPath);
+ const read=fs.readFileSync.bind(fs);
+ let changed;
+ vi.spyOn(fs,'readFileSync').mockImplementation((file,...args)=>{
+  const bytes=read(file,...args);
+  return file instanceof URL && file.pathname.endsWith('/'+changed)?Buffer.concat([bytes,Buffer.from('\n// fixture drift')]):bytes;
+ });
+ for(const file of ['capability-cli.mjs','workflow-capabilities.mjs','codex-workflow-parent.mjs','workflow-app-server.mjs','agent-root-control.mjs','delegated-run-ownership.mjs']){
+  changed=file;
+  expect(()=>baseNative.verifySource()).toThrow('commander_runtime_source_drift');
+  expect(loadCommanderManifest(nativePath).revision).not.toBe(baseNative.revision);
+  expect(loadCommanderManifest(prepared.manifestPath).revision).toBe(baseLegacy.revision);
+ }
+});
 test('恢复保持同manifest和业务产物；输入、deadline变化拒绝',()=>{
  const f=fixture(),first=prepareFoundationJob(f.job,f.config);fs.writeFileSync(path.join(first.manifest.profile.cwd,'output.json'),'original');
  expect(prepareFoundationJob(f.job,f.config).manifest).toEqual(first.manifest);expect(fs.readFileSync(path.join(first.manifest.profile.cwd,'output.json'),'utf8')).toBe('original');
@@ -79,6 +101,9 @@ test('配置拒绝远程明文URL、他人可写文件和任意command',()=>{
  fs.chmodSync(file,0o666);expect(()=>readWorkerConfig(file)).toThrow(/config/);fs.chmodSync(file,0o600);
  fs.writeFileSync(file,JSON.stringify({...f.config,brain_url:'http://example.com'}));expect(()=>readWorkerConfig(file)).toThrow(/url/);
  fs.writeFileSync(file,JSON.stringify({...f.config,command:'sh'}));expect(()=>readWorkerConfig(file)).toThrow(/config/);
+ expect(inheritedAgentRootFd({})).toBeUndefined();
+ for(const candidate of ['2','3junk','405586'])
+  expect(()=>inheritedAgentRootFd({FOUNDATION_AGENT_ROOT_CONTROL_FD:candidate})).toThrow(/agent_root_control/);
 });
 
 test('源码预检失败回写明确原因且不启动；已ready任务由服务端保留blocked',async()=>{
@@ -123,4 +148,65 @@ test('Commander调用时限随固定runtime进入run哈希，不能退回默认�
   const f=fixture(),launch=vi.fn(),calls=[];const request=async route=>{calls.push(route);if(route==='/claim')return {job:f.job};throw failure;};
   await expect(runFoundationWorkerOnce(f.config,{request,launch})).rejects.toThrow(failure.message);expect(launch).not.toHaveBeenCalled();expect(calls).toHaveLength(2);
  }
+});
+
+test('从正常领单入口启动单个 Workflow Skill，新模式无需 Activity 适配器', async () => {
+  const f = fixture();
+  f.config.codex_command = process.execPath;
+  f.config.codex_auth = { mode: 'subscription', home: f.root };
+  const doc = JSON.parse(f.text);
+  delete doc.profile.adapter;
+  delete doc.profile.files['adapter.mjs'];
+  delete doc.profile.files['work.mjs'];
+  const { repo, revision } = f.job.runtime.profile_ref;
+  const workflowSkill = 'workflow/SKILL.md';
+  const childSkill = 'activity/SKILL.md';
+  doc.profile.workflow_agent = { workflow_skill: workflowSkill };
+  doc.profile.commander = { provider: 'codex', model: 'fixture' };
+  for (const relative of [workflowSkill, childSkill]) {
+    const target = path.join(f.installed, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, '# 冻结方法');
+    const sha = hash(fs.readFileSync(target));
+    doc.profile.files[relative] = sha;
+    f.job.release.payload.components.push({ kind: 'skill', repo, revision, path: relative, digest: 'sha256:' + sha });
+  }
+  const text = JSON.stringify(doc);
+  fs.writeFileSync(path.join(f.installed, 'profile.json'), text);
+  f.job.runtime.profile_ref.digest = 'sha256:' + hash(text);
+  f.job.release.payload.components.find(component => component.path === 'profile.json').digest = f.job.runtime.profile_ref.digest;
+  const prepared=prepareFoundationJob(f.job,f.config);
+  expect(prepared.manifest.profile.commander.codexBinSha256).toBe(hash(fs.readFileSync(fs.realpathSync(process.execPath))));
+  expect(prepared.manifest.profile.workflow_agent.support_files).toEqual([childSkill]);
+  expect(prepared.manifest.profile.adapter).toBeUndefined();
+  let startAttempts=0;
+  const request = vi.fn(async (route,body) => {
+    if(route==='/claim')return {job:f.job};
+    if(route.endsWith('/ready'))return {run:prepared.manifest.run};
+    if(route.endsWith('/activity-progress')){
+      if(body.action==='start'&&++startAttempts<=2)throw Object.assign(Error('transient_disconnect'),{status:503});
+      return {task_id:f.job.task_id,run_id:f.job.run_id,id:body.id,action:body.action,replayed:false};
+    }
+    return {status:'blocked',task_id:f.job.task_id,run_id:f.job.run_id};
+  });
+  const launch = vi.fn(async (_prepared,{onActivityProgress}) => {
+    for(const event of [{id:'unknown',action:'start'},{id:'work',action:'start',run_id:randomUUID()},
+      {id:'work',action:'start'},{id:'work',action:'delivered',task_id:randomUUID()}])onActivityProgress(event);
+  });
+  const result = await runFoundationWorkerOnce(f.config,{request,launch,agentRootFd:45});
+  expect(result.status).toBe('blocked');
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(launch).toHaveBeenCalledWith(prepared,{onActivityProgress:expect.any(Function)});
+  const start=`/tasks/${f.job.task_id}`;
+  expect(request.mock.calls.map(([route])=>route)).toEqual(['/claim',start+'/ready',...Array(4).fill(start+'/activity-progress'),start+'/reconcile']);
+  expect(request.mock.calls.filter(([route])=>route.endsWith('/activity-progress')).map(([,body])=>body)).toEqual(
+    ['start','start','start','delivered'].map(action=>({machine_id:f.config.machine_id,run_id:f.job.run_id,id:'work',action})));
+  const assignedTenant=randomUUID();
+  f.job.tenant_id=assignedTenant;
+  const privilegedLaunch=vi.fn();
+  await runFoundationWorkerOnce(f.config,{request,launch:privilegedLaunch,agentRootFd:45});
+  expect(privilegedLaunch).toHaveBeenCalledWith(prepared,{onActivityProgress:expect.any(Function),tenantId:assignedTenant,agentRootControl:{fd:45,scope:{
+    task_id:f.job.task_id,run_id:f.job.run_id,tenant_id:assignedTenant,machine_id:f.config.machine_id,
+  }}});
+  expect(prepared.manifest.run.input).not.toHaveProperty('tenant_id');
 });
