@@ -208,5 +208,87 @@
         }
       ]
     }
+  },
+  "v3_baseline_advance": {
+    "head": "d099d780ad5c0fe76b54cc63a5ddf0034090d7a8",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+      },
+      "merge_base_commit": {
+        "sha": "3d78ec80b2810be4bf32fb23e9279b3944066828"
+      },
+      "commits": [
+        {
+          "sha": "d099d780ad5c0fe76b54cc63a5ddf0034090d7a8"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/index.vue",
+          "status": "modified"
+        }
+      ]
+    }
+  },
+  "v3_in_scope": {
+    "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "d099d780ad5c0fe76b54cc63a5ddf0034090d7a8"
+      },
+      "merge_base_commit": {
+        "sha": "d099d780ad5c0fe76b54cc63a5ddf0034090d7a8"
+      },
+      "commits": [
+        {
+          "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/index.vue",
+          "status": "modified"
+        }
+      ]
+    }
+  },
+  "v3_mixed": {
+    "head": "ffffffffffffffffffffffffffffffffffffffff",
+    "response": {
+      "status": "ahead",
+      "ahead_by": 1,
+      "behind_by": 0,
+      "total_commits": 1,
+      "base_commit": {
+        "sha": "d099d780ad5c0fe76b54cc63a5ddf0034090d7a8"
+      },
+      "merge_base_commit": {
+        "sha": "d099d780ad5c0fe76b54cc63a5ddf0034090d7a8"
+      },
+      "commits": [
+        {
+          "sha": "ffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "files": [
+        {
+          "filename": "packages/nodes/mashupNode/src/index.vue",
+          "status": "modified"
+        },
+        {
+          "filename": "deploy/delivery/readme.md",
+          "status": "modified"
+        }
+      ]
+    }
   }
 }
