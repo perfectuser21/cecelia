@@ -30,5 +30,5 @@ it('heartbeat forwards same epoch without converting microseconds', async () => 
   const epoch = '2026-11-14 10:00:00.123456+00';
   const res = await request(app()).post('/tasks/task/heartbeat').send({ claimer: 'worker', claim_epoch: epoch, lease_seconds: 120 });
   expect(res.status).toBe(200);
-  expect(mocks.heartbeat).toHaveBeenCalledWith({ isolated: true }, { taskId: 'task', claimer: 'worker', claimEpoch: epoch, leaseSeconds: 120 });
+  expect(mocks.heartbeat).toHaveBeenCalledWith({ isolated: true }, { taskId: 'task', claimer: 'worker', claimEpoch: epoch, leaseSeconds: 120, audioPlanCaller: expect.any(Object) });
 });

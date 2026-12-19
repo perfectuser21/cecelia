@@ -12,6 +12,8 @@
 import os from 'os';
 import pool, { getPoolHealth } from '../db.js';
 import { evaluateCpuHealth } from '../platform-utils.js';
+import { isRetiredDevelopmentTask } from '../lib/task-type-registry.js';
+import { unresolvedNativeAgentSql } from '../device-lock-helpers.js';
 
 // ============================================================
 // 阈值定义
@@ -243,11 +245,13 @@ function collectErrorRateMetric() {
  * 收集队列深度指标
  */
 async function collectQueueDepthMetric() {
-  const queueDepth = await getQueueDepth();
-  const status = getThresholdStatus(queueDepth, THRESHOLDS.queueDepth);
+  const { eligible, total } = await getQueueDepth();
+  const status = getThresholdStatus(eligible, THRESHOLDS.queueDepth);
 
   return {
-    value: queueDepth,
+    value: eligible,
+    total,
+    totalStatus: getThresholdStatus(total, THRESHOLDS.queueDepth),
     status,
     unit: 'tasks',
     timestamp: Date.now()
@@ -311,15 +315,32 @@ async function getQueueDepth() {
   const client = await pool.connect();
   try {
     const result = await client.query(`
-      SELECT COUNT(*) as count
-      FROM tasks
-      WHERE status IN ('queued', 'pending')
+      WITH candidates AS (
+        SELECT t.task_type,
+               (t.payload->>'coding_workflow' IN ('true', 't')) IS TRUE AS coding_workflow,
+               (t.payload->>'harness_mode' IN ('true', 't')) IS TRUE AS harness_mode,
+               (t.payload->'kernel_continuation' = 'true'::jsonb) IS TRUE AS kernel_continuation,
+               COUNT(*) AS count
+        FROM tasks t
+        WHERE t.status = 'queued' AND t.claimed_by IS NULL
+          AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-v2'
+          AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1'
+          AND NOT ${unresolvedNativeAgentSql('t.id::text')}
+        GROUP BY 1, 2, 3, 4
+      )
+      SELECT (SELECT COUNT(*) FROM tasks WHERE status IN ('queued', 'pending')) AS total,
+             COALESCE(jsonb_agg(to_jsonb(candidates)), '[]'::jsonb) AS groups
+      FROM candidates
     `);
-
-    return parseInt(result.rows[0].count, 10);
+    const { total, groups } = result.rows[0];
+    const eligible = groups.reduce((sum, row) => {
+      const task = { task_type: row.task_type, payload: row };
+      return sum + (isRetiredDevelopmentTask(task) ? 0 : Number(row.count));
+    }, 0);
+    return { eligible, total: Number(total) };
   } catch (error) {
     console.error('[Metrics] Failed to get queue depth:', error);
-    return 0;
+    return { eligible: metricsCache.queueDepth.value, total: metricsCache.queueDepth.total ?? metricsCache.queueDepth.value };
   } finally {
     client.release();
   }

@@ -32,6 +32,45 @@ describe('PATCH /api/brain/tasks/:task_id — result 补写 [BEHAVIOR]', () => {
     app.use('/api/brain', router);
   });
 
+  it.each([
+    ['过期运行', 'previous-run', 409],
+    ['当前运行', 'current-run', 200],
+    ['未传运行号', undefined, 200],
+  ])('Toonflow 普通候选登记核对运行号：%s', async (_, run_id, expected) => {
+    const github = await import('../../lib/managed-github-candidate.js');
+    const verify = vi.spyOn(github, 'verifyGitHubCandidate').mockResolvedValue(true);
+    const paths = vi.spyOn(github, 'assertToonflowOrdinaryPaths').mockResolvedValue();
+    const repo = 'perfectuser21/zenithjoy-toonflow';
+    const payload = {
+      repo: 'zenithjoy-toonflow', base_repo: repo, base_ref: 'refs/heads/master', base_sha: 'a'.repeat(40),
+      branch: 'cp-run-check', map_scope: ['toonflow_managed_coding'], current_run_id: 'current-run',
+    };
+    const task = { id: 't1', claimed_by: 'worker', executor_kind: 'external-worker', task_type: 'codex_dev',
+      status: 'in_progress', payload, result: {} };
+    const route = {
+      repo: payload.repo, payload_repo: payload.repo, payload_base_repo: repo, payload_base_ref: payload.base_ref,
+      payload_base_sha: payload.base_sha, payload_branch: payload.branch, map_scope: payload.map_scope,
+      receipt_id: 'receipt', payload_receipt_id: 'receipt', pipeline: 'agent_development', impact_contract_required: false,
+      evidence: { base_ref: payload.base_ref, base_sha: payload.base_sha, branch: payload.branch },
+    };
+    mockQuery.mockImplementation(async sql => ({ rows: [sql.includes('LEFT JOIN LATERAL') ? route : task] }));
+    const ship_candidate = { schema_version: 1, task_id: task.id, actor: task.claimed_by, run_id,
+      repo, pr_number: 42, pr_url: `https://github.com/${repo}/pull/42`, head_sha: 'b'.repeat(40),
+      stage: 'candidate', pr_state: 'OPEN', merged: false };
+    try {
+      const res = await request(app).patch('/api/brain/tasks/t1').send({ result: { ship_candidate } });
+      expect(res.status, JSON.stringify(res.body)).toBe(expected);
+      if (expected === 409) expect(res.body.code).toBe('TOONFLOW_CODING_CANDIDATE_MISMATCH');
+      const writes = mockQuery.mock.calls.filter(([sql]) => /UPDATE tasks SET/.test(sql));
+      expect(writes).toHaveLength(expected === 409 ? 0 : 1);
+      expect(verify).toHaveBeenCalledTimes(writes.length);
+      expect(paths).toHaveBeenCalledTimes(writes.length);
+    } finally {
+      verify.mockRestore();
+      paths.mockRestore();
+    }
+  });
+
   it('常规补写不能修改由独立 QA 维护的子单结果', async () => {
     mockQuery.mockResolvedValueOnce({rows:[{id:'t1',status:'in_progress',payload:{registered_qa_author:{}}}]});
     const res=await request(app).patch('/api/brain/tasks/t1').send({result:{note:'本地读取确认'}});

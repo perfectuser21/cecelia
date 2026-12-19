@@ -49,9 +49,7 @@ export function createFoundationRequest(config,{env=process.env,fetchFn=globalTh
   return data;
  };
 }
-export async function launchFoundationSupervisor(prepared,{env=process.env,tenantId,agentRootControl,onActivityProgress}={}){
- if(env.DBOS_DURABLE_ENABLED!=='true'||!env.COMMANDER_DATABASE_URL)fail('database_configuration_required');
- // Brain内部令牌只供此调度客户端，不下传给业务宿主和其子进程。
+export function supervisorEnvironment(env,provider,tenantId){
  const childEnv={...env};
  delete childEnv.CECELIA_INTERNAL_TOKEN;
  // 只接受领取回执中的租户，禁止继承外层环境或业务输入指定的租户。
@@ -59,6 +57,14 @@ export async function launchFoundationSupervisor(prepared,{env=process.env,tenan
  if(tenantId)childEnv.CECELIA_CAPABILITY_TENANT=tenantId;
  delete childEnv.COMMANDER_AGENT_ROOT_SCOPE;
  delete childEnv.FOUNDATION_AGENT_ROOT_CONTROL_FD;
+ if(provider==='openai_agents')delete childEnv.CODEX_HOME;
+ else delete childEnv.OPENAI_AGENTS_API_KEY;
+ return childEnv;
+}
+export async function launchFoundationSupervisor(prepared,{env=process.env,tenantId,agentRootControl,onActivityProgress}={}){
+ if(env.DBOS_DURABLE_ENABLED!=='true'||!env.COMMANDER_DATABASE_URL)fail('database_configuration_required');
+ // Brain内部令牌只供此调度客户端，API凭据只供API宿主。
+ const childEnv=supervisorEnvironment(env,prepared.manifest.profile.commander?.provider,tenantId);
  if(agentRootControl)childEnv.COMMANDER_AGENT_ROOT_SCOPE=JSON.stringify(agentRootControl.scope);
  const log=fs.openSync(path.join(prepared.runDirectory,'worker-supervisor.log'),'a',0o600);
  try{

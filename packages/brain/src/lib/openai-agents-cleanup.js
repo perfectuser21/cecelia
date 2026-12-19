@@ -3,9 +3,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 const SESSION_URL = 'https://api.openai.com/v1/agents/sessions';
 const TERMINAL_TURNS = new Set(['completed', 'failed', 'cancelled']);
 const ACTIVE_TURNS = new Set(['queued', 'in_progress', 'waiting']);
+export const AGENTS_CLEANUP_BUDGET_MS = 20_000;
 
 // Cleanup has its own bounded signal: the request's signal is already aborted on timeout.
-export async function cleanupAgentSession(fetchImpl, headers, sessionId, turnId, cancelActive, timeoutMs = 20_000) {
+export async function cleanupAgentSession(fetchImpl, headers, sessionId, turnId, cancelActive, timeoutMs = AGENTS_CLEANUP_BUDGET_MS) {
   const signal = AbortSignal.timeout(timeoutMs);
   const request = (url, method, body) => fetchImpl(url, {
     method, headers, redirect: 'error', signal, ...(body ? { body: JSON.stringify(body) } : {}),

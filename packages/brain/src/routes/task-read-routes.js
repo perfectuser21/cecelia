@@ -1,0 +1,141 @@
+import { queueLaneSql } from '../task-queue-lanes.js';
+import { parseTaskListQuery } from '../lib/task-list-query.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INVALID_TASK_ID = { error: 'Invalid task id: must be a UUID' };
+
+export function registerTaskReadRoutes(router, pool) {
+  // GET /tasks — 列出任务
+  router.get('/', async (req, res) => {
+    const parsed = parseTaskListQuery(req.query, { defaultLimit: 200 });
+    if (!parsed.ok) return res.status(parsed.status).json(parsed.body);
+    try {
+      const { status, limit } = parsed;
+      const { area_id, project_id, task_type, journey_id, offset = '0' } = req.query;
+
+      const conditions = [];
+      const params = [];
+      let paramIndex = 1;
+
+      if (status) {
+        conditions.push(`status = $${paramIndex++}`);
+        params.push(status);
+      }
+      if (area_id) {
+        conditions.push(`area_id = $${paramIndex++}`);
+        params.push(area_id);
+      }
+      if (project_id) {
+        conditions.push(`project_id = $${paramIndex++}`);
+        params.push(project_id);
+      }
+      if (task_type) {
+        conditions.push(`task_type = $${paramIndex++}`);
+        params.push(task_type);
+      }
+      // journey_id 存于 payload JSONB（tasks 表无顶层 journey_id 列），不能当普通列名处理
+      if (journey_id) {
+        conditions.push(`payload->>'journey_id' = $${paramIndex++}`);
+        params.push(journey_id);
+      }
+
+      let query = `SELECT id, title, status, priority, task_type, project_id, area_id,
+                          claimed_by, executor_kind, created_at, completed_at, updated_at,
+                          ${queueLaneSql('tasks')} AS queue_lane
+                   FROM tasks`;
+      if (conditions.length > 0) {
+        query += ' WHERE ' + conditions.join(' AND ');
+      }
+      query += ` ORDER BY created_at DESC LIMIT $${paramIndex++} OFFSET $${paramIndex++}`;
+      params.push(limit, parseInt(offset));
+
+      const result = await pool.query(query, params);
+      res.json(result.rows);
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to list tasks', details: err.message });
+    }
+  });
+
+  // GET /tasks/:id — 获取单个 task
+  router.get('/:id', async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json(INVALID_TASK_ID);
+    try {
+      const result = await pool.query(
+        'SELECT * FROM tasks WHERE id = $1',
+        [req.params.id]
+      );
+      if (!result.rows.length) {
+        return res.status(404).json({ error: 'Task not found', id: req.params.id });
+      }
+      res.json(result.rows[0]);
+    } catch (err) {
+      if (err.code === '22P02') return res.status(400).json(INVALID_TASK_ID);
+      res.status(500).json({ error: 'Failed to get task', details: err.message });
+    }
+  });
+
+  // GET /tasks/:id/chain — 接力棒：这条任务所在的整条链（根 / 有序子任务 / 交接日志）。
+  // 给人看也给下一个大脑看：根目标 + 每棒做到哪 + 最近 handoff。
+  router.get('/:id/chain', async (req, res) => {
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json(INVALID_TASK_ID);
+    try {
+      const { getChainContext } = await import('../handoff.js');
+      const ctx = await getChainContext({ pool }, req.params.id, { limit: 10 });
+      if (!ctx) return res.status(404).json({ error: 'Task not found', id: req.params.id });
+      let children;
+      let logRows;
+      if (ctx.root.kind === 'project') {
+        // 新路径：根 = projects 行（棒1，决策 ee4842a6/3feeae3e）。children/log 按 project_id 取，
+        // 不走旧的 parent_task_id 递归（root.id 是 projects.id，不是 task id）。
+        ({ rows: children } = await pool.query(
+          `SELECT id, title, status, task_type, sequence_no, completed_at,
+                  result->'handoff'->'verdict' AS verdict,
+                  (result->'handoff'->'done'->>0) AS last_done,
+                  result->'handoff'->'next_steps' AS next_steps
+             FROM tasks WHERE project_id = $1::uuid AND task_type <> 'project'
+            ORDER BY sequence_no NULLS LAST, created_at`,
+          [ctx.root.id]
+        ));
+        ({ rows: logRows } = await pool.query(
+          `SELECT e AS entry FROM tasks t,
+                jsonb_array_elements(COALESCE(t.result->'handoff_log', '[]'::jsonb)) e
+           WHERE t.project_id = $1::uuid AND t.task_type <> 'project'
+           ORDER BY e->>'at' DESC LIMIT 50`,
+          [ctx.root.id]
+        ));
+      } else {
+        ({ rows: children } = await pool.query(
+          `SELECT id, title, status, task_type, sequence_no, completed_at,
+                  result->'handoff'->'verdict' AS verdict,
+                  (result->'handoff'->'done'->>0) AS last_done,
+                  result->'handoff'->'next_steps' AS next_steps
+             FROM tasks WHERE parent_task_id = $1::uuid
+            ORDER BY sequence_no NULLS LAST, created_at`,
+          [ctx.root.id]
+        ));
+        ({ rows: logRows } = await pool.query(
+          `WITH RECURSIVE down AS (
+             SELECT id, 0 AS depth FROM tasks WHERE id = $1::uuid
+             UNION ALL
+             SELECT t.id, down.depth + 1 FROM tasks t JOIN down ON t.parent_task_id = down.id WHERE down.depth < 12
+           )
+           SELECT e AS entry FROM tasks t JOIN down d ON d.id = t.id,
+                jsonb_array_elements(COALESCE(t.result->'handoff_log', '[]'::jsonb)) e
+            ORDER BY e->>'at' DESC LIMIT 50`,
+          [ctx.root.id]
+        ));
+      }
+      res.json({
+        root: ctx.root,
+        self: ctx.self,
+        is_chained: ctx.is_chained,
+        position: ctx.position,
+        children,
+        log: logRows.map((r) => r.entry),
+        recent_handoffs: ctx.recent,
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to get chain', details: err.message });
+    }
+  });
+}

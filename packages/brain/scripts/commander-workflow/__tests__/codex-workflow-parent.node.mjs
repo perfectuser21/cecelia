@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {activityProgressTests} from './activity-progress-mcp.node.mjs';
 import {appServerFixture} from './app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {runWorkflowVerifier} from '../workflow-verifier.mjs';
@@ -288,45 +289,7 @@ test('independent verifier process terminates at the fixed deadline even if it n
   assert(Date.now()-now<3000);
 });
 
-test('native progress forwards separate identified tool receipts while Codex is still running',async t=>{
-  const launch=fixture(t),events=[];
-  launch.activityKeys=['prepare','inspect'];
-  launch.onActivityProgress=event=>events.push(event);
-  const progressCommand=step=>`printf 'FOUNDATION_ACTIVITY %s %s\\\\n' ${step}`;
-  const cliShell=program=>`/bin/zsh -lc "${program}"`;
-  const completedCommand=(command,aggregatedOutput,exitCode=0)=>({type:'commandExecution',status:exitCode?'failed':'completed',exitCode,command,aggregatedOutput});
-  const lines=[
-    {type:'agentMessage',text:'FOUNDATION_ACTIVITY start preflight'},
-    completedCommand(cliShell(progressCommand('start unknown')), 'FOUNDATION_ACTIVITY start unknown\n'),
-    completedCommand(cliShell(progressCommand('fail prepare')), 'FOUNDATION_ACTIVITY fail prepare\n',1),
-    completedCommand(cliShell('adb shell uiautomator dump'), 'FOUNDATION_ACTIVITY start inspect\n'),
-    completedCommand(cliShell(`cat evidence.txt\n${progressCommand('start inspect')}`), 'FOUNDATION_ACTIVITY start inspect\n'),
-    completedCommand(cliShell(`date +%s; cat evidence.txt; ${progressCommand('start inspect')}`), '1796911967\nFOUNDATION_ACTIVITY start inspect\n'),
-    completedCommand(cliShell(progressCommand('start inspect')), 'FOUNDATION_ACTIVITY start prepare\n'),
-    completedCommand(cliShell(progressCommand('start prepare')), 'FOUNDATION_ACTIVITY start prepare\nFOUNDATION_ACTIVITY start inspect\n'),
-    completedCommand(cliShell(`date +%s\n${progressCommand('start prepare')}`), '1796911967\nFOUNDATION_ACTIVITY start prepare\n'),
-    completedCommand(cliShell(`date +%s; ${progressCommand('delivered prepare')}`), '1796911968\nFOUNDATION_ACTIVITY delivered prepare\n'),
-    completedCommand(cliShell(progressCommand('start inspect')), 'FOUNDATION_ACTIVITY start inspect\n'),
-  ];
-  const native=nativeFixture(`
-    const lines=${JSON.stringify(lines)}.map((item,id)=>({...item,id:String(id),cwd:thread.cwd,commandActions:[]}));
-    notify('item/completed',{threadId:require('node:crypto').randomUUID(),turnId,item:lines.at(-1)});
-    notify('item/started',{turnId,item:lines.at(-1)});
-    const payload=lines.map(item=>JSON.stringify({method:'item/completed',params:{threadId,turnId,item}})+'\\n').join('');
-    process.stdout.write(payload.slice(0,payload.length-46));
-    setTimeout(()=>process.stdout.write(payload.slice(-46)),5);
-    setTimeout(finishTurn,300);
-  `);
-  let ended=false;
-  const completed=runCodexWorkflowParent(launch,native).then(()=>{ended=true;});
-  for(let attempt=0;attempt<200&&events.length<3&&!ended;attempt++)
-    await new Promise(resolve=>setTimeout(resolve,5));
-  assert.equal(ended,false);
-  assert.deepEqual(events,[{id:'prepare',action:'start'},{id:'prepare',action:'delivered'},{id:'inspect',action:'start'}]);
-  await completed;
-  assert.equal(native.invocations[0].options.env.CECELIA_INTERNAL_TOKEN,undefined);
-  assert.deepEqual(native.invocations[0].options.stdio,['pipe','pipe','pipe']);
-});
+activityProgressTests(fixture,nativeFixture);
 
 test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤继承子模型',async t=>{
   const launch=fixture(t);

@@ -3,7 +3,7 @@ import qaAuthor from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import {assertRouteSnapshotLaunchAuthority} from '../orchestrator/route-snapshot-authority.js';
 import {isRetiredDevelopmentTask} from './task-type-registry.js';
 
-export async function readDispatchRoutingReceipt(db, task, { latest = false } = {}) {
+export async function readDispatchRoutingReceipt(db, task, { latest = false, lock = false } = {}) {
   const receiptId = task.payload?.routing_receipt_id;
   if (!receiptId) return null;
   const { rows: [receipt] } = await db.query(
@@ -22,7 +22,7 @@ export async function readDispatchRoutingReceipt(db, task, { latest = false } = 
         ${latest ? `AND receipt.id = (
           SELECT id FROM work_routing_receipts WHERE task_id = $2
            ORDER BY anchor_generation DESC, created_at DESC LIMIT 1
-        )` : ''}`,
+        )` : ''}${lock ? ' FOR UPDATE OF receipt NOWAIT' : ''}`,
     [receiptId, task.id],
   );
   return receipt ?? null;
