@@ -232,6 +232,21 @@
       "path": "packages/brain/src/__tests__/integration/retired-registry-manual-race.pg.integration.test.js",
       "mode": "full",
       "status": "ready"
+    },
+    {
+      "path": "packages/brain/src/__tests__/integration/workspace-exact-file-scope.pg.integration.test.js",
+      "mode": "empty",
+      "status": "ready"
+    },
+    {
+      "path": "packages/brain/src/__tests__/integration/natural-language-coding-intake.pg.integration.test.js",
+      "mode": "full",
+      "status": "ready"
+    },
+    {
+      "path": "packages/brain/src/__tests__/integration/workspace-headed-qa-query.pg.integration.test.js",
+      "mode": "empty",
+      "status": "ready"
     }
   ]
 }

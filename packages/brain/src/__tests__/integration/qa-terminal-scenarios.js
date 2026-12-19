@@ -39,11 +39,13 @@ export function registerTerminalScenarios(getPool) {
         development_run_id:null,run_id:failed_qa_run_id,criteria_sha256:author.criteriaDigest(result.coding_pathway_selection.acceptance)});
       const task=await get(), binding=author.authorBinding(task);
       const dispatchQa=async({action})=>({run_id:failed_qa_run_id,status:action==='start'?'already_accepted':'running'});
-      const app=express().use(createCodingMergeGateRouter({pool,dispatchQa}));
+      const app=express().use(createCodingMergeGateRouter({pool,dispatchQa,
+        readCandidateImpact:async()=>({required:false,provenance:{base_revision:base}})}));
       const query={repo,pr,head,base,task_id:id,failed_qa_run_id};
       const read=async(extra={})=>(await request(app).get('/candidate/independent').query({...query,...extra})
         .set('Authorization','Bearer '+token).expect(409)).body;
-      const blocked={verdict:'blocked',code:'CODING_MERGE_INDEPENDENT_UNVERIFIED'};
+      const blocked={verdict:'blocked',code:'CODING_MERGE_INDEPENDENT_UNVERIFIED',
+        f1_required:true,candidate:expect.objectContaining({base,head,repo,pr})};
       const observed={...binding,schema_version:'fleet-coding-qa-inspect/v1',phase:'case-author',
         run_id:author.authorRunId(task,binding,0),status:'running'};
       let now=0;
@@ -61,7 +63,8 @@ export function registerTerminalScenarios(getPool) {
       }
       await advance();
       expect(await read({failed_qa_run_id:randomUUID()})).toEqual(blocked);
-      expect(await read({base:'c'.repeat(40)})).toEqual(blocked);
+      await request(app).get('/candidate/independent').query({...query,base:'c'.repeat(40)})
+        .set('Authorization','Bearer '+token).expect(400,{verdict:'blocked',code:'CODING_MERGE_IDENTITY_INVALID'});
       const accepted={...blocked,author_rejection:{stage,run_id:failed_qa_run_id,...(category && {category})}};
       expect(await read()).toEqual(accepted);
       const setActor=actor=>pool.query("UPDATE tasks SET result=jsonb_set(result,'{actor}',to_jsonb($2::text)) WHERE id=$1",

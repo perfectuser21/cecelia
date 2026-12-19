@@ -33,6 +33,18 @@ async function waitForExit(runner, identity) {
 }
 
 describe('Mac Studio 受管编码 Launcher', () => {
+  it('保存实际 QA authority pin，拒绝把同一 run 重放到另一来源版本',async()=>{
+    const {root,options}=fixture(()=>`process.exit(0);`);
+    try{
+      const runner=createCodingRunner(options),identity={...request(),pr:41,base:'d'.repeat(40),head:'a'.repeat(40),authority_digest:'1'.repeat(64)};
+      await runner.start(identity);
+      const stored=JSON.parse(readFileSync(join(options.stateRoot,identity.task_id,identity.run_id,'request.json'),'utf8'));
+      expect(stored.authority_digest).toBe(identity.authority_digest);
+      expect(()=>runner.inspect({...identity,authority_digest:'2'.repeat(64)})).toThrow('coding_run_identity_conflict');
+      await expect(runner.start({...identity,authority_digest:'2'.repeat(64)})).rejects.toMatchObject({message:'coding_run_identity_conflict'});
+      expect(await waitForExit(runner,identity)).toMatchObject({status:'exited',exit_code:0});
+    }finally{rmSync(root,{recursive:true,force:true});}
+  });
   it('Toonflow 普通启动器继承 Worker 的 GitHub 令牌和既有环境隔离', async () => {
     const { root, options, result } = fixture(output =>
       `require('node:fs').writeFileSync(${JSON.stringify(output)}, JSON.stringify({

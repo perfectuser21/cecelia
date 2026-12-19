@@ -131,8 +131,15 @@ describe('闸2 派发排除：device_job 不进无头派发队列', () => {
     expect(params[0]).toContain('device_job');
   });
 
-  it('headed_manual 这道既有闸仍在（回归保护：两道闸缺一不可）', () => {
-    expect(dispatchSrc).toMatch(/payload->>'headed_manual'/);
+  it('headed_manual 这道既有闸仍在（回归保护：两道闸缺一不可）', async () => {
+    expect(dispatchSrc).toContain("tickTaskOwnershipSql('t', excludedTypesIdx)");
+    const ownershipSrc = stripSqlComments(readFileSync(join(HERE, '..', 'lib', 'tick-task-ownership.js'), 'utf8'));
+    expect(ownershipSrc).toMatch(/payload->>'headed_manual'/);
+    await selectNextDispatchableTask(null, []);
+    const [sql] = mockQuery.mock.calls[0];
+    expect(sql).toContain("COALESCE(t.payload->>'headed_manual', 'false') <> 'true'");
+    expect(sql).toContain("COALESCE(t.payload->>'parallel_worker', 'false') <> 'true'");
+    expect(sql).toContain("NOT COALESCE(t.payload ? 'common_runner', false)");
   });
 });
 

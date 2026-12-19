@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { codingReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import * as author from './poteto-qa-author.mjs';
 import * as qaLedger from './poteto-qa-ledger.mjs';
 import * as qaCodex from './poteto-qa-codex.mjs';
@@ -81,7 +82,7 @@ it.each([
   const validateParents = vi.spyOn(launcherPolicy, 'requireProtectedParents').mockImplementation(() => {});
   const loadProbe = vi.spyOn(launcherPolicy, 'loadCodingLauncher').mockReturnValue({ launcher: '/fixture' });
   const readLedger = vi.spyOn(qaLedger, 'createPotetoQaLedger').mockReturnValue({
-    readTask: async () => ({ result: { coding_pathway_selection: { acceptance: [criterion] } } }),
+    readTask: async () => ({ result: { coding_pathway_selection: { ...codingReceipt('fixture').coding_pathway_selection, acceptance: [criterion] } } }),
   });
   const runIssuer = vi.spyOn(qaLedger, 'runManagedPotetoQa').mockResolvedValue(undefined);
   const runAuthor = vi.spyOn(author, 'authorMissingCases').mockResolvedValue(undefined);

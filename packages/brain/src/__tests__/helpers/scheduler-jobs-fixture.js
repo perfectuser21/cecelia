@@ -14,6 +14,7 @@ vi.mock('../../notion-mirror-labels.js', () => ({ runMirrorLabelJob: vi.fn().moc
 vi.mock('../../phone-registry-sync.js', () => ({ runPhoneRegistrySync: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../ops-alarm-ledger.js', () => ({ syncRecurringLedger: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../lib/phone-rpa-dispatch.js', () => ({ runPhoneRpaDispatch: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
+vi.mock('../../lib/managed-coding-exit-reaper.js', () => ({ createManagedCodingExitReaper: () => vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../projection/company-kr-workflow.js', () => ({ runCompanyKrWorkflow: vi.fn().mockResolvedValue({ skipped: true, reason: 'fixture' }) }));
 vi.mock('../../crystal-judge.js', () => ({ maybeRunCrystalJudge: vi.fn().mockResolvedValue({ triggered: false }) }));
 vi.mock('../../ops-notion-ingest.js', async original => ({ ...(await original()), runOpsNotionIngest: vi.fn().mockResolvedValue({ ok: true, updated: 0 }) }));

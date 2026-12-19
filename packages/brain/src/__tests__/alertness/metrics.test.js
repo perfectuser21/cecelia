@@ -44,7 +44,7 @@ describe('alertness/metrics', () => {
       query: async (...args) => {
         const result = await mockClientQuery(...args);
         const count = result.rows?.[0]?.count;
-        return count === undefined ? result : { rows: [{ total: count, groups: [{ task_type: 'research', count }] }] };
+        return count === undefined ? result : { rows: [{ total: count, groups: [{ task_type: 'research', count, tick_count: count }] }] };
       },
       release: mockRelease
     });
@@ -141,10 +141,10 @@ describe('alertness/metrics', () => {
     });
 
     it('采集故障时保留上次队列压力，不把故障当成恢复', async () => {
-      mockClientQuery.mockResolvedValueOnce({ rows: [{ total: '65', groups: [{ task_type: 'research', count: '65' }] }] });
+      mockClientQuery.mockResolvedValueOnce({ rows: [{ total: '75', groups: [{ task_type: 'research', count: '65', tick_count: '70' }] }] });
       expect((await collectMetrics()).queueDepth.status).toBe('danger');
       mockClientQuery.mockRejectedValueOnce(new Error('query unavailable'));
-      expect((await collectMetrics()).queueDepth).toMatchObject({ value: 65, total: 65, status: 'danger' });
+      expect((await collectMetrics()).queueDepth).toMatchObject({ value: 65, total: 75, tickDemand: 70, status: 'danger' });
     });
 
     it('数据库连接失败向告警评估抛出异常', async () => {

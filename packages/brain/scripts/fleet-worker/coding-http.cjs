@@ -35,7 +35,9 @@ function validCodingStart(input, registeredBaseBranch = readRegisteredWorkerBase
 function validCodingQa(input, registeredBaseBranch) {
   if (!input) return false;
   const sha = /^[a-f0-9]{40}$/;
-  const fields = Object.keys(input).sort().join(',');
+  if (Object.hasOwn(input, 'authority_digest') && (input.repo !== CECELIA_REPO || input.phase !== undefined
+    || typeof input.authority_digest !== 'string' || !/^[a-f0-9]{64}$/.test(input.authority_digest))) return false;
+  const fields = Object.keys(input).filter(key => key !== 'authority_digest').sort().join(',');
   const postMerge = fields === 'base,head,machine_id,merge_sha,merge_tree,phase,pr,repo,request_nonce,run_id,task_id'
     && input.repo === TOONFLOW.repo && input.phase === 'post-merge' && sha.test(input.merge_sha ?? '')
     && sha.test(input.merge_tree ?? '') && input.merge_sha !== input.base && input.merge_sha !== input.head;
