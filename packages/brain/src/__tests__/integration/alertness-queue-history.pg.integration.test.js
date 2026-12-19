@@ -34,6 +34,8 @@ describe.sequential('告警队列口径', () => {
     await evaluateAlertness();
     const result = await fixture.pool.query(`SELECT metric_type, metric_value::int AS value, threshold_status
       FROM alertness_metrics WHERE metric_type IN ('queueDepth','queueStartCandidates') ORDER BY metric_type`);
+    const demand = await fixture.pool.query("SELECT metric_value::int AS value FROM alertness_metrics WHERE metric_type='queueTickDemand'");
+    expect(demand.rows).toEqual([{ value: 1 }]);
     expect(result.rows).toEqual([
       { metric_type: 'queueDepth', value: 66, threshold_status: 'danger' },
       { metric_type: 'queueStartCandidates', value: 1, threshold_status: 'normal' },
