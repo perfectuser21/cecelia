@@ -31,7 +31,7 @@ test('中文 Notion 派单选定 API 发布版本，主子 Skill 的版本和内
  const pool={query:async(_sql,[targets,workflow])=>{
   assert.deepEqual(targets,['host/api-report']);
   assert.equal(workflow,'api-report');
-  return {rows:[{workflow_id,release_id,target:targets[0],runtime:{profile_ref:pair.ref}}]};
+  return {rows:[{workflow_id,release_id,target:targets[0],environment:'production',runtime:{profile_ref:pair.ref}}]};
  }};
  const order={key,pageId,zhPageId,originDatabaseId,sourceDatabaseId:ENGLISH_TASKS_DB,sourceTenantId:'fixture',
   scopesJson:JSON.stringify([scope]),body:'{"challenge":"42"}'};
@@ -44,7 +44,8 @@ test('中文 Notion 派单选定 API 发布版本，主子 Skill 的版本和内
  assert.equal(result.taskId,taskId);
  assert.deepEqual(calls[0].request,{workflow_id,release_id,idempotency_key:pageId,title:undefined,input:{challenge:'42'}});
  assert.deepEqual(calls[0].origin.notionFoundation,{pageId,zhPageId,tenantId:scope.tenant_id,workflowKey:key,
-  nativeScope:{machine_id:scope.machine_id,repo:scope.repo}});
+  executionMode:'auto',resolvedAuthMode:'api-only',
+  nativeScope:{machine_id:scope.machine_id,repo:scope.repo,environment:'production'}});
  const releases=new Map([[release_id,pair]]);
  const selected=releases.get(calls[0].request.release_id);
  const parse=components=>parseFoundationProfile(selected.text,{profile_ref:selected.ref},{payload:{components}},selected.workflow);

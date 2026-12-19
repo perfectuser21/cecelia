@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {expect, it} from 'vitest';
 import {foundationHttpFixture} from './workflow-foundation-http.js';
+import {preparedFoundationRun} from '../../workflow-foundation/contracts.js';
 import {ingestApiWorkflow} from './foundation-notion-inlet.js';
 
 it.each([
@@ -59,3 +60,32 @@ it.each([
     await fixture.close();
   }
 }, 30000);
+
+it('订阅派单不能以仅支持 API 的发布配置登记就绪', async () => {
+  const fixture = await foundationHttpFixture({apiActivity: true});
+  try {
+    const {registration, release} = await fixture.publish({environment: 'production'});
+    const binding = JSON.stringify({[fixture.key]: {
+      workflow_id: registration.workflow_id, release_id: release.id,
+      tenant_id: randomUUID(), source_tenant_id: 'fixture',
+    }});
+    const {taskId} = await ingestApiWorkflow(fixture, randomUUID(), binding, {label:'订阅'}, randomUUID(), '订阅');
+    const machine_id = 'fixture-host';
+    const claim = await fixture.request('/workflow-foundation/claim', {machine_id, task_id:taskId, auth_routing:true});
+    const {job} = claim.body;
+    expect(job.resolved_auth_mode).toBe('subscription');
+    const runtime_revision = 'f'.repeat(64);
+    const {contract} = JSON.parse(fixture.profileDocument);
+    const {definition_sha256} = preparedFoundationRun(job, contract, runtime_revision);
+    const ready = await fixture.request('/workflow-foundation/tasks/' + taskId + '/ready', {
+      machine_id, run_id: job.run_id, profile_document: fixture.profileDocument,
+      runtime_revision, definition_sha256, resolved_auth_mode: job.resolved_auth_mode,
+    });
+    expect(ready.status).toBe(409);
+    expect(JSON.stringify(ready.body)).toContain('foundation_auth_mode_conflict');
+    const {rows} = await fixture.pool.query('SELECT result FROM tasks WHERE id=$1', [taskId]);
+    expect(rows[0].result.foundation_runner).not.toHaveProperty('run');
+  } finally {
+    await fixture.close();
+  }
+});

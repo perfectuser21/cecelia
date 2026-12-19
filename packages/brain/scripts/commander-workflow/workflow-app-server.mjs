@@ -1,9 +1,10 @@
+import {readWorkspaceResult} from './workflow-result.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 
 function objectiveFor(workspace,prompt,resuming) {
-  const guidance='按本单指令完成任务并核验。遇到可恢复问题，查明原因后继续，记录处理办法。每次恢复先核对现场和已有回执，确认执行结果前禁止重复有副作用的操作。若已写 workflow-result.json，停止业务动作，按实际结果完成或标记受阻。';
+  const guidance='按本单指令完成任务并核验。遇到可恢复问题，查明原因后继续，记录处理办法。每次恢复先核对现场和已有回执，确认执行结果前禁止重复有副作用的操作。目标未达时，failed 或 needs_review 回执不能自行结束活跃目标。先核对归属、原件、未决副作用与业务截止。能安全恢复则换方法继续原任务，保留证据并更新复盘与 workflow-result.json。结果未知只查证，不重放。只有核验达标才完成目标。遇到已核实的硬性阻碍（含无法安全恢复、无授权或业务到期），写明证据并将目标标记 blocked，不空转。';
   const objective=guidance+'\n'+prompt.trim();
   if([...objective].length<=4000)return objective;
   const file=path.join(workspace,'..','workflow-owner-prompt.txt');
@@ -14,10 +15,10 @@ function objectiveFor(workspace,prompt,resuming) {
     if(!stat.isFile()||stat.size!==Buffer.byteLength(prompt)||fs.readFileSync(fd,'utf8')!==prompt)
       throw Error('workflow_parent_prompt_drift');
   }finally{fs.closeSync(fd);}
-  return guidance+'\n先读取本单完整指令 '+file+'，SHA-256 '+createHash('sha256').update(prompt).digest('hex');
+  return guidance+'\n先分段读完本单指令，遇输出截断或中间省略须缩小范围补读，确认无遗漏再执行。文件 '+file+'，SHA-256 '+createHash('sha256').update(prompt).digest('hex');
 }
 
-export function workflowSession({send, workspace, prompt, onThread, threadId, finish, fail}) {
+export function workflowSession({send, taskId, runId, businessDeadlineMs, workspace, prompt, onThread, threadId, finish, fail}) {
   const objective=objectiveFor(workspace,prompt,!!threadId);
   const pending=new Map();
   let serial=0, closed=false, running=false;
@@ -34,9 +35,17 @@ export function workflowSession({send, workspace, prompt, onThread, threadId, fi
   }
   function checkGoal({goal},next){
     if(goal?.threadId!==threadId||goal.objective!==objective)return stop('workflow_parent_goal_mismatch');
-    if(['complete','blocked'].includes(goal.status)||fs.existsSync(path.join(workspace,'workflow-result.json')))return stop();
+    if(['complete','blocked'].includes(goal.status))return stop();
     if(goal.status==='paused')return stop('workflow_parent_goal_paused');
     if(goal.status!=='active')return stop('workflow_parent_goal_unavailable');
+    if(fs.existsSync(path.join(workspace,'workflow-result.json'))){
+      // 只在当前活跃线程继续核查。重启遇到回执时交回宿主，防止重放。
+      if(!running||!taskId||!runId||!(Date.now()<businessDeadlineMs))return stop();
+      let result;
+      try{result=readWorkspaceResult(workspace);}catch{return stop();}
+      if(result?.task_id!==taskId||result.run_id!==runId||
+        !['needs_review','failed'].includes(result.status))return stop();
+    }
     next?.();
   }
   // 0.167.1 starts a turn on activation and on resume of an active goal.

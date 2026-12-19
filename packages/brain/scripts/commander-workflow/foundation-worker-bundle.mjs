@@ -1,3 +1,5 @@
+import {bindNotionExecution} from '../../src/workflow-foundation/notion-execution.js';
+import {modeLines} from '../../src/workflow-foundation/notion-mode-projection.js';
 import fs from 'node:fs';
 import {selectWorkflowAgents,validateAgentSelection} from './workflow-agent-bindings.mjs';
 import {projectManagedBinding} from './managed-resource-binding.mjs';
@@ -54,14 +56,42 @@ function ensureDirectory(root,relative){
 function rejectTemplateAuthority(value){
  if(!object(value)&&!Array.isArray(value))return;
  for(const [key,item] of Object.entries(value)){
-  if(/^(agent_selection|managed_resource_assignment|cwd|runtimeRoot|codex_auth|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
+  if(/^(agent_selection|managed_resource_assignment|cwd|runtimeRoot|codex_auth|codex_auth_profiles|resolved_auth_mode|codexHome|codexBin|codexBinSha256|env|environment|password|token|access_token|api_key|OPENAI_API_KEY|secret|credentials)$/i.test(key))fail('profile_authority_rejected');
   if(key==='command'&&!['@node','@codex'].includes(item))fail('profile_command_rejected');
   rejectTemplateAuthority(item);
  }
 }
-function injectLocalConfiguration(template,config,cwd){
+export function validateAuthProfiles(profiles){
+ if(profiles===undefined)return;
+ if(!object(profiles)||!Object.keys(profiles).length)fail('auth_profile_invalid');
+ for(const [mode,profile] of Object.entries(profiles)){
+  if(normalizeCodexAuth(profile)?.mode!==mode)fail('auth_profile_invalid');
+ }
+}
+function localAuth(config,mode){
+ if(mode===undefined)return normalizeCodexAuth(config.codex_auth);
+ if(!['api-only','subscription'].includes(mode))fail('auth_profile_invalid');
+ const profiles=config.codex_auth_profiles;
+ validateAuthProfiles(profiles);
+ const selected=profiles?.[mode]??(config.codex_auth?.mode===mode?config.codex_auth:undefined);
+ if(!selected)fail('auth_profile_missing');
+ return normalizeCodexAuth(selected);
+}
+// 只检查给定环境下选择的本机档案，不读取登录凭据，不表示账号可用或已经扣费。
+export function previewNotionExecution(config,environment,modeProperty) {
+ const {executionMode,resolvedAuthMode}=bindNotionExecution(modeProperty,environment);
+ const selected=localAuth(config,resolvedAuthMode);
+ const route={execution_mode:executionMode,resolved_auth_mode:selected.mode};
+ return {...route,receipt:modeLines(route)[0]};
+}
+function injectLocalConfiguration(template,config,cwd,mode){
  const profile={...structuredClone(template),cwd,runtimeRoot:installedBrainRoot};
- if(profile.commander?.provider!=='openai_agents'&&config.codex_auth!==undefined)profile.codex_auth=normalizeCodexAuth(config.codex_auth);
+ if(profile.commander?.provider==='openai_agents'){
+  if(mode!==undefined&&mode!=='api-only')fail('api_subscription_unsupported');
+ }else{
+  const auth=localAuth(config,mode);
+  if(auth)profile.codex_auth=auth;
+ }
  if(profile.commander?.provider==='codex'){
   if(!config.codex_command||!profile.codex_auth)fail('codex_configuration_required');
   profile.commander={...profile.commander,codexBin:config.codex_command,codexHome:profile.codex_auth.home,transcriptPath:path.join(cwd,'commander.jsonl')};
@@ -123,6 +153,8 @@ export function prepareFoundationJob(job,config){
   if(size>8*1024*1024)fail('source_oversized');if(hash(bytes)!==sha)fail('source_drift');verified.set(file,bytes);
  }
  const agentWorkflow=resolveAgentWorkflowSkills(profile,components,ref,document.playbook);
+ if(job.resolved_auth_mode!==undefined&&!agentWorkflow&&!pair)throw Error('foundation_native_agent_required');
+ if((agentWorkflow||pair)&&['agent_selection','codex_auth','codex_auth_profiles','resolved_auth_mode','execution_mode'].some(k=>Object.hasOwn(job.input,k)))fail('input_authority_rejected');
  const stateRoot=fs.realpathSync(config.state_root),runDirectory=ensureDirectory(stateRoot,job.run_id),cwd=ensureDirectory(runDirectory,'bundle');
  const manifestPath=path.join(runDirectory,'manifest.json'),existing=fs.existsSync(manifestPath);
  for(const [file,bytes] of verified){
@@ -134,9 +166,8 @@ export function prepareFoundationJob(job,config){
  const baseRun={schema_version:1,task_id:job.task_id,run_id:job.run_id,contract:document.contract,input:job.input,deadline_ms:job.deadline_ms,commander_timeout_ms:job.runtime.commander_timeout_ms??60000,
   ...(document.playbook===undefined?{}:{playbook:document.playbook}),
   ...(job.cleanup_deadline_ms===undefined?{}:{cleanup_deadline_ms:job.cleanup_deadline_ms})};
- const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd)};
+ const manifest={run:baseRun,profile:injectLocalConfiguration(profile,config,cwd,job.resolved_auth_mode)};
  if(agentWorkflow){
-  if(Object.hasOwn(job.input,'agent_selection'))fail('input_authority_rejected');
   manifest.profile.workflow_agent.support_files=agentWorkflow.supportFiles.map(file=>file.path);
  }
  if(agentWorkflow && profile.commander.provider==='codex'){
@@ -159,5 +190,5 @@ export function prepareFoundationJob(job,config){
  }finally{fs.rmSync(candidate,{force:true});}
  immutableFile(manifestPath,JSON.stringify(manifest));
  return {manifest,manifestPath,resultPath:path.join(runDirectory,'result.json'),runDirectory,profileDocument,agentWorkflow,
-  readyBody:{machine_id:config.machine_id,run_id:job.run_id,profile_document:profileDocument,runtime_revision:manifest.run.runtime_revision,definition_sha256:manifest.run.definition_sha256}};
+  readyBody:{...(job.resolved_auth_mode===undefined?{}:{resolved_auth_mode:profile.commander.provider==='openai_agents'?'api-only':manifest.profile.codex_auth.mode}),machine_id:config.machine_id,run_id:job.run_id,profile_document:profileDocument,runtime_revision:manifest.run.runtime_revision,definition_sha256:manifest.run.definition_sha256}};
 }

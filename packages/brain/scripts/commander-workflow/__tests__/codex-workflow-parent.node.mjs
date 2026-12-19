@@ -1,4 +1,7 @@
+import {recoveryTests} from './workflow-recovery.node.mjs';
 import './workflow-app-server.node.mjs';
+import './capability-cli.node.mjs';
+import {capabilityTests} from './workflow-capabilities.node.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,7 +12,7 @@ import {spawn} from 'node:child_process';
 import {appServerFixture} from './app-server-fixture.mjs';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {runWorkflowVerifier} from '../workflow-verifier.mjs';
-import {readWorkflowResult,readRunReview} from '../workflow-result.mjs';
+import {readWorkflowResult} from '../workflow-result.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
@@ -40,7 +43,7 @@ function nativeFixture(action) {
     return spawn(process.execPath,['-e',source],options);
   }};
 }
-
+capabilityTests(fixture,nativeFixture);
 test('one headless Codex receives only the Workflow entry and task input',async t=>{
   const launch=fixture(t);
   launch.cleanupDeadlineMs=launch.deadlineMs+3000;
@@ -54,6 +57,9 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert.equal(native.invocations.length,1);
   const {args,options}=native.invocations[0];
   assert(args.includes('app-server'));
+  for(const setting of ['skills.include_instructions=false','tool_output_token_limit=1536']){
+    assert.equal(args[args.indexOf(setting)-1],'-c',setting);
+  }
   assert(!args.includes('exec'));
   assert(!args.includes('--ephemeral'));
   assert(args.includes('multi_agent_v2'));
@@ -64,7 +70,9 @@ test('one headless Codex receives only the Workflow entry and task input',async 
   assert(!args.some(arg=>/^(default_permissions|permissions|approval_policy|sandbox_mode)=/.test(arg)));
   assert(!fs.existsSync(path.join(launch.runDir,'workflow-agent','session-auth')));
   const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
-  assert.match(prompt,/workflow\/SKILL\.md/);
+  assert.match(prompt,/分段完整读取.*workflow\/SKILL\.md/);
+  assert.match(prompt,/截断.*原件/);
+  assert.match(prompt,/task_id.*run_id.*作用域.*有效期.*evidence/);
   assert.match(prompt,/workflow-run-input\.json/);
   const input=JSON.parse(fs.readFileSync(path.join(options.cwd,'../frozen/workflow-run-input.json'),'utf8'));
   assert.equal(input.deadline_ms,launch.deadlineMs);
@@ -344,7 +352,7 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
   assert.match(prompt,/通用档案/);
   assert.match(prompt,/关注重试。/);
   assert.match(prompt,/spawn_agent.*fork_turns=none.*agent_type/);
-  assert.match(prompt,/wait_agent/);
+  assert.match(prompt,/wait_agent.*交件.*租约.*截止/);
   const map=JSON.parse(prompt.match(/Activity → agent_type：(\{.*\})/)[1]);
   assert.equal(map.collect,map.report);
   assert.notEqual(map.collect,map.check);
@@ -471,24 +479,4 @@ test('主 Agent 单独收到历史统计和复盘格式，复盘与业务输入�
   assert.equal(result.workflow_result,undefined);
 });
 
-test('复盘仅接受本轮受限文件，软硬链接、目录、畸形和越界内容均不参与交付',async t=>{
-  const launch=fixture(t);
-  const workspace=path.join(launch.runDir,'workflow-agent','workspace');
-  fs.mkdirSync(workspace,{recursive:true});
-  const file=path.join(workspace,'run-review.json');
-  const other=path.join(launch.runDir,'outside.json');
-  const job={task_id:launch.taskId,run_id:launch.runId,contract:{activities:[]}};
-  const review={task_id:job.task_id,run_id:job.run_id,goal_met:false,issues:[],suggestion:'完善验证'};
-  fs.writeFileSync(other,JSON.stringify(review));
-  const read=()=>readRunReview(launch.runDir,job);
-  assert.equal(read(),null);
-  for (const make of [()=>fs.symlinkSync(other,file),()=>fs.linkSync(other,file),()=>fs.mkdirSync(file),
-    ...['{',JSON.stringify(review)+' '.repeat(32769),JSON.stringify({...review,run_id:randomUUID()}),
-      JSON.stringify({...review,suggestion:'密码=不可入库'})].map(data=>()=>fs.writeFileSync(file,data))]) {
-    make();
-    assert.equal(read(),null);
-    fs.rmSync(file,{recursive:true});
-  }
-  fs.writeFileSync(file,JSON.stringify(review));
-  assert.deepEqual(read(),review);
-});
+recoveryTests(fixture,nativeFixture);

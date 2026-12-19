@@ -1,3 +1,4 @@
+import '../fixtures/coordination-case.js';
 import '../fixtures/foundation-api-skill-identity-case.js';
 import '../fixtures/foundation-api-worker-case.js';
 import '../fixtures/foundation-review-subscriptions-case.js';

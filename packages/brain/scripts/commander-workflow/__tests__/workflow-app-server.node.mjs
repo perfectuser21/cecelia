@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {workflowSession} from '../workflow-app-server.mjs';
 
-function run(t, threadId, workspace, prompt='读取本单 Skill') {
+function run(t, threadId, workspace, prompt='读取本单 Skill',businessDeadlineMs=Date.now()+60000) {
   workspace ??=fs.mkdtempSync(path.join(os.tmpdir(),'workflow-session-'));
+  workspace=fs.realpathSync(workspace);
   t.after(()=>fs.rmSync(workspace,{force:true,recursive:true}));
   const sent=[], saved=[], terminal=[];
   const receive=workflowSession({
-    workspace, prompt, threadId, send:m=>sent.push(m), onThread:id=>saved.push(id),
+    taskId:'task',runId:'run',businessDeadlineMs,workspace, prompt, threadId, send:m=>sent.push(m), onThread:id=>saved.push(id),
     finish:()=>terminal.push('finished'), fail:code=>terminal.push(code)
   });
   function reply(method,result) {
@@ -101,7 +102,43 @@ test('超过原生目标长度上限的完整指令保存在本单，恢复时�
   assert.equal(fs.readFileSync(file,'utf8'),prompt);
   assert.ok([...original.goal.objective].length<=4000);
   assert.ok(original.goal.objective.includes(file));
+  assert.match(original.goal.objective,/分段读完.*截断.*补读/);
   fs.unlinkSync(file);
   fs.writeFileSync(file,prompt.replace('主','副'));
   assert.throws(()=>run(t,'original',workspace,prompt),/workflow_parent_prompt_drift/);
+});
+
+test('活跃目标未达标时原线程继续核实，不二次激活，只有终态才结束',t=>{
+  for(const status of ['needs_review','failed']){
+    const r=run(t);
+    r.reply('thread/goal/set',{goal:r.goal});
+    const owner={task_id:'task',run_id:'run'};
+    fs.writeFileSync(path.join(r.workspace,'run-review.json'),JSON.stringify({...owner,goal_met:false}));
+    const file=path.join(r.workspace,'workflow-result.json');
+    fs.writeFileSync(file,JSON.stringify({...owner,status}));
+    r.done();
+    r.reply('thread/goal/get',{goal:r.goal});
+    assert.deepEqual(r.terminal,[]);
+    assert.deepEqual(r.sent,[]);
+    assert.match(r.goal.objective,/硬性阻碍/);
+    if(status==='failed')fs.writeFileSync(file,JSON.stringify({...owner,status:'completed'}));
+    r.done();
+    r.reply('thread/goal/get',{goal:{...r.goal,status:status==='failed'?'active':'blocked'}});
+    assert.deepEqual(r.terminal,['finished']);
+  }
+});
+
+test('业务到期、归属异常和重启均不重放待复核回执',t=>{
+  for(const reason of ['expired','foreign','restart']){
+    const r=run(t,undefined,undefined,undefined,reason==='expired'?1:Date.now()+60000);
+    r.reply('thread/goal/set',{goal:r.goal});
+    fs.writeFileSync(path.join(r.workspace,'workflow-result.json'),JSON.stringify({
+      task_id:'task',run_id:reason==='foreign'?'other':'run',status:'needs_review'
+    }));
+    const session=reason==='restart'?run(t,'original',r.workspace):r;
+    if(session===r)r.done();
+    session.reply('thread/goal/get',{goal:r.goal});
+    assert.deepEqual(session.terminal,['finished']);
+    assert.deepEqual(session.sent,[]);
+  }
 });

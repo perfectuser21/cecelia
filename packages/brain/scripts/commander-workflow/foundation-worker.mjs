@@ -5,32 +5,34 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {prepareFoundationJob} from './foundation-worker-bundle.mjs';
+import {prepareFoundationJob,validateAuthProfiles,previewNotionExecution} from './foundation-worker-bundle.mjs';
 import {isMainModule} from './runtime-support.mjs';
 import {digest} from '../../src/orchestrator/commander-decision.js';
 const fail=reason=>{throw Error('foundation_worker_'+reason);};
 const reasonCode=error=>/^[A-Za-z0-9_.-]{1,150}$/.test(error?.message??'')?error.message:'foundation_worker_failed';
-const READY_REJECTIONS=new Set(['foundation_native_agent_required','foundation_deadline_exceeded','foundation_definition_changed','foundation_manifest_identity_conflict',
+const READY_REJECTIONS=new Set(['foundation_auth_mode_conflict','foundation_native_agent_required','foundation_deadline_exceeded','foundation_definition_changed','foundation_manifest_identity_conflict',
  'foundation_profile_invalid','foundation_playbook_invalid','foundation_profile_digest_mismatch','foundation_profile_paths_invalid','foundation_profile_unbound',
  'foundation_dependency_unbound','foundation_activity_binding_mismatch','foundation_activity_source_unfrozen',
  'foundation_workflow_identity_mismatch','foundation_runtime_revision_invalid','foundation_input_invalid','foundation_workflow_agent_binding_invalid']);
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-export function readWorkerConfig(filename){
+export function readWorkerConfig(filename,{preview=false}={}){
  if(!path.isAbsolute(filename))fail('config_invalid');
  const fd=fs.openSync(filename,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);let config;
  try{
   const stat=fs.fstatSync(fd);if(!stat.isFile()||(stat.mode&0o077)!==0||stat.uid!==process.getuid()||stat.size>65536)fail('config_unprotected');
   config=JSON.parse(fs.readFileSync(fd,'utf8'));
  }finally{fs.closeSync(fd);}
- if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_command','poll_ms','managed_resource_source'].includes(k))
+ if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_auth_profiles','codex_command','poll_ms','managed_resource_source'].includes(k))
   ||typeof config.machine_id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(config.machine_id))fail('config_invalid');
  let url;try{url=new URL(config.brain_url);}catch{fail('url_invalid');}
  if(url.username||url.password||url.search||url.hash||url.pathname!=='/'||!(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))fail('url_invalid');
  for(const key of ['bundle_root','state_root']){
   if(typeof config[key]!=='string'||!path.isAbsolute(config[key]))fail('config_path_invalid');
+  if(preview)continue;
   fs.mkdirSync(config[key],{recursive:true,mode:0o700});const stat=fs.lstatSync(config[key]);
   if(!stat.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid()||(stat.mode&0o022)!==0)fail('config_directory_unprotected');
  }
+ validateAuthProfiles(config.codex_auth_profiles);
  if(config.codex_command!==undefined&&(!path.isAbsolute(config.codex_command)||!fs.statSync(config.codex_command).isFile()))fail('config_codex_invalid');
  if(config.poll_ms!==undefined&&(!Number.isSafeInteger(config.poll_ms)||config.poll_ms<1000||config.poll_ms>60000))fail('config_poll_invalid');
  return config;
@@ -47,19 +49,22 @@ export function createFoundationRequest(config,{env=process.env,fetchFn=globalTh
   return data;
  };
 }
-export function supervisorEnvironment(env,provider){
+export function supervisorEnvironment(env,provider,tenantId){
  const childEnv={...env};
  delete childEnv.CECELIA_INTERNAL_TOKEN;
+ // 只接受领取回执中的租户，禁止继承外层环境或业务输入指定的租户。
+ delete childEnv.CECELIA_CAPABILITY_TENANT;
+ if(tenantId)childEnv.CECELIA_CAPABILITY_TENANT=tenantId;
  delete childEnv.COMMANDER_AGENT_ROOT_SCOPE;
  delete childEnv.FOUNDATION_AGENT_ROOT_CONTROL_FD;
  if(provider==='openai_agents')delete childEnv.CODEX_HOME;
  else delete childEnv.OPENAI_AGENTS_API_KEY;
  return childEnv;
 }
-export async function launchFoundationSupervisor(prepared,{env=process.env,agentRootControl,onActivityProgress}={}){
+export async function launchFoundationSupervisor(prepared,{env=process.env,tenantId,agentRootControl,onActivityProgress}={}){
  if(env.DBOS_DURABLE_ENABLED!=='true'||!env.COMMANDER_DATABASE_URL)fail('database_configuration_required');
  // Brain内部令牌只供此调度客户端，API凭据只供API宿主。
- const childEnv=supervisorEnvironment(env,prepared.manifest.profile.commander?.provider);
+ const childEnv=supervisorEnvironment(env,prepared.manifest.profile.commander?.provider,tenantId);
  if(agentRootControl)childEnv.COMMANDER_AGENT_ROOT_SCOPE=JSON.stringify(agentRootControl.scope);
  const log=fs.openSync(path.join(prepared.runDirectory,'worker-supervisor.log'),'a',0o600);
  try{
@@ -78,7 +83,7 @@ export async function launchFoundationSupervisor(prepared,{env=process.env,agent
 }
 export async function runFoundationWorkerOnce(config,{request=createFoundationRequest(config),launch=launchFoundationSupervisor,taskId,agentRootFd}={}){
  if(taskId!==undefined&&!UUID.test(taskId))fail('task_id_invalid');
- const claim=await request('/claim',{machine_id:config.machine_id,...(taskId===undefined?{}:{task_id:taskId})});
+ const claim=await request('/claim',{auth_routing:true,machine_id:config.machine_id,...(taskId===undefined?{}:{task_id:taskId})});
  if(!claim||!Object.hasOwn(claim,'job'))fail('claim_invalid');if(claim.job===null)return {status:'idle'};
  const job=claim.job;let prepared,ready;
  const failPreflight=async reason=>{
@@ -125,7 +130,7 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  };
  let error;try{
   const scope={task_id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,machine_id:config.machine_id};
-  if(prepared.agentWorkflow)await launch(prepared,{onActivityProgress,
+  if(prepared.agentWorkflow)await launch(prepared,{onActivityProgress,...(job.tenant_id?{tenantId:job.tenant_id}:{}),
    ...(agentRootFd!==undefined&&job.tenant_id?{agentRootControl:{fd:agentRootFd,scope}}:{})});
   else await launch(prepared);
  }catch(e){error=e;}
@@ -148,6 +153,13 @@ export function inheritedAgentRootFd(env=process.env) {
 }
 async function main(){
  const args=process.argv.slice(2),mode=args.includes('--once')?'once':args.includes('--loop')?'loop':null;
+ if(args[0]==='--config'&&args[2]==='--preview-mode'){
+  if(args.length!==5)fail('usage');
+  const config=readWorkerConfig(args[1],{preview:true});
+  const route=previewNotionExecution(config,args[3],{select:{name:args[4]}});
+  console.log(JSON.stringify(route));
+  return;
+ }
  if(!mode||args.includes('--once')&&args.includes('--loop'))fail('usage');
  let filename,taskId;
  for(let i=0;i<args.length;i++){

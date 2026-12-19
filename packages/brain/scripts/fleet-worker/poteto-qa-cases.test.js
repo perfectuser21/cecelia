@@ -298,3 +298,31 @@ it('独立登记端按受保护仓身份写入并读回四元组，撤销仓身�
   enrolled.clear();
   expect(() => registry.read(key)).toThrow('request_invalid');
 });
+
+it('复核后的隔离 PostgreSQL 提案从回放到实际登记读回相同环境和 pin',async()=>{
+  const {proposedCase}=await import('./poteto-qa-registrar.mjs');
+  const {registrationRequest}=await import('./poteto-qa-registrar-service.mjs');
+  const {registry,fixture,request}=setup();
+  const binding={repo:request.repo,task_id:taskId,head:candidateRevision,criteria:['隔离 PostgreSQL 迁移']};
+  const assertion={kind:'node_behavior',source:"require('node:assert').equal(process.env.PGDATABASE,'cecelia_scratch')"};
+  const proposal={criterion:binding.criteria[0],assertion:{...assertion,profile:'postgres-1g'}};
+  const entry=proposedCase(binding,proposal);
+  expect(entry.case.runtime).toEqual({profile:'postgres-1g',image:expect.stringMatching(/^sha256:[0-9a-f]{64}$/)});
+  fs.writeFileSync(fixture,entry.case.fixtureBytes);
+  const saved=registry.register(registrationRequest(entry,fixture));
+  expect(saved.registration).toEqual(entry.registration);
+  const key={repo:binding.repo,task_id:taskId,criterion:proposal.criterion,candidate_revision:binding.head};
+  const actual=registry.read(key);
+  expect(actual.case.runtime).toEqual(entry.case.runtime);
+  expect(actual.case.argv).toEqual(entry.case.argv);
+  expect(casePin(actual.case)).toEqual(entry.registration.case_pin.value);
+  const ordinary=proposedCase(binding,{...proposal,assertion});
+  expect(ordinary.case).not.toHaveProperty('runtime');
+  expect(ordinary.registration.case_pin).not.toEqual(entry.registration.case_pin);
+  expect(registrationRequest(ordinary,fixture)).not.toHaveProperty('runtime');
+  for(const invalid of [{profile:'custom'},{profile:'postgres-1g',image:'sha256:'+'a'.repeat(64)},{runtime:{}}]) {
+    expect(()=>proposedCase(binding,{...proposal,assertion:{...assertion,...invalid}})).toThrow();
+  }
+  expect(()=>proposedCase({...binding,repo:'perfectuser21/zenithjoy-workspace'},proposal)).toThrow();
+  expect(()=>proposedCase({...binding,criteria:['文件内容正确']},{...proposal,criterion:'文件内容正确'})).toThrow();
+});

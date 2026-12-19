@@ -12,6 +12,8 @@ export function publicFoundationFailureOf(task) {
     || receipt.status !== task.status) return '';
   if (task.status === 'failed' && receipt.dbos_status === 'NOT_STARTED' && !runner.run && result === undefined) {
     const reason = receipt.reason_code;
+    if (reason === 'foundation_worker_auth_profile_missing') return '未配置所选身份，任务未启动，也未切换账号';
+    if (reason === 'foundation_auth_mode_conflict') return '执行身份与派单不匹配，任务未启动';
     return typeof reason === 'string' && /^[a-z][a-z0-9_]{1,100}$/.test(reason) ? reason : '';
   }
   if (result !== null && (result?.task_id !== task.id || result.run_id !== runner.run_id)) return '';

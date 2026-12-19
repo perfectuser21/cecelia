@@ -182,3 +182,19 @@ it('Toonflow 终态消费仅与原运行和签名完全匹配的独立验签记�
     expect((await db.query(sql, params)).rowCount).toBe(allowed ? 1 : 0);
   }
 });
+
+it('通用终态 SQL 不能用合并凭证代替受保护阶段的生产核验', async () => {
+  const id = randomUUID();
+  const result = codingStageReceipt(id);
+  const { stage, pending_criteria, ...candidateProof } = result.coding_pathway_stage_verification;
+  const proof = { ...candidateProof, verdict: 'pass',
+    evidence: result.coding_pathway_selection.acceptance.map(criterion => ({ ...candidateProof.evidence[0], criterion })) };
+  result.coding_pathway_verification = proof;
+  result.qa_stage_seal = { task_id: id, head: proof.head_sha, pr_url: proof.pr_url };
+  await db.query("INSERT INTO tasks (id, task_type, status, payload, result) VALUES ($1,'dev','in_progress','{}',$2)", [id, result]);
+  const { sql, params } = buildTerminalUpdate(id, 'completed', {
+    codingMergeProof: { prUrl: proof.pr_url, headSha: proof.head_sha },
+  });
+  expect((await db.query(sql, params)).rowCount).toBe(0);
+  expect((await db.query('SELECT status FROM tasks WHERE id=$1', [id])).rows[0].status).toBe('in_progress');
+});

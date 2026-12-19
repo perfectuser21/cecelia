@@ -5,7 +5,7 @@ import {ingestDelegatedPage} from '../../notion-push-sync.js';
 import {ENGLISH_TASKS_DB} from '../../notion-leadgen-dispatch.js';
 
 // 只模拟 Notion 网络。页面选择、版本绑定、入账与重复投递均走调度器实际使用的入口。
-export async function ingestApiWorkflow(fixture,pageId,bindingJson,input,zhId) {
+export async function ingestApiWorkflow(fixture,pageId,bindingJson,input,zhId,choice) {
  const {key,pool}=fixture;
  const page={id:pageId,parent:{type:'database_id',database_id:ENGLISH_TASKS_DB},properties:{
   Name:{title:[{plain_text:'API Skill 验收'}]},Status:{status:{name:'Delegated'}},
@@ -25,6 +25,7 @@ export async function ingestApiWorkflow(fixture,pageId,bindingJson,input,zhId) {
   if(zhId&&method==='GET'&&url==='/pages/'+zhId)return {
    id:zhId,parent:{type:'database_id',database_id:env.NOTION_GTD_DB_ID},properties:{
     名称:{title:[{plain_text:'生产流程验收'}]},状态:{status:{name:'委派'}},
+    执行方式:{select:choice?{name:choice}:null},
     备注:{rich_text:[{plain_text:'[workflow:'+key+']'}]},
     OpenClaw任务号:{rich_text:[{plain_text:'en:'+pageId.replaceAll('-','')}]},
    }};

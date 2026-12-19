@@ -45,11 +45,10 @@ test('只有原版本和原业务范围就绪才允许接触手机', async () =>
 
 test.each([['101','bound'],['102','bound'],['103','bound'],['104','bound'],['101','changed'],['101','unregistered'],['101','codex-stdin-eof']])('%s %s 经派单和 attestation 只加载本次冻结副本', async (stage,variant) => {
   const {existsSync,mkdirSync,writeFileSync,readFileSync,mkdtempSync,realpathSync,rmSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
   const {pathToFileURL}=await import('node:url');
   const {randomUUID,createHash}=await import('node:crypto');
-  const root=mkdtempSync(join(realpathSync(tmpdir()),'native-direct-101-'));
+  const root=mkdtempSync(join(realpathSync(process.cwd()),'.native-direct-101-'));
   try {
     const calls=[];
     const realChild=variant==='codex-stdin-eof';
