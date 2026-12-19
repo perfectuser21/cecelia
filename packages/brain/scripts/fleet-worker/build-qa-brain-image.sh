@@ -29,7 +29,7 @@ docker build --pull=false --platform=linux/arm64 --tag "$target" \
 ARG BASE=cecelia/qa-deps-base:local
 FROM ${BASE} AS dependencies
 WORKDIR /dependencies
-COPY package.json package-lock.json ./
+COPY --chown=cecelia:cecelia package.json package-lock.json ./
 COPY --chown=cecelia:cecelia packages/ ./packages/
 RUN npm ci --workspace=packages/brain --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 FROM ${BASE}
