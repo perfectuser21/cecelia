@@ -100,7 +100,7 @@ def replay(dataset, source=None):
         verified = match_source(json.loads(source.read_text())["cases"], reference)
     actual = grade_all(data["cases"])
     changed = compare(data["grades"], actual)
-    return dict(summary(actual), changed=changed, regressions=data.get("regressions", []),
+    return dict(summary(actual), grades=actual if reference else {}, changed=changed, regressions=data.get("regressions", []),
                 historical=len(reference), source_matches=verified)
 
 

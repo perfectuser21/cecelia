@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, rmSync, mkdirSync, copyFileSync, writeFileSync, realpathSync, readFileSync, readdirSync, symlinkSync, chmodSync } from 'node:fs';
+import { cpSync, mkdtempSync, existsSync, rmSync, mkdirSync, copyFileSync, writeFileSync, realpathSync, readFileSync, readdirSync, symlinkSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -334,4 +334,38 @@ test('脚本检查实际执行匿名历史回放，输入保持只读，错批�
   assert.equal(report.reason.identity_mismatch, 1);
   assert.deepEqual(report.changed, []);
   assert.deepEqual(readFileSync(history), before);
+  assert.deepEqual(report.regressions, []);
+  const data = JSON.parse(before);
+  assert.deepEqual(report.grades, data.grades);
+  assert.deepEqual(report.grades.scored, {path:'happy', verdict:'pass', reason:'verified_handoff'});
+  assert.equal(report.grades.empty.reason, 'zero_records');
+  assert.equal(report.grades.recovered.reason, 'verified_retry');
+  assert.equal(report.grades.failed.reason, 'failed');
+  assert.equal(report.grades.wrong_batch.reason, 'identity_mismatch');
+  const root = mkdtempSync(join(tmpdir(), 'offline-ci-'));
+  try {
+    const dir = 'scripts/offline-eval';
+    cpSync(join(cwd, dir), join(root, dir), { recursive: true });
+    const copy = join(root, dir, 'history.json');
+    const digests = join(root, dir, 'historical-digests.json');
+    const reject = input => {
+      writeFileSync(copy, JSON.stringify(input));
+      const snapshot = [copy, digests].map(p => readFileSync(p));
+      const replay = spawnSync(command, args, {cwd: root, encoding: 'utf8'});
+      assert.equal(replay.status, 1, replay.stderr);
+      assert.deepEqual([copy, digests].map(p => readFileSync(p)), snapshot);
+      return replay;
+    };
+    // 改错预期后，回放仍应从事实独立重算，准确指出哪一条错了。
+    const mislabeled = structuredClone(data);
+    mislabeled.grades.scored.verdict = 'fail';
+    const mismatch = JSON.parse(reject(mislabeled).stdout);
+    assert.deepEqual(mismatch.changed, ['scored']);
+    assert.deepEqual(mismatch.grades, report.grades);
+    // 结论没变，历史来源证据改变也要拒绝。
+    data.cases.find(row => row.run === 'recovered').evidence_count++;
+    assert.match(reject(data).stderr, /历史来源或评测集核验未通过/);
+  } finally {
+    rmSync(root, {recursive: true, force: true});
+  }
 });
