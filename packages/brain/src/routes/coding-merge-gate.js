@@ -244,7 +244,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
           if (current.length !== 1) return reply(409, { verdict: 'blocked',
             code: current.length ? 'CODING_MERGE_TASK_AMBIGUOUS' : 'CODING_MERGE_CANDIDATE_MISSING' });
           const { canonical_f1_required, canonical_f1_route_valid, ...fresh } = current[0];
-          const { canonical_f1_required: priorRequired, canonical_f1_route_valid: priorValid, ...prior } = rows[0];
+          const { canonical_f1_required: _priorRequired, canonical_f1_route_valid: _priorValid, ...prior } = rows[0];
           if (!isDeepStrictEqual(fresh, prior) || !verifyCodingMergeCandidate(fresh, identity)) {
             return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_CHANGED' });
           }
@@ -270,7 +270,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         const worker = await dispatchQa({ pool, task, candidate, action });
         if (action === 'inspect' && worker.status === 'exited' && worker.exit_code !== 0
           && !readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria, authority)) {
-          await recordCodingQaFailure(pool, task, { ...identity, base, retry }, worker);
+          await recordCodingQaFailure(pool, task, candidate, worker);
         }
         return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
           status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });

@@ -117,3 +117,29 @@ it('Workspace 前台候选只在回执与候选重新鉴定后派发补件', asy
     expect(advanceAuthor).not.toHaveBeenCalled();
   });
 });
+
+it('F1 补件只复查相同来源、重试批次和运行，不按漂移或丢失的运行另起验收', async () => {
+  const { task, worker } = fixture();
+  const failure = task.result.coding_pathway_qa_failure;
+  const digest = '9'.repeat(64);
+  const pool = { query: vi.fn(async () => ({ rows: [task] })) };
+  const dispatch = vi.fn(async () => ({ status:'not_found' }));
+  const advanceAuthor = vi.fn(async () => true);
+  const job = createRegisteredCodingQaJob({ isolated: () => false, dispatch,
+    verifyHeadedCandidate: async () => true, advanceAuthor });
+  failure.authority_digest = digest;
+  failure.run_id = author.qaRunId([id,null,task.claimed_by,repo,pr,base,head,digest,worker.criteria_sha256,failure.retry]);
+  await directory.withSnapshot(snapshot, async () => {
+    await expect(job(pool)).resolves.toMatchObject({ started:0 });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({action:'inspect',
+      candidate:expect.objectContaining({authority_digest:digest,retry:failure.retry})}));
+    failure.authority_digest = '8'.repeat(64);
+    await job(pool);
+    failure.authority_digest = digest;
+    failure.retry = '4321';
+    await job(pool);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(advanceAuthor).not.toHaveBeenCalled();
+  });
+});

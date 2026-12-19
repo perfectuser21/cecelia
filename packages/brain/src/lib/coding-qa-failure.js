@@ -13,6 +13,7 @@ export async function recordCodingQaFailure(pool, task, candidate, worker) {
   const expectedRepo = author.headedAuthorTask(task) ? author.headedRepo(task) : task.payload?.base_repo;
   const failure = {
     code: failureCodes.get(worker.exit_code) ?? 'CODING_MERGE_INDEPENDENT_RUN_FAILED',
+    ...(candidate.authority_digest !== undefined && {authority_digest:candidate.authority_digest}),
     pr, head, base, development_run_id: developmentRunId, run_id: worker.run_id,
     exit_code: worker.exit_code, retry: retry ?? null,
     ...(worker.repo === expectedRepo && worker.development_run_id === developmentRunId
