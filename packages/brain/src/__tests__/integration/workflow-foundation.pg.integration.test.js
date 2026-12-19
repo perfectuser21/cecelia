@@ -1,4 +1,6 @@
 import '../fixtures/coordination-case.js';
+import '../fixtures/foundation-api-skill-identity-case.js';
+import '../fixtures/foundation-api-worker-case.js';
 import '../fixtures/foundation-review-subscriptions-case.js';
 import '../fixtures/foundation-report-case.js';
 import '../fixtures/foundation-agent-sessions-case.js';
@@ -92,7 +94,7 @@ it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退
  const {registration,release}=await fixture.publish();
  const {task}=await createFoundationTask(fixture.pool,{
   workflow_id:registration.workflow_id,release_id:release.id,input:{label:'仅记录进程'},idempotency_key:'agent-exit-fixture',
- });
+ }, {notionFoundation:{pageId:randomUUID(),tenantId:randomUUID(),workflowKey:fixture.key}});
  const machine_id='fixture-host';
  const {job}=await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id});
  const profile=JSON.parse(fixture.profileDocument);
@@ -116,6 +118,25 @@ it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退
  expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
  const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);
  expect(saved.status).toBe(expected);
+ // 模拟旧投影已写回，验收完成与待审核的终态各按自己的新格式重投一次。
+ await fixture.pool.query(`UPDATE tasks SET notion_props=jsonb_build_object('qiumi_pushed_receipt',
+   md5(jsonb_build_array(status,error_message,blocked_reason,blocked_detail,result,payload->>'next_run_at',
+       payload->'device_busy',notion_props->>'qiumi_control_feedback',payload->'workflow_activities')::text))
+   WHERE id=$1`,[task.id]);
+ const readProjection=async()=>(await fixture.pool.query(PUSH_QIUMI_QUERY)).rows.find(row=>row.id===task.id);
+ const pending=await readProjection();
+ if(scenario==='verified'){
+  expect(activityProgressOf(pending)).toContain('100% · 2/2 已完成');
+ }else if(expected==='blocked'){
+  expect(pending.receipt_fingerprint).toMatch(/^foundation-terminal-v2:/);
+  expect(activityProgressOf(pending)).not.toContain('100%');
+ }else{
+  expect(pending).toBeUndefined();
+ }
+ if(expected==='completed'||expected==='blocked'){
+  await fixture.pool.query("UPDATE tasks SET notion_props=notion_props||jsonb_build_object('qiumi_pushed_receipt',$2::text) WHERE id=$1",[task.id,pending.receipt_fingerprint]);
+ }
+ expect(await readProjection()).toBeUndefined();
  if(scenario==='verified'){
   expect(saved.result).toMatchObject({summary:'活动已提交真实产物',
    foundation_reconciliation:{status:'completed',dbos_status:'SUCCESS'},foundation_result:{workflow_verification:receipt.workflow_verification}});

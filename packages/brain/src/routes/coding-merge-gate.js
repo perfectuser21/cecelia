@@ -19,6 +19,7 @@ import { saveWorkspacePostMerge } from '../lib/workspace-protected-delivery.js';
 import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
 import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
+import { createToonflowRecoveryRouter } from './toonflow-recovery.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyHeadedQaCandidate, verifyRegisteredHeadedCandidate, verifyRegisteredWorkerCandidate } from '../lib/managed-github-candidate.js';
 
@@ -131,6 +132,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   dispatchQa = dispatchCodingQa, reconcileMerge = reconcileVerifiedMerge, observeCiFailure = readManagedCiFailure,
   recoverCi = recoverManagedCiRun, ensureRecoveryAllowed = assertExternalExecutionAllowed }) {
   const router = Router();
+  router.use('/toonflow-recovery', createToonflowRecoveryRouter({ pool, publicKey: independentPublicKey }));
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query, req.query.base !== undefined && (!independent || hasRegisteredGrants(req.query.repo)));
