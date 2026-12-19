@@ -83,6 +83,47 @@
       "run": "scored",
       "version": "version11",
       "workflow": "workflow10"
+    },
+    {
+      "actual": [
+        "step12",
+        "step13"
+      ],
+      "evidence_count": 11,
+      "expected": [
+        "step12",
+        "step13"
+      ],
+      "facts": {
+        "batch_match": false,
+        "comment": "comment8",
+        "count": 1,
+        "identity_verified": true,
+        "kind": "scoring",
+        "source": "recovered"
+      },
+      "outcome": "completed",
+      "run": "wrong_batch",
+      "version": "version11",
+      "workflow": "workflow10"
+    },
+    {
+      "actual": [
+        "step3"
+      ],
+      "evidence_count": 0,
+      "expected": [
+        "step3",
+        "step4",
+        "step5",
+        "step6",
+        "step7"
+      ],
+      "facts": {},
+      "outcome": "failed",
+      "run": "failed",
+      "version": "version2",
+      "workflow": "workflow1"
     }
   ],
   "grades": {
@@ -100,6 +141,27 @@
       "path": "happy",
       "verdict": "pass",
       "reason": "verified_handoff"
+    },
+    "wrong_batch": {
+      "path": "failure",
+      "verdict": "fail",
+      "reason": "identity_mismatch"
+    },
+    "failed": {
+      "path": "failure",
+      "verdict": "fail",
+      "reason": "failed"
     }
+  },
+  "origin": {
+    "historical": [
+      "empty",
+      "recovered",
+      "scored"
+    ],
+    "synthetic": [
+      "wrong_batch",
+      "failed"
+    ]
   }
 }

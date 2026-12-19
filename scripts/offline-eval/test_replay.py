@@ -51,3 +51,19 @@ class ReplayTest(unittest.TestCase):
     def test_review_is_neither_failure_nor_success(self):
         row = sample(outcome="needs_review")
         self.assertEqual(grade_all([row])["a"]["verdict"], "unknown")
+
+    def test_default_history_replays_all_scenarios_read_only(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        program = Path(__file__).with_name("replay.py").resolve()
+        history = program.with_name("history.json")
+        before = history.read_bytes()
+        report = json.loads(subprocess.check_output([sys.executable, "-B", str(program)]))
+        self.assertEqual(history.read_bytes(), before)
+        self.assertEqual(report["changed"], [])
+        self.assertEqual(report["path"], {"happy": 1, "boundary": 1, "recovery": 1, "failure": 2})
+        self.assertEqual(report["reason"]["identity_mismatch"], 1)
+        self.assertEqual(report["reason"]["failed"], 1)

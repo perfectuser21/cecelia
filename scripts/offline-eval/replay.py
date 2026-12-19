@@ -62,7 +62,7 @@ def grade_all(rows):
 
 
 def compare(expected, current):
-    return sorted(key for key, value in expected.items() if current.get(key) != value)
+    return sorted(key for key in expected.keys() | current.keys() if current.get(key) != expected.get(key))
 
 
 def summary(grades):
@@ -70,11 +70,18 @@ def summary(grades):
             for key in ("path", "verdict", "reason")}
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="离线复核冻结样本，预期变化时非零退出")
-    parser.add_argument("dataset", type=Path)
-    data = json.loads(parser.parse_args().dataset.read_text())
+def replay(dataset):
+    data = json.loads(dataset.read_text())
+    if data["schema"] != 1 or not data["cases"]:
+        raise ValueError("需要非空的第一版评测集")
     actual = grade_all(data["cases"])
     changed = compare(data["grades"], actual)
-    print(json.dumps(dict(summary(actual), changed=changed), ensure_ascii=False))
-    raise SystemExit(int(bool(changed) or not actual or set(actual) != set(data["grades"])))
+    return dict(summary(actual), changed=changed, regressions=data.get("regressions", []))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="离线复评，默认回放匿名历史和反例，也可传入本机快照")
+    parser.add_argument("dataset", nargs="?", type=Path, default=Path(__file__).with_name("history.json"))
+    report = replay(parser.parse_args().dataset)
+    print(json.dumps(report, ensure_ascii=False))
+    raise SystemExit(int(bool(report["changed"] or report["regressions"])))
