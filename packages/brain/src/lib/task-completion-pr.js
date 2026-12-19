@@ -1,3 +1,4 @@
+import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
@@ -19,13 +20,13 @@ async function readProductionStageDeployment() {
   return response.json();
 }
 
-async function requireStageDeployment(task, url, pr, readDeployment, verifySuccessor) {
+async function requireStageDeployment(task, url, pr, readDeployment, verifySuccessor, workspace) {
   const { [QA_STAGE_SEAL]: seal, ship_candidate: candidate, independent_e2e: independent } = task.result;
   const { approved_criteria: approvedCriteria } = seal;
   const acceptance = task.result.coding_pathway_selection?.acceptance;
   const stagePending = task.result.coding_pathway_stage_verification?.pending_criteria;
   const mergedSha = pr.mergeCommit?.oid;
-  if (seal.task_id !== task.id || seal.repo !== 'perfectuser21/cecelia' || seal.repo !== candidate?.repo
+  if (seal.task_id !== task.id || seal.repo !== candidate?.repo
     || seal.pr_url !== url || seal.pr_url !== candidate.pr_url || seal.pr !== candidate.pr_number
     || seal.head !== candidate.head_sha || seal.head !== pr.headRefOid || !SHA.test(seal.base ?? '')
     || seal.signature !== independent?.signature || !/^[a-f0-9]{64}$/.test(seal.approval_sha256 ?? '')
@@ -34,6 +35,11 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
     || !isDeepStrictEqual(acceptance.filter(criterion => stagePending.includes(criterion) && approvedCriteria.includes(criterion)),approvedCriteria)
     || pr.baseRefName !== 'main' || pr.headRefName !== task.payload?.branch || pr.isCrossRepository !== false
     || !SHA.test(mergedSha ?? '')) refuse('PR_MERGE_UNVERIFIED', url);
+  if (seal.repo === managedRepositories.WORKSPACE_REPO) {
+    try { return await verifyWorkspaceInstallation(task, pr, workspace); }
+    catch { refuse('PR_MERGE_UNVERIFIED', url); }
+  }
+  if (seal.repo !== 'perfectuser21/cecelia') refuse('PR_MERGE_UNVERIFIED', url);
   let deployment;
   try { deployment = await readDeployment(); } catch { refuse('PR_MERGE_UNVERIFIED', url); }
   const receipt = deployment?.settlement;
@@ -54,7 +60,7 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
-  verifyStageSuccessor = readVerifiedSuccessor, readPr=async url=>{
+  verifyStageSuccessor = readVerifiedSuccessor, workspace, readPr=async url=>{
   const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout:10000,maxBuffer:65536});
   return JSON.parse(stdout);
 }}={}) {
@@ -67,6 +73,9 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const reported=[task.pr_url,request.pr_url,...(delivery?[task.payload?.pr_url,task.result?.pr_url,request.result?.pr_url,expectedUrl]:[])]
     .filter(value=>value!=null && value!=='');
   const stageSeal = delivery ? task.result?.[QA_STAGE_SEAL] : null;
+  if (delivery && !stageSeal && task.result?.ship_candidate?.repo === managedRepositories.WORKSPACE_REPO
+      && task.task_type === 'dev' && task.executor_kind === 'headed-session'
+      && task.result.coding_pathway_stage_verification?.pending_criteria?.length) refuse('PR_MERGE_UNVERIFIED');
   if (!reported.length && stageSeal) refuse('PR_MERGE_UNVERIFIED');
   if(!reported.length)return null;
   if(reported.some(value=>typeof value!=='string'||!PR.test(value)))refuse('PR_MERGE_UNVERIFIED');
@@ -99,7 +108,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
   const stageDeployment = stageSeal
-    ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor)
+    ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor, workspace)
     : null;
   return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid}),
     ...(stageDeployment && { stageDeployment, stageResult: { [QA_STAGE_SEAL]: { ...stageSeal,

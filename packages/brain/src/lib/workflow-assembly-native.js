@@ -50,6 +50,7 @@ export async function runNativeReconcile(pool,{request_key=randomUUID(),trigger=
   let claim,settled,settleError,supervision;
   if(services.signal?.aborted||Date.now()>=deadline)return {native_run_id:null,report:{stopped:services.signal?.aborted?'cancelled':'budget'},run:null};
   const report=await runWorkflowAssemblyReconcile(pool,{...(services.runnerOptions??{}),budgetMs:deadline-Date.now(),limit:5,signal:services.signal,
+    nativeRunId:runId,
     onLocked:async(db,{check})=>{
       const guarded={query:async(...args)=>{check();const result=await db.query(...args);check();return result;}};
       claim=await claimNativeRound(guarded,{runId,requestKey:request_key,trigger,source});return claim.created;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 
 const { query, command } = vi.hoisted(() => ({
-  query: vi.fn(async sql => ({ rows: sql.includes('COUNT(*)') ? [{ count: '0' }] : [], rowCount: 0 })),
+  query: vi.fn(async sql => ({ rows: sql.includes('COUNT(*)') ? [{ count: '0', total: '0', groups: [] }] : [], rowCount: 0 })),
   command: vi.fn((_command, callback) => callback(new Error('Host command forbidden'))),
 }));
 vi.mock('../../db.js', () => ({

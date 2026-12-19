@@ -240,7 +240,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
 
     }
     const stageResult = status === 'completed' && !isStatusNoop
-      ? (await verifyTaskCompletionPr(task, req.body))?.stageResult : null;
+      ? (await verifyTaskCompletionPr(task, req.body, {workspace:{db:pool}}))?.stageResult : null;
 
     if (isRelayTerminalStatus(status) && !isStatusNoop) {
       const codingError = codingPathwayCompletionError(task, status);
