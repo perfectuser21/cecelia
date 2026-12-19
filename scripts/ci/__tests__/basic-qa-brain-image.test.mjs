@@ -70,3 +70,11 @@ test('环境错误、非唯一末行、错误结构及任一不符合预期的�
   for(const args of [['latest',base,candidate],[image,base,base],[image,'main',candidate],[image,base,'a'.repeat(40)]])
     assert.notEqual(run({},args).status,0);
 });
+
+test('宿主 umask 077 时，由镜像非特权安装用户读取两级清单', () => {
+  const script = readFileSync(new URL('build-qa-brain-image.sh', source), 'utf8');
+  const [dependencies] = script.split('FROM ${BASE} AS dependencies\n')[1].split('RUN npm ci ');
+  assert.match(dependencies, /^COPY --chown=cecelia:cecelia package\.json package-lock\.json \.\/$/m);
+  assert.match(dependencies, /^COPY --chown=cecelia:cecelia packages\/ \.\/packages\/$/m);
+  assert.doesNotMatch(dependencies, /^USER\s+(root|0)\b/m);
+});
