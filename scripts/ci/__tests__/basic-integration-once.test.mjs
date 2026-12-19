@@ -48,7 +48,9 @@ function inspect(mode){
 test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,39);
+ assert.equal(pr.length,48);
+ for (const kind of ['race','stale','lock']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/task-run-projection-${kind}.pg.integration.test.js`).length,1);
+ for (const n of ['diagnosis','claim','bounded','native','brake','history']) assert.equal(pr.filter(file=>file===`src/__tests__/integration/alertness-queue-${n}.pg.integration.test.js`).length,1);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-chain.pg.integration.test.js').length,1);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-liveness.pg.integration.test.js').length,1);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/qa-author-watchdog-race.pg.integration.test.js').length,1);

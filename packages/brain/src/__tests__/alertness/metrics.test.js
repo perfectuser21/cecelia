@@ -41,7 +41,11 @@ describe('alertness/metrics', () => {
     mockRelease.mockImplementation(() => {});
     mockClientQuery.mockResolvedValue({ rows: [{ count: '0' }], rowCount: 1 });
     mockConnect.mockResolvedValue({
-      query: mockClientQuery,
+      query: async (...args) => {
+        const result = await mockClientQuery(...args);
+        const count = result.rows?.[0]?.count;
+        return count === undefined ? result : { rows: [{ total: count, groups: [{ task_type: 'research', count }] }] };
+      },
       release: mockRelease
     });
 
@@ -121,8 +125,7 @@ describe('alertness/metrics', () => {
     });
 
     it('队列深度来自 DB 查询', async () => {
-      mockClientQuery
-        .mockResolvedValueOnce({ rows: [{ count: '25' }], rowCount: 1 }); // getQueueDepth
+      mockClientQuery.mockResolvedValueOnce({ rows: [{ count: '25' }], rowCount: 1 });
       const metrics = await collectMetrics();
       expect(metrics.queueDepth.value).toBe(25);
     });
@@ -135,6 +138,18 @@ describe('alertness/metrics', () => {
       });
       const metrics = await collectMetrics();
       expect(metrics.queueDepth.value).toBe(0);
+    });
+
+    it('采集故障时保留上次队列压力，不把故障当成恢复', async () => {
+      mockClientQuery.mockResolvedValueOnce({ rows: [{ total: '65', groups: [{ task_type: 'research', count: '65' }] }] });
+      expect((await collectMetrics()).queueDepth.status).toBe('danger');
+      mockClientQuery.mockRejectedValueOnce(new Error('query unavailable'));
+      expect((await collectMetrics()).queueDepth).toMatchObject({ value: 65, total: 65, status: 'danger' });
+    });
+
+    it('数据库连接失败向告警评估抛出异常', async () => {
+      mockConnect.mockRejectedValueOnce(new Error('DB unavailable'));
+      await expect(collectMetrics()).rejects.toThrow('DB unavailable');
     });
 
     it('错误率基于 operationHistory', async () => {
