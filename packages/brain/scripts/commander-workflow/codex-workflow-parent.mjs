@@ -1,5 +1,6 @@
 import {prepareCapabilities} from './workflow-capabilities.mjs';
 import {readRunReview} from './workflow-result.mjs';
+import {activityProgressMcpArgs, progressServer, readActivityProgress} from './activity-progress-mcp.mjs';
 import {workflowSession} from './workflow-app-server.mjs';
 import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
 import {spawn} from 'node:child_process';
@@ -64,33 +65,6 @@ function stopGroup(child) {
   catch(error){if(error.code!=='ESRCH')throw error;}
 }
 
-function activityOutput(keys, report) {
-  const decoder=new StringDecoder('utf8'), valid=new Set(keys);
-  // Codex may prepend an elapsed-time probe. Match its command and stdout
-  // together so a UI dump or unrelated program cannot supply a marker.
-  const progressCommand=/^\/(?:bin|usr\/bin|usr\/local\/bin|opt\/homebrew\/bin)\/(?:sh|bash|zsh) -l?c "(date \+%s(?:\n|; ))?printf 'FOUNDATION_ACTIVITY %s %s\\\\n' (start|delivered|fail) ([A-Za-z_][A-Za-z0-9_]*)"$/;
-  let pending='';
-  return chunk=>{
-    const lines=(pending+decoder.write(chunk)).split('\n');
-    pending=lines.pop();
-    for(const line of lines){
-      if(!line.includes('FOUNDATION_ACTIVITY '))continue;
-      let event;
-      try{event=JSON.parse(line);}catch{continue;}
-      const item=event?.item;
-      if(event?.type!=='item.completed'||item?.type!=='command_execution'||item.exit_code!==0
-        ||typeof item.command!=='string'||typeof item.aggregated_output!=='string')continue;
-      const match=progressCommand.exec(item.command);
-      if(!match)continue;
-      const [, timestamped, action, id]=match;
-      if(!valid.has(id)||timestamped&&!/^\d{1,20}\n/.test(item.aggregated_output))continue;
-      const output=timestamped?item.aggregated_output.replace(/^\d{1,20}\n/,''):item.aggregated_output;
-      const marker=`FOUNDATION_ACTIVITY ${action} ${id}`;
-      if(output===marker||output===marker+'\n')report({id,action});
-    }
-  };
-}
-
 // Keep the established receipt vocabulary for published verifiers.
 function receiptEvent({method,params}) {
   if(method==='thread/started')return {type:'thread.started',thread_id:params.thread.id};
@@ -151,14 +125,14 @@ function observeSession(sessions,parent,activityKeys,{method,params}) {
 }
 
 async function execute(config) {
-  const {signal,deadlineMs,options,stdout,stderr,onStdout}=config;
+  const {signal,deadlineMs,options,stdout,stderr}=config;
+  const progressKeys=new Set(config.activityKeys);
   const sessions=new Map();
   let threadId,logBytes=0;
   function record(event) {
     if(!event)return;
     const line=Buffer.from(JSON.stringify(event)+'\n');
     fs.writeFileSync(stdout,line);
-    if(event.thread_id===threadId)onStdout?.(line);
   }
   function onThread(id,model) {
     requireCondition(uuid.test(id)&&(!threadId||id===threadId),'workflow_parent_thread_invalid');
@@ -175,6 +149,8 @@ async function execute(config) {
     const completed=await startServer(config,{threadId,onThread,receive(message){
       const started=observeSession(sessions,threadId,config.activityKeys,message);
       if(started)config.report?.({action:'start',id:started});
+      const progress=readActivityProgress(message,progressKeys,threadId);
+      if(progress)config.report?.(progress);
       record(receiptEvent(message));
     },consume(chunk,isError){
       logBytes+=chunk.length;
@@ -298,7 +274,7 @@ export async function runCodexWorkflowParent({
   const inputPath=path.join(frozen,'workflow-run-input.json');
   fs.writeFileSync(inputPath,JSON.stringify({task_id:taskId,run_id:runId,deadline_ms:deadlineMs,cleanup_deadline_ms:stopDeadline,input:inputValue,resources:projectedResources,run_insights}),{flag:'wx',mode:0o400});
   const progress = typeof onActivityProgress==='function'&&activityKeys.length
-    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前，用独立终端工具调用 printf 'FOUNDATION_ACTIVITY %s %s\\n' start <ID>。收到该项交接后，把 start 换成 delivered；该项失败换成 fail。每次只输出这一行，随后继续按 Skill 执行。此命令只上报执行进度。\n`
+    ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前调用 ${progressServer}.report，参数为 {id:该项 ID, action:"start"}。收到该项交接后上报 "delivered"，失败上报 "fail"。此工具只上报进度，随后继续按 Skill 执行。\n`
     : '';
   const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,skill:files[0].bytes});
   const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys,capabilities?.instructions);
@@ -336,9 +312,9 @@ export async function runCodexWorkflowParent({
     }:undefined;
     const agent_sessions=await execute({activityKeys,report,spawnProcess,command:codex.command,args:[...auth.args,...roles.args,
       '-c','skills.include_instructions=false','-c','tool_output_token_limit=1536','--enable','multi_agent_v2',
+      ...(progress?activityProgressMcpArgs(activityKeys):[]),
       'app-server','--listen','stdio://'],taskId,runId,
-      options:{cwd:workspace,env},prompt,stdout,stderr,businessDeadlineMs:deadlineMs,deadlineMs:stopDeadline,signal,registerAgentRoot,
-      onStdout:progress?activityOutput(activityKeys,report):undefined});
+      options:{cwd:workspace,env},prompt,stdout,stderr,businessDeadlineMs:deadlineMs,deadlineMs:stopDeadline,signal,registerAgentRoot});
     const run_review=readRunReview(root,{task_id:taskId,run_id:runId,
       contract:{activities:activityKeys.map(key=>({key}))}});
     return {exit_code:0,transcript_path:transcriptPath,agent_sessions,...(run_review?{run_review}:{})};

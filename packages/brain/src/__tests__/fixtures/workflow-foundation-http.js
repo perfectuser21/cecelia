@@ -31,9 +31,9 @@ export async function foundationHttpFixture(options={}){
   const text=await response.text();
   return {status:response.status,body:response.headers.get('content-type')?.includes('application/json')?JSON.parse(text):{unparsed:text}};
  }
- async function publish({observe=true,environment,archivedRepoRevision}={}){
+ async function publish({observe=true,environment,archivedRepoRevision,target=options.releaseTarget}={}){
   const registration=await db.register(),spec=await db.releaseSpec(registration);
-  if(options.releaseTarget)spec.target=options.releaseTarget;
+  if(target)spec.target=target;
   if(environment!==undefined)spec.environment=environment;
   if(archivedRepoRevision){
    const {repo}=spec.components.find(component=>component.kind==='repo');
