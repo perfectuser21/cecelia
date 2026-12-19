@@ -21,7 +21,7 @@ it('现行真实建单writer保留兼容ability_id，原297 FK精确拒绝不存
       CREATE TABLE work_routing_receipts (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),task_id uuid,source text,source_id text,work_kind text,change_kind text,pipeline text,canonical_task_type text,
         default_execution_profile text,execution_profile_override text,repo text,map_scope jsonb,impact_contract_required boolean,orchestrator text,router_version text,
-        route_reason text,evidence jsonb,map_scope_validation_version text,direct_contract_seed jsonb,anchor_generation int DEFAULT 0,created_at timestamptz
+        route_reason text,evidence jsonb,map_scope_validation_version text,direct_contract_seed jsonb,audio_source_plan_id uuid,anchor_generation int DEFAULT 0,created_at timestamptz
       );
       CREATE TABLE cecelia_events(event_type text,source text,payload jsonb);
     `);

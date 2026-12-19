@@ -28,7 +28,7 @@ export async function createActionsWriterTables(client) {
       default_execution_profile text, execution_profile_override text, repo text,
       map_scope jsonb, impact_contract_required boolean, orchestrator text, router_version text,
       route_reason text, evidence jsonb, map_scope_validation_version text,
-      direct_contract_seed jsonb, anchor_generation integer DEFAULT 0, created_at timestamptz
+      direct_contract_seed jsonb, audio_source_plan_id uuid, anchor_generation integer DEFAULT 0, created_at timestamptz
     );
     CREATE TABLE cecelia_events (event_type text, source text, payload jsonb);
   `);
