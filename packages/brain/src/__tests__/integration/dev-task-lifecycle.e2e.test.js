@@ -3,6 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import pg from 'pg';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import { cleanupRoutedTasks } from '../helpers/routed-task-cleanup.js';
 import {
   cleanupActiveCapability,
@@ -106,8 +107,20 @@ describe('Dev Task 生命周期 — 现役 HTTP callback 与真实数据库', ()
     return receipt;
   }
 
+  it('dev 缺少验收证据时，成功回执不能结单或回填 PR', async () => {
+    const taskId = await createTask('dev', 'coding-unverified');
+    await sendCallback(taskId, 'success', { pr_url: MOCK_PR_URL });
+    const task = (await testPool.query('SELECT status, pr_url FROM tasks WHERE id=$1', [taskId])).rows[0];
+    expect(task).toEqual({ status: 'in_progress', pr_url: null });
+  });
+
   it('dev 成功回执入队、回填 PR 并持久化 completed 终态', async () => {
     const taskId = await createTask('dev', 'coding-success');
+    // 回调只负责应用结果，验收证据必须已独立存在于该任务。
+    await testPool.query(
+      "UPDATE tasks SET result=COALESCE(result, '{}'::jsonb) || $2::jsonb WHERE id=$1",
+      [taskId, codingReceipt(taskId)],
+    );
     const receipt = await sendCallback(taskId, 'success', { pr_url: MOCK_PR_URL });
     const task = (await testPool.query('SELECT status, pr_url FROM tasks WHERE id=$1', [taskId])).rows[0];
     expect(task).toEqual({ status: 'completed', pr_url: MOCK_PR_URL });
