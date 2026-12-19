@@ -278,3 +278,69 @@ with tempfile.TemporaryDirectory() as tmp:
 `, script], { encoding: 'utf8' });
   expect(result.status, result.stderr).toBe(0);
 });
+
+it('旧合同无镜像字段时只接受双层批准清单，保留真实构建锁，拒绝缺件和变造', () => {
+  const result = spawnSync('python3', ['-B', '-c', `
+import importlib.util, sys, tempfile, json
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('qa_release', sys.argv[1])
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+with tempfile.TemporaryDirectory() as tmp:
+    r.RELEASES, r.AUTHORITY = Path(tmp)/'releases', Path(tmp)/'authority'
+    revision = 'a'*40
+    auth = r.AUTHORITY/revision
+    image = 'sha256:'+'1'*64
+    lock = '2'*64
+    doc = {'revision':revision, 'source_sha256_by_path':{'package-lock.json':'3'*64}}
+    data = r.packed({'repo':'perfectuser21/cecelia','image':image,'cases':[{'id':'preserved'}]})
+    paths = [r.RELEASES/revision/lane/'poteto-qa-cases.json' for lane in ('launcher','probe')]
+    for path in paths:
+        r.put(path,data)
+    def approve(contract, manifests):
+        body = r.packed(contract)
+        rows = [r.digest(body)+'  contract/source-and-incumbent.json']
+        for path in manifests:
+            rows.append(r.digest(path.read_bytes())+'  release/'+str(path.relative_to(r.RELEASES/revision)))
+        inventory = (chr(10).join(rows)+chr(10)).encode()
+        for name,raw in [('source-and-incumbent.json',body),('SHA256SUMS',inventory),
+                         ('APPROVED-SHA256SUMS',r.digest(inventory).encode())]:
+            (auth/name).write_bytes(raw)
+    auth.mkdir(parents=True)
+    def rejected():
+        try:
+            r.approved_binding(revision,{})
+        except (ValueError, FileNotFoundError):
+            return
+        raise AssertionError('invalid legacy proof accepted')
+    metadata = dict(id=image,os='linux',arch='arm64',base=r.BRAIN_BASE,lock=lock)
+    approve(doc,paths)
+    with patch.object(r.subprocess,'check_output',return_value=r.packed(metadata)):
+        frozen = {}
+        assert r.approved_binding(revision,frozen) == dict(image=image,base=r.BRAIN_BASE,lock_sha256=lock)
+        assert all(frozen[path] == data for path in paths)
+        for bad in (dict(doc,brain_image=None),dict(doc,brain_image_inherited_from='b'*40)):
+            approve(bad,paths)
+            rejected()
+        approve(doc,paths[:1])
+        rejected()
+        approve(doc,paths+paths[:1])
+        rejected()
+        approve(doc,paths)
+        paths[1].write_bytes(data+b' ')
+        rejected()
+        paths[1].write_bytes(r.packed(dict(json.loads(data),image='sha256:'+'4'*64)))
+        approve(doc,paths)
+        rejected()
+        paths[1].write_bytes(data)
+        approve(doc,paths)
+        (auth/'APPROVED-SHA256SUMS').write_bytes(b'0'*64)
+        rejected()
+    approve(doc,paths)
+    for key in ('lock','id','arch','os','base'):
+        with patch.object(r.subprocess,'check_output',return_value=r.packed({**metadata,key:None})):
+            rejected()
+`, script], {encoding:'utf8'});
+  expect(result.status, result.stderr).toBe(0);
+});
