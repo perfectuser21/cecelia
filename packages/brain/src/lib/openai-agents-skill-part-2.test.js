@@ -21,9 +21,12 @@ function stream(events, delimiter = '\n\n', chunkSize = 11) {
   }), { status: 201, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function mockRequest(response, cleanupStatus = 200) {
+function mockRequest(response) {
   return vi.fn().mockResolvedValueOnce(response)
-    .mockResolvedValueOnce(cleanupStatus === 200 ? Response.json({ id: SESSION, object: 'agent.session.deleted', deleted: true }) : new Response(null, { status: cleanupStatus }));
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    .mockResolvedValueOnce(Response.json({data:[{id:'turn_root',session_id:SESSION,subagent_id:null}],has_more:false}))
+    .mockResolvedValueOnce(Response.json({id:'turn_root',session_id:SESSION,subagent_id:null,status:'cancelled'}))
+    .mockResolvedValueOnce(Response.json({id:SESSION,object:'agent.session.deleted',deleted:true}));
 }
 
 describe('runOpenAIAgentWithSkill', () => {
@@ -46,7 +49,7 @@ describe('runOpenAIAgentWithSkill', () => {
     });
   });
 
-  it('超时后仍使用独立信号清理会话', async () => {
+  it.each(['deleted', 'unconfirmed'])('超时后仍用独立信号清理会话，按确认结果报告 %s', async cleanupStatus => {
     const fetchImpl = vi.fn().mockImplementationOnce(async (_url, { signal }) => new Response(new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(created) + '\n\n'));
@@ -56,10 +59,13 @@ describe('runOpenAIAgentWithSkill', () => {
       expect(signal.aborted).toBe(false);
       return new Response(null, { status: 200 });
     });
+    if (cleanupStatus === 'deleted') fetchImpl.mockResolvedValueOnce(Response.json({data:[{id:'turn_root',session_id:SESSION,subagent_id:null}],has_more:false}))
+      .mockResolvedValueOnce(Response.json({id:'turn_root',session_id:SESSION,subagent_id:null,status:'cancelled'}))
+      .mockResolvedValueOnce(Response.json({id:SESSION,object:'agent.session.deleted',deleted:true}));
     const hold = setTimeout(() => {}, 250);
     try {
       await expect(runOpenAIAgentWithSkill({ ...OPTS, timeoutMs: 30, fetchImpl }, skill)).rejects.toMatchObject({
-        code: 'AGENTS_TIMEOUT', sessionId: SESSION, cleanupStatus: 'unconfirmed',
+        code: 'AGENTS_TIMEOUT', sessionId: SESSION, cleanupStatus,
       });
     } finally {
       clearTimeout(hold);

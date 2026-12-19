@@ -4,6 +4,7 @@ import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import { assertCanvasClaim, assertManagedToonflowRoute, readCanvasRoute } from '../lib/canvas-batch-source.js';
 import { assertToonflowBootstrapCandidate, hasToonflowBootstrapScope } from '../lib/toonflow-coding-bootstrap.js';
 import { verifyGitHubCandidate, assertToonflowOrdinaryPaths } from '../lib/managed-github-candidate.js';
+import { assertAudioPlanStatusChange, isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
 import {managedCiRecoveryMutationError,codingPathwayCompletionError,codingPathwayMutationError} from '../lib/coding-pathway-completion.js';
 import { headedTaskMutation, registerHeadedTakeoverRoute } from './task-headed-takeover.js';
@@ -89,6 +90,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
 
     const task = taskResult.rows[0];
+    if (status) assertAudioPlanStatusChange(task, status);
     const authoringError = authoringMutationError(task, { status, result });
     if (authoringError) return res.status(409).json(authoringError);
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
@@ -116,6 +118,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
           if (task.status !== 'in_progress' || task.executor_kind !== 'external-worker' || !task.claimed_by
             || !Number.isSafeInteger(pr) || pr <= 0 || !/^[a-f0-9]{40}$/.test(head ?? '') || head === task.payload.base_sha
             || candidate?.actor !== task.claimed_by || candidate?.task_id !== task.id
+            || (candidate?.run_id != null && candidate.run_id !== task.payload.current_run_id)
             || candidate?.repo !== repo || candidate?.pr_url !== url || candidate?.stage !== 'candidate'
             || candidate?.pr_state !== 'OPEN' || candidate?.merged !== false) {
             return res.status(409).json({ success: false, code: 'TOONFLOW_CODING_CANDIDATE_MISMATCH' });
@@ -398,7 +401,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       completed_at: updatedTask.completed_at
     });
   } catch (err) {
-    if (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported')) {
+    if (isAudioPlanFailure(err) || (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported'))) {
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {

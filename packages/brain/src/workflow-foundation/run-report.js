@@ -58,7 +58,7 @@ export function buildRunReport(job, proof, workflowKey, {sessions,rateConfig,eve
   const {workflow_id,workflow_definition_version_id,release_id} = job.definition;
   const {contract,definition_sha256 = null,runtime_revision = null} = job.run ?? {};
   const deliveries = proof.result?.workflow_result?.deliveries;
-  const delivered_keys = Array.isArray(deliveries) ? deliveries.map(d => d.activity_key) : null;
+  const delivered_keys = Array.isArray(deliveries) ? deliveries.map(d => d.activity_key) : proof.verifiedActivityKeys ?? null;
   return {
     schema_version:1, task_id:job.task_id, run_id:job.run_id,
     workflow_id, workflow_key:workflowKey ?? contract?.workflow ?? null, workflow_definition_version_id, release_id,
