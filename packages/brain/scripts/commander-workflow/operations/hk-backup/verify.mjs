@@ -58,6 +58,8 @@ export function validateReceipt(receipt, { task_id, run_id }, { mountId, now = D
       && item.actual_quota_bytes === item.expected_quota_bytes && item.inherit === true)
     && positive(restoration.ordinary_uid) && restoration.quota_write_errno === 'EDQUOT', 'restoration_invalid');
   requireBackup(guard?.independent === true && guard.timeout_ms === THAW_MS
+    && guard.termination_signal === 'SIGKILL' && guard.automatically_thawed === true && guard.writable === true
+    && positive(guard.writable_after_ms) && guard.writable_after_ms <= THAW_MS
     && failure?.injected === true && failure.automatically_thawed === true && failure.writable === true
     && duration(failure.thawed_after_ms, THAW_MS), 'thaw_invalid');
   requireBackup(change?.injected_after_freeze === true && change.rejected === true

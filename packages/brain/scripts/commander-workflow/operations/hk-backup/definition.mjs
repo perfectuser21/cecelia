@@ -62,7 +62,7 @@ export function backupDefinitionDocument(artifactRevision) {
         '固定产品源码及专用租约匹配同一个一次性只读隔离挂载。',
         '同一 25.75 GiB 隔离 fixture 基线完整比对超时，候选在 60 秒内完整逐字节一致，至少 3878 个 MiB 分块非零。',
         '恢复文件、SQLite、六项项目配额及继承一致，普通 UID 写入读回 EDQUOT。',
-        '保留独立 300 秒解冻保护，受控异常自动解冻且卷可写，冻结后源变更须拒绝。',
+        '独立计时器保持 300 秒。SIGKILL 后自动解冻并实测恢复可写不超过 300000 毫秒，受控异常后也须自动解冻可写，冻结后源变更须拒绝。',
       ],
       runtime: { ...entry, transport: 'script' },
       implementation: entry,

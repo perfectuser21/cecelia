@@ -38,7 +38,7 @@
     "files": {
       "packages/brain/scripts/commander-workflow/operations/hk-backup/adapter.mjs": "04dbbbc2836dfd638b562a140460bddfd1b1d1a91bc26d764f6a542bd4c392c7",
       "packages/brain/scripts/commander-workflow/operations/hk-backup/spec.mjs": "5a6e13b91449627e7907f83e176e3f594cc55f4262c66fbe97447ae8caa96ce1",
-      "packages/brain/scripts/commander-workflow/operations/hk-backup/verify.mjs": "8d7c0f27897880eee5b4992634bfe37fa6cc83e0914279685278201b31daa895"
+      "packages/brain/scripts/commander-workflow/operations/hk-backup/verify.mjs": "0d16f990f342a8656dccaba5a5bf0d909e2f9cd762dae447b5e096d32d6687ad"
     }
   }
 }
