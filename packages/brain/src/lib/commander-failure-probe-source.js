@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import select
 import stat
-import subprocess
 import sys
 import time
 
@@ -61,13 +60,8 @@ def lock(path):
 
 
 def rpc(method, params):
-    cli = Path('/opt/homebrew/bin/openclaw')
-    env = {'HOME': str(Path.home()), 'PATH': str(Path.home() / '.local/bin') + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'}
-    result = subprocess.run([str(cli), 'gateway', 'call', method, '--json', '--timeout', '5000', '--params', json.dumps(params)],
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=7, env=env)
-    if result.returncode or len(result.stdout) > 1024 * 1024:
-        raise ValueError('official read-only RPC failed or oversized')
-    return json.loads(result.stdout)
+    # 旧网关已退役。归档身份正确也不能替代子任务停止证明。
+    raise ValueError('legacy_gateway_proof_unavailable')
 
 
 def runtime_root_for(envelope):
