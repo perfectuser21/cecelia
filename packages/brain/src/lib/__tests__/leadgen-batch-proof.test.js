@@ -61,10 +61,17 @@ describe('V1 批次依赖切换',()=>{
    mkdirSync(bin);
    writeFileSync(join(bin,'leadgen-db-connect.js'),"process.stdout.write('legacy');process.exit(0)");
    const probe=buildLeadgenBatchProbe({});
-   const run=()=>execFileSync(process.execPath,['-'],{input:probe.input,env:{HOME:home},encoding:'utf8',stdio:['pipe','pipe','pipe']});
+   const run=(env={})=>execFileSync(process.execPath,['-'],{input:probe.input,env:{HOME:home,...env},encoding:'utf8',stdio:['pipe','pipe','pipe']});
    expect(run()).toBe('legacy');
    mkdirSync(dest,{recursive:true,mode:0o700});
    expect(run).toThrow(/LEADGEN_PRIVATE_PG_REJECTED/);
+   expect(()=>run({NODE_PG_FORCE_NATIVE:'1'})).toThrow(/LEADGEN_PRIVATE_PG_REJECTED_NATIVE/);
+   const db=join(bin,'leadgen-db-connect.js');
+   rmSync(db);
+   symlinkSync(join(home,'other.js'),db);
+   expect(run).toThrow(/LEADGEN_PRIVATE_PG_REJECTED_CONNECTOR/);
+   rmSync(db);
+   writeFileSync(db,"process.stdout.write('legacy');process.exit(0)");
    writeFileSync(join(dest,'manifest.json'),'{}',{mode:0o600});
    expect(run).toThrow(/LEADGEN_PRIVATE_PG_REJECTED/);
    rmSync(dest,{recursive:true});
