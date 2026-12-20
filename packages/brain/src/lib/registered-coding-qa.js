@@ -44,8 +44,10 @@ async function advanceHeadedAuthor({pool, task, candidate, dispatch, advanceAuth
   }
   if (worker.exit_code !== 78 || worker.signal !== null || worker.run_id !== bound.failed_qa_run_id
     || worker.repo !== bound.repo || worker.development_run_id !== null
-    || worker.criteria_sha256 !== bound.criteria_sha256) throw Error('headed_qa_failure_receipt_mismatch');
-  return advanceAuthor({pool, task, candidate:repairCandidate, dispatch});
+    || worker.authority_digest !== prior.authority_digest || worker.criteria_sha256 !== bound.criteria_sha256) throw Error('headed_qa_failure_receipt_mismatch');
+  // 作者身份不包含来源。只有核验过旧运行的正式重试才能重新绑定该摘要。
+  return advanceAuthor({pool, task, candidate:repairCandidate, dispatch,
+    ...(prior.authority_digest && {retryAuthorityDigest: prior.authority_digest})});
 }
 
 // Eligible repositories come from the current instance's grants. Candidate reads and the Worker both recheck them.
