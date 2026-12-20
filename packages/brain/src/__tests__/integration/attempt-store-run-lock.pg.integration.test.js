@@ -201,7 +201,7 @@ const transitions = [
   },
 ];
 
-describe.sequential('attempt-store run-first projected mutations on PostgreSQL', () => {
+describe('attempt-store run-first projected mutations on PostgreSQL', { concurrent: false }, () => {
   it('heartbeat and a direct run event append do not deadlock', async () => {
     const context = await seedAttempt('running');
     await installPauseTrigger(context.attemptId);

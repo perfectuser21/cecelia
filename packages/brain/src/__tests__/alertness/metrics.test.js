@@ -51,11 +51,11 @@ describe('alertness/metrics', () => {
 
     vi.resetModules();
 
-    vi.mock('../../db.js', () => ({
+    vi.doMock('../../db.js', () => ({
       default: { connect: mockConnect },
       getPoolHealth: mockGetPoolHealth
     }));
-    vi.mock('os', () => ({
+    vi.doMock('os', () => ({
       default: {
         loadavg: mockLoadavg,
         cpus: mockCpus

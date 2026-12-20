@@ -111,7 +111,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('attempt cleanup worker on PostgreSQL', () => {
+describe('attempt cleanup worker on PostgreSQL', { concurrent: false }, () => {
   it('atomically confirms canonical receipt and appends its run decision', async () => {
     const intent = await seedIntent();
     const cancel = vi.fn(async () => ({

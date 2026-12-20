@@ -4,7 +4,7 @@ import { boundAuthor } from '../helpers/qa-author-fixture.js';
 import { hasBoundQaAuthor } from '../../lib/qa-author-liveness.js';
 
 let fixture, pool;
-describe.sequential('QA 作者真实路由与并发身份', () => {
+describe('QA 作者真实路由与并发身份', { concurrent: false }, () => {
   beforeEach(async () => {
     fixture = await deviceLockFixture(); pool = fixture.pool;
     await pool.query(`ALTER TABLE tasks ADD COLUMN parent_task_id uuid;

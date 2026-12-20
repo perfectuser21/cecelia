@@ -8,9 +8,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // Mock 依赖
 vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
 vi.mock('../similarity.js', () => ({
-  default: vi.fn().mockImplementation(() => ({
-    searchWithVectors: vi.fn().mockResolvedValue({ matches: [] }),
-  })),
+  default: vi.fn(function () {
+    this.searchWithVectors = vi.fn().mockResolvedValue({ matches: [] });
+  }),
 }));
 vi.mock('../learning.js', () => ({
   searchRelevantLearnings: vi.fn().mockResolvedValue([]),

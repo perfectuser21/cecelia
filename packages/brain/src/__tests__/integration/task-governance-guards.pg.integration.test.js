@@ -97,7 +97,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('迁移 469：owner_decision 触发器（psql 直写也拦）', () => {
+describe('迁移 469：owner_decision 触发器（psql 直写也拦）', { concurrent: false }, () => {
   it('触发器存在且是 BEFORE INSERT OR UPDATE', async () => {
     const { rows } = await pool.query(
       `SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger
@@ -189,7 +189,7 @@ describe.sequential('迁移 469：owner_decision 触发器（psql 直写也拦�
   });
 });
 
-describe.sequential('守卫 1：createRoutedTask 真库 goal_id 必须是 KR', () => {
+describe('守卫 1：createRoutedTask 真库 goal_id 必须是 KR', { concurrent: false }, () => {
   it('违规输入被拒：Objective id → GoalGuardError（is_objective，列出 KR），且没有任务落库', async () => {
     const title = `goal-bad-${randomUUID().slice(0, 8)}`;
     const err = await mk({ title, task: { priority: 'P2', status: 'queued', goal_id: objectiveId } }).catch((e) => e);
@@ -210,7 +210,7 @@ describe.sequential('守卫 1：createRoutedTask 真库 goal_id 必须是 KR', (
   });
 });
 
-describe.sequential('守卫 2：createRoutedTask 真库 owner_decision', () => {
+describe('守卫 2：createRoutedTask 真库 owner_decision', { concurrent: false }, () => {
   it('违规输入被拒：owner_decision 无协议 → OwnerDecisionProtocolError，无任务落库', async () => {
     const title = `od-bad-${randomUUID().slice(0, 8)}`;
     const err = await mk({
@@ -247,7 +247,7 @@ describe.sequential('守卫 2：createRoutedTask 真库 owner_decision', () => {
   });
 });
 
-describe.sequential('依赖单一写口：真库', () => {
+describe('依赖单一写口：真库', { concurrent: false }, () => {
   const newTask = async () => (await mk({})).task_id;
 
   it('addTaskDependency：边与 payload.depends_on 双写一致，重复幂等', async () => {

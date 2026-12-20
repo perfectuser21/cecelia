@@ -19,7 +19,7 @@ async function seedTask(status) {
 beforeEach(async()=>{fixture=await deviceLockFixture();testPool=fixture.pool;});
 afterEach(async()=>{if(fixture)await fixture.close();fixture=null;});
 
-describe.sequential('device-lock-helpers on PostgreSQL', () => {
+describe('device-lock-helpers on PostgreSQL', { concurrent: false }, () => {
   it('并发 acquire 同一设备恰一个赢', async () => {
     const taskA = await seedTask('queued');
     const taskB = await seedTask('queued');
@@ -195,7 +195,7 @@ async function nativeOwner(pool,id){
  await pool.query("UPDATE tasks SET status='failed',executor_kind='headed-session',payload=$2 WHERE id=$1",[id,{headed_takeover:{generation,session_id:session}}]);
  await pool.query('INSERT INTO headed_task_takeovers(task_id,generation,request_id,session_id,previous_owner) VALUES($1,$2,$3,$4,$5)',[id,generation,randomUUID(),session,{fixture:'native-owned-state-fixture'}]);
 }
-describe.sequential('509孤儿释放最窄边界/真实PG',()=>{
+describe('509孤儿释放最窄边界/真实PG', { concurrent: false }, ()=>{
  it('never-existing UUID新acquire拒绝，设备整行不变',async()=>{
   const before=await lockRow();await expect(acquireDeviceLock(randomUUID(),PHONE,30,testPool)).rejects.toThrow('headed_task_identity_missing');expect(await lockRow()).toEqual(before);
  });

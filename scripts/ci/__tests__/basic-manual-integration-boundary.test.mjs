@@ -23,7 +23,7 @@ function inspect(mode, enabled={}){
   const ctx=await createVitest('test',{root:${JSON.stringify(root+'packages/brain')},config:${JSON.stringify(root+'scripts/ci/deep-integration.config.mjs')},watch:false,reporters:[],
    testNamePattern:'^__CI_COLLECTION_ONLY_NO_EXECUTION__$'});
   try{
-   const files=(await ctx.globTestFiles()).map(([,file])=>file);
+   const files=(await ctx.globTestSpecifications()).map(spec=>spec.moduleId);
    let names=[];
    if(${JSON.stringify(mode)}==='collect'){
     await ctx.start(${JSON.stringify(mixed)});

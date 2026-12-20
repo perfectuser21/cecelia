@@ -94,7 +94,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('登记闸：真库祖先链', () => {
+describe('登记闸：真库祖先链', { concurrent: false }, () => {
   it('findProjectRoot 沿 parent_task_id 找 project 根（含自身、跨多层）；孤儿返回 null', async () => {
     const root = await insertTask({ title: 'rg-root', type: 'project' });
     const mid = await insertTask({ title: 'rg-mid', parent: root });
@@ -125,7 +125,7 @@ describe.sequential('登记闸：真库祖先链', () => {
   });
 });
 
-describe.sequential('PUSH_TASKS_QUERY 真库：Project / Blocked by 指纹', () => {
+describe('PUSH_TASKS_QUERY 真库：Project / Blocked by 指纹', { concurrent: false }, () => {
   it('Blocked by 只取已投影且带本系统指纹的 hard 前置；旧时代遗产 notion_id 的前置不进 relation', async () => {
     const managed = await insertTask({ title: 'pq-managed-blocker', notionId: 'notion-blocker-1', notionProps: { pushed_status: 'queued' } });
     const legacy = await insertTask({ title: 'pq-legacy-blocker', notionId: 'legacy-page-x', notionProps: null });

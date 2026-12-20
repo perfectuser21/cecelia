@@ -11,7 +11,9 @@ beforeEach(() => {
   _resetApiKey();
   for (const key of ['NODE_ENV', 'VITEST', 'BRAIN_PREVIEW', 'BRAIN_EVALUATOR_MODE', 'DB_NAME', 'PGDATABASE', 'DATABASE_URL', 'CECELIA_LLM_DISABLED']) vi.stubEnv(key, '');
   io.read.mockReturnValue('OPENAI_API_KEY=fixture-only');
-  io.websocket.mockImplementation(() => ({ on: vi.fn(), close: vi.fn(), send: vi.fn() }));
+  io.websocket.mockImplementation(function () {
+    return { on: vi.fn(), close: vi.fn(), send: vi.fn() };
+  });
   io.query.mockResolvedValue({ rows: [] });
 });
 afterEach(() => { _resetApiKey(); vi.unstubAllEnvs(); });

@@ -22,7 +22,7 @@ const afterSnapshot = action => ({
   },
 });
 
-describe.sequential('expired lease snapshot race uses locked current identity', () => {
+describe('expired lease snapshot race uses locked current identity', { concurrent: false }, () => {
   it('snapshot race: a new same-owner claim must not be failed or have its device lock released', async () => {
     const id = await seed(); const original = (await claim(id)).body.claim_epoch;
     await expire(id);

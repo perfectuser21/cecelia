@@ -326,7 +326,7 @@ it('真实 PostgreSQL 拒绝最后一个事件时回滚原任务和已插入的�
 
 registerToonflowDispatchClaimCases({ getPool: () => pool, actionDatabase, transport, seedQueuedToonflow, storedQueueAnchor });
 
-describe.sequential('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', () => {
+describe('base_sha reanchor against real PostgreSQL（任务 d9c405e2）', { concurrent: false }, () => {
   it('同事务 INSERT 接班收据 → UPDATE payload：421 触发器放行，gen=2 且 supersedes 指向旧收据', async () => {
     const { taskId, receiptId } = await seedTask();
     const client = await pool.connect();

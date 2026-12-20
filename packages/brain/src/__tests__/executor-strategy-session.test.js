@@ -51,35 +51,35 @@ describe('executor getSkillForTaskType — strategy_session 映射 (D1)', () => 
 
   beforeEach(async () => {
     vi.resetModules();
-    vi.mock('../task-router.js', () => ({
+    vi.doMock('../task-router.js', () => ({
       getTaskLocation: vi.fn(() => 'us')
     }));
-    vi.mock('../task-updater.js', () => ({
+    vi.doMock('../task-updater.js', () => ({
       updateTaskStatus: vi.fn(),
       updateTaskProgress: vi.fn()
     }));
-    vi.mock('../trace.js', () => ({
+    vi.doMock('../trace.js', () => ({
       traceStep: vi.fn(),
       LAYER: { L0_ORCHESTRATOR: 'l0' },
       STATUS: { SUCCESS: 'success', FAILED: 'failed' },
       EXECUTOR_HOSTS: { US_VPS: 'us' }
     }));
-    vi.mock('child_process', () => ({
+    vi.doMock('child_process', () => ({
       spawn: vi.fn(),
       execSync: vi.fn(() => '')
     }));
-    vi.mock('fs/promises', () => ({
+    vi.doMock('fs/promises', () => ({
       writeFile: vi.fn(),
       mkdir: vi.fn()
     }));
-    vi.mock('fs', async () => {
+    vi.doMock('fs', async () => {
   const actual = await vi.importActual('fs');
   const { preserveFleetConfigFs } = await import('./helpers/fleet-config-fs-fixture.js');
   return preserveFleetConfigFs(actual, {
       readFileSync: vi.fn(() => 'SwapTotal: 0\nSwapFree: 0')
     });
 });
-    vi.mock('../db.js', () => ({
+    vi.doMock('../db.js', () => ({
       default: { query: vi.fn() }
     }));
     const executor = await import('../executor.js');

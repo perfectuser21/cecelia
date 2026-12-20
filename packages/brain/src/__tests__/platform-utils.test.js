@@ -4,7 +4,7 @@
  *
  * isolate:false 注意：
  * executor-*.test.js 等文件会 mock child_process，导致 platform-utils.js 以 mocked execSync 加载。
- * 解决方案：在 beforeAll 中先调用 vi.unmock('child_process')，再动态 import 以获取真实模块。
+ * 解决方案：在 beforeAll 中先调用 vi.doUnmock('child_process')，再动态 import 以获取真实模块。
  */
 
 import { describe, it, expect, vi, beforeAll } from 'vitest';
@@ -20,7 +20,7 @@ let IS_DARWIN, IS_LINUX, parseEtime, listProcessesWithElapsed,
 
 beforeAll(async () => {
   // 恢复真实 child_process（executor-*.test.js 可能已 mock 它）
-  vi.unmock('child_process');
+  vi.doUnmock('child_process');
   // 注意：不调用 vi.resetModules()，那会破坏 vitest 的模块追踪
 
   const mod = await import('../platform-utils.js');

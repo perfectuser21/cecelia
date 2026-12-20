@@ -21,7 +21,7 @@ let CRYSTALLIZE_STAGES;
 
 beforeEach(async () => {
   vi.resetModules();
-  vi.mock('../db.js', () => ({ default: mockPool }));
+  vi.doMock('../db.js', () => ({ default: mockPool }));
   const mod = await import('../crystallize-orchestrator.js');
   advanceCrystallizeStage = mod.advanceCrystallizeStage;
   CRYSTALLIZE_STAGES = mod.CRYSTALLIZE_STAGES;

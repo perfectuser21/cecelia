@@ -24,7 +24,7 @@ const insert = (taskType, executorKind) => db.pool.query(
   [randomUUID(), `constraint probe ${taskType}/${executorKind} ${randomUUID()}`, taskType, executorKind],
 );
 
-describe.sequential('tasks 约束（471/472）against real PostgreSQL', () => {
+describe('tasks 约束（471/472）against real PostgreSQL', { concurrent: false }, () => {
   it("script_run + executor_kind='script' 可写", async () => {
     const { rows } = await insert('script_run', 'script');
     expect(rows[0]).toMatchObject({ task_type: 'script_run', executor_kind: 'script' });

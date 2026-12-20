@@ -16,7 +16,7 @@ const finish = (id, epoch, overrides = {}) => finishTaskLease(pool, {
 beforeEach(async () => { fx = await taskLeaseFixture(); pool = fx.pool; afterTransition.mockClear(); });
 afterEach(async () => { if (fx) await fx.close(); fx = null; });
 
-describe.sequential('external business worker: actual PG owner/epoch/terminal transaction', () => {
+describe('external business worker: actual PG owner/epoch/terminal transaction', { concurrent: false }, () => {
   it('claim returns server epoch at native PG precision; heartbeat and finish preserve independent result namespace', async () => {
     const id = await seed();
     const c = await claim(id);

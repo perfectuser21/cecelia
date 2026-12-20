@@ -105,7 +105,7 @@ afterAll(async () => {
   await client.end();
 });
 
-describe.sequential('Projects 双向同步：真实 PG 与有状态 Notion 接缝', () => {
+describe('Projects 双向同步：真实 PG 与有状态 Notion 接缝', { concurrent: false }, () => {
   it('进行中业务包装事实更新后项目进展同步，人工备注保留', async () => {
     const project = await insertProject({ remark: '人工备注' });
     const id = randomUUID();
