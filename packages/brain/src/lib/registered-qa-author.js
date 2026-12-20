@@ -5,7 +5,6 @@ import {prepareAuthorRoute} from './registered-qa-author-route.js';
 import {buildHandoff} from '../handoff.js';
 import {afterTerminalTransition} from './task-terminal.js';
 import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
-import { readF1AuthorityForTask } from '../f1-authority-source/source.js';
 import { recordCodingQaFailure } from './coding-qa-failure.js';
 
 // 读取服务器保存的原单身份。关闭时保留旧绑定和替换它的事实。
@@ -303,6 +302,7 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
   const retryCandidate = { ...candidate, retry };
   if (retryAuthorityDigest) {
     // F1 也可能来自候选的实际影响范围。必须重新读取现役来源，禁止静默改用新来源。
+    const { readF1AuthorityForTask } = await import('../f1-authority-source/source.js');
     const authority = await readF1AuthorityForTask(pool, { ...task, canonical_f1_required: true });
     if (authority?.digest !== retryAuthorityDigest) return false;
     retryCandidate.authority_digest = retryAuthorityDigest;
