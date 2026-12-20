@@ -26,7 +26,7 @@ async function owned(type,owner){
  return id;
 }
 
-describe.sequential('real startup SQL retains external headed authority',()=>{
+describe('real startup SQL retains external headed authority', { concurrent: false }, ()=>{
  it.each([['research','ci:authoring-main-source'],['project','ci:authoring-main-source'],['data','codex:business-acceptance-executor']])(
   '%s owner without local run preserves every task and lease byte',async(type,owner)=>{
    const id=await owned(type,owner),before={task:await taskRow(id),lease:await leaseRow(id)};

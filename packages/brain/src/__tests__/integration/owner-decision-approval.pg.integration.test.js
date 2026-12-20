@@ -105,7 +105,7 @@ afterAll(async () => {
 
 beforeEach(() => resetDeadlineGate());
 
-describe.sequential('块 A：批准处理器', () => {
+describe('块 A：批准处理器', { concurrent: false }, () => {
   it('approve 选 A：任务回 queued、resolution 写回 payload、待办已处理、decisions 落一条 user 决策', async () => {
     const { taskId, paId } = await mkBlocked({ detail: { deadline: '2099-01-01T00:00:00Z' } });
     const r = await approvePendingAction(paId, 'alex', { choice: 'A' });
@@ -247,7 +247,7 @@ describe.sequential('块 A：批准处理器', () => {
   });
 });
 
-describe.sequential('块 B：到期默认 sweeper', () => {
+describe('块 B：到期默认 sweeper', { concurrent: false }, () => {
   const mkBark = () => vi.fn().mockResolvedValue(true);
 
   it('可逆 + 有 default + 已到期：按默认放行，via=default_on_deadline，decisions=system，Bark P2 带去重键', async () => {
@@ -379,7 +379,7 @@ describe.sequential('块 B：到期默认 sweeper', () => {
   });
 });
 
-describe.sequential('unblockExpiredTasks 不再吞掉等主理人的决策', () => {
+describe('unblockExpiredTasks 不再吞掉等主理人的决策', { concurrent: false }, () => {
   it('waiting_on=human 的 owner_decision 到期不被自动放行；machine 型与其它 reason 照旧放行', async () => {
     const human = await mkBlocked();
     const machine = await mkBlocked({ detail: { waiting_on: 'machine' } });

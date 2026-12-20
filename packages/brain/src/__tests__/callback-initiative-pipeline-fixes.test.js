@@ -111,7 +111,7 @@ describe('断链#4: NEEDS_FIX 轮次计算修复', () => {
     app.use('/api/brain', router);
   });
 
-  it('D1: fixRound=2 → 原审查留账，不创建修复 task', async () => {
+  it('D1: fixRound=2 → 原审查留账，不创建修复 task', { timeout: 10000 }, async () => {
     setupNeedsFixMock(2); // 已有2个历史修复 task
 
     const res = await request(app)
@@ -126,9 +126,9 @@ describe('断链#4: NEEDS_FIX 轮次计算修复', () => {
       call => typeof call[0] === 'string' && call[0].includes('initiative_max_fixes_exceeded')
     );
     expect(ceceliaAlert).toBeUndefined();
-  }, { timeout: 10000 });
+  });
 
-  it('D2: fixRound=3 → P0 告警，不创建修复 task', async () => {
+  it('D2: fixRound=3 → P0 告警，不创建修复 task', { timeout: 10000 }, async () => {
     setupNeedsFixMock(3); // 已有3个历史修复 task，下一轮=4 > MAX=3
 
     const res = await request(app)
@@ -146,7 +146,7 @@ describe('断链#4: NEEDS_FIX 轮次计算修复', () => {
       call => Array.isArray(call[1]) && call[1][0] === 'initiative_pipeline_blocked'
     );
     expect(alertCall).toBeDefined();
-  }, { timeout: 10000 });
+  });
 });
 
 // ============================================================
@@ -192,7 +192,7 @@ describe('断链#6: NEEDS_REVISION 轮次计算修复', () => {
     app.use('/api/brain', router);
   });
 
-  it('D3: revisionRound=2 → 原验收留账，不创建修订单（不告警）', async () => {
+  it('D3: revisionRound=2 → 原验收留账，不创建修订单（不告警）', { timeout: 10000 }, async () => {
     setupNeedsRevisionMock(2);
 
     const res = await request(app)
@@ -206,9 +206,9 @@ describe('断链#6: NEEDS_REVISION 轮次计算修复', () => {
       call => Array.isArray(call[1]) && call[1][0] === 'initiative_max_revisions_exceeded'
     );
     expect(alertCall).toBeUndefined();
-  }, { timeout: 10000 });
+  });
 
-  it('D4: revisionRound=3 → P0 告警，不创建修订 task', async () => {
+  it('D4: revisionRound=3 → P0 告警，不创建修订 task', { timeout: 10000 }, async () => {
     setupNeedsRevisionMock(3);
 
     const res = await request(app)
@@ -225,7 +225,7 @@ describe('断链#6: NEEDS_REVISION 轮次计算修复', () => {
       call => Array.isArray(call[1]) && call[1][0] === 'initiative_max_revisions_exceeded'
     );
     expect(alertCall).toBeDefined();
-  }, { timeout: 10000 });
+  });
 });
 
 // ============================================================
@@ -266,7 +266,7 @@ describe('断链#4: TEST_BLOCK → 创建修复 dev task', () => {
     app.use('/api/brain', router);
   });
 
-  it('D5: TEST_BLOCK → 记录测试阻断事件，不创建开发单', async () => {
+  it('D5: TEST_BLOCK → 记录测试阻断事件，不创建开发单', { timeout: 10000 }, async () => {
     const res = await request(app)
       .post('/api/brain/execution-callback')
       .send({
@@ -285,7 +285,7 @@ describe('断链#4: TEST_BLOCK → 创建修复 dev task', () => {
     );
     expect(pipelineBlockedAlert).toBeDefined();
     expect(JSON.parse(pipelineBlockedAlert[1][2]).alert_type).toBe('test_block');
-  }, { timeout: 10000 });
+  });
 });
 
 // ============================================================
@@ -325,7 +325,7 @@ describe('断链#5c12: 串行 task 失败降级', () => {
     app.use('/api/brain', router);
   });
 
-  it('D6: dev task (seq=1) failed → 后续 blocked tasks (seq>1) 被 UPDATE 为 cancelled', async () => {
+  it('D6: dev task (seq=1) failed → 后续 blocked tasks (seq>1) 被 UPDATE 为 cancelled', { timeout: 10000 }, async () => {
     const res = await request(app)
       .post('/api/brain/execution-callback')
       .send({ task_id: failedTaskId, run_id: 'run-6', status: 'AI Failed' }); // 'AI Failed' → newStatus='failed'
@@ -339,5 +339,5 @@ describe('断链#5c12: 串行 task 失败降级', () => {
         call[0].includes('blocked')
     );
     expect(cancelCall).toBeDefined();
-  }, { timeout: 10000 });
+  });
 });

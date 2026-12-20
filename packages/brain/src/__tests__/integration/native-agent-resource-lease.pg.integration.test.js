@@ -57,7 +57,7 @@ async function reviewed(h, variant = 'valid') {
   await pool.query("UPDATE tasks SET status='completed_no_pr' WHERE id=$1", [h.id]);
 }
 
-describe.sequential('原生运行真账保护租约与设备', () => {
+describe('原生运行真账保护租约与设备', { concurrent: false }, () => {
   it.each(['unknown', 'dead'])('离线或身份不明不能failLost并释放设备：%s', async verdict => {
     const h = await holder();
     const result = await reapExpiredLeases(pool, { probe: async () => verdict, afterTransition: async () => {} });

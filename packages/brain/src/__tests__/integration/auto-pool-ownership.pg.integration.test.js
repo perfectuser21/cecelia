@@ -49,7 +49,7 @@ beforeAll(async () => {
   calculateSlotBudget = budget.calculateSlotBudget; resetBudget = budget._resetSlotBuffer;
 });
 
-describe.sequential('队列压力只计算现役tick归属需求', () => {
+describe('队列压力只计算现役tick归属需求', { concurrent: false }, () => {
   async function queueMetric() {
     return (await (await import('../../alertness/metrics.js')).collectMetrics()).queueDepth;
   }
@@ -135,7 +135,7 @@ async function claim({ kind = 'headed-session', payload = {}, taskType = 'resear
   return id;
 }
 
-describe.sequential('真实目录记账与自动执行池归属', () => {
+describe('真实目录记账与自动执行池归属', { concurrent: false }, () => {
   it('151条真实认领记录中144个有头记账不堵住正常自动池，未知与OpenClaw继续占位', async () => {
     for (let i = 0; i < 144; i++) await claim({ payload: i % 2 ? { headed_manual: true } : {} });
     for (let i = 0; i < 6; i++) await claim({ kind: 'openclaw-agent' });

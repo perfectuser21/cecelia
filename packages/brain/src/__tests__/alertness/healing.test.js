@@ -75,19 +75,19 @@ describe('alertness/healing', () => {
 
     vi.resetModules();
 
-    vi.mock('../../db.js', () => ({
+    vi.doMock('../../db.js', () => ({
       default: {
         connect: mockConnect,
         query: mockPoolQuery
       }
     }));
-    vi.mock('../../event-bus.js', () => ({
+    vi.doMock('../../event-bus.js', () => ({
       emit: mockEmit
     }));
-    vi.mock('child_process', () => ({
+    vi.doMock('child_process', () => ({
       exec: mockExec
     }));
-    vi.mock('util', () => ({
+    vi.doMock('util', () => ({
       promisify: (fn) => (...args) => new Promise((resolve, reject) => {
         fn(args[0], (err, stdout, stderr) => {
           if (err) reject(err);
@@ -95,7 +95,7 @@ describe('alertness/healing', () => {
         });
       })
     }));
-    vi.mock('fs', async () => {
+    vi.doMock('fs', async () => {
   const actual = await vi.importActual('fs');
   const { preserveFleetConfigFs } = await import('../helpers/fleet-config-fs-fixture.js');
   return preserveFleetConfigFs(actual, {

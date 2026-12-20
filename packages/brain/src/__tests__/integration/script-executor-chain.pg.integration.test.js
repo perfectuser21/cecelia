@@ -127,7 +127,7 @@ async function tickUntil(predicate, max = 40) {
   throw new Error('tickUntil 超出上限');
 }
 
-describe.sequential('script → research → script 三步链', () => {
+describe('script → research → script 三步链', { concurrent: false }, () => {
   it('由 dispatcher 自动串完；hard 依赖门控生效；tasks 与 task_runs 每步一行', async () => {
     const t1 = await insertTask({ taskType: 'script_run', title: '链-脚本1', payload: scriptPayload(`printf 'step1' > "$HOME/marker.txt"; echo done-1`) });
     const t2 = await insertTask({ taskType: 'research', title: '链-研究', description: '读取第一步产生的标记并确认脚本可以继续。', payload: {} });
@@ -197,7 +197,7 @@ describe.sequential('script → research → script 三步链', () => {
   }, 120_000);
 });
 
-describe.sequential('失败如实 + retry-policy（硬约束 4）', () => {
+describe('失败如实 + retry-policy（硬约束 4）', { concurrent: false }, () => {
   it('exit≠0：重排一次后再失败即 failed，带 exit code、截断 stderr 与 attempts 记录', async () => {
     const before = remoteCalls.filter((c) => c.kind === 'spawn').length;
     const t = await insertTask({ taskType: 'script_run', title: '失败脚本', payload: scriptPayload('echo oops >&2; exit 3') });
@@ -248,7 +248,7 @@ describe.sequential('失败如实 + retry-policy（硬约束 4）', () => {
   }, 120_000);
 });
 
-describe.sequential('硬约束：违规与幂等与并发槽', () => {
+describe('硬约束：违规与幂等与并发槽', { concurrent: false }, () => {
   it('绕过建单入口直插库的违规 payload（host=us-vps）：派发时终态 failed，绝不发 ssh', async () => {
     const before = remoteCalls.length;
     const t = await insertTask({ taskType: 'script_run', title: '违规-us-vps', payload: scriptPayload('echo hi', { host: 'us-vps' }) });

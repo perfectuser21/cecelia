@@ -10,4 +10,4 @@ fi
 cd "$ROOT"
 NODE_ENV=test npx vitest run --config vitest.integration.config.js \
   src/__tests__/integration/session-provenance.integration.test.js \
-  --maxWorkers=1 --minWorkers=1
+  --maxWorkers=1 --no-file-parallelism

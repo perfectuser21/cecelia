@@ -35,7 +35,7 @@ describe('preparePrompt() 系统背景注入', () => {
   beforeEach(async () => {
     vi.resetModules();
     // 重新 mock db 避免 resetModules 影响
-    vi.mock('../db.js', () => ({ default: { query: vi.fn().mockResolvedValue({ rows: [] }) } }));
+    vi.doMock('../db.js', () => ({ default: { query: vi.fn().mockResolvedValue({ rows: [] }) } }));
 
     // 通过动态 import 访问内部函数需要导出，这里测试通过 dispatch 的 prompt 内容间接验证
     // 改为直接测试 buildSystemContextBlock 行为（从 executor 导出 for test）

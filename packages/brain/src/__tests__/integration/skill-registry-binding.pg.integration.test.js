@@ -75,7 +75,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
-describe.sequential('迁移 470：加列 + 回填', () => {
+describe('迁移 470：加列 + 回填', { concurrent: false }, () => {
   it('skill_registry 有 task_types(text[]) 与 dispatch_command 两列', async () => {
     const { rows } = await pool.query(
       `SELECT column_name, data_type FROM information_schema.columns
@@ -115,7 +115,7 @@ describe.sequential('迁移 470：加列 + 回填', () => {
   });
 });
 
-describe.sequential('验收：改账本映射无需改代码即生效', () => {
+describe('验收：改账本映射无需改代码即生效', { concurrent: false }, () => {
   it('把 review 从 code-review 改绑到 code-review-gate → 快照过期后新任务用新 skill', async () => {
     await pool.query(`INSERT INTO skill_registry (name, description, status) VALUES ('code-review-gate', 'g', 'active') ON CONFLICT (name) DO NOTHING`);
     let t = 1_000_000;

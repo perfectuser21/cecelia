@@ -152,7 +152,7 @@ test('real Vitest discovery keeps both explicit contracts out of default unit/de
       import {createVitest} from './packages/brain/node_modules/vitest/dist/node.js';
       const ctx = await createVitest('test', {root:${JSON.stringify(resolve(root, 'packages/brain'))},
         config:${JSON.stringify(resolve(root, config))}, watch:false, reporters:[]});
-      try { console.log('DISCOVERY=' + JSON.stringify((await ctx.globTestFiles()).map(([,file]) => file))); }
+      try { console.log('DISCOVERY=' + JSON.stringify((await ctx.globTestSpecifications()).map(spec => spec.moduleId))); }
       finally { await ctx.close(); }
     `;
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', program], {

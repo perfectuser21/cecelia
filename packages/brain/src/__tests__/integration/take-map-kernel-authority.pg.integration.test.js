@@ -143,7 +143,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('Take → Map → Kernel authority on PostgreSQL', () => {
+describe('Take → Map → Kernel authority on PostgreSQL', { concurrent: false }, () => {
   it('database forbids a second scope from claiming the same repository', async () => {
     const client = await testPool.connect();
     try {

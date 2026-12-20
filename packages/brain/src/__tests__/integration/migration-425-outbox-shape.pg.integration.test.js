@@ -88,7 +88,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('migration 425 outbox row shape on PostgreSQL', () => {
+describe('migration 425 outbox row shape on PostgreSQL', { concurrent: false }, () => {
   it('rejects confirmation evidence while blocking a pending intent', async () => {
     for (const pollution of ["receipt='{}'::jsonb", 'confirmed_at=NOW()']) {
       const { attemptId } = await seedPendingIntent();

@@ -110,7 +110,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('迁移 497：projects 真身表升格', () => {
+describe('迁移 497：projects 真身表升格', { concurrent: false }, () => {
   it('projects 新列都已建好', async () => {
     const { rows } = await pool.query(
       `SELECT column_name FROM information_schema.columns WHERE table_name = 'projects'`

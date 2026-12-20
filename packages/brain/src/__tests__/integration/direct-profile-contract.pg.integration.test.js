@@ -171,7 +171,7 @@ afterAll(async () => {
   if (adminPool) await adminPool.end();
 }, 30_000);
 
-describe.sequential('direct profile contract PostgreSQL authority', () => {
+describe('direct profile contract PostgreSQL authority', { concurrent: false }, () => {
   it('rejects an oversized UTF-8 direct seed at the database boundary', async () => {
     await expect(seedDirectAuthority({
       seed: { objective: '汉'.repeat(50_000) },

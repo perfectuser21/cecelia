@@ -7,7 +7,7 @@ import request from 'supertest';
 const mockQuery = vi.hoisted(() => vi.fn());
 
 vi.mock('pg', () => ({
-  default: { Pool: vi.fn(() => ({ query: mockQuery })) },
+  default: { Pool: vi.fn(function () { this.query = mockQuery; }) },
 }));
 
 vi.mock('../../db-config.js', () => ({ DB_DEFAULTS: {} }));

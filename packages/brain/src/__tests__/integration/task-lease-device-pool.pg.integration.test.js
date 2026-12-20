@@ -29,7 +29,7 @@ const leaseRow = async (id) => (await pool.query('SELECT * FROM task_leases WHER
 const lockRow = async (serial) => (await pool.query('SELECT * FROM device_locks WHERE device_name = $1', [serial])).rows[0];
 const noProbe = async () => { throw new Error('probe must not be called'); };
 
-describe.sequential('统一领单 claim + lease', () => {
+describe('统一领单 claim + lease', { concurrent: false }, () => {
   it('显式 start 原子启动、落租约并可返回完整 heartbeat 合同', async () => {
     const id = await seedTask(pool);
     const r = await claimTaskWithLease(pool, { taskId: id, claimer: 'native-phone', leaseSeconds: 120, start: true });
@@ -151,7 +151,7 @@ describe.sequential('统一领单 claim + lease', () => {
   });
 });
 
-describe.sequential('task-lease-reaper：过期租约按任务类型语义回收', () => {
+describe('task-lease-reaper：过期租约按任务类型语义回收', { concurrent: false }, () => {
   it('bridge 类（合同 onStale=requeue）：回队、清认领、租约 requeue_count+1、放设备锁', async () => {
     const id = await seedTask(pool, { status: 'in_progress', executor_kind: 'bridge' });
     await claimTaskWithLease(pool, { taskId: id, claimer: 'w', executorKind: 'bridge', leaseSeconds: 60 });
@@ -278,7 +278,7 @@ describe.sequential('task-lease-reaper：过期租约按任务类型语义回收
   });
 });
 
-describe.sequential('设备锁跟租约走（不再被 in_progress 无限压住）', () => {
+describe('设备锁跟租约走（不再被 in_progress 无限压住）', { concurrent: false }, () => {
   async function holdExpired(holder, lockedAgo = '1 minute') {
     await pool.query(
       `UPDATE device_locks SET locked_by = $1, locked_at = NOW() - $3::interval, expires_at = NOW() - INTERVAL '30 seconds' WHERE device_name = $2`,
@@ -321,7 +321,7 @@ describe.sequential('设备锁跟租约走（不再被 in_progress 无限压住�
   });
 });
 
-describe.sequential('租约 fixture 与现役统一终态 SQL 一致', () => {
+describe('租约 fixture 与现役统一终态 SQL 一致', { concurrent: false }, () => {
   it('059 迁移在私有 schema 建真实 task_runs，任务外键级联清理', async () => {
     const relation = await pool.query(`SELECT table_schema FROM information_schema.tables
       WHERE table_name = 'task_runs' AND table_schema = current_schema()`);

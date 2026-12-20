@@ -28,7 +28,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { suspects.clear(); if (fixture) await fixture.close(); });
 
-describe.sequential('QA 作者父候选并发保护', () => {
+describe('QA 作者父候选并发保护', { concurrent: false }, () => {
   it.each(['probe','probe-error','startup'])('%s 在父候选恢复有效时不得回队或清 owner', async mode => {
     if (mode === 'probe-error') {
       await db.query("UPDATE tasks SET error_message='old error' WHERE id=$1",[subject.child.id]);

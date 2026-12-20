@@ -24,8 +24,8 @@ describe('pauseLowPriorityTasks — 现役关键路径豁免', () => {
     mockConnect.mockResolvedValue({ query: mockQuery, release: mockRelease });
 
     vi.resetModules();
-    vi.mock('../db.js', () => ({ default: { connect: mockConnect } }));
-    vi.mock('../event-bus.js', () => ({ emit: vi.fn() }));
+    vi.doMock('../db.js', () => ({ default: { connect: mockConnect } }));
+    vi.doMock('../event-bus.js', () => ({ emit: vi.fn() }));
 
     const mod = await import('../alertness/escalation.js');
     executeResponse = mod.executeResponse;
