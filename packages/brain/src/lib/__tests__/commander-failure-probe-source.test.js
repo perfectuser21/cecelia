@@ -35,6 +35,19 @@ with tempfile.TemporaryDirectory() as d:
  print(json.dumps({'raw':p.regular(root/'real').decode(),'rejected':rejected}))
 `)).toEqual({raw:'raw',rejected:['link','fifo','real']});
 });
+it('旧网关已退役，等待子任务和读取会话均须在生成 CLI 调用前明确拒绝',()=>{
+ const result=run(`
+from unittest.mock import patch
+reasons=[]
+with patch('subprocess.run',side_effect=ValueError('unexpected CLI')) as invoke:
+ for method in ['tools.invoke','sessions.list']:
+  try:p.rpc(method,{})
+  except ValueError as error:reasons.append(str(error))
+ print(json.dumps({'calls':invoke.call_count,'reasons':reasons}))
+`);
+ expect(result).toEqual({calls:0,reasons:['legacy_gateway_proof_unavailable','legacy_gateway_proof_unavailable']});
+ expect(FAILURE_PROBE_SOURCE).not.toContain('/opt/homebrew/bin/openclaw');
+});
 for (const candidate of [false, true]) it(`原037 epoch closed及完整原件可读回（candidate=${candidate}）；源码不执行status/手机/原件写入`,()=>{
  const value=run(`
 from unittest.mock import patch
@@ -50,12 +63,17 @@ with tempfile.TemporaryDirectory() as d:
  for name,value in values.items():(root/name).write_text(json.dumps(value))
  (root/'.worker.lock').touch();(root/'raw').write_bytes(b'cleanup evidence')
  (root/'cleanup.json').write_text(json.dumps({'_shell':{'files':[{'path':str(root/'raw'),'sha256':'unused-but-rehashed'}]}}))
+ original_rpc=p.rpc
  def rpc(method,args):return {'sessions':[{'key':b['child_session_key'],'hasActiveRun':False,'activeRunIds':[],'hasActiveSubagentRun':False}]} if method=='sessions.list' else {'durable':'fixture-only'}
  with patch.object(p.Path,'home',return_value=home),patch.object(p,'rpc',rpc):
   o=p.worker({'envelope':e,'cleanup_deadline_ms':0})
   # Recheck uses the same held inode, rather than creating or reacquiring the lock.
   again=p.worker({'envelope':e,'cleanup_deadline_ms':0},True)
   ok=o['nonce_closed'] and o['worker_exclusive'] and o['files']==again['files']
+  with patch('subprocess.run',side_effect=ValueError('unexpected CLI')) as invoke,patch.object(p,'rpc',original_rpc):
+   reason=None
+   try:p.worker({'envelope':e,'cleanup_deadline_ms':0},True)
+   except ValueError as error:reason=str(error)
   rejected=[]
   for name in ['agent-completion.json','execution-failure.json','agent-terminal.json','child-stop-readback.json','delivery.json','agent-delivery.json']:
    (root/name).write_text('{}')
@@ -66,8 +84,8 @@ with tempfile.TemporaryDirectory() as d:
   try:p.worker({'envelope':e,'cleanup_deadline_ms':0},True)
   except ValueError:rejected.append('runtime')
   for fd in p.fds:os.close(fd)
- print(json.dumps({'valid':ok,'rawhash':o['files'][0]['sha256'],'rejected':rejected}))
-`);expect(value.valid).toBe(true);expect(value.rawhash).toMatch(/^[a-f0-9]{64}$/);expect(value.rejected).toEqual(['agent-completion.json','execution-failure.json','agent-terminal.json','child-stop-readback.json','delivery.json','agent-delivery.json','runtime']);
+ print(json.dumps({'valid':ok,'reason':reason,'calls':invoke.call_count,'rawhash':o['files'][0]['sha256'],'rejected':rejected}))
+`);expect(value.valid).toBe(true);expect(value).toMatchObject({reason:'legacy_gateway_proof_unavailable',calls:0});expect(value.rawhash).toMatch(/^[a-f0-9]{64}$/);expect(value.rejected).toEqual(['agent-completion.json','execution-failure.json','agent-terminal.json','child-stop-readback.json','delivery.json','agent-delivery.json','runtime']);
 });
 
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 固定可信Worker入口；任务只带身份和输入，不提供命令、凭据或执行目录。
+import {prepareLeaseMonitor} from './resource-lease.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -22,7 +23,7 @@ export function readWorkerConfig(filename,{preview=false}={}){
   const stat=fs.fstatSync(fd);if(!stat.isFile()||(stat.mode&0o077)!==0||stat.uid!==process.getuid()||stat.size>65536)fail('config_unprotected');
   config=JSON.parse(fs.readFileSync(fd,'utf8'));
  }finally{fs.closeSync(fd);}
- if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_auth_profiles','codex_command','poll_ms','managed_resource_source'].includes(k))
+ if(!config||config.schema_version!==1||Object.keys(config).some(k=>!['schema_version','brain_url','machine_id','bundle_root','state_root','codex_auth','codex_auth_profiles','codex_command','poll_ms','managed_resource_source','resource_lease_adapter'].includes(k))
   ||typeof config.machine_id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(config.machine_id))fail('config_invalid');
  let url;try{url=new URL(config.brain_url);}catch{fail('url_invalid');}
  if(url.username||url.password||url.search||url.hash||url.pathname!=='/'||!(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))fail('url_invalid');
@@ -85,13 +86,13 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  if(taskId!==undefined&&!UUID.test(taskId))fail('task_id_invalid');
  const claim=await request('/claim',{auth_routing:true,machine_id:config.machine_id,...(taskId===undefined?{}:{task_id:taskId})});
  if(!claim||!Object.hasOwn(claim,'job'))fail('claim_invalid');if(claim.job===null)return {status:'idle'};
- const job=claim.job;let prepared,ready;
+ const job=claim.job;let prepared,ready,monitor;
  const failPreflight=async reason=>{
   const result=await request(`/tasks/${job.task_id}/preflight-failed`,{machine_id:config.machine_id,run_id:job.run_id,reason_code:reason});
   if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['failed','blocked'].includes(result.status))fail('preflight_receipt_invalid');
   return result;
  };
- try{prepared=prepareFoundationJob(job,config);}catch(error){
+ try{prepared=prepareFoundationJob(job,config);monitor=prepareLeaseMonitor(config,prepared.manifest);}catch(error){
   return failPreflight(/^[a-z][a-z0-9_]{1,100}$/.test(error.message??'')?error.message:'foundation_worker_preflight_failed');
  }
  try{ready=await request(`/tasks/${job.task_id}/ready`,prepared.readyBody);}catch(error){
@@ -128,12 +129,13 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
    if(!progressController.signal.aborted)console.error(JSON.stringify({event:'foundation_activity_progress_rejected',error:reasonCode(error)}));
   });
  };
+ const stopMonitor=monitor?.();
  let error;try{
   const scope={task_id:job.task_id,run_id:job.run_id,tenant_id:job.tenant_id,machine_id:config.machine_id};
   if(prepared.agentWorkflow)await launch(prepared,{onActivityProgress,...(job.tenant_id?{tenantId:job.tenant_id}:{}),
    ...(agentRootFd!==undefined&&job.tenant_id?{agentRootControl:{fd:agentRootFd,scope}}:{})});
   else await launch(prepared);
- }catch(e){error=e;}
+ }catch(e){error=e;}finally{await stopMonitor?.();}
  let closeProgress;
  try{await Promise.race([progress,new Promise(resolve=>{closeProgress=setTimeout(resolve,3500);})]);}
  finally{clearTimeout(closeProgress);progressController.abort();}
