@@ -6,7 +6,7 @@ import childProcess,{ execFileSync } from 'node:child_process';
 import {DB_DEFAULTS} from '../../db-config.js';
 import { fileURLToPath } from 'node:url';
 import { implementationImpactDatabase,IMPACT_REPO } from '../fixtures/implementation-impact-db.js';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { contractsFixture } from '../fixtures/shared-activity-contracts.js';
 import { syncActivityContracts } from '../../activity-contract-sync.js';
 import { exportImplementationSnapshot } from '../../lib/implementation-ci-snapshot.js';

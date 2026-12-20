@@ -32,10 +32,10 @@ console.log('metric {type,ref} / 缺ref·带target·ref非法拒收 / sql 不退
 echo "[step-probe-metric-smoke] 2. workspace 现网 YAML 18 条全过（8 条 metric）+ describeProbe"
 node --input-type=module -e "
 import { readFileSync } from 'node:fs';
-import yaml from 'js-yaml';
+import { load as loadYaml } from './src/lib/yaml-compat.js';
 import { parseProbesDocument } from './src/lib/step-probe-spec.js';
 import { describeProbe } from './src/notion-probe-projection.js';
-const doc = yaml.load(readFileSync('src/__tests__/fixtures/social-keyword-leadgen.checks.yaml', 'utf8'));
+const doc = loadYaml(readFileSync('src/__tests__/fixtures/social-keyword-leadgen.checks.yaml', 'utf8'));
 const parsed = parseProbesDocument(doc);
 if (parsed.probes.length !== 18) { console.error('FAIL 应 18 条，实际 ' + parsed.probes.length); process.exit(1); }
 const metric = parsed.probes.filter(p => p.spec.probe.type === 'metric');

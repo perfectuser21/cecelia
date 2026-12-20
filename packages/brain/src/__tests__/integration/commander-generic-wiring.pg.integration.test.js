@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import express from 'express';
 import request from 'supertest';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import serverSource from '../../../server.js?raw';
 import {readPublishedPilotWorkflow} from '../../../../../scripts/ci/__tests__/fixtures/pilot-published-git.mjs';
 const releaseWorkflowSource=readPublishedPilotWorkflow().toString('utf8');

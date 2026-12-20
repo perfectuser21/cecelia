@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import {
   canonicalJson, compareProbeHashes, groupProbesByCell, normalizeProbe,
   parseProbeRef, parseProbesDocument, probeRef, sourceSha256, specHash, TARGET_TYPES,

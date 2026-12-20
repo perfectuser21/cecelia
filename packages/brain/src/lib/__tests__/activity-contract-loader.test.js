@@ -1,7 +1,7 @@
 import { it,expect } from 'vitest';
 import { loadActivityContracts } from '../activity-contract-loader.js';
 import { contractsFixture,hash } from '../../__tests__/fixtures/shared-activity-contracts.js';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 it('contract_key区分合同，capability仍绑定真实能力；旧capability格式兼容',async()=>{
  const f=contractsFixture(),cap='keyword_acquisition';f.docs[cap].contract_key=cap;f.docs[cap].capability='android_worker_publish';f.refresh();
  const w={key:'real.android',capability_id:'actual-capability',capability_code:'android_worker_publish',source_capability:cap,source_path:`product-map/contracts/${cap}.yaml`,source_workflow:'social-keyword-leadgen'};

@@ -12,7 +12,7 @@
  */
 import fs from 'fs';
 import { createHash } from 'crypto';
-import yaml from 'js-yaml';
+import { load as loadYaml } from './lib/yaml-compat.js';
 
 /**
  * CLI 默认路径：env 覆盖 > zenithjoy-workspace 默认位置。
@@ -65,7 +65,7 @@ export function computeSpecSha(rawBuffer) {
 
 export function loadSpec(filePath = DEFAULT_SPEC_PATH) {
   const raw = fs.readFileSync(filePath);
-  const doc = yaml.load(raw.toString('utf-8'));
+  const doc = loadYaml(raw.toString('utf-8'));
   return { raw, doc, spec_sha: computeSpecSha(raw), version: doc.version };
 }
 

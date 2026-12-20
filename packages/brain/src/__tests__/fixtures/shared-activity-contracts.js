@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 export const HEAD = 'a'.repeat(40);
 export const KEYS = ['preflight','discovery','qualification','collection','scoring','delivery','outreach','cleanup'];
 const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(',')}]` : value && typeof value === 'object'

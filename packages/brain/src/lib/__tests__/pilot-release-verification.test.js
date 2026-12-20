@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import {pilotPlanHash} from '../pilot-release-verification.js';
 const roots=[];afterEach(()=>{vi.unstubAllEnvs();for(const r of roots.splice(0))rmSync(r,{recursive:true,force:true});});
 async function module(){const url=new URL('../../../../../scripts/ci/pilot-release-verification.mjs',import.meta.url);expect(existsSync(url),'必须有实际发布回归入口').toBe(true);return import(url.href);}
