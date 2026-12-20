@@ -6,7 +6,7 @@ import { Router } from 'express';
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import yaml from 'js-yaml';
+import { load as loadYaml } from '../lib/yaml-compat.js';
 import pool from '../db.js';
 import { computeLedgerStatus } from '../lib/eleven-elements-ledger.js';
 
@@ -36,7 +36,7 @@ router.post('/seed', async (req, res) => {
   try {
     const yamlPath = join(__dirname, '../../../../docs/feature-ledger.yaml');
     const raw = readFileSync(yamlPath, 'utf8');
-    const data = yaml.load(raw);
+    const data = loadYaml(raw);
 
     let inserted = 0;
     let updated = 0;

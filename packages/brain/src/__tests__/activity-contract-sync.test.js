@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { hash } from './fixtures/shared-activity-contracts.js';
 
 vi.mock('../alerting.js', () => ({ raise: vi.fn(async () => {}) }));

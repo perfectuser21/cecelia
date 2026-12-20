@@ -1,4 +1,4 @@
-import yaml from 'js-yaml';
+import { load as loadYaml } from '../lib/yaml-compat.js';
 import {assertStepsHaveReadback} from '../lib/contract-steps.js';
 import {definitionDigest} from './contracts.js';
 import {validateImplementationBindings} from '../lib/implementation-bindings.js';
@@ -11,7 +11,7 @@ export async function prepareSharedFreeze(slot,versions,read,verifyBindings){
  const declaredSteps=version.payload.contract.steps??[],registeredSteps=version.payload.steps??[];
  if(declaredSteps.length&&(registeredSteps.length!==declaredSteps.length||registeredSteps.some((s,i)=>!s.step_id||s.registration?.id!==s.step_id||s.contract?.key!==declaredSteps[i].key)))throw Object.assign(Error('共享版本缺少Step固定登记身份'),{code:'activity_revision_conflict',status:409});
  const source={repo:version.source_repo,path:version.source_path,revision:version.source_commit};
- let doc;try{doc=yaml.load(await read(source));}catch{fail();}
+ let doc;try{doc=loadYaml(await read(source));}catch{fail();}
  const contract=version.payload.contract,{workflow_authoring:meta,...bare}=contract;
  const declared=doc?.activities?.filter(a=>a.key===contract.key)??[];
  if(declared.length!==1||definitionDigest(declared[0])!==definitionDigest(bare))fail();

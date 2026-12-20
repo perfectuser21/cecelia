@@ -1,6 +1,6 @@
 /** 固定revision的引用核验≠业务可用验收；无法确认的旧描述及符号明确unresolved。 */
 import { createHash } from 'node:crypto';
-import yaml from 'js-yaml';
+import { load as loadYaml } from './yaml-compat.js';
 function isPinnedSkillReference(binding, siblings) {
   if (binding.kind !== 'skill' || binding.purpose !== 'foundation_host' ||
       !/^sha256:[a-f0-9]{64}$/.test(binding.digest ?? '') ||
@@ -36,7 +36,7 @@ export async function validateImplementationBindings(contract,readBinding,source
     const result={...binding,...location,raw:declared,digest,content_sha256:contentSha,validation_scope:'reference_only',status:'verified'};
     if(binding.kind==='skill'&&!reference) {
       const frontmatter=content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-      const metadata=frontmatter?yaml.load(frontmatter[1]):null;
+      const metadata=frontmatter?loadYaml(frontmatter[1]):null;
       const version=Object.hasOwn(metadata??{},'version')?metadata.version:metadata?.metadata?.version;
       const validVersion=(typeof version==='string'&&version.trim())||(typeof version==='number'&&Number.isFinite(version)&&version!==0);
       if(typeof metadata?.name!=='string'||!metadata.name.trim()||!validVersion) throw Error('Skill缺少name/version元数据');

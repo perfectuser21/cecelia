@@ -1,5 +1,5 @@
 /** 所有文件钉在同一 commit；完整解析和验证后才允许同步器开启写事务。 */
-import yaml from 'js-yaml';
+import { load as loadYaml } from './yaml-compat.js';
 import { stepSha256 as hash } from '../../scripts/sync-steps-from-workspace.mjs';
 const IDENT = /^[a-zA-Z0-9_-]+$/;
 export const contractPath = cap => `product-map/contracts/${cap}.yaml`;
@@ -11,7 +11,7 @@ export async function loadActivityContracts(registrations, digest, fetchFile, re
     if (loading.has(cap)) return; // 解析阶段拒绝循环，而非网络递归。
     if (docs.has(cap)) return;
     loading.add(cap);
-    const doc = yaml.load(await fetchFile(path));
+    const doc = loadYaml(await fetchFile(path));
     if ((doc?.contract_key ?? doc?.capability) !== cap || !IDENT.test(doc?.capability || '') || !Array.isArray(doc.activities)) throw new Error(`契约能力映射无效: ${cap}`);
     docs.set(cap,doc);
     for (const a of doc.activities) {

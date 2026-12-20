@@ -1,6 +1,6 @@
 /** 只登记既有工作流的 Git 来源；不创建/激活流程、活动或执行定义。 */
 import { createHash } from 'node:crypto';
-import yaml from 'js-yaml';
+import { load as loadYaml } from './yaml-compat.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { contractPath } from './activity-contract-loader.js';
 const REPO='perfectuser21/zenithjoy-workspace';
@@ -36,7 +36,7 @@ async function readFixedContract(input,{fetchFn=globalThis.fetch,resolveToken=re
  if(blob.sha!==entries[0].sha||blob.encoding!=='base64'||!Number.isSafeInteger(blob.size)||blob.size<1||blob.size>1024*1024)fail('WORKFLOW_SOURCE_BLOB_INVALID');
  const bytes=Buffer.from(blob.content,'base64');
  if(bytes.length!==blob.size||createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes])).digest('hex')!==blob.sha)fail('WORKFLOW_SOURCE_BLOB_MISMATCH');
- return {document:yaml.load(bytes.toString('utf8')),sha256:createHash('sha256').update(bytes).digest('hex')};
+ return {document:loadYaml(bytes.toString('utf8')),sha256:createHash('sha256').update(bytes).digest('hex')};
 }
 export async function registerWorkflowSource(pool,input,options={}) {
  validate(input);

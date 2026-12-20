@@ -211,7 +211,7 @@ export function freezeScratchFactoryWorkspaceConsumerPayload(payload,proof,ancho
 /** 只发现两处固定callee pins，不授予准入；随后必须由唯一core重核全部协议与字节。 */
 export async function readWorkspaceConsumerBrainRevisions(workspace,readSource){
  if(workspace?.repo!=='perfectuser21/zenithjoy-workspace'||!isSha(workspace.revision)||typeof readSource!=='function')throw Error('CONSUMER_CORE_INPUT_INVALID');
- const {load}=await import('js-yaml');const revisions=[];
+ const {load}=await import('./yaml-compat.js');const revisions=[];
  for(const [name,job] of [['implementation-impact','impact'],['pilot-release-verification','verify']]){
   const bytes=await readSource({...workspace,path:`.github/workflows/${name}.yml`});
   if(!(typeof bytes==='string'||Buffer.isBuffer(bytes))||!bytes.length||bytes.length>1024*1024)throw Error('CONSUMER_SOURCE_BYTES_INVALID');
