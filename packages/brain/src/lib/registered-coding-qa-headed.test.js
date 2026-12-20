@@ -206,3 +206,19 @@ it('无来源的补件继续沿用原重试身份', async () => {
   expect(calls).toHaveLength(4);
   for (const { candidate } of calls) expect(candidate).not.toHaveProperty('authority_digest');
 });
+
+it('缺件回执中的来源与原运行不一致时不派发作者', async () => {
+  const { task, worker } = fixture();
+  const failure = task.result.coding_pathway_qa_failure;
+  failure.authority_digest = '9'.repeat(64);
+  worker.run_id = failure.run_id = author.qaRunId([id, null, task.claimed_by, repo, pr, base, head,
+    failure.authority_digest, worker.criteria_sha256, failure.retry]);
+  worker.authority_digest = '8'.repeat(64);
+  const pool = { query: async () => ({ rows: [task] }) };
+  const advanceAuthor = vi.fn(async () => true);
+  const job = createRegisteredCodingQaJob({ isolated: () => false, dispatch: async () => worker,
+    verifyHeadedCandidate: async () => true, advanceAuthor });
+  const result = await directory.withSnapshot(snapshot, () => job(pool));
+  expect(result).toMatchObject({ started: 0, unavailable: 1 });
+  expect(advanceAuthor).not.toHaveBeenCalled();
+});
