@@ -224,11 +224,13 @@ async function reopenAuthor(pool, child, task, patch) {
   return false;
 }
 
-export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch, ensure=ensureChild, now=Date.now}) {
+export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch, retryAuthorityDigest, ensure=ensureChild, now=Date.now}) {
   const binding = author.authorBinding(task);
   if (!binding) return null;
   if (!['repo','pr','base','head'].every(key=>candidate?.[key]===binding[key])
     || candidate.url!==task.result.ship_candidate.pr_url) return false;
+  const failure = task.result.coding_pathway_qa_failure;
+  if (candidate.authority_digest !== undefined || failure.authority_digest !== retryAuthorityDigest) return false;
   const child = await ensure(pool, task, binding);
   if (!child || !['in_progress','completed','failed'].includes(child.status)) return false;
   const previous = child.result?.qa_author_retry;
@@ -278,6 +280,7 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
     return false;
   }
   const registered = observed.exit_code === 0 && observed.signal === null;
+  if (registered && retryAuthorityDigest && !matchesAuthorRun(task,binding,attempt,observed)) return false;
   if (child.status === 'in_progress') {
     const fact=registered ? '独立作者、复核与受控用例登记完成' : '独立补件未获受控登记';
     const outcome = { fact,
@@ -294,9 +297,16 @@ export async function advanceRegisteredQaAuthor({pool, task, candidate, dispatch
     await afterTerminalTransition(pool,child.id,registered ? 'completed' : 'failed');
   }
   if (!registered) return false;
-  const retry = (BigInt(task.result.coding_pathway_qa_failure.retry ?? 0) + 1n).toString();
+  const retry = (BigInt(failure.retry ?? 0) + 1n).toString();
   if (retry.length > 20) return false;
   const retryCandidate = { ...candidate, retry };
+  if (retryAuthorityDigest) {
+    // F1 也可能来自候选的实际影响范围。必须重新读取现役来源，禁止静默改用新来源。
+    const { readF1AuthorityForTask } = await import('../f1-authority-source/source.js');
+    const authority = await readF1AuthorityForTask(pool, { ...task, canonical_f1_required: true });
+    if (authority?.digest !== retryAuthorityDigest) return false;
+    retryCandidate.authority_digest = retryAuthorityDigest;
+  }
   const proof = await invoke(retryCandidate, 'inspect');
   if (proof.status === 'not_found') {
     await invoke(retryCandidate, 'start');
