@@ -42,6 +42,7 @@ export function projectManagedBinding(job,config) {
     machine_id:job.machine_id,binding_key:binding.key,tenant_id:binding.tenant_id,
     company_id:identity(context.company_id),account:identity(context.account),host:identity(context.host),
     ...(context.profile===undefined?{}:{profile:identity(context.profile)}),
+    ...(config.resource_lease_adapter?{lease_management:{local:"worker",central:"caller"}}:{}),
     device_binding:{device_name:identity(context.serial),adb_serial:identity(context.adb_serial),adb_port:Number(match[1])},
     source_sha256:config.managed_resource_source.sha256};
 }

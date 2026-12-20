@@ -140,6 +140,8 @@ export function commandsFor(component, shard) {
       return [
         step('packages/brain', 'npm', 'run', 'lint'),
         step('.', 'node', '--test', ...tests),
+        step('.', 'python3', '-B', '-m', 'unittest', 'discover', '-s', 'scripts/offline-eval'),
+        step('.', 'python3', '-B', 'scripts/offline-eval/replay.py'),
         step('.', 'node', 'scripts/dev/check.mjs'),
         step('.', 'node', 'scripts/facts-check.mjs'),
         step('.', 'bash', 'scripts/check-version-sync.sh'),
