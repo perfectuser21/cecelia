@@ -51,3 +51,22 @@ test('未绑定的工作流没有租约副作用',async()=>{
  await start(async()=>vi.advanceTimersByTimeAsync(5*minute));
  expect(fetch).not.toHaveBeenCalled();expect(f.adapter).not.toHaveBeenCalled();
 });
+test.each([{expired:true},{locked_by:'other'},{lease_version:null},{expires_at:'invalid'}])('无有效中央归属时不接触本机资源 %j',async invalid=>{
+ const {start,lock}=fixture();Object.assign(lock,invalid);
+ await start(async()=>vi.advanceTimersByTimeAsync(5*minute));
+ expect(f.adapter).not.toHaveBeenCalled();
+});
+test('中央查询短暂异常只等待重查，恢复后本机请求复核即停',async()=>{
+ const {start,fetch}=fixture();
+ fetch.mockRejectedValueOnce(Error('offline'));f.adapter.mockResolvedValue('review');
+ await start(async()=>vi.advanceTimersByTimeAsync(5*minute));
+ expect(fetch).toHaveBeenCalledTimes(2);expect(f.adapter).toHaveBeenCalledTimes(1);
+});
+test('退出异常也停止续期，不延长收尾时限',async()=>{
+ const {start,run}=fixture();run.cleanup_deadline_ms=Date.now()+90_000;
+ f.adapter.mockResolvedValue('held');
+ await start(async()=>{await vi.advanceTimersByTimeAsync(3*minute);throw Error('exit');});
+ await vi.advanceTimersByTimeAsync(3*minute);
+ expect(f.adapter).toHaveBeenCalledTimes(2);
+ expect(f.adapter.mock.calls[0][0].valid_until_ms).toBe(run.cleanup_deadline_ms);
+});
