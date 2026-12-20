@@ -46,3 +46,32 @@ describe('云101/102保留disabled历史账号但唯一当前身份可执行',()
   expect(()=>verify([historical,{...current,...extra}])).toThrow('COMPANY_ACCOUNT_MISMATCH');
  });
 });
+
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+describe('V1 批次依赖切换',()=>{
+ it('私有树缺件、被替换或包含链接时在读取业务模块前拒绝，撤回后仍可用原入口',()=>{
+  const home=mkdtempSync(join(tmpdir(),'pg-proof-'));
+  try{
+   const dest=join(home,'.local/share/zenithjoy/leadgen-v1-pg');
+   const bin=join(home,'bin-harvest');
+   mkdirSync(bin);
+   writeFileSync(join(bin,'leadgen-db-connect.js'),"process.stdout.write('legacy');process.exit(0)");
+   const probe=buildLeadgenBatchProbe({});
+   const run=()=>execFileSync(process.execPath,['-'],{input:probe.input,env:{HOME:home},encoding:'utf8',stdio:['pipe','pipe','pipe']});
+   expect(run()).toBe('legacy');
+   mkdirSync(dest,{recursive:true,mode:0o700});
+   expect(run).toThrow(/LEADGEN_PRIVATE_PG_REJECTED/);
+   writeFileSync(join(dest,'manifest.json'),'{}',{mode:0o600});
+   expect(run).toThrow(/LEADGEN_PRIVATE_PG_REJECTED/);
+   rmSync(dest,{recursive:true});
+   symlinkSync(bin,dest);
+   expect(run).toThrow(/LEADGEN_PRIVATE_PG_REJECTED/);
+   rmSync(dest);
+   expect(run()).toBe('legacy');
+  }finally{rmSync(home,{recursive:true,force:true});}
+ });
+});
