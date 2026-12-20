@@ -3,6 +3,7 @@ import {readRunReview} from './workflow-result.mjs';
 import {activityProgressMcpArgs, progressServer, readActivityProgress} from './activity-progress-mcp.mjs';
 import {workflowSession} from './workflow-app-server.mjs';
 import {prepareWorkflowRoles} from './workflow-agent-roles.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -125,7 +126,7 @@ function observeSession(sessions,parent,activityKeys,{method,params}) {
 }
 
 async function execute(config) {
-  const {signal,deadlineMs,options,stdout,stderr}=config;
+  const {signal,businessDeadlineMs,options,stdout,stderr}=config;
   const progressKeys=new Set(config.activityKeys);
   const sessions=new Map();
   let threadId,logBytes=0;
@@ -143,9 +144,11 @@ async function execute(config) {
     threadId=id;
     sessions.set(id,sessionRow(id,null,model));
   }
-  for(let attempt=0;attempt<2;attempt++){
+  let backoffMs=0;
+  while(true){
     requireCondition(!signal?.aborted,'workflow_parent_aborted');
-    requireCondition(Date.now()<deadlineMs,'workflow_parent_deadline');
+    requireCondition(Date.now()<businessDeadlineMs,'workflow_parent_deadline');
+    if(threadId)record({type:'thread.recovering',thread_id:threadId});
     const completed=await startServer(config,{threadId,onThread,receive(message){
       const started=observeSession(sessions,threadId,config.activityKeys,message);
       if(started)config.report?.({action:'start',id:started});
@@ -158,8 +161,16 @@ async function execute(config) {
       if(isError)fs.writeFileSync(stderr,chunk);
     }});
     if(completed)return [...sessions.values()];
-    requireCondition(threadId&&attempt===0,'workflow_parent_process_failed');
-    record({type:'thread.recovering',thread_id:threadId});
+    requireCondition(threadId,'workflow_parent_process_failed');
+    const remaining=businessDeadlineMs-Date.now();
+    if(backoffMs&&remaining>0){
+      try{await delay(Math.min(backoffMs,remaining),undefined,{signal});}
+      catch(error){
+        requireCondition(!signal?.aborted,'workflow_parent_aborted');
+        throw error;
+      }
+    }
+    backoffMs=backoffMs?Math.min(backoffMs*2,30000):250;
   }
 }
 
@@ -226,7 +237,10 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
     registration.then(()=>{
       if(reason||closed)return;
       accept=workflowSession({
-        send:message=>child.stdin.write(JSON.stringify(message)+'\n'),
+        send:message=>{
+          if(message.method==='thread/resume'&&Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
+          child.stdin.write(JSON.stringify(message)+'\n');
+        },
         taskId,runId,businessDeadlineMs,workspace:options.cwd,prompt,onThread:session.onThread,threadId:session.threadId,
         finish(){finished=true;child.stdin.end();},fail:stop,
       });
