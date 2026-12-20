@@ -49,7 +49,7 @@ beforeAll(async () => {
   calculateSlotBudget = budget.calculateSlotBudget; resetBudget = budget._resetSlotBuffer;
 });
 
-describe.sequential('队列压力只计算现役tick归属需求', () => {
+describe('队列压力只计算现役tick归属需求', { concurrent: false }, () => {
   async function queueMetric() {
     return (await (await import('../../alertness/metrics.js')).collectMetrics()).queueDepth;
   }
