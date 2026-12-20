@@ -2,6 +2,8 @@ import { expect, it, vi } from 'vitest';
 import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { directory } from '../execution-directory/directory.js';
 import { codingStageReceipt } from '../routes/__tests__/helpers/coding-pathway-receipt.js';
+import * as source from '../f1-authority-source/source.js';
+import { advanceRegisteredQaAuthor } from './registered-qa-author.js';
 import { createRegisteredCodingQaJob } from './registered-coding-qa.js';
 
 const repo = 'perfectuser21/cecelia';
@@ -142,4 +144,65 @@ it('F1 补件只复查相同来源、重试批次和运行，不按漂移或丢�
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(advanceAuthor).not.toHaveBeenCalled();
   });
+});
+
+async function completedAuthor({ digest, current = digest, drift = false, retry = '1234' }) {
+  const { task, worker } = fixture();
+  const failure = task.result.coding_pathway_qa_failure;
+  failure.retry = retry;
+  if (digest) {
+    failure.authority_digest = digest;
+    const seed = [id, null, task.claimed_by, repo, pr, base, head, digest, worker.criteria_sha256];
+    if (retry) seed.push(retry);
+    worker.run_id = failure.run_id = author.qaRunId(seed);
+    worker.authority_digest = digest;
+  }
+  const original = structuredClone(failure);
+  const binding = author.authorBinding(task);
+  const pool = { query: async () => ({ rows: [task] }) };
+  const dispatch = vi.fn(async ({ candidate, action }) => {
+    if (candidate.phase === 'case-author') {
+      return { ...binding, phase: candidate.phase, status: 'exited', exit_code: 0, signal: null,
+        run_id: author.authorRunId(task, binding, 0), head: drift ? base : head };
+    }
+    if (candidate.retry === retry || (!retry && !candidate.retry)) return worker;
+    return { status: action === 'inspect' ? 'not_found' : 'accepted' };
+  });
+  const read = vi.spyOn(source, 'readF1AuthorityForTask').mockResolvedValue(current ? { digest: current } : null);
+  try {
+    const job = createRegisteredCodingQaJob({ isolated: () => false, dispatch, verifyHeadedCandidate: async () => true,
+      advanceAuthor: input => advanceRegisteredQaAuthor({ ...input, ensure: async () => ({ status: 'completed' }) }) });
+    const result = await directory.withSnapshot(snapshot, () => job(pool));
+    expect(failure).toEqual(original);
+    const calls = dispatch.mock.calls.map(([{ candidate, action }]) => ({ candidate, action }));
+    expect(calls[1].candidate.phase).toBe('case-author');
+    expect(calls[1].candidate).not.toHaveProperty('authority_digest');
+    expect(calls[1].candidate).not.toHaveProperty('retry');
+    return { result, calls, reads: read.mock.calls.length };
+  } finally {
+    read.mockRestore();
+  }
+}
+
+it.each([['1234', '1235'], [null, '1']])('F1 补件完成后正式查询和启动恢复已核验来源，重试号从 %s 递增', async (retry, next) => {
+  const digest = '9'.repeat(64);
+  const { result, calls } = await completedAuthor({ digest, retry });
+  expect(result).toMatchObject({ started: 1, unavailable: 0 });
+  const candidate = { repo, pr, base, head, url, headedCaseRepair: true, retry: next, authority_digest: digest };
+  expect(calls.slice(2)).toEqual([{ action: 'inspect', candidate }, { action: 'start', candidate }]);
+});
+
+it.each([{ current: '8'.repeat(64) }, { current: null }, { drift: true }])(
+  '原来源失效或作者回执身份漂移后禁止发起正式重试 %j', async options => {
+    const { result, calls } = await completedAuthor({ digest: '9'.repeat(64), ...options });
+    expect(result.started).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+it('无来源的补件继续沿用原重试身份', async () => {
+  const { result, calls, reads } = await completedAuthor({});
+  expect(result.started).toBe(1);
+  expect(reads).toBe(0);
+  expect(calls).toHaveLength(4);
+  for (const { candidate } of calls) expect(candidate).not.toHaveProperty('authority_digest');
 });
