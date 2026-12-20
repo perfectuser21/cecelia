@@ -87,6 +87,18 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  const claim=await request('/claim',{auth_routing:true,machine_id:config.machine_id,...(taskId===undefined?{}:{task_id:taskId})});
  if(!claim||!Object.hasOwn(claim,'job'))fail('claim_invalid');if(claim.job===null)return {status:'idle'};
  const job=claim.job;let prepared,ready,monitor;
+ const identity={machine_id:config.machine_id,run_id:job.run_id};
+ const reconcile=async()=>{
+  const result=await request(`/tasks/${job.task_id}/reconcile`,identity);
+  if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['in_progress','completed','failed','blocked'].includes(result.status))fail('reconcile_identity_conflict');
+  return result;
+ };
+ if(job.run&&job.execution_mode==='native-parent'){
+  if(!UUID.test(job.task_id)||!UUID.test(job.run_id)||job.machine_id!==config.machine_id
+    ||(taskId!==undefined&&taskId!==job.task_id)||job.run.task_id!==job.task_id||job.run.run_id!==job.run_id)fail('job_identity_invalid');
+  const observed=await reconcile();
+  if(observed.status!=='in_progress'||observed.agent_exited===true)return observed;
+ }
  const failPreflight=async reason=>{
   const result=await request(`/tasks/${job.task_id}/preflight-failed`,{machine_id:config.machine_id,run_id:job.run_id,reason_code:reason});
   if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['failed','blocked'].includes(result.status))fail('preflight_receipt_invalid');
@@ -103,7 +115,6 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  if(!ready?.run||digest(ready.run)!==digest(prepared.manifest.run))fail('ready_identity_conflict');
  let progress=Promise.resolve();
  const seen=new Set(),keys=new Set(ready.run.contract.activities.map(activity=>activity.key));
- const identity={machine_id:config.machine_id,run_id:job.run_id};
  const progressController=new AbortController();
  const progressOptions={timeoutMs:3000,signal:progressController.signal};
  const onActivityProgress=({id,action})=>{
@@ -139,8 +150,7 @@ export async function runFoundationWorkerOnce(config,{request=createFoundationRe
  let closeProgress;
  try{await Promise.race([progress,new Promise(resolve=>{closeProgress=setTimeout(resolve,3500);})]);}
  finally{clearTimeout(closeProgress);progressController.abort();}
- const result=await request(`/tasks/${job.task_id}/reconcile`,identity);
- if(!result||result.task_id!==job.task_id||result.run_id!==job.run_id||!['in_progress','completed','failed','blocked'].includes(result.status))fail('reconcile_identity_conflict');
+ const result=await reconcile();
  if(error&&result.status==='in_progress')throw error;
  return result;
 }
