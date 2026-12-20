@@ -7,6 +7,62 @@ import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {readWorkflowResult,readRunReview} from '../workflow-result.mjs';
 
 export function recoveryTests(fixture,nativeFixture) {
+  test('热恢复连续三次中断后仅续原线程，逐次撤权并退避',async t=>{
+    const launch=fixture(t),events=[],starts=[],ends=[];
+    launch.registerAgentRoot=async pid=>{
+      starts.push(Date.now());
+      events.push(['register',pid]);
+      return ()=>{ends.push(Date.now());events.push(['revoke',pid]);};
+    };
+    const native=nativeFixture(`
+      fs.appendFileSync('attempts','x');
+      if(fs.statSync('attempts').size<=3)process.exit(1);
+      finishTurn();
+    `);
+    const result=await runCodexWorkflowParent(launch,native);
+    assert.equal(result.exit_code,0);
+    assert.equal(native.invocations.length,4);
+    assert.equal(events.length,8);
+    for(let i=0;i<8;i+=2){
+      assert.equal(events[i][0],'register');
+      assert.deepEqual(events[i+1],['revoke',events[i][1]]);
+    }
+    assert(starts[2]-ends[1]>=240);
+    assert(starts[3]-ends[2]>=490);
+    const cwd=native.invocations[0].options.cwd;
+    const requests=fs.readFileSync(path.join(cwd,'requests.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    const {thread_id}=JSON.parse(fs.readFileSync(path.join(cwd,'../thread.json')));
+    assert.equal(requests.filter(r=>r.method==='thread/start').length,1);
+    assert.equal(requests.filter(r=>r.method==='thread/goal/set').length,1);
+    assert.deepEqual(requests.filter(r=>r.method==='thread/resume').map(r=>r.params.threadId),Array(3).fill(thread_id));
+  });
+
+  test('热恢复持续崩溃时止于业务截止，不占用收尾时间',async t=>{
+    const launch=fixture(t),native=nativeFixture('process.exit(1);');
+    launch.deadlineMs=Date.now()+900;
+    launch.cleanupDeadlineMs=launch.deadlineMs+5000;
+    await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_deadline/);
+    assert(Date.now()>=launch.deadlineMs&&Date.now()<launch.cleanupDeadlineMs);
+    assert(native.invocations.length>=2&&native.invocations.length<=4);
+  });
+
+  test('热恢复退避中取消后不再启动',async t=>{
+    const launch=fixture(t),native=nativeFixture('process.exit(1);'),controller=new AbortController();
+    launch.signal=controller.signal;
+    launch.registerAgentRoot=async()=>()=>{
+      if(native.invocations.length===2)setTimeout(()=>controller.abort(),30);
+    };
+    await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_aborted/);
+    assert.equal(native.invocations.length,2);
+  });
+
+  test('热恢复遇到撤权失败立即停止',async t=>{
+    const launch=fixture(t),native=nativeFixture('process.exit(1);');
+    launch.registerAgentRoot=async()=>()=>{throw Error('撤权失败');};
+    await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_revocation_failed/);
+    assert.equal(native.invocations.length,1);
+  });
+
   test('复盘仅接受本轮受限文件，软硬链接、目录、畸形和越界内容均不参与交付',async t=>{
     const launch=fixture(t);
     const workspace=path.join(launch.runDir,'workflow-agent','workspace');
