@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { cpSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -24,6 +24,9 @@ function fixture(changes: string[], options: { missingScript?: boolean; failure?
       'scripts/ci/run-basic-check.mjs', 'scripts/ci/ops-checks.mjs']) {
       mkdirSync(dirname(join(root, path)), { recursive: true }); copyFileSync(join(source, path), join(root, path));
     }
+    cpSync(join(source, 'scripts/offline-eval'), join(root, 'scripts/offline-eval'), {
+      recursive: true, filter: path => !path.endsWith('__pycache__'),
+    });
     put('.gitignore', 'marker.log\n');
     for (const [path, script] of packages) {
       put(`${path}/package.json`, JSON.stringify({ scripts: options.missingScript ? {} : {
