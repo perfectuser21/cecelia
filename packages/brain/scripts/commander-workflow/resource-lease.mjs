@@ -11,7 +11,8 @@ export function prepareLeaseMonitor(config,manifest){
  const ref=config.resource_lease_adapter;
  const assignment=profile.managed_resource_assignment;
  if(ref===undefined||!assignment)return;
- const {task_id,run_id,cleanup_deadline_ms:deadline}=run;
+ const {task_id,run_id}=run;
+ const deadline=run.cleanup_deadline_ms ?? run.deadline_ms;
  const device_name=assignment.device_binding?.device_name;
  if(assignment.task_id!==task_id||assignment.run_id!==run_id||assignment.machine_id!==config.machine_id||
     !device_name||!Number.isSafeInteger(deadline))throw Error('foundation_resource_identity_invalid');

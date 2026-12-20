@@ -70,3 +70,13 @@ test('退出异常也停止续期，不延长收尾时限',async()=>{
  expect(f.adapter).toHaveBeenCalledTimes(2);
  expect(f.adapter.mock.calls[0][0].valid_until_ms).toBe(run.cleanup_deadline_ms);
 });
+test('受管任务未单列收尾时间时沿用业务截止，能启动且不会续到截止之后',async()=>{
+ const {start,run}=fixture();delete run.cleanup_deadline_ms;
+ run.deadline_ms=Date.now()+90_000;
+ f.adapter.mockResolvedValue('held');
+ const launch=vi.fn(async()=>vi.advanceTimersByTimeAsync(3*minute));
+ await start(launch);
+ expect(launch).toHaveBeenCalledOnce();
+ expect(f.adapter).toHaveBeenCalledTimes(2);
+ expect(f.adapter.mock.calls[0][0].valid_until_ms).toBe(run.deadline_ms);
+});
