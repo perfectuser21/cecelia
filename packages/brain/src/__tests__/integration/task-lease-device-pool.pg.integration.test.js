@@ -379,3 +379,54 @@ describe('租约 fixture 与现役统一终态 SQL 一致', { concurrent: false 
     },
   );
 });
+
+describe('P-Stack 监督者按原单领取代次独占续租', () => {
+  async function headed() {
+    const taskId = await seedTask(pool, {task_type:'dev', payload:{headed_manual:'true', work_kind:'coding_mutation'}});
+    const claimer = 'interactive-dev-skill';
+    const {body} = await claimTaskWithLease(pool, {taskId, claimer, start:true, leaseSeconds:3600});
+    return {taskId, claimer, claimEpoch:body.claim_epoch};
+  }
+
+  it('并发竞争只有一方获准，同代重试幂等，旧版看护续租不取得监督权', async () => {
+    const claim = await headed();
+    const owners = [randomUUID(), randomUUID()];
+    const results = await Promise.all(owners.map(pstackOwner => heartbeatTaskLease(pool, {...claim,pstackOwner})));
+    expect(results.filter(r => r.ok)).toHaveLength(1);
+    const owner = owners[results.findIndex(r => r.ok)];
+    expect(results.find(r => r.ok).pstackOwner).toBe(owner);
+    const alias = (await pool.query(`SELECT to_char(claimed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS epoch
+      FROM task_leases WHERE task_id=$1`, [claim.taskId])).rows[0].epoch;
+    expect((await heartbeatTaskLease(pool, {...claim, claimEpoch:alias, pstackOwner:randomUUID()})).ok).toBe(false);
+    const retry = await heartbeatTaskLease(pool, {...claim, claimEpoch:alias, pstackOwner:owner});
+    expect(retry).toMatchObject({ok:true, pstackOwner:owner, lease:{heartbeat_count:2}});
+    expect((await heartbeatTaskLease(pool, claim)).pstackOwner).toBeUndefined();
+    const events = await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='pstack_supervisor_bound'", [claim.taskId]);
+    expect(events.rows).toHaveLength(1);
+    expect(JSON.stringify(events.rows)).not.toContain(owner);
+    await pool.query("UPDATE tasks SET claimed_at=claimed_at+interval '1 microsecond' WHERE id=$1", [claim.taskId]);
+    const epoch = (await pool.query("UPDATE task_leases SET claimed_at=claimed_at+interval '1 microsecond' WHERE task_id=$1 RETURNING claimed_at::text", [claim.taskId])).rows[0].claimed_at;
+    expect((await heartbeatTaskLease(pool, {...claim, pstackOwner:owner})).ok).toBe(false);
+    expect((await heartbeatTaskLease(pool, {...claim, claimEpoch:epoch, pstackOwner:randomUUID()})).ok).toBe(true);
+  });
+
+  it('非法身份、过期、改派的监督者不能延长租约', async () => {
+    const claim = {...await headed(), pstackOwner:randomUUID()};
+    for (const patch of [{claimEpoch:undefined},{pstackOwner:null},{pstackOwner:'invalid'},{claimer:'other'},{leaseSeconds:7200}]) {
+      expect((await heartbeatTaskLease(pool, {...claim,...patch})).ok).toBe(false);
+    }
+    await pool.query("UPDATE tasks SET payload=payload||'{\"current_run_id\":\"managed\"}' WHERE id=$1", [claim.taskId]);
+    expect((await heartbeatTaskLease(pool, claim)).ok).toBe(false);
+    await pool.query("UPDATE tasks SET payload=payload-'current_run_id' WHERE id=$1", [claim.taskId]);
+    await expireLease(claim.taskId);
+    expect((await heartbeatTaskLease(pool, claim)).ok).toBe(false);
+    expect((await leaseRow(claim.taskId)).heartbeat_count).toBe(0);
+  });
+
+  it('绑定留痕不可写时回滚续租', async () => {
+    const claim = {...await headed(), pstackOwner:randomUUID()};
+    await pool.query("ALTER TABLE task_events ADD CHECK(event_type <> 'pstack_supervisor_bound')");
+    await expect(heartbeatTaskLease(pool, claim)).rejects.toMatchObject({code:'23514'});
+    expect((await leaseRow(claim.taskId)).heartbeat_count).toBe(0);
+  });
+});
