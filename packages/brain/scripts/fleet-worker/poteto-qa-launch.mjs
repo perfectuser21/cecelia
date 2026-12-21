@@ -19,7 +19,7 @@ import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-subm
 
 const reviewKeyFile = '/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
 
-function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
+export function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   launcherPolicy.requireProtectedParents(file);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
