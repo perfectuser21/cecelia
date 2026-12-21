@@ -20,8 +20,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runClient, probeClient } from './adapter.mjs';
 import { supervise } from './supervise.mjs';
+import { installedOnMac, launchEnvironment, submit } from './launch.mjs';
 
-const [action, id] = process.argv.slice(2);
+let launchRequest;
+const [action, id, key] = process.argv.slice(2);
 const env = process.env;
 const root = join(homedir(), '.local', 'state', 'pstack');
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -132,11 +134,28 @@ async function main() {
     console.log(JSON.stringify({ id, running: running(), status, updatedAt, runtime, threadId, restarts, error }));
     return;
   }
+  const entry = fileURLToPath(import.meta.url);
+  if (action === 'service') {
+    if (!installedOnMac(entry) || !/^[a-f0-9-]{36}$/.test(key ?? '')) throw Error('invalid_launch');
+    const requestFile = join(root, key);
+    privatePath(requestFile);
+    const request = read(requestFile);
+    if (request.id !== id) throw Error('invalid_launch');
+    launchRequest = requestFile;
+    Object.assign(env, launchEnvironment(request.env));
+    process.chdir(request.cwd);
+  }
   if (env.PSTACK_FULL_DELIVERY !== '1') throw Error('full_delivery_grant_required');
   if (env.PSTACK_SUPERVISED === '1' || env.CODEX_MANAGED_ARGS_FILE || env.CECELIA_HEADLESS === 'true')
     throw Error('recursive_or_managed_run');
   if (action === 'start') {
-    const child = fork(fileURLToPath(import.meta.url), ['worker', id], {
+    if (installedOnMac(entry)) {
+      const reply = await submit(entry, id, root, read);
+      if (reply.status !== 'running') throw Error(reply.status);
+      console.log(JSON.stringify(reply));
+      return;
+    }
+    const child = fork(entry, ['worker', id], {
       detached: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
@@ -151,7 +170,7 @@ async function main() {
     console.log(JSON.stringify(reply));
     return;
   }
-  if (action !== 'worker' || !process.send) throw Error('expected_start_status_stop');
+  if (!launchRequest && (action !== 'worker' || !process.send)) throw Error('expected_start_status_stop');
   const runtime = env.PSTACK_RUNTIME || 'codex';
   const path = env.WATCHDOG_CLAIM_RECEIPT;
   if (!path) throw Error('private_claim_receipt_required');
@@ -193,7 +212,9 @@ async function main() {
     atomic(file, value);
     if (!acknowledged) {
       acknowledged = true;
-      process.send({ id, status: value.status, runtime });
+      const reply = { id, status: value.status, runtime };
+      if (launchRequest) atomic(launchRequest + '.reply', reply);
+      else process.send(reply);
     }
   }
   let timer;
@@ -302,7 +323,8 @@ async function main() {
 }
 main().catch((error) => {
   const status = error.code || error.message;
-  if (process.connected) process.send({ id, status });
+  if (launchRequest && existsSync(launchRequest)) atomic(launchRequest + '.reply', { id, status });
+  else if (process.connected) process.send({ id, status });
   else console.error(status);
   process.exitCode = 1;
 });

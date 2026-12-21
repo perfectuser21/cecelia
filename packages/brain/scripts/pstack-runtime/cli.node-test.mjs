@@ -107,21 +107,17 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
     entry = join(release, 'cli.mjs');
     delete env.PSTACK_RUNTIME;
     env.PSTACK_CODEX_BIN = join(home, 'codex');
-    writeFileSync(env.PSTACK_CODEX_BIN, `#!/usr/bin/env node
+    writeFileSync(
+      env.PSTACK_CODEX_BIN,
+      `#!/usr/bin/env node
 if(process.argv.includes('--version')) console.log('codex-cli 1.0');
 else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
-`, {mode:0o700});
+`,
+      { mode: 0o700 },
+    );
   }
   const cli = async (action) =>
-    JSON.parse(
-      (
-        await promisify(execFile)(
-          process.execPath,
-          [entry, action, id],
-          { cwd, env, timeout: 25000 },
-        )
-      ).stdout,
-    );
+    JSON.parse((await promisify(execFile)(process.execPath, [entry, action, id], { cwd, env, timeout: 25000 })).stdout);
   t.after(async () => {
     await cli('stop').catch(() => {});
     server.close();
@@ -130,21 +126,30 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   return { cli, cwd, home, id, owners, receipt };
 }
 
-test('macOS 安装版 Codex 由用户 launchd 一次性托管，停止后移除任务', {skip:process.platform !== 'darwin'}, async t => {
-  const { cli, cwd, home, id } = await setup(t, true);
-  assert.equal((await cli('start')).runtime, 'codex');
-  const lock = join(home, '.local/state/pstack', id + '.json.lock');
-  const worker = JSON.parse(readFileSync(lock, 'utf8'));
-  const parent = execFileSync('ps', ['-o','ppid=','-p', String(worker)], {encoding:'utf8'}).trim();
-  const services = () => execFileSync('/bin/launchctl', ['list'], {encoding:'utf8'});
-  assert.ok(services().split('\n').some(line => line.split('\t')[0] === parent && line.includes(id)), 'missing launchd owner');
-  for (let i=0;i<100 && !existsSync(join(cwd, 'alive'));i++) await sleep(50);
-  assert.ok(existsSync(join(cwd,'alive')));
-  await assert.rejects(cli('start'), /already_supervised/);
-  assert.equal((await cli('stop')).status, 'stopped');
-  for(let i=0;i<50 && services().includes(id);i++) await sleep(100);
-  assert.ok(!services().includes(id));
-});
+test(
+  'macOS 安装版 Codex 由用户 launchd 一次性托管，停止后移除任务',
+  { skip: process.platform !== 'darwin' },
+  async (t) => {
+    const { cli, cwd, home, id } = await setup(t, true);
+    assert.equal((await cli('start')).runtime, 'codex');
+    const lock = join(home, '.local/state/pstack', id + '.json.lock');
+    const worker = JSON.parse(readFileSync(lock, 'utf8'));
+    const parent = execFileSync('ps', ['-o', 'ppid=', '-p', String(worker)], { encoding: 'utf8' }).trim();
+    const services = () => execFileSync('/bin/launchctl', ['list'], { encoding: 'utf8' });
+    assert.ok(
+      services()
+        .split('\n')
+        .some((line) => line.split('\t')[0] === parent && line.includes(id)),
+      'missing launchd owner',
+    );
+    for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+    assert.ok(existsSync(join(cwd, 'alive')));
+    await assert.rejects(cli('start'), /already_supervised/);
+    assert.equal((await cli('stop')).status, 'stopped');
+    for (let i = 0; i < 50 && services().includes(id); i++) await sleep(100);
+    assert.ok(!services().includes(id));
+  },
+);
 
 test('终端退出后继续运行，重复启动被拒，停止后无存活进程', async (t) => {
   const { cli, cwd, home, id, owners, receipt } = await setup(t);
