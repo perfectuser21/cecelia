@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { cpSync, readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 
-test('终端退出后继续运行，重复启动被拒，停止后无存活进程', async (t) => {
+async function setup(t, installed = false) {
   const home = mkdtempSync(join(tmpdir(), 'pstack-cli-'));
   const cwd = join(home, 'work');
   const git = (...args) =>
@@ -61,15 +61,23 @@ test('终端退出后继续运行，重复启动被拒，停止后无存活进�
     `#!/usr/bin/env node
 if(process.argv.includes('--version')) console.log('2026.12');
 else if(process.argv.includes('--help')) console.log('Cursor Agent --resume --print --output-format create-chat');
+else if(process.argv.includes('status')) console.log(JSON.stringify({status:'authenticated',isAuthenticated:true,userInfo:{userId:'fixture'}}));
 else if(process.argv.includes('create-chat')) console.log('session1');
 else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
 `,
     { mode: 0o700 },
   );
+  let unavailable = true;
+  const owners = new Set();
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
+    if (unavailable) {
+      unavailable = false;
+      return res.writeHead(503).end();
+    }
     if (req.url === '/api/brain/tasks/' + id) return res.end(JSON.stringify(task));
+    if (req.url.endsWith('/heartbeat')) owners.add(JSON.parse(data).pstack_owner);
     if (req.url.endsWith('/heartbeat') && JSON.parse(data).claim_epoch === claim_epoch)
       return res.end(
         JSON.stringify({
@@ -92,21 +100,59 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
     WATCHDOG_CLAIM_RECEIPT: receipt,
     BRAIN_API_URL: 'http://127.0.0.1:' + server.address().port,
   };
-  const cli = async (action) =>
-    JSON.parse(
-      (
-        await promisify(execFile)(
-          process.execPath,
-          [fileURLToPath(new URL('./cli.mjs', import.meta.url)), action, id],
-          { cwd, env, timeout: 25000 },
-        )
-      ).stdout,
+  let entry = fileURLToPath(new URL('./cli.mjs', import.meta.url));
+  if (installed) {
+    const release = join(home, '.local/share/pstack-runtime', '1'.repeat(40));
+    cpSync(fileURLToPath(new URL('.', import.meta.url)), release, { recursive: true });
+    entry = join(release, 'cli.mjs');
+    delete env.PSTACK_RUNTIME;
+    env.PSTACK_CODEX_BIN = join(home, 'codex');
+    writeFileSync(
+      env.PSTACK_CODEX_BIN,
+      `#!/usr/bin/env node
+if(process.argv.includes('--version')) console.log('codex-cli 1.0');
+else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
+`,
+      { mode: 0o700 },
     );
+  }
+  const cli = async (action) =>
+    JSON.parse((await promisify(execFile)(process.execPath, [entry, action, id], { cwd, env, timeout: 25000 })).stdout);
   t.after(async () => {
     await cli('stop').catch(() => {});
     server.close();
     rmSync(home, { recursive: true, force: true });
   });
+  return { cli, cwd, home, id, owners, receipt };
+}
+
+test(
+  'macOS 安装版 Codex 由用户 launchd 一次性托管，停止后移除任务',
+  { skip: process.platform !== 'darwin' },
+  async (t) => {
+    const { cli, cwd, home, id } = await setup(t, true);
+    assert.equal((await cli('start')).runtime, 'codex');
+    const lock = join(home, '.local/state/pstack', id + '.json.lock');
+    const worker = JSON.parse(readFileSync(lock, 'utf8'));
+    const parent = execFileSync('ps', ['-o', 'ppid=', '-p', String(worker)], { encoding: 'utf8' }).trim();
+    const services = () => execFileSync('/bin/launchctl', ['list'], { encoding: 'utf8' });
+    assert.ok(
+      services()
+        .split('\n')
+        .some((line) => line.split('\t')[0] === parent && line.includes(id)),
+      'missing launchd owner',
+    );
+    for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+    assert.ok(existsSync(join(cwd, 'alive')));
+    await assert.rejects(cli('start'), /already_supervised/);
+    assert.equal((await cli('stop')).status, 'stopped');
+    for (let i = 0; i < 50 && services().includes(id); i++) await sleep(100);
+    assert.ok(!services().includes(id));
+  },
+);
+
+test('终端退出后继续运行，重复启动被拒，停止后无存活进程', async (t) => {
+  const { cli, cwd, home, id, owners, receipt } = await setup(t);
   assert.equal((await cli('start')).status, 'running');
   for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
   assert.ok(existsSync(join(cwd, 'alive')));
@@ -123,7 +169,16 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   const lock = join(home, '.local', 'state', 'pstack', id + '.json.lock');
   const worker = JSON.parse(readFileSync(lock, 'utf8'));
   assert.ok(worker > 1 && client > 1);
-  process.kill(worker, 'SIGKILL');
+  const guard = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(client)], { encoding: 'utf8' }).trim());
+  assert.ok(guard > 1);
+  process.kill(guard, 'SIGSTOP');
+  try {
+    process.kill(worker, 'SIGKILL');
+    await sleep(100);
+    await assert.rejects(cli('start'), /already_supervised/);
+  } finally {
+    process.kill(guard, 'SIGCONT');
+  }
   for (let i = 0; i < 60; i++) {
     try {
       process.kill(client, 0);
@@ -134,4 +189,38 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   }
   assert.throws(() => process.kill(client, 0), { code: 'ESRCH' });
   await assert.rejects(cli('stop'), /stale_lock_review_required/);
+  const statePath = lock.slice(0, -5);
+  const snapshot = readFileSync(statePath, 'utf8');
+  const legacy = JSON.parse(snapshot);
+  delete legacy.lockPid;
+  writeFileSync(statePath, JSON.stringify(legacy));
+  await assert.rejects(cli('start'), /stale_lock_review_required/);
+  writeFileSync(statePath, snapshot);
+  writeFileSync(statePath + '.stop', JSON.stringify(worker));
+  await assert.rejects(cli('start'), /stale_lock_review_required/);
+  rmSync(statePath + '.stop');
+  const original = readFileSync(receipt, 'utf8');
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(original), claim_epoch: 'different' }));
+  await assert.rejects(cli('start'), /resume_identity_changed/);
+  writeFileSync(receipt, original);
+  rmSync(join(cwd, 'alive'));
+  const attempts = await Promise.allSettled([cli('start'), cli('start')]);
+  assert.equal(attempts.filter((r) => r.status === 'fulfilled').length, 1);
+  for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+  assert.ok(existsSync(join(cwd, 'alive')));
+  assert.equal((await cli('status')).threadId, 'session1');
+  assert.equal(owners.size, 1);
+  const orphan = Number(readFileSync(join(cwd, 'alive'), 'utf8'));
+  const parent = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(orphan)], { encoding: 'utf8' }).trim());
+  assert.ok(parent > 1);
+  try {
+    process.kill(parent, 'SIGSTOP');
+    process.kill(JSON.parse(readFileSync(lock, 'utf8')), 'SIGKILL');
+    process.kill(parent, 'SIGKILL');
+    await sleep(200);
+    process.kill(orphan, 0);
+    await assert.rejects(cli('start'), /already_supervised|client_stop_unconfirmed/);
+  } finally {
+    process.kill(orphan, 'SIGKILL');
+  }
 });

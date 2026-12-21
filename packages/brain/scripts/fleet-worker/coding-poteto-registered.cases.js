@@ -6,6 +6,21 @@ import { expect, it, vi } from 'vitest';
 const git = (repo, ...args) => execFileSync('/usr/bin/git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
 
 export function registeredProductCases(fixture, launchPoteto) {
+  it.each([
+    ['cursor', 'codex', 96],
+    ['codex', 'cursor', 96],
+    ['cursor', 'cursor', 96],
+    ['other', 'codex', 97],
+    ['codex', null, 97],
+  ])('受管客户端配置 %s 请求 %s 未准入时禁止回退', async (configured, requested, exitCode) => {
+    await fixture(async ({ requestFile, options, modelOutput, setWorkspaceShipping, getBinding, setBinding }) => {
+      setWorkspaceShipping({ pstack_runtime: configured });
+      setBinding({ ...getBinding(), pstack_runtime: requested });
+      await expect(launchPoteto(requestFile, options)).rejects.toMatchObject({ exitCode });
+      expect(existsSync(modelOutput)).toBe(false);
+    });
+  });
+
   it.each(['perfectuser21/zenithjoy-skills', 'perfectuser21/another-product'])(
     '登记的 %s 使用原任务专属 checkout 和独立发行的开发剧本', async registered => {
       await fixture(async ({ job, requestFile, modelOutput, repo, options, skills, skillFiles, worktrees, getBinding }) => {

@@ -73,4 +73,12 @@ function resolveRegisteredWorkerBaseBranch(cfg, repo) {
   return commonCredential || scopedCredential ? product.base_branch : null;
 }
 
-module.exports = { WORKSPACE_REPO, supportsProtectedShipping, isRegisteredCodingTask, REGISTERED_PROFILES, FULL_REPO, validBaseBranch, resolveRegisteredWorkerBaseBranch, TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };
+function managedRuntimeFailure(payload, cfg = {}) {
+  const choices = [payload.executor, payload.pstack_runtime, cfg.pstack_runtime];
+  if (choices.includes('cursor')) return { code: 96, reason: 'poteto_cursor_isolation_unsupported' };
+  if (choices.some(value => value !== undefined && value !== 'codex'))
+    return { code: 97, reason: 'poteto_runtime_not_admitted' };
+  return null;
+}
+
+module.exports = { managedRuntimeFailure, WORKSPACE_REPO, supportsProtectedShipping, isRegisteredCodingTask, REGISTERED_PROFILES, FULL_REPO, validBaseBranch, resolveRegisteredWorkerBaseBranch, TOONFLOW, codingBaseBranch, supportsOrdinaryManagedCoding, hasToonflowCodingScope, matchesToonflowCodingPayload, matchesToonflowCodingRoute };

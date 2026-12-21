@@ -112,3 +112,45 @@ test('暂停和终态任务均不启动客户端', async () => {
     assert.equal(state.status, status);
   }
 });
+test('Brain 短断必须先停原客户端，再复核原单并恢复原线程', async () => {
+  const { options, calls, current, state } = setup();
+  options.retryMs = 2;
+  let reads = 0;
+  options.read = async () => {
+    if (++reads === 2) throw Error('brain_unavailable');
+    return current;
+  };
+  let stopped = false;
+  options.run = async ({ threadId, signal, onThread }) => {
+    calls.push(threadId);
+    if (!threadId) {
+      await onThread('original');
+      await new Promise(resolve => signal.addEventListener('abort', resolve));
+      stopped = true;
+      throw signal.reason;
+    }
+    assert.ok(stopped);
+    current.status = 'completed';
+    return { status: 'complete' };
+  };
+  await supervise(options);
+  assert.deepEqual(calls, [undefined, 'original']);
+  assert.equal(state.status, 'completed');
+});
+
+test('心跳短断后必须重新读取授权，持续断线有界停机', async () => {
+  for (const changed of [true, false]) {
+    const { options, calls, current, state } = setup();
+    options.retryMs = 2;
+    let attempts = 0;
+    options.renew = async () => {
+      attempts++;
+      if (changed) current.claimed_by = 'another';
+      throw Error('brain_unavailable');
+    };
+    await supervise(options);
+    assert.deepEqual(calls, []);
+    assert.equal(state.status, changed ? 'authority_changed' : 'brain_unavailable');
+    assert.equal(attempts, changed ? 1 : 4);
+  }
+});

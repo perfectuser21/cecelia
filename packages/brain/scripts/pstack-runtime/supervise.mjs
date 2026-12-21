@@ -78,9 +78,21 @@ export async function supervise(options) {
     state.until = until;
     state.candidate = task.result.ship_candidate?.head_sha;
   }
+  async function reconnect() {
+    for (let attempt = 0; ; attempt++) {
+      if (signal.aborted) return 'stopped';
+      try {
+        return await check();
+      } catch (error) {
+        if (error.message !== 'brain_unavailable') throw error;
+        if (attempt >= 3) return 'brain_unavailable';
+        await sleep((options.retryMs ?? 1000) * 2 ** attempt, null, { signal }).catch(() => {});
+      }
+    }
+  }
   for (;;) {
     if (signal.aborted) return mark('stopped');
-    const end = await check();
+    const end = await reconnect();
     if (end) return mark(end);
     const turn = new AbortController();
     const active = AbortSignal.any([turn.signal, signal]);
@@ -97,8 +109,8 @@ export async function supervise(options) {
         let reason;
         try {
           reason = await check();
-        } catch {
-          reason = 'brain_unavailable';
+        } catch (error) {
+          reason = error.message === 'brain_unavailable' ? 'interrupted' : 'brain_unavailable';
         }
         if (!reason && Date.now() - last > stallMs) reason = 'stalled';
         if (reason) return turn.abort(reason);
@@ -127,9 +139,10 @@ export async function supervise(options) {
       });
       status = response.status;
     } catch (error) {
-      status =
-        turn.signal.reason ||
-        (['pstack_client_exit', 'pstack_turn_failed'].includes(error.message) ? 'interrupted' : 'client_error');
+      const interrupted = ['pstack_client_exit', 'pstack_turn_failed'].includes(error.message);
+      status = error.message === 'pstack_guard_lost'
+        ? 'client_error'
+        : turn.signal.reason || (interrupted ? 'interrupted' : 'client_error');
       state.error = /^pstack_[a-z_]+$/.test(error.message) ? error.message : 'client_interrupted';
     } finally {
       turn.abort();
@@ -137,7 +150,7 @@ export async function supervise(options) {
     }
     if (signal.aborted) return mark('stopped');
     if (!['interrupted', 'complete', 'stalled'].includes(status)) return mark(status);
-    const after = await check();
+    const after = await reconnect();
     if (after) return mark(after);
     if (status === 'complete') {
       state.lastThread = state.threadId;
