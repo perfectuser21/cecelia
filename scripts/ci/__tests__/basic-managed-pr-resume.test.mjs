@@ -93,6 +93,7 @@ test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async 
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.github.length > 0);
   assert.match(result.prompts[0], /engine-pr-watchdog/);
+  assert.match(result.prompts[0], /autonomous-run.*autopilot-full/);
   assert.match(result.prompts[0], new RegExp(head));
   assert.ok(result.prompts[0].includes(url));
   assert.doesNotMatch(result.prompts[0], /必须从头执行|\/dev --task-id/);

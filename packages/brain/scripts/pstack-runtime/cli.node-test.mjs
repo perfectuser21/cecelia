@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+
+test('终端退出后继续运行，重复启动被拒，停止后无存活进程', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'pstack-cli-'));
+  const cwd = join(home, 'work');
+  const git = (...args) =>
+    execFileSync('git', ['-C', home, ...args], { stdio: 'pipe', env: { HOME: home, PATH: process.env.PATH } });
+  git('init', '-q');
+  git('remote', 'add', 'origin', 'https://github.com/perfectuser21/cecelia.git');
+  git('-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit', '--allow-empty', '-m', 'base');
+  git('worktree', 'add', '-b', 'cp-runtime', cwd);
+  const id = randomUUID(),
+    now = new Date().toISOString();
+  const task = {
+    id,
+    claimed_at: now,
+    claimed_by: 'owner',
+    status: 'in_progress',
+    task_type: 'dev',
+    executor_kind: 'headed-session',
+    payload: { headed_manual: 'true', repo: 'cecelia', branch: 'cp-runtime', work_kind: 'coding_mutation' },
+    result: {
+      prep_prd: { goal: 'smoke' },
+      coding_pathway_selection: {
+        actor: 'owner',
+        playbook: 'feature',
+        source_revision: 'a'.repeat(40),
+        acceptance: ['done'],
+      },
+    },
+  };
+  const lease_until = new Date(Date.now() + 3600000).toISOString();
+  const receipt = join(home, 'claim');
+  const claim_epoch = '2026-12-21 01:02:03.000123+00';
+  writeFileSync(
+    receipt,
+    JSON.stringify({
+      id,
+      executor_kind: 'headed-session',
+      claimed_at: now,
+      claimed_by: 'owner',
+      claim_epoch,
+      lease_seconds: 3600,
+      lease_until,
+    }),
+    { mode: 0o600 },
+  );
+  const bin = join(home, 'cursor');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+if(process.argv.includes('--version')) console.log('2026.12');
+else if(process.argv.includes('--help')) console.log('Cursor Agent --resume --print --output-format create-chat');
+else if(process.argv.includes('create-chat')) console.log('session1');
+else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
+`,
+    { mode: 0o700 },
+  );
+  const server = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    if (req.url === '/api/brain/tasks/' + id) return res.end(JSON.stringify(task));
+    if (req.url.endsWith('/heartbeat') && JSON.parse(data).claim_epoch === claim_epoch)
+      return res.end(
+        JSON.stringify({
+          ok: true,
+          lease_until,
+          lease_seconds: 3600,
+          heartbeat_count: 1,
+          pstack_owner: JSON.parse(data).pstack_owner,
+        }),
+      );
+    res.writeHead(409).end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const env = {
+    PSTACK_FULL_DELIVERY: '1',
+    HOME: home,
+    PATH: process.env.PATH,
+    PSTACK_RUNTIME: 'cursor',
+    PSTACK_CURSOR_BIN: bin,
+    WATCHDOG_CLAIM_RECEIPT: receipt,
+    BRAIN_API_URL: 'http://127.0.0.1:' + server.address().port,
+  };
+  const cli = async (action) =>
+    JSON.parse(
+      (
+        await promisify(execFile)(
+          process.execPath,
+          [fileURLToPath(new URL('./cli.mjs', import.meta.url)), action, id],
+          { cwd, env, timeout: 25000 },
+        )
+      ).stdout,
+    );
+  t.after(async () => {
+    await cli('stop').catch(() => {});
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  assert.equal((await cli('start')).status, 'running');
+  for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+  assert.ok(existsSync(join(cwd, 'alive')));
+  assert.equal((await cli('status')).threadId, 'session1');
+  assert.ok(existsSync(receipt + '.heartbeat'));
+  await assert.rejects(cli('start'), /already_supervised/);
+  const stopped = await cli('stop');
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.status, 'stopped');
+});
