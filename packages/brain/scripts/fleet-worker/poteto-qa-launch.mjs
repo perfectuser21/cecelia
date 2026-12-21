@@ -79,6 +79,16 @@ async function launchRecoveryQa(pin, profile) {
   });
 }
 
+// 隔离接入只允许受保护配置预选的候选，不允许请求方指定工具或在失败后换验收方式。
+export function directCliProfile(pin, profile, pending) {
+  const direct = profile.direct_cli;
+  if (!direct || direct.task_id !== pin.task_id) return null;
+  if (pin.repo !== CECELIA_QA_REPO || pin.authority_digest !== undefined || pin.phase !== undefined
+    || pending.length || !['repo', 'pr', 'base', 'head', 'criteria_sha256'].every(key =>
+      direct[key] != null && pin[key] === direct[key])) throw Error('direct_qa_scope_mismatch');
+  return direct;
+}
+
 export async function launchPotetoQa(pin, profileFile) {
   if (pin?.phase === 'recovery-preflight' && process.getuid() !== 0) throw Error('poteto_qa_recovery_root_required');
   const profile = JSON.parse(protectedFile(profileFile));
@@ -147,6 +157,16 @@ export async function launchPotetoQa(pin, profileFile) {
   if (!selection) throw new Error('poteto_qa_selection_invalid');
   const { acceptance, intent } = selection;
   const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
+  const direct = directCliProfile(pin, profile, afterMerge);
+  if (direct) {
+    const { issueDirectCli } = await import('./poteto-qa-direct.mjs');
+    const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
+    await issueDirectCli(pin, { actor: profile.actor, ledger: createPotetoQaLedger(ledger),
+      entry: direct.entry, image: direct.image,
+      runSession: request => runDirectSession(request, { ...profile, repo_dir: direct.repo_dir }),
+    }, signingKey);
+    return { status: 'recorded', ...pin };
+  }
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
     { ledger, signingKey, codex, readStageApproval: stageReader(undefined, undefined, intent) });

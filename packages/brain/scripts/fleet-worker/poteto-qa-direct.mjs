@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
+import { createHash, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -59,7 +60,8 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
       || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
       || !text(pull.head_ref)) throw Error('direct_qa_ineligible');
-    return { context, intent: task.result.coding_pathway_selection.intent, branch: pull.head_ref };
+    const { intent, playbook, source_revision } = readCodingSelection(task.result.coding_pathway_selection);
+    return { context, intent, playbook, source_revision, branch: pull.head_ref };
   }
 
   const before = await current();
@@ -81,6 +83,8 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
   if (!isDeepStrictEqual(before, await current())) throw Error('direct_qa_candidate_changed');
   const failed = evidence.head.code !== 0 || checks.some(check => !check.passed);
   return { schema: 'poteto-direct-cli/v1', actor, thread_id, events_sha256: hash(stdout),
+    binding: { development_actor: before.context.developmentActor, development_run_id: before.context.developmentRunId,
+      intent_sha256: hash(before.intent), branch: before.branch, playbook: before.playbook, source_revision: before.source_revision },
     digest, evidence, checks, notes, verdict: failed ? 'FAIL' : verdict };
 }
 
@@ -100,4 +104,28 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     process.stderr.write((/^direct_qa_[a-z_]+$/.test(error.message) ? error.message : 'direct_qa_not_verified') + '\n');
     process.exitCode = 1;
   }
+}
+
+
+// 只消费本次实际调用的结果，禁止从文件或请求导入通过报告。原始输入和输出留在隔离端。
+export async function issueDirectCli(pin, host, signingKey) {
+  if (signingKey?.type !== 'private' || signingKey.asymmetricKeyType !== 'ed25519') throw Error('direct_qa_key_invalid');
+  const report = await verifyDirectCli(pin, host);
+  if (report.verdict === 'FAIL') throw Error('direct_qa_failed');
+  const { evidence, thread_id, actor, events_sha256, digest, checks, notes, verdict, binding } = report;
+  const input_sha256 = hash(JSON.stringify([evidence.operation, evidence.image]));
+  const summarize = run => ({ revision: run.revision, code: run.code, input_sha256,
+    output_sha256: hash(JSON.stringify([run.stdout, run.stderr])) });
+  const claims = { schema_version: 'poteto-direct-cli-e2e/v1', ...evidence.pin, ...binding,
+    actor, thread_id, events_sha256, digest, qa_run_id: evidence.runId, input_sha256,
+    base: summarize(evidence.base), head: summarize(evidence.head),
+    checks: checks.map(c => ({ criterion_sha256: hash(c.criterion), passed: c.passed, reason_sha256: hash(c.reason) })),
+    verdict, ...(verdict === 'PASS+NOTES' && { notes: hash(notes) }) };
+  const bytes = Buffer.from(JSON.stringify(claims));
+  const body = bytes.toString('base64url');
+  if (body.length > 65536) throw Error('direct_qa_oversize');
+  const independent_e2e = Object.freeze({ body, signature: sign(null, bytes, signingKey).toString('base64url') });
+  if (await host.ledger.writeProof({ task_id: evidence.pin.task_id, expected: evidence.pin, independent_e2e }) !== true)
+    throw Error('direct_qa_write_unconfirmed');
+  return independent_e2e;
 }
