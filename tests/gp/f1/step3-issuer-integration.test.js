@@ -1,6 +1,6 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import { once } from 'node:events';
 import { createCodingMergeGateRouter } from '../../../packages/brain/src/routes/coding-merge-gate.js';
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -77,6 +77,7 @@ async function exercise(mode) {
   const token=randomUUID();
   vi.stubEnv('CECELIA_INTERNAL_TOKEN',token);
   vi.stubEnv('GITHUB_TOKEN',randomUUID());
+  const localFetch=globalThis.fetch;
   vi.stubGlobal('fetch',async url=>Response.json(String(url).endsWith('/git/ref/heads/main')
     ? {ref:'refs/heads/main',object:{type:'commit',sha:live}}
     : {number:pr,html_url:pr_url,state:'open',draft:false,merged:false,
@@ -92,12 +93,24 @@ async function exercise(mode) {
   const app=express();
   app.use(express.json(),createCodingMergeGateRouter({pool,independentPublicKey:publicKey,
     transaction:(db,_id,fn)=>fn(db),readCandidateImpact:async()=>({required:false})}));
-  const api=method=>request(app)[method]('/candidate/independent').query({repo,pr,base,head})
-    .set('Authorization','Bearer '+token);
+  // 在断网验收镜像中直接使用 Node 的回环 HTTP，不依赖开发机的测试客户端。
+  async function api(method,body) {
+    const server=app.listen(0,'127.0.0.1');
+    try {
+      await once(server,'listening');
+      const url='http://127.0.0.1:'+server.address().port+'/candidate/independent?'+new URLSearchParams({repo,pr,base,head});
+      const r=await localFetch(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify(body),signal:AbortSignal.timeout(5000)});
+      return {status:r.status,body:await r.json()};
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  }
   const deps={signingKey:privateKey,runRevision,readTask:async()=>task,readAuthority:async()=>null,
     readPullRequest:async()=>({repo,pr,base,head,state:'OPEN',merged:false,head_ref:branch,base_ref:'refs/heads/main'}),
     writeProof:async({independent_e2e})=>{
-      const saved=await api('post').send({independent_e2e});
+      const saved=await api('POST',{independent_e2e});
       return saved.status===200 && saved.body.independent?.qa_run_id===pin.run_id;
     }};
   if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:'sha256:'+hash('node'),runSession};
@@ -123,23 +136,23 @@ async function exercise(mode) {
   expect(writes).toEqual([expect.objectContaining({qa_run_id:pin.run_id,qa_actor:qaActor,base,head,
     verdict:mode==='旧版'?'PASS':'PASS+NOTES',pending_criteria:[]})]);
   expect(new Set(threads).size).toBe(mode==='旧版'?2:1);
-  expect((await api('get')).body.independent).toEqual(writes[0]);
+  expect((await api('GET')).body.independent).toEqual(writes[0]);
   if(mode==='单会话'){
     for(const other of alternatives){
-      const retry=await api('post').send({independent_e2e:other});
+      const retry=await api('POST',{independent_e2e:other});
       expect(retry.status,JSON.parse(Buffer.from(other.body,'base64url')).schema_version).toBe(409);
       expect(writes).toHaveLength(1);
       expect(result.independent_e2e).toEqual(envelope);
     }
     live='d'.repeat(40);
-    for (const response of [await api('post').send({independent_e2e:envelope}),await api('get')]) {
+    for (const response of [await api('POST',{independent_e2e:envelope}),await api('GET')]) {
       expect(response.status).toBe(409);
       expect(response.body.code).toBe('CODING_MERGE_GITHUB_MISMATCH');
     }
     expect(writes).toHaveLength(1);
     expect(result.independent_e2e).toEqual(envelope);
     live=base;
-    expect((await api('get')).body.independent).toEqual(writes[0]);
+    expect((await api('GET')).body.independent).toEqual(writes[0]);
   }
   result.independent_e2e={...envelope,body:Buffer.from('{}').toString('base64url')};
   expect(readIndependentE2E(task,pin,publicKey)).toBeNull();
