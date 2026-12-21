@@ -291,16 +291,21 @@ export async function runCodexWorkflowParent({
     ? `\n冻结 Activity ID（依工作流顺序）：${activityKeys.join('、')}。若派子 Agent，首次 task_name 使用该 Activity ID；同一步新建线程时追加 __retry_2、__retry_3 等，避开所有冻结 ID 和已用名称。主 Agent 在每项实际派给子 Agent 或亲自执行前调用 ${progressServer}.report，参数为 {id:该项 ID, action:"start"}。收到该项交接后上报 "delivered"，失败上报 "fail"。此工具只上报进度，随后继续按 Skill 执行。\n`
     : '';
   const capabilities=await prepareCapabilities({directory,workspace,runId,deadlineMs,skill:files[0].bytes});
-  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys,capabilities?.instructions);
+  const reading=[
+    '遵守授权边界，分段读全本步冻结 Skill，单独读取时可设 max_output_tokens=20000。核对首尾和中段，遇截断或省略须按行缩小范围从原件补读，长行按字符分段。其他工具保持短回显。',
+    '从工作目录相邻的 ../frozen/workflow-run-input.json 按需提取本步所需的授权字段，不回显整份输入或凭据。核对 task_id、run_id，按索引查交接原件，缺证先回查，不能以候选 ID 代替资格或动作回执。',
+  ].join('\n');
+  const childInstructions=[reading,capabilities?.instructions].filter(Boolean).join('\n');
+  const roles=prepareWorkflowRoles(directory,agentSelection,activityKeys,childInstructions);
   const reviewPolicy=JSON.parse(fs.readFileSync(new URL('./run-review-policy.json',import.meta.url),'utf8'));
   if(capabilities)reviewPolicy.push(capabilities.instructions);
   if(agentSelection?.review_instructions)reviewPolicy.push(agentSelection.review_instructions);
   const handoff=[
-    '主子均须遵守权限规矩，分段读全本步必需的 Skill。关键文件按需分段读取，输出截断须回查原件补齐，保留完整证据。',
-    '交接带上本步主机说明、授权边界和上述读取要求，不传凭据。核对冻结输入中的 task_id、run_id，仅复用作用域匹配且在有效期内的证据，仅传增量及原件索引（冻结输入路径、工作目录 evidence 下的文件位置）。动态页面、租约与写后结果须重新核实。',
+    reading,
+    '交接带上本步冻结 Skill 路径、主机说明、授权边界和上述读取要求，不传凭据。核对 task_id、run_id，仅复用作用域匹配且在有效期内的证据，仅传增量及原件索引（冻结输入路径、工作目录 evidence 下的文件位置）。动态页面、租约与写后结果须重新核实。',
     '派出子 Agent 后用 wait_agent 等交件，最早租约到期或任务截止前留足介入时间，避免频繁轮询，核实回执后继续。',
   ].join('\n');
-  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)} 和任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${progress}\n${reviewPolicy.join('\n')}`;
+  const prompt=`${roles.prompt}分段完整读取 Workflow Skill ${path.join(frozen,workflowSkill.path)}，按需查任务输入 ${inputPath}，按该 Skill 执行本次任务。业务动作遵守 deadline_ms，cleanup_deadline_ms 只供收尾。\n${handoff}\n${progress}\n${reviewPolicy.join('\n')}`;
   const transcriptPath=path.join(directory,'native.jsonl');
   let stdout,stderr;
   try{
