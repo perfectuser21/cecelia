@@ -202,16 +202,19 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
     runtime === 'cursor'
       ? ['--print', '--output-format', 'stream-json', '--resume', threadId, '--', prompt]
       : ['app-server', '--listen', 'stdio://'];
-  const child = fork(new URL('./guard.mjs', import.meta.url), [bin, ...args], {
+  const child = fork(new URL('./guard.mjs', import.meta.url), [lockFd == null ? 'plain' : 'locked', bin, ...args], {
     cwd,
     env: clientEnvironment(),
     stdio: ['pipe', 'pipe', 'ignore', 'ipc', lockFd ?? 'ignore'],
     detached: true,
   });
   if (runtime === 'cursor') child.stdin.end();
-  const closed = once(child, 'exit');
-  closed.catch(() => {});
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const closed = once(child, 'exit').then(([code, signalCode]) => {
+    if (signalCode) throw Error('pstack_guard_lost');
+    return code;
+  });
+  closed.catch(() => lines.close());
   const reader = lines[Symbol.asyncIterator]();
   const stop = () => {
     if (child.connected) child.disconnect();
@@ -237,7 +240,7 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
   try {
     if (runtime === 'cursor') {
       const result = await cursor({ receive, threadId });
-      const [code] = await closed;
+      const code = await closed;
       signal?.throwIfAborted();
       if (code !== 0) throw Error('pstack_client_exit');
       return result;
