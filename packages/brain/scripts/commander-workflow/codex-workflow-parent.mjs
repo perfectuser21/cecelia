@@ -238,7 +238,7 @@ function startServer({taskId,runId,businessDeadlineMs,spawnProcess,command,args,
       if(reason||closed)return;
       accept=workflowSession({
         send:message=>{
-          if(message.method==='thread/resume'&&Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
+          if(['thread/start','thread/goal/set','thread/resume'].includes(message.method)&&Date.now()>=businessDeadlineMs)return stop('workflow_parent_deadline');
           child.stdin.write(JSON.stringify(message)+'\n');
         },
         taskId,runId,businessDeadlineMs,workspace:options.cwd,prompt,onThread:session.onThread,threadId:session.threadId,

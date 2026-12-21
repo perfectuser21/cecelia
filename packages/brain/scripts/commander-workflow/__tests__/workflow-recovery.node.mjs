@@ -47,6 +47,22 @@ import {fixture,nativeFixture} from './app-server-fixture.mjs';
     assert(native.invocations.length>=2&&native.invocations.length<=4);
   });
 
+  test('注册跨过业务截止时不首次下发目标，仍完成撤权',async t=>{
+    const launch=fixture(t),native=nativeFixture('finishTurn();');
+    const registered=[],revoked=[];
+    launch.deadlineMs=Date.now()+500;
+    launch.cleanupDeadlineMs=launch.deadlineMs+5000;
+    launch.registerAgentRoot=async pid=>{
+      registered.push(pid);
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,launch.deadlineMs-Date.now()+25)));
+      return ()=>{revoked.push(pid);};
+    };
+    await assert.rejects(runCodexWorkflowParent(launch,native),/workflow_parent_deadline/);
+    assert.equal(registered.length,1);
+    assert.deepEqual(revoked,registered);
+    assert.equal(fs.existsSync(path.join(native.invocations[0].options.cwd,'goal.json')),false);
+  });
+
   test('热恢复退避中取消后不再启动',async t=>{
     const launch=fixture(t),native=nativeFixture('process.exit(1);'),controller=new AbortController();
     launch.signal=controller.signal;
@@ -79,7 +95,7 @@ import {fixture,nativeFixture} from './app-server-fixture.mjs';
     assert.deepEqual(revoked,registered);
   });
 
-  test('冷启动即使运行号相同也拒绝其他任务的完成回执，不启动执行器',async()=>{
+  for(const field of ['task_id','run_id'])test(`冷启动拒绝 ${field} 不一致的完成回执，不启动执行器`,async()=>{
     const task_id=randomUUID(),run_id=randomUUID(),machine_id='test-worker';
     const job={task_id,run_id,machine_id,execution_mode:'native-parent',run:{task_id,run_id}};
     const routes=[];
@@ -89,7 +105,7 @@ import {fixture,nativeFixture} from './app-server-fixture.mjs';
       if(route==='/claim')return {job};
       assert.equal(route,'/tasks/'+task_id+'/reconcile');
       assert.deepEqual(body,{machine_id,run_id});
-      return {status:'completed',task_id:randomUUID(),run_id};
+      return {status:'completed',task_id,run_id,[field]:randomUUID()};
     };
     await assert.rejects(runFoundationWorkerOnce({machine_id},{
       taskId:task_id,request,launch:async()=>{launches++;},
