@@ -61,16 +61,23 @@ test('终端退出后继续运行，重复启动被拒，停止后无存活进�
     `#!/usr/bin/env node
 if(process.argv.includes('--version')) console.log('2026.12');
 else if(process.argv.includes('--help')) console.log('Cursor Agent --resume --print --output-format create-chat');
-else if(process.argv.includes('status')) console.log('Logged in as fixture@example.invalid');
+else if(process.argv.includes('status')) console.log(JSON.stringify({status:'authenticated',isAuthenticated:true,userInfo:{userId:'fixture'}}));
 else if(process.argv.includes('create-chat')) console.log('session1');
 else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
 `,
     { mode: 0o700 },
   );
+  let unavailable = true;
+  const owners = new Set();
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
+    if (unavailable) {
+      unavailable = false;
+      return res.writeHead(503).end();
+    }
     if (req.url === '/api/brain/tasks/' + id) return res.end(JSON.stringify(task));
+    if (req.url.endsWith('/heartbeat')) owners.add(JSON.parse(data).pstack_owner);
     if (req.url.endsWith('/heartbeat') && JSON.parse(data).claim_epoch === claim_epoch)
       return res.end(
         JSON.stringify({
@@ -144,14 +151,38 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   }
   assert.throws(() => process.kill(client, 0), { code: 'ESRCH' });
   await assert.rejects(cli('stop'), /stale_lock_review_required/);
+  const statePath = lock.slice(0, -5);
+  const snapshot = readFileSync(statePath, 'utf8');
+  const legacy = JSON.parse(snapshot);
+  delete legacy.lockPid;
+  writeFileSync(statePath, JSON.stringify(legacy));
+  await assert.rejects(cli('start'), /stale_lock_review_required/);
+  writeFileSync(statePath, snapshot);
+  writeFileSync(statePath + '.stop', JSON.stringify(worker));
+  await assert.rejects(cli('start'), /stale_lock_review_required/);
+  rmSync(statePath + '.stop');
   const original = readFileSync(receipt, 'utf8');
   writeFileSync(receipt, JSON.stringify({ ...JSON.parse(original), claim_epoch: 'different' }));
   await assert.rejects(cli('start'), /resume_identity_changed/);
   writeFileSync(receipt, original);
   rmSync(join(cwd, 'alive'));
   const attempts = await Promise.allSettled([cli('start'), cli('start')]);
-  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(attempts.filter((r) => r.status === 'fulfilled').length, 1);
   for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
   assert.ok(existsSync(join(cwd, 'alive')));
   assert.equal((await cli('status')).threadId, 'session1');
+  assert.equal(owners.size, 1);
+  const orphan = Number(readFileSync(join(cwd, 'alive'), 'utf8'));
+  const parent = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(orphan)], { encoding: 'utf8' }).trim());
+  assert.ok(parent > 1);
+  try {
+    process.kill(parent, 'SIGSTOP');
+    process.kill(JSON.parse(readFileSync(lock, 'utf8')), 'SIGKILL');
+    process.kill(parent, 'SIGKILL');
+    await sleep(200);
+    process.kill(orphan, 0);
+    await assert.rejects(cli('start'), /already_supervised|client_stop_unconfirmed/);
+  } finally {
+    process.kill(orphan, 'SIGKILL');
+  }
 });
