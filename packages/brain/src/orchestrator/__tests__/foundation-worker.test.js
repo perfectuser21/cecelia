@@ -275,3 +275,31 @@ test('从正常领单入口启动单个 Workflow Skill，新模式无需 Activit
   }}});
   expect(prepared.manifest.run.input).not.toHaveProperty('tenant_id');
 });
+
+test.each(['completed','failed','blocked','agent_exited'])('冷启动先核对中央回执 %s，不重新派发或依赖本地包',async state=>{
+ const {job,config,installed}=fixture();
+ job.run=prepareFoundationJob(job,config).manifest.run;
+ job.execution_mode='native-parent';
+ fs.rmSync(installed,{recursive:true,force:true});
+ const launch=vi.fn(),calls=[];
+ const receipt={task_id:job.task_id,run_id:job.run_id,...(state==='agent_exited'?{status:'in_progress',agent_exited:true}:{status:state})};
+ const request=async(route,body)=>{
+   calls.push(route);
+   if(route==='/claim')return {job};
+   expect(route).toBe('/tasks/'+job.task_id+'/reconcile');
+   expect(body).toEqual({machine_id:config.machine_id,run_id:job.run_id});
+   return receipt;
+ };
+ expect(await runFoundationWorkerOnce(config,{request,launch})).toEqual(receipt);
+ expect(calls).toHaveLength(2);
+ expect(launch).not.toHaveBeenCalled();
+});
+
+test('冷启动不消费其他运行的对账结果',async()=>{
+ const {job,config}=fixture();
+ job.run=prepareFoundationJob(job,config).manifest.run;
+ job.execution_mode='native-parent';
+ const launch=vi.fn(),request=async route=>route==='/claim'?{job}:{status:'completed',task_id:job.task_id,run_id:randomUUID()};
+ await expect(runFoundationWorkerOnce(config,{request,launch})).rejects.toThrow('reconcile_identity_conflict');
+ expect(launch).not.toHaveBeenCalled();
+});

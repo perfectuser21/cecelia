@@ -113,7 +113,9 @@ it.each(['process','self_report','verified','wrong_verifier'])('无头 Codex 退
   status:'SUCCESS',input:[run,'native-parent'],output:receipt});
  const reconcile=()=>reconcileFoundationTask(fixture.pool,task.id,{machine_id,run_id:job.run_id},{readWorkflow});
  const expected=scenario==='verified'?'completed':hasResult?'blocked':'in_progress';
- expect((await reconcile()).status).toBe(expected);
+ const first=await reconcile();
+ expect(first.status).toBe(expected);
+ expect(first.agent_exited).toBe(scenario==='process'?true:undefined);
  expect((await reconcile()).status).toBe(expected);
  expect(await claimFoundationTask(fixture.pool,{machine_id,task_id:task.id})).toEqual({job:null});
  const {rows:[saved]}=await fixture.pool.query('SELECT status,result FROM tasks WHERE id=$1',[task.id]);

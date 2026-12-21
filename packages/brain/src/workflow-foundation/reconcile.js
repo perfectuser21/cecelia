@@ -70,7 +70,7 @@ export async function reconcileFoundationTask(pool,taskId,input,services={}){
   if(proof.status==='agent_exited'){
    const receipt={run_id:job.run_id,exit_code:proof.result.agent_process.exit_code,transcript_path:proof.result.agent_process.transcript_path};
    await db.query("UPDATE tasks SET result=COALESCE(result,'{}'::jsonb)||jsonb_build_object('foundation_agent_process',$2::jsonb),updated_at=NOW() WHERE id=$1 AND result->'foundation_agent_process' IS DISTINCT FROM $2::jsonb",[taskId,JSON.stringify(receipt)]);
-   return {task_id:taskId,run_id:job.run_id,status:'in_progress'};
+   return {task_id:taskId,run_id:job.run_id,status:'in_progress',agent_exited:true};
   }
   const finalRunStatus=proof.status==='completed'?'success':'failed';
   // 仅在 verifyFoundationObservation 核准全部 Activity 后统计成功交件。
