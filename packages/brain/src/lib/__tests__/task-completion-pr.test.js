@@ -43,7 +43,9 @@ it('保留已有受信后置声明的原单，直至同一合并提交获真实�
   const verifyStageSuccessor = vi.fn(async () => true);
   await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment, verifyStageSuccessor }))
     .resolves.toMatchObject({ stageDeployment: { merge_sha: merged, release_sha: successor } });
-  expect(verifyStageSuccessor).toHaveBeenCalledWith(merged, successor);
+  expect(verifyStageSuccessor).toHaveBeenCalledWith(merged, successor, {
+    base, mergedAt, receipt: (await readStageDeployment()).settlement,
+  });
 });
 const url='https://github.com/owned/repo/pull/1', mergedAt='2026-11-14T00:00:00Z';
 describe('完成任务的PR事实核验',()=>{
