@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {runCodexWorkflowParent} from '../codex-workflow-parent.mjs';
 import {readWorkflowResult,readRunReview} from '../workflow-result.mjs';
 
-export function recoveryTests(fixture,nativeFixture) {
+import {fixture,nativeFixture} from './app-server-fixture.mjs';
   test('热恢复连续三次中断后仅续原线程，逐次撤权并退避',async t=>{
     const launch=fixture(t),events=[],starts=[],ends=[];
     launch.registerAgentRoot=async pid=>{
@@ -105,4 +105,3 @@ export function recoveryTests(fixture,nativeFixture) {
     assert.deepEqual(requests.trim().split('\n').map(line=>JSON.parse(line).method),
       ['initialize','initialized','thread/start','thread/goal/set','thread/goal/get','thread/goal/get']);
   });
-}

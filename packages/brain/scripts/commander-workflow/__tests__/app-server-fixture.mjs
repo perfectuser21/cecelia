@@ -1,3 +1,40 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {randomUUID,createHash} from 'node:crypto';
+import {spawn} from 'node:child_process';
+
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+
+export function fixture(t) {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'workflow-parent-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const sourceDir=path.join(root,'source'),runDir=path.join(root,'run'),home=path.join(root,'auth');
+  for(const directory of [sourceDir,runDir,home]) fs.mkdirSync(directory,{mode:0o700});
+  fs.writeFileSync(path.join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'fixture-credential'}),{mode:0o600});
+  function pin(file,content) {
+    const target=path.join(sourceDir,file);
+    fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
+    fs.writeFileSync(target,content);
+    return {path:file,sha256:sha(content)};
+  }
+  return {
+    sourceDir,runDir,workflowSkill:pin('workflow/SKILL.md','Open ../arbitrary-child/SKILL.md if needed'),
+    supportFiles:[pin('arbitrary-child/SKILL.md','The workflow owns this method')],
+    input:{sample:'fixture'},taskId:randomUUID(),runId:randomUUID(),deadlineMs:Date.now()+10000,
+    codexAuth:{mode:'api-only',home},codex:{command:process.execPath,command_sha256:sha(fs.readFileSync(process.execPath))},
+  };
+}
+
+export function nativeFixture(action) {
+  const source=appServerFixture(action);
+  const invocations=[];
+  return {invocations,spawnProcess(command,args,options){
+    invocations.push({command,args,options});
+    return spawn(process.execPath,['-e',source],options);
+  }};
+}
+
 // A real child process keeps stdin open across the entire JSONL handshake.
 // The injected action runs only when a goal becomes active.
 export function appServerFixture(action='finishTurn();') {
