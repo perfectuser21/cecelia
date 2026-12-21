@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-import { fork, execFileSync } from 'node:child_process';
+import { fork, execFileSync, spawnSync } from 'node:child_process';
 import {
   lstatSync,
+  openSync,
+  ftruncateSync,
+  constants,
   readFileSync,
   writeFileSync,
   renameSync,
@@ -47,6 +50,49 @@ function alive(pid) {
     throw e;
   }
 }
+function acquire(path) {
+  const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  privatePath(path);
+  const result = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      [
+        'import fcntl, sys',
+        'try: fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+        'except BlockingIOError: sys.exit(75)',
+      ].join('\n'),
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore', fd], timeout: 5000 },
+  );
+  if (result.status === 75) throw Error('already_supervised');
+  if (result.status !== 0) throw Error('runtime_lock_unavailable');
+  const pending = readFileSync(path, 'utf8');
+  if (pending) {
+    const pid = Number(pending);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || alive(pid)) throw Error('client_stop_unconfirmed');
+    ftruncateSync(fd, 0);
+  }
+  return fd;
+}
+
+async function request(url, options = {}) {
+  try {
+    const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if ([500, 502, 503, 504].includes(response.status)) throw Error('brain_unavailable');
+    return response.ok ? await response.json() : null;
+  } catch (error) {
+    if (
+      error.name === 'TimeoutError' ||
+      ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_SOCKET'].includes(error.cause?.code)
+    )
+      throw Error('brain_unavailable');
+    throw error;
+  }
+}
+
 function workspace() {
   const clean = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
   const git = (...args) =>
@@ -124,15 +170,25 @@ async function main() {
   if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(base)) throw Error('local_brain_required');
   const url = base + '/api/brain/tasks/' + id;
   const identity = workspace();
+  const lockFd = acquire(file + '.flock');
   if (running()) throw Error('already_supervised');
-  if (existsSync(lock)) throw Error('stale_lock_review_required');
-  writeFileSync(lock, JSON.stringify(process.pid), { flag: 'wx' });
+  const stale = existsSync(lock);
+  if (stale && !existsSync(file)) throw Error('stale_lock_review_required');
   const controller = new AbortController();
   const abort = () => controller.abort();
   process.once('SIGTERM', abort);
   process.once('SIGINT', abort);
-  let acknowledged = false;
-  const state = { id, ...identity, runtime, url, epoch: receipt.claim_epoch, owner: randomUUID() };
+  let acknowledged = false,
+    published = false;
+  const state = {
+    id,
+    lockPid: process.pid,
+    ...identity,
+    runtime,
+    url,
+    epoch: receipt.claim_epoch,
+    owner: randomUUID(),
+  };
   function save(value) {
     atomic(file, value);
     if (!acknowledged) {
@@ -146,16 +202,35 @@ async function main() {
       if (existsSync(stop) && read(stop) === process.pid) abort();
     }, 300);
     if (existsSync(file)) {
+      privatePath(file);
       const previous = read(file);
+      if (stale) {
+        privatePath(lock);
+        const pid = read(lock);
+        if (
+          !Number.isSafeInteger(pid) ||
+          pid <= 1 ||
+          previous.lockPid !== pid ||
+          !['running', 'waiting', 'starting'].includes(previous.status) ||
+          (existsSync(stop) && read(stop) === pid)
+        )
+          throw Error('stale_lock_review_required');
+        if (previous.epoch !== state.epoch) throw Error('resume_identity_changed');
+      }
       if (previous.epoch === state.epoch) {
         if (
           !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(previous.owner ?? '') ||
+          previous.id !== id ||
+          previous.repo !== identity.repo ||
+          previous.branch !== identity.branch ||
           previous.cwd !== state.cwd ||
           previous.runtime !== runtime ||
           previous.url !== url
         )
           throw Error('resume_identity_changed');
         Object.assign(state, {
+          restarts: previous.restarts,
+          previousCandidate: previous.previousCandidate,
           selection: previous.selection,
           threadId: previous.threadId,
           owner: previous.owner,
@@ -165,28 +240,28 @@ async function main() {
     }
     if (!(Date.parse(state.until ?? receipt.lease_until) > Date.now())) throw Error('lease_expired');
     await probeClient(runtime);
+    if (stale) atomic(lock, process.pid);
+    else writeFileSync(lock, JSON.stringify(process.pid), { flag: 'wx' });
+    published = true;
     atomic(file, { ...state, status: 'starting' });
     env.PSTACK_SUPERVISED = '1';
     env.TASK_ID = id;
     env.BRAIN_API_URL = base;
     const get = async () => {
-      const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000) });
-      if (!r.ok) throw Error('task_read_failed');
-      return r.json();
+      const task = await request(url);
+      if (!task) throw Error('task_read_failed');
+      return task;
     };
     const renew = async () => {
       const current = workspace();
       if (current.repo !== identity.repo || current.branch !== identity.branch) return false;
       const { claimed_by, claim_epoch, lease_seconds } = receipt;
-      const response = await fetch(url + '/heartbeat', {
+      const body = await request(url + '/heartbeat', {
         method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ claimer: claimed_by, claim_epoch, pstack_owner: state.owner }),
       });
-      if (!response.ok) return false;
-      const body = await response.json();
+      if (!body) return false;
       const now = Date.now();
       const remaining = Date.parse(body.lease_until) - now;
       if (
@@ -208,13 +283,21 @@ async function main() {
       });
       return body.lease_until;
     };
-    await supervise({ state, receipt, signal: controller.signal, save, read: get, renew, run: runClient });
+    await supervise({
+      state,
+      receipt,
+      signal: controller.signal,
+      save,
+      read: get,
+      renew,
+      run: (args) => runClient({ ...args, lockFd }),
+    });
   } catch (error) {
     if (acknowledged) save({ ...state, status: 'unavailable', error: error.code || 'runtime_error' });
     throw error;
   } finally {
     clearInterval(timer);
-    unlinkSync(lock);
+    if (published) unlinkSync(lock);
   }
 }
 main().catch((error) => {
