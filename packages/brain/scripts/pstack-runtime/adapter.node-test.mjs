@@ -24,6 +24,11 @@ if (process.argv.includes('--version')) {
   console.log(runtime==='codex'?'codex-cli 0.178.0':'2026.01.01');
 } else if(process.argv.includes('--help')) {
   console.log(mode==='grok'?'Grok Build TUI':'Cursor Agent --resume --print --output-format create-chat');
+} else if(process.argv.includes('status')) {
+  if (process.argv.slice(2).join(' ') !== 'status --format json') process.exit(14);
+  if (mode === 'locked') { console.error('private details'); process.exit(1); }
+  console.log(JSON.stringify({status:'authenticated',isAuthenticated:true,
+    userInfo:mode === 'offline' ? undefined : {userId:'fixture'}}));
 } else if(process.argv.includes('create-chat')) {
   console.log('chat-1');
   setInterval(()=>{},1000);
@@ -116,3 +121,13 @@ test('线程保存失败不允许目标激活', async (t) => {
   await assert.rejects(runClient(opts), /save_failed/);
   assert.doesNotMatch(readFileSync(join(opts.cwd, 'trace'), 'utf8'), /thread\/goal\/set/);
 });
+
+for (const mode of ['locked', 'offline']) {
+  test('Cursor 认证无法确认时拒绝创建或恢复会话 ' + mode, async (t) => {
+    const opts = setup(t, 'cursor', mode);
+    for (const threadId of [undefined, 'chat-1']) {
+      await assert.rejects(runClient({ ...opts, threadId }), { message: 'pstack_cursor_auth_unavailable' });
+    }
+    assert.throws(() => readFileSync(join(opts.cwd, 'saved')), { code: 'ENOENT' });
+  });
+}
