@@ -1,0 +1,96 @@
+import { it, expect } from 'vitest';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { issuePotetoQa, potetoQaObservationDigest } from '../../../packages/brain/scripts/fleet-worker/poteto-qa-issuer.mjs';
+import { readIndependentE2E } from '../../../packages/brain/src/lib/poteto-independent-e2e.js';
+
+// 两个版本均从已有签发入口进入。仅模型事件和账本在内存模拟，命令用独立 Node 进程执行。
+const hash = x => createHash('sha256').update(x).digest('hex');
+const criterion = '去重后保留两项';
+const stdin = 'x x y';
+const programs = {
+  ['a'.repeat(40)]: 's => s.split(" ").length',
+  ['b'.repeat(40)]: 's => new Set(s.split(" ")).size',
+};
+
+async function exercise(mode) {
+  const id = randomUUID(), actor = 'dev', qaActor = 'reviewer', branch = 'cp-integration';
+  const {privateKey, publicKey} = generateKeyPairSync('ed25519');
+  const [base, head] = Object.keys(programs);
+  const repo = 'perfectuser21/cecelia', pr = 42, pr_url = 'https://github.com/'+repo+'/pull/'+pr;
+  const acceptance = [criterion], playbook = 'bug-fix', source_revision = 'f'.repeat(40);
+  const pin = { task_id:id, repo, pr, base, head, run_id:randomUUID(), development_run_id:null,
+    criteria_sha256:hash(JSON.stringify(acceptance)) };
+  const evidence = {criterion,ref:'/test/result',sha256:hash('sample')};
+  const result = {
+    coding_pathway_selection:{ actor, playbook, source_revision, intent:'验证去重', acceptance },
+    ship_candidate:{schema_version:1,task_id:id,repo,pr_number:pr,pr_url,head_sha:head,actor,stage:'candidate',
+      pr_state:'OPEN',merged:false,evidence:[{path:evidence.ref,sha256:evidence.sha256}]},
+    coding_pathway_stage_verification:{schema_version:1,task_id:id,actor,playbook,source_revision,head_sha:head,
+      pr_url,stage:'candidate',verdict:'recorded',pending_criteria:[],evidence:[evidence]},
+  };
+  const task = {id,claimed_by:actor,status:'in_progress',task_type:'dev',executor_kind:'headed-session',result,
+    payload:{branch,repo:'cecelia',base_sha:base,routing_receipt_id:randomUUID(),work_kind:'coding_mutation',headed_manual:'true'}};
+  const calls = [], threads = [], writes = [];
+  function execute(revision,input) {
+    const code = 'console.log(('+programs[revision]+')(require("fs").readFileSync(0,"utf8")))';
+    const run = spawnSync(process.execPath,['-e',code],{input,encoding:'utf8',env:{},timeout:5000});
+    if (run.error || run.status !== 0) throw run.error ?? Error(run.stderr);
+    calls.push([revision,input,run.stdout.trim()]);
+    return {revision,code:run.status,stdout:run.stdout,stderr:run.stderr};
+  }
+  function events(answer,items=[]) {
+    const thread_id=randomUUID();
+    threads.push(thread_id);
+    return [{type:'thread.started',thread_id},{type:'turn.started'},...items,
+      {type:'item.completed',item:{type:'agent_message',text:JSON.stringify(answer)}},
+      {type:'turn.completed'}].map(row=>JSON.stringify(row)).join('\n');
+  }
+  async function runRevision(request) {
+    const run=execute(request.revision,request.stdin);
+    const passed=run.stdout.trim()==='2';
+    const record={provider:'codex',code:0,repo,revision:run.revision,actor:request.qa_actor,
+      qa_run_id:request.qa_run_id,stdin_sha256:hash(request.stdin),observations:[{criterion,passed,
+        observation:run.stdout,bytes:Buffer.from(run.stdout),case_id:null,case_pin:{kind:'sha256',value:hash(stdin)}}]};
+    return {...record,stdout:events({verdict:passed?'PASS':'FAIL',evidence_sha256:potetoQaObservationDigest(record)})};
+  }
+  async function runSession(request) {
+    const args={args:[],stdin};
+    const pair={runId:request.runId,pin:request.pin,image:request.image,operation:{entry:request.entry,...args},
+      base:execute(request.pin.base,args.stdin),head:execute(request.pin.head,args.stdin)};
+    const digest=hash(JSON.stringify(pair)), receipt=JSON.stringify({digest,evidence:pair});
+    const call={type:'mcp_tool_call',id:'compare',server:'direct',tool:'compare_cli',arguments:args};
+    const passed=pair.head.stdout.trim()==='2' && pair.base.stdout.trim()==='3';
+    const answer={digest,verdict:passed?'PASS+NOTES':'FAIL',notes:'已对照两版',
+      checks:[{criterion,passed,reason:pair.base.stdout+' -> '+pair.head.stdout}]};
+    if(mode==='漂移')task.claimed_by='other';
+    if(mode==='失败')answer.verdict='FAIL';
+    return {receipt,stdout:events(answer,mode==='缺证'?[]:[{type:'item.started',item:call},
+      {type:'item.completed',item:{...call,status:'completed',result:{content:[{type:'text',text:receipt}]}}}])};
+  }
+  const deps={signingKey:privateKey,runRevision,readTask:async()=>task,readAuthority:async()=>null,
+    readPullRequest:async()=>({repo,pr,base,head,state:'OPEN',merged:false,head_ref:branch,base_ref:'refs/heads/main'}),
+    writeProof:async({independent_e2e})=>{
+      result.independent_e2e=independent_e2e;
+      const saved=readIndependentE2E(task,pin,publicKey);
+      writes.push(saved);
+      return saved?.qa_run_id===pin.run_id;
+    }};
+  if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:'sha256:'+hash('node'),runSession};
+  if(mode==='旧拒绝')result.coding_pathway_qa_failure={exit_code:88};
+  const job={pin,stdin,qaActor:mode==='自验'?actor:qaActor,afterMerge:mode==='未决'?[criterion]:[]};
+  const issued=issuePotetoQa(job,deps);
+  if(!['旧版','单会话'].includes(mode)) {
+    await expect(issued).rejects.toThrow();
+    expect(writes).toEqual([]);
+    return;
+  }
+  const envelope=await issued;
+  expect(calls).toEqual([[base,stdin,'3'],[head,stdin,'2']]);
+  expect(writes).toEqual([expect.objectContaining({qa_run_id:pin.run_id,qa_actor:qaActor,base,head,
+    verdict:mode==='旧版'?'PASS':'PASS+NOTES',pending_criteria:[]})]);
+  expect(new Set(threads).size).toBe(mode==='旧版'?2:1);
+  result.independent_e2e={...envelope,body:Buffer.from('{}').toString('base64url')};
+  expect(readIndependentE2E(task,pin,publicKey)).toBeNull();
+}
+it.each(['旧版','单会话','自验','漂移','失败','缺证','未决','旧拒绝'])('统一签发及读回 %s',exercise);
