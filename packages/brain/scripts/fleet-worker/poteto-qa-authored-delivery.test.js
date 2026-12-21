@@ -479,3 +479,18 @@ it.each(['超'.repeat(513), {}, '  '])('不转发过长或无效缺口，维持�
   for (const input of f.submitted) expect(input).not.toHaveProperty('review_detail');
   expect(f.options.register).not.toHaveBeenCalled();
 });
+
+it.each(['ready','unpublished'])('有头会话修订为 %s，登记须按实际双版结果裁决且保留反馈隔离',async state=>{
+  const detail={gap:'未检查状态切换后的值',expected_output:'配置应已就绪'};
+  const f=reviewRepair('corrected',{headed:true,noPending:true},'incomplete_coverage',detail);
+  f.corrected.assertion.equals=state;
+  const result=authorMissingCases(f.pin,f.options);
+  if (state==='ready') await expect(result).resolves.toMatchObject({status:'registered'});
+  else await expect(result).rejects.toMatchObject({authorExitCode:90});
+  expect(f.submitted.map(input=>input.review_detail)).toEqual([undefined,undefined,detail,detail,undefined]);
+  expect(f.feedback.map(row=>row.kind)).toEqual(['repairable','approved']);
+  const signed=readReviewedEnvelope(f.options.register.mock.calls[0][0],f.reviewKeys.publicKey);
+  expect(signed.proposals).toEqual([f.corrected]);
+  for (const text of Object.values(detail)) expect(JSON.stringify([signed,f.feedback])).not.toContain(text);
+  expect(Boolean(f.options.readCase(f.keyFor()))).toBe(state==='ready');
+});
