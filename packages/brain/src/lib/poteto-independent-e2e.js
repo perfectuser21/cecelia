@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { mixedPlan } from '../../scripts/fleet-worker/poteto-qa-mixed-plan.mjs';
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createPublicKey, verify } from 'node:crypto';
 import { readTaskCodingSelection } from './coding-pathway-completion.js';
@@ -53,6 +55,8 @@ export function verifyIndependentE2EClaims(task, identity, proof, stagePending =
     || proof.codex.base.thread_id === proof.codex.head.thread_id || proof.codex.head.verdict !== proof.verdict
     || !Array.isArray(proof.evidence) || proof.evidence.length !== selection.acceptance.length) return null;
 
+  const plan = mixedPlan({ identity: { ...identity, task_id: task.id }, acceptance: selection.acceptance,
+    stagePending, developmentRunId: developmentRun });
   const pending = [];
   const independentlyApproved = [];
   const approvalHash = proof.stage_approval_sha256;
@@ -63,22 +67,30 @@ export function verifyIndependentE2EClaims(task, identity, proof, stagePending =
       if (item.pending !== 'after_merge' || item.stage_approval_sha256 !== approvalHash) return null;
       independentlyApproved.push(item.criterion);
     }
-    if (item.pending === 'after_merge' && stagePending.includes(item.criterion)) pending.push(item.criterion);
-    else if (item.pending !== undefined || !hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
-    else {
-      const legacyCases = item.base.case_id === undefined && item.base.case_pin === undefined
-        && item.head.case_id === undefined && item.head.case_pin === undefined;
-      if (!legacyCases && (!caseBinding(item.base) || !caseBinding(item.head)
-        || item.base.case_id !== item.head.case_id
-        || item.base.case_pin.kind !== item.head.case_pin.kind
-        || item.base.case_pin.value !== item.head.case_pin.value)) return null;
-    }
+    const mixed = item.criterion === plan?.criterion;
+    if (mixed) {
+      if (!item.stage_approval_sha256 || !isDeepStrictEqual(item.mixed_plan, plan)) return null;
+    } else if (item.mixed_plan !== undefined) return null;
+    if (item.pending === 'after_merge' && stagePending.includes(item.criterion)) {
+      pending.push(item.criterion);
+      if (!mixed) continue;
+    } else if (item.pending !== undefined) return null;
+    if (!hash(item.input_sha256) || !output(item.base) || !output(item.head)) return null;
+    if (plan && item.input_sha256 !== proof.evidence[0].input_sha256) return null;
+    const legacyCases = item.base.case_id === undefined && item.base.case_pin === undefined
+      && item.head.case_id === undefined && item.head.case_pin === undefined;
+    if (mixed && (typeof item.base.case_id !== 'string' || !isDeepStrictEqual(item.base.case_pin, item.head.case_pin))) return null;
+    if (!legacyCases && (!caseBinding(item.base) || !caseBinding(item.head)
+      || item.base.case_id !== item.head.case_id
+      || item.base.case_pin.kind !== item.head.case_pin.kind
+      || item.base.case_pin.value !== item.head.case_pin.value)) return null;
   }
   if (authority && !validateF1Evidence(proof, authority, identity)) return null;
   if (pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
     base: proof.base, head: proof.head, pending_criteria: pending,
+    ...(plan && { mixed_plan: plan }),
     ...(approvalHash && { stage_approval_sha256: approvalHash,
       stage_approval_pending_criteria: independentlyApproved }) };
 }

@@ -1,3 +1,4 @@
+import { mixedPlan } from './poteto-qa-mixed-plan.mjs';
 import { createHash, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { selectProtectedCase } from './poteto-qa-cases.mjs';
@@ -15,16 +16,19 @@ export function stageDecisionSchema({ eligible, input_sha256 }) {
     } };
 }
 
-export function eligibleQaStageCriteria({ identity, stagePending }, readCase) {
+export function eligibleQaStageCriteria(context, readCase) {
+  const { identity, stagePending } = context;
+  const plan = mixedPlan(context);
   return stagePending.filter(criterion => {
     const key = { repo: identity.repo, task_id: identity.task_id, criterion, candidate_revision: identity.head };
-    return !selectProtectedCase(identity.repo, criterion, null, key) && !readCase(key);
+    return !selectProtectedCase(identity.repo, criterion, null, key) && (plan?.criterion === criterion || !readCase(key));
   });
 }
 
 export async function judgeQaStage(context, { intent, runJudge, readCase, materials, previous }) {
   const { identity, acceptance, stagePending } = context;
-  const eligible = eligibleQaStageCriteria(context, readCase);
+  const plan = mixedPlan(context);
+  const eligible = eligibleQaStageCriteria(context, readCase).map(item => item === plan?.criterion ? plan.after : item);
   if (!eligible.length) return null;
 
   const { repo, pr, head, base } = identity;
@@ -32,10 +36,12 @@ export async function judgeQaStage(context, { intent, runJudge, readCase, materi
     && readCase({ repo, task_id: identity.task_id, criterion, candidate_revision: head }));
   const input = { intent, acceptance, eligible, repo, candidate: { pr, head, base },
     registered_before_merge: registeredCases,
+    ...(plan && { mixed_plan: plan }),
     ...(materials && { independently_registered_cases: materials, previous_stage_decision: previous }) };
   const inputSha = digest(JSON.stringify(input));
   const prompt = JSON.stringify({ ...input, input_sha256: inputSha });
-  const result = await runJudge(prompt, instructions, 'stage-review');
+  const scope = plan ? '本次仅审查 mixed_plan.after 是否必须在本次合并后读回主线。mixed_plan.criterion 是冻结原文，禁止整项延期。before 中的全部业务条件仍必须在合前实际验证。只可返回 eligible 中的 after 原文或空数组。' : '';
+  const result = await runJudge(prompt, instructions + scope, 'stage-review');
   if (result?.stdin_sha256 !== digest(prompt)) throw Error('poteto_qa_stage_review_input_changed');
   const { assessment, thread_id: reviewThreadId } = readQaNativeTurn(result.stdout);
   const pending = assessment?.pending_criteria;
@@ -44,7 +50,7 @@ export async function judgeQaStage(context, { intent, runJudge, readCase, materi
     || !isDeepStrictEqual(eligible.filter(criterion => pending.includes(criterion)), pending)) {
     throw Error('poteto_qa_stage_review_invalid');
   }
-  return { pending_criteria: pending, review_thread_id: reviewThreadId };
+  return { pending_criteria: plan && pending.length ? [plan.criterion] : pending, review_thread_id: reviewThreadId };
 }
 
 async function publishQaStage(context, decision, { reviewer, reviewKey, now = Date.now, registerStage }) {

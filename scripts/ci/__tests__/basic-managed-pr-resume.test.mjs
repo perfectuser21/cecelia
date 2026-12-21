@@ -136,3 +136,14 @@ test('受管恢复前暂停、改派或换运行批次均停止，不再发起�
     assert.match(result.stderr, /coding_managed_binding_lost/);
   }
 });
+
+test('受管回执目录独立加载结单模块，无需仓库其他文件', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'poteto-receipts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const file of RECEIPT_FILES) {
+    const target = join(root, file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(new URL('../../../packages/brain/' + file, import.meta.url), target);
+  }
+  await import(join(root, 'src/lib/coding-pathway-completion.js'));
+});

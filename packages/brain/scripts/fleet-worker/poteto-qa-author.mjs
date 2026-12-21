@@ -1,3 +1,4 @@
+import { mixedPlan } from './poteto-qa-mixed-plan.mjs';
 import {AuthorFailure,fail,transportUnavailable,readContextData} from './qa-author-errors.mjs';
 export {authorFailureExitCode} from './qa-author-errors.mjs';
 import {readCandidateChanges} from './qa-author-changes.mjs';
@@ -87,10 +88,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       || codingPathwayCandidateVerification(task)?.actor !== task.claimed_by
       || !matchesAuthorPull(task,binding,pull)) fail(81,'identity');
     const verification = codingPathwayCandidateVerification(task);
-    let stage = null;
+    let stage = null, plan = null;
     if (readStageApproval) {
       try {
-        stage = await readStageApproval(liveQaStageContext(task, binding, pull), task.result.coding_pathway_selection.intent);
+        const live = liveQaStageContext(task, binding, pull);
+        plan = mixedPlan(live);
+        stage = await readStageApproval(live, task.result.coding_pathway_selection.intent);
       } catch (error) {
         const reason = error?.message;
         if (transportUnavailable(error) || ['qa_stage_submit_unavailable','qa_stage_submit_registration_unconfirmed'].includes(reason)) {
@@ -104,14 +107,15 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     if (pin.repo === 'perfectuser21/zenithjoy-workspace' && binding.development_run_id === null
       && verification?.verdict === 'recorded' && !verification.pending_criteria
         .every(criterion => stage?.pending_criteria?.includes(criterion))) fail(81,'identity');
-    return {binding,stage,pullChangedFiles:pull.changed_files};
+    return {binding,stage,plan,pullChangedFiles:pull.changed_files};
   };
   const initial = await readContext();
-  const {binding,stage} = initial;
+  const {binding,stage,plan} = initial;
   const keyFor = criterion => ({repo:pin.repo,task_id:pin.task_id,criterion,candidate_revision:pin.head});
   const local = lookupRepo(pin.repo);
   if (local?.repo !== pin.repo) fail(81,'identity');
   const deferred = new Set([...afterMerge, ...(stage?.pending_criteria ?? [])]);
+  if (plan) deferred.delete(plan.criterion);
   if (stage && binding.criteria.every(criterion => deferred.has(criterion))) fail(81,'identity');
   const missing = Object.freeze(binding.criteria.filter(criterion => !deferred.has(criterion)
     && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
@@ -119,6 +123,7 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
   const changes = await readCandidateChanges(ledger,binding,initial.pullChangedFiles,missing);
   const context = {criteria:binding.criteria,missing,changes,node_behavior_runtime:nodeBehaviorRuntime};
+  if (plan) context.mixed_plan = plan;
   if (supportsPostgres(binding)) {
     context.postgres_runtime = {
       profile:'postgres-1g',version:15,network:false,PGHOST:'/tmp',PGPORT:'5432',PGDATABASE:'cecelia_scratch',PGUSER:'fixture',
@@ -140,7 +145,8 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const coverage = coverageReview
       ? ' 针对 coverage_review 绑定的覆盖不足项，逐句核对原判据。entrypoint 核实两版使用相同真实入口，all_conditions 逐条覆盖所有条件和例外，negative_controls 用不满足前提的反例排除误通过，observable_result 核对真实输出和副作用。修订须用可执行断言补全遗漏，核差和复核须独立比对判据与实际断言。清单本身不算证据。证据不全必须拒绝，返回格式不变。'
       : '';
-    try { result = await runJudge(prompt, instructions + pgInstructions + coverage,
+    const scope = plan ? '对 mixed_plan.criterion 必须以完整原文为键，逐条实际验证 before 的业务效果。仅 after 留给合后主线读回。缺少任何 before 业务断言必须拒绝。' : '';
+    try { result = await runJudge(prompt, instructions + scope + pgInstructions + coverage,
       role === 'review' ? 'case-review' : role === 'material' ? 'case-material' : undefined); }
     catch (error) {
       if (['poteto_qa_codex_process_failed','poteto_qa_codex_stdin_failed'].includes(error?.message))
