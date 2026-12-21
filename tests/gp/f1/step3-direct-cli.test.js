@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../../packages/brain/src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import contract from '../../../packages/brain/scripts/fleet-worker/qa-author-contract.cjs';
 import { compareCli } from '../../../packages/brain/scripts/fleet-worker/poteto-qa-direct-tool.mjs';
@@ -86,4 +86,67 @@ it('保留附注和失败，候选非零即使模型误判也失败', async () =
   f.output.code = 0;
   f.answer = { verdict: 'FAIL' };
   await expect(f.run()).resolves.toMatchObject(f.answer);
+});
+
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { readIndependentE2E } from '../../../packages/brain/src/lib/poteto-independent-e2e.js';
+
+async function signedFixture(f) {
+  const { issueDirectCli } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-direct.mjs');
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const read = (pending = [], authority = null) => readIndependentE2E(f.task, f.pin, publicKey, pending, authority);
+  const submit = async () => issueDirectCli(f.pin, f.host, privateKey);
+  const writeProof = vi.fn(async ({ independent_e2e }) => {
+    f.task.result.independent_e2e = independent_e2e;
+    return read()?.verdict === 'PASS' || read()?.verdict === 'PASS+NOTES';
+  });
+  f.host.ledger.writeProof = writeProof;
+  const replace = proof => {
+    const bytes = Buffer.from(JSON.stringify(proof));
+    f.task.result.independent_e2e = { body: bytes.toString('base64url'),
+      signature: sign(null, bytes, privateKey).toString('base64url') };
+  };
+  return { submit, read, writeProof, replace };
+}
+
+it('独立实跑经既有验签读回，保留单会话和两版绑定，拒绝错误、缺证及篡改', async () => {
+  const f = fixture();
+  const { submit, read, writeProof, replace } = await signedFixture(f);
+  f.answer = { verdict: 'PASS+NOTES', notes: '仅离线' };
+  const envelope = await submit();
+  expect(writeProof).toHaveBeenCalledTimes(1);
+  expect(read()).toMatchObject({ verdict: 'PASS+NOTES', pending_criteria: [], base: f.pin.base, head: f.pin.head });
+  const json = Buffer.from(envelope.body, 'base64url').toString();
+  expect(json).not.toContain('用户输入');
+  expect(json).not.toContain('实际输出');
+  expect(read(['待核实'])).toBeNull();
+  expect(read([], { layers: [] })).toBeNull();
+  f.task.result.independent_e2e = { ...envelope, body: envelope.body + 'A' };
+  expect(read()).toBeNull();
+  for (const change of [
+    p => { p.actor = f.task.claimed_by; }, p => { p.verdict = 'FAIL'; },
+    p => { p.head.code = 1; }, p => { p.base.revision = f.pin.head; },
+    p => { delete p.base.output_sha256; }, p => { p.checks = []; },
+    p => { p.head.input_sha256 = '0'.repeat(64); }, p => { delete p.thread_id; },
+    p => { p.task_id = randomUUID(); }, p => { p.notes = ''; },
+  ]) {
+    const p = JSON.parse(json);
+    change(p);
+    replace(p);
+    expect(read()).toBeNull();
+  }
+  replace(JSON.parse(json));
+  f.task.result.coding_pathway_qa_failure = { exit_code: 88 };
+  expect(read()).toBeNull();
+});
+
+it('失败不提交、回执未确认不返回成功', async () => {
+  const failed = fixture();
+  failed.output.code = 1;
+  const bad = await signedFixture(failed);
+  await expect(bad.submit()).rejects.toThrow('direct_qa_failed');
+  expect(bad.writeProof).not.toHaveBeenCalled();
+  const missing = await signedFixture(fixture());
+  missing.writeProof.mockResolvedValue(false);
+  await expect(missing.submit()).rejects.toThrow('direct_qa_write_unconfirmed');
 });
