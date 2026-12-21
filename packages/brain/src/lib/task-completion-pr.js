@@ -51,7 +51,7 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
   }
   if (liveSha !== mergedSha) {
     let preserved = false;
-    try { preserved = await verifySuccessor(mergedSha, liveSha); } catch { /* No closure proof. */ }
+    try { preserved = await verifySuccessor(mergedSha, liveSha, { base: seal.base, mergedAt: pr.mergedAt, receipt }); } catch { /* No closure proof. */ }
     if (preserved !== true) refuse('PR_MERGE_UNVERIFIED', url);
   }
   return { merge_sha: mergedSha, release_sha: liveSha, confirmed_at: receipt.confirmed_at };
