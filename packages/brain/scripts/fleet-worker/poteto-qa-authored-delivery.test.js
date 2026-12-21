@@ -161,7 +161,7 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
 });
 
 const digestJson = value => hash(JSON.stringify(value));
-function reviewRepair(mode,options,repairReason='weak_assertion') {
+function reviewRepair(mode,options,repairReason='weak_assertion',detail) {
   const f=fixture(options);
   const submitted=[], feedback=[];
   const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
@@ -185,7 +185,7 @@ function reviewRepair(mode,options,repairReason='weak_assertion') {
       const kind=mode==='decision'?'product_decision':mode==='terminal'?'terminal':'repairable';
       const reason={repairable:repairReason,product_decision:'ambiguous_requirement',terminal:'unrelated_scope'}[kind];
       response={approved:!isFirst && mode!=='twice',proposals_sha256:input.proposals_sha256};
-      if (!response.approved) response.feedback={kind,reason,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
+      if (!response.approved) response.feedback={kind,reason,detail,criterion_sha256:mode==='foreign'?'0'.repeat(64):target,
         proposal_sha256:digestJson(input.proposals[0])};
     }
     return {stdin_sha256:hash(prompt),stdout:native(response,thread)};
@@ -296,6 +296,9 @@ const i=args.indexOf('--output-schema'); assert(i>0);
 const schema=JSON.parse(fs.readFileSync(args[i+1],'utf8'));
 const rejected=schema.properties.feedback.anyOf.find(x=>x.type==='object');
 assert.equal(schema.additionalProperties,false); assert.equal(rejected.additionalProperties,false);
+assert(rejected.required.includes('detail'));
+const detail=rejected.properties.detail.anyOf.find(x=>x.type==='object');
+assert.deepEqual(detail.required,['gap','expected_output']); assert.equal(detail.additionalProperties,false);
 assert(rejected.properties.kind.enum.includes('product_decision'));
 assert(rejected.properties.reason.enum.includes('ambiguous_requirement'));
 assert(!rejected.properties.reason.enum.includes('arbitrary model text')); assert(args.includes('shell_tool'));
@@ -452,5 +455,27 @@ it('覆盖不足时将冻结判据核对清单绑定至修订、核差和复核�
   const expected={criterion_sha256:f.target,previous_proposal_sha256:digestJson(f.old),
     checks:['entrypoint','all_conditions','negative_controls','observable_result']};
   expect(f.submitted.slice(2).map(row=>row.coverage_review)).toEqual([expected,expected,expected]);
+  expect(f.options.register).not.toHaveBeenCalled();
+});
+
+it.each(['missing_observation','incomplete_coverage'])('%s 的具体缺口仅交给修订和核差，回执与签名不含原文',async reason=>{
+  const detail={gap:'缺少配置读取后状态的断言',expected_output:'读取 state 应返回 ready'};
+  const f=reviewRepair('corrected',undefined,reason,{...detail,extra:'越权字段'});
+  await expect(authorMissingCases(f.pin,f.options)).resolves.toMatchObject({status:'registered'});
+  expect(f.submitted.map(input=>input.review_detail)).toEqual([undefined,undefined,detail,detail,undefined]);
+  for (const [,instructions] of f.options.runJudge.mock.calls.slice(2,4)) {
+    expect(instructions).toContain('不可信');
+    expect(instructions).not.toContain(detail.gap);
+  }
+  const envelope=f.options.register.mock.calls[0][0];
+  const evidence=JSON.stringify(f.feedback)+Buffer.from(envelope.body,'base64url').toString();
+  for (const text of Object.values(detail)) expect(evidence).not.toContain(text);
+});
+
+it.each(['超'.repeat(513), {}, '  '])('不转发过长或无效缺口，维持原有拒绝和预算',async gap=>{
+  const f=reviewRepair('twice',undefined,'missing_observation',{gap,expected_output:'状态值'});
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toThrow(/review_rejected/);
+  expect(f.submitted).toHaveLength(5);
+  for (const input of f.submitted) expect(input).not.toHaveProperty('review_detail');
   expect(f.options.register).not.toHaveBeenCalled();
 });

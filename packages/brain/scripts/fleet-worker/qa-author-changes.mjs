@@ -109,16 +109,17 @@ async function candidateChanges(files,ledger,binding,missing) {
   const modules = new Map(ranked.filter(item=>!item.test && !item.fixture).map(({file})=>[file.path,file]));
   const imports = new Set();
   const preferred = [...priority];
-  for (const file of preferred) {
+  // 判据可能没有英文关键词。优先保留测试引用的既有入口，供两版对照。
+  const examples = preferred.length ? preferred : ranked.filter(item=>item.test && !item.fixture).map(item=>item.file);
+  for (const file of examples) {
     if (!testPath.test(file.path)) continue;
     for (const match of file.patch.slice(0,16384).matchAll(/^\+[ \t]*import[ \t]+[^\n;]{1,512}?\bfrom[ \t]*['"](\.{1,2}\/[-\w./]+)['"]/gm)) {
       const dependency = modules.get(posix.join(posix.dirname(file.path),match[1]));
       if (dependency && !preferred.slice(0,6).includes(dependency)) imports.add(dependency);
-      if (imports.size===2) break;
     }
-    if (imports.size===2) break;
   }
-  const candidates = [...new Set([...preferred.slice(0,6),...imports,...preferred.slice(6),...paired,...relevant.map(item=>item.file),...ranked.map(item=>item.file)])];
+  const dependencies = [...imports].sort((a,b)=>Number(a.status==='added')-Number(b.status==='added')).slice(0,2);
+  const candidates = [...new Set([...preferred.slice(0,6),...dependencies,...preferred.slice(6),...paired,...relevant.map(item=>item.file),...ranked.map(item=>item.file)])];
   const test = candidates.find(file => testPath.test(file.path));
   if (test && candidates.indexOf(test) > 1) {
     candidates.splice(candidates.indexOf(test),1);
