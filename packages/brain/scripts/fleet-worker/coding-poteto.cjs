@@ -8,7 +8,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 
-const { TOONFLOW, matchesToonflowCodingPayload, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
+const { TOONFLOW, managedRuntimeFailure, matchesToonflowCodingPayload, resolveRegisteredWorkerBaseBranch } = require('./managed-coding-repositories.cjs');
 const { validCodingStart } = require('./coding-http.cjs');
 const { requireProtectedParents } = require('./coding-runner.cjs');
 const PROFILE = '/usr/local/etc/cecelia/poteto-runner.json';
@@ -352,6 +352,8 @@ async function launchPoteto(requestFile, {
   const task = response.ok ? await response.json() : null;
   if (task?.id !== job.task_id || task.payload?.current_run_id !== job.run_id
     || !['queued','in_progress','dispatched'].includes(task.status)) throw Error('poteto_brain_binding_mismatch');
+  const failure = managedRuntimeFailure(task.payload, cfg);
+  if (failure) throw Object.assign(Error(failure.reason), { exitCode: failure.code });
   if (isolatedProduct) {
     const boundRepo = task.payload.base_repo ?? task.payload.repo;
     if (workspaceShipping && !REVISION.test(task.payload.base_sha ?? '')) throw Error('poteto_workspace_base_stale');
@@ -476,7 +478,9 @@ async function launchPoteto(requestFile, {
 }
 
 if (require.main === module) {
-  launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
+  launchPoteto(process.argv[2]).then(code => { process.exitCode = code; }, error => {
+    process.exitCode = error.exitCode ?? 1;
+  });
 }
 
 module.exports = { launchPoteto, RECEIPT_FILES };
