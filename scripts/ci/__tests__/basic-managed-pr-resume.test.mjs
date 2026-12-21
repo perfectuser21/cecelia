@@ -15,7 +15,7 @@ const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
 const head = '1'.repeat(40);
 
-async function run(t, { candidateAt = 1, remote = {}, rejectRemote = false, first = {} } = {}) {
+async function run(t, { candidateAt = 1, remote = {}, rejectRemote = false, first = {}, second = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const controller = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
@@ -54,13 +54,13 @@ console.log(process.env.GITHUB_PR);
     assert.equal(req.url, `/api/brain/tasks/${taskId}`);
     reads += 1;
     const candidate = { task_id: taskId, repo, pr_number: 71, pr_url: url, head_sha: head };
-    const status = reads >= 3 ? 'blocked' : 'in_progress';
+    const status = reads >= 4 ? 'blocked' : 'in_progress';
     const result = reads >= candidateAt ? { ship_candidate: candidate } : {};
     res.setHeader('content-type', 'application/json');
     if (reads === 1) res.statusCode = first.http ?? 200;
     if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
     res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result,
-      payload: { branch }, ...(reads === 1 ? first.task : {}) }));
+      claimed_by: "worker", payload: { branch, current_run_id: "original" }, ...(reads === 1 ? first.task : second) }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -68,7 +68,7 @@ console.log(process.env.GITHUB_PR);
       cwd: root,
       env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
         CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: managedArgs,
-        CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
+        POTETO_EXPECTED_RUN: 'original', POTETO_EXPECTED_OWNER: 'worker', CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
         CALLS: calls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
           isCrossRepository: false, ...remote }) },
@@ -127,4 +127,12 @@ test('首次原单未确认不执行，已终态直接收尾', async t => {
   assert.equal(terminal.status, 0);
   assert.equal(terminal.prompts.length, 0);
   assert.equal(terminal.github.length, 0);
+});
+
+test('受管恢复前暂停、改派或换运行批次均停止，不再发起第二轮', async t => {
+  for (const second of [{ status: 'paused' }, { claimed_by: 'other' }, { payload: { branch, current_run_id: 'new' } }]) {
+    const result = await run(t, { second });
+    assert.equal(result.prompts.length, 1);
+    assert.match(result.stderr, /coding_managed_binding_lost/);
+  }
 });

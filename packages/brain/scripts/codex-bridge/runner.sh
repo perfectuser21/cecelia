@@ -224,6 +224,19 @@ confirm_coding_terminal() {
     ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" "$TASK_ID" <<< "$TASK_SNAPSHOT"
 }
 
+require_managed_binding() {
+    [[ -n "${POTETO_EXPECTED_RUN:-}" ]] || return 0
+    jq -es --arg id "$TASK_ID" --arg branch "$BRANCH" --arg run "$POTETO_EXPECTED_RUN" \
+        --arg owner "$POTETO_EXPECTED_OWNER" '
+        length == 1 and (.[0] | .id == $id and .payload.current_run_id == $run
+          and (.claimed_by // "") == $owner and (.payload.branch // $branch) == $branch
+          and (.status == "in_progress" or .status == "dispatched" or .status == "queued"))
+    ' <<< "$TASK_SNAPSHOT" >/dev/null || {
+        echo "coding_managed_binding_lost" >&2
+        exit 1
+    }
+}
+
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
     jq -es --arg id "$TASK_ID" 'length == 1 and .[0].id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
@@ -457,6 +470,11 @@ if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
 fi
 
 while true; do
+    if [[ $RETRY_COUNT -gt 0 && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+        TASK_SNAPSHOT=$(read_task || true)
+        finish_verified_task
+    fi
+    require_managed_binding
     RETRY_COUNT=$((RETRY_COUNT + 1))
 
     if [[ $RETRY_COUNT -gt $CODEX_MAX_RETRIES ]]; then
@@ -532,6 +550,10 @@ while true; do
 
     if [[ "$SKILL" == dev && -n "$TASK_ID" ]]; then
         TASK_SNAPSHOT=$(read_task || true)
+    fi
+    if [[ -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+        finish_verified_task
+        require_managed_binding
     fi
     if [[ -n "$SHIPPING_TURN" ]]; then
         if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then

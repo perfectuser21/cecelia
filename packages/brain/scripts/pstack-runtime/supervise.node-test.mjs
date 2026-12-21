@@ -103,3 +103,12 @@ test('心跳丢失与停止均会中断运行，不能再起一轮', async () =>
     assert.equal(state.status, mode === 'stop' ? 'stopped' : 'lease_lost');
   }
 });
+test('暂停和终态任务均不启动客户端', async () => {
+  for (const status of ['paused', 'blocked', 'cancelled', 'completed', 'failed']) {
+    const { current, options, calls, state } = setup();
+    current.status = status;
+    await supervise(options);
+    assert.deepEqual(calls, []);
+    assert.equal(state.status, status);
+  }
+});

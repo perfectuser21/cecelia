@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 
-const { current, previous } = JSON.parse(readFileSync(new URL('./pstack-releases.json', import.meta.url)));
+const { current, previous } = createRequire(import.meta.url)('./pstack-releases.json');
 export const currentRelease = current;
 
 export function pinnedRelease(revision) {
