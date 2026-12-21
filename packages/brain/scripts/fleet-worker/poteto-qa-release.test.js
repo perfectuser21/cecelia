@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
     key = checksum.hex()
     r.put(cache / '_cacache/content-v2/sha512' / key[:2] / key[2:4] / key[4:], dist)
     repo = root / 'source'
-    version = {'dependencies': {'marked': '1.0.0'}}
+    version = {'type':'module','dependencies': {'marked': '1.0.0'}}
     marked = {'version':'1.0.0', 'integrity':'sha512-' + base64.b64encode(checksum).decode()}
     for name, alias in [('package-lock.json', 'packages/brain'), ('packages/brain/package-lock.json', '')]:
         r.put(repo / name, r.packed({'packages':{alias: version,'node_modules/marked':marked}}))
@@ -75,6 +75,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ('poteto-qa-launch.mjs', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs',
                  'poteto-qa-registrar-service.mjs', 'poteto-qa-registrar-replay.mjs', 'install-poteto-qa-registrar.py'):
         r.put(repo / r.MODULES / name, b'export const version = 1;')
+    lib = pathlib.Path(spec.origin).parents[2] / 'src/lib'
+    for name in ('poteto-playbooks.js','pstack-releases.json'):
+        r.put(repo/'packages/brain/src/lib'/name,(lib/name).read_bytes())
+    (repo/r.MODULES/'poteto-qa-launch.mjs').write_text("import '../../src/lib/poteto-playbooks.js';")
     def git(*args):
         return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()
     git('init', '-q')
@@ -86,6 +90,12 @@ with tempfile.TemporaryDirectory() as tmp:
     out.mkdir()
     r.stage(repo, revision, cache, out)
     r.verify(out, revision)
+    manifest_path = 'packages/brain/src/lib/pstack-releases.json'
+    assert (out/'release'/manifest_path).is_file(), '发行缺少冻结版本清单'
+    current = subprocess.check_output(['node','--input-type=module','-e',
+        "import {currentRelease} from './packages/brain/src/lib/poteto-playbooks.js'; console.log(JSON.stringify(currentRelease))"],
+        cwd=out/'release')
+    assert json.loads(current) == json.loads((lib/'pstack-releases.json').read_bytes())['current']
     assert (out / 'release/probe/poteto-qa-probe.mjs').read_bytes() == b'export const version = 1;'
     assert (out / 'release/probe/workspace-cases.json').read_bytes() == b'workspace'
     contract = json.loads((out / 'contract/source-and-incumbent.json').read_bytes())
@@ -98,6 +108,17 @@ with tempfile.TemporaryDirectory() as tmp:
     image = 'sha256:' + 'c'*64
     lock = r.digest((repo/'package-lock.json').read_bytes())
     (repo/'package-lock.json').write_bytes(b'dirty')
+    read_git = r.git
+    def escaped(repo, *args):
+        if args == ('show', revision+':packages/brain/src/lib/poteto-playbooks.js'):
+            return b"createRequire(import.meta.url)('../../../outside.json')"
+        return read_git(repo,*args)
+    with patch.object(r,'git',escaped):
+        try:
+            r.source_tree(repo, revision, root/'escape', cache)
+            raise AssertionError('accepted outside source')
+        except ValueError as error:
+            assert str(error) == '源路径越界'
     def local_inspect(argv, **kwargs):
         if argv[:3] == ['docker','image','inspect']:
             assert argv[-1] == image
