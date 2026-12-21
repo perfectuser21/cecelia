@@ -1,19 +1,21 @@
 import { createHash } from 'node:crypto';
 import { pathOwnedCapabilities } from '../map/path-ownership.js';
 import { defaultExactBlobReader, defaultExactCommitTreeReader } from '../orchestrator/remote-exact-commit-blob-resolver.js';
-import { investigationRevision } from './coding-investigation-contract.js';
+import { pinnedRelease } from './poteto-playbooks.js';
 
 const sha = /^[a-f0-9]{40}$/;
 const upstream = 'cursor/plugins';
-const reviewMethod = [
-  ['pstack/skills/poteto-mode/SKILL.md', '057af2d980ae336d8a64910b7ca95946e2c1bbdf',11227],
-  ['pstack/skills/poteto-mode/playbooks/investigation.md', '854d56f69388e24d0d9262cb6b545e1484873ca1',920],
-];
-const investigationMethod = [
-  ...reviewMethod,
-  ['pstack/skills/sharpen/SKILL.md', '2a03402b704012a626e9351b4db9c05cfd3afd20', 816],
-  ['pstack/skills/unslop/SKILL.md', '583fe48499c8f8f71bd2deef4228d1f0129c03c7', 2380],
-];
+function methodFiles(revision) {
+  const release = pinnedRelease(revision);
+  if (!release) throw Error('coding_investigation_method_unverified');
+  return ['poteto-mode/SKILL.md', 'poteto-mode/playbooks/investigation.md', 'sharpen/SKILL.md', 'unslop/SKILL.md']
+    .map(file => {
+      const path = 'pstack/skills/' + file;
+      const { sha, size } = release.resources[path];
+      return [path, sha, size];
+    });
+}
+
 const textSource = /(?:\.(?:md|ya?ml|[cm]?[jt]sx?|vue|css|html|py|sh|rb|rs|go|java|sql|toml|json)|(?:^|\/)(?:Makefile|Dockerfile))$/i;
 const exclude = /(?:^|\/)(?:\.env(?:\.|$)|\.git\/|node_modules\/|vendor\/|dist\/|credentials?(?:\.|\/)|secrets?(?:\.|\/)|package-lock\.json|.*\.lock$)/i;
 
@@ -24,12 +26,11 @@ async function verifiedText(read, repo, blobSha) {
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
-export function readMethod(revision) {
-  return readVerifiedMethod(revision, reviewMethod);
+export async function readMethod(revision) {
+  return readVerifiedMethod(revision, methodFiles(revision).slice(0, 2));
 }
 
 async function readVerifiedMethod(revision, manifest) {
-  if (revision !== investigationRevision) throw Error('coding_investigation_method_unverified');
   return Promise.all(manifest.map(async ([path, blob, size]) => {
     try {
       const response = await fetch(`https://raw.githubusercontent.com/${upstream}/${revision}/${path}`,
@@ -52,7 +53,7 @@ async function readVerifiedMethod(revision, manifest) {
 }
 
 export async function collectInvestigationMaterials(db, origin, deps = {}) {
-  if (origin?.source_revision !== investigationRevision || !sha.test(origin.base_sha)
+  if (!pinnedRelease(origin?.source_revision) || !sha.test(origin.base_sha)
     || !/^[a-z\d][a-z\d-]*\/[a-z\d_][a-z\d_.-]*$/i.test(origin.source_repo)
     || typeof origin.original_input !== 'string' || !origin.original_input.trim())
     throw Error('coding_investigation_origin_unverified');
@@ -98,6 +99,7 @@ export async function collectInvestigationMaterials(db, origin, deps = {}) {
     }));
     files.push(...group.filter(Boolean));
   }
+  const investigationMethod = methodFiles(origin.source_revision);
   const plays = deps.readMethod
     ? await deps.readMethod(origin.source_revision)
     : await readVerifiedMethod(origin.source_revision, investigationMethod);

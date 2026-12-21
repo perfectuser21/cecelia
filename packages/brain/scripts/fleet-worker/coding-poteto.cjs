@@ -22,7 +22,7 @@ const RECEIPT_FILES = Object.freeze([
   'package.json', 'scripts/fleet-worker/managed-coding-repositories.cjs', 'scripts/fleet-worker/qa-author-contract.cjs',
   ...['coding-pathway-completion.js', 'task-type-registry.js', 'task-status-transitions.js', 'toonflow-preparation.js',
     'toonflow-link-review.js', 'coding-qa-failure.js', 'poteto-independent-e2e.js', 'coding-investigation-contract.js',
-    'poteto-playbooks.js', 'poteto-playbooks.tree'].map(file => 'src/lib/' + file),
+    'poteto-playbooks.js', 'pstack-releases.json'].map(file => 'src/lib/' + file),
 ]);
 const SOURCES = [RUNNER, AUTH, RELEASE_LOCK, SKILL_BOOTSTRAP, 'scripts/skills-source.py',
   ...RECEIPT_FILES.map(file => 'packages/brain/' + file)];
