@@ -156,6 +156,69 @@ with tempfile.TemporaryDirectory() as tmp:
         for lane in ('launcher', 'probe'):
             assert json.loads((bound/'release'/lane/'poteto-qa-cases.json').read_bytes()) == dict(manifest,image=image)
             assert (old/lane/'poteto-qa-cases.json').read_bytes() == r.packed(manifest)
+        # 同一现役清单只换来源身份。读回失败、复核期间变化及候选越权都必须拒绝。
+        import http.client, uuid
+        files = ['scripted', 'unexpected_observation', 'exploration', 'runtime', 'sandbox']
+        prefix = 'packages/brain/scripts/f1-authority/'
+        for name in files: r.put(repo/(prefix+name+'.mjs'), b'trusted')
+        git('add',prefix)
+        git('-c','user.name=test','-c','user.email=test@example.org','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','drivers')
+        main = git('rev-parse','HEAD')
+        def signed(**kwargs):
+            data = dict(schema_version='f1-authority/v1', revision=main, source_set_sha256='e'*64,
+                workflow_version_id=str(uuid.uuid4()),activity_version_id=str(uuid.uuid4()),
+                contract_sha256='f'*64, layers=[dict(layer=name,driver_path=prefix+name+'.mjs',content_sha256=r.digest(b'trusted')) for name in files[:3]],
+                support_files=[dict(path=prefix+name+'.mjs',content_sha256=r.digest(b'trusted')) for name in files[3:]])
+            data.update(kwargs)
+            return dict(data, digest=r.digest(json.dumps(data,sort_keys=True,separators=(',',':')).encode()),admission_only=False)
+        first=signed()
+        old_files={}
+        for lane, profile_path in [('launcher',r.ACTIVE),('probe',old/'staging/probe.json')]:
+            cases=old/lane/'poteto-qa-cases.json'
+            old_files.update({cases:cases.read_bytes(),profile_path:profile_path.read_bytes()})
+            cases.write_bytes(r.packed(dict(manifest,f1_authority=first)))
+            profile=json.loads(profile_path.read_bytes())
+            profile['artifacts'][cases.name]=r.digest(cases.read_bytes())
+            profile_path.write_bytes(r.packed(profile))
+        pr=71
+        slug='perfectuser21/cecelia'
+        ref=dict(repo=dict(full_name=slug))
+        pull=dict(number=pr, state='open', draft=False, base=dict(ref,ref='main',sha=main), head=dict(ref,sha='d'*40))
+        fresh=signed()
+        response=dict(verdict='pass',task_id=str(uuid.uuid4()),repo=slug,pr=pr,base=main,head='d'*40,authority=fresh)
+        def read(argv,**kw):
+            assert 'CECELIA_INTERNAL_TOKEN' not in os.environ
+            if argv[0]=='gh':
+                return r.packed(pull if argv[-1].endswith('/pulls/71') else dict(object=dict(sha=main)))
+            return local_inspect(argv,**kw)
+        def build_f1(tag):
+            dst=root/tag
+            args=[spec.origin,'stage',main,str(repo),str(dst),'--npm-cache',str(cache),'--f1-pr','71']
+            with patch.dict(os.environ,CECELIA_INTERNAL_TOKEN='fixture'), patch.object(sys,'argv',args), patch.object(subprocess,'run',capture_verifier), redirect_stdout(io.StringIO()):
+                r.main()
+            return dst
+        with patch.object(subprocess,'check_output',read),patch.object(http.client,'HTTPConnection') as http:
+            client=http.return_value
+            reply=client.getresponse.return_value
+            reply.status=200
+            reply.read.side_effect=lambda *args:r.packed(response)
+            aligned=build_f1('aligned')
+            assert http.call_args.args[:2]==('127.0.0.1',5221)
+            assert 'candidate/authority?' in client.request.call_args.args[1]
+            for lane in ('probe','launcher'):
+                assert json.loads((aligned/'release'/lane/'poteto-qa-cases.json').read_bytes())==dict(manifest,f1_authority=fresh)
+            response['authority']=signed()
+            changed=build_f1('changed')
+            try: r.compare_release(changed,aligned,lock)
+            except ValueError: pass
+            else: raise AssertionError('复核接受了漂移的身份')
+            for wrong in [dict(head='b'*40),dict(verdict='blocked'),dict(authority=dict(fresh,admission_only=True)),
+                          dict(authority=dict(fresh,digest='a'*64)),dict(authority=signed(contract_sha256='a'*64))]:
+                with patch.dict(response,wrong):
+                    try: build_f1('bad-f1')
+                    except ValueError: pass
+                    else: raise AssertionError('接受错误的来源')
+        for path, data in old_files.items(): path.write_bytes(data)
     contract_file = bound/'contract/source-and-incumbent.json'
     before = contract_file.read_bytes()
     contract_file.write_bytes(before.replace(image.encode(),('sha256:'+'e'*64).encode()))
