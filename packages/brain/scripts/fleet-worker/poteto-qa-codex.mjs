@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { normalizeCodexAuth } from '../coding-workflow/lib/codex-auth.mjs';
 import { prepareCodexSession } from '../coding-workflow/lib/codex-session.mjs';
 import authorContract from './qa-author-contract.cjs';
@@ -57,6 +58,13 @@ export function createReadOnlyQaSession({ actor, codexBin, codexAuth, model, scr
         env: { ...env, CODING_WF_CODEX_BIN: bin, CODING_WF_CODEX_MODEL: model },
         args: ['-p', stdin, '--disallowedTools', 'Bash'], nativeOptions: { access: 'judge', codexAuth: auth },
       });
+      if (responseFormat?.directRequest) {
+        const tool = fileURLToPath(new URL('./poteto-qa-direct-tool.mjs', import.meta.url));
+        session.args.splice(-1, 0,
+          '-c', `mcp_servers.direct.command=${JSON.stringify(process.execPath)}`,
+          '-c', `mcp_servers.direct.args=${JSON.stringify([tool, responseFormat.directRequest])}`,
+          '-c', 'mcp_servers.direct.tool_timeout_sec=150');
+      }
       if (responseFormat==='case-review' || responseFormat==='case-material' || responseFormat==='stage-review') {
         const decision=responseFormat==='case-review' ? authorContract.caseReviewDecisionSchema(JSON.parse(stdin))
           : responseFormat==='case-material' ? authorContract.materialDecisionSchema(JSON.parse(stdin))

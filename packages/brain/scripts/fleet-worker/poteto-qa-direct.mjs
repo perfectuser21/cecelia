@@ -1,0 +1,103 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
+import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
+import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
+import { protectedFile } from './poteto-qa-launch.mjs';
+import { runDirectSession } from './poteto-qa-direct-session.mjs';
+
+const hash = value => createHash('sha256').update(value).digest('hex');
+const text = value => typeof value === 'string' && value.trim();
+const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+function readComparison(stdout, receipt) {
+  const events = stdout.trim().split('\n').map(line => JSON.parse(line));
+  const turn = events.findIndex(row => row.type === 'turn.started');
+  const wrappers = new Set();
+  const native = events.filter(({ type, item }, index) => {
+    if (item?.type !== 'tool_call' || item.tool !== 'exec') return item?.type !== 'mcp_tool_call';
+    if (index <= turn || !text(item.id)) throw Error('direct_qa_tool_unconfirmed');
+    if (type === 'item.started' && !wrappers.has(item.id)) wrappers.add(item.id);
+    else if (type !== 'item.completed' || !wrappers.delete(item.id)) throw Error('direct_qa_tool_unconfirmed');
+    return false;
+  });
+  const tools = events.filter(row => row.item?.type === 'mcp_tool_call');
+  const [start, end] = tools;
+  if (tools.length !== 2 || start.type !== 'item.started' || end.type !== 'item.completed'
+    || !text(start.item.id) || start.item.id !== end.item.id || !tools.every(({ item }) => item.server === 'direct' && item.tool === 'compare_cli')
+    || end.item.status !== 'completed' || end.item.error || end.item.result?.content?.[0]?.text !== receipt
+    || wrappers.size || turn < 1 || events.indexOf(start) <= turn || events.indexOf(end) >= events.length - 2
+    || events.at(-2).item?.type !== 'agent_message' || events.at(-2).type !== 'item.completed') {
+    throw Error('direct_qa_tool_unconfirmed');
+  }
+  const { thread_id, assessment } = readQaNativeTurn(native.map(row => JSON.stringify(row)).join('\n'));
+  const { digest, evidence } = JSON.parse(receipt);
+  if (hash(JSON.stringify(evidence)) !== digest || assessment?.digest !== digest
+    || !isDeepStrictEqual(start.item.arguments, end.item.arguments)
+    || !isDeepStrictEqual(end.item.arguments, { args: evidence.operation.args, stdin: evidence.operation.stdin })) {
+    throw Error('direct_qa_evidence_mismatch');
+  }
+  return { thread_id, assessment, evidence, digest };
+}
+
+export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession }) {
+  const { repo, pr, task_id, base, head, criteria_sha256 } = input ?? {};
+  const pin = { repo, pr, task_id, base, head, criteria_sha256 };
+  if (pin.repo !== CECELIA_QA_REPO || !Number.isSafeInteger(pin.pr) || pin.pr < 1
+    || !sha(pin.base) || !sha(pin.head) || pin.head === pin.base
+    || typeof pin.task_id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(pin.task_id)
+    || !text(actor) || actor.trim() !== actor) throw Error('direct_qa_pin_invalid');
+
+  async function current() {
+    const task = await ledger.readTask(pin.task_id);
+    const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
+    const context = liveQaStageContext(task, pin, pull);
+    if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
+    if (task.result.coding_pathway_qa_failure || task.result.independent_e2e
+      || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
+      || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
+      || !text(pull.head_ref)) throw Error('direct_qa_ineligible');
+    return { context, intent: task.result.coding_pathway_selection.intent, branch: pull.head_ref };
+  }
+
+  const before = await current();
+  const runId = randomUUID();
+  const { acceptance } = before.context;
+  const { stdout, receipt } = await runSession({ pin: structuredClone(pin), entry, image, runId,
+    intent: before.intent, acceptance: [...acceptance] });
+  const { thread_id, assessment, evidence, digest } = readComparison(stdout, receipt);
+  const { checks, verdict, notes } = assessment;
+  if (thread_id === before.context.developmentRunId || evidence.runId !== runId
+    || !isDeepStrictEqual(evidence.pin, pin) || evidence.operation.entry !== entry || evidence.image !== image
+    || evidence.base.revision !== pin.base || evidence.head.revision !== pin.head
+    || ![evidence.base, evidence.head].every(run => Number.isInteger(run.code) && run.code >= 0 && run.code < 125
+      && (text(run.stdout) || text(run.stderr)))) throw Error('direct_qa_evidence_mismatch');
+  if (!['PASS', 'PASS+NOTES', 'FAIL'].includes(verdict) || (verdict === 'PASS+NOTES' && !text(notes))
+    || !Array.isArray(checks) || checks.length !== acceptance.length
+    || !acceptance.every((criterion, i) => checks[i]?.criterion === criterion
+      && typeof checks[i].passed === 'boolean' && text(checks[i].reason))) throw Error('direct_qa_verdict_invalid');
+  if (!isDeepStrictEqual(before, await current())) throw Error('direct_qa_candidate_changed');
+  const failed = evidence.head.code !== 0 || checks.some(check => !check.passed);
+  return { schema: 'poteto-direct-cli/v1', actor, thread_id, events_sha256: hash(stdout),
+    digest, evidence, checks, notes, verdict: failed ? 'FAIL' : verdict };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const profile = JSON.parse(protectedFile('/usr/local/etc/cecelia/poteto-qa-direct.json'));
+    const ledger = createPotetoQaLedger({ brainUrl: profile.brain_url,
+      brainToken: protectedFile(profile.brain_token_file).trim(),
+      githubToken: protectedFile(profile.github_token_file).trim() });
+    const result = await verifyDirectCli(JSON.parse(readFileSync(0, 'utf8')), {
+      ledger, actor: profile.actor, entry: profile.entry, image: profile.image,
+      runSession: request => runDirectSession(request, profile),
+    });
+    process.stdout.write(JSON.stringify(result) + '\n');
+    if (result.verdict === 'FAIL') process.exitCode = 1;
+  } catch (error) {
+    process.stderr.write((/^direct_qa_[a-z_]+$/.test(error.message) ? error.message : 'direct_qa_not_verified') + '\n');
+    process.exitCode = 1;
+  }
+}
