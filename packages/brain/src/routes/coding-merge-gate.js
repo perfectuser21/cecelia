@@ -164,9 +164,12 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       const payload = rows[0].payload;
       const envelope = req.method === 'POST' ? req.body?.independent_e2e : rows[0].result?.independent_e2e;
-      const direct = independent && !action && readSignedIndependentBody(envelope, independentPublicKey)?.schema_version === 'poteto-direct-cli-e2e/v1';
-      if (direct && req.method === 'POST' && rows[0].result?.independent_e2e &&
-        !isDeepStrictEqual(envelope, rows[0].result.independent_e2e)) {
+      const isDirect = value => readSignedIndependentBody(value, independentPublicKey)?.schema_version === 'poteto-direct-cli-e2e/v1';
+      const direct = independent && !action && isDirect(envelope);
+      const stored = rows[0].result?.independent_e2e;
+      // 保护已登记的单会话凭证，包含旧格式回执迟到的情况。
+      if (independent && !action && req.method === 'POST' && stored && !isDeepStrictEqual(envelope, stored)
+        && (direct || isDirect(stored))) {
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
       }
       const verifyGitHub = direct || verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');

@@ -103,6 +103,15 @@ async function exercise(mode) {
   if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:'sha256:'+hash('node'),runSession};
   if(mode==='旧拒绝')result.coding_pathway_qa_failure={exit_code:88};
   const job={pin,stdin,qaActor:mode==='自验'?actor:qaActor,afterMerge:mode==='未决'?[criterion]:[]};
+  const alternatives=[];
+  if(mode==='单会话'){
+    for(const directCli of [deps.directCli,undefined]){
+      const other=await issuePotetoQa({...job,pin:{...pin,run_id:randomUUID()}},{...deps,directCli,writeProof:async()=>true});
+      expect(readIndependentE2E({...task,result:{...result,independent_e2e:other}},pin,publicKey)).toBeTruthy();
+      alternatives.push(other);
+    }
+    calls.length=threads.length=0;
+  }
   const issued=issuePotetoQa(job,deps);
   if(!['旧版','单会话'].includes(mode)) {
     await expect(issued).rejects.toThrow();
@@ -116,6 +125,12 @@ async function exercise(mode) {
   expect(new Set(threads).size).toBe(mode==='旧版'?2:1);
   expect((await api('get')).body.independent).toEqual(writes[0]);
   if(mode==='单会话'){
+    for(const other of alternatives){
+      const retry=await api('post').send({independent_e2e:other});
+      expect(retry.status,JSON.parse(Buffer.from(other.body,'base64url')).schema_version).toBe(409);
+      expect(writes).toHaveLength(1);
+      expect(result.independent_e2e).toEqual(envelope);
+    }
     live='d'.repeat(40);
     for (const response of [await api('post').send({independent_e2e:envelope}),await api('get')]) {
       expect(response.status).toBe(409);
