@@ -9,7 +9,7 @@ const merge = 'c'.repeat(40);
 const owner = 'headed:developer';
 afterEach(() => vi.unstubAllEnvs());
 
-function setup(criterion = receipt) {
+function setup(criterion = receipt, mixed = false) {
   const id = randomUUID(), result = codingStageReceipt(id);
   const task = {id, task_type:'dev', executor_kind:'headed-session', claimed_by:owner, status:'blocked',
     payload:{repo:'zenithjoy-workspace', branch:'cp-test', work_kind:'coding_mutation', base_sha:'f'.repeat(40)}, result};
@@ -32,6 +32,11 @@ function setup(criterion = receipt) {
     codex:{base:run('FAIL'), head:run('PASS+NOTES')}, stage_approval_sha256:digest,
     evidence:[{criterion:selection.acceptance[0], input_sha256:digest, base:output, head:output},
       {criterion, pending:'after_merge', stage_approval_sha256:digest}]};
+  if (mixed) {
+    const sample = {...output,case_id:'check-main',case_pin:{kind:'sha256',value:digest}};
+    Object.assign(payload.evidence[1],{mixed_plan:{criterion,before:criterion.replace('主线读回',''),after:'主线读回'},
+      input_sha256:digest,base:sample,head:sample});
+  }
   const keys = generateKeyPairSync('ed25519');
   vi.stubEnv('POTETO_INDEPENDENT_E2E_PUBLIC_KEY',keys.publicKey.export({format:'pem',type:'spki'}));
   const body = Buffer.from(JSON.stringify(payload)), signature = sign(null,body,keys.privateKey).toString('base64url');
@@ -112,4 +117,36 @@ it.each(['missing','wrong'])('验签公钥 %s 时拒绝，不得使用请求传�
   await expect(x.check({publicKey:captured,result:{independent_e2e:x.result.independent_e2e}}))
     .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   expect(x.workspace.readObservations).not.toHaveBeenCalled();
+});
+
+const mixedCriterion='实际验收，主线读回。不外发。';
+function mainCheck(){
+  const x=setup(mixedCriterion,true);
+  const {head,base,pr}=x.result.qa_stage_seal;
+  const tree={sha:'7'.repeat(40)};
+  x.workspace.getMain=vi.fn(async path=>({
+    ['pulls/'+pr]:{base:{ref:'main',repo:{full_name:repo},sha:base},number:pr,head:{sha:head},
+      merged:true,state:'closed',merge_commit_sha:merge},
+    ['commits/'+merge]:{sha:merge,commit:{tree},parents:[{sha:base}]},
+    ['commits/'+head]:{sha:head,commit:{tree}},
+    ['compare/'+merge+'...main']:{status:'ahead',merge_base_commit:{sha:merge}},
+  })[path]);
+  return x;
+}
+it('合前混合项已签署实际执行证据，合后再独立读取主线和候选树',async()=>{
+  const x=mainCheck();
+  const verified=await x.check();
+  expect(verified.stageDeployment).toMatchObject({environment:'main',merge_sha:merge,business_runtime_status:'not_evaluated'});
+  expect(x.workspace.getMain).toHaveBeenCalledTimes(4);
+  expect(x.workspace.readObservations).not.toHaveBeenCalled();
+});
+it('主线混合项缺合前实跑凭证不能仅凭整项后置放行',async()=>{
+  const x=setup(mixedCriterion);
+  x.workspace.getMain=vi.fn();
+  await expect(x.check()).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  expect(x.workspace.getMain).not.toHaveBeenCalled();
+});
+it('主线合并哈希和任务回执不一致拒绝结单',async()=>{
+  const x=mainCheck();x.pull.mergeCommit.oid='e'.repeat(40);
+  await expect(x.check()).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
 });
