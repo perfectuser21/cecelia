@@ -1,0 +1,246 @@
+import { fork, spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+
+const execute = promisify(execFile);
+const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
+function clientEnvironment() {
+  const allowed = [
+    'HOME',
+    'USER',
+    'PATH',
+    'SHELL',
+    'TMPDIR',
+    'LANG',
+    'TERM',
+    'CODEX_HOME',
+    'WATCHDOG_CLAIM_RECEIPT',
+    'BRAIN_API_URL',
+    'PSTACK_SUPERVISED',
+    'TASK_ID',
+  ];
+  const env = Object.fromEntries(
+    allowed.filter((name) => process.env[name]).map((name) => [name, process.env[name]]),
+  );
+  env.PATH = env.PATH?.split(':').filter(isAbsolute).join(':') || '/usr/bin:/bin';
+  return env;
+}
+
+function client(runtime) {
+  if (!['codex', 'cursor'].includes(runtime)) throw Error('pstack_runtime_unknown');
+  const path = process.env['PSTACK_' + runtime.toUpperCase() + '_BIN'];
+  if (path && !isAbsolute(path)) throw Error('pstack_binary_path_invalid');
+  return path || (runtime === 'codex' ? 'codex' : 'cursor-agent');
+}
+
+async function capture(bin, arg, options = {}) {
+  const { stdout } = await execute(bin, [arg], {
+    env: clientEnvironment(),
+    timeout: 10000,
+    maxBuffer: 256 * 1024,
+    ...options,
+  });
+  return stdout.trim();
+}
+
+export async function probeClient(runtime) {
+  const bin = client(runtime);
+  const version = await capture(bin, '--version');
+  if (runtime === 'cursor') {
+    const help = await capture(bin, '--help');
+    if (
+      !/cursor/i.test(help) ||
+      !['--resume', '--print', '--output-format', 'create-chat'].every((x) => help.includes(x))
+    ) {
+      throw Error('pstack_cursor_unsupported');
+    }
+  } else if (!/^codex-cli \d/.test(version)) throw Error('pstack_codex_unsupported');
+  return version;
+}
+
+async function codex({ send, receive, cwd, prompt, threadId, onThread }) {
+  let seq = 0,
+    text = '',
+    turnDone = false;
+  async function next() {
+    const message = await receive();
+    const { method, params, id } = message;
+    if (method && id != null) throw Error('pstack_authorization_required');
+    if (method && params?.threadId === threadId && threadId) {
+      if (method === 'item/completed' && params.item?.type === 'agentMessage') text = params.item.text;
+      if (method === 'turn/completed') {
+        if (params.turn?.status !== 'completed') throw Error('pstack_turn_failed');
+        turnDone = true;
+      }
+    }
+    return message;
+  }
+  async function request(method, params) {
+    send({ id: ++seq, method, params });
+    for (;;) {
+      const response = await next();
+      if (response.id == null) continue;
+      if (response.id !== seq || !response.result || response.error) {
+        throw Error('pstack_rpc_failed:' + method + ':' + (response.error?.code ?? 'invalid_response'));
+      }
+      return response.result;
+    }
+  }
+  function verifyThread({ thread }) {
+    if (
+      !identifier.test(thread?.id ?? '') ||
+      thread.ephemeral !== false ||
+      realpathSync(thread.cwd) !== cwd ||
+      (threadId && thread.id !== threadId)
+    )
+      throw Error('pstack_thread_mismatch');
+    threadId = thread.id;
+  }
+  function verifyGoal({ goal }) {
+    if (
+      !goal ||
+      goal.threadId !== threadId ||
+      goal.objective !== prompt ||
+      !['complete', 'active', 'paused', 'blocked', 'usageLimited', 'budgetLimited'].includes(goal.status)
+    ) {
+      throw Error('pstack_goal_mismatch');
+    }
+    return goal.status;
+  }
+  await request('initialize', {
+    clientInfo: { name: 'pstack_worker', version: '1.0' },
+    capabilities: { experimentalApi: true },
+  });
+  send({ method: 'initialized', params: {} });
+  let status;
+  if (threadId) {
+    verifyThread(await request('thread/read', { threadId, includeTurns: false }));
+    status = verifyGoal(await request('thread/goal/get', { threadId }));
+    if (status === 'active') verifyThread(await request('thread/resume', { threadId, cwd }));
+  } else {
+    verifyThread(await request('thread/start', { cwd, ephemeral: false }));
+    await onThread(threadId);
+    status = verifyGoal(await request('thread/goal/set', { threadId, objective: prompt, status: 'active' }));
+  }
+  while (status === 'active') {
+    while (!turnDone) await next();
+    turnDone = false;
+    status = verifyGoal(await request('thread/goal/get', { threadId }));
+  }
+  return { threadId, text, status };
+}
+
+async function createChat(bin, cwd, signal) {
+  const child = spawn(bin, ['create-chat'], {
+    cwd,
+    env: clientEnvironment(),
+    stdio: ['ignore', 'pipe', 'ignore'],
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+  });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  let failure;
+  child.once('error', (error) => {
+    failure = error;
+  });
+  try {
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!identifier.test(line)) throw Error('pstack_thread_invalid');
+      return line;
+    }
+    throw failure ?? Error('pstack_cursor_create_failed');
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+async function cursor({ receive, threadId }) {
+  for (;;) {
+    const event = await receive();
+    if (event.session_id && event.session_id !== threadId) throw Error('pstack_thread_mismatch');
+    if (event.type !== 'result') continue;
+    if (event.session_id !== threadId || event.is_error !== false || typeof event.result !== 'string') {
+      throw Error('pstack_cursor_failed');
+    }
+    return { threadId, text: event.result, status: 'complete' };
+  }
+}
+
+export async function runClient({ runtime, cwd, prompt, threadId, onThread, signal, onActivity }) {
+  signal?.throwIfAborted();
+  if (
+    typeof cwd !== 'string' ||
+    !isAbsolute(cwd) ||
+    typeof prompt !== 'string' ||
+    !prompt.trim() ||
+    [...prompt].length > 4000 ||
+    (threadId != null && (typeof threadId !== 'string' || !identifier.test(threadId))) ||
+    (!threadId && typeof onThread !== 'function')
+  )
+    throw Error('pstack_input_invalid');
+  cwd = realpathSync(cwd);
+  const bin = client(runtime);
+  await probeClient(runtime);
+  signal?.throwIfAborted();
+  if (runtime === 'cursor' && !threadId) {
+    threadId = await createChat(bin, cwd, signal);
+    await onThread(threadId);
+  }
+  signal?.throwIfAborted();
+  const args =
+    runtime === 'cursor'
+      ? ['--print', '--output-format', 'stream-json', '--resume', threadId, '--', prompt]
+      : ['app-server', '--listen', 'stdio://'];
+  const child = fork(new URL('./guard.mjs', import.meta.url), [bin, ...args], {
+    cwd,
+    env: clientEnvironment(),
+    stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
+    detached: true,
+  });
+  if (runtime === 'cursor') child.stdin.end();
+  const closed = once(child, 'exit');
+  closed.catch(() => {});
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const reader = lines[Symbol.asyncIterator]();
+  const stop = () => {
+    if (child.connected) child.disconnect();
+  };
+  signal?.addEventListener('abort', stop, { once: true });
+  child.stdin.on('error', stop);
+  const send = (message) => {
+    signal?.throwIfAborted();
+    child.stdin.write(JSON.stringify(message) + '\n');
+  };
+  const receive = async () => {
+    const { value, done } = await reader.next();
+    signal?.throwIfAborted();
+    if (done) throw Error('pstack_client_exit');
+    const event = JSON.parse(value);
+    if (
+      ['item/completed', 'turn/completed'].includes(event.method) ||
+      (event.type === 'tool_call' && event.subtype === 'completed')
+    )
+      onActivity?.();
+    return event;
+  };
+  try {
+    if (runtime === 'cursor') {
+      const result = await cursor({ receive, threadId });
+      const [code] = await closed;
+      signal?.throwIfAborted();
+      if (code !== 0) throw Error('pstack_client_exit');
+      return result;
+    }
+    return await codex({ send, receive, cwd, prompt, threadId, onThread });
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    lines.close();
+    stop();
+    await closed;
+  }
+}

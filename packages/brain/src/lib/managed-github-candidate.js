@@ -10,7 +10,7 @@ import {
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
-import { investigationRevision } from './coding-investigation-contract.js';
+import { pinnedRelease } from './poteto-playbooks.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { assertHeadedQaRoute } from './dispatch-receipt-authority.js';
 import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
@@ -43,7 +43,7 @@ export function verifyCodingMergeCandidate(task, identity) {
     || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
     || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head) return null;
   const proof = codingPathwayCandidateVerification(task);
-  if (proof?.source_revision !== investigationRevision) return null;
+  if (!pinnedRelease(proof?.source_revision)) return null;
   return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
     playbook: proof.playbook, source_revision: proof.source_revision,
     ...(proof.verdict === 'recorded' ? { stage: proof.stage, pending_criteria: proof.pending_criteria } : {}),

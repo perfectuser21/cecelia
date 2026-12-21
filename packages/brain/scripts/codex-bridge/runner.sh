@@ -181,6 +181,7 @@ coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
+        echo '完整交付授权下读取同版 autonomous-run 与 autopilot-full。已有 dispatcher 持有执行权和恢复责任，勿递归启动本机监督者。受保护分阶段运行只做本次获准的工作。'
         echo '按固定 /dev 的 PLAY 核实意图和验收标准。原始需求本身不代表规格已确定。读回原单，已有 PrepPRD 时沿用，从首个缺少证据的步骤继续。'
         echo '如果原始需求明确要求在根目录 AGENTS.md、CONTRIBUTING.md 或 README.md 新增一个确定的普通 Markdown 标题，且该验收项未被原需求逐字指定，可将这条合并前验收冻结为「独立验收：README.md 新增可见标题「标题原文」」格式。用真实文件名和标题，保留其余验收项。该项由独立端用固定模板验证基线缺失、候选出现。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
@@ -221,6 +222,19 @@ confirm_coding_terminal() {
       if (status) console.log(status);
       else process.exitCode = 1;
     ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" "$TASK_ID" <<< "$TASK_SNAPSHOT"
+}
+
+require_managed_binding() {
+    [[ -n "${POTETO_EXPECTED_RUN:-}" ]] || return 0
+    jq -es --arg id "$TASK_ID" --arg branch "$BRANCH" --arg run "$POTETO_EXPECTED_RUN" \
+        --arg owner "$POTETO_EXPECTED_OWNER" '
+        length == 1 and (.[0] | .id == $id and .payload.current_run_id == $run
+          and (.claimed_by // "") == $owner and (.payload.branch // $branch) == $branch
+          and (.status == "in_progress" or .status == "dispatched" or .status == "queued"))
+    ' <<< "$TASK_SNAPSHOT" >/dev/null || {
+        echo "coding_managed_binding_lost" >&2
+        exit 1
+    }
 }
 
 managed_pr_context() {
@@ -372,7 +386,7 @@ build_comprehensive_prompt() {
 - 项目根目录: $project_root
 - 工作目录: $project_root
 $(task_materials)
-执行完整 /$skill 工作流（必须完成所有步骤才能停止）:
+按本轮授权执行 /${skill}，遇到真实权限边界交还原任务。
 
 /$skill${task_arg}
 $(coding_pathway_context "$skill" "$task_id")
@@ -456,6 +470,11 @@ if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
 fi
 
 while true; do
+    if [[ $RETRY_COUNT -gt 0 && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+        TASK_SNAPSHOT=$(read_task || true)
+        finish_verified_task
+    fi
+    require_managed_binding
     RETRY_COUNT=$((RETRY_COUNT + 1))
 
     if [[ $RETRY_COUNT -gt $CODEX_MAX_RETRIES ]]; then
@@ -531,6 +550,10 @@ while true; do
 
     if [[ "$SKILL" == dev && -n "$TASK_ID" ]]; then
         TASK_SNAPSHOT=$(read_task || true)
+    fi
+    if [[ -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+        finish_verified_task
+        require_managed_binding
     fi
     if [[ -n "$SHIPPING_TURN" ]]; then
         if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then

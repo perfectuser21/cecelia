@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
+import { fork, execFileSync } from 'node:child_process';
+import {
+  lstatSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  mkdirSync,
+  unlinkSync,
+  existsSync,
+  realpathSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { runClient, probeClient } from './adapter.mjs';
+import { supervise } from './supervise.mjs';
+
+const [action, id] = process.argv.slice(2);
+const env = process.env;
+const root = join(homedir(), '.local', 'state', 'pstack');
+const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const atomic = (path, value) => {
+  const temp = path + '.' + process.pid;
+  writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+  renameSync(temp, path);
+};
+function privatePath(path, directory = false) {
+  const info = lstatSync(path);
+  if (
+    !isAbsolute(path) ||
+    (directory ? !info.isDirectory() : !info.isFile()) ||
+    info.uid !== process.getuid() ||
+    (info.mode & 0o777) !== (directory ? 0o700 : 0o600)
+  )
+    throw Error('insecure_runtime_path');
+}
+function alive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    if (e.code === 'ESRCH') return false;
+    throw e;
+  }
+}
+function workspace() {
+  const clean = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
+  const git = (...args) =>
+    execFileSync('git', ['--no-replace-objects', ...args], { encoding: 'utf8', env: clean }).trim();
+  const remote = git('remote', 'get-url', 'origin');
+  const repo =
+    /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)perfectuser21\/([\w.-]+?)(?:\.git)?$/.exec(
+      remote,
+    )?.[1];
+  const branch = git('branch', '--show-current');
+  if (
+    !repo ||
+    !/^cp-/.test(branch) ||
+    realpathSync(git('rev-parse', '--show-toplevel')) !== process.cwd() ||
+    git('rev-parse', '--git-common-dir') === git('rev-parse', '--git-dir')
+  )
+    throw Error('isolated_checkout_required');
+  return { repo, branch, cwd: process.cwd() };
+}
+async function main() {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id ?? '')) throw Error('invalid_task_id');
+  process.umask(0o077);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  privatePath(root, true);
+  const file = join(root, id + '.json'),
+    lock = file + '.lock',
+    stop = file + '.stop';
+  const running = () => existsSync(lock) && alive(read(lock));
+  if (action === 'status' || action === 'stop') {
+    if (action === 'stop' && running()) {
+      atomic(stop, read(lock));
+      for (let n = 0; n < 150 && running(); n++) await sleep(100);
+      if (running()) throw Error('stop_not_confirmed');
+    }
+    if (existsSync(lock) && !running()) throw Error('stale_lock_review_required');
+    const { status, updatedAt, runtime, threadId, restarts, error } = read(file);
+    console.log(JSON.stringify({ id, running: running(), status, updatedAt, runtime, threadId, restarts, error }));
+    return;
+  }
+  if (env.PSTACK_FULL_DELIVERY !== '1') throw Error('full_delivery_grant_required');
+  if (env.PSTACK_SUPERVISED === '1' || env.CODEX_MANAGED_ARGS_FILE || env.CECELIA_HEADLESS === 'true')
+    throw Error('recursive_or_managed_run');
+  if (action === 'start') {
+    const child = fork(fileURLToPath(import.meta.url), ['worker', id], {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const reply = await new Promise((resolve, reject) => {
+      child.once('message', resolve);
+      child.once('error', reject);
+      child.once('exit', () => reject(Error('worker_start_failed')));
+    });
+    if (child.connected) child.disconnect();
+    child.unref();
+    if (reply.status !== 'running') throw Error(reply.status);
+    console.log(JSON.stringify(reply));
+    return;
+  }
+  if (action !== 'worker' || !process.send) throw Error('expected_start_status_stop');
+  const runtime = env.PSTACK_RUNTIME || 'codex';
+  const path = env.WATCHDOG_CLAIM_RECEIPT;
+  if (!path) throw Error('private_claim_receipt_required');
+  privatePath(path);
+  const receipt = read(path);
+  if (
+    receipt.id !== id ||
+    receipt.executor_kind !== 'headed-session' ||
+    !receipt.claim_epoch ||
+    !Number.isInteger(receipt.lease_seconds) ||
+    receipt.lease_seconds < 120 ||
+    receipt.lease_seconds > 14400
+  )
+    throw Error('valid_lease_required');
+  const base = env.BRAIN_API_URL || 'http://localhost:5221';
+  if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(base)) throw Error('local_brain_required');
+  const url = base + '/api/brain/tasks/' + id;
+  const identity = workspace();
+  if (running()) throw Error('already_supervised');
+  if (existsSync(lock)) throw Error('stale_lock_review_required');
+  writeFileSync(lock, JSON.stringify(process.pid), { flag: 'wx' });
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  process.once('SIGTERM', abort);
+  process.once('SIGINT', abort);
+  let acknowledged = false;
+  const state = { id, ...identity, runtime, url, epoch: receipt.claim_epoch, owner: randomUUID() };
+  function save(value) {
+    atomic(file, value);
+    if (!acknowledged) {
+      acknowledged = true;
+      process.send({ id, status: value.status, runtime });
+    }
+  }
+  let timer;
+  try {
+    timer = setInterval(() => {
+      if (existsSync(stop) && read(stop) === process.pid) abort();
+    }, 300);
+    if (existsSync(file)) {
+      const previous = read(file);
+      if (previous.epoch === state.epoch) {
+        if (
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(previous.owner ?? '') ||
+          previous.cwd !== state.cwd ||
+          previous.runtime !== runtime ||
+          previous.url !== url
+        )
+          throw Error('resume_identity_changed');
+        Object.assign(state, {
+          selection: previous.selection,
+          threadId: previous.threadId,
+          owner: previous.owner,
+          until: previous.until,
+        });
+      }
+    }
+    if (!(Date.parse(state.until ?? receipt.lease_until) > Date.now())) throw Error('lease_expired');
+    await probeClient(runtime);
+    atomic(file, { ...state, status: 'starting' });
+    env.PSTACK_SUPERVISED = '1';
+    env.TASK_ID = id;
+    env.BRAIN_API_URL = base;
+    const get = async () => {
+      const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+      if (!r.ok) throw Error('task_read_failed');
+      return r.json();
+    };
+    const renew = async () => {
+      const current = workspace();
+      if (current.repo !== identity.repo || current.branch !== identity.branch) return false;
+      const { claimed_by, claim_epoch, lease_seconds } = receipt;
+      const response = await fetch(url + '/heartbeat', {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ claimer: claimed_by, claim_epoch, pstack_owner: state.owner }),
+      });
+      if (!response.ok) return false;
+      const body = await response.json();
+      const now = Date.now();
+      const remaining = Date.parse(body.lease_until) - now;
+      if (
+        body.ok !== true ||
+        body.pstack_owner !== state.owner ||
+        body.lease_seconds !== lease_seconds ||
+        !Number.isSafeInteger(body.heartbeat_count) ||
+        body.heartbeat_count < 1 ||
+        !(remaining > 0 && remaining <= lease_seconds * 1000 + 1000)
+      )
+        return false;
+      atomic(path + '.heartbeat', {
+        id,
+        claimed_by,
+        claim_epoch,
+        lease_seconds,
+        confirmed_at: new Date(now).toISOString(),
+        lease_until: body.lease_until,
+      });
+      return body.lease_until;
+    };
+    await supervise({ state, receipt, signal: controller.signal, save, read: get, renew, run: runClient });
+  } catch (error) {
+    if (acknowledged) save({ ...state, status: 'unavailable', error: error.code || 'runtime_error' });
+    throw error;
+  } finally {
+    clearInterval(timer);
+    unlinkSync(lock);
+  }
+}
+main().catch((error) => {
+  const status = error.code || error.message;
+  if (process.connected) process.send({ id, status });
+  else console.error(status);
+  process.exitCode = 1;
+});

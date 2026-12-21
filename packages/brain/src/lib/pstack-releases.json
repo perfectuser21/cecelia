@@ -1,0 +1,50 @@
+{
+  "current": {
+    "repository": "cursor/plugins",
+    "revision": "2f87c854fe3e2fcda44ca86b46ede35aad3c46b7",
+    "playbooks": {
+      "authoring-a-skill": "8c5a55a44f5e95bba92f652da0ac87e941c49538",
+      "autonomous-run": "853f9ecad2531610c4df1d8caf3621cb29240d6d",
+      "autopilot-full": "be91d5ac4108da00f1a9626d7af9892b2a2361eb",
+      "autopilot-stack": "2cca41205ce59089b2a61f9691e0f46c572a0e04",
+      "babysit": "0685ac21d6a88edbc77d53dd2e5576ea2e3e6f8a",
+      "bug-fix": "0e9e734ed6e940a7ac512befb73f03bb7e6a150c",
+      "eval": "5e5762500dec34b63219c9002161215fb45ec438",
+      "feature": "27d76a56eb074ed1d8910b289b318d1aa0b80c0a",
+      "hillclimb": "dbcff8f923eab39976bb2e34b89b328d4385e825",
+      "investigation": "854d56f69388e24d0d9262cb6b545e1484873ca1",
+      "multi-phase-plan": "8ddcfc7aec9ab5fc5962b1037d58880e09ca7307",
+      "opening-a-pr": "e7367ed4cc37c48caafcc1b20d1a66146e22976c",
+      "pause-safely": "9d1c5f8303976fff40de099f7f28185909430c11",
+      "perf-issue": "f5264c29516b7c6b63369369f58e07c8db5c0773",
+      "prototype": "18bedc7e9249d180f9198d5b4b13e3817d41d281",
+      "refactoring": "d4db06bb057f7b8a7df68d90896d9078a0656938",
+      "runtime-forensics": "8364ce4f1e7b0fd006f06c4bd0f70f68a902cdaf",
+      "session-pickup": "fcde2b226265e3597b9ca8681864aa7e0868e464",
+      "shipping": "8f7e7b9ffbfce6eb81bd0a5eb363a086188d4223",
+      "trace-forensics": "2aec6f16451cc939348ac65fb90aaa77d431cefa",
+      "visual-parity": "248830ec74a593fc22143a842026388f92f1b9f4",
+      "worktree-cleanup": "5ea9079b61ffc258aa713eb571eda7c2932bd81c"
+    },
+    "playbooks_tree": "830476a0a0616249ab6a9c250f72e29f2ed06c26",
+    "resources": {
+      "pstack/skills/poteto-mode/SKILL.md": {
+        "sha": "057af2d980ae336d8a64910b7ca95946e2c1bbdf",
+        "size": 11227
+      },
+      "pstack/skills/poteto-mode/playbooks/investigation.md": {
+        "sha": "854d56f69388e24d0d9262cb6b545e1484873ca1",
+        "size": 920
+      },
+      "pstack/skills/sharpen/SKILL.md": {
+        "sha": "2a03402b704012a626e9351b4db9c05cfd3afd20",
+        "size": 816
+      },
+      "pstack/skills/unslop/SKILL.md": {
+        "sha": "583fe48499c8f8f71bd2deef4228d1f0129c03c7",
+        "size": 2380
+      }
+    }
+  },
+  "previous": []
+}

@@ -38,13 +38,13 @@ router.post('/:id/claim', async (req, res) => {
 
 router.post('/:id/heartbeat', async (req, res) => {
   try {
-    const { claimer, lease_seconds: leaseSeconds, claim_epoch: claimEpoch } = req.body || {};
+    const { claimer, lease_seconds: leaseSeconds, claim_epoch: claimEpoch, pstack_owner: pstackOwner } = req.body || {};
     if (!claimer) return res.status(400).json({ error: 'claimer is required' });
-    const r = await heartbeatTaskLease(pool, { taskId: req.params.id, claimer, leaseSeconds, claimEpoch, audioPlanCaller: readAudioPlanCaller(req) });
+    const r = await heartbeatTaskLease(pool, { taskId: req.params.id, claimer, leaseSeconds, claimEpoch, pstackOwner, audioPlanCaller: readAudioPlanCaller(req) });
     if (!r.ok) {
       return res.status(409).json({ error: 'lease_lost', status: r.task?.status ?? null, claimed_by: r.task?.claimed_by ?? null });
     }
-    res.json({ ok: true, lease_until: r.lease.lease_until, lease_seconds: r.lease.lease_seconds, heartbeat_count: r.lease.heartbeat_count });
+    res.json({ ok: true, ...(r.pstackOwner && { pstack_owner: r.pstackOwner }), lease_until: r.lease.lease_until, lease_seconds: r.lease.lease_seconds, heartbeat_count: r.lease.heartbeat_count });
   } catch (err) {
     if (isAudioPlanFailure(err)) return res.status(err.status).json({ error: err.code });
     res.status(500).json({ error: 'Failed to heartbeat lease', details: err.message });

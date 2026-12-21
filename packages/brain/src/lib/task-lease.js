@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { assertAudioPlanCaller, audioPlanFailure, hasAudioPlanMarker, isAudioPlanOwner } from './audio-source-plan-authority.js';
 /**
  * task-lease.js — 统一领单租约（派发总闸 G，任务 c5f6e683；迁移 553 task_leases）。
@@ -192,8 +193,50 @@ export async function ensureClaimedTaskLease({ taskId, claimer, claimedAt, lease
   return lease;
 }
 
+async function renewSupervisor(pool, {taskId, claimer, claimEpoch, pstackOwner, leaseSeconds}) {
+  const denied = {ok:false, reason:'lease_lost'};
+  if (typeof pstackOwner !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(pstackOwner)
+    || typeof claimer !== 'string' || !claimer.trim() || !validClaimEpoch(claimEpoch)
+    || (leaseSeconds !== undefined && (!Number.isSafeInteger(leaseSeconds) || leaseSeconds < LEASE_MIN_SECONDS || leaseSeconds > LEASE_MAX_SECONDS))) return denied;
+  const digest = createHash('sha256').update(pstackOwner).digest('hex');
+  return transaction(pool, async db => {
+    // 先锁任务，再用新语句的快照读取同一代次绑定，避免并发首跳各自拿到执行权。
+    const task = (await db.query(
+      `SELECT extract(epoch FROM claimed_at)::text AS epoch FROM tasks
+       WHERE id=$1 AND claimed_by=$2 AND claimed_at=$3::timestamptz
+         AND status='in_progress' AND task_type='dev' AND executor_kind='headed-session'
+         AND payload->>'work_kind'='coding_mutation' AND payload->>'headed_manual'='true'
+         AND NOT (payload ?| ARRAY['current_run_id','headed_takeover','commander_protocol','parallel_worker','audio_source_plan'])
+       FOR UPDATE`, [taskId, claimer, claimEpoch])).rows[0];
+    if (!task) return denied;
+    const prior = await db.query(
+      `SELECT payload->>'owner_sha256' AS digest FROM task_events
+       WHERE task_id=$1 AND event_type='pstack_supervisor_bound' AND payload->>'epoch'=$2 LIMIT 2`,
+      [taskId, task.epoch]);
+    if (prior.rowCount > 1 || (prior.rowCount && prior.rows[0].digest !== digest)) return denied;
+    const lease = (await db.query(
+      `UPDATE task_leases SET lease_until=clock_timestamp()+lease_seconds*interval '1 second',
+        heartbeat_at=clock_timestamp(), heartbeat_count=heartbeat_count+1
+       WHERE task_id=$1 AND claimer=$2 AND claimed_at=$3::timestamptz AND source='claim'
+         AND released_at IS NULL AND lease_until>clock_timestamp() AND ($4::int IS NULL OR lease_seconds=$4)
+       RETURNING task_id, lease_until, heartbeat_count, lease_seconds`,
+      [taskId, claimer, claimEpoch, leaseSeconds ?? null])).rows[0];
+    if (!lease) return denied;
+    if (!prior.rowCount) {
+      const bound = await db.query(
+        `INSERT INTO task_events(task_id,event_type,payload) VALUES($1,'pstack_supervisor_bound',$2::jsonb)`,
+        [taskId, JSON.stringify({epoch:task.epoch, owner_sha256:digest})]);
+      if (bound.rowCount !== 1) throw Error('pstack_supervisor_binding_failed');
+    }
+    await syncDeviceLocks(db, taskId, lease.lease_until);
+    return {ok:true, lease, pstackOwner};
+  });
+}
+
 /** 心跳续约：先锁同owner活跃任务再更新lease，和清理器同序；不改变认领时间。 */
-export async function heartbeatTaskLease(pool, { taskId, claimer, leaseSeconds, claimEpoch, audioPlanCaller } = {}) {
+export async function heartbeatTaskLease(pool, options = {}) {
+  if (options.pstackOwner !== undefined) return renewSupervisor(pool, options);
+  const { taskId, claimer, leaseSeconds, claimEpoch, audioPlanCaller } = options;
   if (claimEpoch !== undefined && !validClaimEpoch(claimEpoch)) return { ok: false, reason: 'lease_lost' };
   const seconds = clampLeaseSeconds(leaseSeconds);
   const { rows } = await pool.query(
