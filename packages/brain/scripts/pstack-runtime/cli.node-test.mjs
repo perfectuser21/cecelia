@@ -61,6 +61,7 @@ test('终端退出后继续运行，重复启动被拒，停止后无存活进�
     `#!/usr/bin/env node
 if(process.argv.includes('--version')) console.log('2026.12');
 else if(process.argv.includes('--help')) console.log('Cursor Agent --resume --print --output-format create-chat');
+else if(process.argv.includes('status')) console.log('Logged in as fixture@example.invalid');
 else if(process.argv.includes('create-chat')) console.log('session1');
 else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
 `,
@@ -123,7 +124,16 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   const lock = join(home, '.local', 'state', 'pstack', id + '.json.lock');
   const worker = JSON.parse(readFileSync(lock, 'utf8'));
   assert.ok(worker > 1 && client > 1);
-  process.kill(worker, 'SIGKILL');
+  const guard = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(client)], { encoding: 'utf8' }).trim());
+  assert.ok(guard > 1);
+  process.kill(guard, 'SIGSTOP');
+  try {
+    process.kill(worker, 'SIGKILL');
+    await sleep(100);
+    await assert.rejects(cli('start'), /already_supervised/);
+  } finally {
+    process.kill(guard, 'SIGCONT');
+  }
   for (let i = 0; i < 60; i++) {
     try {
       process.kill(client, 0);
@@ -134,4 +144,14 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   }
   assert.throws(() => process.kill(client, 0), { code: 'ESRCH' });
   await assert.rejects(cli('stop'), /stale_lock_review_required/);
+  const original = readFileSync(receipt, 'utf8');
+  writeFileSync(receipt, JSON.stringify({ ...JSON.parse(original), claim_epoch: 'different' }));
+  await assert.rejects(cli('start'), /resume_identity_changed/);
+  writeFileSync(receipt, original);
+  rmSync(join(cwd, 'alive'));
+  const attempts = await Promise.allSettled([cli('start'), cli('start')]);
+  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+  assert.ok(existsSync(join(cwd, 'alive')));
+  assert.equal((await cli('status')).threadId, 'session1');
 });
