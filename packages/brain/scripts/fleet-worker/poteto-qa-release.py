@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """从同一 Git commit 组装双层独立 QA 发行。stage 生成原生受保护发行包，安装、drain、切换和回退沿用逐 SHA 的现役事务。"""
 import argparse
+import importlib.util
+import tempfile
 import base64
 import hashlib
 import io
@@ -200,7 +202,14 @@ def bind_brain_manifest(data, binding, expected=BRAIN_BASE):
     return packed({**json.loads(data), 'image': binding['image']})
 
 
-def stage(repo, revision, cache, out, brain_image=None):
+def tool(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stage(repo, revision, cache, out, brain_image=None, f1=None):
     active = live(ACTIVE)
     old = incumbent(active)
     final = RELEASES / revision
@@ -237,14 +246,19 @@ def stage(repo, revision, cache, out, brain_image=None):
             # 仅源码变更时保留镜像的构建锁摘要，不用新版本的锁文件冒充原构建输入。
             binding = previous
             inherited = {'brain_image_inherited_from': old.name}
+    if f1:
+        authority, inherited['f1_candidate'] = tool('qa_release_f1').align(profiles, git, repo, revision, *f1)
     for lane, inputs in profiles.items():
         hashes = {}
         for name, data in inputs.items():
             if name == 'run-poteto-qa':
                 check(str(old).encode() in data, '启动器未绑定现役发行')
                 data = data.replace(str(old).encode(), str(final).encode())
-            elif name == 'poteto-qa-cases.json' and brain_image is not None:
-                data = bind_brain_manifest(data, binding, current)
+            elif name == 'poteto-qa-cases.json':
+                if brain_image is not None:
+                    data = bind_brain_manifest(data, binding, current)
+                if f1:
+                    data = packed({**json.loads(data), 'f1_authority':authority})
             elif name.endswith('.mjs'):
                 data = files[MODULES + name]
             put(release / lane / name, data, 0o750 if name == 'run-poteto-qa' else 0o640)
@@ -399,9 +413,7 @@ def compare_release(native, bundle, lock):
     check(hashes(native) == hashes(bundle), '发行文件与主线不一致')
 
 
-def review_kit(args):
-    import importlib.util
-    import tempfile
+def review_kit(args, f1=None):
     repo, bundle, output = args.repo.resolve(), args.bundle.resolve(), args.output.resolve()
     check(os.geteuid() != 0 and not any(output.is_relative_to(p) for p in
           (bundle, RELEASES, AUTHORITY, ACTIVE.parent)), '仅允许普通用户生成隔离复核包')
@@ -414,11 +426,9 @@ def review_kit(args):
     check(raw == live(RELEASES.parent / 'fleet-worker' / runner), '现役 Worker 与主线不一致')
     with tempfile.TemporaryDirectory() as temp:
         native = Path(temp)
-        previous = stage(repo, revision, args.npm_cache, native)
+        previous = stage(repo, revision, args.npm_cache, native, f1=f1)
         compare_release(native, bundle, digest(git(repo, 'show', revision + ':package-lock.json')))
-    spec = importlib.util.spec_from_file_location('qa_templates', Path(__file__).with_name('qa_release_templates.py'))
-    templates = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(templates)
+    templates = tool('qa_release_templates')
     tools = templates.render(identity, old.name, digest(raw))
     subprocess.run(['/usr/bin/python3', '-I', '-B', str(AUTHORITY / old.name / 'inactive-install.py'),
                     str(bundle), revision, pin, '--verify-only'], check=True)
@@ -437,19 +447,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
     build = commands.add_parser('stage')
-    build.add_argument('revision')
-    build.add_argument('repo', type=Path)
-    build.add_argument('output', type=Path)
-    build.add_argument('--npm-cache', type=Path, required=True)
-    build.add_argument('--brain-image', help='按当前提交的工作区锁文件构建的本机 Brain 依赖镜像 ID')
     review = commands.add_parser('review-kit', help='按主线生成待独立核准的材料，不安装、不签发')
-    review.add_argument('revision')
-    review.add_argument('repo', type=Path)
+    for command in (build, review):
+        command.add_argument('revision')
+        command.add_argument('repo', type=Path)
+        command.add_argument('--npm-cache', type=Path, required=True)
+        command.add_argument('--f1-pr', type=int, help='按当前主线上的开放候选核实 Brain F1 来源')
+    build.add_argument('output', type=Path)
+    build.add_argument('--brain-image', help='按当前提交的工作区锁文件构建的本机 Brain 依赖镜像 ID')
     review.add_argument('bundle', type=Path)
     review.add_argument('output', type=Path)
     review.add_argument('--pr', type=int, required=True)
     review.add_argument('--run', type=int, required=True)
-    review.add_argument('--npm-cache', type=Path, required=True)
     prepare = commands.add_parser('prepare')
     prepare.add_argument('revision')
     prepare.add_argument('bundle', type=Path)
@@ -458,6 +467,7 @@ def main():
     cutover.add_argument('revision')
     cutover.add_argument('action')
     args = parser.parse_args()
+    f1 = (args.f1_pr, os.environ.pop('CECELIA_INTERNAL_TOKEN', None)) if getattr(args,'f1_pr',None) is not None else None
     os.umask(0o027)
     check(SHA.fullmatch(args.revision), '需要完整提交')
     if args.operation == 'stage':
@@ -465,7 +475,7 @@ def main():
         check(not any(out.is_relative_to(path) for path in (RELEASES, ACTIVE.parent, AUTHORITY)), 'stage 需要隔离目录')
         out.mkdir(mode=0o700)
         try:
-            previous = stage(args.repo.resolve(), args.revision, args.npm_cache, out, brain_image=args.brain_image)
+            previous = stage(args.repo.resolve(), args.revision, args.npm_cache, out, brain_image=args.brain_image, f1=f1)
             result = verify(out, args.revision)
             # 用现役只读验包命令验证交接格式。生产安装只能调用新 SHA 的受保护入口。
             old = incumbent(live(ACTIVE))
@@ -476,7 +486,7 @@ def main():
             raise
         print(json.dumps({'revision':args.revision, 'bundle_sha256':result, 'expected_active':previous}))
     elif args.operation == 'review-kit':
-        review_kit(args)
+        review_kit(args, f1)
     elif args.operation == 'prepare':
         check(DIGEST.fullmatch(args.approved_bundle_sha256), '缺少受保护发行摘要')
         subprocess.run(['/usr/bin/python3','-B',str(AUTHORITY/args.revision/'inactive-install.py'),

@@ -207,6 +207,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert 'candidate/authority?' in client.request.call_args.args[1]
             for lane in ('probe','launcher'):
                 assert json.loads((aligned/'release'/lane/'poteto-qa-cases.json').read_bytes())==dict(manifest,f1_authority=fresh)
+            assert json.loads((aligned/'contract/source-and-incumbent.json').read_bytes())['f1_candidate']['head']==response['head']
             response['authority']=signed()
             changed=build_f1('changed')
             try: r.compare_release(changed,aligned,lock)
