@@ -81,6 +81,7 @@ async function main() {
       for (let n = 0; n < 150 && running(); n++) await sleep(100);
       if (running()) throw Error('stop_not_confirmed');
     }
+    if (existsSync(lock) && !running()) throw Error('stale_lock_review_required');
     const { status, updatedAt, runtime, threadId, restarts, error } = read(file);
     console.log(JSON.stringify({ id, running: running(), status, updatedAt, runtime, threadId, restarts, error }));
     return;

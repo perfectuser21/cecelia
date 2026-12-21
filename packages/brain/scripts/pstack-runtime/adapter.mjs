@@ -1,4 +1,4 @@
-import { spawn, execFile } from 'node:child_process';
+import { fork, spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -196,25 +196,19 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
     runtime === 'cursor'
       ? ['--print', '--output-format', 'stream-json', '--resume', threadId, '--', prompt]
       : ['app-server', '--listen', 'stdio://'];
-  const child = spawn(bin, args, {
+  const child = fork(new URL('./guard.mjs', import.meta.url), [bin, ...args], {
     cwd,
     env: clientEnvironment(),
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
     detached: true,
   });
   if (runtime === 'cursor') child.stdin.end();
-  const closed = once(child, 'close');
+  const closed = once(child, 'exit');
   closed.catch(() => {});
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const reader = lines[Symbol.asyncIterator]();
   const stop = () => {
-    if (!child.pid || child.exitCode != null || child.signalCode != null) return;
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch (error) {
-      if (error.code === 'EPERM') child.kill('SIGKILL');
-      else if (error.code !== 'ESRCH') throw error;
-    }
+    if (child.connected) child.disconnect();
   };
   signal?.addEventListener('abort', stop, { once: true });
   child.stdin.on('error', stop);

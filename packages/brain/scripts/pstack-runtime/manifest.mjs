@@ -81,7 +81,6 @@ function synchronize(mode) {
   const source = process.env.SKILLS_SOURCE_DIR || resolve(root, '.skills-source');
   const release = readRelease(source, json(resolve(root, '.skills-source.json')));
   const next = nextMirror(json(mirror), release);
-  // The isolated F1 sandbox runs without access to the Brain package.
   const sandbox = new URL('../f1-authority/sandbox.mjs', import.meta.url);
   const original = readFileSync(sandbox, 'utf8');
   const pin = "const poteto='" + release.revision + "';";

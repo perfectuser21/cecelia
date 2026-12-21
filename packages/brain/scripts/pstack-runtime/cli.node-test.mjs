@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -116,4 +116,22 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   const stopped = await cli('stop');
   assert.equal(stopped.running, false);
   assert.equal(stopped.status, 'stopped');
+  rmSync(join(cwd, 'alive'));
+  assert.equal((await cli('start')).status, 'running');
+  for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+  const client = Number(readFileSync(join(cwd, 'alive'), 'utf8'));
+  const lock = join(home, '.local', 'state', 'pstack', id + '.json.lock');
+  const worker = JSON.parse(readFileSync(lock, 'utf8'));
+  assert.ok(worker > 1 && client > 1);
+  process.kill(worker, 'SIGKILL');
+  for (let i = 0; i < 60; i++) {
+    try {
+      process.kill(client, 0);
+    } catch {
+      break;
+    }
+    await sleep(50);
+  }
+  assert.throws(() => process.kill(client, 0), { code: 'ESRCH' });
+  await assert.rejects(cli('stop'), /stale_lock_review_required/);
 });
