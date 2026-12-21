@@ -65,7 +65,9 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
   }
 
   const before = await current();
-  const runId = randomUUID();
+  const runId = input.run_id === undefined ? randomUUID() : input.run_id;
+  if (typeof runId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId)
+    || runId === before.context.developmentRunId) throw Error('direct_qa_run_invalid');
   const { acceptance } = before.context;
   const { stdout, receipt } = await runSession({ pin: structuredClone(pin), entry, image, runId,
     intent: before.intent, acceptance: [...acceptance] });

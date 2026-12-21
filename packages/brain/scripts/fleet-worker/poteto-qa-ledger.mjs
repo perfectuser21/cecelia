@@ -102,9 +102,9 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval }) {
+export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, directCli }) {
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
-    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval,
+    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval, directCli,
   });
 }
 

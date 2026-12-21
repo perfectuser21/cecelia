@@ -223,3 +223,48 @@ it('历史原单使用原有剧本、版本和验收字段也能读回', async (
   await q.submit();
   expect(q.read()?.verdict).toBe('PASS');
 });
+
+it('直接双版实跑通过原签发接口返回派发的运行编号，禁止覆盖、漂移及失败降级', async () => {
+  const { issuePotetoQa } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-issuer.mjs');
+  for (const mode of ['成功','已有拒绝','缺编号','未决','权限变化','输入漂移','开发者']) {
+    const f = fixture();
+    const pin = { ...f.pin, development_run_id: null, run_id: randomUUID() };
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const runRevision = vi.fn(async () => { throw Error('不允许切回旧模式'); });
+    const writes = [];
+    const deps = { ...f.host.ledger, signingKey: privateKey, runRevision,
+      readAuthority: vi.fn(async () => null),
+      directCli: { entry: f.host.entry, image: f.host.image, runSession: f.host.runSession },
+      writeProof: async ({ independent_e2e }) => {
+        f.task.result.independent_e2e = independent_e2e;
+        const proof = readIndependentE2E(f.task, pin, publicKey);
+        writes.push(proof);
+        return proof?.qa_run_id === pin.run_id;
+      } };
+    const job = { pin, qaActor: f.host.actor, stdin: '验收' };
+    if (mode === '已有拒绝') f.task.result.coding_pathway_qa_failure = { exit_code: 88 };
+    if (mode === '缺编号') delete pin.run_id;
+    if (mode === '未决') job.afterMerge = ['待核验'];
+    if (mode === '权限变化') deps.readAuthority.mockResolvedValueOnce(null).mockResolvedValue({ digest: 'a'.repeat(64) });
+    if (mode === '输入漂移') pin.criteria_sha256 = 'd'.repeat(64);
+    if (mode === '开发者') job.qaActor = f.task.claimed_by;
+    if (mode === '成功') {
+      const envelope = await issuePotetoQa(job, deps);
+      expect(envelope).toEqual(f.task.result.independent_e2e);
+      expect(writes).toEqual([expect.objectContaining({ qa_run_id: pin.run_id, verdict: 'PASS' })]);
+      expect(f.runs).toHaveLength(2);
+    } else {
+      await expect(issuePotetoQa(job, deps)).rejects.toThrow();
+      expect(writes).toEqual([]);
+    }
+    expect(runRevision).not.toHaveBeenCalled();
+  }
+});
+
+it('直接签发结果不另造运行编号', async () => {
+  const f = fixture();
+  f.pin.run_id = randomUUID();
+  const q = await signedFixture(f);
+  await q.submit();
+  expect(q.read().qa_run_id).toBe(f.pin.run_id);
+});

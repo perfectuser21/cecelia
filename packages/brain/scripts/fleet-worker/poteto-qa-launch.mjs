@@ -158,18 +158,15 @@ export async function launchPotetoQa(pin, profileFile) {
   const { acceptance, intent } = selection;
   const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
   const direct = directCliProfile(pin, profile, afterMerge);
+  let directCli;
   if (direct) {
-    const { issueDirectCli } = await import('./poteto-qa-direct.mjs');
     const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
-    await issueDirectCli(pin, { actor: profile.actor, ledger: createPotetoQaLedger(ledger),
-      entry: direct.entry, image: direct.image,
-      runSession: request => runDirectSession(request, { ...profile, repo_dir: direct.repo_dir }),
-    }, signingKey);
-    return { status: 'recorded', ...pin };
+    directCli = { entry: direct.entry, image: direct.image,
+      runSession: request => runDirectSession(request, { ...profile, repo_dir: direct.repo_dir }) };
   }
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
-    { ledger, signingKey, codex, readStageApproval: stageReader(undefined, undefined, intent) });
+    { ledger, signingKey, codex, directCli, readStageApproval: stageReader(undefined, undefined, intent) });
   return { status: 'recorded', ...pin };
 }
 

@@ -255,7 +255,7 @@ export function collectToonflowRecoveryQaClaims(binding, { qaActor, runRevision,
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null, directCli,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head,
     ...(pin?.authority_digest === undefined ? {} : { authority_digest: pin.authority_digest }) });
@@ -289,6 +289,22 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
+  // 选择来自受管启动器。两种验收共用原单、权限来源和运行编号。
+  if (directCli !== undefined) {
+    assert(identity.repo === authorContract.CECELIA_REPO && pin.phase === undefined && authority === null
+      && identity.authority_digest === undefined && matches(uuid, pin.run_id)
+      && pin.run_id !== binding.development_run_id && !stageApproval && !pending.size && !binding.stage_pending.length,
+      'direct_scope_invalid');
+    const { issueDirectCli } = await import('./poteto-qa-direct.mjs');
+    const ledger = { readTask, readPullRequest, writeProof: async payload => {
+      assert(isDeepStrictEqual(await readBinding(), original), 'task_changed');
+      assert(await readAuthority(identity) === null, 'f1_authority_changed');
+      assert(await stageApprovalFor(binding) === null, 'stage_receipt_changed');
+      return writeProof(payload);
+    } };
+    return issueDirectCli(pin, { actor: qaActor, ledger, entry: directCli.entry,
+      image: directCli.image, runSession: directCli.runSession }, signingKey);
+  }
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
   const proof = await collectPremergeClaims({
     identity, binding, qaActor, stdin: input, pending, stageApproval, authority, requestedRun: pin.run_id, runRevision,
