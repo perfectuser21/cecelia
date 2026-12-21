@@ -265,6 +265,10 @@ activityProgressTests(fixture,nativeFixture);
 test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤继承子模型',async t=>{
   const launch=fixture(t);
   launch.activityKeys=['collect','check','report'];
+  launch.input={sample:'frozen-only-sensitive-value'};
+  const longSkill='内容'.repeat(12000)+'最终约束';
+  fs.writeFileSync(path.join(launch.sourceDir,launch.workflowSkill.path),longSkill);
+  launch.workflowSkill.sha256=sha(longSkill);
   launch.agentSelection={
     workflow:'sample',agent:'general',review_instructions:'关注重试。',activities:{check:'analyst'},catalog_sha256:'5'.repeat(64),
     agents:{
@@ -284,6 +288,9 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
   assert(!args.some(value=>value.startsWith('developer_instructions=')||value.includes('通用档案')));
   const prompt=fs.readFileSync(path.join(options.cwd,'prompt.txt'),'utf8');
   assert.match(prompt,/通用档案/);
+  assert.equal(fs.readFileSync(path.join(options.cwd,'../frozen',launch.workflowSkill.path),'utf8'),longSkill);
+  assert.doesNotMatch(prompt,/最终约束|frozen-only-sensitive-value/);
+  assert.match(prompt,/max_output_tokens=20000.*截断.*补读/);
   assert.match(prompt,/关注重试。/);
   assert.match(prompt,/spawn_agent.*fork_turns=none.*agent_type/);
   assert.match(prompt,/wait_agent.*交件.*租约.*截止/);
@@ -295,8 +302,15 @@ test('按本单主档案和步骤覆盖生成原生角色，未指定的步骤�
     const file=JSON.parse(option.match(/config_file=("[^"]+")/)[1]);
     assert.equal(path.dirname(file),path.resolve(options.cwd,'../roles'));
     assert.equal(fs.statSync(file).mode&0o777,0o400);
-    assert.equal(fs.readFileSync(file,'utf8'),
-      'model="'+model+'"\ndeveloper_instructions='+JSON.stringify(launch.agentSelection.agents[agent].instructions)+'\n');
+    const role=fs.readFileSync(file,'utf8');
+    const prefix='model="'+model+'"\ndeveloper_instructions=';
+    assert(role.startsWith(prefix));
+    const instructions=JSON.parse(role.slice(prefix.length));
+    assert(instructions.startsWith(launch.agentSelection.agents[agent].instructions+'\n'));
+    assert.match(instructions,/max_output_tokens=20000.*截断.*补读/);
+    assert.match(instructions,/workflow-run-input\.json.*本步.*授权字段/);
+    assert.match(instructions,/task_id.*run_id.*原件/);
+    assert.doesNotMatch(instructions,/最终约束|frozen-only-sensitive-value|fixture-credential/);
   }
 });
 

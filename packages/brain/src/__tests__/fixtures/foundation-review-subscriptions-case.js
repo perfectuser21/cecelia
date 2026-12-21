@@ -66,11 +66,16 @@ it('运行订阅只派同租户、同生产机器的最新整百批次，并发�
     await add(other,99);
     // 一个租户的发布失配时，另一租户仍须能派单。
     subscribe([{...config,tenant_id:other,release_id:release.id},config]);
-    await Promise.all([dispatch(),dispatch()]);
+    const concurrent=await Promise.all([dispatch(),dispatch()]);
+    // 固定晚到轮询：此时健康租户的同批次任务已经提交。
+    const late=await dispatch();
+    expect(late.created).toBe(false);
     subscribe([config]);
-    await dispatch();
+    expect(await dispatch()).toBeNull();
     const saved=await tasks();
     expect(saved).toHaveLength(1);
+    expect(concurrent.filter(result=>result.created)).toHaveLength(1);
+    for(const result of concurrent)expect(result.task.id).toBe(saved[0].id);
     expect(saved[0]).toMatchObject({tenant_id:tenant,payload:{
       workflow_key:target.key,requires_native_agent:true,
       workflow_input:{workflow_id:registration.workflow_id,through_run_id:through},
