@@ -18,6 +18,7 @@ const AUTH = 'packages/brain/scripts/coding-workflow/lib/codex-auth.mjs';
 const RELEASE_LOCK = '.skills-source.json';
 const SKILL_BOOTSTRAP = 'scripts/ensure-skills-source.sh';
 const RECEIPT_FILES = Object.freeze([
+  ...['plan', 'readback', 'stage'].map(part => 'scripts/fleet-worker/poteto-qa-mixed-' + part + '.mjs'),
   'src/f1-authority-evidence/evidence.js', 'scripts/fleet-worker/poteto-qa-probe.mjs', 'scripts/fleet-worker/poteto-qa-cases.mjs',
   'package.json', 'scripts/fleet-worker/managed-coding-repositories.cjs', 'scripts/fleet-worker/qa-author-contract.cjs',
   ...['coding-pathway-completion.js', 'task-type-registry.js', 'task-status-transitions.js', 'toonflow-preparation.js',
