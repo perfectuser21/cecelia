@@ -141,7 +141,14 @@ const reviewDecisionSchema={type:'object',additionalProperties:false,
 const FEEDBACK_SHA = /^[0-9a-f]{64}$/;
 
 function caseReviewDecisionSchema(input) {
-  if (!Object.hasOwn(input,'revised_target')) return reviewDecisionSchema;
+  if (!Object.hasOwn(input,'revised_target')) {
+    const schema=structuredClone(reviewDecisionSchema);
+    const rejection=schema.properties.feedback.anyOf.find(option=>option.type==='object');
+    rejection.required.push('detail');
+    rejection.properties.detail={anyOf:[{type:'null'},{type:'object',additionalProperties:false,
+      required:['gap','expected_output'],properties:{gap:{type:'string'},expected_output:{type:'string'}}}]};
+    return schema;
+  }
   const {revised_target:target,targets,proposals_sha256:group} = input;
   const names=['criterion_sha256','proposal_sha256'];
   const validHash=value=>typeof value==='string' && FEEDBACK_SHA.test(value);
