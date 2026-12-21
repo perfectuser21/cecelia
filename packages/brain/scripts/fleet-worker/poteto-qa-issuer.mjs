@@ -1,3 +1,4 @@
+import { mixedPlan } from './poteto-qa-mixed-plan.mjs';
 import {validF1Authority,readF1LayerObservations,buildF1Evidence} from '../../src/f1-authority-evidence/evidence.js';
 import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import authorContract from './qa-author-contract.cjs';
@@ -182,12 +183,12 @@ function checkExecution(result, request, inputHash, isHead) {
 }
 
 async function collectPremergeClaims({
-  identity, binding, qaActor, stdin, pending, requestedRun, runRevision, readCurrent, stageApproval = null, authority = null,
+  identity, binding, qaActor, stdin, pending, requestedRun, runRevision, readCurrent, plan = null, stageApproval = null, authority = null,
 }) {
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   const scopedPending = new Set(stageApproval?.pending_criteria ?? []);
-  const actual = binding.acceptance.filter(criterion => !pending.has(criterion));
+  const actual = binding.acceptance.filter(criterion => !pending.has(criterion) || criterion === plan?.criterion);
   assert(actual.length > 0, 'no_actual_criterion');
   assert(!authority || authority.layers.every(layer => !pending.has(layer.criterion)), 'f1_layer_pending');
   const criteria = Object.freeze([...new Set([...actual, ...(authority?.layers.map(layer => layer.criterion) ?? [])])]
@@ -209,11 +210,17 @@ async function collectPremergeClaims({
   const { acceptance, stage_pending, candidate_recorded_at, ...development } = binding;
   let index = 0;
   const evidence = acceptance.map(criterion => {
-    if (pending.has(criterion)) return { criterion, pending: 'after_merge',
+    const deferred = pending.has(criterion) && { pending: 'after_merge',
       ...(scopedPending.has(criterion) && { stage_approval_sha256: stageApproval.receipt_sha256 }) };
+    const mixed = criterion === plan?.criterion;
+    if (deferred && !mixed) return { criterion, ...deferred };
     const offset = index++;
     checkProtectedCasePair(identity, base.observations[offset], head.observations[offset]);
-    return { criterion, input_sha256: inputHash, base: base.outputs[offset], head: head.outputs[offset] };
+    const baseOutput = base.outputs[offset], headOutput = head.outputs[offset];
+    if (mixed) assert(baseOutput.case_id && baseOutput.case_id === headOutput.case_id
+      && isDeepStrictEqual(baseOutput.case_pin, headOutput.case_pin), 'mixed_case_mismatch');
+    return { criterion, ...(mixed && { ...deferred, mixed_plan: plan }),
+      input_sha256: inputHash, base: baseOutput, head: headOutput };
   });
   return {
     schema_version: 'poteto-independent-e2e/v1', ...identity, ...development,
@@ -289,9 +296,13 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
+  const plan = mixedPlan(stageContext(identity, binding));
+  assert(!plan || scopedPending.has(plan.criterion), 'pending_not_approved');
+  const input = plan ? JSON.stringify({ intent: readCodingSelection(original.frozen).intent,
+    acceptance: binding.acceptance, mixed_plan: plan, after_merge: [plan.after] })
+    : stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
   const proof = await collectPremergeClaims({
-    identity, binding, qaActor, stdin: input, pending, stageApproval, authority, requestedRun: pin.run_id, runRevision,
+    identity, binding, qaActor, stdin: input, pending, plan, stageApproval, authority, requestedRun: pin.run_id, runRevision,
     readCurrent: async () => {
       const current = await readBinding();
       assert(isDeepStrictEqual(current, original), 'task_changed');
