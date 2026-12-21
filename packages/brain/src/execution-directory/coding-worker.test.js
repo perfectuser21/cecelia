@@ -83,6 +83,16 @@ describe('Brain 校验编码启动回执', () => {
       await expect(dispatchCodingLaunch(options)).rejects.toThrow('workspace_coding_grant_denied');
       grant.evidence_task_id = null;
       await expect(dispatchCodingLaunch({ ...options, branch: 'cp-other-task' })).rejects.toThrow('workspace_coding_branch_mismatch');
+      for (const [selection, message] of [
+        [{ executor: 'cursor' }, 'poteto_cursor_isolation_unsupported'],
+        [{ executor: 'codex', pstack_runtime: 'cursor' }, 'poteto_cursor_isolation_unsupported'],
+        [{ pstack_runtime: 'other' }, 'poteto_runtime_not_admitted'],
+        [{ pstack_runtime: null }, 'poteto_runtime_not_admitted'],
+      ]) {
+        const selected = { ...task, payload: { ...task.payload, ...selection } };
+        await expect(dispatchCodingLaunch({ ...options, task: selected }))
+          .rejects.toMatchObject({ message, dispatchUncertain: false });
+      }
       expect(beforeStart).not.toHaveBeenCalled();
       await expect(dispatchCodingLaunch(options)).rejects.toThrow('fixture-stop-before-worker');
       expect(beforeStart).toHaveBeenCalledTimes(1);

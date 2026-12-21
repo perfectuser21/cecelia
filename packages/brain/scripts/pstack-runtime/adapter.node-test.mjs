@@ -24,6 +24,11 @@ if (process.argv.includes('--version')) {
   console.log(runtime==='codex'?'codex-cli 0.178.0':'2026.01.01');
 } else if(process.argv.includes('--help')) {
   console.log(mode==='grok'?'Grok Build TUI':'Cursor Agent --resume --print --output-format create-chat');
+} else if(process.argv.includes('status')) {
+  if (process.argv.slice(2).join(' ') !== 'status --format json') process.exit(14);
+  if (mode === 'locked') { console.error('private details'); process.exit(1); }
+  console.log(JSON.stringify({status:'authenticated',isAuthenticated:true,
+    userInfo:mode === 'offline' ? undefined : {userId:'fixture'}}));
 } else if(process.argv.includes('create-chat')) {
   console.log('chat-1');
   setInterval(()=>{},1000);
@@ -42,6 +47,12 @@ if (process.argv.includes('--version')) {
     if (method==='thread/goal/get' && mode==='drift') goal.objective='other';
     send({id,result:{thread,goal}});
     if (['thread/goal/set','thread/resume'].includes(method)){
+      if (mode==='guard-lost') {
+        const pid = process.ppid;
+        const command = require('node:child_process').execFileSync('ps', ['-p', String(pid), '-o', 'command='], {encoding:'utf8'});
+        if (pid > 1 && command.includes('/guard.mjs') && command.includes(process.argv[1])) process.kill(pid, 'SIGKILL');
+        process.exit(7);
+      }
       if (mode==='crash') process.exit(7);
       if (mode==='permission') return send({id:55,method:'item/commandExecution/requestApproval',params:{threadId:thread.id}});
       if (mode==='wait') return;
@@ -115,4 +126,18 @@ test('线程保存失败不允许目标激活', async (t) => {
   };
   await assert.rejects(runClient(opts), /save_failed/);
   assert.doesNotMatch(readFileSync(join(opts.cwd, 'trace'), 'utf8'), /thread\/goal\/set/);
+});
+
+for (const mode of ['locked', 'offline']) {
+  test('Cursor 认证无法确认时拒绝创建或恢复会话 ' + mode, async (t) => {
+    const opts = setup(t, 'cursor', mode);
+    for (const threadId of [undefined, 'chat-1']) {
+      await assert.rejects(runClient({ ...opts, threadId }), { message: 'pstack_cursor_auth_unavailable' });
+    }
+    assert.throws(() => readFileSync(join(opts.cwd, 'saved')), { code: 'ENOENT' });
+  });
+}
+
+test('守护进程被杀时禁止当作普通客户端中断重试', async (t) => {
+  await assert.rejects(runClient(setup(t, 'codex', 'guard-lost')), /pstack_guard_lost/);
 });

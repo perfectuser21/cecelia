@@ -37,12 +37,11 @@ function client(runtime) {
   return path || (runtime === 'codex' ? 'codex' : 'cursor-agent');
 }
 
-async function capture(bin, arg, options = {}) {
-  const { stdout } = await execute(bin, [arg], {
+async function capture(bin, ...args) {
+  const { stdout } = await execute(bin, args, {
     env: clientEnvironment(),
     timeout: 10000,
     maxBuffer: 256 * 1024,
-    ...options,
   });
   return stdout.trim();
 }
@@ -57,6 +56,13 @@ export async function probeClient(runtime) {
       !['--resume', '--print', '--output-format', 'create-chat'].every((x) => help.includes(x))
     ) {
       throw Error('pstack_cursor_unsupported');
+    }
+    const auth = await capture(bin, 'status', '--format', 'json').then(JSON.parse).catch(() => null);
+    const identified = [auth?.userInfo?.email, auth?.userInfo?.userId].some(
+      (value) => typeof value === 'string' && value.trim(),
+    );
+    if (auth?.status !== 'authenticated' || auth.isAuthenticated !== true || !identified) {
+      throw Error('pstack_cursor_auth_unavailable');
     }
   } else if (!/^codex-cli \d/.test(version)) throw Error('pstack_codex_unsupported');
   return version;
@@ -171,7 +177,7 @@ async function cursor({ receive, threadId }) {
   }
 }
 
-export async function runClient({ runtime, cwd, prompt, threadId, onThread, signal, onActivity }) {
+export async function runClient({ runtime, cwd, prompt, threadId, onThread, signal, onActivity, lockFd }) {
   signal?.throwIfAborted();
   if (
     typeof cwd !== 'string' ||
@@ -196,16 +202,19 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
     runtime === 'cursor'
       ? ['--print', '--output-format', 'stream-json', '--resume', threadId, '--', prompt]
       : ['app-server', '--listen', 'stdio://'];
-  const child = fork(new URL('./guard.mjs', import.meta.url), [bin, ...args], {
+  const child = fork(new URL('./guard.mjs', import.meta.url), [lockFd == null ? 'plain' : 'locked', bin, ...args], {
     cwd,
     env: clientEnvironment(),
-    stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
+    stdio: ['pipe', 'pipe', 'ignore', 'ipc', lockFd ?? 'ignore'],
     detached: true,
   });
   if (runtime === 'cursor') child.stdin.end();
-  const closed = once(child, 'exit');
-  closed.catch(() => {});
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const closed = once(child, 'exit').then(([code, signalCode]) => {
+    if (signalCode) throw Error('pstack_guard_lost');
+    return code;
+  });
+  closed.catch(() => lines.close());
   const reader = lines[Symbol.asyncIterator]();
   const stop = () => {
     if (child.connected) child.disconnect();
@@ -231,7 +240,7 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
   try {
     if (runtime === 'cursor') {
       const result = await cursor({ receive, threadId });
-      const [code] = await closed;
+      const code = await closed;
       signal?.throwIfAborted();
       if (code !== 0) throw Error('pstack_client_exit');
       return result;

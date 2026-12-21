@@ -21,7 +21,7 @@ const directory = join(releases, revision);
 const command = join(base, 'bin', 'pstack-runtime.mjs');
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 mkdirSync(join(base, 'bin'), { recursive: true, mode: 0o700 });
-for (const name of ['cli.mjs', 'adapter.mjs', 'guard.mjs', 'supervise.mjs']) {
+for (const name of ['cli.mjs', 'adapter.mjs', 'guard.mjs', 'launch.mjs', 'supervise.mjs']) {
   const body = git('show', revision + ':packages/brain/scripts/pstack-runtime/' + name) + '\n';
   const output = join(directory, name);
   try {

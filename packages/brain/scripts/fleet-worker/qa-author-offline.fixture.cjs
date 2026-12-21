@@ -48,7 +48,12 @@ async function main(){
     ['合格首稿',[good],'ARS',0],
     ['缺项后全量重写',[partial,good],'AARS',0],
     ['无效断言后全量重写',[invalid,good],'AARS',0],
-    ['连续缺项',[partial,partial],'AA',85],
+    ['连续缺项',[partial,partial],'AAA',85],
+    ['分项补全',[partial,partial,[good[0]],[good[1]]],'AAAARS',0],
+    ['分项末项缺证',[[],[],[good[0]],[]],'AAAA',85],
+    ['分项判据错位',[partial,partial,[good[1]]],'AAA',92],
+    ['分项复核拒绝',[[],[],[good[0]],[good[1]]],'AAAAR',88],
+    ['分项复核复用线程',[[],[],[good[0]],[good[1]]],'AAAAR',87,'R'],
     ['连续无效',[invalid,invalid],'AA',92],
     ['重写后复核拒绝',[partial,good],'AAR',88],
     ['重写沿用初稿线程',[partial,good],'AA',87,'A'],
@@ -93,10 +98,10 @@ async function main(){
     try {
       assert.equal(actual,order,name+'，实测 '+actual+'，'+(failure?.message??'成功'));
       assert.equal(failure?authorFailureExitCode(failure):0,code);
-      for(const {kind,input} of calls){
+      for(const [index,{kind,input}] of calls.entries()){
         if(kind==='S') continue;
         assert.deepEqual(input.criteria,criteria);
-        assert.deepEqual(input.missing,missing);
+        assert.deepEqual(input.missing,kind==='A' && index>=2 ? [missing[index-2]] : missing);
         assert.deepEqual(input.changes,calls[0].input.changes);
         if(kind==='R'){
           assert.deepEqual(input.proposals,good);

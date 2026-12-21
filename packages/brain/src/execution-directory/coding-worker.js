@@ -239,6 +239,10 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }, operation) {
   const machineId = resolvePrimaryWorkerId();
   const payload = task.payload ?? {};
+  if (starting) {
+    const rejection = managedRepositories.managedRuntimeFailure(payload);
+    if (rejection) throw fail(rejection.reason);
+  }
   if ((payload.machine && resolveMachineId(payload.machine) !== machineId)
     || (payload.executor && payload.executor !== 'codex')) {
     throw fail('execution_coding_worker_unavailable');
