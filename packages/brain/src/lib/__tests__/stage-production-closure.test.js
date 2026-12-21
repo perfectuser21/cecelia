@@ -36,7 +36,7 @@ it('真实 Git 后继仅变版本时可复验，真实回退仍在祖先链也�
       ahead_by: Number(git('rev-list', '--count', `${merged}..${revision}`)), behind_by: 0,
       files: git('diff', '--name-status', merged, revision).split('\n').map(line => {
         const [status, filename] = line.split('\t');
-        return { status: status === 'M' ? 'modified' : status, filename };
+        return { status: ({ M: 'modified', A: 'added' })[status], filename };
       }),
     }, merged, async filename => [git('show', `${merged}:${filename}`), git('show', `${revision}:${filename}`)], readOriginal);
     await expect(closure(release)).resolves.toBe(true);
@@ -70,6 +70,7 @@ it('后继需完整差异，重命名源或目标交叠均拒绝', async () => {
     [[renamed], [edited]], [[edited], [renamed]], [[edited], [edited]],
     [many, [edited]], [[edited], many], [[edited], []], [[edited], null],
     [[{ status: 'renamed', filename: 'b.js' }], [edited]],
+    [[{ status: 'modified', filename: 'package.json' }], [edited]],
     [[{ status: 'unknown', filename: 'b.js' }], [edited]],
   ]) await expect(check(later, before)).resolves.toBe(false);
 });
