@@ -113,9 +113,9 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
   if (local?.repo !== pin.repo) fail(81,'identity');
   const deferred = new Set([...afterMerge, ...(stage?.pending_criteria ?? [])]);
   if (stage && binding.criteria.every(criterion => deferred.has(criterion))) fail(81,'identity');
-  const missing = binding.criteria.filter(criterion => !deferred.has(criterion)
+  const missing = Object.freeze(binding.criteria.filter(criterion => !deferred.has(criterion)
     && !selectProtectedCase(pin.repo, criterion, local.image, keyFor(criterion))
-    && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion)));
+    && !manifestHasQaCase(local,keyFor(criterion)) && !readCase(keyFor(criterion))));
   if (!missing.length) return {status:'registered',author_task_id:binding.author_task_id};
   const changes = await readCandidateChanges(ledger,binding,initial.pullChangedFiles,missing);
   const context = {criteria:binding.criteria,missing,changes,node_behavior_runtime:nodeBehaviorRuntime};
@@ -194,6 +194,19 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     return {feedback:{kind,reason,criterion_sha256,proposal_sha256},index};
   };
 
+  const draftByCriterion=async ()=>{
+    const proposals=[];
+    let turn;
+    for (const criterion of missing) {
+      const target=[criterion];
+      turn=await requestTurn('author',{...context,missing:target,
+        instruction:'只为 missing 中的这一项给出一条完整提案。证据不足返回 {"proposals":[]}。所有项将一起独立复核。'});
+      const single=turn.assessment?.proposals;
+      inspectProposals(binding,target,single);
+      proposals.push(single[0]);
+    }
+    return {turn,proposals,entries:inspectProposals(binding,missing,proposals)};
+  };
   let correctionUsed=false;
   const draft=async input=>{
     const initialDraft=!input.previous_proposals;
@@ -211,8 +224,12 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
       const reason=initialDraft
         ? (error.authorExitCode===85 ? '初稿缺项' : '初稿格式或断言无效')+'。请完整重写一次'
         : '修订提案格式或断言无效。按原反馈仅修正指定的一条提案，不得返回其他判据';
-      return inspect(await requestTurn('author',{...input,
-        instruction:reason+'，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'}));
+      const rewrite=await requestTurn('author',{...input,
+        instruction:reason+'，返回 {"proposals":[...]}。按 missing 原序每项恰好一条，仅含逐字相同的 criterion 和符合规定格式的 assertion。证据不足仍返回 {"proposals":[]}，不得降低验收标准。'});
+      const proposals=rewrite.assessment?.proposals;
+      if (initialDraft && missing.length>1 && Array.isArray(proposals) && proposals.length<missing.length)
+        return draftByCriterion();
+      return inspect(rewrite);
     }
   };
   let {turn:first,proposals,entries}=await draft(context);
