@@ -121,7 +121,7 @@ it('独立实跑经既有验签读回，保留单会话和两版绑定，拒绝�
   expect(json).not.toContain('实际输出');
   expect(read(['待核实'])).toBeNull();
   expect(read([], { layers: [] })).toBeNull();
-  f.task.result.independent_e2e = { ...envelope, body: envelope.body + 'A' };
+  f.task.result.independent_e2e = { ...envelope, body: Buffer.from(json.replace('PASS+NOTES', 'PASS')).toString('base64url') };
   expect(read()).toBeNull();
   for (const change of [
     p => { p.actor = f.task.claimed_by; }, p => { p.verdict = 'FAIL'; },
@@ -149,4 +149,51 @@ it('失败不提交、回执未确认不返回成功', async () => {
   const missing = await signedFixture(fixture());
   missing.writeProof.mockResolvedValue(false);
   await expect(missing.submit()).rejects.toThrow('direct_qa_write_unconfirmed');
+});
+
+it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交漂移拒绝', async () => {
+  const { default: express } = await import('express');
+  const { default: request } = await import('supertest');
+  const { createCodingMergeGateRouter } = await import('../../../packages/brain/src/routes/coding-merge-gate.js');
+  const { issueDirectCli } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-direct.mjs');
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const { task, pin, host } = fixture();
+  const { repo, pr, head, base } = pin;
+  const { coding_pathway_selection: selection, coding_pathway_stage_verification: stage } = task.result;
+  stage.source_revision = selection.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+  const row = { ...task, canonical_f1_required: false, canonical_f1_route_valid: true };
+  let active = base;
+  const token = randomUUID();
+  vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
+  vi.stubEnv('GITHUB_TOKEN', randomUUID());
+  vi.stubGlobal('fetch', async url => Response.json(String(url).endsWith('/git/ref/heads/main')
+    ? { ref: 'refs/heads/main', object: { type: 'commit', sha: active } }
+    : { number: pr, html_url: stage.pr_url, state: 'open', draft: false, merged: false,
+      head: { sha: head, ref: task.payload.branch, repo: { full_name: repo } }, base: { ref: 'main', sha: base, repo: { full_name: repo, default_branch: 'main' } } }));
+  try {
+    const pool = { query: async (sql, values) => {
+      if (sql.includes('UPDATE tasks')) {
+        row.result.independent_e2e = values[3];
+        return { rows: [{ independent_e2e: values[3] }] };
+      }
+      return { rows: [row] };
+    } };
+    const app = express();
+    app.use(express.json(), createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
+      transaction: (db, _id, action) => action(db), readCandidateImpact: async () => ({ required: false }) }));
+    const call = method => request(app)[method]('/candidate/independent')
+      .query({ repo, pr, head, base }).set('Authorization', 'Bearer ' + token);
+    host.ledger.writeProof = async ({ independent_e2e }) => {
+      const response = await call('post').send({ independent_e2e });
+      expect(response.body).toMatchObject({ verdict: 'pass', independent: { verdict: 'PASS' } });
+      return response.status === 200;
+    };
+    await issueDirectCli(pin, host, privateKey);
+    expect((await call('get')).body.independent).toMatchObject({ head, base, verdict: 'PASS' });
+    active = 'd'.repeat(40);
+    expect((await call('get')).status).toBe(409);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
 });
