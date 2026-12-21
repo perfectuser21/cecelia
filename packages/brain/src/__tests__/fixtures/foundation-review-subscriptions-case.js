@@ -66,11 +66,24 @@ it('运行订阅只派同租户、同生产机器的最新整百批次，并发�
     await add(other,99);
     // 一个租户的发布失配时，另一租户仍须能派单。
     subscribe([{...config,tenant_id:other,release_id:release.id},config]);
-    await Promise.all([dispatch(),dispatch()]);
+    const concurrent=await Promise.allSettled([dispatch(),dispatch()]);
+    // 晚到的轮询已看不到正常租户的已提交批次，只剩失配路由。
+    const mismatch={code:'foundation_release_workflow_missing',status:409};
+    await expect(dispatch()).rejects.toMatchObject(mismatch);
     subscribe([config]);
-    await dispatch();
+    expect(await dispatch()).toBeNull();
     const saved=await tasks();
     expect(saved).toHaveLength(1);
+    const created=[];
+    for(const result of concurrent){
+      if(result.status==='rejected'){
+        expect(result.reason).toMatchObject(mismatch);
+      }else{
+        expect(result.value.task.id).toBe(saved[0].id);
+        created.push(result.value.created);
+      }
+    }
+    expect(created.sort()).toEqual(created.length===2?[false,true]:[true]);
     expect(saved[0]).toMatchObject({tenant_id:tenant,payload:{
       workflow_key:target.key,requires_native_agent:true,
       workflow_input:{workflow_id:registration.workflow_id,through_run_id:through},
