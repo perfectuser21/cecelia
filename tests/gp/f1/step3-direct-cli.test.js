@@ -31,7 +31,7 @@ function fixture() {
       const receipt = JSON.stringify(pair);
       const call = { id: '1', type: 'mcp_tool_call', server: 'direct', tool: 'compare_cli', arguments: args };
       const assessment = { digest: pair.digest, verdict: 'PASS',
-        checks: [{ criterion: selection.acceptance[0], passed: true, reason: '旧行为变为正常输出' }], ...f.answer };
+        checks: [{ criterion: request.acceptance[0], passed: true, reason: '旧行为变为正常输出' }], ...f.answer };
       const events = [{ type: 'thread.started', thread_id: randomUUID() }, { type: 'turn.started' },
         { type: 'item.started', item: call },
         { type: 'item.completed', item: { ...call, status: 'completed', result: { content: [{ type: 'text', text: receipt }] } } },
@@ -190,10 +190,36 @@ it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交�
     };
     await issueDirectCli(pin, host, privateKey);
     expect((await call('get')).body.independent).toMatchObject({ head, base, verdict: 'PASS' });
+    row.claimed_by = null;
+    expect((await call('get')).status).toBe(409);
+    row.claimed_by = task.claimed_by;
+    expect((await call('get')).status).toBe(200);
     active = 'd'.repeat(40);
     expect((await call('get')).status).toBe(409);
   } finally {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   }
+});
+
+it('仅受管配置选择直接验收，拒绝跨单、受保护范围及后置验证', async () => {
+  const { directCliProfile } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-launch.mjs');
+  const { pin, host } = fixture();
+  const direct_cli = { ...pin, entry: host.entry, image: host.image, repo_dir: '/fixture' };
+  expect(directCliProfile({ ...pin, direct_cli }, {}, [])).toBeNull();
+  expect(directCliProfile(pin, { direct_cli }, [])).toEqual(direct_cli);
+  expect(directCliProfile({ ...pin, task_id: randomUUID() }, { direct_cli }, [])).toBeNull();
+  for (const change of [{ head: '8'.repeat(40) }, { authority_digest: '2'.repeat(64) }, { phase: 'case-author' }]) {
+    expect(() => directCliProfile({ ...pin, ...change }, { direct_cli }, [])).toThrow('direct_qa_scope_mismatch');
+  }
+  expect(() => directCliProfile(pin, { direct_cli }, ['合后'])).toThrow('direct_qa_scope_mismatch');
+});
+
+it('历史原单使用原有剧本、版本和验收字段也能读回', async () => {
+  const f = fixture();
+  const { playbook, source_revision, acceptance, ...rest } = f.task.result.coding_pathway_selection;
+  f.task.result.coding_pathway_selection = { ...rest, play: playbook, upstream_sha: source_revision, dod: acceptance };
+  const q = await signedFixture(f);
+  await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
 });
