@@ -22,7 +22,7 @@ it.each(['旧版','单会话','受管入口','自验','漂移','失败','命令�
 });
 
 it('拒绝未决、缺证、身份变化和迟到的拒绝，且不调用写入端', () => {
-  const check = spawnSync(process.execPath, ['tests/gp/f1/step3-direct-denials.cjs'], {
+  const check = spawnSync(process.execPath, ['tests/gp/f1/step3-issuer-route-denials.cjs'], {
     cwd: fileURLToPath(new URL('../../../', import.meta.url)), env: { LANG: 'C.UTF-8' },
     encoding: 'utf8', timeout: 15000,
   });

@@ -9,13 +9,14 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
     root + 'scripts/fleet-worker/poteto-qa-issuer.mjs'
   );
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
+  const {codingStageReceipt}=await import(root+'src/routes/__tests__/helpers/coding-pathway-receipt.js');
   const express=require('express');
   const {once}=require('node:events');
   const {createCodingMergeGateRouter}=await import(root+'src/routes/coding-merge-gate.js');
   const localFetch=globalThis.fetch;
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const repo = 'perfectuser21/cecelia',
-    pr = 42,
+    pr = 41,
     base = 'a'.repeat(40),
     head = 'b'.repeat(40),
     branch = 'cp-guard-test';
@@ -23,9 +24,7 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
     stdin = 'x x y',
     actor = 'dev',
     qaActor = 'reviewer';
-  const pr_url = 'https://github.com/' + repo + '/pull/' + pr,
-    playbook = 'bug-fix',
-    source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+  const pr_url='https://github.com/'+repo+'/pull/'+pr;
   async function exercise(mode) {
     const id = randomUUID(),
       acceptance = [criterion],
@@ -40,36 +39,12 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       development_run_id: null,
       criteria_sha256: hash(JSON.stringify(acceptance)),
     };
-    const evidence = { criterion, ref: '/test/result', sha256: hash('sample') };
-    const result = {
-      coding_pathway_selection: { actor, playbook, source_revision, intent: '验证去重', acceptance },
-      ship_candidate: {
-        schema_version: 1,
-        task_id: id,
-        repo,
-        pr_number: pr,
-        pr_url,
-        head_sha: head,
-        actor,
-        stage: 'candidate',
-        pr_state: 'OPEN',
-        merged: false,
-        evidence: [{ path: evidence.ref, sha256: evidence.sha256 }],
-      },
-      coding_pathway_stage_verification: {
-        schema_version: 1,
-        task_id: id,
-        actor,
-        playbook,
-        source_revision,
-        head_sha: head,
-        pr_url,
-        stage: 'candidate',
-        verdict: 'recorded',
-        pending_criteria: pending,
-        evidence: [evidence],
-      },
-    };
+    const result=codingStageReceipt(id);
+    Object.assign(result.coding_pathway_selection,{actor,intent:'验证去重',acceptance});
+    Object.assign(result.ship_candidate,{actor,head_sha:head});
+    const stage=result.coding_pathway_stage_verification;
+    Object.assign(stage,{actor,head_sha:head,pending_criteria:pending});
+    stage.evidence[0].criterion=criterion;stage.source_revision=result.coding_pathway_selection.source_revision='2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
     const task = {
       id,
       claimed_by: actor,
@@ -399,7 +374,6 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
           live='e'.repeat(40);await api(envelope,409,0);live=base;
 
         // 每次只改一项再用隔离密钥签名。确认拒绝来自业务校验，排除无效签名干扰。
-        const crypto=require('node:crypto');
         for(const change of [
           p=>{p.checks[0].pending='after_merge'},p=>{p.checks[0].passed=false},
           p=>{p.verdict='FAIL'},p=>{p.head.code=1},p=>{p.actor=actor},
@@ -409,13 +383,8 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
           p=>{delete p.events_sha256},p=>{delete p.thread_id},p=>{p.checks=[]},
           p=>{p.verdict='PASS+NOTES';delete p.notes}
         ]){
-          const body=JSON.parse(Buffer.from(envelope.body,'base64url'));
-          change(body);
-          const bytes=Buffer.from(JSON.stringify(body));
-          const signature=crypto.sign(null,bytes,privateKey);
-          assert.ok(crypto.verify(null,bytes,publicKey,signature));
           const copy=structuredClone(task);
-          copy.result.independent_e2e={body:bytes.toString('base64url'),signature:signature.toString('base64url')};
+          copy.result.independent_e2e=signed(change);
           assert.equal(readIndependentE2E(copy,pin,publicKey),null,String(change));
           await api(copy.result.independent_e2e,409,0);
         }
