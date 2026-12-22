@@ -267,10 +267,14 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     && Array.isArray(afterMerge), 'input_invalid');
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
-  const readBinding = async () => {
+  const readBinding = async (beforeDirectWrite = false) => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
     const task = await readTask(identity.task_id);
+    // 探针运行期间可能另有结论。写入端仍须原子核对原单。
+    if (beforeDirectWrite) {
+      assert(!task?.result?.coding_pathway_qa_failure && !task?.result?.independent_e2e, 'task_changed');
+    }
     const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
     return { binding, frozen: structuredClone(task.result.coding_pathway_selection) };
   };
@@ -297,7 +301,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
       'direct_scope_invalid');
     const { issueDirectCli } = await import('./poteto-qa-direct.mjs');
     const ledger = { readTask, readPullRequest, writeProof: async payload => {
-      assert(isDeepStrictEqual(await readBinding(), original), 'task_changed');
+      assert(isDeepStrictEqual(await readBinding(true), original), 'task_changed');
       assert(isDeepStrictEqual(await readAuthority(identity), authority), 'f1_authority_changed');
       assert(await stageApprovalFor(binding) === null, 'stage_receipt_changed');
       return writeProof(payload);

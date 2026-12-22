@@ -1,0 +1,313 @@
+const assert = require('node:assert/strict');
+const { createHash, generateKeyPairSync, randomUUID } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+const root = pathToFileURL(process.cwd() + '/packages/brain/').href;
+const hash = (x) => createHash('sha256').update(x).digest('hex');
+(async () => {
+  const { issuePotetoQa, potetoQaObservationDigest } = await import(
+    root + 'scripts/fleet-worker/poteto-qa-issuer.mjs'
+  );
+  const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const repo = 'perfectuser21/cecelia',
+    pr = 42,
+    base = 'a'.repeat(40),
+    head = 'b'.repeat(40),
+    branch = 'cp-guard-test';
+  const criterion = '去重后保留两项',
+    stdin = 'x x y',
+    actor = 'dev',
+    qaActor = 'reviewer';
+  const pr_url = 'https://github.com/' + repo + '/pull/' + pr,
+    playbook = 'bug-fix',
+    source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+  async function exercise(mode) {
+    const id = randomUUID(),
+      acceptance = [criterion],
+      pending = [];
+    if (mode === 'stage') {
+      acceptance.push('合并后读回');
+      pending.push(acceptance[1]);
+    }
+    const pin = {
+      task_id: id,
+      repo,
+      pr,
+      base,
+      head,
+      run_id: randomUUID(),
+      development_run_id: null,
+      criteria_sha256: hash(JSON.stringify(acceptance)),
+    };
+    const evidence = { criterion, ref: '/test/result', sha256: hash('sample') };
+    const result = {
+      coding_pathway_selection: { actor, playbook, source_revision, intent: '验证去重', acceptance },
+      ship_candidate: {
+        schema_version: 1,
+        task_id: id,
+        repo,
+        pr_number: pr,
+        pr_url,
+        head_sha: head,
+        actor,
+        stage: 'candidate',
+        pr_state: 'OPEN',
+        merged: false,
+        evidence: [{ path: evidence.ref, sha256: evidence.sha256 }],
+      },
+      coding_pathway_stage_verification: {
+        schema_version: 1,
+        task_id: id,
+        actor,
+        playbook,
+        source_revision,
+        head_sha: head,
+        pr_url,
+        stage: 'candidate',
+        verdict: 'recorded',
+        pending_criteria: pending,
+        evidence: [evidence],
+      },
+    };
+    const task = {
+      id,
+      claimed_by: actor,
+      status: 'in_progress',
+      task_type: 'dev',
+      executor_kind: 'headed-session',
+      result,
+      payload: {
+        branch,
+        repo: 'cecelia',
+        base_sha: base,
+        routing_receipt_id: randomUUID(),
+        work_kind: 'coding_mutation',
+        headed_manual: 'true',
+      },
+    };
+    const pull = {
+      repo,
+      pr,
+      base,
+      head,
+      state: 'OPEN',
+      merged: false,
+      head_ref: branch,
+      base_ref: 'refs/heads/main',
+    };
+    if (mode === 'prior') result.coding_pathway_qa_failure = { exit_code: 88, run_id: randomUUID() };
+    let afterSessionReads = 0;
+    const late = { exit_code: 88, run_id: randomUUID() };
+    const prior = mode === 'late' ? structuredClone(late) : structuredClone(result.coding_pathway_qa_failure),
+      writes = [],
+      calls = [];
+    let legacyCalls = 0,
+      sessions = 0;
+    function execute(revision, input, fail = false) {
+      assert.ok([base, head].includes(revision));
+      const code =
+        'const rows=require("node:fs").readFileSync(0,"utf8").split(" ");console.log(' +
+        (revision === base ? 'rows.length' : 'new Set(rows).size') +
+        ');' +
+        (fail ? 'process.exitCode=1;' : '');
+      const r = spawnSync(process.execPath, ['-e', code], {
+        input,
+        encoding: 'utf8',
+        env: {},
+        timeout: 5000,
+      });
+      if (r.error) throw r.error;
+      assert.equal(r.status, fail ? 1 : 0);
+      calls.push([revision, input, r.stdout.trim(), r.status]);
+      return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+    }
+    function events(answer, items = []) {
+      return [
+        { type: 'thread.started', thread_id: randomUUID() },
+        { type: 'turn.started' },
+        ...items,
+        { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } },
+        { type: 'turn.completed' },
+      ]
+        .map((x) => JSON.stringify(x))
+        .join('\n');
+    }
+    async function runRevision(q) {
+      legacyCalls++;
+      const r = execute(q.revision, q.stdin),
+        passed = r.stdout.trim() === '2';
+      const record = {
+        provider: 'codex',
+        code: 0,
+        repo,
+        revision: q.revision,
+        actor: q.qa_actor,
+        qa_run_id: q.qa_run_id,
+        stdin_sha256: hash(q.stdin),
+        observations: [
+          {
+            criterion,
+            passed,
+            observation: r.stdout,
+            bytes: Buffer.from(r.stdout),
+            case_id: null,
+            case_pin: { kind: 'sha256', value: hash(stdin) },
+          },
+        ],
+      };
+      return {
+        ...record,
+        stdout: events({
+          verdict: passed ? 'PASS' : 'FAIL',
+          evidence_sha256: potetoQaObservationDigest(record),
+        }),
+      };
+    }
+    async function runSession(request) {
+      sessions++;
+      const { compareCli } = await import(root + 'scripts/fleet-worker/poteto-qa-direct-tool.mjs');
+      const args = { args: ['count'], stdin };
+      const pair = await compareCli(request, args, ({ revision, operation }) => {
+        assert.deepEqual(operation, { entry: 'count.cjs', ...args });
+        return execute(revision, operation.stdin, mode === 'exit' && revision === head);
+      });
+      const receipt = JSON.stringify(pair),
+        call = {
+          id: 'compare',
+          type: 'mcp_tool_call',
+          server: 'direct',
+          tool: 'compare_cli',
+          arguments: args,
+        };
+      const passed = pair.evidence.base.stdout.trim() === '3' && pair.evidence.head.stdout.trim() === '2';
+      const answer = {
+        digest: pair.digest,
+        verdict: mode === 'fail' ? 'FAIL' : 'PASS',
+        checks: [
+          {
+            criterion,
+            passed: passed && mode !== 'check',
+            reason: pair.evidence.base.stdout + ' -> ' + pair.evidence.head.stdout,
+          },
+        ],
+      };
+      if (mode === 'actor') task.claimed_by = 'other';
+      if (mode === 'base') pull.base = 'd'.repeat(40);
+      if (mode === 'head') pull.head = 'e'.repeat(40);
+      if (mode === 'digest') answer.digest = hash('unrelated');
+      if (mode === 'missing-check') answer.checks = [];
+      const items = [
+        { type: 'item.started', item: call },
+        {
+          type: 'item.completed',
+          item: { ...call, status: 'completed', result: { content: [{ type: 'text', text: receipt }] } },
+        },
+      ];
+      return { receipt, stdout: events(answer, mode === 'missing-tool' ? [] : items) };
+    }
+    const deps = {
+      signingKey: privateKey,
+      readTask: async () => {
+        // 模型返回后先核验一次。最后写入前的再次读取收到对同一候选的拒绝。
+        if (mode === 'late' && sessions && ++afterSessionReads === 2) result.coding_pathway_qa_failure = late;
+        return structuredClone(task);
+      },
+      readPullRequest: async () => pull,
+      readAuthority: async () => null,
+      runRevision,
+      writeProof: async ({ independent_e2e }) => {
+        writes.push(independent_e2e);
+        result.independent_e2e = independent_e2e;
+        return readIndependentE2E(task, pin, publicKey)?.qa_run_id === pin.run_id;
+      },
+    };
+    if (mode !== 'legacy')
+      deps.directCli = { entry: 'count.cjs', image: 'sha256:' + hash('node'), runSession };
+    const job = {
+      pin,
+      stdin,
+      qaActor: mode === 'self' ? actor : qaActor,
+      afterMerge: mode === 'pending' ? [criterion] : [],
+    };
+    const issued = issuePotetoQa(job, deps);
+    if (mode === 'legacy' || mode === 'valid') {
+      const envelope = await issued;
+      assert.deepEqual(writes, [envelope]);
+      assert.deepEqual(readIndependentE2E(task, pin, publicKey), {
+        qa_actor: qaActor,
+        qa_run_id: pin.run_id,
+        base,
+        head,
+        verdict: 'PASS',
+        pending_criteria: [],
+      });
+      assert.equal(legacyCalls, mode === 'legacy' ? 2 : 0);
+      assert.equal(sessions, mode === 'legacy' ? 0 : 1);
+      assert.deepEqual(calls, [
+        [base, stdin, '3', 0],
+        [head, stdin, '2', 0],
+      ]);
+      if (mode === 'valid') {
+        assert.equal(readIndependentE2E(task, pin, publicKey, [criterion]), null);
+        result.coding_pathway_qa_failure = { exit_code: 88 };
+        assert.equal(readIndependentE2E(task, pin, publicKey), null);
+        delete result.coding_pathway_qa_failure;
+        assert.equal(readIndependentE2E(task, pin, publicKey)?.verdict, 'PASS');
+        task.claimed_by = 'other';
+        assert.equal(readIndependentE2E(task, pin, publicKey), null);
+      }
+      return;
+    }
+    await assert.rejects(
+      issued,
+      (error) => {
+        assert.match(error.message, /^(poteto_qa_|direct_qa_)/);
+        return true;
+      },
+      mode,
+    );
+    assert.deepEqual(writes, [], mode);
+    assert.equal(result.independent_e2e, undefined, mode);
+    assert.deepEqual(result.coding_pathway_qa_failure, prior, mode);
+    assert.equal(legacyCalls, 0, mode);
+    if (['self', 'stage', 'pending', 'prior'].includes(mode)) {
+      assert.equal(sessions, 0, mode);
+      assert.deepEqual(calls, [], mode);
+    } else {
+      assert.equal(sessions, 1, mode);
+      assert.deepEqual(
+        calls,
+        [
+          [base, stdin, '3', 0],
+          [head, stdin, '2', mode === 'exit' ? 1 : 0],
+        ],
+        mode,
+      );
+    }
+  }
+  for (const mode of [
+    'legacy',
+    'fail',
+    'exit',
+    'check',
+    'missing-tool',
+    'missing-check',
+    'digest',
+    'actor',
+    'base',
+    'head',
+    'self',
+    'stage',
+    'pending',
+    'prior',
+    'valid',
+    'late',
+  ]) {
+    await exercise(mode);
+    console.log('核验通过 ' + mode);
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
