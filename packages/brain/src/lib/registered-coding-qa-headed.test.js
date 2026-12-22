@@ -222,3 +222,22 @@ it('缺件回执中的来源与原运行不一致时不派发作者', async () =
   expect(result).toMatchObject({ started: 0, unavailable: 1 });
   expect(advanceAuthor).not.toHaveBeenCalled();
 });
+
+it('普通 Cecelia 旧失败保留，不再触发测试草稿作者或另一次派发', async () => {
+  const { task } = fixture();
+  const result = task.result;
+  const original = structuredClone(result.coding_pathway_qa_failure);
+  result.coding_pathway_stage_verification.pending_criteria = [];
+  result.coding_pathway_selection.acceptance = result.coding_pathway_selection.acceptance.slice(0, 1);
+  const pool = { query: vi.fn(async () => ({ rows: [task] })) };
+  const dispatch = vi.fn(async () => ({ status: 'not_found' }));
+  const advanceAuthor = vi.fn();
+  const job = createRegisteredCodingQaJob({ isolated: () => false, dispatch,
+    verifyHeadedCandidate: async () => true, advanceAuthor });
+  await directory.withSnapshot(snapshot, async () => {
+    await expect(job(pool)).resolves.toMatchObject({ started: 0, unavailable: 0 });
+    expect(advanceAuthor).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result.coding_pathway_qa_failure).toEqual(original);
+  });
+});

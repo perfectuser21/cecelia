@@ -325,7 +325,9 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
         await observe(identity.head));
       return { f1_base_layers: base, f1_authority: head };
     });
-    return issueDirectCli(pin, { actor: qaActor, ledger, collectF1, entry: directCli.entry,
+    const directPin = binding.development_run_id && pin.criteria_sha256 === undefined
+      ? { ...pin, criteria_sha256: authorContract.criteriaDigest(binding.acceptance) } : pin;
+    return issueDirectCli(directPin, { actor: qaActor, ledger, collectF1, entry: directCli.entry,
       image: directCli.image, runSession: directCli.runSession }, signingKey);
   }
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;

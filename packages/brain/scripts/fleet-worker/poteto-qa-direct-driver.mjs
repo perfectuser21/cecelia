@@ -10,12 +10,14 @@ const gitEnv = { PATH: '/usr/bin:/bin', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY
 const command = promisify(execFile);
 
 function validate({ repoDir, image, revision, operation }) {
-  const { entry, args, stdin } = operation ?? {};
+  const { entry, args, stdin, evaluate } = operation ?? {};
   if (typeof repoDir !== 'string' || !isAbsolute(repoDir)
     || typeof image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(image)
     || typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)
     || typeof entry !== 'string' || entry.length > 512 || !/^[a-zA-Z0-9_./-]+\.[cm]?js$/.test(entry)
     || entry.split('/').some(part => !part || part === '..' || part === '.')
+    || (evaluate !== undefined && (typeof evaluate !== 'string' || !evaluate.trim()
+      || evaluate.includes('\0') || Buffer.byteLength(evaluate) > 32768))
     || !Array.isArray(args) || args.length > 64 || [...args].some(arg => typeof arg !== 'string' || arg.includes('\0'))
     || Buffer.byteLength(JSON.stringify(args)) > 16384 || typeof stdin !== 'string' || Buffer.byteLength(stdin) > 65536) {
     throw Error('direct_cli_invalid_request');
@@ -61,17 +63,22 @@ async function streamCommit(repoDir, revision, target) {
 export async function prepareDirectCli(input, nodeBin = '/usr/local/bin/node') {
   const request = structuredClone(input);
   validate(request);
-  const { repoDir, image, revision, operation: { entry, args, stdin } } = request;
+  const { repoDir, image, revision, operation: { entry, args, stdin, evaluate } } = request;
   const read = async (...argv) => (await command(git, ['-C', repoDir, ...argv], { ...limits, env: gitEnv })).stdout;
   if ((await read('cat-file', '-t', revision)).trim() !== 'commit'
     || !/^100(?:644|755) blob /.test(await read('ls-tree', revision, '--', entry))) {
     throw Error('direct_cli_entry_unavailable');
   }
+  const runtimeArgs = evaluate === undefined ? [] : ['--input-type=module', '--eval',
+    'const target = await import(process.argv[1]);\n' + evaluate];
   const argv = ['-ceu',
     'file=$(mktemp) || exit 125; exec 3<"$file"; printf %s "$1" | base64 -d > "$file" || exit 125; '
       + 'rm -f "$file"; shift; tar -xf - || exit 125; test -f "$2" && test ! -L "$2" || exit 125; '
-      + 'runtime=$1; shift; exec "$runtime" -- "$@" <&3 3<&-',
-    'direct-cli', Buffer.from(stdin).toString('base64'), nodeBin, './' + entry, ...args];
+      + 'if test -d /opt/qa/packages/brain/node_modules && test -d packages/brain; then '
+      + 'test ! -L packages && test ! -L packages/brain && test ! -L node_modules && test ! -e node_modules '
+      + '&& ln -sT /opt/qa/packages/brain/node_modules packages/brain/node_modules || exit 125; fi; '
+      + 'runtime=$1; shift 2; exec "$runtime" "$@" <&3 3<&-',
+    'direct-cli', Buffer.from(stdin).toString('base64'), nodeBin, './' + entry, ...runtimeArgs, '--', './' + entry, ...args];
   return { image, argv, writeArchive: target => streamCommit(repoDir, revision, target) };
 }
 

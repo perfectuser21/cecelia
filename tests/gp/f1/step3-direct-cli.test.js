@@ -205,13 +205,13 @@ it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交�
 it('普通候选复用仓级驱动，拒绝逐单开关、候选注入及跨仓配置', async () => {
   const { directCliProfile } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-launch.mjs');
   const { pin, host } = fixture();
-  const driver = { repo: pin.repo, image: host.image, repo_dir: '/fixture' };
+  const driver = { repo: pin.repo, image: host.image };
   for (const candidate of [pin, { ...pin, task_id: randomUUID(), head: '8'.repeat(40) }]) {
-    expect(directCliProfile(candidate, { driver }, [])).toEqual(driver);
+    expect(directCliProfile(candidate, [], () => driver)).toEqual(driver);
   }
-  expect(directCliProfile(pin, { driver }, ['合后'])).toBeNull();
+  expect(directCliProfile(pin, ['合后'], () => driver)).toBeNull();
   for (const profile of [{}, { direct_cli: { ...driver, ...pin } }, { driver: { ...driver, repo: 'other' } }]) {
-    expect(() => directCliProfile({ ...pin, driver }, profile, [])).toThrow('direct_qa_scope_mismatch');
+    expect(() => directCliProfile({ ...pin, driver }, [], () => profile.driver)).toThrow('direct_qa_scope_mismatch');
   }
 });
 
@@ -306,8 +306,8 @@ it('直接验收仅接受受管 F1 双版全层观测并绑定原单读回', asy
     const f = fixture();
     const pin = { ...f.pin, authority_digest: authority.digest, development_run_id: null, run_id: randomUUID() };
     const direct_cli = { ...pin, entry: f.host.entry, image: f.host.image };
-    const driver = { repo: pin.repo, image: f.host.image, repo_dir: '/fixture' };
-    expect(directCliProfile(pin, { driver }, [])).toEqual(driver);
+    const driver = { repo: pin.repo, image: f.host.image };
+    expect(directCliProfile(pin, [], () => driver)).toEqual(driver);
     const readIsolatedEvidence = vi.fn(async request => {
       const base = request.revision === pin.base;
       expect(request.f1_authority).toEqual(authority);
@@ -343,4 +343,24 @@ it('直接验收仅接受受管 F1 双版全层观测并绑定原单读回', asy
     expect(readIndependentE2E(f.task, f.pin, publicKey)).toBeNull();
     expect(readIndependentE2E(f.task, pin, publicKey, [], { ...authority, digest: 'a'.repeat(64) })).toBeNull();
   }
+});
+
+it('无头派发由冻结判据计算摘要，仍绑定开发运行和独立运行', async () => {
+  const { issuePotetoQa } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-issuer.mjs');
+  const f = fixture();
+  Object.assign(f.task, { task_type: 'codex_dev', executor_kind: 'external-worker' });
+  Object.assign(f.task.payload, { mode: 'headless', current_run_id: randomUUID() });
+  const { criteria_sha256, ...candidate } = f.pin;
+  const pin = { ...candidate, run_id: randomUUID() };
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const result = await issuePotetoQa({ pin, qaActor: f.host.actor, stdin: '验收' }, {
+    ...f.host.ledger, signingKey: privateKey, runRevision: vi.fn(), directCli: f.host,
+    writeProof: async ({ independent_e2e }) => {
+      f.task.result.independent_e2e = independent_e2e;
+      return readIndependentE2E(f.task, pin, publicKey)?.qa_run_id === pin.run_id;
+    },
+  });
+  expect(JSON.parse(Buffer.from(result.body, 'base64url'))).toMatchObject({
+    development_run_id: f.task.payload.current_run_id, criteria_sha256, qa_run_id: pin.run_id,
+  });
 });
