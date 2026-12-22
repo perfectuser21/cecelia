@@ -7,6 +7,8 @@ import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import { protectedFile } from './poteto-qa-launch.mjs';
+import { compareCli } from './poteto-qa-direct-tool.mjs';
+import { prepareDirectCli } from './poteto-qa-direct-driver.mjs';
 import { runDirectSession } from './poteto-qa-direct-session.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -69,8 +71,9 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId)
     || runId === before.context.developmentRunId) throw Error('direct_qa_run_invalid');
   const { acceptance } = before.context;
+  // 进程内受管会话和外部 MCP 使用相同对照实现。函数不进入模型输入和签发凭证。
   const { stdout, receipt } = await runSession({ pin: structuredClone(pin), entry, image, runId,
-    intent: before.intent, acceptance: [...acceptance] });
+    intent: before.intent, acceptance: [...acceptance] }, Object.freeze({ compareCli, prepareDirectCli }));
   const { thread_id, assessment, evidence, digest } = readComparison(stdout, receipt);
   const { checks, verdict, notes } = assessment;
   if (thread_id === before.context.developmentRunId || evidence.runId !== runId

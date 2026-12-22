@@ -90,11 +90,9 @@ async function exercise(mode,repoDir,revisions) {
         observation:run.stdout,bytes:Buffer.from(run.stdout),case_id:null,case_pin:{kind:'sha256',value:hash(stdin)}}]};
     return {...record,stdout:events({verdict:passed?'PASS':'FAIL',evidence_sha256:potetoQaObservationDigest(record)})};
   }
-  async function runSession(request) {
+  async function runSession(request,{compareCli,prepareDirectCli}) {
     const args={args:[],stdin};
-    const {compareCli}=await import(root+'scripts/fleet-worker/poteto-qa-direct-tool.mjs');
     // 正式执行器生成受检归档流和运行参数。断网容器内只替换容器启动边界。
-    const {prepareDirectCli}=await import(root+'scripts/fleet-worker/poteto-qa-direct-driver.mjs');
     const inSandbox=async input=>{
       assert.equal(input.repoDir,repoDir);
       assert.deepEqual(input.operation,{entry:'count.cjs',args:[],stdin});

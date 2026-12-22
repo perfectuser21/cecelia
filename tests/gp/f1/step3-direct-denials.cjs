@@ -164,9 +164,8 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
         }),
       };
     }
-    async function runSession(request) {
+    async function runSession(request, {compareCli}) {
       sessions++;
-      const { compareCli } = await import(root + 'scripts/fleet-worker/poteto-qa-direct-tool.mjs');
       const args = { args: ['count'], stdin };
       const pair = await compareCli(request, args, ({ revision, operation }) => {
         assert.deepEqual(operation, { entry: 'count.cjs', ...args });
