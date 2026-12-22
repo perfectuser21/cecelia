@@ -381,3 +381,17 @@ it.each(['base', 'head'])('原单旧通过后 %s 变化必须重新执行', asyn
   expect(q.writeProof).toHaveBeenCalledTimes(2);
   await expect(q.submit()).rejects.toThrow();
 });
+
+it('同一候选补齐完整凭证后，旧阶段待验清单不再阻断独立读回', async () => {
+  const f = fixture();
+  const result = f.task.result;
+  result.coding_pathway_selection.acceptance.push('第二项');
+  f.pin.criteria_sha256 = contract.criteriaDigest(result.coding_pathway_selection.acceptance);
+  const { stage, pending_criteria, ...full } = result.coding_pathway_stage_verification;
+  pending_criteria.push('第二项');
+  result.coding_pathway_verification = { ...full, verdict: 'pass',
+    evidence: [...full.evidence, { ...full.evidence[0], criterion: '第二项' }] };
+  const q = await signedFixture(f);
+  await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
+});
