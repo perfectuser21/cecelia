@@ -56,7 +56,6 @@ it.each([{ headed: false, workspace:false },{ headed: true, workspace:false },{ 
   expect(verify(null,Buffer.from(proof.body,'base64url'),reviewKeys.publicKey,Buffer.from(proof.signature,'base64url'))).toBe(false);
   expect(JSON.parse(Buffer.from(proof.body,'base64url'))).toMatchObject({qa_run_id:qaRun,development_run_id:pin.development_run_id,head:pin.head,repo:pin.repo});
 });
-
 it('Cecelia 交互式候选的分支与 GitHub 读回不一致时不登记',async()=>{
   const {pin,options,pull}=fixture({headed:true});
   pull.head_ref='cp-wrong-branch';
@@ -79,7 +78,6 @@ it.each([false,true])('受管作者先读同一候选的独立阶段回执，再
   expect(options.readStageApproval).toHaveBeenCalled();
   expect(JSON.parse(options.runJudge.mock.calls[0][0]).missing).toEqual([criterion]);
 });
-
 it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态处理',async()=>{
   const {pin,options}=fixture({headed:true});
   for (const [reason,expected] of [['qa_stage_submit_unavailable',89],['qa_stage_submit_rejected',90]]) {
@@ -91,7 +89,6 @@ it('根阶段登记忙沿正常作者的有界重试，拒绝响应仍按终态�
   }
   expect(options.runJudge).not.toHaveBeenCalled();
 });
-
 it('作者收到旧的合法 run，在新的退避轮次也不能继续注册',async()=>{
   const {pin,options,child}=fixture();
   child.result={qa_author_retry:{attempt:1}};
@@ -99,7 +96,6 @@ it('作者收到旧的合法 run，在新的退避轮次也不能继续注册',a
   expect(options.runJudge).not.toHaveBeenCalled();
   expect(options.register).not.toHaveBeenCalled();
 });
-
 it('独立 reviewer 拒绝无业务语义的提案时不能登记',async()=>{
   const {pin,options}=fixture(); const generate=options.runJudge;
   options.runJudge=async(prompt,instructions)=> instructions.includes('验收用例作者')?generate(prompt,instructions):
@@ -107,7 +103,6 @@ it('独立 reviewer 拒绝无业务语义的提案时不能登记',async()=>{
   await expect(authorMissingCases(pin,options)).rejects.toThrow('review_rejected');
   expect(options.register).not.toHaveBeenCalled();
 });
-
 it('受控重放要求基线红、候选绿；空断言重放不产生登记',async()=>{
   const {pin,options,root}=fixture();
   fs.writeFileSync(path.join(root,pin.base,'config.json'),JSON.stringify({state:'ready'}));
@@ -497,4 +492,9 @@ it.each(['gap','expected_output'])('脚本注释复制复核 %s 原文时，在�
   await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
   expect(f.submitted).toHaveLength(3);
   expect(f.options.register).not.toHaveBeenCalled();
+});
+
+it('在无测试框架的 Node 子进程核实反馈隔离及签名读回',()=>{
+  const run=spawnSync(process.execPath,['--no-global-search-paths','tests/gp/f1/qa-feedback-snapshot.cjs'],{cwd:fileURLToPath(new URL('../../../../',import.meta.url)),env:{},encoding:'utf8',timeout:10000});
+  expect(run.status,run.stderr).toBe(0);
 });
