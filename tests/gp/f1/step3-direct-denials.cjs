@@ -9,6 +9,10 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
     root + 'scripts/fleet-worker/poteto-qa-issuer.mjs'
   );
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
+  const express=require('express');
+  const {once}=require('node:events');
+  const {createCodingMergeGateRouter}=await import(root+'src/routes/coding-merge-gate.js');
+  const localFetch=globalThis.fetch;
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const repo = 'perfectuser21/cecelia',
     pr = 42,
@@ -31,11 +35,7 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       pending.push(acceptance[1]);
     }
     const pin = {
-      task_id: id,
-      repo,
-      pr,
-      base,
-      head,
+      task_id: id, repo, pr, base, head,
       run_id: randomUUID(),
       development_run_id: null,
       criteria_sha256: hash(JSON.stringify(acceptance)),
@@ -330,7 +330,74 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
         [base, stdin, '3', 0],
         [head, stdin, '2', 0],
       ]);
-      if (mode === 'valid') {
+      // 同一正式路由及事务逻辑，替换 GitHub 远端和数据库存储，使用回环 HTTP。
+      const token=randomUUID();
+      process.env.CECELIA_INTERNAL_TOKEN=token;
+      process.env.GITHUB_TOKEN=randomUUID();
+      let live=base,row,count=0;
+      globalThis.fetch=async url=>Response.json(String(url).endsWith('/git/ref/heads/main')
+        ? {ref:'refs/heads/main',object:{type:'commit',sha:live}}
+        : {number:pr,html_url:pr_url,state:'open',draft:false,merged:false,
+          head:{sha:head,ref:branch,repo:{full_name:repo}},base:{ref:'main',sha:base,repo:{full_name:repo,default_branch:'main'}}});
+      const pool={query:async(sql,values)=>{
+        if(sql.includes('UPDATE tasks')){
+          count++;
+          row.result.independent_e2e=values[3];
+          return {rows:[{independent_e2e:values[3]}]};
+        }
+        return {rows:[{...row,canonical_f1_required:false,canonical_f1_route_valid:true}]};
+      }};
+      const app=express();
+      app.use(express.json(),createCodingMergeGateRouter({pool,independentPublicKey:publicKey,
+        transaction:(db,_id,fn)=>fn(db),readCandidateImpact:async()=>({required:false})}));
+      const server=app.listen(0,'127.0.0.1');
+      try{
+        await once(server,'listening');
+        const endpoint='http://127.0.0.1:'+server.address().port+'/candidate/independent?'+new URLSearchParams({repo,pr,base,head});
+        async function api(proof,status,expected){
+          const prior=structuredClone(row);
+          const response=await localFetch(endpoint,{method:proof?'POST':'GET',
+            headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+            body:proof?JSON.stringify({independent_e2e:proof}):undefined,signal:AbortSignal.timeout(5000)});
+          const output=await response.json();
+          assert.equal(response.status,status,JSON.stringify(output));
+          assert.equal(count,expected);
+          if(status===409){
+            assert.equal(output.verdict,'blocked');
+            assert.deepEqual(row,prior);
+          } else {
+            assert.equal(output.independent.qa_run_id,pin.run_id);
+            assert.equal(output.independent.verdict,'PASS');
+          }
+        }
+        const blank=()=>{row=structuredClone(task);delete row.result.independent_e2e;};
+        const signed=change=>{
+          const body=JSON.parse(Buffer.from(envelope.body,'base64url'));
+          change(body);
+          const bytes=Buffer.from(JSON.stringify(body));
+          const signature=require('node:crypto').sign(null,bytes,privateKey);
+          assert.ok(require('node:crypto').verify(null,bytes,publicKey,signature));
+          return {body:bytes.toString('base64url'),signature:signature.toString('base64url')};
+        };
+        blank();
+        if(mode==='legacy'){
+          await api(signed(p=>{p.codex.head.thread_id=p.codex.base.thread_id}),409,0);
+          await api(signed(p=>{p.qa_actor=actor}),409,0);
+          await api(envelope,200,1);
+          await api(null,200,1);
+        } else {
+          await api({...envelope,signature:'x'.repeat(86)},409,0);
+          for(const alter of [
+            t=>{t.result.coding_pathway_qa_failure={exit_code:88,head,base,run_id:randomUUID()}},
+            t=>{t.result.qa_stage_seal={stage:'candidate'}},
+            t=>{t.claimed_by='different'},
+            t=>{t.payload.branch='cp-other'}
+          ]){
+            blank();alter(row);await api(envelope,409,0);
+          }
+          blank();
+          live='e'.repeat(40);await api(envelope,409,0);live=base;
+
         // 每次只改一项再用隔离密钥签名。确认拒绝来自业务校验，排除无效签名干扰。
         const crypto=require('node:crypto');
         for(const change of [
@@ -350,6 +417,7 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
           const copy=structuredClone(task);
           copy.result.independent_e2e={body:bytes.toString('base64url'),signature:signature.toString('base64url')};
           assert.equal(readIndependentE2E(copy,pin,publicKey),null,String(change));
+          await api(copy.result.independent_e2e,409,0);
         }
         for(const change of [
           t=>{t.result.coding_pathway_stage_verification.pending_criteria=[criterion]},
@@ -361,6 +429,16 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
           change(copy);
           assert.equal(readIndependentE2E(copy,pin,publicKey),null);
         }
+        await api(envelope,200,1);
+        await api(null,200,1);
+        const other=signed(p=>{p.qa_run_id=randomUUID()});
+        const incoming=structuredClone(task);
+        incoming.result.independent_e2e=other;
+        assert.equal(readIndependentE2E(incoming,pin,publicKey)?.verdict,'PASS');
+        await api(other,409,1);
+        live='d'.repeat(40);await api(null,409,1);live=base;
+        await api(null,200,1);
+        assert.deepEqual(row.result.independent_e2e,envelope);
         assert.deepEqual(result.independent_e2e,envelope);
 
         assert.equal(readIndependentE2E(task, pin, publicKey, [criterion]), null);
@@ -370,6 +448,11 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
         assert.equal(readIndependentE2E(task, pin, publicKey)?.verdict, 'PASS');
         task.claimed_by = 'other';
         assert.equal(readIndependentE2E(task, pin, publicKey), null);
+        }
+      } finally {
+        server.close();
+        server.closeAllConnections();
+        globalThis.fetch=localFetch;
       }
       return;
     }
@@ -401,31 +484,12 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       );
     }
   }
-  for (const mode of [
-    'legacy',
-    'fail',
-    'exit',
-    'check',
-    'missing-tool',
-    'missing-check',
-    'digest',
-    'actor',
-    'base',
-    'head',
-    'self',
-    'stage',
-    'pending',
-    'prior',
-    'valid',
-    'late','sealed',
-    'f1-valid',
-    'f1-missing-base',
-    'f1-missing-head',
-    'f1-failed',
-    'f1-cross',
-    'f1-drift',
-    'f1-no-probe',
-  ]) {
+  const modes = [
+    'legacy','fail','exit','check','missing-tool','missing-check','digest',
+    'actor','base','head','self','stage','pending','prior','valid','late','sealed',
+    'f1-valid','f1-missing-base','f1-missing-head','f1-failed','f1-cross','f1-drift','f1-no-probe',
+  ];
+  for (const mode of modes) {
     await exercise(mode);
     console.log('核验通过 ' + mode);
   }
