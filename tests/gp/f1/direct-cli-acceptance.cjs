@@ -120,18 +120,23 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     process.env.CECELIA_INTERNAL_TOKEN = token;
     process.env.GITHUB_TOKEN = randomUUID();
     const pr = c.pr_number, branch = task.payload.branch;
+    function githubFixture(pathname) {
+      if (pathname === '/repos/' + repo) return { full_name: repo, default_branch: 'main' };
+      if (pathname === '/repos/' + repo + '/git/ref/heads/main') {
+        return { ref: 'refs/heads/main', object: { type: 'commit', sha: base } };
+      }
+      if (pathname !== '/repos/' + repo + '/pulls/' + pr) return null;
+      return { number: pr, html_url: c.pr_url, state: 'open', draft: false, merged: false,
+        head: { sha: head, ref: branch, repo: { full_name: repo } },
+        base: { sha: base, ref: 'main', repo: { full_name: repo, default_branch: 'main' } } };
+    }
     globalThis.fetch = async (url, options) => {
       const { hostname, pathname } = new URL(url);
       if (hostname === '127.0.0.1') return localFetch(url, options);
       assert.equal(hostname, 'api.github.com');
-      if (pathname === '/repos/' + repo) return Response.json({ full_name: repo, default_branch: 'main' });
-      if (pathname === '/repos/' + repo + '/git/ref/heads/main') {
-        return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha: base } });
-      }
-      assert.equal(pathname, '/repos/' + repo + '/pulls/' + pr);
-      return Response.json({ number: pr, html_url: c.pr_url, state: 'open', draft: false, merged: false,
-        head: { sha: head, ref: branch, repo: { full_name: repo } },
-        base: { sha: base, ref: 'main', repo: { full_name: repo, default_branch: 'main' } } });
+      const fixture = githubFixture(pathname);
+      assert.ok(fixture, '未知的 GitHub 测试路径');
+      return Response.json(fixture);
     };
     const grant = { id: 'qa-grant', state: 'active', surface: 'harness', provider: 'codex',
       account_id: 'team6', profile_id: 'managed-coding', repo_scope: [repo] };
@@ -161,8 +166,10 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     app.use((req, res, next) => directory.withSnapshot({
       version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, next));
     app.get('/api/brain/tasks/' + id, (req, res) => res.json(task));
-    app.use('/github', async (req, res) => {
-      res.json(await (await globalThis.fetch('https://api.github.com' + req.url)).json());
+    app.use('/github', (req, res) => {
+      const fixture = githubFixture(req.path);
+      if (!fixture || req.method !== 'GET') return res.sendStatus(404);
+      res.json(fixture);
     });
     app.get('/input', (req, res) => res.json({ repoDir, legacyCase }));
     app.post('/evaluate', async (req, res) => {
