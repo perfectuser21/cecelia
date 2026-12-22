@@ -1,6 +1,6 @@
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { readTaskCodingSelection } from './coding-pathway-completion.js';
+import { hasCompleteCodingPathwayEvidence, readTaskCodingSelection } from './coding-pathway-completion.js';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -35,9 +35,28 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [],
   return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending, authority) : null;
 }
 
+export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
+  const previous = readSignedIndependentBody(task.result.independent_e2e, publicKey);
+  const direct = previous?.schema_version === 'poteto-direct-cli-e2e/v1';
+  const pair = previous?.comparisons?.[0] ?? previous;
+  const base = direct ? pair.base?.revision : previous?.base;
+  const head = direct ? pair.head?.revision : previous?.head;
+  if (identity.repo !== 'perfectuser21/cecelia' || !previous || task.result.coding_pathway_qa_failure
+    || task.result[QA_STAGE_SEAL] || previous.stage_approval_sha256 !== undefined
+    || ![base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
+    || (base === identity.base && head === identity.head)) return false;
+  const priorIdentity = { repo: identity.repo, pr: identity.pr, base, head };
+  const ship_candidate = { ...task.result.ship_candidate, head_sha: head };
+  const priorTask = { ...task, result: { ...task.result, ship_candidate } };
+  if (direct) return Boolean(readDirectClaims(priorTask, priorIdentity, previous, [], authority));
+  return Boolean(verifyIndependentE2EClaims(priorTask, priorIdentity, previous, [], authority));
+}
+
 export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
-  if (proof?.schema_version === 'poteto-direct-cli-e2e/v1')
+  if (proof?.schema_version === 'poteto-direct-cli-e2e/v1') {
+    if (task.result.coding_pathway_stage_verification?.pending_criteria?.length && !hasCompleteCodingPathwayEvidence(task)) return null;
     return readDirectClaims(task, identity, proof, stagePending, authority);
+  }
   if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
   const selection = readTaskCodingSelection(task);
   if (!selection) return null;
@@ -88,7 +107,6 @@ export function verifyIndependentE2EClaims(task, identity, proof, stagePending =
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-// 单会话双版本。现有双会话、分阶段、F1、其他仓库仍沿原合同核验。
 function readDirectClaims(task, identity, p, pending, authority) {
   const selection = readTaskCodingSelection(task);
   const candidate = task.result?.ship_candidate;
@@ -107,27 +125,38 @@ function readDirectClaims(task, identity, p, pending, authority) {
   } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
   if (!Array.isArray(pending) || pending.length || !selection || !candidate
     || task.result.coding_pathway_qa_failure || task.result[QA_STAGE_SEAL]
-    || task.result.coding_pathway_stage_verification?.pending_criteria?.length
     || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo
     || !Number.isSafeInteger(p.pr) || p.pr < 1 || p.pr !== identity.pr || p.pr !== candidate.pr_number
     || !run(p.task_id) || p.task_id !== task.id || p.task_id !== candidate.task_id
     || !text(p.branch) || p.branch !== task.payload?.branch || candidate.head_sha !== identity.head
-    || identity.base === identity.head || !run(p.qa_run_id) || !run(p.thread_id)
+    || identity.base === identity.head || !run(p.qa_run_id)
     || p.development_run_id !== devRun || (devRun === null ? task.payload?.mode === 'headless'
-      : !run(devRun) || devRun === p.qa_run_id || devRun === p.thread_id)
+      : !run(devRun) || devRun === p.qa_run_id)
     || !text(p.actor) || p.actor.trim() !== p.actor || !text(candidate.actor)
     || task.claimed_by !== candidate.actor || candidate.actor.trim() === p.actor || p.development_actor !== candidate.actor
     || selection.actor !== candidate.actor || p.playbook !== selection.playbook
     || p.source_revision !== selection.source_revision || !text(selection.intent)
-    || p.intent_sha256 !== sha256(selection.intent) || !hash(p.events_sha256) || !hash(p.digest)
+    || p.intent_sha256 !== sha256(selection.intent)
+    || (p.description_sha256 !== undefined && (typeof task.description !== 'string' || p.description_sha256 !== sha256(task.description)))
     || !hash(p.input_sha256) || !['PASS','PASS+NOTES'].includes(p.verdict)
     || (p.verdict === 'PASS+NOTES' && !hash(p.notes))) return null;
-  for (const side of ['base','head']) {
-    const row = p[side];
-    if (!/^[0-9a-f]{40}$/.test(row?.revision ?? '') || row.revision !== identity[side]
-      || row.input_sha256 !== p.input_sha256 || !hash(row.output_sha256)
-      || !Number.isInteger(row.code) || row.code < 0 || row.code >= 125 || (side === 'head' && row.code !== 0)) return null;
+  const comparisons = p.comparisons === undefined ? [p] : p.comparisons;
+  if (!Array.isArray(comparisons) || !comparisons.length) return null;
+  let covered = 0;
+  for (const pair of comparisons) {
+    const count = pair === p && pair.count === undefined ? selection.acceptance.length : pair?.count;
+    if (!Number.isSafeInteger(count) || count <= 0 || !run(pair.thread_id) || pair.thread_id === devRun
+      || !hash(pair.events_sha256) || !hash(pair.digest) || !hash(pair.base?.input_sha256)
+      || (comparisons.length === 1 && pair.base.input_sha256 !== p.input_sha256)) return null;
+    covered += count;
+    for (const side of ['base','head']) {
+      const row = pair[side];
+      if (!/^[0-9a-f]{40}$/.test(row?.revision ?? '') || row.revision !== identity[side]
+        || row.input_sha256 !== pair.base.input_sha256 || !hash(row.output_sha256)
+        || !Number.isInteger(row.code) || row.code < 0 || row.code >= 125 || (side === 'head' && row.code !== 0)) return null;
+    }
   }
+  if (covered !== selection.acceptance.length) return null;
   if (p.criteria_sha256 !== sha256(JSON.stringify(selection.acceptance)) || !Array.isArray(p.checks)
     || !p.checks.length || p.checks.length !== selection.acceptance.length
     || !selection.acceptance.every((criterion, i) => p.checks[i]?.passed === true && p.checks[i].pending === undefined

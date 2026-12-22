@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
+import { hasCompleteCodingPathwayEvidence, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
@@ -79,17 +79,7 @@ async function launchRecoveryQa(pin, profile) {
   });
 }
 
-// 隔离接入只允许受保护配置预选的候选，不允许请求方指定工具或在失败后换验收方式。
-export function directCliProfile(pin, profile, pending) {
-  const direct = profile.direct_cli;
-  if (!direct || direct.task_id !== pin.task_id) return null;
-  if (pin.repo !== CECELIA_QA_REPO || pin.authority_digest !== direct.authority_digest
-    || (pin.authority_digest !== undefined && (typeof pin.authority_digest !== 'string'
-      || !/^[a-f0-9]{64}$/.test(pin.authority_digest))) || pin.phase !== undefined
-    || pending.length || !['repo', 'pr', 'base', 'head', 'criteria_sha256'].every(key =>
-      direct[key] != null && pin[key] === direct[key])) throw Error('direct_qa_scope_mismatch');
-  return direct;
-}
+export { directCliProfile } from './poteto-qa-ledger.mjs';
 
 export async function launchPotetoQa(pin, profileFile) {
   if (pin?.phase === 'recovery-preflight' && process.getuid() !== 0) throw Error('poteto_qa_recovery_root_required');
@@ -141,7 +131,11 @@ export async function launchPotetoQa(pin, profileFile) {
       });
     } : undefined;
   };
+  const readTask = () => createPotetoQaLedger(ledger).readTask(pin.task_id);
+  const pending = task => hasCompleteCodingPathwayEvidence(task) ? []
+    : task.result?.coding_pathway_stage_verification?.pending_criteria ?? [];
   if (pin.phase === 'case-author') {
+    if (pin.repo === CECELIA_QA_REPO && !pending(await readTask()).length) throw Error('poteto_qa_phase_invalid');
     const reviewKey = createPrivateKey(protectedFile(reviewKeyFile));
     const runJudge = createReadOnlyQaSession(codex);
     return authorMissingCases(pin, {ledger:createPotetoQaLedger(ledger),runJudge,
@@ -154,21 +148,18 @@ export async function launchPotetoQa(pin, profileFile) {
     await runManagedToonflowPostMerge(pin, { ledger, signingKey, codex });
     return { status: 'recorded', ...pin };
   }
-  const task = await createPotetoQaLedger(ledger).readTask(pin.task_id);
+  const task = await readTask();
   const selection = readCodingSelection(task.result?.coding_pathway_selection);
   if (!selection) throw new Error('poteto_qa_selection_invalid');
   const { acceptance, intent } = selection;
   const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
-  const direct = directCliProfile(pin, profile, afterMerge);
-  let directCli;
-  if (direct) {
-    const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
-    directCli = { entry: direct.entry, image: direct.image,
-      runSession: request => runDirectSession(request, { ...profile, repo_dir: direct.repo_dir }) };
-  }
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
-    { ledger, signingKey, codex, directCli, readStageApproval: stageReader(undefined, undefined, intent) });
+    { ledger, signingKey, codex, readStageApproval: stageReader(undefined, undefined, intent),
+      runSession: async request => {
+        const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
+        return runDirectSession(request, profile);
+      } });
   return { status: 'recorded', ...pin };
 }
 

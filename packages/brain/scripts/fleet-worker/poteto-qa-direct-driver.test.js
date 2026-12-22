@@ -52,3 +52,39 @@ it('按提交解析普通文件，拒绝候选符号链接和未跟踪入口', a
     rmSync(repoDir, { recursive: true, force: true });
   }
 }, 90000);
+
+it('独立验收者可在隔离端调用实际模块，仓库输入不得注入宿主命令', async () => {
+  const { prepareDirectCli } = await import('./poteto-qa-direct-driver.mjs');
+  const { execFile } = await import('node:child_process');
+  const repoDir = mkdtempSync(join(tmpdir(), 'direct-module-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'direct-extract-'));
+  const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q');
+    writeFileSync(join(repoDir, 'api.mjs'), `
+      import { pathToFileURL } from 'node:url';
+      export const result = value => value.toUpperCase();
+      if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+        console.log('CLI', process.argv[2]);
+      }
+    `);
+    git('add', '.');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'api');
+    const request = { repoDir, revision: git('rev-parse', 'HEAD'), image,
+      operation: { ...operation, entry: 'api.mjs', evaluate: 'console.log(target.result(process.argv[2]))' } };
+    const invoke = async evaluate => {
+      const plan = await prepareDirectCli({ ...request, operation: { ...request.operation, evaluate } }, process.execPath);
+      return new Promise((resolve, reject) => {
+        const child = execFile('/bin/sh', plan.argv, { cwd }, (err, out) => err ? reject(err) : resolve(out));
+        plan.writeArchive(child.stdin).catch(reject);
+      });
+    };
+    expect(await invoke()).toBe('CLI $(echo injected)\n');
+    expect(await invoke(request.operation.evaluate)).toBe('$(ECHO INJECTED)\n');
+    request.operation.evaluate = ' '.repeat(32769);
+    await expect(prepareDirectCli(request)).rejects.toThrow('direct_cli_invalid_request');
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

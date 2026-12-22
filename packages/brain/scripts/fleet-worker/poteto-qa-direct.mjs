@@ -1,12 +1,12 @@
 import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
-import { createHash, randomUUID, sign } from 'node:crypto';
+import { canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
-import { protectedFile } from './poteto-qa-launch.mjs';
 import { compareCli } from './poteto-qa-direct-tool.mjs';
 import { prepareDirectCli } from './poteto-qa-direct-driver.mjs';
 import { runDirectSession } from './poteto-qa-direct-session.mjs';
@@ -39,13 +39,16 @@ function readComparison(stdout, receipt) {
   const { digest, evidence } = JSON.parse(receipt);
   if (hash(JSON.stringify(evidence)) !== digest || assessment?.digest !== digest
     || !isDeepStrictEqual(start.item.arguments, end.item.arguments)
-    || !isDeepStrictEqual(end.item.arguments, { args: evidence.operation.args, stdin: evidence.operation.stdin })) {
+    || !isDeepStrictEqual(end.item.arguments, {
+      ...(Object.hasOwn(end.item.arguments, 'entry') && { entry: evidence.operation.entry }),
+      ...(evidence.operation.evaluate !== undefined && { evaluate: evidence.operation.evaluate }),
+      args: evidence.operation.args, stdin: evidence.operation.stdin })) {
     throw Error('direct_qa_evidence_mismatch');
   }
   return { thread_id, assessment, evidence, digest };
 }
 
-export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession }) {
+export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession, publicKey, authority }) {
   const { repo, pr, task_id, base, head, criteria_sha256 } = input ?? {};
   const pin = { repo, pr, task_id, base, head, criteria_sha256 };
   if (pin.repo !== CECELIA_QA_REPO || !Number.isSafeInteger(pin.pr) || pin.pr < 1
@@ -58,12 +61,13 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
     const context = liveQaStageContext(task, pin, pull);
     if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
-    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || task.result.independent_e2e
+    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || (task.result.independent_e2e
+      && !canRefreshIndependentE2E(task, pin, publicKey, authority))
       || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
       || !text(pull.head_ref)) throw Error('direct_qa_ineligible');
     const { intent, playbook, source_revision } = readCodingSelection(task.result.coding_pathway_selection);
-    return { context, intent, playbook, source_revision, branch: pull.head_ref };
+    return { context, previous: task.result.independent_e2e?.signature, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
   }
 
   const before = await current();
@@ -71,30 +75,50 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId)
     || runId === before.context.developmentRunId) throw Error('direct_qa_run_invalid');
   const { acceptance } = before.context;
-  // 进程内受管会话和外部 MCP 使用相同对照实现。函数不进入模型输入和签发凭证。
-  const { stdout, receipt } = await runSession({ pin: structuredClone(pin), entry, image, runId,
-    intent: before.intent, acceptance: [...acceptance] }, Object.freeze({ compareCli, prepareDirectCli }));
-  const { thread_id, assessment, evidence, digest } = readComparison(stdout, receipt);
-  const { checks, verdict, notes } = assessment;
-  if (thread_id === before.context.developmentRunId || evidence.runId !== runId
-    || !isDeepStrictEqual(evidence.pin, pin) || evidence.operation.entry !== entry || evidence.image !== image
-    || evidence.base.revision !== pin.base || evidence.head.revision !== pin.head
-    || ![evidence.base, evidence.head].every(run => Number.isInteger(run.code) && run.code >= 0 && run.code < 125
-      && (text(run.stdout) || text(run.stderr)))) throw Error('direct_qa_evidence_mismatch');
-  if (!['PASS', 'PASS+NOTES', 'FAIL'].includes(verdict) || (verdict === 'PASS+NOTES' && !text(notes))
-    || !Array.isArray(checks) || checks.length !== acceptance.length
-    || !acceptance.every((criterion, i) => checks[i]?.criterion === criterion
-      && typeof checks[i].passed === 'boolean' && text(checks[i].reason))) throw Error('direct_qa_verdict_invalid');
-  if (!isDeepStrictEqual(before, await current())) throw Error('direct_qa_candidate_changed');
-  const failed = evidence.head.code !== 0 || checks.some(check => !check.passed);
-  return { schema: 'poteto-direct-cli/v1', actor, thread_id, events_sha256: hash(stdout),
+  const comparisons = [];
+  const checks = [];
+  const notes = [];
+  let verdict = 'PASS';
+  while (checks.length < acceptance.length) {
+    const remaining = acceptance.slice(checks.length);
+    const { stdout, receipt } = await runSession({ pin: structuredClone(pin), entry, image, runId,
+      description: before.description, intent: before.intent, acceptance: [...remaining] },
+    Object.freeze({ compareCli, prepareDirectCli }));
+    const { thread_id, assessment, evidence, digest } = readComparison(stdout, receipt);
+    const batch = assessment.checks;
+    if (thread_id === before.context.developmentRunId || evidence.runId !== runId
+      || !isDeepStrictEqual(evidence.pin, pin) || !text(evidence.operation.entry)
+      || (entry !== undefined && evidence.operation.entry !== entry) || evidence.image !== image
+      || evidence.base.revision !== pin.base || evidence.head.revision !== pin.head
+      || ![evidence.base, evidence.head].every(run => Number.isInteger(run.code) && run.code >= 0 && run.code < 125
+        && (text(run.stdout) || text(run.stderr)))) throw Error('direct_qa_evidence_mismatch');
+    if (!['PASS', 'PASS+NOTES', 'FAIL'].includes(assessment.verdict)
+      || (assessment.verdict === 'PASS+NOTES' && !text(assessment.notes))
+      || !Array.isArray(batch) || !batch.length || batch.length > remaining.length
+      || !batch.every((check, i) => check?.criterion === remaining[i]
+        && typeof check.passed === 'boolean' && text(check.reason))) throw Error('direct_qa_verdict_invalid');
+    if (!isDeepStrictEqual(before, await current())) throw Error('direct_qa_candidate_changed');
+    comparisons.push({ thread_id, events_sha256: hash(stdout), digest, evidence, count: batch.length });
+    checks.push(...batch);
+    if (assessment.verdict === 'FAIL' || evidence.head.code !== 0 || batch.some(check => !check.passed)) {
+      verdict = 'FAIL';
+      break;
+    }
+    if (assessment.verdict === 'PASS+NOTES') {
+      verdict = assessment.verdict;
+      notes.push(assessment.notes);
+    }
+  }
+  return { schema: 'poteto-direct-cli/v1', actor, ...comparisons[0], comparisons,
     binding: { development_actor: before.context.developmentActor, development_run_id: before.context.developmentRunId,
+      ...(before.description !== null && { description_sha256: hash(before.description) }),
       intent_sha256: hash(before.intent), branch: before.branch, playbook: before.playbook, source_revision: before.source_revision },
-    digest, evidence, checks, notes, verdict: failed ? 'FAIL' : verdict };
+    checks, notes: notes.join('\n'), verdict };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
+    const { protectedFile } = await import('./poteto-qa-launch.mjs');
     const profile = JSON.parse(protectedFile('/usr/local/etc/cecelia/poteto-qa-direct.json'));
     const ledger = createPotetoQaLedger({ brainUrl: profile.brain_url,
       brainToken: protectedFile(profile.brain_token_file).trim(),
@@ -115,19 +139,24 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 // 只消费本次实际调用的结果，禁止从文件或请求导入通过报告。原始输入和输出留在隔离端。
 export async function issueDirectCli(pin, host, signingKey) {
   if (signingKey?.type !== 'private' || signingKey.asymmetricKeyType !== 'ed25519') throw Error('direct_qa_key_invalid');
-  const report = await verifyDirectCli(pin, host);
+  const report = await verifyDirectCli(pin, { ...host, publicKey: createPublicKey(signingKey) });
   if (report.verdict === 'FAIL') throw Error('direct_qa_failed');
-  const { evidence, thread_id, actor, events_sha256, digest, checks, notes, verdict, binding } = report;
-  const input = JSON.stringify([evidence.operation, evidence.image]);
+  const { evidence, actor, comparisons, checks, notes, verdict, binding } = report;
+  const inputs = comparisons.map(({ evidence: pair }) => [pair.operation, pair.image]);
+  const input = JSON.stringify(inputs.length === 1 ? inputs[0] : inputs);
   const input_sha256 = hash(input);
   const f1 = host.collectF1 ? await host.collectF1(input, evidence.runId) : null;
   if ((f1 && !pin.authority_digest) || f1?.f1_authority?.authority_digest !== pin.authority_digest)
     throw Error('direct_qa_authority_invalid');
-  const summarize = run => ({ revision: run.revision, code: run.code, input_sha256,
-    output_sha256: hash(JSON.stringify([run.stdout, run.stderr])) });
+  const runs = comparisons.map(({ evidence: pair, ...metadata }, index) => {
+    const fingerprint = hash(JSON.stringify(inputs[index]));
+    const summarize = run => ({ revision: run.revision, code: run.code, input_sha256: fingerprint,
+      output_sha256: hash(JSON.stringify([run.stdout, run.stderr])) });
+    return { ...metadata, base: summarize(pair.base), head: summarize(pair.head) };
+  });
   const claims = { schema_version: 'poteto-direct-cli-e2e/v1', ...evidence.pin, ...binding,
-    actor, thread_id, events_sha256, digest, qa_run_id: evidence.runId, input_sha256,
-    base: summarize(evidence.base), head: summarize(evidence.head),
+    actor, qa_run_id: evidence.runId, input_sha256,
+    ...(runs.length === 1 ? runs[0] : { comparisons: runs }),
     ...f1,
     checks: checks.map(c => ({ ...(f1 && { input_sha256 }), criterion_sha256: hash(c.criterion), passed: c.passed, reason_sha256: hash(c.reason) })),
     verdict, ...(verdict === 'PASS+NOTES' && { notes: hash(notes) }) };

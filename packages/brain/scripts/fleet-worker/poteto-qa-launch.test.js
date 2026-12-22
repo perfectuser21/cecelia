@@ -1,5 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync } from 'node:crypto';
 import { codingReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
+import * as probe from './poteto-qa-probe.mjs';
 import * as author from './poteto-qa-author.mjs';
 import * as qaLedger from './poteto-qa-ledger.mjs';
 import * as qaCodex from './poteto-qa-codex.mjs';
@@ -59,10 +62,11 @@ it('作者阶段只打开专用复核私钥，不能打开最终验收签发私�
 
 
 it.each([
+  ['perfectuser21/cecelia', [], null, true],
   ['perfectuser21/cecelia', [], undefined],
   ['perfectuser21/zenithjoy-workspace', [], null],
   ['perfectuser21/zenithjoy-workspace', ['原仓合后核验'], undefined],
-])('候选与用例作者的真实启动入口使用同一分期边界 %s', async (repo, expected, development_run_id) => {
+])('候选与用例作者的真实启动入口使用同一分期边界 %s', async (repo, expected, development_run_id, ordinary = false) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'poteto-qa-stage-launch-'));
   roots.push(root);
   const fixture = (name, value) => {
@@ -82,14 +86,28 @@ it.each([
   const validateParents = vi.spyOn(launcherPolicy, 'requireProtectedParents').mockImplementation(() => {});
   const loadProbe = vi.spyOn(launcherPolicy, 'loadCodingLauncher').mockReturnValue({ launcher: '/fixture' });
   const readLedger = vi.spyOn(qaLedger, 'createPotetoQaLedger').mockReturnValue({
-    readTask: async () => ({ result: { coding_pathway_selection: { ...codingReceipt('fixture').coding_pathway_selection, acceptance: [criterion] } } }),
+    readTask: async () => ({ result: {
+      coding_pathway_stage_verification: { pending_criteria: ordinary ? [] : [criterion] },
+      coding_pathway_selection: { ...codingReceipt('fixture').coding_pathway_selection, acceptance: [criterion] },
+    } }),
   });
+  const image = 'sha256:' + '7'.repeat(64);
+  const manifest = vi.spyOn(probe, 'readCaseAuthorQaManifest').mockReturnValue({ repo, image });
   const runIssuer = vi.spyOn(qaLedger, 'runManagedPotetoQa').mockResolvedValue(undefined);
   const runAuthor = vi.spyOn(author, 'authorMissingCases').mockResolvedValue(undefined);
   const judge = vi.spyOn(qaCodex, 'createReadOnlyQaSession').mockReturnValue(async () => {});
   try {
     const pin = { repo, development_run_id, ...(development_run_id === null && { criteria_sha256: 'a'.repeat(64) }) };
     await launchPotetoQa(pin, profile);
+    if (ordinary) {
+      expect(runIssuer.mock.calls[0][1].runSession).toEqual(expect.any(Function));
+      expect(runIssuer.mock.calls[0][1]).not.toHaveProperty("directCli");
+      expect(manifest).not.toHaveBeenCalled();
+      await expect(launchPotetoQa({ ...pin, phase: 'case-author' }, profile)).rejects.toThrow('phase_invalid');
+      expect(runAuthor).not.toHaveBeenCalled();
+      expect(judge).not.toHaveBeenCalled();
+      return;
+    }
     await launchPotetoQa({ ...pin, phase: 'case-author' }, profile);
     for (const entry of [runIssuer, runAuthor]) {
       expect(entry.mock.calls[0][1].readStageApproval).toEqual(expected.length ? undefined : expect.any(Function));
@@ -98,6 +116,22 @@ it.each([
     expect(JSON.parse(runIssuer.mock.calls[0][0].stdin).after_merge).toEqual(expected);
     expect(runAuthor.mock.calls[0][1].afterMerge).toEqual(expected);
   } finally {
-    for (const spy of [judge, runAuthor, runIssuer, readLedger, loadProbe, validateParents, readKey]) spy.mockRestore();
+    for (const spy of [manifest, judge, runAuthor, runIssuer, readLedger, loadProbe, validateParents, readKey]) spy.mockRestore();
   }
+});
+
+it('正式 CLI 在无待验项时向 Git 请求基线和候选，不因循环依赖停在签发前', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-direct-cli-'));
+  roots.push(cwd);
+  fs.chmodSync(cwd, 0o700);
+  const local = name => fileURLToPath(new URL(name, import.meta.url));
+  const run = spawnSync(process.execPath, ['--import', local('./fixtures/qa-direct-cli-preload.mjs'),
+    local('./poteto-qa-launch.mjs'), 'profile', 'pin'], {
+    cwd, env: { HOME: cwd, PATH: process.env.PATH }, encoding: 'utf8', timeout: 8000,
+  });
+  expect(run.stdout, '退出码 ' + run.status + ' ' + run.stderr).toBe(JSON.stringify([
+    'https://github.com/perfectuser21/cecelia.git', 'b'.repeat(40), 'a'.repeat(40),
+  ]));
+  expect(run.status).toBe(1);
+  expect(run.stderr).toContain('poteto_qa_not_verified');
 });

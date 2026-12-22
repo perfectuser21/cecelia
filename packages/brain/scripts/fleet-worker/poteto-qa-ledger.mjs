@@ -1,6 +1,6 @@
 import managedRepositories from './managed-coding-repositories.cjs';
 import { CECELIA_QA_REPO, isBuiltInQaRepository } from './poteto-qa-cases.mjs';
-import { readRegisteredQaRepository } from './poteto-qa-probe.mjs';
+import { readCaseAuthorQaManifest, readRegisteredQaRepository } from './poteto-qa-probe.mjs';
 import { createPotetoQaRunRevision } from './poteto-qa-codex.mjs';
 import { issuePotetoQa, issueToonflowPostMerge } from './poteto-qa-issuer.mjs';
 
@@ -102,9 +102,24 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, directCli }) {
+export function directCliProfile(pin, pending, readManifest = readCaseAuthorQaManifest) {
+  if (pin.repo !== CECELIA_QA_REPO || pending.length) return null;
+  const driver = readManifest(pin.repo);
+  if (pin.phase !== undefined || driver?.repo !== pin.repo
+    || typeof driver.image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(driver.image)) {
+    throw Error('direct_qa_scope_mismatch');
+  }
+  return { repo: pin.repo, image: driver.image };
+}
+
+export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, readManifest, runSession }) {
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
-    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval, directCli, readIsolatedEvidence: codex.readIsolatedEvidence,
+    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval,
+    readIsolatedEvidence: codex.readIsolatedEvidence,
+    selectDirectCli(pending) {
+      const driver = directCliProfile(job.pin, pending, readManifest);
+      if (driver) return { image: driver.image, runSession };
+    },
   });
 }
 

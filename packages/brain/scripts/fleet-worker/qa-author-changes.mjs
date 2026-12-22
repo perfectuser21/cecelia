@@ -28,7 +28,7 @@ export async function readCandidateChanges(ledger,binding,count,missing) {
 }
 
 const testPath = /(^|\/)(tests?|__tests__)(\/|$)|\.(?:test|spec)\./i;
-const sensitiveSource = /(?:^|[\/._-])(?:env|credentials?|secrets?|tokens?|passwords?|private[-_]?keys?|api[-_]?keys?|pem|key|p12|pfx|ssh|aws|gnupg)(?:$|[\/._-])/i;
+export const sensitiveSource = /(?:^|[\/._-])(?:env|credentials?|secrets?|tokens?|passwords?|private[-_]?keys?|api[-_]?keys?|pem|key|p12|pfx|ssh|aws|gnupg)(?:$|[\/._-])/i;
 
 function validCandidatePatch(file) {
   const {patch,additions,deletions,changes} = file;

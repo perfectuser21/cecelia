@@ -88,13 +88,15 @@ export function createRegisteredCodingQaJob({isolated=isIsolatedRuntime, dispatc
         if (matches.length!==1 || matches[0].id!==observed.id) continue;
         const task=matches[0], receipt=verifyCodingMergeCandidate(task,candidate);
         if (!receipt || readIndependentE2E(task,candidate,publicKey,receipt.pending_criteria)) continue;
+        const ordinary = shipped.repo === author.CECELIA_REPO && !receipt.pending_criteria?.length;
         if (headed) {
+          if (ordinary) continue;
           if (!await verifyHeadedCandidate(pool, task, candidate, base)) continue;
           if (await advanceHeadedAuthor({pool,task,candidate,dispatch,advanceAuthor})) started++;
           continue;
         }
         if (!await verifyCandidate(pool,task,candidate,base)) continue;
-        const authored = await advanceAuthor({pool,task,candidate,dispatch});
+        const authored = ordinary ? null : await advanceAuthor({pool,task,candidate,dispatch});
         if (authored !== null) {
           if (authored) started++;
           continue;
