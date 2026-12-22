@@ -6,7 +6,6 @@ const worker = root + 'scripts/fleet-worker/';
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 (async () => {
-  const { directCliProfile } = await import(worker + 'poteto-qa-launch.mjs');
   const { runManagedPotetoQa } = await import(worker + 'poteto-qa-ledger.mjs');
   const { createCodingMergeGateRouter } = await import(root + 'src/routes/coding-merge-gate.js');
   const express = require('express');
@@ -28,8 +27,6 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const pin = { repo, pr: c.pr_number, task_id: id, base, head, run_id: randomUUID(),
     development_run_id: null, criteria_sha256: hash(JSON.stringify(acceptance)) };
   const manifest = { repo, image: 'sha256:' + hash('node') };
-  const driver = directCliProfile(pin, [], () => manifest);
-  assert.equal(driver?.image, manifest.image, '普通 PR 应从仓级清单取得实跑驱动，无需逐单 direct_cli');
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const runs = [];
   const programs = {
@@ -98,7 +95,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     const ledger = { brainUrl, brainToken: token, githubToken: process.env.GITHUB_TOKEN,
       fetchFn: (url, options) => url.origin === brainUrl ? localFetch(url, options) : globalThis.fetch(url) };
     const envelope = await runManagedPotetoQa({ pin, stdin: task.description }, {
-      ledger, signingKey: privateKey, directCli: { ...driver, runSession },
+      ledger, signingKey: privateKey, readManifest: () => manifest, runSession,
       codex: { actor: 'qa', scratchRoot, model: 'offline', codexBin: process.execPath,
         codexAuth: { mode: 'subscription', home: scratchRoot },
         readIsolatedEvidence: async () => assert.fail('不应回退到草稿路径') },

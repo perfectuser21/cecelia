@@ -79,15 +79,7 @@ async function launchRecoveryQa(pin, profile) {
   });
 }
 
-export function directCliProfile(pin, pending, readManifest = readCaseAuthorQaManifest) {
-  if (pin.repo !== CECELIA_QA_REPO || pending.length) return null;
-  const driver = readManifest(pin.repo);
-  if (pin.phase !== undefined || driver?.repo !== pin.repo
-    || typeof driver.image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(driver.image)) {
-    throw Error('direct_qa_scope_mismatch');
-  }
-  return { repo: pin.repo, image: driver.image };
-}
+export { directCliProfile } from './poteto-qa-ledger.mjs';
 
 export async function launchPotetoQa(pin, profileFile) {
   if (pin?.phase === 'recovery-preflight' && process.getuid() !== 0) throw Error('poteto_qa_recovery_root_required');
@@ -161,15 +153,13 @@ export async function launchPotetoQa(pin, profileFile) {
   if (!selection) throw new Error('poteto_qa_selection_invalid');
   const { acceptance, intent } = selection;
   const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
-  const direct = directCliProfile(pin, pending(task));
-  let directCli;
-  if (direct) {
-    const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
-    directCli = { image: direct.image, runSession: request => runDirectSession(request, profile) };
-  }
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
-    { ledger, signingKey, codex, directCli, readStageApproval: stageReader(undefined, undefined, intent) });
+    { ledger, signingKey, codex, readStageApproval: stageReader(undefined, undefined, intent),
+      runSession: async request => {
+        const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
+        return runDirectSession(request, profile);
+      } });
   return { status: 'recorded', ...pin };
 }
 

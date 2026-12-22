@@ -255,7 +255,7 @@ export function collectToonflowRecoveryQaClaims(binding, { qaActor, runRevision,
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null, directCli, readIsolatedEvidence,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null, directCli: suppliedDriver, selectDirectCli, readIsolatedEvidence,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head,
     ...(pin?.authority_digest === undefined ? {} : { authority_digest: pin.authority_digest }) });
@@ -277,7 +277,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     }
     const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
     return { binding, frozen: structuredClone(task.result.coding_pathway_selection),
-      ...(directCli && { previous: structuredClone(task.result.independent_e2e) }) };
+      ...((suppliedDriver || selectDirectCli) && { previous: structuredClone(task.result.independent_e2e) }) };
   };
   const authority=await readAuthority(identity);
   assert(authority===null||validF1Authority(authority),'f1_authority_invalid');
@@ -294,7 +294,8 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
-  // 选择来自受管启动器。两种验收共用原单、权限来源和运行编号。
+  // 受管入口只依据已核验的原单选择驱动，写入前再核对同一份绑定。
+  const directCli = selectDirectCli ? selectDirectCli(binding.stage_pending) : suppliedDriver;
   if (directCli !== undefined) {
     assert(identity.repo === authorContract.CECELIA_REPO && pin.phase === undefined
       && (!authority || typeof readIsolatedEvidence === 'function') && matches(uuid, pin.run_id)

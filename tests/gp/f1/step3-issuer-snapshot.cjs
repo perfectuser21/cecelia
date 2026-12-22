@@ -90,7 +90,7 @@ async function exercise(mode,repoDir,revisions) {
 		return {...record,stdout:events({verdict:passed?'PASS':'FAIL',evidence_sha256:potetoQaObservationDigest(record)})};
 	}
 	async function runSession(request,{compareCli,prepareDirectCli}) {
-		const args={args:[],stdin};
+		const args={entry:'count.cjs',args:[],stdin};
 		// 正式执行器生成受检归档流和运行参数。断网容器内只替换容器启动边界。
 		const inSandbox=async input=>{
 			assert.equal(input.repoDir,repoDir);
@@ -221,10 +221,10 @@ async function exercise(mode,repoDir,revisions) {
 		}
 		calls.length=threads.length=0;
 	}
-	// 额外覆盖线上受管入口对 directCli 的传递。直连模式不应再启动旧的两个判定会话。
+	// 额外覆盖线上受管入口对驱动的选择。直连模式不应再启动旧的两个判定会话。
 	const managed=mode==='受管入口';
 	const issued=managed ? runManagedPotetoQa(job,{
-		ledger:external, signingKey:privateKey, directCli:deps.directCli,
+		ledger:external, signingKey:privateKey, readManifest:repo=>({repo,image:deps.directCli.image}),runSession,
 		codex:{actor:qaActor,scratchRoot:repoDir,model:'offline',codexBin:process.execPath,
 			codexAuth:{mode:'subscription',home:repoDir},
 			readIsolatedEvidence:async()=>assert.fail('无 F1 的直连不应启动旧探针')}
