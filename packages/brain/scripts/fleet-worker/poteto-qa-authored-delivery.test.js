@@ -21,8 +21,7 @@ it.each([{ headed: false, workspace:false },{ headed: true, workspace:false },{ 
   const registered=await authorMissingCases(pin,options);
   expect(registered.registrations[0]).toMatchObject({criterion,case_id:expect.stringMatching(/^reviewed-/)});
   expect(options.runJudge).toHaveBeenCalledTimes(2);
-  const saved=registry.read(keyFor());
-  const envelope=options.register.mock.calls[0][0];
+  const saved=registry.read(keyFor()), envelope=options.register.mock.calls[0][0];
   const review=readReviewedEnvelope(envelope,reviewKeys.publicKey);
   expect(review).toMatchObject({task_id:pin.task_id,repo:pin.repo,base:pin.base,head:pin.head,author_run_id:pin.run_id});
   expect(review.author_thread_id).not.toBe(review.review_thread_id);
@@ -116,7 +115,6 @@ it('受控重放要求基线红、候选绿；空断言重放不产生登记',as
   expect(fs.readdirSync(path.join(root,'registry'))).toEqual([]);
 });
 
-
 it.each([
   ['empty_proposal',85],['invalid_proposal',92],['author_unavailable',83],['author_invalid',84],
   ['review_unavailable',86],['review_invalid',87],['review_rejected',88],['registration_rejected',90],
@@ -162,12 +160,10 @@ it('原生 fetch 连接中断与连接超时均在上下文读取阶段有界重
 
 const digestJson = value => hash(JSON.stringify(value));
 function reviewRepair(mode,options,repairReason='weak_assertion',detail) {
-  const f=fixture(options);
-  const submitted=[], feedback=[];
+  const f=fixture(options), submitted=[], feedback=[];
   const old={criterion:f.criterion,assertion:{kind:'json_scalar',path:'config.json',pointer:['state'],equals:'incomplete'}};
   const corrected={criterion:f.criterion,assertion:{...old.assertion,equals:'ready'}};
-  const same=JSON.parse(JSON.stringify(old)), target=hash(f.criterion);
-  const firstThread=randomUUID();
+  const same=JSON.parse(JSON.stringify(old)), target=hash(f.criterion), firstThread=randomUUID();
   f.options.recordFeedback=(_,event)=>feedback.push(structuredClone(event));
   f.options.runJudge=vi.fn(async(prompt,instructions)=>{
     const input=JSON.parse(prompt);
@@ -331,7 +327,6 @@ process.stdout.write([{type:'thread.started',thread_id:require('node:crypto').ra
   expect(f.feedback.map(e=>e.kind)).toEqual(['repairable','approved']);
 });
 
-
 it('Workspace 前台待部署项未经受保护阶段审查时作者与登记重放均拒绝', async () => {
   const { pin, options, task } = fixture({ headed: true, workspace: true });
   await expect(authorMissingCases(pin, options)).rejects.toThrow();
@@ -480,8 +475,8 @@ it.each(['超'.repeat(513), {}, '  '])('不转发过长或无效缺口，维持�
   expect(f.options.register).not.toHaveBeenCalled();
 });
 
-it.each(['ready','unpublished'])('有头会话修订为 %s，登记须按实际双版结果裁决且保留反馈隔离',async state=>{
-  const detail={gap:'未检查状态切换后的值',expected_output:'配置应已就绪'};
+it.each([['ready','配置应已就绪'],['unpublished','配置应已就绪'],['ready','ready']])('有头会话修订为 %s，输出 %s 按实际双版结果裁决且保留反馈隔离',async(state,expected_output)=>{
+  const detail={gap:'未检查状态切换后的值',expected_output};
   const f=reviewRepair('corrected',{headed:true,noPending:true},'incomplete_coverage',detail);
   f.corrected.assertion.equals=state;
   const result=authorMissingCases(f.pin,f.options);
@@ -491,6 +486,15 @@ it.each(['ready','unpublished'])('有头会话修订为 %s，登记须按实际�
   expect(f.feedback.map(row=>row.kind)).toEqual(['repairable','approved']);
   const signed=readReviewedEnvelope(f.options.register.mock.calls[0][0],f.reviewKeys.publicKey);
   expect(signed.proposals).toEqual([f.corrected]);
-  for (const text of Object.values(detail)) expect(JSON.stringify([signed,f.feedback])).not.toContain(text);
+  for (const text of Object.values(detail)) if (text!==state) expect(JSON.stringify([signed,f.feedback])).not.toContain(text);
   expect(Boolean(f.options.readCase(f.keyFor()))).toBe(state==='ready');
+});
+
+it.each(['gap','expected_output'])('脚本注释复制复核 %s 原文时，在核差和签发前拒绝',async field=>{
+  const detail={gap:'未检查配置中的状态切换',expected_output:'读取配置的 state 应当返回 ready'};
+  const f=reviewRepair('corrected',{headed:true},'missing_observation',detail);
+  f.corrected.assertion={kind:'node_behavior',source:'// '+detail[field]+'\nconst cfg=JSON.parse(require("fs").readFileSync("config.json"));process.exitCode=cfg.state==="ready"?0:1;'};
+  await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
+  expect(f.submitted).toHaveLength(3);
+  expect(f.options.register).not.toHaveBeenCalled();
 });
