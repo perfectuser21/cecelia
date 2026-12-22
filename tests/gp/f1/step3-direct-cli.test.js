@@ -23,7 +23,7 @@ function fixture() {
   const host = { actor: 'codex:qa', entry: 'cli.mjs', image: 'sha256:' + 'c'.repeat(64),
     ledger: { readTask: async () => task, readPullRequest: async () => pull },
     runSession: async request => {
-      const args = { args: f.args ?? ['show'], stdin: '用户输入' };
+      const args = { ...(f.entry && {entry:f.entry}), args: f.args ?? ['show'], stdin: '用户输入' };
       const pair = await compareCli(request, args, async ({ revision, operation }) => {
         runs.push({ revision, operation });
         return revision === pin.base ? { code: 1, stdout: '', stderr: '旧行为' } : f.output;
@@ -202,17 +202,43 @@ it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交�
   }
 });
 
-it('仅受管配置选择直接验收，拒绝跨单、受保护范围及后置验证', async () => {
+it('普通候选复用仓级驱动，拒绝逐单开关、候选注入及跨仓配置', async () => {
   const { directCliProfile } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-launch.mjs');
   const { pin, host } = fixture();
-  const direct_cli = { ...pin, entry: host.entry, image: host.image, repo_dir: '/fixture' };
-  expect(directCliProfile({ ...pin, direct_cli }, {}, [])).toBeNull();
-  expect(directCliProfile(pin, { direct_cli }, [])).toEqual(direct_cli);
-  expect(directCliProfile({ ...pin, task_id: randomUUID() }, { direct_cli }, [])).toBeNull();
-  for (const change of [{ head: '8'.repeat(40) }, { authority_digest: '2'.repeat(64) }, { phase: 'case-author' }]) {
-    expect(() => directCliProfile({ ...pin, ...change }, { direct_cli }, [])).toThrow('direct_qa_scope_mismatch');
+  const driver = { repo: pin.repo, image: host.image, repo_dir: '/fixture' };
+  for (const candidate of [pin, { ...pin, task_id: randomUUID(), head: '8'.repeat(40) }]) {
+    expect(directCliProfile(candidate, { driver }, [])).toEqual(driver);
   }
-  expect(() => directCliProfile(pin, { direct_cli }, ['合后'])).toThrow('direct_qa_scope_mismatch');
+  expect(directCliProfile(pin, { driver }, ['合后'])).toBeNull();
+  for (const profile of [{}, { direct_cli: { ...driver, ...pin } }, { driver: { ...driver, repo: 'other' } }]) {
+    expect(() => directCliProfile({ ...pin, driver }, profile, [])).toThrow('direct_qa_scope_mismatch');
+  }
+});
+
+it('按未覆盖判据继续双版本实跑，逐次核验各入口，保留原话和判据绑定', async () => {
+  const f = fixture();
+  f.task.description = '原始需求';
+  const { coding_pathway_selection: selection, coding_pathway_stage_verification: stage } = f.task.result;
+  for (const criterion of ['第二项', '第三项']) {
+    selection.acceptance.push(criterion);
+    stage.evidence.push({ ...stage.evidence[0], criterion });
+  }
+  f.pin.criteria_sha256 = contract.criteriaDigest(selection.acceptance);
+  delete f.host.entry;
+  const invoke = f.host.runSession;
+  f.host.runSession = async request => {
+    expect(request.description).toBe(f.task.description);
+    f.entry = 'cli-' + request.acceptance.length + '.mjs';
+    return invoke(request);
+  };
+  const q = await signedFixture(f);
+  const envelope = await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
+  expect(f.runs.map(r => r.operation.entry)).toEqual(['cli-3.mjs','cli-3.mjs','cli-2.mjs','cli-2.mjs','cli-1.mjs','cli-1.mjs']);
+  const proof = JSON.parse(Buffer.from(envelope.body, 'base64url'));
+  proof.comparisons.pop();
+  q.replace(proof);
+  expect(q.read()).toBeNull();
 });
 
 it('历史原单使用原有剧本、版本和验收字段也能读回', async () => {
@@ -280,8 +306,8 @@ it('直接验收仅接受受管 F1 双版全层观测并绑定原单读回', asy
     const f = fixture();
     const pin = { ...f.pin, authority_digest: authority.digest, development_run_id: null, run_id: randomUUID() };
     const direct_cli = { ...pin, entry: f.host.entry, image: f.host.image };
-    expect(directCliProfile(pin, { direct_cli }, [])).toEqual(direct_cli);
-    expect(() => directCliProfile(f.pin, { direct_cli }, [])).toThrow('scope_mismatch');
+    const driver = { repo: pin.repo, image: f.host.image, repo_dir: '/fixture' };
+    expect(directCliProfile(pin, { driver }, [])).toEqual(driver);
     const readIsolatedEvidence = vi.fn(async request => {
       const base = request.revision === pin.base;
       expect(request.f1_authority).toEqual(authority);
