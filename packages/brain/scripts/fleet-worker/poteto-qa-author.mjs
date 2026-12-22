@@ -36,6 +36,17 @@ function repairContext(detail) {
   return {review_detail:{gap,expected_output}};
 }
 
+function echoesReviewDetail(assertion, detail) {
+  if (!detail) return false;
+  const gap=detail.gap.trim(), expected=detail.expected_output.trim();
+  return Object.entries(assertion).some(([key,field])=>[field].flat().some(value=>{
+    if (typeof value!=='string') return false;
+    // 只有标量断言的预期业务值本身允许逐字匹配；脚本及注释不豁免。
+    const scalar=assertion.kind==='json_scalar' && key==='equals' && value===expected;
+    return value.includes(gap) || (!scalar && value.includes(expected));
+  }));
+}
+
 function reviewTargets(proposals) {
   return proposals.map(p => ({criterion_sha256:createHash('sha256').update(p.criterion).digest('hex'),
     proposal_sha256:hash(p)}));
@@ -256,7 +267,8 @@ export async function authorMissingCases(pin, {ledger, runJudge, reviewKey, afte
     const revised=proposals.map((original,i)=>i===index ? replacement[0] : original);
     const revisedEntries=inspectProposals(binding,missing,revised);
     if (!proposals.every((p,i)=>i===index || isDeepStrictEqual(p,revised[i]))
-      || entries[index].case.fixture_sha256===revisedEntries[index].case.fixture_sha256)
+      || entries[index].case.fixture_sha256===revisedEntries[index].case.fixture_sha256
+      || echoesReviewDetail(revised[index].assertion,repair.review_detail))
       fail(88,'review_rejected');
     const target=reviewTargets(revised)[index];
     const comparison={previous_proposal_sha256:feedback.proposal_sha256,...target,reason:feedback.reason};
