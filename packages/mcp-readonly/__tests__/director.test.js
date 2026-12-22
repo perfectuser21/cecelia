@@ -172,6 +172,7 @@ const parent = { id: projectId, area_id: areaId, name: '隔离验证', status: '
 const area = { id: areaId, archived: false, name: '测试部' };
 const row = { id: taskId, project_id: projectId, title: '隔离用例', status: 'queued', task_type: 'codex_dev' };
 const create = { area_id: areaId, name: parent.name, confirm: 'CREATE_PROJECT' };
+const activeMap = { scope_key: 'cecelia', nodes: [{ key: 'test.feature', type: 'feature' }] };
 const enqueue = { project_id: projectId, title: row.title, description: '仅模拟上游', confirm: 'QUEUE_AND_EXECUTE' };
 
 function enable(writes = false) {
@@ -180,6 +181,7 @@ function enable(writes = false) {
   vi.stubEnv('DIRECTOR_CREATE_PROJECT', writes ? '1' : '0');
   vi.stubEnv('DIRECTOR_QUEUE_CODEX', writes ? '1' : '0');
   vi.stubEnv('DIRECTOR_CODEX_PROJECT_ID', projectId);
+  vi.stubEnv('DIRECTOR_CODEX_MAP_NODE', 'test.feature');
   app = createDirectorApp({ aud, email, jwks });
 }
 function replies(...values) {
@@ -236,10 +238,13 @@ it('拒绝不匹配的回读，不泄露其他部门的数据', async () => {
 });
 it('模拟入队后只回读，不二次派工', async () => {
   enable(true);
-  replies(area, parent, row, parent, row);
+  replies(area, parent, activeMap, row, parent, row);
   expect(await invoke('enqueue_codex_task', enqueue)).toMatchObject({ id: taskId, status: 'queued' });
-  expect(fetch.mock.calls.map(([, opt]) => opt.method)).toEqual(['GET','GET','POST','GET','GET']);
-  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ project_id: projectId, payload: { executor: 'codex' } });
+  expect(fetch.mock.calls.map(([, opt]) => opt.method)).toEqual(['GET','GET','GET','POST','GET','GET']);
+  expect(fetch.mock.calls[2][0]).toBe('http://127.0.0.1:5221/api/brain/map?scope=cecelia');
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toMatchObject({
+    project_id: projectId, map_scope_hint: ['test.feature'], payload: { executor: 'codex' },
+  });
 });
 it('跨项目依赖不能入队，写入超时不自动重试', async () => {
   enable(true);
@@ -292,8 +297,29 @@ it('归档部门不能派工，已有同名任务只标记冲突', async () => {
   replies({ ...area, archived: true });
   expect((await rpc(call('enqueue_codex_task', enqueue))).body.result.isError).toBe(true);
   expect(fetch.mock.calls.every(([, opts]) => opts.method === 'GET')).toBe(true);
-  replies(area, parent, { ...row, deduplicated: true }, parent, row);
+  replies(area, parent, activeMap, { ...row, deduplicated: true }, parent, row);
   expect(await invoke('enqueue_codex_task', enqueue)).toMatchObject({
     id: taskId, created: false, conflict: 'existing_task',
   });
+});
+
+it.each([
+  { ...activeMap, scope_key: 'other' },
+  { ...activeMap, nodes: [] },
+  { ...activeMap, nodes: [{ key: 'test.feature', type: 'artifact' }] },
+])('拒绝不属于当前仓库活动地图的派工节点 %j', async invalid => {
+  enable(true);
+  replies(area, parent, invalid);
+  const { body } = await rpc(call('enqueue_codex_task', enqueue));
+  expect(body.result.isError).toBe(true);
+  expect(fetch.mock.calls.every(([, opts]) => opts.method === 'GET')).toBe(true);
+});
+
+it('启用入队时必须指定非空节点，调用者不能自行更换节点', async () => {
+  enable(true);
+  const { body } = await rpc(call('enqueue_codex_task', { ...enqueue, map_scope_hint: ['other'] }));
+  expect(body.result?.isError || !!body.error).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+  vi.stubEnv('DIRECTOR_CODEX_MAP_NODE', ' ');
+  expect(() => createDirectorApp({ aud, email, jwks })).toThrow();
 });

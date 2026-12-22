@@ -3,6 +3,7 @@ import { z } from 'zod';
 const uuid = z.string().uuid();
 const label = z.string().trim().min(1).max(160);
 const repo = 'https://github.com/perfectuser21/cecelia';
+const routingTypes = new Set(['value_stream', 'capability', 'crosscut', 'prerequisite', 'backbone', 'feature']);
 
 export function writeTools({ areaId, get, post, project, task }, env) {
   const tools = {};
@@ -39,6 +40,7 @@ export function writeTools({ areaId, get, post, project, task }, env) {
 
   if (env.DIRECTOR_QUEUE_CODEX === '1') {
     const allowedProject = uuid.parse(env.DIRECTOR_CODEX_PROJECT_ID);
+    const nodeKey = z.string().trim().min(1).max(256).parse(env.DIRECTOR_CODEX_MAP_NODE);
     tools.enqueue_codex_task = {
       write: true,
       description: '向已批准的 Cecelia 项目创建开发任务并入队，可能立即执行。仅在用户明确授权派工后调用。严禁自动重试。',
@@ -53,10 +55,15 @@ export function writeTools({ areaId, get, post, project, task }, env) {
         const parent = await project(project_id);
         if (parent.status !== 'active') throw new Error('项目未激活');
         for (const id of new Set(depends_on)) await task(project_id, id);
+        const map = await get('map?scope=cecelia');
+        if (map.scope_key !== 'cecelia' ||
+            !map.nodes.some(node => node.key === nodeKey && routingTypes.has(node.type))) {
+          throw new Error('项目配置的节点不在活动地图中');
+        }
         const created = await post('tasks', {
           project_id, area_id: areaId, title, description, status: 'queued',
           task_type: 'codex_dev', change_kind: 'capability_change', mutation_intent: 'write',
-          repo_hint: repo, trigger_source: 'manual',
+          repo_hint: repo, map_scope_hint: [nodeKey], trigger_source: 'manual',
           payload: { executor: 'codex', depends_on: [...new Set(depends_on)] },
         });
         const row = await task(project_id, created.id);
