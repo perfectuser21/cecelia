@@ -1,4 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import express from 'express';
 import request from 'supertest';
 import { SignJWT, generateKeyPair, createLocalJWKSet, exportJWK } from 'jose';
 import { createDirectorApp } from '../director.js';
@@ -9,7 +12,8 @@ const iss = 'https://zenithjoy.cloudflareaccess.com';
 const assertion = 'Cf-Access-Jwt-Assertion';
 const list = { method: 'tools/list' };
 const call = (name, args = {}) => ({ method: 'tools/call', params: { name, arguments: args } });
-let app, jwks, privateKey, valid;
+const entry = fileURLToPath(new URL('../director.js', import.meta.url));
+let app, jwks, publicKeys, privateKey, valid;
 
 function sign(overrides = {}, key = privateKey, alg = 'RS256') {
   const exp = Math.floor(Date.now() / 1000) + 600;
@@ -26,7 +30,8 @@ function rpc(payload, token = valid) {
 beforeAll(async () => {
   const pair = await generateKeyPair('RS256');
   privateKey = pair.privateKey;
-  jwks = createLocalJWKSet({ keys: [{ ...await exportJWK(pair.publicKey), kid: 'fixture' }] });
+  publicKeys = { keys: [{ ...await exportJWK(pair.publicKey), kid: 'fixture' }] };
+  jwks = createLocalJWKSet(publicKeys);
   valid = await sign();
 });
 
@@ -35,29 +40,71 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn());
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+it.each([{ DIRECTOR_ACCESS_AUD: aud }, { DIRECTOR_ACCESS_EMAIL: email }])(
+  '启动进程缺少任一配置时退出且不打印身份', env => {
+    const result = spawnSync(process.execPath, [entry], { env, encoding: 'utf8', timeout: 3000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('DIRECTOR_ACCESS_AUD');
+    expect(result.stderr).toContain('DIRECTOR_ACCESS_EMAIL');
+    expect(result.stdout + result.stderr).not.toContain(email);
+  },
+);
+
+it('启动入口只监听本机，使用固定 Access 证书验证签名，日志不含身份或签名', async () => {
+  vi.stubEnv('DIRECTOR_ACCESS_AUD', aud);
+  vi.stubEnv('DIRECTOR_ACCESS_EMAIL', email);
+  const listen = vi.spyOn(express.application, 'listen').mockImplementation(function () { app = this; });
+  const logs = ['log', 'info', 'warn', 'error', 'debug'].map(key => vi.spyOn(console, key).mockImplementation(() => {}));
+  vi.resetModules();
+  const original = process.argv;
+  try {
+    process.argv = [process.execPath, entry];
+    await import('../director.js');
+  } finally {
+    process.argv = original;
+  }
+  expect(listen).toHaveBeenCalledExactlyOnceWith(8788, '127.0.0.1');
+  fetch.mockResolvedValueOnce(Response.json(publicKeys));
+  const response = await rpc(list).expect(200);
+  expect(response.body.result.tools).toHaveLength(2);
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(iss + '/cdn-cgi/access/certs', expect.objectContaining({
+    method: 'GET', redirect: 'manual',
+  }));
+  const denied = await sign({ email: 'another@example.invalid' });
+  await rpc(call('get_map_summary'), denied).expect(403);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const output = JSON.stringify(logs.map(log => log.mock.calls));
+  for (const value of [email, 'another@example.invalid', valid, denied]) {
+    expect(output.includes(value)).toBe(false);
+  }
+});
 
 it('缺少必要配置时拒绝启动', () => {
   expect(() => createDirectorApp({ aud: '', email, jwks })).toThrow();
   expect(() => createDirectorApp({ aud, email: ' ', jwks })).toThrow();
 });
 
-it('旧认证、明文身份、无效签名和错误声明都不能列举或调用', async () => {
+it.each([list, call('get_deployment_status')])('$method 拒绝旧认证、明文身份、无效签名和错误声明', async payload => {
   const wrongKey = await generateKeyPair('RS256');
   const otherAlg = await generateKeyPair('PS256');
   const invalid = [
-    null, await sign({}, wrongKey.privateKey), await sign({}, otherAlg.privateKey, 'PS256'),
+    null, 'malformed', await sign({}, wrongKey.privateKey), await sign({}, otherAlg.privateKey, 'PS256'),
     await sign({ iss: 'https://other.invalid' }), await sign({ aud: 'other' }),
-    await sign({ email: undefined }), await sign({ exp: undefined }), await sign({ exp: 1 }), await sign({ email: 'other@example.invalid' }),
+    await sign({ aud: undefined }), await sign({ email: undefined }), await sign({ exp: undefined }),
+    await sign({ exp: 1 }), await sign({ email: 'other@example.invalid' }),
   ];
   for (const token of invalid) {
-    for (const payload of [list, call('get_deployment_status')]) {
-      const response = await rpc(payload, token).set('Authorization', 'Bearer fixture')
-        .set('Cf-Access-Authenticated-User-Email', email);
-      expect([401, 403]).toContain(response.status);
-      expect(response.text).not.toContain(email);
-      expect(response.text).not.toContain('get_deployment_status');
-    }
+    const response = await rpc(payload, token).set('Authorization', 'Bearer fixture')
+      .set('Cf-Access-Authenticated-User-Email', email);
+    expect([401, 403]).toContain(response.status);
+    expect(response.text).not.toContain(email);
+    expect(response.text).not.toContain('get_deployment_status');
   }
   expect(fetch).not.toHaveBeenCalled();
 });
