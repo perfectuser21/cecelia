@@ -11,7 +11,7 @@ beforeAll(() => {
   });
 }, 20000);
 
-it.each(['旧版','单会话','自验','漂移','失败','缺证','未决','旧拒绝'])('统一签发及读回 %s', mode => {
+it.each(['旧版','单会话','自验','漂移','失败','缺证','未决','旧拒绝','写入前拒绝'])('统一签发及读回 %s', mode => {
   expect(run.error).toBeUndefined();
   expect(run.status, run.stderr).toBe(0);
   expect(run.stdout.split('\n')).toContain('核验通过 ' + mode);

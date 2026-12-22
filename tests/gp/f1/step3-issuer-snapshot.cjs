@@ -108,6 +108,18 @@ async function exercise(mode) {
       server.closeAllConnections();
     }
   }
+  // 模拟独立会话结束后、写入前才出现拒绝。不能只靠签发前检查拦截。
+  async function checkRejectedBeforeWrite(envelope) {
+    const rejection={exit_code:88,head,base,run_id:randomUUID()};
+    const prior=structuredClone(rejection);
+    result.coding_pathway_qa_failure=rejection;
+    const response=await api('POST',{independent_e2e:envelope});
+    assert.equal(response.status,409);
+    assert.equal(response.body.code,'CODING_MERGE_INDEPENDENT_UNVERIFIED');
+    assert.deepEqual(result.coding_pathway_qa_failure,prior);
+    assert.equal(result.independent_e2e,undefined);
+    assert.equal(writes.length,0);
+  }
   const deps={signingKey:privateKey,runRevision,readTask:async()=>task,readAuthority:async()=>null,
     readPullRequest:async()=>({repo,pr,base,head,state:'OPEN',merged:false,head_ref:branch,base_ref:'refs/heads/main'}),
     writeProof:async({independent_e2e})=>{
@@ -117,6 +129,15 @@ async function exercise(mode) {
   if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:'sha256:'+hash('node'),runSession};
   if(mode==='旧拒绝')result.coding_pathway_qa_failure={exit_code:88};
   const job={pin,stdin,qaActor:mode==='自验'?actor:qaActor,afterMerge:mode==='未决'?[criterion]:[]};
+  if(mode==='写入前拒绝'){
+    const pending=await issuePotetoQa(job,{...deps,writeProof:async()=>true});
+    const verified=readIndependentE2E({...task,result:{...result,independent_e2e:pending}},pin,publicKey);
+    assert.equal(verified.verdict,'PASS+NOTES');
+    assert.equal(verified.qa_run_id,pin.run_id);
+    assert.equal(threads.length,1);
+    await checkRejectedBeforeWrite(pending);
+    return;
+  }
   const alternatives=[];
   if(mode==='单会话'){
     for(const directCli of [deps.directCli,undefined]){
@@ -146,11 +167,18 @@ async function exercise(mode) {
   assert.equal(writes.length,1);
   assert.deepEqual(writes[0],{qa_run_id:pin.run_id,qa_actor:qaActor,base,head,
     verdict:mode==='旧版'?'PASS':'PASS+NOTES',pending_criteria:[]});
-  assert.deepEqual((await api('GET')).body.independent,writes[0]);
+  const read=await api('GET');
+  assert.equal(read.status,200);
+  assert.deepEqual(read.body.independent,writes[0]);
   if(mode==='单会话'){
+    // 两份都先在干净任务上验签成功，再验证迟到时不能覆盖原件。
     for(const other of alternatives){
       const retry=await api('POST',{independent_e2e:other});
       assert.equal(retry.status,409);
+      assert.equal(retry.body.code,'CODING_MERGE_INDEPENDENT_UNVERIFIED');
+      const readBack=await api('GET');
+      assert.equal(readBack.status,200);
+      assert.deepEqual(readBack.body.independent,writes[0]);
       assert.equal(writes.length,1);
       assert.deepEqual(result.independent_e2e,envelope);
     }
@@ -167,7 +195,7 @@ async function exercise(mode) {
   result.independent_e2e={...envelope,body:Buffer.from('{}').toString('base64url')};
   assert.equal(readIndependentE2E(task,pin,publicKey),null);
 }
-const modes=['旧版','单会话','自验','漂移','失败','缺证','未决','旧拒绝'];
+const modes=['旧版','单会话','自验','漂移','失败','缺证','未决','旧拒绝','写入前拒绝'];
 for (const mode of modes) {
   await exercise(mode);
   console.log('核验通过',mode);
