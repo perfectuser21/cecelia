@@ -8,6 +8,7 @@ const {pathToFileURL}=require('node:url');
 const root=pathToFileURL(process.cwd()+'/packages/brain/').href;
 const localFetch=globalThis.fetch;
 (async()=>{
+const {createPotetoQaLedger}=await import(root+'scripts/fleet-worker/poteto-qa-ledger.mjs');
 const {createCodingMergeGateRouter}=await import(root+'src/routes/coding-merge-gate.js');
 const {issuePotetoQa,potetoQaObservationDigest}=await import(root+'scripts/fleet-worker/poteto-qa-issuer.mjs');
 const {readIndependentE2E}=await import(root+'src/lib/poteto-independent-e2e.js');
@@ -149,12 +150,26 @@ async function exercise(mode,repoDir,revisions) {
     assert.equal(result.independent_e2e,undefined);
     assert.equal(writes.length,0);
   }
-  const deps={signingKey:privateKey,runRevision,readTask:async()=>task,readAuthority:async()=>null,
-    readPullRequest:async()=>({repo,pr,base,head,state:'OPEN',merged:false,head_ref:branch,base_ref:'refs/heads/main'}),
-    writeProof:async({independent_e2e})=>{
-      const saved=await api('POST',{independent_e2e});
-      return saved.status===200 && saved.body.independent?.qa_run_id===pin.run_id;
-    }};
+  // 受管账本实际组装 URL 和查询参数，测试只提供外部响应和本机 Brain 路由。
+  const ledger=createPotetoQaLedger({brainUrl:'http://brain.invalid',brainToken:token,
+    githubToken:process.env.GITHUB_TOKEN,fetchFn:async(url,options)=>{
+      if(url.hostname==='api.github.com'){
+        if(url.pathname==='/repos/'+repo)return Response.json({full_name:repo,default_branch:'main'});
+        assert.ok(['/repos/'+repo+'/pulls/'+pr,'/repos/'+repo+'/git/ref/heads/main'].includes(url.pathname));
+        return globalThis.fetch(url);
+      }
+      assert.equal(url.origin,'http://brain.invalid');
+      if(url.pathname==='/api/brain/tasks/'+id)return Response.json(task);
+      assert.deepEqual(Object.fromEntries(url.searchParams),{repo,pr:String(pr),base,head});
+      if(url.pathname==='/api/brain/internal/coding-merge/candidate/authority'){
+        return Response.json({verdict:'pass',task_id:id,repo,pr,base,head,authority:null});
+      }
+      assert.equal(url.pathname,'/api/brain/internal/coding-merge/candidate/independent');
+      assert.equal(options.method,'POST');
+      const saved=await api(options.method,JSON.parse(options.body));
+      return Response.json(saved.body,{status:saved.status});
+    }});
+  const deps={...ledger,signingKey:privateKey,runRevision};
   if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:image||'sha256:'+hash('node'),runSession};
   if(mode==='旧拒绝')result.coding_pathway_qa_failure={exit_code:88};
   if(mode==='原单未决'){
@@ -199,14 +214,16 @@ async function exercise(mode,repoDir,revisions) {
   }
   const envelope=await issued;
   assert.deepEqual(calls,[[base,stdin,'3'],[head,stdin,'2']]);
-  assert.equal(threads.length,mode==='旧版'?2:1,'同会话实跑应只创建一条独立线程');
-  assert.equal(new Set(threads).size,mode==='旧版'?2:1);
   assert.equal(writes.length,1);
-  assert.deepEqual(writes[0],{qa_run_id:pin.run_id,qa_actor:qaActor,base,head,
-    verdict:mode==='旧版'?'PASS':'PASS+NOTES',pending_criteria:[]});
   const read=await api('GET');
   assert.equal(read.status,200);
   assert.deepEqual(read.body.independent,writes[0]);
+  // 同一条原单经正式读接口应得到本次模型的原始结论，包括备注状态。
+  assert.equal(read.body.independent.verdict,mode==='旧版'?'PASS':'PASS+NOTES');
+  assert.deepEqual(read.body.independent,{qa_run_id:pin.run_id,qa_actor:qaActor,base,head,
+    verdict:mode==='旧版'?'PASS':'PASS+NOTES',pending_criteria:[]});
+  assert.equal(threads.length,mode==='旧版'?2:1,'同会话实跑应只创建一条独立线程');
+  assert.equal(new Set(threads).size,mode==='旧版'?2:1);
   if(mode==='旧版'){
     // 真实测试密钥下签名有效，但旧版必须有两条独立线程。
     const claims=JSON.parse(Buffer.from(envelope.body,'base64url'));
