@@ -28,7 +28,7 @@ it('拒绝未决、缺证、身份变化和迟到的拒绝，且不调用写入�
   });
   expect(check.error).toBeUndefined();
   expect(check.status, check.stderr).toBe(0);
-  expect(check.stdout.split('核验通过 ').length - 1).toBe(16);
+  expect(check.stdout.split('核验通过 ').length - 1).toBe(23);
 }, 20000);
 
 // 兼容性测试只依赖两版都有的读接口。用临时密钥签隔离样本，不依赖新版签发器。

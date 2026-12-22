@@ -206,6 +206,33 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       ];
       return { receipt, stdout: events(answer, mode === 'missing-tool' ? [] : items) };
     }
+    const probes = [];
+    let policyReads = 0;
+    let policy = null;
+    if (mode.startsWith('f1-')) {
+      const authority = {
+        schema_version: 'f1-authority/v1',
+        digest: '9'.repeat(64),
+        activity_id: 'aad25bdb-bdd6-47f4-9a99-e1176e23ac8b',
+        workflow_id: '3c55862e-8507-4e8f-a249-a2db302a0c69',
+        capability_id: 'e6f803f2-8c48-4cce-a7a1-5b1bda5e9c29',
+        activity_version_id: randomUUID(),
+        workflow_version_id: randomUUID(),
+        revision: 'e'.repeat(40),
+        source_set_sha256: 'b'.repeat(64),
+        contract_sha256: 'c'.repeat(64),
+        layers: ['scripted', 'unexpected_observation', 'exploration'].map((layer, i) => ({
+          layer,
+          case_id: `f1.${layer}`,
+          criterion: `F1 ${layer}`,
+          driver_path: `packages/brain/scripts/f1-authority/${layer}.mjs`,
+          content_sha256: String(i + 1).repeat(64),
+        })),
+      };
+      authority.digest = '3903bf8c139b5f2096464be937f6c2ed3d04aae8dde64b6bcced0f4df250df21';
+      policy = authority;
+      pin.authority_digest = policy.digest;
+    }
     const deps = {
       signingKey: privateKey,
       readTask: async () => {
@@ -214,12 +241,44 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
         return structuredClone(task);
       },
       readPullRequest: async () => pull,
-      readAuthority: async () => null,
+      readAuthority: async () => (mode === 'f1-drift' && policyReads++ ? null : structuredClone(policy)),
+      readIsolatedEvidence:
+        mode === 'f1-no-probe'
+          ? undefined
+          : async (request) => {
+              const { f1LayerObservation } = await import(root + 'src/f1-authority-evidence/evidence.js');
+              assert.deepEqual(request.f1_authority, policy);
+              assert.equal(request.qa_run_id, pin.run_id);
+              assert.equal(request.task_id, id);
+              assert.equal(request.stdin_sha256, hash(request.stdin));
+              const baseline = request.revision === base;
+              probes.push(request.revision);
+              const observations = request.criteria.map(({ criterion }, i) => {
+                const exit = baseline || (mode === 'f1-failed' && i === 1) ? 1 : 0;
+                const f1_layer = f1LayerObservation(
+                  policy,
+                  policy.layers[i],
+                  request,
+                  exit,
+                  Buffer.from(criterion),
+                  Buffer.alloc(0),
+                );
+                return {
+                  criterion,
+                  passed: !exit,
+                  f1_layer,
+                  bytes: Buffer.from(JSON.stringify({ f1_layer })),
+                };
+              });
+              if ((baseline && mode === 'f1-missing-base') || (!baseline && mode === 'f1-missing-head'))
+                observations.pop();
+              return { ...request, observations, task_id: mode === 'f1-cross' ? randomUUID() : id };
+            },
       runRevision,
       writeProof: async ({ independent_e2e }) => {
         writes.push(independent_e2e);
         result.independent_e2e = independent_e2e;
-        return readIndependentE2E(task, pin, publicKey)?.qa_run_id === pin.run_id;
+        return readIndependentE2E(task, pin, publicKey, [], policy)?.qa_run_id === pin.run_id;
       },
     };
     if (mode !== 'legacy')
@@ -230,7 +289,30 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       qaActor: mode === 'self' ? actor : qaActor,
       afterMerge: mode === 'pending' ? [criterion] : [],
     };
+    const before = structuredClone(policy);
     const issued = issuePotetoQa(job, deps);
+    if (mode === 'f1-valid') {
+      const envelope = await issued;
+      assert.deepEqual(writes, [envelope]);
+      assert.deepEqual(probes, [base, head]);
+      assert.deepEqual(policy, before);
+      const proof = JSON.parse(Buffer.from(envelope.body, 'base64url'));
+      assert.deepEqual(
+        proof.f1_base_layers.map((row) => row.exit_code),
+        [1, 1, 1],
+      );
+      assert.deepEqual(
+        proof.f1_authority.layers.map((row) => row.exit_code),
+        [0, 0, 0],
+      );
+      assert.equal(readIndependentE2E(task, pin, publicKey, [], policy)?.verdict, 'PASS');
+      assert.equal(readIndependentE2E(task, pin, publicKey), null);
+      assert.equal(
+        readIndependentE2E(task, pin, publicKey, [], { ...policy, digest: hash('changed') }),
+        null,
+      );
+      return;
+    }
     if (mode === 'legacy' || mode === 'valid') {
       const envelope = await issued;
       assert.deepEqual(writes, [envelope]);
@@ -267,11 +349,12 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       },
       mode,
     );
+    assert.deepEqual(policy, before);
     assert.deepEqual(writes, [], mode);
     assert.equal(result.independent_e2e, undefined, mode);
     assert.deepEqual(result.coding_pathway_qa_failure, prior, mode);
     assert.equal(legacyCalls, 0, mode);
-    if (['self', 'stage', 'pending', 'prior'].includes(mode)) {
+    if (['self', 'stage', 'pending', 'prior', 'f1-no-probe'].includes(mode)) {
       assert.equal(sessions, 0, mode);
       assert.deepEqual(calls, [], mode);
     } else {
@@ -303,6 +386,13 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
     'prior',
     'valid',
     'late',
+    'f1-valid',
+    'f1-missing-base',
+    'f1-missing-head',
+    'f1-failed',
+    'f1-cross',
+    'f1-drift',
+    'f1-no-probe',
   ]) {
     await exercise(mode);
     console.log('核验通过 ' + mode);
