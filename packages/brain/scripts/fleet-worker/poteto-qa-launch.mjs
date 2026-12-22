@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
+import { hasCompleteCodingPathwayEvidence, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { authorMissingCases, authorFailureExitCode, readCaseRegistration } from './poteto-qa-author.mjs';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
@@ -140,7 +140,8 @@ export async function launchPotetoQa(pin, profileFile) {
     } : undefined;
   };
   const readTask = () => createPotetoQaLedger(ledger).readTask(pin.task_id);
-  const pending = task => task.result?.coding_pathway_stage_verification?.pending_criteria ?? [];
+  const pending = task => hasCompleteCodingPathwayEvidence(task) ? []
+    : task.result?.coding_pathway_stage_verification?.pending_criteria ?? [];
   if (pin.phase === 'case-author') {
     if (pin.repo === CECELIA_QA_REPO && !pending(await readTask()).length) throw Error('poteto_qa_phase_invalid');
     const reviewKey = createPrivateKey(protectedFile(reviewKeyFile));

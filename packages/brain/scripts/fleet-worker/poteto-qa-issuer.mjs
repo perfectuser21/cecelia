@@ -273,10 +273,11 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     const task = await readTask(identity.task_id);
     // 探针运行期间可能另有结论。写入端仍须原子核对原单。
     if (beforeDirectWrite) {
-      assert(!task?.result?.qa_stage_seal && !task?.result?.coding_pathway_qa_failure && !task?.result?.independent_e2e, 'task_changed');
+      assert(!task?.result?.qa_stage_seal && !task?.result?.coding_pathway_qa_failure, 'task_changed');
     }
     const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
-    return { binding, frozen: structuredClone(task.result.coding_pathway_selection) };
+    return { binding, frozen: structuredClone(task.result.coding_pathway_selection),
+      ...(directCli && { previous: structuredClone(task.result.independent_e2e) }) };
   };
   const authority=await readAuthority(identity);
   assert(authority===null||validF1Authority(authority),'f1_authority_invalid');
@@ -327,7 +328,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     });
     const directPin = binding.development_run_id && pin.criteria_sha256 === undefined
       ? { ...pin, criteria_sha256: authorContract.criteriaDigest(binding.acceptance) } : pin;
-    return issueDirectCli(directPin, { actor: qaActor, ledger, collectF1, entry: directCli.entry,
+    return issueDirectCli(directPin, { actor: qaActor, ledger, collectF1, authority, entry: directCli.entry,
       image: directCli.image, runSession: directCli.runSession }, signingKey);
   }
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;

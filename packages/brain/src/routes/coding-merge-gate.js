@@ -7,7 +7,7 @@ import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { TOONFLOW_QA_SEAL, REGISTERED_QA_SEAL } from '../lib/coding-pathway-completion.js';
-import { QA_STAGE_SEAL, readIndependentE2E, readSignedIndependentBody } from '../lib/poteto-independent-e2e.js';
+import { QA_STAGE_SEAL, canRefreshIndependentE2E, readIndependentE2E, readSignedIndependentBody } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { readAuthorRejection } from '../lib/registered-qa-author.js';
@@ -167,11 +167,8 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       const isDirect = value => readSignedIndependentBody(value, independentPublicKey)?.schema_version === 'poteto-direct-cli-e2e/v1';
       const direct = independent && !action && isDirect(envelope);
       const stored = rows[0].result?.independent_e2e;
-      // 保护已登记的单会话凭证，包含旧格式回执迟到的情况。
-      if (independent && !action && req.method === 'POST' && stored && !isDeepStrictEqual(envelope, stored)
-        && (direct || isDirect(stored))) {
-        return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
-      }
+      const replacing = independent && !action && req.method === 'POST' && stored
+        && !isDeepStrictEqual(envelope, stored) && (direct || isDirect(stored));
       const verifyGitHub = direct || verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
       const registeredWorker = registeredRepo && rows[0].task_type === 'codex_dev';
       if ((registeredRepo && independent && !registeredWorker)
@@ -183,6 +180,9 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
       }
       const decide = async (db, task, authority) => {
+        if (replacing && (!direct || !canRefreshIndependentE2E(task, { ...identity, base }, independentPublicKey, authority))) {
+          return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        }
         if (action === 'authority') return reply(200, { ...receipt, base, authority });
         if (action) return { dispatch: { task, authority, candidate: {
           ...identity, base, retry, ...(authority && { authority_digest: authority.digest }),

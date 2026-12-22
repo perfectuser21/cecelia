@@ -169,7 +169,7 @@ it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交�
   vi.stubGlobal('fetch', async url => Response.json(String(url).endsWith('/git/ref/heads/main')
     ? { ref: 'refs/heads/main', object: { type: 'commit', sha: active } }
     : { number: pr, html_url: stage.pr_url, state: 'open', draft: false, merged: false,
-      head: { sha: head, ref: task.payload.branch, repo: { full_name: repo } }, base: { ref: 'main', sha: base, repo: { full_name: repo, default_branch: 'main' } } }));
+      head: { sha: head, ref: task.payload.branch, repo: { full_name: repo } }, base: { ref: 'main', sha: pin.base, repo: { full_name: repo, default_branch: 'main' } } }));
   try {
     const pool = { query: async (sql, values) => {
       if (sql.includes('UPDATE tasks')) {
@@ -182,7 +182,7 @@ it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交�
     app.use(express.json(), createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
       transaction: (db, _id, action) => action(db), readCandidateImpact: async () => ({ required: false }) }));
     const call = method => request(app)[method]('/candidate/independent')
-      .query({ repo, pr, head, base }).set('Authorization', 'Bearer ' + token);
+      .query({ repo, pr, head, base: pin.base }).set('Authorization', 'Bearer ' + token);
     host.ledger.writeProof = async ({ independent_e2e }) => {
       const response = await call('post').send({ independent_e2e });
       expect(response.body).toMatchObject({ verdict: 'pass', independent: { verdict: 'PASS' } });
@@ -194,8 +194,16 @@ it('现有独立验收 HTTP 入口能提交并读回本次隔离结果，提交�
     expect((await call('get')).status).toBe(409);
     row.claimed_by = task.claimed_by;
     expect((await call('get')).status).toBe(200);
+    const old = row.result.independent_e2e;
     active = 'd'.repeat(40);
     expect((await call('get')).status).toBe(409);
+    pin.base = active;
+    host.ledger.readPullRequest = async () => ({ ...pin, base_ref: 'refs/heads/main',
+      head_ref: task.payload.branch, state: 'OPEN', merged: false });
+    await issueDirectCli(pin, host, privateKey);
+    expect((await call('get')).body.independent).toMatchObject({ head, base: active, verdict: 'PASS' });
+    expect((await call('post').send({ independent_e2e: old })).status).toBe(409);
+    expect(row.result.independent_e2e).not.toEqual(old);
   } finally {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -246,6 +254,9 @@ it('历史原单使用原有剧本、版本和验收字段也能读回', async (
   const { playbook, source_revision, acceptance, ...rest } = f.task.result.coding_pathway_selection;
   f.task.result.coding_pathway_selection = { ...rest, play: playbook, upstream_sha: source_revision, dod: acceptance };
   const q = await signedFixture(f);
+  await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
+  f.pin.base = f.pull.base = 'd'.repeat(40);
   await q.submit();
   expect(q.read()?.verdict).toBe('PASS');
 });
@@ -387,11 +398,16 @@ it('同一候选补齐完整凭证后，旧阶段待验清单不再阻断独立�
   const result = f.task.result;
   result.coding_pathway_selection.acceptance.push('第二项');
   f.pin.criteria_sha256 = contract.criteriaDigest(result.coding_pathway_selection.acceptance);
-  const { stage, pending_criteria, ...full } = result.coding_pathway_stage_verification;
-  pending_criteria.push('第二项');
+  const full = result.coding_pathway_stage_verification;
+  full.pending_criteria.push('第二项');
   result.coding_pathway_verification = { ...full, verdict: 'pass',
     evidence: [...full.evidence, { ...full.evidence[0], criterion: '第二项' }] };
+  delete result.coding_pathway_verification.pending_criteria;
+  delete result.coding_pathway_verification.stage;
   const q = await signedFixture(f);
+  await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
+  f.pin.base = f.pull.base = 'd'.repeat(40);
   await q.submit();
   expect(q.read()?.verdict).toBe('PASS');
 });

@@ -1,5 +1,6 @@
 import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
-import { createHash, randomUUID, sign } from 'node:crypto';
+import { canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -48,7 +49,7 @@ function readComparison(stdout, receipt) {
   return { thread_id, assessment, evidence, digest };
 }
 
-export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession }) {
+export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession, publicKey, authority }) {
   const { repo, pr, task_id, base, head, criteria_sha256 } = input ?? {};
   const pin = { repo, pr, task_id, base, head, criteria_sha256 };
   if (pin.repo !== CECELIA_QA_REPO || !Number.isSafeInteger(pin.pr) || pin.pr < 1
@@ -61,12 +62,13 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
     const context = liveQaStageContext(task, pin, pull);
     if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
-    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || task.result.independent_e2e
+    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || (task.result.independent_e2e
+      && !canRefreshIndependentE2E(task, pin, publicKey, authority))
       || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
       || !text(pull.head_ref)) throw Error('direct_qa_ineligible');
     const { intent, playbook, source_revision } = readCodingSelection(task.result.coding_pathway_selection);
-    return { context, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
+    return { context, previous: task.result.independent_e2e?.signature, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
   }
 
   const before = await current();
@@ -137,7 +139,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 // 只消费本次实际调用的结果，禁止从文件或请求导入通过报告。原始输入和输出留在隔离端。
 export async function issueDirectCli(pin, host, signingKey) {
   if (signingKey?.type !== 'private' || signingKey.asymmetricKeyType !== 'ed25519') throw Error('direct_qa_key_invalid');
-  const report = await verifyDirectCli(pin, host);
+  const report = await verifyDirectCli(pin, { ...host, publicKey: createPublicKey(signingKey) });
   if (report.verdict === 'FAIL') throw Error('direct_qa_failed');
   const { evidence, actor, comparisons, checks, notes, verdict, binding } = report;
   const inputs = comparisons.map(({ evidence: pair }) => [pair.operation, pair.image]);
