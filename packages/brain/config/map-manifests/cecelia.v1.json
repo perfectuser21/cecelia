@@ -24,7 +24,8 @@
         "apps/api/features/gtd/pages/GTDInbox.tsx", "apps/api/features/gtd/components/QuickCapture.tsx",
         "apps/api/features/navigation.ts", "apps/api/features/navigation.test.ts",
         "apps/api/features/shared/components/CeceliaChat.tsx",
-        "apps/api/features/cecelia/pages/ConsciousnessChat.tsx", "apps/api/features/cecelia/components/CommandPalette.tsx"
+        "apps/api/features/cecelia/pages/ConsciousnessChat.tsx", "apps/api/features/cecelia/components/CommandPalette.tsx",
+        "packages/mcp-readonly/director.js", "packages/mcp-readonly/__tests__/director.test.js"
       ]
     },
     { "key": "G2", "name": "收件箱", "value_stream_key": "butler", "order": 2, "aliases": ["F6"], "exact_paths": ["scripts/notion-create-issue.js"] },
