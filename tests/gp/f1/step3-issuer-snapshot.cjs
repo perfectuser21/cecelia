@@ -93,13 +93,29 @@ async function exercise(mode,repoDir,revisions) {
   async function runSession(request) {
     const args={args:[],stdin};
     const {compareCli}=await import(root+'scripts/fleet-worker/poteto-qa-direct-tool.mjs');
-    const comparison=await compareCli({...request,repoDir},args,image?undefined:({revision,operation,repoDir:dir})=>{
-      assert.equal(dir,repoDir);
-      assert.deepEqual(operation,{entry:'count.cjs',args:[],stdin});
-      return execute(revision,operation.stdin,operation.entry,operation.args);
-    });
+    // 正式执行器生成受检归档流和运行参数。断网容器内只替换容器启动边界。
+    const {prepareDirectCli}=await import(root+'scripts/fleet-worker/poteto-qa-direct-driver.mjs');
+    const inSandbox=async input=>{
+      assert.equal(input.repoDir,repoDir);
+      assert.deepEqual(input.operation,{entry:'count.cjs',args:[],stdin});
+      const plan=await prepareDirectCli(input,process.execPath);
+      const cwd=fs.mkdtempSync(path.join(repoDir,'standalone-'));
+      try {
+        const child=require('node:child_process').execFile('/bin/sh',plan.argv,{
+          cwd,env:{PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TMPDIR:repoDir},
+          timeout:8000,maxBuffer:65536
+        });
+        let stdout='',stderr='';
+        child.stdout.on('data',chunk=>stdout+=chunk);
+        child.stderr.on('data',chunk=>stderr+=chunk);
+        const [[code,signal]]=await Promise.all([once(child,'close'),plan.writeArchive(child.stdin)]);
+        assert.equal(signal,null);
+        return {code,stdout,stderr};
+      } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
+    };
+    const comparison=await compareCli({...request,repoDir},args,image?undefined:inSandbox);
     const {digest,evidence:pair}=comparison, receipt=JSON.stringify(comparison);
-    if(image){
+    {
       assert.equal(pair.base.code,0);
       assert.equal(pair.head.code,mode==='命令失败'?1:0);
       for(const row of [pair.base,pair.head])calls.push([row.revision,pair.operation.stdin,row.stdout.trim()]);

@@ -22,7 +22,7 @@ function validate({ repoDir, image, revision, operation }) {
   }
 }
 
-async function runArchive(repoDir, revision, id) {
+async function runArchive(writeArchive, id) {
   let child;
   const result = new Promise((resolve, reject) => {
     child = execFile(docker, ['start', '--attach', '--interactive', id],
@@ -31,6 +31,19 @@ async function runArchive(repoDir, revision, id) {
         resolve({ code: error?.code ?? 0, stdout, stderr });
       });
   });
+  try {
+    const [run] = await Promise.all([result, writeArchive(child.stdin)]);
+    const state = JSON.parse((await command(docker, ['inspect', '--format={{json .State}}', id], limits)).stdout);
+    if (state.Status !== 'exited' || state.Error || state.OOMKilled || state.ExitCode !== run.code
+      || run.code < 0 || run.code >= 125) throw Error('direct_cli_exit_unconfirmed');
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    return { code: run.code, stdout: decoder.decode(run.stdout), stderr: decoder.decode(run.stderr) };
+  } finally {
+    child.kill('SIGKILL');
+  }
+}
+
+async function streamCommit(repoDir, revision, target) {
   const archive = spawn(git, ['-C', repoDir, 'archive', '--format=tar', revision],
     { ...limits, env: gitEnv, stdio: ['ignore', 'pipe', 'ignore'] });
   const completed = new Promise((resolve, reject) => {
@@ -38,19 +51,14 @@ async function runArchive(repoDir, revision, id) {
     archive.once('close', code => code === 0 ? resolve() : reject(Error('direct_cli_archive_failed')));
   });
   try {
-    const [run] = await Promise.all([result, completed, pipeline(archive.stdout, child.stdin)]);
-    const state = JSON.parse((await command(docker, ['inspect', '--format={{json .State}}', id], limits)).stdout);
-    if (state.Status !== 'exited' || state.Error || state.OOMKilled || state.ExitCode !== run.code
-      || run.code < 0 || run.code >= 125) throw Error('direct_cli_exit_unconfirmed');
-    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-    return { code: run.code, stdout: decoder.decode(run.stdout), stderr: decoder.decode(run.stderr) };
+    await Promise.all([completed, pipeline(archive.stdout, target)]);
   } finally {
     archive.kill('SIGKILL');
-    child.kill('SIGKILL');
   }
 }
 
-export async function runDirectCli(input) {
+// 只准备受检提交和容器入口，不运行宿主程序。运行时固定使用下方的隔离容器。
+export async function prepareDirectCli(input, nodeBin = '/usr/local/bin/node') {
   const request = structuredClone(input);
   validate(request);
   const { repoDir, image, revision, operation: { entry, args, stdin } } = request;
@@ -59,20 +67,27 @@ export async function runDirectCli(input) {
     || !/^100(?:644|755) blob /.test(await read('ls-tree', revision, '--', entry))) {
     throw Error('direct_cli_entry_unavailable');
   }
+  const argv = ['-ceu',
+    'file=$(mktemp) || exit 125; exec 3<"$file"; printf %s "$1" | base64 -d > "$file" || exit 125; '
+      + 'rm -f "$file"; shift; tar -xf - || exit 125; test -f "$2" && test ! -L "$2" || exit 125; '
+      + 'runtime=$1; shift; exec "$runtime" -- "$@" <&3 3<&-',
+    'direct-cli', Buffer.from(stdin).toString('base64'), nodeBin, './' + entry, ...args];
+  return { image, argv, writeArchive: target => streamCommit(repoDir, revision, target) };
+}
+
+export async function runDirectCli(input) {
+  const { image, argv, writeArchive } = await prepareDirectCli(input);
   const { stdout } = await command(docker, ['create', '--interactive', '--pull=never', '--network=none',
     '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534',
     '--memory=512m', '--memory-swap=512m', '--cpus=1', '--pids-limit=64', '--log-driver=none',
     '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m',
     '--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=256m,uid=65534,gid=65534,mode=0700',
-    '--workdir=/workspace', '--env=HOME=/tmp', '--entrypoint=/bin/sh', image, '-ceu',
-    'printf %s "$1" | base64 -d > /tmp/input || exit 125; shift; tar -xf - || exit 125; '
-      + 'test -f "$1" && test ! -L "$1" || exit 125; exec /usr/local/bin/node -- "$@" < /tmp/input',
-    'direct-cli', Buffer.from(stdin).toString('base64'), './' + entry, ...args], limits)
+    '--workdir=/workspace', '--env=HOME=/tmp', '--entrypoint=/bin/sh', image, ...argv], limits)
     .catch(() => { throw Error('direct_cli_create_failed'); });
   const id = stdout.trim();
   if (!/^[a-f0-9]{64}$/.test(id)) throw Error('direct_cli_create_failed');
   try {
-    return await runArchive(repoDir, revision, id);
+    return await runArchive(writeArchive, id);
   } finally {
     await command(docker, ['rm', '--force', '--volumes', id], limits);
   }
