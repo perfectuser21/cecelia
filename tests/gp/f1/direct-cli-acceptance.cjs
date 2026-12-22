@@ -16,18 +16,25 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
   const { codingStageReceipt } = await import(root + 'src/routes/__tests__/helpers/coding-pathway-receipt.js');
   const scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qa-');
-  const publicKey = createPublicKey(fs.readFileSync('/trusted/public'));
   const unrelatedKey = generateKeyPairSync('ed25519').publicKey;
-  const launcher = policy.loadCodingLauncher('/trusted/launcher.json', { requireRelease: true });
-  if (!launcher) throw Error('缺少受保护测试启动器');
-  const manifest = JSON.parse(fs.readFileSync('/trusted/probe/poteto-qa-cases.json'));
   const legacyCase = { id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
     fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') };
-  fs.mkdirSync('/tmp/auth', { mode: 0o700 });
-  fs.mkdirSync('/tmp/scratch', { mode: 0o700 });
-  fs.writeFileSync('/tmp/auth/auth.json', JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: randomUUID() }),
-    { mode: 0o600 });
+  function protectedRuntime() {
+    const launcher = policy.loadCodingLauncher('/trusted/launcher.json', { requireRelease: true });
+    if (!launcher) throw Error('缺少受保护测试启动器');
+    fs.mkdirSync('/tmp/auth', { mode: 0o700 });
+    fs.mkdirSync('/tmp/scratch', { mode: 0o700 });
+    fs.writeFileSync('/tmp/auth/auth.json', JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: randomUUID() }),
+      { mode: 0o600 });
+    return { launcher, publicKey: createPublicKey(fs.readFileSync('/trusted/public')),
+      token: fs.readFileSync('/trusted/token', 'utf8'),
+      manifest: JSON.parse(fs.readFileSync('/trusted/probe/poteto-qa-cases.json')) };
+  }
   const repoDir = fs.mkdtempSync(scratchRoot + '/repo-');
+  const host = process.argv[2] === '--host-ledger'
+    ? (await import(root + '../../tests/gp/f1/helpers/direct-cli-host.mjs')).createHost({ repoDir, scratchRoot, legacyCase })
+    : null;
+  const { launcher, publicKey, token, manifest } = host ?? protectedRuntime();
   const git = (...args) => execFileSync('/usr/bin/git', ['-C', repoDir, ...args], {
     encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   }).trim();
@@ -64,13 +71,10 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     const bridge = process.env.KERNEL_FLEET_BRIDGE_TOKEN = randomUUID();
     let node, pin, evaluationError;
     const stateRoot = scratchRoot + '/state';
-    const runner = policy.createCodingRunner({ stateRoot, ...launcher });
-    const fleet = createFleetWorkerServer({ machineId: machine, attemptToken: bridge, potetoQaRunner: runner });
     const runs = [];
     const outputs = [], inputs = [];
     let covered = 0, writes = 0;
     const evaluateArchivePair = async request => {
-      assert.ok(request.context.paths.includes('count.cjs'));
       assert.equal(request.entry, undefined);
       assert.equal(request.description, task.description);
       assert.equal(request.intent, selection.intent);
@@ -113,7 +117,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
       return { receipt, stdout: events.map(e => JSON.stringify(e)).join('\n') };
     };
     const localFetch = globalThis.fetch;
-    const token = process.env.CECELIA_INTERNAL_TOKEN = fs.readFileSync('/trusted/token', 'utf8');
+    process.env.CECELIA_INTERNAL_TOKEN = token;
     process.env.GITHUB_TOKEN = randomUUID();
     const pr = c.pr_number, branch = task.payload.branch;
     globalThis.fetch = async (url, options) => {
@@ -163,6 +167,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     app.get('/input', (req, res) => res.json({ repoDir, legacyCase }));
     app.post('/evaluate', async (req, res) => {
       try {
+        assert.ok(req.body.context.paths.includes('count.cjs'));
         res.json(await evaluateArchivePair(req.body));
       } catch (error) {
         evaluationError = error;
@@ -172,7 +177,11 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     const prefix = '/api/brain/internal/coding-merge';
     app.use(prefix, createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
       transaction: (db, _id, fn) => fn(db), readCandidateImpact: async () => ({ required: false }) }));
-    const server = app.listen(8181, '127.0.0.1');
+    const server = app.listen(host ? 0 : 8181, '127.0.0.1');
+    const runner = host
+      ? host.createRunner({ task, evaluate: evaluateArchivePair, brainUrl: () => 'http://127.0.0.1:' + server.address().port })
+      : policy.createCodingRunner({ stateRoot, ...launcher });
+    const fleet = createFleetWorkerServer({ machineId: machine, attemptToken: bridge, potetoQaRunner: runner });
     try {
       await once(server, 'listening');
       fleet.listen(0, '127.0.0.1');
@@ -187,24 +196,27 @@ const hash = value => createHash('sha256').update(value).digest('hex');
       assert.equal(start.status, 202, JSON.stringify(launched));
       pin = { repo, pr, task_id: id, base, head, run_id: launched.run_id,
         development_run_id: null, criteria_sha256: hash(JSON.stringify(acceptance)) };
-      const request = JSON.parse(fs.readFileSync(stateRoot + '/' + id + '/' + pin.run_id + '/request.json'));
+      const request = host ? await runner.readRequest()
+        : JSON.parse(fs.readFileSync(stateRoot + '/' + id + '/' + pin.run_id + '/request.json'));
       const { request_nonce, machine_id, ...identity } = request;
       assert.equal(machine_id, machine);
       assert.ok(request_nonce);
       assert.equal(Object.hasOwn(request, 'direct_cli'), false);
       assert.equal(request.phase, undefined);
       assert.deepEqual(identity, pin);
-      let state = runner.inspect(request);
-      const deadline = Date.now() + 20000;
-      while (state.status !== 'exited' && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 50));
-        state = runner.inspect(request);
+      if (!host) {
+        let state = runner.inspect(request);
+        const deadline = Date.now() + 20000;
+        while (state.status !== 'exited' && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          state = runner.inspect(request);
+        }
+        if (evaluationError) throw evaluationError;
+        if (state.status !== 'exited' || state.signal || ![0, 13, 78].includes(state.exit_code)) {
+          throw Error('启动环境异常 ' + JSON.stringify(state));
+        }
+        assert.equal(state.exit_code, 0, '普通验收必须完成双版实跑并签发');
       }
-      if (evaluationError) throw evaluationError;
-      if (state.status !== 'exited' || state.signal || ![0, 13, 78].includes(state.exit_code)) {
-        throw Error('启动环境异常 ' + JSON.stringify(state));
-      }
-      assert.equal(state.exit_code, 0, '普通验收必须完成双版实跑并签发');
       assert.equal(writes, 1);
       const envelope = result.independent_e2e;
       const claims = JSON.parse(Buffer.from(envelope.body, 'base64url'));

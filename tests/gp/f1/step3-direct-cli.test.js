@@ -416,7 +416,9 @@ it('同一候选补齐完整凭证后，旧阶段待验清单不再阻断独立�
 
 it.each(['acceptance', 'github-evidence', 'regression'])('独立双版验收快照 %s', scenario => {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
-  const run = spawnSync(process.execPath, ['tests/gp/f1/direct-cli-' + scenario + '.cjs'], {
+  const args = ['tests/gp/f1/direct-cli-' + scenario + '.cjs'];
+  if (scenario === 'acceptance') args.push('--host-ledger');
+  const run = spawnSync(process.execPath, args, {
     cwd: root, encoding: 'utf8', timeout: 10000, env: { LANG: 'C.UTF-8' },
   });
   expect(run.error).toBeUndefined();
