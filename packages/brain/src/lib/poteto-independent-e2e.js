@@ -93,7 +93,19 @@ function readDirectClaims(task, identity, p, pending, authority) {
   const selection = readTaskCodingSelection(task);
   const candidate = task.result?.ship_candidate;
   const devRun = task.payload?.current_run_id ?? null;
-  if (authority != null || !Array.isArray(pending) || pending.length || !selection || !candidate
+  if (authority != null) {
+    if ((identity.authority_digest !== undefined && identity.authority_digest !== authority.digest)
+      || !Array.isArray(p.checks) || p.checks.some(row => row?.input_sha256 !== p.input_sha256 || row.pending !== undefined)
+      || !validateF1Evidence({ ...p, evidence: p.checks }, authority, identity)
+      || !Array.isArray(p.f1_base_layers) || p.f1_base_layers.length !== authority.layers.length
+      || !authority.layers.every((layer, index) => {
+        const row = p.f1_base_layers[index];
+        return row?.revision === identity.base && Number.isInteger(row.exit_code)
+          && row.exit_code >= 0 && row.exit_code <= 255 && hash(row.artifact_sha256) && hash(row.observation_sha256)
+          && ['layer','case_id','criterion','driver_path','content_sha256'].every(key => row[key] === layer[key]);
+      })) return null;
+  } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
+  if (!Array.isArray(pending) || pending.length || !selection || !candidate
     || task.result.coding_pathway_qa_failure || task.result[QA_STAGE_SEAL]
     || task.result.coding_pathway_stage_verification?.pending_criteria?.length
     || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo

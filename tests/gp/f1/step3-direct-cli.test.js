@@ -268,3 +268,53 @@ it('直接签发结果不另造运行编号', async () => {
   await q.submit();
   expect(q.read().qa_run_id).toBe(f.pin.run_id);
 });
+
+it('直接验收仅接受受管 F1 双版全层观测并绑定原单读回', async () => {
+  const { issuePotetoQa } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-issuer.mjs');
+  const { directCliProfile } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-launch.mjs');
+  const { f1LayerObservation } = await import('../../../packages/brain/src/f1-authority-evidence/evidence.js');
+ const authority={schema_version:'f1-authority/v1',digest:'9'.repeat(64),activity_id:'aad25bdb-bdd6-47f4-9a99-e1176e23ac8b',workflow_id:'3c55862e-8507-4e8f-a249-a2db302a0c69',capability_id:'e6f803f2-8c48-4cce-a7a1-5b1bda5e9c29',activity_version_id:randomUUID(),workflow_version_id:randomUUID(),revision:'e'.repeat(40),source_set_sha256:'b'.repeat(64),contract_sha256:'c'.repeat(64),layers:['scripted','unexpected_observation','exploration'].map((layer,i)=>({layer,case_id:`f1.${layer}`,criterion:`F1 ${layer}`,driver_path:`packages/brain/scripts/f1-authority/${layer}.mjs`,content_sha256:String(i+1).repeat(64)}))};
+  authority.digest = '3903bf8c139b5f2096464be937f6c2ed3d04aae8dde64b6bcced0f4df250df21';
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  for (const mode of ['通过', '基线缺层', '候选失败', '跨单', '配置漂移', '无探针']) {
+    const f = fixture();
+    const pin = { ...f.pin, authority_digest: authority.digest, development_run_id: null, run_id: randomUUID() };
+    const direct_cli = { ...pin, entry: f.host.entry, image: f.host.image };
+    expect(directCliProfile(pin, { direct_cli }, [])).toEqual(direct_cli);
+    expect(() => directCliProfile(f.pin, { direct_cli }, [])).toThrow('scope_mismatch');
+    const readIsolatedEvidence = vi.fn(async request => {
+      const base = request.revision === pin.base;
+      expect(request.f1_authority).toEqual(authority);
+      const observations = request.criteria.map(({ criterion }, i) => {
+        const exit = base || (i === 1 && mode === '候选失败') ? 1 : 0;
+        const f1_layer = f1LayerObservation(authority, authority.layers[i], request, exit, Buffer.from('result'), Buffer.alloc(0));
+        return { criterion, passed: !exit, f1_layer, bytes: Buffer.from(JSON.stringify({ f1_layer })) };
+      });
+      if (base && mode === '基线缺层') observations.pop();
+      return { ...request, observations, task_id: mode === '跨单' ? randomUUID() : request.task_id };
+    });
+    const writeProof = vi.fn(async ({ independent_e2e }) => {
+      f.task.result.independent_e2e = independent_e2e;
+      return !!readIndependentE2E(f.task, pin, publicKey, [], authority);
+    });
+    const readAuthority = vi.fn(async () => structuredClone(authority));
+    if (mode === '配置漂移') readAuthority.mockResolvedValueOnce(authority).mockResolvedValue(null);
+    const job = issuePotetoQa({ pin, qaActor: f.host.actor, stdin: '验收' }, {
+      ...f.host.ledger, signingKey: privateKey, readAuthority, writeProof, runRevision: vi.fn(),
+      readIsolatedEvidence: mode === '无探针' ? undefined : readIsolatedEvidence,
+      directCli: { ...direct_cli, runSession: f.host.runSession },
+    });
+    if (mode !== '通过') {
+      await expect(job).rejects.toThrow();
+      expect(writeProof).not.toHaveBeenCalled();
+      continue;
+    }
+    await job;
+    expect(readIsolatedEvidence.mock.calls.map(([r]) => r.revision)).toEqual([pin.base, pin.head]);
+    const proof = JSON.parse(Buffer.from(f.task.result.independent_e2e.body, 'base64url'));
+    expect(proof.f1_authority.layers).toHaveLength(3);
+    expect(proof.f1_base_layers.map(row => row.exit_code)).toEqual([1,1,1]);
+    expect(readIndependentE2E(f.task, f.pin, publicKey)).toBeNull();
+    expect(readIndependentE2E(f.task, pin, publicKey, [], { ...authority, digest: 'a'.repeat(64) })).toBeNull();
+  }
+});

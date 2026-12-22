@@ -83,7 +83,9 @@ async function launchRecoveryQa(pin, profile) {
 export function directCliProfile(pin, profile, pending) {
   const direct = profile.direct_cli;
   if (!direct || direct.task_id !== pin.task_id) return null;
-  if (pin.repo !== CECELIA_QA_REPO || pin.authority_digest !== undefined || pin.phase !== undefined
+  if (pin.repo !== CECELIA_QA_REPO || pin.authority_digest !== direct.authority_digest
+    || (pin.authority_digest !== undefined && (typeof pin.authority_digest !== 'string'
+      || !/^[a-f0-9]{64}$/.test(pin.authority_digest))) || pin.phase !== undefined
     || pending.length || !['repo', 'pr', 'base', 'head', 'criteria_sha256'].every(key =>
       direct[key] != null && pin[key] === direct[key])) throw Error('direct_qa_scope_mismatch');
   return direct;

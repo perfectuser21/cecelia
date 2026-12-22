@@ -115,13 +115,18 @@ export async function issueDirectCli(pin, host, signingKey) {
   const report = await verifyDirectCli(pin, host);
   if (report.verdict === 'FAIL') throw Error('direct_qa_failed');
   const { evidence, thread_id, actor, events_sha256, digest, checks, notes, verdict, binding } = report;
-  const input_sha256 = hash(JSON.stringify([evidence.operation, evidence.image]));
+  const input = JSON.stringify([evidence.operation, evidence.image]);
+  const input_sha256 = hash(input);
+  const f1 = host.collectF1 ? await host.collectF1(input, evidence.runId) : null;
+  if ((f1 && !pin.authority_digest) || f1?.f1_authority?.authority_digest !== pin.authority_digest)
+    throw Error('direct_qa_authority_invalid');
   const summarize = run => ({ revision: run.revision, code: run.code, input_sha256,
     output_sha256: hash(JSON.stringify([run.stdout, run.stderr])) });
   const claims = { schema_version: 'poteto-direct-cli-e2e/v1', ...evidence.pin, ...binding,
     actor, thread_id, events_sha256, digest, qa_run_id: evidence.runId, input_sha256,
     base: summarize(evidence.base), head: summarize(evidence.head),
-    checks: checks.map(c => ({ criterion_sha256: hash(c.criterion), passed: c.passed, reason_sha256: hash(c.reason) })),
+    ...f1,
+    checks: checks.map(c => ({ ...(f1 && { input_sha256 }), criterion_sha256: hash(c.criterion), passed: c.passed, reason_sha256: hash(c.reason) })),
     verdict, ...(verdict === 'PASS+NOTES' && { notes: hash(notes) }) };
   const bytes = Buffer.from(JSON.stringify(claims));
   const body = bytes.toString('base64url');
