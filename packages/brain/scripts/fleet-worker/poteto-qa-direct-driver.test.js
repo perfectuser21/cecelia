@@ -61,17 +61,26 @@ it('独立验收者可在隔离端调用实际模块，仓库输入不得注入�
   const git = (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' }).trim();
   try {
     git('init', '-q');
-    writeFileSync(join(repoDir, 'api.mjs'), 'export const result = value => value.toUpperCase();');
+    writeFileSync(join(repoDir, 'api.mjs'), `
+      import { pathToFileURL } from 'node:url';
+      export const result = value => value.toUpperCase();
+      if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+        console.log('CLI', process.argv[2]);
+      }
+    `);
     git('add', '.');
     git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'api');
     const request = { repoDir, revision: git('rev-parse', 'HEAD'), image,
       operation: { ...operation, entry: 'api.mjs', evaluate: 'console.log(target.result(process.argv[2]))' } };
-    const plan = await prepareDirectCli(request, process.execPath);
-    const result = await new Promise((resolve, reject) => {
-      const child = execFile('/bin/sh', plan.argv, { cwd }, (err, out) => err ? reject(err) : resolve(out));
-      plan.writeArchive(child.stdin).catch(reject);
-    });
-    expect(result.trim()).toBe('$(ECHO INJECTED)');
+    const invoke = async evaluate => {
+      const plan = await prepareDirectCli({ ...request, operation: { ...request.operation, evaluate } }, process.execPath);
+      return new Promise((resolve, reject) => {
+        const child = execFile('/bin/sh', plan.argv, { cwd }, (err, out) => err ? reject(err) : resolve(out));
+        plan.writeArchive(child.stdin).catch(reject);
+      });
+    };
+    expect(await invoke()).toBe('CLI $(echo injected)\n');
+    expect(await invoke(request.operation.evaluate)).toBe('$(ECHO INJECTED)\n');
     request.operation.evaluate = ' '.repeat(32769);
     await expect(prepareDirectCli(request)).rejects.toThrow('direct_cli_invalid_request');
   } finally {
