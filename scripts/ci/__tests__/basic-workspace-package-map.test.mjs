@@ -18,3 +18,12 @@ for (const directory of ['apps/api', 'packages/mcp-readonly']) {
     }
   });
 }
+
+for (const file of ['packages/mcp-readonly/director.js', 'packages/mcp-readonly/__tests__/director.test.js']) {
+  test('指挥舱只精确认领 ' + file, () => {
+    assert.deepEqual(owners(file), ['G1']);
+    for (const path of [file + '.bak', file + '/child', file.replace('director', 'server')]) {
+      assert.equal(owners(path).includes('G1'), false, path);
+    }
+  });
+}
