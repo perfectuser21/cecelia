@@ -1,3 +1,4 @@
+import { compileFunction } from 'node:vm';
 import {AuthorFailure,fail,transportUnavailable,readContextData} from './qa-author-errors.mjs';
 export {authorFailureExitCode} from './qa-author-errors.mjs';
 import {readCandidateChanges} from './qa-author-changes.mjs';
@@ -27,7 +28,14 @@ function inspectProposals(binding, missing, proposals) {
     || Buffer.byteLength(JSON.stringify(proposals)) > 160000) fail(92,'proposal_invalid');
   return proposals.map(p => {
     if (Object.keys(p).sort().join(',') !== 'assertion,criterion') fail(92,'proposal_invalid');
-    try { return proposedCase(binding,p); } catch { fail(92,'proposal_invalid'); }
+    try {
+      const entry = proposedCase(binding,p);
+      // 与断网回放的 CommonJS 参数一致。只检查语法，不调用函数或加载候选模块。
+      if (p.assertion.kind === 'node_behavior') {
+        compileFunction(p.assertion.source, ['exports','require','module','__filename','__dirname']);
+      }
+      return entry;
+    } catch { fail(92,'proposal_invalid'); }
   });
 }
 

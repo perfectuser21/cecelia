@@ -56,3 +56,17 @@ it('断网快照包含八个文件时也拒绝长度仍在限额内的截断片�
   });
   expect(result.status, result.stderr).toBe(0);
 }, 12000);
+
+it.each(['引用','内联'])('无法编译的%s用例在独立复核前拒绝', async mode => {
+  const body='const = ;';
+  const test=snapshot('tests/bad.cjs',body,ref=>mode==='引用'?ref:{kind:'node_behavior',source:body});
+  await expect(test.run()).rejects.toMatchObject({authorExitCode:92});
+  expect(test.reviews).toHaveLength(0);
+  expect(test.register).not.toHaveBeenCalled();
+});
+
+it('语法预检不执行候选脚本',async()=>{
+  const test=snapshot('tests/never.cjs',"throw Error('only inside replay')");
+  await expect(test.run()).rejects.toMatchObject({authorExitCode:90});
+  expect(test.reviews).toHaveLength(1);
+});
