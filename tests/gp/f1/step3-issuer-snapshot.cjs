@@ -18,32 +18,32 @@ const stdin = 'x x y';
 const image=process.env.POTETO_DIRECT_TEST_IMAGE;
 const fs=require('node:fs');
 const path=require('node:path');
-const programs = {
-  ['a'.repeat(40)]: 's => s.split(" ").length',
-  ['b'.repeat(40)]: 's => new Set(s.split(" ")).size',
-};
-
+const programs=['s => s.split(" ").length','s => new Set(s.split(" ")).size'];
+const {execFileSync}=require('node:child_process');
+const gitEnv={PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'};
 // 宿主验收使用真实 Git 对象和产品 Docker 驱动。断网快照内禁止嵌套 Docker。
 function setupRepository(repoDir) {
-  const git=(...args)=>require('node:child_process').execFileSync('git',['-C',repoDir,...args],{encoding:'utf8',env:{HOME:repoDir,PATH:'/usr/bin:/bin'}}).trim();
+  const git=(...args)=>require('node:child_process').execFileSync('git',['-C',repoDir,...args],{encoding:'utf8',env:gitEnv}).trim();
   git('init','-q','-b','fixture');
   const revisions=[];
-  for(const [index,source] of [...Object.values(programs),Object.values(programs)[1]].entries()){
+  for(const [index,source] of [...programs,programs[1]].entries()){
     const code='console.log(('+source+')(require("fs").readFileSync(0,"utf8")))'+(index===2?';process.exitCode=1':'');
     fs.writeFileSync(path.join(repoDir,'count.cjs'),code);
     git('add','count.cjs');
     git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','fixture');
     const revision=git('rev-parse','HEAD');
     revisions.push(revision);
-    programs[revision]=source;
+    assert.match(revision,/^[a-f0-9]{40}$/);
   }
+  assert.equal(new Set(revisions).size,3);
+  fs.writeFileSync(path.join(repoDir,'count.cjs'),'throw Error("working tree must not run")');
   return revisions;
 }
 
 async function exercise(mode,repoDir,revisions) {
   const id = randomUUID(), actor = 'dev', qaActor = 'reviewer', branch = 'cp-integration';
   const {privateKey, publicKey} = generateKeyPairSync('ed25519');
-  const [base, head] = repoDir ? [revisions[0],revisions[mode==='命令失败'?2:1]] : Object.keys(programs);
+  const [base, head] = [revisions[0],revisions[mode==='命令失败'?2:1]];
   const repo = 'perfectuser21/cecelia', pr = 42, pr_url = 'https://github.com/'+repo+'/pull/'+pr;
   const acceptance = [criterion], playbook = 'bug-fix', source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
   const pin = { task_id:id, repo, pr, base, head, run_id:randomUUID(), development_run_id:null,
@@ -59,13 +59,21 @@ async function exercise(mode,repoDir,revisions) {
   const task = {id,claimed_by:actor,status:'in_progress',task_type:'dev',executor_kind:'headed-session',result,
     payload:{branch,repo:'cecelia',base_sha:base,routing_receipt_id:randomUUID(),work_kind:'coding_mutation',headed_manual:'true'}};
   const calls = [], threads = [], writes = [];
-  function execute(revision,input) {
-    const failCommand=mode==='命令失败' && revision===head;
-    const code = 'console.log(('+programs[revision]+')(require("fs").readFileSync(0,"utf8")))'+(failCommand?';process.exitCode=1':'');
-    const run = spawnSync(process.execPath,['-e',code],{input,encoding:'utf8',env:{},timeout:5000});
-    if (run.error || run.status !== (failCommand?1:0)) throw run.error ?? Error(run.stderr);
-    calls.push([revision,input,run.stdout.trim()]);
-    return {revision,code:run.status,stdout:run.stdout,stderr:run.stderr};
+  let observed;
+  // 在断网只读容器内，按提交各取一个独立归档，运行同一入口。宿主额外覆盖嵌套容器驱动。
+  function execute(revision,input,entry='count.cjs',args=[]) {
+    assert.ok([base,head].includes(revision));
+    const cwd=fs.mkdtempSync(path.join(repoDir,'extract-'));
+    try {
+      const archive=execFileSync('git',['-C',repoDir,'archive','--format=tar',revision],{env:gitEnv});
+      execFileSync('tar',['-xf','-'],{cwd,input:archive,env:gitEnv});
+      assert.ok(fs.lstatSync(path.join(cwd,entry)).isFile());
+      const run=spawnSync(process.execPath,['--','./'+entry,...args],{cwd,input,encoding:'utf8',env:{},timeout:5000});
+      if(run.error)throw run.error;
+      assert.equal(run.status,mode==='命令失败' && revision===head ? 1 : 0);
+      calls.push([revision,input,run.stdout.trim()]);
+      return {revision,code:run.status,stdout:run.stdout,stderr:run.stderr};
+    } finally { fs.rmSync(cwd,{recursive:true,force:true}); }
   }
   function events(answer,items=[]) {
     const thread_id=randomUUID();
@@ -85,12 +93,13 @@ async function exercise(mode,repoDir,revisions) {
   async function runSession(request) {
     const args={args:[],stdin};
     const {compareCli}=await import(root+'scripts/fleet-worker/poteto-qa-direct-tool.mjs');
-    const comparison=repoDir ? await compareCli({...request,repoDir},args) : await compareCli(request,args,({revision,operation})=>{
+    const comparison=await compareCli({...request,repoDir},args,image?undefined:({revision,operation,repoDir:dir})=>{
+      assert.equal(dir,repoDir);
       assert.deepEqual(operation,{entry:'count.cjs',args:[],stdin});
-      return execute(revision,operation.stdin);
+      return execute(revision,operation.stdin,operation.entry,operation.args);
     });
     const {digest,evidence:pair}=comparison, receipt=JSON.stringify(comparison);
-    if(repoDir){
+    if(image){
       assert.equal(pair.base.code,0);
       assert.equal(pair.head.code,mode==='命令失败'?1:0);
       for(const row of [pair.base,pair.head])calls.push([row.revision,pair.operation.stdin,row.stdout.trim()]);
@@ -101,8 +110,10 @@ async function exercise(mode,repoDir,revisions) {
       checks:[{criterion,passed,reason:pair.base.stdout+' -> '+pair.head.stdout}]};
     if(mode==='漂移')task.claimed_by='other';
     if(mode==='失败')answer.verdict='FAIL';
-    return {receipt,stdout:events(answer,mode==='缺证'?[]:[{type:'item.started',item:call},
+    const session={receipt,stdout:events(answer,mode==='缺证'?[]:[{type:'item.started',item:call},
       {type:'item.completed',item:{...call,status:'completed',result:{content:[{type:'text',text:receipt}]}}}])};
+    observed={session,answer,pair};
+    return session;
   }
   // PR 数据保持不变，单独改变 GitHub 的实时主线。仅替换外部存储和远程读取。
   let live=base;
@@ -239,6 +250,21 @@ async function exercise(mode,repoDir,revisions) {
     assert.deepEqual(result.independent_e2e,envelope);
   }
   if(mode==='单会话'){
+    const claims=JSON.parse(Buffer.from(envelope.body,'base64url'));
+    const {session,answer,pair}=observed;
+    assert.equal(claims.thread_id,threads[0]);
+    assert.equal(claims.events_sha256,hash(session.stdout));
+    assert.equal(claims.digest,hash(JSON.stringify(pair)));
+    assert.equal(claims.qa_run_id,pair.runId);
+    assert.equal(claims.verdict,answer.verdict);
+    assert.equal(claims.notes,hash(answer.notes));
+    assert.equal(read.body.independent.verdict,answer.verdict);
+    const fingerprint=hash(JSON.stringify([pair.operation,pair.image]));
+    for(const which of ['base','head']){
+      const row=pair[which];
+      assert.deepEqual(claims[which],{revision:row.revision,code:0,input_sha256:fingerprint,
+        output_sha256:hash(JSON.stringify([row.stdout,row.stderr]))});
+    }
     // 两份都先在干净任务上验签成功，再验证迟到时不能覆盖原件。
     for(const other of alternatives){
       const retry=await api('POST',{independent_e2e:other});
@@ -264,9 +290,9 @@ async function exercise(mode,repoDir,revisions) {
   assert.equal(readIndependentE2E(task,pin,publicKey),null);
 }
 const modes=['旧版','单会话','自验','漂移','失败','命令失败','原单未决','缺证','未决','旧拒绝','写入前拒绝'];
-const repoDir=image && fs.mkdtempSync(path.join(require('node:os').tmpdir(),'qa-dual-'));
+const repoDir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'qa-dual-'));
 try {
-  const revisions=repoDir && setupRepository(repoDir);
+  const revisions=setupRepository(repoDir);
   for (const mode of modes) {
     await exercise(mode,repoDir,revisions);
     console.log('核验通过',mode);
