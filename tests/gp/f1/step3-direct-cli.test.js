@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../../packages/brain/src/routes/__tests__/helpers/coding-pathway-receipt.js';
@@ -411,3 +413,12 @@ it('同一候选补齐完整凭证后，旧阶段待验清单不再阻断独立�
   await q.submit();
   expect(q.read()?.verdict).toBe('PASS');
 });
+
+it.each(['acceptance', 'github-evidence', 'regression'])('独立双版验收快照 %s', scenario => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const run = spawnSync(process.execPath, ['tests/gp/f1/direct-cli-' + scenario + '.cjs'], {
+    cwd: root, encoding: 'utf8', timeout: 10000, env: { LANG: 'C.UTF-8' },
+  });
+  expect(run.error).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+}, 12000);
