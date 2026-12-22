@@ -64,6 +64,7 @@ it('作者阶段只打开专用复核私钥，不能打开最终验收签发私�
 it.each([
   ['perfectuser21/cecelia', [], null, true],
   ['perfectuser21/cecelia', [], undefined],
+  ['perfectuser21/zenithjoy-workspace', [], null, true],
   ['perfectuser21/zenithjoy-workspace', [], null],
   ['perfectuser21/zenithjoy-workspace', ['原仓合后核验'], undefined],
 ])('候选与用例作者的真实启动入口使用同一分期边界 %s', async (repo, expected, development_run_id, ordinary = false) => {
@@ -134,4 +135,12 @@ it('正式 CLI 在无待验项时向 Git 请求基线和候选，不因循环依
   ]));
   expect(run.status).toBe(1);
   expect(run.stderr).toContain('poteto_qa_not_verified');
+});
+
+it('Workspace 普通候选直接取受保护镜像，分阶段候选须先核对冻结计划', () => {
+  const repo = 'perfectuser21/zenithjoy-workspace';
+  const image = 'sha256:' + 'a'.repeat(64);
+  const manifest = () => ({repo,image});
+  expect(qaLedger.directCliProfile({repo, development_run_id:null}, [], manifest)).toEqual({repo,image});
+  expect(qaLedger.directCliProfile({repo}, ['业务待验'], manifest)).toBeNull();
 });

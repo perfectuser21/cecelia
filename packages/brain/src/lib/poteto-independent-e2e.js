@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { hasMainReadback, mixedPlan, workspaceDirect } from '../../scripts/fleet-worker/poteto-qa-mixed-plan.mjs';
+import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { hasCompleteCodingPathwayEvidence, readTaskCodingSelection } from './coding-pathway-completion.js';
@@ -41,7 +45,7 @@ export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
   const pair = previous?.comparisons?.[0] ?? previous;
   const base = direct ? pair.base?.revision : previous?.base;
   const head = direct ? pair.head?.revision : previous?.head;
-  if (identity.repo !== 'perfectuser21/cecelia' || !previous || task.result.coding_pathway_qa_failure
+  if (!['perfectuser21/cecelia', managed.WORKSPACE_REPO].includes(identity.repo) || !previous || task.result.coding_pathway_qa_failure
     || task.result[QA_STAGE_SEAL] || previous.stage_approval_sha256 !== undefined
     || ![base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
     || (base === identity.base && head === identity.head)) return false;
@@ -54,12 +58,12 @@ export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
 
 export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
   if (proof?.schema_version === 'poteto-direct-cli-e2e/v1') {
-    if (task.result.coding_pathway_stage_verification?.pending_criteria?.length && !hasCompleteCodingPathwayEvidence(task)) return null;
     return readDirectClaims(task, identity, proof, stagePending, authority);
   }
   if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
   const selection = readTaskCodingSelection(task);
-  if (!selection) return null;
+  if (!selection || hasMainReadback({ identity, stagePending,
+    developmentRunId: task.payload?.current_run_id ?? null })) return null;
   const developmentRun = task.payload?.current_run_id ?? null;
   const developmentActor = task.result.ship_candidate.actor;
   if (proof.task_id !== task.id
@@ -123,9 +127,22 @@ function readDirectClaims(task, identity, p, pending, authority) {
           && ['layer','case_id','criterion','driver_path','content_sha256'].every(key => row[key] === layer[key]);
       })) return null;
   } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
-  if (!Array.isArray(pending) || pending.length || !selection || !candidate
-    || task.result.coding_pathway_qa_failure || task.result[QA_STAGE_SEAL]
-    || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo
+  const workspace = identity.repo === managed.WORKSPACE_REPO;
+  const recorded = task.result.coding_pathway_stage_verification?.pending_criteria ?? [];
+  const context = { identity, acceptance: selection?.acceptance, stagePending: recorded, developmentRunId: devRun };
+  const plan = mixedPlan(context);
+  const seal = task.result[QA_STAGE_SEAL];
+  if (workspace && (!workspaceDirect(context) || !author.headedAuthorTask(task) || author.headedRepo(task) !== identity.repo
+    || task.result.workspace_protected_delivery_failure || authority != null)) return null;
+  if (plan) {
+    if (!isDeepStrictEqual(plan, p.mixed_plan) || !isDeepStrictEqual(recorded, pending) || !hash(p.stage_approval_sha256)
+      || (seal && (seal.signature !== task.result.independent_e2e?.signature || seal.approval_sha256 !== p.stage_approval_sha256
+        || !isDeepStrictEqual(seal.approved_criteria, recorded)))) return null;
+  } else if (pending?.length || seal || p.mixed_plan !== undefined || p.stage_approval_sha256 !== undefined
+    || (recorded.length && (workspace || !hasCompleteCodingPathwayEvidence(task)))) return null;
+  if (!Array.isArray(pending) || !selection || !candidate
+    || task.result.coding_pathway_qa_failure
+    || (!workspace && identity.repo !== 'perfectuser21/cecelia') || identity.repo !== p.repo || candidate.repo !== p.repo
     || !Number.isSafeInteger(p.pr) || p.pr < 1 || p.pr !== identity.pr || p.pr !== candidate.pr_number
     || !run(p.task_id) || p.task_id !== task.id || p.task_id !== candidate.task_id
     || !text(p.branch) || p.branch !== task.payload?.branch || candidate.head_sha !== identity.head
@@ -160,7 +177,9 @@ function readDirectClaims(task, identity, p, pending, authority) {
   if (p.criteria_sha256 !== sha256(JSON.stringify(selection.acceptance)) || !Array.isArray(p.checks)
     || !p.checks.length || p.checks.length !== selection.acceptance.length
     || !selection.acceptance.every((criterion, i) => p.checks[i]?.passed === true && p.checks[i].pending === undefined
-      && p.checks[i].criterion_sha256 === sha256(criterion) && hash(p.checks[i].reason_sha256))) return null;
+      && p.checks[i].criterion_sha256 === sha256(criterion === plan?.criterion ? plan.before : criterion) && hash(p.checks[i].reason_sha256))) return null;
   return { qa_run_id: p.qa_run_id, qa_actor: p.actor, verdict: p.verdict,
-    base: identity.base, head: identity.head, pending_criteria: [] };
+    base: identity.base, head: identity.head, pending_criteria: pending,
+    ...(plan && { mixed_plan: plan, stage_approval_sha256: p.stage_approval_sha256,
+      stage_approval_pending_criteria: recorded }) };
 }

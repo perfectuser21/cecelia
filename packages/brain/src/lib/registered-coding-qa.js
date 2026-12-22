@@ -1,3 +1,4 @@
+import { workspaceDirect } from '../../scripts/fleet-worker/poteto-qa-mixed-plan.mjs';
 import { directory } from '../execution-directory/directory.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
@@ -90,7 +91,8 @@ export function createRegisteredCodingQaJob({isolated=isIsolatedRuntime, dispatc
         if (!receipt || readIndependentE2E(task,candidate,publicKey,receipt.pending_criteria)) continue;
         const ordinary = shipped.repo === author.CECELIA_REPO && !receipt.pending_criteria?.length;
         if (headed) {
-          if (ordinary) continue;
+          if (ordinary || workspaceDirect({ identity: candidate, developmentRunId: null,
+            acceptance: task.result.coding_pathway_selection.acceptance, stagePending: receipt.pending_criteria ?? [] })) continue;
           if (!await verifyHeadedCandidate(pool, task, candidate, base)) continue;
           if (await advanceHeadedAuthor({pool,task,candidate,dispatch,advanceAuthor})) started++;
           continue;

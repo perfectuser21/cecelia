@@ -1,3 +1,5 @@
+import { hasMainReadback, mixedPlan } from './poteto-qa-mixed-plan.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -73,7 +75,7 @@ export function verifiedStageEnvelope(envelope, publicKey) {
   try { review = JSON.parse(bytes.toString('utf8')); }
   catch { fail('envelope_invalid'); }
   if (!Buffer.from(JSON.stringify(review)).equals(bytes)) fail('envelope_invalid');
-  if (!exactFields(review, reviewFields) || review.schema_version !== stageReviewSchema || !validIdentity(review)
+  if (!exactFields(review, review?.mixed_plan ? [...reviewFields, 'mixed_plan'] : reviewFields) || review.schema_version !== stageReviewSchema || !validIdentity(review)
     || !text(review.development_actor, 256)
     || !(review.development_run_id === null || matches(uuid, review.development_run_id))) fail('identity_mismatch');
   if (!matches(uuid, review.review_thread_id) || review.review_thread_id === review.task_id
@@ -93,6 +95,8 @@ export function readStageReview(envelope, context) {
   const review = verifiedStageEnvelope(envelope, publicKey);
   if (!identityFields.every(key => identity[key] === review[key]) || review.development_actor !== developmentActor
     || review.development_run_id !== developmentRunId) fail('identity_mismatch');
+  const plan = mixedPlan(context);
+  if ((hasMainReadback(context) && !plan) || !isDeepStrictEqual(review.mixed_plan, plan ?? undefined)) fail('plan_mismatch');
   const pending = review.pending_criteria;
   if (pending.length >= acceptance.length || !orderedSubset(pending, stagePending)
     || pending.some(criterion => isBoundProtectedCriterion(identity.repo, criterion))) fail('criteria_invalid');

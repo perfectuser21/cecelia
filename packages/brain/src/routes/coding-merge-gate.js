@@ -94,7 +94,7 @@ export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.
     }
     try {
       const { rows: [task] } = await pool.query(
-        'SELECT id, status, claimed_by, task_type, executor_kind, payload, result FROM tasks WHERE id = $1', [taskId],
+        'SELECT id, status, claimed_by, task_type, executor_kind, description, payload, result FROM tasks WHERE id = $1', [taskId],
       );
       if (!task) return res.status(404).json({ code: 'CODING_MERGE_TASK_MISSING' });
       const receipt = verifyCodingMergeCandidate(task, identity);

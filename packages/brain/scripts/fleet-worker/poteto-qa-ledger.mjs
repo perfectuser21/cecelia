@@ -102,8 +102,9 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function directCliProfile(pin, pending, readManifest = readCaseAuthorQaManifest) {
-  if (pin.repo !== CECELIA_QA_REPO || pending.length) return null;
+export function directCliProfile(pin, pending, readManifest = readCaseAuthorQaManifest, plan) {
+  const workspace = pin.repo === managedRepositories.WORKSPACE_REPO && pin.development_run_id === null;
+  if ((!workspace && pin.repo !== CECELIA_QA_REPO) || (pending.length && !(workspace && plan))) return null;
   const driver = readManifest(pin.repo);
   if (pin.phase !== undefined || driver?.repo !== pin.repo
     || typeof driver.image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(driver.image)) {
@@ -116,8 +117,9 @@ export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageAp
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
     ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval,
     readIsolatedEvidence: codex.readIsolatedEvidence,
-    selectDirectCli(pending) {
-      const driver = directCliProfile(job.pin, pending, readManifest);
+    selectDirectCli(pending, plan, workspace) {
+      if (job.pin.repo === managedRepositories.WORKSPACE_REPO && !workspace) return;
+      const driver = directCliProfile(job.pin, pending, readManifest, plan);
       if (driver) return { image: driver.image, runSession };
     },
   });

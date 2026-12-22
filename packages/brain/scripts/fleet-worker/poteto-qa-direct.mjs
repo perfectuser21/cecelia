@@ -5,7 +5,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
-import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
+import { mixedPlan, workspaceDirect } from './poteto-qa-mixed-plan.mjs';
+import { CECELIA_QA_REPO, WORKSPACE_QA_REPO } from './poteto-qa-cases.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
 import { compareCli } from './poteto-qa-direct-tool.mjs';
 import { prepareDirectCli } from './poteto-qa-direct-driver.mjs';
@@ -48,10 +49,10 @@ function readComparison(stdout, receipt) {
   return { thread_id, assessment, evidence, digest };
 }
 
-export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession, publicKey, authority }) {
+export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession, publicKey, authority, stageApproval }) {
   const { repo, pr, task_id, base, head, criteria_sha256 } = input ?? {};
   const pin = { repo, pr, task_id, base, head, criteria_sha256 };
-  if (pin.repo !== CECELIA_QA_REPO || !Number.isSafeInteger(pin.pr) || pin.pr < 1
+  if (![CECELIA_QA_REPO, WORKSPACE_QA_REPO].includes(pin.repo) || !Number.isSafeInteger(pin.pr) || pin.pr < 1
     || !sha(pin.base) || !sha(pin.head) || pin.head === pin.base
     || typeof pin.task_id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(pin.task_id)
     || !text(actor) || actor.trim() !== actor) throw Error('direct_qa_pin_invalid');
@@ -61,20 +62,27 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
     const context = liveQaStageContext(task, pin, pull);
     if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
+    if (pin.repo === WORKSPACE_QA_REPO && (!workspaceDirect(context) || task.result.workspace_protected_delivery_failure))
+      throw Error('direct_qa_ineligible');
+    const plan = mixedPlan(context);
+    if (plan && (!isDeepStrictEqual(stageApproval?.mixed_plan, plan)
+      || !isDeepStrictEqual(stageApproval.pending_criteria, context.stagePending)
+      || !/^[a-f0-9]{64}$/.test(stageApproval.receipt_sha256))) throw Error('direct_qa_ineligible');
     if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || (task.result.independent_e2e
       && !canRefreshIndependentE2E(task, pin, publicKey, authority))
-      || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
+      || (context.stagePending.length && !plan) || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
       || !text(pull.head_ref)) throw Error('direct_qa_ineligible');
     const { intent, playbook, source_revision } = readCodingSelection(task.result.coding_pathway_selection);
-    return { context, previous: task.result.independent_e2e?.signature, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
+    return { context, plan, previous: task.result.independent_e2e?.signature, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
   }
 
   const before = await current();
   const runId = input.run_id === undefined ? randomUUID() : input.run_id;
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId)
     || runId === before.context.developmentRunId) throw Error('direct_qa_run_invalid');
-  const { acceptance } = before.context;
+  const { plan } = before;
+  const acceptance = before.context.acceptance.map(item => item === plan?.criterion ? plan.before : item);
   const comparisons = [];
   const checks = [];
   const notes = [];
@@ -82,7 +90,7 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
   while (checks.length < acceptance.length) {
     const remaining = acceptance.slice(checks.length);
     const { stdout, receipt } = await runSession({ pin: structuredClone(pin), entry, image, runId,
-      description: before.description, intent: before.intent, acceptance: [...remaining] },
+      ...(plan && { mixed_plan: structuredClone(plan) }), description: before.description, intent: before.intent, acceptance: [...remaining] },
     Object.freeze({ compareCli, prepareDirectCli }));
     const { thread_id, assessment, evidence, digest } = readComparison(stdout, receipt);
     const batch = assessment.checks;
@@ -110,7 +118,8 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     }
   }
   return { schema: 'poteto-direct-cli/v1', actor, ...comparisons[0], comparisons,
-    binding: { development_actor: before.context.developmentActor, development_run_id: before.context.developmentRunId,
+    binding: { ...(plan && { mixed_plan: plan, stage_approval_sha256: stageApproval.receipt_sha256 }),
+      development_actor: before.context.developmentActor, development_run_id: before.context.developmentRunId,
       ...(before.description !== null && { description_sha256: hash(before.description) }),
       intent_sha256: hash(before.intent), branch: before.branch, playbook: before.playbook, source_revision: before.source_revision },
     checks, notes: notes.join('\n'), verdict };

@@ -1,3 +1,4 @@
+import { hasMainReadback, mixedPlan, workspaceDirect } from './poteto-qa-mixed-plan.mjs';
 import {validF1Authority,readF1LayerObservations,buildF1Evidence} from '../../src/f1-authority-evidence/evidence.js';
 import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import authorContract from './qa-author-contract.cjs';
@@ -286,7 +287,12 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const original = await readBinding();
   const { binding } = original;
   assert(qaActor !== binding.development_actor.trim(), 'actor_not_independent');
+  const context = stageContext(identity, binding);
+  const plan = mixedPlan(context);
+  const workspace = workspaceDirect(context);
+  assert(!hasMainReadback(context) || workspace, 'direct_scope_invalid');
   const stageApproval = await stageApprovalFor(binding);
+  assert(isDeepStrictEqual(stageApproval?.mixed_plan, plan ?? undefined), 'stage_plan_mismatch');
   assert(identity.repo !== managedRepositories.WORKSPACE_REPO || pin.development_run_id !== null
     || binding.stage_pending.every(criterion => stageApproval?.pending_criteria?.includes(criterion)), 'pending_not_approved');
   assert(stageApproval === null || matches(/^[a-f0-9]{64}$/, stageApproval.receipt_sha256), 'stage_receipt_invalid');
@@ -295,17 +301,21 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
   // 受管入口只依据已核验的原单选择驱动，写入前再核对同一份绑定。
-  const directCli = selectDirectCli ? selectDirectCli(binding.stage_pending) : suppliedDriver;
+  const directCli = selectDirectCli ? selectDirectCli(binding.stage_pending, plan, workspace) : suppliedDriver;
+  assert(!plan || directCli !== undefined, 'direct_scope_invalid');
   if (directCli !== undefined) {
-    assert(identity.repo === authorContract.CECELIA_REPO && pin.phase === undefined
+    assert((identity.repo === authorContract.CECELIA_REPO
+      || (workspace && pin.development_run_id === null))
+      && pin.phase === undefined
       && (!authority || typeof readIsolatedEvidence === 'function') && matches(uuid, pin.run_id)
-      && pin.run_id !== binding.development_run_id && !stageApproval && !pending.size && !binding.stage_pending.length,
+      && pin.run_id !== binding.development_run_id && (plan ? !afterMerge.length && isDeepStrictEqual(stageApproval.pending_criteria, binding.stage_pending)
+        : !stageApproval && !pending.size && !binding.stage_pending.length),
       'direct_scope_invalid');
     const { issueDirectCli } = await import('./poteto-qa-direct.mjs');
     const ledger = { readTask, readPullRequest, writeProof: async payload => {
       assert(isDeepStrictEqual(await readBinding(true), original), 'task_changed');
       assert(isDeepStrictEqual(await readAuthority(identity), authority), 'f1_authority_changed');
-      assert(await stageApprovalFor(binding) === null, 'stage_receipt_changed');
+      assert(isDeepStrictEqual(await stageApprovalFor(binding), stageApproval), 'stage_receipt_changed');
       return writeProof(payload);
     } };
     // F1 只取受管探针回执，模型不能传入检查结果或选择驱动。
@@ -329,7 +339,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     });
     const directPin = binding.development_run_id && pin.criteria_sha256 === undefined
       ? { ...pin, criteria_sha256: authorContract.criteriaDigest(binding.acceptance) } : pin;
-    return issueDirectCli(directPin, { actor: qaActor, ledger, collectF1, authority, entry: directCli.entry,
+    return issueDirectCli(directPin, { actor: qaActor, ledger, collectF1, authority, stageApproval, entry: directCli.entry,
       image: directCli.image, runSession: directCli.runSession }, signingKey);
   }
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;

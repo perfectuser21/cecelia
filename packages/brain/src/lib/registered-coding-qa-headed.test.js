@@ -241,3 +241,28 @@ it('普通 Cecelia 旧失败保留，不再触发测试草稿作者或另一次�
     expect(result.coding_pathway_qa_failure).toEqual(original);
   });
 });
+
+it.each([[[]], [['候选验证、主线读回。不外发。']]])('Workspace 旧失败不转交草稿，也不重试 %j', async pending => {
+  const { task } = fixture();
+  const workspace = 'perfectuser21/zenithjoy-workspace';
+  task.payload.repo = 'zenithjoy-workspace';
+  const result = task.result;
+  const pr_url = 'https://github.com/' + workspace + '/pull/' + pr;
+  Object.assign(result.ship_candidate, { repo: workspace, pr_url });
+  Object.assign(result.coding_pathway_stage_verification, { pr_url, pending_criteria: pending });
+  const selection = result.coding_pathway_selection;
+  selection.acceptance = [selection.acceptance[0], ...pending];
+  Object.assign(result.coding_pathway_qa_failure, { repo: workspace, criteria_sha256: author.criteriaDigest(selection.acceptance) });
+  const original = structuredClone(result);
+  const dispatch = vi.fn(async () => ({ status: 'not_found' }));
+  const advanceAuthor = vi.fn();
+  const job = createRegisteredCodingQaJob({ isolated: () => false, dispatch,
+    verifyHeadedCandidate: async () => true, advanceAuthor });
+  const pool = { query: vi.fn(async () => ({ rows: [task] })) };
+  await directory.withSnapshot(snapshot, async () => {
+    await expect(job(pool)).resolves.toMatchObject({ started: 0, unavailable: 0 });
+    expect(advanceAuthor).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(result).toEqual(original);
+  });
+});

@@ -1,3 +1,4 @@
+import { workspaceDirect } from './poteto-qa-mixed-plan.mjs';
 import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import fs from 'node:fs';
@@ -135,7 +136,12 @@ export async function launchPotetoQa(pin, profileFile) {
   const pending = task => hasCompleteCodingPathwayEvidence(task) ? []
     : task.result?.coding_pathway_stage_verification?.pending_criteria ?? [];
   if (pin.phase === 'case-author') {
-    if (pin.repo === CECELIA_QA_REPO && !pending(await readTask()).length) throw Error('poteto_qa_phase_invalid');
+    if (scoped) {
+      const task = await readTask();
+      const stagePending = pending(task);
+      if ((pin.repo === CECELIA_QA_REPO && !stagePending.length) || workspaceDirect({ identity: pin, developmentRunId: pin.development_run_id,
+        acceptance: task.result?.coding_pathway_selection?.acceptance, stagePending })) throw Error('poteto_qa_phase_invalid');
+    }
     const reviewKey = createPrivateKey(protectedFile(reviewKeyFile));
     const runJudge = createReadOnlyQaSession(codex);
     return authorMissingCases(pin, {ledger:createPotetoQaLedger(ledger),runJudge,

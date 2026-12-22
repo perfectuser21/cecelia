@@ -1,3 +1,4 @@
+import { mixedPlan } from './poteto-qa-mixed-plan.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -177,9 +178,10 @@ export function createStageRegistration({ ledger, publicKey, store, journal, rea
       if (!decision || !['reviewer', 'review_thread_id', 'issued_at', 'pending_criteria'].every(key =>
         isDeepStrictEqual(decision[key], review[key]))) throw Error('qa_registrar_stage_decision_missing');
     }
+    const plan = mixedPlan(context);
     if (review.pending_criteria.some(criterion => {
       const key = { repo, task_id, criterion, candidate_revision: head };
-      return selectProtectedCase(repo, criterion, null, key) || readCase(key);
+      return selectProtectedCase(repo, criterion, null, key) || (criterion !== plan?.criterion && readCase(key));
     })) throw Error('qa_registrar_pre_merge_case_present');
     ensureActive();
     stage('SAVE');
