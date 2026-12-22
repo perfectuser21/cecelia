@@ -1,12 +1,14 @@
 const assert = require('node:assert/strict');
-const { generateKeyPairSync, randomUUID, createHash } = require('node:crypto');
+const { generateKeyPairSync, createPublicKey, randomUUID, createHash } = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 const root = process.cwd() + '/packages/brain/';
 const worker = root + 'scripts/fleet-worker/';
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 (async () => {
-  const { runManagedPotetoQa } = await import(worker + 'poteto-qa-ledger.mjs');
+  const policy = require(worker + 'coding-runner.cjs');
+  const { compareCli } = await import(worker + 'poteto-qa-direct-tool.mjs');
+  const { prepareDirectCli } = await import(worker + 'poteto-qa-direct-driver.mjs');
   const { createCodingMergeGateRouter } = await import(root + 'src/routes/coding-merge-gate.js');
   const express = require('express');
   const fs = require('node:fs');
@@ -14,6 +16,17 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
   const { codingStageReceipt } = await import(root + 'src/routes/__tests__/helpers/coding-pathway-receipt.js');
   const scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qa-');
+  const publicKey = createPublicKey(fs.readFileSync('/trusted/public'));
+  const unrelatedKey = generateKeyPairSync('ed25519').publicKey;
+  const launcher = policy.loadCodingLauncher('/trusted/launcher.json', { requireRelease: true });
+  if (!launcher) throw Error('缺少受保护测试启动器');
+  const manifest = JSON.parse(fs.readFileSync('/trusted/probe/poteto-qa-cases.json'));
+  const legacyCase = { id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
+    fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') };
+  fs.mkdirSync('/tmp/auth', { mode: 0o700 });
+  fs.mkdirSync('/tmp/scratch', { mode: 0o700 });
+  fs.writeFileSync('/tmp/auth/auth.json', JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: randomUUID() }),
+    { mode: 0o600 });
   const repoDir = fs.mkdtempSync(scratchRoot + '/repo-');
   const git = (...args) => execFileSync('/usr/bin/git', ['-C', repoDir, ...args], {
     encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -49,30 +62,16 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     const { createFleetWorkerServer } = require(worker + 'fleet-worker.cjs');
     const machine = 'us-mac-m4';
     const bridge = process.env.KERNEL_FLEET_BRIDGE_TOKEN = randomUUID();
-    let pin, execute, completion, node;
-    const fleet = createFleetWorkerServer({ machineId: machine, attemptToken: bridge,
-      potetoQaRunner: { async start(request) {
-        assert.equal(pin, undefined);
-        assert.equal(request.phase, undefined);
-        assert.equal(Object.hasOwn(request, 'direct_cli'), false);
-        const { request_nonce, machine_id, ...identity } = request;
-        assert.equal(machine_id, machine);
-        assert.ok(request_nonce);
-        pin = identity;
-        completion = execute(pin).then(envelope => ({ envelope }), error => ({ error }));
-        return { status: 'accepted' };
-      } } });
-    const { createPotetoQaProbe } = await import(worker + 'poteto-qa-probe.mjs');
-    const manifest = { repo, image: 'sha256:' + hash('node'), schema_version: 'poteto-qa-cases/v3',
-      repository: repoDir, registrations: [],
-      cases: [{ id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
-        fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') }] };
-    const probe = createPotetoQaProbe({ manifest, loadRegistration: () => null });
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    let node, pin, evaluationError;
+    const stateRoot = scratchRoot + '/state';
+    const runner = policy.createCodingRunner({ stateRoot, ...launcher });
+    const fleet = createFleetWorkerServer({ machineId: machine, attemptToken: bridge, potetoQaRunner: runner });
     const runs = [];
     const outputs = [], inputs = [];
     let covered = 0, writes = 0;
-    const runSession = async (request, { compareCli, prepareDirectCli }) => {
+    const evaluateArchivePair = async request => {
+      assert.ok(request.context.paths.includes('count.cjs'));
+      assert.equal(request.entry, undefined);
       assert.equal(request.description, task.description);
       assert.equal(request.intent, selection.intent);
       assert.deepEqual(request.acceptance, acceptance.slice(covered));
@@ -81,7 +80,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
       const stdin = JSON.stringify(samples.slice(covered, covered + count));
       const args = { entry: 'count.cjs', args: [], stdin };
       inputs.push(stdin);
-      const pair = await compareCli({ ...request, repoDir }, args, async input => {
+      const pair = await compareCli(request, args, async input => {
         const plan = await prepareDirectCli(input, process.execPath);
         const cwd = fs.mkdtempSync(scratchRoot + '/checkout-');
         // 外层已在断网容器内，直接执行生产驱动的归档流及入口参数。
@@ -114,7 +113,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
       return { receipt, stdout: events.map(e => JSON.stringify(e)).join('\n') };
     };
     const localFetch = globalThis.fetch;
-    const token = process.env.CECELIA_INTERNAL_TOKEN = randomUUID();
+    const token = process.env.CECELIA_INTERNAL_TOKEN = fs.readFileSync('/trusted/token', 'utf8');
     process.env.GITHUB_TOKEN = randomUUID();
     const pr = c.pr_number, branch = task.payload.branch;
     globalThis.fetch = async (url, options) => {
@@ -158,10 +157,22 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     app.use((req, res, next) => directory.withSnapshot({
       version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, next));
     app.get('/api/brain/tasks/' + id, (req, res) => res.json(task));
+    app.use('/github', async (req, res) => {
+      res.json(await (await globalThis.fetch('https://api.github.com' + req.url)).json());
+    });
+    app.get('/input', (req, res) => res.json({ repoDir, legacyCase }));
+    app.post('/evaluate', async (req, res) => {
+      try {
+        res.json(await evaluateArchivePair(req.body));
+      } catch (error) {
+        evaluationError = error;
+        res.sendStatus(500);
+      }
+    });
     const prefix = '/api/brain/internal/coding-merge';
     app.use(prefix, createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
       transaction: (db, _id, fn) => fn(db), readCandidateImpact: async () => ({ required: false }) }));
-    const server = app.listen(0, '127.0.0.1');
+    const server = app.listen(8181, '127.0.0.1');
     try {
       await once(server, 'listening');
       fleet.listen(0, '127.0.0.1');
@@ -169,28 +180,34 @@ const hash = value => createHash('sha256').update(value).digest('hex');
       node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
         endpoints: { worker: 'http://127.0.0.1:' + fleet.address().port }, grants: [grant] };
       const brainUrl = 'http://127.0.0.1:' + server.address().port;
-      const ledger = { brainUrl, brainToken: token, githubToken: process.env.GITHUB_TOKEN,
-        fetchFn: (url, options) => url.origin === brainUrl ? localFetch(url, options) : globalThis.fetch(url) };
-      execute = pin => runManagedPotetoQa({ pin, stdin: task.description }, {
-        ledger, signingKey: privateKey, readManifest: () => manifest, runSession,
-        codex: { actor: 'qa', scratchRoot, model: 'offline', codexBin: process.execPath,
-          codexAuth: { mode: 'subscription', home: scratchRoot },
-          readIsolatedEvidence: probe },
-      });
       const start = await localFetch(brainUrl + prefix + '/candidate/independent/start?' +
         new URLSearchParams({ task_id: id, repo, pr, head, base }),
-        { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+        { method: 'POST', headers: { Connection: 'close', Authorization: 'Bearer ' + token } });
       const launched = await start.json();
       assert.equal(start.status, 202, JSON.stringify(launched));
-      assert.deepEqual(pin, { repo, pr, task_id: id, base, head, run_id: launched.run_id,
-        development_run_id: null, criteria_sha256: hash(JSON.stringify(acceptance)) });
-      const { envelope, error } = await completion;
-      assert.notEqual(error?.message, 'direct_qa_verdict_invalid', '同样三条判据应允许按不同批次验收');
-      if (error && !/poteto_qa_probe_coverage_missing/.test(error.message)) throw error;
-      assert.equal(error?.message, undefined, '无逐单草稿时，普通派发必须完成双版实跑和签发');
-      assert.deepEqual(result.independent_e2e, envelope);
-      const claims = JSON.parse(Buffer.from(envelope.body, 'base64url'));
+      pin = { repo, pr, task_id: id, base, head, run_id: launched.run_id,
+        development_run_id: null, criteria_sha256: hash(JSON.stringify(acceptance)) };
+      const request = JSON.parse(fs.readFileSync(stateRoot + '/' + id + '/' + pin.run_id + '/request.json'));
+      const { request_nonce, machine_id, ...identity } = request;
+      assert.equal(machine_id, machine);
+      assert.ok(request_nonce);
+      assert.equal(Object.hasOwn(request, 'direct_cli'), false);
+      assert.equal(request.phase, undefined);
+      assert.deepEqual(identity, pin);
+      let state = runner.inspect(request);
+      const deadline = Date.now() + 20000;
+      while (state.status !== 'exited' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        state = runner.inspect(request);
+      }
+      if (evaluationError) throw evaluationError;
+      if (state.status !== 'exited' || state.signal || ![0, 13, 78].includes(state.exit_code)) {
+        throw Error('启动环境异常 ' + JSON.stringify(state));
+      }
+      assert.equal(state.exit_code, 0, '普通验收必须完成双版实跑并签发');
       assert.equal(writes, 1);
+      const envelope = result.independent_e2e;
+      const claims = JSON.parse(Buffer.from(envelope.body, 'base64url'));
       assert.equal(claims.description_sha256, hash(task.description));
       assert.deepEqual(claims.checks.map(check => check.criterion_sha256), acceptance.map(hash));
       const comparisons = claims.comparisons ?? [claims];
@@ -204,7 +221,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
         return [row.base.output_sha256, row.head.output_sha256];
       }), outputs);
       const response = await localFetch(brainUrl + prefix + '/candidate/independent?' +
-        new URLSearchParams({ repo, pr, head, base }), { headers: { Authorization: 'Bearer ' + token } });
+        new URLSearchParams({ repo, pr, head, base }), { headers: { Connection: 'close', Authorization: 'Bearer ' + token } });
       const saved = await response.json();
       assert.equal(response.status, 200, JSON.stringify(saved));
       assert.equal(saved.independent.qa_run_id, pin.run_id);
@@ -218,6 +235,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     }
     assert.deepEqual(inputs.flatMap(input => JSON.parse(input)), samples);
     assert.deepEqual(runs, inputs.flatMap(input => [[base,input],[head,input]]));
+    assert.equal(readIndependentE2E(task, pin, unrelatedKey), null);
     assert.deepEqual(readIndependentE2E(task, pin, publicKey), { verdict: 'PASS', qa_actor: 'qa',
       qa_run_id: pin.run_id, base, head, pending_criteria: [] });
   }

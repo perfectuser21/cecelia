@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { generateKeyPairSync } from 'node:crypto';
 import { codingReceipt } from '../../src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import * as probe from './poteto-qa-probe.mjs';
@@ -116,4 +118,20 @@ it.each([
   } finally {
     for (const spy of [manifest, judge, runAuthor, runIssuer, readLedger, loadProbe, validateParents, readKey]) spy.mockRestore();
   }
+});
+
+it('正式 CLI 在无待验项时向 Git 请求基线和候选，不因循环依赖停在签发前', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-direct-cli-'));
+  roots.push(cwd);
+  fs.chmodSync(cwd, 0o700);
+  const local = name => fileURLToPath(new URL(name, import.meta.url));
+  const run = spawnSync(process.execPath, ['--import', local('./fixtures/qa-direct-cli-preload.mjs'),
+    local('./poteto-qa-launch.mjs'), 'profile', 'pin'], {
+    cwd, env: { HOME: cwd, PATH: process.env.PATH }, encoding: 'utf8', timeout: 8000,
+  });
+  expect(run.stdout, '退出码 ' + run.status + ' ' + run.stderr).toBe(JSON.stringify([
+    'https://github.com/perfectuser21/cecelia.git', 'b'.repeat(40), 'a'.repeat(40),
+  ]));
+  expect(run.status).toBe(1);
+  expect(run.stderr).toContain('poteto_qa_not_verified');
 });
