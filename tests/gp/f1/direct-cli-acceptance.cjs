@@ -13,184 +13,217 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const { once } = require('node:events');
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
   const { codingStageReceipt } = await import(root + 'src/routes/__tests__/helpers/coding-pathway-receipt.js');
-  const id = randomUUID(), result = codingStageReceipt(id), c = result.ship_candidate;
   const scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qa-');
-  const repoDir = fs.mkdtempSync(scratchRoot + '/repo-'), repo = c.repo;
+  const repoDir = fs.mkdtempSync(scratchRoot + '/repo-');
   const git = (...args) => execFileSync('/usr/bin/git', ['-C', repoDir, ...args], {
     encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   }).trim();
   git('init', '-q', '--template=', '-b', 'cp-count');
   function commit(expression) {
     fs.writeFileSync(repoDir + '/count.cjs',
-      'const words=require("node:fs").readFileSync(0,"utf8").split(" ");console.log(' + expression + ')');
+      'const lines=JSON.parse(require("node:fs").readFileSync(0,"utf8"));' +
+      'console.log(JSON.stringify(lines.map(line=>{const words=line.split(" ");return ' + expression + '})))');
     git('add', 'count.cjs');
     git('-c', 'user.name=fixture', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', expression);
     return git('rev-parse', 'HEAD');
   }
   const base = commit('words.length'), head = commit('new Set(words).size');
   fs.writeFileSync(repoDir + '/count.cjs', 'throw Error("不得执行未提交文件")');
-  c.head_sha = result.coding_pathway_stage_verification.head_sha = head;
-  const task = { id, result, claimed_by: c.actor, task_type: 'dev', executor_kind: 'headed-session',
-    status: 'in_progress', description: '合并重复词后计数', payload: { work_kind: 'coding_mutation',
-      repo: 'cecelia', headed_manual: 'true', base_sha: base, branch: 'cp-count', routing_receipt_id: randomUUID() } };
-  const selection = result.coding_pathway_selection, stage = result.coding_pathway_stage_verification;
-  selection.source_revision = stage.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
-  const acceptance = ['相邻重复词', '间隔重复词', '不重复词'];
-  selection.intent = task.description;
-  selection.acceptance = acceptance;
-  stage.pending_criteria = [];
-  stage.evidence = acceptance.map(criterion => ({ ...stage.evidence[0], criterion }));
-  const { directory } = await import(root + 'src/execution-directory/directory.js');
-  const { createFleetWorkerServer } = require(worker + 'fleet-worker.cjs');
-  const machine = 'us-mac-m4';
-  const bridge = process.env.KERNEL_FLEET_BRIDGE_TOKEN = randomUUID();
-  let pin, execute, completion, node;
-  const fleet = createFleetWorkerServer({ machineId: machine, attemptToken: bridge,
-    potetoQaRunner: { async start(request) {
-      assert.equal(pin, undefined);
-      const { request_nonce, machine_id, ...identity } = request;
-      assert.equal(machine_id, machine);
-      assert.ok(request_nonce);
-      pin = identity;
-      completion = execute(pin).then(envelope => ({ envelope }), error => ({ error }));
-      return { status: 'accepted' };
-    } } });
-  const { createPotetoQaProbe } = await import(worker + 'poteto-qa-probe.mjs');
-  const manifest = { repo, image: 'sha256:' + hash('node'), schema_version: 'poteto-qa-cases/v3',
-    repository: repoDir, registrations: [],
-    cases: [{ id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
-      fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') }] };
-  const probe = createPotetoQaProbe({ manifest, loadRegistration: () => null });
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const runs = [];
-  const outputs = [];
-  const runSession = async (request, { compareCli, prepareDirectCli }) => {
-    assert.equal(request.description, task.description);
-    assert.equal(request.intent, selection.intent);
-    const criterion = request.acceptance[0], i = acceptance.indexOf(criterion);
-    const args = { entry: 'count.cjs', args: [], stdin: ['a a b','a b a','a b c'][i] };
-    const pair = await compareCli({ ...request, repoDir }, args, async input => {
-      const plan = await prepareDirectCli(input, process.execPath);
-      const cwd = fs.mkdtempSync(scratchRoot + '/checkout-');
-      // 外层已在断网容器内，直接执行生产驱动的归档流及入口参数。
-      const child = spawn('/bin/sh', plan.argv, {
-        cwd, env: { PATH: '/usr/bin:/bin', TMPDIR: cwd }, timeout: 5000,
+  const samples = ['a a b', 'a b a', 'a b c'];
+  const expected = [2, 2, 3];
+  async function exercise(batches) {
+    const id = randomUUID(), result = codingStageReceipt(id), c = result.ship_candidate;
+    const repo = c.repo;
+    c.head_sha = result.coding_pathway_stage_verification.head_sha = head;
+    const task = { id, result, claimed_by: c.actor, task_type: 'dev', executor_kind: 'headed-session',
+      status: 'in_progress', description: '合并重复词后计数', payload: { work_kind: 'coding_mutation',
+        repo: 'cecelia', headed_manual: 'true', base_sha: base, branch: 'cp-count', routing_receipt_id: randomUUID() } };
+    const selection = result.coding_pathway_selection, stage = result.coding_pathway_stage_verification;
+    selection.source_revision = stage.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+    const acceptance = ['相邻重复词', '间隔重复词', '不重复词'];
+    selection.intent = task.description;
+    selection.acceptance = acceptance;
+    stage.pending_criteria = [];
+    stage.evidence = acceptance.map(criterion => ({ ...stage.evidence[0], criterion }));
+    const { directory } = await import(root + 'src/execution-directory/directory.js');
+    const { createFleetWorkerServer } = require(worker + 'fleet-worker.cjs');
+    const machine = 'us-mac-m4';
+    const bridge = process.env.KERNEL_FLEET_BRIDGE_TOKEN = randomUUID();
+    let pin, execute, completion, node;
+    const fleet = createFleetWorkerServer({ machineId: machine, attemptToken: bridge,
+      potetoQaRunner: { async start(request) {
+        assert.equal(pin, undefined);
+        assert.equal(request.phase, undefined);
+        assert.equal(Object.hasOwn(request, 'direct_cli'), false);
+        const { request_nonce, machine_id, ...identity } = request;
+        assert.equal(machine_id, machine);
+        assert.ok(request_nonce);
+        pin = identity;
+        completion = execute(pin).then(envelope => ({ envelope }), error => ({ error }));
+        return { status: 'accepted' };
+      } } });
+    const { createPotetoQaProbe } = await import(worker + 'poteto-qa-probe.mjs');
+    const manifest = { repo, image: 'sha256:' + hash('node'), schema_version: 'poteto-qa-cases/v3',
+      repository: repoDir, registrations: [],
+      cases: [{ id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
+        fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') }] };
+    const probe = createPotetoQaProbe({ manifest, loadRegistration: () => null });
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const runs = [];
+    const outputs = [], inputs = [];
+    let covered = 0, writes = 0;
+    const runSession = async (request, { compareCli, prepareDirectCli }) => {
+      assert.equal(request.description, task.description);
+      assert.equal(request.intent, selection.intent);
+      assert.deepEqual(request.acceptance, acceptance.slice(covered));
+      const count = batches[inputs.length];
+      assert.ok(count > 0 && count <= request.acceptance.length);
+      const stdin = JSON.stringify(samples.slice(covered, covered + count));
+      const args = { entry: 'count.cjs', args: [], stdin };
+      inputs.push(stdin);
+      const pair = await compareCli({ ...request, repoDir }, args, async input => {
+        const plan = await prepareDirectCli(input, process.execPath);
+        const cwd = fs.mkdtempSync(scratchRoot + '/checkout-');
+        // 外层已在断网容器内，直接执行生产驱动的归档流及入口参数。
+        const child = spawn('/bin/sh', plan.argv, {
+          cwd, env: { PATH: '/usr/bin:/bin', TMPDIR: cwd }, timeout: 5000,
+        });
+        let stdout = '', stderr = '';
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        const [[code, signal]] = await Promise.all([once(child, 'close'), plan.writeArchive(child.stdin)]);
+        if (code !== 0 || signal) throw Error(stderr || '归档入口执行失败');
+        runs.push([input.revision, input.operation.stdin]);
+        outputs.push(hash(JSON.stringify([stdout, stderr])));
+        return { code, stdout, stderr };
       });
-      let stdout = '', stderr = '';
-      child.stdout.on('data', chunk => { stdout += chunk; });
-      child.stderr.on('data', chunk => { stderr += chunk; });
-      const [[code, signal]] = await Promise.all([once(child, 'close'), plan.writeArchive(child.stdin)]);
-      if (code !== 0 || signal) throw Error(stderr || '归档入口执行失败');
-      runs.push([input.revision, input.operation.stdin]);
-      outputs.push(hash(JSON.stringify([stdout, stderr])));
-      return { code, stdout, stderr };
-    });
-    const before = Number(pair.evidence.base.stdout), after = Number(pair.evidence.head.stdout);
-    const passed = before === 3 && after === [2, 2, 3][i];
-    const receipt = JSON.stringify(pair);
-    const call = { type: 'mcp_tool_call', server: 'direct', tool: 'compare_cli', id: '1', arguments: args };
-    const answer = { verdict: passed ? 'PASS' : 'FAIL', digest: pair.digest,
-      checks: [{ criterion, passed, reason: before + ' → ' + after }] };
-    const events = [{ type: 'thread.started', thread_id: randomUUID() }, { type: 'turn.started' },
-      { type: 'item.started', item: call },
-      { type: 'item.completed', item: { ...call, status: 'completed', result: { content: [{ type: 'text', text: receipt }] } } },
-      { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } }, { type: 'turn.completed' }];
-    return { receipt, stdout: events.map(e => JSON.stringify(e)).join('\n') };
-  };
-  const localFetch = globalThis.fetch;
-  const token = process.env.CECELIA_INTERNAL_TOKEN = randomUUID();
-  process.env.GITHUB_TOKEN = randomUUID();
-  const pr = c.pr_number, branch = task.payload.branch;
-  globalThis.fetch = async (url, options) => {
-    const { hostname, pathname } = new URL(url);
-    if (hostname === '127.0.0.1') return localFetch(url, options);
-    assert.equal(hostname, 'api.github.com');
-    if (pathname === '/repos/' + repo) return Response.json({ full_name: repo, default_branch: 'main' });
-    if (pathname === '/repos/' + repo + '/git/ref/heads/main') {
-      return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha: base } });
+      const before = JSON.parse(pair.evidence.base.stdout), after = JSON.parse(pair.evidence.head.stdout);
+      assert.deepEqual(before, Array(count).fill(3));
+      assert.deepEqual(after, expected.slice(covered, covered + count));
+      const checks = request.acceptance.slice(0, count).map((criterion, i) => ({
+        criterion, passed: before[i] === 3 && after[i] === expected[covered + i], reason: before[i] + ' → ' + after[i],
+      }));
+      covered += count;
+      const receipt = JSON.stringify(pair);
+      const call = { type: 'mcp_tool_call', server: 'direct', tool: 'compare_cli', id: '1', arguments: args };
+      const answer = { verdict: checks.every(check => check.passed) ? 'PASS' : 'FAIL', digest: pair.digest, checks };
+      const events = [{ type: 'thread.started', thread_id: randomUUID() }, { type: 'turn.started' },
+        { type: 'item.started', item: call },
+        { type: 'item.completed', item: { ...call, status: 'completed', result: { content: [{ type: 'text', text: receipt }] } } },
+        { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } }, { type: 'turn.completed' }];
+      return { receipt, stdout: events.map(e => JSON.stringify(e)).join('\n') };
+    };
+    const localFetch = globalThis.fetch;
+    const token = process.env.CECELIA_INTERNAL_TOKEN = randomUUID();
+    process.env.GITHUB_TOKEN = randomUUID();
+    const pr = c.pr_number, branch = task.payload.branch;
+    globalThis.fetch = async (url, options) => {
+      const { hostname, pathname } = new URL(url);
+      if (hostname === '127.0.0.1') return localFetch(url, options);
+      assert.equal(hostname, 'api.github.com');
+      if (pathname === '/repos/' + repo) return Response.json({ full_name: repo, default_branch: 'main' });
+      if (pathname === '/repos/' + repo + '/git/ref/heads/main') {
+        return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha: base } });
+      }
+      assert.equal(pathname, '/repos/' + repo + '/pulls/' + pr);
+      return Response.json({ number: pr, html_url: c.pr_url, state: 'open', draft: false, merged: false,
+        head: { sha: head, ref: branch, repo: { full_name: repo } },
+        base: { sha: base, ref: 'main', repo: { full_name: repo, default_branch: 'main' } } });
+    };
+    const grant = { id: 'qa-grant', state: 'active', surface: 'harness', provider: 'codex',
+      account_id: 'team6', profile_id: 'managed-coding', repo_scope: [repo] };
+    task.payload.change_kind = 'capability_change';
+    const route = { id: task.payload.routing_receipt_id, task_id: id, repo: task.payload.repo,
+      work_kind: 'coding_mutation', canonical_task_type: 'dev', pipeline: 'headed_development',
+      change_kind: task.payload.change_kind, orchestrator: 'headed-session', router_version: 'work-router-v1',
+      impact_contract_required: true, map_scope_validation_version: 'active-business-node-v1',
+      evidence: { base_sha: base, branch } };
+    const pool = { query: async (sql, params) => {
+      if (sql.includes('FROM execution_nodes')) return { rows: [node] };
+      if (sql.includes('FROM execution_grants')) return { rows: [grant] };
+      if (sql.includes('FROM work_routing_receipts') && !sql.includes('FROM tasks')) return { rows: [route] };
+      if (sql.includes('UPDATE tasks')) {
+        assert.equal(params[0], id);
+        assert.ok(sql.includes('independent_e2e'));
+        assert.equal(covered, acceptance.length);
+        writes++;
+        assert.deepEqual(params[2], result);
+        result.independent_e2e = params[3];
+        return { rows: [{ independent_e2e: params[3] }] };
+      }
+      return { rows: [{ ...task, canonical_f1_required: false, canonical_f1_route_valid: true }] };
+    } };
+    const app = express();
+    app.use(express.json());
+    app.use((req, res, next) => directory.withSnapshot({
+      version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, next));
+    app.get('/api/brain/tasks/' + id, (req, res) => res.json(task));
+    const prefix = '/api/brain/internal/coding-merge';
+    app.use(prefix, createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
+      transaction: (db, _id, fn) => fn(db), readCandidateImpact: async () => ({ required: false }) }));
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      fleet.listen(0, '127.0.0.1');
+      await once(fleet, 'listening');
+      node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
+        endpoints: { worker: 'http://127.0.0.1:' + fleet.address().port }, grants: [grant] };
+      const brainUrl = 'http://127.0.0.1:' + server.address().port;
+      const ledger = { brainUrl, brainToken: token, githubToken: process.env.GITHUB_TOKEN,
+        fetchFn: (url, options) => url.origin === brainUrl ? localFetch(url, options) : globalThis.fetch(url) };
+      execute = pin => runManagedPotetoQa({ pin, stdin: task.description }, {
+        ledger, signingKey: privateKey, readManifest: () => manifest, runSession,
+        codex: { actor: 'qa', scratchRoot, model: 'offline', codexBin: process.execPath,
+          codexAuth: { mode: 'subscription', home: scratchRoot },
+          readIsolatedEvidence: probe },
+      });
+      const start = await localFetch(brainUrl + prefix + '/candidate/independent/start?' +
+        new URLSearchParams({ task_id: id, repo, pr, head, base }),
+        { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+      const launched = await start.json();
+      assert.equal(start.status, 202, JSON.stringify(launched));
+      assert.deepEqual(pin, { repo, pr, task_id: id, base, head, run_id: launched.run_id,
+        development_run_id: null, criteria_sha256: hash(JSON.stringify(acceptance)) });
+      const { envelope, error } = await completion;
+      assert.notEqual(error?.message, 'direct_qa_verdict_invalid', '同样三条判据应允许按不同批次验收');
+      if (error && !/poteto_qa_probe_coverage_missing/.test(error.message)) throw error;
+      assert.equal(error?.message, undefined, '无逐单草稿时，普通派发必须完成双版实跑和签发');
+      assert.deepEqual(result.independent_e2e, envelope);
+      const claims = JSON.parse(Buffer.from(envelope.body, 'base64url'));
+      assert.equal(writes, 1);
+      assert.equal(claims.description_sha256, hash(task.description));
+      assert.deepEqual(claims.checks.map(check => check.criterion_sha256), acceptance.map(hash));
+      const comparisons = claims.comparisons ?? [claims];
+      assert.deepEqual(comparisons.map(row => row.count), batches);
+      assert.deepEqual(comparisons.flatMap((row, i) => {
+        const operation = { entry: 'count.cjs', args: [], stdin: inputs[i] };
+        assert.equal(row.base.input_sha256, hash(JSON.stringify([operation, manifest.image])));
+        assert.equal(row.base.input_sha256, row.head.input_sha256);
+        assert.equal(row.base.revision, base);
+        assert.equal(row.head.revision, head);
+        return [row.base.output_sha256, row.head.output_sha256];
+      }), outputs);
+      const response = await localFetch(brainUrl + prefix + '/candidate/independent?' +
+        new URLSearchParams({ repo, pr, head, base }), { headers: { Authorization: 'Bearer ' + token } });
+      const saved = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(saved));
+      assert.equal(saved.independent.qa_run_id, pin.run_id);
+      assert.equal(saved.independent.verdict, 'PASS');
+    } finally {
+      fleet.close();
+      fleet.closeAllConnections();
+      server.close();
+      server.closeAllConnections();
+      globalThis.fetch = localFetch;
     }
-    assert.equal(pathname, '/repos/' + repo + '/pulls/' + pr);
-    return Response.json({ number: pr, html_url: c.pr_url, state: 'open', draft: false, merged: false,
-      head: { sha: head, ref: branch, repo: { full_name: repo } },
-      base: { sha: base, ref: 'main', repo: { full_name: repo, default_branch: 'main' } } });
-  };
-  const grant = { id: 'qa-grant', state: 'active', surface: 'harness', provider: 'codex',
-    account_id: 'team6', profile_id: 'managed-coding', repo_scope: [repo] };
-  task.payload.change_kind = 'capability_change';
-  const route = { id: task.payload.routing_receipt_id, task_id: id, repo: task.payload.repo,
-    work_kind: 'coding_mutation', canonical_task_type: 'dev', pipeline: 'headed_development',
-    change_kind: task.payload.change_kind, orchestrator: 'headed-session', router_version: 'work-router-v1',
-    impact_contract_required: true, map_scope_validation_version: 'active-business-node-v1',
-    evidence: { base_sha: base, branch } };
-  const pool = { query: async (sql, params) => {
-    if (sql.includes('FROM execution_nodes')) return { rows: [node] };
-    if (sql.includes('FROM execution_grants')) return { rows: [grant] };
-    if (sql.includes('FROM work_routing_receipts') && !sql.includes('FROM tasks')) return { rows: [route] };
-    if (sql.includes('UPDATE tasks')) {
-      assert.equal(params[0], id);
-      assert.deepEqual(params[2], result);
-      result.independent_e2e = params[3];
-      return { rows: [{ independent_e2e: params[3] }] };
-    }
-    return { rows: [{ ...task, canonical_f1_required: false, canonical_f1_route_valid: true }] };
-  } };
-  const app = express();
-  app.use(express.json());
-  app.use((req, res, next) => directory.withSnapshot({
-    version: 'fixture', nodes: [node], expiresAt: Date.now() + 30000 }, next));
-  app.get('/api/brain/tasks/' + id, (req, res) => res.json(task));
-  const prefix = '/api/brain/internal/coding-merge';
-  app.use(prefix, createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
-    transaction: (db, _id, fn) => fn(db), readCandidateImpact: async () => ({ required: false }) }));
-  const server = app.listen(0, '127.0.0.1');
+    assert.deepEqual(inputs.flatMap(input => JSON.parse(input)), samples);
+    assert.deepEqual(runs, inputs.flatMap(input => [[base,input],[head,input]]));
+    assert.deepEqual(readIndependentE2E(task, pin, publicKey), { verdict: 'PASS', qa_actor: 'qa',
+      qa_run_id: pin.run_id, base, head, pending_criteria: [] });
+  }
   try {
-    await once(server, 'listening');
-    fleet.listen(0, '127.0.0.1');
-    await once(fleet, 'listening');
-    node = { id: 'worker-version', canonical_id: machine, state: 'active', machine_status: 'active',
-      endpoints: { worker: 'http://127.0.0.1:' + fleet.address().port }, grants: [grant] };
-    const brainUrl = 'http://127.0.0.1:' + server.address().port;
-    const ledger = { brainUrl, brainToken: token, githubToken: process.env.GITHUB_TOKEN,
-      fetchFn: (url, options) => url.origin === brainUrl ? localFetch(url, options) : globalThis.fetch(url) };
-    execute = pin => runManagedPotetoQa({ pin, stdin: task.description }, {
-      ledger, signingKey: privateKey, readManifest: () => manifest, runSession,
-      codex: { actor: 'qa', scratchRoot, model: 'offline', codexBin: process.execPath,
-        codexAuth: { mode: 'subscription', home: scratchRoot },
-        readIsolatedEvidence: probe },
-    });
-    const start = await localFetch(brainUrl + prefix + '/candidate/independent/start?' +
-      new URLSearchParams({ task_id: id, repo, pr, head, base }),
-      { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
-    const launched = await start.json();
-    assert.equal(start.status, 202, JSON.stringify(launched));
-    assert.deepEqual(pin, { repo, pr, task_id: id, base, head, run_id: launched.run_id,
-      development_run_id: null, criteria_sha256: hash(JSON.stringify(acceptance)) });
-    const { envelope, error } = await completion;
-    if (error && !/poteto_qa_probe_coverage_missing/.test(error.message)) throw error;
-    assert.equal(error?.message, undefined, '无逐单草稿时，普通派发必须完成双版实跑和签发');
-    assert.deepEqual(result.independent_e2e, envelope);
-    const claims = JSON.parse(Buffer.from(envelope.body, 'base64url'));
-    assert.equal(claims.comparisons.length, acceptance.length);
-    assert.deepEqual(claims.comparisons.flatMap(row => {
-      assert.equal(row.base.input_sha256, row.head.input_sha256);
-      assert.equal(row.base.revision, base);
-      assert.equal(row.head.revision, head);
-      return [row.base.output_sha256, row.head.output_sha256];
-    }), outputs);
-    const response = await localFetch(brainUrl + prefix + '/candidate/independent?' +
-      new URLSearchParams({ repo, pr, head, base }), { headers: { Authorization: 'Bearer ' + token } });
-    const saved = await response.json();
-    assert.equal(response.status, 200, JSON.stringify(saved));
-    assert.equal(saved.independent.qa_run_id, pin.run_id);
-    assert.equal(saved.independent.verdict, 'PASS');
+    for (const batches of [[3], [1, 2], [1, 1, 1]]) await exercise(batches);
   } finally {
-    fleet.close();
-    fleet.closeAllConnections();
-    server.close();
-    server.closeAllConnections();
     fs.rmSync(scratchRoot, { recursive: true, force: true });
   }
-  assert.deepEqual(runs, ['a a b','a b a','a b c'].flatMap(input => [[base,input],[head,input]]));
-  assert.deepEqual(readIndependentE2E(task, pin, publicKey), { verdict: 'PASS', qa_actor: 'qa',
-    qa_run_id: pin.run_id, base, head, pending_criteria: [] });
 })().catch(error => { console.error(error); process.exitCode = error.code === 'ERR_ASSERTION' ? 1 : 125; });
