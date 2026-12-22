@@ -14,15 +14,35 @@ const {readIndependentE2E}=await import(root+'src/lib/poteto-independent-e2e.js'
 const hash = x => createHash('sha256').update(x).digest('hex');
 const criterion = '去重后保留两项';
 const stdin = 'x x y';
+const image=process.env.POTETO_DIRECT_TEST_IMAGE;
+const fs=require('node:fs');
+const path=require('node:path');
 const programs = {
   ['a'.repeat(40)]: 's => s.split(" ").length',
   ['b'.repeat(40)]: 's => new Set(s.split(" ")).size',
 };
 
-async function exercise(mode) {
+// 宿主验收使用真实 Git 对象和产品 Docker 驱动。断网快照内禁止嵌套 Docker。
+function setupRepository(repoDir) {
+  const git=(...args)=>require('node:child_process').execFileSync('git',['-C',repoDir,...args],{encoding:'utf8',env:{HOME:repoDir,PATH:'/usr/bin:/bin'}}).trim();
+  git('init','-q','-b','fixture');
+  const revisions=[];
+  for(const [index,source] of [...Object.values(programs),Object.values(programs)[1]].entries()){
+    const code='console.log(('+source+')(require("fs").readFileSync(0,"utf8")))'+(index===2?';process.exitCode=1':'');
+    fs.writeFileSync(path.join(repoDir,'count.cjs'),code);
+    git('add','count.cjs');
+    git('-c','user.name=test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+    const revision=git('rev-parse','HEAD');
+    revisions.push(revision);
+    programs[revision]=source;
+  }
+  return revisions;
+}
+
+async function exercise(mode,repoDir,revisions) {
   const id = randomUUID(), actor = 'dev', qaActor = 'reviewer', branch = 'cp-integration';
   const {privateKey, publicKey} = generateKeyPairSync('ed25519');
-  const [base, head] = Object.keys(programs);
+  const [base, head] = repoDir ? [revisions[0],revisions[mode==='命令失败'?2:1]] : Object.keys(programs);
   const repo = 'perfectuser21/cecelia', pr = 42, pr_url = 'https://github.com/'+repo+'/pull/'+pr;
   const acceptance = [criterion], playbook = 'bug-fix', source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
   const pin = { task_id:id, repo, pr, base, head, run_id:randomUUID(), development_run_id:null,
@@ -39,9 +59,10 @@ async function exercise(mode) {
     payload:{branch,repo:'cecelia',base_sha:base,routing_receipt_id:randomUUID(),work_kind:'coding_mutation',headed_manual:'true'}};
   const calls = [], threads = [], writes = [];
   function execute(revision,input) {
-    const code = 'console.log(('+programs[revision]+')(require("fs").readFileSync(0,"utf8")))';
+    const failCommand=mode==='命令失败' && revision===head;
+    const code = 'console.log(('+programs[revision]+')(require("fs").readFileSync(0,"utf8")))'+(failCommand?';process.exitCode=1':'');
     const run = spawnSync(process.execPath,['-e',code],{input,encoding:'utf8',env:{},timeout:5000});
-    if (run.error || run.status !== 0) throw run.error ?? Error(run.stderr);
+    if (run.error || run.status !== (failCommand?1:0)) throw run.error ?? Error(run.stderr);
     calls.push([revision,input,run.stdout.trim()]);
     return {revision,code:run.status,stdout:run.stdout,stderr:run.stderr};
   }
@@ -62,9 +83,17 @@ async function exercise(mode) {
   }
   async function runSession(request) {
     const args={args:[],stdin};
-    const pair={runId:request.runId,pin:request.pin,image:request.image,operation:{entry:request.entry,...args},
-      base:execute(request.pin.base,args.stdin),head:execute(request.pin.head,args.stdin)};
-    const digest=hash(JSON.stringify(pair)), receipt=JSON.stringify({digest,evidence:pair});
+    const {compareCli}=await import(root+'scripts/fleet-worker/poteto-qa-direct-tool.mjs');
+    const comparison=repoDir ? await compareCli({...request,repoDir},args) : await compareCli(request,args,({revision,operation})=>{
+      assert.deepEqual(operation,{entry:'count.cjs',args:[],stdin});
+      return execute(revision,operation.stdin);
+    });
+    const {digest,evidence:pair}=comparison, receipt=JSON.stringify(comparison);
+    if(repoDir){
+      assert.equal(pair.base.code,0);
+      assert.equal(pair.head.code,mode==='命令失败'?1:0);
+      for(const row of [pair.base,pair.head])calls.push([row.revision,pair.operation.stdin,row.stdout.trim()]);
+    }
     const call={type:'mcp_tool_call',id:'compare',server:'direct',tool:'compare_cli',arguments:args};
     const passed=pair.head.stdout.trim()==='2' && pair.base.stdout.trim()==='3';
     const answer={digest,verdict:passed?'PASS+NOTES':'FAIL',notes:'已对照两版',
@@ -126,8 +155,13 @@ async function exercise(mode) {
       const saved=await api('POST',{independent_e2e});
       return saved.status===200 && saved.body.independent?.qa_run_id===pin.run_id;
     }};
-  if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:'sha256:'+hash('node'),runSession};
+  if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:image||'sha256:'+hash('node'),runSession};
   if(mode==='旧拒绝')result.coding_pathway_qa_failure={exit_code:88};
+  if(mode==='原单未决'){
+    acceptance.push('合并后读回');
+    pin.criteria_sha256=hash(JSON.stringify(acceptance));
+    result.coding_pathway_stage_verification.pending_criteria=acceptance.slice(1);
+  }
   const job={pin,stdin,qaActor:mode==='自验'?actor:qaActor,afterMerge:mode==='未决'?[criterion]:[]};
   if(mode==='写入前拒绝'){
     const pending=await issuePotetoQa(job,{...deps,writeProof:async()=>true});
@@ -151,12 +185,15 @@ async function exercise(mode) {
   if(!['旧版','单会话'].includes(mode)) {
     const errors={
       '自验':'poteto_qa_actor_not_independent','漂移':'poteto_qa_candidate_unverified',
+      '命令失败':'direct_qa_failed','原单未决':'poteto_qa_direct_scope_invalid',
       '失败':'direct_qa_failed','缺证':'direct_qa_tool_unconfirmed',
       '未决':'poteto_qa_pending_not_approved','旧拒绝':'direct_qa_ineligible',
     };
     await assert.rejects(issued,{message:errors[mode]});
     assert.equal(result.independent_e2e,undefined);
     if(mode==='旧拒绝')assert.deepEqual(result.coding_pathway_qa_failure,{exit_code:88});
+    if(mode==='原单未决')assert.equal(calls.length,0);
+    if(mode==='命令失败')assert.deepEqual(calls,[[base,stdin,'3'],[head,stdin,'2']]);
     assert.deepEqual(writes,[]);
     return;
   }
@@ -170,6 +207,20 @@ async function exercise(mode) {
   const read=await api('GET');
   assert.equal(read.status,200);
   assert.deepEqual(read.body.independent,writes[0]);
+  if(mode==='旧版'){
+    // 真实测试密钥下签名有效，但旧版必须有两条独立线程。
+    const claims=JSON.parse(Buffer.from(envelope.body,'base64url'));
+    assert.notEqual(claims.codex.head.thread_id,claims.codex.base.thread_id);
+    claims.codex.head.thread_id=claims.codex.base.thread_id;
+    const bytes=Buffer.from(JSON.stringify(claims));
+    const crypto=require('node:crypto');
+    const sig=crypto.sign(null,bytes,privateKey);
+    assert.ok(crypto.verify(null,bytes,publicKey,sig));
+    const invalid={body:bytes.toString('base64url'),signature:sig.toString('base64url')};
+    const source={...task,result:{...result,independent_e2e:invalid}};
+    assert.equal(readIndependentE2E(source,pin,publicKey),null);
+    assert.deepEqual(result.independent_e2e,envelope);
+  }
   if(mode==='单会话'){
     // 两份都先在干净任务上验签成功，再验证迟到时不能覆盖原件。
     for(const other of alternatives){
@@ -195,9 +246,15 @@ async function exercise(mode) {
   result.independent_e2e={...envelope,body:Buffer.from('{}').toString('base64url')};
   assert.equal(readIndependentE2E(task,pin,publicKey),null);
 }
-const modes=['旧版','单会话','自验','漂移','失败','缺证','未决','旧拒绝','写入前拒绝'];
-for (const mode of modes) {
-  await exercise(mode);
-  console.log('核验通过',mode);
+const modes=['旧版','单会话','自验','漂移','失败','命令失败','原单未决','缺证','未决','旧拒绝','写入前拒绝'];
+const repoDir=image && fs.mkdtempSync(path.join(require('node:os').tmpdir(),'qa-dual-'));
+try {
+  const revisions=repoDir && setupRepository(repoDir);
+  for (const mode of modes) {
+    await exercise(mode,repoDir,revisions);
+    console.log('核验通过',mode);
+  }
+} finally {
+  if(repoDir)fs.rmSync(repoDir,{recursive:true,force:true});
 }
 })().catch(error=>{console.error(error);process.exitCode=1;});
