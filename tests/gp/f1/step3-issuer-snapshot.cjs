@@ -8,7 +8,7 @@ const {pathToFileURL}=require('node:url');
 const root=pathToFileURL(process.cwd()+'/packages/brain/').href;
 const localFetch=globalThis.fetch;
 (async()=>{
-const {createPotetoQaLedger}=await import(root+'scripts/fleet-worker/poteto-qa-ledger.mjs');
+const {createPotetoQaLedger,runManagedPotetoQa}=await import(root+'scripts/fleet-worker/poteto-qa-ledger.mjs');
 const {createCodingMergeGateRouter}=await import(root+'src/routes/coding-merge-gate.js');
 const {issuePotetoQa,potetoQaObservationDigest}=await import(root+'scripts/fleet-worker/poteto-qa-issuer.mjs');
 const {readIndependentE2E}=await import(root+'src/lib/poteto-independent-e2e.js');
@@ -162,7 +162,7 @@ async function exercise(mode,repoDir,revisions) {
     assert.equal(writes.length,0);
   }
   // 受管账本实际组装 URL 和查询参数，测试只提供外部响应和本机 Brain 路由。
-  const ledger=createPotetoQaLedger({brainUrl:'http://brain.invalid',brainToken:token,
+  const external={brainUrl:'http://brain.invalid',brainToken:token,
     githubToken:process.env.GITHUB_TOKEN,fetchFn:async(url,options)=>{
       if(url.hostname==='api.github.com'){
         if(url.pathname==='/repos/'+repo)return Response.json({full_name:repo,default_branch:'main'});
@@ -179,7 +179,8 @@ async function exercise(mode,repoDir,revisions) {
       assert.equal(options.method,'POST');
       const saved=await api(options.method,JSON.parse(options.body));
       return Response.json(saved.body,{status:saved.status});
-    }});
+    }};
+  const ledger=createPotetoQaLedger(external);
   const deps={...ledger,signingKey:privateKey,runRevision};
   if(mode!=='旧版')deps.directCli={entry:'count.cjs',image:image||'sha256:'+hash('node'),runSession};
   if(mode==='旧拒绝')result.coding_pathway_qa_failure={exit_code:88};
@@ -207,8 +208,15 @@ async function exercise(mode,repoDir,revisions) {
     }
     calls.length=threads.length=0;
   }
-  const issued=issuePotetoQa(job,deps);
-  if(!['旧版','单会话'].includes(mode)) {
+  // 额外覆盖线上受管入口对 directCli 的传递。直连模式不应再启动旧的两个判定会话。
+  const managed=mode==='受管入口';
+  const issued=managed ? runManagedPotetoQa(job,{
+    ledger:external, signingKey:privateKey, directCli:deps.directCli,
+    codex:{actor:qaActor,scratchRoot:repoDir,model:'offline',codexBin:process.execPath,
+      codexAuth:{mode:'subscription',home:repoDir},
+      readIsolatedEvidence:async()=>assert.fail('无 F1 的直连不应启动旧探针')}
+  }) : issuePotetoQa(job,deps);
+  if(!['旧版','单会话','受管入口'].includes(mode)) {
     const errors={
       '自验':'poteto_qa_actor_not_independent','漂移':'poteto_qa_candidate_unverified',
       '命令失败':'direct_qa_failed','原单未决':'poteto_qa_direct_scope_invalid',
@@ -249,7 +257,7 @@ async function exercise(mode,repoDir,revisions) {
     assert.equal(readIndependentE2E(source,pin,publicKey),null);
     assert.deepEqual(result.independent_e2e,envelope);
   }
-  if(mode==='单会话'){
+  if(mode==='单会话'||managed){
     const claims=JSON.parse(Buffer.from(envelope.body,'base64url'));
     const {session,answer,pair}=observed;
     assert.equal(claims.thread_id,threads[0]);
@@ -289,7 +297,7 @@ async function exercise(mode,repoDir,revisions) {
   result.independent_e2e={...envelope,body:Buffer.from('{}').toString('base64url')};
   assert.equal(readIndependentE2E(task,pin,publicKey),null);
 }
-const modes=['旧版','单会话','自验','漂移','失败','命令失败','原单未决','缺证','未决','旧拒绝','写入前拒绝'];
+const modes=['旧版','单会话','受管入口','自验','漂移','失败','命令失败','原单未决','缺证','未决','旧拒绝','写入前拒绝'];
 const repoDir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'qa-dual-'));
 try {
   const revisions=setupRepository(repoDir);
