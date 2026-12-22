@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { generateKeyPairSync, randomUUID, createHash } = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const root = process.cwd() + '/packages/brain/';
 const worker = root + 'scripts/fleet-worker/';
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -14,13 +14,29 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
   const { codingStageReceipt } = await import(root + 'src/routes/__tests__/helpers/coding-pathway-receipt.js');
   const id = randomUUID(), result = codingStageReceipt(id), c = result.ship_candidate;
-  const base = 'b'.repeat(40), head = c.head_sha, repo = c.repo;
+  const scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qa-');
+  const repoDir = fs.mkdtempSync(scratchRoot + '/repo-'), repo = c.repo;
+  const git = (...args) => execFileSync('/usr/bin/git', ['-C', repoDir, ...args], {
+    encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  }).trim();
+  git('init', '-q', '--template=', '-b', 'cp-count');
+  function commit(expression) {
+    fs.writeFileSync(repoDir + '/count.cjs',
+      'const words=require("node:fs").readFileSync(0,"utf8").split(" ");console.log(' + expression + ')');
+    git('add', 'count.cjs');
+    git('-c', 'user.name=fixture', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', expression);
+    return git('rev-parse', 'HEAD');
+  }
+  const base = commit('words.length'), head = commit('new Set(words).size');
+  fs.writeFileSync(repoDir + '/count.cjs', 'throw Error("不得执行未提交文件")');
+  c.head_sha = result.coding_pathway_stage_verification.head_sha = head;
   const task = { id, result, claimed_by: c.actor, task_type: 'dev', executor_kind: 'headed-session',
     status: 'in_progress', description: '合并重复词后计数', payload: { work_kind: 'coding_mutation',
       repo: 'cecelia', headed_manual: 'true', base_sha: base, branch: 'cp-count', routing_receipt_id: randomUUID() } };
   const selection = result.coding_pathway_selection, stage = result.coding_pathway_stage_verification;
   selection.source_revision = stage.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
   const acceptance = ['相邻重复词', '间隔重复词', '不重复词'];
+  selection.intent = task.description;
   selection.acceptance = acceptance;
   stage.pending_criteria = [];
   stage.evidence = acceptance.map(criterion => ({ ...stage.evidence[0], criterion }));
@@ -41,26 +57,33 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     } } });
   const { createPotetoQaProbe } = await import(worker + 'poteto-qa-probe.mjs');
   const manifest = { repo, image: 'sha256:' + hash('node'), schema_version: 'poteto-qa-cases/v3',
-    repository: '/var/lib/cecelia/repository/cecelia.git', registrations: [],
+    repository: repoDir, registrations: [],
     cases: [{ id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
       fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') }] };
   const probe = createPotetoQaProbe({ manifest, loadRegistration: () => null });
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const runs = [];
-  const programs = {
-    [base]: 'console.log(require("fs").readFileSync(0,"utf8").split(" ").length)',
-    [head]: 'console.log(new Set(require("fs").readFileSync(0,"utf8").split(" ")).size)',
-  };
-  const runSession = async (request, { compareCli }) => {
+  const outputs = [];
+  const runSession = async (request, { compareCli, prepareDirectCli }) => {
     assert.equal(request.description, task.description);
     assert.equal(request.intent, selection.intent);
     const criterion = request.acceptance[0], i = acceptance.indexOf(criterion);
     const args = { entry: 'count.cjs', args: [], stdin: ['a a b','a b a','a b c'][i] };
-    const pair = await compareCli(request, args, ({ revision, operation }) => {
-      const run = spawnSync(process.execPath, ['-e', programs[revision]], { input: operation.stdin, encoding: 'utf8' });
-      if (run.error || run.status !== 0) throw run.error || Error(run.stderr);
-      runs.push([revision, operation.stdin]);
-      return { code: run.status, stdout: run.stdout, stderr: run.stderr };
+    const pair = await compareCli({ ...request, repoDir }, args, async input => {
+      const plan = await prepareDirectCli(input, process.execPath);
+      const cwd = fs.mkdtempSync(scratchRoot + '/checkout-');
+      // 外层已在断网容器内，直接执行生产驱动的归档流及入口参数。
+      const child = spawn('/bin/sh', plan.argv, {
+        cwd, env: { PATH: '/usr/bin:/bin', TMPDIR: cwd }, timeout: 5000,
+      });
+      let stdout = '', stderr = '';
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      const [[code, signal]] = await Promise.all([once(child, 'close'), plan.writeArchive(child.stdin)]);
+      if (code !== 0 || signal) throw Error(stderr || '归档入口执行失败');
+      runs.push([input.revision, input.operation.stdin]);
+      outputs.push(hash(JSON.stringify([stdout, stderr])));
+      return { code, stdout, stderr };
     });
     const before = Number(pair.evidence.base.stdout), after = Number(pair.evidence.head.stdout);
     const passed = before === 3 && after === [2, 2, 3][i];
@@ -119,7 +142,6 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const prefix = '/api/brain/internal/coding-merge';
   app.use(prefix, createCodingMergeGateRouter({ pool, independentPublicKey: publicKey,
     transaction: (db, _id, fn) => fn(db), readCandidateImpact: async () => ({ required: false }) }));
-  const scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qa-');
   const server = app.listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
@@ -147,6 +169,14 @@ const hash = value => createHash('sha256').update(value).digest('hex');
     if (error && !/poteto_qa_probe_coverage_missing/.test(error.message)) throw error;
     assert.equal(error?.message, undefined, '无逐单草稿时，普通派发必须完成双版实跑和签发');
     assert.deepEqual(result.independent_e2e, envelope);
+    const claims = JSON.parse(Buffer.from(envelope.body, 'base64url'));
+    assert.equal(claims.comparisons.length, acceptance.length);
+    assert.deepEqual(claims.comparisons.flatMap(row => {
+      assert.equal(row.base.input_sha256, row.head.input_sha256);
+      assert.equal(row.base.revision, base);
+      assert.equal(row.head.revision, head);
+      return [row.base.output_sha256, row.head.output_sha256];
+    }), outputs);
     const response = await localFetch(brainUrl + prefix + '/candidate/independent?' +
       new URLSearchParams({ repo, pr, head, base }), { headers: { Authorization: 'Bearer ' + token } });
     const saved = await response.json();
