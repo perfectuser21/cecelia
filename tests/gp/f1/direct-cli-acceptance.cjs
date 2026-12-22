@@ -1,14 +1,12 @@
 const assert = require('node:assert/strict');
 const { generateKeyPairSync, createPublicKey, randomUUID, createHash } = require('node:crypto');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const root = process.cwd() + '/packages/brain/';
 const worker = root + 'scripts/fleet-worker/';
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 (async () => {
   const policy = require(worker + 'coding-runner.cjs');
-  const { compareCli } = await import(worker + 'poteto-qa-direct-tool.mjs');
-  const { prepareDirectCli } = await import(worker + 'poteto-qa-direct-driver.mjs');
   const { createCodingMergeGateRouter } = await import(root + 'src/routes/coding-merge-gate.js');
   const express = require('express');
   const fs = require('node:fs');
@@ -16,6 +14,51 @@ const hash = value => createHash('sha256').update(value).digest('hex');
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
   const { codingStageReceipt } = await import(root + 'src/routes/__tests__/helpers/coding-pathway-receipt.js');
   const scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/qa-');
+  // 断网测试环境只替代嵌套 Docker。工具进程自行读取 Git 归档，执行原始入口及参数。
+  const preload = scratchRoot + '/container.cjs';
+  fs.writeFileSync(preload, String.raw`
+const cp = require('node:child_process');
+const fs = require('node:fs');
+const { promisify } = require('node:util');
+const exec = cp.execFile;
+const spawn = cp.spawn;
+let argv, child, revision;
+cp.spawn = (file, args, ...rest) => {
+  if (file === '/usr/bin/git' && args[2] === 'archive') revision = args[4];
+  return spawn(file, args, ...rest);
+};
+cp.execFile = (file, args, options, callback) => {
+  if (!file.endsWith('/docker')) return exec(file, args, options, callback);
+  if (args[0] !== 'start') throw Error(args[0]);
+  const cwd = fs.mkdtempSync(__dirname + '/checkout-');
+  const env = { PATH: '/usr/bin:/bin', TMPDIR: cwd };
+  child = exec('/bin/sh', argv, { ...options, cwd, env }, (error, out, err) => {
+    const trace = { revision, stdin: Buffer.from(argv[3], 'base64').toString(), entry: argv[5],
+      stdout: out.toString(), stderr: err.toString() };
+    fs.appendFileSync(process.argv[2] + '.runs', JSON.stringify(trace) + '\n');
+    revision = undefined;
+    callback(error, out, err);
+  });
+  return child;
+};
+cp.execFile[promisify.custom] = async (file, args, options) => {
+  if (!file.endsWith('/docker')) return promisify(exec)(file, args, options);
+  switch (args[0]) {
+    case 'create':
+      const entrypoint = args.indexOf('--entrypoint=/bin/sh');
+      if (entrypoint < 0) throw Error('缺少归档入口');
+      argv = args.slice(entrypoint + 2);
+      if (argv[4] !== '/usr/local/bin/node') throw Error('未知运行时');
+      if (process.argv[3] === '--host-ledger') argv[4] = process.execPath;
+      return { stdout: 'a'.repeat(64) };
+    case 'inspect':
+      return { stdout: JSON.stringify({ Status: 'exited', ExitCode: child.exitCode }) };
+    case 'rm': return;
+    default: throw Error(args[0]);
+  }
+};
+require('node:module').syncBuiltinESMExports();
+`);
   const unrelatedKey = generateKeyPairSync('ed25519').publicKey;
   const legacyCase = { id: 'prior-case', criterion: '历史判据', argv: ['node', '/poteto-qa-case'],
     fixture: '/fixtures/prior.cjs', fixture_sha256: hash('prior') };
@@ -84,22 +127,37 @@ const hash = value => createHash('sha256').update(value).digest('hex');
       const stdin = JSON.stringify(samples.slice(covered, covered + count));
       const args = { entry: 'count.cjs', args: [], stdin };
       inputs.push(stdin);
-      const pair = await compareCli(request, args, async input => {
-        const plan = await prepareDirectCli(input, process.execPath);
-        const cwd = fs.mkdtempSync(scratchRoot + '/checkout-');
-        // 外层已在断网容器内，直接执行生产驱动的归档流及入口参数。
-        const child = spawn('/bin/sh', plan.argv, {
-          cwd, env: { PATH: '/usr/bin:/bin', TMPDIR: cwd }, timeout: 5000,
-        });
-        let stdout = '', stderr = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.stderr.on('data', chunk => { stderr += chunk; });
-        const [[code, signal]] = await Promise.all([once(child, 'close'), plan.writeArchive(child.stdin)]);
-        if (code !== 0 || signal) throw Error(stderr || '归档入口执行失败');
-        runs.push([input.revision, input.operation.stdin]);
-        outputs.push(hash(JSON.stringify([stdout, stderr])));
-        return { code, stdout, stderr };
-      });
+      const file = scratchRoot + '/' + randomUUID();
+      fs.writeFileSync(file, JSON.stringify(request));
+      const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compare_cli', arguments: args } };
+      const callTool = () => JSON.parse(execFileSync(process.execPath,
+        ['-r', preload, worker + 'poteto-qa-direct-tool.mjs', file, ...(host ? ['--host-ledger'] : [])],
+        { input: JSON.stringify(rpc) + '\n', timeout: 5000 }));
+      const reply = callTool();
+      assert.equal(reply.id, rpc.id);
+      assert.ok(reply.result && !reply.result.isError, 'compare_cli 调用失败');
+      const output = file + '.receipt';
+      assert.ok(fs.existsSync(output), '工具未写入回执');
+      assert.equal(fs.statSync(output).mode & 0o777, 0o600);
+      const receipt = fs.readFileSync(output, 'utf8');
+      assert.equal(reply.result.content[0].text, receipt);
+      const pair = JSON.parse(receipt);
+      assert.deepEqual(pair.evidence.operation, args);
+      assert.equal(pair.digest, hash(JSON.stringify(pair.evidence)));
+      const traces = fs.readFileSync(file + '.runs', 'utf8').trim().split('\n').map(JSON.parse);
+      assert.equal(traces.length, 2);
+      for (const [i, side] of [pair.evidence.base, pair.evidence.head].entries()) {
+        const trace = traces[i];
+        assert.deepEqual(trace, { revision: side.revision, stdin, entry: './count.cjs',
+          stdout: side.stdout, stderr: side.stderr });
+        assert.equal(side.code, 0);
+        runs.push([trace.revision, trace.stdin]);
+        outputs.push(hash(JSON.stringify([trace.stdout, trace.stderr])));
+      }
+      if (!covered && batches.length === 1) {
+        assert.equal(callTool().result.isError, true, '已有回执必须拒绝重复写入');
+        assert.equal(fs.readFileSync(output, 'utf8'), receipt);
+      }
       const before = JSON.parse(pair.evidence.base.stdout), after = JSON.parse(pair.evidence.head.stdout);
       assert.deepEqual(before, Array(count).fill(3));
       assert.deepEqual(after, expected.slice(covered, covered + count));
@@ -107,12 +165,11 @@ const hash = value => createHash('sha256').update(value).digest('hex');
         criterion, passed: before[i] === 3 && after[i] === expected[covered + i], reason: before[i] + ' → ' + after[i],
       }));
       covered += count;
-      const receipt = JSON.stringify(pair);
       const call = { type: 'mcp_tool_call', server: 'direct', tool: 'compare_cli', id: '1', arguments: args };
       const answer = { verdict: checks.every(check => check.passed) ? 'PASS' : 'FAIL', digest: pair.digest, checks };
       const events = [{ type: 'thread.started', thread_id: randomUUID() }, { type: 'turn.started' },
         { type: 'item.started', item: call },
-        { type: 'item.completed', item: { ...call, status: 'completed', result: { content: [{ type: 'text', text: receipt }] } } },
+        { type: 'item.completed', item: { ...call, status: 'completed', result: reply.result } },
         { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } }, { type: 'turn.completed' }];
       return { receipt, stdout: events.map(e => JSON.stringify(e)).join('\n') };
     };
