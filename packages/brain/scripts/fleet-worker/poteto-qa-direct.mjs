@@ -56,7 +56,7 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
     const context = liveQaStageContext(task, pin, pull);
     if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
-    if (task.result.coding_pathway_qa_failure || task.result.independent_e2e
+    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || task.result.independent_e2e
       || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
       || !text(pull.head_ref)) throw Error('direct_qa_ineligible');

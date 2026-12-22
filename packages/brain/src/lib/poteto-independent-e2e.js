@@ -95,7 +95,7 @@ function readDirectClaims(task, identity, p, pending, authority) {
   const devRun = task.payload?.current_run_id ?? null;
   if (authority != null) {
     if ((identity.authority_digest !== undefined && identity.authority_digest !== authority.digest)
-      || !Array.isArray(p.checks) || p.checks.some(row => row?.input_sha256 !== p.input_sha256 || row.pending !== undefined)
+      || !Array.isArray(p.checks) || p.checks.some(row => row?.input_sha256 !== p.input_sha256)
       || !validateF1Evidence({ ...p, evidence: p.checks }, authority, identity)
       || !Array.isArray(p.f1_base_layers) || p.f1_base_layers.length !== authority.layers.length
       || !authority.layers.every((layer, index) => {
@@ -130,7 +130,7 @@ function readDirectClaims(task, identity, p, pending, authority) {
   }
   if (p.criteria_sha256 !== sha256(JSON.stringify(selection.acceptance)) || !Array.isArray(p.checks)
     || !p.checks.length || p.checks.length !== selection.acceptance.length
-    || !selection.acceptance.every((criterion, i) => p.checks[i]?.passed === true
+    || !selection.acceptance.every((criterion, i) => p.checks[i]?.passed === true && p.checks[i].pending === undefined
       && p.checks[i].criterion_sha256 === sha256(criterion) && hash(p.checks[i].reason_sha256))) return null;
   return { qa_run_id: p.qa_run_id, qa_actor: p.actor, verdict: p.verdict,
     base: identity.base, head: identity.head, pending_criteria: [] };

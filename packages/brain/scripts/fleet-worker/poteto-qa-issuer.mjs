@@ -273,7 +273,7 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     const task = await readTask(identity.task_id);
     // 探针运行期间可能另有结论。写入端仍须原子核对原单。
     if (beforeDirectWrite) {
-      assert(!task?.result?.coding_pathway_qa_failure && !task?.result?.independent_e2e, 'task_changed');
+      assert(!task?.result?.qa_stage_seal && !task?.result?.coding_pathway_qa_failure && !task?.result?.independent_e2e, 'task_changed');
     }
     const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
     return { binding, frozen: structuredClone(task.result.coding_pathway_selection) };

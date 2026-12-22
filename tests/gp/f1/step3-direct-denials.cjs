@@ -289,6 +289,7 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
       qaActor: mode === 'self' ? actor : qaActor,
       afterMerge: mode === 'pending' ? [criterion] : [],
     };
+    if(mode==='sealed')result.qa_stage_seal={stage:'candidate'};
     const before = structuredClone(policy);
     const issued = issuePotetoQa(job, deps);
     if (mode === 'f1-valid') {
@@ -331,6 +332,38 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
         [head, stdin, '2', 0],
       ]);
       if (mode === 'valid') {
+        // 每次只改一项再用隔离密钥签名。确认拒绝来自业务校验，排除无效签名干扰。
+        const crypto=require('node:crypto');
+        for(const change of [
+          p=>{p.checks[0].pending='after_merge'},p=>{p.checks[0].passed=false},
+          p=>{p.verdict='FAIL'},p=>{p.head.code=1},p=>{p.actor=actor},
+          p=>{p.base.revision=head},p=>{p.head.revision=base},p=>{p.task_id=randomUUID()},
+          p=>{p.branch='other'},p=>{p.pr++},p=>{p.repo='other/repo'},
+          p=>{p.head.input_sha256=hash('different')},p=>{delete p.base.output_sha256},
+          p=>{delete p.events_sha256},p=>{delete p.thread_id},p=>{p.checks=[]},
+          p=>{p.verdict='PASS+NOTES';delete p.notes}
+        ]){
+          const body=JSON.parse(Buffer.from(envelope.body,'base64url'));
+          change(body);
+          const bytes=Buffer.from(JSON.stringify(body));
+          const signature=crypto.sign(null,bytes,privateKey);
+          assert.ok(crypto.verify(null,bytes,publicKey,signature));
+          const copy=structuredClone(task);
+          copy.result.independent_e2e={body:bytes.toString('base64url'),signature:signature.toString('base64url')};
+          assert.equal(readIndependentE2E(copy,pin,publicKey),null,String(change));
+        }
+        for(const change of [
+          t=>{t.result.coding_pathway_stage_verification.pending_criteria=[criterion]},
+          t=>{t.result.qa_stage_seal={stage:'candidate'}},t=>{t.payload.branch='different'},
+          t=>{t.result.coding_pathway_selection.intent='different'},
+          t=>{t.result.ship_candidate.head_sha=base}
+        ]){
+          const copy=structuredClone(task);
+          change(copy);
+          assert.equal(readIndependentE2E(copy,pin,publicKey),null);
+        }
+        assert.deepEqual(result.independent_e2e,envelope);
+
         assert.equal(readIndependentE2E(task, pin, publicKey, [criterion]), null);
         result.coding_pathway_qa_failure = { exit_code: 88 };
         assert.equal(readIndependentE2E(task, pin, publicKey), null);
@@ -354,7 +387,7 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
     assert.equal(result.independent_e2e, undefined, mode);
     assert.deepEqual(result.coding_pathway_qa_failure, prior, mode);
     assert.equal(legacyCalls, 0, mode);
-    if (['self', 'stage', 'pending', 'prior', 'f1-no-probe'].includes(mode)) {
+    if (['self', 'stage', 'pending', 'prior', 'sealed','f1-no-probe'].includes(mode)) {
       assert.equal(sessions, 0, mode);
       assert.deepEqual(calls, [], mode);
     } else {
@@ -385,7 +418,7 @@ const hash = (x) => createHash('sha256').update(x).digest('hex');
     'pending',
     'prior',
     'valid',
-    'late',
+    'late','sealed',
     'f1-valid',
     'f1-missing-base',
     'f1-missing-head',
