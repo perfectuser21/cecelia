@@ -73,6 +73,8 @@ it('只开放 POST /mcp 和两个只读工具', async () => {
   for (const tool of tools) expect(tool.annotations.readOnlyHint).toBe(true);
   const unknown = await rpc(call('get_service_logs'));
   expect(unknown.body.error || unknown.body.result?.isError).toBeTruthy();
+  const extra = await rpc(call('get_map_summary', { url: 'https://example.invalid' }));
+  expect(extra.body.error || extra.body.result?.isError).toBeTruthy();
   expect(fetch).not.toHaveBeenCalled();
 });
 
