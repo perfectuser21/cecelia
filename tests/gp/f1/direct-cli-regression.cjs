@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const { generateKeyPairSync, randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const { execFileSync, spawn } = require('node:child_process');
 const root = process.cwd() + '/packages/brain/';
 const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
 
@@ -19,11 +21,18 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
   const { readIndependentE2E } = await import(root + 'src/lib/poteto-independent-e2e.js');
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const prefix = '/api/brain/internal/coding-merge';
+  const repoDir = fs.mkdtempSync(require('node:os').tmpdir() + '/managed-');
+  const git = (...args) => execFileSync('/usr/bin/git', args, {
+    cwd: repoDir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  }).trim();
   async function observe(staged, verified, exerciseWorker = false) {
     const id = randomUUID(), result = codingStageReceipt(id), c = result.ship_candidate;
-    const base = 'b'.repeat(40), head = c.head_sha;
+    const base = git('rev-parse', 'HEAD^'), head = git('rev-parse', 'HEAD');
+    c.head_sha = result.coding_pathway_stage_verification.head_sha = head;
     const selection = result.coding_pathway_selection, stage = result.coding_pathway_stage_verification;
     stage.source_revision = selection.source_revision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+    selection.intent = '金额向下取整';
+    selection.acceptance[0] = stage.evidence[0].criterion = '1.8 元取整为 1 元';
     if (!staged) {
       stage.pending_criteria = [];
       selection.acceptance = selection.acceptance.slice(0, 1);
@@ -88,27 +97,32 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
       assert.deepEqual(await call('start'), [409, { verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' }]);
       assert.deepEqual(received, []);
       current = head;
-      assert.deepEqual(await call('start'), [202, { status: 'started', run_id: receipt.run_id }]);
+      const [status, launched] = await call('start');
+      assert.equal(status, 202);
+      assert.deepEqual(launched, { status: 'started', run_id: receipt.run_id });
       assert.equal(result.coding_pathway_qa_failure, undefined);
       if (exerciseWorker) {
-        const pin = { repo, pr, task_id: id, base, head, run_id: receipt.run_id,
+        const pin = { repo, pr, task_id: id, base, head, run_id: launched.run_id,
           development_run_id: null, criteria_sha256: receipt.criteria_sha256 };
         const ledger = { brainUrl, brainToken: token, githubToken: process.env.GITHUB_TOKEN,
           fetchFn: (url, opts) => url.origin === brainUrl ? localFetch(url, opts) : globalThis.fetch(url) };
-        const fs = require('node:fs'), scratchRoot = fs.mkdtempSync(require('node:os').tmpdir() + '/managed-');
+        const scratchRoot = fs.mkdtempSync(repoDir + '/session-');
         const calls = [];
-        async function runSession(request, { compareCli }) {
+        async function runSession(request, { compareCli, prepareDirectCli }) {
           assert.equal(request.description, task.description);
           assert.deepEqual(request.acceptance, selection.acceptance);
           const args = { entry: 'amount.cjs', args: [], stdin: '1.8' };
-          const pair = await compareCli(request, args, ({ operation, revision }) => {
-            const fn = revision === base ? 'round' : 'floor';
-            const code = 'console.log(Math.' + fn + '(Number(require("fs").readFileSync(0,"utf8"))))';
-            const child = require('node:child_process').spawnSync(process.execPath, ['-e', code],
-              { encoding: 'utf8', input: operation.stdin });
-            if (child.error || child.status !== 0) throw child.error || Error(child.stderr);
-            calls.push([revision, operation.stdin, child.stdout.trim()]);
-            return { code: child.status, stdout: child.stdout, stderr: child.stderr };
+          const pair = await compareCli({ ...request, repoDir }, args, async input => {
+            const { argv, writeArchive } = await prepareDirectCli(input, process.execPath);
+            const cwd = fs.mkdtempSync(scratchRoot + '/revision-');
+            const proc = spawn('/bin/sh', argv, { cwd, timeout: 5000, env: { PATH: '/usr/bin:/bin', TMPDIR: cwd } });
+            const [exit, stdout, stderr] = await Promise.all([
+              once(proc, 'close'), require('node:stream/consumers').text(proc.stdout),
+              require('node:stream/consumers').text(proc.stderr), writeArchive(proc.stdin),
+            ]);
+            if (exit[0] !== 0 || exit[1]) throw Error(stderr || '金额程序运行失败');
+            calls.push([input.revision, input.operation.stdin, stdout.trim()]);
+            return { code: exit[0], stdout, stderr };
           });
           const passed = pair.evidence.base.stdout.trim() === '2' && pair.evidence.head.stdout.trim() === '1';
           const answer = { digest: pair.digest, verdict: passed ? 'PASS' : 'FAIL',
@@ -132,6 +146,10 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
         try {
           await assert.rejects(run(c.actor), /actor_not_independent/);
           await assert.rejects(run('qa', async () => ({ stdout: '{}', receipt: '' })), /tool_unconfirmed/);
+          await assert.rejects(run('qa', (request, tools) => tools.prepareDirectCli({
+            image: request.image, repoDir, revision: request.pin.head,
+            operation: { entry: 'absent.cjs', stdin: '1.8', args: [] },
+          })), /direct_cli_entry_unavailable/);
           assert.equal(writes, 0);
           assert.deepEqual(calls, []);
           const envelope = await run('qa');
@@ -174,9 +192,22 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
     assert.deepEqual(result.coding_pathway_qa_failure, rejected);
     return { actions, started: stats.started };
   }
-  assert.deepEqual(await observe(true, true), { actions: ['inspect', 'case-author'], started: 1 });
-  assert.deepEqual(await observe(true, false), { actions: [], started: 0 });
-  assert.deepEqual(await observe(false, true), { actions: [], started: 0 },
-    '普通研发验收保留旧失败，不得再派测试草稿或额外审批');
-  await observe(false, true, true);
+  try {
+    git('init', '-q', '--template=', '-b', 'cp-check');
+    for (const op of ['round', 'floor']) {
+      fs.writeFileSync(repoDir + '/amount.cjs',
+        'const n=Number(require("node:fs").readFileSync(0,"utf8"));console.log(Math.' + op + '(n))');
+      git('add', 'amount.cjs');
+      git('-c', 'user.name=qa', '-c', 'user.email=qa@example.invalid', 'commit', '-qm', op);
+    }
+    fs.unlinkSync(repoDir + '/amount.cjs');
+    assert.deepEqual(await observe(true, true), { actions: ['inspect', 'case-author'], started: 1 });
+    assert.deepEqual(await observe(true, false), { actions: [], started: 0 });
+    assert.deepEqual(await observe(false, true), { actions: [], started: 0 },
+      '普通研发验收保留旧失败，不得再派测试草稿或额外审批');
+    await observe(false, true, true);
+  } finally {
+    globalThis.fetch = localFetch;
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
 })().catch(error => { console.error(error); process.exitCode = error.code === 'ERR_ASSERTION' ? 1 : 125; });
