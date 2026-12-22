@@ -98,8 +98,9 @@ it.each([
     const pin = { repo, development_run_id, ...(development_run_id === null && { criteria_sha256: 'a'.repeat(64) }) };
     await launchPotetoQa(pin, profile);
     if (ordinary) {
-      expect(runIssuer.mock.calls[0][1].directCli).toEqual({ image, runSession: expect.any(Function) });
-      expect(manifest).toHaveBeenCalledWith(repo);
+      expect(runIssuer.mock.calls[0][1].runSession).toEqual(expect.any(Function));
+      expect(runIssuer.mock.calls[0][1]).not.toHaveProperty("directCli");
+      expect(manifest).not.toHaveBeenCalled();
       await expect(launchPotetoQa({ ...pin, phase: 'case-author' }, profile)).rejects.toThrow('phase_invalid');
       expect(runAuthor).not.toHaveBeenCalled();
       expect(judge).not.toHaveBeenCalled();
