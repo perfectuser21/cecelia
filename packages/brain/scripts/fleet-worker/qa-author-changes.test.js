@@ -68,3 +68,28 @@ it('改名没有补丁时拒绝且不读源码',async()=>{
   await expect(result).rejects.toMatchObject({authorExitCode:82});
   expect(reads).toEqual([]);
 });
+
+it('纯中文判据在源码预算内保留测试引用的既有入口，不按新增模块或未改动路径挤掉入口',async()=>{
+  const binding={repo:'org/repo',pr:41,head:'a'.repeat(40)};
+  const content=Buffer.from('export const read = x => x;');
+  const sha=createHash('sha1').update('blob '+content.length+'\0').update(content).digest('hex');
+  const entry='src/reader.js';
+  const files=[
+    ...Array.from({length:9},(_,i)=>({filename:'src/module'+i+'.js',status:'added',sha,patch:'+export const x=1;'})),
+    {filename:entry,status:'modified',sha,patch:'+export const enabled=true;'},
+    {filename:'tests/client.test.js',status:'added',sha,patch:[
+      "+import {x} from '../src/module0.js';", "+import {y} from '../src/module1.js';",
+      "+import {z} from '../src/outside.js';", "+import {read} from '../src/reader.js';"
+    ].join('\n')},
+  ];
+  const reads=[];
+  const changes=await readCandidateChanges({readGitHub:async url=>{
+    if(url.includes('/files?'))return files;
+    const path=url.split('/contents/')[1].split('?')[0];
+    reads.push(path);
+    return {type:'file',path,sha,size:content.length,encoding:'base64',content:content.toString('base64')};
+  }},binding,files.length,['从原验收入口读回结果']);
+  expect(reads).toHaveLength(8);
+  expect(reads).not.toContain('src/outside.js');
+  expect(changes.find(row=>row.path===entry)?.source).toBe(content.toString());
+});

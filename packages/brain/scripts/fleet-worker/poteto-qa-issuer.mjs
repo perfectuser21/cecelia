@@ -255,7 +255,7 @@ export function collectToonflowRecoveryQaClaims(binding, { qaActor, runRevision,
  * 不把签名 KeyObject、任务写权限、GitHub 权限、宿主环境或写回函数交给执行器/候选。
  */
 export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], formatStageInput }, {
-  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null,
+  readPullRequest, readTask, runRevision, writeProof, signingKey, readStageApproval, readAuthority = async () => null, directCli, readIsolatedEvidence,
 }) {
   const identity = Object.freeze({ task_id: pin?.task_id, repo: pin?.repo, pr: pin?.pr, base: pin?.base, head: pin?.head,
     ...(pin?.authority_digest === undefined ? {} : { authority_digest: pin.authority_digest }) });
@@ -267,10 +267,14 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
     && Array.isArray(afterMerge), 'input_invalid');
   assert(signingKey?.type === 'private' && signingKey.asymmetricKeyType === 'ed25519'
     && [readPullRequest, readTask, runRevision, writeProof].every(callback => typeof callback === 'function'), 'authority_invalid');
-  const readBinding = async () => {
+  const readBinding = async (beforeDirectWrite = false) => {
     const pull = await readPullRequest(identity.repo, identity.pr);
     checkPull(pull, identity);
     const task = await readTask(identity.task_id);
+    // 探针运行期间可能另有结论。写入端仍须原子核对原单。
+    if (beforeDirectWrite) {
+      assert(!task?.result?.qa_stage_seal && !task?.result?.coding_pathway_qa_failure && !task?.result?.independent_e2e, 'task_changed');
+    }
     const binding = taskBinding(task, identity, pull, pin.development_run_id, pin.criteria_sha256);
     return { binding, frozen: structuredClone(task.result.coding_pathway_selection) };
   };
@@ -289,6 +293,41 @@ export async function issuePotetoQa({ pin, qaActor, stdin, afterMerge = [], form
   const pending = new Set([...afterMerge, ...scopedPending]);
   assert([...pending].every(criterion => !isBoundProtectedCriterion(identity.repo, criterion)), 'recipe_phase_invalid');
   assert([...pending].every(criterion => binding.stage_pending.includes(criterion)), 'pending_not_approved');
+  // 选择来自受管启动器。两种验收共用原单、权限来源和运行编号。
+  if (directCli !== undefined) {
+    assert(identity.repo === authorContract.CECELIA_REPO && pin.phase === undefined
+      && (!authority || typeof readIsolatedEvidence === 'function') && matches(uuid, pin.run_id)
+      && pin.run_id !== binding.development_run_id && !stageApproval && !pending.size && !binding.stage_pending.length,
+      'direct_scope_invalid');
+    const { issueDirectCli } = await import('./poteto-qa-direct.mjs');
+    const ledger = { readTask, readPullRequest, writeProof: async payload => {
+      assert(isDeepStrictEqual(await readBinding(true), original), 'task_changed');
+      assert(isDeepStrictEqual(await readAuthority(identity), authority), 'f1_authority_changed');
+      assert(await stageApprovalFor(binding) === null, 'stage_receipt_changed');
+      return writeProof(payload);
+    } };
+    // F1 只取受管探针回执，模型不能传入检查结果或选择驱动。
+    const collectF1 = authority && (async (input, qa_run_id) => {
+      const input_sha256 = hash(input);
+      const criteria = authority.layers.map(({ criterion }) => ({ criterion }));
+      const observe = async revision => {
+        const expected = { repo: identity.repo, task_id: identity.task_id, revision,
+          candidate_revision: identity.head, qa_run_id, stdin_sha256: input_sha256 };
+        const report = await readIsolatedEvidence({ ...expected, stdin: input, criteria, f1_authority: authority });
+        assert(Object.keys(expected).every(key => report?.[key] === expected[key])
+          && Array.isArray(report.observations) && report.observations.length === criteria.length,
+          'probe_binding_invalid');
+        return report.observations;
+      };
+      const base = readF1LayerObservations(authority, { head: identity.base, input_sha256, qa_run_id },
+        await observe(identity.base), false);
+      const head = buildF1Evidence(authority, { head: identity.head, input_sha256, qa_run_id },
+        await observe(identity.head));
+      return { f1_base_layers: base, f1_authority: head };
+    });
+    return issueDirectCli(pin, { actor: qaActor, ledger, collectF1, entry: directCli.entry,
+      image: directCli.image, runSession: directCli.runSession }, signingKey);
+  }
   const input = stageApproval && formatStageInput ? formatStageInput(binding.acceptance.filter(criterion => pending.has(criterion))) : stdin;
   const proof = await collectPremergeClaims({
     identity, binding, qaActor, stdin: input, pending, stageApproval, authority, requestedRun: pin.run_id, runRevision,

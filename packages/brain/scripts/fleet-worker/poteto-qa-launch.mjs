@@ -19,7 +19,7 @@ import { submitStageApproval, submitStageDecision } from './poteto-qa-stage-subm
 
 const reviewKeyFile = '/usr/local/etc/cecelia/poteto-qa-case-review-key.pem';
 
-function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
+export function protectedFile(file, { limit = 65536, publicRead = false } = {}) {
   launcherPolicy.requireProtectedParents(file);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
@@ -77,6 +77,18 @@ async function launchRecoveryQa(pin, profile) {
       model: profile.model, scratchRoot: profile.scratch_root, readIsolatedEvidence: createIsolatedProbe(profile.probe_profile),
     }),
   });
+}
+
+// 隔离接入只允许受保护配置预选的候选，不允许请求方指定工具或在失败后换验收方式。
+export function directCliProfile(pin, profile, pending) {
+  const direct = profile.direct_cli;
+  if (!direct || direct.task_id !== pin.task_id) return null;
+  if (pin.repo !== CECELIA_QA_REPO || pin.authority_digest !== direct.authority_digest
+    || (pin.authority_digest !== undefined && (typeof pin.authority_digest !== 'string'
+      || !/^[a-f0-9]{64}$/.test(pin.authority_digest))) || pin.phase !== undefined
+    || pending.length || !['repo', 'pr', 'base', 'head', 'criteria_sha256'].every(key =>
+      direct[key] != null && pin[key] === direct[key])) throw Error('direct_qa_scope_mismatch');
+  return direct;
 }
 
 export async function launchPotetoQa(pin, profileFile) {
@@ -147,9 +159,16 @@ export async function launchPotetoQa(pin, profileFile) {
   if (!selection) throw new Error('poteto_qa_selection_invalid');
   const { acceptance, intent } = selection;
   const afterMerge = legacyAfterMerge.filter(criterion => acceptance.includes(criterion));
+  const direct = directCliProfile(pin, profile, afterMerge);
+  let directCli;
+  if (direct) {
+    const { runDirectSession } = await import('./poteto-qa-direct-session.mjs');
+    directCli = { entry: direct.entry, image: direct.image,
+      runSession: request => runDirectSession(request, { ...profile, repo_dir: direct.repo_dir }) };
+  }
   const formatStageInput = pending => JSON.stringify({ intent, acceptance, after_merge: pending });
   await runManagedPotetoQa({ pin, stdin: formatStageInput(afterMerge), afterMerge, formatStageInput },
-    { ledger, signingKey, codex, readStageApproval: stageReader(undefined, undefined, intent) });
+    { ledger, signingKey, codex, directCli, readStageApproval: stageReader(undefined, undefined, intent) });
   return { status: 'recorded', ...pin };
 }
 

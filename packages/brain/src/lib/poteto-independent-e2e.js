@@ -1,5 +1,5 @@
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
-import { createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readTaskCodingSelection } from './coding-pathway-completion.js';
 
 const digest = /^[a-f0-9]{64}$/;
@@ -36,6 +36,8 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [],
 }
 
 export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
+  if (proof?.schema_version === 'poteto-direct-cli-e2e/v1')
+    return readDirectClaims(task, identity, proof, stagePending, authority);
   if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
   const selection = readTaskCodingSelection(task);
   if (!selection) return null;
@@ -81,4 +83,55 @@ export function verifyIndependentE2EClaims(task, identity, proof, stagePending =
     base: proof.base, head: proof.head, pending_criteria: pending,
     ...(approvalHash && { stage_approval_sha256: approvalHash,
       stage_approval_pending_criteria: independentlyApproved }) };
+}
+
+
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+// 单会话双版本。现有双会话、分阶段、F1、其他仓库仍沿原合同核验。
+function readDirectClaims(task, identity, p, pending, authority) {
+  const selection = readTaskCodingSelection(task);
+  const candidate = task.result?.ship_candidate;
+  const devRun = task.payload?.current_run_id ?? null;
+  if (authority != null) {
+    if ((identity.authority_digest !== undefined && identity.authority_digest !== authority.digest)
+      || !Array.isArray(p.checks) || p.checks.some(row => row?.input_sha256 !== p.input_sha256)
+      || !validateF1Evidence({ ...p, evidence: p.checks }, authority, identity)
+      || !Array.isArray(p.f1_base_layers) || p.f1_base_layers.length !== authority.layers.length
+      || !authority.layers.every((layer, index) => {
+        const row = p.f1_base_layers[index];
+        return row?.revision === identity.base && Number.isInteger(row.exit_code)
+          && row.exit_code >= 0 && row.exit_code <= 255 && hash(row.artifact_sha256) && hash(row.observation_sha256)
+          && ['layer','case_id','criterion','driver_path','content_sha256'].every(key => row[key] === layer[key]);
+      })) return null;
+  } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
+  if (!Array.isArray(pending) || pending.length || !selection || !candidate
+    || task.result.coding_pathway_qa_failure || task.result[QA_STAGE_SEAL]
+    || task.result.coding_pathway_stage_verification?.pending_criteria?.length
+    || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo
+    || !Number.isSafeInteger(p.pr) || p.pr < 1 || p.pr !== identity.pr || p.pr !== candidate.pr_number
+    || !run(p.task_id) || p.task_id !== task.id || p.task_id !== candidate.task_id
+    || !text(p.branch) || p.branch !== task.payload?.branch || candidate.head_sha !== identity.head
+    || identity.base === identity.head || !run(p.qa_run_id) || !run(p.thread_id)
+    || p.development_run_id !== devRun || (devRun === null ? task.payload?.mode === 'headless'
+      : !run(devRun) || devRun === p.qa_run_id || devRun === p.thread_id)
+    || !text(p.actor) || p.actor.trim() !== p.actor || !text(candidate.actor)
+    || task.claimed_by !== candidate.actor || candidate.actor.trim() === p.actor || p.development_actor !== candidate.actor
+    || selection.actor !== candidate.actor || p.playbook !== selection.playbook
+    || p.source_revision !== selection.source_revision || !text(selection.intent)
+    || p.intent_sha256 !== sha256(selection.intent) || !hash(p.events_sha256) || !hash(p.digest)
+    || !hash(p.input_sha256) || !['PASS','PASS+NOTES'].includes(p.verdict)
+    || (p.verdict === 'PASS+NOTES' && !hash(p.notes))) return null;
+  for (const side of ['base','head']) {
+    const row = p[side];
+    if (!/^[0-9a-f]{40}$/.test(row?.revision ?? '') || row.revision !== identity[side]
+      || row.input_sha256 !== p.input_sha256 || !hash(row.output_sha256)
+      || !Number.isInteger(row.code) || row.code < 0 || row.code >= 125 || (side === 'head' && row.code !== 0)) return null;
+  }
+  if (p.criteria_sha256 !== sha256(JSON.stringify(selection.acceptance)) || !Array.isArray(p.checks)
+    || !p.checks.length || p.checks.length !== selection.acceptance.length
+    || !selection.acceptance.every((criterion, i) => p.checks[i]?.passed === true && p.checks[i].pending === undefined
+      && p.checks[i].criterion_sha256 === sha256(criterion) && hash(p.checks[i].reason_sha256))) return null;
+  return { qa_run_id: p.qa_run_id, qa_actor: p.actor, verdict: p.verdict,
+    base: identity.base, head: identity.head, pending_criteria: [] };
 }

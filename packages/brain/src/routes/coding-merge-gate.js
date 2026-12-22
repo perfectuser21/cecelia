@@ -7,7 +7,7 @@ import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { TOONFLOW_QA_SEAL, REGISTERED_QA_SEAL } from '../lib/coding-pathway-completion.js';
-import { QA_STAGE_SEAL, readIndependentE2E } from '../lib/poteto-independent-e2e.js';
+import { QA_STAGE_SEAL, readIndependentE2E, readSignedIndependentBody } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
 import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
 import { readAuthorRejection } from '../lib/registered-qa-author.js';
@@ -163,14 +163,23 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       const receipt = verifyCodingMergeCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       const payload = rows[0].payload;
-      const verifyGitHub = verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
+      const envelope = req.method === 'POST' ? req.body?.independent_e2e : rows[0].result?.independent_e2e;
+      const isDirect = value => readSignedIndependentBody(value, independentPublicKey)?.schema_version === 'poteto-direct-cli-e2e/v1';
+      const direct = independent && !action && isDirect(envelope);
+      const stored = rows[0].result?.independent_e2e;
+      // 保护已登记的单会话凭证，包含旧格式回执迟到的情况。
+      if (independent && !action && req.method === 'POST' && stored && !isDeepStrictEqual(envelope, stored)
+        && (direct || isDirect(stored))) {
+        return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+      }
+      const verifyGitHub = direct || verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
       const registeredWorker = registeredRepo && rows[0].task_type === 'codex_dev';
       if ((registeredRepo && independent && !registeredWorker)
         || (toonflow && (rows[0].task_type !== 'codex_dev'
           || !matchesToonflowCodingPayload(payload) || payload.base_sha !== base))
         || (registeredWorker && !await verifyRegisteredWorkerCandidate(pool, rows[0], identity, base))
         || (registeredRepo && !registeredWorker && !await verifyRegisteredHeadedCandidate(pool, rows[0], identity, base))
-        || (!registeredRepo && verifyGitHub && !await verifyPull(identity, base, toonflow ? payload.branch : undefined))) {
+        || (!registeredRepo && verifyGitHub && !await verifyPull(identity, base, (direct || toonflow) ? payload.branch : undefined))) {
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
       }
       const decide = async (db, task, authority) => {

@@ -40,9 +40,9 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
       try { return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))); }
       catch { throw new Error('poteto_qa_ledger_read_unavailable'); }
     },
-    async readPullRequest(repo, pr) {
+    async readPullRequest(repo, pr, { requireLiveBase = false } = {}) {
       const builtIn = isBuiltInQaRepository(repo);
-      const checkLiveBase = !builtIn || repo === managedRepositories.WORKSPACE_REPO;
+      const checkLiveBase = requireLiveBase || !builtIn || repo === managedRepositories.WORKSPACE_REPO;
       const baseBranch = builtIn
         ? managedRepositories.codingBaseBranch(repo) : lookupRegisteredRepo(repo)?.base_branch;
       if (!baseBranch || !Number.isSafeInteger(pr) || pr <= 0) {
@@ -102,9 +102,9 @@ export function createPotetoQaLedger({ brainUrl, brainToken, githubToken, fetchF
   };
 }
 
-export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval }) {
+export function runManagedPotetoQa(job, { codex, ledger, signingKey, readStageApproval, directCli }) {
   return issuePotetoQa({ ...job, qaActor: codex.actor }, {
-    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval,
+    ...createPotetoQaLedger(ledger), runRevision: createPotetoQaRunRevision(codex), signingKey, readStageApproval, directCli, readIsolatedEvidence: codex.readIsolatedEvidence,
   });
 }
 
