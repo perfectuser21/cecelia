@@ -485,15 +485,15 @@ it.each([['ready','配置应已就绪'],['unpublished','配置应已就绪'],['r
   expect(Boolean(f.options.readCase(f.keyFor()))).toBe(state==='ready');
 });
 
-it.each(['gap','expected_output'])('脚本注释复制复核 %s 原文时，在核差和签发前拒绝',async field=>{
+it.each(['gap','expected_output','equals'])('%s 复制判据外的反馈原文时，在核差和签发前拒绝',async field=>{
   const detail={gap:'未检查配置中的状态切换',expected_output:'读取配置的 state 应当返回 ready'};
   const f=reviewRepair('corrected',{headed:true},'missing_observation',detail);
-  f.corrected.assertion={kind:'node_behavior',source:'// '+detail[field]+'\nconst cfg=JSON.parse(require("fs").readFileSync("config.json"));process.exitCode=cfg.state==="ready"?0:1;'};
-  await expect(authorMissingCases(f.pin,f.options)).rejects.toMatchObject({authorExitCode:88});
-  expect(f.submitted).toHaveLength(3);
+  if (field==='equals') f.corrected.assertion.equals=detail.expected_output;
+  else f.corrected.assertion={kind:'node_behavior',source:'// '+detail[field]+'\nconst cfg=JSON.parse(require("fs").readFileSync("config.json"));process.exitCode=cfg.state==="ready"?0:1;'};
+  const result=await authorMissingCases(f.pin,f.options).catch(error=>error);
   expect(f.options.register).not.toHaveBeenCalled();
+  expect([result.authorExitCode,f.submitted.length]).toEqual([88,3]);
 });
-
 it('在无测试框架的 Node 子进程核实反馈隔离及签名读回',()=>{
   const run=spawnSync(process.execPath,['--no-global-search-paths','tests/gp/f1/qa-feedback-snapshot.cjs'],{cwd:fileURLToPath(new URL('../../../../',import.meta.url)),env:{},encoding:'utf8',timeout:10000});
   expect(run.status,run.stderr).toBe(0);
