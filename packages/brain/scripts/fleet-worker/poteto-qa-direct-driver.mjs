@@ -69,8 +69,11 @@ export async function prepareDirectCli(input, nodeBin = '/usr/local/bin/node') {
     || !/^100(?:644|755) blob /.test(await read('ls-tree', revision, '--', entry))) {
     throw Error('direct_cli_entry_unavailable');
   }
-  const runtimeArgs = evaluate === undefined ? [] : ['--input-type=module', '--eval',
-    'const target = await import(process.argv[1]);\n' + evaluate];
+  const modulePath = './' + entry;
+  const runtimeArgs = evaluate === undefined ? ['--', modulePath] : [
+    '--input-type=module', '--eval', `const target = await import(${JSON.stringify(modulePath)});\n${evaluate}`,
+    '--', '[eval]',
+  ];
   const argv = ['-ceu',
     'file=$(mktemp) || exit 125; exec 3<"$file"; printf %s "$1" | base64 -d > "$file" || exit 125; '
       + 'rm -f "$file"; shift; tar -xf - || exit 125; test -f "$2" && test ! -L "$2" || exit 125; '
@@ -78,7 +81,7 @@ export async function prepareDirectCli(input, nodeBin = '/usr/local/bin/node') {
       + 'test ! -L packages && test ! -L packages/brain && test ! -L node_modules && test ! -e node_modules '
       + '&& ln -sT /opt/qa/packages/brain/node_modules packages/brain/node_modules || exit 125; fi; '
       + 'runtime=$1; shift 2; exec "$runtime" "$@" <&3 3<&-',
-    'direct-cli', Buffer.from(stdin).toString('base64'), nodeBin, './' + entry, ...runtimeArgs, '--', './' + entry, ...args];
+    'direct-cli', Buffer.from(stdin).toString('base64'), nodeBin, modulePath, ...runtimeArgs, ...args];
   return { image, argv, writeArchive: target => streamCommit(repoDir, revision, target) };
 }
 
