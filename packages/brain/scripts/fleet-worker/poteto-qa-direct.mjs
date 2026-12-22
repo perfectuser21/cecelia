@@ -7,7 +7,6 @@ import { pathToFileURL } from 'node:url';
 import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
-import { protectedFile } from './poteto-qa-launch.mjs';
 import { compareCli } from './poteto-qa-direct-tool.mjs';
 import { prepareDirectCli } from './poteto-qa-direct-driver.mjs';
 import { runDirectSession } from './poteto-qa-direct-session.mjs';
@@ -119,6 +118,7 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
+    const { protectedFile } = await import('./poteto-qa-launch.mjs');
     const profile = JSON.parse(protectedFile('/usr/local/etc/cecelia/poteto-qa-direct.json'));
     const ledger = createPotetoQaLedger({ brainUrl: profile.brain_url,
       brainToken: protectedFile(profile.brain_token_file).trim(),
