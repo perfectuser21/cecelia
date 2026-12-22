@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { fixture, hash, native } from './qa-authored-delivery-fixture.js';
@@ -21,7 +23,7 @@ function snapshot(path = 'tests/gp/state.cjs', body = source, edit = ref => ref)
     return { stdin_sha256:hash(prompt), stdout:native(answer) };
   };
   return { run:()=>authorMissingCases(pin, options), drafts, reviews, ref, criterion,
-    register:options.register, read:()=>registry.read(keyFor()).case.fixtureBytes };
+    register:options.register, read:()=>readFileSync(registry.read(keyFor()).case.fixture) };
 }
 
 it('独立作者按当前候选摘要选择完整测试，复核和双版重放收到原文', async () => {
@@ -46,3 +48,11 @@ it.each([
   expect(test.reviews).toHaveLength(0);
   expect(test.register).not.toHaveBeenCalled();
 });
+
+it('断网快照包含八个文件时也拒绝长度仍在限额内的截断片段', () => {
+  const cwd = new URL('../../../../', import.meta.url);
+  const result = spawnSync(process.execPath, ['tests/gp/f1/qa-reuse-snapshot.cjs'], {
+    cwd, env:{}, encoding:'utf8', timeout:10000,
+  });
+  expect(result.status, result.stderr).toBe(0);
+}, 12000);
