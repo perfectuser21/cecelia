@@ -164,3 +164,136 @@ it('同一身份连续请求触发限流', async () => {
   for (let i = 0; i < 20; i++) await rpc(list).expect(200);
   await rpc(list).expect(429);
 });
+
+const areaId = '882a3932-0774-498c-a603-cfd1c8bf4081';
+const projectId = '3bc93cda-07b4-47cc-87fd-875b37dedbec';
+const taskId = 'f183d5ff-4118-45ed-a267-92f1970750d8';
+const parent = { id: projectId, area_id: areaId, name: '隔离验证', status: 'active' };
+const area = { id: areaId, archived: false, name: '测试部' };
+const row = { id: taskId, project_id: projectId, title: '隔离用例', status: 'queued', task_type: 'codex_dev' };
+const create = { area_id: areaId, name: parent.name, confirm: 'CREATE_PROJECT' };
+const enqueue = { project_id: projectId, title: row.title, description: '仅模拟上游', confirm: 'QUEUE_AND_EXECUTE' };
+
+function enable(writes = false) {
+  vi.stubEnv('DIRECTOR_MANAGEMENT_READS', '1');
+  vi.stubEnv('DIRECTOR_AREA_ID', areaId);
+  vi.stubEnv('DIRECTOR_CREATE_PROJECT', writes ? '1' : '0');
+  vi.stubEnv('DIRECTOR_QUEUE_CODEX', writes ? '1' : '0');
+  vi.stubEnv('DIRECTOR_CODEX_PROJECT_ID', projectId);
+  app = createDirectorApp({ aud, email, jwks });
+}
+function replies(...values) {
+  for (const v of values) fetch.mockResolvedValueOnce(Response.json(v));
+}
+async function invoke(name, args) {
+  const { body } = await rpc(call(name, args)).expect(200);
+  expect(body.error).toBeUndefined();
+  expect(body.result.isError).not.toBe(true);
+  return JSON.parse(body.result.content[0].text);
+}
+it('部门读取单独启用，不开放写入，沿用 Access 鉴权', async () => {
+  enable();
+  await rpc(list, null).expect(401);
+  const { body } = await rpc(list);
+  expect(body.result.tools).toHaveLength(11);
+  expect(body.result.tools.every(t => t.annotations.readOnlyHint)).toBe(true);
+  replies([parent]);
+  expect((await invoke('list_projects', { name: parent.name })).projects).toEqual([parent]);
+  expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:5221/api/brain/projects?area_id=' + areaId,
+    expect.objectContaining({ method: 'GET', redirect: 'error' }));
+});
+it('写入需独立开关和明确意图，拒绝未知字段及跨区调用', async () => {
+  enable(true);
+  const { body } = await rpc(list);
+  expect(body.result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name).sort())
+    .toEqual(['create_project', 'enqueue_codex_task']);
+  for (const [name, args] of [['create_project', { ...create, area_id: taskId }],
+    ['create_project', { ...create, confirm: undefined }], ['create_project', { ...create, url: 'https://example.invalid' }],
+    ['enqueue_codex_task', { ...enqueue, project_id: taskId }], ['enqueue_codex_task', { ...enqueue, payload: {} }]]) {
+    const r = await rpc(call(name, args));
+    expect(r.body.result?.isError || !!r.body.error).toBe(true);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('新建项目后独立回读，同名重放不会再写', async () => {
+  enable(true);
+  replies(area, [], parent, parent, area, [parent], parent);
+  expect(await invoke('create_project', create)).toMatchObject({ created: true, id: projectId });
+  expect(await invoke('create_project', create)).toMatchObject({ created: false, id: projectId });
+  const writes = fetch.mock.calls.filter(([, opts]) => opts.method === 'POST');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toBe('http://127.0.0.1:5221/api/brain/projects');
+  expect(JSON.parse(writes[0][1].body)).toEqual({ area_id: areaId, name: parent.name, status: 'planning', ai_tier: '知情' });
+  expect(fetch.mock.calls[3][0]).toMatch(new RegExp('/projects/' + projectId + '$'));
+});
+it('拒绝不匹配的回读，不泄露其他部门的数据', async () => {
+  enable(true);
+  replies(area, [], parent, { ...parent, area_id: taskId, name: '不可外传' });
+  const { body } = await rpc(call('create_project', create));
+  expect(body.result.isError).toBe(true);
+  expect(JSON.stringify(body)).not.toContain('不可外传');
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+it('模拟入队后只回读，不二次派工', async () => {
+  enable(true);
+  replies(area, parent, row, parent, row);
+  expect(await invoke('enqueue_codex_task', enqueue)).toMatchObject({ id: taskId, status: 'queued' });
+  expect(fetch.mock.calls.map(([, opt]) => opt.method)).toEqual(['GET','GET','POST','GET','GET']);
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({ project_id: projectId, payload: { executor: 'codex' } });
+});
+it('跨项目依赖不能入队，写入超时不自动重试', async () => {
+  enable(true);
+  replies(area, parent, parent, { ...row, project_id: taskId });
+  const dep = await rpc(call('enqueue_codex_task', { ...enqueue, depends_on: [taskId] }));
+  expect(dep.body.result.isError).toBe(true);
+  expect(fetch.mock.calls.every(([, opt]) => opt.method === 'GET')).toBe(true);
+  replies(area, []);
+  fetch.mockRejectedValueOnce(new Error('sensitive-internal-error'));
+  const r = await rpc(call('create_project', create));
+  expect(r.body.result.isError).toBe(true);
+  expect(JSON.stringify(r.body)).not.toContain('sensitive-internal-error');
+  expect(fetch.mock.calls.filter(([, opt]) => opt.method === 'POST')).toHaveLength(1);
+});
+
+it('只打开项目写入时没有入队工具，创建开关不能单独绕过读取范围', async () => {
+  enable(true);
+  vi.stubEnv('DIRECTOR_QUEUE_CODEX', '0');
+  app = createDirectorApp({ aud, email, jwks });
+  const names = async () => (await rpc(list)).body.result.tools.map(t => t.name);
+  expect(await names()).toContain('create_project');
+  expect(await names()).not.toContain('enqueue_codex_task');
+  vi.stubEnv('DIRECTOR_MANAGEMENT_READS', '0');
+  app = createDirectorApp({ aud, email, jwks });
+  expect(await names()).toHaveLength(2);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('注册后的项目、任务和交接工具通过受保护入口读取，隐藏上游原始字段', async () => {
+  enable();
+  replies(area, [{ id: taskId, name: '主线', area_id: areaId, parent_journey_id: null }],
+    parent, parent, [row], parent, { ...row, result: { summary: '已完成', log: '禁止' } },
+    parent, row, { task_id: taskId, blocks: [], blocked_by: [] }, { servers: [] },
+    parent, row, { success: true, actions: [] });
+  const args = { project_id: projectId };
+  const ref = { ...args, task_id: taskId };
+  expect((await invoke('get_department', {})).id).toBe(areaId);
+  expect((await invoke('list_value_streams', {})).value_streams).toHaveLength(1);
+  expect((await invoke('get_project', args)).name).toBe(parent.name);
+  expect((await invoke('list_tasks', args)).items[0].id).toBe(taskId);
+  expect((await invoke('get_task_result', ref)).result).toEqual({ summary: '已完成' });
+  expect((await invoke('get_task_dependencies', ref)).items).toEqual([]);
+  expect((await invoke('get_worker_status', {})).items).toEqual([]);
+  expect((await invoke('list_pending_decisions', ref)).items).toEqual([]);
+  expect(fetch.mock.calls.every(([, opt]) => opt.method === 'GET')).toBe(true);
+});
+
+it('归档部门不能派工，已有同名任务只标记冲突', async () => {
+  enable(true);
+  replies({ ...area, archived: true });
+  expect((await rpc(call('enqueue_codex_task', enqueue))).body.result.isError).toBe(true);
+  expect(fetch.mock.calls.every(([, opts]) => opts.method === 'GET')).toBe(true);
+  replies(area, parent, { ...row, deduplicated: true }, parent, row);
+  expect(await invoke('enqueue_codex_task', enqueue)).toMatchObject({
+    id: taskId, created: false, conflict: 'existing_task',
+  });
+});
