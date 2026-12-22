@@ -364,3 +364,20 @@ it('无头派发由冻结判据计算摘要，仍绑定开发运行和独立运�
     development_run_id: f.task.payload.current_run_id, criteria_sha256, qa_run_id: pin.run_id,
   });
 });
+
+it.each(['base', 'head'])('原单旧通过后 %s 变化必须重新执行', async side => {
+  const f = fixture();
+  const q = await signedFixture(f);
+  await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
+  f.pin[side] = f.pull[side] = 'd'.repeat(40);
+  if (side === 'head') {
+    f.task.result.ship_candidate.head_sha = f.pin.head;
+    f.task.result.coding_pathway_stage_verification.head_sha = f.pin.head;
+  }
+  expect(q.read()).toBeNull();
+  await q.submit();
+  expect(q.read()?.verdict).toBe('PASS');
+  expect(q.writeProof).toHaveBeenCalledTimes(2);
+  await expect(q.submit()).rejects.toThrow();
+});
