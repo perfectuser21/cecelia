@@ -151,6 +151,9 @@ provider: codex
 started: $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)
 retry_count: 0
 EOF
+            if [[ -n "$TASK_ID" ]]; then
+                printf 'step_4_ship: pending\n' >> "$DEV_MODE_FILE"
+            fi
             cp "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
             echo "✅ 初始化 .dev-mode 和 .dev-lock for branch: $BRANCH"
         else

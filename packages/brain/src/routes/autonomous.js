@@ -3,6 +3,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
+const sessionSteps = ['step_0_worktree', 'step_1_spec', 'step_2_code', 'step_3_integrate', 'step_4_ship'];
 
 /**
  * Parse key-value lines from a .dev-mode file body.
@@ -75,13 +76,7 @@ export async function scanAutonomousSessions(projectRoot) {
         harness_mode: data.harness_mode === 'true',
         owner_session: data.owner_session || '',
         started: data.started || '',
-        steps: {
-          step_0_worktree: data.step_0_worktree || 'pending',
-          step_1_spec: data.step_1_spec || 'pending',
-          step_2_code: data.step_2_code || 'pending',
-          step_3_integrate: data.step_3_integrate || 'pending',
-          step_4_ship: data.step_4_ship || 'pending',
-        },
+        steps: Object.fromEntries(sessionSteps.filter(key => data[key]).map(key => [key, data[key]])),
         task_card_path: data.task_card || '',
         worktree_path: dir,
         elapsed_seconds,

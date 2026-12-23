@@ -344,9 +344,10 @@ dev
 branch: ${branch_name}
 session_id: ${_claude_sid_create:-unknown}
 started: $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)
-step_1_spec: pending
-harness_mode: false
 DEV_MODE_EOF
+            if [[ -n "${CECELIA_TASK_ID:-}" ]]; then
+                printf 'task_id: %s\nstep_4_ship: pending\n' "$CECELIA_TASK_ID" >> "$dev_mode_file"
+            fi
             echo -e "${GREEN}✅ .dev-mode 已写入: .dev-mode.${branch_name}${NC}" >&2
         fi
 
