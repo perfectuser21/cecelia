@@ -1,10 +1,8 @@
-import { resolveGitHubToken } from '../github-credentials.js';
-
 const ROOT = 'https://api.github.com/repos/perfectuser21/zenithjoy-workspace';
 const commit = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 
 export async function verifyWorkspaceMain({ previous, revision }, {
-  fetchFn = globalThis.fetch, resolveToken = resolveGitHubToken,
+  fetchFn = globalThis.fetch, resolveToken = async () => (await import('../github-credentials.js')).resolveGitHubToken(),
 } = {}) {
   if (!commit(previous) || !commit(revision) || previous === revision) return false;
   try {
