@@ -199,10 +199,13 @@ coding_pathway_context() {
               const request = toonflowFollowUpRequest(JSON.parse(readFileSync(0, "utf8")));
               if (request === null) process.exit(0);
               console.log(`读回 $BRAIN_API_URL/api/brain/tasks/$TASK_ID，已有下一棒沿用，不重复写入。缺少时向同一地址 PATCH {"result":{"toonflow_follow_up":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","next_steps":[{"kind":"dispatch_headless","title":"具体标题","detail":"原需求授权的内容与交付物"}]}}}，交付前读回确认。合并后由 Brain 登记子任务。`);
-              const reviewLinks = request.split(/[,，]/u).some(clause =>
-                /CONTRIBUTING\.md|贡献指南/i.test(clause) && /链接|\blinks?\b/i.test(clause)
-                && /复核|检查|验证|核对|审查|review|check|verify|audit/i.test(clause)
-                && !/无需|不必|不要|禁止|请勿|不需要|\b(?:not|never|no)\b/i.test(clause));
+              const review = /复核|检查|验证|核对|审查|\b(?:review|check|verify|audit)\b/i;
+              const denied = /(?:无需|不必|不要|禁止|请勿|不需要|不|勿|\b(?:not|never|no|without)\b)\s*$/i;
+              const reviewLinks = request.split(/[,，]/u).some(clause => {
+                if (!/CONTRIBUTING\.md|贡献指南/i.test(clause) || !/链接|\blinks?\b/i.test(clause)) return false;
+                const actions = clause.split(review);
+                return actions.length > 1 && !actions.slice(0, -1).some(prefix => denied.test(prefix));
+              });
               if (reviewLinks) {
                 console.log(`仅当下一棒明确要求复核 CONTRIBUTING.md 仓库内章节链接并交报告时，在下一棒对象加 "link_review":{"labels":["链接的可见标题"]}，只列原需求要求的标题，最多 12 项。`);
               }
