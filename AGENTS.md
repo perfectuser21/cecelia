@@ -102,7 +102,7 @@ curl localhost:5221/api/brain/alertness
 10. 不允许凭记忆/猜测编造架构、跳过 DevGate、引用已废弃的旧路径。
 
 ### 任务追踪
-11. 编程从团队 `/dev` 读取固定 P-Stack 的 Poteto Mode 和适用 PLAY。先核实意图与验收，按原剧本推进。授权明确时 PrepPRD 后继续，原负责人按 Babysit 和 Shipping 跟进至约定交付。
+11. 编程只用 P-Stack。原负责人通过团队 `/dev` 读取固定版本的 Poteto Mode，按适用的原版 PLAY 执行，按 Babysit 和 Shipping 跟进至授权的交付结果。
 12. 任务生命周期状态通过 Brain API（`localhost:5221`）管理，不使用临时 ad-hoc 状态记录。
 
 ### 决策留痕
