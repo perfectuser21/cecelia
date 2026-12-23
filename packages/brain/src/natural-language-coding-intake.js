@@ -28,6 +28,7 @@ const adviceOrAnswerOnly = /(?:只|仅)(?:想|要)?(?:给出?|提供|列出)?(?:
 const repairInquiry = /[？?]$|(?:建议|意见|方案)(?=[\s，。；！？,.!?;]|$)|(?:只|仅)(?:想|需)?(?:分析|解释|排查|调查)|(?:不要|不用|不必|别|暂不|禁止)(?:直接|实际)?(?:修复|改动|修改|实施|执行|动手)/u;
 const knownRepoName = /(?:^|[^-\w/])(?:perfectuser21\/zenithjoy-toonflow|toonflow|zenithjoy-toonflow|cecelia|zenithjoy-workspace)(?![-.\w/])/iu;
 const workspaceRepo = 'zenithjoy-workspace';
+const workspaceSource = 'perfectuser21/' + workspaceRepo;
 const zenithJoyDisplayName = /(?<![-\w/.])zenithjoy(?:[ \t]{1,8}workspace)?(?![-.\w/])/iu;
 const bareWorkspaceName = /(?<![-\w/.])Workspace(?![-.\w/])/gu;
 const genericWorkspacePrefix = /(?:\b(?:my|our|your|their|the|this|that|a|an|local|current)|(?:我|你|您|他|她|咱)(?:们)?的?|当前|本地)\s*$/iu;
@@ -69,7 +70,7 @@ function readRepositoryLead(text) {
 
 export function isWorkspaceRootAgentsIntent(input) {
   const lead = readRepositoryLead(input.trim().replace(/^\/dev\s+/u, '').replace(taskPrefix, ''));
-  if (lead?.repoHint !== 'perfectuser21/' + workspaceRepo) return false;
+  if (lead?.repoHint !== workspaceSource) return false;
   const { command } = lead;
   const rootFile = /根目录[ \t]*(?:`AGENTS\.md`|AGENTS\.md)(?![\w./\\-])/u.exec(command);
   if (!rootFile) return false;
@@ -90,7 +91,11 @@ export function isWorkspaceRootAgentsIntent(input) {
     && !additionalWriteTarget.test(command) && !precedingTarget.test(before) && !followingTarget.test(after);
 }
 
-function explicitFileTarget(command) {
+function allowsFileInference(options) {
+  return options.mapScope === undefined && options.repoHint === undefined && options.sourceIdPrefix === undefined;
+}
+
+function explicitFileTarget(command, workspace) {
   // Only one path and an optional short problem description; extra edit targets need an explicit scope.
   const target = command.replace(changeRequest, '').trim().replace(/[。！!]$/u, '');
   const marker = /^(文件|根目录)/u.exec(target)?.[0];
@@ -102,6 +107,7 @@ function explicitFileTarget(command) {
     if (!/^(?:的|[ \t])/u.test(suffix)) return null;
     const description = suffix.trim().replace(/^的/u, '');
     if (!/^[\p{Script=Han}]+$/u.test(description) || /[与和或并另及]|修改|删除|更新|移除|创建|新增|添加/u.test(description)) return null;
+    if (workspace && /审批|批准|确认|同意|再|同时|顺便|还要|还需/u.test(description)) return null;
   }
   const file = path[1] ?? path[2];
   if (marker === '根目录' && file.includes('/')) return null;
@@ -139,8 +145,9 @@ export function recognizeCodingRequest(input, classification, options = {}) {
   const type = !repair && knownRepo && hasCodingDocumentation
     ? 'capability_change'
     : { fix_bug: 'bugfix', create_feature: 'new_capability' }[classification.type] ?? 'capability_change';
-  const file = repoLead && repoLead.repoHint !== 'perfectuser21/' + workspaceRepo && writeRequested && !analysisOnly
-    ? explicitFileTarget(command) : null;
+  const workspace = repoLead?.repoHint === workspaceSource;
+  const target = repoLead && writeRequested && !analysisOnly ? explicitFileTarget(command, workspace) : null;
+  const file = workspace && (!allowsFileInference(options) || target === 'AGENTS.md') ? null : target;
   const toonflow = repoLead ? repoLead.repoHint === TOONFLOW.repo : /(?<![\w/-])(?:perfectuser21\/zenithjoy-toonflow|(?:zenithjoy-)?toonflow)(?![\w/-])/iu.test(text);
   const targets = toonflow && writeRequested && !analysisOnly ? readToonflowTargetList(command, file) : null;
   const clearTarget = repoLead
@@ -245,9 +252,10 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
     || mapScope.some(scope => typeof scope !== 'string' || !scope.trim())
     || (managedToonflow && !hasToonflowCodingScope(mapScope)));
   const canInfer = needsScope && missingContext.length === 0 && CHANGE_KINDS.includes(changeKind)
-    && options.mapScope === undefined && options.repoHint === undefined && options.sourceIdPrefix === undefined;
+    && allowsFileInference(options);
   const workspaceRoot = canInfer && repo === workspaceRepo && isWorkspaceRootAgentsIntent(originalInput);
-  const sourceRepo = canInfer && repo !== workspaceRepo ? codingRequest.repoHint : null;
+  const sourceRepo = canInfer && !workspaceRoot && (repo !== workspaceRepo || codingRequest.repoHint === workspaceSource)
+    ? codingRequest.repoHint : null;
   const file = workspaceRoot ? 'AGENTS.md' : sourceRepo && codingRequest.file;
   if ((needsScope && !file) || (targetPaths && !codingRequest.requestedPathsComplete)) missingContext.push('map_scope');
   if (!CHANGE_KINDS.includes(changeKind)) missingContext.push('change_kind');
