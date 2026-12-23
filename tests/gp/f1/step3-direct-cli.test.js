@@ -424,3 +424,35 @@ it.each(['acceptance', 'github-evidence', 'regression'])('独立双版验收快�
   expect(run.error).toBeUndefined();
   expect(run.status, run.stderr).toBe(0);
 }, 12000);
+
+function priorFailure({ task, pin }, head) {
+  const { repo, pr, base, criteria_sha256 } = pin;
+  const authority_digest = '4'.repeat(64);
+  const run_id = contract.qaRunId([task.id, null, task.claimed_by, repo, pr, base, head, authority_digest, criteria_sha256]);
+  return { repo, pr, base, head, criteria_sha256, authority_digest, run_id, development_run_id: null,
+    retry: null, exit_code: 1, code: 'CODING_MERGE_INDEPENDENT_RUN_FAILED' };
+}
+
+it('旧提交拒绝保留，新提交须独立实跑两版并验签读回', async () => {
+  const f = fixture();
+  const old = priorFailure(f, 'e'.repeat(40));
+  f.task.result.coding_pathway_qa_failure = structuredClone(old);
+  const q = await signedFixture(f);
+  await q.submit();
+  expect(f.runs.map(r => r.revision)).toEqual([f.pin.base, f.pin.head]);
+  expect(q.read()).toMatchObject({ verdict: 'PASS', head: f.pin.head });
+  expect(f.task.result.coding_pathway_qa_failure).toEqual(old);
+  f.task.result.coding_pathway_qa_failure = priorFailure(f, f.pin.head);
+  expect(q.read()).toBeNull();
+});
+
+it('同一提交、来源不明或错单的拒绝均阻止实跑', async () => {
+  for (const change of [{}, { run_id: randomUUID() }, { repo: undefined }, { pr: 99999 },
+    { criteria_sha256: '0'.repeat(64) }, { head: null }, { authority_digest: undefined }]) {
+    const f = fixture();
+    const head = Object.keys(change).length ? 'e'.repeat(40) : f.pin.head;
+    f.task.result.coding_pathway_qa_failure = { ...priorFailure(f, head), ...change };
+    await expect(f.run()).rejects.toThrow('direct_qa_ineligible');
+    expect(f.runs).toHaveLength(0);
+  }
+});
