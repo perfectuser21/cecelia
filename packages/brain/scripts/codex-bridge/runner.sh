@@ -182,23 +182,34 @@ fi
 coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
-        echo '这是已派发的开发任务。通过 /dev 读取固定版 P-Stack 的 Poteto Mode 和适用 PLAY，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
-        echo '完整交付授权下读取同版 autonomous-run 与 autopilot-full。已有 dispatcher 持有执行权和恢复责任，勿递归启动本机监督者。受保护分阶段运行只做本次获准的工作。'
-        echo '按原版 PLAY 核实意图和验收标准，从首个缺少证据的步骤继续。'
-        echo '由未参与实现的验证者按 P-Stack 独立评审，逐项用相同输入在最新基线和候选完整 HEAD 双版实测，记录运行身份、操作、输出和结论。用 engine-ship 将验证者 verifier、head_sha、命令、结果、产物绝对路径和摘要登记到 ship_candidate.evidence，用 dod_evidence 绑定原验收项。开发者不得代验或自填通过。'
-        echo '对开放的 PR，原负责人按固定版 Babysit drive，通过本发布版 /dev 指定的入口调用原生 scripts/watch-pr/watch-pr，跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前核对当前 HEAD，读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
+        echo '通过 /dev 读取固定版 P-Stack 的 Poteto Mode 和适用 PLAY。以 BRAIN_API_URL 读回原单 coding_pathway_selection，首次登记，恢复时沿用已登记的 PLAY 和版本。完整交付授权下读取同版 autonomous-run 与适用的 autopilot-full。'
+        echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。受保护分阶段运行仅限本轮授权。'
+        echo '交付须有未参与实现者的独立评审和最新基线与候选完整 HEAD 的双版实测证据（ship_candidate.evidence、dod_evidence），不得代验。缺证、CI 或审批未通过不得合并。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
-            printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
+            printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "${POTETO_TOONFLOW_MANAGED_BASE:-}" =~ ^[a-f0-9]{40}$ ]]; then
-            printf 'Toonflow 原单的固定 master 基线为 %s。以该提交创建原分支，PR 目标为 master。沿用受保护交付入口，核实当前候选的独立评审和双版实测。
-' "$POTETO_TOONFLOW_MANAGED_BASE"
+            printf 'Toonflow 原单的固定 master 基线为 %s。以该提交创建原分支，PR 目标为 master。沿用受保护交付入口。\n' "$POTETO_TOONFLOW_MANAGED_BASE"
         fi
         if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
-            cat <<'FOLLOW_UP'
-仅在原需求明确要求登记下一棒或后续任务时，读回 $BRAIN_API_URL/api/brain/tasks/$TASK_ID 的原授权与已有下一棒。已有记录沿用，不重复写入。缺少时向同一地址 PATCH {"result":{"toonflow_follow_up":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","next_steps":[{"kind":"dispatch_headless","title":"具体复核标题","detail":"原需求授权的复核内容与交付物"}]}}}，交付前读回确认。合并后由 Brain 登记子任务。
-如果原需求明确要求下一棒复核 CONTRIBUTING.md 中的仓库内章节链接并交报告，在该下一棒对象额外写 "link_review":{"labels":["链接的可见标题"]}，只列原需求要求核对的标题，最多 12 项。普通验收留在本单。
-FOLLOW_UP
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { pathToFileURL } from "node:url";
+              const { toonflowFollowUpRequest } = await import(pathToFileURL(process.argv[1]));
+              const request = toonflowFollowUpRequest(JSON.parse(readFileSync(0, "utf8")));
+              if (request === null) process.exit(0);
+              console.log(`读回 $BRAIN_API_URL/api/brain/tasks/$TASK_ID，已有下一棒沿用，不重复写入。缺少时向同一地址 PATCH {"result":{"toonflow_follow_up":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","next_steps":[{"kind":"dispatch_headless","title":"具体标题","detail":"原需求授权的内容与交付物"}]}}}，交付前读回确认。合并后由 Brain 登记子任务。`);
+              const review = /复核|检查|验证|核对|审查|\b(?:review|check|verify|audit)\b/i;
+              const denied = /(?:无需|不必|不要|禁止|请勿|不需要|不|勿|\b(?:not|never|no|without)\b)\s*$/i;
+              const reviewLinks = request.split(/[,，]/u).some(clause => {
+                if (!/CONTRIBUTING\.md|贡献指南/i.test(clause) || !/链接|\blinks?\b/i.test(clause)) return false;
+                const actions = clause.split(review);
+                return actions.length > 1 && !actions.slice(0, -1).some(prefix => denied.test(prefix));
+              });
+              if (reviewLinks) {
+                console.log(`仅当下一棒明确要求复核 CONTRIBUTING.md 仓库内章节链接并交报告时，在下一棒对象加 "link_review":{"labels":["链接的可见标题"]}，只列原需求要求的标题，最多 12 项。`);
+              }
+            ' "$SCRIPT_DIR/../../src/lib/toonflow-preparation.js" <<< "$TASK_SNAPSHOT"
         fi
         if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
             printf '受保护合并只能向宿主请求。仅在原单授权合并、你明确交付此候选且已读回原单当前候选的独立验证证据时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
@@ -323,74 +334,22 @@ finish_verified_task() {
     fi
 }
 
-# ===== 构建完整 /dev 工作流 prompt（第一次调用）=====
-build_comprehensive_prompt() {
-    local branch="$1"
-    local task_id="$2"
-    local skill="$3"
-    local project_root="$4"
-    local task_arg=""
-    if [[ -n "$task_id" ]]; then
-        task_arg=" --task-id $task_id"
-    fi
-
-    cat << PROMPT
-你是 Cecelia 开发代理，请按原任务授权执行 /$skill 工作流。
-
-任务信息:
-- Task ID: ${task_id:-N/A}
-- 目标分支: $branch
-- 项目根目录: $project_root
-- 工作目录: $project_root
-$(task_materials)
-按本轮授权执行 /${skill}，遇到真实权限边界交还原任务。
-
-/$skill${task_arg}
-$(coding_pathway_context "$skill" "$task_id")
-
-重要规则:
-1. 在授权范围内持续跟进到交付，按受保护交接要求结束当前轮次
-2. 在任务授权范围内处理可恢复错误
-3. 所有命令在 $project_root 目录下执行
-4. git 操作使用 origin 远端，分支名为 $branch
-5. 任务状态和验收证据以原任务读回为准
-PROMPT
-}
-
-build_resume_prompt() {
-    local branch="$1"
-    local task_id="$2"
-    local skill="$3"
-    local project_root="$4"
-    local current_reason="$5"
-    local current_action="$6"
-    local retry_num="$7"
+build_prompt() {
+    local branch="$1" task_id="$2" skill="$3" project_root="$4"
     local entry="/$skill"
     if [[ -n "$task_id" ]]; then entry="$entry --task-id $task_id"; fi
     if [[ "$KNOWN_PR" == true ]]; then entry='沿用原任务执行者，不重新认领原单。'; fi
+    if [[ -n "${7:-}" ]]; then
+        printf '恢复上一次中断的 /%s（第 %s 轮），从缺失证据继续。%s %s\n' "$skill" "$7" "$5" "$6"
+    fi
     cat << PROMPT
-你是 Cecelia 开发代理，正在恢复上一次中断的 /$skill 工作流（第 $retry_num 次恢复）。
-
-当前状态: $current_reason
-需要执行: $current_action
-
-任务信息:
-- Task ID: ${task_id:-N/A}
-- 目标分支: $branch
-- 项目根目录: $project_root
-$(task_materials)
-请从当前状态继续，核验原任务和 PR 的真实终态:
-
 $entry
+- Task ID: ${task_id:-N/A}
+- 目标分支: ${branch}（远端 origin）
+- 工作目录: $project_root
+$(task_materials)
+仅按原任务和本轮授权处理可恢复错误并跟进交付，遵守受保护交接边界。任务状态和验收证据以原单读回为准。核实 PR 终态，合并后读回目标分支和约定结果再结单。
 $(coding_pathway_context "$skill" "$task_id")
-
-重要规则:
-1. 不要重复已完成的步骤，直接从当前状态继续
-2. 按原任务授权核实 PR 终态
-3. 在任务授权范围内处理可恢复错误
-4. 所有命令在 $project_root 目录下执行
-5. 当前未完成原因: $current_reason
-6. 任务状态和验收证据以原任务读回为准
 PROMPT
 }
 
@@ -462,12 +421,12 @@ while true; do
     fi
     if [[ -n "$DEVLOOP_ACTION" ]]; then
         KNOWN_PR=true
-        CODEX_PROMPT="$(build_resume_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
+        CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
             '已登记交付候选' "$DEVLOOP_ACTION" "$RETRY_COUNT")"
     elif [[ $RETRY_COUNT -eq 1 ]]; then
-        CODEX_PROMPT="$(build_comprehensive_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT")"
+        CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT")"
     else
-        CODEX_PROMPT="$(build_resume_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
+        CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
             "$DEVLOOP_REASON" "$DEVLOOP_ACTION" "$RETRY_COUNT")"
     fi
 

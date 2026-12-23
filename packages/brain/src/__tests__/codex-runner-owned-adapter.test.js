@@ -116,7 +116,9 @@ describe('Brain 自有 legacy Codex adapter', () => {
         if (description) expect(prompt).toContain('原始需求：' + description);
         if (prd) expect(prompt).toContain(prd);
         expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
-        expect(prompt).toContain('核实意图和验收标准');
+        expect(prompt).toContain('Poteto Mode');
+        expect(prompt).toContain('dispatcher');
+        expect(prompt).not.toMatch(/按原版 PLAY 核实|用 engine-ship 将|scripts\/watch-pr|重要规则/);
         expect(launch.args.at(-1)).toContain('coding_pathway_selection');
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
       }
@@ -206,7 +208,22 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.each(['exact', 'tool-log', 'wrong-head', 'failed', 'self', 'stale-run'])('Toonflow 仅交接可信 CLI 原候选最终消息（%s）', async (mode) => {
+  it.each([
+    ['exact', '优化首页'],
+    ['exact', '请勿创建下一棒。'],
+    ['exact', '登记下一棒复核 CONTRIBUTING.md 链接但不要修改文件。', 'links'],
+    ['exact', '登记下一棒复核首页但不要检查 CONTRIBUTING.md 链接。', 'relay'],
+    ['exact', 'Create a follow-up task to review CONTRIBUTING.md links without modifying files.', 'links'],
+    ['exact', 'Create a follow-up task but do not review CONTRIBUTING.md links.', 'relay'],
+    ['exact', '登记下一棒检查 CONTRIBUTING.md 链接并交报告，不要修改文件。', 'links'],
+    ['exact', '登记下一棒不要改代码，只复核 CONTRIBUTING.md 链接。', 'links'],
+    ['exact', '登记下一棒复核首页。当前任务需要检查 CONTRIBUTING.md 链接。', 'relay'],
+    ['exact', '登记下一棒复核首页，无需检查 CONTRIBUTING.md 链接。', 'relay'],
+    ['exact', '检查 CONTRIBUTING.md 链接。合并后登记下一棒复核首页。', 'relay'],
+    ['exact', '结单时请自动登记下一棒，负责核对贡献指南链接。', 'links'],
+    ['exact', 'Create a follow-up task to review links in CONTRIBUTING.md.', 'links'],
+    ...['tool-log', 'wrong-head', 'failed', 'self', 'stale-run'].map(mode => [mode, '优化首页']),
+  ])('Toonflow 仅交接可信 CLI 原候选最终消息（%s，%s）', async (mode, description, followUp) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-toonflow-shipping-'));
     const id = randomUUID(), runId = randomUUID(), branch = 'cp-toonflow-proof', repoName = 'perfectuser21/zenithjoy-toonflow';
     const head = 'a'.repeat(40), base = 'b'.repeat(40), pr = 17, url = `https://github.com/${repoName}/pull/${pr}`;
@@ -217,7 +234,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
     const server = createServer((_req, res) => {
       reads += 1;
       if (existsSync(marker)) received.push(JSON.parse(readFileSync(marker, 'utf8')));
-      res.end(JSON.stringify({ id, title: 'fixture', description: 'fixture', claimed_by: 'actor',
+      res.end(JSON.stringify({ id, title: 'fixture', description, claimed_by: 'actor',
         status: reads > 2 ? 'blocked' : 'in_progress', payload: { branch, current_run_id: runId, base_sha: base, base_ref: 'refs/heads/master' },
         result: {
           coding_pathway_selection: { ...codingReceipt(id).coding_pathway_selection, actor: 'actor' },
@@ -252,10 +269,15 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
       expect(result.status, result.stdout + result.stderr).toBe(0);
       const prompt = readFileSync(join(root, 'prompt'), 'utf8');
       expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|开始改代码前 PATCH|"prd"/i);
-      expect(prompt).toContain('仅在原需求明确要求登记下一棒');
-      expect(prompt).toContain('toonflow_follow_up');
-      expect(prompt).toContain('dispatch_headless');
-      expect(prompt).toContain('link_review');
+      expect(prompt).toContain('request_merge');
+      if (followUp) {
+        expect(prompt).toContain('toonflow_follow_up');
+        expect(prompt).toContain('dispatch_headless');
+        expect(prompt).toContain('current_run_id');
+      } else {
+        expect(prompt).not.toMatch(/toonflow_follow_up|dispatch_headless|CONTRIBUTING\.md/);
+      }
+      expect(prompt.includes('link_review')).toBe(followUp === 'links');
       expect(received).toEqual(mode === 'exact' ? [declaration] : []);
       expect(existsSync(marker)).toBe(false);
     } finally {

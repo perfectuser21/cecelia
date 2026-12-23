@@ -62,7 +62,10 @@ test('无中间文档也能启动并按原线程恢复，仅 Brain 终态可结�
   await supervise(options);
   assert.deepEqual(calls, [undefined, 't1']);
   for (const prompt of prompts) {
-    assert.doesNotMatch(prompt, /prep[_-]?prd/i);
+    assert.doesNotMatch(prompt, /prep[_-]?prd|独立验证、看护、交付及验收/i);
+    assert.match(prompt, /禁止重新建单、认领或启动监督者/);
+    assert.match(prompt, /Poteto Mode、feature、autonomous-run 和适用的 autopilot-full/);
+    assert.match(prompt, /Brain 原单完成且交付结果读回/);
     assert.ok(prompt.includes(task.result.coding_pathway_selection.source_revision));
   }
   assert.equal(state.status, 'completed');

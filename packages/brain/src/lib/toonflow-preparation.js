@@ -26,8 +26,10 @@ export const nativeFollowUpSql = `(tasks.result->'ship_candidate' ? 'dod_evidenc
     OR to_jsonb(tasks)->>'description' ~ $request$${FOLLOW_UP.source}$request$
     OR to_jsonb(tasks)->>'description' ~* $request$${ENGLISH_FOLLOW_UP.source.replace('\\b', '\\y')}$request$))`;
 
-function requested(task) {
-  return FOLLOW_UP.test(task.description) || ENGLISH_FOLLOW_UP.test(task.description);
+export function toonflowFollowUpRequest(task) {
+  const match = FOLLOW_UP.exec(task.description) ?? ENGLISH_FOLLOW_UP.exec(task.description);
+  if (!match) return null;
+  return match.input.slice(match.index + match[0].length).split(/[。！？；!?;]|\.(?=\s|$)/u, 1)[0];
 }
 
 export function readToonflowPreparation(task, result = task.result) {
@@ -37,14 +39,14 @@ export function readToonflowPreparation(task, result = task.result) {
   const plan = result[legacy ? LEGACY : FOLLOW_UP_KEY];
   if (plan?.schema_version !== 1 || plan.task_id !== task.id || !boundedText(plan.actor, 200)
     || typeof plan.run_id !== 'string' || !UUID.test(plan.run_id) || !Array.isArray(plan.next_steps) || plan.next_steps.length > 20
-    || (plan.next_steps.length > 0) !== requested(task) || !plan.next_steps.every(dispatchStep)) return null;
+    || (plan.next_steps.length > 0) !== (toonflowFollowUpRequest(task) !== null) || !plan.next_steps.every(dispatchStep)) return null;
   if (legacy ? Object.keys(plan).length !== 6 || !boundedText(plan.prd, 16000)
     : Object.keys(plan).length !== 5 || !plan.next_steps.length) return null;
   return plan;
 }
 
 export function invalidToonflowFollowUp(task) {
-  return (requested(task) || hasToonflowPlan(task.result)) && !readToonflowPreparation(task);
+  return (toonflowFollowUpRequest(task) !== null || hasToonflowPlan(task.result)) && !readToonflowPreparation(task);
 }
 
 export function toonflowPreparationMutationError(task, patch, status) {

@@ -46,7 +46,7 @@ function objective(state) {
       state.selection.source_revision +
       ' 的 Poteto Mode、' +
       state.selection.playbook +
-      '、autonomous-run 和适用的 autopilot-full，从缺失的证据继续，按原仓门禁独立验证、看护、交付及验收。',
+      '、autonomous-run 和适用的 autopilot-full，从缺失的证据继续。保留原仓门禁和独立验收要求。',
     '以 Brain 原单完成且交付结果读回为目标。真实授权缺口、安全停机或必须用户决策时报告 blocked，禁止自行扩大权限。',
   ].join('\n');
 }
