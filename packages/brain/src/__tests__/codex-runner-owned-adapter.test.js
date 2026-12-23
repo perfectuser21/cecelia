@@ -206,7 +206,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
     } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.each(['exact', 'tool-log', 'wrong-head'])('Toonflow 仅交接可信 CLI 原候选最终消息（%s）', async (mode) => {
+  it.each(['exact', 'tool-log', 'wrong-head', 'failed', 'self', 'stale-run'])('Toonflow 仅交接可信 CLI 原候选最终消息（%s）', async (mode) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-toonflow-shipping-'));
     const id = randomUUID(), runId = randomUUID(), branch = 'cp-toonflow-proof', repoName = 'perfectuser21/zenithjoy-toonflow';
     const head = 'a'.repeat(40), base = 'b'.repeat(40), pr = 17, url = `https://github.com/${repoName}/pull/${pr}`;
@@ -219,9 +219,16 @@ describe('Brain 自有 legacy Codex adapter', () => {
       if (existsSync(marker)) received.push(JSON.parse(readFileSync(marker, 'utf8')));
       res.end(JSON.stringify({ id, title: 'fixture', description: 'fixture', claimed_by: 'actor',
         status: reads > 2 ? 'blocked' : 'in_progress', payload: { branch, current_run_id: runId, base_sha: base, base_ref: 'refs/heads/master' },
-        result: { ship_candidate: { task_id: id, repo: repoName, pr_number: pr, pr_url: url, head_sha: head,
-          actor: 'actor', pr_state: 'OPEN', merged: false },
-        coding_pathway_stage_verification: { task_id: id, pr_url: url, head_sha: head, evidence: [{}] } } }));
+        result: {
+          coding_pathway_selection: { ...codingReceipt(id).coding_pathway_selection, actor: 'actor' },
+          ship_candidate: { schema_version: 1, stage: 'candidate', task_id: id, repo: repoName, pr_number: pr,
+            pr_url: url, head_sha: head, actor: 'actor', pr_state: 'OPEN', merged: false,
+            current_run_id: mode === 'stale-run' ? randomUUID() : runId,
+            facts: ['已实测'], dod_evidence: { 原用例通过: 'a'.repeat(64) },
+            evidence: [{ path: '/tmp/receipt.json', sha256: 'a'.repeat(64), command: 'node --test',
+              result: mode === 'failed' ? 'FAIL' : 'PASS', verifier: mode === 'self' ? 'actor' : 'independent', head_sha: head }],
+          },
+        } }));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
@@ -253,7 +260,7 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
     }
   });
 
-  it.each(['code-failure', 'passed', 'infrastructure-failure'])('Workspace 原运行只把实际源码失败交给可信 CI（%s）', async scenario => {
+  it.each(['code-failure', 'passed', 'infrastructure-failure'])('Workspace 在原单继续 Babysit，不因 CI 结果提前成功退出（%s）', async scenario => {
     const root = realpathSync(mkdtempSync('/tmp/codex-workspace-handoff-'));
     const id = 'original-workspace-pilot';
     const runId = '0f63c036-0ba4-4f5b-8598-b74621adb73c';
@@ -300,12 +307,12 @@ esac\n`, { mode: 0o755 });
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      const handedOff = scenario === 'code-failure';
       const githubCalls = existsSync(env.GITHUB_CALLS) ? readFileSync(env.GITHUB_CALLS, 'utf8') : '';
       const trace = `Brain: ${methods.join(', ')}\nGitHub:\n${githubCalls}\n${result.stdout}\n${result.stderr}`;
-      expect(readFileSync(calls, 'utf8'), trace).toBe(handedOff ? 'launch\n' : 'launch\nlaunch\n');
-      expect(methods).toEqual(handedOff ? ['GET', 'GET'] : ['GET', 'GET', 'GET']);
-      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(handedOff);
+      expect(readFileSync(calls, 'utf8'), trace).toBe('launch\nlaunch\n');
+      expect(methods).toEqual(['GET', 'GET', 'GET']);
+      expect(existsSync(join(root, `.dev-mode.${branch}`))).toBe(false);
+      expect(githubCalls).not.toContain('run/list');
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

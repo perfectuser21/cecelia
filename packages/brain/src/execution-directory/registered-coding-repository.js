@@ -6,34 +6,32 @@ const { FULL_REPO, REGISTERED_PROFILES, codingBaseBranch, validBaseBranch } = sh
 const fail = code => Object.assign(new Error(code), {code});
 const MACHINE = 'us-mac-m4';
 
-export function registeredProfile(repo, lane) {
-  return typeof repo === 'string' && FULL_REPO.test(repo) && !codingBaseBranch(repo) ? REGISTERED_PROFILES[lane] : null;
+export function registeredProfile(repo) {
+  return typeof repo === 'string' && FULL_REPO.test(repo) && !codingBaseBranch(repo) ? REGISTERED_PROFILES.coding : null;
 }
 
-export function isExactRegisteredGrant(grant, repo, lane) {
+export function isExactRegisteredGrant(grant, repo) {
   return Boolean(grant && grant.account_id === 'team6' && grant.surface === 'harness' && grant.provider === 'codex'
-    && grant.profile_id === registeredProfile(repo, lane) && grant.evidence_task_id == null
+    && grant.profile_id === registeredProfile(repo) && grant.evidence_task_id == null
     && Array.isArray(grant.repo_scope) && grant.repo_scope.length === 1 && grant.repo_scope[0] === repo);
 }
 
 export function registeredPhysicalRepo(row, executionDirectory = directory) {
   const repo = row.adapter_config?.source_repo;
-  if (!registeredProfile(repo, 'coding') || ![repo, repo.split('/')[1]].includes(row.repo)) return null;
+  if (!registeredProfile(repo) || ![repo, repo.split('/')[1]].includes(row.repo)) return null;
   return hasRegisteredGrants(repo, executionDirectory) ? repo : null;
 }
 
 export function hasRegisteredGrants(repo, executionDirectory = directory) {
-  if (!registeredProfile(repo, 'coding')) return false;
-  for (const lane of ['coding','qa']) {
-    const match = executionDirectory.matches({machineId:MACHINE, surface:'harness', provider:'codex', account:'team6',
-      profileId:registeredProfile(repo, lane), repo});
-    if (!isExactRegisteredGrant(match?.grant, repo, lane)) return false;
-  }
-  return true;
+  const profileId = registeredProfile(repo);
+  if (!profileId) return false;
+  const match = executionDirectory.matches({machineId:MACHINE, surface:'harness', provider:'codex', account:'team6',
+    profileId, repo});
+  return isExactRegisteredGrant(match?.grant, repo);
 }
 
 export async function readRegisteredBase(repo, read = fetch) {
-  if (!registeredProfile(repo,'coding')) throw fail('routing_evidence_invalid');
+  if (!registeredProfile(repo)) throw fail('routing_evidence_invalid');
   const { resolveGitHubToken } = await import('../github-credentials.js');
   const token = await resolveGitHubToken();
   const options = { redirect:'error', signal:AbortSignal.timeout(10000),

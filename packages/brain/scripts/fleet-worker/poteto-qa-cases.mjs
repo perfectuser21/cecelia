@@ -20,45 +20,6 @@ const fail = reason => { throw new Error(`poteto_qa_case_${reason}`); };
 const exactFields = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === fields;
 
-const workspaceHandoffCases = Object.freeze([
-  {
-    id: 'workspace-protected-handoff-red-green', mode: 'red-green',
-    criterion: 'Workspace 开发入口说明记录已登记候选的 L3 后独立验收与原任务回执查询，且引用现有自动触发流程。',
-  },
-  {
-    id: 'workspace-protected-handoff-keep-green', mode: 'keep-green',
-    criterion: 'Workspace 开发入口继续保留已登记候选的 L3 后独立验收说明和原任务回执查询。',
-  },
-]);
-const workspaceHandoffOutputs = ['poteto-workspace-handoff:satisfied\n', 'poteto-workspace-handoff:unsatisfied\n'];
-
-// 用例字节随受保护 Worker release 固定，仓库快照只提供待检查的文件内容。
-const workspaceHandoffFixture = String.raw`const fs = require('node:fs');
-let instructions;
-try {
-  const fd = fs.openSync('AGENTS.md', fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > 65536) process.exit(125);
-    instructions = fs.readFileSync(fd, 'utf8');
-  } finally { fs.closeSync(fd); }
-} catch { process.exit(125); }
-const sections = instructions.split(/^## P-Stack 候选交付[ \t]*\r?$/m);
-const handoff = sections[1]?.split(/^## /m)[0];
-const expectations = [
-  /L3 Code Gate/,
-  /\[签名验收(?:试点)?\]\(\.github\/workflows\/workspace-poteto-qa-pilot\.yml\)/,
-  /poteto\/independent-e2e-v1/,
-  /原任务.*独立签名回执/,
-];
-const exactHead = /当前\s*(?:PR\s*的?\s*)?(?:完整|40\s*位)\s*(?:提交\s*)?SHA/.test(handoff)
-  || (/核对当前\s*PR\s*的基线和提交/.test(handoff)
-    && /确认当前提交\s*SHA\s*的\s*\x60?poteto\/independent-e2e-v1\x60?\s*通过/.test(handoff));
-const exit = sections.length === 2 && exactHead && expectations.every(check => check.test(handoff)) ? 0 : 1;
-process.stdout.write(${JSON.stringify(workspaceHandoffOutputs)}[exit]);
-process.exitCode = exit;
-`;
-
 const toonflowContributingCases = [
   {
     id: 'toonflow-protected-contributing-red-green', mode: 'red-green',
@@ -121,8 +82,6 @@ process.exitCode = exit;
 `;
 
 const protectedCaseFamilies = [
-  { repo: WORKSPACE_QA_REPO, cases: workspaceHandoffCases,
-    fixture: workspaceHandoffFixture, outputs: workspaceHandoffOutputs },
   { repo: TOONFLOW_QA_REPO, cases: toonflowContributingCases,
     fixture: toonflowContributingFixture, outputs: toonflowContributingOutputs },
 ];
@@ -297,37 +256,6 @@ function parseEntry(bytes) {
   try { return JSON.parse(bytes); } catch { fail('entry_invalid'); }
 }
 
-export function activatePotetoQaRelease({ release, profile, getuid = process.getuid, ownerUid = 0,
-  readerGid = WORKER_GID }) {
-  if (getuid() !== ownerUid) fail('unauthorized');
-  if (!path.isAbsolute(release) || !path.isAbsolute(profile)) fail('request_invalid');
-  const resolved = assertProtected(release, ownerUid);
-  const files = ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json'];
-  const digests = new Map();
-  for (const name of files) {
-    const file = path.join(resolved, name);
-    let stat;
-    try { stat = fs.lstatSync(file); } catch { fail('release_invalid'); }
-    if (!stat.isFile() || stat.uid !== ownerUid || stat.mode & 0o022
-      || (name === 'run-poteto-qa' && !(stat.mode & 0o100))) fail('release_invalid');
-    digests.set(name, hash(fs.readFileSync(file)));
-  }
-  const parent = assertProtected(path.dirname(profile), ownerUid);
-  makeWorkerReadable(resolved, ownerUid, readerGid, 0o750);
-  for (const name of files) makeWorkerReadable(path.join(resolved, name), ownerUid, readerGid,
-    name === 'run-poteto-qa' ? 0o750 : 0o640);
-  makeWorkerReadable(parent, ownerUid, readerGid, 0o750);
-  const active = { release: resolved, launcher: path.join(resolved, 'run-poteto-qa'),
-    sha256: digests.get('run-poteto-qa'), artifacts: Object.fromEntries(digests) };
-  const temporary = path.join(parent, `.poteto-qa-active-${randomUUID()}`);
-  fs.writeFileSync(temporary, `${JSON.stringify(active)}\n`, { mode: 0o600, flag: 'wx' });
-  makeWorkerReadable(temporary, ownerUid, readerGid, 0o640);
-  fsyncFile(temporary);
-  fs.renameSync(temporary, profile);
-  fsyncDirectory(parent);
-  return active;
-}
-
 export function createPotetoQaCaseRegistry({ root, getuid = process.getuid, ownerUid = 0,
   readerGid = WORKER_GID, lookupRegisteredRepo,
   onReadGeneration = () => {}, readRetries = 4, writeRetries = 20,
@@ -473,15 +401,11 @@ function cliInput(file) {
 
 async function main() {
   try {
-    if (process.argv.length !== 5 || !['activate', 'register', 'read'].includes(process.argv[2])) fail('request_invalid');
+    if (process.argv.length !== 5 || !['register', 'read'].includes(process.argv[2])) fail('request_invalid');
     const input = cliInput(process.argv[4]);
-    const lookupRegisteredRepo = process.argv[2] !== 'activate' && !isBuiltInQaRepository(input.repo)
+    const lookupRegisteredRepo = !isBuiltInQaRepository(input.repo)
       ? (await import('./poteto-qa-probe.mjs')).readRegisteredQaRepository : undefined;
-    const result = process.argv[2] === 'activate'
-      ? (exactFields(input, 'release') && typeof input.release === 'string'
-        ? activatePotetoQaRelease({ release: input.release, profile: process.argv[3] })
-        : fail('request_invalid'))
-      : createPotetoQaCaseRegistry({ root: process.argv[3], lookupRegisteredRepo })[process.argv[2]](input);
+    const result = createPotetoQaCaseRegistry({ root: process.argv[3], lookupRegisteredRepo })[process.argv[2]](input);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
     const reason = String(error?.message ?? '');

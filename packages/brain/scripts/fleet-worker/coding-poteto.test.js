@@ -57,14 +57,13 @@ async function fixture(run, { workspace = false, toonflow = false, registered = 
     result.coding_pathway_selection.actor = task.claimed_by;
     if (done() && (registered || toonflow)) {
       const actor = task.claimed_by, head = 'a'.repeat(40), pr_url = 'https://github.com/' + job.repo + '/pull/41';
-      const proof = result.coding_pathway_verification;
-      Object.assign(proof, { actor, head_sha: head, pr_url });
-      result.ship_candidate = { task_id: job.task_id, stage: 'candidate', actor, head_sha: head, pr_url,
-        evidence: proof.evidence.map(item => ({path:item.ref,sha256:item.sha256})) };
-      result.independent_e2e = { signature: 'fixture' };
-      result[registered ? 'registered_coding_qa_verified' : 'toonflow_coding_qa_verified'] = {
-        task_id: job.task_id, repo: job.repo, pr_url, base: binding.base_sha, head, run_id: currentRunId, signature: 'fixture',
-      };
+      delete result.coding_pathway_verification;
+      const identity = { schema_version: 1, task_id: job.task_id, actor, head_sha: head, pr_url, repo: job.repo, pr_number: 41 };
+      result.ship_candidate = { ...identity, stage: 'candidate', current_run_id: currentRunId,
+        pr_state: 'OPEN', merged: false, facts: ['两版实测通过'], dod_evidence: { 原用例通过: sum('通过') },
+        evidence: [{ path: '/tmp/receipt.json', sha256: sum('通过'), command: 'node --test',
+          result: 'PASS', verifier: 'codex:reviewer', head_sha: head }] };
+      result.ship_terminal = { ...identity, pr_state: 'MERGED', merge_sha: 'd'.repeat(40), pending_criteria: [] };
     }
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
       payload:{current_run_id:currentRunId,...binding}, description:'保留原任务执行',
@@ -327,6 +326,9 @@ describe('正式 Poteto Launcher',()=>{
       expect(model.skillsSource).toBe(join(dirname(requestFile),'.poteto-adapter','toonflow-coding-skills'));
       expect(model.bootstrapStatus).toBe(0);
       expect(model.args.join(' ')).toContain(skills);
+      expect(model.args.at(-1)).toContain('双版实测');
+      expect(model.args.at(-1)).toContain('dod_evidence');
+      expect(model.args.at(-1)).not.toMatch(/独立签名|independent_e2e/);
       expect(model.workspaceManaged).toBeUndefined();
     },{toonflow:true});
   });

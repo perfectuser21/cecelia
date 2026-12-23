@@ -19,9 +19,19 @@ for (const directory of ['apps/api', 'packages/mcp-readonly']) {
   });
 }
 
-for (const file of ['packages/mcp-readonly/director.js', 'packages/mcp-readonly/__tests__/director.test.js']) {
+for (const file of [
+  'packages/mcp-readonly/director.js',
+  'packages/mcp-readonly/__tests__/director.test.js',
+  'packages/mcp-readonly/__tests__/director-projects.test.js',
+  'packages/mcp-readonly/__tests__/director-reads.test.js',
+  'packages/mcp-readonly/src/director-management.js',
+  'packages/mcp-readonly/src/director-projects.js',
+  'packages/mcp-readonly/src/director-reads.js',
+  'packages/mcp-readonly/src/director-writes.js',
+]) {
   test('指挥舱只精确认领 ' + file, () => {
     assert.deepEqual(owners(file), ['G1']);
+    assert.ok(capabilities.find(node => node.key === 'G1').exact_paths.includes(file));
     for (const path of [file + '.bak', file + '/child', file.replace('director', 'server')]) {
       assert.equal(owners(path).includes('G1'), false, path);
     }

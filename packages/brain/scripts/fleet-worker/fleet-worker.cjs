@@ -558,18 +558,6 @@ function createFleetWorkerRuntime({
       ...codingLauncher, stateRoot: path.join(dataRoot, 'coding-runs'), assertCanLaunch,
     }), launchAdmission)
     : null;
-  const qaProfile = env.CECELIA_POTETO_QA_LAUNCHER_PROFILE;
-  let qaLauncher = null;
-  if (workerId === PRIMARY_CODING_WORKER && qaProfile) {
-    try {
-      qaLauncher = loadCodingLauncher(qaProfile, { requireRelease: true });
-    } catch {
-      console.warn('[fleet-worker] poteto_qa_launcher_config_invalid');
-    }
-  }
-  const potetoQaRunner = qaLauncher ? wrapLaunchRunner(createCodingRunner({
-    ...qaLauncher, stateRoot: path.join(dataRoot, 'poteto-qa-runs'), assertCanLaunch,
-  }), launchAdmission) : null;
   const config={workerId,runnerImageDigest,postgresImageDigest,roots,healthDiskPaths,
     repoRoot:env.CECELIA_REPO_ROOT??'/var/lib/cecelia/repository',repoAllowlist:createFleetRepoAllowlist(env),
     orchestratorMaxConcurrent:Number(env.CECELIA_ORCHESTRATOR_MAX_CONCURRENT??2),
@@ -589,7 +577,6 @@ function createFleetWorkerRuntime({
       },
       maintenance: () => require('./managed-investigation-release.cjs').managedInvestigationMaintenance(),
     }) : null,
-    potetoQaRunner,
     workflowRunner,
     workflowProfileCatalog:profileId=>{
       const profile=workflowProfiles[profileId];if(!profile)throw Error('workflow_profile_unavailable');
@@ -736,15 +723,14 @@ function createFleetWorkerServer(options = {}) {
       return serveManagedInvestigation(request, response, {runner:options.investigationRunner,
         token:attemptToken,machine:machineId,readJson,writeJson});
     }
-    if (['/coding/runs/start', '/coding/runs/inspect', '/coding/runs/shipping', '/coding/qa/start', '/coding/qa/inspect'].includes(request.url)) {
+    if (['/coding/runs/start', '/coding/runs/inspect', '/coding/runs/shipping'].includes(request.url)) {
       if (!validBearer(request, attemptToken)) {
         writeJson(response, 401, { error: 'unauthorized' });
         return;
       }
-      const qa = request.url.startsWith('/coding/qa/');
       await handleCodingRequest(request, response, {
         readJson, writeJson, token: attemptToken, machineId: options.machineId,
-        qa, runner: qa ? options.potetoQaRunner : options.codingRunner,
+        runner: options.codingRunner,
         action: request.url.split('/').at(-1),
       });
       return;
@@ -833,7 +819,7 @@ function createFleetWorkerServer(options = {}) {
         if([attempts.pending,scripts.pending,orchestrators.preparing,orchestrators.prepared,orchestrators.running_processes,appServers.pending].some(n=>n!==0))throw Error('worker_baseline_unconfirmed');
         if(options.workflowRunner&&(await options.workflowRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
         if(options.investigationRunner && (await options.investigationRunner.maintenance()).pending!==0)throw Error('worker_baseline_unconfirmed');
-        if([options.codingRunner,options.potetoQaRunner].some(runner=>runner&&runner.maintenance().pending!==0))throw Error('worker_baseline_unconfirmed');
+        if(options.codingRunner && options.codingRunner.maintenance().pending!==0)throw Error('worker_baseline_unconfirmed');
         const receipt=await options.baselineProbe[request.url.endsWith('cleanup')?'cleanup':'run'](body);writeJson(response,200,{receipt,signature:createHmac('sha256',attemptToken).update(JSON.stringify(receipt)).digest('hex')});
       }catch{writeJson(response,503,{error:'worker_baseline_unconfirmed'});}
       return;
@@ -851,7 +837,7 @@ function createFleetWorkerServer(options = {}) {
         const before=gate.snapshot(),attempts=await attemptRunner.maintenance(),scripts=await options.scriptRunner.maintenance(),orchestrators=await options.orchestratorRunner.maintenance(),appServers=options.appServerRunner?await options.appServerRunner.maintenance():{pending:0};
         const investigation=options.investigationRunner?await options.investigationRunner.maintenance():{pending:0};
         if(!Number.isSafeInteger(investigation.pending)||investigation.pending<0)throw Error('maintenance_unknown');
-        const coding={pending:(options.codingRunner?.maintenance().pending??0)+(options.potetoQaRunner?.maintenance().pending??0)+investigation.pending};
+        const coding={pending:(options.codingRunner?.maintenance().pending??0)+investigation.pending};
         const workflows=options.workflowRunner?await options.workflowRunner.maintenance():{pending:0};
         const after=gate.snapshot(),configAfter=options.getRuntimeConfigDigest?.()??options.runtimeConfigDigest??null;
         const stable=before.activity_revision===after.activity_revision&&configBefore===configAfter;
@@ -1102,7 +1088,6 @@ function main(env = process.env) {
     scriptRunner: runtime.scriptRunner,
     codingRunner: runtime.codingRunner,
     investigationRunner: runtime.investigationRunner,
-    potetoQaRunner: runtime.potetoQaRunner,
     workflowRunner: runtime.workflowRunner,
     workflowProfileCatalog:runtime.workflowProfileCatalog,
     attemptRunner: runtime.attemptRunner,

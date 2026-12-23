@@ -1,20 +1,12 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { codingPathwayMutationError, hasCompleteCodingPathwayEvidence, managedCiRecoveryMutationError } from '../../lib/coding-pathway-completion.js';
 import { createCodingMergeGateRouter } from '../coding-merge-gate.js';
-import { issueToonflowPostMerge, potetoQaObservationDigest } from '../../../scripts/fleet-worker/poteto-qa-issuer.mjs';
-import { createPotetoQaLedger } from '../../../scripts/fleet-worker/poteto-qa-ledger.mjs';
-import { readToonflowMergedRevision } from '../../lib/central-toonflow-merge.js';
 import { codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
-const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const hash = value => createHash('sha256').update(value).digest('hex');
-const signProof = value => {
-  const bytes = Buffer.from(JSON.stringify(value));
-  return { body: bytes.toString('base64url'), signature: sign(null, bytes, privateKey).toString('base64url') };
-};
 const task_id = 'd24c6e6c-f74b-4bdf-8ce2-f1a6783eeb54';
 const devRun = '7ef5a4a6-55b4-4fa2-bc8d-eec909e5bd50';
 const preRun = '339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24';
@@ -43,19 +35,18 @@ function fixture() {
   Object.assign(stage, { head_sha: head, pr_url, actor: development_actor, source_revision });
   const binding = { task_id, repo, pr, base, head, development_run_id: devRun, development_actor,
     playbook: selection.playbook, source_revision };
-  result.independent_e2e = signProof({ schema_version: 'poteto-independent-e2e/v1', ...binding, qa_run_id: preRun, qa_actor,
+  result.independent_e2e = { schema_version: 'poteto-independent-e2e/v1', ...binding, qa_run_id: preRun, qa_actor,
     verdict: 'PASS', codex: { base: code('d915db1f-fa5b-40a7-a79a-d4ce596fbeda', 'FAIL'),
       head: code('62ea5d19-8ac4-4df9-bfe0-bbbfd723abd3') },
     evidence: [{ criterion: selection.acceptance[0], input_sha256: hash('pre'), base: caseReceipt, head: caseReceipt },
-      ...stage.pending_criteria.map(criterion => ({ criterion, pending: 'after_merge' }))] });
-  result.toonflow_coding_qa_verified = { task_id, repo, pr_url, base, head, run_id: devRun, signature: result.independent_e2e.signature };
+      ...stage.pending_criteria.map(criterion => ({ criterion, pending: 'after_merge' }))] };
   result.ship_terminal = { task_id, schema_version: 1, actor: development_actor, repo, pr_number: pr, pr_url,
     head_sha: head, pr_state: 'MERGED', merge_sha, pending_criteria: stage.pending_criteria };
   const task = { id: task_id, status: 'in_progress', task_type: 'codex_dev', claimed_by: development_actor, executor_kind: 'external-worker',
     payload: { repo: 'zenithjoy-toonflow', base_repo: repo, branch, base_sha: base, base_ref: 'refs/heads/master',
       map_scope: ['toonflow_managed_coding'], current_run_id: devRun, work_kind: 'coding_mutation' }, result };
   const proof = { schema_version: 'poteto-toonflow-post-merge/v1', ...binding, merge_sha, merge_tree,
-    qa_run_id: postRun, qa_actor, pre_merge_signature_sha256: hash(result.independent_e2e.signature),
+    qa_run_id: postRun, qa_actor, pre_merge_run_id: preRun,
     input_sha256: hash('post'), codex: code('ba1a3bb7-f2a0-4eb7-b86b-9bb9016fb49e'),
     evidence: stage.pending_criteria.map(criterion => ({ criterion, ...caseReceipt })) };
   const repository = { id: 1454083484, full_name: repo, default_branch: 'master' };
@@ -78,22 +69,6 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     vi.unstubAllGlobals();
   });
 
-  it('通过真实账本读取合并后的 PR 和提交', async () => {
-    const f = fixture();
-    const fetchFn = vi.fn(async url => Response.json(url.pathname.endsWith(`/pulls/${pr}`) ? f.pull : f.commit));
-    const ledger = createPotetoQaLedger({ brainUrl: 'http://localhost:5221', brainToken: 'test', githubToken: 'test', fetchFn });
-    await expect(readToonflowMergedRevision({ repo, pr, base, head }, branch, ledger.readGitHub, merge_sha))
-      .resolves.toEqual({ merge_sha, merge_tree });
-    expect(fetchFn.mock.calls.map(([url]) => url.href)).toEqual([
-      `https://api.github.com/repos/${repo}/pulls/${pr}`,
-      `https://api.github.com/repos/${repo}/git/commits/${merge_sha}`,
-    ]);
-    for (const [, options] of fetchFn.mock.calls) {
-      expect(options.redirect).toBe('error');
-      expect(options.headers.authorization).toBe('Bearer test');
-    }
-  });
-
   function setup(f, { race = false } = {}) {
     const query = vi.fn(async (sql, params) => {
       if (sql.includes('SELECT')) return { rows: [structuredClone(f.task)] };
@@ -109,18 +84,18 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     vi.stubGlobal('fetch', readGitHub);
     const app = express();
     app.use(express.json());
-    app.use('/coding-merge', createCodingMergeGateRouter({ pool: { query }, independentPublicKey: publicKey }));
+    app.use('/coding-merge', createCodingMergeGateRouter({ pool: { query } }));
     const send = (proof, header = 'X-Internal-Token', token = 'fixture-internal-token') =>
       request(app).post(endpoint).set(header, token).send({ task_id, post_merge: proof });
     return { send, query, readGitHub };
   }
 
-  it('仅写入真实 squash 和签名覆盖的验收，并允许原收据重放', async () => {
+  it('仅写入真实 squash 和独立证据覆盖的验收，并允许原收据重放', async () => {
     const f = fixture();
     const original = structuredClone(f.task.result);
     const { send, query, readGitHub } = setup(f);
     expect(hasCompleteCodingPathwayEvidence(f.task)).toBe(false);
-    const receipt = signProof(f.proof);
+    const receipt = f.proof;
     await send(receipt).expect(200);
     expect(hasCompleteCodingPathwayEvidence(f.task)).toBe(true);
     expect(f.task.result.coding_pathway_verification.evidence.map(item => item.criterion))
@@ -129,49 +104,23 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     expect(f.task.result.ship_candidate.evidence.slice(0, 1)).toEqual(original.ship_candidate.evidence);
     expect(f.task.result.independent_e2e).toEqual(original.independent_e2e);
     expect(f.task.status).toBe('in_progress');
-    expect(readGitHub.mock.calls.some(([url]) => String(url).endsWith('/git/commits/' + merge_sha))).toBe(true);
+    expect(readGitHub.mock.calls.map(([url]) => url.href)).toEqual(expect.arrayContaining([
+      `https://api.github.com/repos/${repo}/pulls/${pr}`,
+      `https://api.github.com/repos/${repo}/git/commits/${merge_sha}`,
+    ]));
+    for (const [, options] of readGitHub.mock.calls) {
+      expect(options.redirect).toBe('error');
+      expect(options.headers.authorization).toBe('Bearer fixture-github-token');
+    }
     await send(receipt).expect(200);
     expect(query.mock.calls.filter(([sql]) => sql.includes('UPDATE'))).toHaveLength(1);
-  });
-
-  it.each([true, false])('签发器只在实际合并 SHA 的全部探针通过时写入 %s', async passed => {
-    const f = fixture();
-    const { send } = setup(f);
-    const readGitHub = vi.fn(async path => path.endsWith('/pulls/121') ? f.pull : f.commit);
-    const pin = { task_id, repo, pr, base, head, run_id: postRun };
-    const writePostMergeProof = vi.fn(async ({ post_merge }) => (await send(post_merge)).status === 200);
-    const runRevision = vi.fn(async request => {
-      const observations = request.criteria.map(({ criterion }) => ({
-        ...caseReceipt, criterion, bytes: Buffer.from('sandbox output'), passed,
-      }));
-      const run = { ...request, actor: qa_actor, provider: 'codex', code: 0,
-        stdin_sha256: hash(request.stdin), observations };
-      return { ...run, stdout: [
-        { type: 'thread.started', thread_id: f.proof.codex.thread_id },
-        { type: 'turn.started' },
-        { type: 'item.completed', item: { type: 'agent_message',
-          text: JSON.stringify({ verdict: 'PASS', evidence_sha256: potetoQaObservationDigest(run) }) } },
-        { type: 'turn.completed' },
-      ].map(item => JSON.stringify(item)).join('\n') };
-    });
-    const issue = issueToonflowPostMerge({ pin, qaActor: qa_actor }, {
-      readTask: async () => structuredClone(f.task), readGitHub, runRevision, writePostMergeProof, signingKey: privateKey,
-    });
-    if (passed) await issue;
-    else await expect(issue).rejects.toThrow('poteto_qa_observation_invalid');
-    expect(runRevision).toHaveBeenCalledTimes(1);
-    expect(runRevision).toHaveBeenCalledWith(expect.objectContaining({ repo, task_id, revision: merge_sha,
-      candidate_revision: head, qa_run_id: postRun,
-      criteria: f.task.result.ship_terminal.pending_criteria.map(criterion => ({ criterion })) }));
-    expect(writePostMergeProof).toHaveBeenCalledTimes(Number(passed));
-    expect(hasCompleteCodingPathwayEvidence(f.task)).toBe(passed);
   });
 
   it.each([
     ['任务', f => { f.proof.task_id = preRun; }],
     ['开发运行', f => { f.proof.development_run_id = preRun; }],
     ['验收执行者', f => { f.proof.qa_actor = development_actor; }],
-    ['签名链', f => { f.proof.pre_merge_signature_sha256 = hash('other proof'); }],
+    ['独立证据链', f => { f.proof.pre_merge_run_id = postRun; }],
     ['候选', f => { f.proof.head = base; }],
     ['原 DoD 缺证', f => { f.proof.evidence.pop(); }],
     ['合并父提交', f => { f.commit.parents[0].sha = head; }],
@@ -181,11 +130,11 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     const f = fixture();
     mutate(f);
     const { send, query } = setup(f);
-    await send(signProof(f.proof)).expect(409);
+    await send(f.proof).expect(409);
     expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE'))).toBe(false);
   });
 
-  it('普通任务更新无法替原候选补证或代写后置签名', () => {
+  it('普通任务更新无法替原候选补证或代写后置独立证据', () => {
     const { task, proof } = fixture();
     const pending = task.result.coding_pathway_stage_verification.pending_criteria;
     const changes = { ...task.result.coding_pathway_stage_verification, pending_criteria: pending.slice(1) };
@@ -195,15 +144,15 @@ describe('Toonflow 受保护的合并后验收写回', () => {
     expect(codingPathwayMutationError(task, { coding_pathway_verification: {} })).toMatchObject({
       code: 'TOONFLOW_POST_MERGE_RESERVED',
     });
-    expect(managedCiRecoveryMutationError({ toonflow_post_merge_verification: signProof(proof) })).toBeTruthy();
+    expect(managedCiRecoveryMutationError({ toonflow_post_merge_verification: proof })).toBeTruthy();
   });
 
   it('拒绝篡改、产品限权凭据和并发变化', async () => {
     const f = fixture();
     const { send, query } = setup(f, { race: true });
-    const receipt = signProof(f.proof);
+    const receipt = f.proof;
     await send(receipt, 'X-Toonflow-Poteto-Brain-Token', 'fixture-scoped-token').expect(401);
-    await send({ ...receipt, body: signProof({ ...f.proof, merge_sha: base }).body }).expect(409);
+    await send({ ...receipt, merge_sha: base }).expect(409);
     expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE'))).toBe(false);
     await send(receipt).expect(409);
     expect(hasCompleteCodingPathwayEvidence(f.task)).toBe(false);

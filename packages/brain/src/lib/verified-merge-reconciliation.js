@@ -2,7 +2,9 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
-import { hasCompleteCodingPathwayEvidence } from './coding-pathway-completion.js';
+import { shippingTerminalMatches, usesShippingEvidence } from './shipping-evidence.js';
+import { hasCompleteCodingPathwayEvidence, readShippingEvidence } from './coding-pathway-completion.js';
+import { verifyCodingDelivery } from './coding-delivery-readback.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 
 const run = promisify(execFile);
@@ -24,12 +26,12 @@ async function githubPr(url) {
 }
 
 function identity(task) {
-  const verification = task.result?.coding_pathway_verification;
+  const verification = usesShippingEvidence(task.result) ? task.result.ship_candidate : task.result?.coding_pathway_verification;
   const match = PR.exec(verification?.pr_url ?? '');
-  const base = task.payload?.base_sha;
+  const base = usesShippingEvidence(task.result) ? readShippingEvidence(task)?.base : task.payload?.base_sha;
   const head = verification?.head_sha;
   if (!match || !SHA.test(base ?? '') || !SHA.test(head ?? '') || base === head
-    || task.payload?.base_repo !== match[1]) reject('VERIFIED_MERGE_IDENTITY_INVALID');
+    || (task.payload?.base_repo ?? task.result?.ship_candidate?.repo) !== match[1]) reject('VERIFIED_MERGE_IDENTITY_INVALID');
   return { repo: match[1], pr: Number(match[2]), url: verification.pr_url, base, head };
 }
 
@@ -42,13 +44,20 @@ function replay(task) {
   const receipt = task?.result?.verified_merge_reconciliation;
   if (task?.status !== 'completed' || receipt?.contract_version !== 'verified-merge-reconciliation/v1'
     || receipt.task_id !== task.id || !SHA.test(receipt.merge_sha ?? '')) return null;
+  if (usesShippingEvidence(task.result)) {
+    const terminal = task.result.ship_terminal;
+    if (!shippingTerminalMatches(task.result) || !hasCompleteCodingPathwayEvidence(task)
+      || !['repo','pr_number','pr_url','head_sha','merge_sha'].every(key => receipt[key] === terminal[key])) {
+      reject('VERIFIED_MERGE_TERMINAL_CONFLICT');
+    }
+  }
   return { status: 'completed', merge_sha: receipt.merge_sha, replay: true, receipt };
 }
 
 export async function reconcileVerifiedMerge({
   pool,
   taskId,
-  publicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
+  verifyDelivery = verifyCodingDelivery,
   readIndependent = readIndependentE2E,
   readPr = githubPr,
   verifyCodingEvidence = hasCompleteCodingPathwayEvidence,
@@ -56,7 +65,7 @@ export async function reconcileVerifiedMerge({
 } = {}) {
   if (!pool?.query || !pool?.connect || !UUID.test(taskId ?? '')) throw new TypeError('valid taskId and pool are required');
   const initial = (await pool.query(
-    'SELECT id,status,claimed_by,task_type,payload,result FROM tasks WHERE id=$1', [taskId],
+    'SELECT id,status,claimed_by,task_type,executor_kind,payload,result,description FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
   if (!initial) reject('VERIFIED_MERGE_TASK_MISSING');
   const prior = replay(initial);
@@ -64,8 +73,9 @@ export async function reconcileVerifiedMerge({
   eligible(initial, verifyCodingEvidence);
 
   const expected = identity(initial);
-  const proof = readIndependent(initial, expected, publicKey, []);
-  if (!proof || proof.verdict !== 'PASS') reject('VERIFIED_MERGE_SIGNATURE_INVALID');
+  const shipping = usesShippingEvidence(initial.result);
+  const proof = shipping ? readShippingEvidence(initial) : readIndependent(initial, expected, []);
+  if (!proof || (shipping ? proof.pending_criteria.length !== 0 : proof.verdict !== 'PASS')) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
@@ -79,8 +89,10 @@ export async function reconcileVerifiedMerge({
   if (observed?.url !== expected.url || observed.state !== 'MERGED'
     || observed.headRefOid !== expected.head || !SHA.test(mergeSha ?? '')
     || !Number.isFinite(Date.parse(observed.mergedAt ?? ''))) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
+  if (!await verifyDelivery(initial, observed).catch(() => false)) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
   const terminal = initial.result?.ship_terminal;
-  if (terminal && (terminal.repo !== expected.repo || terminal.pr_number !== expected.pr
+  if (terminal && ((shipping && !shippingTerminalMatches(initial.result))
+    || terminal.repo !== expected.repo || terminal.pr_number !== expected.pr
     || terminal.pr_url !== expected.url || terminal.head_sha !== expected.head
     || terminal.pr_state !== 'MERGED' || terminal.merge_sha !== mergeSha)) reject('VERIFIED_MERGE_TERMINAL_CONFLICT');
 
@@ -96,9 +108,17 @@ export async function reconcileVerifiedMerge({
     merge_sha: mergeSha,
     merged_at: new Date(observed.mergedAt).toISOString(),
     qa_run_id: proof.qa_run_id ?? null,
-    qa_actor: proof.qa_actor ?? null,
+    qa_actor: proof.verifier ?? proof.qa_actor ?? null,
     reconciled_at: new Date().toISOString(),
   };
+  const mergeResult = { verified_merge_reconciliation: receipt };
+  if (shipping && !terminal) {
+    mergeResult.ship_terminal = {
+      schema_version: 1, task_id: taskId, actor: initial.result.ship_candidate.actor,
+      repo: expected.repo, pr_number: expected.pr, pr_url: observed.url, head_sha: observed.headRefOid,
+      pr_state: observed.state, merge_sha: mergeSha, pending_criteria: proof.pending_criteria,
+    };
+  }
   const client = await pool.connect();
   let completed;
   try {
@@ -113,7 +133,7 @@ export async function reconcileVerifiedMerge({
         pr_merged_at: receipt.merged_at,
         completed_at: 'now',
       },
-      mergeResult: { verified_merge_reconciliation: receipt },
+      mergeResult,
       where: {
         sql: 'payload IS NOT DISTINCT FROM $1::jsonb AND result IS NOT DISTINCT FROM $2::jsonb',
         params: [JSON.stringify(initial.payload), JSON.stringify(initial.result)],
@@ -122,6 +142,8 @@ export async function reconcileVerifiedMerge({
     });
     if (update.rowCount !== 1) reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
     completed = update.task;
+    if (shipping && (!shippingTerminalMatches(completed.result)
+      || completed.result.ship_terminal.merge_sha !== mergeSha)) reject('VERIFIED_MERGE_TERMINAL_CONFLICT');
     await client.query(
       "INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'verified_merge_reconciled',$2::jsonb,NOW())",
       [taskId, JSON.stringify(receipt)],

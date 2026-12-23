@@ -99,7 +99,7 @@ export function runVerifyCommand(command, timeoutS = DEFAULT_TIMEOUT_S) {
  */
 async function fetchPendingBatch(dbPool) {
   const { rows } = await dbPool.query(
-    `SELECT id, task_type, title, payload, result, pr_url,
+    `SELECT id, task_type, title, payload, result, pr_url, claimed_by, description,
             COALESCE((payload->>'postdeploy_retry_count')::int, 0) AS retry_count
      FROM tasks
      WHERE status = 'pending_postdeploy'
@@ -126,9 +126,11 @@ function verificationSnapshot(task) {
         'next_action',payload->'next_action', 'harness_mode',payload->'harness_mode',
         'pr_url',payload->'pr_url', 'existing_pr_url',payload->'existing_pr_url')=$3::jsonb
       AND COALESCE((payload->>'postdeploy_retry_count')::int,0)=$4::int
-      AND result->'coding_pathway_verification' IS NOT DISTINCT FROM $5::jsonb`,
+      AND result->'coding_pathway_verification' IS NOT DISTINCT FROM $5::jsonb
+      AND result->'ship_candidate' IS NOT DISTINCT FROM $6::jsonb`,
     params: [task.task_type, task.pr_url ?? null, JSON.stringify(captured), task.retry_count ?? 0,
-      task.result?.coding_pathway_verification == null ? null : JSON.stringify(task.result.coding_pathway_verification)],
+      task.result?.coding_pathway_verification == null ? null : JSON.stringify(task.result.coding_pathway_verification),
+      task.result?.ship_candidate == null ? null : JSON.stringify(task.result.ship_candidate)],
   };
 }
 
@@ -242,7 +244,7 @@ export async function runPostdeployVerifier(dbPool = pool, { readPr } = {}) {
 
   for (const task of tasks) {
     const coding = CODING_MUTATION_TASK_TYPES.includes(task.task_type) || task.payload?.work_kind === 'coding_mutation';
-    const verification = task.result?.coding_pathway_verification;
+    const verification = task.result?.ship_candidate ?? task.result?.coding_pathway_verification;
     let mergedPr;
     if (coding && (verification?.pr_url != null || verification?.head_sha != null)) {
       const acceptanceError = codingPathwayCompletionError(task, 'completed');

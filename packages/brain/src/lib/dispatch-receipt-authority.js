@@ -1,5 +1,4 @@
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import qaAuthor from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import {assertRouteSnapshotLaunchAuthority} from '../orchestrator/route-snapshot-authority.js';
 import {isRetiredDevelopmentTask} from './task-type-registry.js';
 
@@ -28,8 +27,27 @@ export async function readDispatchRoutingReceipt(db, task, { latest = false, loc
   return receipt ?? null;
 }
 
+const CECELIA_REPO = 'perfectuser21/cecelia';
+const HEADED_REPOS = Object.freeze({ cecelia: CECELIA_REPO, 'zenithjoy-workspace': 'perfectuser21/zenithjoy-workspace' });
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const SHA = /^[a-f0-9]{40}$/;
+
+export function headedRepo(task) {
+  const repo = task?.payload?.repo;
+  return typeof repo === 'string' && Object.hasOwn(HEADED_REPOS, repo) ? HEADED_REPOS[repo] : null;
+}
+
+function isHeadedCodingTask(task) {
+  const payload = task?.payload;
+  return task?.task_type === 'dev' && task.executor_kind === 'headed-session'
+    && headedRepo(task) !== null && payload.work_kind === 'coding_mutation'
+    && payload.headed_manual === 'true' && (payload.mode == null || payload.mode === 'headed')
+    && payload.current_run_id == null && UUID.test(payload.routing_receipt_id ?? '')
+    && SHA.test(payload.base_sha ?? '') && /^cp-[a-z0-9][a-z0-9_-]{0,119}$/.test(payload.branch ?? '');
+}
+
 export async function assertHeadedQaRoute(db, task) {
-  if (!qaAuthor.headedAuthorTask(task)) throw Error('headed_qa_route_mismatch');
+  if (!isHeadedCodingTask(task)) throw Error('headed_qa_route_mismatch');
   const receipt = await readDispatchRoutingReceipt(db, task, { latest: true });
   assertDispatchRoutingReceipt(task, receipt, { hasV2Run: receipt?.has_v2_run === true });
   if (receipt.evidence?.base_sha !== task.payload.base_sha || receipt.evidence?.branch !== task.payload.branch) {

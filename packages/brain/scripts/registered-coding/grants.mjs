@@ -78,7 +78,7 @@ export async function applyRegisteredGrants(pool, plan, receipt, {apply=false}={
       AND surface='harness' AND provider='codex' AND account_id='team6' AND repo_scope=ARRAY[$2::text]
       AND profile_id=ANY($3) AND state='active' AND (expires_at IS NULL OR expires_at>clock_timestamp()) ORDER BY profile_id`,
     [node.id,plan.repo,profiles]);
-    check(rows.length===2,'grant_readback_failed');
+    check(rows.length===profiles.length,'grant_readback_failed');
     const grant_ids=Object.fromEntries(rows.map(g=>[g.profile_id,g.id]));
     const event={repo:plan.repo,actor:plan.actor,node_version_id:node.id,source_grant_id:source.id,
       release_commit:plan.release_commit,plan_sha256:digest,worker_operator:receipt.operator,grant_ids};
@@ -100,6 +100,6 @@ export async function applyRegisteredGrants(pool, plan, receipt, {apply=false}={
     WHERE n.canonical_id=$3 AND n.current_version_id=$4 AND g.id=ANY($5::uuid[])
       AND g.repo_scope=ARRAY[$6::text] AND g.state='active' AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp())`,
   [plan.task_id,{plan_sha256:digest,grant_ids:outcome.grant_ids},machine,plan.node_version_id,Object.values(outcome.grant_ids),plan.repo]);
-  check(rows.length===2 && rows.every(row=>outcome.grant_ids[row.profile_id]===row.id),'post_commit_unconfirmed');
+  check(rows.length===profiles.length && rows.every(row=>outcome.grant_ids[row.profile_id]===row.id),'post_commit_unconfirmed');
   return outcome;
 }

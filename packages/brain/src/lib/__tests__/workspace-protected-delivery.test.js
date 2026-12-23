@@ -1,4 +1,3 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createWorkspaceProtectedDelivery, saveWorkspacePostMerge } from '../workspace-protected-delivery.js';
 import { managedCiRecoveryMutationError } from '../coding-pathway-completion.js';
@@ -22,8 +21,7 @@ const key = 'workspace_protected_delivery';
 const gate = 'L3 Code Gate Passed';
 const sourceRevision = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 
-function signedCandidate(task, pending) {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+function independentCandidate(task, pending) {
   const playbook = 'bug-fix';
   const criterion = '同候选原生回归通过';
   const sha256 = 'a'.repeat(64);
@@ -45,12 +43,10 @@ function signedCandidate(task, pending) {
     evidence: [{ criterion, input_sha256: sha256, base: { observation: 'base fails', sha256 },
       head: { observation: 'head passes', sha256 } }, ...pending.map(criterion => ({ criterion, pending: 'after_merge' }))],
   };
-  const body = Buffer.from(JSON.stringify(proof));
-  task.result.independent_e2e = { body: body.toString('base64url'), signature: sign(null, body, privateKey).toString('base64url') };
-  return { privateKey, publicKey };
+  task.result.independent_e2e = proof;
 }
 
-function fixture({ pending = [], ready = true, overrideTask = {}, moved = false, badTree = false,
+function fixture({ pending = [], ready = true, overrideTask = {}, moved = false, badTree = false, conclusion = 'success',
   stageProof = { pending_criteria: pending }, enabled = true, ordinary = false, oldMerged = false, paths = ['README.md'], realProof = false, beforeHook, request, replyLost = false } = {}) {
   const task = { id, status: 'in_progress', claimed_by: actor, claimed_at: new Date(claimedAt), run_status: 'running', run_ended_at: null, executor_kind: 'external-worker', task_type: 'codex_dev',
     payload: { branch, repo: 'zenithjoy-workspace', base_repo: repo, base_sha: base, work_kind: 'coding_mutation',
@@ -59,7 +55,7 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
       repo, branch, machine_id: 'us-mac-m4', account_id: 'team6' },
     route_receipt: { id: route, repo: 'zenithjoy-workspace', pipeline: 'agent_development', work_kind: 'coding_mutation',
       evidence: { branch, base_sha: base } },
-    result: { independent_e2e: { signature: 'fixture qa signature' }, ship_candidate: { task_id: id, actor, repo, pr_number: 41, pr_url: pullUrl, head_sha: head },
+    result: { independent_e2e: { qa_run_id: qa }, ship_candidate: { task_id: id, actor, repo, pr_number: 41, pr_url: pullUrl, head_sha: head },
       coding_pathway_stage_verification: { pending_criteria: pending } }, ...overrideTask };
   let closed = oldMerged;
   let nativeReady = ready;
@@ -70,13 +66,12 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   const readGitHub = vi.fn(async (path, options) => {
     if (path === root + '/pulls/41') return pull();
     if (path === root + '/pulls/41/files?per_page=100') return paths.map(filename => ({ filename }));
-    if (path === root + '/git/ref/heads/main') return { ref: 'refs/heads/main', object: { type: 'commit', sha: moved ? tree : base } };
+    if (path === root + '/git/ref/heads/main') return { ref: 'refs/heads/main', object: { type: 'commit', sha: moved ? tree : closed ? merge : base } };
+    if (path === root + '/compare/' + merge + '...' + tree) return { status: 'diverged' };
     if (path === root + '/branches/main/protection') return { enforce_admins: { enabled: true },
       required_status_checks: { strict: true, checks: [{ context: gate, app_id: 15368 }] } };
-    if (path === root + '/commits/' + head + '/status') return { sha: head,
-      statuses: [{ context: 'poteto/independent-e2e-v1', state: 'success' }] };
     if (path.startsWith(root + '/commits/' + head + '/check-runs?')) return { total_count: 1,
-      check_runs: [{ name: gate, head_sha: head, app: { id: 15368 }, status: 'completed', conclusion: 'success' }] };
+      check_runs: [{ name: gate, head_sha: head, app: { id: 15368 }, status: 'completed', conclusion }] };
     if (path.startsWith(root + '/contents/.github/workflows/ci-l3-code.yml?')) return {
       path: '.github/workflows/ci-l3-code.yml', type: 'file', sha: tree };
     if (path === root + '/git/commits/' + head) return { sha: head, tree: { sha: tree } };
@@ -102,9 +97,9 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
       task.result.workspace_protected_delivery_failure = args[1];
       return { rows: [{ result: task.result }] };
     }
-    if (sql.includes("RETURNING result->'workspace_post_merge_verification' AS envelope")) {
+    if (sql.includes("RETURNING result->'workspace_post_merge_verification' AS proof")) {
       task.result.workspace_post_merge_verification = args[1];
-      return { rows: [{ envelope: args[1] }] };
+      return { rows: [{ proof: args[1] }] };
     }
     if (sql.includes('UPDATE tasks SET result = result || $2::jsonb')) {
       task.result = { ...task.result, ...args[1] };
@@ -126,7 +121,7 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   const terminalHook = vi.fn(() => beforeHook?.(client, task));
   const verifyIndependent = vi.fn(() => ({ verdict: 'PASS', qa_run_id: qa, pending_criteria: pending }));
   const getCandidate = vi.fn(async () => [task]);
-  const qaKeys = realProof ? signedCandidate(task, pending) : generateKeyPairSync('ed25519');
+  if (realProof) independentCandidate(task, pending);
   // Untrusted task JSON cannot grant a merge request. Only the trusted live Fleet channel can.
   task.result.workspace_protected_shipping_request = { task_id: id, head, action: 'request_merge' };
   const inspectShipping = vi.fn(async () => request === false ? null : ({
@@ -135,14 +130,61 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   }));
   const job = createWorkspaceProtectedDelivery({
     env: ordinary ? {} : enabled ? { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head } : { BRAIN_PREVIEW: 'true' },
-    publicKey: qaKeys.publicKey, inspectShipping,
+    inspectShipping,
     readGitHub, getCandidate, finalize, terminalHook,
     ...(!realProof && { verifyCandidate: () => stageProof, verifyIndependent, fullEvidence: () => !pending.length }),
   });
-  return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping, qaKeys, passNativeGate: () => { nativeReady = true; } };
+  return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping, passNativeGate: () => { nativeReady = true; } };
+}
+
+function shippingFixture(options = {}) {
+  const f = fixture({ ...options, realProof: true });
+  const { coding_pathway_selection, ship_candidate } = f.task.result;
+  const [criterion] = coding_pathway_selection.acceptance;
+  const evidence = { ...ship_candidate.evidence[0], command: 'node verify.mjs', result: 'PASS',
+    verifier: 'independent-reviewer', head_sha: head };
+  f.task.result = { coding_pathway_selection, ship_candidate: { ...ship_candidate, current_run_id: run,
+    facts: ['独立实跑覆盖目标候选'], evidence: [evidence], dod_evidence: { [criterion]: evidence.sha256 } } };
+  return f;
 }
 
 describe('Workspace 受管同候选交付', () => {
+  it('直接消费 engine-ship 的独立验证报告和 DoD，无需第二份回执', async () => {
+    const f = shippingFixture({ ordinary: true });
+    expect(await f.job(f.pool)).toMatchObject({ evaluated: 1, completed: 1 });
+    expect(f.task.shipping_authority).toMatchObject({ verifier: 'independent-reviewer', head, base });
+    expect(f.task.result.ship_terminal).toMatchObject({ merge_sha: merge, pending_criteria: [] });
+  });
+
+  it('同候选追加后置 DoD 后只读回已合并提交', async () => {
+    const f = shippingFixture({ pending: ['上线后核验'] });
+    expect(await f.job(f.pool)).toBe('merged_pending');
+    expect(f.finalize).not.toHaveBeenCalled();
+    const candidate = f.task.result.ship_candidate;
+    const post = { path: '/fixture/post.log', sha256: '3'.repeat(64), command: 'node post.mjs', result: 'PASS' };
+    candidate.evidence.push(post);
+    candidate.dod_evidence['上线后核验'] = post.sha256;
+    expect(await f.job(f.pool)).toBe('completed');
+    expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(1);
+  });
+
+  it('拒绝不匹配或失败的独立报告，保留先前拒绝和原执行权', async () => {
+    for (const mutate of [
+      r => { r.ship_candidate.evidence[0].verifier = actor; },
+      r => { r.ship_candidate.evidence[0].head_sha = merge; },
+      r => { r.ship_candidate.evidence[0].result = 'FAIL'; },
+      r => { r.coding_pathway_qa_failure = { head }; },
+      r => { r.ship_candidate.current_run_id = qa; },
+      r => { r.ship_candidate.dod_evidence = {}; },
+      r => { r.ship_candidate.evidence.push({ path: '/fixture/fail', sha256: 'a'.repeat(64), command: 'node test.mjs', result: 'FAIL' }); },
+    ]) {
+      const f = shippingFixture();
+      mutate(f.task.result);
+      expect(await f.job(f.pool)).toBe('held');
+      expect(f.readGitHub).not.toHaveBeenCalled();
+    }
+  });
+
   it('从受保护的普通 Workspace 运行接收精确候选，无需为 PR 设置环境变量', async () => {
     const f = fixture({ ordinary: true, realProof: true });
     expect(await f.job(f.pool)).toMatchObject({ evaluated: 1, completed: 1 });
@@ -162,7 +204,7 @@ describe('Workspace 受管同候选交付', () => {
     expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(0);
   });
 
-  it('签名、原生门禁和当前基线通过后按 HEAD 合并并自动结原单', async () => {
+  it('独立验收、原生门禁和当前基线通过后按 HEAD 合并并自动结原单', async () => {
     const f = fixture();
     expect(await f.job(f.pool)).toBe('completed');
     expect(f.readGitHub).toHaveBeenCalledWith(root + '/pulls/41/merge', { method: 'PUT', body: { sha: head, merge_method: 'squash' } });
@@ -172,7 +214,7 @@ describe('Workspace 受管同候选交付', () => {
     expect(f.client.query.mock.calls.at(-1)[0]).toBe('COMMIT');
   });
 
-  it('复用真实 Poteto 候选校验和 Ed25519 签名且保留显式下一棒', async () => {
+  it('复用真实 Poteto 候选校验和双版实测且保留显式下一棒', async () => {
     const steps = [{ kind: 'dispatch_headless', title: '复核已发布的变更' }];
     const f = fixture({ realProof: true, beforeHook: (db, task) => {
       expect(db.query.mock.calls.at(-1)[0]).toBe('COMMIT');
@@ -181,8 +223,7 @@ describe('Workspace 受管同候选交付', () => {
     f.task.result.handoff = { task_id: id, verdict: 'PASS', next_steps: steps };
     expect(await f.job(f.pool)).toBe('completed');
     const stale = fixture({ realProof: true });
-    const proof = Buffer.from(stale.task.result.independent_e2e.body, 'base64url').toString();
-    stale.task.result.independent_e2e.body = Buffer.from(proof.replace(head, merge)).toString('base64url');
+    stale.task.result.independent_e2e.head = merge;
     expect(await stale.job(stale.pool)).toBe('held');
     expect(stale.readGitHub).not.toHaveBeenCalled();
   });
@@ -195,7 +236,7 @@ describe('Workspace 受管同候选交付', () => {
     expect(f.terminalHook).not.toHaveBeenCalled();
   });
 
-  it('后置独立证据只结一次案，并且保留原授权和合并前签名', async () => {
+  it('后置独立证据只结一次案，并且保留原授权和合并前证据', async () => {
     const pending = ['生产活动实际结果'];
     const f = fixture({ pending, realProof: true });
     expect(await f.job(f.pool)).toBe('merged_pending');
@@ -205,37 +246,34 @@ describe('Workspace 受管同候选交付', () => {
     const proof = {
       schema_version: 'poteto-workspace-post-merge/v1', phase: 'post-merge', task_id: id, repo, pr: 41, base, head,
       development_run_id: run, development_actor: actor, playbook: 'bug-fix', source_revision: sourceRevision,
-      pre_merge_signature_sha256: createHash('sha256').update(pre.signature).digest('hex'),
+      pre_merge_run_id: pre.qa_run_id,
       owner_request_nonce: authority.request_nonce, claim_epoch: authority.claim_epoch, route_id: route,
       merge_sha: merge, merge_tree: tree, qa_run_id: '842c8948-1a3b-4458-8be3-e9d16ddc6a79',
       qa_actor: 'post-merge-reviewer', input_sha256: hex,
       codex: { verdict: 'PASS', thread_id: '75002d3c-a6d2-436a-a069-ff58b26f4460', events_sha256: hex },
-      evidence: [{ criterion: pending[0], observation: '实际运行只读凭证', sha256: hex,
-        case_id: 'workspace-production-result', case_pin: { kind: 'sha256', value: hex } }],
+      evidence: [{ criterion: pending[0], observation: '实际运行只读凭证', sha256: hex }],
     };
-    const envelope = (override = {}, key = f.qaKeys.privateKey) => {
-      const bytes = Buffer.from(JSON.stringify({ ...proof, ...override }));
-      return { body: bytes.toString('base64url'), signature: sign(null, bytes, key).toString('base64url') };
-    };
-    for (const wrong of [undefined, envelope({}, generateKeyPairSync('ed25519').privateKey),
+    const changed = override => ({ ...proof, ...override });
+    for (const wrong of [undefined, { body: 'legacy', signature: 'legacy' }, changed({ codex: { ...proof.codex, verdict: 'FAIL' } }),
       ...['phase', 'task_id', 'repo', 'pr', 'base', 'head', 'development_run_id', 'development_actor', 'merge_sha', 'merge_tree',
-        'owner_request_nonce', 'pre_merge_signature_sha256', 'claim_epoch', 'route_id'].map(key => envelope({ [key]: 'wrong' })),
-      envelope({ qa_run_id: qa }), envelope({ qa_actor: actor }), envelope({ evidence: [] })]) {
-      expect(await saveWorkspacePostMerge({ pool: f.pool, taskId: id, envelope: wrong, publicKey: f.qaKeys.publicKey,
+        'owner_request_nonce', 'pre_merge_run_id', 'claim_epoch', 'route_id'].map(key => changed({ [key]: 'wrong' })),
+      changed({ evidence: [{ ...proof.evidence[0], case_id: 'incomplete' }] }),
+      changed({ qa_run_id: qa }), changed({ qa_actor: actor }), changed({ evidence: [] })]) {
+      expect(await saveWorkspacePostMerge({ pool: f.pool, taskId: id, proof: wrong,
         env: { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head }, readGitHub: f.readGitHub })).toBeNull();
       expect(await f.job(f.pool)).toBe('merged_pending');
       expect(f.task.result.ship_terminal.pending_criteria).toEqual(pending);
       expect(f.finalize).not.toHaveBeenCalled();
     }
 
-    const good = envelope();
-    const accept = () => saveWorkspacePostMerge({ pool: f.pool, taskId: id, envelope: good, publicKey: f.qaKeys.publicKey,
+    const good = proof;
+    const accept = () => saveWorkspacePostMerge({ pool: f.pool, taskId: id, proof: good,
       env: { POTETO_WORKSPACE_DELIVERY_TASK_ID: id, POTETO_WORKSPACE_DELIVERY_HEAD: head }, readGitHub: f.readGitHub });
     expect(managedCiRecoveryMutationError({ workspace_post_merge_verification: good })?.code)
       .toBe('WORKSPACE_PROTECTED_DELIVERY_RESULT_RESERVED');
     expect(await accept()).toMatchObject({ merge_sha: merge, merge_tree: tree });
     expect(await accept()).toMatchObject({ merge_sha: merge, merge_tree: tree });
-    expect(f.client.query.mock.calls.filter(([sql]) => sql.includes(" AS envelope"))).toHaveLength(1);
+    expect(f.client.query.mock.calls.filter(([sql]) => sql.includes(" AS proof"))).toHaveLength(1);
     expect(await f.job(f.pool)).toBe('completed');
     expect(await f.job(f.pool)).toBe('held');
     expect(f.task.result.ship_terminal.pending_criteria).toEqual([]);
@@ -248,6 +286,21 @@ describe('Workspace 受管同候选交付', () => {
     expect(f.finalize).toHaveBeenCalledOnce();
     expect(f.terminalHook).toHaveBeenCalledOnce();
     expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(1);
+  });
+
+  it('即使存在独立实测，目标候选的原生 CI 失败仍不可交付', async () => {
+    for (const oldMerged of [false, true]) {
+      const f = fixture({ realProof: true, oldMerged, conclusion: 'failure' });
+      expect(await f.job(f.pool)).toBe('held');
+      expect(f.readGitHub.mock.calls.some(([path]) => path.endsWith('/merge'))).toBe(false);
+      expect(f.finalize).not.toHaveBeenCalled();
+    }
+  });
+
+  it('已合并但目标主线不包含合并提交时拒绝结单', async () => {
+    const f = fixture({ oldMerged: true, moved: true });
+    expect(await f.job(f.pool)).toBe('held');
+    expect(f.finalize).not.toHaveBeenCalled();
   });
 
   it('回执丢失后读回已合并 PR，从结案续接且不再次请求合并', async () => {
@@ -268,7 +321,7 @@ describe('Workspace 受管同候选交付', () => {
     }
   });
 
-  it('试点配置、同头独立签名与 CI 都不能替代原 owner 的受保护请求', async () => {
+  it('试点配置、同头独立证据与 CI 都不能替代原 owner 的受保护请求', async () => {
     for (const args of [{ request: false }, { request: { run_id: qa } },
       { request: { status: 'not_found' } }, { request: { head: merge } }]) {
       const f = fixture(args);
@@ -306,7 +359,7 @@ describe('Workspace 受管同候选交付', () => {
     }
   });
 
-  it('签发至加锁期间 owner claim 变化时不给旧请求合并权', async () => {
+  it('授权至加锁期间 owner claim 变化时不给旧请求合并权', async () => {
     const f = fixture();
     f.pool.connect.mockImplementationOnce(async () => {
       f.task.claimed_at = new Date('2026-12-05T15:24:10.000Z');
@@ -316,7 +369,7 @@ describe('Workspace 受管同候选交付', () => {
     expect(f.readGitHub).not.toHaveBeenCalled();
   });
 
-  it('没有独立签名或候选归属多单时不触碰 GitHub', async () => {
+  it('没有独立证据或候选归属多单时不触碰 GitHub', async () => {
     for (const mutate of [f => f.verifyIndependent.mockReturnValueOnce(null),
       f => f.getCandidate.mockResolvedValueOnce([{ id }, { id: run }])]) {
       const f = fixture();

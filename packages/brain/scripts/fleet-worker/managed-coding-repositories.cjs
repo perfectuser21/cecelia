@@ -9,7 +9,6 @@ const TOONFLOW = Object.freeze({
   branch: 'master',
   baseRef: 'refs/heads/master',
   codingProfile: 'managed-coding-toonflow',
-  qaProfile: 'managed-coding-toonflow-qa',
 });
 
 const WORKSPACE_REPO = 'perfectuser21/zenithjoy-workspace';
@@ -49,7 +48,7 @@ function matchesToonflowCodingRoute(route) {
     && route.evidence?.branch === identity.branch;
 }
 
-const REGISTERED_PROFILES = Object.freeze({coding: 'managed-coding-registered', qa: 'managed-coding-registered-qa'});
+const REGISTERED_PROFILES = Object.freeze({coding: 'managed-coding-registered'});
 const FULL_REPO = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 function isRegisteredCodingTask(task) {
   const payload = task?.payload;
