@@ -5,7 +5,7 @@ import { readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
 import { verifyTaskCompletionPr } from './task-completion-pr.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
-import { readToonflowPreparation, TOONFLOW_PREPARATION } from './toonflow-preparation.js';
+import { readToonflowPreparation, invalidToonflowFollowUp } from './toonflow-preparation.js';
 import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING, verifyToonflowLinks } from './toonflow-link-review.js';
 import { buildHandoff } from '../handoff.js';
 import { transaction } from '../execution-directory/store.js';
@@ -68,7 +68,7 @@ function handoffDigest(handoff) {
 function completedHandoff(task, context, observed, url) {
   const prior = task.result.handoff;
   const preparation = readToonflowPreparation(task);
-  if (task.result[TOONFLOW_PREPARATION] && !preparation) return null;
+  if (invalidToonflowFollowUp(task)) return null;
   const completed = buildHandoff({ task_id: task.id, title: context.selection.intent, verdict: 'PASS',
     done: [`GitHub PR 已合并到 ${observed.merge_sha}，合并树 ${observed.merge_tree}`, ...context.selection.acceptance],
     artifacts: { pr_urls: [url], branch: context.branch }, next_steps: preparation?.next_steps,
@@ -203,8 +203,8 @@ export async function replayToonflowPostMergeRelay({ pool, taskId, readGitHub, a
     const marker = before?.result?.[TOONFLOW_POST_MERGE_RELAY];
     if (!authorizedRelay(before, marker)) return false;
     const preparation = readToonflowPreparation(before);
-    if (before.result[TOONFLOW_PREPARATION] && (!preparation
-      || !isDeepStrictEqual(preparation.next_steps, before.result.handoff.next_steps))) return false;
+    if (invalidToonflowFollowUp(before) || (preparation
+      && !isDeepStrictEqual(preparation.next_steps, before.result.handoff.next_steps))) return false;
     const outcome = await afterCompletion(pool, taskId, 'completed', { sessionId: ACTOR });
     if (outcome?.relayed !== true || !Array.isArray(outcome.relay?.skipped)
       || outcome.relay.skipped.some(step => step.error)) return false;

@@ -1,4 +1,4 @@
-import { TOONFLOW_PREPARATION } from '../lib/toonflow-preparation.js';
+import { hasToonflowPlan } from '../lib/toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import { assertCanvasClaim, assertManagedToonflowRoute, readCanvasRoute } from '../lib/canvas-batch-source.js';
@@ -96,10 +96,10 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     // 成功转换先读原有凭证，调用方不能用同一个完成请求补造证据。
     const proofMutationError = codingPathwayMutationError(task, result, status);
     if (proofMutationError && (proofMutationError.code === 'CODING_QA_STAGE_RESERVED'
-      || !isRelayTerminalStatus(status) || Object.hasOwn(result ?? {}, TOONFLOW_PREPARATION))) {
+      || !isRelayTerminalStatus(status) || hasToonflowPlan(result))) {
       return res.status(422).json({ success: false, ...proofMutationError });
     }
-    if (result && Object.hasOwn(result, TOONFLOW_PREPARATION) && !task.result?.[TOONFLOW_PREPARATION]) {
+    if (hasToonflowPlan(result) && !hasToonflowPlan(task.result)) {
       await assertManagedToonflowRoute(pool, task);
     }
     const writesCandidate = result && Object.hasOwn(result, 'ship_candidate');
