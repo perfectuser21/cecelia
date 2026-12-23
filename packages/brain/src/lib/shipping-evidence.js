@@ -47,7 +47,8 @@ function recoverySql({acceptance, arrayElements, arrayEvery, rows, independent, 
   return `EXISTS (SELECT 1 FROM (SELECT tasks.result->'coding_pathway_qa_failure' AS f) receipt
     WHERE tasks.task_type = 'dev' AND to_jsonb(tasks)->>'executor_kind' = 'headed-session'
     AND tasks.payload @> '{"repo":"cecelia","work_kind":"coding_mutation","headed_manual":"true"}'::jsonb
-    AND tasks.payload->>'current_run_id' IS NULL AND coalesce(tasks.payload->>'mode','headed') = 'headed'
+    AND coalesce(tasks.payload->'current_run_id','null'::jsonb) = f->'development_run_id'
+    AND coalesce(tasks.payload->>'mode','headed') = 'headed'
     AND tasks.payload->>'routing_receipt_id' ~ '${uuid.source}' AND candidate->>'repo' = 'perfectuser21/cecelia'
     AND f->>'code' = '${legacyRunFailure}' AND f->'exit_code' = '1'::jsonb
     AND f->'development_run_id' = 'null'::jsonb AND f->'repo' = candidate->'repo' AND f->'pr' = candidate->'pr_number'
