@@ -265,7 +265,7 @@ it('历史原单使用原有剧本、版本和验收字段也能读回', async (
 
 it('直接双版实跑通过原签发接口返回派发的运行编号，禁止覆盖、漂移及失败降级', async () => {
   const { issuePotetoQa } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-issuer.mjs');
-  for (const mode of ['成功','已有拒绝','缺编号','未决','权限变化','输入漂移','开发者']) {
+  for (const mode of ['成功','旧提交失败','已有拒绝','缺编号','未决','权限变化','输入漂移','开发者']) {
     const f = fixture();
     const pin = { ...f.pin, development_run_id: null, run_id: randomUUID() };
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -281,13 +281,14 @@ it('直接双版实跑通过原签发接口返回派发的运行编号，禁止�
         return proof?.qa_run_id === pin.run_id;
       } };
     const job = { pin, qaActor: f.host.actor, stdin: '验收' };
+    if (mode === '旧提交失败') f.task.result.coding_pathway_qa_failure = priorFailure(f, 'e'.repeat(40));
     if (mode === '已有拒绝') f.task.result.coding_pathway_qa_failure = { exit_code: 88 };
     if (mode === '缺编号') delete pin.run_id;
     if (mode === '未决') job.afterMerge = ['待核验'];
     if (mode === '权限变化') deps.readAuthority.mockResolvedValueOnce(null).mockResolvedValue({ digest: 'a'.repeat(64) });
     if (mode === '输入漂移') pin.criteria_sha256 = 'd'.repeat(64);
     if (mode === '开发者') job.qaActor = f.task.claimed_by;
-    if (mode === '成功') {
+    if (mode === '成功' || mode === '旧提交失败') {
       const envelope = await issuePotetoQa(job, deps);
       expect(envelope).toEqual(f.task.result.independent_e2e);
       expect(writes).toEqual([expect.objectContaining({ qa_run_id: pin.run_id, verdict: 'PASS' })]);
@@ -455,4 +456,20 @@ it('同一提交、来源不明或错单的拒绝均阻止实跑', async () => {
     await expect(f.run()).rejects.toThrow('direct_qa_ineligible');
     expect(f.runs).toHaveLength(0);
   }
+});
+
+it('后续失败及重复查询保留原拒绝，回到历史失败提交仍不能签发', async () => {
+  const { recordCodingQaFailure } = await import('../../../packages/brain/src/lib/coding-qa-failure.js');
+  const f = fixture();
+  const original = priorFailure(f, f.pin.head);
+  const next = priorFailure(f, 'e'.repeat(40));
+  const result = f.task.result;
+  result.coding_pathway_qa_failure = structuredClone(original);
+  const pool = { query: async (_, values) => { result.coding_pathway_qa_failure = values[1]; } };
+  for (let i = 0; i < 2; i++) {
+    await recordCodingQaFailure(pool, f.task, next, { ...next, status: 'exited' });
+    expect(result.coding_pathway_qa_failure.history).toEqual([original]);
+  }
+  await expect(f.run()).rejects.toThrow('direct_qa_ineligible');
+  expect(f.runs).toHaveLength(0);
 });

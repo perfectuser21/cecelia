@@ -43,6 +43,9 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
     const receipt = { repo: c.repo, run_id: randomUUID(), development_run_id: null,
       criteria_sha256: contract.criteriaDigest(selection.acceptance), exit_code: 78 };
     const pr = c.pr_number, repo = c.repo;
+    const prior = { repo, pr, base, head: 'f'.repeat(40), development_run_id: null, retry: null,
+      code: 'CODING_MERGE_INDEPENDENT_RUN_FAILED', exit_code: 1, criteria_sha256: receipt.criteria_sha256 };
+    prior.run_id = contract.qaRunId([id, null, c.actor, repo, pr, base, prior.head, prior.criteria_sha256]);
     let writes = 0;
     const pool = { query: async (sql, values) => {
       if (sql.includes("jsonb_set(result, '{coding_pathway_qa_failure}'")) {
@@ -102,6 +105,7 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
       assert.deepEqual(launched, { status: 'started', run_id: receipt.run_id });
       assert.equal(result.coding_pathway_qa_failure, undefined);
       if (exerciseWorker) {
+        result.coding_pathway_qa_failure = structuredClone(prior);
         const pin = { repo, pr, task_id: id, base, head, run_id: launched.run_id,
           development_run_id: null, criteria_sha256: receipt.criteria_sha256 };
         const ledger = { brainUrl, brainToken: token, githubToken: process.env.GITHUB_TOKEN,
@@ -156,6 +160,7 @@ const contract = require(root + 'scripts/fleet-worker/qa-author-contract.cjs');
           assert.deepEqual(calls, [[base, '1.8', '2'], [head, '1.8', '1']]);
           assert.equal(writes, 1);
           assert.deepEqual(result.independent_e2e, envelope);
+          assert.deepEqual(result.coding_pathway_qa_failure, prior);
           const saved = readIndependentE2E(task, pin, publicKey);
           assert.equal(saved.verdict, 'PASS');
           assert.equal(saved.qa_run_id, receipt.run_id);
