@@ -15,7 +15,7 @@ const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
 const head = '1'.repeat(40);
 
-async function run(t, { candidateAt = 1, remote = {}, rejectRemote = false, first = {}, second = {} } = {}) {
+async function run(t, { candidateAt = 1, workspace = false, remote = {}, rejectRemote = false, first = {}, second = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const controller = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
@@ -68,6 +68,10 @@ console.log(process.env.GITHUB_PR);
       cwd: root,
       env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
         CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: managedArgs,
+        ...(workspace && {
+          POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,
+          POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: head,
+        }),
         POTETO_EXPECTED_RUN: 'original', POTETO_EXPECTED_OWNER: 'worker', CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
         CALLS: calls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
@@ -88,11 +92,29 @@ console.log(process.env.GITHUB_PR);
   }
 }
 
+function assertNativeDelivery(prompt) {
+  assert.doesNotMatch(prompt, /watchdog|MERGE_READY/i);
+  assert.match(prompt, /Babysit drive/);
+  assert.equal(prompt.match(/Babysit/g)?.length, 1);
+  assert.equal(prompt.match(/scripts\/watch-pr\/watch-pr/g)?.length, 1);
+  assert.match(prompt, /Shipping/);
+  assert.match(prompt, /ship_candidate\.evidence.*dod_evidence/);
+}
+
+test('受管 Workspace 只看护一次，受保护合并仍交宿主', async t => {
+  const result = await run(t, { candidateAt: Infinity, workspace: true });
+  assert.equal(result.status, 0, result.stderr);
+  const prompt = result.prompts[0];
+  assert.match(prompt, /refs\/heads\/main/);
+  assert.match(prompt, /"action":"request_merge".*zenithjoy-workspace.*宿主/);
+  assertNativeDelivery(prompt);
+});
+
 test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async t => {
   const result = await run(t);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.github.length > 0);
-  assert.match(result.prompts[0], /engine-pr-watchdog/);
+  assertNativeDelivery(result.prompts[0]);
   assert.match(result.prompts[0], /autonomous-run.*autopilot-full/);
   assert.match(result.prompts[0], new RegExp(head));
   assert.ok(result.prompts[0].includes(url));
@@ -102,9 +124,10 @@ test('新进程恢复已有候选时第一轮直奔原 PR 的 CI 修复', async 
 test('第一次交候选后中断，第二轮复用同一 PR 和验收', async t => {
   const result = await run(t, { candidateAt: 2 });
   assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.prompts[0], /engine-pr-watchdog/);
+  assertNativeDelivery(result.prompts[0]);
+  assert.doesNotMatch(result.prompts[0], /request_merge/);
   assert.ok(result.prompts[1].includes(url));
-  assert.match(result.prompts[1], /engine-pr-watchdog/);
+  assertNativeDelivery(result.prompts[1]);
 });
 
 test('错提交、跨仓、GitHub 未知时不会让模型另开 PR 或修错分支', async t => {
