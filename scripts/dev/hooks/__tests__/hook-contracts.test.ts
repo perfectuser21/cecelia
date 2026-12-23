@@ -106,7 +106,7 @@ function createTestEnv(name: string): TestEnv {
   execFileSync("git", ["-C", mainRepo, "config", "user.name", "Test"], { encoding: "utf-8" });
   fs.writeFileSync(path.join(mainRepo, "README.md"), "init");
   execFileSync("git", ["-C", mainRepo, "add", "."], { encoding: "utf-8" });
-  execFileSync("git", ["-C", mainRepo, "commit", "-m", "init"], { encoding: "utf-8" });
+  execFileSync("git", ["-C", mainRepo, "-c", "core.hooksPath=/dev/null", "commit", "-m", "init"], { encoding: "utf-8" });
 
   execFileSync("git", ["-C", mainRepo, "branch", branch], { encoding: "utf-8" });
   const worktree = path.join(base, "wt");
