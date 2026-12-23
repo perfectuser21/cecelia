@@ -59,24 +59,18 @@ function commonGitDirectory(repo) {
 function verifyActiveRelease(cfg,plan) {
   const source=file=>git(cfg.release_repo,'show',plan.release_commit+':packages/brain/scripts/fleet-worker/'+file);
   const actual=runner.loadCodingLauncher(path.join(configDirectory,'coding-launcher.json'));
-  const qa=runner.loadCodingLauncher(path.join(configDirectory,'poteto-qa-launcher.json'),{requireRelease:true});
-  for (const launcher of [actual,qa]) {
-    check(launcher && sha(fs.readFileSync(launcher.launcher))===launcher.launcherSha256,'launcher_unverified');
-  }
+  check(actual && sha(fs.readFileSync(actual.launcher))===actual.launcherSha256,'launcher_unverified');
   const runtime='/usr/local/libexec/cecelia/fleet-worker';
-  const fleet=['coding-poteto.cjs','coding-http.cjs','coding-runner.cjs','managed-coding-repositories.cjs','poteto-qa-probe.mjs','poteto-qa-cases.mjs'];
+  const fleet=['coding-poteto.cjs','coding-http.cjs','coding-runner.cjs','managed-coding-repositories.cjs'];
   const launcherDir=path.dirname(actual.launcher);
-  const required=[...fleet.map(file=>[runtime,file]),...fleet.slice(0,4).map(file=>[launcherDir,file])];
+  const required=[...fleet.map(file=>[runtime,file]),...fleet.map(file=>[launcherDir,file])];
   for(const [dir,file] of required) {
     const installed=path.join(dir,file);
     runner.requireProtectedParents(installed);
     const stat=fs.lstatSync(installed);
     check(stat.isFile() && stat.uid===0 && !(stat.mode & 0o022) && fs.readFileSync(installed).equals(source(file)),'fleet_release_mismatch');
   }
-  for(const file of ['poteto-qa-probe.mjs','poteto-qa-cases.mjs']) {
-    check(fs.readFileSync(path.join(path.dirname(qa.launcher),file)).equals(source(file)),'qa_release_mismatch');
-  }
-  return [runtime,launcherDir,path.dirname(qa.launcher)];
+  return [runtime,launcherDir];
 }
 
 const researchRoot='/usr/local/libexec/cecelia';

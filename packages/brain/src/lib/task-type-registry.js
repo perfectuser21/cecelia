@@ -68,6 +68,7 @@ export const RETIRED_CONTENT_TASK_TYPES = Object.freeze(['content-research', 'co
 const retiredDevelopmentTypes = new Set([...RETIRED_DEVELOPMENT_TASK_TYPES, ...RETIRED_CONTENT_TASK_TYPES]);
 export function isRetiredDevelopmentTask(task) {
   return retiredDevelopmentTypes.has(task?.task_type)
+    || Object.hasOwn(task?.payload ?? {}, 'registered_qa_author')
     || task?.payload?.coding_workflow === true || ['true','t'].includes(task?.payload?.coding_workflow)
     || task?.kernel_continuation === true || task?.payload?.kernel_continuation === true
     || task?.payload?.harness_mode === true || ['true','t'].includes(task?.payload?.harness_mode);

@@ -10,7 +10,7 @@ import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING, verifyToonflowLinks } f
 import { buildHandoff } from '../handoff.js';
 import { transaction } from '../execution-directory/store.js';
 import { toonflowPostMergeContext, TOONFLOW_POST_MERGE_SCHEMA } from './toonflow-post-merge-context.js';
-import { buildPostMergeEvidence, readSignedPostMergeProof } from './poteto-post-merge-proof.js';
+import { buildPostMergeEvidence } from './poteto-post-merge-proof.js';
 
 const proofFormat = { schema: TOONFLOW_POST_MERGE_SCHEMA, receiptKey: TOONFLOW_POST_MERGE_RECEIPT };
 
@@ -26,21 +26,20 @@ async function readGitHub(path) {
   return response.json();
 }
 
-export async function saveToonflowPostMerge({ pool, taskId, envelope, publicKey }) {
+export async function saveToonflowPostMerge({ pool, taskId, proof }) {
   if (typeof taskId !== 'string' || !UUID.test(taskId)) throw new TypeError('invalid task');
   const { rows: [task] } = await pool.query(
     'SELECT id, status, executor_kind, claimed_by, task_type, description, payload, result FROM tasks WHERE id = $1', [taskId],
   );
-  const context = toonflowPostMergeContext(task, publicKey);
-  const proof = context && readSignedPostMergeProof(envelope, publicKey);
-  if (!proof) return null;
+  const context = toonflowPostMergeContext(task);
+  if (!context || !proof) return null;
   const observed = await readToonflowMergedRevision(context.identity, context.branch, readGitHub, context.mergeSha);
   if (!observed) return null;
   const prior = task.result[TOONFLOW_POST_MERGE_RECEIPT];
   if (prior || task.result.coding_pathway_verification) {
-    return isDeepStrictEqual(prior, envelope) && hasCompleteCodingPathwayEvidence(task) ? observed : null;
+    return isDeepStrictEqual(prior, proof) && hasCompleteCodingPathwayEvidence(task) ? observed : null;
   }
-  const patch = buildPostMergeEvidence(task, context, observed, envelope, proof, proofFormat);
+  const patch = buildPostMergeEvidence(task, context, observed, proof, proofFormat);
   if (!patch) return null;
   const { rows: [saved] } = await pool.query(
     `UPDATE tasks SET result = result || $2::jsonb, updated_at = NOW()
@@ -86,21 +85,20 @@ function completedHandoff(task, context, observed, url) {
     artifacts: { ...completed.artifacts, ...prior.artifacts, pr_urls: [...new Set([...priorUrls, url])] } };
 }
 
-export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHub }) {
-  const context = toonflowPostMergeContext(task, publicKey);
+export async function finishToonflowPostMerge({ pool, task, readGitHub, verifyDelivery }) {
+  const context = toonflowPostMergeContext(task);
   if (!context || codingPathwayCompletionError(task, 'completed', { durablePostMerge: true })) return false;
-  const envelope = task.result[TOONFLOW_POST_MERGE_RECEIPT];
-  const proof = readSignedPostMergeProof(envelope, publicKey);
+  const proof = task.result[TOONFLOW_POST_MERGE_RECEIPT];
   if (!proof) return false;
   const observed = await readToonflowMergedRevision(context.identity, context.branch, readGitHub,
     context.mergeSha, { includePull: true });
   if (!observed) return false;
-  const expected = buildPostMergeEvidence(task, context, observed, envelope, proof, proofFormat);
+  const expected = buildPostMergeEvidence(task, context, observed, proof, proofFormat);
   if (!expected || !isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification)) return false;
 
   const { pull } = observed;
-  const mergedPr = await verifyTaskCompletionPr(task, {}, { readPr: async () => ({
-    url: pull.html_url, state: 'MERGED', mergedAt: pull.merged_at, headRefOid: pull.head.sha,
+  const mergedPr = await verifyTaskCompletionPr(task, {}, { verifyDelivery, readPr: async () => ({
+    url: pull.html_url, state: 'MERGED', mergeCommit: { oid: observed.merge_sha }, mergedAt: pull.merged_at, headRefOid: pull.head.sha,
     baseRefName: pull.base.ref, headRefName: pull.head.ref, isCrossRepository: pull.base.repo.id !== pull.head.repo.id,
   }) });
   if (!mergedPr || mergedPr.headSha !== context.identity.head) return false;
@@ -108,7 +106,7 @@ export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHu
   const handoff = completedHandoff(task, context, observed, mergedPr.url);
   if (!handoff) return false;
   const relay = { schema_version: RELAY_SCHEMA, state: 'pending', ...context.binding,
-    merge_sha: observed.merge_sha, merge_tree: observed.merge_tree, post_merge_signature: envelope.signature,
+    merge_sha: observed.merge_sha, merge_tree: observed.merge_tree, post_merge_run_id: proof.qa_run_id,
     handoff_sha256: handoffDigest(handoff) };
   const updated = await finalizeTask(pool, task.id, 'completed', {
     relay: false, onlyIfStatus: 'in_progress', durablePostMerge: true,
@@ -131,24 +129,23 @@ export async function finishToonflowPostMerge({ pool, task, publicKey, readGitHu
     && isDeepStrictEqual(updated.task.result?.[TOONFLOW_POST_MERGE_RELAY], relay);
 }
 
-function authorizedRelay(task, marker, publicKey) {
+function authorizedRelay(task, marker) {
   if (task?.status !== 'completed' || task.claimed_by != null || task.result?.actor !== ACTOR
     || marker?.schema_version !== RELAY_SCHEMA || marker.state !== 'pending' || marker.task_id !== task.id
     || !isDeepStrictEqual(task.result[TOONFLOW_POST_MERGE_RELAY], marker)) return false;
   const { handoff, ship_terminal: terminal } = task.result;
-  const envelope = task.result[TOONFLOW_POST_MERGE_RECEIPT];
+  const proof = task.result[TOONFLOW_POST_MERGE_RECEIPT];
   if (handoff?.task_id !== task.id || handoff.verdict !== 'PASS' || handoffDigest(handoff) !== marker.handoff_sha256
     || !Array.isArray(terminal?.pending_criteria) || terminal.pending_criteria.length !== 0
-    || marker.merge_sha !== terminal.merge_sha || marker.post_merge_signature !== envelope?.signature) return false;
+    || marker.merge_sha !== terminal.merge_sha || marker.post_merge_run_id !== proof?.qa_run_id) return false;
 
   const frozen = { ...task, status: 'in_progress', claimed_by: marker.development_actor,
     result: { ...task.result, ship_terminal: { ...terminal,
       pending_criteria: task.result.coding_pathway_stage_verification?.pending_criteria } } };
-  const context = toonflowPostMergeContext(frozen, publicKey);
+  const context = toonflowPostMergeContext(frozen);
   if (!context || codingPathwayCompletionError(frozen, 'completed', { durablePostMerge: true })
     || !Object.entries(context.binding).every(([key, value]) => marker[key] === value)) return false;
-  const proof = readSignedPostMergeProof(envelope, publicKey);
-  const expected = buildPostMergeEvidence(frozen, context, marker, envelope, proof, proofFormat);
+  const expected = buildPostMergeEvidence(frozen, context, marker, proof, proofFormat);
   return Boolean(expected && isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification));
 }
 
@@ -192,7 +189,7 @@ async function settleToonflowLinkReviews(db, task, marker, children, readGitHub)
   return true;
 }
 
-export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, readGitHub, afterCompletion = afterTerminalTransition }) {
+export async function replayToonflowPostMergeRelay({ pool, taskId, readGitHub, afterCompletion = afterTerminalTransition }) {
   return transaction(pool, async db => {
     const { rows: [lock] } = await db.query(
       "SELECT pg_try_advisory_xact_lock(hashtextextended('toonflow-post-merge-relay:' || $1::text, 0)) AS locked",
@@ -204,7 +201,7 @@ export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, re
     )).rows[0];
     const before = await read();
     const marker = before?.result?.[TOONFLOW_POST_MERGE_RELAY];
-    if (!authorizedRelay(before, marker, publicKey)) return false;
+    if (!authorizedRelay(before, marker)) return false;
     const preparation = readToonflowPreparation(before);
     if (before.result[TOONFLOW_PREPARATION] && (!preparation
       || !isDeepStrictEqual(preparation.next_steps, before.result.handoff.next_steps))) return false;
@@ -212,7 +209,7 @@ export async function replayToonflowPostMergeRelay({ pool, taskId, publicKey, re
     if (outcome?.relayed !== true || !Array.isArray(outcome.relay?.skipped)
       || outcome.relay.skipped.some(step => step.error)) return false;
     const after = await read();
-    if (!authorizedRelay(after, marker, publicKey)) return false;
+    if (!authorizedRelay(after, marker)) return false;
     if (!isDeepStrictEqual(preparation, readToonflowPreparation(after))) return false;
     const sources = preparation?.next_steps.map((_, index) => `handoff:${taskId}:${index}`) ?? [];
     if (sources.length) {

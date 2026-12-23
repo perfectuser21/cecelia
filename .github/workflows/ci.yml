@@ -112,10 +112,6 @@ jobs:
       - name: Run actual checks
         env: {COMPONENT: '${{ matrix.component }}', SHARD: '${{ matrix.shard }}'}
         run: node scripts/ci/run-basic-check.mjs "$COMPONENT" "$SHARD"
-      - name: 仅记录验收分流建议，保留独立签名要求
-        if: matrix.component == 'scripts' && github.event_name == 'pull_request'
-        env: {BASE_REF: '${{ github.event.pull_request.base.sha }}', HEAD_REF: '${{ github.event.pull_request.head.sha }}'}
-        run: node scripts/ci/run-basic-check.mjs qa-shadow "$BASE_REF" "$HEAD_REF"
     if: github.event_name != 'schedule' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null)
   runtime-integration:
     name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}runtime-integration

@@ -1587,7 +1587,7 @@ describe('Fleet Worker production runtime assembly', () => {
     }
   });
 
-  it('keeps the Worker available when the optional Poteto QA profile is invalid', async () => {
+  it('不再加载旧验收配置且业务 Worker 可用', async () => {
     const { createFleetWorkerRuntime } = await loadServerContract();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-worker-runtime-'));
     const tokenFile = path.join(root, 'worker-token');
@@ -1610,8 +1610,8 @@ describe('Fleet Worker production runtime assembly', () => {
       });
 
       expect(runtime.attemptRunner).toBeTruthy();
-      expect(runtime.potetoQaRunner).toBeNull();
-      expect(warnings).toContain('[fleet-worker] poteto_qa_launcher_config_invalid');
+      expect(runtime.potetoQaRunner).toBeUndefined();
+      expect(warnings).not.toContain('[fleet-worker] poteto_qa_launcher_config_invalid');
     } finally {
       spy.mockRestore();
       fs.rmSync(root, { recursive: true, force: true });

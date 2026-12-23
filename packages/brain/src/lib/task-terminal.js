@@ -26,7 +26,6 @@ export const TERMINAL_WRITE_HUB_MODULE = 'lib/task-terminal.js';
  * may_write_terminal=true 的模块源码必须调用 afterTerminalTransition( 或 finalizeTask(。
  */
 export const TASK_STATUS_WRITER_REGISTRY = Object.freeze([
-  { module: 'lib/registered-qa-author.js', may_write_terminal: true, reason: '独立签名的作者回执与当前父子候选 CAS 成功后触发终态接棒' },
   { module: 'routes/tasks-status.js', may_write_terminal: true, reason: 'PATCH /api/brain/tasks/:id 动态 SET；终态写完调 afterTerminalTransition（含已 completed 补写 handoff）' },
   { module: 'routes/task-task-patch.js', may_write_terminal: true, reason: 'PATCH /:id 动态 SET；终态写完调 afterTerminalTransition' },
   { module: 'callback-processor.js', may_write_terminal: true, reason: '执行回调事务内 CAS 写 newStatus；COMMIT 后调 afterTerminalTransition' },
@@ -141,12 +140,14 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   for (const key of dropKeys) {
     if (!SAFE_KEY.test(String(key))) throw new Error(`buildTerminalUpdate: dropPayloadKeys 含非法键 "${key}"`);
   }
+  let terminal;
   for (const [optKey, col] of Object.entries(MERGE_COLUMNS)) {
     const value = opts[optKey];
     const isPayload = col === 'payload';
     if (value == null && !(isPayload && dropKeys.length)) continue;
     let expr = `COALESCE(${col}, '{}'::jsonb)`;
     if (value != null) expr = `${expr} || $${push(JSON.stringify(value))}::jsonb`;
+    if (optKey === 'mergeResult' && Object.hasOwn(value, 'ship_terminal')) terminal = `($${params.length}::jsonb->'ship_terminal')`;
     if (isPayload && dropKeys.length) expr = `(${expr})${dropKeys.map((k) => ` - '${k}'`).join('')}`;
     sets.push(`${col} = ${expr}`);
   }
@@ -265,7 +266,7 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
       throw Error('toonflow_post_merge_relay_required');
     }
     where.push(merge
-      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge })
+      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge, terminal })
       : codingPathwayTerminalGateSql(currentStatus));
   }
   const returning = ['id', 'status', ...toList(opts.returning).filter((c) => c !== 'id' && c !== 'status')];
