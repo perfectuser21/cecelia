@@ -21,6 +21,11 @@ function dispatchStep(step) {
       || (Object.keys(step).length === 4 && reviewLinkLabels(step.link_review) !== null));
 }
 
+export const nativeFollowUpSql = `(tasks.result->'ship_candidate' ? 'dod_evidence'
+  AND (tasks.result ? '${FOLLOW_UP_KEY}' OR tasks.result #> '{${LEGACY},next_steps,0}' IS NOT NULL
+    OR to_jsonb(tasks)->>'description' ~ $request$${FOLLOW_UP.source}$request$
+    OR to_jsonb(tasks)->>'description' ~* $request$${ENGLISH_FOLLOW_UP.source.replace('\\b', '\\y')}$request$))`;
+
 function requested(task) {
   return FOLLOW_UP.test(task.description) || ENGLISH_FOLLOW_UP.test(task.description);
 }
@@ -31,7 +36,7 @@ export function readToonflowPreparation(task, result = task.result) {
   if (legacy && Object.hasOwn(result, FOLLOW_UP_KEY)) return null;
   const plan = result[legacy ? LEGACY : FOLLOW_UP_KEY];
   if (plan?.schema_version !== 1 || plan.task_id !== task.id || !boundedText(plan.actor, 200)
-    || !UUID.test(plan.run_id ?? '') || !Array.isArray(plan.next_steps) || plan.next_steps.length > 20
+    || typeof plan.run_id !== 'string' || !UUID.test(plan.run_id) || !Array.isArray(plan.next_steps) || plan.next_steps.length > 20
     || (plan.next_steps.length > 0) !== requested(task) || !plan.next_steps.every(dispatchStep)) return null;
   if (legacy ? Object.keys(plan).length !== 6 || !boundedText(plan.prd, 16000)
     : Object.keys(plan).length !== 5 || !plan.next_steps.length) return null;

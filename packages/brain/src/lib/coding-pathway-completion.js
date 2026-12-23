@@ -1,5 +1,5 @@
 import { shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
-import { toonflowPreparationMutationError } from './toonflow-preparation.js';
+import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -184,7 +184,7 @@ export const CODING_PATHWAY_COMPLETION_SQL = completionSql();
 export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null,
   { durablePostMerge = false, terminal } = {}) {
   const postMerge = durablePostMerge ? 'TRUE'
-    : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}', false))`;
+    : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}' OR ${nativeFollowUpSql}, false))`;
   return `(tasks.status = ${statusExpression} OR (${completionSql(terminal)}
     AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
     AND (tasks.result->'ship_candidate' ? 'dod_evidence' OR NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false))))`;
@@ -351,6 +351,11 @@ function completionError(task, status, readback = false, durablePostMerge = fals
   if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
   }
+  if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope) && status === 'completed' && !durablePostMerge && !readback
+    && (task.result?.[TOONFLOW_POST_MERGE_RECEIPT] || (usesShippingEvidence(task.result)
+      && (invalidToonflowFollowUp(task) || readToonflowPreparation(task)?.next_steps.length)))) {
+    return { code: 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED', error: 'Toonflow 合并后由受保护结单写入原任务的待接棒凭证' };
+  }
   if (usesShippingEvidence(task.result)) {
     if (status !== 'completed' || !shippingTerminalMatches(task.result, terminal) || !hasCompleteCodingPathwayEvidence(task)) {
       return { code:'CODING_INDEPENDENT_EVIDENCE_REQUIRED', error:'须核对同一候选的独立验证和全部验收证据' };
@@ -359,10 +364,6 @@ function completionError(task, status, readback = false, durablePostMerge = fals
   }
   if (!validFullVerification(task, selection, readback)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
-  }
-  if (managedRepositories.hasToonflowCodingScope(task.payload?.map_scope)
-    && status === 'completed' && task.result?.[TOONFLOW_POST_MERGE_RECEIPT] && !durablePostMerge && !readback) {
-    return { code: 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED', error: 'Toonflow 合并后由受保护结单写入原任务的待接棒凭证' };
   }
   if (status === 'completed_no_pr' && (proof.pr_url != null || proof.head_sha != null)) {
     return { code: 'CODING_PATHWAY_COMPLETION_STATUS_REQUIRED', error: '验收凭证已绑定 PR，须确认该 PR 合并后按 completed 结单' };
