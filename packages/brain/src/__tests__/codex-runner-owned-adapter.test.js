@@ -79,9 +79,9 @@ describe('Brain 自有 legacy Codex adapter', () => {
 
   it.each([
     ['仅有原话', '请优化首页', undefined],
-    ['原话与已登记规格', '请优化首页', '首屏必须显示最近三条任务'],
-    ['仅有已登记规格', '', '首页按创建时间排序'],
-  ])('真实bridge适配器在首次和恢复时保留%s，注入账号并如实返回非零', async (_, description, prd) => {
+    ['原话与历史正文', '请优化首页', '首屏必须显示最近三条任务'],
+    ['仅有历史正文', '', '首页按创建时间排序'],
+  ])('真实bridge适配器首次和恢复均按原单取材（%s），注入账号并如实返回非零', async (_, description, prd) => {
     const root = realpathSync(mkdtempSync('/tmp/codex-owned-bridge-'));
     const requests = [];
     const server = createServer(async (req, res) => {
@@ -95,7 +95,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const bin = join(root, 'bin'), workspace = join(root, 'workspace'), resultFile = join(root, 'provider.json');
       mkdirSync(bin); mkdirSync(workspace);
       const provider = join(bin, 'codex-fixture');
-      writeFileSync(provider, `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(resultFile)},JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2),home:process.env.CODEX_HOME,homes:process.env.CODEX_HOMES})+'\\n');\n`);
+      writeFileSync(provider, `#!${process.execPath}\nrequire('fs').appendFileSync(${JSON.stringify(resultFile)},JSON.stringify({marker:require('fs').readFileSync('.dev-mode.cp-owned','utf8'),cwd:process.cwd(),args:process.argv.slice(2),home:process.env.CODEX_HOME,homes:process.env.CODEX_HOMES})+'\\n');\n`);
       chmodSync(provider, 0o755);
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, 'sleep'), 0o755);
       const env = environment(root, {
@@ -114,7 +114,9 @@ describe('Brain 自有 legacy Codex adapter', () => {
         expect(prompt).toContain('/dev --task-id task-fixture');
         expect(prompt).not.toMatch(/任务 PRD（已|PRD 直接使用/);
         if (description) expect(prompt).toContain('原始需求：' + description);
-        if (prd) expect(prompt).toContain(prd);
+        expect(prompt).toContain('本地任务');
+        if (prd) expect(prompt).not.toContain(prd);
+        expect(launch.marker).toMatch(/^step_4_ship: pending$/m);
         expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
         expect(prompt).toContain('Poteto Mode');
         expect(prompt).toContain('dispatcher');
@@ -269,6 +271,10 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
       expect(result.status, result.stdout + result.stderr).toBe(0);
       const prompt = readFileSync(join(root, 'prompt'), 'utf8');
       expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|开始改代码前 PATCH|"prd"/i);
+      expect(prompt).toContain('恢复原 PR ' + url);
+      expect(prompt).toContain(head);
+      expect(prompt).not.toMatch(/\b(?:Intent|DoD)\b/i);
+      expect(prompt).toContain('原用例通过');
       expect(prompt).toContain('request_merge');
       if (followUp) {
         expect(prompt).toContain('toonflow_follow_up');

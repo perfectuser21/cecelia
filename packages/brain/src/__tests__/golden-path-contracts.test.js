@@ -528,16 +528,10 @@ describe('Golden Path contract signature and Harness launch', () => {
     });
   });
 
-  // 实证 2026-09-19：签字生成的 harness_initiative 任务 payload 从未带 gp_anchor，
-  // executor.js 的 GP 锚定闭环刀4硬校验（base_repo 含 zenithjoy-workspace 时必须有合法
-  // gp_anchor）drive-time 直接把刚签完字的任务标 terminal failed（task ff6a7302，
-  // GP f6f96e17）——签了字也永远开不了工。此处尚无 line 前缀可推导（golden_paths 没有
-  // 落地 product-map.yaml 的步骤锚点字段），先给一个诚实的默认值：none(backlog)，
-  // 表示这条 GP 还没被登记进 product-map.yaml 的步骤追踪体系，符合 GP-Anchor 三种合法
-  // 形态之一，能通过 executor.js 的硬校验，且不假装有一个不存在的 line/gp#stepN 锚点。
-  it('base_repo 含 zenithjoy-workspace 时 payload.gp_anchor 落 none(backlog)（GP锚定闭环刀4通过）', async () => {
+  it.each(['zenithjoy-workspace', 'cecelia'])('%s 签字建单保留原始需求和看板正文，不生成冗余摘要和锚点', async (repo) => {
     const db = signingDb({
-      gp: { base_repo: 'https://github.com/perfectuser21/zenithjoy-workspace.git' },
+      gp: { base_repo: `https://github.com/perfectuser21/${repo}.git` },
+      mapRepo: repo,
     });
 
     await signAndLaunchGoldenPathContract(db, {
@@ -548,25 +542,16 @@ describe('Golden Path contract signature and Harness launch', () => {
       reviewer: 'owner',
     });
 
-    expect(db.tasks[0].payload).toMatchObject({
-      gp_anchor: 'none(backlog)',
+    const { description, payload } = db.tasks[0];
+    expect(description).toBe('签字后开发任务——用户发一条朋友圈');
+    expect(payload).toMatchObject({
+      headed_manual: 'true',
+      one_liner: '用户发一条朋友圈',
+      proposal_doc: '# proposal',
+      prep_prd_body: '# proposal',
     });
-  });
-
-  it('base_repo 不含 zenithjoy-workspace 时同样带 gp_anchor（对其他 repo 无害，字段被忽略）', async () => {
-    const db = signingDb();
-
-    await signAndLaunchGoldenPathContract(db, {
-      goldenPathId: 'gp-1',
-      contractId: 'contract-1',
-      version: 1,
-      contentHash: db.contracts[0].content_hash,
-      reviewer: 'owner',
-    });
-
-    expect(db.tasks[0].payload).toMatchObject({
-      gp_anchor: 'none(backlog)',
-    });
+    expect.soft(payload).not.toHaveProperty('thin_prd');
+    expect.soft(payload).not.toHaveProperty('gp_anchor');
   });
 
   // DB 的 CHECK 只在写 golden_paths 时把关；GP 行是历史遗留或被旁路写入时，
