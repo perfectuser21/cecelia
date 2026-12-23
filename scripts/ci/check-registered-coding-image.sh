@@ -6,6 +6,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { renameSync } from 'node:fs';
 
+const checks = spawnSync('gh', ['pr', 'checks', '--required', '--json', 'name,bucket', '--help'], {
+  encoding: 'utf8',
+  env: { ...process.env, GOGC: 'off' },
+});
+assert.equal(checks.status, 0, checks.error?.message || checks.stderr);
+console.log('镜像内 gh 可解析必需检查的 JSON 参数');
+
 const cli = '/app/scripts/register-coding-product.mjs';
 const grants = '/app/scripts/registered-coding/grants.mjs';
 const worker = '/app/scripts/registered-coding/worker.mjs';
