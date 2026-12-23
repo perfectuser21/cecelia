@@ -1,7 +1,6 @@
 import * as f1Source from '../../f1-authority-source/source.js';
 const unitTransaction=async(db,_id,action)=>action(db);
 import express from 'express';
-import { generateKeyPairSync, sign } from 'node:crypto';
 import {legacyTask} from './helpers/legacy-executor-task.js';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,7 +60,7 @@ describe('合并前原单校验入口', () => {
     vi.unstubAllGlobals();
   });
 
-  it('Workspace 后置凭证入口先鉴权并在输入或签名缺失时拒绝写入', async () => {
+  it('Workspace 后置凭证入口先鉴权并在输入或证据缺失时拒绝写入', async () => {
     const route = '/candidate/independent/workspace/post-merge';
     const postApp = express();
     postApp.use(express.json(), createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool }));
@@ -374,7 +373,7 @@ it('失败接力只接受内部身份与 GitHub 核验过的运行', async () =>
   }
 });
 
-describe('已验签合并孤儿恢复入口', () => {
+describe('独立验证合并孤儿恢复入口', () => {
   it('只接受内部认证和显式 task id，并返回幂等恢复回执', async () => {
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
     const reconcileMerge = vi.fn(async ({ taskId }) => ({
@@ -393,7 +392,6 @@ describe('已验签合并孤儿恢复入口', () => {
 });
 
 describe('独立合并验收入口', () => {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const check = async (change = receipt => receipt, options = {}) => {
     const row = options.row ?? accepted();
     row.payload = { base_sha: base, ...(options.headed ? {} : { mode: 'headless', current_run_id: developmentRun }) };
@@ -427,16 +425,14 @@ describe('独立合并验收入口', () => {
         head: { observation: '通过', sha256: '3'.repeat(64) } }],
     });
     if (receipt) {
-      const body = Buffer.from(JSON.stringify(receipt));
-      row.result.independent_e2e = { body: body.toString('base64url'),
-        signature: sign(null, body, options.privateKey ?? privateKey).toString('base64url') };
+      row.result.independent_e2e = receipt;
     } else {
       row.result.ship_candidate.reviewer = { actor: 'codex:qa', verdict: 'PASS' };
     }
     const app = express();
     const query = options.query ?? (async () => ({ rows: [row] }));
     app.use(express.json());
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query: (...args) => query(row, ...args) }, independentPublicKey: publicKey }));
+    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query: (...args) => query(row, ...args) } }));
     if (options.write) {
       const { independent_e2e, ...existing } = row.result;
       row.result = existing;
@@ -451,21 +447,19 @@ describe('独立合并验收入口', () => {
   beforeEach(() => {
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
     vi.stubEnv('GITHUB_TOKEN', githubToken);
+    vi.stubGlobal('fetch', githubIdentityResponse);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
-  it('Toonflow 只在原运行签名、真实 master 和 HEAD 都通过后写可结单回执', async () => {
+  it('Toonflow 核对原运行、真实 master 和 HEAD 后保存双版证据', async () => {
     const query = vi.fn(async (task, sql, params) => {
       if (!sql.includes('UPDATE tasks')) return { rows: [task] };
-      const [taskId, payload,, signed,, seal] = params;
-      expect(seal.toonflow_coding_qa_verified).toEqual({
-        task_id: taskId, repo: payload.base_repo, pr_url: task.result.ship_candidate.pr_url, base, head,
-        run_id: payload.current_run_id, signature: signed.signature,
-      });
-      return { rows: [{ independent_e2e: signed }] };
+      expect(params[3].development_run_id).toBe(task.payload.current_run_id);
+      expect(params).toHaveLength(5);
+      return { rows: [{ independent_e2e: params[3] }] };
     });
     expect((await check(receipt => receipt, { toonflow: true, write: true, query })).status).toBe(200);
     expect(query).toHaveBeenCalledTimes(2);
@@ -476,7 +470,7 @@ describe('独立合并验收入口', () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
-  it('只允许独立服务写入精确后置印章，缺印章或同头换授权不能读取或重新签发', async () => {
+  it('只允许独立服务写入精确后置记录，缺记录或同头换授权不能读取或覆盖', async () => {
     const row = accepted();
     row.result = codingStageReceipt(id);
     row.result.coding_pathway_selection.source_revision = poteto;
@@ -493,7 +487,7 @@ describe('独立合并验收入口', () => {
       if (!sql.includes('UPDATE tasks')) return { rows: [task] };
       const signed = params[3];
       expect(params[5].qa_stage_seal).toEqual({ task_id: id, repo, pr_url: url, pr: number, base, head,
-        signature: signed.signature, approval_sha256: approval, approved_criteria:stage.pending_criteria.slice(0,1) });
+        qa_run_id: qaRun, approval_sha256: approval, approved_criteria:stage.pending_criteria.slice(0,1) });
       task.result = { ...task.result, ...params[5], independent_e2e: signed };
       return { rows: [{ independent_e2e: signed }] };
     });
@@ -505,97 +499,22 @@ describe('独立合并验收入口', () => {
     expect((await check(receiptWith(approval), { row, headed: true })).status).toBe(409);
   });
 
-  it.each([
-    ['get', '/candidate/independent'],
-    ['post', '/candidate/independent/start'],
-    ['get', '/candidate/independent/inspect'],
-  ])('候选原单换绑后拒绝读写独立验收（%s %s）', async (method, endpoint) => {
-    const initial = accepted();
-    const next = accepted('c48dfba1-ccb0-4ecb-bd9b-e90bf91c02b5');
-    const query = vi.fn().mockResolvedValueOnce({ rows: [initial] }).mockResolvedValueOnce({ rows: [initial] }).mockResolvedValue({ rows: [next] });
-    const dispatchQa = vi.fn(async () => ({ run_id: qaRun, status: 'exited', exit_code: 78 }));
-    const app = express();
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query }, dispatchQa }));
-    const auth = `Bearer ${token}`;
-    const candidate = await request(app).get(path).query(match).set('Authorization', auth).expect(200);
-    await request(app)[method](endpoint).query({ ...match, base, task_id: candidate.body.task_id })
-      .set('Authorization', auth).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_TASK_ID_MISMATCH' });
-    expect(query).toHaveBeenCalledTimes(3);
-    expect(dispatchQa).not.toHaveBeenCalled();
-  });
 
-  it('独立验收启动前拒绝格式错误或重复的 task_id', async () => {
-    const query = vi.fn();
-    const app = express();
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query } }));
-    for (const taskId of ['not-a-uuid', [id, id]]) {
-      await request(app).post('/candidate/independent/start').query({ ...match, base, task_id: taskId })
-        .set('Authorization', `Bearer ${token}`).expect(400, { verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
-    }
-    expect(query).not.toHaveBeenCalled();
-  });
-
-  it('候选查询通过后若 GitHub base 漂移则拒绝派发独立验收', async () => {
-    const query = vi.fn(async () => ({ rows: [accepted()] }));
-    const dispatchQa = vi.fn(async () => ({ run_id: qaRun, status: 'accepted' }));
-    const current = verifiedPull();
-    const fetchGithub = vi.fn()
-      .mockResolvedValueOnce(Response.json(current))
-      .mockResolvedValueOnce(Response.json(verifiedMain()))
-      .mockResolvedValueOnce(Response.json({ ...current, base: { ...current.base, sha: 'f'.repeat(40) } }));
-    vi.stubGlobal('fetch', fetchGithub);
-    const app = express();
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query }, dispatchQa }));
-    const auth = `Bearer ${token}`;
-    const candidate = await request(app).get(path).query({ ...match, base }).set('Authorization', auth).expect(200);
-    await request(app).post('/candidate/independent/start').query({ ...match, base, task_id: candidate.body.task_id })
-      .set('Authorization', auth).expect(409, { verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
-    expect(fetchGithub).toHaveBeenCalledTimes(3);
-    expect(dispatchQa).not.toHaveBeenCalled();
-  });
-
-  it('将同候选的复检标识传给启动与查询，验收失败仍记录在原任务', async () => {
-    const row = accepted();
-    const dispatchQa = vi.fn(async ({ action }) => ({
-      run_id: qaRun, status: action === 'start' ? 'accepted' : 'exited', exit_code: 78,
-    }));
-    const query = vi.fn(async sql => ({ rows: sql.includes('UPDATE') ? [{ id }] : [row] }));
-    const app = express();
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query }, dispatchQa }));
-    const fetchGithub = vi.fn(githubIdentityResponse);
-    vi.stubGlobal('fetch', fetchGithub);
-    const params = { ...match, base, task_id: id, retry: '46914344449' };
-    const auth = `Bearer ${token}`;
-    await request(app).post('/candidate/independent/start').query(params).set('Authorization', auth).expect(202);
-    await request(app).get('/candidate/independent/inspect').query(params).set('Authorization', auth).expect(200);
-    expect(fetchGithub).toHaveBeenCalledTimes(2);
-    expect(dispatchQa.mock.calls.map(([call]) => [call.action, call.candidate.retry])).toEqual([
-      ['start', params.retry], ['inspect', params.retry],
-    ]);
-    const update = query.mock.calls.find(([sql]) => sql.includes('UPDATE'));
-    expect(update?.[1][1]).toMatchObject({
-      code: 'CODING_MERGE_INDEPENDENT_CASE_MISSING', head, base, run_id: qaRun, exit_code: 78,
-    });
-    expect(update?.[1][0]).toBe(id);
-  });
-
-  it('拒绝格式错误或用于凭证入口的复检标识', async () => {
+  it.each([['post', 'start'], ['get', 'inspect']])('退役的独立验签接口 %s %s 不再查库或派发', async (method, action) => {
     const pool = { query: vi.fn() };
     const app = express();
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool }));
-    const auth = `Bearer ${token}`;
-    await request(app).post('/candidate/independent/start').query({ ...match, base, retry: 'bad' }).set('Authorization', auth).expect(400);
-    await request(app).get('/candidate/independent').query({ ...match, base, retry: '123' }).set('Authorization', auth).expect(400);
+    app.use(createCodingMergeGateRouter({pool}));
+    await request(app)[method]('/candidate/independent/' + action).query({ ...match, base })
+      .set('Authorization', 'Bearer ' + token).expect(404);
     expect(pool.query).not.toHaveBeenCalled();
   });
-
   it('只接受绑定当前候选、原单和冻结 DoD 的独立运行证明', async () => {
     const response = await check(undefined, { taskId: id });
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ verdict: 'pass', independent: { qa_run_id: qaRun, verdict: 'PASS', base, head } });
   });
 
-  it('独立签名沿用历史执行者认领与固定 pstack 版本', async () => {
+  it('独立证据沿用历史执行者认领与固定 pstack 版本', async () => {
     const row = accepted();
     const selection = row.result.coding_pathway_selection;
     row.claimed_by = selection.actor;
@@ -623,14 +542,17 @@ describe('独立合并验收入口', () => {
     expect((await check(undefined, { base: 'e'.repeat(40) })).status).toBe(409);
   });
 
-  it('接受有头开发当前基线的新签名，不要求虚构派发编号', async () => {
+  it('接受有头开发当前基线的新证据，不要求虚构派发编号', async () => {
     const currentBase = 'e'.repeat(40);
+    vi.stubGlobal('fetch', async url => Response.json(String(url).endsWith('/git/ref/heads/main')
+      ? { ...verifiedMain(), object: { type: 'commit', sha: currentBase } }
+      : { ...verifiedPull(), base: { ...verifiedPull().base, sha: currentBase } }));
     const response = await check(receipt => ({ ...receipt, base: currentBase }), { base: currentBase, headed: true });
     expect(response.status).toBe(200);
     expect(response.body.independent.base).toBe(currentBase);
   });
 
-  it('只接受独立签发且候选明确登记的后置项', async () => {
+  it('只接受独立验证且候选明确登记的后置项', async () => {
     const row = accepted();
     row.result = codingStageReceipt(id);
     row.result.coding_pathway_selection.source_revision = poteto;
@@ -643,10 +565,9 @@ describe('独立合并验收入口', () => {
     expect((await check(receipt => ({ ...receipt, evidence: acceptance.map(criterion => ({ criterion, pending: 'after_merge' })) }), { row })).status).toBe(409);
   });
 
-  it('拒绝提交格式正确但用非信任密钥签发的证明', async () => {
-    expect((await check(undefined, { privateKey: generateKeyPairSync('ed25519').privateKey })).status).toBe(409);
+  it('旧证据封装仅供审计', async () => {
+    expect((await check(() => ({ body: 'old', signature: 'old' }))).status).toBe(409);
   });
-
   it.each([true, false])('写入时仅允许原候选未改变（%s）', async written => {
     const query = vi.fn(async (row, sql, args) => {
       if (!sql.includes('UPDATE')) return { rows: [row] };
@@ -660,7 +581,7 @@ describe('独立合并验收入口', () => {
     expect(query).toHaveBeenCalledTimes(3);
   });
 
-  it('无独立签名不能写入原单', async () => {
+  it('无独立证据不能写入原单', async () => {
     const query = vi.fn(async row => ({ rows: [row] }));
     expect((await check(() => null, { write: true, query })).status).toBe(409);
     expect(query).toHaveBeenCalledTimes(2);
@@ -693,13 +614,12 @@ describe('F1 路由与事务单元边界',()=>{
     const row={...accepted(),canonical_f1_required:true,canonical_f1_route_valid:true};
     const pool={query:vi.fn(async()=>({rows:[row]}))};
     const transaction=vi.fn(unitTransaction);
-    const dispatchQa=vi.fn(async()=>({run_id:qaRun,status:'accepted'}));
     const authority={schema_version:'f1-authority/v1',digest:'9'.repeat(64)};
     const source=vi.spyOn(f1Source,'readF1AuthorityForTask').mockResolvedValue(authority);
     const registry=vi.spyOn(f1Source,'readF1Registry').mockResolvedValue({registry_sha256:'8'.repeat(64)});
     const app=express();app.use(express.json());
-    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),pool,transaction,dispatchQa,...options}));
-    return {app,row,pool,transaction,dispatchQa,authority,source,registry};
+    app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),pool,transaction,...options}));
+    return {app,row,pool,transaction,authority,source,registry};
   };
 
   it.each([undefined,'not-a-sha'])('F1 的普通 candidate 入口也要求有效 base（%s）',async baseValue=>{
@@ -707,7 +627,7 @@ describe('F1 路由与事务单元边界',()=>{
     const response=await request(f.app).get('/candidate').query({...match,...(baseValue===undefined?{}:{base:baseValue})}).set('Authorization',`Bearer ${token}`);
     expect(response.status).toBe(400);
     expect(response.body.code).toBe('CODING_MERGE_IDENTITY_INVALID');
-    expect(f.dispatchQa).not.toHaveBeenCalled();
+
   });
 
   it('authority 查询缺 base 时不查库也不进入事务',async()=>{
@@ -720,7 +640,7 @@ describe('F1 路由与事务单元边界',()=>{
     const f=fixture();f.row.canonical_f1_required=false;f.row.canonical_f1_route_valid=false;
     const response=await request(f.app).get('/candidate').query(match).set('Authorization',`Bearer ${token}`);
     expect(response.status).toBe(409);expect(response.body.code).toBe('F1_AUTHORITY_UNAVAILABLE');
-    expect(f.source).not.toHaveBeenCalled();expect(f.dispatchQa).not.toHaveBeenCalled();
+    expect(f.source).not.toHaveBeenCalled();
   });
 
   it('事务内重新读回失效路由，拒绝首次查询留下的旧合法候选',async()=>{
@@ -732,45 +652,28 @@ describe('F1 路由与事务单元边界',()=>{
     expect(f.source).not.toHaveBeenCalled();
   });
 
-  it('只向 QA dispatch 传递服务端读回的 authority digest',async()=>{
+  it('从事务内读回真实 F1 来源',async()=>{
     const f=fixture();
-    const response=await request(f.app).post('/candidate/independent/start').query({...match,base,authority_digest:'caller-controlled'}).set('Authorization',`Bearer ${token}`);
-    expect(response.status).toBe(202);
-    expect(f.dispatchQa).toHaveBeenCalledWith({pool:f.pool,task:f.row,candidate:{repo,pr:number,head,url,base,authority_digest:f.authority.digest},action:'start'});
+    const response=await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    expect(response.status).toBe(200);
+    expect(response.body.authority).toEqual(f.authority);
     expect(f.pool.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'),['existing-factory-consumer-evidence']);
     expect(f.registry).toHaveBeenCalledWith(f.pool,{lock:true});
-  });
-
-  it('事务提交后才使用 pool 派发，不携带已释放的事务 client',async()=>{
-    let committed=false;
-    const client={query:vi.fn(async()=>({rows:[acceptedRow]}))};
-    const f=fixture({transaction:async(_pool,_id,action)=>{const result=await action(client);committed=true;return result;}});
-    const acceptedRow=f.row;
-    f.dispatchQa.mockImplementation(async args=>{expect(committed).toBe(true);expect(args.pool).toBe(f.pool);expect(args.pool).not.toBe(client);return {run_id:qaRun,status:'accepted'};});
-    const response=await request(f.app).post('/candidate/independent/start').query({...match,base}).set('Authorization',`Bearer ${token}`);
-    expect(response.status).toBe(202);expect(f.dispatchQa).toHaveBeenCalledTimes(1);
-    expect(f.registry).toHaveBeenCalledWith(client,{lock:true});
   });
 
   it('实际 diff 要求 F1 时忽略 declared false 并拒绝缺失权威来源',async()=>{
     const f=fixture({readCandidateImpact:async()=>({required:true,provenance:{base_revision:base}})});
     f.row.canonical_f1_required=false;f.row.payload.map_scope={capability_ids:[]};
     f.source.mockRestore();
-    const response=await request(f.app).post('/candidate/independent/start').query({...match,base}).set('Authorization',`Bearer ${token}`);
+    const response=await request(f.app).get('/candidate/authority').query({...match,base}).set('Authorization',`Bearer ${token}`);
     expect(response.status).toBe(409);expect(response.body.code).toBe('F1_AUTHORITY_UNAVAILABLE');
-    expect(f.registry).toHaveBeenCalledWith(f.pool,{lock:true});expect(f.dispatchQa).not.toHaveBeenCalled();
-  });
-
-  it('非 F1 dispatch 不引入 authority digest',async()=>{
-    const f=fixture();f.row.canonical_f1_required=false;f.source.mockResolvedValue(null);
-    const response=await request(f.app).post('/candidate/independent/start').query({...match,base}).set('Authorization',`Bearer ${token}`);
-    expect(response.status).toBe(202);expect(f.dispatchQa.mock.calls[0][0].candidate).not.toHaveProperty('authority_digest');
+    expect(f.registry).toHaveBeenCalledWith(f.pool,{lock:true});
   });
 
   it('生产默认事务没有 connect 时失败，不回退到非事务 action',async()=>{
     const f=fixture({transaction:undefined});
     const response=await request(f.app).get('/candidate').query({...match,base}).set('Authorization',`Bearer ${token}`);
     expect(response.status).toBe(503);expect(response.body.code).toBe('CODING_MERGE_AUTHORITY_UNAVAILABLE');
-    expect(f.pool.query).toHaveBeenCalledTimes(1);expect(f.source).not.toHaveBeenCalled();expect(f.dispatchQa).not.toHaveBeenCalled();
+    expect(f.pool.query).toHaveBeenCalledTimes(1);expect(f.source).not.toHaveBeenCalled();
   });
 });
