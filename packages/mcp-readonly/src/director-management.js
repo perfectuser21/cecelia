@@ -1,0 +1,55 @@
+import { z } from 'zod';
+import { projectTools } from './director-projects.js';
+import { readTools } from './director-reads.js';
+import { writeTools } from './director-writes.js';
+
+const uuid = z.string().uuid();
+async function request(path, body) {
+  const response = await fetch('http://127.0.0.1:5221/api/brain/' + path, {
+    method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
+    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new Error('Brain 请求失败');
+  return response.json();
+}
+
+export function managementTools(env) {
+  if (env.DIRECTOR_MANAGEMENT_READS !== '1') return {};
+  const areaId = uuid.parse(env.DIRECTOR_AREA_ID).toLowerCase();
+  const get = path => request(path);
+  async function project(id) {
+    const row = await get('projects/' + uuid.parse(id));
+    if (row.id !== id || row.area_id !== areaId) throw new Error('项目归属不符');
+    return row;
+  }
+  async function task(projectId, id) {
+    await project(projectId);
+    const row = await get('tasks/' + uuid.parse(id));
+    if (row.id !== id || row.project_id !== projectId || (row.area_id != null && row.area_id !== areaId)) {
+      throw new Error('任务归属不符');
+    }
+    return row;
+  }
+  const context = { areaId, get, project, task };
+  return {
+    ...projectTools(context), ...readTools(context),
+    ...writeTools({ ...context, post: request }, env),
+  };
+}
+
+export function registerManagement(server, registry) {
+  for (const [name, { description, inputSchema, run, write = false }] of Object.entries(registry)) {
+    server.registerTool(name, {
+      description, inputSchema,
+      annotations: { readOnlyHint: !write, destructiveHint: write, idempotentHint: !write },
+    }, async args => {
+      try {
+        const result = await run(inputSchema.parse(args));
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      } catch {
+        const text = write ? '未确认操作结果，请先回查项目或任务，不要自动重试。' : '无法读取，请核对归属和 Brain 状态。';
+        return { isError: true, content: [{ type: 'text', text }] };
+      }
+    });
+  }
+}
