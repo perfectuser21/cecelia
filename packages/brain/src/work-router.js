@@ -1,4 +1,3 @@
-import {authorizedAuthorRoute} from './lib/registered-qa-author-route.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import {assertActiveDevelopmentTask} from './lib/task-type-registry.js';
 import {assertLinuxPoolAuthority} from './linux-pool/task-authority.js';
@@ -180,7 +179,9 @@ export function selectPipeline(input) {
 
 export function routeWork(input, repositoryFacts = [], context = {}) {
   assertActiveDevelopmentTask({kernel_continuation: input.kernel_continuation, task_type: input.requested_task_type ?? input.task?.task_type, payload:{...(input.metadata || {}), ...(input.task?.payload || {})}});
-  const authorRoute = authorizedAuthorRoute(input,context);
+  if (String(input.source_id ?? '').startsWith('poteto-qa-case-author:')) {
+    throw new Error('task_type_retired');
+  }
   const previewCache = assertLinuxPoolAuthority(input, context) || assertJanitorAuthority(input, context) || assertAppServerAuthority(input, context);
   const request = normalizeWorkRequest(input);
   const work_kind = previewCache ? 'operations' : classifyWork(request);
@@ -188,7 +189,7 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
   const answer_known = classifyAnswerKnown(request);
   // execution 类交付物是 run,不强制解析 repo(map/impact 尺子不适用)
   const codingCode = work_kind === 'coding_mutation' && artifact_kind === 'code';
-  const repo = authorRoute?.repo ?? (codingCode ? resolveRepo(request, repositoryFacts) : null);
+  const repo = codingCode ? resolveRepo(request, repositoryFacts) : null;
   const headed = codingCode && isHeadedLedgerRequest(input);
   const { TOONFLOW, hasToonflowCodingScope, supportsOrdinaryManagedCoding } = managedRepositories;
   const toonflow = repo === TOONFLOW.registry && request.repo_hint === TOONFLOW.repo
@@ -213,9 +214,8 @@ export function routeWork(input, repositoryFacts = [], context = {}) {
     repo,
     map_scope: request.map_scope_hint || [],
     router_version: ROUTER_VERSION,
-    route_reason: authorRoute ? 'registered_qa_case_author' : `mutation_intent:${request.mutation_intent}`,
+    route_reason: `mutation_intent:${request.mutation_intent}`,
     evidence: {
-      ...(authorRoute?.evidence ?? {}),
       source: request.source,
       ...(request.branch ? { branch: request.branch } : {}),
       ...(request.base_sha ? { base_sha: request.base_sha } : {}),

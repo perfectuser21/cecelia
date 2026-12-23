@@ -1,7 +1,6 @@
 import {createHash} from 'node:crypto';
 import {describe,it,expect,vi} from 'vitest';
 import {createPotetoQaProbe} from '../../scripts/fleet-worker/poteto-qa-probe.mjs';
-import {createPotetoQaLedger} from '../../scripts/fleet-worker/poteto-qa-ledger.mjs';
 import {buildF1Evidence} from './evidence.js';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 
@@ -107,20 +106,6 @@ describe('F1 protected probe pins',()=>{
  it('bounds fixed support and input transport before spawning a container',async()=>{
   const f=fixture();f.input.stdin='x'.repeat(128*1024);f.input.stdin_sha256=hash(f.input.stdin);
   await expect(f.probe()(f.input)).rejects.toThrow('poteto_qa_probe_f1_payload_too_large');expect(f.streamArchive).not.toHaveBeenCalled();
- });
-});
-
-describe('QA ledger authoritative F1 read',()=>{
- const identity={task_id:'aa1f01f5-b4de-4955-993b-407f95e4a8bf',repo:'perfectuser21/cecelia',pr:41,base:'d'.repeat(40),head:'a'.repeat(40)};
- it('reads only the authenticated exact candidate authority, including null for non-F1',async()=>{
-  const fetchFn=vi.fn(async()=>({ok:true,json:async()=>({...identity,verdict:'pass',authority:null})}));
-  const ledger=createPotetoQaLedger({brainUrl:'http://127.0.0.1:5221',brainToken:'fixture-brain',githubToken:'fixture-gh',fetchFn});
-  await expect(ledger.readAuthority(identity)).resolves.toBeNull();
-  const [url,options]=fetchFn.mock.calls[0];expect(url.pathname).toBe('/api/brain/internal/coding-merge/candidate/authority');expect(url.searchParams.get('head')).toBe(identity.head);expect(options.headers['X-Internal-Token']).toBe('fixture-brain');
- });
- it.each(['task_id','base','head'])('rejects changed %s from the authority read',async field=>{
-  const ledger=createPotetoQaLedger({brainUrl:'http://127.0.0.1:5221',brainToken:'fixture-brain',githubToken:'fixture-gh',fetchFn:async()=>({ok:true,json:async()=>({...identity,[field]:'changed',verdict:'pass',authority:null})})});
-  await expect(ledger.readAuthority(identity)).rejects.toThrow('poteto_qa_ledger_authority_unconfirmed');
  });
 });
 

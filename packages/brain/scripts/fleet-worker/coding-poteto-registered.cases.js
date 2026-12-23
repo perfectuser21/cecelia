@@ -45,6 +45,9 @@ export function registeredProductCases(fixture, launchPoteto) {
         const permissions = args.find(arg => arg.startsWith('permissions='));
         for (const authority of [skills, repo, dirname(options.profileFile)]) expect(permissions).toContain(JSON.stringify(authority) + '="deny"');
         expect(args.at(-1)).toContain('refs/heads/release/active');
+        expect(args.at(-1)).toContain('独立评审');
+        expect(args.at(-1)).toContain('双版实测');
+        expect(args.at(-1)).not.toMatch(/registered_coding_qa_verified|自动启动独立验收/);
       }, { registered });
     });
   it('只有管理员显式选择 worker 身份时复用生产 GitHub 凭据', async () => {

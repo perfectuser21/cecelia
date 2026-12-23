@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
 const { TOONFLOW } = managedRepositories;
@@ -6,43 +5,7 @@ const REPOSITORY = `repos/${TOONFLOW.repo}`;
 const REPOSITORY_ID = 1454083484;
 const MERGE_ACTOR = { id: 150162294, login: 'perfectuser21' };
 const SHA = /^[a-f0-9]{40}$/;
-const QA_CONTEXT = 'poteto/independent-e2e-v1';
-const STATUS_PREFIX = 'P-Stack independent QA ';
-const PAGE_SIZE = 100;
-
 const isMergeActor = actor => actor?.id === MERGE_ACTOR.id && actor.login === MERGE_ACTOR.login;
-
-function isOwnedStatus(status) {
-  const runRoot = `https://github.com/${TOONFLOW.repo}/actions/runs/`;
-  return status?.context === QA_CONTEXT && isMergeActor(status.creator) && status.state === 'success'
-    && Number.isSafeInteger(status.id) && status.id > 0
-    && typeof status.description === 'string' && status.description.startsWith(STATUS_PREFIX)
-    && /^[a-f0-9]{64}$/.test(status.description.slice(STATUS_PREFIX.length))
-    && typeof status.target_url === 'string' && status.target_url.startsWith(runRoot) && /^[1-9][0-9]*$/.test(status.target_url.slice(runRoot.length));
-}
-
-function statusMatches(status, expected) {
-  return isOwnedStatus(status) && status.target_url === expected.target_url && status.description === expected.description;
-}
-
-async function latestQaStatus(readGitHub, head) {
-  // GitHub returns newest first. An incomplete page without the context does not prove absence.
-  const statuses = await readGitHub(`${REPOSITORY}/commits/${head}/statuses?per_page=${PAGE_SIZE}`);
-  if (!Array.isArray(statuses)) throw new Error('Toonflow 签名状态无法读回');
-  return statuses.find(status => typeof status?.context === 'string' && status.context.toLowerCase() === QA_CONTEXT) ?? (statuses.length < PAGE_SIZE ? null : undefined);
-}
-
-async function ensureQaStatus(readGitHub, head, existing, approved, native) {
-  const fingerprint = createHash('sha256')
-    .update(JSON.stringify([approved.signature, approved.qaRunId, native.id, native.run_attempt])).digest('hex');
-  const expected = { context: QA_CONTEXT, state: 'success', target_url: native.html_url, description: STATUS_PREFIX + fingerprint };
-  if (statusMatches(existing, expected)) return existing;
-  if (existing !== null && !isOwnedStatus(existing)) return null;
-
-  const created = await readGitHub(`${REPOSITORY}/statuses/${head}`, { method: 'POST', body: expected });
-  const actual = await latestQaStatus(readGitHub, head);
-  return statusMatches(actual, expected) && actual.id === created?.id ? actual : null;
-}
 
 function matchesPull(pull, candidate, branch) {
   const isExpectedRepo = repo => repo?.id === REPOSITORY_ID && repo.full_name === TOONFLOW.repo;
@@ -69,7 +32,7 @@ export async function readToonflowMergedRevision(identity, branch, readGitHub, m
   return { merge_sha: commit.sha, merge_tree: commit.tree.sha, ...(includePull && { pull }) };
 }
 
-export async function mergeProtectedToonflowCandidate(candidate, branch, readGitHub, { approved, verifyNative, nativeIsCurrent }) {
+export async function mergeProtectedToonflowCandidate(candidate, branch, readGitHub, { verifyNative, nativeIsCurrent }) {
   const prPath = `${REPOSITORY}/pulls/${candidate.pr}`;
   const openCandidate = pull => matchesPull(pull, candidate, branch)
     && pull.state === 'open' && pull.merged === false && pull.base.sha === candidate.base;
@@ -102,12 +65,7 @@ export async function mergeProtectedToonflowCandidate(candidate, branch, readGit
     return openCandidate(current) && master?.ref === TOONFLOW.baseRef && master.object?.type === 'commit'
       && master.object.sha === candidate.base && nativeCurrent;
   };
-  const existing = await latestQaStatus(readGitHub, candidate.head);
   if (!await stillCurrent()) return 'held';
-  const published = await ensureQaStatus(readGitHub, candidate.head, existing, approved, native);
-  if (!published) return 'held';
-  const [current, latestStatus] = await Promise.all([stillCurrent(), latestQaStatus(readGitHub, candidate.head)]);
-  if (!current || !statusMatches(latestStatus, published) || latestStatus.id !== published.id) return 'held';
 
   // GitHub checks the requested HEAD atomically and enforces the ordinary branch rules.
   // The frozen base is read before the request and verified on the resulting squash parent.

@@ -6,9 +6,9 @@ import {createHash,randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import {createF1Sandbox} from './sandbox.mjs';
 import {createPotetoQaProbe} from '../fleet-worker/poteto-qa-probe.mjs';
-import {issuePotetoQa,potetoQaObservationDigest} from '../fleet-worker/poteto-qa-issuer.mjs';
+import {buildF1Evidence} from '../../src/f1-authority-evidence/evidence.js';
 
-test('protected probe executes three real Docker drivers at fixed Git revisions, issuer writes typed HTTP/PG proof',async()=>{
+test('protected probe executes three real Docker drivers at fixed Git revisions, reads historical HTTP/PG proof',async()=>{
  const s=await createF1Sandbox({fullGit:true});
  try{
   const source=await s.register();assert.equal(source.status,200,JSON.stringify(source.body));
@@ -31,32 +31,34 @@ test('protected probe executes three real Docker drivers at fixed Git revisions,
   const probe=createPotetoQaProbe({manifest,command:fixtureTransport(s,observedDocker(actualDriverReports)),docker:process.env.F1_DOCKER_BIN||'docker'});
   const executions=[];
   const stdin=JSON.stringify({purpose:'isolated F1 backend contract verification',seed:0xF12026});
-  const envelope=await issuePotetoQa({pin:{task_id:s.id,...s.match,authority_digest:authority.digest},qaActor:'fixture:independent-qa',stdin},{
-   signingKey:s.privateKey,
-   readPullRequest:async()=>({repo:s.match.repo,pr:s.match.pr,base,head,state:'OPEN',merged:false}),
-   readTask:async()=> (await s.pool.query('SELECT * FROM tasks WHERE id=$1',[s.id])).rows[0],
-   readAuthority:async()=>{const response=await s.client('get','/candidate/authority').query(s.match);assert.equal(response.status,200);return response.body.authority;},
-   runRevision:async input=>{
-    const report=await probe({repo:input.repo,task_id:input.task_id,candidate_revision:input.candidate_revision,revision:input.revision,qa_run_id:input.qa_run_id,stdin:input.stdin,
-     stdin_sha256:createHash('sha256').update(input.stdin).digest('hex'),criteria:input.criteria,f1_authority:input.f1_authority});
-    assert.equal(report.observations.length,3);assert.ok(report.observations.every(item=>item.passed),JSON.stringify(actualDriverReports));
-    const result={provider:'codex',code:0,...report,actor:input.qa_actor};
-    // Native model judgment is an explicit local fixture; all business observations above are real Docker executions.
-    result.stdout=[{type:'thread.started',thread_id:randomUUID()},{type:'turn.started'},
-     {type:'item.completed',item:{type:'agent_message',text:JSON.stringify({verdict:'PASS',evidence_sha256:potetoQaObservationDigest(result)})}},
-     {type:'turn.completed'}].map(JSON.stringify).join('\n');
-    executions.push({revision:input.revision,observations:report.observations.map(item=>({...item,bytes:item.bytes.toString('base64')}))});
-    return result;
-   },
-   writeProof:async({independent_e2e})=>{const response=await s.client('post','/candidate/independent').query(s.match).send({independent_e2e});return response.status===200&&response.body.verdict==='pass';},
-  });
-  const stored=(await s.pool.query("SELECT result->'independent_e2e' AS envelope FROM tasks WHERE id=$1",[s.id])).rows[0].envelope;
-  assert.deepEqual(stored,envelope);
-  const checked=await s.client('get','/candidate/independent').query(s.match);assert.equal(checked.status,200);
-  const body=JSON.parse(Buffer.from(envelope.body,'base64url'));assert.equal(body.f1_authority.layers.length,3);
-  const evidence={scope:'real Docker/HTTP/PG/local-Git, fixture signer and fixture native judgment; not production QA',image,base,head,authority,
+  const input_sha256=createHash('sha256').update(stdin).digest('hex');
+  const body=await s.proof(authority);
+  body.base=base;body.head=head;
+  for(const revision of [base,head]){
+   const report=await probe({repo:s.match.repo,task_id:s.id,candidate_revision:head,revision,qa_run_id:body.qa_run_id,
+    stdin,stdin_sha256:input_sha256,criteria:authority.layers.map(({criterion})=>({criterion})),f1_authority:authority});
+   assert.equal(report.observations.length,3);
+   assert.ok(report.observations.every(item=>item.passed),JSON.stringify(actualDriverReports));
+   const side=revision===base?'base':'head';
+   for(const item of body.evidence){
+    const observed=report.observations.find(row=>row.criterion===item.criterion);
+    item.input_sha256=input_sha256;
+    item[side]={observation:observed.observation,sha256:createHash('sha256').update(observed.bytes).digest('hex')};
+   }
+   if(revision===head)body.f1_authority=buildF1Evidence(authority,{head,input_sha256,qa_run_id:body.qa_run_id},report.observations);
+   executions.push({revision,observations:report.observations.map(item=>({...item,bytes:item.bytes.toString('base64')}))});
+  }
+  const checked=await s.readHistoricalProof(body);
+  assert.equal(checked.status,200,JSON.stringify(checked.body));
+  assert.equal(checked.body.independent.qa_run_id,body.qa_run_id);
+  assert.equal(checked.body.independent.head,head);
+  assert.equal(checked.body.independent.base,base);
+  const stored=(await s.pool.query("SELECT result->'independent_e2e' AS proof FROM tasks WHERE id=$1",[s.id])).rows[0].proof;
+  assert.deepEqual(stored,body);
+  assert.equal(body.f1_authority.layers.length,3);
+  const evidence={scope:'real Docker/HTTP/PG/local-Git, fixture native judgment; not production QA',image,base,head,authority,
    executions,driver_reports:actualDriverReports,typed_proof:body.f1_authority,http_readback:checked.body};
-  if(process.env.F1_EVIDENCE_DIR){await fs.mkdir(process.env.F1_EVIDENCE_DIR,{recursive:true});await fs.writeFile(process.env.F1_EVIDENCE_DIR+'/probe-issuer.json',JSON.stringify(evidence,null,2));}
+  if(process.env.F1_EVIDENCE_DIR){await fs.mkdir(process.env.F1_EVIDENCE_DIR,{recursive:true});await fs.writeFile(process.env.F1_EVIDENCE_DIR+'/probe-evidence.json',JSON.stringify(evidence,null,2));}
  }finally{await s.close();}
 });
 
@@ -96,7 +98,7 @@ test('protected real Docker observers reject broken business validation and cand
    const report=await probe({repo:s.match.repo,task_id:s.id,candidate_revision:revision,revision,qa_run_id:randomUUID(),stdin,stdin_sha256:createHash('sha256').update(stdin).digest('hex'),criteria:authority.layers.map(({criterion})=>({criterion})),f1_authority:authority});
    assert.equal(report.observations.length,3);
    const failed=report.observations.filter(item=>!item.passed);assert.ok(failed.length>=1);
-   const expected=mutation.name==='validation-bypass'?/missing observed layer|explore missing/:/F1_CANDIDATE_EXIT:0/;
+   const expected=mutation.name==='validation-bypass'?/missing F1 proof|missing observed layer|explore missing/:/F1_CANDIDATE_EXIT:0/;
    // Capture real protected stdout rather than inferring a red result from collection or imports.
    const artifacts=report.observations.map(item=>JSON.parse(item.bytes));
    const actualReports=driverReports.slice(reportStart);

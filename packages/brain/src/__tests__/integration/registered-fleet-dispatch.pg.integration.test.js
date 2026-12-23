@@ -37,7 +37,6 @@ const version=randomUUID(), machine='ed3555dc-4777-446c-bdf0-d928d6a08ef1';
 const base='b'.repeat(40), branch='cp-fleet-bridge';
 let fixture, root, server, hits, endpoint;
 const key='local-fixture-token-' + randomUUID();
-const profileNames=slug=>slug===repo?['managed-coding-registered','managed-coding-registered-qa']:['managed-coding-workspace','managed-coding-qa'];
 
 beforeEach(async () => {
   harness.budgetAvailable=true;
@@ -113,10 +112,9 @@ async function enqueue(physical,{forge=false,revoke=false,wide=false}={}) {
     map_scope:scope,orchestrator:'codex-bridge'};
   const p=harness.pool;
   await p.query('INSERT INTO map_scope_repositories(repo,adapter_config) VALUES ($1,$2)',[slug,{source_repo:physical}]);
-  for (const [i,profile] of profileNames(physical).entries()) {
-    await p.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,repo_scope,profile_id,state)
-      VALUES ($1,$2,'harness','codex','team6',$3,$4,$5)`,[randomUUID(),version,wide&&i===1?[physical,'perfectuser21/unrelated']:[physical],profile,revoke&&i===1?'revoked':'active']);
-  }
+  const profile=registered?'managed-coding-registered':'managed-coding-workspace';
+  await p.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,repo_scope,profile_id,state)
+      VALUES ($1,$2,'harness','codex','team6',$3,$4,$5)`,[randomUUID(),version,wide?[physical,'perfectuser21/unrelated']:[physical],profile,revoke?'revoked':'active']);
   await p.query(`INSERT INTO tasks(id,title,description,prd_content,task_type,status,priority,payload,project_id,metadata,execution_attempts,created_at,queued_at,updated_at)
     VALUES($1,$2,'修复已登记的编程路径','按原任务验证运行回执','codex_dev','queued','P1',$3,$4,'{}',0,now(),now(),now())`,[id,'独立回归 '+id,payload,project]);
   await p.query(`INSERT INTO work_routing_receipts(id,task_id,anchor_generation,created_at,router_version,work_kind,change_kind,
@@ -170,7 +168,7 @@ it('登记仓 P0 任务在编程配额满时留在队列，归还本轮认领',a
   await expectNoWorkerRun(id);
 });
 
-it('全局 drain 阻止已获得双授权的 Workspace 候选进入 Fleet',async ()=>{
+it('全局 drain 阻止已获得单仓开发授权的 Workspace 候选进入 Fleet',async ()=>{
   const id=await enqueue(ws);
   const drained=await drainTick();
   try {
