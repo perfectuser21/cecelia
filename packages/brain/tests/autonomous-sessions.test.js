@@ -48,6 +48,14 @@ describe('scanAutonomousSessions', () => {
     expect(s.elapsed_seconds).toBeGreaterThanOrEqual(0);
   });
 
+  it('新单只显示已有的交付记录，未记录的步骤不补为待办', async () => {
+    const file = join(tmpRepo, '.dev-mode.cp-pstack');
+    writeFileSync(file, 'dev\nbranch: cp-pstack\n');
+    expect((await scanAutonomousSessions(tmpRepo))[0].steps).toEqual({});
+    writeFileSync(file, 'dev\nstep_4_ship: done\nstep_1_spec:  \nstep_5_private: internal\n');
+    expect((await scanAutonomousSessions(tmpRepo))[0].steps).toEqual({ step_4_ship: 'done' });
+  });
+
   it('harness_mode: true → 正确解析', async () => {
     writeFileSync(join(tmpRepo, '.dev-mode.cp-h'), [
       'dev', 'branch: cp-h', 'harness_mode: true', 'step_2_code: pending'
