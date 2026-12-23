@@ -2,8 +2,15 @@
 set -euo pipefail
 
 branch=$(git symbolic-ref -q HEAD 2>/dev/null) || exit 0
-if remote_head=$(git symbolic-ref -q refs/remotes/origin/HEAD); then
-    default_branch=${remote_head#refs/remotes/origin/}
+remote=origin
+if ! remote_head=$(git symbolic-ref -q refs/remotes/origin/HEAD); then
+    remote=$(git config --get "branch.${branch#refs/heads/}.remote" || git remote)
+    if [[ -n "$remote" && "$remote" != . && "$remote" != *$'\n'* ]]; then
+        remote_head=$(git symbolic-ref -q "refs/remotes/$remote/HEAD" || true)
+    fi
+fi
+if [[ -n "$remote_head" ]]; then
+    default_branch=${remote_head#"refs/remotes/$remote/"}
 else
     default_branch=$(git config --get init.defaultBranch || true)
 fi
