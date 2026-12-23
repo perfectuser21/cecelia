@@ -326,3 +326,25 @@ it('签名客户端拒绝错运行、额外文本和重放阶段，只接受本�
   await expect(read([event],0)).rejects.toThrow('coding_worker_receipt_unconfirmed');
   await expect(read([event],88,false)).rejects.toThrow('coding_worker_receipt_unconfirmed');
 });
+
+it('交互式 QA 经真实 HTTP 验签保留明确拒绝，拒收任意文本或错绑原因', async () => {
+  const identity = { task_id:randomUUID(), run_id:randomUUID(), request_nonce:randomUUID(), machine_id:machine,
+    repo:'perfectuser21/cecelia', pr:42, base:'a'.repeat(40), head:'b'.repeat(40),
+    development_run_id:null, criteria_sha256:'1'.repeat(64) };
+  const state = {status:'exited', exit_code:1, signal:null, qa_failure_reason:'verdict_rejected'};
+  const server = createFleetWorkerServer({machineId:machine, attemptToken:token, potetoQaRunner:{inspect:async()=>state}});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try {
+    const endpoint = `http://127.0.0.1:${server.address().port}`;
+    const read = () => inspectCodingLaunch({endpoint, identity, token, qa:true});
+    await expect(read()).resolves.toMatchObject(state);
+    state.qa_failure_reason = 'private output';
+    await expect(read()).rejects.toThrow();
+    state.qa_failure_reason = 'session_failed';
+    state.exit_code = 0;
+    await expect(read()).rejects.toThrow();
+    state.exit_code = 1;
+    identity.development_run_id = randomUUID();
+    await expect(read()).rejects.toThrow();
+  } finally { server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); }
+});

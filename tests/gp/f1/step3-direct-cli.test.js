@@ -424,3 +424,42 @@ it.each(['acceptance', 'github-evidence', 'regression'])('独立双版验收快�
   expect(run.error).toBeUndefined();
   expect(run.status, run.stderr).toBe(0);
 }, 12000);
+
+import { recordCodingQaFailure } from '../../../packages/brain/src/lib/coding-qa-failure.js';
+
+async function failedRun(f, reason, retry = '21') {
+  const { task, pin } = f;
+  const { repo, pr, base, head, criteria_sha256 } = pin;
+  const seed = [task.id, null, task.claimed_by, repo, pr, base, head, criteria_sha256];
+  const worker = { status: 'exited', exit_code: 1, signal: null, repo, criteria_sha256,
+    development_run_id: null, run_id: contract.qaRunId([...seed, retry]), qa_failure_reason: reason };
+  await recordCodingQaFailure({ query: async (_, values) => {
+    task.result.coding_pathway_qa_failure = values[1];
+  } }, task, { ...pin, retry }, worker);
+  pin.run_id = contract.qaRunId([...seed, String(Number(retry) + 1)]);
+  pin.development_run_id = null;
+  return task.result.coding_pathway_qa_failure;
+}
+
+it('受保护重验只接受匹配的旧失败和新运行，失败不签发，明确拒绝不被覆盖', async () => {
+  const f = fixture();
+  const { submit, writeProof, read } = await signedFixture(f);
+  const prior = await failedRun(f, 'session_failed');
+  expect(prior.qa_failure_reason).toBe('session_failed');
+  for (const patch of [{ repo: 'other' }, { run_id: f.pin.run_id }, { base: 'e'.repeat(40) },
+    { head: 'a'.repeat(39)+'2' }, { pr: 0 }, { criteria_sha256: 'c'.repeat(64) }, { development_run_id: randomUUID() },
+    { authority_digest: 'd'.repeat(64) }, { qa_failure_reason: 'verdict_rejected' }, { retry: '29' }]) {
+    f.task.result.coding_pathway_qa_failure = { ...prior, ...patch };
+    await expect(submit()).rejects.toThrow();
+  }
+  expect(f.runs).toHaveLength(0);
+  f.task.result.coding_pathway_qa_failure = prior;
+  f.answer = { verdict: 'FAIL' };
+  await expect(submit()).rejects.toThrow('direct_qa_failed');
+  expect(writeProof).not.toHaveBeenCalled();
+  const rejection = await failedRun(f, 'verdict_rejected', '22');
+  expect(rejection.qa_failure_reason).toBe('verdict_rejected');
+  await failedRun(f, 'session_failed', '23');
+  expect(f.task.result.coding_pathway_qa_failure).toEqual(rejection);
+  expect(read()).toBeNull();
+});

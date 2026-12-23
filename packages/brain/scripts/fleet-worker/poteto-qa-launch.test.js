@@ -127,11 +127,12 @@ it('正式 CLI 在无待验项时向 Git 请求基线和候选，不因循环依
   const local = name => fileURLToPath(new URL(name, import.meta.url));
   const run = spawnSync(process.execPath, ['--import', local('./fixtures/qa-direct-cli-preload.mjs'),
     local('./poteto-qa-launch.mjs'), 'profile', 'pin'], {
-    cwd, env: { HOME: cwd, PATH: process.env.PATH }, encoding: 'utf8', timeout: 8000,
+    cwd, stdio: ['ignore','pipe','pipe','pipe'], env: { HOME: cwd, PATH: process.env.PATH }, encoding: 'utf8', timeout: 8000,
   });
   expect(run.stdout, '退出码 ' + run.status + ' ' + run.stderr).toBe(JSON.stringify([
     'https://github.com/perfectuser21/cecelia.git', 'b'.repeat(40), 'a'.repeat(40),
   ]));
   expect(run.status).toBe(1);
+  expect(run.output[3]).toBe('verification_failed');
   expect(run.stderr).toContain('poteto_qa_not_verified');
 });
