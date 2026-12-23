@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { investigationRevision } from '../../lib/coding-investigation-contract.js';
-import { codingReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
 
 const query = vi.fn();
 vi.mock('../../db.js', async () => ({
@@ -51,4 +51,31 @@ describe.each(['dev', 'codex_dev'])('首次登记 P-Stack 剧本 %s', task_type 
     expect((await register(old, old)).status).toBe(200);
     expect((await register(valid, old)).body.code).toBe('CODING_PATHWAY_SELECTION_IMMUTABLE');
   });
+});
+
+it('原单 PATCH 只能给已有复验报告追加关联，拒绝随请求补造报告', async () => {
+  const { ship_candidate: candidate } = codingStageReceipt(id);
+  const { head_sha, actor } = candidate;
+  const original = { ...candidate.evidence[0], command: 'node --test', result: '通过' };
+  const criterion = valid.acceptance[0];
+  const report = { path: '/tmp/verification', command: 'node --test', result: 'PASS', sha256: 'f'.repeat(64),
+    verifier: 'independent', head_sha, base_sha: 'd'.repeat(40) };
+  candidate.evidence = [original];
+  candidate.dod_evidence = { [criterion]: original.sha256 };
+  const task = { id, task_type: 'dev', status: 'in_progress', claimed_by: actor, executor_kind: 'headed-session',
+    payload: { repo: 'cecelia', work_kind: 'coding_mutation', headed_manual: 'true', base_sha: 'b'.repeat(40),
+      routing_receipt_id: 'cd59158c-95fe-4fcf-aa37-9ef4edb7bb46' },
+    result: { coding_pathway_selection: valid, ship_candidate: candidate } };
+  const result = { ship_candidate: { ...candidate, evidence: [original, report], dod_report_link: {
+    criterion, original_sha256: original.sha256, report_sha256: report.sha256,
+    verifier: report.verifier, head_sha, base_sha: report.base_sha } } };
+  async function append() {
+    query.mockReset().mockResolvedValueOnce({ rows: [task] }).mockResolvedValueOnce({ rows: [task] });
+    return request(app).patch('/api/brain/tasks/' + id).send({ result });
+  }
+  expect((await append()).status).toBe(422);
+  expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
+  candidate.evidence.push(report);
+  expect((await append()).status).toBe(200);
+  expect(query.mock.calls.find(([sql]) => sql.includes('UPDATE tasks'))[1]).toContain(JSON.stringify(result));
 });
