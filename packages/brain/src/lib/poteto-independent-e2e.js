@@ -1,3 +1,5 @@
+import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
+import { CODING_QA_FAILURE, failureCode } from './coding-qa-failure.js';
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { hasCompleteCodingPathwayEvidence, readTaskCodingSelection } from './coding-pathway-completion.js';
@@ -35,13 +37,47 @@ export function readIndependentE2E(task, identity, publicKey, stagePending = [],
   return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending, authority) : null;
 }
 
+const revision = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+export function blocksDirectQa(task, { repo, pr, head }, qaRunId) {
+  if (!Object.hasOwn(task.result, CODING_QA_FAILURE)) return false;
+  const failure = task.result[CODING_QA_FAILURE];
+  const candidate = task.result.ship_candidate;
+  const criteria = author.criteriaDigest(task.result.coding_pathway_selection?.acceptance);
+  if (!failure || repo !== author.CECELIA_REPO || !author.headedAuthorTask(task)
+    || author.headedRepo(task) !== repo || !criteria || !run(task.id) || !text(task.claimed_by)
+    || candidate?.actor !== task.claimed_by || candidate.task_id !== task.id || candidate.repo !== repo
+    || candidate.pr_number !== pr || !revision(head) || candidate.head_sha !== head) return true;
+  const { history = [], ...last } = failure;
+  if (!Array.isArray(history)) return true;
+  return [...history, last].some(row => {
+    if (!row || Object.hasOwn(row, 'history') || row.head === head || row.run_id === qaRunId
+      || row.repo !== repo || row.pr !== pr
+      || !revision(row.head) || !revision(row.base) || row.head === row.base
+      || row.development_run_id !== null || row.criteria_sha256 !== criteria
+      || (row.exit_code !== null && (!Number.isInteger(row.exit_code) || row.exit_code <= 0 || row.exit_code > 255))
+      || row.code !== failureCode(row.exit_code)) return true;
+    const seed = [task.id, null, candidate.actor, repo, pr, row.base, row.head];
+    if (row.authority_digest !== undefined) {
+      if (!hash(row.authority_digest)) return true;
+      seed.push(row.authority_digest);
+    }
+    seed.push(criteria);
+    if (row.retry !== null) {
+      if (typeof row.retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(row.retry)) return true;
+      seed.push(row.retry);
+    }
+    return author.qaRunId(seed) !== row.run_id;
+  });
+}
+
 export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
   const previous = readSignedIndependentBody(task.result.independent_e2e, publicKey);
   const direct = previous?.schema_version === 'poteto-direct-cli-e2e/v1';
   const pair = previous?.comparisons?.[0] ?? previous;
   const base = direct ? pair.base?.revision : previous?.base;
   const head = direct ? pair.head?.revision : previous?.head;
-  if (identity.repo !== 'perfectuser21/cecelia' || !previous || task.result.coding_pathway_qa_failure
+  if (identity.repo !== 'perfectuser21/cecelia' || !previous || blocksDirectQa(task, identity)
     || task.result[QA_STAGE_SEAL] || previous.stage_approval_sha256 !== undefined
     || ![base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
     || (base === identity.base && head === identity.head)) return false;
@@ -124,7 +160,7 @@ function readDirectClaims(task, identity, p, pending, authority) {
       })) return null;
   } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
   if (!Array.isArray(pending) || pending.length || !selection || !candidate
-    || task.result.coding_pathway_qa_failure || task.result[QA_STAGE_SEAL]
+    || blocksDirectQa(task, identity, p.qa_run_id) || task.result[QA_STAGE_SEAL]
     || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo
     || !Number.isSafeInteger(p.pr) || p.pr < 1 || p.pr !== identity.pr || p.pr !== candidate.pr_number
     || !run(p.task_id) || p.task_id !== task.id || p.task_id !== candidate.task_id

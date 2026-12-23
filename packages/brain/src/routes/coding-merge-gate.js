@@ -229,7 +229,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
               return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
             }
             const { rows: updated } = await db.query(
-              `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure'${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
+              `UPDATE tasks SET result = jsonb_set(result${direct ? '' : " - 'coding_pathway_qa_failure'"}${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
                  ${writeSeal ? '|| $6::jsonb' : ''}, updated_at = NOW()
                WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
                  AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5

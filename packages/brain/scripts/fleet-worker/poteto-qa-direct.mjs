@@ -1,5 +1,5 @@
 import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
-import { canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { blocksDirectQa, canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
 import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
@@ -61,7 +61,7 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
     const context = liveQaStageContext(task, pin, pull);
     if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
-    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || (task.result.independent_e2e
+    if (task.result.qa_stage_seal || blocksDirectQa(task, pin, runId) || (task.result.independent_e2e
       && !canRefreshIndependentE2E(task, pin, publicKey, authority))
       || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
@@ -70,8 +70,8 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     return { context, previous: task.result.independent_e2e?.signature, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
   }
 
-  const before = await current();
   const runId = input.run_id === undefined ? randomUUID() : input.run_id;
+  const before = await current();
   if (typeof runId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId)
     || runId === before.context.developmentRunId) throw Error('direct_qa_run_invalid');
   const { acceptance } = before.context;
