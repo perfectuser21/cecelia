@@ -35,6 +35,7 @@ export async function preFlightCheck(task, opts = {}) {
   // System-generated tasks do not need PRDs — skip description/content checks
   // 名单见 lib/task-type-registry.js（SYSTEM_TASK_TYPES）。
   const isSystemTask = SYSTEM_TASK_TYPES.includes(task.task_type);
+  const isCodexDev = task.task_type === 'codex_dev';
 
   // Check 1: Title validation
   // 秋米任务来自 Notion 中文排单，2 个汉字已能表意（「抖音养号」曾被 5 字下限三振，任务 0d4215f2）。
@@ -42,7 +43,7 @@ export async function preFlightCheck(task, opts = {}) {
   if (!task.title || task.title.trim().length === 0) {
     issues.push('Task title is empty');
     suggestions.push('Provide a descriptive title');
-  } else if (task.title.trim().length < minTitle) {
+  } else if (!isCodexDev && task.title.trim().length < minTitle) {
     issues.push(`Task title too short (< ${minTitle} characters)`);
     suggestions.push(`Use a more descriptive title (minimum ${minTitle} characters)`);
   }
@@ -52,12 +53,15 @@ export async function preFlightCheck(task, opts = {}) {
   // Use description / prd_content / payload.prd_summary as fallback —
   // autonomous-created tasks often place the PRD in payload.prd_summary
   // instead of the top-level description column.
-  const descContent = task.description || task.prd_content || task.payload?.thin_prd || task.payload?.prd_summary;
+  const sources = [task.description, task.prd_content, task.payload?.thin_prd, task.payload?.prd_summary];
+  const descContent = isCodexDev
+    ? sources.find(value => typeof value === 'string' && value.trim())
+    : sources.find(Boolean);
   if (!isSystemTask) {
     if (!descContent || descContent.trim().length === 0) {
       issues.push('Task description is empty');
-      suggestions.push('Provide a PRD with clear requirements');
-    } else if (descContent.trim().length < 20) {
+      suggestions.push(isCodexDev ? 'Provide a task description' : 'Provide a PRD with clear requirements');
+    } else if (!isCodexDev && descContent.trim().length < 20) {
       issues.push('Task description too short (< 20 characters)');
       suggestions.push('Provide more detailed requirements in the PRD');
     }
@@ -96,7 +100,7 @@ export async function preFlightCheck(task, opts = {}) {
   }
 
   // Check 5: Description content quality (basic heuristics)
-  if (descContent) {
+  if (!isCodexDev && descContent) {
     // Strip markdown code blocks and inline code before placeholder detection,
     // so that examples like `- Task ID: xxx` or ```sql ... xxx``` don't false-positive.
     const stripped = descContent
