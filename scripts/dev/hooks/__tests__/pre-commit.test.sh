@@ -9,7 +9,6 @@ export HOME="$sandbox" GIT_CONFIG_GLOBAL="$sandbox/gitconfig" GIT_CONFIG_NOSYSTE
 cd "$sandbox"
 git init -q -b main
 git remote add origin https://github.com/perfectuser21/zenithjoy-skills.git
-git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/release/stable
 
 check_branch() {
     local branch=$1 expected=$2 actual=0
@@ -19,6 +18,10 @@ check_branch() {
     [[ "$actual" == "$expected" ]]
 }
 
+git config init.defaultBranch staging
+check_branch staging 1
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/release/stable
+check_branch staging 0
 check_branch feature/my-feature 0
 check_branch cp-0610134109-test-feature 0
 touch .dev-mode.cp-0610134109-test-feature
