@@ -1,3 +1,4 @@
+import { managementTools, registerManagement } from './src/director-management.js';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -51,7 +52,7 @@ async function readBrain({ path, schema }) {
   }
 }
 
-async function handleMcp(req, res) {
+async function handleMcp(req, res, management) {
   const server = new McpServer({ name: 'cecelia-director', version: '1.0.0' });
   for (const [name, tool] of Object.entries(tools)) {
     server.registerTool(name, {
@@ -60,6 +61,7 @@ async function handleMcp(req, res) {
       annotations: { readOnlyHint: true },
     }, () => readBrain(tool));
   }
+  registerManagement(server, management);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined, enableJsonResponse: true,
   });
@@ -76,6 +78,7 @@ export function createDirectorApp({
   if (!aud?.trim() || !email?.trim()) {
     throw new Error('必须配置 DIRECTOR_ACCESS_AUD 和 DIRECTOR_ACCESS_EMAIL');
   }
+  const management = managementTools(process.env);
   const app = express();
   app.enable('case sensitive routing');
   app.enable('strict routing');
@@ -95,7 +98,7 @@ export function createDirectorApp({
     next();
   }
   app.post('/mcp', limit, authenticate, express.json(), (req, res, next) => {
-    handleMcp(req, res).catch(next);
+    handleMcp(req, res, management).catch(next);
   });
   app.all('/mcp', (_req, res) => {
     res.set('Allow', 'POST').status(405).json({
