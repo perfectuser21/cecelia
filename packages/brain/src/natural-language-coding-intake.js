@@ -95,6 +95,13 @@ function allowsFileInference(options) {
   return options.mapScope === undefined && options.repoHint === undefined && options.sourceIdPrefix === undefined;
 }
 
+function isWorkspaceFileDescription(description) {
+  const fault = /^(?:页面|登录|刷新|启动|离线|在线|提交|数据)?(?:加载|读取|写入|显示|渲染|保存|请求)?(?:失败|异常|错误|报错|超时|白屏|崩溃|无响应|异常退出|不生效)(?:问题)?$/u;
+  if (fault.test(description)) return true;
+  const assignment = /^(?:页面|按钮|菜单|表单|窗口|列表|导航栏)?(?:标题|名称|文案|文字|颜色|背景色|标签|提示语|默认值)(?:改为|设为|为)(\p{Script=Han}+)$/u.exec(description);
+  return Boolean(assignment && !/等我|待我|等待|审批|审核|批准|拍板|同意|确认后|暂不|仅|只|先|再|然后|同时|顺便|还|其他|改|执行|动手/u.test(assignment[1]));
+}
+
 function explicitFileTarget(command, workspace) {
   // Only one path and an optional short problem description; extra edit targets need an explicit scope.
   const target = command.replace(changeRequest, '').trim().replace(/[。！!]$/u, '');
@@ -107,7 +114,7 @@ function explicitFileTarget(command, workspace) {
     if (!/^(?:的|[ \t])/u.test(suffix)) return null;
     const description = suffix.trim().replace(/^的/u, '');
     if (!/^[\p{Script=Han}]+$/u.test(description) || /[与和或并另及]|修改|删除|更新|移除|创建|新增|添加/u.test(description)) return null;
-    if (workspace && /审批|批准|确认|同意|再|同时|顺便|还要|还需/u.test(description)) return null;
+    if (workspace && !isWorkspaceFileDescription(description)) return null;
   }
   const file = path[1] ?? path[2];
   if (marker === '根目录' && file.includes('/')) return null;
