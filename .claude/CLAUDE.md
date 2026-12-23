@@ -16,13 +16,12 @@
 cecelia/
 ├── packages/
 │   ├── brain/          # Brain 后端（调度/决策/保护，端口 5221）
-│   ├── engine/         # 开发工作流引擎（hooks/skills/DevGate）
 │   ├── quality/        # QA 基础设施
 │   └── workflows/      # Agent 协议 + N8N 配置
 ├── apps/
 │   ├── api/            # 前端 API 层（Workspace Core）
 │   └── dashboard/      # React UI（Workspace Dashboard）
-├── scripts/            # 共享脚本（DevGate、部署等）
+├── scripts/            # 共享脚本（开发工具、一致性检查、部署等）
 ├── DEFINITION.md       # Cecelia 系统定义（SSOT）
 └── docker-compose.yml  # 开发环境
 ```
@@ -43,15 +42,9 @@ cecelia/
 
 ---
 
-## 2. DevGate（强制门禁）
+## 2. Brain 一致性
 
-改动 Brain 代码前必须通过：
-
-```bash
-node scripts/facts-check.mjs          # 校验 DEFINITION.md 与代码一致
-bash scripts/check-version-sync.sh    # 校验版本四处同步
-node scripts/devgate/check-dod-mapping.cjs  # DoD→Test 映射
-```
+交付时核对 DEFINITION.md 与代码事实，并确保 Brain 版本同步。检查命令见硬规则。
 
 ---
 
@@ -99,8 +92,6 @@ Brain (Node.js, port 5221)
 
 - 不允许"估计" tick / action 数量
 - 不允许编造架构
-- 不允许跳过 DevGate（改 Brain 时）
-- 不允许在 facts-check 失败时继续编码
 - 不允许引用旧路径（cecelia/core/brain → 现在是 packages/brain）
 
 ---
@@ -187,10 +178,10 @@ Sub Area 对应关系：`packages/brain/` → brain，`scripts/dev/` → 开发�
 ### 危险操作确认
 7. 网络配置变更、分区操作、`docker rm -f` 生产容器、数据库 schema 直改、`ufw deny 22` 等危险操作，必须先告知风险并获得明确确认后才能执行。
 
-### Brain 改动门禁（DevGate）
-8. 改动 `packages/brain` 代码前必须依次通过：`node scripts/facts-check.mjs`、`bash scripts/check-version-sync.sh`、`node scripts/devgate/check-dod-mapping.cjs`。
-9. DevGate 校验失败时禁止继续编码，必须先修复校验问题。
-10. 不允许凭记忆/猜测编造架构、跳过 DevGate、引用已废弃的旧路径。
+### Brain 一致性
+8. 用 `node scripts/facts-check.mjs` 核对代码与声明的事实。
+9. 用 `bash scripts/check-version-sync.sh` 检查版本同步。事实或版本不一致时不得交付。
+10. 不允许凭记忆或猜测编造架构、引用已废弃的旧路径。
 
 ### 任务追踪
 11. 编程只用 P-Stack。原负责人通过团队 `/dev` 读取固定版本的 Poteto Mode，按适用的原版 PLAY 执行，按 Babysit 和 Shipping 跟进至授权的交付结果。
@@ -206,9 +197,9 @@ Sub Area 对应关系：`packages/brain/` → brain，`scripts/dev/` → 开发�
 17. 单文件超过 500 行需拆分；同一段逻辑重复出现 3 次以上需提取为函数。
 18. 完成任务后必须清理调试用的 `console.log`、注释掉的死代码、未使用的 import。
 
-### Bug 修复流程
-19. 修 bug 前必须先写一个能复现该 bug 的 failing test；业务回归必须调用真实生产实现或入口，禁止复制实现自证。
-20. 修复后将回归接入当前必需 CI；关键缺陷须在隔离副本破坏真实实现，确认业务断言报红，导入失败或未收集不算。功能仍在用时不得删其回归；功能退役须核实现行消费者并同步处置专属测试，保留历史数据兼容保障。
+### 业务回归
+19. 业务回归必须调用真实生产实现或入口，禁止复制实现自证。
+20. 缺陷回归须接入当前必需 CI。关键缺陷须证明业务断言能捕获故障，导入失败或未收集不算。功能仍在用时不得删其回归。功能退役须核实现行消费者并同步处置专属测试，保留历史数据兼容保障。
 
 ### 验收标准
 21. 功能验收必须验证真实产出效果（视频用 ffprobe、数据写入查记录）；明确必需门禁、告警、按需检查及尚未核验机制，不得把文件存在、模拟边界通过或一次 CI 绿灯当作真实业务验收。
