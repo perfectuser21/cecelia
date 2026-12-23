@@ -220,3 +220,19 @@ function recordPostQa(f) {
 }
 
 export { repo, head, base, pr, mergeSha, mergeTree, branch, taskId, runId, otherId, url, github, setup, recordReview, closePull, recordPostQa };
+
+export function shipping() {
+  const f = setup();
+  f.commit.tree = { sha: mergeTree };
+  const result = f.task.result;
+  delete result.coding_pathway_stage_verification;
+  result.coding_pathway_selection.acceptance = ['原用例通过'];
+  const sha256 = 'a'.repeat(64);
+  Object.assign(result.ship_candidate, {
+    current_run_id: runId, facts: ['原用例通过'], recorded_at: '2026-12-05T00:00:00Z',
+    evidence: [{ path: '/fixture/independent.json', sha256, command: 'node --test', result: 'PASS',
+      verifier: 'codex:reviewer', head_sha: head }],
+    dod_evidence: { 原用例通过: sha256 },
+  });
+  return f;
+}
