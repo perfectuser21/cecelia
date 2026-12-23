@@ -28,7 +28,8 @@ export const nativeFollowUpSql = `(tasks.result->'ship_candidate' ? 'dod_evidenc
 
 export function toonflowFollowUpRequest(task) {
   const match = FOLLOW_UP.exec(task.description) ?? ENGLISH_FOLLOW_UP.exec(task.description);
-  return match ? match.input.slice(match.index) : null;
+  if (!match) return null;
+  return match.input.slice(match.index + match[0].length).split(/[。！？；!?;]|\.(?=\s|$)/u, 1)[0];
 }
 
 export function readToonflowPreparation(task, result = task.result) {
