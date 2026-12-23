@@ -424,7 +424,9 @@ export function codingPathwayMutationError(task, patch, status) {
   const next = { ...old, ...patch };
   const updatedTask = { ...task, result: next };
   const candidate = next.ship_candidate;
-  if (touchesCandidate && usesShippingEvidence(old) && !preservesShippingEvidence(old,candidate)) {
+  if (touchesCandidate && (!preservesShippingEvidence(old,candidate)
+    || (Object.hasOwn(candidate ?? {},'dod_report_link') && (task.status !== 'in_progress'
+      || !selection || !readShippingEvidence(updatedTask))))) {
     return {code:'SHIP_EVIDENCE_IMMUTABLE',error:'同一候选不得删除或替换既有证据'};
   }
   if (touchesCandidate && usesShippingEvidence(next) && !touchesFull && !touchesStage) {
