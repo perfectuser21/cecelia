@@ -59,11 +59,18 @@ async function fixture(run, { workspace = false, toonflow = false, registered = 
       const actor = task.claimed_by, head = 'a'.repeat(40), pr_url = 'https://github.com/' + job.repo + '/pull/41';
       const proof = result.coding_pathway_verification;
       Object.assign(proof, { actor, head_sha: head, pr_url });
-      result.ship_candidate = { task_id: job.task_id, stage: 'candidate', actor, head_sha: head, pr_url,
+      result.ship_candidate = { task_id: job.task_id, stage: 'candidate', actor, head_sha: head, pr_url, repo: job.repo, pr_number: 41,
         evidence: proof.evidence.map(item => ({path:item.ref,sha256:item.sha256})) };
-      result.independent_e2e = { signature: 'fixture' };
-      result[registered ? 'registered_coding_qa_verified' : 'toonflow_coding_qa_verified'] = {
-        task_id: job.task_id, repo: job.repo, pr_url, base: binding.base_sha, head, run_id: currentRunId, signature: 'fixture',
+      const turn = verdict => ({ verdict, thread_id: randomUUID(), events_sha256: sum(verdict) });
+      const observed = observation => ({ observation, sha256: sum(observation) });
+      result.independent_e2e = {
+        schema_version: 'poteto-independent-e2e/v1', task_id: job.task_id, repo: job.repo, pr: 41,
+        base: binding.base_sha, head, development_run_id: currentRunId, development_actor: actor,
+        qa_run_id: randomUUID(), qa_actor: 'codex:reviewer', verdict: 'PASS',
+        playbook: proof.playbook, source_revision: proof.source_revision, codex: {base: turn('FAIL'), head: turn('PASS')},
+        evidence: proof.evidence.map(({criterion}) => ({
+          criterion, input_sha256: sum(criterion), base: observed('旧版失败'), head: observed('新版通过'),
+        })),
       };
     }
     res.end(JSON.stringify({id:job.task_id, status:done()?'completed':'in_progress', ...task,
@@ -327,6 +334,8 @@ describe('正式 Poteto Launcher',()=>{
       expect(model.skillsSource).toBe(join(dirname(requestFile),'.poteto-adapter','toonflow-coding-skills'));
       expect(model.bootstrapStatus).toBe(0);
       expect(model.args.join(' ')).toContain(skills);
+      expect(model.args.at(-1)).toContain('双版实测');
+      expect(model.args.at(-1)).not.toContain('独立签名');
       expect(model.workspaceManaged).toBeUndefined();
     },{toonflow:true});
   });

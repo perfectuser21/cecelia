@@ -5,7 +5,7 @@ import path from 'node:path';
 import net from 'node:net';
 import {execFileSync,fork} from 'node:child_process';
 import {createRequire} from 'node:module';
-import {randomUUID,generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 const repository=process.cwd();
 const protectedDependencies=existsSync('/opt/qa/package.json');
 const protectedExecution=Boolean(process.env.POTETO_F1_RUNTIME);
@@ -113,7 +113,6 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
   const fixtureCommit=git(source,'commit-tree',tree,'-p',base,'-m','test: fixed F1 isolated source');
   git(source,'update-ref','refs/heads/main',fixtureCommit);
   const revision=git(source,'rev-parse','HEAD');
-  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   let targetConnection=db.connectionString;
   if(protectedExecution){
    appRole='f1_app_'+randomUUID().replaceAll('-','');const appPassword=randomUUID();
@@ -150,7 +149,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
    // The observer owns files and database controls; candidate is a distinct OS user with narrow table permissions.
   }
   const targetConfig=path.join(root,'target.json');
-  await fs.writeFile(targetConfig,JSON.stringify({connectionString:targetConnection,schema,source,token,publicKey:publicKey.export({format:'pem',type:'spki'})}),{mode:protectedExecution?0o644:0o600});
+  await fs.writeFile(targetConfig,JSON.stringify({connectionString:targetConnection,schema,source,token}),{mode:protectedExecution?0o644:0o600});
   child=fork(path.join(repository,'packages/brain/scripts/f1-authority/target.mjs'),[targetConfig],{
    silent:true,execArgv:[],...(protectedExecution?{uid:65534,gid:65534}:{}),env:{PATH:process.env.PATH,HOME:root,LANG:'C.UTF-8',DB_HOST:'127.0.0.1',DB_NAME:'cecelia_scratch',DB_PORT:new URL(db.connectionString).port,CECELIA_INTERNAL_TOKEN:token}});
   child.stdout.resume();let stderr='';child.stderr.on('data',bytes=>{if(stderr.length<65536)stderr+=bytes.toString();});
@@ -175,7 +174,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
   await pool.query('INSERT INTO tasks(id,status,claimed_by,task_type,payload,result) VALUES($1,$2,$3,$4,$5,$6)',[id,'in_progress',selection.actor,'dev',{base_sha:base,mode:'headed',work_kind:'coding_mutation',map_scope:[]},result]);
   await pool.query('INSERT INTO harness_impact_contracts(task_id,status,contract_body) VALUES($1,$2,$3)',[id,'active',{affected_capabilities:[{capability_id:'F1'}],required_assertions:[{journey_step_link_id:I.cell_id}]}]);
   const match={repo,pr,base,head};
-  const sandbox={root,pool,source,revision,definition,client,match,id,result,privateKey,publicKey,isolationEvidence,
+  const sandbox={root,pool,source,revision,definition,client,match,id,result,isolationEvidence,
    async docsCandidate(){
     await fs.writeFile(path.join(source,'fixture-readme.md'),'isolated docs-only candidate\n');git(source,'add','fixture-readme.md');
     const tree=git(source,'write-tree'),head=git(source,'commit-tree',tree,'-p',revision,'-m','test: docs-only non-F1 candidate');
@@ -186,7 +185,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
    registry:async()=>{const response=await client('get','/f1-authority/registry');assertStatus(response,200);return response.body;},
    register:async(overrides={})=>{const registry=await client('get','/f1-authority/registry');assertStatus(registry,200);return client('post','/f1-authority/sources').send({revision,expected_registry_sha256:registry.body.registry_sha256,actor:'fixture:source-owner',mode:'scratch_candidate',...overrides});},
    authority:async()=>{const response=await client('get','/candidate/authority').query(match);if(response.status!==200)throw Error('F1_FIXTURE_AUTHORITY:'+JSON.stringify(response.body));return response.body.authority;},
-   async envelope(authority,mutate=()=>{}){
+   async proof(authority,mutate=()=>{}){
     const qa='339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24',input=inputSha256;
     const proof={schema_version:'poteto-independent-e2e/v1',task_id:id,repo,pr,base,head,development_run_id:null,development_actor:selection.actor,qa_run_id:qa,qa_actor:'fixture:independent-qa',playbook:selection.playbook,source_revision:poteto,verdict:'PASS',
      codex:{base:{thread_id:'375ca88b-7d28-4897-ac7d-0bb743f33167',events_sha256:'4'.repeat(64),verdict:'FAIL'},head:{thread_id:'0d3a4f59-2921-4ac3-a7ff-4657c542589f',events_sha256:'5'.repeat(64),verdict:'PASS'}},
@@ -194,7 +193,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
      f1_authority:{schema_version:'f1-qa-evidence/v1',authority_digest:authority.digest,authority_revision:authority.revision,
       activity_version_id:authority.activity_version_id,workflow_version_id:authority.workflow_version_id,source_set_sha256:authority.source_set_sha256,
       contract_sha256:authority.contract_sha256,head,input_sha256:input,qa_run_id:qa,layers:authority.layers.map(layer=>({...layer,revision:head,exit_code:0,artifact_sha256:'5'.repeat(64),observation_sha256:'6'.repeat(64)}))}};
-    mutate(proof);const bytes=Buffer.from(JSON.stringify(proof));return {body:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};
+    mutate(proof);return proof;
    },
    async close(){await stopTarget(child);await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);if(appRole)await admin.query(`DROP ROLE ${appRole}`);await admin.end();await db.stop();await fs.rm(root,{recursive:true,force:true});}
   };

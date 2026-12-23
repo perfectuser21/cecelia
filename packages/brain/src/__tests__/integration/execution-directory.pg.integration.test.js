@@ -29,7 +29,7 @@ beforeAll(async()=>{await admin.connect();await admin.query(`CREATE SCHEMA ${sch
 beforeEach(async()=>directory.refresh({pool}));
 afterAll(async()=>{await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();});
 it('真实迁移与导入保留18个通用派发目标，重复启动不会复活撤销授权',async()=>{
- expect(directory.targets()).toHaveLength(18);expect(Number((await pool.query('SELECT count(*) FROM execution_grants')).rows[0].count)).toBe(22);
+ expect(directory.targets()).toHaveLength(18);expect(Number((await pool.query('SELECT count(*) FROM execution_grants')).rows[0].count)).toBe(21);
  const auth=await authorize(pool,request());await revokeGrant({pool,grantId:auth.grantId});await importLegacyPolicy({pool,env});
  await expect(authorize(pool,request())).rejects.toThrow('execution_grant_denied');
  expect((await pool.query('SELECT state FROM execution_grants WHERE id=$1',[auth.grantId])).rows[0].state).toBe('revoked');
@@ -77,10 +77,10 @@ it('迁移只给 Workspace 独立验收权限，并保留撤销状态', async ()
   client.release();
  }
 });
-it('新执行目录的验收授权只认可指定仓库、账号和 profile', async () => {
+it('新执行目录不再授予旧验收权限', async () => {
  const qa = { ...request(), profileId: 'managed-coding-qa', account: 'team6',
   repo: 'perfectuser21/zenithjoy-workspace' };
- expect(await authorize(pool, qa)).toMatchObject({ grant: { profile_id: qa.profileId, repo_scope: [qa.repo] } });
+ await expect(authorize(pool, qa)).rejects.toThrow('execution_grant_denied');
  await expect(authorize(pool, { ...qa, profileId: MANAGED_CODING_PROFILE })).rejects.toThrow('execution_grant_denied');
  await expect(authorize(pool, { ...qa, profileId: '' })).rejects.toThrow('execution_grant_denied');
  await expect(authorize(pool, { ...qa, repo: 'perfectuser21/cecelia' })).rejects.toThrow('execution_grant_denied');

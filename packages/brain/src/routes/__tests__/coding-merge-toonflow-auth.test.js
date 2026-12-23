@@ -27,8 +27,6 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
   const endpoints = [
     ['get', '/candidate'],
     ['get', '/candidate/independent'],
-    ['post', '/candidate/independent/start'],
-    ['get', '/candidate/independent/inspect'],
   ];
 
   let app, query, fetchGithub, dispatchQa, reconcileMerge, observeCiFailure, other;
@@ -81,20 +79,16 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
     return request(app)[method](gate + endpoint).query(params).set(scopedHeader, scopedToken);
   }
 
-  it('只允许候选、读取签名、启动和检查，沿用同仓、master 及原任务核验', async () => {
+  it('只允许候选与独立证据读回，沿用同仓、master 及原任务核验', async () => {
     await call('get', '/candidate').expect(200);
     await call('get', '/candidate/independent').expect(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
-    await call('post', '/candidate/independent/start', { ...identity, task_id: id }).expect(202);
-    await call('get', '/candidate/independent/inspect', { ...identity, task_id: id }).expect(200);
-    expect(query).toHaveBeenCalledTimes(4);
-    expect(fetchGithub).toHaveBeenCalledTimes(6);
-    expect(dispatchQa.mock.calls.map(([argument]) => argument.action)).toEqual(['start', 'inspect']);
-    await call('post', '/candidate/independent/start', { ...identity, base: '0'.repeat(40) }).expect(409);
-    await call('get', '/candidate/independent/inspect', { ...identity, task_id: '2d67a50b-c2bb-4152-9c44-4e1a6f4a2e16' }).expect(409);
-    expect(dispatchQa).toHaveBeenCalledTimes(2);
+    await call('post', '/candidate/independent/start', { ...identity, task_id: id }).expect(404);
+    await call('get', '/candidate/independent/inspect', { ...identity, task_id: id }).expect(404);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(dispatchQa).not.toHaveBeenCalled();
   });
 
-  it('四个专用入口拒绝跨仓、重复字段、未知字段和错误凭据且不读取原单', async () => {
+  it('只读入口拒绝跨仓、重复字段、未知字段和错误凭据且不读取原单', async () => {
     for (const [method, endpoint] of endpoints) {
       for (const repo of ['perfectuser21/zenithjoy-workspace', 'perfectuser21/cecelia', 'other/zenithjoy-toonflow']) {
         await call(method, endpoint, { ...identity, repo }).expect(403);
@@ -108,7 +102,7 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
     expect(dispatchQa).not.toHaveBeenCalled();
   });
 
-  it('专用凭据无法 POST 写签名、恢复、修复结单、访问其他内部 API 或使用 HEAD/非规范路径', async () => {
+  it('专用凭据无法 POST 写独立证据、恢复、修复结单、访问其他内部 API 或使用 HEAD/非规范路径', async () => {
     await call('post', '/candidate/independent').send({ independent_e2e: { body: 'test', signature: 'test' } }).expect(401);
     await call('post', '/reconcile').send({ task_id: id }).expect(401);
     await call('post', '/recover-ci').send({}).expect(401);

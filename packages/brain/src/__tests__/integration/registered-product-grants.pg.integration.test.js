@@ -10,7 +10,7 @@ const slug = 'perfectuser21/zenithjoy-skills';
 const url = process.env.TEST_DATABASE_URL;
 const admin = new pg.Pool(url ? {connectionString:url} : DB_DEFAULTS);
 let db, schema, plan, receipt;
-const grantProfiles=['managed-coding-registered','managed-coding-registered-qa'];
+const grantProfiles=['managed-coding-registered'];
 async function enroll(apply=true, spec=plan, host=receipt) {
   return applyRegisteredGrants(db, spec, host, {apply});
 }
@@ -47,6 +47,7 @@ it('只读计划、并发重复登记、原单签收和来源到期上限', asyn
   expect(one.grant_ids).toEqual(two.grant_ids);
   const {rows}=await db.query('SELECT * FROM execution_grants WHERE profile_id=ANY($1) ORDER BY profile_id',[grantProfiles]);
   expect(rows.map(row=>row.profile_id)).toEqual(grantProfiles);
+  expect((await db.query("SELECT id FROM execution_grants WHERE profile_id='managed-coding-registered-qa'")).rowCount).toBe(0);
   const source=(await db.query("SELECT expires_at FROM execution_grants WHERE profile_id='managed-coding'")).rows[0];
   for (const row of rows) {
     expect(row.repo_scope).toEqual([slug]); expect(row.expires_at).toEqual(source.expires_at);

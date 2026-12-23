@@ -25,7 +25,7 @@ export async function resolveCanonicalRoutingEvidence(request, repositoryFacts) 
   }
   let baseSha = request.base_sha ?? null;
   const source = repositoryFacts.find(fact => fact.repo === request.repo)?.source_repo;
-  if (!baseSha && registeredProfile(source, 'coding')) baseSha = (await readRegisteredBase(source)).base_sha;
+  if (!baseSha && registeredProfile(source)) baseSha = (await readRegisteredBase(source)).base_sha;
   if (!baseSha) {
     try {
       baseSha = execFileSync(

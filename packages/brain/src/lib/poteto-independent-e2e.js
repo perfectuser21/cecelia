@@ -1,10 +1,9 @@
 import {validateF1Evidence} from '../f1-authority-evidence/evidence.js';
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { hasCompleteCodingPathwayEvidence, readTaskCodingSelection } from './coding-pathway-completion.js';
 
 const digest = /^[a-f0-9]{64}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const encoding = /^[A-Za-z0-9_-]+$/;
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const hash = value => typeof value === 'string' && digest.test(value);
 const caseId = /^[a-z][a-z0-9-]{0,63}$/;
@@ -16,27 +15,13 @@ const nativeRun = value => run(value?.thread_id) && hash(value.events_sha256)
   && ['PASS', 'PASS+NOTES', 'FAIL'].includes(value.verdict);
 export const QA_STAGE_SEAL = 'qa_stage_seal';
 
-export function readSignedIndependentBody(envelope, publicKey) {
-  if (!publicKey || typeof envelope?.body !== 'string' || envelope.body.length > 65536 || !encoding.test(envelope.body)
-    || typeof envelope.signature !== 'string' || envelope.signature.length !== 86 || !encoding.test(envelope.signature)) return null;
-
-  try {
-    const key = publicKey.type === 'public' ? publicKey : createPublicKey(publicKey);
-    const body = Buffer.from(envelope.body, 'base64url');
-    if (key.asymmetricKeyType !== 'ed25519' || !verify(null, body, key, Buffer.from(envelope.signature, 'base64url'))) return null;
-    return JSON.parse(body.toString('utf8'));
-  } catch {
-    return null;
-  }
-}
-
-export function readIndependentE2E(task, identity, publicKey, stagePending = [], authority = null) {
-  const proof = readSignedIndependentBody(task.result.independent_e2e, publicKey);
+export function readIndependentE2E(task, identity, stagePending = [], authority) {
+  const proof = task.result?.independent_e2e;
   return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending, authority) : null;
 }
 
-export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
-  const previous = readSignedIndependentBody(task.result.independent_e2e, publicKey);
+export function canRefreshIndependentE2E(task, identity, authority) {
+  const previous = task.result?.independent_e2e;
   const direct = previous?.schema_version === 'poteto-direct-cli-e2e/v1';
   const pair = previous?.comparisons?.[0] ?? previous;
   const base = direct ? pair.base?.revision : previous?.base;
@@ -52,7 +37,8 @@ export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
   return Boolean(verifyIndependentE2EClaims(priorTask, priorIdentity, previous, [], authority));
 }
 
-export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
+export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority) {
+  if (task.result?.coding_pathway_qa_failure || !task.result?.ship_candidate || !Array.isArray(stagePending)) return null;
   if (proof?.schema_version === 'poteto-direct-cli-e2e/v1') {
     if (task.result.coding_pathway_stage_verification?.pending_criteria?.length && !hasCompleteCodingPathwayEvidence(task)) return null;
     return readDirectClaims(task, identity, proof, stagePending, authority);
@@ -96,7 +82,7 @@ export function verifyIndependentE2EClaims(task, identity, proof, stagePending =
     }
   }
   if (authority && !validateF1Evidence(proof, authority, identity)) return null;
-  if (pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
+  if (pending.length !== stagePending.length || pending.length === proof.evidence.length || (approvalHash !== undefined && !independentlyApproved.length)) return null;
 
   return { qa_run_id: proof.qa_run_id, qa_actor: proof.qa_actor, verdict: proof.verdict,
     base: proof.base, head: proof.head, pending_criteria: pending,
@@ -122,9 +108,9 @@ function readDirectClaims(task, identity, p, pending, authority) {
           && row.exit_code >= 0 && row.exit_code <= 255 && hash(row.artifact_sha256) && hash(row.observation_sha256)
           && ['layer','case_id','criterion','driver_path','content_sha256'].every(key => row[key] === layer[key]);
       })) return null;
-  } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
+  } else if (authority === null && (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined)) return null;
   if (!Array.isArray(pending) || pending.length || !selection || !candidate
-    || task.result.coding_pathway_qa_failure || task.result[QA_STAGE_SEAL]
+    || task.result[QA_STAGE_SEAL]
     || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo
     || !Number.isSafeInteger(p.pr) || p.pr < 1 || p.pr !== identity.pr || p.pr !== candidate.pr_number
     || !run(p.task_id) || p.task_id !== task.id || p.task_id !== candidate.task_id

@@ -28,7 +28,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       if (status !== undefined) {
         const current = await pool.query(
           `SELECT id, status, claimed_by, executor_kind, payload, result,
-                  task_type,
+                  task_type, description,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
                     SELECT 1 FROM harness_gaps

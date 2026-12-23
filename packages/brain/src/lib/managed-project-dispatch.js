@@ -1,7 +1,7 @@
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { isDeepStrictEqual } from 'node:util';
 import { PROJECT_READ_ONLY_REVIEW_TYPES } from './task-type-registry.js';
-import { directory, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from '../execution-directory/directory.js';
+import { directory, WORKSPACE_CODING_PROFILE } from '../execution-directory/directory.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './dispatch-receipt-authority.js';
 import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile } from '../execution-directory/registered-coding-repository.js';
@@ -28,11 +28,9 @@ function independentPeer(peer, repo) {
 }
 
 function hasWorkspaceGrants(repo) {
-  return [WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE].every(profileId => {
-    const { grant } = directory.matches({machineId:'us-mac-m4',surface:'harness',provider:'codex',
-      account:'team6',profileId,repo}) ?? {};
-    return grant?.evidence_task_id == null && grant?.repo_scope?.length === 1 && grant.repo_scope[0] === repo;
-  });
+  const { grant } = directory.matches({machineId:'us-mac-m4',surface:'harness',provider:'codex',
+    account:'team6',profileId:WORKSPACE_CODING_PROFILE,repo}) ?? {};
+  return grant?.evidence_task_id == null && grant?.repo_scope?.length === 1 && grant.repo_scope[0] === repo;
 }
 
 function matchesRouteScope(route, payload) {
@@ -55,7 +53,7 @@ async function hasWorkspaceRoute(db, task) {
 export function requestsScopedFleetCoding(task) {
   const payload = task.payload;
   return task.task_type === 'codex_dev' && (payload?.registered_coding === true
-    || payload?.base_repo === managed.WORKSPACE_REPO || Boolean(registeredProfile(payload?.base_repo, 'coding')));
+    || payload?.base_repo === managed.WORKSPACE_REPO || Boolean(registeredProfile(payload?.base_repo)));
 }
 
 export async function hasScopedManagedCodingAuthority(db, task) {

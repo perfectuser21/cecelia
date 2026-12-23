@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { wakeManagedCiRecovery } from '../poteto-ci-recovery.mjs';
+import { wakeManagedCiRecovery } from '../managed-ci-recovery.mjs';
 
 const repo = 'perfectuser21/cecelia';
 const head = 'a'.repeat(40);
@@ -50,7 +50,7 @@ test('原 Worker 始终无法确认时，有限重试结束并让 Actions 标记
     calls++;
     return Response.json({ code: 'MANAGED_CI_RECOVERY_OLD_RUN_UNCONFIRMED' }, { status: 409 });
   };
-  await assert.rejects(wakeManagedCiRecovery({ ...options, fetchFn }), /POTETO_CI_RECOVERY_DEADLINE/);
+  await assert.rejects(wakeManagedCiRecovery({ ...options, fetchFn }), /MANAGED_CI_RECOVERY_DEADLINE/);
   assert.equal(calls, 12);
 });
 
@@ -105,7 +105,7 @@ test('Workspace 不可信工作流或非同仓真实失败在查询前被拒绝'
     let calls = 0;
     const fetchFn = async () => { calls++; return Response.json([workspacePull]); };
     await assert.rejects(wakeManagedCiRecovery({ ...workspaceOptions, run: { ...workspaceRun, ...change }, fetchFn }),
-      /POTETO_CI_RECOVERY_INPUT_INVALID/);
+      /MANAGED_CI_RECOVERY_INPUT_INVALID/);
     assert.equal(calls, 0);
   }
 });

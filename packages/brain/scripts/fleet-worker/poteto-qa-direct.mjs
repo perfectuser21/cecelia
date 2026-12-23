@@ -1,19 +1,78 @@
-import { readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
-import { canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
-import { createHash, createPublicKey, randomUUID, sign } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
-import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { liveQaStageContext, readQaNativeTurn } from './poteto-qa-issuer.mjs';
-import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
-import { createPotetoQaLedger } from './poteto-qa-ledger.mjs';
+import { readFileSync } from 'node:fs';
 import { compareCli } from './poteto-qa-direct-tool.mjs';
 import { prepareDirectCli } from './poteto-qa-direct-driver.mjs';
-import { runDirectSession } from './poteto-qa-direct-session.mjs';
+import { canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
+import { codingPathwayCandidateVerification, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
+import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
+function assert(ok, reason) {
+  if (!ok) throw new Error(`poteto_qa_${reason}`);
+}
+
+function checkPull(actual, pin) {
+  assert(actual?.repo === pin.repo && actual?.pr === pin.pr && actual?.base === pin.base
+    && actual?.head === pin.head && actual?.state === 'OPEN' && actual?.merged === false, 'pull_changed');
+}
+
+function readQaNativeTurn(stdout) {
+  assert(text(stdout) && Buffer.byteLength(stdout) <= 4 * 1024 * 1024, 'native_stream_invalid');
+  let rows;
+  try { rows = stdout.trim().split('\n').map(line => JSON.parse(line)); }
+  catch { throw new Error('poteto_qa_native_stream_invalid'); }
+  const [thread, ...events] = rows;
+  const startIndex = events.findIndex(event => event?.type === 'turn.started');
+  const knownStartupNotice = event => event?.type === 'item.completed' && event.item?.type === 'error'
+    && /^Model metadata for (?:`[a-z0-9._-]+`|'[a-z0-9._-]+') not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/.test(event.item.message ?? '');
+  const turn = events.slice(startIndex + 1);
+  const end = turn.pop();
+  assert(thread?.type === 'thread.started' && matches(uuid, thread.thread_id) && startIndex >= 0
+    && events.slice(0, startIndex).every(knownStartupNotice)
+    && end?.type === 'turn.completed' && turn.every(event => /^item\.(started|updated|completed)$/.test(event?.type)
+      && ['reasoning', 'agent_message'].includes(event.item?.type)), 'native_turn_invalid');
+  const final = turn.findLast(event => event.type === 'item.completed' && event.item.type === 'agent_message');
+  assert(text(final?.item.text), 'native_verdict_invalid');
+  let assessment;
+  try { assessment = JSON.parse(final.item.text); }
+  catch { throw Error('poteto_qa_native_verdict_invalid'); }
+  return { thread_id:thread.thread_id, events_sha256:hash(stdout), assessment };
+}
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const text = value => typeof value === 'string' && value.trim();
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+function liveQaStageContext(task, pin, pull) {
+  checkPull(pull, pin);
+  const payload = task?.payload;
+  const candidate = task?.result?.ship_candidate;
+  const selection = readCodingSelection(task?.result?.coding_pathway_selection);
+  assert(task?.id === pin.task_id && task.status === 'in_progress'
+    && (CODING_MUTATION_TASK_TYPES.includes(task.task_type) || payload?.work_kind === 'coding_mutation')
+    && payload?.repo === 'cecelia' && sha(payload.base_sha)
+    && (!payload.base_repo || payload.base_repo === pin.repo) && /^cp-[a-zA-Z0-9_-]{1,120}$/.test(payload.branch ?? '')
+    && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
+    && candidate.head_sha === pin.head && candidate.pr_state === 'OPEN' && candidate.merged === false
+    && candidate.pr_url === `https://github.com/${pin.repo}/pull/${pin.pr}`, 'candidate_changed');
+  const verification = codingPathwayCandidateVerification(task);
+  assert(verification?.actor === candidate.actor && text(candidate.actor) && candidate.actor === task.claimed_by,
+    'candidate_unverified');
+  const run = payload.current_run_id ?? null;
+  assert(run === null ? task.executor_kind === 'headed-session' && payload.headed_manual === 'true'
+    && task.task_type === 'dev' && payload.work_kind === 'coding_mutation'
+    && matches(uuid, payload.routing_receipt_id) && (payload.mode == null || payload.mode === 'headed')
+    : matches(uuid, run) && payload.mode !== 'headed', 'development_run_invalid');
+  return {
+    developmentActor: candidate.actor, developmentRunId: run, candidateRecordedAt: candidate.recorded_at,
+    acceptance: [...selection.acceptance], identity: { criteria_sha256: hash(JSON.stringify(selection.acceptance)) },
+    stagePending: verification.verdict === 'recorded' ? [...verification.pending_criteria] : [],
+  };
+}
 
 function readComparison(stdout, receipt) {
   const events = stdout.trim().split('\n').map(line => JSON.parse(line));
@@ -48,7 +107,7 @@ function readComparison(stdout, receipt) {
   return { thread_id, assessment, evidence, digest };
 }
 
-export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession, publicKey, authority }) {
+export async function verifyDirectCli(input, { ledger, actor, entry, image, runSession, authority }) {
   const { repo, pr, task_id, base, head, criteria_sha256 } = input ?? {};
   const pin = { repo, pr, task_id, base, head, criteria_sha256 };
   if (pin.repo !== CECELIA_QA_REPO || !Number.isSafeInteger(pin.pr) || pin.pr < 1
@@ -61,13 +120,13 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     const pull = await ledger.readPullRequest(pin.repo, pin.pr, { requireLiveBase: true });
     const context = liveQaStageContext(task, pin, pull);
     if (context.developmentActor.trim() === actor) throw Error('direct_qa_self_verification');
-    if (task.result.qa_stage_seal || task.result.coding_pathway_qa_failure || (task.result.independent_e2e
-      && !canRefreshIndependentE2E(task, pin, publicKey, authority))
+    if (task.result.coding_pathway_qa_failure
+      || (task.result.independent_e2e && !canRefreshIndependentE2E(task, pin, authority))
       || context.stagePending.length || context.identity.criteria_sha256 !== pin.criteria_sha256
       || pull.base_ref !== 'refs/heads/main' || pull.head_ref !== task.payload.branch
       || !text(pull.head_ref)) throw Error('direct_qa_ineligible');
     const { intent, playbook, source_revision } = readCodingSelection(task.result.coding_pathway_selection);
-    return { context, previous: task.result.independent_e2e?.signature, description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
+    return { context, previous: structuredClone(task.result.independent_e2e), description: task.description ?? null, intent, playbook, source_revision, branch: pull.head_ref };
   }
 
   const before = await current();
@@ -116,30 +175,8 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     checks, notes: notes.join('\n'), verdict };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try {
-    const { protectedFile } = await import('./poteto-qa-launch.mjs');
-    const profile = JSON.parse(protectedFile('/usr/local/etc/cecelia/poteto-qa-direct.json'));
-    const ledger = createPotetoQaLedger({ brainUrl: profile.brain_url,
-      brainToken: protectedFile(profile.brain_token_file).trim(),
-      githubToken: protectedFile(profile.github_token_file).trim() });
-    const result = await verifyDirectCli(JSON.parse(readFileSync(0, 'utf8')), {
-      ledger, actor: profile.actor, entry: profile.entry, image: profile.image,
-      runSession: request => runDirectSession(request, profile),
-    });
-    process.stdout.write(JSON.stringify(result) + '\n');
-    if (result.verdict === 'FAIL') process.exitCode = 1;
-  } catch (error) {
-    process.stderr.write((/^direct_qa_[a-z_]+$/.test(error.message) ? error.message : 'direct_qa_not_verified') + '\n');
-    process.exitCode = 1;
-  }
-}
-
-
-// 只消费本次实际调用的结果，禁止从文件或请求导入通过报告。原始输入和输出留在隔离端。
-export async function issueDirectCli(pin, host, signingKey) {
-  if (signingKey?.type !== 'private' || signingKey.asymmetricKeyType !== 'ed25519') throw Error('direct_qa_key_invalid');
-  const report = await verifyDirectCli(pin, { ...host, publicKey: createPublicKey(signingKey) });
+export async function collectDirectCli(pin, host) {
+  const report = await verifyDirectCli(pin, host);
   if (report.verdict === 'FAIL') throw Error('direct_qa_failed');
   const { evidence, actor, comparisons, checks, notes, verdict, binding } = report;
   const inputs = comparisons.map(({ evidence: pair }) => [pair.operation, pair.image]);
@@ -154,17 +191,21 @@ export async function issueDirectCli(pin, host, signingKey) {
       output_sha256: hash(JSON.stringify([run.stdout, run.stderr])) });
     return { ...metadata, base: summarize(pair.base), head: summarize(pair.head) };
   });
-  const claims = { schema_version: 'poteto-direct-cli-e2e/v1', ...evidence.pin, ...binding,
+  return { schema_version: 'poteto-direct-cli-e2e/v1', ...evidence.pin, ...binding,
     actor, qa_run_id: evidence.runId, input_sha256,
     ...(runs.length === 1 ? runs[0] : { comparisons: runs }),
     ...f1,
     checks: checks.map(c => ({ ...(f1 && { input_sha256 }), criterion_sha256: hash(c.criterion), passed: c.passed, reason_sha256: hash(c.reason) })),
     verdict, ...(verdict === 'PASS+NOTES' && { notes: hash(notes) }) };
-  const bytes = Buffer.from(JSON.stringify(claims));
-  const body = bytes.toString('base64url');
-  if (body.length > 65536) throw Error('direct_qa_oversize');
-  const independent_e2e = Object.freeze({ body, signature: sign(null, bytes, signingKey).toString('base64url') });
-  if (await host.ledger.writeProof({ task_id: evidence.pin.task_id, expected: evidence.pin, independent_e2e }) !== true)
-    throw Error('direct_qa_write_unconfirmed');
-  return independent_e2e;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const { directHost } = await import('./poteto-qa-direct-session.mjs');
+    const evidence = await collectDirectCli(JSON.parse(readFileSync(0, 'utf8')), directHost());
+    process.stdout.write(JSON.stringify({ independent_e2e: evidence }) + '\n');
+  } catch (error) {
+    process.stderr.write((/^direct_qa_[a-z_]+$/.test(error.message) ? error.message : 'direct_qa_not_verified') + '\n');
+    process.exitCode = 1;
+  }
 }

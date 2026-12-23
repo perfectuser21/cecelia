@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
 import { hasCompleteCodingPathwayEvidence } from './coding-pathway-completion.js';
+import { verifyCodingDelivery } from './coding-delivery-readback.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 
 const run = promisify(execFile);
@@ -48,7 +49,7 @@ function replay(task) {
 export async function reconcileVerifiedMerge({
   pool,
   taskId,
-  publicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
+  verifyDelivery = verifyCodingDelivery,
   readIndependent = readIndependentE2E,
   readPr = githubPr,
   verifyCodingEvidence = hasCompleteCodingPathwayEvidence,
@@ -56,7 +57,7 @@ export async function reconcileVerifiedMerge({
 } = {}) {
   if (!pool?.query || !pool?.connect || !UUID.test(taskId ?? '')) throw new TypeError('valid taskId and pool are required');
   const initial = (await pool.query(
-    'SELECT id,status,claimed_by,task_type,payload,result FROM tasks WHERE id=$1', [taskId],
+    'SELECT id,status,claimed_by,task_type,payload,result,description FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
   if (!initial) reject('VERIFIED_MERGE_TASK_MISSING');
   const prior = replay(initial);
@@ -64,8 +65,8 @@ export async function reconcileVerifiedMerge({
   eligible(initial, verifyCodingEvidence);
 
   const expected = identity(initial);
-  const proof = readIndependent(initial, expected, publicKey, []);
-  if (!proof || proof.verdict !== 'PASS') reject('VERIFIED_MERGE_SIGNATURE_INVALID');
+  const proof = readIndependent(initial, expected, []);
+  if (!proof || proof.verdict !== 'PASS') reject('VERIFIED_MERGE_EVIDENCE_INVALID');
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
@@ -79,6 +80,7 @@ export async function reconcileVerifiedMerge({
   if (observed?.url !== expected.url || observed.state !== 'MERGED'
     || observed.headRefOid !== expected.head || !SHA.test(mergeSha ?? '')
     || !Number.isFinite(Date.parse(observed.mergedAt ?? ''))) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
+  if (!await verifyDelivery(initial, observed).catch(() => false)) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
   const terminal = initial.result?.ship_terminal;
   if (terminal && (terminal.repo !== expected.repo || terminal.pr_number !== expected.pr
     || terminal.pr_url !== expected.url || terminal.head_sha !== expected.head

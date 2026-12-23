@@ -103,7 +103,7 @@ describe('脚本收尾独立周期', () => {
     expect(SERIAL_JOBS).not.toContain(job('notion-gtd-sync'));
   });
 
-  it.each(['native-agent-reaper', 'registered-coding-qa'])('%s 每30秒独立收尾，慢串行任务运行时继续观察', async (name) => {
+  it.each(['native-agent-reaper', 'toonflow-managed-delivery'])('%s 每30秒独立收尾，慢串行任务运行时继续观察', async (name) => {
     const native = job(name);
     hang(job('machine-vitals'));
     startSchedulerJobsLoop(pool);

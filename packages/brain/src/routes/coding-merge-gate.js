@@ -5,13 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
-import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
-import { TOONFLOW_QA_SEAL, REGISTERED_QA_SEAL } from '../lib/coding-pathway-completion.js';
-import { QA_STAGE_SEAL, canRefreshIndependentE2E, readIndependentE2E, readSignedIndependentBody } from '../lib/poteto-independent-e2e.js';
+import { hasConfiguredInternalAuth, internalAuthOrLoopback } from '../middleware/internal-auth.js';
+import { QA_STAGE_SEAL, canRefreshIndependentE2E, readIndependentE2E } from '../lib/poteto-independent-e2e.js';
 import { hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
-import { dispatchCodingQa } from '../execution-directory/coding-worker.js';
-import { readAuthorRejection } from '../lib/registered-qa-author.js';
-import { recordCodingQaFailure } from '../lib/coding-qa-failure.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 import { saveToonflowPostMerge } from '../lib/toonflow-post-merge.js';
@@ -19,7 +15,6 @@ import { saveWorkspacePostMerge } from '../lib/workspace-protected-delivery.js';
 import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
 import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
-import { createToonflowRecoveryRouter } from './toonflow-recovery.js';
 import { assertExternalExecutionAllowed } from '../runtime-safety.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyHeadedQaCandidate, verifyRegisteredHeadedCandidate, verifyRegisteredWorkerCandidate } from '../lib/managed-github-candidate.js';
 
@@ -67,7 +62,7 @@ function matchesStageSeal(task, identity, base, proof) {
   const seal = task.result?.[QA_STAGE_SEAL];
   return Boolean(seal) && seal.approval_sha256 === proof.stage_approval_sha256
     && isDeepStrictEqual(seal.approved_criteria, proof.stage_approval_pending_criteria)
-    && seal.signature === task.result.independent_e2e?.signature && seal.head === identity.head
+    && seal.qa_run_id === proof.qa_run_id && seal.head === identity.head
     && seal.base === base && seal.task_id === task.id && seal.repo === identity.repo
     && seal.pr === identity.pr && seal.pr_url === identity.url;
 }
@@ -83,7 +78,7 @@ function requiresWorkspaceStage(task, identity, pending, proof) {
 }
 
 // 与任务详情使用相同的只读权限，只返回合并所需的已核验身份。
-export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY }) {
+export function workspaceWatchdogReceipt({ pool }) {
   return async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const { taskId } = req.params;
@@ -98,7 +93,7 @@ export function workspaceWatchdogReceipt({ pool, independentPublicKey = process.
       );
       if (!task) return res.status(404).json({ code: 'CODING_MERGE_TASK_MISSING' });
       const receipt = verifyCodingMergeCandidate(task, identity);
-      const proof = receipt && readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria);
+      const proof = receipt && readIndependentE2E(task, { ...identity, base }, receipt.pending_criteria);
       const scoped = proof && requiresWorkspaceStage(task, identity, receipt.pending_criteria, proof);
       if (!proof || (scoped
         ? !matchesStageSeal(task, identity, base, proof)
@@ -125,14 +120,18 @@ async function withTaskTransaction(pool,taskId,action){
   }catch(error){await db.query('ROLLBACK');throw error;}
   finally{db.release();}
 }
+function requireInternalService(req, res, next) {
+  if (!hasConfiguredInternalAuth(req)) return res.status(401).json({ code: 'UNAUTHORIZED' });
+  next();
+}
+
 const reply=(status,body)=>({status,body});
-export function createCodingMergeGateRouter({ pool, independentPublicKey = process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,
+export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate,
-  dispatchQa = dispatchCodingQa, reconcileMerge = reconcileVerifiedMerge, observeCiFailure = readManagedCiFailure,
+  reconcileMerge = reconcileVerifiedMerge, observeCiFailure = readManagedCiFailure,
   recoverCi = recoverManagedCiRun, ensureRecoveryAllowed = assertExternalExecutionAllowed }) {
   const router = Router();
-  router.use('/toonflow-recovery', createToonflowRecoveryRouter({ pool, publicKey: independentPublicKey }));
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const identity = mergeIdentity(req.query, req.query.base !== undefined && (!independent || hasRegisteredGrants(req.query.repo)));
@@ -140,10 +139,10 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
     const { base, retry } = req.query;
     const toonflow = identity?.repo === TOONFLOW.repo;
     const verifyBase = !independent && (base !== undefined || toonflow);
-    const taskId = independent && (action || req.method !== 'POST') ? req.query.task_id : undefined;
+    const taskId = req.query.task_id;
     if (!identity || ((independent || verifyBase) && (typeof base !== 'string' || !SHA.test(base)))
       || (taskId !== undefined && (typeof taskId !== 'string' || !UUID.test(taskId)))
-      || (retry !== undefined && (!action || typeof retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(retry)))) {
+      || retry !== undefined) {
       return res.status(400).json({ verdict: 'blocked', code: 'CODING_MERGE_IDENTITY_INVALID' });
     }
     try {
@@ -163,16 +162,15 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       const receipt = verifyCodingMergeCandidate(rows[0], identity);
       if (!receipt) return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_CANDIDATE_UNVERIFIED' });
       const payload = rows[0].payload;
-      const envelope = req.method === 'POST' ? req.body?.independent_e2e : rows[0].result?.independent_e2e;
-      const isDirect = value => readSignedIndependentBody(value, independentPublicKey)?.schema_version === 'poteto-direct-cli-e2e/v1';
-      const direct = independent && !action && isDirect(envelope);
+      const submitted = req.method === 'POST' ? req.body?.independent_e2e : rows[0].result?.independent_e2e;
+      const isDirect = value => value?.schema_version === 'poteto-direct-cli-e2e/v1';
+      const direct = independent && !action && isDirect(submitted);
       const stored = rows[0].result?.independent_e2e;
       const replacing = independent && !action && req.method === 'POST' && stored
-        && !isDeepStrictEqual(envelope, stored) && (direct || isDirect(stored));
-      const verifyGitHub = direct || verifyBase || (action === 'start' && taskId !== undefined) || (toonflow && action !== 'inspect');
+        && !isDeepStrictEqual(submitted, stored) && (direct || isDirect(stored));
+      const verifyGitHub = verifyBase || independent;
       const registeredWorker = registeredRepo && rows[0].task_type === 'codex_dev';
-      if ((registeredRepo && independent && !registeredWorker)
-        || (toonflow && (rows[0].task_type !== 'codex_dev'
+      if ((toonflow && (rows[0].task_type !== 'codex_dev'
           || !matchesToonflowCodingPayload(payload) || payload.base_sha !== base))
         || (registeredWorker && !await verifyRegisteredWorkerCandidate(pool, rows[0], identity, base))
         || (registeredRepo && !registeredWorker && !await verifyRegisteredHeadedCandidate(pool, rows[0], identity, base))
@@ -180,24 +178,18 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         return res.status(409).json({ verdict: 'blocked', code: 'CODING_MERGE_GITHUB_MISMATCH' });
       }
       const decide = async (db, task, authority) => {
-        if (replacing && (!direct || !canRefreshIndependentE2E(task, { ...identity, base }, independentPublicKey, authority))) {
+        if (replacing && (!direct || !canRefreshIndependentE2E(task, { ...identity, base }, authority))) {
           return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
         }
         if (action === 'authority') return reply(200, { ...receipt, base, authority });
-        if (action) return { dispatch: { task, authority, candidate: {
-          ...identity, base, retry, ...(authority && { authority_digest: authority.digest }),
-        } } };
         if (independent || authority) {
           const writing = req.method === 'POST';
           const independent_e2e = req.body?.independent_e2e;
           const source = writing ? { ...task, result: { ...task.result, independent_e2e } } : task;
-          const proof = readIndependentE2E(source, { ...identity, base }, independentPublicKey, receipt.pending_criteria, authority);
+          const proof = readIndependentE2E(source, { ...identity, base }, receipt.pending_criteria, authority);
           if (!proof) {
-            const failedRun = req.query.failed_qa_run_id;
-            const rejection = !writing && taskId && typeof failedRun === 'string' && UUID.test(failedRun)
-              ? await readAuthorRejection(db, task, base, failedRun) : null;
             return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED',
-              ...(authority && { f1_required: true, candidate: { ...receipt, base } }), ...(rejection && { author_rejection: rejection }) });
+              ...(authority && { f1_required: true, candidate: { ...receipt, base } }) });
           }
           const approval = proof.stage_approval_sha256;
           const approvedCriteria = proof.stage_approval_pending_criteria;
@@ -208,28 +200,23 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
             return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
           }
           if (writing) {
-            const sealed = toonflow || registeredWorker;
             if ((approval && !scoped && identity.repo !== 'perfectuser21/cecelia')
               || (priorStage?.head === identity.head && priorStage.base === base
                 && (priorStage.approval_sha256 !== approval || !isDeepStrictEqual(priorStage.approved_criteria, approvedCriteria)))) {
               return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
             }
             const seal = {
-              ...(sealed && {
-                [toonflow ? TOONFLOW_QA_SEAL : REGISTERED_QA_SEAL]: { task_id: task.id, repo: identity.repo, pr_url: identity.url, base, head: identity.head,
-                  run_id: task.payload.current_run_id, signature: independent_e2e.signature },
-              }),
               ...(approval && { [QA_STAGE_SEAL]: {
                 task_id: task.id, repo: identity.repo, pr_url: identity.url, pr: identity.pr, base, head: identity.head,
-                approval_sha256: approval, approved_criteria:approvedCriteria, signature: independent_e2e.signature,
+                approval_sha256: approval, approved_criteria:approvedCriteria, qa_run_id: proof.qa_run_id,
               } }),
             };
-            const writeSeal = sealed || Boolean(approval);
-            if (sealed && !UUID.test(task.payload.current_run_id ?? '')) {
+            const writeSeal = Boolean(approval);
+            if ((toonflow || registeredWorker) && !UUID.test(task.payload.current_run_id ?? '')) {
               return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
             }
             const { rows: updated } = await db.query(
-              `UPDATE tasks SET result = jsonb_set(result - 'coding_pathway_qa_failure'${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
+              `UPDATE tasks SET result = jsonb_set(result${priorStage ? " - 'qa_stage_seal'" : ''}, '{independent_e2e}', $4::jsonb)
                  ${writeSeal ? '|| $6::jsonb' : ''}, updated_at = NOW()
                WHERE id = $1 AND status = 'in_progress' AND payload IS NOT DISTINCT FROM $2::jsonb
                  AND result = $3::jsonb AND claimed_by IS NOT DISTINCT FROM $5
@@ -237,7 +224,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
               [task.id, task.payload, task.result, independent_e2e, task.claimed_by ?? null, ...(writeSeal ? [seal] : [])],
             );
             const saved = updated[0]?.independent_e2e;
-            if (saved?.body !== independent_e2e.body || saved?.signature !== independent_e2e.signature) {
+            if (!isDeepStrictEqual(saved, independent_e2e)) {
               return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_WRITE_UNCONFIRMED' });
             }
           }
@@ -274,16 +261,6 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         });
       };
       const decision = identity.repo === 'perfectuser21/cecelia' ? await guarded() : await decide(pool, rows[0], null);
-      if (decision.dispatch) {
-        const { task, candidate, authority } = decision.dispatch;
-        const worker = await dispatchQa({ pool, task, candidate, action });
-        if (action === 'inspect' && worker.status === 'exited' && worker.exit_code !== 0
-          && !readIndependentE2E(task, { ...identity, base }, independentPublicKey, receipt.pending_criteria, authority)) {
-          await recordCodingQaFailure(pool, task, candidate, worker);
-        }
-        return res.status(action === 'start' ? 202 : 200).json({ run_id: worker.run_id,
-          status: worker.status, ...(worker.status === 'exited' ? { exit_code: worker.exit_code } : {}) });
-      }
       return res.status(decision.status).json(decision.body);
     } catch (error) {
       if (error.code?.startsWith('F1_')) return res.status(error.status ?? 409).json({ verdict: 'blocked', code: error.code });
@@ -302,9 +279,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.get('/candidate/authority', limiter, internalAuthOrLoopback, candidate(true, 'authority'));
   router.get('/candidate', limiter, toonflowCandidateAuth('GET', '/candidate'), candidate(false));
   router.get('/candidate/independent', limiter, toonflowCandidateAuth('GET', '/candidate/independent'), candidate(true));
-  router.post('/candidate/independent', limiter, internalAuthOrLoopback, candidate(true));
-  router.post('/candidate/independent/start', limiter, toonflowCandidateAuth('POST', '/candidate/independent/start'), candidate(true, 'start'));
-  router.get('/candidate/independent/inspect', limiter, toonflowCandidateAuth('GET', '/candidate/independent/inspect'), candidate(true, 'inspect'));
+  router.post('/candidate/independent', limiter, requireInternalService, candidate(true));
   router.post('/recover-ci', limiter, internalAuthOrLoopback, brainLaunchHandler(() => undefined, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
@@ -320,11 +295,11 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
       return res.status(503).json({ code: 'MANAGED_CI_RECOVERY_UNAVAILABLE' });
     }
   }));
-  router.post('/candidate/independent/post-merge', limiter, internalAuthOrLoopback, async (req, res) => {
+  router.post('/candidate/independent/post-merge', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
       const result = await saveToonflowPostMerge({ pool, taskId: req.body?.task_id,
-        envelope: req.body?.post_merge, publicKey: independentPublicKey });
+        proof: req.body?.post_merge });
       return result ? res.json({ verdict: 'pass', task_id: req.body.task_id, ...result })
         : res.status(409).json({ code: 'TOONFLOW_POST_MERGE_UNVERIFIED' });
     } catch (error) {
@@ -332,11 +307,11 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
         : res.status(503).json({ code: 'TOONFLOW_POST_MERGE_UNAVAILABLE' });
     }
   });
-  router.post('/candidate/independent/workspace/post-merge', limiter, internalAuthOrLoopback, async (req, res) => {
+  router.post('/candidate/independent/workspace/post-merge', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
       const result = await saveWorkspacePostMerge({ pool, taskId: req.body?.task_id,
-        envelope: req.body?.post_merge, publicKey: independentPublicKey });
+        proof: req.body?.post_merge });
       return result ? res.json({ verdict: 'pass', task_id: req.body.task_id, ...result })
         : res.status(409).json({ code: 'WORKSPACE_POST_MERGE_UNVERIFIED' });
     } catch (error) {
@@ -347,7 +322,7 @@ export function createCodingMergeGateRouter({ pool, independentPublicKey = proce
   router.post('/reconcile', limiter, internalAuthOrLoopback, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const result = await reconcileMerge({ pool, taskId: req.body?.task_id, publicKey: independentPublicKey });
+      const result = await reconcileMerge({ pool, taskId: req.body?.task_id });
       return res.json({ success: true, ...result });
     } catch (error) {
       const input = error instanceof TypeError;

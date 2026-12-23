@@ -4,7 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { casePin, createPotetoQaCaseRegistry, CECELIA_QA_REPO, selectProtectedCase,
   isBuiltInQaRepository, protectedCaseDefinition, WORKSPACE_QA_REPO, TOONFLOW_QA_REPO } from './poteto-qa-cases.mjs';
 const SHA = /^[a-f0-9]{40}$/;
@@ -211,22 +211,6 @@ export function selectPotetoQaManifest(repo, { legacyFile, workspaceFile, toonfl
   const manifest = readManifest(file);
   if (manifest?.repo !== repo) fail('manifest_invalid');
   return manifest;
-}
-
-export function readCaseAuthorQaManifest(repo) {
-  const release = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
-  return selectPotetoQaManifest(repo, {
-    legacyFile: path.join(release, 'probe', 'poteto-qa-cases.json'),
-    workspaceFile: path.join(release, 'probe', 'workspace-cases.json'),
-  });
-}
-
-export function manifestHasQaCase(manifest, key) {
-  if (manifest.schema_version === 'poteto-qa-cases/v3') {
-    return manifest.registrations?.some(item => item.repo === key.repo && item.task_id === key.task_id
-      && item.criterion === key.criterion && item.candidate_revision === key.candidate_revision);
-  }
-  return manifest.cases?.some(item => item.criterion === key.criterion);
 }
 
 async function main() {

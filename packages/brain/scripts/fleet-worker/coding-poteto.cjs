@@ -19,9 +19,9 @@ const RELEASE_LOCK = '.skills-source.json';
 const SKILL_BOOTSTRAP = 'scripts/ensure-skills-source.sh';
 const RECEIPT_FILES = Object.freeze([
   'src/f1-authority-evidence/evidence.js', 'scripts/fleet-worker/poteto-qa-probe.mjs', 'scripts/fleet-worker/poteto-qa-cases.mjs',
-  'package.json', 'scripts/fleet-worker/managed-coding-repositories.cjs', 'scripts/fleet-worker/qa-author-contract.cjs',
+  'package.json', 'scripts/fleet-worker/managed-coding-repositories.cjs',
   ...['coding-pathway-completion.js', 'task-type-registry.js', 'task-status-transitions.js', 'toonflow-preparation.js',
-    'toonflow-link-review.js', 'coding-qa-failure.js', 'poteto-independent-e2e.js', 'coding-investigation-contract.js',
+    'toonflow-link-review.js', 'poteto-independent-e2e.js', 'coding-investigation-contract.js',
     'poteto-playbooks.js', 'pstack-releases.json'].map(file => 'src/lib/' + file),
 ]);
 const SOURCES = [RUNNER, AUTH, RELEASE_LOCK, SKILL_BOOTSTRAP, 'scripts/skills-source.py',

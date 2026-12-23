@@ -1,5 +1,5 @@
-import {generateKeyPairSync, randomUUID, sign} from 'node:crypto';
-import {afterEach, expect, it, vi} from 'vitest';
+import {randomUUID} from 'node:crypto';
+import {expect, it, vi} from 'vitest';
 import {codingStageReceipt} from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import {verifyTaskCompletionPr} from '../task-completion-pr.js';
 
@@ -7,7 +7,7 @@ const receipt = '本次合并后由主线正式发布流程生成的同版本候
 const repo = 'perfectuser21/zenithjoy-workspace';
 const merge = 'c'.repeat(40);
 const owner = 'headed:developer';
-afterEach(() => vi.unstubAllEnvs());
+
 
 function setup(criterion = receipt) {
   const id = randomUUID(), result = codingStageReceipt(id);
@@ -32,11 +32,8 @@ function setup(criterion = receipt) {
     codex:{base:run('FAIL'), head:run('PASS+NOTES')}, stage_approval_sha256:digest,
     evidence:[{criterion:selection.acceptance[0], input_sha256:digest, base:output, head:output},
       {criterion, pending:'after_merge', stage_approval_sha256:digest}]};
-  const keys = generateKeyPairSync('ed25519');
-  vi.stubEnv('POTETO_INDEPENDENT_E2E_PUBLIC_KEY',keys.publicKey.export({format:'pem',type:'spki'}));
-  const body = Buffer.from(JSON.stringify(payload)), signature = sign(null,body,keys.privateKey).toString('base64url');
-  result.independent_e2e = {body:body.toString('base64url'),signature};
-  result.qa_stage_seal = {task_id:id, repo, pr, pr_url:url, base, head, signature,
+  result.independent_e2e = payload;
+  result.qa_stage_seal = {task_id:id, repo, pr, pr_url:url, base, head, qa_run_id:payload.qa_run_id,
     approval_sha256:digest, approved_criteria:[criterion]};
   const pull = {url, state:'MERGED', headRefOid:head, headRefName:task.payload.branch, baseRefName:'main',
     isCrossRepository:false, mergeCommit:{oid:merge}, mergedAt:'2026-12-01T01:00:00Z'};
@@ -46,11 +43,11 @@ function setup(criterion = receipt) {
   const workspace = {db:{}, readObservations:vi.fn(async()=>observations),
     verifyWorkflow:vi.fn(async()=>({pilot_run_id:101,run_id:201,attempt:1}))};
   const readStageDeployment = vi.fn();
-  const check = request => verifyTaskCompletionPr(task, request, {readPr:async()=>pull, workspace, readStageDeployment});
+  const check = request => verifyTaskCompletionPr(task, request, {readPr:async()=>pull, verifyDelivery:async()=>true, workspace, readStageDeployment});
   return {task,check,pull,result,workspace,readStageDeployment,observations};
 }
 
-it('按原签署基线核验 Workspace 候选安装，保留签章与两机读回，不能视为生产晋级', async () => {
+it('按原验收基线核验 Workspace 候选安装，保留分期证据与两机读回，不能视为生产晋级', async () => {
   const {check, workspace, observations, readStageDeployment, result} = setup();
   const verified = await check();
   expect(verified.stageResult.qa_stage_seal).toEqual({...result.qa_stage_seal, deployment:verified.stageDeployment});
@@ -60,17 +57,17 @@ it('按原签署基线核验 Workspace 候选安装，保留签章与两机读�
   expect(readStageDeployment).not.toHaveBeenCalled();
 });
 for(const [name, change] of [
-  ['独立证据被改', x=>{x.result.independent_e2e.body+='x';}],
+  ['独立证据被改', x=>{x.result.independent_e2e.qa_run_id=randomUUID();}],
   ['批准摘要被改', x=>{x.result.qa_stage_seal.approval_sha256='e'.repeat(64);}],
-  ['签名基线错位', x=>{x.result.qa_stage_seal.base=x.task.payload.base_sha;}],
+  ['验收基线错位', x=>{x.result.qa_stage_seal.base=x.task.payload.base_sha;}],
   ['缺完整验收', x=>{delete x.result.coding_pathway_verification;}],
   ['完整验收缺少后置凭证', x=>{x.result.coding_pathway_verification.evidence.pop();}],
   ['原拒绝', x=>{x.result.coding_pathway_verification.verdict='fail';}],
   ['提交错位', x=>{x.pull.headRefOid='f'.repeat(40);}],
   ['旧任务回执被搬用', x=>{x.task.id=randomUUID();}],
   ['伪造分支', x=>{x.pull.headRefName='cp-other';}],
-  ['签章被移除', x=>{delete x.result.qa_stage_seal;}],
-  ['签章已保留但执行者改变', x=>{x.task.claimed_by='other';}],
+  ['分期证据被移除', x=>{delete x.result.qa_stage_seal;}],
+  ['分期证据已保留但执行者改变', x=>{x.task.claimed_by='other';}],
   ['错仓', x=>{x.task.payload.repo='cecelia';}],
   ['先前阶段证据不全', x=>{x.result.coding_pathway_stage_verification.evidence=[];}],
 ]) it(name+'不能结单', async()=>{
@@ -104,12 +101,10 @@ it('GitHub 核验期间最新观测换批不能沿用上一次成功', async()=>
   await expect(x.check()).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
 });
 
-it.each(['missing','wrong'])('验签公钥 %s 时拒绝，不得使用请求传入的公钥', async fault=>{
+it('不得用请求传入的证据替代缺失的独立验收', async()=>{
   const x=setup();
-  const captured=process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY;
-  const other=generateKeyPairSync('ed25519').publicKey.export({format:'pem',type:'spki'});
-  vi.stubEnv('POTETO_INDEPENDENT_E2E_PUBLIC_KEY',fault==='missing'?undefined:other);
-  await expect(x.check({publicKey:captured,result:{independent_e2e:x.result.independent_e2e}}))
-    .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  const independent_e2e=x.result.independent_e2e;
+  delete x.result.independent_e2e;
+  await expect(x.check({result:{independent_e2e}})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   expect(x.workspace.readObservations).not.toHaveBeenCalled();
 });

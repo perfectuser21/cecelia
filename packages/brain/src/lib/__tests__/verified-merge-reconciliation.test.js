@@ -6,7 +6,7 @@ const HEAD = 'adf3a085d949ef50b4802aaefec3355bda7bcc28';
 const MERGE = 'a6cf608d4af99354004835acb27c569c2cff8c15';
 
 describe('verified merge reconciliation', () => {
-  it('completes an orphan-failed task from signed evidence and exact GitHub merge facts', async () => {
+  it('completes an orphan-failed task from independent evidence and exact GitHub merge facts', async () => {
     const task = {
       id: TASK_ID,
       status: 'failed',
@@ -21,7 +21,6 @@ describe('verified merge reconciliation', () => {
           pr_url: 'https://github.com/perfectuser21/cecelia/pull/7106',
           head_sha: HEAD,
         },
-        independent_e2e: { body: 'signed-body', signature: 'signed-value' },
       },
     };
     const client = {
@@ -55,6 +54,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
+      verifyDelivery: async () => true,
       readIndependent,
       readPr,
       verifyCodingEvidence: () => true,
@@ -106,6 +106,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
+      verifyDelivery: async () => true,
       verifyCodingEvidence: () => true,
       readIndependent: () => ({ verdict: 'PASS' }),
       readPr: async () => ({
@@ -123,7 +124,7 @@ describe('verified merge reconciliation', () => {
 
   it.each([
     ['non-orphan failure', { type: 'execution_failed' }, 'VERIFIED_MERGE_TASK_INELIGIBLE'],
-    ['missing signed proof', { type: 'orphan_detected' }, 'VERIFIED_MERGE_SIGNATURE_INVALID'],
+    ['missing independent proof', { type: 'orphan_detected' }, 'VERIFIED_MERGE_EVIDENCE_INVALID'],
   ])('rejects %s before any terminal write', async (_label, errorDetails, code) => {
     const task = {
       id: TASK_ID,
@@ -139,6 +140,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
+      verifyDelivery: async () => true,
       verifyCodingEvidence: () => true,
       readIndependent: () => null,
     })).rejects.toMatchObject({ code });
@@ -164,6 +166,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
+      verifyDelivery: async () => true,
       verifyCodingEvidence: () => true,
       readIndependent: () => ({ verdict: 'PASS' }),
       readPr: async () => ({

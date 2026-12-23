@@ -1,3 +1,4 @@
+import { independentFixture } from './independent-proof-fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -22,7 +23,7 @@ beforeAll(async () => {
   });
   await db.connect();
   await db.query(`CREATE TEMP TABLE tasks (
-    id uuid PRIMARY KEY, task_type text, status text, updated_at timestamptz, completed_at timestamptz,
+    id uuid PRIMARY KEY, task_type text, description text, status text, updated_at timestamptz, completed_at timestamptz,
     claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb, pr_url text,
     pr_status text, pr_merged_at timestamptz
   )`);
@@ -48,6 +49,12 @@ it('atomically completes once and replays without duplicating the audit event', 
     base_sha: 'c5a5beb0de228f8bb7cc37c836acd7300a066a02',
     error_details: { type: 'orphan_detected', reason: 'process_disappeared' },
   };
+  const proof = result.coding_pathway_verification;
+  proof.actor = result.coding_pathway_selection.actor;
+  result.ship_candidate = { task_id: id, stage: 'candidate', actor: proof.actor, repo: payload.base_repo,
+    pr_number: 7106, pr_url: proof.pr_url, head_sha: HEAD,
+    evidence: proof.evidence.map(item => ({path: item.ref, sha256: item.sha256})) };
+  result.independent_e2e = independentFixture(payload, result);
   await db.query(
     "INSERT INTO tasks(id,task_type,status,payload,result) VALUES($1,'codex_dev','failed',$2,$3)",
     [id, payload, result],
@@ -59,7 +66,7 @@ it('atomically completes once and replays without duplicating the audit event', 
   const deps = {
     pool,
     taskId: id,
-    readIndependent: () => ({ verdict: 'PASS', qa_run_id: randomUUID(), qa_actor: 'independent-fixture' }),
+    verifyDelivery: async () => true,
     readPr: async () => ({
       url: 'https://github.com/perfectuser21/cecelia/pull/7106', state: 'MERGED', headRefOid: HEAD,
       mergedAt: '2026-12-01T10:40:49Z', mergeCommit: { oid: MERGE },

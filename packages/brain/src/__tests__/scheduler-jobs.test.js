@@ -18,8 +18,11 @@ it('手机独立派发注册30s节奏且不被串行慢job阻塞', () => {
   expect(schedulerJobsModule.COMPLETION_JOBS).toContain(job);
   expect(schedulerJobsModule.SERIAL_JOBS).not.toContain(job);
 });
-it('Toonflow 独立 QA 接力进入现有完成后调度循环', () => {
-  const job = JOBS.find(row => row.name === 'toonflow-managed-qa');
+it('不再轮询验签，Toonflow 交付保留独立调度', () => {
+  const names = JOBS.map(job => job.name);
+  expect(names).not.toContain('registered-coding-qa');
+  expect(names).not.toContain('toonflow-managed-qa');
+  const job = JOBS.find(row => row.name === 'toonflow-managed-delivery');
   expect(job).toMatchObject({ needsPool: true, cadence: { everySec: 30 } });
   expect(schedulerJobsModule.COMPLETION_JOBS).toContain(job);
   expect(schedulerJobsModule.SERIAL_JOBS).not.toContain(job);

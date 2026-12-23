@@ -6,7 +6,7 @@ import { routeWork } from '../work-router.js';
 const repo = 'some-owner/skills';
 const base = '3'.repeat(40);
 const fact = {repo:'skills',adapter_config:{source_repo:repo}};
-const grants = ['managed-coding-registered','managed-coding-registered-qa'].map(profile_id => ({
+const grants = ['managed-coding-registered'].map(profile_id => ({
   state:'active', profile_id, surface:'harness', provider:'codex', account_id:'team6', repo_scope:[repo],
 }));
 const snapshot = list => ({version:'test', expiresAt: Date.now()+30_000, nodes:[
@@ -14,7 +14,7 @@ const snapshot = list => ({version:'test', expiresAt: Date.now()+30_000, nodes:[
 ]});
 afterEach(() => vi.unstubAllEnvs());
 
-it('只有物理登记和同一节点两份单仓有效授权齐全，普通路由才能选择无头', () => {
+it('只有物理登记和同一节点单仓有效开发授权齐全，普通路由才能选择无头', () => {
   const request = {source:'api', source_id:'registered', title:'fix bug', mutation_intent:'write',
     declared_change_kind:'bugfix', repo_hint:'skills', branch:'cp-fix', base_sha:base};
   const route = () => {
@@ -26,7 +26,7 @@ it('只有物理登记和同一节点两份单仓有效授权齐全，普通路�
     expect(registeredPhysicalRepo({...fact,repo:'mirror'})).toBeNull();
     expect(hasRegisteredGrants('other/skills')).toBe(false);
   });
-  for (const invalid of [[], grants.slice(0,1), grants.map(g=>({...g,account_id:'team1'})),
+  for (const invalid of [[], grants.map(g=>({...g,profile_id:'managed-coding-registered-qa'})), grants.map(g=>({...g,account_id:'team1'})),
     grants.map(g=>({...g,repo_scope:[repo,'other/skills']})), grants.map(g=>({...g,state:'revoked'})),
     grants.map(g=>({...g,expires_at:'2000-01-01'})), grants.map(g=>({...g,evidence_task_id:'another-task'}))]) {
     directory.withSnapshot(snapshot(invalid),() => expect(route).toThrow('agent_repo_unsupported'));
@@ -66,36 +66,10 @@ it('受管原单必须读回本仓最新、未被替换的路由和物理登记'
   await expect(assertRegisteredCodingRoute(db({...route,superseded:true},[fact]),task,repo)).rejects.toThrow('route_violation');
 });
 
-it('定时器只为本仓当前冻结候选自动启动一次独立 QA，开发者不能伪造签发回执', async () => {
-  const {createRegisteredCodingQaJob} = await import('../lib/registered-coding-qa.js');
-  const {managedCiRecoveryMutationError, codingPathwayMutationError} = await import('../lib/coding-pathway-completion.js');
-  const {codingStageReceipt} = await import('../routes/__tests__/helpers/coding-pathway-receipt.js');
-  const id='26cb14ce-67af-4212-ba66-d57feeca7409';
-  const result=codingStageReceipt(id), actor=result.ship_candidate.actor;
-  const url=`https://github.com/${repo}/pull/41`;
-  Object.assign(result.ship_candidate,{repo,pr_url:url});
-  Object.assign(result.coding_pathway_stage_verification,{pr_url:url});
-  for(const proof of [result.coding_pathway_selection,result.coding_pathway_stage_verification]) {
-    proof.source_revision='2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
+it('停用旧作者专用身份，不能伪装普通子任务', () => {
+  const input={source:'child',source_id:'legacy',title:'旧任务',mutation_intent:'read_only',requested_task_type:'codex_test_gen'};
+  expect(routeWork(input).canonical_task_type).toBe('codex_test_gen');
+  for (const request of [{...input,source_id:'poteto-qa-case-author:stale'},{...input,metadata:{registered_qa_author:{}}}]) {
+    expect(() => routeWork(request)).toThrow('task_type_retired');
   }
-  const task={id,task_type:'codex_dev',status:'in_progress',claimed_by:actor,result,
-    payload:{work_kind:'coding_mutation',base_sha:base,registered_coding:true,base_repo:repo,base_ref:'refs/heads/release/live'}};
-  const pool={query:vi.fn(async()=>({rows:[task]}))};
-  const dispatch=vi.fn(async ({action})=>({status:action==='inspect'?'not_found':'accepted'}));
-  const verifyCandidate=vi.fn(async()=>true);
-  const job=createRegisteredCodingQaJob({isolated:()=>false,dispatch,verifyCandidate});
-  await directory.withSnapshot(snapshot(grants),async()=> {
-    await expect(job(pool)).resolves.toMatchObject({started:1,unavailable:0});
-    expect(dispatch.mock.calls.map(([input])=>input.action)).toEqual(['inspect','start']);
-    dispatch.mockClear().mockResolvedValue({status:'running'});
-    await expect(job(pool)).resolves.toMatchObject({started:0});
-    expect(dispatch.mock.calls.map(([input])=>input.action)).toEqual(['inspect']);
-    verifyCandidate.mockResolvedValue(false);
-    dispatch.mockClear();
-    await expect(job(pool)).resolves.toMatchObject({started:0});
-    expect(dispatch).not.toHaveBeenCalled();
-  });
-  await directory.withSnapshot(snapshot([]),async()=> expect(await job(pool)).toEqual({started:0}));
-  expect(managedCiRecoveryMutationError({registered_coding_qa_verified:{}})?.code).toBe('REGISTERED_CODING_QA_RESERVED');
-  expect(codingPathwayMutationError(task,{independent_e2e:{}})?.code).toBe('REGISTERED_CODING_QA_RESERVED');
 });

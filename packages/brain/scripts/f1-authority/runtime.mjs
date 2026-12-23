@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
 const sandboxPath=new URL('./sandbox.mjs',import.meta.url);
-const expectedSandbox='f4d28aba88f8ecb62acc194402bc47a239dc6634b6473d58d2b31d86f6636d13';
+const expectedSandbox='10928ddd399c706a1a6e6580bc7dce95fc9fcf5f7bd4601fa5fd7ed11cb69fe3';
 if(createHash('sha256').update(await fs.readFile(sandboxPath)).digest('hex')!==expectedSandbox)throw Error('F1_PROTECTED_SANDBOX_CHANGED');
 const {createF1Sandbox}=await import(sandboxPath);
 
@@ -19,9 +19,9 @@ export async function runF1Layer(layer,{input=Buffer.from('{"seed":15802406}')}=
    activity_version_id:response.body.versions.activity.id,workflow_version_id:response.body.versions.workflow.id}:response.body;
   trace.push({name,status:response.status,body});assert.equal(response.status,status,name+': '+JSON.stringify(response.body));return response;
  };
- const callProof=async(authority,change=()=>{},transform=envelope=>envelope)=>{
-  const envelope=transform(await s.envelope(authority,change));
-  return s.client('post','/candidate/independent').query(s.match).send({independent_e2e:envelope});
+ const callProof=async(authority,change=()=>{})=>{
+  const proof=await s.proof(authority,change);
+  return s.client('post','/candidate/independent').query(s.match).send({independent_e2e:proof});
  };
  try{
   observe('canonical impact requires authority before any frozen source',await s.client('get','/candidate/authority').query(s.match),409);
@@ -40,7 +40,7 @@ export async function runF1Layer(layer,{input=Buffer.from('{"seed":15802406}')}=
   if(layer==='scripted'){
    observe('complete three-layer fixture receipt reaches real write/readback',await callProof(authority),200);
    const read=(await query("SELECT result->'independent_e2e' AS proof FROM tasks WHERE id=$1",[s.id])).rows[0].proof;
-   assert.ok(read?.signature);
+   assert.deepEqual(read,await s.proof(authority));
    observe('persisted exact head is accepted by canonical candidate route',await s.client('get','/candidate').query(s.match),200);
    observe('same fixed source replays idempotently',await s.register(),200);
    assert.equal((await query('SELECT count(*)::int AS count FROM activity_definition_versions')).rows[0].count,1);
@@ -49,12 +49,14 @@ export async function runF1Layer(layer,{input=Buffer.from('{"seed":15802406}')}=
    trace.push({name:'actual migration513 rejects immutable version mutation',rejected:true});
   }else if(layer==='unexpected_observation'){
    await query('UPDATE workflow_activity_refs SET sequence_no=4');
+   observe('stale registry cannot accept previously valid proof',await callProof(authority),409);
    observe('unexpected registry movement invalidates old frozen authority',await s.client('get','/candidate/authority').query(s.match),409);
    await query('UPDATE workflow_activity_refs SET sequence_no=3');
    assert.equal((await s.authority()).digest,authority.digest);
+   observe('missing F1 proof cannot write',await callProof(authority,p=>delete p.f1_authority),409);
    observe('missing observed layer cannot write',await callProof(authority,p=>p.f1_authority.layers.pop()),409);
    assert.equal((await query("SELECT result ? 'independent_e2e' AS written FROM tasks WHERE id=$1",[s.id])).rows[0].written,false);
-   observe('tampered signer cannot write',await callProof(authority,()=>{},e=>({...e,signature:'A'.repeat(86)})),409);
+   observe('developer cannot verify own work',await callProof(authority,p=>p.qa_actor=p.development_actor),409);
    assert.equal((await query('SELECT count(*)::int AS count FROM activity_definition_versions')).rows[0].count,1);
    trace.push({name:'registry/version/write observations recorded after perturbations',rollback_verified:true});
   }else{
@@ -79,13 +81,13 @@ export async function runF1Layer(layer,{input=Buffer.from('{"seed":15802406}')}=
    await query('DELETE FROM harness_impact_contracts');
    await query("UPDATE tasks SET payload=jsonb_set(payload,'{map_scope}','[\"F1\"]'::jsonb)");
    await s.docsCandidate();
-   const nonF1Envelope=await s.envelope(authority,p=>{delete p.f1_authority;p.base=s.match.base;p.head=s.match.head;});
+   const nonF1Proof=await s.proof(authority,p=>{delete p.f1_authority;p.base=s.match.base;p.head=s.match.head;});
    observe('task-authored F1 flag cannot invent canonical applicability; generic path preserved',
-    await s.client('post','/candidate/independent').query(s.match).send({independent_e2e:nonF1Envelope}),200);
+    await s.client('post','/candidate/independent').query(s.match).send({independent_e2e:nonF1Proof}),200);
   }
   return {layer,scope:'isolated_http_pg_git',input_sha256:inputSha256,authority_digest:authority.digest,source_revision:s.revision,
    activity_version_id:authority.activity_version_id,workflow_version_id:authority.workflow_version_id,trace,
-   note:'Inner envelopes are local fixtures for target behavior; outer probe records these actual driver executions. No production QA or product PASS claim.'};
+   note:'Inner proofs are local fixtures for target behavior; outer probe records these actual driver executions. No production QA or product PASS claim.'};
  }finally{await s.close();}
 }
 

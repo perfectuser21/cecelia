@@ -14,9 +14,9 @@ it('保留已有受信后置声明的原单，直至同一合并提交获真实�
     coding_pathway_selection: { acceptance: ['合前测试','生产后置核验','原有后置核验'] },
     coding_pathway_stage_verification: { pending_criteria: ['生产后置核验','原有后置核验'] },
     ship_candidate: { repo, pr_url: url, pr_number: 41, head_sha: head },
-    independent_e2e: { signature: 'actual-signer' },
+    independent_e2e: { qa_run_id: 'stage-independent-run' },
     qa_stage_seal: { task_id: 'stage-bound-task', repo, pr_url: url, pr: 41, head, base,
-      approval_sha256: 'd'.repeat(64), signature: 'actual-signer', approved_criteria: ['生产后置核验'] },
+      approval_sha256: 'd'.repeat(64), qa_run_id: 'stage-independent-run', approved_criteria: ['生产后置核验'] },
   } };
   const readPr = async () => ({ url, state: 'MERGED', mergedAt, headRefOid: head, baseRefName: 'main',
     headRefName: 'cp-original', isCrossRepository: false, mergeCommit: { oid: merged } });
@@ -119,4 +119,12 @@ describe('完成任务的PR事实核验',()=>{
     const readPr=vi.fn().mockResolvedValue({url,state:'OPEN',mergedAt:null});
     await expect(verifyTaskCompletionPr(task,{result:{pr_url:url}},{readPr})).rejects.toMatchObject({code:'PR_NOT_MERGED'});
   });
+});
+
+it('研发 PR 未经独立验收即使已合并也不能结单', async () => {
+  const task = {task_type:'dev', payload:{work_kind:'coding_mutation'}, result:{
+    coding_pathway_verification:{pr_url:url,head_sha:'a'.repeat(40)},
+  }};
+  const readPr = async () => ({ url, state:'MERGED', mergedAt, headRefOid:'a'.repeat(40) });
+  await expect(verifyTaskCompletionPr(task, {}, {readPr})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
 });

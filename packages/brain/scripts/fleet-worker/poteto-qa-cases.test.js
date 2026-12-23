@@ -1,14 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { activatePotetoQaRelease, createPotetoQaCaseRegistry, casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
+import { createPotetoQaCaseRegistry, casePin, selectProtectedCase } from './poteto-qa-cases.mjs';
 
-const require = createRequire(import.meta.url);
-const { loadCodingLauncher, verifiedLauncher } = require('./coding-runner.cjs');
 
 const roots = [];
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -216,46 +213,6 @@ describe('Poteto 独立用例登记', () => {
     expect(reads).toBeGreaterThan(1);
   });
 
-  it('只把同一 release 的 launcher、probe、manifest 和管理命令原子切换为 active', () => {
-    const { root } = setup(process.getuid, os.homedir());
-    const release = path.join(root, 'release-v1');
-    fs.mkdirSync(release, { mode: 0o700 });
-    for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
-      fs.writeFileSync(path.join(release, file), `${file}\n`, { mode: file === 'run-poteto-qa' ? 0o700 : 0o600 });
-    }
-    const profile = path.join(root, 'active.json');
-    const active = activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(),
-      readerGid: process.getgid(), getuid: process.getuid });
-    expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
-    expect(active).toMatchObject({ release: fs.realpathSync(release),
-      launcher: path.join(fs.realpathSync(release), 'run-poteto-qa'),
-      sha256: sha256(fs.readFileSync(path.join(release, 'run-poteto-qa'))),
-      artifacts: { 'poteto-qa-probe.mjs': sha256(fs.readFileSync(path.join(release, 'poteto-qa-probe.mjs'))) } });
-    const loaded = loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() });
-    expect(loaded).toMatchObject({ launcher: active.launcher, launcherSha256: active.sha256,
-      releaseArtifacts: expect.any(Array) });
-    expect(fs.statSync(release).mode & 0o777).toBe(0o750);
-    expect(fs.statSync(profile).mode & 0o777).toBe(0o640);
-    expect(fs.statSync(path.join(release, 'run-poteto-qa')).mode & 0o777).toBe(0o750);
-    expect(fs.statSync(path.join(release, 'poteto-qa-probe.mjs')).mode & 0o777).toBe(0o640);
-    for (const file of ['run-poteto-qa', 'poteto-qa-probe.mjs', 'poteto-qa-cases.mjs', 'poteto-qa-cases.json']) {
-      const target = path.join(release, file);
-      const original = fs.readFileSync(target);
-      fs.appendFileSync(target, 'tampered');
-      expect(() => verifiedLauncher(loaded.launcher, loaded.launcherSha256, loaded.launcherUid,
-        loaded.releaseArtifacts), file).toThrow('coding_launcher_unverified');
-      fs.writeFileSync(target, original, { mode: file === 'run-poteto-qa' ? 0o700 : 0o600 });
-    }
-    fs.unlinkSync(path.join(release, 'poteto-qa-probe.mjs'));
-    expect(() => activatePotetoQaRelease({ release, profile, ownerUid: process.getuid(), readerGid: process.getgid(),
-      getuid: process.getuid })).toThrow('poteto_qa_case_release_invalid');
-    expect(JSON.parse(fs.readFileSync(profile, 'utf8'))).toEqual(active);
-    expect(() => loadCodingLauncher(profile, { requireRelease: true, ownerUid: process.getuid() }))
-      .toThrow('coding_launcher_config_invalid');
-    expect(() => verifiedLauncher(loaded.launcher, loaded.launcherSha256, loaded.launcherUid,
-      loaded.releaseArtifacts)).toThrow('coding_launcher_unverified');
-  });
-
   it('同键并发首次登记只有一个写入者成功', async () => {
     const { registry, request, root } = setup();
     const start = path.join(root, 'start');
@@ -297,32 +254,4 @@ it('独立登记端按受保护仓身份写入并读回四元组，撤销仓身�
   expect(() => registry.register({ ...request, repo: 'other/skills' })).toThrow('request_invalid');
   enrolled.clear();
   expect(() => registry.read(key)).toThrow('request_invalid');
-});
-
-it('复核后的隔离 PostgreSQL 提案从回放到实际登记读回相同环境和 pin',async()=>{
-  const {proposedCase}=await import('./poteto-qa-registrar.mjs');
-  const {registrationRequest}=await import('./poteto-qa-registrar-service.mjs');
-  const {registry,fixture,request}=setup();
-  const binding={repo:request.repo,task_id:taskId,head:candidateRevision,criteria:['隔离 PostgreSQL 迁移']};
-  const assertion={kind:'node_behavior',source:"require('node:assert').equal(process.env.PGDATABASE,'cecelia_scratch')"};
-  const proposal={criterion:binding.criteria[0],assertion:{...assertion,profile:'postgres-1g'}};
-  const entry=proposedCase(binding,proposal);
-  expect(entry.case.runtime).toEqual({profile:'postgres-1g',image:expect.stringMatching(/^sha256:[0-9a-f]{64}$/)});
-  fs.writeFileSync(fixture,entry.case.fixtureBytes);
-  const saved=registry.register(registrationRequest(entry,fixture));
-  expect(saved.registration).toEqual(entry.registration);
-  const key={repo:binding.repo,task_id:taskId,criterion:proposal.criterion,candidate_revision:binding.head};
-  const actual=registry.read(key);
-  expect(actual.case.runtime).toEqual(entry.case.runtime);
-  expect(actual.case.argv).toEqual(entry.case.argv);
-  expect(casePin(actual.case)).toEqual(entry.registration.case_pin.value);
-  const ordinary=proposedCase(binding,{...proposal,assertion});
-  expect(ordinary.case).not.toHaveProperty('runtime');
-  expect(ordinary.registration.case_pin).not.toEqual(entry.registration.case_pin);
-  expect(registrationRequest(ordinary,fixture)).not.toHaveProperty('runtime');
-  for(const invalid of [{profile:'custom'},{profile:'postgres-1g',image:'sha256:'+'a'.repeat(64)},{runtime:{}}]) {
-    expect(()=>proposedCase(binding,{...proposal,assertion:{...assertion,...invalid}})).toThrow();
-  }
-  expect(()=>proposedCase({...binding,repo:'perfectuser21/zenithjoy-workspace'},proposal)).toThrow();
-  expect(()=>proposedCase({...binding,criteria:['文件内容正确']},{...proposal,criterion:'文件内容正确'})).toThrow();
 });

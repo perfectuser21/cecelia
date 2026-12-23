@@ -12,8 +12,7 @@ import { resolveGitHubToken } from '../github-credentials.js';
 import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { pinnedRelease } from './poteto-playbooks.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
-import { assertHeadedQaRoute } from './dispatch-receipt-authority.js';
-import author from '../../scripts/fleet-worker/qa-author-contract.cjs';
+import { assertHeadedQaRoute, headedRepo } from './dispatch-receipt-authority.js';
 
 const { codingBaseBranch } = managedRepositories;
 const SHA = /^[a-f0-9]{40}$/;
@@ -93,7 +92,7 @@ export async function verifyRegisteredHeadedCandidate(pool, task, identity, base
 }
 
 export async function verifyHeadedQaCandidate(pool, task, identity, base) {
-  if (identity.repo !== author.headedRepo(task) || !author.headedAuthorTask(task)
+  if (identity.repo !== headedRepo(task)
     || task.result?.ship_candidate?.actor !== task.claimed_by
     || task.result.ship_candidate.task_id !== task.id) return false;
   await assertHeadedQaRoute(pool, task);

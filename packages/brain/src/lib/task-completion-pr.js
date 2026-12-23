@@ -1,6 +1,8 @@
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { QA_STAGE_SEAL, readIndependentE2E } from './poteto-independent-e2e.js';
+import { independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
+import { verifyCodingDelivery } from './coding-delivery-readback.js';
+import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
 import { canReadDeploymentSettlement } from './deploy-retention-runtime.js';
 import {CODING_MUTATION_TASK_TYPES,RETIRED_DEVELOPMENT_TASK_TYPES} from './task-type-registry.js';
@@ -29,7 +31,7 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
   if (seal.task_id !== task.id || seal.repo !== candidate?.repo
     || seal.pr_url !== url || seal.pr_url !== candidate.pr_url || seal.pr !== candidate.pr_number
     || seal.head !== candidate.head_sha || seal.head !== pr.headRefOid || !SHA.test(seal.base ?? '')
-    || seal.signature !== independent?.signature || !/^[a-f0-9]{64}$/.test(seal.approval_sha256 ?? '')
+    || !seal.qa_run_id || seal.qa_run_id !== independent?.qa_run_id || !/^[a-f0-9]{64}$/.test(seal.approval_sha256 ?? '')
     || !Array.isArray(acceptance) || !Array.isArray(stagePending) || !Array.isArray(approvedCriteria)
     || !approvedCriteria.length || approvedCriteria.length >= acceptance.length
     || !isDeepStrictEqual(acceptance.filter(criterion => stagePending.includes(criterion) && approvedCriteria.includes(criterion)),approvedCriteria)
@@ -60,7 +62,7 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
-  verifyStageSuccessor = readVerifiedSuccessor, workspace, readPr=async url=>{
+  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = verifyCodingDelivery, workspace, readPr=async url=>{
   const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout:10000,maxBuffer:65536});
   return JSON.parse(stdout);
 }}={}) {
@@ -85,19 +87,10 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const toonflow = managedRepositories.hasToonflowCodingScope(task.payload?.map_scope);
   const { TOONFLOW } = managedRepositories;
   const registered = managedRepositories.isRegisteredCodingTask(task);
-  if (registered) {
-    const candidate = task.result?.ship_candidate;
-    const repo = task.payload.base_repo;
-    if (!candidate || !expectedHead || !task.payload?.base_ref?.startsWith('refs/heads/')
-      || candidate.repo !== repo || candidate.pr_url !== url || candidate.head_sha !== expectedHead
-      || !readIndependentE2E(task,{repo,pr:candidate.pr_number,base:task.payload.base_sha,head:expectedHead},
-        process.env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY,task.result.coding_pathway_stage_verification?.pending_criteria ?? [])) {
-      refuse('PR_MERGE_UNVERIFIED');
-    }
-  }
+  const requireIndependent = delivery && requiresIndependentReview(task);
   if (toonflow && (!managedRepositories.matchesToonflowCodingPayload(task.payload)
     || !url.startsWith(`https://github.com/${TOONFLOW.repo}/pull/`) || expectedHead == null)) refuse('PR_MERGE_UNVERIFIED');
-  if(!stageSeal && expectedHead==null && task.pr_url===url && task.pr_merged_at && Number.isFinite(Date.parse(task.pr_merged_at)))return {url,mergedAt:task.pr_merged_at};
+  if(!requireIndependent && !stageSeal && expectedHead==null && task.pr_url===url && task.pr_merged_at && Number.isFinite(Date.parse(task.pr_merged_at)))return {url,mergedAt:task.pr_merged_at};
   let pr;
   try{pr=await readPr(url);}catch{refuse('PR_MERGE_UNVERIFIED');}
   if(pr?.url!==url)refuse('PR_MERGE_UNVERIFIED');
@@ -107,6 +100,11 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
     || pr.isCrossRepository !== false)) refuse('PR_MERGE_UNVERIFIED');
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
+  if (requireIndependent) {
+    if (!expectedHead || !independentReview(task)) refuse('PR_MERGE_UNVERIFIED', url);
+    const delivered = await verifyDelivery(task, pr).catch(() => false);
+    if (delivered !== true) refuse('PR_MERGE_UNVERIFIED', url);
+  }
   const stageDeployment = stageSeal
     ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor, workspace)
     : null;

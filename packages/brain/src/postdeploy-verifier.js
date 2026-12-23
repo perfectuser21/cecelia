@@ -99,7 +99,7 @@ export function runVerifyCommand(command, timeoutS = DEFAULT_TIMEOUT_S) {
  */
 async function fetchPendingBatch(dbPool) {
   const { rows } = await dbPool.query(
-    `SELECT id, task_type, title, payload, result, pr_url,
+    `SELECT id, task_type, title, payload, result, pr_url, claimed_by, description,
             COALESCE((payload->>'postdeploy_retry_count')::int, 0) AS retry_count
      FROM tasks
      WHERE status = 'pending_postdeploy'

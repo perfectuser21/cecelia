@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { buildHandoff } from '../handoff.js';
 import { resolveGitHubToken } from '../github-credentials.js';
@@ -10,7 +9,7 @@ import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, W
   WORKSPACE_DELIVERY_RECEIPT as RECEIPT, WORKSPACE_POST_MERGE_RECEIPT } from './coding-pathway-completion.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
-import { buildPostMergeEvidence, readSignedPostMergeProof } from './poteto-post-merge-proof.js';
+import { buildPostMergeEvidence } from './poteto-post-merge-proof.js';
 import { recordWorkspaceShippingAuthority } from './task-run.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
 
@@ -20,7 +19,6 @@ const ROOT = 'repos/' + REPO;
 const BASE = 'refs/heads/main';
 const L3 = 'L3 Code Gate Passed';
 const WORKFLOW = '.github/workflows/ci-l3-code.yml';
-const QA_CONTEXT = 'poteto/independent-e2e-v1';
 const ACTOR = 'brain-workspace-protected-delivery';
 const postMergeFormat = { schema: 'poteto-workspace-post-merge/v1', receiptKey: WORKSPACE_POST_MERGE_RECEIPT };
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -94,24 +92,20 @@ function samePull(pull, target) {
 async function readNativeAdmission(target, pull, read) {
   if (!Number.isSafeInteger(pull.changed_files) || pull.changed_files < 1 || pull.changed_files > 100) return false;
   const checkQuery = new URLSearchParams({ check_name: L3, filter: 'latest', per_page: '2' });
-  const [protection, checks, commitStatus, baseWorkflow, headWorkflow, changes] = await Promise.all([
+  const [protection, checks, baseWorkflow, headWorkflow, changes] = await Promise.all([
     read(ROOT + '/branches/main/protection'),
     read(`${ROOT}/commits/${target.head}/check-runs?${checkQuery}`),
-    read(`${ROOT}/commits/${target.head}/status`),
     read(`${ROOT}/contents/${WORKFLOW}?ref=${target.base}`),
     read(`${ROOT}/contents/${WORKFLOW}?ref=${target.head}`),
     read(`${ROOT}/pulls/${target.pr}/files?per_page=100`),
   ]);
   const required = protection?.required_status_checks;
   const check = checks?.check_runs?.[0];
-  const signatures = Array.isArray(commitStatus?.statuses)
-    ? commitStatus.statuses.filter(status => status?.context === QA_CONTEXT) : [];
   return protection?.enforce_admins?.enabled === true && required?.strict === true
     && Array.isArray(required.checks) && required.checks.some(item => item?.context === L3 && item.app_id === 15368)
     && checks?.total_count === 1 && Array.isArray(checks.check_runs) && checks.check_runs.length === 1
     && check?.name === L3 && check.head_sha === target.head && check.app?.id === 15368
     && check.status === 'completed' && check.conclusion === 'success'
-    && commitStatus?.sha === target.head && signatures.length === 1 && signatures[0].state === 'success'
     && [baseWorkflow, headWorkflow].every(file => file?.type === 'file' && file.path === WORKFLOW && SHA.test(file.sha))
     && baseWorkflow.sha === headWorkflow.sha && Array.isArray(changes) && changes.length === pull.changed_files
     && changes.every(change => typeof change?.filename === 'string' && change.filename.length > 0
@@ -152,6 +146,12 @@ async function observeMerge(target, read, { existingOnly = false } = {}) {
     return { ...merged, code: 'WORKSPACE_SQUASH_PARENT_MISMATCH', merge_parents: merge.parents.map(parent => parent.sha) };
   }
   if (merge.tree.sha !== head.tree.sha) return { ...merged, code: 'WORKSPACE_SQUASH_TREE_MISMATCH', head_tree: head.tree.sha };
+  const main = await read(ROOT + '/git/ref/heads/main');
+  if (main?.ref !== BASE || main.object?.type !== 'commit' || !SHA.test(main.object.sha ?? '')) return null;
+  if (main.object.sha !== merge.sha) {
+    const comparison = await read(`${ROOT}/compare/${merge.sha}...${main.object.sha}`);
+    if (comparison?.status !== 'ahead' || comparison.merge_base_commit?.sha !== merge.sha) return null;
+  }
   return merged;
 }
 
@@ -164,7 +164,7 @@ function terminalResult(task, target, observed, pending) {
 async function recordUnconfirmedMerge(db, task, target, observed, authorization) {
   const failure = { task_id: task.id, actor: ACTOR, repo: REPO, pr: target.pr, run_id: target.run,
     head: target.head, base: target.base, qa_run_id: authorization.qa_run_id,
-    owner_request_nonce: authorization.request_nonce, qa_signature_digest: authorization.qa_signature_digest, ...observed };
+    owner_request_nonce: authorization.request_nonce, ...observed };
   if (task.result[FAILURE]) return 'merge_unconfirmed';
   const { rows: [after] } = await db.query(`
     UPDATE tasks SET result = jsonb_set(result, '{workspace_protected_delivery_failure}', $2::jsonb), updated_at = NOW()
@@ -174,8 +174,7 @@ async function recordUnconfirmedMerge(db, task, target, observed, authorization)
   return 'merge_unconfirmed';
 }
 
-function workspacePostMergeEvidence(task, target, observed, authorization, pending, envelope, publicKey) {
-  const proof = readSignedPostMergeProof(envelope, publicKey);
+function workspacePostMergeEvidence(task, target, observed, authorization, pending, proof) {
   if (!proof) return null;
   const frozen = { ...task, result: { ...task.result, coding_pathway_verification: undefined } };
   const stage = codingPathwayCandidateVerification(frozen);
@@ -184,19 +183,19 @@ function workspacePostMergeEvidence(task, target, observed, authorization, pendi
   const binding = { phase: 'post-merge', task_id: task.id, repo: target.repo, pr: target.pr, base: target.base, head: target.head,
     development_run_id: target.run, development_actor: target.actor,
     playbook: selection.playbook, source_revision: selection.source_revision,
-    pre_merge_signature_sha256: authorization.qa_signature_digest, owner_request_nonce: authorization.request_nonce,
+    pre_merge_run_id: authorization.qa_run_id, owner_request_nonce: authorization.request_nonce,
     claim_epoch: target.claim_epoch, route_id: target.route_id };
   return buildPostMergeEvidence(task, { binding, pending, preRun: authorization.qa_run_id, stage, selection, candidate },
-    observed, envelope, proof, postMergeFormat);
+    observed, proof, postMergeFormat);
 }
 
 function mergeReceipt(task, target, observed, authorization) {
   return { task_id: task.id, actor: ACTOR, repo: REPO, pr: target.pr, branch: target.branch,
     run_id: target.run, head: target.head, base: target.base, qa_run_id: authorization.qa_run_id, owner_request_nonce: authorization.request_nonce,
-    qa_signature_digest: authorization.qa_signature_digest, ...observed };
+    ...observed };
 }
 
-async function settle(db, task, target, observed, authorization, { pending, complete }, { publicKey, finalize }) {
+async function settle(db, task, target, observed, authorization, { pending, complete }, { finalize }) {
   const previousTerminal = terminalResult(task, target, observed, pending);
   const receipt = mergeReceipt(task, target, observed, authorization);
   if ((task.result.ship_terminal && !isDeepStrictEqual(task.result.ship_terminal, previousTerminal))
@@ -204,7 +203,7 @@ async function settle(db, task, target, observed, authorization, { pending, comp
 
   const mergedPending = !complete && task.result.ship_terminal && task.result[RECEIPT];
   const postMerge = mergedPending && workspacePostMergeEvidence(task, target, observed, authorization, pending,
-    task.result[WORKSPACE_POST_MERGE_RECEIPT], publicKey);
+    task.result[WORKSPACE_POST_MERGE_RECEIPT]);
   if (mergedPending && !postMerge) return 'merged_pending';
   if (!complete && !postMerge) {
     const { rows: [after] } = await db.query(`
@@ -231,7 +230,7 @@ async function settle(db, task, target, observed, authorization, { pending, comp
   }
   const terminal = terminalResult(task, target, observed, []);
   const handoff = previous ?? buildHandoff({ verdict: 'PASS', task_id: task.id,
-    title: 'Workspace 受管候选已交付', done: ['同一候选的原生检查、独立签名和合并读回已确认'],
+    title: 'Workspace 受管候选已交付', done: ['同一候选的原生检查、独立验收和合并读回已确认'],
     next_steps: [{ kind: 'note', title: '完成，无下一步' }],
     artifacts: { pr_urls: [target.url], branch: target.branch },
   });
@@ -247,18 +246,16 @@ async function settle(db, task, target, observed, authorization, { pending, comp
   return 'completed';
 }
 
-function signedAssessment(task, target, { verifyCandidate, verifyIndependent, fullEvidence, publicKey }) {
+function independentAssessment(task, target, { verifyCandidate, verifyIndependent, fullEvidence }) {
   const candidate = verifyCandidate(task, target);
   if (!candidate) return null;
   const stagePending = candidate.pending_criteria ?? task.result.coding_pathway_stage_verification?.pending_criteria ?? [];
-  const proof = verifyIndependent(task, target, publicKey, stagePending);
-  const signature = task.result?.independent_e2e?.signature;
-  if (proof?.verdict !== 'PASS' || !UUID.test(proof.qa_run_id ?? '') || typeof signature !== 'string' || !signature) return null;
+  const proof = verifyIndependent(task, target, stagePending);
+  if (proof?.verdict !== 'PASS' || !UUID.test(proof.qa_run_id ?? '')) return null;
   const pending = [...new Set([...stagePending, ...proof.pending_criteria])];
   const complete = pending.length === 0 && fullEvidence(task);
   if (!complete && pending.length === 0) return null;
-  return { qa_run_id: proof.qa_run_id, qa_signature_digest: createHash('sha256').update(signature).digest('hex'),
-    pending, complete };
+  return { qa_run_id: proof.qa_run_id, pending, complete };
 }
 
 function authorizationReceipt(task, target, assessment, nonce) {
@@ -266,7 +263,7 @@ function authorizationReceipt(task, target, assessment, nonce) {
   return { schema_version: 'workspace-shipping-authority/v1', task_id: task.id, run_id: target.run,
     repo: REPO, pr: target.pr, branch: target.branch, base: target.base, head: target.head,
     actor: target.actor, claim_epoch: target.claim_epoch, route_id: target.route_id,
-    qa_run_id: assessment.qa_run_id, qa_signature_digest: assessment.qa_signature_digest, request_nonce: nonce };
+    qa_run_id: assessment.qa_run_id, request_nonce: nonce };
 }
 
 function hasLiveRun(task) {
@@ -280,8 +277,8 @@ function matchesOwnerRequest(request, taskId, target) {
     && UUID.test(request.request_nonce ?? '');
 }
 
-function deliveryPolicy(env, publicKey) {
-  if (isIsolatedRuntime(env) || !publicKey) return null;
+function deliveryPolicy(env) {
+  if (isIsolatedRuntime(env)) return null;
   const taskId = env.POTETO_WORKSPACE_DELIVERY_TASK_ID;
   const head = env.POTETO_WORKSPACE_DELIVERY_HEAD;
   if (taskId === undefined && head === undefined) return {};
@@ -295,7 +292,7 @@ async function listCandidates(pool, cursor) {
     WHERE t.status = 'in_progress' AND t.task_type = 'codex_dev'
       AND t.executor_kind = 'external-worker' AND t.claimed_by IS NOT NULL
       AND t.payload->>'base_repo' = $1 AND t.result #>> '{ship_candidate,repo}' = $1
-      AND (t.result->'independent_e2e') ? 'signature' AND NOT (t.result ? $2)
+      AND (t.result->'independent_e2e') ? 'qa_run_id' AND NOT (t.result ? $2)
       AND ((r.status = 'running' AND r.ended_at IS NULL) OR r.context ? 'workspace_shipping_authority')
       AND (NOT (t.result ? 'ship_terminal') OR t.result ? $3)
     ORDER BY CASE WHEN $4::uuid IS NULL OR t.id > $4::uuid THEN 0 ELSE 1 END, t.id
@@ -304,16 +301,16 @@ async function listCandidates(pool, cursor) {
   return rows;
 }
 
-export async function saveWorkspacePostMerge({ pool, taskId, envelope, publicKey, env = process.env, readGitHub }) {
+export async function saveWorkspacePostMerge({ pool, taskId, proof, env = process.env, readGitHub }) {
   if (typeof taskId !== 'string' || !UUID.test(taskId)) throw new TypeError('invalid task');
-  const policy = deliveryPolicy(env, publicKey);
-  if (!policy || (policy.taskId && policy.taskId !== taskId) || !readSignedPostMergeProof(envelope, publicKey)) return null;
+  const policy = deliveryPolicy(env);
+  if (!policy || (policy.taskId && policy.taskId !== taskId) || !proof) return null;
   return transaction(pool, async db => {
     const task = await readAuthorizedTask(db, taskId, true);
     const target = candidateIdentity(task, policy.head ?? task?.result?.ship_candidate?.head_sha);
     if (!target || task.result[FAILURE] || !task.result[RECEIPT] || !task.result.ship_terminal) return null;
-    const assessment = signedAssessment(task, target, { verifyCandidate: verifyCodingMergeCandidate,
-      verifyIndependent: readIndependentE2E, fullEvidence: hasCompleteCodingPathwayEvidence, publicKey });
+    const assessment = independentAssessment(task, target, { verifyCandidate: verifyCodingMergeCandidate,
+      verifyIndependent: readIndependentE2E, fullEvidence: hasCompleteCodingPathwayEvidence });
     const authorization = task.shipping_authority;
     if (!assessment?.pending.length || !authorization
       || !isDeepStrictEqual(authorization, authorizationReceipt(task, target, assessment, authorization.request_nonce))) return null;
@@ -322,33 +319,33 @@ export async function saveWorkspacePostMerge({ pool, taskId, envelope, publicKey
     const observed = await observeMerge(target, readGitHub ?? await createGitHubReader(), { existingOnly: true });
     if (!observed || observed.code || !isDeepStrictEqual(task.result[RECEIPT], mergeReceipt(task, target, observed, authorization))
       || !isDeepStrictEqual(task.result.ship_terminal, terminalResult(task, target, observed, assessment.pending))
-      || !workspacePostMergeEvidence(task, target, observed, authorization, assessment.pending, envelope, publicKey)) return null;
+      || !workspacePostMergeEvidence(task, target, observed, authorization, assessment.pending, proof)) return null;
 
     const stored = task.result[WORKSPACE_POST_MERGE_RECEIPT];
-    if (stored !== undefined) return isDeepStrictEqual(stored, envelope) ? observed : null;
+    if (stored !== undefined) return isDeepStrictEqual(stored, proof) ? observed : null;
     const { rows: [saved] } = await db.query(`
       UPDATE tasks SET result = jsonb_set(result, '{workspace_post_merge_verification}', $2::jsonb), updated_at = NOW()
        WHERE id = $1 AND status = 'in_progress' AND claimed_by = $3
-       RETURNING result->'workspace_post_merge_verification' AS envelope`, [taskId, envelope, task.claimed_by]);
-    if (!isDeepStrictEqual(saved?.envelope, envelope)) throw Error('Workspace 后置验收接收回读不符');
+       RETURNING result->'workspace_post_merge_verification' AS proof`, [taskId, proof, task.claimed_by]);
+    if (!isDeepStrictEqual(saved?.proof, proof)) throw Error('Workspace 后置验收接收回读不符');
     return observed;
   });
 }
 
 export function createWorkspaceProtectedDelivery({
-  env = process.env, publicKey = env.POTETO_INDEPENDENT_E2E_PUBLIC_KEY, readGitHub,
+  env = process.env, readGitHub,
   getCandidate = findCodingMergeCandidates, verifyCandidate = verifyCodingMergeCandidate,
   verifyIndependent = readIndependentE2E, inspectShipping = inspectManagedWorkspaceShipping,
   fullEvidence = hasCompleteCodingPathwayEvidence, finalize = finalizeTask, terminalHook = afterTerminalTransition,
 } = {}) {
-  const dependencies = { verifyCandidate, verifyIndependent, fullEvidence, publicKey };
+  const dependencies = { verifyCandidate, verifyIndependent, fullEvidence };
   let cursor = null;
   async function advance(pool, taskId, pinnedHead) {
     const initial = await readAuthorizedTask(pool, taskId);
     if (initial?.id !== taskId) return 'held';
     const head = pinnedHead ?? initial.result?.ship_candidate?.head_sha;
     const expected = candidateIdentity(initial, head);
-    const assessment = expected && signedAssessment(initial, expected, dependencies);
+    const assessment = expected && independentAssessment(initial, expected, dependencies);
     if (!assessment) return 'held';
     if (initial.result[FAILURE]) return 'merge_unconfirmed';
 
@@ -359,7 +356,7 @@ export function createWorkspaceProtectedDelivery({
       if (!isDeepStrictEqual(target, expected)) return null;
       const candidates = await getCandidate(db, target, true, { lock: true });
       if (candidates.length !== 1 || candidates[0].id !== taskId) return null;
-      const current = signedAssessment(task, target, dependencies);
+      const current = independentAssessment(task, target, dependencies);
       return isDeepStrictEqual(current, assessment) ? task : null;
     };
 
@@ -398,14 +395,14 @@ export function createWorkspaceProtectedDelivery({
       const observed = await observeMerge(expected, read, { existingOnly });
       if (!observed) return 'held';
       if (observed.code) return recordUnconfirmedMerge(db, task, expected, observed, authority);
-      return settle(db, task, expected, observed, authority, assessment, { publicKey, finalize });
+      return settle(db, task, expected, observed, authority, assessment, { finalize });
     });
     if (outcome === 'completed') await terminalHook(pool, taskId, 'completed', { sessionId: ACTOR });
     return outcome;
   }
 
   return async pool => {
-    const policy = deliveryPolicy(env, publicKey);
+    const policy = deliveryPolicy(env);
     if (!policy) return 'disabled';
     if (policy.taskId) return advance(pool, policy.taskId, policy.head);
     const rows = await listCandidates(pool, cursor);
