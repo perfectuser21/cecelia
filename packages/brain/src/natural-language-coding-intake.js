@@ -99,7 +99,11 @@ function isWorkspaceFileDescription(description) {
   const fault = /^(?:页面|登录|刷新|启动|离线|在线|提交|数据)?(?:加载|读取|写入|显示|渲染|保存|请求)?(?:失败|异常|错误|报错|超时|白屏|崩溃|无响应|异常退出|不生效)(?:问题)?$/u;
   if (fault.test(description)) return true;
   const assignment = /^(?:页面|按钮|菜单|表单|窗口|列表|导航栏)?(?:标题|名称|文案|文字|颜色|背景色|标签|提示语|默认值)(?:改为|设为|为)(\p{Script=Han}+)$/u.exec(description);
-  return Boolean(assignment && !/等我|待我|等待|审批|审核|批准|拍板|同意|确认后|暂不|仅|只|先|再|然后|同时|顺便|还|其他|改|执行|动手/u.test(assignment[1]));
+  if (!assignment) return false;
+  const value = assignment[1];
+  const deferred = /等我|待我|等待|待定|暂缓|暂不|审批|审核|批准|拍板|同意|确认后|^[^等待]*[等待].*确认/u;
+  const extraInstruction = /仅|只|先|再|然后|接着|之后|随后|继续|同时|顺便|顺带|顺手|还|其他|改|调整|优化|修复|重构|执行|动手/u;
+  return !deferred.test(value) && !extraInstruction.test(value);
 }
 
 function explicitFileTarget(command, workspace) {
