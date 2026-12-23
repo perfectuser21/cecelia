@@ -71,7 +71,8 @@ async function verifyBootstrapScope({
     const claim = await post(`/tasks/${task.id}/claim`, { claimer: 'isolated-toonflow-bootstrap' }, 200);
     expect(claim.executor_kind).toBe('headed-session');
 
-    const update = result => http.patch(`/api/brain/engine-status/tasks/${task.id}`).set('X-Internal-Token', token).send(result);
+    const updateTask = id => result => http.patch(`/api/brain/engine-status/tasks/${id}`).set('X-Internal-Token', token).send(result);
+    const update = updateTask(task.id);
     expect((await update({ status: 'in_progress' })).status).toBe(200);
     const noPr = await update({ status: 'completed_no_pr' });
     expect(noPr.status).toBe(409);
@@ -111,8 +112,11 @@ async function verifyBootstrapScope({
     expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
     const { rows: [saved] } = await pool.query('SELECT result FROM tasks WHERE id=$1', [task.id]);
     expect(saved.result.ship_candidate).toEqual(candidate);
+    await post(`/tasks/${omitted.id}/claim`, { claimer: candidate.actor }, 200);
+    const shipping = updateTask(omitted.id);
+    expect((await shipping({ status: 'in_progress' })).status).toBe(200);
     if (scope === configScope || scope === configV2Scope) {
-      await verifyBootstrapTerminal({taskId:task.id, update, candidate, pull, diff, urls, master, pool,
+      await verifyBootstrapTerminal({shipping, shippingId:omitted.id, taskId:task.id, update, candidate, pull, diff, urls, master, pool,
         withPriorFull: scope === configV2Scope, setMaster:sha=>{liveRef={ref:'refs/heads/master',object:{type:'commit',sha}};}});
     }
     for (const overrides of [

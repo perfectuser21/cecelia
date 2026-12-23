@@ -1,7 +1,7 @@
 import {expect} from 'vitest';
 
 // 和 watchdog 的 record_full_proof 一致，候选的身份与原登记保留，完整验收单列。
-export async function verifyBootstrapTerminal({taskId, update, candidate, pull, diff, urls, setMaster, master, pool, withPriorFull}) {
+export async function verifyBootstrapTerminal({shipping, shippingId, taskId, update, candidate, pull, diff, urls, setMaster, master, pool, withPriorFull}) {
   const revision='2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
   const actor=candidate.actor;
   const criteria=['验证候选的改动路径','验证合并后从默认分支安装'];
@@ -30,6 +30,15 @@ export async function verifyBootstrapTerminal({taskId, update, candidate, pull, 
     pull.head.sha = candidate.head_sha;
   }
   expect((await update({result:{ship_candidate:first,coding_pathway_stage_verification:staged}})).status).toBe(200);
+  const report = {...artifacts[0], verifier:'独立验证者', result:'PASS', head_sha:candidate.head_sha, base_sha:master};
+  const initial = {...first, task_id:shippingId, schema_version:1, recorded_at:'2026-12-09T12:00:00Z',
+    evidence:[report], dod_evidence:{[criteria[0]]:report.sha256}};
+  const final = {...initial, evidence:[report, artifacts[1]],
+    dod_evidence:{...initial.dod_evidence, [criteria[1]]:artifacts[1].sha256}};
+  const append = (changes={}, extra={}) => shipping({result:{ship_candidate:{...final, ...changes}, ...extra}});
+  const readShipping = async () => (await pool.query('SELECT result FROM tasks WHERE id=$1',[shippingId])).rows[0].result;
+  expect((await shipping({result:{coding_pathway_selection:selection}})).status).toBe(200);
+  expect((await append(initial)).status).toBe(200);
   const before=await query();
   if (withPriorFull) expect(before.coding_pathway_verification.head_sha).toBe(previousHead);
   const merge='d'.repeat(40), tip='e'.repeat(40);
@@ -46,6 +55,17 @@ export async function verifyBootstrapTerminal({taskId, update, candidate, pull, 
     expect((await update(patch({ship_candidate:{...next,...changed}}))).status).toBeGreaterThanOrEqual(400);
   }
   expect((await update({result:{ship_candidate:next}})).status).toBe(409);
+  for (const changes of [
+    {facts:[...initial.facts,'新增事实']}, {recorded_at:'2026-12-10T12:00:00Z'}, {actor:'其他人'},
+    {evidence:[artifacts[1]]}, {evidence:[artifacts[1],report]}, {dod_evidence:initial.dod_evidence},
+    {dod_evidence:{...final.dod_evidence,[criteria[0]]:artifacts[1].sha256}},
+    {evidence:[report,{...artifacts[1],result:'FAIL'}]},
+    {evidence:[report,{...artifacts[1],head_sha:candidate.head_sha,verifier:actor,result:'PASS'}]},
+  ]) {
+    const response = await append(changes);
+    expect([409,422],JSON.stringify(changes)).toContain(response.status);
+  }
+  expect((await append({}, {other:true})).status).toBe(409);
   const replacedCriterion={...evidence[1],criterion:criteria[0]};
   expect((await update(patch({coding_pathway_verification:{...complete,evidence:[replacedCriterion,evidence[1]]}}))).status).toBe(409);
   for(const field of ['head','base']) {
@@ -60,20 +80,27 @@ export async function verifyBootstrapTerminal({taskId, update, candidate, pull, 
   pull.merged=originalClosed;
   history.merge_base_commit={sha:tip};
   expect((await update(patch())).status).toBeGreaterThanOrEqual(400);
+  expect((await append()).status).toBe(409);
   history.merge_base_commit={sha:merge};
   const allowed=mergeDiff.files;
   mergeDiff.files=[{filename:'src/unrelated.js',status:'added'}];
   expect((await update(patch())).status).toBeGreaterThanOrEqual(400);
+  const invalidPath = await append();
   mergeDiff.files=allowed;
   pull.base.repo.default_branch='different';
   expect((await update(patch())).status).toBeGreaterThanOrEqual(400);
   pull.base.repo.default_branch='master';
   expect(await query()).toEqual(before);
+  expect((await readShipping()).ship_candidate).toEqual(initial);
   for(const currentMaster of [merge,tip]){
     setMaster(currentMaster);
+    const receipt = await append();
+    expect(receipt.status,JSON.stringify(receipt.body)).toBe(200);
+    expect((await readShipping()).ship_candidate).toEqual(final);
     const accepted=await update(patch());
     expect(accepted.status,JSON.stringify(accepted.body)).toBe(200);
   }
+  expect(invalidPath.body.code).toBe('canvas_diff_unverified');
   expect(await query()).toMatchObject({ship_candidate:next,coding_pathway_stage_verification:staged,coding_pathway_verification:complete});
   const alteredArtifacts = [...artifacts, {...artifacts[1], path:'/evidence/late'}];
   const alteredProof = {...complete, evidence:[evidence[0], {...evidence[1], ref:'/evidence/late'}]};
