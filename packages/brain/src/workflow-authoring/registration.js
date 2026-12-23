@@ -1,7 +1,9 @@
 import {FOUNDATION_PROTOCOL,validateFoundationRuntime} from '../workflow-foundation/contracts.js';
 import { createHash } from 'node:crypto';
 import { FREEZE_PROTOCOL, assertPreparedFreeze, freezeRegisteredWorkflow } from './freeze.js';
+import { verifyWorkspaceMain } from './workspace-main.js';
 
+const WORKSPACE = 'perfectuser21/zenithjoy-workspace';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY = /^[a-z][a-z0-9_.-]{0,99}$/;
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -99,6 +101,44 @@ async function hasRegistrationReceipt(client, workflow, digest) {
   return result.rows.length > 0;
 }
 
+async function checkWorkspaceReplay(client, workflow, definition, existing, options) {
+  const current = (await client.query(`SELECT payload,payload_sha256,source_repo,source_path,source_commit,contract_sha256
+    FROM workflow_definition_versions WHERE id=$1 AND workflow_id=$2 FOR SHARE`,
+  [workflow.current_definition_version_id, workflow.id])).rows[0];
+  const payload = current?.payload, contract = payload?.contract;
+  const { repo, ref, revision } = definition.source;
+  if (options.registrationProtocol !== FREEZE_PROTOCOL || payload?.registration_protocol !== FREEZE_PROTOCOL
+    || (payload.assembly_mode === true) !== (options.assemblyMode === true)
+    || workflow.source_workflow || workflow.source_capability || workflow.status !== 'active'
+    || repo !== WORKSPACE || workflow.source_repo !== repo || workflow.source_path !== ref
+    || current.source_repo !== repo || current.source_path !== ref
+    || contract?.source?.repo !== repo || contract.source.ref !== ref || contract.source.revision !== current.source_commit
+    || payload.workflow_id !== workflow.id || payload.key !== workflow.key || payload.capability_id !== workflow.capability_id
+    || payload.channel !== workflow.channel || payload.form !== workflow.form
+    || existing.some(a => a.contract?.workflow_authoring?.workflow_key !== workflow.key)) {
+    throw registrationError('workflow_ownership_conflict', '当前冻结定义、登记协议或活动归属与工作流不一致');
+  }
+  const previous = current.source_commit;
+  const replay = previous === revision;
+  const pinned = options.expectedDefinitionVersionId !== undefined || options.expectedSourceCommit !== undefined;
+  if ((options.operation === 'update' && options.expectedVersion !== workflow.version)
+    || ((!replay || pinned) && (options.operation !== 'update'
+      || options.expectedDefinitionVersionId !== workflow.current_definition_version_id || options.expectedSourceCommit !== previous))) {
+    throw registrationError('workflow_version_conflict', '同版刷新必须指定当前冻结版本及来源提交');
+  }
+  const source = { repo, path: ref, commit: previous };
+  const proposed = { ...contract, source: { ...contract.source, revision } };
+  if (contract.version !== workflow.version || registrationDigest(contract) !== current.contract_sha256
+    || registrationDigest({ source, payload }) !== current.payload_sha256
+    || registrationDigest(proposed) !== options.definitionSha256) {
+    throw registrationError('workflow_version_conflict', '同版刷新只允许变更根来源提交');
+  }
+  if (!replay && await (options.verifyWorkspaceMain ?? verifyWorkspaceMain)({ previous, revision }) !== true) {
+    throw registrationError('workflow_version_conflict', '目标必须是从当前冻结提交前进的 Workspace 主线');
+  }
+  return replay;
+}
+
 async function guardConsumers(client, workflow, definition, existing, allowFixed = false) {
   for (const old of existing) {
     const incoming = definition.activities.find(a => !a.reuse_activity_id && `${definition.key}.${a.key}` === old.activity_key);
@@ -142,7 +182,12 @@ export async function registerWorkflow(client, definition, options = {}) {
   if (workflow && (workflow.capability_id !== definition.capability_id || workflow.channel !== definition.channel || workflow.form !== definition.form)) {
     throw registrationError('workflow_ownership_conflict', '同 key 已属于其它能力、渠道或执行形态');
   }
-  if(workflow&&options.assemblyMode){
+  const sameVersion = workflow && workflow.version === definition.version;
+  const workspace = workflow?.source_repo === WORKSPACE || definition.source.repo === WORKSPACE;
+  if ((options.expectedDefinitionVersionId !== undefined || options.expectedSourceCommit !== undefined) && !(workspace && sameVersion)) {
+    throw registrationError('workflow_version_conflict', '同版刷新目标或版本已变化');
+  }
+  if(workflow&&options.assemblyMode&&!(workspace && sameVersion)){
     const previous=(await client.query('SELECT payload,source_repo,source_path FROM workflow_definition_versions WHERE id=$1 AND workflow_id=$2',[workflow.current_definition_version_id,workflow.id])).rows[0];
     if(!previous||previous.payload?.registration_protocol!==FREEZE_PROTOCOL||workflow.source_repo!==definition.source.repo||workflow.source_path!==definition.source.ref
       ||previous.source_repo!==workflow.source_repo||previous.source_path!==workflow.source_path||previous.payload?.contract?.key!==definition.key)throw registrationError('workflow_ownership_conflict','未知工作流来源不能由装配认领或覆盖');
@@ -151,9 +196,12 @@ export async function registerWorkflow(client, definition, options = {}) {
   // 位置与顺序只存在流程引用里（迁移 527 起 activities 不再带 journey_id / step_number）：没有引用底座一律拒绝，保留草案
   if (!(await sharedReferencesAvailable(client))) throw registrationError('shared_activity_references_not_ready', '共享活动引用底座尚未部署；保留草案，不登记');
   const existing = workflow ? (await client.query('SELECT * FROM activities WHERE workflow_id=$1 ORDER BY created_at, id FOR UPDATE', [workflow.id])).rows : [];
-  const sameDefinition = workflow && (await hasRegistrationReceipt(client, workflow, digest)
-    || existing.some(a => a.contract?.workflow_authoring?.definition_sha256 === digest));
-  if (workflow && workflow.version === definition.version) {
+  let sameDefinition = false;
+  if (sameVersion && workspace) {
+    sameDefinition = await checkWorkspaceReplay(client, workflow, definition, existing, options);
+  } else if (sameVersion) {
+    sameDefinition = await hasRegistrationReceipt(client, workflow, digest)
+      || existing.some(a => a.contract?.workflow_authoring?.definition_sha256 === digest);
     if (!sameDefinition) throw registrationError('workflow_version_conflict', '同版本对应不同定义，必须重新验收并升级版本');
   } else if (workflow) {
     if (options.operation !== 'update' || options.expectedVersion !== workflow.version) throw registrationError('workflow_version_conflict', '当前版本已变化或未声明预期版本');
@@ -169,7 +217,7 @@ export async function registerWorkflow(client, definition, options = {}) {
     workflow = (await client.query(`INSERT INTO workflows(key,name,capability_id,channel,form,version,status)
       VALUES($1,$2,$3,$4,$5,$6,'active') RETURNING *`,
     [definition.key,definition.name,definition.capability_id,definition.channel,definition.form,definition.version])).rows[0];
-  } else if (!sameDefinition) {
+  } else {
     workflow = (await client.query(`UPDATE workflows SET name=$2,version=$3,status='active',updated_at=NOW() WHERE id=$1 RETURNING *`,
       [workflow.id,definition.name,definition.version])).rows[0];
   }

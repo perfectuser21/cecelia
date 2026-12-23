@@ -65,6 +65,13 @@ export function validateRequest(request) {
     requireCondition(typeof request.expected_version === 'string'
       && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(request.expected_version), '更新必须提供语义版本 expected_version');
   }
+  if (request.expected_definition_version_id !== undefined || request.expected_source_commit !== undefined) {
+    requireCondition(request.operation === 'update' && request.registration_protocol === 'definition-freeze-v1'
+      && !request.execution_protocol, '来源刷新仅支持冻结登记更新');
+    uuid(request.expected_definition_version_id, 'expected_definition_version_id');
+    requireCondition(typeof request.expected_source_commit === 'string' && /^[a-f0-9]{40}$/.test(request.expected_source_commit),
+      'expected_source_commit 必须是完整 Git SHA');
+  }
   return request;
 }
 

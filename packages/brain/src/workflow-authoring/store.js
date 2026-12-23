@@ -137,6 +137,9 @@ async function processStage(client, taskId, state, body, deps) {
     requireCondition(typeof deps.registerWorkflow === 'function', '缺少登记器', 500);
     const receipt = await deps.registerWorkflow(client, state.outputs.compose.definition, {
       taskId, expectedVersion: state.request.expected_version,
+      expectedDefinitionVersionId: state.request.expected_definition_version_id,
+      expectedSourceCommit: state.request.expected_source_commit,
+      verifyWorkspaceMain: deps.freezeOptions?.verifyWorkspaceMain,
       definitionSha256: state.outputs.compose.definition_sha256,
       operation: state.request.operation,
       workflowId: state.outputs.intake.workflow_id ?? state.request.workflow_id,
