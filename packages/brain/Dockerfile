@@ -54,10 +54,10 @@ RUN npm install -g @openai/codex@0.146.0
 
 # Install gh CLI for shepherd.js (gh pr view/merge) and harness-watcher.js (gh run list).
 # Use release tarball (not apk's github-cli, which lives in community repo and is less stable).
-RUN GH_VERSION=2.45.0 \
+RUN GH_VERSION=2.87.3 \
  && case "$(apk --print-arch)" in \
-      x86_64) GH_ARCH=amd64; GH_SHA=79e89a14af6fc69163aee00e764e86d5809d0c6c77e6f229aebe7a4ed115ee67 ;; \
-      aarch64) GH_ARCH=arm64; GH_SHA=bb62c95ecc17a8557a847483ce671bff9909f107ad1961b4efafcd521721c213 ;; \
+      x86_64) GH_ARCH=amd64; GH_SHA=c6e5537631fca45f277ef405ce8751d139b491e9402cc20891a003525a8773b2 ;; \
+      aarch64) GH_ARCH=arm64; GH_SHA=5f5d89563bf26751e2173b37e594065504e85b6b781c1f1832d24bf2c2b4554f ;; \
       *) exit 1 ;; esac \
  && curl --fail --silent --show-error --location --max-time 60 \
       --retry 2 --retry-delay 1 --retry-max-time 180 \
@@ -66,6 +66,10 @@ RUN GH_VERSION=2.45.0 \
  && tar -xzf /tmp/gh.tar.gz -C /tmp \
  && mv /tmp/gh_${GH_VERSION}_linux_${GH_ARCH}/bin/gh /usr/local/bin/gh \
  && GOGC=off /usr/local/bin/gh --version | head -n 1 | grep -F "gh version ${GH_VERSION} " \
+ && checks_help="$(GOGC=off /usr/local/bin/gh pr checks --required --json name,bucket --help)" \
+ && fields="$(echo "$checks_help" | sed -n '/^JSON FIELDS$/{n;p;}' | tr ', ' '\n')" \
+ && echo "$fields" | grep -qx name \
+ && echo "$fields" | grep -qx bucket \
  && rm -rf /tmp/gh_${GH_VERSION}_linux_${GH_ARCH} /tmp/gh.tar.gz
 
 # 工具安装不依赖源码SHA；在稳定层之后烙入，保留后续导入及运行期身份对账。
