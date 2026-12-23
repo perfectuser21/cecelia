@@ -15,7 +15,8 @@ export function shippingAssessment(task, selection) {
   if (!selection || !usesShippingEvidence(result) || c.schema_version !== 1 || c.stage !== 'candidate'
     || c.pr_state !== 'OPEN' || c.merged !== false || !task.id || task.id !== c.task_id
     || c.actor !== selection.actor || !(task.claimed_by === c.actor
-      || (task.claimed_by == null && ['completed','failed'].includes(task.status)))
+      || (task.claimed_by == null && (task.status === 'completed'
+        || (task.status === 'failed' && payload?.error_details?.type === 'orphan_detected'))))
     || !/^[\w.-]+\/[\w.-]+$/.test(c.repo ?? '') || !Number.isSafeInteger(c.pr_number) || c.pr_number < 1
     || c.pr_url !== `https://github.com/${c.repo}/pull/${c.pr_number}`
     || (payload?.base_repo != null && payload.base_repo !== c.repo)
@@ -38,8 +39,8 @@ export function shippingAssessment(task, selection) {
       || !posix.isAbsolute(item.path) || !['PASS','PASS+NOTES'].includes(verdict)) return null;
     verifier ??= item.verifier;
   }
-  if (result.coding_pathway_qa_failure || result.workspace_protected_delivery_failure
-    || result.toonflow_post_merge_qa_failure || ['FAIL','FAILED','ERROR'].includes(result.independent_e2e?.verdict)) return null;
+  if (['coding_pathway_qa_failure','workspace_protected_delivery_failure','toonflow_post_merge_qa_failure']
+    .some(key => Object.hasOwn(result,key)) || failed.has(result.independent_e2e?.verdict)) return null;
   for (const [criterion, hash] of Object.entries(c.dod_evidence)) {
     if (!selection.acceptance.includes(criterion) || typeof hash !== 'string' || !local.has(hash.toLowerCase())) return null;
   }
@@ -58,13 +59,14 @@ export function preservesShippingEvidence(previous, candidate) {
     && Object.entries(old.dod_evidence).every(([key, value]) => candidate.dod_evidence?.[key] === value);
 }
 
-export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank}) {
+export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql}) {
   const rows = arrayElements("candidate->'evidence'");
   const independent = "item.value ?| ARRAY['verifier','head_sha']";
   return `candidate->>'task_id' = tasks.id::text AND candidate->>'stage' = 'candidate'
     AND candidate->'schema_version' = '1'::jsonb AND candidate->>'pr_state' = 'OPEN'
     AND candidate->'merged' = 'false'::jsonb AND candidate->'actor' = ${actorSql}
-    AND candidate->>'actor' = tasks.claimed_by
+    AND (candidate->>'actor' = tasks.claimed_by OR (tasks.claimed_by IS NULL
+      AND tasks.status = 'failed' AND tasks.payload#>>'{error_details,type}' = 'orphan_detected'))
     AND candidate->>'current_run_id' IS NOT DISTINCT FROM tasks.payload->>'current_run_id'
     AND candidate->>'repo' = coalesce(tasks.payload->>'base_repo',candidate->>'repo')
     AND (tasks.payload->>'repo' IS NULL OR tasks.payload->>'repo' IN (candidate->>'repo',split_part(candidate->>'repo','/',2)))
@@ -73,20 +75,27 @@ export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, no
     AND candidate->>'head_sha' ~ '^[a-f0-9]{40}$' AND tasks.payload->>'base_sha' ~ '^[a-f0-9]{40}$'
     AND candidate->>'head_sha' <> tasks.payload->>'base_sha'
     AND NOT (tasks.result ?| ARRAY['coding_pathway_qa_failure','workspace_protected_delivery_failure','toonflow_post_merge_qa_failure'])
-    AND coalesce(tasks.result#>>'{independent_e2e,verdict}','') NOT IN ('FAIL','FAILED','ERROR')
+    AND coalesce(tasks.result#>>'{independent_e2e,verdict}','') NOT IN ('FAIL','FAILED','FAILURE','ERROR')
+    AND terminal->'schema_version' = '1'::jsonb AND terminal->>'pr_state' = 'MERGED'
+    AND jsonb_typeof(terminal->'merge_sha') = 'string' AND terminal->>'merge_sha' ~ '^[a-f0-9]{40}$'
+    AND terminal->'pending_criteria' = '[]'::jsonb
+    AND ${terminalIdentity.map(key => `terminal->'${key}' = candidate->'${key}'`).join(' AND ')}
     AND EXISTS (SELECT 1 FROM ${rows} AS item(value) WHERE ${independent})
     AND ${arrayEvery("candidate->'evidence'", `
       ${nonblank("item.value->'path'")} AND ${nonblank("item.value->'command'")} AND ${nonblank("item.value->'result'")}
-      AND item.value->>'sha256' ~* '^[0-9a-f]{64}$'
+      AND jsonb_typeof(item.value->'sha256') = 'string' AND item.value->>'sha256' ~* '^[0-9a-f]{64}$'
       AND (NOT (${independent}) OR (
-        ${nonblank("item.value->'verifier'")} AND btrim(item.value->>'verifier') <> btrim(candidate->>'actor')
+        ${nonblank("item.value->'verifier'")} AND btrim(item.value->>'verifier',${trimWhitespaceSql}) <> btrim(candidate->>'actor',${trimWhitespaceSql})
         AND item.value->>'head_sha' = candidate->>'head_sha' AND item.value->>'path' LIKE '/%'
-        AND upper(btrim(item.value->>'result')) IN ('PASS','PASS+NOTES')))`)}
+        AND upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('PASS','PASS+NOTES')))`)}
     AND jsonb_typeof(candidate->'dod_evidence') = 'object'
+    AND NOT EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(candidate->'dod_evidence') = 'object'
+      THEN candidate->'dod_evidence' ELSE '{}'::jsonb END) AS binding
+      WHERE NOT (${acceptance} ? binding.key) OR jsonb_typeof(binding.value) <> 'string')
     AND ${arrayEvery(acceptance, `EXISTS (SELECT 1 FROM ${rows} AS artifact(value)
        WHERE artifact.value->>'path' LIKE '/%' AND lower(artifact.value->>'sha256') = lower(candidate->'dod_evidence'->>(item.value#>>'{}')))
        AND NOT EXISTS (SELECT 1 FROM ${rows} AS artifact(value)
-       WHERE upper(btrim(artifact.value->>'result')) IN ('FAIL','FAILED','FAILURE','ERROR')
+       WHERE upper(btrim(artifact.value->>'result',${trimWhitespaceSql})) IN ('FAIL','FAILED','FAILURE','ERROR')
        AND lower(artifact.value->>'sha256') = lower(candidate->'dod_evidence'->>(item.value#>>'{}')))`)}`;
 }
 
@@ -130,10 +139,12 @@ export function historicalIndependentSql({toonflowScope, nonblank, revision, dig
   )`;
 }
 
+const terminalIdentity = ['task_id', 'repo', 'actor', 'pr_number', 'pr_url', 'head_sha'];
+
 export function shippingTerminalMatches(result, terminal = result.ship_terminal) {
   const candidate = result.ship_candidate;
   if (!terminal || terminal.schema_version !== 1 || terminal.pr_state !== 'MERGED'
-    || !sha.test(terminal.merge_sha ?? '') || !Array.isArray(terminal.pending_criteria)
+    || typeof terminal.merge_sha !== 'string' || !sha.test(terminal.merge_sha ?? '') || !Array.isArray(terminal.pending_criteria)
     || terminal.pending_criteria.length !== 0) return false;
-  return ['task_id', 'repo', 'actor', 'pr_number', 'pr_url', 'head_sha'].every(key => terminal[key] === candidate?.[key]);
+  return terminalIdentity.every(key => terminal[key] === candidate?.[key]);
 }

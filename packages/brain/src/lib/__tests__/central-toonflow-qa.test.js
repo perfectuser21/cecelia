@@ -30,12 +30,13 @@ describe('Toonflow 原生 P-Stack 候选', () => {
     ]);
     expect(f.readGitHub).toHaveBeenCalledWith(f.paths.mergeCommit);
     expect(f.task.status).toBe('in_progress');
-    expect(codingPathwayCompletionError(f.task, 'completed')).toBeNull();
+    expect(codingPathwayCompletionError(f.task, 'completed')).not.toBeNull();
     const readPr = async () => ({ url, state: 'MERGED', mergedAt: f.pull.merged_at,
       mergeCommit: { oid: f.pull.merge_commit_sha }, baseRefName: 'master', headRefName: branch,
       isCrossRepository: false, headRefOid: head });
     const ship_terminal = { schema_version: 1, task_id: taskId, repo, actor: f.task.claimed_by,
       pr_number: pr, pr_url: url, head_sha: head, merge_sha: mergeSha, pr_state: 'MERGED', pending_criteria: [] };
+    expect(codingPathwayCompletionError(f.task, 'completed', {terminal:ship_terminal})).toBeNull();
     const check = () => verifyTaskCompletionPr(f.task, { result: { ship_terminal } },
       { readPr, verifyDelivery: f.options.verifyDelivery });
     await expect(check())

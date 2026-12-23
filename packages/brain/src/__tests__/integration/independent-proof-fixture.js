@@ -98,12 +98,17 @@ export function shippingCompletionCases(database) {
       [id,actor,payload]);
     const {sql, params}=buildTerminalUpdate(id,'completed',{onlyIfStatus:'in_progress',
       codingMergeProof:{prUrl:candidate.pr_url,headSha:candidate.head_sha}});
-    for (const [patch, allowed] of [
+    const terminal={schema_version:1,task_id:id,repo:candidate.repo,actor,pr_number:candidate.pr_number,
+      pr_url:candidate.pr_url,head_sha:candidate.head_sha,pr_state:'MERGED',merge_sha:'e'.repeat(40),pending_criteria:[]};
+    for (const [patch, allowed, extra] of [
+      [{dod_evidence:{...bindings,extra:digest}},false], [{evidence:[{...item,verifier:actor+'\t'}]},false],
+      [{},false,{coding_pathway_qa_failure:null}], [{},false,{ship_terminal:null}],
+      [{},false,{ship_terminal:{...terminal,head_sha:'f'.repeat(40)}}],
       [{evidence:[{...item,verifier:actor}]},false], [{evidence:[{...item,result:'FAIL'}]},false],
       [{evidence:[{...item,head_sha:payload.base_sha}]},false], [{evidence:[{...item,path:'https://example.org'}]},false],
-      [{dod_evidence:{}},false], [{current_run_id:randomUUID()},false], [{},true],
+      [{dod_evidence:{}},false], [{current_run_id:randomUUID()},false], [{},true,{qa_stage_seal:{task_id:id,head:candidate.head_sha}}],
     ]) {
-      const result={coding_pathway_selection:selection,ship_candidate:{...candidate,evidence:[item],dod_evidence:bindings,...patch}};
+      const result={ship_terminal:terminal,...extra,coding_pathway_selection:selection,ship_candidate:{...candidate,evidence:[item],dod_evidence:bindings,...patch}};
       await db.query('UPDATE tasks SET result=$2 WHERE id=$1',[id,result]);
       expect(codingPathwayCompletionError({id,task_type:'dev',claimed_by:actor,payload,result},'completed')===null).toBe(allowed);
       expect((await db.query(sql,params)).rowCount).toBe(allowed?1:0);

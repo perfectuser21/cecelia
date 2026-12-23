@@ -166,27 +166,28 @@ export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = n
 const toonflowScope = `'["${managedRepositories.TOONFLOW.scope}"]'::jsonb`;
 const independentSql = historicalIndependentSql({toonflowScope, nonblank, revision, digest, acceptance, arrayElements, arrayEvery});
 
-export const CODING_PATHWAY_COMPLETION_SQL = `(
+const completionSql = (terminal = "tasks.result->'ship_terminal'") => `(
   (task_type <> ALL (ARRAY[${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')}]::text[])
     AND payload->>'work_kind' IS DISTINCT FROM 'coding_mutation')
   OR EXISTS (
     SELECT 1 FROM (SELECT tasks.result->'${selectionKey}' AS code,
                           tasks.result->'${verificationKey}' AS verification,
                           tasks.result->'${stageKey}' AS stage_verification,
-                          tasks.result->'ship_candidate' AS candidate, tasks.result->'independent_e2e' AS qa) AS selection
+                          tasks.result->'ship_candidate' AS candidate, tasks.result->'independent_e2e' AS qa, ${terminal} AS terminal) AS selection
     WHERE ${selectionSql} AND CASE WHEN candidate ? 'dod_evidence'
-      THEN ${shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank})}
+      THEN ${shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql})}
       ELSE ${verificationSql} AND ${independentSql} END
   )
 )`;
 
+export const CODING_PATHWAY_COMPLETION_SQL = completionSql();
 export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null,
-  { durablePostMerge = false } = {}) {
+  { durablePostMerge = false, terminal } = {}) {
   const postMerge = durablePostMerge ? 'TRUE'
     : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}', false))`;
-  return `(tasks.status = ${statusExpression} OR (${CODING_PATHWAY_COMPLETION_SQL}
+  return `(tasks.status = ${statusExpression} OR (${completionSql(terminal)}
     AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
-    AND NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false)))`;
+    AND (tasks.result->'ship_candidate' ? 'dod_evidence' OR NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false))))`;
 }
 
 function selectionActor(selection) {
@@ -330,10 +331,10 @@ export function codingPathwayCandidateVerification(task) {
   return validStageVerification(task, selection) && stage.evidence.length > 0 ? stage : null;
 }
 
-export function codingPathwayCompletionError(task, status, { durablePostMerge = false } = {}) {
+export function codingPathwayCompletionError(task, status, { durablePostMerge = false, terminal } = {}) {
   if (!CODING_MUTATION_TASK_TYPES.includes(task.task_type)
     && task.payload?.work_kind !== 'coding_mutation') return null;
-  return completionError(task, status, false, durablePostMerge);
+  return completionError(task, status, false, durablePostMerge, terminal);
 }
 
 export function codingPathwayReadbackTerminalStatus(task, taskId) {
@@ -341,18 +342,17 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
   const { status } = task;
   if (status === 'blocked' || status === 'cancelled') return status;
   if (!RELAY_TERMINAL_STATUSES.includes(status)) return null;
-  if (usesShippingEvidence(task.result) && !shippingTerminalMatches(task.result)) return null;
   return completionError(task, status, true) ? null : status;
 }
 
-function completionError(task, status, readback = false, durablePostMerge = false) {
+function completionError(task, status, readback = false, durablePostMerge = false, terminal) {
   const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
   const proof = task.result?.[verificationKey];
   if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
   }
   if (usesShippingEvidence(task.result)) {
-    if (status !== 'completed' || !hasCompleteCodingPathwayEvidence(task)) {
+    if (status !== 'completed' || !shippingTerminalMatches(task.result, terminal) || !hasCompleteCodingPathwayEvidence(task)) {
       return { code:'CODING_INDEPENDENT_EVIDENCE_REQUIRED', error:'须核对同一候选的独立验证和全部验收证据' };
     }
     return null;

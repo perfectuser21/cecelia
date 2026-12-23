@@ -102,7 +102,7 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
   });
 
   it('专用凭据无法 POST 写独立证据、修复结单、访问其他内部 API 或使用 HEAD/非规范路径', async () => {
-    await call('post', '/candidate/independent').send({ independent_e2e: { body: 'test', signature: 'test' } }).expect(401);
+    await call('post', '/candidate/independent').send({ independent_e2e: { body: 'test', signature: 'test' } }).expect(404);
     await call('post', '/reconcile').send({ task_id: id }).expect(401);
     await call('head', '/candidate').expect(401);
     await call('get', '/Candidate').expect(401);

@@ -140,12 +140,14 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   for (const key of dropKeys) {
     if (!SAFE_KEY.test(String(key))) throw new Error(`buildTerminalUpdate: dropPayloadKeys 含非法键 "${key}"`);
   }
+  let terminal;
   for (const [optKey, col] of Object.entries(MERGE_COLUMNS)) {
     const value = opts[optKey];
     const isPayload = col === 'payload';
     if (value == null && !(isPayload && dropKeys.length)) continue;
     let expr = `COALESCE(${col}, '{}'::jsonb)`;
     if (value != null) expr = `${expr} || $${push(JSON.stringify(value))}::jsonb`;
+    if (optKey === 'mergeResult' && Object.hasOwn(value, 'ship_terminal')) terminal = `($${params.length}::jsonb->'ship_terminal')`;
     if (isPayload && dropKeys.length) expr = `(${expr})${dropKeys.map((k) => ` - '${k}'`).join('')}`;
     sets.push(`${col} = ${expr}`);
   }
@@ -264,7 +266,7 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
       throw Error('toonflow_post_merge_relay_required');
     }
     where.push(merge
-      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge })
+      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge, terminal })
       : codingPathwayTerminalGateSql(currentStatus));
   }
   const returning = ['id', 'status', ...toList(opts.returning).filter((c) => c !== 'id' && c !== 'status')];

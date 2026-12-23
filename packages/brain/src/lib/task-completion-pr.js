@@ -76,8 +76,8 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
     || typeof expectedUrl!=='string' || !PR.test(expectedUrl))) refuse('PR_MERGE_UNVERIFIED');
   const reported=[task.pr_url,request.pr_url,...(delivery?[task.payload?.pr_url,task.result?.pr_url,request.result?.pr_url,expectedUrl]:[])]
     .filter(value=>value!=null && value!=='');
-  const stageSeal = delivery ? task.result?.[QA_STAGE_SEAL] : null;
-  if (delivery && !stageSeal && task.result?.ship_candidate?.repo === managedRepositories.WORKSPACE_REPO
+  const stageSeal = delivery && !shipping ? task.result?.[QA_STAGE_SEAL] : null;
+  if (delivery && !shipping && !stageSeal && task.result?.ship_candidate?.repo === managedRepositories.WORKSPACE_REPO
       && task.task_type === 'dev' && task.executor_kind === 'headed-session'
       && task.result.coding_pathway_stage_verification?.pending_criteria?.length) refuse('PR_MERGE_UNVERIFIED');
   if (!reported.length && stageSeal) refuse('PR_MERGE_UNVERIFIED');
@@ -104,8 +104,9 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
   if (requireIndependent || shipping) {
     if (!expectedHead || (shipping ? readShippingEvidence(task)?.pending_criteria.length !== 0 : !independentReview(task))) refuse('PR_MERGE_UNVERIFIED', url);
-    const terminal = request.result?.ship_terminal ?? task.result?.ship_terminal;
-    if (shipping && terminal && (!shippingTerminalMatches(task.result, terminal)
+    const terminal = Object.hasOwn(request.result ?? {}, 'ship_terminal')
+      ? request.result.ship_terminal : task.result?.ship_terminal;
+    if (shipping && (!shippingTerminalMatches(task.result, terminal)
       || terminal.merge_sha !== pr.mergeCommit?.oid)) refuse('PR_MERGE_UNVERIFIED',url);
     const delivered = await verifyDelivery(task, pr).catch(() => false);
     if (delivered !== true) refuse('PR_MERGE_UNVERIFIED', url);

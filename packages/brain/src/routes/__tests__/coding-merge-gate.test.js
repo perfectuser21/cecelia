@@ -417,12 +417,6 @@ describe('独立合并验收入口', () => {
     const query = options.query ?? (async () => ({ rows: [row] }));
     app.use(express.json());
     app.use(createCodingMergeGateRouter({readCandidateImpact:async()=>({required:false}),transaction:unitTransaction, pool: { query: (...args) => query(row, ...args) } }));
-    if (options.write) {
-      const { independent_e2e, ...existing } = row.result;
-      row.result = existing;
-      return request(app).post('/candidate/independent').query({ ...identity, base })
-        .set('Authorization', `Bearer ${token}`).send({ independent_e2e });
-    }
     return request(app).get('/candidate/independent')
       .query({ ...identity, base: options.base ?? base, ...(options.taskId ? { task_id: options.taskId } : {}) })
       .set('Authorization', `Bearer ${token}`);
@@ -438,23 +432,12 @@ describe('独立合并验收入口', () => {
     vi.unstubAllGlobals();
   });
 
-  it('Toonflow 核对原运行、真实 master 和 HEAD 后保存双版证据', async () => {
-    const query = vi.fn(async (task, sql, params) => {
-      if (!sql.includes('UPDATE tasks')) return { rows: [task] };
-      expect(params[3].development_run_id).toBe(task.payload.current_run_id);
-      expect(params).toHaveLength(5);
-      return { rows: [{ independent_e2e: params[3] }] };
-    });
-    expect((await check(receipt => receipt, { toonflow: true, write: true, query })).status).toBe(200);
-    expect(query).toHaveBeenCalledTimes(2);
-    query.mockClear();
-    expect((await check(receipt => ({ ...receipt, development_run_id: qaRun }), {
-      toonflow: true, write: true, query,
-    })).status).toBe(409);
-    expect(query).toHaveBeenCalledTimes(1);
+  it('Toonflow 仅从原运行、真实 master 和 HEAD 读回历史证据', async () => {
+    expect((await check(undefined, { toonflow: true })).status).toBe(200);
+    expect((await check(receipt => ({ ...receipt, development_run_id: qaRun }), { toonflow: true })).status).toBe(409);
   });
 
-  it('只允许独立服务写入精确后置记录，缺记录或同头换授权不能读取或覆盖', async () => {
+  it('按原记录核对历史分期授权', async () => {
     const row = accepted();
     row.result = codingStageReceipt(id);
     row.result.coding_pathway_selection.source_revision = poteto;
@@ -467,28 +450,20 @@ describe('独立合并验收入口', () => {
         ...(index === 0 && { stage_approval_sha256:digest }) }))],
     });
     expect((await check(receiptWith(approval), { row, headed: true })).status).toBe(409);
-    const query = vi.fn(async (task, sql, params) => {
-      if (!sql.includes('UPDATE tasks')) return { rows: [task] };
-      const signed = params[3];
-      expect(params[5].qa_stage_seal).toEqual({ task_id: id, repo, pr_url: url, pr: number, base, head,
-        qa_run_id: qaRun, approval_sha256: approval, approved_criteria:stage.pending_criteria.slice(0,1) });
-      task.result = { ...task.result, ...params[5], independent_e2e: signed };
-      return { rows: [{ independent_e2e: signed }] };
-    });
-    expect((await check(receiptWith(approval), { row, headed: true, write: true, query })).body)
-      .toMatchObject({ verdict: 'pass', independent: { stage_approval_sha256: approval } });
+    row.result.qa_stage_seal = { task_id: id, repo, pr_url: url, pr: number, base, head,
+      qa_run_id: qaRun, approval_sha256: approval, approved_criteria: stage.pending_criteria.slice(0,1) };
     expect((await check(receiptWith(approval), { row, headed: true })).status).toBe(200);
-    expect((await check(receiptWith('8'.repeat(64)), { row, headed: true, write: true, query })).status).toBe(409);
+    expect((await check(receiptWith('8'.repeat(64)), { row, headed: true })).status).toBe(409);
     row.result.qa_stage_seal.approved_criteria = [...stage.pending_criteria];
     expect((await check(receiptWith(approval), { row, headed: true })).status).toBe(409);
   });
 
 
-  it.each([['post', 'start'], ['get', 'inspect']])('退役的独立验签接口 %s %s 不再查库或派发', async (method, action) => {
+  it.each([['post', ''], ['post', '/start'], ['get', '/inspect']])('退役的独立验签接口 %s %s 不再查库或派发', async (method, action) => {
     const pool = { query: vi.fn() };
     const app = express();
     app.use(createCodingMergeGateRouter({pool}));
-    await request(app)[method]('/candidate/independent/' + action).query({ ...match, base })
+    await request(app)[method]('/candidate/independent' + action).query({ ...match, base })
       .set('Authorization', 'Bearer ' + token).expect(404);
     expect(pool.query).not.toHaveBeenCalled();
   });
@@ -552,25 +527,6 @@ describe('独立合并验收入口', () => {
   it('旧证据封装仅供审计', async () => {
     expect((await check(() => ({ body: 'old', signature: 'old' }))).status).toBe(409);
   });
-  it.each([true, false])('写入时仅允许原候选未改变（%s）', async written => {
-    const query = vi.fn(async (row, sql, args) => {
-      if (!sql.includes('UPDATE')) return { rows: [row] };
-      expect(args[0]).toBe(id);
-      expect(args[1]).toEqual(row.payload);
-      expect(args[2]).toEqual(row.result);
-      return { rows: written ? [{ independent_e2e: args[3] }] : [] };
-    });
-    const response = await check(undefined, { write: true, query });
-    expect(response.status).toBe(written ? 200 : 409);
-    expect(query).toHaveBeenCalledTimes(3);
-  });
-
-  it('无独立证据不能写入原单', async () => {
-    const query = vi.fn(async row => ({ rows: [row] }));
-    expect((await check(() => null, { write: true, query })).status).toBe(409);
-    expect(query).toHaveBeenCalledTimes(2);
-  });
-
   it.each([
     ['无凭证', () => null],
     ['同一运行', receipt => ({ ...receipt, qa_run_id: developmentRun })],

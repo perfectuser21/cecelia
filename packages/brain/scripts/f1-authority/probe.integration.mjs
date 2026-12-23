@@ -8,7 +8,7 @@ import {createF1Sandbox} from './sandbox.mjs';
 import {createPotetoQaProbe} from '../fleet-worker/poteto-qa-probe.mjs';
 import {buildF1Evidence} from '../../src/f1-authority-evidence/evidence.js';
 
-test('protected probe executes three real Docker drivers at fixed Git revisions, stores typed HTTP/PG proof',async()=>{
+test('protected probe executes three real Docker drivers at fixed Git revisions, reads historical HTTP/PG proof',async()=>{
  const s=await createF1Sandbox({fullGit:true});
  try{
   const source=await s.register();assert.equal(source.status,200,JSON.stringify(source.body));
@@ -48,11 +48,13 @@ test('protected probe executes three real Docker drivers at fixed Git revisions,
    if(revision===head)body.f1_authority=buildF1Evidence(authority,{head,input_sha256,qa_run_id:body.qa_run_id},report.observations);
    executions.push({revision,observations:report.observations.map(item=>({...item,bytes:item.bytes.toString('base64')}))});
   }
-  const response=await s.client('post','/candidate/independent').query(s.match).send({independent_e2e:body});
-  assert.equal(response.status,200,JSON.stringify(response.body));
+  const checked=await s.readHistoricalProof(body);
+  assert.equal(checked.status,200,JSON.stringify(checked.body));
+  assert.equal(checked.body.independent.qa_run_id,body.qa_run_id);
+  assert.equal(checked.body.independent.head,head);
+  assert.equal(checked.body.independent.base,base);
   const stored=(await s.pool.query("SELECT result->'independent_e2e' AS proof FROM tasks WHERE id=$1",[s.id])).rows[0].proof;
   assert.deepEqual(stored,body);
-  const checked=await s.client('get','/candidate/independent').query(s.match);assert.equal(checked.status,200);
   assert.equal(body.f1_authority.layers.length,3);
   const evidence={scope:'real Docker/HTTP/PG/local-Git, fixture native judgment; not production QA',image,base,head,authority,
    executions,driver_reports:actualDriverReports,typed_proof:body.f1_authority,http_readback:checked.body};

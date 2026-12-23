@@ -20,23 +20,6 @@ export function readIndependentE2E(task, identity, stagePending = [], authority)
   return proof ? verifyIndependentE2EClaims(task, identity, proof, stagePending, authority) : null;
 }
 
-export function canRefreshIndependentE2E(task, identity, authority) {
-  const previous = task.result?.independent_e2e;
-  const direct = previous?.schema_version === 'poteto-direct-cli-e2e/v1';
-  const pair = previous?.comparisons?.[0] ?? previous;
-  const base = direct ? pair.base?.revision : previous?.base;
-  const head = direct ? pair.head?.revision : previous?.head;
-  if (identity.repo !== 'perfectuser21/cecelia' || !previous || task.result.coding_pathway_qa_failure
-    || task.result[QA_STAGE_SEAL] || previous.stage_approval_sha256 !== undefined
-    || ![base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
-    || (base === identity.base && head === identity.head)) return false;
-  const priorIdentity = { repo: identity.repo, pr: identity.pr, base, head };
-  const ship_candidate = { ...task.result.ship_candidate, head_sha: head };
-  const priorTask = { ...task, result: { ...task.result, ship_candidate } };
-  if (direct) return Boolean(readDirectClaims(priorTask, priorIdentity, previous, [], authority));
-  return Boolean(verifyIndependentE2EClaims(priorTask, priorIdentity, previous, [], authority));
-}
-
 export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority) {
   if (task.result?.coding_pathway_qa_failure || !task.result?.ship_candidate || !Array.isArray(stagePending)) return null;
   if (proof?.schema_version === 'poteto-direct-cli-e2e/v1') {

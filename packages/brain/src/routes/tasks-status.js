@@ -243,7 +243,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
       ? (await verifyTaskCompletionPr(task, req.body, {workspace:{db:pool}}))?.stageResult : null;
 
     if (isRelayTerminalStatus(status) && !isStatusNoop) {
-      const codingError = codingPathwayCompletionError(task, status);
+      const codingError = codingPathwayCompletionError(task, status, {terminal:req.body.result?.ship_terminal});
       if (codingError) return res.status(422).json({ success: false, ...codingError });
     }
 

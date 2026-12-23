@@ -90,7 +90,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           stageResult = (await verifyTaskCompletionPr(currentTask, req.body, {workspace:{db:pool}}))?.stageResult;
         }
         if (isRelayTerminalStatus(status) && currentTask.status !== status) {
-          const codingError = codingPathwayCompletionError(currentTask, status);
+          const codingError = codingPathwayCompletionError(currentTask, status, {terminal:req.body.result?.ship_terminal});
           if (codingError) return res.status(422).json(codingError);
         }
       }

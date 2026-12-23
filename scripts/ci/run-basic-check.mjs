@@ -65,6 +65,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/base-sha-reanchor.pg.integration.test.js',
           'src/__tests__/integration/registered-product-grants.pg.integration.test.js',
           'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
+          'src/__tests__/integration/verified-merge-reconciliation.pg.integration.test.js',
           'src/__tests__/integration/device-job-foundation.pg.integration.test.js',
           'src/__tests__/integration/toonflow-project-gate.pg.integration.test.js',
           'src/__tests__/integration/registered-project-gate.pg.integration.test.js',
@@ -93,7 +94,7 @@ export function commandsFor(component, shard) {
     case 'image':
       return [
         step('.', 'docker', 'build', '-f', 'packages/brain/Dockerfile', '-t', 'cecelia-brain:ci-basic', '.'),
-        step('.', 'node', 'packages/brain/scripts/fleet-worker/test-reviewed-node-runtime.mjs', 'cecelia-brain:ci-basic'),
+        step('.', 'node', 'scripts/ci/test-qa-replay-image.mjs', 'cecelia-brain:ci-basic'),
         step('.', 'bash', 'scripts/ci/check-registered-coding-image.sh', 'cecelia-brain:ci-basic'),
         step('.', 'docker', 'run', '--rm', '--network', 'none', '-e', `EXPECTED_NODE_MAJOR=${process.versions.node.split('.')[0]}`, '--entrypoint', 'node', 'cecelia-brain:ci-basic', '--input-type=module', '-e',
           'import assert from "node:assert/strict";assert.equal(Number(process.versions.node.split(".")[0]),Number(process.env.EXPECTED_NODE_MAJOR),"Brain image Node major must match CI")'),

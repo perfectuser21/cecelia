@@ -12,7 +12,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('Workspace 有头候选只写入完整独立批准，验收回读与看护都拒绝缺证或原分支变化', async () => {
+it('Workspace 历史分期验收只读，回读与看护都拒绝缺证或原分支变化', async () => {
   const id = randomUUID();
   const result = codingStageReceipt(id);
   const { pr_number: pr, head_sha: head, actor } = result.ship_candidate;
@@ -52,17 +52,12 @@ it('Workspace 有头候选只写入完整独立批准，验收回读与看护都
     work_kind: 'coding_mutation', pipeline: 'headed_development', orchestrator: 'headed-session',
     canonical_task_type: 'dev', router_version: 'work-router-v1', map_scope_validation_version: 'active-business-node-v1',
     impact_contract_required: true, evidence: { branch, base_sha: task.payload.base_sha } };
-  const pool = { query: async (sql, params) => {
-    if (sql.includes('FROM work_routing_receipts')) return { rows: [route] };
-    if (sql.includes('UPDATE tasks')) {
-      task.result = { ...task.result, independent_e2e: params[3], ...params[5] };
-      return { rows: [task.result] };
-    }
-    return { rows: [task] };
+  const pool = { query: async sql => {
+    if (!sql.trimStart().startsWith('SELECT')) throw Error('历史回执仅供读取');
+    return { rows: [sql.includes('FROM work_routing_receipts') ? route : task] };
   } };
-  const cfg = { pool };
   const app = express();
-  app.use(express.json(), createCodingMergeGateRouter(cfg));
+  app.use(express.json(), createCodingMergeGateRouter({ pool }));
   registerTaskInspectionRoutes(app, { receiptPool: pool });
   const post = independent_e2e => request(app).post('/candidate/independent').query({ repo, pr, head, base })
     .set('Authorization', 'Bearer ' + token).send({ independent_e2e });
@@ -70,17 +65,17 @@ it('Workspace 有头候选只写入完整独立批准，验收回读与看护都
     .set('Authorization', 'Bearer ' + token);
   const watch = () => request(app).get('/tasks/' + task.id + '/coding-merge-receipt').query({ pr, head, base });
   const approvedProof = receipt();
-  for (const path of ['/candidate/independent', '/candidate/independent/workspace/post-merge']) {
-    await request(app).post(path).query({ repo, pr, head, base })
-      .send({ independent_e2e: approvedProof, post_merge: approvedProof }).expect(401);
+  await request(app).post('/candidate/independent/workspace/post-merge')
+    .send({ post_merge: approvedProof }).expect(401);
+
+  result.qa_stage_seal = { task_id: id, repo, pr, pr_url: pull.html_url, head, base,
+    approved_criteria: stage.pending_criteria, approval_sha256: digest, qa_run_id: approvedProof.qa_run_id };
+  for (const invalid of [receipt([]), receipt(stage.pending_criteria.slice(1)), { ...approvedProof, qa_actor: actor }]) {
+    result.independent_e2e = { ...invalid, qa_run_id: approvedProof.qa_run_id };
+    await read().expect(409);
+    await watch().expect(409);
   }
-  await post(receipt([])).expect(409);
-  await post(receipt(stage.pending_criteria.slice(1))).expect(409);
-  await post({ ...approvedProof, qa_actor: task.claimed_by }).expect(409);
-  expect(task.result.independent_e2e).toBeUndefined();
-  await post(approvedProof).expect(200);
-  expect(task.result.qa_stage_seal).toMatchObject({ approved_criteria: stage.pending_criteria,
-    repo, head, base, approval_sha256: digest, qa_run_id: approvedProof.qa_run_id });
+  result.independent_e2e = approvedProof;
   await read().expect(200);
   await watch().expect(200);
   pull.head.ref = 'cp-altered';
@@ -90,4 +85,6 @@ it('Workspace 有头候选只写入完整独立批准，验收回读与看护都
   delete task.result.qa_stage_seal;
   await read().expect(409);
   await watch().expect(409);
+  await post(approvedProof).expect(404);
+  expect(result.qa_stage_seal).toBeUndefined();
 });

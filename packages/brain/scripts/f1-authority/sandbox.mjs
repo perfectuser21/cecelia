@@ -118,8 +118,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
    appRole='f1_app_'+randomUUID().replaceAll('-','');const appPassword=randomUUID();
    await admin.query(`CREATE ROLE ${appRole} LOGIN PASSWORD '${appPassword}'`);
    await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${appRole};GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO ${appRole};
-    GRANT INSERT ON ${schema}.activity_definition_versions,${schema}.workflow_definition_versions TO ${appRole};
-    GRANT UPDATE(result,updated_at) ON ${schema}.tasks TO ${appRole}`);
+    GRANT INSERT ON ${schema}.activity_definition_versions,${schema}.workflow_definition_versions TO ${appRole}`);
    for(const table of ['tasks','workflows','activities','workflow_activity_refs','activity_cells']){
     await admin.query(`ALTER TABLE ${schema}.${table} ADD COLUMN f1_lock_guard boolean;GRANT UPDATE(f1_lock_guard) ON ${schema}.${table} TO ${appRole}`);
    }
@@ -135,7 +134,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
     const db=new pg.Pool({connectionString:config.connection});
     (async()=>{try{
      const identity=(await db.query('SELECT current_user')).rows[0].current_user;assert.notEqual(identity,'f1qa');
-     for(const sql of ["UPDATE "+config.schema+".activities SET promise='bypass'","ALTER TABLE "+config.schema+".activity_definition_versions DISABLE TRIGGER ALL","DROP ROLE f1qa"]){
+     for(const sql of ["UPDATE "+config.schema+".tasks SET result=null","UPDATE "+config.schema+".activities SET promise='bypass'","ALTER TABLE "+config.schema+".activity_definition_versions DISABLE TRIGGER ALL","DROP ROLE f1qa"]){
       await assert.rejects(db.query(sql),error=>error.code==='42501');denied.push(sql.split(' ')[0]);
      }
      const url=new URL(config.connection);url.username='f1qa';url.password='invalid-candidate-credential';
@@ -162,7 +161,7 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
    const url=new URL('http://127.0.0.1:'+port+'/api/brain/internal/coding-merge'+route);let body;
    const request={query(values){url.search=new URLSearchParams(values).toString();return request;},send(value){body=value;return request;},
     then(resolve,reject){return fetch(url,{method:method.toUpperCase(),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(15000)})
-     .then(async response=>({status:response.status,body:await response.json()})).then(resolve,reject);}};
+     .then(async response=>({status:response.status,body:response.status===404?{message:await response.text()}:await response.json()})).then(resolve,reject);}};
    return request;
   };
   const selection={playbook:'bug-fix',source_revision:poteto,intent:'F1 fixture authority behavior',actor:'fixture:developer',acceptance:definition.layers.map(item=>item.criterion)};
@@ -185,6 +184,13 @@ export async function createF1Sandbox({fullGit=false,inputSha256=hash('isolated 
    registry:async()=>{const response=await client('get','/f1-authority/registry');assertStatus(response,200);return response.body;},
    register:async(overrides={})=>{const registry=await client('get','/f1-authority/registry');assertStatus(registry,200);return client('post','/f1-authority/sources').send({revision,expected_registry_sha256:registry.body.registry_sha256,actor:'fixture:source-owner',mode:'scratch_candidate',...overrides});},
    authority:async()=>{const response=await client('get','/candidate/authority').query(match);if(response.status!==200)throw Error('F1_FIXTURE_AUTHORITY:'+JSON.stringify(response.body));return response.body.authority;},
+   async readHistoricalProof(proof){
+    const {rows:[before]}=await pool.query("UPDATE tasks SET result=jsonb_set(result,'{independent_e2e}',$2::jsonb) WHERE id=$1 RETURNING result,updated_at,xmin::text",[id,proof]);
+    const response=await client('get','/candidate/independent').query(match);
+    const {rows:[after]}=await pool.query('SELECT result,updated_at,xmin::text FROM tasks WHERE id=$1',[id]);
+    if(!before||JSON.stringify(before)!==JSON.stringify(after))throw Error('F1_HISTORICAL_READ_MUTATED_TASK');
+    return response;
+   },
    async proof(authority,mutate=()=>{}){
     const qa='339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24',input=inputSha256;
     const proof={schema_version:'poteto-independent-e2e/v1',task_id:id,repo,pr,base,head,development_run_id:null,development_actor:selection.actor,qa_run_id:qa,qa_actor:'fixture:independent-qa',playbook:selection.playbook,source_revision:poteto,verdict:'PASS',
