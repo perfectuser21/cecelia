@@ -483,3 +483,19 @@ it('新提交不能复用历史被拒运行编号', async () => {
   await expect(q.submit()).rejects.toThrow();
   expect(q.writeProof).not.toHaveBeenCalled();
 });
+
+it('旧提交先通过再因基线变化失败，只有新提交可重新实跑', async () => {
+  const f = fixture();
+  const q = await signedFixture(f);
+  await q.submit();
+  f.pin.base = f.pull.base = 'd'.repeat(40);
+  const result = f.task.result;
+  result.coding_pathway_qa_failure = priorFailure(f, f.pin.head);
+  await expect(q.submit()).rejects.toThrow('direct_qa_ineligible');
+  f.pin.head = f.pull.head = 'e'.repeat(40);
+  result.ship_candidate.head_sha = result.coding_pathway_stage_verification.head_sha = f.pin.head;
+  expect(q.read()).toBeNull();
+  await q.submit();
+  expect(q.read()).toMatchObject({ verdict: 'PASS', head: f.pin.head });
+  expect(f.runs).toHaveLength(4);
+});
