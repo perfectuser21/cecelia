@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {codingPathwayCompletionError,codingPathwayMutationError,readShippingEvidence} from '../coding-pathway-completion.js';
+import {codingPathwayReadbackTerminalStatus,codingPathwayCompletionError,codingPathwayMutationError,readShippingEvidence} from '../coding-pathway-completion.js';
 import {verifyTaskCompletionPr} from '../task-completion-pr.js';
 import {currentRelease} from '../poteto-playbooks.js';
 
@@ -34,4 +34,17 @@ it('判据缺证可补交，但不能提前结单或擦除独立失败',()=>{
   expect(codingPathwayMutationError(copy,{ship_candidate:candidate})).toBeNull();
   copy.result.ship_candidate.evidence[0].result='FAIL';
   expect(codingPathwayMutationError(copy,{ship_candidate:candidate})).not.toBeNull();
+});
+
+it('完成读回只接受原候选已合并且全部验收完毕的看护终态',()=>{
+  const completed={...structuredClone(task),status:'completed',claimed_by:null};
+  expect(codingPathwayReadbackTerminalStatus(completed,task.id)).toBeNull();
+  const terminal={schema_version:1,task_id:task.id,actor:candidate.actor,repo,pr_number:31,pr_url,
+    head_sha:head,pr_state:'MERGED',merge_sha:'d'.repeat(40),pending_criteria:[]};
+  completed.result.ship_terminal=terminal;
+  expect(codingPathwayReadbackTerminalStatus(completed,task.id)).toBe('completed');
+  for(const patch of [{head_sha:base},{pr_state:'OPEN'},{pending_criteria:['候选实测']}]){
+    completed.result.ship_terminal={...terminal,...patch};
+    expect(codingPathwayReadbackTerminalStatus(completed,task.id)).toBeNull();
+  }
 });

@@ -1,4 +1,4 @@
-import { historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
+import { shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
@@ -341,6 +341,7 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
   const { status } = task;
   if (status === 'blocked' || status === 'cancelled') return status;
   if (!RELAY_TERMINAL_STATUSES.includes(status)) return null;
+  if (usesShippingEvidence(task.result) && !shippingTerminalMatches(task.result)) return null;
   return completionError(task, status, true) ? null : status;
 }
 
