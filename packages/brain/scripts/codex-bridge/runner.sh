@@ -184,9 +184,9 @@ coding_pathway_context() {
         echo '完整交付授权下读取同版 autonomous-run 与 autopilot-full。已有 dispatcher 持有执行权和恢复责任，勿递归启动本机监督者。受保护分阶段运行只做本次获准的工作。'
         echo '按固定 /dev 的 PLAY 核实意图和验收标准。原始需求本身不代表规格已确定。读回原单，已有 PrepPRD 时沿用，从首个缺少证据的步骤继续。'
         echo '由未参与实现的验证者按 P-Stack 独立评审，逐项用相同输入在最新基线和候选完整 HEAD 双版实测，记录运行身份、操作、输出和结论。用 engine-ship 将验证者 verifier、head_sha、命令、结果、产物绝对路径和摘要登记到 ship_candidate.evidence，用 dod_evidence 绑定原验收项。开发者不得代验或自填通过。'
-        echo '原负责人按 Babysit 跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
+        echo '对开放的 PR，原负责人按固定版 Babysit drive，通过本发布版 /dev 指定的入口调用原生 scripts/watch-pr/watch-pr， 跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前核对当前 HEAD，读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
-            printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。登记候选后由原负责人持续 Babysit。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
+            printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && "${POTETO_TOONFLOW_MANAGED_BASE:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf 'Toonflow 原单的固定 master 基线为 %s。以该提交创建原分支，PR 目标为 master。沿用受保护交付入口，核实当前候选的独立评审和双版实测。
@@ -200,10 +200,7 @@ coding_pathway_context() {
 PREPARATION
         fi
         if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
-            if [[ "$SHIPPING_REPO" == perfectuser21/zenithjoy-workspace ]]; then
-                echo '先按 Babysit drive 核对指定候选的当前 HEAD 和审查。确认 MERGE_READY、原单和交付范围后，由你决定是否请求受保护合并。'
-            fi
-            printf '仅在你明确交付此候选且已读回原单当前候选的独立验证证据时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
+            printf '受保护合并只能向宿主请求。仅在原单授权合并、你明确交付此候选且已读回原单当前候选的独立验证证据时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
                 "$TASK_ID" "${SHIPPING_RUN_ROOT##*/}" "$SHIPPING_REPO" "$SHIPPING_BASE"
         fi
     fi
@@ -266,7 +263,7 @@ managed_pr_context() {
         printf '%s\n' "$state"
         return
     fi
-    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时按 Babysit 用 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
+    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
 }
 
 read_managed_shipping_request() {
@@ -388,7 +385,7 @@ $(coding_pathway_context "$skill" "$task_id")
 
 重要规则:
 1. 不要重复已完成的步骤，直接从当前状态继续
-2. 按原任务授权跟进 PR，已关闭的 PR 交 Watchdog 核实终态
+2. 按原任务授权核实 PR 终态
 3. 在任务授权范围内处理可恢复错误
 4. 所有命令在 $project_root 目录下执行
 5. 当前未完成原因: $current_reason
