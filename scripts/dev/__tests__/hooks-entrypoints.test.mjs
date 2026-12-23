@@ -89,6 +89,18 @@ test('初装与复装均保护默认分支，普通分支与无标记 cp 可以�
   }
 }));
 
+test('克隆时重命名远端仍保护默认分支', () => fixture(context => {
+  const { dir, env, git, repo } = context;
+  git('branch', '-m', 'trunk');
+  const clone = join(dir, 'clone');
+  git('clone', '-q', '-o', 'upstream', repo, clone);
+  const installed = install(context);
+  assert.equal(installed.status, 0, installed.stderr);
+  const result = spawnSync('git', ['commit', '--allow-empty', '-qm', 'fix: fixture'], { cwd: clone, env, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /PRE-COMMIT/);
+}));
+
 test('自定义全局路径保持生效', () => fixture(context => {
   const { env, git } = context;
   git('config', '--global', 'core.hooksPath', '/custom/hooks');
