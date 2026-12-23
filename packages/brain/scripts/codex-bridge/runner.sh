@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# 从 Brain 读取原任务，按固定开发技能执行。已有 PR 的受管任务
-# 在重启时校验同仓、同分支和完整提交，再由 Watchdog 接力。
+# 从 Brain 读取原任务，按固定开发技能执行。
 # 用法：runner.sh --branch <branch> [--task-id <id>] [--skill <skill>] [--dry-run]
 
 set -euo pipefail
@@ -184,7 +183,7 @@ coding_pathway_context() {
         echo '完整交付授权下读取同版 autonomous-run 与 autopilot-full。已有 dispatcher 持有执行权和恢复责任，勿递归启动本机监督者。受保护分阶段运行只做本次获准的工作。'
         echo '按固定 /dev 的 PLAY 核实意图和验收标准。原始需求本身不代表规格已确定。读回原单，已有 PrepPRD 时沿用，从首个缺少证据的步骤继续。'
         echo '由未参与实现的验证者按 P-Stack 独立评审，逐项用相同输入在最新基线和候选完整 HEAD 双版实测，记录运行身份、操作、输出和结论。用 engine-ship 将验证者 verifier、head_sha、命令、结果、产物绝对路径和摘要登记到 ship_candidate.evidence，用 dod_evidence 绑定原验收项。开发者不得代验或自填通过。'
-        echo '对开放的 PR，原负责人按固定版 Babysit drive，通过本发布版 /dev 指定的入口调用原生 scripts/watch-pr/watch-pr， 跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前核对当前 HEAD，读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
+        echo '对开放的 PR，原负责人按固定版 Babysit drive，通过本发布版 /dev 指定的入口调用原生 scripts/watch-pr/watch-pr，跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前核对当前 HEAD，读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
