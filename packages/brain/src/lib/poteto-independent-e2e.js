@@ -77,7 +77,7 @@ export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
   const pair = previous?.comparisons?.[0] ?? previous;
   const base = direct ? pair.base?.revision : previous?.base;
   const head = direct ? pair.head?.revision : previous?.head;
-  if (identity.repo !== 'perfectuser21/cecelia' || !previous || blocksDirectQa(task, identity)
+  if (identity.repo !== 'perfectuser21/cecelia' || !previous || blocksDirectQa(task, identity, previous.qa_run_id)
     || task.result[QA_STAGE_SEAL] || previous.stage_approval_sha256 !== undefined
     || ![base, head].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))
     || (base === identity.base && head === identity.head)) return false;
@@ -91,6 +91,7 @@ export function canRefreshIndependentE2E(task, identity, publicKey, authority) {
 export function verifyIndependentE2EClaims(task, identity, proof, stagePending = [], authority = null) {
   if (proof?.schema_version === 'poteto-direct-cli-e2e/v1') {
     if (task.result.coding_pathway_stage_verification?.pending_criteria?.length && !hasCompleteCodingPathwayEvidence(task)) return null;
+    if (blocksDirectQa(task, identity, proof.qa_run_id)) return null;
     return readDirectClaims(task, identity, proof, stagePending, authority);
   }
   if (identity.base === identity.head || proof?.schema_version !== 'poteto-independent-e2e/v1') return null;
@@ -160,7 +161,7 @@ function readDirectClaims(task, identity, p, pending, authority) {
       })) return null;
   } else if (p.f1_authority !== undefined || p.f1_base_layers !== undefined || identity.authority_digest !== undefined) return null;
   if (!Array.isArray(pending) || pending.length || !selection || !candidate
-    || blocksDirectQa(task, identity, p.qa_run_id) || task.result[QA_STAGE_SEAL]
+    || task.result[QA_STAGE_SEAL]
     || identity.repo !== 'perfectuser21/cecelia' || identity.repo !== p.repo || candidate.repo !== p.repo
     || !Number.isSafeInteger(p.pr) || p.pr < 1 || p.pr !== identity.pr || p.pr !== candidate.pr_number
     || !run(p.task_id) || p.task_id !== task.id || p.task_id !== candidate.task_id

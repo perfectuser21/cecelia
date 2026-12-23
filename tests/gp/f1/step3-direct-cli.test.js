@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { codingStageReceipt } from '../../../packages/brain/src/routes/__tests__/helpers/coding-pathway-receipt.js';
 import contract from '../../../packages/brain/scripts/fleet-worker/qa-author-contract.cjs';
@@ -90,7 +90,6 @@ it('保留附注和失败，候选非零即使模型误判也失败', async () =
   await expect(f.run()).resolves.toMatchObject(f.answer);
 });
 
-import { generateKeyPairSync, sign } from 'node:crypto';
 import { readIndependentE2E } from '../../../packages/brain/src/lib/poteto-independent-e2e.js';
 
 async function signedFixture(f) {
