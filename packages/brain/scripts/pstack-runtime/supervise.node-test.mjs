@@ -20,7 +20,6 @@ const task = {
   executor_kind: 'headed-session',
   payload: { headed_manual: 'true', repo: 'cecelia', branch: 'cp-unit', work_kind: 'coding_mutation' },
   result: {
-    prep_prd: { goal: 'test' },
     coding_pathway_selection: {
       actor: 'owner',
       playbook: 'feature',
@@ -34,6 +33,7 @@ function setup() {
   const control = new AbortController();
   let current = structuredClone(task);
   const calls = [];
+  const prompts = [];
   const options = {
     state,
     receipt,
@@ -46,6 +46,7 @@ function setup() {
     stallMs: 500,
     run: async (args) => {
       calls.push(args.threadId);
+      prompts.push(args.prompt);
       if (calls.length === 1) {
         await args.onThread('t1');
         throw Error('pstack_client_exit');
@@ -54,12 +55,16 @@ function setup() {
       return { status: 'complete' };
     },
   };
-  return { state, current, calls, control, options };
+  return { state, current, calls, prompts, control, options };
 }
-test('中断后按原线程恢复，仅 Brain 终态可结束', async () => {
-  const { options, state, calls } = setup();
+test('无中间文档也能启动并按原线程恢复，仅 Brain 终态可结束', async () => {
+  const { options, state, calls, prompts } = setup();
   await supervise(options);
   assert.deepEqual(calls, [undefined, 't1']);
+  for (const prompt of prompts) {
+    assert.doesNotMatch(prompt, /prep[_-]?prd/i);
+    assert.ok(prompt.includes(task.result.coding_pathway_selection.source_revision));
+  }
   assert.equal(state.status, 'completed');
 });
 test('客户端单轮成功不能替代 Brain 验收', async () => {
@@ -85,6 +90,19 @@ test('改派、仓库或分支错配、派发单、非开发单与冻结身份�
     { result: {} },
   ]) {
     assert.throws(() => authorize({ ...task, ...patch }, receipt, setup().state));
+  }
+});
+test('历史文档不影响授权，仍需匹配冻结剧本和验收项', () => {
+  const play = task.result.coding_pathway_selection;
+  for (const key of ['prep_prd', 'coding_pathway_prep_prd']) {
+    const { current, state } = setup();
+    current.result[key] = { goal: 'test' };
+    assert.deepEqual(authorize(current, receipt, state), play);
+    state.selection = play;
+    for (const patch of [{ playbook: 'bug-fix' }, { acceptance: ['other'] }]) {
+      current.result.coding_pathway_selection = { ...play, ...patch };
+      assert.throws(() => authorize(current, receipt, state), /authority_changed/);
+    }
   }
 });
 test('心跳丢失与停止均会中断运行，不能再起一轮', async () => {

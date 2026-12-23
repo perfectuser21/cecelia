@@ -93,7 +93,7 @@ console.log(process.env.GITHUB_PR);
 }
 
 function assertNativeDelivery(prompt) {
-  assert.doesNotMatch(prompt, /watchdog|MERGE_READY/i);
+  assert.doesNotMatch(prompt, /watchdog|MERGE_READY|PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
   assert.match(prompt, /Babysit drive/);
   assert.equal(prompt.match(/Babysit/g)?.length, 1);
   assert.equal(prompt.match(/scripts\/watch-pr\/watch-pr/g)?.length, 1);

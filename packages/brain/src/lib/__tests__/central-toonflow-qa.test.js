@@ -130,9 +130,9 @@ describe('中央 Toonflow 后置独立验证后的终态', () => {
     f.task.description = '补充贡献指南。结单时请自动登记下一棒，负责核对贡献指南链接。';
     const nextSteps = [{ kind: 'dispatch_headless', title: '核对贡献指南链接', detail: '核对合并后的链接并输出报告',
       link_review: { labels: ['验证你的改动'] } }];
-    f.task.result.coding_pathway_prep_prd = {
+    f.task.result.toonflow_follow_up = {
       schema_version: 1, task_id: f.task.id, actor: f.task.claimed_by,
-      run_id: f.task.payload.current_run_id, prd: '补充贡献指南，保留现有路径并验收链接。', next_steps: nextSteps,
+      run_id: f.task.payload.current_run_id, next_steps: nextSteps,
     };
     await f.run(f.pool);
     expect(f.task.status).toBe('completed');

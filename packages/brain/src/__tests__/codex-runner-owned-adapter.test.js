@@ -88,7 +88,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       let body = ''; for await (const chunk of req) body += chunk;
       requests.push({ method: req.method, url: req.url, body });
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ title: '本地任务', description, result: { coding_pathway_prep_prd: { prd } } }));
+      res.end(JSON.stringify({ title: '本地任务', description, result: prd ? { coding_pathway_prep_prd: { prd } } : {} }));
     });
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     try {
@@ -114,8 +114,8 @@ describe('Brain 自有 legacy Codex adapter', () => {
         expect(prompt).toContain('/dev --task-id task-fixture');
         expect(prompt).not.toMatch(/任务 PRD（已|PRD 直接使用/);
         if (description) expect(prompt).toContain('原始需求：' + description);
-        if (prd) expect(prompt).toContain('已登记 PrepPRD：' + prd);
-        else expect(prompt).not.toContain('已登记 PrepPRD：');
+        if (prd) expect(prompt).toContain(prd);
+        expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
         expect(prompt).toContain('核实意图和验收标准');
         expect(launch.args.at(-1)).toContain('coding_pathway_selection');
         expect(launch.args.at(-1)).toContain(join(root, '.claude/skills/dev/SKILL.md'));
@@ -238,8 +238,7 @@ describe('Brain 自有 legacy Codex adapter', () => {
       const final = mode === 'wrong-head' ? { ...declaration, head: 'c'.repeat(40) } : declaration;
       writeFileSync(provider, `#!${process.execPath}\nconst i = process.argv.indexOf('--output-last-message');
 const prompt = process.argv.at(-1);
-if (!prompt.includes('开始改代码前 PATCH') || !prompt.includes('coding_pathway_prep_prd')
-  || !prompt.includes('dispatch_headless')) process.exit(1);
+require('node:fs').writeFileSync(${JSON.stringify(join(root, 'prompt'))}, prompt);
 console.log(${JSON.stringify(JSON.stringify(declaration))});
 if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFileSync(process.argv[i+1], ${JSON.stringify(JSON.stringify(final))});\n`, { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -251,6 +250,12 @@ if (i >= 0 && ${JSON.stringify(mode)} !== 'tool-log') require('node:fs').writeFi
       expect((await execute('git', ['remote', 'add', 'origin', `https://github.com/${repoName}.git`], { cwd: root, env })).status).toBe(0);
       const result = await execute('bash', [releaseRunner(root), '--task-id', id, '--branch', branch], { cwd: root, env });
       expect(result.status, result.stdout + result.stderr).toBe(0);
+      const prompt = readFileSync(join(root, 'prompt'), 'utf8');
+      expect(prompt).not.toMatch(/PrepPRD|coding_pathway_prep_prd|开始改代码前 PATCH|"prd"/i);
+      expect(prompt).toContain('仅在原需求明确要求登记下一棒');
+      expect(prompt).toContain('toonflow_follow_up');
+      expect(prompt).toContain('dispatch_headless');
+      expect(prompt).toContain('link_review');
       expect(received).toEqual(mode === 'exact' ? [declaration] : []);
       expect(existsSync(marker)).toBe(false);
     } finally {

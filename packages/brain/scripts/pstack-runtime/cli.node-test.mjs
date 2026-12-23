@@ -30,7 +30,6 @@ async function setup(t, installed = false) {
     executor_kind: 'headed-session',
     payload: { headed_manual: 'true', repo: 'cecelia', branch: 'cp-runtime', work_kind: 'coding_mutation' },
     result: {
-      prep_prd: { goal: 'smoke' },
       coding_pathway_selection: {
         actor: 'owner',
         playbook: 'feature',

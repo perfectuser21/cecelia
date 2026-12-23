@@ -29,7 +29,34 @@ function fixture({ epochs = ['2026-12-05T07:00:00.000Z', '2026-12-05T07:59:59.99
 }
 
 describe('Toonflow 原运行的显式合并许可', () => {
-  it('原运行签名不能代替 PrepPRD 和明确要求的下一棒', async () => {
+  it('无下一棒时只凭原运行签名放行，缺签名不放行', async () => {
+    const f = fixture({ epochs: [cutover] });
+    f.task = { ...task, result: { ship_candidate: task.result.ship_candidate } };
+    expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'explicit', receipt });
+    f.inspectShipping.mockResolvedValueOnce(null);
+    expect(await evaluateToonflowShippingPolicy(f)).toEqual({ mode: 'held', code: 'TOONFLOW_SHIPPING_REQUEST_UNCONFIRMED' });
+  });
+
+  it('明确授权的链接复核只登记绑定当前执行者的下一棒', async () => {
+    const f = fixture({ epochs: [cutover] });
+    const active = { ...task, description: '请登记下一棒，核对贡献指南链接。', result: { ship_candidate: task.result.ship_candidate } };
+    const step = { kind: 'dispatch_headless', title: '复核', detail: '检查链接', link_review: { labels: ['验证'] } };
+    const plan = { schema_version: 1, task_id: taskId, actor: active.claimed_by, run_id: runId, next_steps: [step] };
+    const patch = { toonflow_follow_up: plan };
+    expect(toonflowPreparationMutationError(active, patch)).toBeNull();
+    for (const change of [{ task_id: runId }, { run_id: taskId }, { actor: '其他人' }, { next_steps: [] },
+      { next_steps: [{ ...step, link_review: { labels: [] } }] }]) {
+      expect(toonflowPreparationMutationError(active, { toonflow_follow_up: { ...plan, ...change } })).toBeTruthy();
+    }
+    expect(toonflowPreparationMutationError({ ...active, description: '不要登记下一棒。' }, patch)).toBeTruthy();
+    expect(toonflowPreparationMutationError(active, patch, 'completed')).toBeTruthy();
+    expect(toonflowPreparationMutationError(task, patch)).toBeTruthy();
+    const registered = { ...active, result: { ...active.result, ...patch } };
+    expect(toonflowPreparationMutationError(registered, { toonflow_follow_up: null })).toBeTruthy();
+    expect(await evaluateToonflowShippingPolicy({ ...f, task: registered })).toEqual({ mode: 'explicit', receipt });
+  });
+
+  it('原运行签名不能代替明确要求的下一棒', async () => {
     const f = fixture({ epochs: [cutover, cutover] });
     const { coding_pathway_prep_prd, ...result } = task.result;
     const original = { ...task, result, description: '补充贡献指南。请确认「合并后的导航可用。」结单时请自动登记下一棒，负责核对合并后贡献指南链接是否都能打开。' };
