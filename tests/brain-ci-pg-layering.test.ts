@@ -66,6 +66,7 @@ describe('Brain PostgreSQL test layering', () => {
       && step.args[0] === 'scripts/ci/run-debt-pg.mjs');
     expect(steps[debt].args).toEqual([
       'scripts/ci/run-debt-pg.mjs', '--file', 'packages/brain/src/__tests__/execution-strategy-session-kr-link.test.js',
+      '--file', 'packages/brain/src/__tests__/integration/central-toonflow-shipping-policy.pg.integration.test.js',
     ]);
     const signal = steps.findIndex(step => step.command === 'node'
       && step.args[0] === '--test' && step.args[1] === 'scripts/ci/__tests__/runtime-signal.integration.test.mjs');
