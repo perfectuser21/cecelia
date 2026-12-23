@@ -16,7 +16,7 @@ const repo = 'perfectuser21/zenithjoy-skills';
 const otherRepo = 'perfectuser21/other-product';
 const machine = 'ed3555dc-4777-446c-bdf0-d928d6a08ef1';
 const nodeVersion = randomUUID();
-const profiles = ['managed-coding-registered', 'managed-coding-registered-qa'];
+const profiles = ['managed-coding-registered'];
 const grants = profiles.map(profile_id => ({profile_id,repo_scope:[repo],surface:'harness',
   provider:'codex',account_id:'team6',state:'active'}));
 let fixture;
@@ -161,10 +161,10 @@ it.each(['missing','mismatch','superseded'])('拒绝 %s 的路由收据',async r
   expect(await select()).toBeNull();
 });
 
-it.each([0,1])('撤去第 %i 份单仓授权时保持互斥',async index => {
+it('撤去单仓开发授权时保持互斥',async () => {
   await otherProjectWork();
   await registered();
-  expect(await select(grants.filter((_,i)=>i!==index))).toBeNull();
+  expect(await select([])).toBeNull();
 });
 
 it('跨仓授权不能代替精确单仓权限',async () => {
@@ -181,7 +181,7 @@ it('登记仓仍受未完成的任务依赖约束',async () => {
 });
 
 const workspace = 'perfectuser21/zenithjoy-workspace';
-const workspaceGrants = ['managed-coding-workspace', 'managed-coding-qa'].map(profile_id => ({
+const workspaceGrants = ['managed-coding-workspace'].map(profile_id => ({
   profile_id, repo_scope: [workspace], surface: 'harness', provider: 'codex', account_id: 'team6', state: 'active',
 }));
 
@@ -201,7 +201,7 @@ async function workspaceTask({ status = 'queued', receiptBranch = 'cp-workspace-
   return id;
 }
 
-it('Workspace 历史收据没有 base_ref 时凭本仓双授权可与其他仓并行', async () => {
+it('Workspace 历史收据没有 base_ref 时凭本仓开发授权可与其他仓并行', async () => {
   await otherProjectWork();
   const id = await workspaceTask();
   expect((await select(workspaceGrants))?.id).toBe(id);
@@ -214,9 +214,9 @@ it('同一 Workspace 的另一张在途原单保持互斥', async () => {
 });
 
 it.each([
-  ['缺 QA', workspaceGrants.slice(0, 1)],
-  ['开发及 QA 借用登记仓 profile', grants.map(g => ({...g, repo_scope: [workspace]}))],
-  ['QA 范围超过单仓', [workspaceGrants[0], {...workspaceGrants[1], repo_scope: [workspace, repo]}]],
+  ['仅有旧验收权限', [{...workspaceGrants[0],profile_id:'managed-coding-qa'}]],
+  ['开发借用登记仓 profile', grants.map(g => ({...g, repo_scope: [workspace]}))],
+  ['开发范围超过单仓', [{...workspaceGrants[0], repo_scope: [workspace, repo]}]],
 ])('Workspace 不接受 %s 的授权', async (_name, permissions) => {
   await otherProjectWork();
   await workspaceTask();
@@ -231,9 +231,7 @@ it('Workspace 收据冻结的分支与候选不一致时拒绝', async () => {
 
 it.each([
   ['登记仓开发',registered,grants,profiles[0]],
-  ['登记仓 QA',registered,grants,profiles[1]],
   ['Workspace 开发',workspaceTask,workspaceGrants,workspaceGrants[0].profile_id],
-  ['Workspace QA',workspaceTask,workspaceGrants,workspaceGrants[1].profile_id],
 ])('%s 权限已撤销时不沿用尚未过期的旧快照', async (_name,candidate,permissions,revokeProfile) => {
   await otherProjectWork();
   await candidate();

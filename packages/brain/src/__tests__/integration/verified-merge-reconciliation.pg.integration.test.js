@@ -1,3 +1,4 @@
+import { independentFixture } from './independent-proof-fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -22,7 +23,7 @@ beforeAll(async () => {
   });
   await db.connect();
   await db.query(`CREATE TEMP TABLE tasks (
-    id uuid PRIMARY KEY, task_type text, status text, updated_at timestamptz, completed_at timestamptz,
+    id uuid PRIMARY KEY, task_type text, description text, status text, updated_at timestamptz, completed_at timestamptz,
     claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb, pr_url text,
     pr_status text, pr_merged_at timestamptz
   )`);
@@ -48,6 +49,12 @@ it('atomically completes once and replays without duplicating the audit event', 
     base_sha: 'c5a5beb0de228f8bb7cc37c836acd7300a066a02',
     error_details: { type: 'orphan_detected', reason: 'process_disappeared' },
   };
+  const proof = result.coding_pathway_verification;
+  proof.actor = result.coding_pathway_selection.actor;
+  result.ship_candidate = { task_id: id, stage: 'candidate', actor: proof.actor, repo: payload.base_repo,
+    pr_number: 7106, pr_url: proof.pr_url, head_sha: HEAD,
+    evidence: proof.evidence.map(item => ({path: item.ref, sha256: item.sha256})) };
+  result.independent_e2e = independentFixture(payload, result);
   await db.query(
     "INSERT INTO tasks(id,task_type,status,payload,result) VALUES($1,'codex_dev','failed',$2,$3)",
     [id, payload, result],
@@ -59,7 +66,7 @@ it('atomically completes once and replays without duplicating the audit event', 
   const deps = {
     pool,
     taskId: id,
-    readIndependent: () => ({ verdict: 'PASS', qa_run_id: randomUUID(), qa_actor: 'independent-fixture' }),
+    verifyDelivery: async () => true,
     readPr: async () => ({
       url: 'https://github.com/perfectuser21/cecelia/pull/7106', state: 'MERGED', headRefOid: HEAD,
       mergedAt: '2026-12-01T10:40:49Z', mergeCommit: { oid: MERGE },
@@ -74,4 +81,44 @@ it('atomically completes once and replays without duplicating the audit event', 
   expect(stored.result.coding_pathway_selection).toEqual(result.coding_pathway_selection);
   expect(stored.result.coding_pathway_verification).toEqual(result.coding_pathway_verification);
   expect((await db.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='verified_merge_reconciled'", [id])).rows[0].n).toBe(1);
+});
+
+it('孤儿任务释放认领后只按原执行者、原独立证据和 GitHub 合并事实完成一次', async () => {
+  const id = randomUUID(), payload = {repo:'cecelia', branch:'cp-test', work_kind:'coding_mutation',base_sha:'b'.repeat(40)};
+  const {coding_pathway_selection:selection} = codingReceipt(id);
+  const repo='perfectuser21/cecelia', pr_url=`https://github.com/${repo}/pull/31`, digest='c'.repeat(64);
+  const candidate={schema_version:1,task_id:id,stage:'candidate',actor:selection.actor,repo,pr_url,pr_number:31,
+    head_sha:HEAD,pr_state:'OPEN',merged:false,dod_evidence:{[selection.acceptance[0]]:digest},
+    evidence:[{verifier:'independent',head_sha:HEAD,path:'/tmp/verifier',result:'PASS',command:'node --test',sha256:digest}]};
+  const result={coding_pathway_selection:selection,ship_candidate:candidate};
+  await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,$3,$4)",
+    [id,selection.actor,payload,result]);
+  const {buildTerminalUpdate}=await import('../../lib/task-terminal.js');
+  const {codingPathwayReadbackTerminalStatus, CODING_PATHWAY_COMPLETION_SQL}=await import('../../lib/coding-pathway-completion.js');
+  const failure=buildTerminalUpdate(id,'failed',{mergePayload:{error_details:{type:'orphan_detected'}}});
+  expect((await db.query(failure.sql,failure.params)).rowCount).toBe(1);
+  const load=async()=> (await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+  const orphan=await load();
+  expect(orphan.claimed_by).toBeNull();
+  const ship_terminal={schema_version:1,task_id:id,actor:selection.actor,repo,pr_url,pr_number:31,
+    head_sha:HEAD,pr_state:'MERGED',merge_sha:MERGE,pending_criteria:[]};
+  const stored={...result,ship_terminal};
+  for (const [change,allowed] of [
+    [{},true], [{status:'in_progress'},false], [{claimed_by:'wrong'},false],
+    [{payload:{...payload,error_details:{type:'failed'}}},false],
+    [{result:{...stored,ship_candidate:{...candidate,actor:'other'}}},false],
+  ]) {
+    const gate=await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`,
+      [{...orphan,result:stored,...change}]);
+    expect(gate.rows[0].allowed).toBe(allowed);
+  }
+  const deps={pool:{query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})},
+    taskId:id,verifyDelivery:async()=>true,terminalHook:vi.fn(),readPr:async()=>({
+      url:pr_url,state:'MERGED',headRefOid:HEAD,mergedAt:'2026-12-01T10:40:49Z',mergeCommit:{oid:MERGE},
+    })};
+  await expect(reconcileVerifiedMerge(deps)).resolves.toMatchObject({status:'completed',replay:false});
+  expect(codingPathwayReadbackTerminalStatus(await load(),id)).toBe('completed');
+  await expect(reconcileVerifiedMerge(deps)).resolves.toMatchObject({status:'completed',replay:true});
+  await db.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',$2) WHERE id=$1",[id,JSON.stringify('f'.repeat(40))]);
+  await expect(reconcileVerifiedMerge(deps)).rejects.toMatchObject({code:'VERIFIED_MERGE_TERMINAL_CONFLICT'});
 });

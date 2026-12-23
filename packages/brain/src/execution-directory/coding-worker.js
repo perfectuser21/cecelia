@@ -1,19 +1,14 @@
 import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from '../lib/managed-project-dispatch.js';
-import authorContract from '../../scripts/fleet-worker/qa-author-contract.cjs';
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
-import { TOONFLOW_POST_MERGE_FAILURE, TOONFLOW_POST_MERGE_RETRY } from '../lib/coding-pathway-completion.js';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
-import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE, WORKSPACE_CODING_QA_PROFILE } from './directory.js';
+import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE } from './directory.js';
 import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile, isExactRegisteredGrant } from './registered-coding-repository.js';
 import { authorize } from './store.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { assertHeadedQaRoute } from '../lib/dispatch-receipt-authority.js';
 
 const { TOONFLOW, WORKSPACE_REPO, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
 const MAX_RECEIPT_BYTES = 4096;
-const SHA = /^[a-f0-9]{40}$/;
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const REJECTED = Object.freeze({
   400: 'coding_identity_invalid',
   401: 'unauthorized',
@@ -35,11 +30,11 @@ async function readEnvelope(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function callCodingWorker(action, { endpoint, identity, token, fetchFn = globalThis.fetch, qa = false }) {
+async function callCodingWorker(action, { endpoint, identity, token, fetchFn = globalThis.fetch }) {
   if (!endpointValid(endpoint) || typeof token !== 'string' || token.length < 32) {
     throw fail('coding_worker_unavailable');
   }
-  const url = new URL(`/coding/${qa ? 'qa' : 'runs'}/${action}`, endpoint).href;
+  const url = new URL(`/coding/runs/${action}`, endpoint).href;
   let response, envelope;
   try {
     response = await fetchFn(url, {
@@ -56,7 +51,7 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
   if (response.status !== (action === 'start' ? 202 : 200)) {
     if (REJECTED[response.status] && envelope?.error === REJECTED[response.status]) {
       const error = fail(response.status === 503 ? 'coding_worker_unavailable' : envelope.error);
-      if (action === 'start' && !qa && [429, 503].includes(response.status) && Object.keys(envelope).length === 1) {
+      if (action === 'start' && [429, 503].includes(response.status) && Object.keys(envelope).length === 1) {
         error.workerRejectedBeforeSpawn = true;
       }
       throw error;
@@ -66,27 +61,17 @@ async function callCodingWorker(action, { endpoint, identity, token, fetchFn = g
 
   const { receipt, signature } = envelope ?? {};
   const isExit = action === 'inspect' && receipt?.status === 'exited';
-  const hasInterruption = receipt?.interruption !== undefined;
-  const hasAuthorFeedback = receipt?.author_feedback !== undefined;
-  const validAuthorFeedback = hasAuthorFeedback && qa && action === 'inspect'
-    && authorContract.feedbackMatchesState(identity,receipt.author_feedback,receipt.status,receipt.exit_code);
-  const hasAuthorOutcome = receipt?.author_outcome !== undefined;
-  const validAuthorOutcome = hasAuthorOutcome && qa && identity.phase === 'case-author' && isExit
-    && authorContract.validAuthorOutcome(receipt.exit_code, receipt.signal, receipt.author_outcome);
-  const validInterruption = qa && identity.phase === 'post-merge' && isExit
-    && receipt.interruption === 'supervisor_lost' && receipt.exit_code === null && receipt.signal === null;
   const validStatus = action === 'shipping' ? receipt?.status === 'requested' : action === 'start'
     ? ['accepted', 'already_accepted'].includes(receipt?.status)
     : ['not_found', 'unknown', 'reserved', 'submitted', 'running', 'exited', 'rejected'].includes(receipt?.status);
   const expected = createHmac('sha256', token).update(JSON.stringify(receipt ?? null)).digest('hex');
   if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)
     || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
-    || receipt?.schema_version !== `fleet-coding-${qa ? 'qa-' : ''}${action}/v1`
+    || receipt?.schema_version !== `fleet-coding-${action}/v1`
     || !validStatus
     || (isExit && !(Number.isInteger(receipt.exit_code) || receipt.exit_code === null))
     || (isExit && !(receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal))))
-    || (hasInterruption && !validInterruption) || (hasAuthorOutcome && !validAuthorOutcome) || (hasAuthorFeedback && !validAuthorFeedback)
-    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2) + Number(hasInterruption) + Number(hasAuthorOutcome) + Number(hasAuthorFeedback)
+    || Object.keys(receipt).length !== Object.keys(identity).length + (isExit ? 4 : 2)
     || !Object.entries(identity).every(([key, value]) => receipt[key] === value)) {
     throw fail('coding_worker_receipt_unconfirmed', true);
   }
@@ -97,18 +82,18 @@ export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
 const repoGrants = new Map([
-  [WORKSPACE_REPO, { coding: WORKSPACE_CODING_PROFILE, qa: WORKSPACE_CODING_QA_PROFILE }],
-  [TOONFLOW.repo, { coding: TOONFLOW.codingProfile, qa: TOONFLOW.qaProfile }],
+  [WORKSPACE_REPO, WORKSPACE_CODING_PROFILE],
+  [TOONFLOW.repo, TOONFLOW.codingProfile],
 ]);
-const profileFor = (repo, lane) => repoGrants.get(repo)?.[lane] ?? registeredProfile(repo, lane) ?? MANAGED_CODING_PROFILE;
+const profileFor = repo => repoGrants.get(repo) ?? registeredProfile(repo) ?? MANAGED_CODING_PROFILE;
 
-function requireScopedGrant(repo, grant, lane) {
-  if (registeredProfile(repo,lane)) {
-    if (!isExactRegisteredGrant(grant,repo,lane)) throw fail('registered_coding_grant_denied');
+function requireScopedGrant(repo, grant) {
+  if (registeredProfile(repo)) {
+    if (!isExactRegisteredGrant(grant,repo)) throw fail('registered_coding_grant_denied');
     return;
   }
-  if ((!repoGrants.has(repo) || (repo === WORKSPACE_REPO && lane === 'qa'))) return;
-  if (grant?.account_id !== 'team6' || grant.profile_id !== profileFor(repo, lane)
+  if (!repoGrants.has(repo)) return;
+  if (grant?.account_id !== 'team6' || grant.profile_id !== profileFor(repo)
     || grant.evidence_task_id != null || grant.repo_scope?.length !== 1 || grant.repo_scope[0] !== repo) {
     throw fail(repo === TOONFLOW.repo ? 'toonflow_coding_grant_denied' : 'workspace_coding_grant_denied');
   }
@@ -120,110 +105,11 @@ export async function inspectManagedCodingRun({ pool, task_id, run_id, machine_i
   repo = codingRepository(repo);
   return authorize(pool, {
     snapshotVersion: directory.current()?.version, machineId: machine_id, surface: 'harness',
-    provider: 'codex', account: account_id, profileId: profileFor(repo, 'coding'), repo,
+    provider: 'codex', account: account_id, profileId: profileFor(repo), repo,
   }, ({ node, grant }) => {
-    requireScopedGrant(repo, grant, 'coding');
+    requireScopedGrant(repo, grant);
     return inspectCodingLaunch({ endpoint: node.endpoints.worker, token,
       identity: { task_id, run_id, request_nonce: randomUUID(), machine_id, repo, account_id, branch } });
-  });
-}
-
-export function toonflowPostMergeRetryIdentity(task, candidate) {
-  const { repo, pr, base, head, merge_sha, merge_tree } = candidate;
-  return { task_id: task.id, development_run_id: task.payload.current_run_id, repo, pr, base, head, merge_sha, merge_tree };
-}
-
-export function authorizedToonflowPostMergeRetry(task, candidate) {
-  const original = task.result?.[TOONFLOW_POST_MERGE_FAILURE];
-  const retry = task.result?.[TOONFLOW_POST_MERGE_RETRY];
-  const identity = toonflowPostMergeRetryIdentity(task, candidate);
-  return retry?.attempt === 1 && retry.failed_run_id === original?.run_id && UUID.test(retry.failed_run_id ?? '')
-    && original.status === 'exited' && original.exit_code === null && original.signal === null && original.interruption === 'supervisor_lost'
-    && Object.entries(identity).every(([key, value]) => retry[key] === value && original[key] === value);
-}
-
-export async function authorizeToonflowRecoveryQaWorker(db, worker, operation) {
-  const machineId = resolvePrimaryWorkerId();
-  if (worker?.machine_id !== machineId || machineId !== 'us-mac-m4'
-    || worker.account_id !== 'team6' || worker.profile_id !== TOONFLOW.qaProfile) return false;
-  return authorize(db, {
-    snapshotVersion: directory.current()?.version, machineId, surface: 'harness',
-    provider: 'codex', account: worker.account_id, profileId: TOONFLOW.qaProfile, repo: TOONFLOW.repo,
-  }, ({ grant }, client) => {
-    requireScopedGrant(TOONFLOW.repo, grant, 'qa');
-    return operation(client);
-  });
-}
-
-export async function dispatchCodingQa({ pool, task, candidate, action, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN }) {
-  const machineId = resolvePrimaryWorkerId();
-  const repo = codingRepository(candidate.repo);
-  const profileId = profileFor(repo, 'qa');
-  if (repo === TOONFLOW.repo && (!matchesToonflowCodingPayload(task.payload) || task.payload.base_sha !== candidate.base)) {
-    throw fail('toonflow_coding_identity_mismatch');
-  }
-  const snapshotVersion = directory.current()?.version;
-  const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && ((!repoGrants.has(repo) && !registeredProfile(repo,'coding')) || entry.account === 'team6')
-    && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
-  if (!target || !['start', 'inspect'].includes(action)) throw fail('execution_coding_worker_unavailable');
-  const { pr, base, head, retry, phase, merge_sha, merge_tree } = candidate;
-  const shipped = task.result?.ship_candidate;
-  const terminal = task.result?.ship_terminal;
-  let postMerge = {}, authorRun;
-  if (phase === 'case-author') {
-    const binding = authorContract.authorBinding(task);
-    authorRun = authorContract.authorRunId(task,binding,candidate.author_attempt);
-    if (!authorRun || candidate.author_task_id !== binding.author_task_id || candidate.failed_qa_run_id !== binding.failed_qa_run_id
-      || candidate.criteria_sha256 !== binding.criteria_sha256 || binding.repo !== repo || binding.pr !== pr
-      || binding.base !== base || binding.head !== head || retry !== undefined) throw fail('registered_qa_author_mismatch');
-    postMerge = { phase, author_task_id:binding.author_task_id, failed_qa_run_id:binding.failed_qa_run_id };
-  } else if (phase !== undefined || merge_sha !== undefined || merge_tree !== undefined) {
-    if (phase !== 'post-merge' || repo !== TOONFLOW.repo || task.task_type !== 'codex_dev'
-      || task.status !== 'in_progress' || task.executor_kind !== 'external-worker'
-      || (retry !== undefined && (retry !== '1' || !authorizedToonflowPostMergeRetry(task, candidate)))
-      || (action === 'start' && task.result?.[TOONFLOW_POST_MERGE_RETRY]
-        && (retry === undefined || task.result[TOONFLOW_POST_MERGE_RETRY].failure))
-      || shipped?.head_sha !== head || shipped.repo !== repo || shipped.pr_number !== pr
-      || terminal?.pr_state !== 'MERGED' || terminal.pr_number !== pr || terminal.head_sha !== head
-      || terminal.merge_sha !== merge_sha || !terminal.pending_criteria?.length
-      || task.result.toonflow_post_merge_verification || task.result.coding_pathway_verification
-      || !SHA.test(merge_sha ?? '') || !SHA.test(merge_tree ?? '') || merge_sha === base || merge_sha === head) {
-      throw fail('toonflow_post_merge_identity_mismatch');
-    }
-    postMerge = { phase, merge_sha, merge_tree };
-  }
-  const { authority_digest } = candidate;
-  if (authority_digest !== undefined && (repo !== authorContract.CECELIA_REPO || phase !== undefined
-    || typeof authority_digest !== 'string' || !/^[a-f0-9]{64}$/.test(authority_digest))) throw fail('coding_authority_invalid');
-  const seed = [task.id, task.payload?.current_run_id ?? null, shipped.actor, repo, pr, base, head];
-  const registered = registeredProfile(repo,'qa');
-  const headed = repo === authorContract.headedRepo(task)
-    && authorContract.headedAuthorTask(task);
-  const bound = registered || headed;
-  const criteriaHash = bound && authorContract.criteriaDigest(task.result?.coding_pathway_selection?.acceptance);
-  if (bound && !criteriaHash) throw fail(registered ? 'registered_coding_identity_mismatch' : 'headed_qa_identity_mismatch');
-  if (authority_digest !== undefined) seed.push(authority_digest);
-  if (bound) seed.push(criteriaHash);
-  if (phase === 'post-merge') seed.push(phase, merge_sha);
-  if (retry !== undefined) seed.push(retry);
-  const run_id = authorRun ?? authorContract.qaRunId(seed);
-  return authorize(pool, {
-    snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
-  }, async ({ node, grant }, db) => {
-    requireScopedGrant(repo, grant, 'qa');
-    if (registered) {
-      if (task.payload?.base_sha !== base || !UUID.test(task.payload.current_run_id ?? '') || task.payload.current_run_id === run_id) {
-        throw fail('registered_coding_identity_mismatch');
-      }
-      await assertRegisteredCodingRoute(db,task,repo);
-    } else if (headed) {
-      await assertHeadedQaRoute(db, task);
-    }
-    return callCodingWorker(action, { endpoint: node.endpoints.worker, token, qa: true,
-      identity: { task_id: task.id, run_id, request_nonce: randomUUID(), machine_id: machineId, repo, pr, base, head,
-        ...(authority_digest && { authority_digest }),
-        ...(bound && {development_run_id:task.payload.current_run_id ?? null,criteria_sha256:criteriaHash}), ...postMerge } });
   });
 }
 
@@ -249,10 +135,10 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   }
   if (typeof token !== 'string' || token.length < 32) throw fail('coding_worker_unavailable');
   const repo = codingRepository(payload.base_repo ?? payload.repo);
-  const profileId = profileFor(repo, 'coding');
+  const profileId = profileFor(repo);
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && ((!repoGrants.has(repo) && !registeredProfile(repo,'coding')) || entry.account === 'team6')
+    && ((!repoGrants.has(repo) && !registeredProfile(repo)) || entry.account === 'team6')
     && (accountId === undefined || entry.account === accountId)
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
@@ -263,13 +149,13 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   return authorize(pool, {
     snapshotVersion, machineId, surface: 'harness', provider: 'codex', account: target.account, profileId, repo,
   }, async (authority, db) => {
-    requireScopedGrant(repo, authority.grant, 'coding');
+    requireScopedGrant(repo, authority.grant);
     if (repo === TOONFLOW.repo) await assertManagedToonflowRoute(db, task);
     if (starting && requestsScopedFleetCoding(task)) {
       if (repo !== payload.base_repo || payload.branch !== branch || !await hasScopedManagedCodingAuthority(db, task)) {
         throw fail('managed_coding_authority_unavailable');
       }
-    } else if (registeredProfile(repo, 'coding')) {
+    } else if (registeredProfile(repo)) {
       if (payload.branch !== branch) throw fail('registered_coding_identity_mismatch');
       await assertRegisteredCodingRoute(db, task, repo);
     }
@@ -277,7 +163,7 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   });
 }
 
-// Read-only transport. The caller must preserve the locked candidate and verify native CI and QA
+// Read-only transport. The caller must preserve the locked candidate and verify native CI and independent evidence
 // separately before doing anything with this request.
 async function inspectManagedShipping(expectedRepo, { pool, task, token = process.env.KERNEL_FLEET_BRIDGE_TOKEN,
   fetchFn = globalThis.fetch }) {

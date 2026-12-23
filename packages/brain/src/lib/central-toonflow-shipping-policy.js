@@ -34,8 +34,6 @@ function requestedIdentity(task, expected) {
 }
 
 /**
- * Additional shipping policy only. Callers still enforce native CI, independent Ed25519 QA,
- * and candidate/PR locking before publishing success or merging.
  * Keep the cutoff fixed in protected deployment configuration after activation.
  */
 export async function evaluateToonflowShippingPolicy({ db, task, expected, env = process.env,

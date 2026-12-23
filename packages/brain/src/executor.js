@@ -43,7 +43,7 @@ import { isCommanderVerification } from './lib/commander-verification-transport.
 import { resolveExecutor } from './routing/resolve-executor.js';
 import { loadCache as _loadCache, getCachedLocation, getCachedConfig, refreshCache as _refreshCache } from './task-type-config-cache.js';
 import { updateTaskStatus } from './task-updater.js';
-import { finalizeWithQaGuard } from './lib/qa-author-mutation.js';
+import { finalizeTask } from './lib/task-terminal.js';
 import { loadSkillContent } from './execution-shared.js';
 import { codingReviewResult } from './lib/coding-review-result.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
@@ -69,8 +69,6 @@ const EXTERNAL_CLAIM_GRACE_MS = Number(process.env.EXTERNAL_CLAIM_GRACE_MS || 45
 import { classifyCodexFailure } from './lib/codex-fatal-patterns.js';
 import { raise } from './alerting.js';
 import { EXECUTOR_KIND_FOR, isExternallyExecuted, assessTaskLiveness } from './executor-contracts.js';
-import { hasBoundQaAuthor } from './lib/qa-author-liveness.js';
-import { queryWithQaGuard } from './lib/qa-author-mutation.js';
 import {
   isExternalRunMirror,
   externalActivityAgeMs,
@@ -2902,10 +2900,6 @@ async function probeTaskLiveness() {
       continue;
     }
     if (isRetiredDevelopmentTask(task)) continue;
-    if (await hasBoundQaAuthor(pool, task)) {
-      suspectProcesses.delete(task.id);
-      continue;
-    }
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
       suspectProcesses.delete(task.id);continue;
@@ -3087,10 +3081,9 @@ async function probeTaskLiveness() {
     }
     const isHeadedManual =
       task.payload?.headed_manual === true || task.payload?.headed_manual === 'true';
-    const qaAuthorCandidate = task.task_type === 'codex_test_gen' && Boolean(task.payload?.registered_qa_author);
-    if (!hasSpawnEvidence || qaAuthorCandidate) {
+    if (!hasSpawnEvidence) {
       const safeEventType = isHeadedManual ? 'watchdog_headed_requeue' : 'watchdog_safe_requeue';
-      const safeUpdate = await queryWithQaGuard(pool, task,
+      const safeUpdate = await pool.query(
         `UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_at = NULL, started_at = NULL
          WHERE id = $1 AND status = 'in_progress' AND NOT ${nativeAgentOwnerSql('tasks.id')} AND xmin::text = $2`,
         [task.id, task.task_version]
@@ -3100,11 +3093,11 @@ async function probeTaskLiveness() {
         continue;
       }
       await recordTaskEventSafe(pool, task.id, safeEventType, {
-        reason: hasSpawnEvidence ? 'qa_author_binding_unconfirmed' : 'no_spawn_evidence',
+        reason: 'no_spawn_evidence',
         headed_manual: isHeadedManual,
         suspect_since: suspect.firstSeen,
         probe_ticks: suspect.tickCount + 1,
-        evidence: hasSpawnEvidence ? { binding_unconfirmed: true } : { active_process: false, process_log: false, dispatch_receipt: false },
+        evidence: { active_process: false, process_log: false, dispatch_receipt: false },
       });
       console.log(
         `[liveness] Task ${task.id} 安全回队不 kill（headed_manual=${isHeadedManual}, requeued=${safeUpdate.rowCount > 0}）`
@@ -3377,7 +3370,6 @@ async function syncOrphanTasksOnStartup() {
       continue;
     }
     if (isRetiredDevelopmentTask(task)) continue;
-    if (await hasBoundQaAuthor(pool, task)) { externalSkipped++; continue; }
     if (task.payload?.commander_protocol === 'commander-v2') continue;
     if(await reconcileInvocationLiveness(pool,task,{entry:activeProcesses.get(task.id)})){
       externalSkipped++;continue;
@@ -3429,7 +3421,7 @@ async function syncOrphanTasksOnStartup() {
       // should always be requeued rather than quarantined, because no process
       // actually died; the task was simply running inline when Brain stopped.
       if (!runId) {
-        const updated = await queryWithQaGuard(pool, task,
+        const updated = await pool.query(
           `UPDATE tasks SET
             status = 'queued',
             error_message = NULL,
@@ -3453,7 +3445,7 @@ async function syncOrphanTasksOnStartup() {
       if (canRetry) {
         // Brain restart interrupted the task — requeue for another attempt
         const newRetryCount = watchdogRetryCount + 1;
-        const updated = await queryWithQaGuard(pool, task,
+        const updated = await pool.query(
           `UPDATE tasks SET
             status = 'queued',
             error_message = $2,
@@ -3482,7 +3474,7 @@ async function syncOrphanTasksOnStartup() {
           diagnostic_info: diagnostic_info,
         };
 
-        const updated = await finalizeWithQaGuard(pool, task, 'failed', {
+        const updated = await finalizeTask(pool, task.id, 'failed', {
           where: { sql: `${localOrphan} AND xmin::text = $1`, params: [task.task_version] },
           set: { error_message: `[orphan_detected] reason=${reason} at ${new Date().toISOString()}` },
           mergePayload: { error_details: errorDetails },

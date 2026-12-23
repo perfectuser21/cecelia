@@ -1,4 +1,3 @@
-import {generateKeyPairSync,sign} from 'node:crypto';
 import {describe,it,expect} from 'vitest';
 import {readIndependentE2E} from '../lib/poteto-independent-e2e.js';
 
@@ -8,7 +7,6 @@ export const authorityFixture=()=>({schema_version:'f1-authority/v1',digest:'9'.
  layers:['scripted','unexpected_observation','exploration'].map((layer,i)=>({layer,case_id:`f1.${layer}`,criterion:`F1 ${layer}`,driver_path:`packages/brain/scripts/f1-authority/${layer}.mjs`,content_sha256:String(i+1).repeat(64)}))});
 
 function fixture(change=()=>{},expected=authorityFixture()){
- const {privateKey,publicKey}=generateKeyPairSync('ed25519');
  const identity={repo:'perfectuser21/cecelia',pr:41,base:'d'.repeat(40),head:'a'.repeat(40)};
  const acceptance=['generic criterion'];
  const proof={schema_version:'poteto-independent-e2e/v1',task_id:'aa1f01f5-b4de-4955-993b-407f95e4a8bf',...identity,development_run_id:null,development_actor:'developer',qa_run_id:'339ec0ac-d503-4ba8-9ad7-bcb7dda1bb24',qa_actor:'independent:qa',playbook:'bug-fix',source_revision:'f'.repeat(40),verdict:'PASS',
@@ -17,13 +15,12 @@ function fixture(change=()=>{},expected=authorityFixture()){
  proof.f1_authority={schema_version:'f1-qa-evidence/v1',authority_digest:expected.digest,authority_revision:expected.revision,activity_version_id:expected.activity_version_id,workflow_version_id:expected.workflow_version_id,source_set_sha256:expected.source_set_sha256,contract_sha256:expected.contract_sha256,head:identity.head,input_sha256:'1'.repeat(64),qa_run_id:proof.qa_run_id,
   layers:expected.layers.map(item=>({...item,revision:identity.head,exit_code:0,artifact_sha256:'7'.repeat(64),observation_sha256:'8'.repeat(64)}))};
  change(proof);
- const bytes=Buffer.from(JSON.stringify(proof));
- const task={id:proof.task_id,payload:{mode:'headed'},result:{coding_pathway_selection:{playbook:proof.playbook,source_revision:proof.source_revision,acceptance,actor:'developer',intent:'核验固定来源的三层签名凭证'},ship_candidate:{actor:'developer'},independent_e2e:{body:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')}}};
- return readIndependentE2E(task,identity,publicKey,[],expected);
+ const task={id:proof.task_id,payload:{mode:'headed'},result:{coding_pathway_selection:{playbook:proof.playbook,source_revision:proof.source_revision,acceptance,actor:'developer',intent:'核验固定来源的三层凭证'},ship_candidate:{actor:'developer'},independent_e2e:proof}};
+ return readIndependentE2E(task,identity,[],expected);
 }
 
-describe('F1 signed immutable authority coverage',()=>{
- it('accepts exact full three-layer signed evidence',()=>expect(fixture()).not.toBeNull());
+describe('F1 immutable authority coverage',()=>{
+ it('accepts exact full three-layer evidence',()=>expect(fixture()).not.toBeNull());
  it.each([
   ['missing envelope',p=>delete p.f1_authority],
   ['missing layer',p=>p.f1_authority.layers.pop()],
@@ -37,5 +34,5 @@ describe('F1 signed immutable authority coverage',()=>{
   ['different qa run',p=>p.f1_authority.qa_run_id='139ec0ac-d503-4ba8-9ad7-bcb7dda1bb24'],
   ['failed execution',p=>p.f1_authority.layers[0].exit_code=1],
   ['wrong runtime revision',p=>p.f1_authority.layers[0].revision='b'.repeat(40)],
- ])('rejects %s even when signed by local fixture authority',(_label,change)=>expect(fixture(change)).toBeNull());
+ ])('rejects %s',(_label,change)=>expect(fixture(change)).toBeNull());
 });

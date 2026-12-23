@@ -50,6 +50,17 @@ describe('registerTaskPatchRoute', () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 
+  it.each([{ verdict: 'PASS' }, null])('普通写入口拒绝自填或擦除独立证据 %j', async independent_e2e => {
+    const pool = { query: vi.fn() };
+    const response = createResponse();
+    await captureHandler(pool)({
+      params: { id: 'task-1' }, body: { result: { independent_e2e } }, headers: {},
+    }, response);
+    expect(response.statusCode).toBe(409);
+    expect(response.body.code).toBe('CODING_INDEPENDENT_EVIDENCE_RESERVED');
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
   it('拒绝通过通用任务字段写入独立验收执行失败回执', async () => {
     const pool = { query: vi.fn() };
     const response = createResponse();

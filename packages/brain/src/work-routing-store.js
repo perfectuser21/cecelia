@@ -1,6 +1,5 @@
 import { normalizeDirectContractSeed } from './direct-contract-seed.js';
 import { isDeepStrictEqual } from 'node:util';
-import {authorizedAuthorRoute} from './lib/registered-qa-author-route.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { readRegisteredBase } from './execution-directory/registered-coding-repository.js';
 import { hasToonflowBootstrapScope, readToonflowMaster, resolveToonflowBootstrapBase, toonflowBootstrapRoutingEvidence, ToonflowBootstrapMasterError } from './lib/toonflow-coding-bootstrap.js';
@@ -74,7 +73,6 @@ export function stripReanchorEvidence(evidence) {
 }
 
 export async function createRoutedTask(db, request, repositoryFacts = null, options = {}) {
-  const qaAuthor = authorizedAuthorRoute(request,options,db);
   const continuation = options[trustedInvestigationContinuation];
   if (String(request.source_id ?? '').startsWith(continuationSourcePrefix) && !(continuation
     && request.source === 'child' && request.source_id === continuationSourcePrefix + request.parent_task_id
@@ -393,7 +391,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
        ) VALUES (
          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,
          $16,$17,$18,$19,$20,$21,$22,$23,$24,
-         $25::uuid, $26::int, $27, $28, $29::jsonb, COALESCE($30::uuid,gen_random_uuid())
+         $25::uuid, $26::int, $27, $28, $29::jsonb, gen_random_uuid()
        ) RETURNING *`,
       [
         request.title,
@@ -425,7 +423,6 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         taskKind,
         task.blocked_reason ?? null,
         task.blocked_detail == null ? null : JSON.stringify(task.blocked_detail),
-        qaAuthor?.evidence.author_task_id ?? null,
       ],
     );
     const taskId = taskResult.rows[0].id;

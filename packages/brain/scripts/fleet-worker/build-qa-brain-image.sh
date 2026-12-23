@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 只构建本地依赖镜像，输出供 poteto-qa-release.py stage --brain-image 使用的不可变 ID。
+# 只构建本地依赖镜像，输出用于隔离实测的不可变 ID。
 set -euo pipefail
 revision=${1:-}
 [[ $# == 1 && "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo '需要完整 Git 提交' >&2; exit 2; }

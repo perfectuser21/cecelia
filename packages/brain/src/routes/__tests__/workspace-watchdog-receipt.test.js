@@ -1,5 +1,4 @@
 import express from 'express';
-import { generateKeyPairSync, sign } from 'node:crypto';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerTaskInspectionRoutes } from '../tasks-inspection.js';
@@ -15,11 +14,10 @@ const githubToken = 'coding-merge-gate-fixture-github-token';
 const poteto = '2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
 const artifact = { path: '/fixture/output.json', sha256: 'b'.repeat(64) };
 
-describe('Workspace 合并前只读验签回执', () => {
+describe('Workspace 合并前只读验收回执', () => {
   const workspace = 'perfectuser21/zenithjoy-workspace';
   const pullUrl = `https://github.com/${workspace}/pull/${number}`;
   const endpoint = `/tasks/${id}/coding-merge-receipt`;
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const query = vi.fn();
   const fetchGithub = vi.fn();
   let app, row;
@@ -38,7 +36,7 @@ describe('Workspace 合并前只读验签回执', () => {
     row = { id, status: 'in_progress', task_type: 'codex_dev', claimed_by: selection.actor,
       payload: { mode: 'headless', current_run_id: developmentRun }, result,
     };
-    const body = Buffer.from(JSON.stringify({
+    row.result.independent_e2e = {
       schema_version: 'poteto-independent-e2e/v1', task_id: id, repo: workspace, pr: number, base, head,
       development_run_id: developmentRun, development_actor: selection.actor,
       qa_run_id: qaRun, qa_actor: 'codex:independent-qa', playbook: selection.playbook,
@@ -52,21 +50,20 @@ describe('Workspace 合并前只读验签回执', () => {
         base: { observation: 'exit=1', sha256: '2'.repeat(64) },
         head: { observation: 'exit=0', sha256: '3'.repeat(64) },
       }],
-    }));
-    row.result.independent_e2e = { body: body.toString('base64url'), signature: sign(null, body, privateKey).toString('base64url') };
+    };
     query.mockReset().mockResolvedValue({ rows: [row] });
     fetchGithub.mockReset().mockImplementation(async url => Response.json(String(url).endsWith('/git/ref/heads/main') ? {
       ref: 'refs/heads/main', object: { type: 'commit', sha: base },
     } : {
       number, html_url: pullUrl, state: 'open', draft: false, merged: false,
-      head: { sha: head, repo: { full_name: workspace } },
+      head: { sha: head, ref: 'cp-workspace', repo: { full_name: workspace } },
       base: { sha: base, ref: 'main', repo: { full_name: workspace, default_branch: 'main' } },
     }));
     vi.stubEnv('GITHUB_TOKEN', githubToken);
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
     vi.stubGlobal('fetch', fetchGithub);
     app = express();
-    registerTaskInspectionRoutes(app, { receiptPool: { query }, independentPublicKey: publicKey });
+    registerTaskInspectionRoutes(app, { receiptPool: { query } });
   });
 
   afterEach(() => {
@@ -74,7 +71,21 @@ describe('Workspace 合并前只读验签回执', () => {
     vi.unstubAllGlobals();
   });
 
-  it('在任务只读入口核验同一真实 PR 和独立签名，只返回合并所需身份', async () => {
+  it('只从 Shipping 原候选读取独立报告，不要求额外凭据', async () => {
+    delete row.result.independent_e2e;
+    delete row.result.coding_pathway_verification;
+    Object.assign(row.payload, { branch: 'cp-workspace', base_sha: base, repo: 'zenithjoy-workspace' });
+    Object.assign(row.result.ship_candidate, {
+      current_run_id: developmentRun, facts: ['已独立验证'], dod_evidence: { '原用例通过': artifact.sha256 },
+      evidence: [{ ...artifact, command: 'node --test', verifier: 'reviewer', result: 'PASS', head_sha: head }],
+    });
+    const read = () => request(app).get(endpoint).query({ pr: number, head, base });
+    expect((await read().expect(200)).body).toMatchObject({ head, base, verifier: 'reviewer' });
+    row.result.ship_candidate.evidence[0].result = 'FAIL';
+    await read().expect(409);
+  });
+
+  it('在任务只读入口核验同一真实 PR 和独立证据，只返回合并所需身份', async () => {
     const reply = await request(app).get(endpoint).query({ pr: number, head, base }).expect(200);
     expect(reply.body).toEqual({ task_id: id, repo: workspace, pr: number, head, base, verdict: 'PASS', qa_run_id: qaRun });
     expect(reply.headers['cache-control']).toBe('no-store');
@@ -82,10 +93,10 @@ describe('Workspace 合并前只读验签回执', () => {
     expect(fetchGithub).toHaveBeenCalledWith(new URL(`https://api.github.com/repos/${workspace}/pulls/${number}`), expect.any(Object));
   });
 
-  it.each(['没有签名', '伪造签名', '目标仓漂移', '提交已更新', '基线已更新'])('拒绝%s', async reason => {
+  it.each(['没有证据', '开发者自验', '目标仓漂移', '提交已更新', '基线已更新'])('拒绝%s', async reason => {
     switch (reason) {
-      case '没有签名': delete row.result.independent_e2e; break;
-      case '伪造签名': row.result.independent_e2e.signature = 'A'.repeat(86); break;
+      case '没有证据': delete row.result.independent_e2e; break;
+      case '开发者自验': row.result.independent_e2e.qa_actor = row.claimed_by; break;
       case '目标仓漂移': row.result.ship_candidate.repo = repo; break;
       case '提交已更新': row.result.ship_candidate.head_sha = 'e'.repeat(40); break;
       case '基线已更新': {
@@ -107,7 +118,7 @@ describe('Workspace 合并前只读验签回执', () => {
     expect(fetchGithub).not.toHaveBeenCalled();
   });
 
-  it('GitHub PR 仍回旧 base 时按主干真实引用拒绝过期签名', async () => {
+  it('GitHub PR 仍回旧 base 时按主干真实引用拒绝过期证据', async () => {
     const oldPull = await (await fetchGithub()).json();
     fetchGithub.mockReset().mockResolvedValueOnce(Response.json(oldPull)).mockResolvedValueOnce(Response.json({
       ref: 'refs/heads/main', object: { type: 'commit', sha: 'e'.repeat(40) },
