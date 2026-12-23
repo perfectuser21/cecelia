@@ -148,9 +148,23 @@ function recoveryCases(database) {
     const task = {id,task_type:'dev',executor_kind:'headed-session',status:'in_progress',claimed_by:actor,payload,result};
     const {readShippingEvidence,CODING_PATHWAY_COMPLETION_SQL,codingPathwayReadbackTerminalStatus} =
       await import('../../lib/coding-pathway-completion.js');
+    const {verifyCodingDelivery} = await import('../../lib/coding-delivery-readback.js');
+    const pr = {url:pr_url,state:'MERGED',baseRefName:'main',headRefName:payload.branch,
+      isCrossRepository:false,headRefOid:head_sha,mergeCommit:{oid:terminal.merge_sha}};
+    const deliver = (bucket, parent) => verifyCodingDelivery(task, pr, async ([command, path]) => {
+      if (command === 'pr') return [{name:'源码保底通过',bucket}];
+      if (path.includes('/compare/')) return {status:'ahead',ancestor:terminal.merge_sha};
+      return {base:parent};
+    });
+    expect(await deliver('fail',item.base_sha)).toBe(false);
+    expect(await deliver('pass',base_sha)).toBe(false);
+    expect(await deliver('pass',item.base_sha)).toBe(true);
     await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
     for (const [name,change] of [
       ['旧提交', t=>{t.result.ship_candidate.head_sha=t.result.ship_terminal.head_sha=t.result.ship_candidate.evidence[0].head_sha=failure.head;}],
+      ['历史业务拒绝', t=>{t.result.independent_e2e={verdict:'FAIL'};}],
+      ['身份异常', t=>{t.executor_kind='external-worker';}],
+      ['缺少运行标识', t=>{delete t.result.coding_pathway_qa_failure.run_id;}],
       ['错任务', t=>{t.result.coding_pathway_qa_failure=previousExecution({...c,task_id:randomUUID()},selection,base_sha);}],
       ['错判据', t=>{t.result.coding_pathway_selection.acceptance.reverse();}],
       ['错PR', t=>{t.result.coding_pathway_qa_failure.pr++;}],

@@ -1,9 +1,71 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
 
 const text = value => typeof value === 'string' && Boolean(value.trim());
 const sha = /^[0-9a-f]{40}$/;
 const failed = new Set(['FAIL','FAILED','FAILURE','ERROR']);
+
+const legacyRunFailure = 'CODING_MERGE_INDEPENDENT_RUN_FAILED';
+const receiptKeys = ['code','exit_code','repo','pr','head','base','development_run_id','run_id',
+  'criteria_sha256','authority_digest','retry'];
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// 按旧调度器的原始参数核对历史记录。退出 1 未区分进程异常与判定失败。
+function matchesPreviousRun(task, acceptance, prior) {
+  const {payload, result:{ship_candidate:c}} = task;
+  if (task.task_type !== 'dev' || task.executor_kind !== 'headed-session'
+    || payload.repo !== 'cecelia' || payload.work_kind !== 'coding_mutation' || payload.headed_manual !== 'true'
+    || payload.current_run_id != null || (payload.mode != null && payload.mode !== 'headed')
+    || typeof payload.routing_receipt_id !== 'string' || !uuid.test(payload.routing_receipt_id) || c.repo !== 'perfectuser21/cecelia'
+    || prior.exit_code !== 1 || prior.development_run_id !== null || prior.base === prior.head
+    || typeof prior.base !== 'string' || !sha.test(prior.base) || typeof prior.run_id !== 'string' || !uuid.test(prior.run_id)
+    || Object.keys(prior).some(key => !receiptKeys.includes(key))
+    || prior.criteria_sha256 !== digest(acceptance)) return false;
+  const seed = [task.id, null, c.actor, prior.repo, prior.pr, prior.base, prior.head];
+  if (prior.authority_digest !== undefined) {
+    if (typeof prior.authority_digest !== 'string' || !/^[a-f0-9]{64}$/.test(prior.authority_digest)) return false;
+    seed.push(prior.authority_digest);
+  }
+  seed.push(prior.criteria_sha256);
+  if (prior.retry !== null) {
+    if (typeof prior.retry !== 'string' || !/^[1-9][0-9]{0,19}$/.test(prior.retry)) return false;
+    seed.push(prior.retry);
+  }
+  return prior.run_id.replaceAll('-', '') === digest(seed).slice(0,32);
+}
+
+function recoverySql({acceptance, arrayElements, arrayEvery, rows, independent, trimWhitespaceSql}) {
+  // 逐项序列化，保留判据文本里的空格、逗号和转义，与 JSON.stringify 一致。
+  const hash = value => `encode(sha256(convert_to(${value},'UTF8')),'hex')`;
+  const criteria = `(SELECT '[' || string_agg(v::text,',' ORDER BY n) || ']'
+    FROM ${arrayElements(acceptance)} WITH ORDINALITY AS a(v,n))`;
+  const seed = `'[' || concat_ws(',',to_jsonb(tasks.id)::text,'null',(candidate->'actor')::text,
+    (f->'repo')::text,(f->'pr')::text,(f->'base')::text,(f->'head')::text,(f->'authority_digest')::text,
+    (f->'criteria_sha256')::text,nullif(f->'retry','null'::jsonb)::text) || ']'`;
+  return `EXISTS (SELECT 1 FROM (SELECT tasks.result->'coding_pathway_qa_failure' AS f) receipt
+    WHERE tasks.task_type = 'dev' AND to_jsonb(tasks)->>'executor_kind' = 'headed-session'
+    AND tasks.payload @> '{"repo":"cecelia","work_kind":"coding_mutation","headed_manual":"true"}'::jsonb
+    AND tasks.payload->>'current_run_id' IS NULL AND coalesce(tasks.payload->>'mode','headed') = 'headed'
+    AND tasks.payload->>'routing_receipt_id' ~ '${uuid.source}' AND candidate->>'repo' = 'perfectuser21/cecelia'
+    AND f->>'code' = '${legacyRunFailure}' AND f->'exit_code' = '1'::jsonb
+    AND f->'development_run_id' = 'null'::jsonb AND f->'repo' = candidate->'repo' AND f->'pr' = candidate->'pr_number'
+    AND f->'head' <> candidate->'head_sha' AND f->'head' <> f->'base'
+    AND jsonb_typeof(f->'base') = 'string' AND f->>'base' ~ '${sha.source}'
+    AND jsonb_typeof(f->'head') = 'string' AND f->>'head' ~ '${sha.source}'
+    AND CASE WHEN jsonb_typeof(f) = 'object' THEN f - ARRAY[${receiptKeys.map(k => `'${k}'`).join(',')}] = '{}'::jsonb ELSE FALSE END
+    AND (NOT (f ? 'authority_digest') OR (jsonb_typeof(f->'authority_digest') = 'string' AND f->>'authority_digest' ~ '^[a-f0-9]{64}$'))
+    AND (f->'retry' = 'null'::jsonb OR (jsonb_typeof(f->'retry') = 'string' AND f->>'retry' ~ '^[1-9][0-9]{0,19}$'))
+    AND f->>'criteria_sha256' = ${hash(criteria)}
+    AND f->>'run_id' ~ '${uuid.source}' AND replace(f->>'run_id','-','') = left(${hash(seed)},32)
+    AND NOT EXISTS (SELECT 1 FROM ${rows} AS item(value)
+      WHERE upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('FAIL','FAILED','FAILURE','ERROR')
+        OR ((${independent}) AND NOT (item.value ? 'base_sha')))
+    AND (SELECT count(DISTINCT item.value->>'base_sha') FROM ${rows} AS item(value) WHERE ${independent}) = 1
+    AND ${arrayEvery(acceptance, `EXISTS (SELECT 1 FROM ${rows} AS report(value)
+      WHERE report.value ? 'verifier' AND report.value->'sha256' = candidate->'dod_evidence'->(item.value#>>'{}'))`)})`;
+}
 
 export function usesShippingEvidence(result) {
   return Object.hasOwn(result?.ship_candidate ?? {}, 'dod_evidence');
@@ -44,12 +106,18 @@ export function shippingAssessment(task, selection) {
     }
     verifier ??= item.verifier;
   }
-  // 历史验收器未产出用例的回执只属于当时的 PR 提交。保留原记录。
+  let previous_failure;
   if (Object.hasOwn(result,'coding_pathway_qa_failure')) {
     const prior = result.coding_pathway_qa_failure;
-    if (prior?.code !== 'CODING_MERGE_INDEPENDENT_CASE_MISSING' || prior.exit_code !== 78
-      || prior.repo !== c.repo || prior.pr !== c.pr_number || typeof prior.head !== 'string'
+    if (prior?.repo !== c.repo || prior.pr !== c.pr_number || typeof prior.head !== 'string'
       || !sha.test(prior.head) || prior.head === c.head_sha) return null;
+    if (prior.code === legacyRunFailure) {
+      const reports = c.evidence.filter(item => Object.hasOwn(item,'verifier'));
+      if (!matchesPreviousRun(task, selection.acceptance, prior) || failures.size
+        || reports.some(item => item.base_sha !== base)
+        || !selection.acceptance.every(key => reports.some(item => item.sha256 === c.dod_evidence[key]))) return null;
+      previous_failure = {run_id:prior.run_id, head:prior.head, exit_code:prior.exit_code, reason:'unknown'};
+    } else if (prior.code !== 'CODING_MERGE_INDEPENDENT_CASE_MISSING' || prior.exit_code !== 78) return null;
   }
   if (['workspace_protected_delivery_failure','toonflow_post_merge_qa_failure']
     .some(key => Object.hasOwn(result,key)) || failed.has(result.independent_e2e?.verdict)) return null;
@@ -58,7 +126,7 @@ export function shippingAssessment(task, selection) {
   }
   const pending_criteria = selection.acceptance.filter(key =>
     !Object.hasOwn(c.dod_evidence, key) || failures.has(c.dod_evidence[key].toLowerCase()));
-  return {verifier, head_sha:c.head_sha, base, pending_criteria};
+  return {verifier, head_sha:c.head_sha, base, pending_criteria, ...(previous_failure && {previous_failure})};
 }
 
 export function preservesShippingEvidence(previous, candidate) {
@@ -93,7 +161,8 @@ export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, no
       AND tasks.result#>'{coding_pathway_qa_failure,pr}' = candidate->'pr_number'
       AND jsonb_typeof(tasks.result#>'{coding_pathway_qa_failure,head}') = 'string'
       AND tasks.result#>>'{coding_pathway_qa_failure,head}' ~ '^[a-f0-9]{40}$'
-      AND tasks.result#>>'{coding_pathway_qa_failure,head}' <> candidate->>'head_sha'))
+      AND tasks.result#>>'{coding_pathway_qa_failure,head}' <> candidate->>'head_sha')
+      OR ${recoverySql({acceptance, arrayElements, arrayEvery, rows, independent, trimWhitespaceSql})})
     AND NOT (tasks.result ?| ARRAY['workspace_protected_delivery_failure','toonflow_post_merge_qa_failure'])
     AND coalesce(tasks.result#>>'{independent_e2e,verdict}','') NOT IN ('FAIL','FAILED','FAILURE','ERROR')
     AND terminal->'schema_version' = '1'::jsonb AND terminal->>'pr_state' = 'MERGED'

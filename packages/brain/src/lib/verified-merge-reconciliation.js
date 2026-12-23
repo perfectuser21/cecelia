@@ -65,7 +65,7 @@ export async function reconcileVerifiedMerge({
 } = {}) {
   if (!pool?.query || !pool?.connect || !UUID.test(taskId ?? '')) throw new TypeError('valid taskId and pool are required');
   const initial = (await pool.query(
-    'SELECT id,status,claimed_by,task_type,payload,result,description FROM tasks WHERE id=$1', [taskId],
+    'SELECT id,status,claimed_by,task_type,executor_kind,payload,result,description FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
   if (!initial) reject('VERIFIED_MERGE_TASK_MISSING');
   const prior = replay(initial);
