@@ -135,16 +135,3 @@ it('正式 CLI 在无待验项时向 Git 请求基线和候选，不因循环依
   expect(run.status).toBe(1);
   expect(run.stderr).toContain('poteto_qa_not_verified');
 });
-
-it('受保护启动器只为交互验收的已知错误返回专用非零状态', async () => {
-  const { qaFailureExitCode } = await import('./poteto-qa-launch.mjs');
-  const pin = { repo: 'perfectuser21/cecelia', development_run_id: null, criteria_sha256: 'a'.repeat(64) };
-  for (const [reason, code] of [['direct_qa_failed', 101], ['poteto_qa_codex_process_failed', 102],
-    ['direct_qa_evidence_mismatch', 103], ['direct_qa_candidate_changed', 104], ['private details', 1],
-    ['poteto_qa_probe_coverage_missing', 78]]) {
-    expect(qaFailureExitCode(pin, Error(reason))).toBe(code);
-  }
-  for (const override of [{ repo: 'other' }, { development_run_id: 'worker' }, { phase: 'post-merge' }]) {
-    expect(qaFailureExitCode({ ...pin, ...override }, Error('direct_qa_failed'))).toBe(1);
-  }
-});

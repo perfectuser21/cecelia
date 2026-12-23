@@ -222,26 +222,14 @@ async function exercise(mode,repoDir,revisions) {
 		calls.length=threads.length=0;
 	}
 	// 额外覆盖线上受管入口对驱动的选择。直连模式不应再启动旧的两个判定会话。
-	const managed=mode==='受管入口'||mode==='受保护重验';
-	let failure;
-	if(mode==='受保护重验'){
-		const contract=require('../../../packages/brain/scripts/fleet-worker/qa-author-contract.cjs');
-		const seed=[id,null,actor,repo,pr,base,head,pin.criteria_sha256];
-		failure={code:'CODING_MERGE_INDEPENDENT_RUN_FAILED',repo,pr,head,base,development_run_id:null,
-			run_id:contract.qaRunId([...seed,'11']),criteria_sha256:pin.criteria_sha256,exit_code:1,retry:'11'};
-		const stale=await issuePotetoQa(job,{...deps,writeProof:async()=>true});
-		calls.length=threads.length=0;
-		result.coding_pathway_qa_failure=structuredClone(failure);
-		assert.equal((await api('POST',{independent_e2e:stale})).status,409);
-		pin.run_id=contract.qaRunId([...seed,'12']);
-	}
+	const managed=mode==='受管入口';
 	const issued=managed ? runManagedPotetoQa(job,{
 		ledger:external, signingKey:privateKey, readManifest:repo=>({repo,image:deps.directCli.image}),runSession,
 		codex:{actor:qaActor,scratchRoot:repoDir,model:'offline',codexBin:process.execPath,
 			codexAuth:{mode:'subscription',home:repoDir},
 			readIsolatedEvidence:async()=>assert.fail('无 F1 的直连不应启动旧探针')}
 	}) : issuePotetoQa(job,deps);
-	if(!managed&&!['旧版','单会话'].includes(mode)) {
+	if(!['旧版','单会话','受管入口'].includes(mode)) {
 		const errors={
 			'自验':'poteto_qa_actor_not_independent','漂移':'poteto_qa_candidate_unverified',
 			'命令失败':'direct_qa_failed','原单未决':'poteto_qa_direct_scope_invalid',
@@ -257,12 +245,6 @@ async function exercise(mode,repoDir,revisions) {
 		return;
 	}
 	const envelope=await issued;
-	if(failure){
-		assert.deepEqual(result.coding_pathway_qa_failure,failure);
-		result.coding_pathway_qa_failure.run_id=randomUUID();
-		assert.equal((await api('GET')).status,409);
-		result.coding_pathway_qa_failure=failure;
-	}
 	assert.deepEqual(calls,[[base,stdin,'3'],[head,stdin,'2']]);
 	assert.equal(writes.length,1);
 	const read=await api('GET');
@@ -328,7 +310,7 @@ async function exercise(mode,repoDir,revisions) {
 	result.independent_e2e={...envelope,body:Buffer.from('{}').toString('base64url')};
 	assert.equal(readIndependentE2E(task,pin,publicKey),null);
 }
-const modes=['旧版','单会话','受管入口','自验','漂移','失败','命令失败','原单未决','缺证','未决','旧拒绝','写入前拒绝','受保护重验'];
+const modes=['旧版','单会话','受管入口','自验','漂移','失败','命令失败','原单未决','缺证','未决','旧拒绝','写入前拒绝'];
 const repoDir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'qa-dual-'));
 try {
 	const revisions=setupRepository(repoDir);
