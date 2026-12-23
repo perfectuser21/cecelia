@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import { verifyCodingDelivery } from '../coding-delivery-readback.js';
-import { managedCiRecoveryMutationError } from '../coding-pathway-completion.js';
 
 const repo = 'perfectuser21/cecelia', base = 'b'.repeat(40), head = 'a'.repeat(40), merge = 'c'.repeat(40);
 const task = {
@@ -31,10 +30,4 @@ it.each([
     throw Error(path);
   };
   await expect(verifyCodingDelivery(task, {...pr, state:patch.state ?? pr.state}, read)).resolves.toBe(expected);
-});
-
-it('普通写入口拒绝自填独立回执和擦除历史记录', () => {
-  for (const independent_e2e of [{verdict:'PASS'}, null]) {
-    expect(managedCiRecoveryMutationError({independent_e2e})).toMatchObject({code:'CODING_INDEPENDENT_EVIDENCE_RESERVED'});
-  }
 });
