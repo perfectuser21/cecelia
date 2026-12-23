@@ -22,12 +22,26 @@ function fixture(run) {
   try { run({ dir, env, repo, git, hook }); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('新branch入口真实stdin：main代码写入拒绝，linked cp会话带锚放行', () => fixture(({ dir, repo, git, hook }) => {
+test('新branch入口真实stdin：main代码写入拒绝，独立 cp 工作树仅需对应会话', () => fixture(({ dir, repo, git, hook }) => {
   assert.equal(hook('branch-protect.sh', { tool_name: 'Write', tool_input: { file_path: join(repo, 'code.js') } }).status, 2);
   const wt = join(dir, 'wt'), branch = 'cp-11021234-hook-fixture';
   git('worktree', 'add', '-q', '-b', branch, wt);
-  writeFileSync(join(wt, '.dev-mode.' + branch), 'gp_anchor: none(infra)\n');
-  assert.equal(hook('branch-protect.sh', { tool_name: 'Write', tool_input: { file_path: join(wt, 'code.js') } }, wt).status, 0);
+  const write = () => hook('branch-protect.sh', { tool_name: 'Write', tool_input: { file_path: join(wt, 'code.js') } }, wt);
+  writeFileSync(join(wt, '.dev-mode.cp-11021234-other'), 'dev\n');
+  assert.equal(write().status, 2);
+  writeFileSync(join(wt, '.dev-mode.' + branch), `dev\nbranch: ${branch}\n`);
+  assert.equal(write().status, 0);
+}));
+
+test('受保护目录的文档沿用会话检查，根目录未勾选项不阻塞编辑', () => fixture(({ dir, git, hook }) => {
+  const wt = join(dir, 'wt'), branch = 'cp-11021234-doc-fixture';
+  git('worktree', 'add', '-q', '-b', branch, wt);
+  mkdirSync(join(wt, 'hooks'));
+  writeFileSync(join(wt, 'task-card.md'), '- [ ] 待验收\n');
+  const edit = () => hook('branch-protect.sh', { tool_name: 'Edit', tool_input: { file_path: join(wt, 'hooks/DoD.md') } }, wt);
+  assert.equal(edit().status, 2);
+  writeFileSync(join(wt, '.dev-mode.' + branch), `dev\nbranch: ${branch}\n`);
+  assert.equal(edit().status, 0);
 }));
 
 test('新bash入口拒绝凭据内容复制和main源码重定向，安全读取放行', () => fixture(({ hook }) => {
@@ -60,7 +74,7 @@ test('私有HOME安装pre-commit后真实git commit在main拒绝，cp会话提�
   assert.notEqual(rejected.status, 0);
   assert.match(rejected.stderr, /PRE-COMMIT/);
   git('checkout', '-q', '-b', 'cp-11021234-precommit');
-  writeFileSync(join(repo, '.dev-mode.cp-11021234-precommit'), 'gp_anchor: none(infra)\n');
+  writeFileSync(join(repo, '.dev-mode.cp-11021234-precommit'), 'dev\nbranch: cp-11021234-precommit\n');
   const accepted = spawnSync('git', ['commit', '-qm', 'fix: fixture'], { cwd: repo, env, encoding: 'utf8' });
   assert.equal(accepted.status, 0, accepted.stderr);
 }));

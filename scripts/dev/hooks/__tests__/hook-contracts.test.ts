@@ -151,39 +151,12 @@ function destroyTestEnv(env: TestEnv): void {
   fs.rmSync(base, { recursive: true, force: true });
 }
 
-/** Write a valid .dev-mode file (per-branch format, v14.0.0+; v31 起必须含 gp_anchor 行 — GP锚定闭环刀6) */
 function writeDevMode(dir: string, branch: string, extra: Record<string, string> = {}): void {
-  let content = `dev\nbranch: ${branch}\nprd: .prd-${branch}.md\nstarted: 2026-03-05T10:00:00+00:00\ntasks_created: true\ngp_anchor: none(infra)\n`;
+  let content = `dev\nbranch: ${branch}\nstarted: 2026-03-05T10:00:00+00:00\ntasks_created: true\n`;
   for (const [k, v] of Object.entries(extra)) {
     content += `${k}: ${v}\n`;
   }
   fs.writeFileSync(path.join(dir, `.dev-mode.${branch}`), content);
-}
-
-/** Write minimal PRD/DoD files (must contain Chinese keywords for validation) */
-function writePrdDod(dir: string, branch: string): void {
-  const prd = [
-    `# PRD: ${branch}`,
-    "",
-    "## 功能描述",
-    "测试用 PRD 文件",
-    "",
-    "## 成功标准",
-    "- 所有测试通过",
-    "- CI 通过",
-    "",
-  ].join("\n");
-  const dod = [
-    `# DoD: ${branch}`,
-    "",
-    "## 验收清单",
-    "- [ ] 测试项 1",
-    "- [ ] 测试项 2",
-    "- [ ] 测试项 3",
-    "",
-  ].join("\n");
-  fs.writeFileSync(path.join(dir, `.prd-${branch}.md`), prd);
-  fs.writeFileSync(path.join(dir, `.dod-${branch}.md`), dod);
 }
 
 /** Create a mock `gh` CLI script */
@@ -219,9 +192,8 @@ describe("Contract 1: .dev-mode 格式契约", () => {
   beforeAll(() => { env = createTestEnv("devmode"); });
   afterAll(() => { destroyTestEnv(env); });
 
-  it("branch-protect 允许有效 .dev-mode + PRD/DoD 的 worktree", () => {
+  it("branch-protect 允许有效 .dev-mode 的 worktree", () => {
     writeDevMode(env.worktree, env.branch);
-    writePrdDod(env.worktree, env.branch);
 
     const hookPath = path.join(env.worktree, "scripts/dev/hooks/branch-protect.sh");
     const input = JSON.stringify({
@@ -342,7 +314,6 @@ describe("Contract 2: Worktree 检测契约", () => {
 
   it("branch-protect 允许 worktree 中有效的 cp-* 分支", () => {
     writeDevMode(env.worktree, env.branch);
-    writePrdDod(env.worktree, env.branch);
 
     const hookPath = path.join(env.worktree, "scripts/dev/hooks/branch-protect.sh");
     const input = JSON.stringify({
