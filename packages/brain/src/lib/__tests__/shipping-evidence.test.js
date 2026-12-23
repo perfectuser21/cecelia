@@ -87,3 +87,75 @@ it('主线前移后以同一提交的独立复验基线核对合并父提交，�
     expect(readShippingEvidence(copy)).toBeNull();
   }
 });
+
+const link={criterion:'候选实测',original_sha256:'1'.repeat(64),report_sha256:digest,
+  verifier:'independent',head_sha:head,base_sha:'7'.repeat(40)};
+
+function frozenTask() {
+  const copy=structuredClone(task);
+  copy.executor_kind='headed-session';
+  Object.assign(copy.payload,{headed_manual:'true',routing_receipt_id:'d14794ca-56c3-4f62-abcf-bc54287d235a'});
+  copy.result.coding_pathway_selection.acceptance.push('交付核对');
+  const c=copy.result.ship_candidate;
+  c.evidence[0].base_sha=link.base_sha;
+  c.dod_evidence={'候选实测':link.original_sha256,'交付核对':'2'.repeat(64)};
+  for (const sha256 of Object.values(c.dod_evidence)) {
+    c.evidence.push({path:'/tmp/'+sha256,command:'node --test',result:'通过',sha256});
+  }
+  return copy;
+}
+
+it('原单只追加复验关联后按报告基线验收，仍须核实交付',async()=>{
+  const copy=frozenTask();
+  const prior=copy.result.ship_candidate;
+  const check=delivered=>verifyTaskCompletionPr(copy,{result:{ship_terminal}},{readPr,verifyDelivery:async()=>delivered});
+  await expect(check(true)).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  const patch={ship_candidate:{...prior,dod_report_link:link}};
+  expect(codingPathwayMutationError(copy,patch)).toBeNull();
+  copy.result.ship_candidate=patch.ship_candidate;
+  expect(readShippingEvidence(copy)).toEqual({verifier:'independent',head_sha:head,base:link.base_sha,pending_criteria:[]});
+  await expect(check(true)).resolves.toMatchObject({headSha:head});
+  await expect(check(false)).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  expect(codingPathwayMutationError(copy,patch)).toBeNull();
+  expect(codingPathwayMutationError(copy,{ship_candidate:prior})).not.toBeNull();
+  const other={...link,criterion:'交付核对',original_sha256:prior.dod_evidence['交付核对']};
+  expect(codingPathwayMutationError(copy,{ship_candidate:{...prior,dod_report_link:other}})).not.toBeNull();
+});
+
+it.each([{criterion:'交付核对'},{criterion:'自填项'},{original_sha256:digest},{report_sha256:link.original_sha256},
+  {verifier:'另一验证者'},{head_sha:base},{base_sha:base}])('追加与读回均拒绝错配的复验关联 %j',change=>{
+  const copy=frozenTask();
+  const ship_candidate={...copy.result.ship_candidate,dod_report_link:{...link,...change}};
+  expect(codingPathwayMutationError(copy,{ship_candidate})).not.toBeNull();
+  copy.result.ship_candidate=ship_candidate;
+  expect(readShippingEvidence(copy)).toBeNull();
+});
+
+it('不能在追加关联时一并提交新报告、重绑旧证据或改变原候选',()=>{
+  const copy=frozenTask();
+  const prior=copy.result.ship_candidate;
+  const ship_candidate={...prior,dod_report_link:link};
+  for (const change of [{task_id:'other'},{actor:'other'},{head_sha:base},
+    {dod_evidence:{...prior.dod_evidence,'交付核对':digest}},{evidence:prior.evidence.slice(0,-1)}]) {
+    expect(codingPathwayMutationError(copy,{ship_candidate:{...ship_candidate,...change}})).not.toBeNull();
+  }
+  prior.evidence=prior.evidence.slice(1);
+  expect(codingPathwayMutationError(copy,{ship_candidate})).not.toBeNull();
+});
+
+it.each([
+  ['非有头执行',t=>t.executor_kind='dispatcher'],
+  ['执行者变更',t=>t.claimed_by='other'],
+  ['路由缺失',t=>delete t.payload.routing_receipt_id],
+  ['验收缺项',t=>delete t.result.ship_candidate.dod_evidence['交付核对']],
+  ['独立报告失败',t=>t.result.ship_candidate.evidence[0].result='FAIL'],
+  ['原始日志失败',t=>t.result.ship_candidate.evidence[2].result='FAIL'],
+  ['独立报告不唯一',t=>t.result.ship_candidate.evidence.push({...candidate.evidence[0],base_sha:base})],
+])('拒绝为以下原单追加关联：%s',(_,change)=>{
+  const copy=frozenTask();
+  change(copy);
+  const ship_candidate={...copy.result.ship_candidate,dod_report_link:link};
+  expect(codingPathwayMutationError(copy,{ship_candidate})).not.toBeNull();
+  copy.result.ship_candidate=ship_candidate;
+  expect(readShippingEvidence(copy)).toBeNull();
+});

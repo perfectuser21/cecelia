@@ -83,7 +83,8 @@ it('atomically completes once and replays without duplicating the audit event', 
   expect((await db.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='verified_merge_reconciled'", [id])).rows[0].n).toBe(1);
 });
 
-it.each([false,true])('孤儿任务释放认领后按原独立证据和 GitHub 合并事实只完成一次，旧执行失败 %s', async recovery => {
+it.each(['原始','旧执行失败','追加关联'])('孤儿任务按独立证据和 GitHub 合并事实只完成一次，%s', async scenario => {
+  const recovery = scenario === '旧执行失败';
   const id = randomUUID(), payload = {repo:'cecelia', branch:'cp-test', work_kind:'coding_mutation',base_sha:'b'.repeat(40)};
   const {coding_pathway_selection:selection} = codingReceipt(id);
   const repo='perfectuser21/cecelia', pr_url=`https://github.com/${repo}/pull/31`, digest='c'.repeat(64);
@@ -91,6 +92,15 @@ it.each([false,true])('孤儿任务释放认领后按原独立证据和 GitHub �
     head_sha:HEAD,pr_state:'OPEN',merged:false,dod_evidence:{[selection.acceptance[0]]:digest},
     evidence:[{verifier:'independent',head_sha:HEAD,path:'/tmp/verifier',result:'PASS',command:'node --test',sha256:digest}]};
   const result={coding_pathway_selection:selection,ship_candidate:candidate};
+  if (scenario === '追加关联') {
+    Object.assign(payload,{headed_manual:'true',routing_receipt_id:randomUUID()});
+    const report = candidate.evidence[0];
+    report.base_sha = 'd'.repeat(40);
+    report.sha256 = 'e'.repeat(64);
+    candidate.evidence.push({path:'/tmp/original',command:'node --test',result:'通过',sha256:digest});
+    candidate.dod_report_link = {criterion:selection.acceptance[0],original_sha256:digest,
+      report_sha256:report.sha256,verifier:report.verifier,head_sha:HEAD,base_sha:report.base_sha};
+  }
   if (recovery) {
     Object.assign(payload,{headed_manual:'true',routing_receipt_id:randomUUID()});
     candidate.evidence[0].base_sha='d'.repeat(40);
@@ -116,6 +126,15 @@ it.each([false,true])('孤儿任务释放认领后按原独立证据和 GitHub �
     const gate=await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`,
       [{...orphan,result:stored,...change}]);
     expect(gate.rows[0].allowed).toBe(allowed);
+  }
+  if (candidate.dod_report_link) {
+    const link = candidate.dod_report_link;
+    for (const change of [undefined, ...Object.keys(link).map(key => ({...link,[key]:'0'.repeat(link[key].length)}))]) {
+      const altered = {...stored,ship_candidate:{...candidate,dod_report_link:change}};
+      const gate = await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`,
+        [{...orphan,result:altered}]);
+      expect(gate.rows[0].allowed).toBe(false);
+    }
   }
   const deps={pool:{query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})},
     taskId:id,verifyDelivery:async()=>true,terminalHook:vi.fn(),readPr:async()=>({
