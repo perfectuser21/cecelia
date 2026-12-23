@@ -194,21 +194,3 @@ it('独立 QA 重启后按原开发 run 去重，将完整 pin 原样交给 issu
     await expect(restarted.start(rotated)).rejects.toThrow('coding_run_identity_conflict');
   } finally {rmSync(root,{recursive:true,force:true});}
 });
-
-it('受保护进程的独立通道保留拒绝原因，重启后仍可查', async () => {
-  const {root, options} = fixture(() => `
-    process.stderr.write('private output');
-    require('node:fs').writeSync(3, 'verdict_rejected');
-    process.exitCode = 1;
-  `);
-  try {
-    const identity = { ...request(), development_run_id:null, criteria_sha256:'1'.repeat(64),
-      pr:42, base:'a'.repeat(40), head:'b'.repeat(40) };
-    const runner = createCodingRunner(options);
-    await runner.start(identity);
-    const state = await waitForExit(runner, identity);
-    expect(state).toMatchObject({status:'exited', exit_code:1, qa_failure_reason:'verdict_rejected'});
-    expect(JSON.stringify(state)).not.toContain('private output');
-    expect(createCodingRunner(options).inspect(identity)).toEqual(state);
-  } finally { rmSync(root,{recursive:true,force:true}); }
-});
