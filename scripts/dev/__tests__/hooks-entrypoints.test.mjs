@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readlinkSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readlinkSync, readFileSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ function fixture(run) {
   const dir = mkdtempSync(join(tmpdir(), 'dev-hooks-'));
   const env = { ...process.env, HOME: join(dir, 'home'), GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), VITEST: '', JEST_WORKER_ID: '' };
   for (const key of Object.keys(env)) if (key.startsWith('CECELIA_ROUTING_') || key.startsWith('GIT_') && key !== 'GIT_CONFIG_GLOBAL') delete env[key];
+  env.GIT_CONFIG_NOSYSTEM = '1';
   mkdirSync(env.HOME);
   const repo = join(dir, 'repo');
   const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, env, stdio: 'pipe' });
@@ -65,19 +66,48 @@ test('新dev-mode入口保留live light后台纪律及前台放行', () => fixtu
   assert.equal(hook('dev-mode-tool-guard.sh', { tool_name: 'Bash', cwd: repo, tool_input: { run_in_background: false } }).status, 0);
 }));
 
-test('私有HOME安装pre-commit后真实git commit在main拒绝，cp会话提交通过', () => fixture(({ dir, repo, env, git }) => {
-  const installed = spawnSync('bash', [resolve(root, 'scripts/install-global-hooks.sh')], { cwd: repo, env, encoding: 'utf8', timeout: 10000 });
-  assert.equal(installed.status, 0, installed.stdout + installed.stderr);
-  assert.equal(readlinkSync(join(env.HOME, '.git-hooks/pre-commit')), resolve(root, 'scripts/dev/hooks/pre-commit'));
-  writeFileSync(join(repo, 'file.txt'), 'changed\n'); git('add', '.');
-  const rejected = spawnSync('git', ['commit', '-qm', 'fix: fixture'], { cwd: repo, env, encoding: 'utf8' });
-  assert.notEqual(rejected.status, 0);
-  assert.match(rejected.stderr, /PRE-COMMIT/);
-  git('checkout', '-q', '-b', 'cp-11021234-precommit');
-  writeFileSync(join(repo, '.dev-mode.cp-11021234-precommit'), 'dev\nbranch: cp-11021234-precommit\n');
-  const accepted = spawnSync('git', ['commit', '-qm', 'fix: fixture'], { cwd: repo, env, encoding: 'utf8' });
-  assert.equal(accepted.status, 0, accepted.stderr);
+function install({ repo, env }) {
+  return spawnSync('bash', [resolve(root, 'scripts/install-global-hooks.sh')], { cwd: repo, env, encoding: 'utf8', timeout: 10000 });
+}
+
+test('初装与复装均保护默认分支，普通分支与无标记 cp 可以提交', () => fixture(context => {
+  const { repo, env, git } = context;
+  git('update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git('tag', 'main');
+  for (const round of [1, 2]) {
+    const installed = install(context);
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.equal(readlinkSync(join(env.HOME, '.git-hooks/pre-commit')), resolve(root, 'scripts/dev/hooks/pre-commit'));
+    for (const branch of ['main', 'master', 'trunk', 'topic', 'cp-11021234-precommit']) {
+      git('checkout', '-q', '-B', branch);
+      const result = spawnSync('git', ['commit', '--allow-empty', '-qm', 'fix: fixture'], { cwd: repo, env, encoding: 'utf8' });
+      const blocked = ['main', 'master', 'trunk'].includes(branch);
+      assert.equal(result.status, blocked ? 1 : 0, `第${round}次安装 ${branch} ${result.stderr}`);
+      if (blocked) assert.match(result.stderr, /PRE-COMMIT/);
+    }
+  }
 }));
+
+test('自定义全局路径保持生效', () => fixture(context => {
+  const { env, git } = context;
+  git('config', '--global', 'core.hooksPath', '/custom/hooks');
+  assert.notEqual(install(context).status, 0);
+  assert.equal(git('config', '--global', '--get', 'core.hooksPath').toString().trim(), '/custom/hooks');
+  assert.equal(existsSync(join(env.HOME, '.git-hooks/pre-commit')), false);
+}));
+
+for (const kind of ['文件', '符号链接']) {
+  test(`安装保留自定义钩子${kind}`, () => fixture(context => {
+    const { env } = context;
+    const target = join(env.HOME, '.git-hooks/pre-commit');
+    mkdirSync(join(env.HOME, '.git-hooks'));
+    if (kind === '文件') writeFileSync(target, 'custom');
+    else symlinkSync('custom', target);
+    assert.notEqual(install(context).status, 0);
+    assert.equal(kind === '文件' ? readFileSync(target, 'utf8') : readlinkSync(target), 'custom');
+  }));
+}
 
 test('退休Engine目录变更不再要求独立CONFIG标签，正常PR标题放行', () => fixture(({ repo, git, hook }) => {
   git('checkout', '-q', '-b', 'cp-11021234-retire-engine');
