@@ -160,3 +160,13 @@ it('真实 HTTP 更新经六阶段校验新 Git 主线，未独立验收不能�
   expect((await db.query(`SELECT v.source_commit FROM workflows w JOIN workflow_definition_versions v
     ON w.current_definition_version_id=v.id WHERE w.id=$1`,[first.workflow_id])).rows[0].source_commit).toBe(definition.source.revision);
 });
+
+it('未冻结的旧协议只声明 Workspace 仓名，仍可按原成功回执重放同一定义',async()=>{
+  const definition=await internalDefinition();
+  const legacy={registrationProtocol:undefined,operation:'create'};
+  const first=await save(definition,legacy);
+  await f.db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS result jsonb');
+  await f.db.query(`INSERT INTO tasks(title,status,payload,result) VALUES('原回执','completed','{"workflow_authoring":true}',$1)`,
+    [{workflow_authoring:{outputs:{register:first}}}]);
+  await expect(save(definition,legacy)).resolves.toMatchObject({replayed:true,workflow_id:first.workflow_id});
+});
