@@ -1,15 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const checker = join(source, 'scripts/devgate/check-dod-mapping.cjs');
-const require = createRequire(import.meta.url);
 const mapping = '- [ ] 验证真实功能\n  Test: tests/actual.test.mjs\n';
 
 function fixture(run) {
@@ -74,38 +72,33 @@ test('新CLI缺少DoD返回读取错误，不能发成功凭据', () => {
   assert.match(result.stderr, /DoD 文件不存在/);
 });
 
-function prepush(content, missingChecker = false) {
+function prepush(content, brainChange = false) {
   return fixture(({ root, put, execute }) => {
     rmSync(join(root, '.git'), { recursive: true });
-    for (const path of ['scripts/pre-push-check.sh', ...(!missingChecker ? ['scripts/devgate/check-dod-mapping.cjs'] : [])]) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      copyFileSync(join(source, path), join(root, path));
-    }
-    mkdirSync(join(root, 'node_modules'));
-    symlinkSync(dirname(require.resolve('js-yaml/package.json')), join(root, 'node_modules/js-yaml'), 'dir');
-    put('.gitignore', 'node_modules/\n');
+    mkdirSync(join(root, 'scripts'));
+    copyFileSync(join(source, 'scripts/pre-push-check.sh'), join(root, 'scripts/pre-push-check.sh'));
+    put('packages/brain/package.json', '{"version":"1.0.0"}');
     for (const args of [['init', '-q', '-b', 'fixture'], ['config', 'core.hooksPath', '/dev/null'], ['config', 'user.name', 'fixture'], ['config', 'user.email', 'fixture@example.invalid'], ['add', '.'], ['commit', '-qm', 'base'], ['update-ref', 'refs/remotes/origin/main', 'HEAD']]) {
       const result = execute('git', args); assert.equal(result.status, 0, result.stderr);
     }
     put('.dod-fixture.md', content);
+    if (brainChange) {
+      put('packages/brain/index.js', 'export const changed = true;');
+      assert.equal(execute('git', ['add', '.']).status, 0);
+      assert.equal(execute('git', ['commit', '-qm', 'brain change']).status, 0);
+    }
     return execute('bash', ['scripts/pre-push-check.sh']);
   });
 }
 
-test('pre-push无Quality包也接受真实DoD映射', () => {
-  const result = prepush(mapping);
+test('pre-push 不要求旧文档格式或映射工具', () => {
+  const result = prepush('- [ ] 历史条目\n  - Test: missing\n');
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /DoD 映射检查通过/);
+  assert.doesNotMatch(result.stdout + result.stderr, /DoD/);
 });
 
-test('pre-push实际校验发现的DoD，拒绝假映射', () => {
-  const result = prepush('- [x] 假验证\n  Test: manual:echo passed\n');
+test('旧文档不影响 pre-push 拦截未更新版本的 Brain 改动', () => {
+  const result = prepush('- [ ] 历史条目\n', true);
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /DoD 映射检查失败/);
-});
-
-test('pre-push缺失正式checker时拒绝通过', () => {
-  const result = prepush(mapping, true);
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout + result.stderr, /DoD 映射检查失败/);
+  assert.match(result.stdout, /版本未更新/);
 });

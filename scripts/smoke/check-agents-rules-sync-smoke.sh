@@ -65,7 +65,17 @@ echo "PASS: Scenario 2 - mismatch detection"
 
 # 三份规则即使彼此一致，也不能把开发方法交回旧分流或在合并时提前结案。
 for entry in "$KERNEL_FILE" "$REPO_ROOT/.claude/CLAUDE.md" "$REPO_ROOT/AGENTS.md"; do
-  if ! grep -Eq '^11\. .*/dev.*P-Stack.*PLAY' "$entry" ||
+  rule=$(grep -E '^11\. ' "$entry" || true)
+  for term in 'P-Stack' '/dev' 'PLAY' 'Babysit' 'Shipping'; do
+    if [[ "$rule" != *"$term"* ]]; then
+      echo "FAIL: $entry 编程入口缺少 $term"
+      exit 1
+    fi
+  done
+  if grep -Eq 'check-dod-mapping|DevGate（强制门禁）|失败时继续编码|修 bug 前必须先写|隔离副本破坏真实实现' "$entry" ||
+      ! grep -Fq 'scripts/facts-check.mjs' "$entry" ||
+      ! grep -Fq 'scripts/check-version-sync.sh' "$entry" ||
+      ! grep -Fq '业务回归必须调用真实生产实现或入口' "$entry" ||
       grep -Fq '小改动 / 大功能三条路径' "$entry" ||
       grep -Fq '"status":"completed","result":{"pr_url":"...","merged":true}' "$entry"; then
     echo "FAIL: $entry 未沿用统一编程入口与完整交付"

@@ -7,8 +7,7 @@
 # 检查项：
 #   1. Brain 版本号已更新（仅在 packages/brain/** 有改动时）
 #   2. Migration 编号不与 origin/main 冲突
-#   3. DoD 文件格式（如存在）
-#   4. Facts 一致性（仅在 Brain 有改动时）
+#   3. Facts 一致性（仅在 Brain 有改动时）
 
 set -e
 
@@ -28,7 +27,7 @@ CHANGED_FILES=$(git diff --name-only "${BASE_REF}...HEAD" 2>/dev/null || echo ""
 # ─────────────────────────────────────────
 # 检查 1：Brain 版本号更新
 # ─────────────────────────────────────────
-echo "[1/4] 版本号检查（Brain）"
+echo "[1/3] 版本号检查（Brain）"
 
 BRAIN_CHANGED=false
 if echo "$CHANGED_FILES" | grep -qE "^packages/brain/|^DEFINITION\.md$|^\.brain-versions$"; then
@@ -54,7 +53,7 @@ echo ""
 # ─────────────────────────────────────────
 # 检查 2：Migration 编号冲突
 # ─────────────────────────────────────────
-echo "[2/4] Migration 编号冲突检查"
+echo "[2/3] Migration 编号冲突检查"
 
 NEW_MIGRATIONS=$(echo "$CHANGED_FILES" | grep -E "^packages/brain/migrations/[0-9]" || true)
 
@@ -86,60 +85,9 @@ fi
 echo ""
 
 # ─────────────────────────────────────────
-# 检查 3：DoD 文件格式
+# 检查 3：Facts 一致性（仅 Brain 有改动时）
 # ─────────────────────────────────────────
-echo "[3/4] DoD 文件格式检查"
-
-DOD_FILES=$(find . -maxdepth 2 \( -name ".dod.md" -o -name ".dod-*.md" \) 2>/dev/null | grep -v ".claude/worktrees" || true)
-
-if [ -n "$DOD_FILES" ]; then
-  DOD_OK=true
-
-  while IFS= read -r dod; do
-    [ -z "$dod" ] && continue
-
-    # 检查：Test 行不能有 "- Test:"（带 dash），正确格式是 "  Test:"
-    if grep -qE "^\s+-\s+Test:" "$dod"; then
-      echo "  ❌ $dod: 发现 '- Test:' 格式，应为 '  Test:'"
-      DOD_OK=false
-    fi
-
-    # 检查：DoD 中不能有未完成的 [ ] （允许最终 PR 时为空，但 push 前必须全勾）
-    UNCHECKED=$(grep -cE "^\s*-\s+\[\s+\]" "$dod" 2>/dev/null || true)
-    if [ "$UNCHECKED" -gt 0 ]; then
-      echo "  ⚠️  $dod: 有 $UNCHECKED 个未完成验收项（- [ ]），合并前需勾选为 - [x]"
-    fi
-  done <<< "$DOD_FILES"
-
-  if [ -n "$(find . -maxdepth 2 -name ".dod-*.md" 2>/dev/null | grep -v ".claude/worktrees")" ]; then
-    if [ "$DOD_OK" = "true" ]; then
-      echo "  ✅ DoD 格式检查通过"
-    else
-      PASS=false
-    fi
-  fi
-
-  # 对发现的每份 DoD 执行正式 CLI；缺工具或依赖也必须阻止推送。
-  echo ""
-  echo "  运行 DoD 映射检查..."
-  while IFS= read -r dod; do
-    [ -z "$dod" ] && continue
-    if node scripts/devgate/check-dod-mapping.cjs "$dod"; then
-      echo "  ✅ DoD 映射检查通过：$dod"
-    else
-      echo "  ❌ DoD 映射检查失败：$dod"
-      PASS=false
-    fi
-  done <<< "$DOD_FILES"
-else
-  echo "  ⏭  无 DoD 文件，跳过"
-fi
-echo ""
-
-# ─────────────────────────────────────────
-# 检查 4：Facts 一致性（仅 Brain 有改动时）
-# ─────────────────────────────────────────
-echo "[4/4] Facts 一致性检查（Brain）"
+echo "[3/3] Facts 一致性检查（Brain）"
 
 if [ "$BRAIN_CHANGED" = "true" ] && [ -f "scripts/facts-check.mjs" ]; then
   if node scripts/facts-check.mjs 2>/dev/null; then

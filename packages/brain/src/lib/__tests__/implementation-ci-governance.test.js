@@ -19,12 +19,18 @@ it('仅给文件分类标签或将断言命令塞入报告不能当治理验证'
  expect(()=>assertGovernanceCoverage({source:{repo:'perfectuser21/cecelia'},governance_evidence:{files:[{path:'DEFINITION.md',kind:'governance'}]}},'DEFINITION.md')).toThrow();
 });
 
-it('完整固定来源与三项独立检查可证治理文件，不能把同证据套到业务文件',()=>{
+it('治理文件须具备固定来源、事实和版本检查，不能把同证据套到业务文件',()=>{
  const hash='a'.repeat(64),path='DEFINITION.md',source={repo:'perfectuser21/cecelia',base_revision:'a'.repeat(40),head_revision:'b'.repeat(40)};
  const report={source,governance_evidence:{source,policy_sha256:GOVERNANCE_POLICY_SHA256,
  files:[{path,kind:'governance',base_sha256:hash,head_sha256:hash}],
  checks:GOVERNANCE_CHECKS.map(r=>({id:r.id,path:r.path,exit_code:0,script_sha256:hash,stdout_sha256:hash,stderr_sha256:hash}))}};
+ expect(report.governance_evidence.checks.map(c=>c.id).sort()).toEqual(['facts','versions']);
  expect(assertGovernanceCoverage(report,path)).toBe(true);
+ for(const check of report.governance_evidence.checks){
+  check.exit_code=1;
+  expect(()=>assertGovernanceCoverage(report,path)).toThrow();
+  check.exit_code=0;
+ }
  report.governance_evidence.files[0].path='src/business.js';
  expect(()=>assertGovernanceCoverage(report,'src/business.js')).toThrow();
  report.governance_evidence.files[0].path=path;report.governance_evidence.checks.pop();
