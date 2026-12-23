@@ -15,7 +15,7 @@ function fixture(run) {
   mkdirSync(env.HOME);
   const repo = join(dir, 'repo');
   const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, env, stdio: 'pipe' });
-  mkdirSync(repo); git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Hook fixture'); git('config', 'user.email', 'hooks@example.invalid');
+  mkdirSync(repo); git('init', '-q', '-b', 'main'); git('config', '--global', 'user.name', 'Hook fixture'); git('config', '--global', 'user.email', 'hooks@example.invalid');
   writeFileSync(join(repo, 'file.txt'), 'base\n'); git('add', '.'); git('commit', '-qm', 'base');
   const hook = (name, input, cwd = repo) => spawnSync('bash', [resolve(root, 'scripts/dev/hooks', name)], {
     cwd, env, input: JSON.stringify(input), encoding: 'utf8', timeout: 10000,
