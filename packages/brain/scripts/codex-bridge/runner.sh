@@ -64,28 +64,13 @@ PROJECT_ROOT="${CODEX_PROJECT_ROOT:-$(git -C "$SCRIPT_DIR" rev-parse --show-topl
 
 DEV_SKILL_PATH="$REPO_ROOT/.claude/skills/dev/SKILL.md"
 
-prepare_coding_skill() (
-    local source_root="$REPO_ROOT/.skills-source"
-    [[ -f "$REPO_ROOT/.skills-source.json" && -f "$REPO_ROOT/scripts/ensure-skills-source.sh" ]] || exit 1
-    mkdir -p "$source_root" || exit 1
-    {
-        flock -x 200 || exit 1
-        bash "$REPO_ROOT/scripts/ensure-skills-source.sh" "$REPO_ROOT" || exit 1
-        [[ -s "$DEV_SKILL_PATH" ]]
-    } 200>"$source_root/.runner-install.lock"
-)
-
 if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
-    if ! prepare_coding_skill; then
+    if ! source "$SCRIPT_DIR/coding-skill.sh" || ! prepare_coding_skill; then
         echo "coding_skill_source_unavailable: 固定版本的开发 Skill 未通过安装与校验" >&2
         exit 1
     fi
 fi
 
-# CODEX_HOMES 优先：冒号分隔的多账号路径
-# 未设置时降级到单一 CODEX_HOME（向后兼容）
-# Phase 7.3: bash 3.2 set -u compat — CODEX_HOMES 为空字符串时 read -ra 会清空数组，
-# 后续 ${CODEX_ACCOUNT_LIST[0]} 会炸。空字符串降级到单账号模式
 CODEX_ACCOUNT_LIST=()
 if [[ -n "${CODEX_HOMES:-}" ]]; then
     IFS=':' read -ra CODEX_ACCOUNT_LIST <<< "$CODEX_HOMES"
@@ -100,7 +85,6 @@ else
     done
 fi
 
-# 当前账号索引（从 0 开始）
 CURRENT_ACCOUNT_IDX=0
 export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
 
@@ -137,8 +121,13 @@ CODEX_SESSION_ID="CODEX_${TASK_ID:-$(date +%s)}"
 DEV_MODE_FILE="$PROJECT_ROOT/.dev-mode.${BRANCH}"
 DEV_LOCK_FILE="$PROJECT_ROOT/.dev-lock.${BRANCH}"
 
+clear_runner_marker() {
+    local file
+    for file in "$DEV_LOCK_FILE" "$DEV_MODE_FILE"; do
+        if grep -Fxq "session_id: $CODEX_SESSION_ID" "$file" 2>/dev/null; then rm -f "$file"; fi
+    done
+}
 if [[ ! -f "$DEV_MODE_FILE" ]]; then
-    # flock 保护：多实例并发启动时，只有第一个实例初始化，其余等待后发现文件已存在则跳过
     {
         flock -x 200
         if [[ ! -f "$DEV_MODE_FILE" ]]; then
@@ -151,10 +140,10 @@ provider: codex
 started: $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)
 retry_count: 0
 EOF
-            if [[ -n "$TASK_ID" ]]; then
+            if [[ -n "$TASK_ID" ]] && { [[ "$SKILL" != dev || "$DRY_RUN" == true ]] || ! uses_native_shipping; }; then
                 printf 'step_4_ship: pending\n' >> "$DEV_MODE_FILE"
             fi
-            cp "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+            if [[ ! -e "$DEV_LOCK_FILE" && ! -L "$DEV_LOCK_FILE" ]]; then cp "$DEV_MODE_FILE" "$DEV_LOCK_FILE"; fi
             echo "✅ 初始化 .dev-mode 和 .dev-lock for branch: $BRANCH"
         else
             echo "ℹ️  .dev-mode 已由其他实例初始化，跳过"
@@ -329,7 +318,7 @@ finish_verified_task() {
     local status
     if status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
         echo "Poteto 原任务终态已读回：$status"
-        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+        clear_runner_marker
         exit 0
     fi
 }
@@ -353,8 +342,6 @@ $(coding_pathway_context "$skill" "$task_id")
 PROMPT
 }
 
-# ===== 账号切换函数（v2.3.0）=====
-# 返回 0：切换成功；返回 1：所有账号已耗尽
 switch_to_next_account() {
     CURRENT_ACCOUNT_IDX=$((CURRENT_ACCOUNT_IDX + 1))
     if [[ $CURRENT_ACCOUNT_IDX -ge ${#CODEX_ACCOUNT_LIST[@]} ]]; then
@@ -402,7 +389,7 @@ while true; do
                 --max-time 5 2>/dev/null || true
         fi
 
-        rm -f "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
+        clear_runner_marker
         exit 1
     fi
 
@@ -411,9 +398,6 @@ while true; do
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     DEVLOOP_REASON=""
-    DEVLOOP_ACTION=""
-    echo ""
-
     if ! DEVLOOP_ACTION=$(managed_pr_context) ||
         [[ "$KNOWN_PR" == true && -z "$DEVLOOP_ACTION" ]]; then
         echo 'coding_pr_resume_unconfirmed: 原任务候选与 GitHub PR 身份无法确认' >&2
@@ -439,11 +423,6 @@ while true; do
     fi
 
     echo "  执行 Codex（模型: ${CODEX_MODEL}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
-    # 修复: 不用 --cwd（codex-bin 不支持此参数）
-    # 修复: --sandbox danger-full-access（full-access 是无效值）
-    # 修复: cd 到项目目录后执行，确保工作目录正确
-    # v2.3.0: 捕获输出以检测 Quota exceeded 错误
-    # v2.4.0: 通过 --model 指定模型，默认 gpt-5.4（避免 gpt-5.3-codex quota 问题）
     CODEX_OUTPUT=""
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""

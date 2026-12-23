@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -15,20 +15,30 @@ const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
 const head = '1'.repeat(40);
 
-async function run(t, { candidateAt = 1, workspace = false, remote = {}, rejectRemote = false, first = {}, second = {} } = {}) {
+async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false, first = {}, second = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const controller = join(root, 'packages/brain/scripts/codex-bridge/runner.sh');
-  const scripts = join(root, 'scripts');
+  const release = native ? join(root, 'release') : root;
+  const controller = join(release, 'packages/brain/scripts/codex-bridge/runner.sh');
+  const scripts = join(release, 'scripts');
   const bin = join(root, 'bin');
   for (const path of [dirname(controller), scripts, bin]) mkdirSync(path, { recursive: true });
   copyFileSync(runner, controller);
   for (const file of RECEIPT_FILES) {
-    const target = join(root, 'packages/brain', file);
+    const target = join(release, 'packages/brain', file);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(dirname(runner), '../..', file), target);
   }
-  writeFileSync(join(root, '.skills-source.json'), '{}');
+  const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
+  writeFileSync(join(root, '.skills-source.json'), JSON.stringify(native?.lock ?? lock));
+  if (native) {
+    writeFileSync(join(release, '.skills-source.json'), JSON.stringify(native.release ?? lock));
+    const git = (...args) => execFileSync('git', args, { cwd: root });
+    git('init', '-q', '-b', native.branch ?? branch);
+    git('remote', 'add', 'origin', native.origin ?? 'https://github.com/perfectuser21/cecelia.git');
+    if (native.marker) writeFileSync(join(root, '.dev-mode.' + branch), native.marker);
+    if (native.existingLock) writeFileSync(join(root, '.dev-lock.' + branch), native.existingLock);
+  }
   writeFileSync(join(scripts, 'ensure-skills-source.sh'),
     'mkdir -p "$1/.claude/skills/dev"; printf fixture > "$1/.claude/skills/dev/SKILL.md"\n');
   const managedArgs = join(root, 'managed.json');
@@ -47,7 +57,7 @@ require('node:fs').appendFileSync(process.env.GITHUB_CALLS, JSON.stringify(proce
 if (process.env.REJECT_REMOTE === 'true') process.exit(1);
 console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "https://github.com/perfectuser21/cecelia.git"\n', { mode: 0o700 });
+  if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "https://github.com/perfectuser21/cecelia.git"\n', { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0;
@@ -61,7 +71,7 @@ console.log(process.env.GITHUB_PR);
     if (reads === 1) res.statusCode = first.http ?? 200;
     if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
     res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result,
-      claimed_by: "worker", payload: { branch, current_run_id: "original" }, ...(reads === 1 ? first.task : second) }));
+      claimed_by: "worker", payload: { branch, current_run_id: "original", repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -69,6 +79,7 @@ console.log(process.env.GITHUB_PR);
       cwd: root,
       env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
         CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: managedArgs,
+        ...native?.env,
         ...(workspace && {
           POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,
           POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: head,
@@ -87,7 +98,7 @@ console.log(process.env.GITHUB_PR);
     });
     const lines = path => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
     const marker = calls + '.marker';
-    return { status, stderr, marker, prompts: lines(calls), github: lines(github) };
+    return { status, stderr, marker, original: join(root, '.dev-mode.' + branch), lockPath: join(root, '.dev-lock.' + branch), prompts: lines(calls), github: lines(github) };
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -163,4 +174,40 @@ test('受管恢复前暂停、改派或换运行批次均停止，不再发起�
     assert.equal(result.prompts.length, 1);
     assert.match(result.stderr, /coding_managed_binding_lost/);
   }
+});
+
+test('同版 Cecelia 的真实 Git 分支只写任务和会话身份，保留已有工作树锁', async t => {
+  const existingLock = JSON.stringify({ task_id: taskId, branch, owner_session: 'private' });
+  const result = await run(t, { native: { existingLock }, candidateAt: 2 });
+  assert.equal(result.status, 0, result.stderr);
+  const marker = readFileSync(result.marker, 'utf8');
+  assert.doesNotMatch(marker, /^step_/m);
+  assert.ok(marker.includes(`task_id: ${taskId}\n`));
+  assert.ok(marker.includes(`session_id: CODEX_${taskId}\n`));
+  assert.ok(marker.includes(`branch: ${branch}\n`));
+  assert.equal(readFileSync(result.lockPath, 'utf8'), existingLock);
+  assert.ok(result.prompts[1].includes(url));
+});
+
+test('旧发行、身份不全、分支或来源不符及受管产品仍保留交付阶段', async t => {
+  const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
+  for (const native of [
+    { lock: { ...lock, revision: '4acb79083ed8a43b3097c2dd9e2ae5df8e2a8df0' } },
+    { release: { ...lock, revision: '4acb79083ed8a43b3097c2dd9e2ae5df8e2a8df0' } },
+    { payload: { repo: 'other' } }, { payload: { branch: undefined } },
+    { branch: 'cp-other' }, { origin: 'https://github.com/other/cecelia.git' },
+    { env: { POTETO_WORKSPACE_MANAGED: '1' } }, { env: { POTETO_TOONFLOW_MANAGED_BASE: head } },
+  ]) {
+    const result = await run(t, { native, candidateAt: Infinity });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(readFileSync(result.marker, 'utf8'), /^step_4_ship: pending$/m, JSON.stringify(native));
+  }
+});
+
+test('新发行恢复旧任务时原标记逐字保留', async t => {
+  const marker = `dev\nbranch: ${branch}\ntask_id: ${taskId}\nstep_4_ship: done\n`;
+  const result = await run(t, { native: { marker } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(result.marker, 'utf8'), marker);
+  assert.equal(readFileSync(result.original, 'utf8'), marker);
 });
