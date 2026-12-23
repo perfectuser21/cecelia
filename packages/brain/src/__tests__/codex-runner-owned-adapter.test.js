@@ -211,7 +211,8 @@ describe('Brain 自有 legacy Codex adapter', () => {
   it.each([
     ['exact', '优化首页'],
     ['exact', '请勿创建下一棒。'],
-    ['exact', '合并后登记下一棒复核首页。', 'relay'],
+    ['exact', '检查 CONTRIBUTING.md 链接。合并后登记下一棒复核首页。', 'relay'],
+    ['exact', '结单时请自动登记下一棒，负责核对贡献指南链接。', 'links'],
     ['exact', 'Create a follow-up task to review links in CONTRIBUTING.md.', 'links'],
     ...['tool-log', 'wrong-head', 'failed', 'self', 'stale-run'].map(mode => [mode, '优化首页']),
   ])('Toonflow 仅交接可信 CLI 原候选最终消息（%s，%s）', async (mode, description, followUp) => {
