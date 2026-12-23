@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {codingPathwayReadbackTerminalStatus,codingPathwayCompletionError,codingPathwayMutationError,readShippingEvidence} from '../coding-pathway-completion.js';
+import {independentBase,codingPathwayReadbackTerminalStatus,codingPathwayCompletionError,codingPathwayMutationError,readShippingEvidence} from '../coding-pathway-completion.js';
 import {verifyTaskCompletionPr} from '../task-completion-pr.js';
 import {currentRelease} from '../poteto-playbooks.js';
 
@@ -70,6 +70,20 @@ it('旧提交未生成验收用例时只保留历史，当前提交和归属不�
   expect(copy.result.coding_pathway_qa_failure).toEqual(old);
   for (const patch of [{head},{pr:32},{repo:'x/y'},{head:'?'},{code:'FAILED'},{exit_code:1}]) {
     copy.result.coding_pathway_qa_failure={...old,...patch};
+    expect(readShippingEvidence(copy)).toBeNull();
+  }
+});
+
+it('主线前移后以同一提交的独立复验基线核对合并父提交，原单基线不变', () => {
+  const copy=structuredClone(task);
+  const current='7'.repeat(40);
+  const proof=copy.result.ship_candidate.evidence[0];
+  proof.base_sha=current;
+  expect(readShippingEvidence(copy)?.base).toBe(current);
+  expect(independentBase(copy)).toBe(current);
+  expect(copy.payload.base_sha).toBe(base);
+  for (const bad of [head,'bad',null]) {
+    proof.base_sha=bad;
     expect(readShippingEvidence(copy)).toBeNull();
   }
 });

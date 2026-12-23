@@ -26,7 +26,7 @@ export function shippingAssessment(task, selection) {
     || !Array.isArray(c.evidence) || !c.evidence.length || !c.dod_evidence
     || typeof c.dod_evidence !== 'object' || Array.isArray(c.dod_evidence)) return null;
 
-  let verifier = null;
+  let verifier = null, base = payload.base_sha;
   const local = new Set(), failures = new Set();
   for (const item of c.evidence) {
     if (!text(item?.path) || !text(item.command) || !text(item.result)
@@ -37,6 +37,11 @@ export function shippingAssessment(task, selection) {
     if (!Object.hasOwn(item,'verifier') && !Object.hasOwn(item,'head_sha')) continue;
     if (!text(item.verifier) || item.verifier.trim() === c.actor.trim() || item.head_sha !== c.head_sha
       || !posix.isAbsolute(item.path) || !['PASS','PASS+NOTES'].includes(verdict)) return null;
+    if (Object.hasOwn(item,'base_sha')) {
+      if (typeof item.base_sha !== 'string' || !sha.test(item.base_sha) || item.base_sha === c.head_sha
+        || !Object.values(c.dod_evidence).includes(item.sha256)) return null;
+      base = item.base_sha;
+    }
     verifier ??= item.verifier;
   }
   // 历史验收器未产出用例的回执只属于当时的 PR 提交。保留原记录。
@@ -53,7 +58,7 @@ export function shippingAssessment(task, selection) {
   }
   const pending_criteria = selection.acceptance.filter(key =>
     !Object.hasOwn(c.dod_evidence, key) || failures.has(c.dod_evidence[key].toLowerCase()));
-  return {verifier, head_sha:c.head_sha, base:payload.base_sha, pending_criteria};
+  return {verifier, head_sha:c.head_sha, base, pending_criteria};
 }
 
 export function preservesShippingEvidence(previous, candidate) {
@@ -102,6 +107,11 @@ export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, no
       AND (NOT (${independent}) OR (
         ${nonblank("item.value->'verifier'")} AND btrim(item.value->>'verifier',${trimWhitespaceSql}) <> btrim(candidate->>'actor',${trimWhitespaceSql})
         AND item.value->>'head_sha' = candidate->>'head_sha' AND item.value->>'path' LIKE '/%'
+        AND (NOT (item.value ? 'base_sha') OR (
+          jsonb_typeof(item.value->'base_sha') = 'string' AND item.value->>'base_sha' ~ '^[0-9a-f]{40}$'
+          AND item.value->>'base_sha' <> candidate->>'head_sha'
+          AND EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(candidate->'dod_evidence') = 'object'
+            THEN candidate->'dod_evidence' ELSE '{}'::jsonb END) binding WHERE binding.value = item.value->'sha256')))
         AND upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('PASS','PASS+NOTES')))`)}
     AND jsonb_typeof(candidate->'dod_evidence') = 'object'
     AND NOT EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(candidate->'dod_evidence') = 'object'

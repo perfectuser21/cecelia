@@ -28,7 +28,7 @@ async function githubPr(url) {
 function identity(task) {
   const verification = usesShippingEvidence(task.result) ? task.result.ship_candidate : task.result?.coding_pathway_verification;
   const match = PR.exec(verification?.pr_url ?? '');
-  const base = task.payload?.base_sha;
+  const base = usesShippingEvidence(task.result) ? readShippingEvidence(task)?.base : task.payload?.base_sha;
   const head = verification?.head_sha;
   if (!match || !SHA.test(base ?? '') || !SHA.test(head ?? '') || base === head
     || (task.payload?.base_repo ?? task.result?.ship_candidate?.repo) !== match[1]) reject('VERIFIED_MERGE_IDENTITY_INVALID');

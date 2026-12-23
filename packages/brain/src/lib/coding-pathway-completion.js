@@ -463,7 +463,7 @@ export function requiresIndependentReview(task) {
 }
 
 export function independentBase(task) {
-  if (usesShippingEvidence(task.result)) return task.payload?.base_sha;
+  if (usesShippingEvidence(task.result)) return readShippingEvidence(task)?.base;
   const proof = task.result?.independent_e2e;
   if (task.task_type !== 'dev' || !managedRepositories.supportsOrdinaryManagedCoding(proof?.repo)) return task.payload?.base_sha;
   return task.result?.[QA_STAGE_SEAL]?.base ?? proof.comparisons?.[0]?.base?.revision ?? proof.base?.revision ?? proof.base;
