@@ -87,6 +87,41 @@ export function independentCompletionCases(database) {
 
 export function shippingCompletionCases(database) {
   recoveryCases(database);
+  it('Toonflow 原生交付在 PostgreSQL 和 PATCH 同时保护已授权的下一棒', async () => {
+    const db = database();
+    const { shipping, mergeSha } = await import('../../lib/__tests__/toonflow-delivery-fixture.js');
+    const { task } = shipping();
+    const { id, claimed_by: actor, payload, result, task_type } = task;
+    const { repo, pr_url, pr_number, head_sha } = result.ship_candidate;
+    const terminal = { schema_version: 1, task_id: id, repo, actor, pr_url, pr_number, head_sha,
+      pr_state: 'MERGED', merge_sha: mergeSha, pending_criteria: [] };
+    const proof = { prUrl: pr_url, headSha: head_sha };
+    const plan = { schema_version: 1, task_id: id, actor, run_id: payload.current_run_id,
+      next_steps: [{ kind: 'dispatch_headless', title: '复核', detail: '核对链接' }] };
+    await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS description text');
+    for (const [description, patch, allowed] of [
+      ['完成修改', {}, true],
+      ['无需登记下一棒', { coding_pathway_prep_prd: { ...plan, prd: '旧单', next_steps: [] } }, true],
+      ['合并后登记下一棒', { coding_pathway_prep_prd: { ...plan, prd: '旧单' } }, false],
+      ['合并后登记下一棒', { toonflow_follow_up: plan }, false],
+      ['合并后登记下一棒', {}, false],
+      ['Please create a follow-up task.', {}, false],
+    ]) {
+      const current = { ...result, ...patch };
+      await db.query(`INSERT INTO tasks(id,task_type,status,claimed_by,payload,result,description)
+        VALUES ($1,$2,'in_progress',$3,$4,$5,$6)`, [id,task_type,actor,payload,current,description]);
+      const opts = { onlyIfStatus: 'in_progress', codingMergeProof: proof, mergeResult: { ship_terminal: terminal } };
+      const { sql, params } = buildTerminalUpdate(id, 'completed', opts);
+      expect(codingPathwayCompletionError({ ...task, description, result: current }, 'completed', { terminal }) === null).toBe(allowed);
+      expect((await db.query(sql, params)).rowCount, description).toBe(allowed ? 1 : 0);
+      if (patch.toonflow_follow_up) {
+        const durable = buildTerminalUpdate(id, 'completed', { ...opts, durablePostMerge: true,
+          mergeResult: { ...opts.mergeResult, toonflow_post_merge_relay: { state: 'pending' } } });
+        expect((await db.query(durable.sql, durable.params)).rowCount).toBe(1);
+      }
+      await db.query('DELETE FROM tasks WHERE id=$1', [id]);
+    }
+  });
   it('真实中央技能候选不经二次签发，SQL 与 JS 共用同一判据和同一候选', async () => {
     const db = database();
     const id = randomUUID(), payload = {work_kind:'coding_mutation',repo:'cecelia',base_sha:'b'.repeat(40)};

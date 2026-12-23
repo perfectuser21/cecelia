@@ -22,7 +22,7 @@ done
 if [[ -z "$BRANCH" && -z "$TASK_ID" ]]; then
     echo "用法: $0 --branch <branch> [--task-id <id>] [--skill <skill>] [--dry-run]" >&2
     echo "  --branch   功能分支名（如 cp-03131205-xxx-cx）" >&2
-    echo "  --task-id  Brain Task ID（用于从 Brain 读取原始需求和已有 PrepPRD）" >&2
+    echo "  --task-id  Brain Task ID（用于从 Brain 读取原始需求和历史记录）" >&2
     echo "  --skill    执行的 Skill（默认 dev）" >&2
     echo "  --dry-run  不实际调用 codex-bin，只打印会执行的命令" >&2
     exit 1
@@ -121,7 +121,7 @@ task_materials() {
         [
             ("标题：" + (.title | text)),
             ("原始需求：" + (.description | text)),
-            ("已登记 PrepPRD：" + (.result.coding_pathway_prep_prd.prd? | text))
+            ("旧单补充材料（不扩大授权）：" + (.result.coding_pathway_prep_prd.prd? | text))
         ] | select(length > 0) | join("\n")
     ' <<< "$TASK_SNAPSHOT" 2>/dev/null || echo '任务材料未取到，请从 Brain 读回原单。'
 }
@@ -151,6 +151,9 @@ provider: codex
 started: $(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)
 retry_count: 0
 EOF
+            if [[ -n "$TASK_ID" ]]; then
+                printf 'step_4_ship: pending\n' >> "$DEV_MODE_FILE"
+            fi
             cp "$DEV_MODE_FILE" "$DEV_LOCK_FILE"
             echo "✅ 初始化 .dev-mode 和 .dev-lock for branch: $BRANCH"
         else
@@ -179,9 +182,9 @@ fi
 coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
-        echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
+        echo '这是已派发的开发任务。通过 /dev 读取固定版 P-Stack 的 Poteto Mode 和适用 PLAY，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
         echo '完整交付授权下读取同版 autonomous-run 与 autopilot-full。已有 dispatcher 持有执行权和恢复责任，勿递归启动本机监督者。受保护分阶段运行只做本次获准的工作。'
-        echo '按固定 /dev 的 PLAY 核实意图和验收标准。原始需求本身不代表规格已确定。读回原单，已有 PrepPRD 时沿用，从首个缺少证据的步骤继续。'
+        echo '按原版 PLAY 核实意图和验收标准，从首个缺少证据的步骤继续。'
         echo '由未参与实现的验证者按 P-Stack 独立评审，逐项用相同输入在最新基线和候选完整 HEAD 双版实测，记录运行身份、操作、输出和结论。用 engine-ship 将验证者 verifier、head_sha、命令、结果、产物绝对路径和摘要登记到 ship_candidate.evidence，用 dod_evidence 绑定原验收项。开发者不得代验或自填通过。'
         echo '对开放的 PR，原负责人按固定版 Babysit drive，通过本发布版 /dev 指定的入口调用原生 scripts/watch-pr/watch-pr，跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前核对当前 HEAD，读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
@@ -192,11 +195,10 @@ coding_pathway_context() {
 ' "$POTETO_TOONFLOW_MANAGED_BASE"
         fi
         if [[ -n "${POTETO_TOONFLOW_SHIPPING_RUN_ROOT:-}" ]]; then
-            cat <<'PREPARATION'
-先 GET $BRAIN_API_URL/api/brain/tasks/$TASK_ID，读取原单 description、claimed_by、payload.current_run_id 和已有 PrepPRD。按冻结的 PLAY 和 DoD 梳理目标、改动范围、约束和可验证的验收；能从仓库和原单核实的内容直接核实。只有会实质改变结果且无法从已有资料确定的取舍才发起澄清。需求清楚时直接继续。
-开始改代码前 PATCH 同一个地址，Content-Type: application/json，只写 {"result":{"coding_pathway_prep_prd":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","prd":"写明目标、范围、约束和可验证的验收","next_steps":[]}}}。随后 GET 读回原单确认。已有 PrepPRD 时沿用。
-仅在原需求明确要求登记下一棒或后续任务时，按授权内容在 next_steps 记录可直接执行的复核工作，格式为 {"kind":"dispatch_headless","title":"具体复核标题","detail":"原需求授权的复核内容与交付物"}。如果用户要求复核 CONTRIBUTING.md 中的仓库内章节链接并交报告，在该下一棒对象额外写 "link_review":{"labels":["链接的可见标题"]}，只列原需求要求核对的标题，最多 12 项。普通验收仍走本单 DoD。交付原 PR 前再次读回 PrepPRD 和下一棒，Brain 合并后负责登记子任务。
-PREPARATION
+            cat <<'FOLLOW_UP'
+仅在原需求明确要求登记下一棒或后续任务时，读回 $BRAIN_API_URL/api/brain/tasks/$TASK_ID 的原授权与已有下一棒。已有记录沿用，不重复写入。缺少时向同一地址 PATCH {"result":{"toonflow_follow_up":{"schema_version":1,"task_id":"原任务 id","actor":"当前 claimed_by","run_id":"当前 payload.current_run_id","next_steps":[{"kind":"dispatch_headless","title":"具体复核标题","detail":"原需求授权的复核内容与交付物"}]}}}，交付前读回确认。合并后由 Brain 登记子任务。
+如果原需求明确要求下一棒复核 CONTRIBUTING.md 中的仓库内章节链接并交报告，在该下一棒对象额外写 "link_review":{"labels":["链接的可见标题"]}，只列原需求要求核对的标题，最多 12 项。普通验收留在本单。
+FOLLOW_UP
         fi
         if [[ -n "$SHIPPING_RUN_ROOT" ]]; then
             printf '受保护合并只能向宿主请求。仅在原单授权合并、你明确交付此候选且已读回原单当前候选的独立验证证据时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \

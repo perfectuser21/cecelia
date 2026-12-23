@@ -2,7 +2,12 @@ import { reviewLinkLabels } from './toonflow-link-review.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
-export const TOONFLOW_PREPARATION = 'coding_pathway_prep_prd';
+const LEGACY = 'coding_pathway_prep_prd';
+const FOLLOW_UP_KEY = 'toonflow_follow_up';
+
+export function hasToonflowPlan(result) {
+  return result != null && (Object.hasOwn(result, LEGACY) || Object.hasOwn(result, FOLLOW_UP_KEY));
+}
 
 const { matchesToonflowCodingPayload } = managedRepositories;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -16,29 +21,45 @@ function dispatchStep(step) {
       || (Object.keys(step).length === 4 && reviewLinkLabels(step.link_review) !== null));
 }
 
-export function readToonflowPreparation(task, plan = task.result?.[TOONFLOW_PREPARATION]) {
-  const { description = '' } = task;
-  const followUp = FOLLOW_UP.test(description) || ENGLISH_FOLLOW_UP.test(description);
+export const nativeFollowUpSql = `(tasks.result->'ship_candidate' ? 'dod_evidence'
+  AND (tasks.result ? '${FOLLOW_UP_KEY}' OR tasks.result #> '{${LEGACY},next_steps,0}' IS NOT NULL
+    OR to_jsonb(tasks)->>'description' ~ $request$${FOLLOW_UP.source}$request$
+    OR to_jsonb(tasks)->>'description' ~* $request$${ENGLISH_FOLLOW_UP.source.replace('\\b', '\\y')}$request$))`;
+
+function requested(task) {
+  return FOLLOW_UP.test(task.description) || ENGLISH_FOLLOW_UP.test(task.description);
+}
+
+export function readToonflowPreparation(task, result = task.result) {
+  if (!hasToonflowPlan(result)) return null;
+  const legacy = Object.hasOwn(result, LEGACY);
+  if (legacy && Object.hasOwn(result, FOLLOW_UP_KEY)) return null;
+  const plan = result[legacy ? LEGACY : FOLLOW_UP_KEY];
   if (plan?.schema_version !== 1 || plan.task_id !== task.id || !boundedText(plan.actor, 200)
-    || Object.keys(plan).length !== 6 || !UUID.test(plan.run_id ?? '') || !boundedText(plan.prd, 16000)
-    || !Array.isArray(plan.next_steps) || plan.next_steps.length > 20
-    || (plan.next_steps.length > 0) !== followUp || !plan.next_steps.every(dispatchStep)) return null;
+    || typeof plan.run_id !== 'string' || !UUID.test(plan.run_id) || !Array.isArray(plan.next_steps) || plan.next_steps.length > 20
+    || (plan.next_steps.length > 0) !== requested(task) || !plan.next_steps.every(dispatchStep)) return null;
+  if (legacy ? Object.keys(plan).length !== 6 || !boundedText(plan.prd, 16000)
+    : Object.keys(plan).length !== 5 || !plan.next_steps.length) return null;
   return plan;
 }
 
+export function invalidToonflowFollowUp(task) {
+  return (requested(task) || hasToonflowPlan(task.result)) && !readToonflowPreparation(task);
+}
+
 export function toonflowPreparationMutationError(task, patch, status) {
-  if (!patch || !Object.hasOwn(patch, TOONFLOW_PREPARATION)) return null;
-  const old = task.result?.[TOONFLOW_PREPARATION];
-  const next = patch[TOONFLOW_PREPARATION];
-  if (old != null && isDeepStrictEqual(old, next)) return null;
-  if (old != null) {
-    return { code: 'TOONFLOW_PREPARATION_IMMUTABLE', error: '原任务的 PrepPRD 和下一棒已经登记' };
+  if (!hasToonflowPlan(patch)) return null;
+  if (hasToonflowPlan(task.result)) {
+    if ([LEGACY, FOLLOW_UP_KEY].every(key => !Object.hasOwn(patch, key)
+      || (Object.hasOwn(task.result, key) && isDeepStrictEqual(task.result[key], patch[key])))) return null;
+    return { code: 'TOONFLOW_PREPARATION_IMMUTABLE', error: '原任务的下一棒已冻结' };
   }
+  const next = readToonflowPreparation(task, patch);
   if (task.status !== 'in_progress' || task.result?.ship_terminal || (status !== undefined && status !== 'in_progress')
     || task.task_type !== 'codex_dev' || task.executor_kind !== 'external-worker'
-    || !matchesToonflowCodingPayload(task.payload) || !readToonflowPreparation(task, next)
+    || !matchesToonflowCodingPayload(task.payload) || !next
     || next.actor !== task.claimed_by || next.run_id !== task.payload.current_run_id) {
-    return { code: 'TOONFLOW_PREPARATION_INVALID', error: 'PrepPRD 须绑定原任务、当前认领人与运行，并记录原需求明确授权的复核任务' };
+    return { code: 'TOONFLOW_PREPARATION_INVALID', error: '下一棒须由原需求明确授权并绑定原任务、当前认领人与运行' };
   }
   return null;
 }

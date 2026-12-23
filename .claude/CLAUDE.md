@@ -95,23 +95,7 @@ Brain (Node.js, port 5221)
 
 ---
 
-## 6. Shell Alias 配置（强推荐）
-
-为让 Stop Hook 循环机制对**交互模式**也生效，用户 `~/.zshrc` 或 `~/.bashrc` 加：
-
-```bash
-alias claude='bash /Users/administrator/perfect21/cecelia/scripts/claude-launch.sh'
-```
-
-**原理**：`claude-launch.sh` 强制 `--session-id` + export `$CLAUDE_SESSION_ID`，让 `worktree-manage.sh` 能写正确的 owner_session，Stop Hook 能精确匹配 .dev-lock。
-
-**不加 alias 的后果**：交互 claude 无 session_id → owner_session=unknown → Stop Hook 永远 mismatch → exit 0 放行 → assistant 中途退出 → /dev 循环失效。
-
-Headless 模式（Brain 派）由 `cecelia-run.sh` 自动走 launcher，无需用户配置。
-
----
-
-## 7. 禁止事项
+## 6. 禁止事项
 
 - 不允许"估计" tick / action 数量
 - 不允许编造架构
@@ -209,7 +193,7 @@ Sub Area 对应关系：`packages/brain/` → brain，`scripts/dev/` → 开发�
 10. 不允许凭记忆/猜测编造架构、跳过 DevGate、引用已废弃的旧路径。
 
 ### 任务追踪
-11. 编程从团队 `/dev` 读取固定 P-Stack 的 Poteto Mode 和适用 PLAY。先核实意图与验收，按原剧本推进。授权明确时 PrepPRD 后继续，原负责人按 Babysit 和 Shipping 跟进至约定交付。
+11. 编程只用 P-Stack。原负责人通过团队 `/dev` 读取固定版本的 Poteto Mode，按适用的原版 PLAY 执行，按 Babysit 和 Shipping 跟进至授权的交付结果。
 12. 任务生命周期状态通过 Brain API（`localhost:5221`）管理，不使用临时 ad-hoc 状态记录。
 
 ### 决策留痕

@@ -31,7 +31,8 @@ it('list只读取私有真实Git仓库并输出该仓库worktree', () => {
 it('skill实际init-or-check入口在主仓创建工作树并输出可读回的锁身份', () => {
   const fixture = nativeWorktreeFixture();
   try {
-    const result = fixture.run('bash', [WORKTREE_MANAGE, 'init-or-check', 'skill-entry']);
+    const taskId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b31';
+    const result = fixture.run('bash', [WORKTREE_MANAGE, 'init-or-check', 'skill-entry'], { CECELIA_TASK_ID: taskId });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const worktree = worktreePathFromOutput(result.stdout);
     assert.equal(worktree, join(fixture.worktrees, 'repo/skill-entry'));
@@ -40,6 +41,11 @@ it('skill实际init-or-check入口在主仓创建工作树并输出可读回的�
     const lock = JSON.parse(readFileSync(join(worktree, locks[0]), 'utf8'));
     assert.equal(lock.owner_session, 'native-fixture-session');
     assert.equal(lock.worktree_path, worktree);
+    assert.equal(lock.task_id, taskId);
+    const marker = readFileSync(join(worktree, '.dev-mode.' + lock.branch), 'utf8');
+    assert.deepEqual(marker.match(/^task_id:.*$/gm), [`task_id: ${taskId}`]);
+    assert.deepEqual(marker.match(/^step_.*$/gm), ['step_4_ship: pending']);
+    assert.doesNotMatch(marker, /^harness_mode:/m);
     assert.equal(fixture.git('branch', '--show-current'), 'main');
   } finally { fixture.dispose(); }
 });

@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveGitHubToken } from '../github-credentials.js';
 import { readToonflowMergedRevision } from './central-toonflow-merge.js';
-import { codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
+import { shippingTerminalMatches, usesShippingEvidence } from './shipping-evidence.js';
+import { readTaskCodingSelection, codingPathwayCompletionError, hasCompleteCodingPathwayEvidence, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
 import { verifyTaskCompletionPr } from './task-completion-pr.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
-import { readToonflowPreparation, TOONFLOW_PREPARATION } from './toonflow-preparation.js';
+import { readToonflowPreparation, invalidToonflowFollowUp } from './toonflow-preparation.js';
 import { reviewLinkLabels, TOONFLOW_LINK_REVIEW_PENDING, verifyToonflowLinks } from './toonflow-link-review.js';
 import { buildHandoff } from '../handoff.js';
 import { transaction } from '../execution-directory/store.js';
@@ -68,7 +69,7 @@ function handoffDigest(handoff) {
 function completedHandoff(task, context, observed, url) {
   const prior = task.result.handoff;
   const preparation = readToonflowPreparation(task);
-  if (task.result[TOONFLOW_PREPARATION] && !preparation) return null;
+  if (invalidToonflowFollowUp(task)) return null;
   const completed = buildHandoff({ task_id: task.id, title: context.selection.intent, verdict: 'PASS',
     done: [`GitHub PR 已合并到 ${observed.merge_sha}，合并树 ${observed.merge_tree}`, ...context.selection.acceptance],
     artifacts: { pr_urls: [url], branch: context.branch }, next_steps: preparation?.next_steps,
@@ -85,28 +86,48 @@ function completedHandoff(task, context, observed, url) {
     artifacts: { ...completed.artifacts, ...prior.artifacts, pr_urls: [...new Set([...priorUrls, url])] } };
 }
 
+function nativeContext(task) {
+  const { ship_candidate: candidate } = task.result;
+  const plan = readToonflowPreparation(task);
+  const selection = readTaskCodingSelection(task, { allowReleasedClaim: true });
+  if (task.result[TOONFLOW_POST_MERGE_RECEIPT] || !selection || !plan?.next_steps.length
+    || !hasCompleteCodingPathwayEvidence(task)) return null;
+  const { repo, pr_number: pr, head_sha: head } = candidate;
+  const identity = { repo, pr, head, base: task.payload.base_sha };
+  return { identity, branch: task.payload.branch, mergeSha: task.result.ship_terminal?.merge_sha, selection,
+    binding: { task_id: task.id, ...identity, development_run_id: candidate.current_run_id,
+      development_actor: candidate.actor, playbook: selection.playbook, source_revision: selection.source_revision } };
+}
+
 export async function finishToonflowPostMerge({ pool, task, readGitHub, verifyDelivery }) {
-  const context = toonflowPostMergeContext(task);
-  if (!context || codingPathwayCompletionError(task, 'completed', { durablePostMerge: true })) return false;
+  const native = usesShippingEvidence(task.result);
+  const context = native ? nativeContext(task) : toonflowPostMergeContext(task);
+  if (!context) return false;
   const proof = task.result[TOONFLOW_POST_MERGE_RECEIPT];
-  if (!proof) return false;
   const observed = await readToonflowMergedRevision(context.identity, context.branch, readGitHub,
     context.mergeSha, { includePull: true });
   if (!observed) return false;
-  const expected = buildPostMergeEvidence(task, context, observed, proof, proofFormat);
-  if (!expected || !isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification)) return false;
+  if (!native) {
+    if (!proof) return false;
+    const expected = buildPostMergeEvidence(task, context, observed, proof, proofFormat);
+    if (!expected || !isDeepStrictEqual(task.result.coding_pathway_verification, expected.coding_pathway_verification)) return false;
+  }
 
   const { pull } = observed;
-  const mergedPr = await verifyTaskCompletionPr(task, {}, { verifyDelivery, readPr: async () => ({
+  const terminal = native ? { schema_version: 1, task_id: task.id, actor: task.claimed_by, repo: context.identity.repo,
+    pr_number: context.identity.pr, pr_url: pull.html_url, head_sha: context.identity.head, pr_state: 'MERGED',
+    merge_sha: observed.merge_sha, pending_criteria: [] } : { ...task.result.ship_terminal, pending_criteria: [] };
+  if (native && task.result.ship_terminal && !isDeepStrictEqual(task.result.ship_terminal, terminal)) return false;
+  if (codingPathwayCompletionError(task, 'completed', { durablePostMerge: true, terminal })) return false;
+  const mergedPr = await verifyTaskCompletionPr(task, { result: { ship_terminal: terminal } }, { verifyDelivery, readPr: async () => ({
     url: pull.html_url, state: 'MERGED', mergeCommit: { oid: observed.merge_sha }, mergedAt: pull.merged_at, headRefOid: pull.head.sha,
     baseRefName: pull.base.ref, headRefName: pull.head.ref, isCrossRepository: pull.base.repo.id !== pull.head.repo.id,
   }) });
   if (!mergedPr || mergedPr.headSha !== context.identity.head) return false;
-  const terminal = { ...task.result.ship_terminal, pending_criteria: [] };
   const handoff = completedHandoff(task, context, observed, mergedPr.url);
   if (!handoff) return false;
   const relay = { schema_version: RELAY_SCHEMA, state: 'pending', ...context.binding,
-    merge_sha: observed.merge_sha, merge_tree: observed.merge_tree, post_merge_run_id: proof.qa_run_id,
+    merge_sha: observed.merge_sha, merge_tree: observed.merge_tree, ...(native ? {} : { post_merge_run_id: proof.qa_run_id }),
     handoff_sha256: handoffDigest(handoff) };
   const updated = await finalizeTask(pool, task.id, 'completed', {
     relay: false, onlyIfStatus: 'in_progress', durablePostMerge: true,
@@ -139,6 +160,11 @@ function authorizedRelay(task, marker) {
     || !Array.isArray(terminal?.pending_criteria) || terminal.pending_criteria.length !== 0
     || marker.merge_sha !== terminal.merge_sha || marker.post_merge_run_id !== proof?.qa_run_id) return false;
 
+  if (usesShippingEvidence(task.result)) {
+    const context = nativeContext(task);
+    return context && shippingTerminalMatches(task.result)
+      && Object.entries(context.binding).every(([key, value]) => marker[key] === value);
+  }
   const frozen = { ...task, status: 'in_progress', claimed_by: marker.development_actor,
     result: { ...task.result, ship_terminal: { ...terminal,
       pending_criteria: task.result.coding_pathway_stage_verification?.pending_criteria } } };
@@ -203,8 +229,8 @@ export async function replayToonflowPostMergeRelay({ pool, taskId, readGitHub, a
     const marker = before?.result?.[TOONFLOW_POST_MERGE_RELAY];
     if (!authorizedRelay(before, marker)) return false;
     const preparation = readToonflowPreparation(before);
-    if (before.result[TOONFLOW_PREPARATION] && (!preparation
-      || !isDeepStrictEqual(preparation.next_steps, before.result.handoff.next_steps))) return false;
+    if (invalidToonflowFollowUp(before) || (preparation
+      && !isDeepStrictEqual(preparation.next_steps, before.result.handoff.next_steps))) return false;
     const outcome = await afterCompletion(pool, taskId, 'completed', { sessionId: ACTOR });
     if (outcome?.relayed !== true || !Array.isArray(outcome.relay?.skipped)
       || outcome.relay.skipped.some(step => step.error)) return false;

@@ -39,6 +39,7 @@ async function run(t, { candidateAt = 1, workspace = false, remote = {}, rejectR
   writeFileSync(github, '');
   const codex = join(bin, 'codex-fixture');
   writeFileSync(codex, `#!${process.execPath}
+require('node:fs').copyFileSync('.dev-mode.${branch}', process.env.CALLS + '.marker');
 require('node:fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.at(-1)) + '\\n');
 `, { mode: 0o700 });
   writeFileSync(join(bin, 'gh'), `#!${process.execPath}
@@ -85,7 +86,8 @@ console.log(process.env.GITHUB_PR);
       child.on('close', resolve);
     });
     const lines = path => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
-    return { status, stderr, prompts: lines(calls), github: lines(github) };
+    const marker = calls + '.marker';
+    return { status, stderr, marker, prompts: lines(calls), github: lines(github) };
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -93,7 +95,7 @@ console.log(process.env.GITHUB_PR);
 }
 
 function assertNativeDelivery(prompt) {
-  assert.doesNotMatch(prompt, /watchdog|MERGE_READY/i);
+  assert.doesNotMatch(prompt, /watchdog|MERGE_READY|PrepPRD|coding_pathway_prep_prd|toonflow_follow_up/i);
   assert.match(prompt, /Babysit drive/);
   assert.equal(prompt.match(/Babysit/g)?.length, 1);
   assert.equal(prompt.match(/scripts\/watch-pr\/watch-pr/g)?.length, 1);
@@ -126,6 +128,9 @@ test('第一次交候选后中断，第二轮复用同一 PR 和验收', async t
   assert.equal(result.status, 0, result.stderr);
   assertNativeDelivery(result.prompts[0]);
   assert.doesNotMatch(result.prompts[0], /request_merge/);
+  const marker = readFileSync(result.marker, 'utf8');
+  assert.deepEqual(marker.match(/^task_id:.*$/gm), [`task_id: ${taskId}`]);
+  assert.deepEqual(marker.match(/^step_.*$/gm), ['step_4_ship: pending']);
   assert.ok(result.prompts[1].includes(url));
   assertNativeDelivery(result.prompts[1]);
 });

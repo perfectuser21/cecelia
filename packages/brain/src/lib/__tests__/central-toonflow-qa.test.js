@@ -4,24 +4,9 @@ import { codingPathwayCompletionError, codingPathwayMutationError } from '../cod
 import { verifyTaskCompletionPr } from '../task-completion-pr.js';
 import { buildTerminalUpdate } from '../task-terminal.js';
 import { createCentralToonflowDeliveryJob, verifyToonflowNativeRegression } from '../central-toonflow-qa.js';
-import { repo, head, base, pr, mergeSha, mergeTree, branch, taskId, runId, otherId, url, github, setup, recordReview, closePull, recordPostQa } from './toonflow-delivery-fixture.js';
+import { repo, head, base, pr, mergeSha, mergeTree, branch, taskId, runId, otherId, url, github, setup, shipping, recordReview, closePull, recordPostQa } from './toonflow-delivery-fixture.js';
 
 describe('Toonflow 原生 P-Stack 候选', () => {
-  function shipping() {
-    const f = setup();
-    const result = f.task.result;
-    delete result.coding_pathway_stage_verification;
-    result.coding_pathway_selection.acceptance = ['原用例通过'];
-    const sha256 = 'a'.repeat(64);
-    Object.assign(result.ship_candidate, {
-      current_run_id: runId, facts: ['原用例通过'], recorded_at: '2026-12-05T00:00:00Z',
-      evidence: [{ path: '/fixture/independent.json', sha256, command: 'node --test', result: 'PASS',
-        verifier: 'codex:reviewer', head_sha: head }],
-      dod_evidence: { 原用例通过: sha256 },
-    });
-    return f;
-  }
-
   it('只用原候选独立报告与 DoD 通过原生 CI 后精确合并', async () => {
     const f = shipping();
     expect(await f.run(f.pool)).toMatchObject({ merged: 1 });
@@ -119,20 +104,21 @@ describe('中央 Toonflow 后置独立验证后的终态', () => {
 
   it.each([
     ['#验证你的改动', 'completed_no_pr', 'passed'],
+    ['#验证你的改动', 'completed_no_pr', 'passed', '## 验证你的改动', true],
     ['#不存在的章节', 'failed', 'failed'],
     ['./DELETED.md#验证你的改动', 'failed', 'failed'],
     ['https://external.invalid/#验证你的改动', 'failed', 'failed'],
     ['#测试', 'failed', 'failed', '<!--\n## 测试\n-->'],
     ['#测试', 'completed_no_pr', 'passed', '## [测试](README.md)'],
-  ])('合并后复核子任务走固定 GitHub 核验并保存 %s 的报告', async (target, status, linkStatus, heading = '## 验证你的改动') => {
-    const f = setup();
-    recordPostQa(f);
+  ])('合并后复核子任务走固定 GitHub 核验并保存 %s 的报告 %#', async (target, status, linkStatus, heading = '## 验证你的改动', native = false) => {
+    const f = native ? shipping() : setup();
+    if (!native) recordPostQa(f);
     f.task.description = '补充贡献指南。结单时请自动登记下一棒，负责核对贡献指南链接。';
     const nextSteps = [{ kind: 'dispatch_headless', title: '核对贡献指南链接', detail: '核对合并后的链接并输出报告',
       link_review: { labels: ['验证你的改动'] } }];
-    f.task.result.coding_pathway_prep_prd = {
+    f.task.result.toonflow_follow_up = {
       schema_version: 1, task_id: f.task.id, actor: f.task.claimed_by,
-      run_id: f.task.payload.current_run_id, prd: '补充贡献指南，保留现有路径并验收链接。', next_steps: nextSteps,
+      run_id: f.task.payload.current_run_id, next_steps: nextSteps,
     };
     await f.run(f.pool);
     expect(f.task.status).toBe('completed');

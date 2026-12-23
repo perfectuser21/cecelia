@@ -10,7 +10,7 @@ import { pinnedRelease } from './poteto-playbooks.js';
 import { readShippingEvidence, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
 import { mergeProtectedToonflowCandidate, readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
-import { readToonflowPreparation } from './toonflow-preparation.js';
+import { readToonflowPreparation, invalidToonflowFollowUp } from './toonflow-preparation.js';
 import { toonflowPostMergeContext } from './toonflow-post-merge-context.js';
 import { finishToonflowPostMerge, replayToonflowPostMergeRelay } from './toonflow-post-merge.js';
 
@@ -139,7 +139,7 @@ function approvedCandidate(task) {
     url: `https://github.com/${TOONFLOW.repo}/pull/${pr}` };
   const shipping = usesShippingEvidence(result);
   const verification = shipping ? readShippingEvidence(task) : verifyCodingMergeCandidate(task, candidate);
-  if (!verification || (shipping && (verification.pending_criteria.length || receipt.repo !== candidate.repo
+  if (!verification || (shipping && (invalidToonflowFollowUp(task) || verification.pending_criteria.length || receipt.repo !== candidate.repo
     || !pinnedRelease(result.coding_pathway_selection?.source_revision)))) return null;
   return { candidate, verification, branch: payload.branch, runId: payload.current_run_id,
     receiptId: payload.routing_receipt_id, actor: task.claimed_by, preparation: readToonflowPreparation(task) };
@@ -203,6 +203,11 @@ async function writePostMergeState(pool, task, patch) {
 }
 
 async function advancePostMerge(pool, task, expected, deps, readGitHub) {
+  if (task.result[TOONFLOW_POST_MERGE_RECEIPT] || (usesShippingEvidence(task.result) && expected.preparation?.next_steps.length)) {
+    const current = await currentCandidate(pool, task, expected, deps);
+    return current && await finishToonflowPostMerge({ pool, task: current, verifyDelivery: deps.verifyDelivery,
+      readGitHub }) ? 'observed' : 'held';
+  }
   const context = pendingPostMerge(task, { requireTerminal: false });
   if (!context) return 'held';
   const { candidate, branch } = expected;
@@ -236,12 +241,9 @@ async function advanceCandidate(pool, task, deps, readGitHub) {
   }
   const expected = approvedCandidate(task);
   if (!expected) return 'held';
-  if (task.result[TOONFLOW_POST_MERGE_RECEIPT]) {
-    const current = await currentCandidate(pool, task, expected, deps);
-    return current && await finishToonflowPostMerge({ pool, task: current, verifyDelivery: deps.verifyDelivery,
-      readGitHub }) ? 'observed' : 'held';
+  if (task.result[TOONFLOW_POST_MERGE_RECEIPT] || task.result.ship_terminal) {
+    return advancePostMerge(pool, task, expected, deps, readGitHub);
   }
-  if (task.result.ship_terminal) return advancePostMerge(pool, task, expected, deps, readGitHub);
   const approved = approvedMerge(task, expected);
   if (!approved) return 'held';
   const shipping = await deps.verifyShipping({ db: pool, task, expected, env: deps.env });
@@ -249,6 +251,9 @@ async function advanceCandidate(pool, task, deps, readGitHub) {
     return advancePostMerge(pool, task, expected, deps, readGitHub);
   }
   const outcome = await mergeCandidate(pool, task, expected, approved, deps, readGitHub);
+  if (outcome === 'merged' && usesShippingEvidence(task.result) && expected.preparation?.next_steps.length) {
+    await advancePostMerge(pool, task, expected, deps, readGitHub);
+  }
   if (outcome !== 'observed') return outcome;
   const postMerge = await advancePostMerge(pool, task, expected, deps, readGitHub);
   return postMerge === 'held' ? outcome : postMerge;
