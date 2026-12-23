@@ -211,6 +211,8 @@ describe('Brain 自有 legacy Codex adapter', () => {
   it.each([
     ['exact', '优化首页'],
     ['exact', '请勿创建下一棒。'],
+    ['exact', '登记下一棒检查 CONTRIBUTING.md 链接并交报告，不要修改文件。', 'links'],
+    ['exact', '登记下一棒不要改代码，只复核 CONTRIBUTING.md 链接。', 'links'],
     ['exact', '登记下一棒复核首页。当前任务需要检查 CONTRIBUTING.md 链接。', 'relay'],
     ['exact', '登记下一棒复核首页，无需检查 CONTRIBUTING.md 链接。', 'relay'],
     ['exact', '检查 CONTRIBUTING.md 链接。合并后登记下一棒复核首页。', 'relay'],
