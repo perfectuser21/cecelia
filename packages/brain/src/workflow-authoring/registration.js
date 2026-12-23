@@ -183,7 +183,8 @@ export async function registerWorkflow(client, definition, options = {}) {
     throw registrationError('workflow_ownership_conflict', '同 key 已属于其它能力、渠道或执行形态');
   }
   const sameVersion = workflow && workflow.version === definition.version;
-  const workspace = workflow?.source_repo === WORKSPACE || definition.source.repo === WORKSPACE;
+  const workspace = workflow?.source_repo === WORKSPACE
+    || (options.registrationProtocol === FREEZE_PROTOCOL && definition.source.repo === WORKSPACE);
   if ((options.expectedDefinitionVersionId !== undefined || options.expectedSourceCommit !== undefined) && !(workspace && sameVersion)) {
     throw registrationError('workflow_version_conflict', '同版刷新目标或版本已变化');
   }
