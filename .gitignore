@@ -192,4 +192,5 @@ apps/dashboard/.dev-preview.log
 /.claude/skills/engine-pr-watchdog/
 /.claude/skills/scripts/ci-poll.sh
 /.claude/skills/dev/scripts/read-poteto-play.sh
+/.claude/skills/dev/scripts/watch-pr
 /.claude/skills/dev/pstack.lock.json
