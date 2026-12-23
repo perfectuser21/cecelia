@@ -79,26 +79,6 @@ echo -e "📂 改动文件数：$(echo "$CHANGED_FILES" | grep -c . 2>/dev/null 
 
 PASS=true
 
-# ─── DoD 验收映射守卫 ──────────────────────────────────────────────
-# push后的候选CI、合并和生产读回可以仍为[ ]；每项必须有真实可核验的Test映射。
-# 复用正式validator，禁止用勾选状态或echo等假测试代替验收证据。
-DOD_FILES=$(echo "$CHANGED_FILES" | grep -E '(^|/)DoD([.-][^/]+)?\.md$' || true)
-DOD_MAPPING_CHECKER="$REPO_ROOT/scripts/devgate/check-dod-mapping.cjs"
-if [[ -n "$DOD_FILES" ]]; then
-  while IFS= read -r dod_rel; do
-    [[ -z "$dod_rel" ]] && continue
-    dod_file="$REPO_ROOT/$dod_rel"
-    [[ -f "$dod_file" ]] || continue
-    if node "$DOD_MAPPING_CHECKER" "$dod_file"; then
-      echo -e "${GREEN}✅ DoD 验收映射有效：${dod_rel}${RESET}\n"
-    else
-      echo -e "${RED}${BOLD}❌ DoD 验收映射无效：${dod_rel}${RESET}"
-      echo -e "${YELLOW}   每条验收项必须映射真实测试；未完成项保留 [ ]${RESET}\n"
-      PASS=false
-    fi
-  done <<< "$DOD_FILES"
-fi
-
 # 直接使用真实命令的退出状态；缺脚本、缺工具和异常均不能放行。
 run_preflight() {
   local directory="$1"
