@@ -86,6 +86,7 @@ export function independentCompletionCases(database) {
 }
 
 export function shippingCompletionCases(database) {
+  recoveryCases(database);
   it('真实中央技能候选不经二次签发，SQL 与 JS 共用同一判据和同一候选', async () => {
     const db = database();
     const id = randomUUID(), payload = {work_kind:'coding_mutation',repo:'cecelia',base_sha:'b'.repeat(40)};
@@ -113,5 +114,79 @@ export function shippingCompletionCases(database) {
       expect(codingPathwayCompletionError({id,task_type:'dev',claimed_by:actor,payload,result},'completed')===null).toBe(allowed);
       expect((await db.query(sql,params)).rowCount).toBe(allowed?1:0);
     }
+  });
+}
+
+export function previousExecution(candidate, selection, base) {
+  const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const {task_id, actor, repo, pr_number:pr} = candidate;
+  const head = 'e'.repeat(40), authority_digest = '9'.repeat(64), retry = '51214782821';
+  const criteria_sha256 = hash(selection.acceptance);
+  const run_id = hash([task_id,null,actor,repo,pr,base,head,authority_digest,criteria_sha256,retry])
+    .slice(0,32).replace(/^(.{8})(.{4})(.{4})(.{4})(.+)$/, '$1-$2-$3-$4-$5');
+  return {code:'CODING_MERGE_INDEPENDENT_RUN_FAILED',exit_code:1,development_run_id:null,
+    repo,pr,base,head,run_id,criteria_sha256,authority_digest,retry};
+}
+
+function recoveryCases(database) {
+  it('同一交互单换版须重新验证全部判据，原执行失败在普通和孤儿结单后可追溯', async () => {
+    const db = database();
+    const id = randomUUID(), base_sha = 'b'.repeat(40);
+    const {ship_candidate:c,coding_pathway_selection:selection} = codingStageReceipt(id);
+    selection.acceptance = ['新版本对照 "原输出", 保留空格','拒绝重放'];
+    const {repo,actor,head_sha,pr_url,pr_number} = c;
+    const failure = previousExecution(c, selection, base_sha);
+    const item = {verifier:'independent',head_sha,base_sha:'d'.repeat(40),command:'node --test',
+      result:'PASS+NOTES',path:'/tmp/independent',sha256:'c'.repeat(64)};
+    const payload = {work_kind:'coding_mutation',repo:'cecelia',headed_manual:'true',base_sha,
+      routing_receipt_id:randomUUID(), branch:'cp-recovery'};
+    const bindings = Object.fromEntries(selection.acceptance.map(k=>[k,item.sha256]));
+    const terminal = {schema_version:1,task_id:id,repo,actor,pr_number,pr_url,head_sha,pr_state:'MERGED',
+      merge_sha:'7'.repeat(40),pending_criteria:[]};
+    const result = {ship_terminal:terminal,coding_pathway_qa_failure:failure,coding_pathway_selection:selection,
+      ship_candidate:{...c,evidence:[item],dod_evidence:bindings}};
+    const task = {id,task_type:'dev',executor_kind:'headed-session',status:'in_progress',claimed_by:actor,payload,result};
+    const {readShippingEvidence,CODING_PATHWAY_COMPLETION_SQL,codingPathwayReadbackTerminalStatus} =
+      await import('../../lib/coding-pathway-completion.js');
+    await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
+    for (const [name,change] of [
+      ['旧提交', t=>{t.result.ship_candidate.head_sha=t.result.ship_terminal.head_sha=t.result.ship_candidate.evidence[0].head_sha=failure.head;}],
+      ['错任务', t=>{t.result.coding_pathway_qa_failure=previousExecution({...c,task_id:randomUUID()},selection,base_sha);}],
+      ['错判据', t=>{t.result.coding_pathway_selection.acceptance.reverse();}],
+      ['错PR', t=>{t.result.coding_pathway_qa_failure.pr++;}],
+      ['错运行', t=>{t.result.coding_pathway_qa_failure.run_id=randomUUID();}],
+      ['错来源', t=>{t.result.coding_pathway_qa_failure.authority_digest='1'.repeat(64);}],
+      ['明确拒绝', t=>{t.result.coding_pathway_qa_failure.verdict='FAIL';}],
+      ['其他退出', t=>{t.result.coding_pathway_qa_failure.exit_code=88;}],
+      ['非交互', t=>{t.payload.headed_manual='false';}],
+      ['自审', t=>{t.result.ship_candidate.evidence[0].verifier=actor;}],
+      ['再次失败', t=>{t.result.ship_candidate.evidence[0].result='FAIL';}],
+      ['缺基线', t=>{delete t.result.ship_candidate.evidence[0].base_sha;}],
+      ['缺判据', t=>{delete t.result.ship_candidate.dod_evidence[selection.acceptance[0]];}],
+      ['部分自证', t=>{
+        t.result.ship_candidate.evidence.push({path:'/local',command:'test',result:'PASS',sha256:'8'.repeat(64)});
+        t.result.ship_candidate.dod_evidence[selection.acceptance[0]]='8'.repeat(64);
+      }],
+      ['新提交独立通过', null],
+    ]) {
+      const current = structuredClone(task);
+      change?.(current);
+      const allowed = !change;
+      expect(Boolean(readShippingEvidence(current)),name).toBe(allowed);
+      for (const row of [current,{...current,status:'failed',claimed_by:null,
+        payload:{...current.payload,error_details:{type:'orphan_detected'}}}]) {
+        const gate = await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
+          FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`,[row]);
+        expect(gate.rows[0].allowed,name).toBe(allowed);
+      }
+    }
+    await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,executor_kind,payload,result) VALUES($1,'dev','in_progress',$2,'headed-session',$3,$4)",
+      [id,actor,payload,result]);
+    const {sql,params}=buildTerminalUpdate(id,'completed',{onlyIfStatus:'in_progress',codingMergeProof:{prUrl:pr_url,headSha:head_sha}});
+    expect((await db.query(sql,params)).rowCount).toBe(1);
+    const saved=(await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+    expect(saved.result.coding_pathway_qa_failure).toEqual(failure);
+    expect(codingPathwayReadbackTerminalStatus(saved,id)).toBe('completed');
+    expect(readShippingEvidence(saved).previous_failure).toMatchObject({run_id:failure.run_id,exit_code:1,reason:'unknown'});
   });
 }

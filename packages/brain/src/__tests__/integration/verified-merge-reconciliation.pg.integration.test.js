@@ -1,4 +1,4 @@
-import { independentFixture } from './independent-proof-fixture.js';
+import { independentFixture, previousExecution } from './independent-proof-fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -23,7 +23,7 @@ beforeAll(async () => {
   });
   await db.connect();
   await db.query(`CREATE TEMP TABLE tasks (
-    id uuid PRIMARY KEY, task_type text, description text, status text, updated_at timestamptz, completed_at timestamptz,
+    id uuid PRIMARY KEY, task_type text, executor_kind text, description text, status text, updated_at timestamptz, completed_at timestamptz,
     claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb, pr_url text,
     pr_status text, pr_merged_at timestamptz
   )`);
@@ -83,7 +83,7 @@ it('atomically completes once and replays without duplicating the audit event', 
   expect((await db.query("SELECT count(*)::int AS n FROM task_events WHERE task_id=$1 AND event_type='verified_merge_reconciled'", [id])).rows[0].n).toBe(1);
 });
 
-it('孤儿任务释放认领后只按原执行者、原独立证据和 GitHub 合并事实完成一次', async () => {
+it.each([false,true])('孤儿任务释放认领后按原独立证据和 GitHub 合并事实只完成一次，旧执行失败 %s', async recovery => {
   const id = randomUUID(), payload = {repo:'cecelia', branch:'cp-test', work_kind:'coding_mutation',base_sha:'b'.repeat(40)};
   const {coding_pathway_selection:selection} = codingReceipt(id);
   const repo='perfectuser21/cecelia', pr_url=`https://github.com/${repo}/pull/31`, digest='c'.repeat(64);
@@ -91,7 +91,12 @@ it('孤儿任务释放认领后只按原执行者、原独立证据和 GitHub �
     head_sha:HEAD,pr_state:'OPEN',merged:false,dod_evidence:{[selection.acceptance[0]]:digest},
     evidence:[{verifier:'independent',head_sha:HEAD,path:'/tmp/verifier',result:'PASS',command:'node --test',sha256:digest}]};
   const result={coding_pathway_selection:selection,ship_candidate:candidate};
-  await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result) VALUES($1,'dev','in_progress',$2,$3,$4)",
+  if (recovery) {
+    Object.assign(payload,{headed_manual:'true',routing_receipt_id:randomUUID()});
+    candidate.evidence[0].base_sha='d'.repeat(40);
+    result.coding_pathway_qa_failure=previousExecution(candidate,selection,payload.base_sha);
+  }
+  await db.query("INSERT INTO tasks(id,task_type,status,claimed_by,payload,result,executor_kind) VALUES($1,'dev','in_progress',$2,$3,$4,'headed-session')",
     [id,selection.actor,payload,result]);
   const {buildTerminalUpdate}=await import('../../lib/task-terminal.js');
   const {codingPathwayReadbackTerminalStatus, CODING_PATHWAY_COMPLETION_SQL}=await import('../../lib/coding-pathway-completion.js');
@@ -118,6 +123,7 @@ it('孤儿任务释放认领后只按原执行者、原独立证据和 GitHub �
     })};
   await expect(reconcileVerifiedMerge(deps)).resolves.toMatchObject({status:'completed',replay:false});
   expect(codingPathwayReadbackTerminalStatus(await load(),id)).toBe('completed');
+  if (recovery) expect((await load()).result.coding_pathway_qa_failure).toEqual(result.coding_pathway_qa_failure);
   await expect(reconcileVerifiedMerge(deps)).resolves.toMatchObject({status:'completed',replay:true});
   await db.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',$2) WHERE id=$1",[id,JSON.stringify('f'.repeat(40))]);
   await expect(reconcileVerifiedMerge(deps)).rejects.toMatchObject({code:'VERIFIED_MERGE_TERMINAL_CONFLICT'});
