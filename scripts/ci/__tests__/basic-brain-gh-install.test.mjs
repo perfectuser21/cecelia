@@ -26,14 +26,23 @@ function execute(command,args,options) {
     child.once('error',reject);child.once('close',code=>{clearTimeout(timeout);resolve({code,stdout,stderr});});
   });
 }
-async function fixture(t,{arch='x86_64',failures=0,badChecksum=false,version='2.45.0',tmpLayout=false,gcSensitive=false}={}) {
+async function fixture(t,{arch='x86_64',failures=0,badChecksum=false,version='2.45.0',tmpLayout=false,gcSensitive=false,checksFields='bucket, name',checksExit=0}={}) {
   const parent=await mkdtemp(join(tmpdir(),'brain-gh-install-'));t.after(()=>rm(parent,{recursive:true,force:true}));
   const root=tmpLayout?join(parent,'tmp','fixture'):parent;await mkdir(root,{recursive:true});
   for(const p of ['bin','tmp','out','home','payload'])await mkdir(join(root,p));
   const targetArch=arch==='aarch64'?'arm64':'amd64',folder='gh_2.45.0_linux_'+targetArch;
   await mkdir(join(root,'payload',folder,'bin'),{recursive:true});
   const gcProbe=gcSensitive?'[ "${GOGC-}" = off ] || { echo "runtime: lfstack.push (synthetic emulation fault)" >&2; exit 2; }\nprintf "%s" "$GOGC" > "$GOGC_TRACE"\n':'';
-  await writeFile(join(root,'payload',folder,'bin/gh'),'#!/bin/sh\n'+gcProbe+'printf "gh version '+version+' (synthetic)\\n"\n');
+  await writeFile(join(root,'payload',folder,'bin/gh'),`#!/bin/sh
+${gcProbe}case "$*" in
+  --version) echo "gh version ${version} (synthetic)" ;;
+  "pr checks --required --json name,bucket --help")
+    echo "JSON FIELDS"
+    echo "  ${checksFields}"
+    exit ${checksExit} ;;
+  *) exit 2 ;;
+esac
+`);
   await chmod(join(root,'payload',folder,'bin/gh'),0o755);
   const pack=await execute('/usr/bin/tar',['-czf',join(root,'package.tgz'),'-C',join(root,'payload'),folder],{env:{PATH:'/usr/bin:/bin'}});assert.equal(pack.code,0,pack.stderr);
   const body=await readFile(join(root,'package.tgz'));const hash=badChecksum?'0'.repeat(64):createHash('sha256').update(body).digest('hex');let requests=0;const urls=[];
@@ -58,6 +67,15 @@ async function fixture(t,{arch='x86_64',failures=0,badChecksum=false,version='2.
 }
 for(const arch of ['x86_64','aarch64'])test(`actual Docker RUN retries HTTP504 and installs fixed version for ${arch}`,async t=>{
  const x=await fixture(t,{arch,failures:1});assert.equal(x.code,0,x.stderr);assert.equal(x.requests,2);assert.match(x.installed,/2\.45\.0/);assert.ok(x.urls.every(u=>u.endsWith(arch==='aarch64'?'linux_arm64.tar.gz':'linux_amd64.tar.gz')));
+});
+for (const [reason,options] of [
+  ['拒绝参数',{checksExit:1}],
+  ['缺少 bucket',{checksFields:'name, state'}],
+  ['缺少 name',{checksFields:'bucket, workflow'}],
+]) test(`实际 RUN 拒绝不能读取必需检查的 gh（${reason}）`,async t=>{
+  const x=await fixture(t,options);
+  assert.ok(x.installed,'必须先安装成功');
+  assert.notEqual(x.code,0);
 });
 test('actual RUN refuses corrupt checksum before installing',async t=>{const x=await fixture(t,{badChecksum:true});assert.notEqual(x.code,0);assert.match(x.stdout+x.stderr,/checksum|FAILED/i);assert.equal(x.installed,null);});
 test('actual RUN rejects unsupported architecture before HTTP',async t=>{const x=await fixture(t,{arch:'unsupported'});assert.notEqual(x.code,0);assert.equal(x.requests,0);assert.equal(x.installed,null);});
