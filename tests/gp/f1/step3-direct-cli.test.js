@@ -473,3 +473,13 @@ it('后续失败及重复查询保留原拒绝，回到历史失败提交仍不�
   await expect(f.run()).rejects.toThrow('direct_qa_ineligible');
   expect(f.runs).toHaveLength(0);
 });
+
+it('新提交不能复用历史被拒运行编号', async () => {
+  const f = fixture();
+  const old = priorFailure(f, 'e'.repeat(40));
+  f.task.result.coding_pathway_qa_failure = old;
+  f.pin.run_id = old.run_id;
+  const q = await signedFixture(f);
+  await expect(q.submit()).rejects.toThrow();
+  expect(q.writeProof).not.toHaveBeenCalled();
+});
