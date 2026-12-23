@@ -42,10 +42,16 @@ export async function verifyWorkspaceFile({ client, app, post, counts, workspace
     const preview = await post('create', { input, options: { createTasks: false } });
     expect(preview.body.codingIntake).toMatchObject({ status: 'ready', repo,
       scopeEvidence: { file, nodeKey: 'orders', projectionRunId: workspaceRun, manifestVersionId: expect.any(String) } });
+    for (const suffix of ['', '的页面标题为订单确认', ' 离线读取失败']) {
+      const text = input.replace('的页面标题为订单管理', suffix);
+      const response = await post('create', { input: text, options: { createTasks: false } });
+      expect(response.body.codingIntake?.status, text).toBe('ready');
+    }
     expect((await post('create', { input })).status).toBe(401);
     for (const text of [
       input.replace('perfectuser21/', ''), input.replace('修改', '等我确认后修改'),
-      input.replace('的页面标题为订单管理', ' 等待审批'), input.replace('的页面标题为订单管理', ' 再调整设置'),
+      ...['等待审批', '再调整设置', '等我拍板后动手', '等审核通过后执行', '暂不执行', '然后改登录页',
+        '还有其他文件', '只分析原因'].map(suffix => input.replace('的页面标题为订单管理', ' ' + suffix)),
       ...['./' + file, '../' + file, '/' + file, file + ' 和 README.md', file + ' 与另一个文件',
         file + '，然后更新设置'].map(target => input.replace(file, target)),
     ]) {
