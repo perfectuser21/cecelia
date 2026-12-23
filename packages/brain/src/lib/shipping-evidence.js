@@ -39,7 +39,14 @@ export function shippingAssessment(task, selection) {
       || !posix.isAbsolute(item.path) || !['PASS','PASS+NOTES'].includes(verdict)) return null;
     verifier ??= item.verifier;
   }
-  if (['coding_pathway_qa_failure','workspace_protected_delivery_failure','toonflow_post_merge_qa_failure']
+  // 历史验收器未产出用例的回执只属于当时的 PR 提交。保留原记录。
+  if (Object.hasOwn(result,'coding_pathway_qa_failure')) {
+    const prior = result.coding_pathway_qa_failure;
+    if (prior?.code !== 'CODING_MERGE_INDEPENDENT_CASE_MISSING' || prior.exit_code !== 78
+      || prior.repo !== c.repo || prior.pr !== c.pr_number || typeof prior.head !== 'string'
+      || !sha.test(prior.head) || prior.head === c.head_sha) return null;
+  }
+  if (['workspace_protected_delivery_failure','toonflow_post_merge_qa_failure']
     .some(key => Object.hasOwn(result,key)) || failed.has(result.independent_e2e?.verdict)) return null;
   for (const [criterion, hash] of Object.entries(c.dod_evidence)) {
     if (!selection.acceptance.includes(criterion) || typeof hash !== 'string' || !local.has(hash.toLowerCase())) return null;
@@ -74,7 +81,15 @@ export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, no
     AND jsonb_typeof(candidate->'pr_number') = 'number' AND candidate->>'pr_number' ~ '^[1-9][0-9]*$'
     AND candidate->>'head_sha' ~ '^[a-f0-9]{40}$' AND tasks.payload->>'base_sha' ~ '^[a-f0-9]{40}$'
     AND candidate->>'head_sha' <> tasks.payload->>'base_sha'
-    AND NOT (tasks.result ?| ARRAY['coding_pathway_qa_failure','workspace_protected_delivery_failure','toonflow_post_merge_qa_failure'])
+    AND (NOT (tasks.result ? 'coding_pathway_qa_failure') OR (
+      tasks.result#>>'{coding_pathway_qa_failure,code}' = 'CODING_MERGE_INDEPENDENT_CASE_MISSING'
+      AND tasks.result#>'{coding_pathway_qa_failure,exit_code}' = '78'::jsonb
+      AND tasks.result#>'{coding_pathway_qa_failure,repo}' = candidate->'repo'
+      AND tasks.result#>'{coding_pathway_qa_failure,pr}' = candidate->'pr_number'
+      AND jsonb_typeof(tasks.result#>'{coding_pathway_qa_failure,head}') = 'string'
+      AND tasks.result#>>'{coding_pathway_qa_failure,head}' ~ '^[a-f0-9]{40}$'
+      AND tasks.result#>>'{coding_pathway_qa_failure,head}' <> candidate->>'head_sha'))
+    AND NOT (tasks.result ?| ARRAY['workspace_protected_delivery_failure','toonflow_post_merge_qa_failure'])
     AND coalesce(tasks.result#>>'{independent_e2e,verdict}','') NOT IN ('FAIL','FAILED','FAILURE','ERROR')
     AND terminal->'schema_version' = '1'::jsonb AND terminal->>'pr_state' = 'MERGED'
     AND jsonb_typeof(terminal->'merge_sha') = 'string' AND terminal->>'merge_sha' ~ '^[a-f0-9]{40}$'

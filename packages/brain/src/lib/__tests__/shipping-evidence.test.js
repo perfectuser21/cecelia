@@ -61,3 +61,15 @@ it('中央技能补登后历史阶段留作审计，历史拒绝字段仍阻止�
   copy.result.coding_pathway_qa_failure=null;
   await expect(check()).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
 });
+
+it('旧提交未生成验收用例时只保留历史，当前提交和归属不明的拒绝仍然有效', () => {
+  const copy=structuredClone(task);
+  const old={repo,pr:31,head:'e'.repeat(40),exit_code:78,code:'CODING_MERGE_INDEPENDENT_CASE_MISSING'};
+  copy.result.coding_pathway_qa_failure=old;
+  expect(readShippingEvidence(copy)?.pending_criteria).toEqual([]);
+  expect(copy.result.coding_pathway_qa_failure).toEqual(old);
+  for (const patch of [{head},{pr:32},{repo:'x/y'},{head:'?'},{code:'FAILED'},{exit_code:1}]) {
+    copy.result.coding_pathway_qa_failure={...old,...patch};
+    expect(readShippingEvidence(copy)).toBeNull();
+  }
+});
