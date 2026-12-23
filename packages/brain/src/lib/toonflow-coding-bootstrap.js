@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { readCanvasDiffPaths } from './canvas-batch-source-diff.js';
-import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, hasEarlierCodingPathwayVerification } from './coding-pathway-completion.js';
+import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, hasEarlierCodingPathwayVerification, readShippingEvidence } from './coding-pathway-completion.js';
+import { preservesShippingEvidence, usesShippingEvidence } from './shipping-evidence.js';
 import { CANVAS_SOURCE, canvasSourceFailure } from './canvas-batch-source-policy.js';
 
 const repo = CANVAS_SOURCE.source_repo;
@@ -119,12 +120,23 @@ export function assertToonflowBootstrapRoute(route) {
 function assertBootstrapProofAppend(task, candidate, patch) {
   const saved = task.result;
   const previous = saved?.ship_candidate;
-  const proof = patch?.coding_pathway_verification;
-  if (!previous || !proof || !isDeepStrictEqual(patch.ship_candidate, candidate) || Object.keys(patch).length !== 2
+  if (!previous || !isDeepStrictEqual(patch?.ship_candidate, candidate)
     || !Array.isArray(previous.evidence) || !Array.isArray(candidate.evidence)
-    || !isDeepStrictEqual({ ...candidate, evidence: previous.evidence }, previous)
     || !isDeepStrictEqual(candidate.evidence.slice(0, previous.evidence.length), previous.evidence)) reject();
 
+  if (usesShippingEvidence(saved)) {
+    if (Object.keys(patch).length !== 1
+      || !isDeepStrictEqual({ ...candidate, evidence: previous.evidence, dod_evidence: previous.dod_evidence }, previous)
+      || !readShippingEvidence(task) || !preservesShippingEvidence(saved, candidate)) reject();
+    const verified = readShippingEvidence({ ...task, result: { ...saved, ...patch } });
+    if (!verified || verified.pending_criteria.length
+      || candidate.evidence.some(item => item.base_sha !== undefined && item.base_sha !== task.payload.base_sha)) reject();
+    return;
+  }
+
+  const proof = patch.coding_pathway_verification;
+  if (!proof || Object.keys(patch).length !== 2
+    || !isDeepStrictEqual({ ...candidate, evidence: previous.evidence }, previous)) reject();
   const staged = codingPathwayCandidateVerification({ ...task, result: { ...saved, coding_pathway_verification: undefined } });
   if (!staged || !hasCompleteCodingPathwayEvidence({ ...task, result: { ...saved, ...patch } })
     || !staged.evidence.every(item => proof.evidence.some(binding => isDeepStrictEqual(binding, item)))) reject();

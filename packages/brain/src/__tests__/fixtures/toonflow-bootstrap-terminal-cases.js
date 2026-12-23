@@ -1,6 +1,5 @@
 import {expect} from 'vitest';
 
-// 和 watchdog 的 record_full_proof 一致，候选的身份与原登记保留，完整验收单列。
 export async function verifyBootstrapTerminal({shipping, shippingId, taskId, update, candidate, pull, diff, urls, setMaster, master, pool, withPriorFull}) {
   const revision='2f87c854fe3e2fcda44ca86b46ede35aad3c46b7';
   const actor=candidate.actor;
@@ -59,6 +58,7 @@ export async function verifyBootstrapTerminal({shipping, shippingId, taskId, upd
     {facts:[...initial.facts,'新增事实']}, {recorded_at:'2026-12-10T12:00:00Z'}, {actor:'其他人'},
     {evidence:[artifacts[1]]}, {evidence:[artifacts[1],report]}, {dod_evidence:initial.dod_evidence},
     {dod_evidence:{...final.dod_evidence,[criteria[0]]:artifacts[1].sha256}},
+    {evidence:[report,{...report,base_sha:previousHead},artifacts[1]]},
     {evidence:[report,{...artifacts[1],result:'FAIL'}]},
     {evidence:[report,{...artifacts[1],head_sha:candidate.head_sha,verifier:actor,result:'PASS'}]},
   ]) {
