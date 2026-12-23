@@ -25,7 +25,13 @@
         "apps/api/features/navigation.ts", "apps/api/features/navigation.test.ts",
         "apps/api/features/shared/components/CeceliaChat.tsx",
         "apps/api/features/cecelia/pages/ConsciousnessChat.tsx", "apps/api/features/cecelia/components/CommandPalette.tsx",
-        "packages/mcp-readonly/director.js", "packages/mcp-readonly/__tests__/director.test.js"
+        "packages/mcp-readonly/director.js", "packages/mcp-readonly/__tests__/director.test.js",
+        "packages/mcp-readonly/__tests__/director-projects.test.js",
+        "packages/mcp-readonly/__tests__/director-reads.test.js",
+        "packages/mcp-readonly/src/director-management.js",
+        "packages/mcp-readonly/src/director-projects.js",
+        "packages/mcp-readonly/src/director-reads.js",
+        "packages/mcp-readonly/src/director-writes.js"
       ]
     },
     { "key": "G2", "name": "收件箱", "value_stream_key": "butler", "order": 2, "aliases": ["F6"], "exact_paths": ["scripts/notion-create-issue.js"] },
