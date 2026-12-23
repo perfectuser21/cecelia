@@ -1,9 +1,11 @@
+import { usesShippingEvidence } from '../../src/lib/shipping-evidence.js';
+import { buildF1Evidence, readF1LayerObservations, validF1Authority } from '../../src/f1-authority-evidence/evidence.js';
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { compareCli } from './poteto-qa-direct-tool.mjs';
 import { prepareDirectCli } from './poteto-qa-direct-driver.mjs';
 import { canRefreshIndependentE2E } from '../../src/lib/poteto-independent-e2e.js';
-import { codingPathwayCandidateVerification, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
+import { readShippingCandidate, codingPathwayCandidateVerification, readCodingSelection } from '../../src/lib/coding-pathway-completion.js';
 import { CODING_MUTATION_TASK_TYPES } from '../../src/lib/task-type-registry.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -59,7 +61,7 @@ function liveQaStageContext(task, pin, pull) {
     && candidate?.schema_version === 1 && candidate.repo === pin.repo && candidate.pr_number === pin.pr
     && candidate.head_sha === pin.head && candidate.pr_state === 'OPEN' && candidate.merged === false
     && candidate.pr_url === `https://github.com/${pin.repo}/pull/${pin.pr}`, 'candidate_changed');
-  const verification = codingPathwayCandidateVerification(task);
+  const verification = usesShippingEvidence(task.result) ? readShippingCandidate(task) : codingPathwayCandidateVerification(task);
   assert(verification?.actor === candidate.actor && text(candidate.actor) && candidate.actor === task.claimed_by,
     'candidate_unverified');
   const run = payload.current_run_id ?? null;
@@ -175,16 +177,37 @@ export async function verifyDirectCli(input, { ledger, actor, entry, image, runS
     checks, notes: notes.join('\n'), verdict };
 }
 
+async function collectF1(pin, authority, probe, stdin, qa_run_id) {
+  const input_sha256 = hash(stdin);
+  const criteria = authority.layers.map(({ criterion }) => ({ criterion }));
+  const observe = async revision => {
+    const binding = { repo: pin.repo, task_id: pin.task_id, revision, candidate_revision: pin.head,
+      qa_run_id, stdin_sha256: input_sha256 };
+    const report = await probe({ ...binding, stdin, criteria, f1_authority: authority });
+    if (Object.keys(binding).some(key => report?.[key] !== binding[key])
+      || !Array.isArray(report.observations) || report.observations.length !== criteria.length)
+      throw Error('direct_qa_probe_mismatch');
+    return report.observations;
+  };
+  const base = readF1LayerObservations(authority, { head: pin.base, qa_run_id, input_sha256 }, await observe(pin.base), false);
+  const head = buildF1Evidence(authority, { head: pin.head, qa_run_id, input_sha256 }, await observe(pin.head));
+  return { f1_base_layers: base, f1_authority: head };
+}
+
 export async function collectDirectCli(pin, host) {
-  const report = await verifyDirectCli(pin, host);
+  const authority = await host.ledger.readAuthority(pin);
+  if (authority?.digest !== pin.authority_digest
+    || (authority !== null && (!validF1Authority(authority) || typeof host.probe !== 'function')))
+    throw Error('direct_qa_authority_invalid');
+  const report = await verifyDirectCli(pin, { ...host, authority });
   if (report.verdict === 'FAIL') throw Error('direct_qa_failed');
   const { evidence, actor, comparisons, checks, notes, verdict, binding } = report;
   const inputs = comparisons.map(({ evidence: pair }) => [pair.operation, pair.image]);
   const input = JSON.stringify(inputs.length === 1 ? inputs[0] : inputs);
   const input_sha256 = hash(input);
-  const f1 = host.collectF1 ? await host.collectF1(input, evidence.runId) : null;
-  if ((f1 && !pin.authority_digest) || f1?.f1_authority?.authority_digest !== pin.authority_digest)
-    throw Error('direct_qa_authority_invalid');
+  const f1 = authority ? await collectF1(pin, authority, host.probe, input, evidence.runId) : null;
+  if (!isDeepStrictEqual(authority, await host.ledger.readAuthority(pin)))
+    throw Error('direct_qa_authority_changed');
   const runs = comparisons.map(({ evidence: pair, ...metadata }, index) => {
     const fingerprint = hash(JSON.stringify(inputs[index]));
     const summarize = run => ({ revision: run.revision, code: run.code, input_sha256: fingerprint,

@@ -2,7 +2,8 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
-import { hasCompleteCodingPathwayEvidence } from './coding-pathway-completion.js';
+import { usesShippingEvidence } from './shipping-evidence.js';
+import { hasCompleteCodingPathwayEvidence, readShippingEvidence } from './coding-pathway-completion.js';
 import { verifyCodingDelivery } from './coding-delivery-readback.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 
@@ -25,12 +26,12 @@ async function githubPr(url) {
 }
 
 function identity(task) {
-  const verification = task.result?.coding_pathway_verification;
+  const verification = usesShippingEvidence(task.result) ? task.result.ship_candidate : task.result?.coding_pathway_verification;
   const match = PR.exec(verification?.pr_url ?? '');
   const base = task.payload?.base_sha;
   const head = verification?.head_sha;
   if (!match || !SHA.test(base ?? '') || !SHA.test(head ?? '') || base === head
-    || task.payload?.base_repo !== match[1]) reject('VERIFIED_MERGE_IDENTITY_INVALID');
+    || (task.payload?.base_repo ?? task.result?.ship_candidate?.repo) !== match[1]) reject('VERIFIED_MERGE_IDENTITY_INVALID');
   return { repo: match[1], pr: Number(match[2]), url: verification.pr_url, base, head };
 }
 
@@ -65,8 +66,9 @@ export async function reconcileVerifiedMerge({
   eligible(initial, verifyCodingEvidence);
 
   const expected = identity(initial);
-  const proof = readIndependent(initial, expected, []);
-  if (!proof || proof.verdict !== 'PASS') reject('VERIFIED_MERGE_EVIDENCE_INVALID');
+  const shipping = usesShippingEvidence(initial.result);
+  const proof = shipping ? readShippingEvidence(initial) : readIndependent(initial, expected, []);
+  if (!proof || (shipping ? proof.pending_criteria.length !== 0 : proof.verdict !== 'PASS')) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
@@ -98,7 +100,7 @@ export async function reconcileVerifiedMerge({
     merge_sha: mergeSha,
     merged_at: new Date(observed.mergedAt).toISOString(),
     qa_run_id: proof.qa_run_id ?? null,
-    qa_actor: proof.qa_actor ?? null,
+    qa_actor: proof.verifier ?? proof.qa_actor ?? null,
     reconciled_at: new Date().toISOString(),
   };
   const client = await pool.connect();

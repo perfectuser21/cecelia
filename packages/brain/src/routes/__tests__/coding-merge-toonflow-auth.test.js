@@ -29,7 +29,7 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
     ['get', '/candidate/independent'],
   ];
 
-  let app, query, fetchGithub, dispatchQa, reconcileMerge, observeCiFailure, other;
+  let app, query, fetchGithub, dispatchQa, reconcileMerge, other;
   beforeEach(() => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('CECELIA_INTERNAL_TOKEN', token);
@@ -61,12 +61,11 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
     vi.stubGlobal('fetch', fetchGithub);
     dispatchQa = vi.fn(async ({ action }) => ({ run_id: qaRun, status: action === 'start' ? 'accepted' : 'running' }));
     reconcileMerge = vi.fn(async () => ({}));
-    observeCiFailure = vi.fn();
     other = vi.fn((_req, res) => res.sendStatus(204));
     app = express();
     app.use(express.json());
     app.use(gate, createCodingMergeGateRouter({
-      pool: { query }, dispatchQa, reconcileMerge, observeCiFailure, ensureRecoveryAllowed: () => {},
+      pool: { query }, dispatchQa, reconcileMerge,
     }));
     app.get('/internal/unrelated', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), internalAuthOrLoopback, other);
   });
@@ -102,15 +101,14 @@ describe('Toonflow 产品 CI 的限权凭据', () => {
     expect(dispatchQa).not.toHaveBeenCalled();
   });
 
-  it('专用凭据无法 POST 写独立证据、恢复、修复结单、访问其他内部 API 或使用 HEAD/非规范路径', async () => {
+  it('专用凭据无法 POST 写独立证据、修复结单、访问其他内部 API 或使用 HEAD/非规范路径', async () => {
     await call('post', '/candidate/independent').send({ independent_e2e: { body: 'test', signature: 'test' } }).expect(401);
     await call('post', '/reconcile').send({ task_id: id }).expect(401);
-    await call('post', '/recover-ci').send({}).expect(401);
     await call('head', '/candidate').expect(401);
     await call('get', '/Candidate').expect(401);
     await call('get', '/candidate/').expect(401);
     await request(app).get('/internal/unrelated').set(scopedHeader, scopedToken).expect(401);
-    for (const effect of [query, dispatchQa, reconcileMerge, observeCiFailure, other]) expect(effect).not.toHaveBeenCalled();
+    for (const effect of [query, dispatchQa, reconcileMerge, other]) expect(effect).not.toHaveBeenCalled();
   });
 
   it('专用未配置、撞全局和错误认证头均拒绝，原服务继续授权', async () => {

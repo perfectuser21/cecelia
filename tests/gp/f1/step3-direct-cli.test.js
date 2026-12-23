@@ -27,7 +27,7 @@ function fixture() {
   const pull = { ...pin, base_ref: 'refs/heads/main', head_ref: branch, state: 'OPEN', merged: false };
   const runs = [];
   const host = { actor: 'codex:qa', entry: 'cli.mjs', image: 'sha256:' + 'c'.repeat(64),
-    ledger: { readTask: async () => task, readPullRequest: async () => pull },
+    ledger: { readAuthority: async () => null, readTask: async () => task, readPullRequest: async () => pull },
     runSession: async request => {
       const args = { ...(f.entry && {entry:f.entry}), args: f.args ?? ['show'], stdin: '用户输入' };
       const pair = await compareCli(request, args, async ({ revision, operation }) => {
@@ -51,6 +51,17 @@ function fixture() {
     run: () => verifyDirectCli(pin, host) };
   return f;
 }
+
+it('仅有 Shipping 候选时即可开展双版实测，不要求先有独立报告', async () => {
+  const f = fixture();
+  delete f.task.result.coding_pathway_stage_verification;
+  const candidate = f.task.result.ship_candidate;
+  candidate.dod_evidence = {};
+  candidate.facts = ['已登记候选'];
+  Object.assign(candidate.evidence[0], { command: 'node cli.mjs', result: '候选已提交' });
+  await expect(f.run()).resolves.toMatchObject({ verdict: 'PASS' });
+  expect(f.runs.map(run => run.revision)).toEqual([f.pin.base, f.pin.head]);
+});
 
 it('一名独立验收者直接用相同 CLI 操作得到两版结果，无需用例或审批', async () => {
   const f = fixture();
@@ -247,26 +258,61 @@ it('双版实跑结果不另造运行编号', async () => {
   expect(q.read().qa_run_id).toBe(f.pin.run_id);
 });
 
+it('正式 CLI 从同一受保护候选读取 F1 来源，跨单拒绝', async () => {
+  const { directHost } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-direct-session.mjs');
+  const { runProtectedF1Probe } = await import('../../../packages/brain/scripts/fleet-worker/poteto-qa-probe.mjs');
+  const { default: policy } = await import('../../../packages/brain/scripts/fleet-worker/coding-runner.cjs');
+  const { default: fs } = await import('node:fs');
+  const { pin } = fixture();
+  const profile = { brain_url:'http://localhost:5221', brain_token_file:'brain', github_token_file:'github' };
+  const fetchFn = vi.fn(async () => Response.json({ ...pin, verdict:'pass', authority:null }));
+  vi.stubGlobal('fetch',fetchFn);
+  try {
+    vi.spyOn(policy,'requireProtectedParents').mockImplementation(() => {});
+    vi.spyOn(fs,'openSync').mockImplementation(file => file);
+    vi.spyOn(fs,'fstatSync').mockReturnValue({isFile:()=>true,nlink:1,uid:0,mode:0o600,size:100});
+    vi.spyOn(fs,'closeSync').mockImplementation(() => {});
+    vi.spyOn(fs,'readFileSync').mockImplementation(file => file.endsWith('.json') ? JSON.stringify(profile) : file);
+    const host = directHost();
+    vi.restoreAllMocks();
+    expect(host.probe).toBe(runProtectedF1Probe);
+    await expect(host.ledger.readAuthority(pin)).resolves.toBeNull();
+    const [url,options] = fetchFn.mock.calls[0];
+    expect(url.pathname).toBe('/api/brain/internal/coding-merge/candidate/authority');
+    expect(Object.fromEntries(url.searchParams)).toEqual({repo:pin.repo,pr:String(pin.pr),base:pin.base,head:pin.head});
+    expect(options.headers['X-Internal-Token']).toBe('brain');
+    await expect(host.ledger.readAuthority({...pin,task_id:randomUUID()})).rejects.toThrow('direct_qa_authority_invalid');
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('直接验收仅接受受管 F1 双版全层观测并绑定原单读回', async () => {
-  const { f1LayerObservation, readF1LayerObservations, buildF1Evidence } = await import('../../../packages/brain/src/f1-authority-evidence/evidence.js');
+  const { f1LayerObservation } = await import('../../../packages/brain/src/f1-authority-evidence/evidence.js');
  const authority={schema_version:'f1-authority/v1',digest:'9'.repeat(64),activity_id:'aad25bdb-bdd6-47f4-9a99-e1176e23ac8b',workflow_id:'3c55862e-8507-4e8f-a249-a2db302a0c69',capability_id:'e6f803f2-8c48-4cce-a7a1-5b1bda5e9c29',activity_version_id:randomUUID(),workflow_version_id:randomUUID(),revision:'e'.repeat(40),source_set_sha256:'b'.repeat(64),contract_sha256:'c'.repeat(64),layers:['scripted','unexpected_observation','exploration'].map((layer,i)=>({layer,case_id:`f1.${layer}`,criterion:`F1 ${layer}`,driver_path:`packages/brain/scripts/f1-authority/${layer}.mjs`,content_sha256:String(i+1).repeat(64)}))};
   authority.digest = '3903bf8c139b5f2096464be937f6c2ed3d04aae8dde64b6bcced0f4df250df21';
   const f = fixture();
   const pin = { ...f.pin, authority_digest: authority.digest, run_id: randomUUID() };
   await expect(collectDirectCli(pin,f.host)).rejects.toThrow('direct_qa_authority_invalid');
-  f.host.collectF1 = async (input,qa_run_id) => {
-    const input_sha256 = createHash('sha256').update(input).digest('hex');
-    const observe = revision => authority.layers.map(layer => {
-      const exit = revision === pin.base ? 1 : 0;
-      const f1_layer = f1LayerObservation(authority, layer, { revision, qa_run_id, stdin_sha256: input_sha256 }, exit, Buffer.from('result'), Buffer.alloc(0));
+  f.host.ledger.readAuthority = vi.fn(async () => structuredClone(authority));
+  const observe = request => {
+    const observations = authority.layers.map(layer => {
+      const exit = request.revision === pin.base ? 1 : 0;
+      const f1_layer = f1LayerObservation(authority, layer, request, exit, Buffer.from('result'), Buffer.alloc(0));
       return { criterion:layer.criterion, passed:!exit, f1_layer, bytes:Buffer.from(JSON.stringify({ f1_layer })) };
     });
-    return {
-      f1_base_layers:readF1LayerObservations(authority,{head:pin.base,qa_run_id,input_sha256},observe(pin.base),false),
-      f1_authority:buildF1Evidence(authority,{head:pin.head,qa_run_id,input_sha256},observe(pin.head)),
-    };
+    return { ...request, observations };
   };
+  f.host.probe = vi.fn(observe);
   const proof = await collectDirectCli(pin,f.host);
+  expect(f.host.probe.mock.calls.map(([request]) => request.revision)).toEqual([pin.base,pin.head]);
+  expect(proof.f1_base_layers.map(layer => layer.exit_code)).toEqual([1,1,1]);
+  f.host.probe.mockImplementationOnce(request => ({ ...observe(request), task_id:randomUUID() }));
+  await expect(collectDirectCli(pin,f.host)).rejects.toThrow('direct_qa_probe_mismatch');
+  f.host.ledger.readAuthority.mockResolvedValueOnce(authority).mockResolvedValueOnce(null);
+  await expect(collectDirectCli(pin,f.host)).rejects.toThrow('direct_qa_authority_changed');
+  await expect(collectDirectCli(f.pin,f.host)).rejects.toThrow('direct_qa_authority_invalid');
   f.task.result.independent_e2e = proof;
   expect(readIndependentE2E(f.task,pin,[],authority)?.verdict).toBe('PASS');
   expect(readIndependentE2E(f.task,pin,[],null)).toBeNull();

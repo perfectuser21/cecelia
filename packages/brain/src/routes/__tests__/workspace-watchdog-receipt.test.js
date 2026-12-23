@@ -56,7 +56,7 @@ describe('Workspace 合并前只读验收回执', () => {
       ref: 'refs/heads/main', object: { type: 'commit', sha: base },
     } : {
       number, html_url: pullUrl, state: 'open', draft: false, merged: false,
-      head: { sha: head, repo: { full_name: workspace } },
+      head: { sha: head, ref: 'cp-workspace', repo: { full_name: workspace } },
       base: { sha: base, ref: 'main', repo: { full_name: workspace, default_branch: 'main' } },
     }));
     vi.stubEnv('GITHUB_TOKEN', githubToken);
@@ -69,6 +69,20 @@ describe('Workspace 合并前只读验收回执', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it('只从 Shipping 原候选读取独立报告，不要求额外凭据', async () => {
+    delete row.result.independent_e2e;
+    delete row.result.coding_pathway_verification;
+    Object.assign(row.payload, { branch: 'cp-workspace', base_sha: base, repo: 'zenithjoy-workspace' });
+    Object.assign(row.result.ship_candidate, {
+      current_run_id: developmentRun, facts: ['已独立验证'], dod_evidence: { '原用例通过': artifact.sha256 },
+      evidence: [{ ...artifact, command: 'node --test', verifier: 'reviewer', result: 'PASS', head_sha: head }],
+    });
+    const read = () => request(app).get(endpoint).query({ pr: number, head, base });
+    expect((await read().expect(200)).body).toMatchObject({ head, base, verifier: 'reviewer' });
+    row.result.ship_candidate.evidence[0].result = 'FAIL';
+    await read().expect(409);
   });
 
   it('在任务只读入口核验同一真实 PR 和独立证据，只返回合并所需身份', async () => {

@@ -213,6 +213,14 @@ export function selectPotetoQaManifest(repo, { legacyFile, workspaceFile, toonfl
   return manifest;
 }
 
+export function runProtectedF1Probe(request) {
+  if (request.repo !== CECELIA_QA_REPO || !validF1Authority(request.f1_authority)) fail('f1_authority_untrusted');
+  const manifest = selectPotetoQaManifest(CECELIA_QA_REPO, {
+    legacyFile: '/usr/local/etc/cecelia/poteto-qa-cases.json',
+  });
+  return createPotetoQaProbe({ manifest, readFile: file => fs.readFileSync(requireRootProtected(file)) })(request);
+}
+
 async function main() {
   const input = fs.readFileSync(0, { encoding: 'utf8', flag: 'r' });
   if (Buffer.byteLength(input) > 1024 * 1024) fail('request_invalid');

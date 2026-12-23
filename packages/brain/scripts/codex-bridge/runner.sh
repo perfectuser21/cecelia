@@ -183,8 +183,8 @@ coding_pathway_context() {
         echo '这是已派发的开发任务。按统一开发 Skill 进入 Poteto Coding Pathway，读回原任务 coding_pathway_selection。首次执行写入所选 PLAY；恢复时沿用已登记的 PLAY 和版本。以 BRAIN_API_URL 访问原任务。'
         echo '完整交付授权下读取同版 autonomous-run 与 autopilot-full。已有 dispatcher 持有执行权和恢复责任，勿递归启动本机监督者。受保护分阶段运行只做本次获准的工作。'
         echo '按固定 /dev 的 PLAY 核实意图和验收标准。原始需求本身不代表规格已确定。读回原单，已有 PrepPRD 时沿用，从首个缺少证据的步骤继续。'
-        echo '由未参与实现的验证者按 P-Stack 独立评审，逐项用相同输入在最新基线和候选完整 HEAD 双版实测，记录运行身份、操作、输出和结论。Cecelia 的 CLI 可使用受信环境的 poteto-qa-direct.mjs。由验证者通过受保护入口提交 independent_e2e，开发者不得代验或自填通过。'
-        echo '交付前读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
+        echo '由未参与实现的验证者按 P-Stack 独立评审，逐项用相同输入在最新基线和候选完整 HEAD 双版实测，记录运行身份、操作、输出和结论。用 engine-ship 将验证者 verifier、head_sha、命令、结果、产物绝对路径和摘要登记到 ship_candidate.evidence，用 dod_evidence 绑定原验收项。开发者不得代验或自填通过。'
+        echo '原负责人按 Babysit 跟进同一 PR 的 CI 和评审，失败时修复并复验，持续到授权边界。交付前读回原单同一候选的独立证据、真实 CI 和审批。失败、缺证或基线变化须复核。仅在原授权内按 Shipping 交付，合并后读回目标分支和约定结果，再结单。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。按原单开发与验证，PR 目标为该默认分支。开发、验收与交付使用本发布版的固定技能。登记候选后由原负责人持续 Babysit。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
         fi
@@ -203,11 +203,8 @@ PREPARATION
             if [[ "$SHIPPING_REPO" == perfectuser21/zenithjoy-workspace ]]; then
                 echo '先按 Babysit drive 核对指定候选的当前 HEAD 和审查。确认 MERGE_READY、原单和交付范围后，由你决定是否请求受保护合并。'
             fi
-            printf '仅在你明确交付此候选且已读回原单阶段凭证时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
+            printf '仅在你明确交付此候选且已读回原单当前候选的独立验证证据时，结束当前 Codex 轮次。最终消息只写 JSON：{"action":"request_merge","task_id":"%s","run_id":"%s","repo":"%s","pr":PR编号,"head":"完整候选HEAD","base":"%s"}。由宿主读回原 PR 状态并保留待验收项目。本轮不等待合并。\n' \
                 "$TASK_ID" "${SHIPPING_RUN_ROOT##*/}" "$SHIPPING_REPO" "$SHIPPING_BASE"
-        fi
-        if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]]; then
-            echo '这是 Workspace 受管首轮。登记候选后跟进 CI，只在可信 L3 的 Dashboard Lint/Typecheck 或 API Typecheck 真实失败时保留原候选并结束会话，由宿主交给可信失败续跑；其余结果继续现有 watchdog。'
         fi
     fi
 }
@@ -269,48 +266,7 @@ managed_pr_context() {
         printf '%s\n' "$state"
         return
     fi
-    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时从 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
-}
-
-workspace_source_failed() {
-    local head run
-    head=$(jq -er '.result.ship_candidate.head_sha' <<< "$TASK_SNAPSHOT") || return 1
-    run=$(gh run list --repo perfectuser21/zenithjoy-workspace --workflow ci-l3-code.yml \
-        --event pull_request --branch "$BRANCH" --commit "$head" --limit 1 \
-        --json databaseId,headSha,headBranch,event,status,conclusion |
-        jq -er --arg head "$head" --arg branch "$BRANCH" '
-          select(length == 1) | .[0] | select(.headSha == $head and .headBranch == $branch
-            and .event == "pull_request" and .status == "completed" and .conclusion == "failure") |
-          .databaseId | select(type == "number" and . > 0 and . == floor)') || return 1
-    gh run view "$run" --repo perfectuser21/zenithjoy-workspace --json databaseId,headSha,headBranch,event,status,conclusion,jobs |
-        jq -e --argjson run "$run" --arg head "$head" --arg branch "$BRANCH" '
-          .databaseId == $run and .headSha == $head and .headBranch == $branch and .event == "pull_request"
-          and .status == "completed" and .conclusion == "failure" and any(.jobs[]; .name as $job |
-            .status == "completed" and .conclusion == "failure" and any(.steps[];
-              .status == "completed" and .conclusion == "failure" and (
-                ($job == "Dashboard Lint, Typecheck and Build" and (.name | IN("Lint Dashboard", "Typecheck Dashboard")))
-                or ($job == "API Lint and Typecheck" and .name == "Typecheck API")
-              )))' >/dev/null
-}
-
-finish_workspace_handoff() {
-    [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_WORKSPACE_HANDOFF_RUN:-}" ]] || return 0
-    jq -es --arg run "$POTETO_WORKSPACE_HANDOFF_RUN" --arg branch "$BRANCH" '
-      length == 1 and (.[0] |
-        .result.ship_candidate as $c |
-        (.result.coding_pathway_stage_verification // .result.coding_pathway_verification) as $proof |
-        .status == "in_progress" and .payload.current_run_id == $run and .payload.branch == $branch
-        and .result.managed_ci_recovery == null and $c.repo == "perfectuser21/zenithjoy-workspace"
-        and $c.pr_state == "OPEN" and $c.merged == false
-        and ($c.actor | type == "string" and length > 0) and $c.actor == .claimed_by
-        and $proof.task_id == .id and $proof.pr_url == $c.pr_url and $proof.head_sha == $c.head_sha
-        and ($proof.evidence | type == "array" and length > 0))
-    ' <<< "$TASK_SNAPSHOT" >/dev/null || return 0
-    local candidate
-    candidate=$(managed_pr_context OPEN) && [[ -n "$candidate" ]] || return 0
-    workspace_source_failed || return 0
-    echo 'Workspace 已验证当前候选的 L3 源码失败，保留原任务和工作树进入 CI 接力。'
-    exit 0
+    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时按 Babysit 用 engine-pr-watchdog 检查 CI 和评审，修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
 }
 
 read_managed_shipping_request() {
@@ -318,12 +274,17 @@ read_managed_shipping_request() {
     [[ -f "$output" && ! -L "$output" ]] || return 1
     declaration=$(head -c 1025 "$output") || return 1
     [[ "${#declaration}" -le 1024 ]] || return 1
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const { readShippingEvidence } = await import(pathToFileURL(process.argv[1]));
+      if (!readShippingEvidence(JSON.parse(readFileSync(0, "utf8")))) process.exitCode = 1;
+    ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" <<< "$TASK_SNAPSHOT" || return 1
     jq -ces --arg id "$TASK_ID" --arg branch "$BRANCH" \
         --arg run "${SHIPPING_RUN_ROOT##*/}" --arg base "$SHIPPING_BASE" \
         --arg repo "$SHIPPING_REPO" --arg base_ref "$SHIPPING_BASE_REF" --argjson task "$TASK_SNAPSHOT" '
         select(length == 1) | .[0] | . as $request |
         $task.result.ship_candidate as $candidate |
-        ($task.result.coding_pathway_stage_verification // $task.result.coding_pathway_verification) as $phase |
         select((keys | join(",")) == "action,base,head,pr,repo,run_id,task_id"
           and .action == "request_merge" and .task_id == $id and .run_id == $run and .base == $base
           and .repo == $repo and .repo == $candidate.repo
@@ -334,9 +295,7 @@ read_managed_shipping_request() {
           and ($task.payload.base_ref == $base_ref
             or ($repo == "perfectuser21/zenithjoy-workspace" and $task.payload.base_ref == null))
           and $candidate.task_id == $id and $candidate.actor == $task.claimed_by
-          and $candidate.pr_state == "OPEN" and $candidate.merged == false
-          and $phase.task_id == $id and $phase.pr_url == $candidate.pr_url and $phase.head_sha == .head
-          and ($phase.evidence | type == "array" and length > 0))
+          and $candidate.pr_state == "OPEN" and $candidate.merged == false)
         | $request' <<< "$declaration" 2>/dev/null
 }
 
@@ -466,7 +425,6 @@ RETRY_COUNT=0
 KNOWN_PR=false
 if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
     finish_verified_task
-    finish_workspace_handoff
 fi
 
 while true; do
@@ -563,7 +521,6 @@ while true; do
         rmdir "$SHIPPING_TURN"
     fi
     finish_verified_task
-    finish_workspace_handoff
 
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && grep -qiE         'model (is not supported|not found)|failed to authenticate' <<< "$CODEX_OUTPUT"; then
         echo "coding_managed_model_or_account_unavailable" >&2

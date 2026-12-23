@@ -1,6 +1,7 @@
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
+import { usesShippingEvidence } from './shipping-evidence.js';
+import { readShippingEvidence, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
 import { verifyCodingDelivery } from './coding-delivery-readback.js';
 import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
@@ -67,7 +68,8 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   return JSON.parse(stdout);
 }}={}) {
   const delivery=developmentTypes.has(task.task_type)||task.payload?.work_kind==='coding_mutation';
-  const verification=delivery ? task.result?.coding_pathway_verification : null;
+  const shipping = delivery && usesShippingEvidence(task.result);
+  const verification = shipping ? task.result.ship_candidate : delivery ? task.result?.coding_pathway_verification : null;
   const expectedHead=verification?.head_sha;
   const expectedUrl=verification?.pr_url;
   if (expectedHead!=null && (typeof expectedHead!=='string' || !/^[a-f0-9]{40}$/.test(expectedHead)
@@ -100,8 +102,13 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
     || pr.isCrossRepository !== false)) refuse('PR_MERGE_UNVERIFIED');
   if(pr.state!=='MERGED')refuse('PR_NOT_MERGED',url);
   if((expectedHead!=null && pr.headRefOid!==expectedHead) || !pr.mergedAt || !Number.isFinite(Date.parse(pr.mergedAt)))refuse('PR_MERGE_UNVERIFIED');
-  if (requireIndependent) {
-    if (!expectedHead || !independentReview(task)) refuse('PR_MERGE_UNVERIFIED', url);
+  if (requireIndependent || shipping) {
+    if (!expectedHead || (shipping ? readShippingEvidence(task)?.pending_criteria.length !== 0 : !independentReview(task))) refuse('PR_MERGE_UNVERIFIED', url);
+    const terminal = request.result?.ship_terminal ?? task.result?.ship_terminal;
+    if (shipping && terminal && (terminal.pr_url !== url || terminal.head_sha !== expectedHead
+      || terminal.pr_state !== 'MERGED' || terminal.merge_sha !== pr.mergeCommit?.oid
+      || terminal.task_id !== task.id || terminal.repo !== verification.repo || terminal.actor !== verification.actor
+      || terminal.pr_number !== verification.pr_number || terminal.pending_criteria?.length !== 0)) refuse('PR_MERGE_UNVERIFIED',url);
     const delivered = await verifyDelivery(task, pr).catch(() => false);
     if (delivered !== true) refuse('PR_MERGE_UNVERIFIED', url);
   }

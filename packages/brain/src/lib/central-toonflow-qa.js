@@ -5,7 +5,9 @@ import { isIsolatedRuntime } from '../runtime-safety.js';
 import { assertManagedToonflowRoute } from './canvas-batch-source.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
-import { TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
+import { usesShippingEvidence } from './shipping-evidence.js';
+import { pinnedRelease } from './poteto-playbooks.js';
+import { readShippingEvidence, TOONFLOW_POST_MERGE_RECEIPT, TOONFLOW_POST_MERGE_RELAY } from './coding-pathway-completion.js';
 import { mergeProtectedToonflowCandidate, readToonflowMergedRevision } from './central-toonflow-merge.js';
 import { evaluateToonflowShippingPolicy } from './central-toonflow-shipping-policy.js';
 import { readToonflowPreparation } from './toonflow-preparation.js';
@@ -135,15 +137,19 @@ function approvedCandidate(task) {
   const pr = receipt.pr_number;
   const candidate = { repo: TOONFLOW.repo, pr, base: payload.base_sha, head: receipt.head_sha,
     url: `https://github.com/${TOONFLOW.repo}/pull/${pr}` };
-  const verification = verifyCodingMergeCandidate(task, candidate);
-  if (!verification) return null;
+  const shipping = usesShippingEvidence(result);
+  const verification = shipping ? readShippingEvidence(task) : verifyCodingMergeCandidate(task, candidate);
+  if (!verification || (shipping && (verification.pending_criteria.length || receipt.repo !== candidate.repo
+    || !pinnedRelease(result.coding_pathway_selection?.source_revision)))) return null;
   return { candidate, verification, branch: payload.branch, runId: payload.current_run_id,
     receiptId: payload.routing_receipt_id, actor: task.claimed_by, preparation: readToonflowPreparation(task) };
 }
 
 function approvedMerge(task, expected) {
+  if (task.result.ship_terminal) return null;
+  if (usesShippingEvidence(task.result)) return task.result.ship_candidate;
   const proof = readIndependentE2E(task, expected.candidate, expected.verification.pending_criteria);
-  return !task.result.ship_terminal && proof?.verdict === 'PASS' ? proof : null;
+  return proof?.verdict === 'PASS' ? proof : null;
 }
 
 async function currentCandidate(db, task, expected, { verifyRoute }, { lock = false } = {}) {

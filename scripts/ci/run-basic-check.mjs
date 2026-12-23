@@ -60,7 +60,6 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/auto-pool-ownership.pg.integration.test.js',
           'src/__tests__/integration/suggestion-plan-callback.pg.integration.test.js',
           'src/__tests__/integration/managed-script-profile.pg.integration.test.js',
-          'src/__tests__/integration/managed-ci-recovery.pg.integration.test.js',
           'src/__tests__/integration/managed-coding-exit-reconcile.pg.integration.test.js',
           'src/__tests__/integration/managed-coding-pause.pg.integration.test.js',
           'src/__tests__/integration/base-sha-reanchor.pg.integration.test.js',

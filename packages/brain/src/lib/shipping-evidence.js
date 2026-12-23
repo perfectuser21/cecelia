@@ -1,0 +1,139 @@
+import { isDeepStrictEqual } from 'node:util';
+import { posix } from 'node:path';
+
+const text = value => typeof value === 'string' && Boolean(value.trim());
+const sha = /^[0-9a-f]{40}$/;
+const failed = new Set(['FAIL','FAILED','FAILURE','ERROR']);
+
+export function usesShippingEvidence(result) {
+  return Object.hasOwn(result?.ship_candidate ?? {}, 'dod_evidence');
+}
+
+export function shippingAssessment(task, selection) {
+  const {result, payload} = task;
+  const c = result?.ship_candidate;
+  if (!selection || !usesShippingEvidence(result) || c.schema_version !== 1 || c.stage !== 'candidate'
+    || c.pr_state !== 'OPEN' || c.merged !== false || !task.id || task.id !== c.task_id
+    || c.actor !== selection.actor || !(task.claimed_by === c.actor
+      || (task.claimed_by == null && ['completed','failed'].includes(task.status)))
+    || !/^[\w.-]+\/[\w.-]+$/.test(c.repo ?? '') || !Number.isSafeInteger(c.pr_number) || c.pr_number < 1
+    || c.pr_url !== `https://github.com/${c.repo}/pull/${c.pr_number}`
+    || (payload?.base_repo != null && payload.base_repo !== c.repo)
+    || (payload?.repo != null && ![c.repo,c.repo.split('/')[1]].includes(payload.repo))
+    || (c.current_run_id ?? null) !== (payload?.current_run_id ?? null)
+    || !sha.test(c.head_sha ?? '') || !sha.test(payload?.base_sha ?? '') || c.head_sha === payload.base_sha
+    || !Array.isArray(c.evidence) || !c.evidence.length || !c.dod_evidence
+    || typeof c.dod_evidence !== 'object' || Array.isArray(c.dod_evidence)) return null;
+
+  let verifier = null;
+  const local = new Set(), failures = new Set();
+  for (const item of c.evidence) {
+    if (!text(item?.path) || !text(item.command) || !text(item.result)
+      || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(item.sha256)) return null;
+    const hash = item.sha256.toLowerCase(), verdict = item.result.trim().toUpperCase();
+    if (posix.isAbsolute(item.path)) local.add(hash);
+    if (failed.has(verdict)) failures.add(hash);
+    if (!Object.hasOwn(item,'verifier') && !Object.hasOwn(item,'head_sha')) continue;
+    if (!text(item.verifier) || item.verifier.trim() === c.actor.trim() || item.head_sha !== c.head_sha
+      || !posix.isAbsolute(item.path) || !['PASS','PASS+NOTES'].includes(verdict)) return null;
+    verifier ??= item.verifier;
+  }
+  if (result.coding_pathway_qa_failure || result.workspace_protected_delivery_failure
+    || result.toonflow_post_merge_qa_failure || ['FAIL','FAILED','ERROR'].includes(result.independent_e2e?.verdict)) return null;
+  for (const [criterion, hash] of Object.entries(c.dod_evidence)) {
+    if (!selection.acceptance.includes(criterion) || typeof hash !== 'string' || !local.has(hash.toLowerCase())) return null;
+  }
+  const pending_criteria = selection.acceptance.filter(key =>
+    !Object.hasOwn(c.dod_evidence, key) || failures.has(c.dod_evidence[key].toLowerCase()));
+  return {verifier, head_sha:c.head_sha, base:payload.base_sha, pending_criteria};
+}
+
+export function preservesShippingEvidence(previous, candidate) {
+  if (!usesShippingEvidence(previous)) return true;
+  const old = previous.ship_candidate;
+  if (!candidate || candidate.task_id !== old.task_id || candidate.repo !== old.repo || candidate.actor !== old.actor) return false;
+  if (candidate.head_sha !== old.head_sha) return true;
+  return candidate.pr_url === old.pr_url && Array.isArray(candidate.evidence)
+    && old.evidence.every(prior => candidate.evidence.some(item => isDeepStrictEqual(item, prior)))
+    && Object.entries(old.dod_evidence).every(([key, value]) => candidate.dod_evidence?.[key] === value);
+}
+
+export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank}) {
+  const rows = arrayElements("candidate->'evidence'");
+  const independent = "item.value ?| ARRAY['verifier','head_sha']";
+  return `candidate->>'task_id' = tasks.id::text AND candidate->>'stage' = 'candidate'
+    AND candidate->'schema_version' = '1'::jsonb AND candidate->>'pr_state' = 'OPEN'
+    AND candidate->'merged' = 'false'::jsonb AND candidate->'actor' = ${actorSql}
+    AND candidate->>'actor' = tasks.claimed_by
+    AND candidate->>'current_run_id' IS NOT DISTINCT FROM tasks.payload->>'current_run_id'
+    AND candidate->>'repo' = coalesce(tasks.payload->>'base_repo',candidate->>'repo')
+    AND (tasks.payload->>'repo' IS NULL OR tasks.payload->>'repo' IN (candidate->>'repo',split_part(candidate->>'repo','/',2)))
+    AND candidate->>'pr_url' = concat('https://github.com/',candidate->>'repo','/pull/',candidate->>'pr_number')
+    AND jsonb_typeof(candidate->'pr_number') = 'number' AND candidate->>'pr_number' ~ '^[1-9][0-9]*$'
+    AND candidate->>'head_sha' ~ '^[a-f0-9]{40}$' AND tasks.payload->>'base_sha' ~ '^[a-f0-9]{40}$'
+    AND candidate->>'head_sha' <> tasks.payload->>'base_sha'
+    AND NOT (tasks.result ?| ARRAY['coding_pathway_qa_failure','workspace_protected_delivery_failure','toonflow_post_merge_qa_failure'])
+    AND coalesce(tasks.result#>>'{independent_e2e,verdict}','') NOT IN ('FAIL','FAILED','ERROR')
+    AND EXISTS (SELECT 1 FROM ${rows} AS item(value) WHERE ${independent})
+    AND ${arrayEvery("candidate->'evidence'", `
+      ${nonblank("item.value->'path'")} AND ${nonblank("item.value->'command'")} AND ${nonblank("item.value->'result'")}
+      AND item.value->>'sha256' ~* '^[0-9a-f]{64}$'
+      AND (NOT (${independent}) OR (
+        ${nonblank("item.value->'verifier'")} AND btrim(item.value->>'verifier') <> btrim(candidate->>'actor')
+        AND item.value->>'head_sha' = candidate->>'head_sha' AND item.value->>'path' LIKE '/%'
+        AND upper(btrim(item.value->>'result')) IN ('PASS','PASS+NOTES')))`)}
+    AND jsonb_typeof(candidate->'dod_evidence') = 'object'
+    AND ${arrayEvery(acceptance, `EXISTS (SELECT 1 FROM ${rows} AS artifact(value)
+       WHERE artifact.value->>'path' LIKE '/%' AND lower(artifact.value->>'sha256') = lower(candidate->'dod_evidence'->>(item.value#>>'{}')))
+       AND NOT EXISTS (SELECT 1 FROM ${rows} AS artifact(value)
+       WHERE upper(btrim(artifact.value->>'result')) IN ('FAIL','FAILED','FAILURE','ERROR')
+       AND lower(artifact.value->>'sha256') = lower(candidate->'dod_evidence'->>(item.value#>>'{}')))`)}`;
+}
+
+export function historicalIndependentSql({toonflowScope, nonblank, revision, digest, acceptance, arrayElements, arrayEvery}) {
+  const baseSql = `CASE WHEN tasks.task_type = 'dev' AND qa->>'repo' IN ('perfectuser21/cecelia','perfectuser21/zenithjoy-workspace')
+    THEN coalesce(tasks.result#>>'{qa_stage_seal,base}',qa#>>'{comparisons,0,base,revision}',qa#>>'{base,revision}',qa->>'base')
+    ELSE tasks.payload->>'base_sha' END`;
+  return `(
+    (tasks.payload->'registered_coding' IS DISTINCT FROM 'true'::jsonb
+     AND tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope}
+     AND ((verification->>'pr_url' IS NULL AND verification->>'head_sha' IS NULL)
+       OR (tasks.payload->>'work_kind' IS DISTINCT FROM 'coding_mutation' AND tasks.payload->>'base_sha' IS NULL)))
+    OR (NOT (tasks.result ? 'coding_pathway_qa_failure')
+      AND qa->>'task_id' = tasks.id::text AND qa->>'repo' = candidate->>'repo'
+      AND qa->>'repo' = coalesce(tasks.payload->>'base_repo',candidate->>'repo')
+      AND qa->'pr' = candidate->'pr_number'
+      AND candidate->>'pr_url' = concat('https://github.com/',qa->>'repo','/pull/',qa->>'pr')
+      AND qa->>'playbook' = verification->>'playbook' AND qa->>'source_revision' = verification->>'source_revision'
+      AND qa->>'verdict' IN ('PASS','PASS+NOTES')
+      AND qa->>'development_actor' = candidate->>'actor'
+      AND qa->>'development_run_id' IS NOT DISTINCT FROM tasks.payload->>'current_run_id'
+      AND qa->>'qa_run_id' IS DISTINCT FROM tasks.payload->>'current_run_id'
+      AND ${nonblank("qa->'qa_run_id'")}
+      AND coalesce(qa->>'qa_actor',qa->>'actor') <> candidate->>'actor'
+      AND CASE qa->>'schema_version'
+        WHEN 'poteto-independent-e2e/v1' THEN qa->>'head' = candidate->>'head_sha'
+          AND qa->>'base' = ${baseSql} AND (qa->>'base') ~ '${revision.source}'
+          AND qa#>>'{codex,head,verdict}' = qa->>'verdict'
+          AND ${acceptance} = (SELECT jsonb_agg(row.value->'criterion' ORDER BY row.ordinal)
+            FROM ${arrayElements("qa->'evidence'")} WITH ORDINALITY AS row(value, ordinal))
+          AND ${arrayEvery("qa->'evidence'", `(item.value->>'pending' = 'after_merge' OR (
+            (item.value->>'input_sha256') ~ '${digest.source}' AND (item.value#>>'{head,sha256}') ~ '${digest.source}'
+            AND (item.value#>>'{base,sha256}') ~ '${digest.source}'))`)}
+        WHEN 'poteto-direct-cli-e2e/v1' THEN ${arrayEvery("coalesce(qa->'comparisons',jsonb_build_array(qa))",
+          `item.value#>>'{head,revision}' = candidate->>'head_sha' AND item.value#>>'{base,revision}' = ${baseSql} AND item.value#>'{head,code}' = '0'::jsonb
+            AND item.value#>>'{base,input_sha256}' = item.value#>>'{head,input_sha256}'
+            AND (item.value#>>'{base,output_sha256}') ~ '${digest.source}'
+            AND (item.value#>>'{head,output_sha256}') ~ '${digest.source}'`)}
+          AND ${arrayEvery("qa->'checks'", "item.value->'passed' = 'true'::jsonb")}
+        ELSE FALSE END)
+  )`;
+}
+
+export function shippingTerminalMatches(result, terminal = result.ship_terminal) {
+  const candidate = result.ship_candidate;
+  if (!terminal || terminal.schema_version !== 1 || terminal.pr_state !== 'MERGED'
+    || !sha.test(terminal.merge_sha ?? '') || !Array.isArray(terminal.pending_criteria)
+    || terminal.pending_criteria.length !== 0) return false;
+  return ['task_id', 'repo', 'actor', 'pr_number', 'pr_url', 'head_sha'].every(key => terminal[key] === candidate?.[key]);
+}

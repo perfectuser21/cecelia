@@ -46,9 +46,7 @@ Notion 委派按来源库、租户、机器与受管仓库查找当前实测部�
 
 Toonflow 受保护合并核对同一候选的原任务授权、独立实测证据和官方 CI。
 
-Workspace 受管编码失败观察核验同仓 PR 当前提交、与基线相同的固定 L3 工作流及已失败的 Dashboard 或 API 代码检查步骤。依赖安装、安全审计和汇总结果不能单独触发续跑。
-
-受管编码可在当前 PR 的真实源码 CI 失败、旧 Worker 已签名退出时恢复原任务。续跑沿用原账号与分支，重复事件共享同一个运行编号。
+研发 PR 由原负责人按 Babysit 看护 CI。Shipping 从原单 ship_candidate.evidence 读取同一提交的独立验证者、结论和本地报告摘要，按 dod_evidence 核对冻结验收项。
 
 `POST /api/brain/internal/coding-merge/reconcile` 是 orphan 误报后的窄恢复边界。它先在无锁阶段重验完整 coding pathway、独立双版实测结果 及 GitHub 原生 PR URL、HEAD、MERGED、merge SHA，再以 failed orphan 快照 CAS 在短事务内保留原证据、写 completed/合并事实和单次 task event；replay 不重复写入。
 

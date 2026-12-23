@@ -27,33 +27,6 @@ test('所有启用工作流都能解析，新增文件也自动检查', () => {
   }
 });
 
-test('仅受管同仓 PR 的真实 CI 失败唤醒原单，成功时没有验签或状态写入', () => {
-  const config = yaml.load(readFileSync(new URL('../../../.github/workflows/managed-ci-recovery.yml', import.meta.url), 'utf8'));
-  assert.deepEqual(config.on, { workflow_run: { workflows: ['CI'], types: ['completed'] } });
-  assert.deepEqual(Object.keys(config.jobs), ['recover-failed-managed']);
-  const repository = 'perfectuser21/cecelia';
-  const recovery = config.jobs['recover-failed-managed'];
-  assert.deepEqual(workflow.on.pull_request, {
-    branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
-  });
-  assert.deepEqual(recovery.permissions, { contents: 'read', 'pull-requests': 'read' });
-  assert.match(recovery.if, /github\.event\.workflow_run\.conclusion == 'failure'/);
-  assert.match(recovery.if, /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
-  function recovers(title, conclusion, source = repository, branch = 'cp-job') {
-    const event = {workflow_run:{event:'pull_request',head_branch:branch,head_repository:{full_name:source},
-      display_title:title,conclusion}};
-    return runInNewContext(recovery.if, {github:{event_name:'workflow_run', repository, event},
-      startsWith:(value,prefix)=>value.startsWith(prefix)});
-  }
-  assert.equal(recovers('CI metadata edit','failure'),false);
-  assert.equal(recovers('CI','failure'),true);
-  assert.equal(recovers('CI','success'),false);
-  assert.deepEqual(recovery.steps[0].with, { ref: '${{ github.sha }}', 'persist-credentials': false });
-  assert.equal(recovery.steps.at(-1).run, 'node scripts/ci/managed-ci-recovery.mjs');
-  assert.equal(recovers('CI','failure','fork/cecelia'),false);
-  assert.equal(recovers('CI','failure',repository,'feature/test'),false);
-});
-
 const metadataPrefix = "${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}";
 
 test('每个声明的源码检查都必须抵达同一个最终结果，没有孤儿任务', () => {
@@ -237,9 +210,12 @@ test('通用 PR 检查独占 PR 触发器，工作流不再调用自建验签', 
   assert.deepEqual(triggeredBy('pull_request'), ['ci.yml']);
   assert.deepEqual(triggeredBy('pull_request_target'), []);
 
-  assert.deepEqual(triggeredBy('workflow_run'), ['managed-ci-recovery.yml']);
+  assert.deepEqual(workflow.on.pull_request, {
+    branches: ['main'], types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'],
+  });
+  assert.deepEqual(triggeredBy('workflow_run'), [], 'CI 后由原负责人按 Babysit 跟进');
   for (const { file, config } of workflows) {
-    assert.doesNotMatch(JSON.stringify(config), /poteto-merge-gate|candidate\/independent|POTETO_INDEPENDENT_SHADOW|qa-shadow/i, file);
+    assert.doesNotMatch(JSON.stringify(config), /poteto-merge-gate|candidate\/independent|POTETO_INDEPENDENT_SHADOW|qa-shadow|recover-ci|managed-ci-recovery/i, file);
   }
 });
 

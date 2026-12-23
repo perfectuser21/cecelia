@@ -137,7 +137,54 @@ function fixture({ pending = [], ready = true, overrideTask = {}, moved = false,
   return { task, client, pool, job, readGitHub, finalize, terminalHook, verifyIndependent, getCandidate, inspectShipping, passNativeGate: () => { nativeReady = true; } };
 }
 
+function shippingFixture(options = {}) {
+  const f = fixture({ ...options, realProof: true });
+  const { coding_pathway_selection, ship_candidate } = f.task.result;
+  const [criterion] = coding_pathway_selection.acceptance;
+  const evidence = { ...ship_candidate.evidence[0], command: 'node verify.mjs', result: 'PASS',
+    verifier: 'independent-reviewer', head_sha: head };
+  f.task.result = { coding_pathway_selection, ship_candidate: { ...ship_candidate, current_run_id: run,
+    facts: ['独立实跑覆盖目标候选'], evidence: [evidence], dod_evidence: { [criterion]: evidence.sha256 } } };
+  return f;
+}
+
 describe('Workspace 受管同候选交付', () => {
+  it('直接消费 engine-ship 的独立验证报告和 DoD，无需第二份回执', async () => {
+    const f = shippingFixture({ ordinary: true });
+    expect(await f.job(f.pool)).toMatchObject({ evaluated: 1, completed: 1 });
+    expect(f.task.shipping_authority).toMatchObject({ verifier: 'independent-reviewer', head, base });
+    expect(f.task.result.ship_terminal).toMatchObject({ merge_sha: merge, pending_criteria: [] });
+  });
+
+  it('同候选追加后置 DoD 后只读回已合并提交', async () => {
+    const f = shippingFixture({ pending: ['上线后核验'] });
+    expect(await f.job(f.pool)).toBe('merged_pending');
+    expect(f.finalize).not.toHaveBeenCalled();
+    const candidate = f.task.result.ship_candidate;
+    const post = { path: '/fixture/post.log', sha256: '3'.repeat(64), command: 'node post.mjs', result: 'PASS' };
+    candidate.evidence.push(post);
+    candidate.dod_evidence['上线后核验'] = post.sha256;
+    expect(await f.job(f.pool)).toBe('completed');
+    expect(f.readGitHub.mock.calls.filter(([path]) => path.endsWith('/merge'))).toHaveLength(1);
+  });
+
+  it('拒绝不匹配或失败的独立报告，保留先前拒绝和原执行权', async () => {
+    for (const mutate of [
+      r => { r.ship_candidate.evidence[0].verifier = actor; },
+      r => { r.ship_candidate.evidence[0].head_sha = merge; },
+      r => { r.ship_candidate.evidence[0].result = 'FAIL'; },
+      r => { r.coding_pathway_qa_failure = { head }; },
+      r => { r.ship_candidate.current_run_id = qa; },
+      r => { r.ship_candidate.dod_evidence = {}; },
+      r => { r.ship_candidate.evidence.push({ path: '/fixture/fail', sha256: 'a'.repeat(64), command: 'node test.mjs', result: 'FAIL' }); },
+    ]) {
+      const f = shippingFixture();
+      mutate(f.task.result);
+      expect(await f.job(f.pool)).toBe('held');
+      expect(f.readGitHub).not.toHaveBeenCalled();
+    }
+  });
+
   it('从受保护的普通 Workspace 运行接收精确候选，无需为 PR 设置环境变量', async () => {
     const f = fixture({ ordinary: true, realProof: true });
     expect(await f.job(f.pool)).toMatchObject({ evaluated: 1, completed: 1 });

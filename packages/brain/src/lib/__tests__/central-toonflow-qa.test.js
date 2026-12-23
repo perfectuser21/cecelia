@@ -1,9 +1,64 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { codingPathwayCompletionError, codingPathwayMutationError } from '../coding-pathway-completion.js';
+import { verifyTaskCompletionPr } from '../task-completion-pr.js';
 import { buildTerminalUpdate } from '../task-terminal.js';
 import { createCentralToonflowDeliveryJob, verifyToonflowNativeRegression } from '../central-toonflow-qa.js';
 import { repo, head, base, pr, mergeSha, mergeTree, branch, taskId, runId, otherId, url, github, setup, recordReview, closePull, recordPostQa } from './toonflow-delivery-fixture.js';
+
+describe('Toonflow 原生 P-Stack 候选', () => {
+  function shipping() {
+    const f = setup();
+    const result = f.task.result;
+    delete result.coding_pathway_stage_verification;
+    result.coding_pathway_selection.acceptance = ['原用例通过'];
+    const sha256 = 'a'.repeat(64);
+    Object.assign(result.ship_candidate, {
+      current_run_id: runId, facts: ['原用例通过'], recorded_at: '2026-12-05T00:00:00Z',
+      evidence: [{ path: '/fixture/independent.json', sha256, command: 'node --test', result: 'PASS',
+        verifier: 'codex:reviewer', head_sha: head }],
+      dod_evidence: { 原用例通过: sha256 },
+    });
+    return f;
+  }
+
+  it('只用原候选独立报告与 DoD 通过原生 CI 后精确合并', async () => {
+    const f = shipping();
+    expect(await f.run(f.pool)).toMatchObject({ merged: 1 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request)).toEqual([
+      [f.paths.merge, { method: 'PUT', body: { sha: head, merge_method: 'squash' } }],
+    ]);
+    expect(f.readGitHub).toHaveBeenCalledWith(f.paths.mergeCommit);
+    expect(f.task.status).toBe('in_progress');
+    expect(codingPathwayCompletionError(f.task, 'completed')).toBeNull();
+    const readPr = async () => ({ url, state: 'MERGED', mergedAt: f.pull.merged_at,
+      mergeCommit: { oid: f.pull.merge_commit_sha }, baseRefName: 'master', headRefName: branch,
+      isCrossRepository: false, headRefOid: head });
+    const ship_terminal = { schema_version: 1, task_id: taskId, repo, actor: f.task.claimed_by,
+      pr_number: pr, pr_url: url, head_sha: head, merge_sha: mergeSha, pr_state: 'MERGED', pending_criteria: [] };
+    const check = () => verifyTaskCompletionPr(f.task, { result: { ship_terminal } },
+      { readPr, verifyDelivery: f.options.verifyDelivery });
+    await expect(check())
+      .resolves.toMatchObject({ url, headSha: head });
+    ship_terminal.merge_sha = head;
+    await expect(check()).rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
+  });
+
+  it.each([
+    ['自验', c => { c.evidence[0].verifier = c.actor; }],
+    ['失败', c => { c.evidence[0].result = 'FAIL'; }],
+    ['旧版本报告', c => { c.evidence[0].head_sha = base; }],
+    ['原运行变更', c => { c.current_run_id = otherId; }],
+    ['缺少验收', c => { c.dod_evidence = {}; }],
+    ['原生 CI 失败', (_, f) => { f.native.conclusion = 'failure'; }],
+    ['历史拒绝', (_, f) => { f.task.result.coding_pathway_qa_failure = { head }; }],
+  ])('%s 不提交合并请求', async (_reason, change) => {
+    const f = shipping();
+    change(f.task.result.ship_candidate, f);
+    expect(await f.run(f.pool)).toMatchObject({ merged: 0 });
+    expect(f.readGitHub.mock.calls.filter(([, request]) => request)).toEqual([]);
+  });
+});
 
 describe('中央 Toonflow 后置独立验证后的终态', () => {
   it('没有活跃 Watchdog 也能从 MERGED_PENDING 推进到 completed，且只传一棒', async () => {

@@ -1,3 +1,5 @@
+import { readShippingEvidence } from '../lib/coding-pathway-completion.js';
+import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import {readCandidateF1Impact} from '../f1-authority-source/candidate-impact.js';
 import { readF1AuthorityForTask, readF1Registry, registerF1AuthoritySource } from '../f1-authority-source/source.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -12,10 +14,6 @@ import managedRepositories from '../../scripts/fleet-worker/managed-coding-repos
 import { reconcileVerifiedMerge } from '../lib/verified-merge-reconciliation.js';
 import { saveToonflowPostMerge } from '../lib/toonflow-post-merge.js';
 import { saveWorkspacePostMerge } from '../lib/workspace-protected-delivery.js';
-import { readManagedCiFailure } from '../lib/managed-ci-failure-observation.js';
-import { recoverManagedCiRun } from '../lib/managed-ci-recovery.js';
-import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
-import { assertExternalExecutionAllowed } from '../runtime-safety.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate, verifyGitHubCandidate, verifyHeadedQaCandidate, verifyRegisteredHeadedCandidate, verifyRegisteredWorkerCandidate } from '../lib/managed-github-candidate.js';
 
 const { TOONFLOW, codingBaseBranch, matchesToonflowCodingPayload } = managedRepositories;
@@ -93,6 +91,14 @@ export function workspaceWatchdogReceipt({ pool }) {
       );
       if (!task) return res.status(404).json({ code: 'CODING_MERGE_TASK_MISSING' });
       const receipt = verifyCodingMergeCandidate(task, identity);
+      if (usesShippingEvidence(task.result)) {
+        const report = receipt && readShippingEvidence(task);
+        if (!report || report.base !== base || report.pending_criteria.length || !task.payload.branch
+          || !await verifyGitHubCandidate(identity, base, task.payload.branch)) {
+          return res.status(409).json({ code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+        }
+        return res.json({ task_id: task.id, ...identity, base, verifier: report.verifier });
+      }
       const proof = receipt && readIndependentE2E(task, { ...identity, base }, receipt.pending_criteria);
       const scoped = proof && requiresWorkspaceStage(task, identity, receipt.pending_criteria, proof);
       if (!proof || (scoped
@@ -129,8 +135,7 @@ const reply=(status,body)=>({status,body});
 export function createCodingMergeGateRouter({ pool,
   f1SourceOptions = {}, transaction = withTaskTransaction, readCandidateImpact = readCandidateF1Impact,
   verifyPull = verifyGitHubCandidate,
-  reconcileMerge = reconcileVerifiedMerge, observeCiFailure = readManagedCiFailure,
-  recoverCi = recoverManagedCiRun, ensureRecoveryAllowed = assertExternalExecutionAllowed }) {
+  reconcileMerge = reconcileVerifiedMerge }) {
   const router = Router();
   const candidate = (independent, action) => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -182,6 +187,13 @@ export function createCodingMergeGateRouter({ pool,
           return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
         }
         if (action === 'authority') return reply(200, { ...receipt, base, authority });
+        if (usesShippingEvidence(task.result) && (independent || authority)) {
+          const report = readShippingEvidence(task);
+          if (req.method !== 'GET' || !report || report.base !== base || report.pending_criteria.length) {
+            return reply(409, { verdict: 'blocked', code: 'CODING_MERGE_INDEPENDENT_UNVERIFIED' });
+          }
+          return reply(200, { ...receipt, independent: report });
+        }
         if (independent || authority) {
           const writing = req.method === 'POST';
           const independent_e2e = req.body?.independent_e2e;
@@ -280,21 +292,6 @@ export function createCodingMergeGateRouter({ pool,
   router.get('/candidate', limiter, toonflowCandidateAuth('GET', '/candidate'), candidate(false));
   router.get('/candidate/independent', limiter, toonflowCandidateAuth('GET', '/candidate/independent'), candidate(true));
   router.post('/candidate/independent', limiter, requireInternalService, candidate(true));
-  router.post('/recover-ci', limiter, internalAuthOrLoopback, brainLaunchHandler(() => undefined, async (req, res) => {
-    res.set('Cache-Control', 'no-store');
-    try {
-      ensureRecoveryAllowed();
-      const observed = await observeCiFailure(req.body);
-      const { status, run_id, repo, pr, head } = await recoverCi({ pool, observed });
-      return res.status(202).json({ status, run_id, repo, pr, head });
-    } catch (error) {
-      const code = error.code ?? '';
-      if (code === 'MANAGED_CI_FAILURE_INVALID') return res.status(400).json({ code });
-      if (['MANAGED_CI_FAILURE_UNVERIFIED', 'MANAGED_CI_RECOVERY_INELIGIBLE', 'MANAGED_CI_RECOVERY_ALREADY_RESERVED',
-        'MANAGED_CI_RECOVERY_OLD_RUN_UNCONFIRMED'].includes(code)) return res.status(409).json({ code });
-      return res.status(503).json({ code: 'MANAGED_CI_RECOVERY_UNAVAILABLE' });
-    }
-  }));
   router.post('/candidate/independent/post-merge', limiter, requireInternalService, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {

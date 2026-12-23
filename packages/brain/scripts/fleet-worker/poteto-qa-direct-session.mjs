@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createReadOnlyQaSession } from './poteto-qa-codex.mjs';
-import { registeredQaFetchEnvironment } from './poteto-qa-probe.mjs';
+import { registeredQaFetchEnvironment, runProtectedF1Probe } from './poteto-qa-probe.mjs';
 import { CECELIA_QA_REPO } from './poteto-qa-cases.mjs';
 
 const sensitiveSource = /(?:^|[\/._-])(?:env|credentials?|secrets?|tokens?|passwords?|private[-_]?keys?|api[-_]?keys?|pem|key|p12|pfx|ssh|aws|gnupg)(?:$|[\/._-])/i;
@@ -92,6 +92,16 @@ export function directHost() {
   const github = path => read('https://api.github.com/repos/' + CECELIA_QA_REPO + path,
     { authorization: 'Bearer ' + githubToken });
   const ledger = {
+    async readAuthority({ repo, pr, base, head, task_id }) {
+      if (repo !== CECELIA_QA_REPO) throw Error('direct_qa_pin_invalid');
+      const url = new URL('/api/brain/internal/coding-merge/candidate/authority', brain);
+      url.search = new URLSearchParams({ repo, pr, base, head });
+      const result = await read(url, { 'X-Internal-Token': token });
+      if (result?.verdict !== 'pass' || result.repo !== repo || result.pr !== pr || result.base !== base
+        || result.head !== head || result.task_id !== task_id || !Object.hasOwn(result, 'authority'))
+        throw Error('direct_qa_authority_invalid');
+      return result.authority;
+    },
     readTask: id => read(new URL('/api/brain/tasks/' + encodeURIComponent(id), brain), { 'X-Internal-Token': token }),
     async readPullRequest(repo, pr) {
       const meta = await github('');
@@ -105,6 +115,6 @@ export function directHost() {
         state: pull.state === 'open' ? 'OPEN' : 'CLOSED', merged: pull.merged };
     },
   };
-  return { ledger, actor: profile.actor, entry: profile.entry, image: profile.image,
+  return { ledger, probe: runProtectedF1Probe, actor: profile.actor, entry: profile.entry, image: profile.image,
     runSession: request => runDirectSession(request, profile) };
 }

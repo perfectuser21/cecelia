@@ -1,3 +1,4 @@
+import { usesShippingEvidence } from './shipping-evidence.js';
 import { F1_TASK_REQUIRED_SQL, F1_TASK_ROUTE_VALID_SQL } from '../f1-authority-source/source.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { assertRegisteredCodingRoute, hasRegisteredGrants } from '../execution-directory/registered-coding-repository.js';
@@ -9,7 +10,7 @@ import {
 } from './toonflow-coding-bootstrap.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
 import { resolveGitHubToken } from '../github-credentials.js';
-import { codingPathwayCandidateVerification } from './coding-pathway-completion.js';
+import { readShippingCandidate, codingPathwayCandidateVerification } from './coding-pathway-completion.js';
 import { pinnedRelease } from './poteto-playbooks.js';
 import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
 import { assertHeadedQaRoute, headedRepo } from './dispatch-receipt-authority.js';
@@ -41,7 +42,7 @@ export function verifyCodingMergeCandidate(task, identity) {
   if (candidate?.schema_version !== 1 || candidate.pr_state !== 'OPEN' || candidate.merged !== false
     || candidate.repo !== identity.repo || candidate.pr_number !== identity.pr
     || candidate.pr_url !== identity.url || candidate.head_sha !== identity.head) return null;
-  const proof = codingPathwayCandidateVerification(task);
+  const proof = usesShippingEvidence(task.result) ? readShippingCandidate(task) : codingPathwayCandidateVerification(task);
   if (!pinnedRelease(proof?.source_revision)) return null;
   return { verdict: 'pass', task_id: task.id, repo: identity.repo, pr: identity.pr, head: identity.head,
     playbook: proof.playbook, source_revision: proof.source_revision,

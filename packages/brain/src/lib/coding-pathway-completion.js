@@ -1,3 +1,4 @@
+import { historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
@@ -57,7 +58,7 @@ const historicalOriginalExecutorSql = `${hasModernSql}
   AND ${featureBaselineSql}
   AND jsonb_typeof(selection.code->'playbook_sha256') = 'string'
   AND (selection.code->>'playbook_sha256') ~ '${digest.source}'`;
-export const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
+const MANAGED_CI_RECOVERY_RESULT_KEY = 'managed_ci_recovery';
 
 const REGISTERED_QA_SEAL = 'registered_coding_qa_verified';
 export const WORKSPACE_POST_MERGE_RECEIPT = 'workspace_post_merge_verification';
@@ -95,7 +96,7 @@ export function managedCiRecoveryMutationError(result) {
     return { code: 'WORKSPACE_PROTECTED_DELIVERY_RESULT_RESERVED', error: 'Workspace 原运行合并与后置验收由受保护入口写入' };
   }
   if (result != null && Object.hasOwn(result, MANAGED_CI_RECOVERY_RESULT_KEY)) {
-    return { code: 'MANAGED_CI_RECOVERY_RESULT_RESERVED', error: '续跑记录由受管 CI 恢复入口写入' };
+    return { code: 'MANAGED_CI_RECOVERY_RESULT_RESERVED', error: '历史续跑记录不可覆盖' };
   }
   return null;
 }
@@ -152,8 +153,8 @@ const verificationSql = `verification->>'task_id' = tasks.id::text
     THEN NULLIF(stage_verification, 'null'::jsonb) IS NULL
     ELSE (${candidateSql}) END`;
 
-export const CODING_PATHWAY_PR_HEAD_SQL = "result#>>'{coding_pathway_verification,head_sha}'";
-export const CODING_PATHWAY_PR_URL_SQL = "result#>>'{coding_pathway_verification,pr_url}'";
+export const CODING_PATHWAY_PR_HEAD_SQL = "(CASE WHEN result->'ship_candidate' ? 'dod_evidence' THEN result#>>'{ship_candidate,head_sha}' ELSE result#>>'{coding_pathway_verification,head_sha}' END)";
+export const CODING_PATHWAY_PR_URL_SQL = "(CASE WHEN result->'ship_candidate' ? 'dod_evidence' THEN result#>>'{ship_candidate,pr_url}' ELSE result#>>'{coding_pathway_verification,pr_url}' END)";
 
 export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = null) {
   const noPr = `(${CODING_PATHWAY_PR_HEAD_SQL} IS NULL AND ${CODING_PATHWAY_PR_URL_SQL} IS NULL)`;
@@ -163,43 +164,7 @@ export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = n
 }
 
 const toonflowScope = `'["${managedRepositories.TOONFLOW.scope}"]'::jsonb`;
-const baseSql = `CASE WHEN tasks.task_type = 'dev' AND qa->>'repo' IN ('perfectuser21/cecelia','perfectuser21/zenithjoy-workspace')
-  THEN coalesce(tasks.result#>>'{qa_stage_seal,base}',qa#>>'{comparisons,0,base,revision}',qa#>>'{base,revision}',qa->>'base')
-  ELSE tasks.payload->>'base_sha' END`;
-const independentSql = `(
-  (tasks.payload->'registered_coding' IS DISTINCT FROM 'true'::jsonb
-   AND tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope}
-   AND ((verification->>'pr_url' IS NULL AND verification->>'head_sha' IS NULL)
-     OR (tasks.payload->>'work_kind' IS DISTINCT FROM 'coding_mutation' AND tasks.payload->>'base_sha' IS NULL)))
-  OR (NOT (tasks.result ? 'coding_pathway_qa_failure')
-    AND qa->>'task_id' = tasks.id::text AND qa->>'repo' = candidate->>'repo'
-    AND qa->>'repo' = coalesce(tasks.payload->>'base_repo',candidate->>'repo')
-    AND qa->'pr' = candidate->'pr_number'
-    AND candidate->>'pr_url' = concat('https://github.com/',qa->>'repo','/pull/',qa->>'pr')
-    AND qa->>'playbook' = verification->>'playbook' AND qa->>'source_revision' = verification->>'source_revision'
-    AND qa->>'verdict' IN ('PASS','PASS+NOTES')
-    AND qa->>'development_actor' = candidate->>'actor'
-    AND qa->>'development_run_id' IS NOT DISTINCT FROM tasks.payload->>'current_run_id'
-    AND qa->>'qa_run_id' IS DISTINCT FROM tasks.payload->>'current_run_id'
-    AND ${nonblank("qa->'qa_run_id'")}
-    AND coalesce(qa->>'qa_actor',qa->>'actor') <> candidate->>'actor'
-    AND CASE qa->>'schema_version'
-      WHEN 'poteto-independent-e2e/v1' THEN qa->>'head' = candidate->>'head_sha'
-        AND qa->>'base' = ${baseSql} AND (qa->>'base') ~ '${revision.source}'
-        AND qa#>>'{codex,head,verdict}' = qa->>'verdict'
-        AND ${acceptance} = (SELECT jsonb_agg(row.value->'criterion' ORDER BY row.ordinal)
-          FROM ${arrayElements("qa->'evidence'")} WITH ORDINALITY AS row(value, ordinal))
-        AND ${arrayEvery("qa->'evidence'", `(item.value->>'pending' = 'after_merge' OR (
-          (item.value->>'input_sha256') ~ '${digest.source}' AND (item.value#>>'{head,sha256}') ~ '${digest.source}'
-          AND (item.value#>>'{base,sha256}') ~ '${digest.source}'))`)}
-      WHEN 'poteto-direct-cli-e2e/v1' THEN ${arrayEvery("coalesce(qa->'comparisons',jsonb_build_array(qa))",
-        `item.value#>>'{head,revision}' = candidate->>'head_sha' AND item.value#>>'{base,revision}' = ${baseSql} AND item.value#>'{head,code}' = '0'::jsonb
-          AND item.value#>>'{base,input_sha256}' = item.value#>>'{head,input_sha256}'
-          AND (item.value#>>'{base,output_sha256}') ~ '${digest.source}'
-          AND (item.value#>>'{head,output_sha256}') ~ '${digest.source}'`)}
-        AND ${arrayEvery("qa->'checks'", "item.value->'passed' = 'true'::jsonb")}
-      ELSE FALSE END)
-)`;
+const independentSql = historicalIndependentSql({toonflowScope, nonblank, revision, digest, acceptance, arrayElements, arrayEvery});
 
 export const CODING_PATHWAY_COMPLETION_SQL = `(
   (task_type <> ALL (ARRAY[${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')}]::text[])
@@ -209,7 +174,9 @@ export const CODING_PATHWAY_COMPLETION_SQL = `(
                           tasks.result->'${verificationKey}' AS verification,
                           tasks.result->'${stageKey}' AS stage_verification,
                           tasks.result->'ship_candidate' AS candidate, tasks.result->'independent_e2e' AS qa) AS selection
-    WHERE ${selectionSql} AND ${verificationSql} AND ${independentSql}
+    WHERE ${selectionSql} AND CASE WHEN candidate ? 'dod_evidence'
+      THEN ${shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank})}
+      ELSE ${verificationSql} AND ${independentSql} END
   )
 )`;
 
@@ -329,6 +296,7 @@ function validFullVerification(task, selection = readTaskCodingSelection(task), 
 }
 
 export function hasCompleteCodingPathwayEvidence(task) {
+  if (usesShippingEvidence(task.result)) return readShippingEvidence(task)?.pending_criteria.length === 0;
   return validFullVerification(task);
 }
 
@@ -381,6 +349,12 @@ function completionError(task, status, readback = false, durablePostMerge = fals
   const proof = task.result?.[verificationKey];
   if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
+  }
+  if (usesShippingEvidence(task.result)) {
+    if (status !== 'completed' || !hasCompleteCodingPathwayEvidence(task)) {
+      return { code:'CODING_INDEPENDENT_EVIDENCE_REQUIRED', error:'须核对同一候选的独立验证和全部验收证据' };
+    }
+    return null;
   }
   if (!validFullVerification(task, selection, readback)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
@@ -448,6 +422,15 @@ export function codingPathwayMutationError(task, patch, status) {
   const next = { ...old, ...patch };
   const updatedTask = { ...task, result: next };
   const candidate = next.ship_candidate;
+  if (touchesCandidate && usesShippingEvidence(old) && !preservesShippingEvidence(old,candidate)) {
+    return {code:'SHIP_EVIDENCE_IMMUTABLE',error:'同一候选不得删除或替换既有证据'};
+  }
+  if (touchesCandidate && usesShippingEvidence(next) && !touchesFull && !touchesStage) {
+    if (task.status !== 'in_progress' || !selection || !candidate || candidate.actor !== task.claimed_by) {
+      return {code:'SHIP_CANDIDATE_INVALID',error:'候选必须绑定原执行者和运行中的原单'};
+    }
+    return null;
+  }
   const stage = next[stageKey];
   const previousStage = old[stageKey];
   if (touchesStage || (touchesCandidate && previousStage != null)) {
@@ -479,6 +462,7 @@ export function requiresIndependentReview(task) {
 }
 
 export function independentBase(task) {
+  if (usesShippingEvidence(task.result)) return task.payload?.base_sha;
   const proof = task.result?.independent_e2e;
   if (task.task_type !== 'dev' || !managedRepositories.supportsOrdinaryManagedCoding(proof?.repo)) return task.payload?.base_sha;
   return task.result?.[QA_STAGE_SEAL]?.base ?? proof.comparisons?.[0]?.base?.revision ?? proof.base?.revision ?? proof.base;
@@ -496,4 +480,17 @@ export function independentReview(task) {
     .some(key => task.result[key]);
   const pending = phased ? stage?.pending_criteria : [];
   return readIndependentE2E(task, {repo, base, head:candidate.head_sha, pr:candidate.pr_number}, pending);
+}
+
+export function readShippingCandidate(task) {
+  const selection = readTaskCodingSelection(task, {allowReleasedClaim:true});
+  const evidence = shippingAssessment(task,selection);
+  if (!evidence) return null;
+  const {actor,playbook,source_revision} = selection;
+  return {...evidence, actor,playbook,source_revision};
+}
+
+export function readShippingEvidence(task) {
+  const evidence = shippingAssessment(task,readTaskCodingSelection(task,{allowReleasedClaim:true}));
+  return evidence?.verifier ? evidence : null;
 }

@@ -5,7 +5,8 @@ import { isIsolatedRuntime } from '../runtime-safety.js';
 import { inspectManagedWorkspaceShipping } from '../execution-directory/coding-worker.js';
 import { transaction } from '../execution-directory/store.js';
 import { isCanonicalTaskBranch } from '../orchestrator/workspace-spec.js';
-import { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, WORKSPACE_DELIVERY_FAILURE as FAILURE,
+import { usesShippingEvidence } from './shipping-evidence.js';
+import { readShippingEvidence, codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence, WORKSPACE_DELIVERY_FAILURE as FAILURE,
   WORKSPACE_DELIVERY_RECEIPT as RECEIPT, WORKSPACE_POST_MERGE_RECEIPT } from './coding-pathway-completion.js';
 import { findCodingMergeCandidates, verifyCodingMergeCandidate } from './managed-github-candidate.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
@@ -161,9 +162,13 @@ function terminalResult(task, target, observed, pending) {
     merge_sha: observed.merge_sha, pending_criteria: pending };
 }
 
+function reviewerIdentity(review) {
+  return review.verifier ? { verifier: review.verifier } : { qa_run_id: review.qa_run_id };
+}
+
 async function recordUnconfirmedMerge(db, task, target, observed, authorization) {
   const failure = { task_id: task.id, actor: ACTOR, repo: REPO, pr: target.pr, run_id: target.run,
-    head: target.head, base: target.base, qa_run_id: authorization.qa_run_id,
+    head: target.head, base: target.base, ...reviewerIdentity(authorization),
     owner_request_nonce: authorization.request_nonce, ...observed };
   if (task.result[FAILURE]) return 'merge_unconfirmed';
   const { rows: [after] } = await db.query(`
@@ -191,17 +196,21 @@ function workspacePostMergeEvidence(task, target, observed, authorization, pendi
 
 function mergeReceipt(task, target, observed, authorization) {
   return { task_id: task.id, actor: ACTOR, repo: REPO, pr: target.pr, branch: target.branch,
-    run_id: target.run, head: target.head, base: target.base, qa_run_id: authorization.qa_run_id, owner_request_nonce: authorization.request_nonce,
+    run_id: target.run, head: target.head, base: target.base, ...reviewerIdentity(authorization), owner_request_nonce: authorization.request_nonce,
     ...observed };
 }
 
 async function settle(db, task, target, observed, authorization, { pending, complete }, { finalize }) {
-  const previousTerminal = terminalResult(task, target, observed, pending);
+  const priorTerminal = task.result.ship_terminal;
+  const recorded = authorization.verifier && priorTerminal ? priorTerminal.pending_criteria : pending;
+  if (!Array.isArray(recorded) || pending.some(item => !recorded.includes(item))) return 'held';
+  const previousTerminal = terminalResult(task, target, observed, recorded);
   const receipt = mergeReceipt(task, target, observed, authorization);
   if ((task.result.ship_terminal && !isDeepStrictEqual(task.result.ship_terminal, previousTerminal))
     || (task.result[RECEIPT] && !isDeepStrictEqual(task.result[RECEIPT], receipt))) return 'held';
 
   const mergedPending = !complete && task.result.ship_terminal && task.result[RECEIPT];
+  if (mergedPending && authorization.verifier) return 'merged_pending';
   const postMerge = mergedPending && workspacePostMergeEvidence(task, target, observed, authorization, pending,
     task.result[WORKSPACE_POST_MERGE_RECEIPT]);
   if (mergedPending && !postMerge) return 'merged_pending';
@@ -249,6 +258,13 @@ async function settle(db, task, target, observed, authorization, { pending, comp
 function independentAssessment(task, target, { verifyCandidate, verifyIndependent, fullEvidence }) {
   const candidate = verifyCandidate(task, target);
   if (!candidate) return null;
+  if (usesShippingEvidence(task.result)) {
+    const report = readShippingEvidence(task);
+    const bindings = task.result.ship_candidate.dod_evidence;
+    if (!report || report.head_sha !== target.head || report.base !== target.base
+      || !Object.keys(bindings).length || report.pending_criteria.some(key => Object.hasOwn(bindings, key))) return null;
+    return { verifier: report.verifier, pending: report.pending_criteria, complete: !report.pending_criteria.length };
+  }
   const stagePending = candidate.pending_criteria ?? task.result.coding_pathway_stage_verification?.pending_criteria ?? [];
   const proof = verifyIndependent(task, target, stagePending);
   if (proof?.verdict !== 'PASS' || !UUID.test(proof.qa_run_id ?? '')) return null;
@@ -263,7 +279,7 @@ function authorizationReceipt(task, target, assessment, nonce) {
   return { schema_version: 'workspace-shipping-authority/v1', task_id: task.id, run_id: target.run,
     repo: REPO, pr: target.pr, branch: target.branch, base: target.base, head: target.head,
     actor: target.actor, claim_epoch: target.claim_epoch, route_id: target.route_id,
-    qa_run_id: assessment.qa_run_id, request_nonce: nonce };
+    ...reviewerIdentity(assessment), request_nonce: nonce };
 }
 
 function hasLiveRun(task) {
@@ -292,9 +308,11 @@ async function listCandidates(pool, cursor) {
     WHERE t.status = 'in_progress' AND t.task_type = 'codex_dev'
       AND t.executor_kind = 'external-worker' AND t.claimed_by IS NOT NULL
       AND t.payload->>'base_repo' = $1 AND t.result #>> '{ship_candidate,repo}' = $1
-      AND (t.result->'independent_e2e') ? 'qa_run_id' AND NOT (t.result ? $2)
+      AND NOT (t.result ? $2)
+      AND ((t.result->'ship_candidate') ? 'dod_evidence'
+        OR ((t.result->'independent_e2e') ? 'qa_run_id'
+          AND (NOT (t.result ? 'ship_terminal') OR t.result ? $3)))
       AND ((r.status = 'running' AND r.ended_at IS NULL) OR r.context ? 'workspace_shipping_authority')
-      AND (NOT (t.result ? 'ship_terminal') OR t.result ? $3)
     ORDER BY CASE WHEN $4::uuid IS NULL OR t.id > $4::uuid THEN 0 ELSE 1 END, t.id
     LIMIT $5
   `, [REPO, FAILURE, WORKSPACE_POST_MERGE_RECEIPT, cursor, MAX_PER_PASS]);
@@ -312,7 +330,7 @@ export async function saveWorkspacePostMerge({ pool, taskId, proof, env = proces
     const assessment = independentAssessment(task, target, { verifyCandidate: verifyCodingMergeCandidate,
       verifyIndependent: readIndependentE2E, fullEvidence: hasCompleteCodingPathwayEvidence });
     const authorization = task.shipping_authority;
-    if (!assessment?.pending.length || !authorization
+    if (!assessment?.pending.length || assessment.verifier || !authorization
       || !isDeepStrictEqual(authorization, authorizationReceipt(task, target, assessment, authorization.request_nonce))) return null;
     const candidates = await findCodingMergeCandidates(db, target, true, { lock: true });
     if (candidates.length !== 1 || candidates[0].id !== taskId) return null;

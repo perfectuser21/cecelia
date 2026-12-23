@@ -1,4 +1,4 @@
-import { independentCompletionCases } from './independent-proof-fixture.js';
+import { independentCompletionCases, shippingCompletionCases } from './independent-proof-fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { investigationRevision } from '../../lib/coding-investigation-contract.js';
@@ -465,6 +465,7 @@ it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missi
 
 
 independentCompletionCases(() => db);
+shippingCompletionCases(() => db);
 
 it('通用终态 SQL 不能用合并凭证代替受保护阶段的生产核验', async () => {
   const id = randomUUID();

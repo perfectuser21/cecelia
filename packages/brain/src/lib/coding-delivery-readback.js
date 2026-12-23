@@ -15,7 +15,7 @@ export async function verifyCodingDelivery(task, pr, read = readGitHub) {
   const branch = managed.codingBaseBranch(repo)
     ?? await read(['api', `repos/${repo}`, '--jq', '.default_branch | @json']);
   if (!managed.validBaseBranch(branch) || (task.payload?.base_ref && task.payload.base_ref !== `refs/heads/${branch}`)) return false;
-  const head = task.result?.coding_pathway_verification?.head_sha;
+  const head = task.result?.ship_candidate?.head_sha ?? task.result?.coding_pathway_verification?.head_sha;
   const merge = pr.mergeCommit?.oid;
   if (pr.state !== 'MERGED' || pr.baseRefName !== branch || !task.payload?.branch || pr.headRefName !== task.payload.branch
     || pr.isCrossRepository !== false || !/^[a-f0-9]{40}$/.test(merge ?? '') || pr.headRefOid !== head
