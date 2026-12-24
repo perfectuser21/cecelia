@@ -11,7 +11,7 @@ const instant = z.iso.datetime({ offset: true }).nullish();
 const taskHead = z.object({
   id, project_id: id, area_id: id.nullish(), title: z.string().max(1024),
   status: short, priority: short.nullish(), task_type: short.nullish(),
-  started_at: instant, updated_at: instant, completed_at: instant,
+  started_at: instant, pr_merged_at: instant, updated_at: instant, completed_at: instant,
 });
 
 function slice(rows, { offset, limit }) {

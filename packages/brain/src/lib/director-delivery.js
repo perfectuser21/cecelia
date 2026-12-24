@@ -13,8 +13,21 @@ function refuse(code) {
 async function changed(merge) {
   const cwd = process.env.REPO_ROOT;
   if (!cwd || !sha.test(merge)) refuse('DIRECTOR_SCOPE_UNKNOWN');
-  const { stdout } = await run('git', ['--no-replace-objects', 'rev-parse', merge + '^1'], { cwd });
-  return directorChanged(stdout.trim(), merge, cwd);
+  let parent;
+  try {
+    const { stdout } = await run('git', ['--no-replace-objects', 'rev-parse', '--verify', merge + '^1'], { cwd });
+    parent = stdout.trim();
+  } catch {
+    const { stdout } = await run('gh', ['api', 'repos/perfectuser21/cecelia/commits/' + merge + '?per_page=100',
+      '--jq', '{sha, files: [.files[] | .filename, .previous_filename // empty]}'], { timeout: 10000 });
+    const { sha: actual, files } = JSON.parse(stdout);
+    if (actual !== merge || !files.length || files.length >= 100 || files.some(path =>
+      path.startsWith('packages/mcp-readonly/') || ['scripts/deploy/director-host.sh','package.json','package-lock.json'].includes(path))) {
+      refuse('DIRECTOR_SCOPE_UNKNOWN');
+    }
+    return false;
+  }
+  return directorChanged(parent, merge, cwd);
 }
 
 async function readCurrent(taskId) {

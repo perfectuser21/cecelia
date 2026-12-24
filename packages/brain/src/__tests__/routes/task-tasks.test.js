@@ -9,7 +9,7 @@ const { mockPool, mockClient, ownerRead } = vi.hoisted(() => {
   const ownerRead = vi.fn();
   const mockPool = { query: vi.fn(), connect: vi.fn() };
   const mockClient = { query: vi.fn(async (sql, params) => {
-    if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
+    if (/^(BEGIN|COMMIT|ROLLBACK|SAVEPOINT completion_check)$/.test(sql)) return { rows: [] };
     if (sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE') return { rows: [{ id: params[0] }] };
     if (/ AS native_owned$/.test(sql)) return { rows: [{ native_owned: false }] };
     if (sql === "SELECT payload->'headed_takeover' AS headed_takeover FROM tasks WHERE id=$1") return ownerRead(sql, params);
