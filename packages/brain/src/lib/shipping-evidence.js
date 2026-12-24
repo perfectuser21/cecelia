@@ -317,10 +317,11 @@ const terminalIdentity = ['task_id', 'repo', 'actor', 'pr_number', 'pr_url', 'he
 export function shippingTerminalIdentityMatches(result, terminal) {
   const candidate = result.ship_candidate;
   if (!terminal || terminal.schema_version !== 1 || terminal.pr_state !== 'MERGED'
-    || typeof terminal.merge_sha !== 'string' || !sha.test(terminal.merge_sha ?? '') || !Array.isArray(terminal.pending_criteria)) return false;
+    || typeof terminal.merge_sha !== 'string' || !sha.test(terminal.merge_sha ?? '')) return false;
   return terminalIdentity.every(key => terminal[key] === candidate?.[key]);
 }
 
 export function shippingTerminalMatches(result, terminal = result.ship_terminal) {
-  return shippingTerminalIdentityMatches(result, terminal) && terminal.pending_criteria.length === 0;
+  return shippingTerminalIdentityMatches(result, terminal)
+    && Array.isArray(terminal.pending_criteria) && terminal.pending_criteria.length === 0;
 }

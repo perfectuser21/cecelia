@@ -123,7 +123,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
     if (shipping && !SHA.test(pr.mergeCommit?.oid ?? '')) unavailable(url);
     if (shipping && (!shippingTerminalIdentityMatches(task.result, terminal)
       || terminal.merge_sha !== pr.mergeCommit?.oid)) refuse('PR_MERGE_UNVERIFIED',url);
-    if (shipping && terminal.pending_criteria.length) pending(url);
+    if (shipping && (!Array.isArray(terminal.pending_criteria) || terminal.pending_criteria.length)) pending(url);
     if (!expectedHead || (shipping ? readShippingEvidence(task)?.pending_criteria.length !== 0 : !independentReview(task))) pending(url);
     const delivered = await verifyDelivery(task, pr).catch(() => 'pr_upstream_unavailable');
     if (delivered === 'pr_upstream_unavailable') unavailable(url);
