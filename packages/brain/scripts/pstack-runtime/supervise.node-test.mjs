@@ -325,3 +325,25 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }
   });
 }
+
+test('客户端正常返回不能覆盖在途心跳的拒绝', async () => {
+  const { options, calls, state } = setup();
+  const finish = Promise.withResolvers();
+  let denied = 0;
+  options.run = async () => {
+    calls.push('running');
+    if (calls.length > 1) return { status: 'blocked' };
+    options.renew = async () => {
+      if (++denied > 1) return options.receipt.lease_until;
+      finish.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      return false;
+    };
+    await finish.promise;
+    return { status: 'complete' };
+  };
+  await supervise(options);
+  assert.equal(state.status, 'lease_lost');
+  assert.equal(denied, 1);
+  assert.deepEqual(calls, ['running']);
+});
