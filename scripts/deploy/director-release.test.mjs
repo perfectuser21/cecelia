@@ -119,3 +119,46 @@ test('无关改动不触发发布，传递依赖变更触发，重启失败切�
   await assert.rejects(deploy(base));
   assert.equal(await readlink(current), join(releases, head));
 });
+
+test('前次漏发后无关推送仍向发布入口核对，并拒绝与目标输入不同的等价回执', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'director-gap-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const git = async (...args) => (await run('git', ['-c', 'user.name=fixture',
+    '-c', 'user.email=fixture@example.invalid', ...args], { cwd, env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1' } })).stdout.trim();
+  await git('init', '-b', 'main');
+  const workspace = 'packages/mcp-readonly';
+  await mkdir(join(cwd, workspace), { recursive: true });
+  await writeFile(join(cwd, 'package.json'), '{}');
+  await writeFile(join(cwd, 'package-lock.json'), JSON.stringify({ packages: { [workspace]: {} } }));
+  async function commit(path, value) {
+    await writeFile(join(cwd, path), value);
+    await git('add', '.');
+    await git('commit', '-m', 'test: release input');
+    return git('rev-parse', 'HEAD');
+  }
+  const old = await commit(workspace + '/director.js', 'v1');
+  const missed = await commit(workspace + '/director.js', 'v2');
+  const target = await commit('unrelated', 'test');
+  const requests = [];
+  let receipt = { status: 'verified', target_sha: target, director_sha: target };
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    if (requests.length === 1) res.writeHead(503);
+    res.end(JSON.stringify(receipt));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const deploy = () => run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs')], {
+    cwd, env: { PATH: process.env.PATH, DEPLOY_TOKEN: 'fixture', BEFORE_SHA: missed,
+      BRAIN_URL: 'http://127.0.0.1:' + server.address().port, GITHUB_SHA: target },
+  });
+  await deploy();
+  assert.equal(requests.length, 2, '无关推送必须核对现役版本并重试短暂失败');
+  assert.deepEqual(requests[1], { mode: 'director', sha: target });
+  receipt = { status: 'equivalent', target_sha: target, director_sha: old };
+  await assert.rejects(deploy());
+  receipt.director_sha = missed;
+  await deploy();
+});
