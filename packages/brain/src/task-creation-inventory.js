@@ -3,6 +3,7 @@ import { ROUTER_VERSION } from './work-router.js';
 export const TASK_CREATION_INVENTORY_VERSION = ROUTER_VERSION;
 
 export const TASK_CREATION_INVENTORY = Object.freeze([
+  { module: 'workflow-foundation/director.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
   { module: 'workflow-foundation/registry.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
   { module: 'workflow-foundation/standalone-bilibili.js', source: 'api', creates_executable_task: true, migration_status: 'routed' },
   { module: 'linux-pool/runtime-service.js', source: 'scheduler', creates_executable_task: true, migration_status: 'routed' },
