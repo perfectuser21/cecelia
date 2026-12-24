@@ -124,9 +124,10 @@ describe('buildProjectProps / Body', () => {
 function poolWith({ roots, snap = SNAP, updates = [] }) {
   return { query: vi.fn(async (sql, params) => {
     if (/FROM projects ORDER BY/.test(sql)) return { rows: roots };
-    if (/FROM tasks WHERE project_id = \$1::uuid AND task_type <> 'project'/.test(sql)) return { rows: snap.children };
-    if (/FROM decisions\s+WHERE status = 'pending'/.test(sql)) return { rows: snap.pending };
-    if (/handoff_log/.test(sql)) return { rows: snap.log.map((e) => ({ entry: e })) };
+    const withProject = row => ({ project_id: roots[0].id, ...row });
+    if (/FROM tasks WHERE project_id/.test(sql)) return { rows: snap.children.map(withProject) };
+    if (/FROM decisions/.test(sql)) return { rows: snap.pending.map(withProject) };
+    if (/jsonb_array_elements/.test(sql)) return { rows: snap.log.map(entry => withProject({ entry })) };
     if (/UPDATE projects SET/.test(sql)) { updates.push(params); return { rows: [] }; }
     return { rows: [] };
   }) };
