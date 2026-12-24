@@ -259,7 +259,7 @@ test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', asy
     assert.match(error.stderr, /Director 发布被拒绝 503/);
     assert.match(error.stderr, /stage=settlement_busy/);
     assert.match(error.stderr, /stage=unknown/);
-    assert.doesNotMatch(error.stderr + error.stdout, /secret|private|stage=version|stage=host/);
+    assert.doesNotMatch(error.stderr + error.stdout, /secret|private|file:|director-ci\.mjs|stage=version|stage=host/);
     return true;
   });
 });
