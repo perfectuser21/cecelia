@@ -78,6 +78,11 @@ if (a[0] === 'image') {
     const tamper = !state.tags[ref] && id === e.IMAGE;
     const format = option('--format');
     if (format === '{{json .}}') result(JSON.stringify({Id:id,RepoTags:Object.keys(state.tags).filter(tag=>state.tags[tag]===id),RepoDigests:fault==='self-digest'?['cecelia-brain@'+id]:fault==='foreign-self-digest'?['other-repo@'+id]:fault==='wrong-self-digest'?['cecelia-brain@'+e.OLD_IMAGE]:fault==='multiple-self-digests'?['cecelia-brain@'+id,'other-repo@'+id]:fault==='digest'?['repo@sha256:digest']:[],Config:{Env:['GIT_SHA='+value.sha]}}));
+    if (format === '{{json .RootFS.Layers}}') {
+      enforceCandidate();
+      if (ref !== e.IMAGE) fail('expected immutable image ID');
+      result(e.DIFF_IDS);
+    }
     if (format === '{{.Size}}') {
       enforceCandidate();
       if (ref !== e.IMAGE) fail('expected immutable image ID');
@@ -92,6 +97,10 @@ if (a[0] === 'image') {
     enforceCandidate();
     if (fault === 'save') fail('save failed');
     if (!state.images[a[2]]) fail('unknown immutable image');
+    if (e.ARCHIVE) {
+      fs.writeFileSync(1, fs.readFileSync(e.ARCHIVE));
+      process.exit(fault === 'archive-disconnect' ? 1 : 0);
+    }
     result(JSON.stringify({ id: a[2], image: state.images[a[2]] }));
   }
   if (a[1] === 'load') {
