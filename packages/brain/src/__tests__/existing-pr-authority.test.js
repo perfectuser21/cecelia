@@ -214,14 +214,19 @@ describe('handlePrMerged — 按 prUrl 兜底匹配 completed_no_pr 任务', () 
     };
 
     const { handlePrMerged } = await import('../pr-callback-handler.js');
+    const { verifyDirectorDelivery } = await import('../lib/director-delivery.js');
+    const changes = vi.fn().mockResolvedValue(false);
     const result = await handlePrMerged(pool, {
+      headSha: '791e4058b5388f9bdcdd6342445224222291e173',
+      mergeSha: '1e7de81103a2343e6ace30465d171d2415b39801',
       repo: 'perfectuser21/cecelia',
       prNumber: 4827,
       branchName,
       prUrl,
       mergedAt: '2026-08-12T06:00:00Z',
       title: 'fix(brain): existing PR authority',
-    });
+    }, { verifyDirector: (task, pr) => verifyDirectorDelivery(task, pr, { changes }) });
+    expect(changes).toHaveBeenCalledWith('1e7de81103a2343e6ace30465d171d2415b39801');
 
     // 修复前：matchTaskByBranchOrUrl 找不到任务 → matched=false
     // 修复后：按 prUrl 找到 → matched=true，UPDATE pr_status=merged
