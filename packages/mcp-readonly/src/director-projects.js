@@ -19,9 +19,43 @@ const brief = z.object({
 }));
 const notionId = z.union([z.guid(), z.string().regex(/^[a-f0-9]{32}$/i)]).catch(null);
 
-export function projectTools({ areaId, get, project }) {
+export function intakeEnabled(env) {
+  return env.DIRECTOR_INTAKE_WRITE === '1' && Boolean(env.CECELIA_INTERNAL_TOKEN?.trim());
+}
+
+export const intakeReason = z.enum([
+  'admitted', 'write_disabled', 'not_authorized', 'grant_expired', 'workflow_paused',
+  'workflow_retired', 'definition_missing', 'definition_stale', 'release_unavailable',
+  'input_mismatch', 'project_inactive', 'dependency_denied', 'planning_unavailable',
+  'target_required', 'request_conflict', 'already_submitted', 'submitted', 'routing_unavailable',
+]);
+const workflow = identity.extend({
+  key: z.string().regex(/^[a-zA-Z0-9._-]{1,100}$/),
+  category: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  status: z.enum(['active', 'paused', 'retired']),
+  current_definition_id: z.guid().nullable(), admitted: z.boolean(),
+  allowed: z.boolean(), reason: intakeReason,
+}).refine(w => !w.allowed || (w.admitted && w.current_definition_id && w.status === 'active'));
+
+export function projectTools({ areaId, get, project }, env = {}) {
   z.guid().parse(areaId);
   return {
+    list_project_workflows: {
+      description: '分页列出项目工作流。status 表示登记状态，current_definition_id 表示当前定义，admitted 表示执行准入。仅 allowed 为真时可请求，reason 说明原因。',
+      inputSchema: z.strictObject({ project_id: z.guid(), ...pagination }),
+      async run({ project_id, limit = 20, offset = 0 }) {
+        await project(project_id);
+        const query = new URLSearchParams({ area_id: areaId, project_id, limit, offset });
+        const page = z.object({
+          workflows: workflow.array().max(limit),
+          next_offset: z.literal(offset + limit).nullable(),
+        }).parse(await get('workflow-foundation/director/catalog?' + query));
+        if (!intakeEnabled(env)) {
+          page.workflows = page.workflows.map(w => w.allowed ? { ...w, allowed: false, reason: 'write_disabled' } : w);
+        }
+        return page;
+      },
+    },
     get_department: {
       description: '读取已授权部门的名称、ID 和归档状态。',
       inputSchema: z.strictObject({}),

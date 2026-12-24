@@ -48,6 +48,9 @@ export async function createFoundationTask(pool,input,services={}){
  requireFoundation(typeof input.idempotency_key==='string'&&input.idempotency_key.length>0&&input.idempotency_key.length<=128,'foundation_idempotency_key_invalid',400);
  requireFoundation(input.title===undefined||typeof input.title==='string'&&input.title.length>0&&input.title.length<=200,'foundation_title_invalid',400);
  const coordination=services.coordination;
+ const director=services.director;
+ if(director)requireFoundation(services.transaction&&!coordination&&!services.notionFoundation&&!services.notionPageId
+   &&!services.operatorFoundation&&!services.reviewSubscription,'foundation_source_conflict');
  const review=services.reviewSubscription;
  const directNotion=services.notionFoundation,operator=services.operatorFoundation;
  const operatorSource='operator_foundation';
@@ -71,12 +74,12 @@ export async function createFoundationTask(pool,input,services={}){
   directNotion.resolvedAuthMode===routing.resolved_auth_mode,'foundation_auth_mode_conflict');
  if(coordination)requireFoundation(!review&&!notionPageId&&services.transaction
    &&UUID.test(coordination.request_id)&&coordination.tenant_id&&coordination.machine_id,'coordination_binding_invalid');
- const requestHash=digest(input),sourceId=operator?'foundation:operator:'+digest({workflow:operator.workflowKey,key:input.idempotency_key})
+ const requestHash=digest(input),sourceId=director?director.sourceId:operator?'foundation:operator:'+digest({workflow:operator.workflowKey,key:input.idempotency_key})
   :coordination?'foundation:coordination:'+input.idempotency_key:review?'foundation:review:'+input.idempotency_key
   :notionPageId?'foundation:notion:'+notionPageId:'foundation:'+digest({workflow_id:input.workflow_id,key:input.idempotency_key});
  const register=async db=>{
   const existing=(await db.query("SELECT * FROM tasks WHERE payload->'foundation_request'->>'source_id'=$1 LIMIT 1",[sourceId])).rows[0];
-  if(existing){requireFoundation(existing.payload.foundation_request.request_sha256===requestHash
+  if(existing){requireFoundation(!director&&existing.payload.foundation_request.request_sha256===requestHash
    &&(!operator||existing.payload.source===operatorSource&&existing.payload.workflow_key===operator.workflowKey
     &&existing.tenant_id===operator.tenantId&&existing.payload.tenant_id===operator.tenantId
     &&existing.payload.operator_source_tenant_id===operator.sourceTenantId)
@@ -110,7 +113,7 @@ export async function createFoundationTask(pool,input,services={}){
    &&fixed.runtime.profile_ref.repo===nativeScope.repo,'foundation_notion_scope_mismatch');
   if(directNotion)requireFoundation(fixed.row.key===notionWorkflowKey,'foundation_notion_workflow_invalid',400);
   if(standalone)validateStandaloneInput(input.input,notionStage);else validateFoundationInput(fixed.runtime,input.input);
-  const metadata={...routing,commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
+  const metadata={...routing,...director?.metadata,commander_protocol:FOUNDATION_PROTOCOL,workflow_key:fixed.row.key,workflow_input:input.input,workflow_definition:fixed.definition,foundation_request:{source_id:sourceId,request_sha256:requestHash,machine_id:fixed.machine_id,runtime:fixed.runtime},
    ...(operator?{source:operatorSource,tenant_id:operator.tenantId,operator_source_tenant_id:operator.sourceTenantId}:{}),
    ...(directNotion?.managedBindingKey?{managed_binding_key:directNotion.managedBindingKey}:{}),
    ...(coordination?{source:'foundation_coordination',tenant_id:coordination.tenant_id,coordination_id:coordination.request_id}:{}),
@@ -120,7 +123,7 @@ export async function createFoundationTask(pool,input,services={}){
    ...(notionPageId?{notion_page_id:notionPageId,tenant_id:notionTenantId,source:standalone?`notion_leadgen_${notionStage}`:NOTION_FOUNDATION_SOURCE}:{}),
    ...(notionZhPageId?{notion_zh_page_id:notionZhPageId}:{})};
   const createTask=services.createTask??createRoutedTask;
-  const routed=await createTask(db,{source:'api',source_id:sourceId,title:input.title??fixed.row.name,description:'执行已发布的固定Workflow版本',requested_task_type:'workflow_dispatch',artifact_kind:'execution',mutation_intent:'none',metadata,task:{kind:'workflow',status:'queued',priority:'P2'}},null,{transaction:'existing'});
+  const routed=await createTask(db,{source:'api',source_id:sourceId,title:input.title??fixed.row.name,description:director?.goal??'执行已发布的固定Workflow版本',requested_task_type:'workflow_dispatch',artifact_kind:'execution',mutation_intent:'none',metadata,task:{...director?.task,kind:'workflow',status:'queued',priority:'P2'}},null,{transaction:'existing'});
   const task=routed.task??routed;
   requireFoundation(task?.id&&task.payload?.commander_protocol===FOUNDATION_PROTOCOL,'foundation_task_registration_failed');
   if(operator)requireFoundation(task.payload.source===operatorSource&&task.payload.tenant_id===operator.tenantId
@@ -132,7 +135,7 @@ export async function createFoundationTask(pool,input,services={}){
   requireFoundation(updated?.id===task.id,operator?'foundation_operator_task_binding_failed':review?'foundation_review_binding_failed':'foundation_notion_task_binding_failed');
   return {task:updated,created:true};
  };
- if(coordination){
+ if(coordination||director){
   await services.transaction.query('SELECT pg_advisory_xact_lock(hashtextextended($1,716))',[sourceId]);
   return register(services.transaction);
  }

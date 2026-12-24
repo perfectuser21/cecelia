@@ -45,7 +45,7 @@ test('scripts 必需作业执行完整 Director 回归',()=>{
   assert.equal(steps.length,1);
   assert.ok(steps[0].cwd.endsWith('/packages/mcp-readonly'));
   assert.equal(steps[0].command,'npm');
-  assert.deepEqual(steps[0].args,['test','--','__tests__/director.test.js','__tests__/director-reads.test.js','--reporter=verbose']);
+  assert.deepEqual(steps[0].args,['test','--','__tests__/director.test.js','__tests__/director-projects.test.js','__tests__/director-reads.test.js','--reporter=verbose']);
 });
 
 test('MCP保留显式执行入口，不自动加入核心；旧API无独立核心构建',()=>{

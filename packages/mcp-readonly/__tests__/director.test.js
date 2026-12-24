@@ -200,7 +200,8 @@ it('部门读取单独启用，不开放写入，沿用 Access 鉴权', async ()
   enable();
   await rpc(list, null).expect(401);
   const { body } = await rpc(list);
-  expect(body.result.tools).toHaveLength(12);
+  expect(body.result.tools).toHaveLength(14);
+  expect(body.result.tools.map(t => t.name)).toEqual(expect.arrayContaining(['list_project_workflows', 'find_project_request']));
   expect(body.result.tools.every(t => t.annotations.readOnlyHint)).toBe(true);
   replies([parent]);
   expect((await invoke('list_projects', { name: parent.name })).projects).toEqual([parent]);

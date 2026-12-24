@@ -4,10 +4,16 @@ import { readTools } from './director-reads.js';
 import { writeTools } from './director-writes.js';
 
 const uuid = z.string().uuid();
-async function request(path, body, method = body ? 'POST' : 'GET') {
+async function request(env, path, body, method = body ? 'POST' : 'GET') {
+  const headers = {};
+  if ((path === 'workflow-foundation/director/requests' ||
+      path.startsWith('workflow-foundation/director/requests/')) && env.CECELIA_INTERNAL_TOKEN) {
+    headers['X-Internal-Token'] = env.CECELIA_INTERNAL_TOKEN;
+  }
+  if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('http://127.0.0.1:5221/api/brain/' + path, {
     method, redirect: 'error', signal: AbortSignal.timeout(5000),
-    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    headers, body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error('Brain 请求失败');
   return response.json();
@@ -16,7 +22,8 @@ async function request(path, body, method = body ? 'POST' : 'GET') {
 export function managementTools(env) {
   if (env.DIRECTOR_MANAGEMENT_READS !== '1') return {};
   const areaId = uuid.parse(env.DIRECTOR_AREA_ID).toLowerCase();
-  const get = path => request(path);
+  const send = request.bind(null, env);
+  const get = path => send(path);
   async function project(id) {
     const row = await get('projects/' + uuid.parse(id));
     if (row.id !== id || row.area_id !== areaId) throw new Error('项目归属不符');
@@ -31,8 +38,8 @@ export function managementTools(env) {
     return row;
   }
   const context = { areaId, get, project, task };
-  return { ...projectTools(context), ...readTools(context),
-    ...writeTools({ ...context, post: request, patch: (path, body) => request(path, body, 'PATCH') }, env) };
+  return { ...projectTools(context, env), ...readTools(context),
+    ...writeTools({ ...context, post: send, patch: (path, body) => send(path, body, 'PATCH') }, env) };
 }
 
 export function registerManagement(server, registry) {
