@@ -139,6 +139,33 @@ describe('deploy webhook 回执接线（T4）', () => {
     try { unlinkSync(deployFixture.statusFile); } catch { /* noop */ }
   });
 
+  it('Director 503 仅返回可信阶段，拒绝泄露下游异常或重试宿主', async () => {
+    const sha = 'a'.repeat(40);
+    vi.stubEnv('GIT_SHA', sha);
+    vi.stubEnv('ENV_REGION', 'us');
+    const failure = Object.assign(Error('/private/secret'), { stage: 'secret' });
+    async function check(stage, target = sha) {
+      const res = await request(app).post('/api/brain/deploy').set('Authorization', 'Bearer tok')
+        .send({ mode: 'director', sha: target });
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({ error: 'Director 发布或版本核验失败', stage });
+    }
+    try {
+      await check('identity', 'b'.repeat(40));
+      retentionRuntimeMock.mockRejectedValueOnce(failure);
+      await check('runtime');
+      settlementMock.mockRejectedValueOnce(failure);
+      await check('settlement');
+      execFileMock.mockImplementationOnce((_bin, _args, _opts, cb) => cb(failure));
+      await check('host');
+      expect(execFileMock).toHaveBeenCalledTimes(1);
+      execFileMock.mockImplementationOnce((_bin, _args, _opts, cb) => cb(null, 'b'.repeat(40)));
+      await check('version');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('idle只在实际结算证明存在时明确幂等成功',async()=>{
     const res=await request(app).get('/api/brain/deploy/status');
     expect(res.body.settled).toBe(true);expect(res.body.settlement.outcome).toBe('success');
