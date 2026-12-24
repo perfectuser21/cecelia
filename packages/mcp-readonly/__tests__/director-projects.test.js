@@ -88,11 +88,16 @@ it('同项目混合状态任务的简报计数与两页任务一致且只返回�
     children_count: 3, completed_count: 2, brief: null,
   });
   expect(first).toEqual({
-    items: tasks.slice(0, 2).map(({ payload: _payload, result: _result, metadata: _metadata, ...task }) => task),
+    items: [
+      { id: taskIds[0], project_id: id, area_id: areaId, title: '已完成一', status: 'completed' },
+      { id: taskIds[1], project_id: id, area_id: areaId, title: '进行中', status: 'in_progress' },
+    ],
     next_offset: 2,
   });
   expect(last).toEqual({
-    items: tasks.slice(2).map(({ payload: _payload, result: _result, metadata: _metadata, ...task }) => task),
+    items: [
+      { id: taskIds[2], project_id: id, area_id: areaId, title: '已完成二', status: 'completed' },
+    ],
     next_offset: null,
   });
   expect(isolatedGet.mock.calls).toEqual([
