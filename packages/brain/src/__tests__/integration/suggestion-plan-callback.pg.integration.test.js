@@ -75,6 +75,7 @@ beforeAll(async () => {
   await pool.query(`
     CREATE TABLE tasks (
       id uuid PRIMARY KEY, task_type text, status text, payload jsonb DEFAULT '{}'::jsonb,
+      title text, started_at timestamptz, success_metrics jsonb, status_history jsonb DEFAULT '[]',
       executor_kind text, description text, project_id uuid, review_status text, pr_merged_at timestamptz,
       result jsonb, pr_url text, pr_status text, completed_at timestamptz, quota_exhausted_at timestamptz,
       error_message text, blocked_detail jsonb, updated_at timestamptz, claimed_by text, claimed_at timestamptz

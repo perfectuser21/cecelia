@@ -9,7 +9,7 @@ const url = 'https://github.com/perfectuser21/cecelia/pull/7424';
 const pr = { url, headRefOid: head_sha, mergeCommit: { oid: merge }, mergedAt: '2025-01-01T00:00:00Z' };
 const candidate = { task_id, head_sha, repo: 'perfectuser21/cecelia', pr_url: url, pr_number: 7424 };
 const task = { id: task_id, project_id, result: { ship_candidate: candidate } };
-const event = { task_id, project_id, head_sha, pr_number: 7424, delivered_at: '2025-01-01T00:01:00Z',
+const event = { merge_sha: merge, director_sha: merge, task_id, project_id, head_sha, pr_number: 7424, delivered_at: '2025-01-01T00:01:00Z',
   receipt_id: 'daa4e083-29be-4cce-b164-7c967b917aad' };
 const changes = async () => true;
 const verify = (events, version = merge) => verifyDirectorDelivery(task, pr, {
@@ -24,7 +24,7 @@ it('只采信现役版本上同一项目任务在合并后的真实读取记录'
   await expect(verify([])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
 });
 
-it.each([{ task_id: project_id }, { project_id: task_id }, { pr_number: 7423 }, { head_sha: merge },
+it.each([{ merge_sha: undefined }, { director_sha: head_sha }, { merge_sha: head_sha }, { task_id: project_id }, { project_id: task_id }, { pr_number: 7423 }, { head_sha: merge },
   { delivered_at: '2024-12-31T23:59:59Z' }, { receipt_id: '' }])('拒绝错配或过期的读取 %j', async patch => {
   await expect(verify([{ ...event, ...patch }])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
 });
@@ -39,7 +39,7 @@ it('无法查明变更或服务状态时不接受任务自报', async () => {
 });
 
 it('无关提交不依赖 Director，来自 Director 的任务仍核对实际投递', async () => {
-  const observe = vi.fn().mockResolvedValue({ version: head_sha, events: [event] });
+  const observe = vi.fn().mockResolvedValue({ version: head_sha, events: [{ ...event, director_sha: head_sha }] });
   const deps = { changes: async () => false, observe };
   expect(await verifyDirectorDelivery(task, pr, deps)).toBeNull();
   expect(observe).not.toHaveBeenCalled();
