@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { verifyDirectorDelivery } from '../director-delivery.js';
+import { directorMerge, verifyDirectorDelivery } from '../director-delivery.js';
 
 const task_id = 'f4d6d67e-98b8-4b6d-8b2a-bdc1791af6c2';
 const project_id = 'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1';
@@ -46,4 +46,15 @@ it('无关提交不依赖 Director，来自 Director 的任务仍核对实际投
   const routed = { ...task, payload: { director_request: true } };
   expect((await verifyDirectorDelivery(routed, pr, deps)).director_delivery.director_sha).toBe(head_sha);
   expect(observe).toHaveBeenCalledWith(task.id);
+});
+
+it('只有原候选合并进主线时才给项目读取提供真实合并版本', async () => {
+  const merged = { ...pr, state: 'MERGED', baseRefName: 'main', isCrossRepository: false };
+  const read = vi.fn().mockResolvedValue(merged);
+  expect(await directorMerge(task, read)).toEqual({ head_sha, pr_number: 7424, merge_sha: merge });
+  expect(read).toHaveBeenCalledWith(url, 3500);
+  for (const patch of [{ state: 'OPEN' }, { baseRefName: 'dev' }, { headRefOid: merge },
+    { url: url + '0' }, { isCrossRepository: true }, { mergeCommit: null }]) {
+    expect(await directorMerge(task, async () => ({ ...merged, ...patch }))).toBeNull();
+  }
 });

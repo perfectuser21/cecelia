@@ -61,13 +61,15 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
   return { merge_sha: mergedSha, release_sha: liveSha, confirmed_at: receipt.confirmed_at };
 }
 
+export async function readCompletionPr(url, timeout = 10000) {
+  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout,maxBuffer:65536});
+  return JSON.parse(stdout);
+}
+
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
-  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = verifyCodingDelivery, verifyDirector, workspace, readPr=async url=>{
-  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout:10000,maxBuffer:65536});
-  return JSON.parse(stdout);
-}}={}) {
+  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = verifyCodingDelivery, verifyDirector, workspace, readPr = readCompletionPr }={}) {
   const delivery=developmentTypes.has(task.task_type)||task.payload?.work_kind==='coding_mutation';
   const shipping = delivery && usesShippingEvidence(task.result);
   const verification = shipping ? task.result.ship_candidate : delivery ? task.result?.coding_pathway_verification : null;

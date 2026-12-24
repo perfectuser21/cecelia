@@ -10,6 +10,17 @@ function refuse(code) {
   throw Object.assign(new Error(code), { code });
 }
 
+export async function directorMerge(task, readPr) {
+  const candidate = task.result?.ship_candidate;
+  if (!candidate || candidate.repo !== 'perfectuser21/cecelia' || candidate.task_id !== task.id
+    || !Number.isSafeInteger(candidate.pr_number) || candidate.pr_number < 1 || !sha.test(candidate.head_sha)
+    || candidate.pr_url !== 'https://github.com/perfectuser21/cecelia/pull/' + candidate.pr_number) return null;
+  const pr = await readPr(candidate.pr_url, 3500);
+  if (pr.url !== candidate.pr_url || pr.headRefOid !== candidate.head_sha || pr.state !== 'MERGED'
+    || pr.baseRefName !== 'main' || pr.isCrossRepository !== false || !sha.test(pr.mergeCommit?.oid)) return null;
+  return { head_sha: candidate.head_sha, pr_number: candidate.pr_number, merge_sha: pr.mergeCommit.oid };
+}
+
 async function changed(merge) {
   const cwd = process.env.REPO_ROOT;
   if (!cwd || !sha.test(merge)) refuse('DIRECTOR_SCOPE_UNKNOWN');
@@ -67,6 +78,7 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
   const { version, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
   if (!sha.test(version) || (touched && version !== merge)) refuse('DIRECTOR_VERSION_MISMATCH');
   const event = events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
+    && row.merge_sha === merge && row.director_sha === version
     && row.head_sha === candidate.head_sha && row.pr_number === candidate.pr_number && uuid.test(row.receipt_id)
     && Date.parse(row.delivered_at) >= Date.parse(pr.mergedAt) && Date.parse(row.delivered_at) <= Date.now());
   if (!event) refuse('DIRECTOR_RESULT_READ_REQUIRED');

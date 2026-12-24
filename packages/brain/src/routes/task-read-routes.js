@@ -67,7 +67,13 @@ export function registerTaskReadRoutes(router, pool) {
       if (!result.rows.length) {
         return res.status(404).json({ error: 'Task not found', id: req.params.id });
       }
-      res.json(result.rows[0]);
+      const task = result.rows[0];
+      if (task.project_id && req.query?.director_project === task.project_id && task.result?.ship_candidate) {
+        const { directorMerge } = await import('../lib/director-delivery.js');
+        const { readCompletionPr } = await import('../lib/task-completion-pr.js');
+        task.director_merge = await directorMerge(task, readCompletionPr).catch(() => null);
+      }
+      res.json(task);
     } catch (err) {
       if (err.code === '22P02') return res.status(400).json(INVALID_TASK_ID);
       res.status(500).json({ error: 'Failed to get task', details: err.message });
