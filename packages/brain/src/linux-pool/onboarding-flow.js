@@ -207,7 +207,9 @@ export function createLinuxOnboardingFlow({pool,createTask=creator,revision=proc
    WHERE t.status='completed' AND t.payload->'linux_onboarding'->>'phase'='active' AND r.status='active'
    AND t.result->>'actor'='linux-pool-onboarding' AND NOT EXISTS(SELECT 1 FROM tasks newer
     WHERE newer.payload->'linux_onboarding'->>'machine_registry_id'=r.id::text AND (newer.created_at,newer.id)>(t.created_at,t.id))
-   AND COALESCE(t.payload->'linux_onboarding'->>'identity_checked_at','')<$1 ORDER BY r.updated_at LIMIT 1`,[new Date(Date.now()-60000).toISOString()])).rows;
+   AND COALESCE(t.payload->'linux_onboarding'->>'identity_checked_at','')<$1
+   ORDER BY COALESCE(t.payload->'linux_onboarding'->>'identity_checked_at',''),r.updated_at,t.id
+   LIMIT 1`,[new Date(Date.now()-60000).toISOString()])).rows;
   if(!candidates[0])return null;const previous=candidates[0],s=previous.payload.linux_onboarding;
   let changed=false;try{changed=(await checkIdentity(s)).worker_boot_id!==JSON.parse(s.installation_json).receipt.worker_boot_id;await checked(pool,s.machine_registry_id,!changed,previous.id);}
   catch{await checked(pool,s.machine_registry_id,false,previous.id);}
