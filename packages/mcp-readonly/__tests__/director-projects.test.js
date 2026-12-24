@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { projectTools } from '../src/director-projects.js';
+import { readTools } from '../src/director-reads.js';
 
 const areaId = 'bc97d105-001a-4364-89a4-262aa294cbee';
 const id = '3d002588-2dcc-45af-ad80-b41a65a904ed';
@@ -50,6 +51,65 @@ it('只保留简报白名单和有效的 Notion ID，不推断价值流', async 
   expect((await call('get_project', { project_id: id })).notion_id).toBeNull();
   project.mockResolvedValueOnce({ ...row, area_id: id });
   await expect(call('get_project', { project_id: id })).rejects.toThrow();
+});
+
+it('同项目混合状态任务的简报计数与两页任务一致且只返回白名单字段', async () => {
+  const taskIds = [
+    '25d95b8e-e329-4600-87c6-48e6c53e40a6',
+    'f43d42ee-a532-4b50-9581-39dfe8665164',
+    '75241912-2a0e-40a2-8cb5-c26a6cc339ac',
+  ];
+  const tasks = [
+    { id: taskIds[0], project_id: id, area_id: areaId, title: '已完成一', status: 'completed', payload: 'private' },
+    { id: taskIds[1], project_id: id, area_id: areaId, title: '进行中', status: 'in_progress', result: 'private' },
+    { id: taskIds[2], project_id: id, area_id: areaId, title: '已完成二', status: 'completed', metadata: 'private' },
+  ];
+  const isolatedGet = vi.fn()
+    .mockResolvedValueOnce(tasks)
+    .mockResolvedValueOnce(tasks.slice(2));
+  const isolatedProject = vi.fn().mockResolvedValue({
+    ...row, children_count: tasks.length, completed_count: 2, payload: 'private',
+  });
+  const isolatedTools = {
+    ...projectTools({ areaId, get: isolatedGet, project: isolatedProject }),
+    ...readTools({ areaId, get: isolatedGet, project: isolatedProject, task: vi.fn() }),
+  };
+  const isolatedCall = (name, args) => {
+    const tool = isolatedTools[name];
+    return tool.run(tool.inputSchema.parse(args));
+  };
+
+  const summary = await isolatedCall('get_project', { project_id: id });
+  const first = await isolatedCall('list_tasks', { project_id: id, limit: 2 });
+  const last = await isolatedCall('list_tasks', { project_id: id, limit: 2, offset: first.next_offset });
+
+  expect(summary).toEqual({
+    id, name: row.name, area_id: areaId, status: undefined, notion_id: null,
+    children_count: 3, completed_count: 2, brief: null,
+  });
+  expect(first).toEqual({
+    items: [
+      { id: taskIds[0], project_id: id, area_id: areaId, title: '已完成一', status: 'completed' },
+      { id: taskIds[1], project_id: id, area_id: areaId, title: '进行中', status: 'in_progress' },
+    ],
+    next_offset: 2,
+  });
+  expect(last).toEqual({
+    items: [
+      { id: taskIds[2], project_id: id, area_id: areaId, title: '已完成二', status: 'completed' },
+    ],
+    next_offset: null,
+  });
+  expect(isolatedGet.mock.calls).toEqual([
+    [`tasks?project_id=${id}&limit=3&offset=0`],
+    [`tasks?project_id=${id}&limit=3&offset=2`],
+  ]);
+  const returned = [...first.items, ...last.items];
+  expect(returned.map(task => [task.id, task.status])).toEqual([
+    [taskIds[0], 'completed'], [taskIds[1], 'in_progress'], [taskIds[2], 'completed'],
+  ]);
+  expect(new Set(returned.map(task => task.id))).toHaveLength(3);
+  expect(JSON.stringify({ summary, first, last })).not.toMatch(/payload|result|metadata|private/);
 });
 
 it('拒绝越权输入、任意路径和超限分页', () => {
