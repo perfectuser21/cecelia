@@ -4,9 +4,9 @@ import { readTools } from './director-reads.js';
 import { writeTools } from './director-writes.js';
 
 const uuid = z.string().uuid();
-async function request(path, body) {
+async function request(path, body, method = body ? 'POST' : 'GET') {
   const response = await fetch('http://127.0.0.1:5221/api/brain/' + path, {
-    method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
+    method, redirect: 'error', signal: AbortSignal.timeout(5000),
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (!response.ok) throw new Error('Brain 请求失败');
@@ -31,10 +31,8 @@ export function managementTools(env) {
     return row;
   }
   const context = { areaId, get, project, task };
-  return {
-    ...projectTools(context), ...readTools(context),
-    ...writeTools({ ...context, post: request }, env),
-  };
+  return { ...projectTools(context), ...readTools(context),
+    ...writeTools({ ...context, post: request, patch: (path, body) => request(path, body, 'PATCH') }, env) };
 }
 
 export function registerManagement(server, registry) {

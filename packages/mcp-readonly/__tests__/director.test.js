@@ -199,7 +199,7 @@ it('部门读取单独启用，不开放写入，沿用 Access 鉴权', async ()
   enable();
   await rpc(list, null).expect(401);
   const { body } = await rpc(list);
-  expect(body.result.tools).toHaveLength(11);
+  expect(body.result.tools).toHaveLength(12);
   expect(body.result.tools.every(t => t.annotations.readOnlyHint)).toBe(true);
   replies([parent]);
   expect((await invoke('list_projects', { name: parent.name })).projects).toEqual([parent]);
@@ -210,7 +210,8 @@ it('写入需独立开关和明确意图，拒绝未知字段及跨区调用', a
   enable(true);
   const { body } = await rpc(list);
   expect(body.result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name).sort())
-    .toEqual(['create_project', 'enqueue_codex_task']);
+    .toEqual(['block_task', 'create_project', 'enqueue_codex_task', 'set_task_priority',
+      'submit_owner_decision', 'unblock_task']);
   for (const [name, args] of [['create_project', { ...create, area_id: taskId }],
     ['create_project', { ...create, confirm: undefined }], ['create_project', { ...create, url: 'https://example.invalid' }],
     ['enqueue_codex_task', { ...enqueue, project_id: taskId }], ['enqueue_codex_task', { ...enqueue, payload: {} }]]) {
@@ -324,6 +325,74 @@ it('启用入队时必须指定非空节点，调用者不能自行更换节点'
   expect(fetch).not.toHaveBeenCalled();
   vi.stubEnv('DIRECTOR_CODEX_MAP_NODE', ' ');
   expect(() => createDirectorApp({ aud, email, jwks })).toThrow();
+});
+
+it('只暴露真实 block/unblock 语义，不把外部 worker 冒充为已启动 Planner', async () => {
+  enable(true);
+  const toolNames = (await rpc(list)).body.result.tools.map(tool => tool.name);
+  expect(toolNames).toContain('block_task');
+  expect(toolNames).toContain('unblock_task');
+  expect(toolNames).not.toContain('pause_task');
+  expect(toolNames).not.toContain('resume_task');
+
+  replies(area, parent, activeMap, row, parent, row);
+  expect(await invoke('enqueue_codex_task', enqueue)).toMatchObject({
+    id: taskId, status: 'queued', dispatch_requested: true, dispatcher_status: 'waiting',
+    run_status: null, run_id: null,
+  });
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith(`/tasks/${taskId}/dispatch`))).toBe(false);
+});
+
+it('block/unblock 逐次确认、校验归属并回读真实状态', async () => {
+  enable(true);
+  for (const [name, confirm] of [['block_task', 'BLOCK_TASK'], ['unblock_task', 'UNBLOCK_TASK']]) {
+    expect((await rpc(call(name, { project_id: projectId, task_id: taskId, confirm: 'WRONG' }))).body.result.isError).toBe(true);
+    expect((await rpc(call(name, { project_id: taskId, task_id: taskId, confirm }))).body.result.isError).toBe(true);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  replies(parent, row, { success: true }, parent, { ...row, status: 'blocked' });
+  expect(await invoke('block_task', { project_id: projectId, task_id: taskId, confirm: 'BLOCK_TASK' }))
+    .toMatchObject({ status: 'blocked' });
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ reason: 'project_director' });
+});
+
+it('优先级调优要求确认、拒绝越界并通过正式 PATCH 回读', async () => {
+  enable(true);
+  const args = { project_id: projectId, task_id: taskId, priority: 'P0', confirm: 'SET_TASK_PRIORITY' };
+  expect((await rpc(call('set_task_priority', { ...args, confirm: 'WRONG' }))).body.result.isError).toBe(true);
+  expect((await rpc(call('set_task_priority', { ...args, project_id: areaId }))).body.result.isError).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+  replies(parent, row, { id: taskId, priority: 'P0' }, parent, { ...row, priority: 'P0' });
+  expect(await invoke('set_task_priority', args)).toEqual({ id: taskId, project_id: projectId, priority: 'P0' });
+  const write = fetch.mock.calls.find(([, options]) => options.method === 'PATCH');
+  expect(write[0]).toBe(`http://127.0.0.1:5221/api/brain/tasks/${taskId}`);
+  expect(JSON.parse(write[1].body)).toEqual({ priority: 'P0' });
+});
+
+it('提交待决策创建 owner_decision 且回读归属，不代替 owner 审批', async () => {
+  enable(true);
+  const actionId = '4aa5d111-4784-45ea-a60d-462887fc5fd3';
+  const args = { project_id: projectId, task_id: taskId, question: '选择发布窗口',
+    confirm: 'SUBMIT_OWNER_DECISION' };
+  replies(parent, row, { id: actionId, action_type: 'owner_decision', status: 'pending_approval' },
+    { success: true, action: { id: actionId, action_type: 'owner_decision', status: 'pending_approval',
+      context: { requester: 'project-director', project_id: projectId, area_id: areaId, task_id: taskId,
+        question: args.question } } });
+  expect(await invoke('submit_owner_decision', args)).toEqual({ action_id: actionId, project_id: projectId,
+    task_id: taskId, status: 'pending_approval' });
+  const write = fetch.mock.calls.find(([, options]) => options.method === 'POST');
+  expect(write[0]).toBe('http://127.0.0.1:5221/api/brain/pending-actions');
+  expect(JSON.parse(write[1].body)).toMatchObject({ action_type: 'owner_decision', requester: 'project-director',
+    context: { project_id: projectId, area_id: areaId, task_id: taskId, question: args.question } });
+});
+
+it('任务日志先核实归属，只返回统一脱敏后的行且不泄露路径', async () => {
+  enable();
+  replies(parent, row, { task_id: taskId, log_file: '/private/secret/run.log',
+    logs: ['Authorization: Bearer abcdefgh', 'url=https://alice:secret@example.test/a'] });
+  const result = await invoke('get_task_logs', { project_id: projectId, task_id: taskId, limit: 10 });
+  expect(result.logs.join('\n')).not.toMatch(/abcdefgh|alice:secret|private\/secret/);
+  expect(JSON.stringify(result)).not.toContain('log_file');
 });
 
 async function startDirector(writes = false) {
