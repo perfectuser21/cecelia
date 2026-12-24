@@ -87,6 +87,40 @@ function fixture(t, fault = '', context = 'mac-studio') {
 const runBuild = f => f.run('bash scripts/brain-build.sh');
 const runStage = f => f.run(`set -euo pipefail; SCRIPT_DIR="$PWD/scripts"; ROOT_DIR="$PWD"; source scripts/lib/brain-staging.sh; brain_release_lock; stage_candidate "$EXPECTED_SHA" "$IMAGE" 1.0.0`);
 
+test('美国同设备挂载时按数据盘核算快照与镜像导入，严格大于预算', t => {
+  const f = fixture(t);
+  for (const [arg, gib] of [['', 5], ['"$IMAGE"', 6]]) {
+    for (const extra of [1, 0, -1]) {
+      const kib = gib * 1024 ** 2 + extra;
+      f.env.US_FREE_KIB = String(kib);
+      const result = f.run(`source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget ${arg}`);
+      assert.equal(result.status, extra > 0 ? 0 : 1, result.stderr + result.stdout);
+      assert.match(result.stdout, new RegExp(`us_available_bytes=${kib * 1024} required_bytes=${gib * 1024 ** 3}`));
+    }
+  }
+});
+
+test('美国数据盘拒绝假挂载、重复记录及无效容量', t => {
+  const f = fixture(t);
+  const mount = '/run/cecelia-docker-data';
+  const row = '/dev/sda 30000000 5000000 25000000 17% ' + mount;
+  for (const value of ['', row + '/child', row + '\n' + row, row + ' extra', row.replace('17%', '?'), row.replace('sda', 'vda1'),
+    row.replace('25000000', 'NaN'), row.replace('25000000', '25000001')]) {
+    f.env.US_TARGET_ROW = value;
+    assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget').status, 1, value);
+  }
+  delete f.env.US_TARGET_ROW;
+  for (const value of ['', '/dev/sda\n/dev/sda']) {
+    f.env.US_DEVICE = value;
+    assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget').status, 1, value);
+  }
+  delete f.env.US_DEVICE;
+  for (const value of ['', 'bind /tmp false', 'volume /mnt/openclaw_data/docker false', 'bind /mnt/openclaw_data/docker true']) {
+    f.env.US_BIND = value;
+    assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget').status, 1, value);
+  }
+});
+
 for (const fault of ['low', 'invalid-size']) test('美国数据盘在导入前预留镜像大小和5GiB：' + fault, t => {
   const f = fixture(t, fault);
   f.env.ENV_REGION = 'us';
@@ -118,7 +152,7 @@ test('美国数据盘在镜像导入后重新采样，不复用构建时的充�
   assert.equal(build.status, 0, build.stderr);
   f.env.US_FREE_KIB = '100';
   assert.equal(runStage(f).status, 1);
-  assert.equal(f.commands().filter(a => a.includes('/run/cecelia-docker-data')).length, 2);
+  assert.equal(f.commands().filter(a => a.join(' ') === 'exec cecelia-node-brain df -Pk').length, 2);
   assert.ok(!f.commands().some(a => a.some(arg => arg.includes('pg_dump'))));
 });
 

@@ -118,6 +118,10 @@ if (a[0] === 'run') {
   }
   state.containers[option('--name')] = e.REQUEST; save(); result('container');
 }
+if (a[0] === 'inspect' && a[1] === 'cecelia-node-brain' && contains('.Mounts') && contains('/run/cecelia-docker-data')) {
+  enforceProduction();
+  result(e.US_BIND ?? 'bind /mnt/openclaw_data/docker false');
+}
 if (a[0] === 'inspect') {
   enforceCandidate();
   if (a[1] === 'foreign-container') result(e.IMAGE);
@@ -139,11 +143,16 @@ if (a[0] === 'exec') {
   const name = a.find(value => ['cecelia-node-brain','cecelia-admission-brain','cecelia-admission-db','e'.repeat(64)].includes(value));
   if (name === 'cecelia-node-brain') {
     enforceProduction();
-    if (a.slice(2).join(' ') === 'df -Pk /run/cecelia-docker-data') {
+    if (a[2] === 'awk' && contains('/proc/self/mountinfo')) result(e.US_DEVICE ?? '/dev/sda');
+    const df = a.slice(2).join(' ');
+    if (df === 'df -Pk' || df === 'df -Pk /run/cecelia-docker-data') {
       const free = e.US_FREE_KIB ?? '25000000';
       const mount = fault === 'wrong-mount' ? '/' : '/run/cecelia-docker-data';
-      console.log('Filesystem 1024-blocks Used Available Capacity Mounted on');
-      console.log('fixture 30000000 5000000 ' + free + ' 10% ' + mount);
+      const header = 'Filesystem 1024-blocks Used Available Capacity Mounted on';
+      const device = '/dev/sda 30000000 5000000 ' + free + ' 17% ';
+      const rows = [header, device + '/etc/hosts'];
+      if (df === 'df -Pk') rows.push(e.US_TARGET_ROW ?? device + mount);
+      fs.writeSync(1, rows.join('\n') + '\n');
       process.exit(fault === 'df-failed' ? 1 : 0);
     }
     if (contains('pg_database_size')) result(fault==='capacity-invalid'?'9007199254740992':fault==='capacity-reserve'?'999999999999':'100000000');
