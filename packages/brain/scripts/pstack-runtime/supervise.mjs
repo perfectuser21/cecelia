@@ -66,34 +66,54 @@ export async function supervise(options) {
     state.updatedAt = new Date().toISOString();
     save(state);
   };
-  async function check() {
+  const leaseRemaining = () => Date.parse(state.until ?? receipt.lease_until) - Date.now();
+  const resumable = ['interrupted', 'complete', 'stalled'];
+  async function check(readOnly = false) {
     const task = await read();
+    if (signal.aborted) return 'stopped';
     if (task.id !== state.id) return 'authority_changed';
     if (task.status !== 'in_progress') {
+      if (
+        (task.claimed_by != null && task.claimed_by !== receipt.claimed_by) ||
+        (task.claimed_at != null && task.claimed_at !== receipt.claimed_at)
+      )
+        return 'authority_changed';
       return ['completed', 'failed', 'canceled', 'cancelled', 'blocked', 'paused'].includes(task.status)
         ? task.status
         : 'authority_changed';
     }
+    if (readOnly) return 'lease_lost';
     try {
       state.selection = authorize(task, receipt, state);
     } catch {
       return 'authority_changed';
     }
-    if (!(Date.parse(state.until ?? receipt.lease_until) > Date.now())) return 'lease_lost';
+    if (!(leaseRemaining() > 0)) return 'lease_lost';
     const until = await options.renew();
-    if (!(Date.parse(until) > Date.now())) return 'lease_lost';
+    if (!(Date.parse(until) > Date.now())) return 'renew_denied';
     state.until = until;
     state.candidate = task.result.ship_candidate?.head_sha;
   }
-  async function reconnect() {
-    for (let attempt = 0; ; attempt++) {
+  async function reconnect(readOnly = false) {
+    let attempt = 0;
+    for (;;) {
       if (signal.aborted) return 'stopped';
+      if (attempt && !(leaseRemaining() > 0)) return 'lease_lost';
       try {
-        return await check();
+        const result = await check(readOnly);
+        if (result !== 'renew_denied') return result;
+        readOnly = true;
       } catch (error) {
-        if (error.message !== 'brain_unavailable') throw error;
-        if (attempt >= 3) return 'brain_unavailable';
-        await sleep((options.retryMs ?? 1000) * 2 ** attempt, null, { signal }).catch(() => {});
+        if (signal.aborted) return 'stopped';
+        if (error.message !== 'brain_unavailable') {
+          if (readOnly) return 'lease_lost';
+          throw error;
+        }
+        const remaining = leaseRemaining();
+        if (!(remaining > 0)) return 'lease_lost';
+        if (attempt >= 6) return readOnly ? 'lease_lost' : 'brain_unavailable';
+        const delay = Math.min(remaining, (options.retryMs ?? 1000) * 2 ** attempt++);
+        await sleep(delay, null, { signal }).catch(() => {});
       }
     }
   }
@@ -122,7 +142,10 @@ export async function supervise(options) {
           reason = error.message === 'brain_unavailable' ? 'interrupted' : 'brain_unavailable';
         }
         if (!reason && Date.now() - last > stallMs) reason = 'stalled';
-        if (reason) return turn.abort(reason);
+        if (reason) {
+          turn.abort(reason);
+          return reason;
+        }
         try {
           if (!active.aborted) save(state);
         } catch {
@@ -158,10 +181,12 @@ export async function supervise(options) {
       state.error = /^pstack_[a-z_]+$/.test(error.message) ? error.message : 'client_interrupted';
     } finally {
       turn.abort();
-      await watch;
+      const reason = await watch;
+      if (reason && resumable.includes(status)) status = reason;
     }
     if (signal.aborted) return mark('stopped');
-    if (!['interrupted', 'complete', 'stalled'].includes(status)) return mark(status);
+    if (status === 'renew_denied') return mark(await reconnect(true));
+    if (!resumable.includes(status)) return mark(status);
     const after = await reconnect();
     if (after) return mark(after);
     if (status === 'complete') {
