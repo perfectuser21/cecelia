@@ -18,7 +18,10 @@ test('主线 Brain 发布结算后必须请求同版本 Director，拒绝旧版�
   t.after(() => rm(root, { force: true, recursive: true }));
   await mkdir(join(root, 'scripts/ci'), { recursive: true });
   await symlink(import.meta.dirname, join(root, 'scripts/deploy'));
-  await writeFile(join(root, 'scripts/ci/run-brain-deploy.sh'), 'echo brain > settled\n');
+  await writeFile(join(root, 'scripts/ci/run-brain-deploy.sh'), `echo brain > settled
+    mkdir -p "$(dirname "$3")"
+    echo '{"schema":"brain-deploy-preflight/v1","target_sha":"${sha}","action":"deploy","deploy_required":true}' > "$3"
+  `);
   const events = [];
   let actual = sha;
   const server = createServer(async (req, res) => {
@@ -59,6 +62,10 @@ test('拒绝未结算、运行身份错配或宿主回执错误', async () => {
   await assert.rejects(releaseDirector(sha, state, options), /版本不符/);
   const result = await releaseDirector(sha, state, { ...options, publish: target => target });
   assert.equal(result.director_sha, sha);
+  const old = 'b'.repeat(40);
+  assert.deepEqual(await releaseDirector(sha, state, { ...options, publish: () => 'equivalent ' + old }),
+    { status: 'equivalent', target_sha: sha, director_sha: old });
+  await assert.rejects(releaseDirector(sha, state, { ...options, publish: () => 'equivalent unknown' }));
 });
 
 test('无关改动不触发发布，传递依赖变更触发，重启失败切回原目录且拒绝降级', async t => {
@@ -82,6 +89,10 @@ test('无关改动不触发发布，传递依赖变更触发，重启失败切�
     await git('commit', '-m', 'test: isolated release');
     return git('rev-parse', 'HEAD');
   }
+  const inputs = 'packages/brain/src/lib/director-inputs.js';
+  await mkdir(join(cwd, 'packages/brain/src/lib'), { recursive: true });
+  await writeFile(join(cwd, inputs), await readFile(new URL('../../' + inputs, import.meta.url)));
+  await git('add', inputs);
   const base = await commit();
   lock.packages['node_modules/unrelated'] = { version: '1' };
   const unrelated = await commit();
@@ -93,24 +104,35 @@ test('无关改动不触发发布，传递依赖变更触发，重启失败切�
   const releases = join(cwd, 'releases');
   const current = join(cwd, 'current');
   await mkdir(join(releases, base), { recursive: true });
+  await run('bash', ['-eo', 'pipefail', '-c',
+    'git archive "$1" package.json package-lock.json packages/mcp-readonly | tar -xf - -C "$2"',
+    'fixture', base, join(releases, base)], { cwd, env });
   await symlink(join(releases, base), current);
   const script = `
     source "$1"
+    source "$3"
     current="$PWD/current"
     releases="$PWD/releases"
     if command -v gmv >/dev/null; then mv() { gmv "$@"; }; fi
     timeout() { test "$2" = npm; }
     systemctl() { readlink "$current" >> restarts; [[ "$(readlink "$current")" != "$failed" ]]; }
-    ready() { [[ "$(readlink "$current")" == "$1" ]]; }
-    release "$2"
+    ready() { [[ "$1" != "$unhealthy" && "$(readlink "$current")" == "$1" ]]; }
+    reconcile "$2"
   `;
-  const deploy = (target, failed = '') => run('bash', ['-c', script, 'fixture',
-    join(import.meta.dirname, 'director-host.sh'), target], { cwd, env: { ...env, failed } });
+  const deploy = (target, failed = '', unhealthy = '') => run('bash', ['-c', script, 'fixture',
+    join(import.meta.dirname, 'director-host.sh'), target, join(import.meta.dirname, 'director-reconcile.sh')], { cwd, env: { ...env, failed, unhealthy } });
+  await git('checkout', '--detach', unrelated);
+  assert.equal((await deploy(unrelated)).stdout.trim(), 'equivalent ' + base);
+  assert.equal(await readlink(current), join(releases, base));
+  await git('checkout', '--detach', head);
+  await assert.rejects(deploy(head, '', join(releases, base)));
+  assert.equal(await readlink(current), join(releases, base));
+  await mkdir(join(releases, head));
   await assert.rejects(deploy(head, join(releases, head)));
   assert.equal(await readlink(current), join(releases, base));
   assert.equal(await readFile(join(cwd, 'restarts'), 'utf8'), join(releases, head) + '\n' + join(releases, base) + '\n');
-  await deploy(head);
-  await deploy(head);
+  assert.equal((await deploy(head)).stdout.trim(), head);
+  assert.equal((await deploy(head)).stdout.trim(), head);
   assert.equal(await readlink(current), join(releases, head));
   assert.equal((await readFile(join(cwd, 'restarts'), 'utf8')).trim().split('\n').length, 3);
   await writeFile(join(current, 'package-lock.json'), '{}');
@@ -150,7 +172,7 @@ test('前次漏发后无关推送仍向发布入口核对，并拒绝与目标�
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  const deploy = () => run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs')], {
+  const deploy = (...args) => run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs'), ...args], {
     cwd, env: { PATH: process.env.PATH, DEPLOY_TOKEN: 'fixture', BEFORE_SHA: missed,
       BRAIN_URL: 'http://127.0.0.1:' + server.address().port, GITHUB_SHA: target },
   });
@@ -161,4 +183,15 @@ test('前次漏发后无关推送仍向发布入口核对，并拒绝与目标�
   await assert.rejects(deploy());
   receipt.director_sha = missed;
   await deploy();
+  const report = join(cwd, 'report.json');
+  const preflight = { schema: 'brain-deploy-preflight/v1', target_sha: target,
+    action: 'no_brain_change', deploy_required: false, actual_runtime_sha: missed,
+    baseline_tree_hash: 'c'.repeat(64), target_tree_hash: 'c'.repeat(64) };
+  await writeFile(report, JSON.stringify(preflight));
+  receipt = { status: 'verified', target_sha: missed, director_sha: missed };
+  await deploy(report);
+  assert.deepEqual(requests.at(-1), { mode: 'director', sha: missed });
+  await writeFile(report, JSON.stringify({ ...preflight, actual_runtime_sha: old }));
+  await assert.rejects(deploy(report));
+  assert.equal(requests.length, 5);
 });

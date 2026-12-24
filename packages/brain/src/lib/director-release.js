@@ -6,12 +6,12 @@ const run = promisify(execFile);
 
 async function install(sha) {
   const command = 'cd /root/cecelia && set -o pipefail && ' +
-    'git --no-replace-objects show ' + sha + ':scripts/deploy/director-host.sh | bash -s -- ' + sha;
+    'git --no-replace-objects show ' + sha + ':scripts/deploy/director-reconcile.sh | bash -s -- ' + sha;
   const { stdout } = await run('ssh', [
     '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10',
     'root@172.17.0.1', command,
   ], { timeout: 500_000, maxBuffer: 1024 * 1024 });
-  return stdout.trim();
+  return stdout.replace(/\n$/, '');
 }
 
 export async function releaseDirector(sha, state, {
@@ -27,6 +27,10 @@ export async function releaseDirector(sha, state, {
   if (receipt?.outcome !== 'success' || receipt.git_sha !== sha ||
       !canReadDeploymentSettlement(state.status)) throw new Error('Brain 发布未结算');
   const actual = await publish(sha);
+  const match = typeof actual === 'string' && /^equivalent ([a-f0-9]{40})$/.exec(actual);
+  if (match && match[1] !== sha && !/^0+$/.test(match[1])) {
+    return { status: 'equivalent', target_sha: sha, director_sha: match[1] };
+  }
   if (actual !== sha) throw new Error('Director 运行版本不符');
   return { status: 'verified', target_sha: sha, director_sha: actual };
 }
