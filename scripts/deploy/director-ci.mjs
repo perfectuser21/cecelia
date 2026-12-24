@@ -46,7 +46,9 @@ async function reconcile(sha) {
         await response.body?.cancel();
       }
       if (attempt >= 3 || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
-        throw new Error('Director 发布被拒绝 ' + response.status);
+        process.stderr.write('Director 发布被拒绝 ' + response.status + '\n');
+        process.exitCode = 1;
+        return;
       }
     } catch (error) {
       if (attempt >= 3 || (error.name !== 'TimeoutError' && !error.cause?.code)) throw error;
@@ -59,10 +61,12 @@ async function reconcile(sha) {
 if (!validSha(target) || !DEPLOY_TOKEN || !BRAIN_URL) throw new Error('缺少发布身份');
 const sha = await settledTarget(process.argv[2]);
 const result = await reconcile(sha);
-if (result.target_sha !== sha) throw new Error('Director 发布目标不符');
-if (result.status === 'equivalent') {
-  verifyEquivalent(result.director_sha, sha);
-} else if (result.status !== 'verified' || result.director_sha !== sha) {
-  throw new Error('未确认 Director 现役版本');
+if (!process.exitCode) {
+  if (result.target_sha !== sha) throw new Error('Director 发布目标不符');
+  if (result.status === 'equivalent') {
+    verifyEquivalent(result.director_sha, sha);
+  } else if (result.status !== 'verified' || result.director_sha !== sha) {
+    throw new Error('未确认 Director 现役版本');
+  }
+  process.stdout.write(`Director 已核对运行版本 ${result.director_sha}，主线目标 ${target}，Brain ${sha}\n`);
 }
-process.stdout.write(`Director 已核对运行版本 ${result.director_sha}，主线目标 ${target}，Brain ${sha}\n`);

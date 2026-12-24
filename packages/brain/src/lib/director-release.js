@@ -3,9 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { canReadDeploymentSettlement, loadDeploymentRetentionRuntime } from './deploy-retention-runtime.js';
 
-const run = promisify(execFile);
-
 async function install(sha) {
+  const run = promisify(execFile);
   const command = 'cd /root/cecelia && set -o pipefail && ' +
     'git --no-replace-objects show ' + sha + ':scripts/deploy/director-reconcile.sh | bash -s -- ' + sha;
   const { stdout } = await run('ssh', [
