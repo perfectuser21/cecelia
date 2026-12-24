@@ -49,6 +49,8 @@ const SET_COLUMNS = Object.freeze({
   completed_at: 'timestamptz',
   result: 'jsonb',
   blocked_detail: 'jsonb',
+  blocked_at: 'timestamptz',
+  blocked_reason: 'text',
 });
 const MERGE_COLUMNS = Object.freeze({ mergeResult: 'result', mergePayload: 'payload', mergeMetadata: 'metadata', mergeCustomProps: 'custom_props' });
 const SAFE_KEY = /^[A-Za-z0-9_]+$/;

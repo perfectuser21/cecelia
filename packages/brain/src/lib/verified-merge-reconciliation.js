@@ -1,3 +1,6 @@
+import { createRequire } from 'node:module';
+import { lockBlockedMerge } from './blocked-merge-authority.js';
+import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost, verifyBlockedReplay } from './blocked-merge-evidence.js';
 import { directorCompletion } from './director-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { execFile } from 'node:child_process';
@@ -8,6 +11,7 @@ import { hasCompleteCodingPathwayEvidence, readShippingEvidence } from './coding
 import { verifyCodingDelivery } from './coding-delivery-readback.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 
+const grants = createRequire(import.meta.url)('./blocked-merge-grants.json');
 const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA = /^[a-f0-9]{40}$/;
@@ -57,7 +61,7 @@ function replay(task) {
 
 export async function reconcileVerifiedMerge({
   pool,
-  taskId,
+  taskId, history, historyGrant = grants[taskId],
   verifyDelivery = verifyCodingDelivery, verifyDirector,
   readIndependent = readIndependentE2E,
   readPr = githubPr,
@@ -65,13 +69,28 @@ export async function reconcileVerifiedMerge({
   terminalHook = afterTerminalTransition,
 } = {}) {
   if (!pool?.query || !pool?.connect || !UUID.test(taskId ?? '')) throw new TypeError('valid taskId and pool are required');
-  const initial = (await pool.query(
-    'SELECT id,project_id,status,claimed_by,task_type,executor_kind,payload,result,description FROM tasks WHERE id=$1', [taskId],
+  const historical = history !== undefined;
+  const original = (await pool.query(
+    'SELECT * FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
-  if (!initial) reject('VERIFIED_MERGE_TASK_MISSING');
-  const prior = replay(initial);
-  if (prior) return prior;
-  eligible(initial, verifyCodingEvidence);
+  if (!original) reject('VERIFIED_MERGE_TASK_MISSING');
+  const prior = replay(original);
+  if (prior) {
+    if (historical || prior.receipt.source_status === 'blocked') {
+      const { receipt } = prior;
+      const { handoff } = original.result;
+      if (!historical || !historyGrant || historyGrant.id !== taskId || receipt.source_status !== 'blocked'
+        || receipt.source_error !== 'PR_MERGE_UNVERIFIED' || receipt.snapshot !== historyGrant.snapshot
+        || receipt.authority_id !== historyGrant.authority_id || receipt.authority_epoch !== historyGrant.authority_epoch
+        || handoff?.task_id !== taskId || handoff.verdict !== 'PASS' || handoff.next_steps?.length !== 0
+        || !handoff.artifacts?.pr_urls?.includes(receipt.pr_url)) reject('VERIFIED_MERGE_TERMINAL_CONFLICT');
+      verifyBlockedReplay(original, historyGrant, history);
+    }
+    return prior;
+  }
+  const initial = historical ? prepareBlockedMerge(original, historyGrant, history) : original;
+  if (!historical) eligible(initial, verifyCodingEvidence);
+  else if (!hasCompleteCodingPathwayEvidence(initial)) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
 
   const expected = identity(initial);
   const shipping = usesShippingEvidence(initial.result);
@@ -100,8 +119,8 @@ export async function reconcileVerifiedMerge({
   const receipt = {
     contract_version: 'verified-merge-reconciliation/v1',
     task_id: taskId,
-    source_status: 'failed',
-    source_error: 'orphan_detected',
+    source_status: initial.status,
+    source_error: historical ? 'PR_MERGE_UNVERIFIED' : 'orphan_detected',
     repo: expected.repo,
     pr_number: expected.pr,
     pr_url: expected.url,
@@ -113,6 +132,14 @@ export async function reconcileVerifiedMerge({
     reconciled_at: new Date().toISOString(),
   };
   const mergeResult = { verified_merge_reconciliation: receipt };
+  if (historical) {
+    Object.assign(receipt, {
+      authority_id: historyGrant.authority_id, authority_epoch: historyGrant.authority_epoch,
+      snapshot: historyGrant.snapshot, blocked_at: original.blocked_at, blocked_reason: original.blocked_reason,
+      host: history,
+    });
+    mergeResult.handoff = blockedHandoff(initial, receipt);
+  }
   if (shipping && !terminal) {
     mergeResult.ship_terminal = {
       schema_version: 1, task_id: taskId, actor: initial.result.ship_candidate.actor,
@@ -125,15 +152,27 @@ export async function reconcileVerifiedMerge({
   let completed;
   try {
     await client.query('BEGIN');
+    if (historical) {
+      const locked = await lockBlockedMerge(client, historyGrant);
+      verifyBlockedSnapshot(locked, historyGrant);
+      verifyHost(locked.result.ship_candidate, historyGrant, history);
+      if (initial !== original) {
+        const linked = await client.query(
+          "UPDATE tasks SET result=jsonb_set(result,'{ship_candidate}',$2::jsonb) WHERE id=$1 AND status='blocked'",
+          [taskId, JSON.stringify(initial.result.ship_candidate)]);
+        if (linked.rowCount !== 1) reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
+      }
+    }
     const update = await finalizeTask(client, taskId, 'completed', {
       relay: false,
-      onlyIfStatus: 'failed',
+      onlyIfStatus: initial.status,
       codingMergeProof: { prUrl: expected.url, headSha: expected.head },
       set: {
         pr_url: expected.url,
         pr_status: 'merged',
         pr_merged_at: receipt.merged_at,
         completed_at: 'now',
+        ...(historical && { blocked_at: null, blocked_reason: null, blocked_detail: null }),
       },
       mergeResult,
       where: {
