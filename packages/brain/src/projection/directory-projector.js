@@ -135,9 +135,13 @@ export async function runDirectoryProjection(pool, { token, notionReq = defaultN
     if (!(ms > 0)) throw new Error('目录单轮预算耗尽');
     return ms;
   }
-  notionReq = (...args) => {
+  let requestMs = 0, requestCount = 0;
+  const canStart = calls => remaining() > (calls + 1) * requestMs / Math.max(1, requestCount);
+  notionReq = async (...args) => {
     remaining();
-    return request(...args);
+    const started = Date.now();
+    try { return await request(...args); }
+    finally { requestMs += Date.now() - started; requestCount++; }
   };
   const connection = await pool.connect();
   const setTimeoutMs = ms => connection.query("SELECT set_config('statement_timeout', $1, false)", [String(ms)]);
@@ -187,7 +191,8 @@ export async function runDirectoryProjection(pool, { token, notionReq = defaultN
     const stateKey = 'directory_projection_pending';
     const state = (await client.query('SELECT value_json FROM working_memory WHERE key=$1', [stateKey])).rows[0]?.value_json || {};
     const pending = state.pages || {};
-    let bodyPending = Array.isArray(state.body_pending) ? state.body_pending : [];
+    const workflows = new Map(rows.filter(r => r.workflowObservation).map(r => [r.id, r]));
+    const bodyPending = new Set((Array.isArray(state.body_pending) ? state.body_pending : []).filter(id => workflows.has(id)));
     const links = (await client.query("SELECT entity_type,entity_id,external_id FROM projection_links WHERE target IN ('notion','notion-directory')")).rows;
     const pages = new Map(), errors = [], gapRows = [], stat = { total: rows.length, processed: 0, synced: 0, incomplete: 0, failed: 0 };
     for (const row of rows) {
@@ -196,23 +201,45 @@ export async function runDirectoryProjection(pool, { token, notionReq = defaultN
       if (new Set([...ids].map(compact)).size === 1) pages.set(key, [...ids][0]);
     }
     const start = Number.isInteger(state.cursor) && state.cursor < rows.length ? state.cursor : 0;
-    const batch = rows.slice(start, start + Math.max(1, Math.min(25, batchSize)));
-    const saveState = async cursor => client.query(`INSERT INTO working_memory(key,value_json,updated_at) VALUES($1,$2::jsonb,NOW())
-      ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json,updated_at=NOW()`, [stateKey, JSON.stringify({ pages: pending, cursor,body_pending:bodyPending })]);
-    // 两阶段建身份、连关系。第一阶段不写成功receipt，断开后按Brain ID精确找回。
+    const limit = Math.max(1, Math.min(25, batchSize));
+    const count = Number.isInteger(state.batch_left) && state.batch_left >= 0 ? state.batch_left : limit;
+    const batch = rows.slice(start, start + Math.min(count, limit));
+    let left = batch.length;
+    const saveState = async () => {
+      const next = start + batch.length - left;
+      const cursor = next >= rows.length ? 0 : next;
+      const finishBodiesFirst = bodyPending.size > 0 && stat.failed === 0;
+      await client.query(`INSERT INTO working_memory(key,value_json,updated_at) VALUES($1,$2::jsonb,NOW())
+        ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json,updated_at=NOW()`,
+      [stateKey, JSON.stringify({ pages: pending, cursor, body_pending: [...bodyPending],
+        batch_left: left > 0 || finishBodiesFirst ? left : undefined })]);
+    };
+    const identityDeadline = Date.now() + remaining() / 2;
+    const prepared = [];
     for (const row of batch) {
-      stat.processed++;
-      try {
-        const key = `${row.layer}:${row.id}`;
-        const pageId = await projectDirectoryPage(client, { token, dbId: dbs[row.layer], row: { ...row, pageId: pages.get(key) || row.pageId }, notionReq, finalize: false,
-          properties: { ...row.properties, '同步状态': { select: { name: '待核对' } } } });
-        pages.set(key, pageId); pending[key] = pageId; await saveState(start);
-      } catch (error) { pages.delete(`${row.layer}:${row.id}`); stat.failed++; errors.push({ layer: row.layer, id: row.id, code: error.message }); }
+      const key = `${row.layer}:${row.id}`;
+      if (!pages.has(key)) {
+        if (prepared.length && (Date.now() >= identityDeadline || !canStart(3))) break;
+        try {
+          const pageId = await projectDirectoryPage(client, { token, dbId: dbs[row.layer], row, notionReq, finalize: false,
+            properties: { ...row.properties, '同步状态': { select: { name: '待核对' } } } });
+          pages.set(key, pageId);
+          pending[key] = pageId;
+        } catch (error) {
+          stat.failed++;
+          errors.push({ layer: row.layer, id: row.id, code: error.message });
+        }
+        await saveState();
+      }
+      prepared.push(row);
     }
-    const verified = new Set();
-    for (const row of batch) {
+    const verified = new Set(), projectedWorkflows = new Map();
+    for (const row of prepared) {
       const pageId = pages.get(`${row.layer}:${row.id}`);
-      if (!pageId) continue;
+      if (!pageId) { stat.processed++; left--; continue; }
+      const checks = Object.values(row.relations).flat().filter(t => !verified.has(`${t.layer}:${t.id}`));
+      if (stat.processed && !canStart(3 + checks.length)) break;
+      stat.processed++;
       const gaps = [...row.gaps], relations = {};
       for (const [key, targets] of Object.entries(row.relations)) {
         const ids = targets.map(t => pages.get(`${t.layer}:${t.id}`));
@@ -233,23 +260,44 @@ export async function runDirectoryProjection(pool, { token, notionReq = defaultN
       try {
         await projectDirectoryPage(client, { token, dbId: dbs[row.layer], row: { ...row, pageId }, notionReq,
           properties: { ...row.properties, ...relations, '同步状态': { select: { name: gaps.length ? '有缺口' : '已同步' } } } });
+        if (row.workflowObservation) {
+          projectedWorkflows.set(row.id, pageId);
+          bodyPending.add(row.id);
+        }
         if (gaps.length) { stat.incomplete++; gapRows.push({ layer: row.layer, id: row.id, gaps }); } else stat.synced++;
       } catch (error) { stat.failed++; errors.push({ layer: row.layer, id: row.id, code: error.message }); }
+      left--;
+      await saveState();
     }
-    // 正文有自己的持久待核验队列，不让单页故障卡住其它目录批次，也不遗失正文重试。
-    const bodyCandidates=[...new Map([...rows.filter(r=>bodyPending.includes(r.id)),...batch]
-      .filter(r=>r.layer==='workflows'&&pages.has(`${r.layer}:${r.id}`)).map(r=>[r.id,r])).values()];
-    const bodyBatch=bodyCandidates.slice(0,25);
-    const workflowBody=await syncWorkflowBodies(client,{token,notionReq,rows:bodyBatch,limit:25});
-    if(workflowBody?.failed) { stat.failed+=workflowBody.failed;errors.push(...workflowBody.errors.map(e=>({layer:'workflows',id:e.id,code:e.error}))); }
-    bodyPending=[...new Set([...bodyCandidates.slice(25).map(r=>r.id),...(workflowBody?.errors||[]).map(e=>e.id)])];
-    await saveState(start + batch.length >= rows.length ? 0 : start + batch.length);
+    const workflowBody = await syncWorkflowBodies(client, {
+      token, notionReq, rows: [...bodyPending].map(id => workflows.get(id)), limit: 25,
+      canStart: count => (!count && !stat.processed) || canStart(11),
+      verifyPage: async (row, pageId) => {
+        if (projectedWorkflows.get(row.id) === pageId) return;
+        if (compact(pages.get(`workflows:${row.id}`)) !== compact(pageId)) throw new Error('Workflow正文页面映射冲突');
+        assertPage(await notionReq(token, `/pages/${pageId}`, 'GET'), dbs.workflows, row.id, false);
+      },
+      onSynced: async id => {
+        bodyPending.delete(id);
+        await saveState();
+      },
+    });
+    if (workflowBody?.failed) {
+      for (const { id } of workflowBody.errors) {
+        bodyPending.delete(id);
+        bodyPending.add(id);
+      }
+      stat.failed += workflowBody.failed;
+      errors.push(...workflowBody.errors.map(e => ({ layer: 'workflows', id: e.id, code: e.error })));
+    }
+    await saveState();
+    const deferred = left + bodyPending.size;
     // Activity正文为原有独立旁路，排在本棒Workflow验收之后。
     let body = null;
-    try { body = bodies ? await bodies(client, { token, notionReq }) : null; } catch (error) { body = { error: error.message }; }
+    try { body = bodies ? await bodies(client, { token, notionReq, canStart: () => canStart(4) }) : null; } catch (error) { body = { error: error.message }; }
     await client.query(`UPDATE projection_targets SET last_success_at=CASE WHEN $2=0 THEN NOW() ELSE last_success_at END,
-      last_error=$3,updated_at=NOW() WHERE target=$1`, [DIRECTORY_TARGET, stat.failed, errors.length ? JSON.stringify(errors).slice(0, 4000) : null]);
-    return { ...stat, status: stat.failed ? 'failed' : stat.incomplete || catalogGaps.length ? 'partial' : 'batch_verified', errors, catalog_gaps: catalogGaps, gap_rows: gapRows, body,workflow_body:workflowBody };
+      last_error=$3,updated_at=NOW() WHERE target=$1`, [DIRECTORY_TARGET, stat.failed + deferred, errors.length ? JSON.stringify(errors).slice(0, 4000) : null]);
+    return { ...stat, deferred, status: stat.failed ? 'failed' : deferred || stat.incomplete || catalogGaps.length ? 'partial' : 'batch_verified', errors, catalog_gaps: catalogGaps, gap_rows: gapRows, body,workflow_body:workflowBody };
   } catch (error) {
     if (locked === undefined) releaseError = error;
     if (locked) await client.query('UPDATE projection_targets SET last_error=$2,updated_at=NOW() WHERE target=$1', [DIRECTORY_TARGET, error.message]).catch(() => {});

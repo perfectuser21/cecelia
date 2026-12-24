@@ -62,17 +62,20 @@ async function machineBlocks(token,pageId,request,marker=BODY_MARKER) {
  for(const b of found){if(!b.id)throw Error('Workflow机器区块无身份');loaded.push({...b,toggle:{...b.toggle,children:await list(token,b.id,request)}});}
  return loaded;
 }
-export async function syncWorkflowBodies(pool,{token,notionReq,rows=[],limit=8}={}) {
+export async function syncWorkflowBodies(pool,{token,notionReq,rows=[],limit=8,canStart=()=>true,verifyPage,onSynced}={}) {
  if(!token)return null;
  const links=(await pool.query("SELECT entity_id,external_id FROM projection_links WHERE target='notion-directory' AND entity_type='workflows'")).rows;
  const pages=new Map(links.map(l=>[l.entity_id,l.external_id]));
  const stat={rewritten:0,unchanged:0,failed:0,errors:[]};let count=0;
  for(const row of rows.filter(r=>r.layer==='workflows'&&r.workflowObservation)){
-  if(count++>=limit)break;
+  if(count>=limit||!canStart(count))break;
+  count++;
   try {
    const pageId=pages.get(row.id)||row.pageId;if(!pageId)throw Error('Workflow正文缺少目录页身份');
+   await verifyPage?.(row,pageId);
    if(await syncManagedBodyBlock(token,pageId,buildWorkflowBodyBlock(row.workflowObservation),notionReq))stat.rewritten++;else stat.unchanged++;
-  }catch(error){stat.failed++;stat.errors.push({id:row.id,error:error.message});}
+  }catch(error){stat.failed++;stat.errors.push({id:row.id,error:error.message});continue;}
+  await onSynced?.(row.id);
  }
  return stat;
 }
