@@ -26,11 +26,13 @@ const complete = () => request(app).patch('/tasks/'+id).send({status:'completed'
 let directory, task, writes;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(),'merge-readback-'));
+  vi.stubEnv('REPO_ROOT', directory);
   vi.stubEnv('PATH', directory+':'+process.env.PATH);
   writeFileSync(join(directory,'gh'), `#!/bin/sh
 case "$1 $2" in
   "pr view") test -n "$TEST_PR" || exit 1; echo "$TEST_PR";;
   "pr checks") echo "$TEST_CHECKS"; exit "$TEST_EXIT";;
+  "api repos/${repo}/commits/${merge}?per_page=100") echo '{"sha":"${merge}","files":["packages/brain/src/routes/tasks-status.js"]}';;
   "api repos/${repo}/compare/${merge}...main") echo '{"ancestor":"${merge}","status":"ahead"}';;
   "api repos/${repo}/commits/${merge}") echo "{\\"base\\":\\"$TEST_BASE\\"}";;
   *) exit 1;;
@@ -79,7 +81,9 @@ it.each([
   expect(fx.relay).not.toHaveBeenCalled();
   process.env.TEST_PR = saved;
   process.env.TEST_EXIT = '0';
-  expect((await complete()).status).toBe(200);
+  const retry = await complete();
+  expect(retry.status, JSON.stringify(retry.body)).toBe(200);
+  expect(retry.body).toMatchObject({success:true, status:'completed'});
   expect(writes).toEqual(['completed']);
   expect(fx.relay).toHaveBeenCalledOnce();
 });
@@ -104,4 +108,24 @@ it.each(['候选','基线'])('%s 不符时持锁记录真实冲突', async field
   expect(response.status).toBe(422);
   expect(response.body.reason).toBe('pr_identity_mismatch');
   expect(writes).toEqual(['pr_identity_mismatch']);
+});
+
+it.each(['OPEN','CLOSED'])('真实 %s 状态仍记录未合并', async state => {
+  process.env.TEST_PR = JSON.stringify({...JSON.parse(process.env.TEST_PR), state, mergedAt:null, mergeCommit:null});
+  const response = await complete();
+  expect(response.status).toBe(422);
+  expect(response.body).toMatchObject({code:'PR_NOT_MERGED', reason:'pr_not_merged'});
+  expect(writes).toEqual(['pr_not_merged']);
+});
+
+it.each([
+  [{}, 'pr_evidence_pending', []],
+  [{head_sha:base}, 'pr_identity_mismatch', ['pr_identity_mismatch']],
+  [{merge_sha:base}, 'pr_identity_mismatch', ['pr_identity_mismatch']],
+])('待验收终态须先核实身份 %j', async (patch, reason, expectedWrites) => {
+  const ship_terminal = {...terminal, pending_criteria:['实测'], ...patch};
+  const response = await request(app).patch('/tasks/'+id).send({status:'completed',result:{ship_terminal}});
+  expect(response.status).toBe(422);
+  expect(response.body.reason).toBe(reason);
+  expect(writes).toEqual(expectedWrites);
 });
