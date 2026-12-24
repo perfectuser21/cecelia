@@ -179,6 +179,20 @@ test('受管 Runner 遇到 GitHub 503，复核原单后仅恢复同一个 PR', a
   assert.equal(revoked.prompts.length, 0);
 });
 
+for (const [label, task, second] of [
+  ['同人换领', { claimed_at: '2026-12-24T12:30:00.000Z' }, { claimed_at: '2026-12-24T12:31:00.000Z' }],
+  ['认领批次改变', { claim_epoch: 'epoch-1' }, { claim_epoch: 'epoch-2' }],
+  ['租期消失', { lease_until: '2099-12-24T12:30:00.000Z' }, {}],
+  ['分支消失', {}, { payload: { current_run_id: 'original', repo: 'cecelia' } }],
+]) {
+  test(`受管 Runner 遇到 GitHub 503 后发现${label}，不再查询 PR 或启动模型`, async t => {
+    const result = await run(t, { rejectRemote: 'once', stopAt: 3, first: { task }, second });
+    assert.equal(result.prompts.length, 0);
+    assert.equal(result.github.length, 1);
+    assert.notEqual(result.status, 0);
+  });
+}
+
 test('受管 Runner 重试耗尽停机，不直接改写调度方原单状态', async t => {
   const result = await run(t, { stopAt: Infinity });
   assert.notEqual(result.status, 0);
