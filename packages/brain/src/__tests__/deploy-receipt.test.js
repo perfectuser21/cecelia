@@ -159,7 +159,7 @@ describe('deploy webhook 回执接线（T4）', () => {
       execFileMock.mockImplementationOnce((_bin, _args, _opts, cb) => cb(failure));
       await check('host');
       expect(execFileMock).toHaveBeenCalledTimes(1);
-      execFileMock.mockImplementationOnce((_bin, _args, _opts, cb) => cb(null, 'b'.repeat(40)));
+      execFileMock.mockImplementationOnce((_bin, _args, _opts, cb) => cb(null, { stdout: 'b'.repeat(40) }));
       await check('version');
     } finally {
       vi.unstubAllEnvs();
