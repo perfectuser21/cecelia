@@ -164,6 +164,9 @@ it('项目任务回执只返回同项目同终态的可回读字段', async () =
     return call('get_task_result', ref);
   };
   expect((await read({})).result.director_delivery).toEqual(receipt);
+  const mode = 'authorized_automation';
+  expect((await read({ mode })).result.director_delivery).toEqual({ ...receipt, mode });
+  await expect(read({ mode: 'unknown' })).rejects.toThrow();
   for (const change of [{ task_id: randomUUID() }, { project_id: randomUUID() },
     { head_sha: 'c'.repeat(40) }, { merge_sha: 'd'.repeat(40) }, { channel: 'chat' },
     { delivered_at: null }, { receipt_id: 'invalid' }]) {

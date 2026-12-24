@@ -54,6 +54,19 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
     expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ reason: 'project_director' });
   });
 
+  it('只解除 Director 设置的阻塞，保留负责人审批和其他阻塞', async () => {
+    enable(true);
+    const args = { project_id: projectId, task_id: taskId, confirm: 'UNBLOCK_TASK' };
+    const blocked = { ...row, status: 'blocked' };
+    for (const blocked_reason of ['owner_decision', 'unknown', null]) {
+      replies(parent, { ...blocked, blocked_reason });
+      expect((await rpc(call('unblock_task', args))).body.result.isError).toBe(true);
+    }
+    expect(fetch.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true);
+    replies(parent, { ...blocked, blocked_reason: 'project_director' }, { success: true }, parent, row);
+    expect(await invoke('unblock_task', args)).toMatchObject({ status: 'queued' });
+  });
+
   it('优先级调优核对操作码、拒绝越界并通过正式 PATCH 回读', async () => {
     enable(true);
     const args = { project_id: projectId, task_id: taskId, priority: 'P0', confirm: 'SET_TASK_PRIORITY' };
