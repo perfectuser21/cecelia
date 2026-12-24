@@ -1,3 +1,4 @@
+import { verifyDirectoryDeadline, verifyDirectoryRollback } from './directory-deadline.fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
@@ -52,6 +53,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { if (client) { await client.query('ROLLBACK'); if (schema) await client.query(`DROP SCHEMA ${schema} CASCADE`); await client.end(); } });
 describe('六层目录真实PG边界', () => {
+  it('目录保留连接原有的更短超时，并在取消后回滚事务', () => verifyDirectoryRollback(client, schema));
+  it('目录 SQL 到期取消，释放连接和锁，下一轮从原游标推进', () => verifyDirectoryDeadline(client, schema));
   it('真PG价值流与能力改名更新原页摘要，标题读回失败不刷新收据，重试后幂等', async () => {
     const f=runtimeFixture(), vs=fixtureEntityId(22), cap=fixtureEntityId(23), area=fixtureEntityId(21);
     await client.query('CREATE TABLE working_memory(key text PRIMARY KEY,value_json jsonb,updated_at timestamptz)');
@@ -159,6 +162,7 @@ describe('六层目录真实PG边界', () => {
       return client.query(sql);
     } });
     expect(source.run_records).toHaveLength(1220);
+    expect(source.run_records.some(r => r.result?.padding)).toBe(false);
     expect(source.run_records.filter(r => r.run_id === 'task-1')).toEqual([
       expect.objectContaining({ ledger: 'task_runs', result: expect.objectContaining({ business_receipt: { status: 'deferred' } }) }),
     ]);

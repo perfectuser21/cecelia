@@ -126,11 +126,39 @@ export async function projectDirectoryPage(pool, { token, dbId, row, properties,
 }
 
 export async function runDirectoryProjection(pool, { token, notionReq = defaultNotionReq, force = false, batchSize = 25, budgetMs = 60000, beforeSource, bodies = syncActivityBodies } = {}) {
-  const deadline = Date.now() + Math.max(0, Math.min(60000,budgetMs)), request = notionReq;
-  notionReq = (...args) => { if (Date.now() >= deadline) throw new Error('目录单轮预算耗尽'); return request(...args); };
-  const client = await pool.connect();
-  let locked = false;
+  const deadline = Date.now() + Math.max(0, Math.min(60000, budgetMs));
+  const request = notionReq;
+  let cancelled, originalTimeout, locked, releaseError;
+  function remaining() {
+    if (cancelled) throw cancelled;
+    const ms = Math.floor(deadline - Date.now());
+    if (!(ms > 0)) throw new Error('目录单轮预算耗尽');
+    return ms;
+  }
+  notionReq = (...args) => {
+    remaining();
+    return request(...args);
+  };
+  const connection = await pool.connect();
+  const setTimeoutMs = ms => connection.query("SELECT set_config('statement_timeout', $1, false)", [String(ms)]);
+  const client = {
+    async query(sql, params) {
+      if (sql === 'ROLLBACK') return connection.query(sql);
+      try {
+        const ms = remaining();
+        await setTimeoutMs(Math.min(ms, originalTimeout || ms));
+        remaining();
+        return await connection.query(sql, params);
+      } catch (error) {
+        if (error.code === '57014') cancelled = error;
+        throw error;
+      }
+    },
+  };
   try {
+    remaining();
+    const settings = await connection.query("SELECT setting::int AS ms FROM pg_settings WHERE name='statement_timeout'");
+    originalTimeout = settings.rows[0].ms;
     locked = (await client.query('SELECT pg_try_advisory_lock($1) AS locked', [DIRECTORY_LOCK])).rows[0]?.locked;
     if (!locked) return { skipped: true, reason: 'busy' };
     const target = (await client.query('SELECT enabled,config,last_success_at FROM projection_targets WHERE target=$1', [DIRECTORY_TARGET])).rows[0];
@@ -223,11 +251,16 @@ export async function runDirectoryProjection(pool, { token, notionReq = defaultN
       last_error=$3,updated_at=NOW() WHERE target=$1`, [DIRECTORY_TARGET, stat.failed, errors.length ? JSON.stringify(errors).slice(0, 4000) : null]);
     return { ...stat, status: stat.failed ? 'failed' : stat.incomplete || catalogGaps.length ? 'partial' : 'batch_verified', errors, catalog_gaps: catalogGaps, gap_rows: gapRows, body,workflow_body:workflowBody };
   } catch (error) {
-    await client.query('UPDATE projection_targets SET last_error=$2,updated_at=NOW() WHERE target=$1', [DIRECTORY_TARGET, error.message]).catch(() => {});
+    if (locked === undefined) releaseError = error;
+    if (locked) await client.query('UPDATE projection_targets SET last_error=$2,updated_at=NOW() WHERE target=$1', [DIRECTORY_TARGET, error.message]).catch(() => {});
     throw error;
   } finally {
-    let releaseError;
-    if (locked) await client.query('SELECT pg_advisory_unlock($1)', [DIRECTORY_LOCK]).catch(error => { releaseError = error; });
-    client.release(releaseError);
+    try {
+      if (locked) await connection.query('SELECT pg_advisory_unlock($1)', [DIRECTORY_LOCK]);
+      if (originalTimeout !== undefined) await setTimeoutMs(originalTimeout);
+    } catch (error) {
+      releaseError = error;
+    }
+    connection.release(releaseError);
   }
 }
