@@ -1,24 +1,36 @@
 #!/usr/bin/env bash
-# 安装全局 git pre-commit hook
-# 执行一次，之后所有 git repo 的 commit 都受保护
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CECELIA_HOOKS="$SCRIPT_DIR/dev/hooks"
-GIT_HOOKS_DIR="$HOME/.git-hooks"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source_hook=$(realpath "$script_dir/dev/hooks/pre-commit")
+hooks_dir="$HOME/.git-hooks"
+target="$hooks_dir/pre-commit"
 
-echo "安装全局 git pre-commit hook..."
+if configured=$(git config --global --includes --path --get core.hooksPath); then
+    if [[ "${configured%/}" != "$hooks_dir" ]]; then
+        echo "已有自定义 core.hooksPath，保留原配置：$configured" >&2
+        exit 1
+    fi
+elif [[ $? != 1 ]]; then
+    exit 1
+fi
 
-mkdir -p "$GIT_HOOKS_DIR"
-ln -sf "$(realpath "$CECELIA_HOOKS/pre-commit")" "$GIT_HOOKS_DIR/pre-commit"
-chmod +x "$GIT_HOOKS_DIR/pre-commit"
-git config --global core.hooksPath "$GIT_HOOKS_DIR"
+if [[ ! -x "$source_hook" ]]; then
+    echo "提交钩子不可执行：$source_hook" >&2
+    exit 1
+fi
 
-echo ""
-echo "✅ 安装完成"
-echo "   core.hooksPath → $GIT_HOOKS_DIR"
-echo "   pre-commit → $(realpath "$CECELIA_HOOKS/pre-commit")"
-echo ""
-echo "验证："
-echo "  git config --global core.hooksPath"
-echo "  ls -la $GIT_HOOKS_DIR"
+mkdir -p "$hooks_dir"
+if [[ -L "$target" || -e "$target" ]]; then
+    if [[ ! -L "$target" || ! "$target" -ef "$source_hook" ]]; then
+        echo "保留已有自定义钩子：$target" >&2
+        exit 1
+    fi
+else
+    ln -s "$source_hook" "$target"
+fi
+
+if [[ -z "$configured" ]]; then
+    git config --global core.hooksPath "$hooks_dir"
+fi
+echo "全局提交钩子已安装：$target → $source_hook"

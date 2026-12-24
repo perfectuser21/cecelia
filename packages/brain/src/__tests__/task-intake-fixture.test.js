@@ -72,22 +72,21 @@ describe('自动开发分支与提交保护', () => {
     }
   });
 
-  it('新仓生成的分支仅在对应 .dev-mode 存在时通过真实 pre-commit', async () => {
+  it('新仓生成的分支无需会话即可通过真实 pre-commit，main 仍受保护', async () => {
     const { branch } = await resolveCanonicalRoutingEvidence({ ...request, repo: 'ci-templates' }, []);
     const cwd = mkdtempSync(join(tmpdir(), 'intake-precommit-'));
     try {
-      git(cwd, ['init', '--template=', '-b', branch]);
-      const env = { ...process.env };
-      delete env.VITEST;
-      delete env.JEST_WORKER_ID;
+      const env = { ...process.env, HOME: cwd, GIT_CONFIG_GLOBAL: join(cwd, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+      execFileSync('git', ['init', '--template=', '-b', branch], { cwd, env });
       const check = () => spawnSync('git', ['-c', 'core.hooksPath=' + join(repository, 'scripts/dev/hooks'),
         'hook', 'run', 'pre-commit'], {cwd, env, encoding:'utf8'});
-      writeFileSync(join(cwd, '.dev-mode.cp-12040930-other'), '其他任务');
-      const missing = check();
-      expect(missing.status).toBe(1);
-      expect(missing.stderr).toContain('.dev-mode 文件缺失');
+      expect(check().status).toBe(0);
       writeFileSync(join(cwd, '.dev-mode.' + branch), 'branch: ' + branch);
       expect(check().status).toBe(0);
+      execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd, env });
+      const blocked = check();
+      expect(blocked.status).toBe(1);
+      expect(blocked.stderr).toContain('PRE-COMMIT');
     } finally {
       rmSync(cwd, {recursive:true, force:true});
     }

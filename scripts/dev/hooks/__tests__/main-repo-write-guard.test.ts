@@ -21,7 +21,7 @@ function createEnv(name: string): Env {
   execFileSync('git', ['-C', mainRepo, 'config', 'user.name', 'Test']);
   fs.writeFileSync(path.join(mainRepo, 'README.md'), 'init');
   execFileSync('git', ['-C', mainRepo, 'add', '.']);
-  execFileSync('git', ['-C', mainRepo, 'commit', '-q', '-m', 'init']);
+  execFileSync('git', ['-C', mainRepo, '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'init']);
   const worktree = path.join(base, 'wt');
   execFileSync('git', ['-C', mainRepo, 'worktree', 'add', '-q', '-b', 'session-test', worktree]);
   return { base, mainRepo, worktree };
