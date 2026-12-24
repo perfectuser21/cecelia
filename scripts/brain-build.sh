@@ -108,7 +108,6 @@ if [[ -n "$OLD_ID" ]]; then
     echo "  同版本号不同 SHA 重建：${IMAGE_REPO}:${VERSION} 当前指向 ${OLD_ID}（GIT_SHA=${OLD_SHA:-unknown}）"
     echo "    旧镜像保活 tag: ${PREV_TAG}"
     echo "    新镜像额外 tag: ${EXTRA_TAG}"
-    docker tag "$OLD_ID" "$PREV_TAG"
     EXTRA_TAG_ARGS=(-t "$EXTRA_TAG")
   fi
 fi
@@ -141,10 +140,12 @@ NODE
   candidate_docker image save "$CANDIDATE_ID" | docker image load
   candidate_verify_image docker "$CANDIDATE_ID" "$BUILD_SHA"
   build_phase_completed image_transfer
+  if [[ -n "$EXTRA_TAG" ]]; then docker tag "$OLD_ID" "$PREV_TAG"; fi
   docker tag "$CANDIDATE_ID" "${IMAGE_REPO}:${VERSION}"
   docker tag "$CANDIDATE_ID" "${IMAGE_REPO}:latest"
   if [[ -n "$EXTRA_TAG" ]]; then docker tag "$CANDIDATE_ID" "$EXTRA_TAG"; fi
 else
+  if [[ -n "$EXTRA_TAG" ]]; then docker tag "$OLD_ID" "$PREV_TAG"; fi
   build_phase_begin image_build
   docker build \
   -t "${IMAGE_REPO}:${VERSION}" \

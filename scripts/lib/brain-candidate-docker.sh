@@ -33,13 +33,58 @@ candidate_docker() {
     candidate_docker_cli --context "$context" "$@"
 }
 
+# containerd 的 inspect.Size 只计内容。按当前 ID 的完整展开量核算，不抵扣共享层。
+candidate_import_bytes() (
+    set -o pipefail
+    local inspected
+    [[ "$1" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+    inspected=$(candidate_docker image inspect --format '{{.Size}}' "$1") || return 1
+    [[ "$inspected" =~ ^[1-9][0-9]*$ ]] || return 1
+    printf 'GET /v1.48/images/json?manifests=true HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' |
+        candidate_docker system dial-stdio |
+        python3 -c '
+import http.client, json, sys
+
+class ResponseStream:
+    def makefile(self, mode):
+        return sys.stdin.buffer
+
+def measure():
+    response = http.client.HTTPResponse(ResponseStream())
+    response.begin()
+    if response.status != 200:
+        raise ValueError(f"Docker API HTTP {response.status}")
+    image_id, inspected = sys.argv[1:]
+    image, = (item for item in json.load(response) if item["Id"] == image_id)
+    manifest, = (item for item in image["Manifests"] if item["Kind"] == "image")
+    data = manifest["ImageData"]
+    platform = data["Platform"]
+    if manifest["Available"] is not True or (platform["os"], platform["architecture"]) != ("linux", "amd64"):
+        raise ValueError("缺少可用的 linux/amd64 镜像")
+    unpacked = data["Size"]["Unpacked"]
+    content, total = manifest["Size"]["Content"], manifest["Size"]["Total"]
+    disk = image["Size"]
+    if any(type(n) is not int or n <= 0 for n in (unpacked, content, total, disk)):
+        raise ValueError("镜像占用无效")
+    if content + unpacked != total or disk < total:
+        raise ValueError("镜像占用不一致")
+    budget = max(disk, int(inspected) + unpacked)
+    print(f"[release] image={image_id} inspect_bytes={inspected} unpacked_bytes={unpacked} import_bytes={budget}", file=sys.stderr)
+    print(budget)
+
+try:
+    measure()
+except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException) as error:
+    sys.exit(f"候选镜像导入占用未知：{error}")
+' "$1" "$inspected"
+)
+
 # 美国生产库与 Docker 共用数据盘。只读挂载缺失时不能接受容器根盘的余量。
 brain_us_disk_budget() {
     local compose="${COMPOSE_FILE:-}" image_bytes=0 binding device sample mount=/run/cecelia-docker-data
     [[ "${compose##*/}" != docker-compose.yml ]] || return 0
     if [[ -n "${1:-}" ]]; then
-        image_bytes=$(candidate_docker image inspect --format '{{.Size}}' "$1") || return 1
-        [[ "$image_bytes" =~ ^[1-9][0-9]*$ ]] || return 1
+        image_bytes=$(candidate_import_bytes "$1") || return 1
     fi
     binding=$(docker inspect cecelia-node-brain --format \
         '{{range .Mounts}}{{if eq .Destination "'"$mount"'"}}{{println .Type .Source .RW}}{{end}}{{end}}') || return 1
@@ -66,7 +111,8 @@ const [total, used, free] = sizes.map(BigInt);
 if (used + free > total) process.exit(1);
 const available = free * 1024n;
 const required = 5n * 1024n ** 3n + BigInt(bytes);
-console.log(`[release] us_available_bytes=${available} required_bytes=${required}`);
+const shortfall = available > required ? 0n : required + 1n - available;
+console.log(`[release] us_available_bytes=${available} required_bytes=${required} shortfall_bytes=${shortfall}`);
 if (available > BigInt(Number.MAX_SAFE_INTEGER) || available <= required) process.exit(1);
 NODE
 }
