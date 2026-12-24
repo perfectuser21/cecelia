@@ -13,7 +13,6 @@ const receipt = {
   claimed_at: new Date().toISOString(),
   claim_epoch: '2026-12-15 01:02:03.000123+00',
   lease_seconds: 3600,
-  lease_until: new Date(Date.now() + 60000).toISOString(),
 };
 const task = {
   id,
@@ -38,12 +37,13 @@ function setup() {
   let current = structuredClone(task);
   const calls = [];
   const prompts = [];
+  const lease_until = new Date(Date.now() + 60000).toISOString();
   const options = {
     state,
-    receipt,
+    receipt: { ...receipt, lease_until },
     signal: control.signal,
     read: async () => current,
-    renew: async () => receipt.lease_until,
+    renew: async () => lease_until,
     save: () => {},
     pulseMs: 15,
     waitMs: 2,
