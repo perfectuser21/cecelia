@@ -153,3 +153,21 @@ it('日志只公开行号，不转发任务原文和本机路径', async () => {
   const data = await call('get_task_logs', { ...ref, offset: 3 });
   expect(data.logs).toEqual(['第 4 行（内容已隐藏）']);
 });
+
+it('项目任务回执只返回同项目同终态的可回读字段', async () => {
+  const { call, task } = fixture();
+  const receipt = { task_id, project_id, head_sha: candidate.head_sha, merge_sha: terminal.merge_sha,
+    receipt_id: randomUUID(), delivered_at: '2026-12-24T09:30:00.000Z', channel: 'project_task' };
+  const read = (change, ship_terminal = terminal) => {
+    task.mockResolvedValueOnce({ ...row, result: { ship_candidate: candidate, ship_terminal,
+      director_delivery: { ...receipt, ...change, private: '机密', read: true } } });
+    return call('get_task_result', ref);
+  };
+  expect((await read({})).result.director_delivery).toEqual(receipt);
+  for (const change of [{ task_id: randomUUID() }, { project_id: randomUUID() },
+    { head_sha: 'c'.repeat(40) }, { merge_sha: 'd'.repeat(40) }, { channel: 'chat' },
+    { delivered_at: null }, { receipt_id: 'invalid' }]) {
+    await expect(read(change)).rejects.toThrow();
+  }
+  await expect(read({}, null)).rejects.toThrow();
+});

@@ -64,7 +64,7 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
           project_id, area_id: areaId, title, description, status: 'queued',
           task_type: 'codex_dev', change_kind: 'capability_change', mutation_intent: 'write',
           repo_hint: repo, map_scope_hint: [nodeKey], trigger_source: 'manual',
-          payload: { executor: 'codex', depends_on: [...new Set(depends_on)] },
+          payload: { executor: 'codex', director_request: true, depends_on: [...new Set(depends_on)] },
         });
         const row = await task(project_id, created.id);
         if (created.deduplicated === true) {

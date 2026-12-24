@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { redact } from './redact.js';
 
 const id = z.guid();
 const taskRef = { project_id: id, task_id: id };
@@ -12,7 +11,7 @@ const instant = z.iso.datetime({ offset: true }).nullish();
 const taskHead = z.object({
   id, project_id: id, area_id: id.nullish(), title: z.string().max(1024),
   status: short, priority: short.nullish(), task_type: short.nullish(),
-  updated_at: instant, completed_at: instant,
+  started_at: instant, updated_at: instant, completed_at: instant,
 });
 
 function slice(rows, { offset, limit }) {
@@ -36,6 +35,60 @@ const resultFields = z.object({
   pending_resume: z.object({ status: short, created_at: instant }).nullish(),
 });
 
+const sha = z.string().regex(/^[a-f0-9]{40}$/);
+const identity = z.object({
+  schema_version: z.literal(1), task_id: id, actor: short.min(1),
+  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), pr_number: z.int().positive(),
+  pr_url: z.string(), head_sha: sha,
+});
+const candidate = identity.extend({
+  stage: z.literal('candidate'), pr_state: z.literal('OPEN'), merged: z.literal(false),
+});
+const terminal = identity.extend({
+  pr_state: z.literal('MERGED'), merge_sha: sha, pending_criteria: z.array(z.unknown()),
+});
+
+const receipt = z.object({
+  task_id: id, project_id: id, head_sha: sha, merge_sha: sha, receipt_id: z.uuid(),
+  delivered_at: z.iso.datetime({ offset: true }), channel: z.literal('project_task'),
+});
+
+function deliveryResult(row) {
+  const result = resultFields.nullish().parse(row.result) ?? {};
+  if (result.handoff?.task_id && result.handoff.task_id !== row.id) throw new Error('交接归属不匹配');
+  if (!row.result?.ship_candidate && !row.result?.ship_terminal && !row.result?.director_delivery) {
+    return Object.values(result).some(value => value != null) ? result : { missing: ['result'] };
+  }
+  const c = candidate.parse(row.result.ship_candidate);
+  if (c.task_id !== row.id || c.pr_url !== `https://github.com/${c.repo}/pull/${c.pr_number}` ||
+      (row.pr_url && row.pr_url !== c.pr_url)) throw new Error('候选归属不匹配');
+  result.ship_candidate = { task_id: c.task_id, repo: c.repo, pr_number: c.pr_number,
+    pr_url: c.pr_url, head_sha: c.head_sha, pr_state: c.pr_state };
+  result.missing = [];
+  if (row.result.ship_terminal) {
+    const t = terminal.parse(row.result.ship_terminal);
+    if (Object.keys(identity.shape).some(key => t[key] !== c[key])) throw new Error('合并归属不匹配');
+    result.ship_terminal = { pr_state: t.pr_state, merge_sha: t.merge_sha,
+      pending_count: t.pending_criteria.length };
+  } else {
+    result.missing.push('ship_terminal');
+  }
+  if (row.result.director_delivery) {
+    const r = receipt.parse(row.result.director_delivery);
+    if (r.task_id !== row.id || r.project_id !== row.project_id || r.head_sha !== c.head_sha ||
+        r.merge_sha !== result.ship_terminal?.merge_sha) throw new Error('投递回执归属不匹配');
+    result.director_delivery = r;
+  }
+  if (!result.handoff?.task_id || !result.handoff.verdict) result.missing.push('handoff');
+  return result;
+}
+
+function emptyReason(message) {
+  if (message === 'No log file associated with this task') return 'no_log_file';
+  if (message === 'Log file not found on disk') return 'log_file_missing';
+  return 'empty_page';
+}
+
 export function readTools({ areaId, get, project, task }) {
   function sameProject(row, projectId, taskId) {
     const t = taskHead.parse(row);
@@ -57,14 +110,12 @@ export function readTools({ areaId, get, project, task }) {
       },
     },
     get_task_result: {
-      description: '读取指定项目的任务执行摘要、交接结论和待续状态，不返回原始载荷或日志。',
+      description: '读取指定项目的任务时间、候选快照、合并版本、交接结论、项目任务回执和缺项。回执仅表示可按项目任务拉取，不能证明对话已读或界面已唤醒，不返回原始载荷或日志。',
       inputSchema: z.strictObject(taskRef),
       async run({ project_id, task_id }) {
         const row = await task(project_id, task_id);
         const head = sameProject(row, project_id, task_id);
-        const result = resultFields.nullish().parse(row.result) ?? null;
-        if (result?.handoff?.task_id && result.handoff.task_id !== task_id) throw new Error('交接归属不匹配');
-        return { task: head, result };
+        return { task: head, result: deliveryResult(row) };
       },
     },
     get_task_dependencies: {
@@ -119,7 +170,7 @@ export function readTools({ areaId, get, project, task }) {
       },
     },
     get_task_logs: {
-      description: '分页读取指定项目任务日志；裁掉文件路径、凭据和超长行。',
+      description: '分页核对指定项目任务的日志行号，隐藏原文。空页区分未关联文件、文件丢失和本页无记录。',
       inputSchema: z.strictObject({ ...taskRef, ...page }),
       async run({ project_id, task_id, limit, offset }) {
         sameProject(await task(project_id, task_id), project_id, task_id);
@@ -127,7 +178,8 @@ export function readTools({ areaId, get, project, task }) {
         const parsed = z.object({ task_id: z.literal(task_id), logs: z.array(z.string()).max(20) }).parse(raw);
         return {
           task_id,
-          logs: parsed.logs.map(line => redact(line).slice(0, 1000)),
+          logs: parsed.logs.map((_, i) => `第 ${offset + i + 1} 行（内容已隐藏）`),
+          ...(parsed.logs.length ? {} : { reason: emptyReason(raw.message) }),
           next_offset: parsed.logs.length === limit ? offset + limit : null,
         };
       },
