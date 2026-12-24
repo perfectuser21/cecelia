@@ -101,6 +101,8 @@ test('研究包缺正式配置、错身份、技能、重名或配置目录暴�
  await fs.unlink(investigationProfilePath);await assert.rejects(install(next),/investigation_profile_required/);
  const elsewhere=path.join(path.dirname(investigationProfilePath),'loose');
  await fs.mkdir(elsewhere,{mode:0o755});
+ await fs.chmod(elsewhere,0o755);
+ assert.equal((await fs.stat(elsewhere)).mode&0o777,0o755);
  const unsafe=path.join(elsewhere,'profile.json');await fs.writeFile(unsafe,JSON.stringify(identity),{mode:0o600});
  await assert.rejects(install({...next,investigationProfilePath:unsafe}),/unprotected/);
  await assert.rejects(fs.stat(path.join(next.root,next.sha256)),{code:'ENOENT'});
