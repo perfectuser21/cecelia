@@ -164,14 +164,16 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
       repo: 'perfectuser21/cecelia', pr_number: 7424, pr_state: 'OPEN', merged: false,
       pr_url: 'https://github.com/perfectuser21/cecelia/pull/7424', head_sha: 'a'.repeat(40) };
     const merge = { head_sha: candidate.head_sha, pr_number: candidate.pr_number, merge_sha: director_sha };
-    const merged = { ...row, director_merge: merge, result: { ship_candidate: candidate } };
+    const merged = { ...row, director_merge: { ...merge, automation_allowed: true }, result: { ship_candidate: candidate } };
     const automation = { ...merge, director_sha };
     const ref = { project_id: projectId, task_id: taskId };
     const read = override => call('get_task_result', { ...ref, automation: { ...automation, ...override } });
     await rpc(read(), null).expect(401);
     expect((await rpc(read({ read: true }))).body.result.isError).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
-    for (const task of [{ ...merged, payload: { director_request: true } },
+    for (const task of [{ ...merged, director_merge: merge },
+      { ...merged, director_merge: merge, payload: { automation_allowed: true } },
+      { ...merged, payload: { director_request: true } },
       { ...merged, payload: { director_read_policy: 'original_workspace' } },
       { ...merged, payload: { director_read_policy: 'unknown' } },
       { ...merged, director_merge: null }, { ...merged, project_id: taskId }]) {
