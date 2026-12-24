@@ -77,13 +77,16 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
     || candidate.pr_url !== pr.url || !sha.test(merge) || !sha.test(pr.headRefOid)) refuse('DIRECTOR_REQUEST_MISMATCH');
   const { version, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
   if (!sha.test(version) || (touched && version !== merge)) refuse('DIRECTOR_VERSION_MISMATCH');
+  const allowAutomation = !task.payload?.director_request && task.payload?.director_read_policy == null;
   const event = events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
+    && (row.mode === undefined || (row.mode === 'authorized_automation' && allowAutomation))
     && row.merge_sha === merge && row.director_sha === version
     && row.head_sha === candidate.head_sha && row.pr_number === candidate.pr_number && uuid.test(row.receipt_id)
     && Date.parse(row.delivered_at) >= Date.parse(pr.mergedAt) && Date.parse(row.delivered_at) <= Date.now());
   if (!event) refuse('DIRECTOR_RESULT_READ_REQUIRED');
   return { director_delivery: {
     task_id: task.id, project_id: task.project_id, head_sha: candidate.head_sha, merge_sha: merge,
+    ...(event.mode && { mode: event.mode }),
     director_sha: version, receipt_id: event.receipt_id, delivered_at: event.delivered_at, channel: 'project_task',
   } };
 }

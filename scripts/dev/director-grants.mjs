@@ -58,6 +58,8 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
     enable(true);
     const args = { project_id: projectId, task_id: taskId, confirm: 'UNBLOCK_TASK' };
     const blocked = { ...row, status: 'blocked' };
+    replies(parent, { ...row, status: 'in_progress' });
+    expect((await rpc(call('block_task', { ...args, confirm: 'BLOCK_TASK' }))).body.result.isError).toBe(true);
     for (const blocked_reason of ['owner_decision', 'unknown', null]) {
       replies(parent, { ...blocked, blocked_reason });
       expect((await rpc(call('unblock_task', args))).body.result.isError).toBe(true);
@@ -169,10 +171,10 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
     await rpc(read(), null).expect(401);
     expect((await rpc(read({ read: true }))).body.result.isError).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
-    for (const task of [ { ...merged, payload: { director_request: true } },
+    for (const task of [{ ...merged, payload: { director_request: true } },
       { ...merged, payload: { director_read_policy: 'original_workspace' } },
       { ...merged, payload: { director_read_policy: 'unknown' } },
-      { ...merged, director_merge: null }, { ...merged, project_id: taskId } ]) {
+      { ...merged, director_merge: null }, { ...merged, project_id: taskId }]) {
       replies(parent, task);
       expect((await rpc(read())).body.result.isError).toBe(true);
     }
@@ -183,12 +185,23 @@ export function directorGrants({ it, expect, vi, enable, rpc, call, list, replie
     }
     replies(parent, merged);
     const answer = await invoke('get_task_result', { ...ref, automation });
-    const events = output.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('director.delivery '));
-    expect(events).toHaveLength(1);
     expect(answer.delivery).toEqual({ ...automation, mode: 'authorized_automation' });
     expect(answer.receipt_id).toMatch(/^[a-f0-9-]{36}$/);
-    expect(JSON.parse(events[0].slice('director.delivery '.length))).toEqual({
-      ...ref, ...answer.delivery, receipt_id: answer.receipt_id, delivered_at: expect.any(String),
-    });
+
+    replies(parent, merged);
+    const { readDirectorResult } = await import('./director-readback.mjs');
+    const receipt = await readDirectorResult([
+      '--mode', 'authorized_automation', '--project-id', projectId, '--task-id', taskId,
+      '--pr-number', String(merge.pr_number), '--head-sha', merge.head_sha, '--merge-sha', merge.merge_sha,
+      '--director-sha', director_sha,
+    ], { DIRECTOR_MCP_URL: 'https://director.example.invalid/mcp', DIRECTOR_ACCESS_SESSION: 'test-session' },
+    async (_, options) => Response.json((await rpc(JSON.parse(options.body)).expect(200)).body));
+    expect(receipt).toEqual({ ...ref, ...answer.delivery, receipt_id: expect.any(String) });
+    expect(receipt.receipt_id).not.toBe(answer.receipt_id);
+    const events = output.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('director.delivery '));
+    expect(events.map(line => JSON.parse(line.slice('director.delivery '.length)))).toEqual([
+      { ...ref, ...answer.delivery, receipt_id: answer.receipt_id, delivered_at: expect.any(String) },
+      { ...receipt, delivered_at: expect.any(String) },
+    ]);
   });
 }

@@ -190,10 +190,12 @@ export function createDirectorApp({
     const tool = management[name];
     async function execute(args) {
       const answer = await tool.run(args);
+      if (args.automation && args.automation.director_sha !== directorSha) throw new Error('现役版本不符');
       const candidate = answer.result?.ship_candidate;
       if (name !== 'get_task_result' || candidate?.repo !== 'perfectuser21/cecelia') return answer;
       if (!answer.result.merge || !directorSha) return answer;
-      const delivery = { ...answer.result.merge, director_sha: directorSha };
+      const delivery = { ...answer.result.merge, director_sha: directorSha,
+        ...(args.automation && { mode: 'authorized_automation' }) };
       const receipt_id = randomUUID();
       res.once('finish', () => {
         if (res.statusCode !== 200) return;
