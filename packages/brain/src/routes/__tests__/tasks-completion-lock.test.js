@@ -37,17 +37,21 @@ beforeEach(() => {
 });
 const complete = () => request(app).patch('/tasks/'+id).send({status:'completed'});
 
-it.each(['REVIEW_NOT_APPROVED','PR_NOT_MERGED','PR_MERGE_UNVERIFIED'])('结单拒绝 %s 仅用持锁连接写入阻塞，提交后才发布事件', async code => {
+it.each([
+  ['REVIEW_NOT_APPROVED', 'review_not_approved'],
+  ['PR_NOT_MERGED', 'pr_not_merged'],
+  ['PR_MERGE_UNVERIFIED', 'pr_identity_mismatch'],
+])('结单拒绝 %s 仅用持锁连接写入阻塞，提交后才发布事件', async (code, reason) => {
   const review = code === 'REVIEW_NOT_APPROVED';
   if (review) Object.assign(task,{review_required_raw:'true',review_status:'pending'});
-  else fx.verify.mockRejectedValue(Object.assign(Error(code),{code}));
+  else fx.verify.mockRejectedValue(Object.assign(Error(code),{code,reason}));
   const response = await complete();
   expect(response.status).toBe(422);
   expect(response.body.code).toBe(code);
   expect(fx.connect).toHaveBeenCalledOnce();
   expect(calls).toContain('ROLLBACK TO SAVEPOINT completion_check');
   expect(calls.filter(call => !/^(SAVEPOINT|ROLLBACK TO|lock)/.test(call)))
-    .toEqual(['BEGIN',review?'review_not_approved':'pr_not_merged','COMMIT','release','task:blocked']);
+    .toEqual(['BEGIN',reason,'COMMIT','release','task:blocked']);
 });
 it('原生任务占用时拒绝写入和阻塞', async () => {
   native = true;

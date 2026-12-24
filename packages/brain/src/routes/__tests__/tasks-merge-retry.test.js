@@ -1,0 +1,107 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { currentRelease } from '../../lib/poteto-playbooks.js';
+import { registerTaskStatusRoutes } from '../tasks-status.js';
+
+const fx = vi.hoisted(() => ({ query: vi.fn(), relay: vi.fn() }));
+vi.mock('../../db.js', async () => ({ default: (await import('./helpers/task-mutation-pool.js')).taskMutationFixturePool(fx.query) }));
+vi.mock('../../event-bus.js', () => ({ emit: vi.fn() }));
+vi.mock('../../lib/task-terminal.js', async original => ({ ...await original(), afterTerminalTransition: fx.relay }));
+
+const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const repo = 'perfectuser21/cecelia', head = 'a'.repeat(40), base = 'b'.repeat(40), merge = 'c'.repeat(40);
+const url = 'https://github.com/' + repo + '/pull/42';
+const identity = { schema_version:1, task_id:id, actor:'owner', repo, pr_number:42, pr_url:url, head_sha:head };
+const terminal = { ...identity, pr_state:'MERGED', merge_sha:merge, pending_criteria:[] };
+const digest = 'd'.repeat(64);
+const app = express();
+app.use(express.json());
+registerTaskStatusRoutes(app);
+const complete = () => request(app).patch('/tasks/'+id).send({status:'completed', result:{ship_terminal:terminal}});
+
+let directory, task, writes;
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(),'merge-readback-'));
+  vi.stubEnv('PATH', directory+':'+process.env.PATH);
+  writeFileSync(join(directory,'gh'), `#!/bin/sh
+case "$1 $2" in
+  "pr view") test -n "$TEST_PR" || exit 1; echo "$TEST_PR";;
+  "pr checks") echo "$TEST_CHECKS"; exit "$TEST_EXIT";;
+  "api repos/${repo}/compare/${merge}...main") echo '{"ancestor":"${merge}","status":"ahead"}';;
+  "api repos/${repo}/commits/${merge}") echo "{\\"base\\":\\"$TEST_BASE\\"}";;
+  *) exit 1;;
+esac
+`, { mode:0o700 });
+  vi.stubEnv('TEST_PR', JSON.stringify({url, state:'MERGED', mergedAt:'2026-12-20T00:00:00Z', headRefOid:head,
+    baseRefName:'main', headRefName:'cp-test', isCrossRepository:false, mergeCommit:{oid:merge}}));
+  vi.stubEnv('TEST_CHECKS', '[{"name":"ci","bucket":"pass"}]');
+  vi.stubEnv('TEST_EXIT','0');
+  vi.stubEnv('TEST_BASE',base);
+  task = { id, task_type:'dev', status:'in_progress', executor_kind:'headed-session', claimed_by:identity.actor,
+    payload:{ repo:'cecelia', branch:'cp-test', base_sha:base, work_kind:'coding_mutation' },
+    result:{
+      coding_pathway_selection:{ actor:identity.actor, playbook:'bug-fix', source_revision:currentRelease.revision,
+        intent:'验证交付', acceptance:['实测'] },
+      ship_candidate:{ ...identity, stage:'candidate', pr_state:'OPEN', merged:false, dod_evidence:{实测:digest},
+        evidence:[{ path:'/tmp/report', command:'node --test', result:'PASS', sha256:digest, verifier:'qa', head_sha:head }] },
+    } };
+  writes = [];
+  fx.relay.mockClear();
+  fx.query.mockImplementation(async (sql, params) => {
+    if (sql.trim().startsWith('UPDATE tasks')) {
+      writes.push(sql.includes("status = 'blocked'") ? params[1] : params[0]);
+      return { rows:[{id,status:params[0]}] };
+    }
+    return {rows:[task]};
+  });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(directory,{recursive:true,force:true});
+});
+
+it.each([
+  ['读取 PR 失败', '', '0'],
+  ['PR 响应残缺', '{}', '0'],
+  ['必需检查读取失败', null, '1'],
+])('%s 后原负责人可在同一原单复核，失败请求不写入或交接', async (_, pr, exit) => {
+  const saved = process.env.TEST_PR;
+  if (pr !== null) process.env.TEST_PR = pr;
+  process.env.TEST_EXIT = exit;
+  const response = await complete();
+  expect(response.status).toBe(503);
+  expect(response.body).toMatchObject({code:'PR_MERGE_UNVERIFIED',reason:'pr_upstream_unavailable',retryable:true});
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+  process.env.TEST_PR = saved;
+  process.env.TEST_EXIT = '0';
+  expect((await complete()).status).toBe(200);
+  expect(writes).toEqual(['completed']);
+  expect(fx.relay).toHaveBeenCalledOnce();
+});
+
+it.each(['独立证据待补','必需检查未通过','必需检查运行中'])('%s 时保持原执行权，禁止提前结单', async problem => {
+  if (problem === '独立证据待补') task.result.ship_candidate.dod_evidence = {};
+  else {
+    const pending = problem === '必需检查运行中';
+    process.env.TEST_CHECKS = JSON.stringify([{name:'ci',bucket:pending?'pending':'fail'}]);
+    process.env.TEST_EXIT = pending?'8':'1';
+  }
+  const response = await complete();
+  expect(response.status).toBe(422);
+  expect(response.body.reason).toBe('pr_evidence_pending');
+  expect(writes).toEqual([]);
+});
+
+it.each(['候选','基线'])('%s 不符时持锁记录真实冲突', async field => {
+  if (field === '基线') process.env.TEST_BASE = head;
+  else process.env.TEST_PR = JSON.stringify({...JSON.parse(process.env.TEST_PR),headRefOid:base});
+  const response = await complete();
+  expect(response.status).toBe(422);
+  expect(response.body.reason).toBe('pr_identity_mismatch');
+  expect(writes).toEqual(['pr_identity_mismatch']);
+});

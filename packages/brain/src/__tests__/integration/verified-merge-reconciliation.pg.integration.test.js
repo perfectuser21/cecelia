@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { reconcileVerifiedMerge } from '../../lib/verified-merge-reconciliation.js';
-import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingReceipt, frozenShippingTask } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 const HEAD = 'adf3a085d949ef50b4802aaefec3355bda7bcc28';
 const MERGE = 'a6cf608d4af99354004835acb27c569c2cff8c15';
@@ -146,4 +146,28 @@ it.each(['原始','旧执行失败','追加关联'])('孤儿任务按独立证�
   await expect(reconcileVerifiedMerge(deps)).resolves.toMatchObject({status:'completed',replay:true});
   await db.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',$2) WHERE id=$1",[id,JSON.stringify('f'.repeat(40))]);
   await expect(reconcileVerifiedMerge(deps)).rejects.toMatchObject({code:'VERIFIED_MERGE_TERMINAL_CONFLICT'});
+});
+
+it('SQL 结单门逐项核实跨仓报告关联及所有独立报告的基线', async () => {
+  const {CODING_PATHWAY_COMPLETION_SQL} = await import('../../lib/coding-pathway-completion.js');
+  const {task, links, candidate} = frozenShippingTask(randomUUID());
+  const {task_id, actor, repo, pr_url, pr_number, head_sha} = candidate;
+  task.result.ship_terminal = {schema_version:1, task_id, actor, repo, pr_url, pr_number,
+    head_sha, pr_state:'MERGED', merge_sha:MERGE, pending_criteria:[]};
+  async function allowed(change) {
+    task.result.ship_candidate = {...candidate, dod_report_links:links, ...change};
+    const gate = await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
+    return gate.rows[0].allowed;
+  }
+  expect(await allowed({})).toBe(true);
+  const [link] = links;
+  for (const dod_report_links of [undefined, null, {}, [], [link, link], [link, {}],
+    ...Object.keys(link).map(key=>[{...link,[key]:'0'.repeat(link[key].length)}])]) {
+    expect(await allowed({dod_report_links})).toBe(false);
+  }
+  expect(await allowed({dod_report_link:link})).toBe(false);
+  const audit = candidate.evidence[2];
+  for (const report of [{...audit, sha256:'8'.repeat(64)}, {...audit, base_sha:'8'.repeat(40)}]) {
+    expect(await allowed({evidence:[...candidate.evidence, report]})).toBe(false);
+  }
 });

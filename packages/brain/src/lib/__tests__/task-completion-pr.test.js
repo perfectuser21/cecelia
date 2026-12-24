@@ -50,7 +50,7 @@ it('保留已有受信后置声明的原单，直至同一合并提交获真实�
 });
 const url='https://github.com/owned/repo/pull/1', mergedAt='2026-11-14T00:00:00Z';
 describe('完成任务的PR事实核验',()=>{
-  it.each(['OPEN','CLOSED',null])('首次result上报%s不能用merged自述完成',async state=>{
+  it.each(['OPEN','CLOSED'])('首次result上报%s不能用merged自述完成',async state=>{
     const readPr=vi.fn().mockResolvedValue({url,state,mergedAt});
     await expect(verifyTaskCompletionPr({task_type:'dev'},{result:{pr_url:url,merged:true}},{readPr})).rejects.toMatchObject({code:'PR_NOT_MERGED'});
     expect(readPr).toHaveBeenCalledWith(url);
@@ -81,6 +81,10 @@ describe('完成任务的PR事实核验',()=>{
     expect(readPr).toHaveBeenCalledWith(url);
   });
 
+  it.each([null, {}, {url}, {url,state:null}, {url,state:'UNKNOWN'}, {url,state:'MERGED'}])('上游结果残缺 %j 不能认定 PR 未合并或身份冲突', async response => {
+    await expect(verifyTaskCompletionPr({task_type:'dev',pr_url:url}, {}, {readPr:async()=>response}))
+      .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED',reason:'pr_upstream_unavailable'});
+  });
   it('读取失败不伪装成功',async()=>{
     await expect(verifyTaskCompletionPr({task_type:'dev'},{pr_url:url},{readPr:async()=>{throw Error('network')}})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   });

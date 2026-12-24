@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { investigationRevision } from '../../lib/coding-investigation-contract.js';
-import { codingReceipt, codingStageReceipt } from './helpers/coding-pathway-receipt.js';
+import { codingReceipt, codingStageReceipt, frozenShippingTask } from './helpers/coding-pathway-receipt.js';
 
 const query = vi.fn();
 vi.mock('../../db.js', async () => ({
@@ -78,4 +78,25 @@ it('原单 PATCH 只能给已有复验报告追加关联，拒绝随请求补造
   candidate.evidence.push(report);
   expect((await append()).status).toBe(200);
   expect(query.mock.calls.find(([sql]) => sql.includes('UPDATE tasks'))[1]).toContain(JSON.stringify(result));
+});
+
+it.each(['zenithjoy-skills', 'zenithjoy-workspace'])('%s 只能按原顺序追加已冻结报告的关联', async repo => {
+  const {task, links, candidate} = frozenShippingTask(id, repo);
+  const first = {...candidate, dod_report_links: links.slice(0, 1)};
+  const both = {...candidate, dod_report_links: links};
+  async function append(ship_candidate) {
+    query.mockReset().mockResolvedValueOnce({rows:[task]}).mockResolvedValueOnce({rows:[task]});
+    return request(app).patch('/api/brain/tasks/' + id).send({result:{ship_candidate}});
+  }
+  expect((await append({...first, evidence:[...candidate.evidence, candidate.evidence[0]]})).status).toBe(422);
+  expect((await append(first)).status).toBe(200);
+  task.result.ship_candidate = first;
+  expect((await append(both)).status).toBe(200);
+  task.result.ship_candidate = both;
+  expect((await append(both)).status).toBe(200);
+  for (const invalid of [first, candidate, {...both, dod_report_links:[...links].reverse()},
+    {...both, dod_report_link:links[0]}, {...both, facts:['替换事实']}]) {
+    expect((await append(invalid)).body.code).toBe('SHIP_EVIDENCE_IMMUTABLE');
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
+  }
 });

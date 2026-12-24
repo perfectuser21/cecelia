@@ -190,7 +190,7 @@ test('重启恢复只把没有原生 TaskRun 所有权的调查放回队列', as
 
 test.each([
   [{review_required: true}, null, 'REVIEW_NOT_APPROVED', 'review_not_approved'],
-  [{}, 'invalid', 'PR_MERGE_UNVERIFIED', 'pr_not_merged'],
+  [{}, 'invalid', 'PR_MERGE_UNVERIFIED', 'pr_identity_mismatch'],
 ])('普通任务结单被拒后持久化阻塞且不写入被拒的结果 %j', async (payload, url, code, reason) => {
   // 为这个用例的独立连接池设置锁等待上限，旧实现二次借连接时也能正常结束测试。
   const clients = await Promise.all(Array.from({length: state.pool.options.max}, () => state.pool.connect()));
