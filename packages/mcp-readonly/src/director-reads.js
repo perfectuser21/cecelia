@@ -113,7 +113,7 @@ export function readTools({ areaId, get, project, task }) {
       },
     },
     get_task_result: {
-      description: '读取项目任务的时间、候选、合并版本、交接、投递回执和缺项。已获自动化验收授权的调用方可用 automation 指定预期候选和运行版本。要求原工作区读取时须由原工作区调用。投递不证明对话已读或界面已唤醒。',
+      description: '读取项目任务的时间、候选、合并版本、交接、投递回执和缺项。自动化验收须有服务端对该项目、任务和候选的明确授权，调用方用 automation 指定预期候选和运行版本。要求原工作区读取时须由原工作区调用。投递不证明对话已读或界面已唤醒。',
       inputSchema: z.strictObject({ ...taskRef, automation: automation.optional() }),
       async run({ project_id, task_id, automation }) {
         const row = await task(project_id, task_id, true);
@@ -125,7 +125,8 @@ export function readTools({ areaId, get, project, task }) {
               (result.ship_terminal && merge.merge_sha !== result.ship_terminal.merge_sha)) throw new Error('合并版本不符');
           result.merge = merge;
         }
-        if (automation && (row.payload?.director_request || row.payload?.director_read_policy != null ||
+        if (automation && (row.director_merge?.automation_allowed !== true ||
+            row.payload?.director_request || row.payload?.director_read_policy != null ||
             result.ship_candidate?.repo !== 'perfectuser21/cecelia' ||
             Object.keys(mergedCandidate.shape).some(key => automation[key] !== result.merge?.[key]))) {
           throw new Error('无法按指定候选自动读取');

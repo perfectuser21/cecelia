@@ -1,10 +1,27 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { z } from 'zod';
 import { directorChanged } from './director-inputs.js';
 
 const run = promisify(execFile);
 const sha = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const automationGrants = z.array(z.strictObject({
+  project_id: z.string().regex(uuid), task_id: z.string().regex(uuid),
+  pr_number: z.int().positive(), head_sha: z.string().regex(sha),
+}));
+
+function automationAllowed(task, candidate) {
+  const config = process.env.DIRECTOR_AUTOMATION_GRANTS;
+  if (!config || task.payload?.director_request || task.payload?.director_read_policy != null) return false;
+  try {
+    const grants = automationGrants.parse(JSON.parse(config));
+    return grants.some(grant => grant.project_id === task.project_id && grant.task_id === task.id
+      && grant.pr_number === candidate.pr_number && grant.head_sha === candidate.head_sha);
+  } catch {
+    return false;
+  }
+}
 
 function refuse(code) {
   throw Object.assign(new Error(code), { code });
@@ -18,7 +35,8 @@ export async function directorMerge(task, readPr) {
   const pr = await readPr(candidate.pr_url, 3500);
   if (pr.url !== candidate.pr_url || pr.headRefOid !== candidate.head_sha || pr.state !== 'MERGED'
     || pr.baseRefName !== 'main' || pr.isCrossRepository !== false || !sha.test(pr.mergeCommit?.oid)) return null;
-  return { head_sha: candidate.head_sha, pr_number: candidate.pr_number, merge_sha: pr.mergeCommit.oid };
+  return { head_sha: candidate.head_sha, pr_number: candidate.pr_number, merge_sha: pr.mergeCommit.oid,
+    ...(automationAllowed(task, candidate) && { automation_allowed: true }) };
 }
 
 async function changed(merge) {
@@ -77,7 +95,7 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
     || candidate.pr_url !== pr.url || !sha.test(merge) || !sha.test(pr.headRefOid)) refuse('DIRECTOR_REQUEST_MISMATCH');
   const { version, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
   if (!sha.test(version) || (touched && version !== merge)) refuse('DIRECTOR_VERSION_MISMATCH');
-  const allowAutomation = !task.payload?.director_request && task.payload?.director_read_policy == null;
+  const allowAutomation = automationAllowed(task, candidate);
   const event = events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
     && (row.mode === undefined || (row.mode === 'authorized_automation' && allowAutomation))
     && row.merge_sha === merge && row.director_sha === version
