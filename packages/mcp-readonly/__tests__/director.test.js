@@ -162,6 +162,7 @@ it('错误范围、上游失败和格式异常只返回脱敏的错误', async (
 });
 
 it('同一身份连续请求触发限流', async () => {
+  await startDirector();
   for (let i = 0; i < 20; i++) await rpc(list).expect(200);
   await rpc(list).expect(429);
 });
@@ -412,7 +413,8 @@ it('四个慢读占满并发时保护 Brain，完成后恢复', async () => {
   const active = Promise.all(Array.from({ length: 4 }, read));
   try {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
-    await rpc(call('get_deployment_status')).timeout(1500).expect(429);
+    await Promise.all(Array.from({ length: 8 }, () =>
+      rpc(call('get_deployment_status')).timeout(1500).expect(429)));
     expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     release();
@@ -433,4 +435,24 @@ it('混合批量不会执行其中的写入，坏 JSON 同样计入保守额度'
   await rpc(call('create_project', create)).expect(429);
   await rpc(list).expect(200);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('六个客户端短时重叠时都能读取，最多四个同时访问后端', async () => {
+  vi.stubEnv('DIRECTOR_READ_RPM', '240');
+  await startDirector();
+  let active = 0;
+  let peak = 0;
+  const clients = await Promise.all(Array.from({ length: 6 }, (_, session) => sign({ session })));
+  fetch.mockImplementation(async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    active--;
+    return Response.json({ scope_key: 'cecelia', manifest_version: 7, nodes: [], edges: [] });
+  });
+  await Promise.all(clients.map(async token => {
+    const { body } = await rpc(call('get_map_summary'), token).expect(200);
+    expect(JSON.parse(body.result.content[0].text).manifest_version).toBe(7);
+  }));
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(fetch).toHaveBeenCalledTimes(6);
 });

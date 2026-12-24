@@ -110,6 +110,7 @@ export function createDirectorApp({
   const reads = perMinute(/^\d+$/.test(rpm) && rpm >= 20 && rpm <= 400 ? Number(rpm) : 20);
   const writes = perMinute(20);
   let activeReads = 0;
+  const waitingReads = new Set();
   let attempts = { reset: 0, count: 0 };
   async function authenticate(req, res, next) {
     const now = Date.now();
@@ -140,9 +141,41 @@ export function createDirectorApp({
     if (!res.locals.read || req.body.method !== 'tools/call') {
       return handleMcp(req, res, management).catch(next);
     }
-    if (activeReads >= 4) return res.set('Retry-After', '1').sendStatus(429);
+    if (res.destroyed) return;
+    if (activeReads < 4) return startRead(req, res, next);
+    const reject = () => res.set('Retry-After', '1').sendStatus(429);
+    if (waitingReads.size >= 2) return reject();
+    const deadline = performance.now() + 200;
+    function cancel() {
+      clearTimeout(timer);
+      waitingReads.delete(resume);
+      res.off('close', cancel);
+    }
+    function resume() {
+      cancel();
+      if (res.destroyed) return false;
+      if (performance.now() >= deadline) {
+        reject();
+        return false;
+      }
+      startRead(req, res, next);
+      return true;
+    }
+    const timer = setTimeout(() => {
+      cancel();
+      if (!res.destroyed) reject();
+    }, 200);
+    waitingReads.add(resume);
+    res.once('close', cancel);
+  }
+  function release() {
+    activeReads--;
+    for (const resume of waitingReads) {
+      if (resume()) break;
+    }
+  }
+  function startRead(req, res, next) {
     activeReads++;
-    const release = () => { activeReads--; };
     res.once('close', release);
     async function run(fn) {
       if (res.destroyed) throw new Error('连接已关闭');
