@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {it} from 'node:test';
-import {readFileSync, readdirSync} from 'node:fs';
+import {readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {nativeWorktreeFixture, WORKTREE_MANAGE, worktreePathFromOutput} from './fixtures/native-worktree-fixture.mjs';
 
@@ -44,7 +44,9 @@ it('skill实际init-or-check入口在主仓创建工作树并输出可读回的�
     assert.equal(lock.task_id, taskId);
     const marker = readFileSync(join(worktree, '.dev-mode.' + lock.branch), 'utf8');
     assert.deepEqual(marker.match(/^task_id:.*$/gm), [`task_id: ${taskId}`]);
-    assert.deepEqual(marker.match(/^step_.*$/gm), ['step_4_ship: pending']);
+    assert.deepEqual(marker.match(/^branch:.*$/gm), [`branch: ${lock.branch}`]);
+    assert.deepEqual(marker.match(/^session_id:.*$/gm), [`session_id: ${lock.owner_session}`]);
+    assert.doesNotMatch(marker, /^step_/m);
     assert.doesNotMatch(marker, /^harness_mode:/m);
     assert.equal(fixture.git('branch', '--show-current'), 'main');
   } finally { fixture.dispose(); }
@@ -55,10 +57,14 @@ it('skill实际init-or-check入口复用当前cp工作树且只补齐该工作�
   try {
     const worktree = join(fixture.worktrees, 'existing');
     fixture.git('worktree', 'add', '-b', 'cp-existing', worktree);
+    const marker = join(worktree, '.dev-mode.cp-existing');
+    const legacy = 'dev\nbranch: cp-existing\nsession_id: native-fixture-session\ntask_id: d00dbb8a-2b1c-41d5-8ec9-01aa26016b31\nstep_4_ship: pending\n';
+    writeFileSync(marker, legacy);
     const before = fixture.git('worktree', 'list', '--porcelain');
     const result = fixture.shell('cd "$2"; bash "$1" init-or-check existing', [WORKTREE_MANAGE, worktree]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const lock = JSON.parse(readFileSync(join(worktree, '.dev-lock.cp-existing'), 'utf8'));
+    assert.equal(readFileSync(marker, 'utf8'), legacy);
     assert.equal(lock.owner_session, 'native-fixture-session');
     assert.equal(lock.worktree_path, worktree);
     assert.equal(fixture.git('worktree', 'list', '--porcelain'), before);
