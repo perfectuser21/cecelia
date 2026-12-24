@@ -19,10 +19,13 @@ uses_native_shipping() {
         https://github.com/perfectuser21/cecelia|https://github.com/perfectuser21/cecelia.git|git@github.com:perfectuser21/cecelia.git|ssh://git@github.com/perfectuser21/cecelia.git) ;;
         *) return 1 ;;
     esac
-    jq -es 'length == 2 and .[0] == .[1] and (.[0] |
-        .repository == "perfectuser21/zenithjoy-skills" and .profile == "cecelia"
-        and .revision == "3904b6d123e075bd0b38067b1a41a2eb98d8d0dd")' \
-        "$REPO_ROOT/.skills-source.json" "$PROJECT_ROOT/.skills-source.json" >/dev/null 2>&1 || return 1
+    jq -es --slurpfile release "$REPO_ROOT/.skills-source.json" '
+        length == 1 and . == $release and (.[0] |
+          .version == 1 and .repository == "perfectuser21/zenithjoy-skills" and .profile == "cecelia"
+          and .loader_sha256 == "cdaa1161d4f90f6453ff910e87009f389141afd21b62dc92ed101819bda4541c"
+          and (.revision | IN("3904b6d123e075bd0b38067b1a41a2eb98d8d0dd",
+                              "91f5920e79a11b5b6da2054dd47cb89866032487")))
+    ' "$PROJECT_ROOT/.skills-source.json" >/dev/null 2>&1 || return 1
     jq -es --arg id "$TASK_ID" --arg branch "$BRANCH" --arg run "${POTETO_EXPECTED_RUN:-}" \
         --arg owner "${POTETO_EXPECTED_OWNER:-}" '
         length == 1 and (.[0] | .id == $id and .payload.branch == $branch
