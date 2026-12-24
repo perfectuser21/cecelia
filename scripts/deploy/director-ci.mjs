@@ -1,20 +1,60 @@
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { directorChanged } from '../../packages/brain/src/lib/director-inputs.js';
 
-const { BEFORE_SHA: before, GITHUB_SHA: sha, BRAIN_URL, DEPLOY_TOKEN } = process.env;
-const pattern = /^[a-f0-9]{40}$/;
-if (!pattern.test(sha) || !DEPLOY_TOKEN) throw new Error('缺少发布身份');
-if (!before || /^0{40}$/.test(before) || directorChanged(before, sha, process.cwd())) {
-  const response = await fetch(BRAIN_URL + '/api/brain/deploy', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(540_000),
-    headers: { Authorization: 'Bearer ' + DEPLOY_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'director', sha }),
-  });
-  if (!response.ok) throw new Error('Director 发布被拒绝 ' + response.status);
-  const result = await response.json();
-  if (result.status !== 'verified' || result.target_sha !== sha || result.director_sha !== sha) {
-    throw new Error('未确认 Director 现役版本');
-  }
-  process.stdout.write('Director 已核对运行版本 ' + sha + '\n');
-} else {
-  process.stdout.write('Director 运行输入未变\n');
+const { GITHUB_SHA: target, BRAIN_URL, DEPLOY_TOKEN } = process.env;
+const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) && !/^0+$/.test(value);
+
+function verifyEquivalent(actual, sha) {
+  if (!validSha(actual) || actual === sha) throw new Error('Director 版本身份无效');
+  execFileSync('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', actual, sha], { timeout: 10_000 });
+  if (directorChanged(actual, sha, process.cwd())) throw new Error('Director 运行输入不一致');
 }
+
+async function settledTarget(reportPath) {
+  if (!reportPath) return target;
+  const report = JSON.parse(await readFile(reportPath, 'utf8'));
+  if (report.schema !== 'brain-deploy-preflight/v1' || report.target_sha !== target) {
+    throw new Error('Brain 预检身份不符');
+  }
+  if (report.action === 'deploy' && report.deploy_required === true) return target;
+  if (report.deploy_required !== false || !/^[a-f0-9]{64}$/.test(report.baseline_tree_hash)
+      || report.baseline_tree_hash !== report.target_tree_hash) throw new Error('缺少 Brain 等价证明');
+  if (report.action === 'already_current' && report.actual_runtime_sha === target) return target;
+  if (report.action !== 'no_brain_change') throw new Error('Brain 预检未通过');
+  verifyEquivalent(report.actual_runtime_sha, target);
+  return report.actual_runtime_sha;
+}
+
+async function reconcile(sha) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(BRAIN_URL + '/api/brain/deploy', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(540_000),
+        headers: { Authorization: 'Bearer ' + DEPLOY_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'director', sha }),
+      });
+      if (response.status === 200) return await response.json();
+      if (attempt >= 3 || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
+        throw new Error('Director 发布被拒绝 ' + response.status);
+      }
+      await response.body?.cancel();
+    } catch (error) {
+      if (attempt >= 3 || (error.name !== 'TimeoutError' && !error.cause?.code)) throw error;
+    }
+    process.stderr.write('Director 核对未取得回执，将重新核对现役版本\n');
+    await delay(attempt * 1000);
+  }
+}
+
+if (!validSha(target) || !DEPLOY_TOKEN || !BRAIN_URL) throw new Error('缺少发布身份');
+const sha = await settledTarget(process.argv[2]);
+const result = await reconcile(sha);
+if (result.target_sha !== sha) throw new Error('Director 发布目标不符');
+if (result.status === 'equivalent') {
+  verifyEquivalent(result.director_sha, sha);
+} else if (result.status !== 'verified' || result.director_sha !== sha) {
+  throw new Error('未确认 Director 现役版本');
+}
+process.stdout.write(`Director 已核对运行版本 ${result.director_sha}，主线目标 ${target}，Brain ${sha}\n`);
