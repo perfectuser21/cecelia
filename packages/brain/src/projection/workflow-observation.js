@@ -170,8 +170,12 @@ export const WORKFLOW_OBSERVATION_SQL = `
      OR recent.task_id IS NOT NULL),'[]'::jsonb),
  'run_records',COALESCE((SELECT jsonb_agg(to_jsonb(x)) FROM (
    SELECT r.id,r.run_id,r.task_id,tr.resolved_workflow_id AS workflow_id,r.started_at,r.ended_at,r.status,NULL::text AS outcome,
-     NULL::bigint AS duration_ms,r.result,COALESCE(r.context,'{}'::jsonb) || jsonb_build_object('bound_definition',
-       jsonb_build_object('id',v.id,'version',v.payload->'contract'->>'version','source_commit',v.source_commit)) AS context,
+     NULL::bigint AS duration_ms,
+     jsonb_build_object('business_receipt',r.result->'business_receipt','exit_code',r.result->'exit_code') AS result,
+     jsonb_build_object('source',r.context->'source','attempt',r.context->'attempt',
+       'workflow_snapshot',r.context->'workflow_snapshot',
+       'definition_preflight',jsonb_build_object('workflow_definition_version_id',r.context#>'{definition_preflight,workflow_definition_version_id}'),
+       'bound_definition',jsonb_build_object('id',v.id,'version',v.payload->'contract'->>'version','source_commit',v.source_commit)) AS context,
      r.notion_id,'task_runs'::text AS ledger
      FROM workflow_task_runs tr
      JOIN task_runs r ON r.id=tr.id
@@ -183,10 +187,14 @@ export const WORKFLOW_OBSERVATION_SQL = `
      legacy.notion_id,'runs'::text FROM eligible_legacy_runs r
      JOIN runs legacy ON legacy.id=r.id
      LEFT JOIN run_definition_bindings b ON b.run_id=r.run_id AND b.workflow_id=r.workflow_id
-     LEFT JOIN workflow_definition_versions v ON v.workflow_id=r.workflow_id AND (v.id=b.workflow_definition_version_id
-       OR (b.run_id IS NULL AND legacy.header_source='owner' AND legacy.executor_id='brain-native-maintenance'
-         AND legacy.detail->>'protocol'='workflow-assembly-native-v1' AND v.payload->>'protocol'='workflow-assembly-native-v1'
-         AND v.id::text=legacy.detail->>'workflow_definition_version_id' AND v.payload->'contract'->>'key'='workflow_assembly_reconcile.internal'))
+     LEFT JOIN workflow_definition_versions v ON v.workflow_id=r.workflow_id
+       AND v.id::text=CASE
+         WHEN b.run_id IS NOT NULL THEN b.workflow_definition_version_id::text
+         WHEN legacy.header_source='owner' AND legacy.executor_id='brain-native-maintenance'
+           AND legacy.detail->>'protocol'='workflow-assembly-native-v1' THEN legacy.detail->>'workflow_definition_version_id'
+       END
+       AND (b.run_id IS NOT NULL OR (v.payload->>'protocol'='workflow-assembly-native-v1'
+         AND v.payload->'contract'->>'key'='workflow_assembly_reconcile.internal'))
      WHERE r.position<=20
  ) x),'[]'::jsonb),
  'run_summaries',COALESCE((SELECT jsonb_agg(to_jsonb(x)) FROM (

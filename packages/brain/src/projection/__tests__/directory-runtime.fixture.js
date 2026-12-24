@@ -17,6 +17,7 @@ export function runtimeFixture() {
     [fixtureEntityId(42),{id:fixtureEntityId(42),parent:{database_id:dbs.value_streams},properties:{Name:{title:[{text:{content:'产品'}}]}}}]]);
   const links=[],writes=[],memory=new Map(),blocks=new Map(); let next=100;
   const query=async(sql,args=[])=>{
+    if(sql.includes('FROM pg_settings'))return{rows:[{ms:0}]};
     if(sql.includes('pg_try_advisory_lock'))return{rows:[{locked:true}]};
     if(sql.includes('FROM projection_targets'))return{rows:[{enabled:true,config}]};
     if(sql.includes('AS source'))return{rows:[{source:structuredClone(source)}]};
