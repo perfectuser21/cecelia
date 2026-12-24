@@ -174,3 +174,42 @@ it('项目任务回执只返回同项目同终态的可回读字段', async () =
   }
   await expect(read({}, null)).rejects.toThrow();
 });
+
+it('工作流按同次运行读取验收凭证，不输出流程输入、原始错误或编码交付字段', async () => {
+  const { call, task } = fixture();
+  const run_id = randomUUID();
+  const receipt = { run_id, status: 'completed', result_sha256: 'a'.repeat(64), verified_at: '2026-12-24T08:00:00Z' };
+  const handoff = { task_id, verdict: 'PASS' };
+  const workflow = { ...row, task_type: 'workflow_dispatch', result: {
+    foundation_runner: { run_id, task_id, input: '机密' },
+    foundation_reconciliation: { ...receipt, raw: '机密' },
+    handoff: { ...handoff, next_steps: ['机密'] }, summary: '机密', ship_candidate: candidate,
+  } };
+  task.mockResolvedValueOnce(workflow);
+  const response = await call('get_task_result', ref);
+  expect(response.task.phase).toBe('completed');
+  expect(response.result).toEqual({ foundation_reconciliation: receipt, handoff, missing: [] });
+  expect(JSON.stringify(response)).not.toContain('机密');
+  task.mockResolvedValueOnce({ ...workflow,
+    result: { ...workflow.result, foundation_reconciliation: { ...receipt, run_id: randomUUID() } } });
+  await expect(call('get_task_result', ref)).rejects.toThrow();
+});
+
+it('区分排队、执行、待复核、失败，仅展示明确的原因码和证据缺项', async () => {
+  const { call, task } = fixture();
+  const workflow = { ...row, task_type: 'workflow_dispatch', status: 'queued' };
+  task.mockResolvedValueOnce(workflow);
+  const queued = await call('get_task_result', ref);
+  expect(queued.task.phase).toBe('queued');
+  expect(queued.result.missing).toEqual(['foundation_reconciliation', 'handoff']);
+  task.mockResolvedValueOnce({ ...workflow, status: 'in_progress',
+    result: { foundation_runner: { task_id, run_id: randomUUID(), run: { key: '机密' } } } });
+  expect((await call('get_task_result', ref)).task.phase).toBe('running');
+  task.mockResolvedValueOnce({ ...workflow, status: 'blocked', blocked_reason: 'foundation_needs_review',
+    blocked_detail: { reason: 'foundation_workflow_verification_required', diagnostic: '机密' } });
+  expect((await call('get_task_result', ref)).task.reason).toBe('foundation_workflow_verification_required');
+  task.mockResolvedValueOnce({ ...workflow, status: 'failed', error_message: '机密' });
+  const failed = await call('get_task_result', ref);
+  expect(failed.task.reason).toBe('reason_unavailable');
+  expect(JSON.stringify(failed)).not.toContain('机密');
+});

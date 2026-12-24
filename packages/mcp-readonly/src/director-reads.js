@@ -56,8 +56,71 @@ const receipt = z.object({
   delivered_at: z.iso.datetime({ offset: true }), channel: z.literal('project_task'),
 });
 
+const publicReasons = new Set([
+  'project_director', 'needs_review', 'dependency_failed', 'dependency_blocked', 'map_stale',
+  'foundation_needs_review', 'foundation_execution_unknown', 'foundation_dbos_execution_unknown',
+  'foundation_workflow_verification_required', 'foundation_checker_needs_review',
+  'foundation_worker_source_drift', 'foundation_worker_auth_profile_missing',
+  'foundation_native_agent_required', 'escalation_graceful_degrade', 'escalation_emergency_brake',
+]);
+
+function progress(row) {
+  if (row.status === 'dep_failed') return { phase: row.status, reason: 'dependency_failed' };
+  if (row.status === 'quota_exhausted') return { phase: row.status, reason: 'quota_exhausted' };
+  if (['blocked', 'paused', 'failed', 'canceled', 'cancelled', 'quarantined'].includes(row.status)) {
+    const reason = [row.blocked_detail?.reason, row.blocked_detail?.reason_code, row.blocked_reason,
+      row.error_message].find(code => publicReasons.has(code));
+    return { phase: row.status, reason: reason ?? 'reason_unavailable' };
+  }
+  if (row.status !== 'in_progress') return { phase: row.status };
+  if (row.task_type === 'workflow_dispatch') {
+    const runner = row.result?.foundation_runner;
+    if (runner?.run_id && row.result?.foundation_agent_process?.run_id === runner.run_id) {
+      return { phase: 'agent_exited' };
+    }
+    return { phase: runner?.run ? 'running' : runner ? 'preflight' : 'in_progress' };
+  }
+  if (row.result?.ship_terminal) return { phase: 'merged' };
+  if (row.result?.ship_candidate) return { phase: 'candidate' };
+  const phase = row.payload?.run_status;
+  return { phase: ['running', 'triggered'].includes(phase) ? phase : 'in_progress' };
+}
+
+const reconciliation = z.union([
+  z.object({
+    run_id: id, status: z.enum(['completed', 'blocked', 'failed']),
+    result_sha256: z.string().regex(/^[a-f0-9]{64}$/), verified_at: z.iso.datetime({ offset: true }),
+  }),
+  z.object({ run_id: id, status: z.literal('failed'), dbos_status: z.literal('NOT_STARTED') }),
+]);
+const verdict = z.object({ task_id: id, verdict: z.enum(['PASS', 'FAIL', 'PASS+NOTES', 'NEEDS_INPUT']) });
+
+function workflowResult(row) {
+  const data = row.result ?? {};
+  const result = { missing: [] };
+  if (data.foundation_reconciliation) {
+    const proof = reconciliation.parse(data.foundation_reconciliation);
+    if (data.foundation_runner?.task_id !== row.id || proof.run_id !== data.foundation_runner.run_id ||
+        proof.status !== row.status) throw new Error('工作流运行记录不匹配');
+    result.foundation_reconciliation = proof;
+  } else {
+    result.missing.push('foundation_reconciliation');
+  }
+  if (data.handoff) {
+    const handoff = verdict.parse(data.handoff);
+    if (handoff.task_id !== row.id) throw new Error('交接归属不匹配');
+    result.handoff = handoff;
+  } else {
+    result.missing.push('handoff');
+  }
+  return result;
+}
+
 function deliveryResult(row) {
-  const result = resultFields.nullish().parse(row.result) ?? {};
+  if (row.task_type === 'workflow_dispatch') return workflowResult(row);
+  const result = row.payload?.director_request_id
+    ? z.object({ handoff: verdict.nullish() }).parse(row.result ?? {})
+    : resultFields.nullish().parse(row.result) ?? {};
   if (result.handoff?.task_id && result.handoff.task_id !== row.id) throw new Error('交接归属不匹配');
   if (!row.result?.ship_candidate && !row.result?.ship_terminal && !row.result?.director_delivery) {
     return Object.values(result).some(value => value != null) ? result : { missing: ['result'] };
@@ -97,7 +160,7 @@ export function readTools({ areaId, get, project, task }) {
     const t = taskHead.parse(row);
     if (t.project_id !== projectId || (t.area_id && t.area_id !== areaId) ||
         (taskId && t.id !== taskId)) throw new Error('任务归属不匹配');
-    return t;
+    return taskId ? { ...t, ...progress(row) } : t;
   }
 
   return {
