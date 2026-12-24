@@ -180,3 +180,36 @@ it('全局 drain 阻止已获得单仓开发授权的 Workspace 候选进入 Fle
     expect(restored.success).toBe(true);
   }
 });
+
+it.each([false,true])('needs_rebase 保留原候选和运行，派发期间失权=%s', async lost => {
+  const id = await enqueue(repo);
+  const db = harness.pool;
+  const run = randomUUID(), actor = 'original-worker';
+  const result = {
+    coding_pathway_selection: { actor, playbook: 'bug-fix' },
+    ship_candidate: { task_id: id, actor, run_id: run, branch, head_sha: 'd'.repeat(40), base_sha: base },
+  };
+  await db.query(`UPDATE tasks SET result=$2, payload=payload || $3::jsonb WHERE id=$1`,
+    [id, result, {current_run_id: run}]);
+  const executor = await import('../../executor.js');
+  const launch = vi.spyOn(executor, 'triggerCeceliaRun').mockImplementationOnce(async () => {
+    if (lost) await db.query("UPDATE tasks SET claimed_by=$2, claimed_at=clock_timestamp() WHERE id=$1", [id, actor]);
+    return {success:false, error:'needs_rebase', detail:{branch, old_base_sha:base, new_base_sha:'e'.repeat(40)}};
+  });
+
+  const outcome = await dispatchNextTask(null);
+  expect(launch).toHaveBeenCalledTimes(1);
+  const {rows:[task]} = await db.query('SELECT * FROM tasks WHERE id=$1', [id]);
+  expect(task).toMatchObject({result,payload:{current_run_id:run,branch,base_sha:base}});
+  if (lost) {
+    expect(task).toMatchObject({status:'in_progress',claimed_by:actor,blocked_reason:null,metadata:{}});
+  } else {
+    expect(task).toMatchObject({status:'blocked',blocked_reason:'needs_rebase',
+      blocked_detail:{branch,old_base_sha:base,new_base_sha:'e'.repeat(40),actor,run_id:run}});
+    expect(task.blocked_detail.message).toContain('P-Stack');
+  }
+  expect(outcome).toMatchObject({dispatched:false,reason:'needs_rebase',task_id:id});
+  await dispatchNextTask(null);
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(hits).toEqual([]);
+});
