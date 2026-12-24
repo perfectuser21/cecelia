@@ -91,11 +91,26 @@ export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
 TASK_SNAPSHOT=""
 
 read_task() {
-    curl -fsS --max-time "${1:-5}" "${BRAIN_API_URL}/api/brain/tasks/$TASK_ID" 2>/dev/null
+    local -a flags=(-fsS --max-time "${1:-5}")
+    if [[ -n "${POTETO_EXPECTED_RUN:-$BOUND_RUN}" ]]; then
+        flags+=(--retry 2 --retry-connrefused --retry-max-time 15)
+    fi
+    curl "${flags[@]}" "${BRAIN_API_URL}/api/brain/tasks/$TASK_ID" 2>/dev/null
 }
 
+BOUND_RUN=""
+BOUND_OWNER=""
 if [[ -n "$TASK_ID" ]]; then
     TASK_SNAPSHOT=$(read_task 10 || true)
+    if [[ "$SKILL" == dev && "$DRY_RUN" == false ]]; then
+        if [[ -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+            BOUND_RUN="$POTETO_EXPECTED_RUN"
+            BOUND_OWNER="${POTETO_EXPECTED_OWNER?}"
+        else
+            BOUND_RUN=$(jq -r '.payload.current_run_id // empty' <<< "$TASK_SNAPSHOT" 2>/dev/null || true)
+            BOUND_OWNER=$(jq -r '.claimed_by // empty' <<< "$TASK_SNAPSHOT" 2>/dev/null || true)
+        fi
+    fi
 fi
 
 task_materials() {
@@ -173,6 +188,7 @@ coding_pathway_context() {
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '通过 /dev 读取固定版 P-Stack 的 Poteto Mode 和适用 PLAY。以 BRAIN_API_URL 读回原单 coding_pathway_selection，首次登记，恢复时沿用已登记的 PLAY 和版本。完整交付授权下读取同版 autonomous-run 与适用的 autopilot-full。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。受保护分阶段运行仅限本轮授权。'
+        echo '遇到 needs_rebase，保留原分支产出与原 PR，在原授权内按 P-Stack 同步基线并重新验证。技术中断先读回再接续，不另建单。用户叫停、失权、授权不足或需产品决策时停机。'
         echo '交付须有未参与实现者的独立评审和最新基线与候选完整 HEAD 的双版实测证据（ship_candidate.evidence、dod_evidence），不得代验。缺证、CI 或审批未通过不得合并。'
         if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_REGISTERED_BASE_REF:-}" && "${POTETO_REGISTERED_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
             printf '原单分支已在独立产品 checkout 中从 %s（%s）创建。PR 目标为该默认分支。\n' "$POTETO_REGISTERED_BASE_REF" "$POTETO_REGISTERED_BASE_SHA"
@@ -220,19 +236,6 @@ confirm_coding_terminal() {
     ' "$SCRIPT_DIR/../../src/lib/coding-pathway-completion.js" "$TASK_ID" <<< "$TASK_SNAPSHOT"
 }
 
-require_managed_binding() {
-    [[ -n "${POTETO_EXPECTED_RUN:-}" ]] || return 0
-    jq -es --arg id "$TASK_ID" --arg branch "$BRANCH" --arg run "$POTETO_EXPECTED_RUN" \
-        --arg owner "$POTETO_EXPECTED_OWNER" '
-        length == 1 and (.[0] | .id == $id and .payload.current_run_id == $run
-          and (.claimed_by // "") == $owner and (.payload.branch // $branch) == $branch
-          and (.status == "in_progress" or .status == "dispatched" or .status == "queued"))
-    ' <<< "$TASK_SNAPSHOT" >/dev/null || {
-        echo "coding_managed_binding_lost" >&2
-        exit 1
-    }
-}
-
 managed_pr_context() {
     [[ "$SKILL" == dev && -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] || return 0
     jq -es --arg id "$TASK_ID" 'length == 1 and .[0].id == $id' <<< "$TASK_SNAPSHOT" >/dev/null || return 1
@@ -255,11 +258,15 @@ managed_pr_context() {
         "https://github.com/$repository"|"https://github.com/$repository.git"|"git@github.com:$repository.git") ;;
         *) return 1 ;;
     esac
-    state=$(gh pr view "$number" --repo "$repository" --json number,url,state,headRefName,headRefOid,isCrossRepository |
-        jq -er --argjson number "$number" --arg url "$url" --arg branch "$BRANCH" --arg head "$head" --arg requiredState "${1:-}" '
+    local pr
+    pr=$(gh pr view "$number" --repo "$repository" --json number,url,state,headRefName,headRefOid,isCrossRepository 2>&1) || {
+        if grep -Eq 'HTTP (502|503|504)([^0-9]|$)|TLS handshake timeout|connection (reset by peer|refused)' <<< "$pr"; then return 75; fi
+        return 1
+    }
+    state=$(jq -er --argjson number "$number" --arg url "$url" --arg branch "$BRANCH" --arg head "$head" --arg requiredState "${1:-}" '
         select(.number == $number and .url == $url and .headRefName == $branch
           and .headRefOid == $head and .isCrossRepository == false and (.state | IN("OPEN","MERGED","CLOSED"))
-          and ($requiredState == "" or .state == $requiredState)) | .state') || return 1
+          and ($requiredState == "" or .state == $requiredState)) | .state' <<< "$pr") || return 1
     if [[ "${2:-}" == state ]]; then
         printf '%s\n' "$state"
         return
@@ -316,7 +323,7 @@ record_managed_shipping() {
 
 finish_verified_task() {
     local status
-    if status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
+    if [[ -n "$TASK_SNAPSHOT" ]] && status=$(confirm_coding_terminal) && [[ -n "$status" ]]; then
         echo "Poteto 原任务终态已读回：$status"
         clear_runner_marker
         exit 0
@@ -353,36 +360,27 @@ switch_to_next_account() {
     return 0
 }
 
-echo "🚀 Codex Runner v2.5.0 启动"
-echo "   分支: $BRANCH"
-echo "   Task: ${TASK_ID:-（无）}"
-echo "   Skill: $SKILL"
-echo "   MaxRetries: $CODEX_MAX_RETRIES"
+echo "🚀 Codex Runner: $SKILL $BRANCH ${TASK_ID:-（无）}"
 echo "   ProjectRoot: $PROJECT_ROOT"
-echo "   账号数: ${#CODEX_ACCOUNT_LIST[@]}"
-echo "   当前账号: $CODEX_HOME"
-echo "   DryRun: $DRY_RUN"
-echo "   BrainAPI: $BRAIN_API_URL"
-echo ""
 
 RETRY_COUNT=0
 KNOWN_PR=false
-if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
+if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
     finish_verified_task
 fi
 
 while true; do
-    if [[ $RETRY_COUNT -gt 0 && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+    if [[ $RETRY_COUNT -gt 0 && ( -n "${POTETO_EXPECTED_RUN:-}" || -z "${CODEX_MANAGED_ARGS_FILE:-}" && -n "$BOUND_RUN" ) ]]; then
         TASK_SNAPSHOT=$(read_task || true)
         finish_verified_task
     fi
-    require_managed_binding
+    if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then require_runner_binding; fi
     RETRY_COUNT=$((RETRY_COUNT + 1))
 
     if [[ $RETRY_COUNT -gt $CODEX_MAX_RETRIES ]]; then
         echo "❌ 超过最大重试次数 ($CODEX_MAX_RETRIES)，任务失败" >&2
 
-        if [[ -n "$TASK_ID" ]]; then
+        if [[ -n "$TASK_ID" && -z "$BOUND_RUN$BOUND_OWNER" && -z "${CODEX_MANAGED_ARGS_FILE:-}" ]]; then
             curl -s -X PATCH "${BRAIN_API_URL}/api/brain/tasks/${TASK_ID}" \
                 -H "Content-Type: application/json" \
                 -d "{\"status\":\"failed\",\"error\":\"Codex runner 超过最大重试次数 $CODEX_MAX_RETRIES\"}" \
@@ -397,9 +395,11 @@ while true; do
     echo "  [Codex Runner: 第 $RETRY_COUNT/$CODEX_MAX_RETRIES 轮 | 账号 $((CURRENT_ACCOUNT_IDX+1))/${#CODEX_ACCOUNT_LIST[@]}]"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-    DEVLOOP_REASON=""
-    if ! DEVLOOP_ACTION=$(managed_pr_context) ||
-        [[ "$KNOWN_PR" == true && -z "$DEVLOOP_ACTION" ]]; then
+    DEVLOOP_ACTION=""
+    if [[ "$SKILL" == dev && -n "$TASK_ID" && "$DRY_RUN" == false ]]; then
+        recover_pr_context
+    fi
+    if [[ "$KNOWN_PR" == true && -z "$DEVLOOP_ACTION" ]]; then
         echo 'coding_pr_resume_unconfirmed: 原任务候选与 GitHub PR 身份无法确认' >&2
         exit 1
     fi
@@ -411,7 +411,7 @@ while true; do
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT")"
     else
         CODEX_PROMPT="$(build_prompt "$BRANCH" "$TASK_ID" "$SKILL" "$PROJECT_ROOT" \
-            "$DEVLOOP_REASON" "$DEVLOOP_ACTION" "$RETRY_COUNT")"
+            '上轮未读回交付结果' "$DEVLOOP_ACTION" "$RETRY_COUNT")"
     fi
 
     if [[ "$DRY_RUN" == "true" ]]; then
@@ -445,9 +445,9 @@ while true; do
     if [[ "$SKILL" == dev && -n "$TASK_ID" ]]; then
         TASK_SNAPSHOT=$(read_task || true)
     fi
-    if [[ -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+    if [[ -n "$BOUND_RUN" || -n "$BOUND_OWNER" ]]; then
         finish_verified_task
-        require_managed_binding
+        require_runner_binding
     fi
     if [[ -n "$SHIPPING_TURN" ]]; then
         if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then
@@ -476,12 +476,10 @@ while true; do
             sleep 30
             continue
         else
-            # 所有账号耗尽：等待 60s 后重置账号列表重试（v2.5.0）
             echo "  🔁 所有账号耗尽，等待 60s 后重置账号列表重试（rate limit 窗口恢复）"
             sleep 60
             CURRENT_ACCOUNT_IDX=0
             export CODEX_HOME="${CODEX_ACCOUNT_LIST[0]}"
-            RETRY_COUNT=$((RETRY_COUNT - 1))
             echo "  🔄 账号已重置为 账号 1/${#CODEX_ACCOUNT_LIST[@]}（${CODEX_HOME}）"
             continue
         fi

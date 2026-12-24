@@ -83,7 +83,7 @@ console.log(process.env.GITHUB_PR);
     const status = reads >= stopAt ? 'blocked' : 'in_progress';
     const result = reads >= candidateAt ? { ship_candidate: candidate } : {};
     res.setHeader('content-type', 'application/json');
-    if (reads === 1) res.statusCode = first.http ?? 200;
+    if (reads === 1 || first.offline) res.statusCode = first.http ?? 200;
     if (reads === 1 && first.raw !== undefined) return res.end(first.raw);
     res.end(JSON.stringify({ id: taskId, title: '原任务', description: '原验收', status, result,
       claimed_by: "worker", payload: { branch, current_run_id: "original", repo: "cecelia", ...native?.payload }, ...(reads === 1 ? first.task : second) }));
@@ -218,8 +218,19 @@ test('错提交、跨仓、GitHub 未知时不会让模型另开 PR 或修错分
   }
 });
 
+test('首次 Brain 503 后只有确认原运行才可恢复', async t => {
+  const first = { http: 503 };
+  const recovered = await run(t, { first, stopAt: 3 });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(recovered.prompts.length, 1);
+  assert.ok(recovered.prompts[0].includes(url));
+  const lost = await run(t, { first, second: { claimed_by: 'other' } });
+  assert.notEqual(lost.status, 0);
+  assert.equal(lost.prompts.length, 0);
+});
+
 test('首次原单未确认不执行，已终态直接收尾', async t => {
-  for (const first of [{ http: 503, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }]) {
+  for (const first of [{ http: 503, offline: true, task: { result: {} } }, { raw: ' \n' }, { task: { id: 'other', result: {} } }]) {
     const result = await run(t, { first });
     assert.notEqual(result.status, 0);
     assert.equal(result.prompts.length, 0);
