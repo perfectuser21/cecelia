@@ -121,7 +121,7 @@ task_materials() {
         [
             ("标题：" + (.title | text)),
             ("原始需求：" + (.description | text)),
-            ("旧单补充材料（不扩大授权）：" + (.result.coding_pathway_prep_prd.prd? | text))
+            ("原单验收项（不扩大授权）：" + (.result.coding_pathway_selection.acceptance? | arrays | .[] | text))
         ] | select(length > 0) | join("\n")
     ' <<< "$TASK_SNAPSHOT" 2>/dev/null || echo '任务材料未取到，请从 Brain 读回原单。'
 }
@@ -275,7 +275,7 @@ managed_pr_context() {
         printf '%s\n' "$state"
         return
     fi
-    printf '恢复原 PR %s（HEAD %s，状态 %s）。保留原任务、Intent 和 DoD。OPEN 时修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
+    printf '恢复原 PR %s（HEAD %s，状态 %s）。核对原任务需求、实际验收项和已有证据。OPEN 时修复后更新同一 PR 的候选与证据。MERGED 或 CLOSED 时只做原 PR 的终态读回。不得另开 PR 或从头开发。\n' "$url" "$head" "$state"
 }
 
 read_managed_shipping_request() {
