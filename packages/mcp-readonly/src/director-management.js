@@ -22,9 +22,9 @@ export function managementTools(env) {
     if (row.id !== id || row.area_id !== areaId) throw new Error('项目归属不符');
     return row;
   }
-  async function task(projectId, id) {
+  async function task(projectId, id, includeMerge = false) {
     await project(projectId);
-    const row = await get('tasks/' + uuid.parse(id));
+    const row = await get('tasks/' + uuid.parse(id) + (includeMerge ? '?director_project=' + projectId : ''));
     if (row.id !== id || row.project_id !== projectId || (row.area_id != null && row.area_id !== areaId)) {
       throw new Error('任务归属不符');
     }

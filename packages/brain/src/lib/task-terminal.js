@@ -260,6 +260,7 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   }else where.push("payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1' AND NOT COALESCE(result ? 'foundation_runner',false)");
   if (isRelayTerminalStatus(status)) {
     const merge = status === 'completed' ? opts.codingMergeProof : null;
+    if (merge && !opts.mergeResult?.director_delivery) where.push("payload->>'director_request' IS DISTINCT FROM 'true'");
     const currentStatus = `'${status}'`;
     const durablePostMerge = opts.durablePostMerge === true;
     if (durablePostMerge && (!merge || opts.mergeResult?.[TOONFLOW_POST_MERGE_RELAY]?.state !== 'pending')) {

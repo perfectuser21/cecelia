@@ -54,7 +54,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
-      verifyDelivery: async () => true,
+      verifyDirector: async () => null, verifyDelivery: async () => true,
       readIndependent,
       readPr,
       verifyCodingEvidence: () => true,
@@ -106,7 +106,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
-      verifyDelivery: async () => true,
+      verifyDirector: async () => null, verifyDelivery: async () => true,
       verifyCodingEvidence: () => true,
       readIndependent: () => ({ verdict: 'PASS' }),
       readPr: async () => ({
@@ -140,7 +140,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
-      verifyDelivery: async () => true,
+      verifyDirector: async () => null, verifyDelivery: async () => true,
       verifyCodingEvidence: () => true,
       readIndependent: () => null,
     })).rejects.toMatchObject({ code });
@@ -166,7 +166,7 @@ describe('verified merge reconciliation', () => {
     await expect(reconcileVerifiedMerge({
       pool,
       taskId: TASK_ID,
-      verifyDelivery: async () => true,
+      verifyDirector: async () => null, verifyDelivery: async () => true,
       verifyCodingEvidence: () => true,
       readIndependent: () => ({ verdict: 'PASS' }),
       readPr: async () => ({

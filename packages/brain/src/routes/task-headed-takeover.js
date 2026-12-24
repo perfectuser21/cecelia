@@ -1,3 +1,4 @@
+import { recordDirectorPending } from '../lib/director-events.js';
 import {timingSafeEqual} from 'node:crypto';
 import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
@@ -31,7 +32,7 @@ export function headedTaskMutation(pool,operation){
   const fields=Object.keys(req.body??{});
   const metadataOnly=fields.length>0&&fields.every(field=>METADATA_FIELDS.has(field));
   const afterCommit=[];
-  const completion=req.body?.status==='completed' && req.params.task_id!==undefined;
+  const completion=req.body?.status==='completed';
   let rejection;
   const requestPool={
    async query(sql,params){
@@ -72,6 +73,9 @@ export function headedTaskMutation(pool,operation){
    await operation(req,res,requestPool);
    if(ownerFailure)throw ownerFailure;
    if(db){
+    if (completion && status === 422 && /^DIRECTOR_[A-Z_]+$/.test(body?.code)) {
+     requestPool.blockOnRejection(body.code, client => recordDirectorPending(client, req.params.task_id ?? req.params.id, body.code));
+    }
     if(rejection && status===422 && body?.code===rejection.code){
      // 保留入口行锁及执行权检查，只提交阻塞记录，丢弃原请求的写入和接棒。
      await db.query('ROLLBACK TO SAVEPOINT completion_check');

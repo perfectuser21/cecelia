@@ -18,30 +18,31 @@ it('保留已有受信后置声明的原单，直至同一合并提交获真实�
     qa_stage_seal: { task_id: 'stage-bound-task', repo, pr_url: url, pr: 41, head, base,
       approval_sha256: 'd'.repeat(64), qa_run_id: 'stage-independent-run', approved_criteria: ['生产后置核验'] },
   } };
+  const verifyDirector = async () => null;
   const readPr = async () => ({ url, state: 'MERGED', mergedAt, headRefOid: head, baseRefName: 'main',
     headRefName: 'cp-original', isCrossRepository: false, mergeCommit: { oid: merged } });
   const drifted = structuredClone(task);
   drifted.result.qa_stage_seal.approved_criteria = ['合前测试'];
   await expect(verifyTaskCompletionPr(drifted,{}, {readPr,readStageDeployment: async()=>active}))
     .rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
-  await expect(verifyTaskCompletionPr(task, {}, { readPr,
+  await expect(verifyTaskCompletionPr(task, {}, { verifyDirector, readPr,
     readStageDeployment: async () => ({ ...active, git_sha: base }) }))
     .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
   for (const status of ['idle', 'success', 'succeeded']) {
-    await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => ({ ...active, status }) }))
+    await expect(verifyTaskCompletionPr(task, {}, { verifyDirector, readPr, readStageDeployment: async () => ({ ...active, status }) }))
       .resolves.toMatchObject({ url, mergedAt, headSha: head });
   }
   for (const status of ['running', 'rollback', 'failed']) {
-    await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment: async () => ({ ...active, status }) }))
+    await expect(verifyTaskCompletionPr(task, {}, { verifyDirector, readPr, readStageDeployment: async () => ({ ...active, status }) }))
       .rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
   }
   const successor = 'e'.repeat(40);
   const readStageDeployment = async () => ({ ...active, git_sha: successor,
     settlement: { ...active.settlement, git_sha: successor } });
-  await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment,
+  await expect(verifyTaskCompletionPr(task, {}, { verifyDirector, readPr, readStageDeployment,
     verifyStageSuccessor: async () => false })).rejects.toMatchObject({ code: 'PR_MERGE_UNVERIFIED' });
   const verifyStageSuccessor = vi.fn(async () => true);
-  await expect(verifyTaskCompletionPr(task, {}, { readPr, readStageDeployment, verifyStageSuccessor }))
+  await expect(verifyTaskCompletionPr(task, {}, { verifyDirector, readPr, readStageDeployment, verifyStageSuccessor }))
     .resolves.toMatchObject({ stageDeployment: { merge_sha: merged, release_sha: successor } });
   expect(verifyStageSuccessor).toHaveBeenCalledWith(merged, successor, {
     base, mergedAt, receipt: (await readStageDeployment()).settlement,

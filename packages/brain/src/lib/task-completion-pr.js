@@ -1,3 +1,4 @@
+import { directorCompletion } from './director-completion.js';
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { shippingTerminalMatches, usesShippingEvidence } from './shipping-evidence.js';
@@ -60,13 +61,15 @@ async function requireStageDeployment(task, url, pr, readDeployment, verifySucce
   return { merge_sha: mergedSha, release_sha: liveSha, confirmed_at: receipt.confirmed_at };
 }
 
+export async function readCompletionPr(url, timeout = 10000) {
+  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout,maxBuffer:65536});
+  return JSON.parse(stdout);
+}
+
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
-  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = verifyCodingDelivery, workspace, readPr=async url=>{
-  const {stdout}=await run('gh',['pr','view',url,'--json','url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit'],{timeout:10000,maxBuffer:65536});
-  return JSON.parse(stdout);
-}}={}) {
+  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = verifyCodingDelivery, verifyDirector, workspace, readPr = readCompletionPr }={}) {
   const delivery=developmentTypes.has(task.task_type)||task.payload?.work_kind==='coding_mutation';
   const shipping = delivery && usesShippingEvidence(task.result);
   const verification = shipping ? task.result.ship_candidate : delivery ? task.result?.coding_pathway_verification : null;
@@ -80,6 +83,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   if (delivery && !shipping && !stageSeal && task.result?.ship_candidate?.repo === managedRepositories.WORKSPACE_REPO
       && task.task_type === 'dev' && task.executor_kind === 'headed-session'
       && task.result.coding_pathway_stage_verification?.pending_criteria?.length) refuse('PR_MERGE_UNVERIFIED');
+  if (task.payload?.director_request && !expectedHead) refuse('DIRECTOR_PR_REQUIRED');
   if (!reported.length && stageSeal) refuse('PR_MERGE_UNVERIFIED');
   if(!reported.length)return null;
   if(reported.some(value=>typeof value!=='string'||!PR.test(value)))refuse('PR_MERGE_UNVERIFIED');
@@ -92,7 +96,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const requireIndependent = delivery && requiresIndependentReview(task);
   if (toonflow && (!managedRepositories.matchesToonflowCodingPayload(task.payload)
     || !url.startsWith(`https://github.com/${TOONFLOW.repo}/pull/`) || expectedHead == null)) refuse('PR_MERGE_UNVERIFIED');
-  if(!requireIndependent && !stageSeal && expectedHead==null && task.pr_url===url && task.pr_merged_at && Number.isFinite(Date.parse(task.pr_merged_at)))return {url,mergedAt:task.pr_merged_at};
+  if(!url.startsWith('https://github.com/perfectuser21/cecelia/pull/') && !requireIndependent && !stageSeal && expectedHead==null && task.pr_url===url && task.pr_merged_at && Number.isFinite(Date.parse(task.pr_merged_at)))return {url,mergedAt:task.pr_merged_at};
   let pr;
   try{pr=await readPr(url);}catch{refuse('PR_MERGE_UNVERIFIED');}
   if(pr?.url!==url)refuse('PR_MERGE_UNVERIFIED');
@@ -114,7 +118,8 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const stageDeployment = stageSeal
     ? await requireStageDeployment(task, url, pr, readStageDeployment, verifyStageSuccessor, workspace)
     : null;
-  return {url,mergedAt:pr.mergedAt,...(expectedHead==null?{}:{headSha:pr.headRefOid}),
+  const director = delivery ? await directorCompletion(task, pr, request.result, verifyDirector) : null;
+  return {url,mergedAt:pr.mergedAt,...(director && {stageResult:director}),...(expectedHead==null?{}:{headSha:pr.headRefOid}),
     ...(stageDeployment && { stageDeployment, stageResult: { [QA_STAGE_SEAL]: { ...stageSeal,
       deployment: stageDeployment } } })};
 }

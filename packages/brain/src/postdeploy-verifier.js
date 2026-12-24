@@ -99,7 +99,7 @@ export function runVerifyCommand(command, timeoutS = DEFAULT_TIMEOUT_S) {
  */
 async function fetchPendingBatch(dbPool) {
   const { rows } = await dbPool.query(
-    `SELECT id, task_type, title, payload, result, pr_url, claimed_by, description,
+    `SELECT id, project_id, task_type, title, payload, result, pr_url, claimed_by, description,
             COALESCE((payload->>'postdeploy_retry_count')::int, 0) AS retry_count
      FROM tasks
      WHERE status = 'pending_postdeploy'
@@ -140,6 +140,7 @@ async function markCompleted(dbPool, task, verifyResult, mergedPr) {
   const result = await finalizeTask(dbPool, task.id, noPr ? 'completed_no_pr' : 'completed', {
     set: { completed_at: 'now', ...prFields },
     ...(mergedPr ? { codingMergeProof: { prUrl: mergedPr.url, headSha: mergedPr.headSha } } : {}),
+    ...(mergedPr?.stageResult?.director_delivery && { mergeResult: mergedPr.stageResult }),
     mergePayload: {
       postdeploy_verified: true,
       postdeploy_verify_at: new Date().toISOString(),

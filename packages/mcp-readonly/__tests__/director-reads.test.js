@@ -96,3 +96,78 @@ it('保留文本和无类型的交接步骤，去掉其他字段', async () => {
   expect((await call('get_task_result', ref)).result.handoff.next_steps)
     .toEqual([{ title: '复查' }, { title: '验收' }]);
 });
+
+const candidate = {
+  task_id, actor: 'interactive-dev-skill', repo: 'perfectuser21/cecelia',
+  schema_version: 1, stage: 'candidate', pr_state: 'OPEN', merged: false,
+  pr_number: 7424, pr_url: 'https://github.com/perfectuser21/cecelia/pull/7424',
+  head_sha: 'a'.repeat(40), evidence: ['机密'],
+};
+const terminal = {
+  ...candidate, pr_state: 'MERGED', merge_sha: 'b'.repeat(40), pending_criteria: [],
+};
+
+it('#7424 已完成状态仍展示候选并明确缺少终态和交接', async () => {
+  const { task, call } = fixture();
+  const started_at = '2026-12-24T08:00:00.000Z';
+  task.mockResolvedValueOnce({ ...row, started_at, result: { ship_candidate: candidate } });
+  const data = await call('get_task_result', ref);
+  expect(data.task.started_at).toBe(started_at);
+  expect(data.result.ship_candidate).toMatchObject({ pr_number: 7424, head_sha: candidate.head_sha });
+  expect(data.result.missing).toEqual(expect.arrayContaining(['ship_terminal', 'handoff']));
+  expect(JSON.stringify(data)).not.toContain('机密');
+});
+
+it('无执行摘要或候选时明确缺项', async () => {
+  const { call } = fixture();
+  expect((await call('get_task_result', ref)).result).toMatchObject({ missing: ['result'] });
+});
+
+it('同任务同候选才展示合并版本', async () => {
+  const { task, call } = fixture();
+  task.mockResolvedValueOnce({ ...row, result: { ship_candidate: candidate, ship_terminal: terminal } });
+  const data = await call('get_task_result', ref);
+  expect(data.result.ship_terminal.merge_sha).toBe(terminal.merge_sha);
+  expect(JSON.stringify(data)).not.toContain('机密');
+  for (const change of [{ task_id: randomUUID() }, { head_sha: 'c'.repeat(40) }, { pr_number: 7425 }]) {
+    task.mockResolvedValueOnce({ ...row, result: { ship_candidate: candidate, ship_terminal: { ...terminal, ...change } } });
+    await expect(call('get_task_result', ref)).rejects.toThrow();
+  }
+});
+
+it.each([
+  ['No log file associated with this task', 'no_log_file'],
+  ['Log file not found on disk', 'log_file_missing'],
+  ['机密', 'empty_page'],
+])('空日志只返回可核实的原因 %s', async (message, reason) => {
+  const { call, get } = fixture();
+  get.mockResolvedValueOnce({ task_id, message, logs: [], log_file: '/private/机密' });
+  const data = await call('get_task_logs', ref);
+  expect(data.reason).toBe(reason);
+  expect(JSON.stringify(data)).not.toContain('机密');
+});
+
+it('日志只公开行号，不转发任务原文和本机路径', async () => {
+  const { call, get } = fixture();
+  get.mockResolvedValueOnce({ task_id, logs: ['机密 /Users/operator/private password=secret'] });
+  const data = await call('get_task_logs', { ...ref, offset: 3 });
+  expect(data.logs).toEqual(['第 4 行（内容已隐藏）']);
+});
+
+it('项目任务回执只返回同项目同终态的可回读字段', async () => {
+  const { call, task } = fixture();
+  const receipt = { task_id, project_id, head_sha: candidate.head_sha, merge_sha: terminal.merge_sha,
+    receipt_id: randomUUID(), delivered_at: '2026-12-24T09:30:00.000Z', channel: 'project_task' };
+  const read = (change, ship_terminal = terminal) => {
+    task.mockResolvedValueOnce({ ...row, result: { ship_candidate: candidate, ship_terminal,
+      director_delivery: { ...receipt, ...change, private: '机密', read: true } } });
+    return call('get_task_result', ref);
+  };
+  expect((await read({})).result.director_delivery).toEqual(receipt);
+  for (const change of [{ task_id: randomUUID() }, { project_id: randomUUID() },
+    { head_sha: 'c'.repeat(40) }, { merge_sha: 'd'.repeat(40) }, { channel: 'chat' },
+    { delivered_at: null }, { receipt_id: 'invalid' }]) {
+    await expect(read(change)).rejects.toThrow();
+  }
+  await expect(read({}, null)).rejects.toThrow();
+});

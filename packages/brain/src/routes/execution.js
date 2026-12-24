@@ -1,3 +1,4 @@
+import { lockCallbackTask, recordDirectorPending } from '../lib/director-events.js';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import {assertNativeAgentResultWritable} from '../lib/native-agent-task-control.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
@@ -354,7 +355,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-    await client.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[task_id]);
+    const director = await lockCallbackTask(client, task_id, run_id);
     await assertAutomaticTaskOwner(client,task_id);
 
       const isCompleted = newStatus === 'completed';
@@ -403,8 +404,11 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       `, [task_id, newStatus, JSON.stringify(lastRunResult), status, resolvedPrUrl || null, isCompleted, findingsValue, prNumber, errorMessage, blockedDetail, isQuotaExhausted, execMetaJson, isTerminal, run_id || null]);
 
       if (updateResult.rowCount === 0) {
+        const pending = director && RELAY_TERMINAL_STATUSES.includes(newStatus);
+        if (pending) await recordDirectorPending(client, task_id, 'DIRECTOR_DELIVERY_PENDING');
         await client.query('COMMIT');
         await finalizeCallbackQueue(true);
+        if (pending) return res.json({ success: true, applied: false, reason: 'DIRECTOR_DELIVERY_PENDING' });
         return res.json({ success: true, duplicate: true, reason: 'callback_compare_and_set_rejected' });
       }
 

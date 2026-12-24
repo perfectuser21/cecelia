@@ -28,7 +28,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       if (status !== undefined) {
         const current = await pool.query(
           `SELECT id, status, claimed_by, executor_kind, payload, result,
-                  task_type, description,
+                  task_type, description, project_id,
                   payload->>'review_required' AS review_required_raw, review_status, pr_url, pr_merged_at,
                   EXISTS (
                     SELECT 1 FROM harness_gaps
@@ -171,6 +171,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       if (isAudioPlanFailure(error) || (error.status && (error.code?.startsWith('canvas_') || error.code === 'agent_repo_unsupported'))) {
         return res.status(error.status).json({ error: error.code });
       }
+      if (error.code?.startsWith('DIRECTOR_')) return res.status(422).json({code:error.code,error:error.code});
       if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(error.code)) return res.status(422).json({code:error.code,error:error.message});
       return res.status(500).json({ error: 'Failed to update task', details: error.message });
     }

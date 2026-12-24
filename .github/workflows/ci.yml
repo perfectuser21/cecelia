@@ -136,6 +136,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: 真实采集与凭据生命周期回归
         run: node --test --test-concurrency=1 scripts/ops/__tests__/node-onboarding*.test.mjs
+      - name: Director 主线发布与回退回归
+        run: node --test scripts/deploy/director-release.test.mjs
       - name: 已退役服务回归检查
         run: node --test scripts/ops/__tests__/retired-openclaw-services.test.mjs
       - name: 接入结算与隔离回归（含真实数据库）
@@ -321,6 +323,10 @@ jobs:
         with: {authkey: '${{ secrets.TS_AUTHKEY }}'}
       - name: 核对现役版本并按需执行隔离验收与发布
         run: bash scripts/ci/run-brain-deploy.sh "$BRAIN_URL" "$GITHUB_SHA" "$RUNNER_TEMP/brain-deploy-preflight/report.json"
+      - name: 变更时发布美国 Director 并核对运行版本
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/deploy/director-ci.mjs
       - name: 保留发布判断与原生身份依据
         if: always()
         uses: actions/upload-artifact@v4

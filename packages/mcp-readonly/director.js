@@ -1,4 +1,5 @@
 import { managementTools, registerManagement } from './src/director-management.js';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
 import { MemoryStore, rateLimit } from 'express-rate-limit';
@@ -95,6 +96,7 @@ async function handleMcp(req, res, management, run = fn => fn()) {
 }
 
 export function createDirectorApp({
+  directorSha = /^file:\/\/\/mnt\/openclaw_data\/cecelia-director\/([a-f0-9]{40})\/packages\/mcp-readonly\/director\.js$/.exec(import.meta.url)?.[1],
   aud = process.env.DIRECTOR_ACCESS_AUD,
   email = process.env.DIRECTOR_ACCESS_EMAIL,
   jwks = createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer)),
@@ -186,8 +188,23 @@ export function createDirectorApp({
     }
     const name = req.body.params.name;
     const tool = management[name];
+    async function execute(args) {
+      const answer = await tool.run(args);
+      const candidate = answer.result?.ship_candidate;
+      if (name !== 'get_task_result' || candidate?.repo !== 'perfectuser21/cecelia') return answer;
+      if (!answer.result.merge || !directorSha) return answer;
+      const delivery = { ...answer.result.merge, director_sha: directorSha };
+      const receipt_id = randomUUID();
+      res.once('finish', () => {
+        if (res.statusCode !== 200) return;
+        const event = { receipt_id, project_id: args.project_id, task_id: args.task_id,
+          ...delivery, delivered_at: new Date().toISOString() };
+        process.stdout.write('director.delivery ' + JSON.stringify(event) + '\n');
+      });
+      return { ...answer, delivery, receipt_id };
+    }
     const registry = tool
-      ? { ...management, [name]: { ...tool, run: args => run(() => tool.run(args)) } }
+      ? { ...management, [name]: { ...tool, run: args => run(() => execute(args)) } }
       : management;
     handleMcp(req, res, registry, run).catch(next);
   }

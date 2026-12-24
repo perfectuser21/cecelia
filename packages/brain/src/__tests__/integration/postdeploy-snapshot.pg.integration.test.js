@@ -18,7 +18,7 @@ describe('部署验证与真实数据库快照', () => {
     schema = `postdeploy_${randomUUID().replaceAll('-', '')}`;
     await admin.query(`CREATE SCHEMA ${schema}`);
     pool = new pg.Pool({ ...DB_DEFAULTS, options: `-c search_path=${schema},public` });
-    await pool.query(`CREATE TABLE tasks (id text PRIMARY KEY, title text, description text, task_type text, status text,
+    await pool.query(`CREATE TABLE tasks (id text PRIMARY KEY, project_id uuid, title text, description text, task_type text, status text,
       payload jsonb DEFAULT '{}', result jsonb, claimed_by text, claimed_at timestamptz, pr_url text, pr_merged_at timestamptz, pr_status text, completed_at timestamptz,
       error_message text, updated_at timestamptz DEFAULT now());
       CREATE TABLE task_runs(task_id text,run_id text,status text,ended_at timestamptz,context jsonb)`);

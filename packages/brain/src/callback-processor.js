@@ -1,3 +1,4 @@
+import { lockCallbackTask, recordDirectorPending } from './lib/director-events.js';
 import {assertNativeAgentResultWritable} from './lib/native-agent-task-control.js';
 import { decompReviewInputError, applyDecompReview, recordVerifiedDecompRun } from './lib/decomp-review-callback.js';
 import { guardInvocationCallback } from './invocations/runtime.js';
@@ -110,7 +111,7 @@ export async function processExecutionCallback(data, pool) {
   const runCallback = { taskId: task_id, runId: run_id, status, exitCode: exit_code, result, prUrl: resolvedPrUrl, error: stderr };
   try {
     await client.query('BEGIN');
-    await client.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[task_id]);
+    const director = await lockCallbackTask(client, task_id, run_id);
     await assertAutomaticTaskOwner(client,task_id);
 
     const isCompleted = newStatus === 'completed';
@@ -163,6 +164,8 @@ export async function processExecutionCallback(data, pool) {
     ]);
     applied = (updRes.rowCount ?? 0) > 0;
     if (!applied) {
+      const pending = director && RELAY_TERMINAL_STATUSES.includes(newStatus);
+      if (pending) await recordDirectorPending(client, task_id, 'DIRECTOR_DELIVERY_PENDING');
       console.warn(`[callback-processor] 迟到回调被守卫拦下(task=${task_id} 已非 in_progress/queued/dispatched),status=${newStatus} 未落地`);
       if (newStatus === 'completed' && completionTask?.task_type === 'decomp_review') {
         const evidence = await client.query(`SELECT 1 FROM decision_log WHERE trigger = 'execution-callback'
@@ -188,7 +191,7 @@ export async function processExecutionCallback(data, pool) {
       if (semanticFailure && await hasCommittedSuggestionPlanFailure(pool, task_id, run_id, status, semanticFailure.suggestionId)) {
         await reconcileSuggestionPlanRun(pool, runCallback);
       }
-      return { success: true, newStatus, applied: false, duplicate: true };
+      return pending ? { success: true, applied: false, reason: 'DIRECTOR_DELIVERY_PENDING' } : { success: true, newStatus, applied: false, duplicate: true };
     }
 
     if (semanticFailure) {
