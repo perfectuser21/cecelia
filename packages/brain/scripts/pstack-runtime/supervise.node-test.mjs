@@ -142,7 +142,7 @@ test('Brain 短断必须先停原客户端，再复核原单并恢复原线程',
   options.retryMs = 2;
   let reads = 0;
   options.read = async () => {
-    if (++reads === 2) throw Error('brain_unavailable');
+    if (++reads >= 2 && reads <= 6) throw Error('brain_unavailable');
     return current;
   };
   let stopped = false;
@@ -163,6 +163,53 @@ test('Brain 短断必须先停原客户端，再复核原单并恢复原线程',
   assert.equal(state.status, 'completed');
 });
 
+test('读后结单与续租冲突时先停客户端，仅凭同单终态修正失权', async () => {
+  for (const outcome of ['completed', 'failed', 'other', 'in_progress']) {
+    const { options, current, state, calls } = setup();
+    let stopped = false;
+    let renewals = 0;
+    options.read = async () => {
+      if (!renewals) return current;
+      assert.ok(stopped);
+      return outcome === 'other' ? { id: 'other', status: 'completed' } : { ...current, status: outcome };
+    };
+    options.run = async ({ signal }) => {
+      calls.push('running');
+      options.renew = async () => {
+        renewals++;
+        return false;
+      };
+      await new Promise(resolve => signal.addEventListener('abort', resolve));
+      stopped = true;
+      throw signal.reason;
+    };
+    await supervise(options);
+    assert.deepEqual(calls, ['running']);
+    assert.equal(renewals, 1);
+    assert.equal(state.status, { other: 'authority_changed', in_progress: 'lease_lost' }[outcome] ?? outcome);
+  }
+});
+
+test('启动续租被拒后遇短断只复读终态，不重发心跳', async () => {
+  const { options, state, calls } = setup();
+  options.retryMs = 1;
+  let reads = 0;
+  let renewals = 0;
+  options.read = async () => {
+    if (!renewals) return task;
+    if (++reads === 1) throw Error('brain_unavailable');
+    return { id, status: 'completed' };
+  };
+  options.renew = async () => {
+    renewals++;
+    return false;
+  };
+  await supervise(options);
+  assert.equal(state.status, 'completed');
+  assert.equal(renewals, 1);
+  assert.deepEqual(calls, []);
+});
+
 test('心跳短断后必须重新读取授权，持续断线有界停机', async () => {
   for (const changed of [true, false]) {
     const { options, calls, current, state } = setup();
@@ -176,7 +223,7 @@ test('心跳短断后必须重新读取授权，持续断线有界停机', async
     await supervise(options);
     assert.deepEqual(calls, []);
     assert.equal(state.status, changed ? 'authority_changed' : 'brain_unavailable');
-    assert.equal(attempts, changed ? 1 : 4);
+    assert.equal(attempts, changed ? 1 : 7);
   }
 });
 
@@ -280,3 +327,25 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }
   });
 }
+
+test('客户端正常返回不能覆盖在途心跳的拒绝', async () => {
+  const { options, calls, state } = setup();
+  const finish = Promise.withResolvers();
+  let denied = 0;
+  options.run = async () => {
+    calls.push('running');
+    if (calls.length > 1) return { status: 'blocked' };
+    options.renew = async () => {
+      if (++denied > 1) return options.receipt.lease_until;
+      finish.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      return false;
+    };
+    await finish.promise;
+    return { status: 'complete' };
+  };
+  await supervise(options);
+  assert.equal(state.status, 'lease_lost');
+  assert.equal(denied, 1);
+  assert.deepEqual(calls, ['running']);
+});
