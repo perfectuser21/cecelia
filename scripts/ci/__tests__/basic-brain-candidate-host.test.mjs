@@ -1,4 +1,6 @@
 import {dockerFixture} from './helpers/brain-candidate-docker.fixture.mjs';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, copyFileSync, existsSync, realpathSync } from 'node:fs';
@@ -52,7 +54,7 @@ function fixture(t, fault = '', context = 'mac-studio') {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const path of ['bin', 'state', 'fixture-hooks', 'repo/scripts/lib', 'repo/packages/brain', 'repo/logs']) mkdirSync(join(dir, path), { recursive: true });
   const repo = join(dir, 'repo');
-  for (const file of ['brain-build.sh', 'staging-deploy.sh', 'staging-verify.sh', 'lib/brain-staging.sh', 'lib/brain-snapshot.sh', 'lib/brain-candidate-docker.sh']) copyFileSync(join(root, 'scripts', file), join(repo, 'scripts', file));
+  for (const file of ['brain-build.sh', 'staging-deploy.sh', 'staging-verify.sh', 'lib/brain-staging.sh', 'lib/brain-snapshot.sh', 'lib/brain-candidate-docker.sh', 'lib/brain-image-archive.py']) copyFileSync(join(root, 'scripts', file), join(repo, 'scripts', file));
   writeFileSync(join(dir, 'bin/docker'), `#!${process.execPath}\n${dockerFixture}`, { mode: 0o755 });
   for (const name of ['sleep', 'flock']) writeFileSync(join(dir, 'bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(join(dir, 'bin/df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 30000000 5000000 25000000 10%% /\\n"\n', { mode: 0o755 });
@@ -120,6 +122,36 @@ test('美国数据盘拒绝假挂载、重复记录及无效容量', t => {
     f.env.US_BIND = value;
     assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget').status, 1, value);
   }
+});
+
+for (const fault of ['', 'wrong-diff', 'archive-disconnect']) test('构建端未展开时核验导出层：' + (fault || '实测不足'), t => {
+  const f = fixture(t, fault);
+  const digest = data => createHash('sha256').update(data).digest('hex');
+  const tar = (...paths) => {
+    const r = spawnSync('tar', ['-cf', '-', ...paths], {cwd:f.dir, env:{...process.env, COPYFILE_DISABLE:'1'}});
+    assert.equal(r.status, 0, String(r.stderr));
+    return r.stdout;
+  };
+  mkdirSync(join(f.dir, 'blobs/sha256'), {recursive:true});
+  writeFileSync(join(f.dir, 'data'), Buffer.alloc(512 * 1024));
+  const layer = tar('data'), blob = gzipSync(layer), path = 'blobs/sha256/' + digest(blob);
+  writeFileSync(join(f.dir, path), blob);
+  writeFileSync(join(f.dir, 'manifest.json'), JSON.stringify([{Layers:[path]}]));
+  const archive = join(f.dir, 'image.tar');
+  writeFileSync(archive, tar(path, 'manifest.json'));
+  Object.assign(f.env, {ENV_REGION:'us', UNPACKED_BYTES:'0', ARCHIVE:archive,
+    DIFF_IDS:JSON.stringify(['sha256:' + digest(fault === 'wrong-diff' ? blob : layer)]),
+    US_FREE_KIB:String(5 * 1024 ** 2 + 262144 + 100)});
+  const result = runBuild(f);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  if (!fault) assert.ok(Number(result.stdout.match(/shortfall_bytes=(\d+)/)?.[1]) >= 421889, result.stdout + result.stderr);
+  else assert.doesNotMatch(result.stdout, /shortfall_bytes/);
+  if (!fault) {
+    f.env.US_FREE_KIB = '6291456';
+    assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget "$IMAGE"').status, 0);
+  }
+  assert.ok(f.commands().some(a => a.includes('save')));
+  assert.ok(!f.commands().some(a => a.includes('load') || a[0] === 'tag'));
 });
 
 test('同 SHA 重试按完整展开占用拒绝导入，不抵扣已有镜像', t => {
