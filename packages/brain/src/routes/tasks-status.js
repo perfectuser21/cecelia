@@ -74,7 +74,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
 
     // Get current task
     const taskResult = await pool.query(
-      `SELECT id, status, claimed_by, executor_kind, task_type, description,
+      `SELECT id, status, claimed_by, executor_kind, task_type, description, project_id,
               payload->>'orchestrator' AS orchestrator,
               payload->>'review_required' AS review_required_raw,
               review_status, pr_url, pr_merged_at, payload, result
@@ -404,6 +404,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (isAudioPlanFailure(err) || (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported'))) {
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
+    if (err.code?.startsWith('DIRECTOR_')) return res.status(422).json({success:false,code:err.code,error:err.code});
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
       pool.blockOnRejection(err.code, completionDb => blockTask(req.params.task_id, {
         reason:'pr_not_merged', detail:err.message, completionDb,

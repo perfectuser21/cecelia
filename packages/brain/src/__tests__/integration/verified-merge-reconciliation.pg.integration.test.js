@@ -23,7 +23,7 @@ beforeAll(async () => {
   });
   await db.connect();
   await db.query(`CREATE TEMP TABLE tasks (
-    id uuid PRIMARY KEY, task_type text, executor_kind text, description text, status text, updated_at timestamptz, completed_at timestamptz,
+    id uuid PRIMARY KEY, project_id uuid, task_type text, executor_kind text, description text, status text, updated_at timestamptz, completed_at timestamptz,
     claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb, pr_url text,
     pr_status text, pr_merged_at timestamptz
   )`);
@@ -66,7 +66,7 @@ it('atomically completes once and replays without duplicating the audit event', 
   const deps = {
     pool,
     taskId: id,
-    verifyDelivery: async () => true,
+    verifyDirector: async () => null, verifyDelivery: async () => true,
     readPr: async () => ({
       url: 'https://github.com/perfectuser21/cecelia/pull/7106', state: 'MERGED', headRefOid: HEAD,
       mergedAt: '2026-12-01T10:40:49Z', mergeCommit: { oid: MERGE },
@@ -137,7 +137,7 @@ it.each(['原始','旧执行失败','追加关联'])('孤儿任务按独立证�
     }
   }
   const deps={pool:{query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})},
-    taskId:id,verifyDelivery:async()=>true,terminalHook:vi.fn(),readPr:async()=>({
+    taskId:id,verifyDirector:async()=>null,verifyDelivery:async()=>true,terminalHook:vi.fn(),readPr:async()=>({
       url:pr_url,state:'MERGED',headRefOid:HEAD,mergedAt:'2026-12-01T10:40:49Z',mergeCommit:{oid:MERGE},
     })};
   await expect(reconcileVerifiedMerge(deps)).resolves.toMatchObject({status:'completed',replay:false});

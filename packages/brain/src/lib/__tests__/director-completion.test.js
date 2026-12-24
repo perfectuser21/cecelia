@@ -47,3 +47,29 @@ it('不允许自填或清空受保护的交付回执', () => {
     expect(managedCiRecoveryMutationError({ director_delivery })).toMatchObject({ code: 'DIRECTOR_DELIVERY_RESERVED' });
   }
 });
+
+it('预填的终态和交接不能经合并回调完成任务', async () => {
+  const { handlePrMerged, extractPrInfo } = await import('../../pr-callback-handler.js');
+  const event = { action: 'closed', repository: { full_name: repo }, pull_request: {
+    merged: true, number: 7424, html_url: url, merged_at: pr.mergedAt, merge_commit_sha: merge,
+    head: { ref: task.payload.branch, sha: head },
+  } };
+  const info = extractPrInfo(event);
+  const pool = { query: vi.fn().mockResolvedValueOnce({ rows: [{ ...task, result: { ...task.result, ...request.result } }] }) };
+  const verifyDirector = vi.fn().mockRejectedValue(Object.assign(Error(), { code: 'DIRECTOR_VERSION_MISSING' }));
+  await expect(handlePrMerged(pool, info, { verifyDirector })).resolves.toMatchObject({
+    completionDeferred: true, reason: 'DIRECTOR_VERSION_MISSING',
+  });
+  expect(verifyDirector).toHaveBeenCalledWith(expect.objectContaining({ id }), expect.objectContaining({ mergeCommit: { oid: merge } }));
+});
+
+it('Director 派发任务不能走无 PR 回退', async () => {
+  const dispatched = { ...task, payload: { ...task.payload, director_request: true }, result: codingReceipt(id) };
+  await expect(verifyTaskCompletionPr(dispatched, {})).rejects.toMatchObject({ code: 'DIRECTOR_PR_REQUIRED' });
+});
+
+it('原任务交接错配时不能仅保存发布证据', async () => {
+  const verifyDirector = async () => ({ director_delivery: { task_id: id, merge_sha: merge } });
+  await expect(verifyTaskCompletionPr(task, { result: { ship_terminal: terminal, handoff: { ...handoff, task_id: 'other' } } },
+    { ...deps, verifyDirector })).rejects.toMatchObject({ code: 'DIRECTOR_HANDOFF_MISSING' });
+});

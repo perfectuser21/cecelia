@@ -70,8 +70,8 @@ export const TOONFLOW_POST_MERGE_RECEIPT = 'toonflow_post_merge_verification';
 export const TOONFLOW_POST_MERGE_FAILURE = 'toonflow_post_merge_qa_failure';
 export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
-
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, 'director_delivery')) return { code:'DIRECTOR_DELIVERY_RESERVED', error:'仅可由 Brain 核验交付' };
   if (result != null && Object.hasOwn(result, 'independent_e2e')) {
     return { code: 'CODING_INDEPENDENT_EVIDENCE_RESERVED', error: '独立评审与双版证据仅可由受保护入口写入' };
   }
@@ -155,9 +155,8 @@ const verificationSql = `verification->>'task_id' = tasks.id::text
 
 export const CODING_PATHWAY_PR_HEAD_SQL = "(CASE WHEN result->'ship_candidate' ? 'dod_evidence' THEN result#>>'{ship_candidate,head_sha}' ELSE result#>>'{coding_pathway_verification,head_sha}' END)";
 export const CODING_PATHWAY_PR_URL_SQL = "(CASE WHEN result->'ship_candidate' ? 'dod_evidence' THEN result#>>'{ship_candidate,pr_url}' ELSE result#>>'{coding_pathway_verification,pr_url}' END)";
-
 export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = null) {
-  const noPr = `(${CODING_PATHWAY_PR_HEAD_SQL} IS NULL AND ${CODING_PATHWAY_PR_URL_SQL} IS NULL)`;
+  const noPr = `(tasks.payload->>'director_request' IS DISTINCT FROM 'true' AND ${CODING_PATHWAY_PR_HEAD_SQL} IS NULL AND ${CODING_PATHWAY_PR_URL_SQL} IS NULL)`;
   if (urlParameter === null || headParameter === null) return noPr;
   return `(${noPr} OR COALESCE(${CODING_PATHWAY_PR_URL_SQL} = ${urlParameter}
     AND ${CODING_PATHWAY_PR_HEAD_SQL} = ${headParameter}, FALSE))`;
@@ -196,7 +195,6 @@ function selectionActor(selection) {
     && (Array.isArray(selection.executor) || selection.executor?.actor !== actor))) return null;
   return actor;
 }
-
 export function readCodingSelection(selection, { allowLegacy = true } = {}) {
   if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return null;
   const usesOriginalExecutor = Object.hasOwn(selection, originalExecutorKey);
@@ -346,6 +344,7 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
 }
 
 function completionError(task, status, readback = false, durablePostMerge = false, terminal) {
+  if (task.payload?.director_request && (status !== 'completed' || !usesShippingEvidence(task.result))) return {code:'DIRECTOR_PR_REQUIRED',error:'Director 任务需要合并证据'};
   const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
   const proof = task.result?.[verificationKey];
   if (!selection) {
@@ -387,6 +386,7 @@ export function codingPathwayMutationError(task, patch, status) {
   const reserved = managedCiRecoveryMutationError(patch);
   if (reserved) return reserved;
   const old = task.result ?? {};
+  if (old.director_delivery && ['handoff','ship_terminal'].some(key => Object.hasOwn(patch,key) && !isDeepStrictEqual(patch[key],old[key]))) return {code:'DIRECTOR_DELIVERY_IMMUTABLE',error:'已验收的交付回执不可修改'};
   if (old[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending'
     && ['handoff', 'ship_terminal'].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(patch[key], old[key]))) {
     return { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING', error: 'Toonflow 合并后正在交接已登记的原任务' };

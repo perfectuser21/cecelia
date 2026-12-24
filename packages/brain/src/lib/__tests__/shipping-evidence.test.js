@@ -19,10 +19,10 @@ const ship_terminal={schema_version:1,task_id:task.id,actor:candidate.actor,repo
 it('中央技能候选仅凭原始证据与真实合并核验完成，不要求派生回执',async()=>{
   expect(codingPathwayCompletionError(task,'completed')).not.toBeNull();
   expect(codingPathwayCompletionError(task,'completed',{terminal:ship_terminal})).toBeNull();
-  await expect(verifyTaskCompletionPr(task, {}, {readPr,verifyDelivery:async()=>true})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  await expect(verifyTaskCompletionPr(task, {}, {readPr,verifyDirector:async()=>null,verifyDelivery:async()=>true})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   expect(readShippingEvidence(task)).toEqual({verifier:'independent',head_sha:head,base,pending_criteria:[]});
-  await expect(verifyTaskCompletionPr(task, {result:{ship_terminal}}, {readPr,verifyDelivery:async()=>true})).resolves.toMatchObject({headSha:head});
-  await expect(verifyTaskCompletionPr(task, {result:{ship_terminal}}, {readPr,verifyDelivery:async()=>false})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
+  await expect(verifyTaskCompletionPr(task, {result:{ship_terminal}}, {readPr,verifyDirector:async()=>null,verifyDelivery:async()=>true})).resolves.toMatchObject({headSha:head});
+  await expect(verifyTaskCompletionPr(task, {result:{ship_terminal}}, {readPr,verifyDirector:async()=>null,verifyDelivery:async()=>false})).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
 });
 it.each([{verifier:' owner '},{result:'FAIL'},{head_sha:base},{path:'https://example.org/test'}])('拒绝错误验证 %j',patch=>{
   const copy=structuredClone(task);
@@ -56,7 +56,7 @@ it('完成读回只接受原候选已合并且全部验收完毕的看护终态'
 it('中央技能补登后历史阶段留作审计，历史拒绝字段仍阻止完成',async()=>{
   const copy=structuredClone(task);
   copy.result.qa_stage_seal={task_id:task.id,head,base};
-  const check=()=>verifyTaskCompletionPr(copy,{result:{ship_terminal}},{readPr,verifyDelivery:async()=>true});
+  const check=()=>verifyTaskCompletionPr(copy,{result:{ship_terminal}},{readPr,verifyDirector:async()=>null,verifyDelivery:async()=>true});
   await expect(check()).resolves.toMatchObject({headSha:head});
   copy.result.coding_pathway_qa_failure=null;
   await expect(check()).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
@@ -108,7 +108,7 @@ function frozenTask() {
 it('原单只追加复验关联后按报告基线验收，仍须核实交付',async()=>{
   const copy=frozenTask();
   const prior=copy.result.ship_candidate;
-  const check=delivered=>verifyTaskCompletionPr(copy,{result:{ship_terminal}},{readPr,verifyDelivery:async()=>delivered});
+  const check=delivered=>verifyTaskCompletionPr(copy,{result:{ship_terminal}},{readPr,verifyDirector:async()=>null,verifyDelivery:async()=>delivered});
   await expect(check(true)).rejects.toMatchObject({code:'PR_MERGE_UNVERIFIED'});
   const patch={ship_candidate:{...prior,dod_report_link:link}};
   expect(codingPathwayMutationError(copy,patch)).toBeNull();

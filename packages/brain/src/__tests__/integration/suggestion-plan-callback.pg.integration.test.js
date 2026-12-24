@@ -75,9 +75,13 @@ beforeAll(async () => {
   await pool.query(`
     CREATE TABLE tasks (
       id uuid PRIMARY KEY, task_type text, status text, payload jsonb DEFAULT '{}'::jsonb,
+      executor_kind text, description text, project_id uuid, review_status text, pr_merged_at timestamptz,
       result jsonb, pr_url text, pr_status text, completed_at timestamptz, quota_exhausted_at timestamptz,
       error_message text, blocked_detail jsonb, updated_at timestamptz, claimed_by text, claimed_at timestamptz
     );
+    CREATE TABLE harness_gaps (source_task_id uuid, status text);
+    CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);
+    CREATE TABLE task_dependencies (from_task_id uuid, edge_type text, status text);
     CREATE TABLE suggestions (id uuid PRIMARY KEY, status text, updated_at timestamptz);
     CREATE TABLE callback_queue (
       id bigserial PRIMARY KEY, task_id uuid, checkpoint_id text, run_id text, status text, result_json jsonb,
@@ -268,4 +272,40 @@ describe('编码任务动作、执行回调与真实 PostgreSQL 结单门', () =
     expect(row.status).toBe('in_progress');
     expect(row.result).toEqual(result);
   });
+});
+
+it.each(['HTTP', 'queue'])('Director 的 %s 执行成功回调保留原单、运行和明确阻因', async entry => {
+  const result = codingReceipt(taskId);
+  const payload = { repo: 'cecelia', director_request: true, work_kind: 'coding_mutation', current_run_id: runId };
+  await pool.query("UPDATE tasks SET task_type='codex_dev', result=$2, payload=$3 WHERE id=$1", [taskId, result, payload]);
+  const body = { task_id: taskId, run_id: runId, status: 'AI Done', result: { findings: '执行已退出' } };
+  const response = entry === 'HTTP'
+    ? (await request(app).post('/api/brain/execution-callback').send(body)).body
+    : await (await import('../../callback-processor.js')).processExecutionCallback(body, pool);
+  expect(response).toMatchObject({ applied: false, reason: 'DIRECTOR_DELIVERY_PENDING' });
+  const stored = (await pool.query('SELECT status, result, payload FROM tasks WHERE id=$1', [taskId])).rows[0];
+  expect(stored).toEqual({ status: 'in_progress', result, payload });
+  const events = await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='director_delivery_pending'", [taskId]);
+  expect(events.rows).toEqual([{ payload: { code: 'DIRECTOR_DELIVERY_PENDING' } }]);
+});
+
+it.each(['/tasks/', '/tasks/tasks/'])('Director 在 %s 结单被拒时仅保存阻因，不应用请求改动', async path => {
+  const { registerTaskStatusRoutes } = await import('../../routes/tasks-status.js');
+  const { registerTaskPatchRoute } = await import('../../routes/task-task-patch.js');
+  const router = express.Router();
+  registerTaskPatchRoute(router, { pool, terminalStatuses: ['completed', 'failed'] });
+  const api = express();
+  api.use(express.json());
+  api.use('/tasks/tasks', router);
+  registerTaskStatusRoutes(api);
+  const result = codingReceipt(taskId);
+  const payload = { repo: 'cecelia', director_request: true, work_kind: 'coding_mutation', current_run_id: runId };
+  await pool.query("UPDATE tasks SET task_type='codex_dev', result=$2, payload=$3 WHERE id=$1", [taskId, result, payload]);
+  const res = await request(api).patch(path + taskId).send({ status: 'completed', result: { merged: true } });
+  expect(res.status, JSON.stringify(res.body)).toBe(422);
+  expect(res.body.code).toBe('DIRECTOR_PR_REQUIRED');
+  const stored = (await pool.query('SELECT status, result, payload FROM tasks WHERE id=$1', [taskId])).rows[0];
+  expect(stored).toEqual({ status: 'in_progress', result, payload });
+  const events = await pool.query("SELECT payload FROM task_events WHERE task_id=$1 AND event_type='director_delivery_pending'", [taskId]);
+  expect(events.rows).toEqual([{ payload: { code: 'DIRECTOR_PR_REQUIRED' } }]);
 });

@@ -1,3 +1,4 @@
+import { directorCompletion } from './director-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -57,7 +58,7 @@ function replay(task) {
 export async function reconcileVerifiedMerge({
   pool,
   taskId,
-  verifyDelivery = verifyCodingDelivery,
+  verifyDelivery = verifyCodingDelivery, verifyDirector,
   readIndependent = readIndependentE2E,
   readPr = githubPr,
   verifyCodingEvidence = hasCompleteCodingPathwayEvidence,
@@ -65,7 +66,7 @@ export async function reconcileVerifiedMerge({
 } = {}) {
   if (!pool?.query || !pool?.connect || !UUID.test(taskId ?? '')) throw new TypeError('valid taskId and pool are required');
   const initial = (await pool.query(
-    'SELECT id,status,claimed_by,task_type,executor_kind,payload,result,description FROM tasks WHERE id=$1', [taskId],
+    'SELECT id,project_id,status,claimed_by,task_type,executor_kind,payload,result,description FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
   if (!initial) reject('VERIFIED_MERGE_TASK_MISSING');
   const prior = replay(initial);
@@ -119,6 +120,7 @@ export async function reconcileVerifiedMerge({
       pr_state: observed.state, merge_sha: mergeSha, pending_criteria: proof.pending_criteria,
     };
   }
+  Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector));
   const client = await pool.connect();
   let completed;
   try {

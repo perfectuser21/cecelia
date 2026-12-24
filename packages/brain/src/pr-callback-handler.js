@@ -1,3 +1,4 @@
+import { verifyDirectorDelivery } from './lib/director-delivery.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 /**
  * PR Callback Handler - GitHub PR 合并自动任务状态更新
@@ -66,7 +67,7 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
   // 1. in_progress by branch name
   if (branchName) {
     const r = await pool.query(`
-      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type
+      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type, result
       FROM tasks
       WHERE status = 'in_progress'
         AND (
@@ -82,7 +83,7 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
   // 2. in_progress by prUrl (exact match on pr_url column or payload fields)
   if (prUrl) {
     const r = await pool.query(`
-      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type
+      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type, result
       FROM tasks
       WHERE status = 'in_progress'
         AND (
@@ -98,7 +99,7 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
   // 3. completed / completed_no_pr by branch name（pr_merged_at IS NULL 防重复）
   if (branchName) {
     const r = await pool.query(`
-      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type
+      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type, result
       FROM tasks
       WHERE status IN ('completed', 'completed_no_pr')
         AND pr_merged_at IS NULL
@@ -116,7 +117,7 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
   // 4. completed / completed_no_pr by prUrl (exact)
   if (prUrl) {
     const r = await pool.query(`
-      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type
+      SELECT id, title, status, project_id, goal_id, metadata, payload, task_type, result
       FROM tasks
       WHERE status IN ('completed', 'completed_no_pr')
         AND pr_merged_at IS NULL
@@ -158,7 +159,7 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
  *   krProgressUpdated: boolean
  * }>}
  */
-export async function handlePrMerged(pool, prInfo) {
+export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDirectorDelivery } = {}) {
   const { repo, prNumber, branchName, prUrl, mergedAt, title: prTitle } = prInfo;
   const headSha = mergeRevision.test(prInfo.headSha ?? '') ? prInfo.headSha : null;
 
@@ -193,6 +194,26 @@ export async function handlePrMerged(pool, prInfo) {
   const taskId = task.id;
   const taskTitle = task.title;
   console.log(`[pr-callback] 匹配到任务: id=${taskId} title="${taskTitle}" status=${task.status}`);
+
+  if (task.status !== 'completed' && (task.payload?.director_request || (repo === 'perfectuser21/cecelia'
+    && (task.payload?.work_kind === 'coding_mutation' || ['dev', 'codex_dev'].includes(task.task_type))))) {
+    let reason = task.payload?.director_request ? 'DIRECTOR_DELIVERY_PENDING' : null;
+    if (!reason) {
+      try {
+        const delivery = await verifyDirector(task, { url: prUrl, headRefOid: headSha, mergedAt, mergeCommit: { oid: prInfo.mergeSha } });
+        if (delivery) reason = 'DIRECTOR_TERMINAL_PENDING';
+      } catch (error) {
+        reason = error.code?.startsWith('DIRECTOR_') ? error.code : 'DIRECTOR_CHECK_UNAVAILABLE';
+      }
+    }
+    if (reason) {
+      await pool.query(`UPDATE tasks SET pr_url = COALESCE(pr_url, $2), pr_merged_at = COALESCE(pr_merged_at, $3),
+        pr_status = 'merged', updated_at = NOW()
+        WHERE id = $1 AND status IN ('in_progress','completed_no_pr') AND (pr_url IS NULL OR pr_url = $2)`,
+      [taskId, prUrl, mergedAt]);
+      return { matched: true, taskId, taskTitle, krProgressUpdated: false, completionDeferred: true, reason };
+    }
+  }
 
   // 2. 分支处理：已完成任务（含 completed_no_pr）只更新 pr_merged_at，不触发 KR 进度
   // completed_no_pr 是 PR URL 丢失导致的误判终态，GitHub MERGED 是权威真相，
@@ -433,6 +454,7 @@ export function extractPrInfo(githubPayload) {
       baseBranch: pull_request.base?.ref, baseRepo: pull_request.base?.repo?.full_name,
       headRepo: pull_request.head?.repo?.full_name,
     } : {}),
+    ...(mergeRevision.test(pull_request.merge_commit_sha ?? '') ? { mergeSha: pull_request.merge_commit_sha } : {}),
     ...(mergeRevision.test(pull_request.head?.sha ?? '') ? { headSha: pull_request.head.sha } : {})
   };
 }
