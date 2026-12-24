@@ -118,3 +118,22 @@ it('拒绝越权输入、任意路径和超限分页', () => {
   expect(() => call('list_projects', { limit: 51 })).toThrow();
   expect(() => call('list_value_streams', { offset: -1 })).toThrow();
 });
+
+it('目录按授权项目分页，分开显示当前定义、执行准入、Director 写权限', async () => {
+  const entry = { id: areaId, name: '对账', key: 'billing.reconcile', category: 'api',
+    status: 'active', current_definition_id: id, admitted: true, allowed: true, reason: 'admitted' };
+  const raw = { workflows: [{ ...entry, payload: '机密' }], next_offset: 2, token: '机密' };
+  get.mockResolvedValue(raw);
+  const args = { project_id: id, limit: 1, offset: 1 };
+  expect(await call('list_project_workflows', args)).toEqual({
+    workflows: [{ ...entry, allowed: false, reason: 'write_disabled' }], next_offset: 2,
+  });
+  expect(project).toHaveBeenCalledWith(id);
+  expect(get).toHaveBeenCalledWith(
+    `workflow-foundation/director/catalog?area_id=${areaId}&project_id=${id}&limit=1&offset=1`);
+  const writable = projectTools({ areaId, get, project }, { DIRECTOR_INTAKE_WRITE: '1', CECELIA_INTERNAL_TOKEN: 'test' });
+  expect(await writable.list_project_workflows.run(args)).toEqual({ workflows: [entry], next_offset: 2 });
+  expect(() => call('list_project_workflows', { ...args, area_id: areaId })).toThrow();
+  project.mockRejectedValueOnce(new Error('项目越权'));
+  await expect(call('list_project_workflows', args)).rejects.toThrow();
+});

@@ -9,12 +9,24 @@ import {rateLimit} from 'express-rate-limit';
 import {TASK_MUTATION_RATE_LIMIT_OPTIONS} from './task-mutation-rate-limit.js';
 import defaultPool from '../db.js';
 import {internalAuth,internalAuthOrLoopback} from '../middleware/internal-auth.js';
+import { directorCatalog } from '../workflow-foundation/director.js';
 import {listFoundationCatalog,createFoundationTask} from '../workflow-foundation/registry.js';
 import {claimFoundationTask,prepareFoundationTask,resumePreclaimTask} from '../workflow-foundation/claim.js';
 import {attestStandaloneNotionTask,authorizeStandaloneOutreach,claimStandaloneNotionTask,finishStandaloneNotionTask} from '../workflow-foundation/standalone-notion.js';
 import {attestBilibiliVerification,createBilibiliVerificationTask} from '../workflow-foundation/standalone-bilibili.js';
 import {reconcileFoundationTask} from '../workflow-foundation/reconcile.js';
 import {reportFoundationActivityProgress} from '../workflow-foundation/activity-progress.js';
+export function createDirectorCatalogRouter({ pool = defaultPool, services = {} } = {}) {
+  const router = Router();
+  router.get('/director/catalog', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), async (req, res) => {
+    try {
+      res.json(await directorCatalog(pool, req.query, services.env));
+    } catch (error) {
+      res.status(error.status ?? 500).json({ error: 'director_catalog_unavailable' });
+    }
+  });
+  return router;
+}
 export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}){
  const router=Router();router.use(rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS),internalAuthOrLoopback,json({limit:'2mb'}));
  const handle=fn=>async(req,res)=>{try{const result=await fn(req);res.status(result.created?201:200).json(result);}catch(error){res.status(error.status??500).json({error:error.code??'foundation_unavailable'});}};

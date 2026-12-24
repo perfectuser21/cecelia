@@ -31,7 +31,7 @@ export function managementTools(env) {
     return row;
   }
   const context = { areaId, get, project, task };
-  return { ...projectTools(context), ...readTools(context),
+  return { ...projectTools(context, env), ...readTools(context),
     ...writeTools({ ...context, post: request, patch: (path, body) => request(path, body, 'PATCH') }, env) };
 }
 
