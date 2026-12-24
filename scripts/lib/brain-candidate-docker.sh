@@ -35,18 +35,31 @@ candidate_docker() {
 
 # 美国生产库与 Docker 共用数据盘。只读挂载缺失时不能接受容器根盘的余量。
 brain_us_disk_budget() {
-    local compose="${COMPOSE_FILE:-}" image_bytes=0 sample mount=/run/cecelia-docker-data
+    local compose="${COMPOSE_FILE:-}" image_bytes=0 binding device sample mount=/run/cecelia-docker-data
     [[ "${compose##*/}" != docker-compose.yml ]] || return 0
     if [[ -n "${1:-}" ]]; then
         image_bytes=$(candidate_docker image inspect --format '{{.Size}}' "$1") || return 1
         [[ "$image_bytes" =~ ^[1-9][0-9]*$ ]] || return 1
     fi
-    sample=$(docker exec cecelia-node-brain df -Pk "$mount") || return 1
-    node - "$mount" "$sample" "$image_bytes" <<'NODE'
-const [mount, sample, bytes] = process.argv.slice(2);
-const rows = sample.split('\n');
-const fields = rows[1]?.trim().split(/\s+/);
-if (rows.length !== 2 || fields.length !== 6 || fields[5] !== mount) process.exit(1);
+    binding=$(docker inspect cecelia-node-brain --format \
+        '{{range .Mounts}}{{if eq .Destination "'"$mount"'"}}{{println .Type .Source .RW}}{{end}}{{end}}') || return 1
+    [[ "$binding" == 'bind /mnt/openclaw_data/docker false' ]] || return 1
+    device=$(docker exec cecelia-node-brain awk -v target="$mount" '
+        $5 == target {
+            if (++count != 1 || $6 !~ /(^|,)ro(,|$)/ || $(NF-3) != "-") exit 1
+            print $(NF-1)
+        }
+    ' /proc/self/mountinfo) || return 1
+    # BusyBox 按路径查询会返回同设备的首个挂载（如 /etc/hosts）。
+    sample=$(docker exec cecelia-node-brain df -Pk) || return 1
+    node - "$mount" "$sample" "$image_bytes" "$device" <<'NODE'
+const [mount, sample, bytes, device] = process.argv.slice(2);
+const [header, ...rows] = sample.split('\n');
+if (header.trim().replace(/\s+/g, ' ') !== 'Filesystem 1024-blocks Used Available Capacity Mounted on') process.exit(1);
+const matches = rows.map(row => row.trim().split(/\s+/)).filter(fields => fields.includes(mount));
+if (matches.length !== 1) process.exit(1);
+const [fields] = matches;
+if (fields.length !== 6 || fields[5] !== mount || fields[0] !== device || !/^(100|[1-9]?\d)%$/.test(fields[4])) process.exit(1);
 const sizes = fields.slice(1, 4);
 if (!sizes.every(value => /^(0|[1-9][0-9]*)$/.test(value))) process.exit(1);
 const [total, used, free] = sizes.map(BigInt);

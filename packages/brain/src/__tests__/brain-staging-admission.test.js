@@ -45,6 +45,10 @@ case "$1" in
   elif [[ "$2" == rm ]]; then rm -f "$STATE/network"; fi
   exit 0;;
  inspect)
+  if [[ "$2" == cecelia-node-brain && "$*" == *'.Mounts'* ]]; then
+   [[ "$MODE" != *-no-mount ]] || exit 1
+   echo 'bind /mnt/openclaw_data/docker false'; exit 0
+  fi
   if [[ "$*" == *cecelia.staging.request* ]]; then cat "$STATE/$2"; exit; fi
   if [[ "$*" == *cecelia.staging* ]]; then echo admission-v1; exit; fi
   if [[ "$*" != *--format* ]]; then [[ -f "$STATE/$2" ]]; exit; fi
@@ -67,9 +71,10 @@ case "$1" in
   echo container; exit 0;;
  exec)
   if [[ "$*" == *pg_database_size* ]]; then echo 100000000; exit 0; fi
-  if [[ "$*" == 'exec cecelia-node-brain df -Pk /run/cecelia-docker-data' ]]; then
+  if [[ "$*" == 'exec cecelia-node-brain awk '*'/proc/self/mountinfo' ]]; then echo /dev/sda; exit 0; fi
+  if [[ "$*" == 'exec cecelia-node-brain df -Pk' ]]; then
    [[ "$MODE" != *-no-mount ]] || exit 1
-   printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 30000000 5000000 25000000 10%% /run/cecelia-docker-data\n'; exit 0
+   printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda 30000000 5000000 25000000 17%% /run/cecelia-docker-data\n'; exit 0
   fi
   if [[ "$*" == *'df -Pk'* ]]; then if [[ "$MODE" == disk-full ]]; then printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 1000 950 50 95%% /\n'; exit; fi; printf "Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 30000000 5000000 25000000 10%% /\n"; exit 0; fi
   if [[ "$*" == *pg_dump* ]]; then echo dump; exit 0; fi
@@ -146,6 +151,7 @@ it('Mac 默认 Compose 无美国数据盘挂载也能通过准入',()=>{
  const result=run('mac-no-mount');
  expect(result.status,result.stderr+result.stdout).toBe(88);
  expect(result.commands).not.toContain('/run/cecelia-docker-data');
+ expect(result.commands).not.toContain('exec cecelia-node-brain df -Pk');
  expect(result.receipt.status).toBe('success');
 });
 it('美国机 Compose 缺少数据盘挂载时不得导出',()=>{
