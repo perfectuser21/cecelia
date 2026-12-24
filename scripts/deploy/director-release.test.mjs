@@ -195,3 +195,75 @@ test('前次漏发后无关推送仍向发布入口核对，并拒绝与目标�
   await assert.rejects(deploy(report));
   assert.equal(requests.length, 5);
 });
+
+test('Director 遇真实结算锁争用，释放后核对结算并只发布一次', async t => {
+  const { setup, sha: target } = await import('../__tests__/fixtures/deploy-settlement-process.mjs');
+  const { releaseDirector } = await import('../../packages/brain/src/lib/director-release.js');
+  const runtime = await setup(t);
+  const busy = Promise.withResolvers();
+  const ledger = { async settlement(value) {
+    try { return await runtime.ledger.settlement(value); }
+    catch (error) { busy.resolve(error.code); throw error; }
+  } };
+  const published = [];
+  let result;
+  await runtime.store.withLock(async () => {
+    result = releaseDirector(target, { status: 'idle' }, {
+      env: { GIT_SHA: target, ENV_REGION: 'us' },
+      loadRuntime: async () => ({ createRuntime: () => ({ ledger }) }),
+      publish(value) { published.push(value); return value; },
+    });
+    assert.equal(await Promise.race([busy.promise, result]), 'IMAGE_RETENTION_BUSY');
+    assert.deepEqual(published, []);
+  });
+  assert.equal((await result).director_sha, target);
+  assert.deepEqual(published, [target]);
+});
+
+test('持续锁忙有界失败，等待中失权、结算时身份变化或非争用失败均禁止发布', { timeout: 12000 }, async () => {
+  const { releaseDirector, directorFailureStage } = await import('../../packages/brain/src/lib/director-release.js');
+  for (const fault of ['busy', 'running', 'region', 'sha', 'other']) {
+    const state = { status: 'idle' };
+    const env = { GIT_SHA: sha, ENV_REGION: 'us' };
+    let calls = 0, publishes = 0;
+    const ledger = { settlement() {
+      calls++;
+      if (fault === 'sha') {
+        env.GIT_SHA = 'b'.repeat(40);
+        return { outcome: 'success', git_sha: sha };
+      }
+      if (fault === 'running') setImmediate(() => { state.status = 'running'; });
+      if (fault === 'region') setImmediate(() => { env.ENV_REGION = 'eu'; });
+      throw Object.assign(Error('private'), { code: fault === 'other' ? 'LOCK_IDENTITY_CHANGED' : 'IMAGE_RETENTION_BUSY' });
+    } };
+    const stage = fault === 'busy' ? 'settlement_busy' : fault === 'other' ? 'settlement' : 'identity';
+    await assert.rejects(releaseDirector(sha, state, {
+      env, loadRuntime: async () => ({ createRuntime: () => ({ ledger }) }),
+      publish() { publishes++; return sha; },
+    }), error => directorFailureStage?.(error) === stage);
+    assert.equal(publishes, 0);
+    if (fault !== 'busy') assert.equal(calls, 1);
+  }
+});
+
+test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', async t => {
+  const stages = ['settlement_busy', 'host\n::error::secret', ['version']];
+  const server = createServer((req, res) => {
+    res.writeHead(503);
+    res.end(JSON.stringify({ stage: stages.shift(), error: '/private/secret' }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { GITHUB_SHA: sha, DEPLOY_TOKEN: 'secret', BRAIN_URL: 'http://127.0.0.1:' + server.address().port };
+  await assert.rejects(run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs')], { env }), error => {
+    assert.match(error.stderr, /Director 发布被拒绝 503/);
+    assert.equal(error.code, 1);
+    assert.deepEqual(error.stderr.split('\n').filter(line => line.startsWith('Director 503')), [
+      'Director 503 stage=settlement_busy',
+      'Director 503 stage=unknown',
+      'Director 503 stage=unknown',
+    ]);
+    assert.doesNotMatch(error.stderr + error.stdout, /secret|private|file:|director-ci\.mjs|stage=version|stage=host/);
+    return true;
+  });
+});

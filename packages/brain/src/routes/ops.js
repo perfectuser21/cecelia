@@ -1,4 +1,5 @@
 import {registerInstructionBookRoute} from './instruction-book.js';
+import { directorFailureStage, releaseDirector } from '../lib/director-release.js';
 import { canReadDeploymentSettlement, loadDeploymentRetentionRuntime } from '../lib/deploy-retention-runtime.js';
 import {randomUUID} from 'node:crypto';
 import {rateLimit} from 'express-rate-limit';
@@ -2598,10 +2599,9 @@ router.post('/deploy', rateLimit({windowMs:60_000,limit:30,standardHeaders:'draf
   if (mode === 'director') {
     if (staging !== undefined || changed_paths !== undefined || !sha) return res.sendStatus(400);
     try {
-      const { releaseDirector } = await import('../lib/director-release.js');
       return res.json(await releaseDirector(sha, deployState));
-    } catch {
-      return res.status(503).json({ error: 'Director 发布或版本核验失败' });
+    } catch (error) {
+      return res.status(503).json({ error: 'Director 发布或版本核验失败', stage: directorFailureStage(error) });
     }
   }
   const isStagingDeploy = staging === true || mode === 'staging';

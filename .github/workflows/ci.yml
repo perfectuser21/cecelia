@@ -138,6 +138,9 @@ jobs:
         run: node --test --test-concurrency=1 scripts/ops/__tests__/node-onboarding*.test.mjs
       - name: Director 主线发布与回退回归
         run: node --test scripts/deploy/director-release.test.mjs
+      - name: Director 发布接口故障分类回归
+        working-directory: packages/brain
+        run: npx vitest run src/__tests__/deploy-receipt.test.js -t Director
       - name: 已退役服务回归检查
         run: node --test scripts/ops/__tests__/retired-openclaw-services.test.mjs
       - name: 接入结算与隔离回归（含真实数据库）

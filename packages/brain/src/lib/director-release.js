@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { canReadDeploymentSettlement, loadDeploymentRetentionRuntime } from './deploy-retention-runtime.js';
 
-const run = promisify(execFile);
-
 async function install(sha) {
+  const run = promisify(execFile);
   const command = 'cd /root/cecelia && set -o pipefail && ' +
     'git --no-replace-objects show ' + sha + ':scripts/deploy/director-reconcile.sh | bash -s -- ' + sha;
   const { stdout } = await run('ssh', [
@@ -14,23 +14,73 @@ async function install(sha) {
   return stdout.replace(/\n$/, '');
 }
 
+class DirectorFailure extends Error {
+  #stage;
+
+  constructor(stage, message) {
+    super(message);
+    this.#stage = stage;
+  }
+
+  static stage(error) {
+    return error && typeof error === 'object' && #stage in error ? error.#stage : 'unknown';
+  }
+}
+
+export const directorFailureStage = DirectorFailure.stage;
+
+async function waitForSettlement(ledger, sha, checkIdentity) {
+  const deadline = performance.now() + 5_000;
+  for (;;) {
+    checkIdentity();
+    if (performance.now() >= deadline) throw new DirectorFailure('settlement_busy', 'Brain 结算锁忙');
+    let receipt;
+    try {
+      receipt = await ledger.settlement(sha);
+    } catch (error) {
+      if (error?.code !== 'IMAGE_RETENTION_BUSY') throw new DirectorFailure('settlement', 'Brain 发布未结算');
+      checkIdentity();
+      await delay(Math.min(200, deadline - performance.now()));
+      continue;
+    }
+    if (receipt?.outcome !== 'success' || receipt.git_sha !== sha) {
+      throw new DirectorFailure('settlement', 'Brain 发布未结算');
+    }
+    return;
+  }
+}
+
 export async function releaseDirector(sha, state, {
   env = process.env, loadRuntime = loadDeploymentRetentionRuntime, publish = install,
 } = {}) {
-  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || sha !== env.GIT_SHA ||
-      env.ENV_REGION !== 'us' || !canReadDeploymentSettlement(state.status)) {
-    throw new Error('Director 发布目标与现役不符');
+  function checkIdentity() {
+    if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || sha !== env.GIT_SHA ||
+        env.ENV_REGION !== 'us' || !canReadDeploymentSettlement(state.status)) {
+      throw new DirectorFailure('identity', 'Director 发布目标与现役不符');
+    }
   }
-  const { createRuntime } = await loadRuntime();
-  const runtime = await createRuntime();
-  const receipt = await runtime?.ledger.settlement(sha);
-  if (receipt?.outcome !== 'success' || receipt.git_sha !== sha ||
-      !canReadDeploymentSettlement(state.status)) throw new Error('Brain 发布未结算');
-  const actual = await publish(sha);
+  checkIdentity();
+  let runtime;
+  try {
+    const { createRuntime } = await loadRuntime();
+    runtime = await createRuntime();
+  } catch {
+    throw new DirectorFailure('runtime', 'Brain 结算环境不可用');
+  }
+  if (!runtime?.ledger) throw new DirectorFailure('runtime', 'Brain 结算环境不可用');
+  await waitForSettlement(runtime.ledger, sha, checkIdentity);
+  checkIdentity();
+  let actual;
+  try {
+    actual = await publish(sha);
+  } catch {
+    throw new DirectorFailure('host', 'Director 宿主发布失败');
+  }
+  checkIdentity();
   const match = typeof actual === 'string' && /^equivalent ([a-f0-9]{40})$/.exec(actual);
   if (match && match[1] !== sha && !/^0+$/.test(match[1])) {
     return { status: 'equivalent', target_sha: sha, director_sha: match[1] };
   }
-  if (actual !== sha) throw new Error('Director 运行版本不符');
+  if (actual !== sha) throw new DirectorFailure('version', 'Director 运行版本不符');
   return { status: 'verified', target_sha: sha, director_sha: actual };
 }
