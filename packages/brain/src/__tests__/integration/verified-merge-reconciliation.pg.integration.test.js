@@ -1,5 +1,9 @@
 import { independentFixture, previousExecution } from './independent-proof-fixture.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import express from 'express';
+import { createCodingMergeGateRouter } from '../../routes/coding-merge-gate.js';
+import { verifyCodingDelivery } from '../../lib/coding-delivery-readback.js';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { reconcileVerifiedMerge } from '../../lib/verified-merge-reconciliation.js';
@@ -25,7 +29,7 @@ beforeAll(async () => {
   await db.query(`CREATE TEMP TABLE tasks (
     id uuid PRIMARY KEY, project_id uuid, task_type text, executor_kind text, description text, status text, updated_at timestamptz, completed_at timestamptz,
     claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb, pr_url text,
-    pr_status text, pr_merged_at timestamptz
+    pr_status text, pr_merged_at timestamptz, blocked_reason text, blocked_detail jsonb, blocked_at timestamptz
   )`);
   await db.query(`CREATE TEMP TABLE task_runs (
     task_id uuid, run_id uuid, status text, result jsonb, context jsonb, ended_at timestamptz
@@ -169,5 +173,62 @@ it('SQL 结单门逐项核实跨仓报告关联及所有独立报告的基线', 
   const audit = candidate.evidence[2];
   for (const report of [{...audit, sha256:'8'.repeat(64)}, {...audit, base_sha:'8'.repeat(40)}]) {
     expect(await allowed({evidence:[...candidate.evidence, report]})).toBe(false);
+  }
+});
+
+it('受保护复核只恢复已退出的误阻塞原单，原始证据不变，重放不重复交接', async () => {
+  const id = randomUUID(), authority_id = randomUUID();
+  const {task, candidate, links:[link]} = frozenShippingTask(id);
+  task.description = '仅验收原始候选';
+  candidate.actor = task.claimed_by = task.result.coding_pathway_selection.actor = 'interactive-dev-skill';
+  const epoch = '2026-12-23 12:00:00.123456+00', authority_epoch = '2026-12-24 12:00:00.654321+00';
+  const owner_sha256 = '9'.repeat(64);
+  const snapshot = createHash('sha256').update(JSON.stringify([id,task.description,task.payload,task.result],
+    (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(k => [k,value[k]])) : value)).digest('hex');
+  const grant = {id, epoch, owner_sha256, snapshot, criterion:link.criterion, authority_id, authority_epoch};
+  const proof = {authority_id, epoch, owner_sha256, thread_id:randomUUID(), supervisor_pid:7890,
+    checked_at:new Date().toISOString(), artifacts:candidate.evidence.map(e => e.sha256),
+    status:'blocked', client_exited:true, supervisor_exited:true, stop_requested:false};
+  await db.query(`INSERT INTO tasks(id,task_type,status,claimed_by,claimed_at,description,payload,result,executor_kind,
+      blocked_reason,blocked_detail,blocked_at)
+    VALUES($1,'dev','blocked',$2,$3,$4,$5,$6,'headed-session','pr_not_merged','{"message":"PR_MERGE_UNVERIFIED"}',now())`,
+    [id,task.claimed_by,epoch,task.description,task.payload,task.result]);
+  const pool = {query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})};
+  const terminalHook = vi.fn();
+  const pr = {url:candidate.pr_url,state:'MERGED',headRefOid:candidate.head_sha,baseRefName:'main',
+    headRefName:task.payload.branch,isCrossRepository:false,mergedAt:'2026-12-23T13:00:00Z',mergeCommit:{oid:MERGE}};
+  const read = async args => {
+    if (args[0] === 'pr') return [{name:'required',bucket:'pass'}];
+    if (args[1].includes('/compare/')) return {status:'ahead',ancestor:MERGE};
+    if (args[1].includes('/commits/')) return {base:task.payload.base_sha};
+    return 'main';
+  };
+  const router = createCodingMergeGateRouter({pool, reconcileMerge:opts => reconcileVerifiedMerge({...opts,
+    historyGrant:grant, readPr:async()=>pr, verifyDelivery:(t,p)=>verifyCodingDelivery(t,p,read), terminalHook})});
+  const server = express().use(express.json()).use(router).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const token = randomUUID();
+  vi.stubEnv('CECELIA_INTERNAL_TOKEN',token);
+  async function post(history = proof, auth = token) {
+    const response = await fetch('http://127.0.0.1:'+server.address().port+'/reconcile',{
+      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+auth},
+      body:JSON.stringify({task_id:id,history})});
+    return {status:response.status,body:await response.json()};
+  }
+  try {
+    expect(await post(proof,'wrong')).toMatchObject({status:401});
+    expect(await post()).toMatchObject({status:200,body:{status:'completed',replay:false}});
+    expect(await post()).toMatchObject({status:200,body:{status:'completed',replay:true}});
+    const row = (await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+    expect(row.status).toBe('completed');
+    expect(row.result.ship_candidate).toEqual({...candidate,dod_report_links:[link]});
+    expect(row.result.ship_terminal).toMatchObject({merge_sha:MERGE,pending_criteria:[]});
+    expect(row.result.handoff).toMatchObject({verdict:'PASS',next_steps:[]});
+    expect(terminalHook).toHaveBeenCalledTimes(1);
+    expect((await db.query("SELECT * FROM task_events WHERE task_id=$1 AND event_type='verified_merge_reconciled'",[id])).rowCount).toBe(1);
+  } finally {
+    vi.unstubAllEnvs();
+    server.close();
   }
 });
