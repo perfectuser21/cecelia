@@ -257,8 +257,12 @@ test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', asy
   const env = { GITHUB_SHA: sha, DEPLOY_TOKEN: 'secret', BRAIN_URL: 'http://127.0.0.1:' + server.address().port };
   await assert.rejects(run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs')], { env }), error => {
     assert.match(error.stderr, /Director 发布被拒绝 503/);
-    assert.match(error.stderr, /stage=settlement_busy/);
-    assert.match(error.stderr, /stage=unknown/);
+    assert.equal(error.code, 1);
+    assert.deepEqual(error.stderr.split('\n').filter(line => line.startsWith('Director 503')), [
+      'Director 503 stage=settlement_busy',
+      'Director 503 stage=unknown',
+      'Director 503 stage=unknown',
+    ]);
     assert.doesNotMatch(error.stderr + error.stdout, /secret|private|file:|director-ci\.mjs|stage=version|stage=host/);
     return true;
   });
