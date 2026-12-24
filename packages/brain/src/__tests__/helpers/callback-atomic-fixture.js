@@ -175,7 +175,8 @@ export function transactionPhases() {
     if (sql === 'SAVEPOINT callback_progress') return 'PROGRESS_SAVEPOINT';
     if (sql === 'ROLLBACK TO SAVEPOINT callback_progress') return 'PROGRESS_ROLLBACK';
     if (sql === 'RELEASE SAVEPOINT callback_progress') return 'PROGRESS_RELEASE';
-    if (sql === 'SELECT id FROM tasks WHERE id=$1 FOR UPDATE') return 'LOCK';
+    if (sql === `SELECT id, payload->>'director_request' AS director_request,
+    payload->>'current_run_id' AS run_id, status FROM tasks WHERE id=$1 FOR UPDATE`) return 'LOCK';
     if (sql.includes('UPDATE tasks')) return 'UPDATE';
     if (sql.includes('INSERT INTO decision_log')) return 'INSERT';
     if (sql.includes('INSERT INTO progress_ledger')) return 'PROGRESS';

@@ -1,3 +1,4 @@
+import { CODING_MUTATION_TASK_TYPES } from './lib/task-type-registry.js';
 import { verifyDirectorDelivery } from './lib/director-delivery.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 /**
@@ -196,7 +197,7 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
   console.log(`[pr-callback] 匹配到任务: id=${taskId} title="${taskTitle}" status=${task.status}`);
 
   if (task.status !== 'completed' && (task.payload?.director_request || (repo === 'perfectuser21/cecelia'
-    && (task.payload?.work_kind === 'coding_mutation' || ['dev', 'codex_dev'].includes(task.task_type))))) {
+    && (task.payload?.work_kind === 'coding_mutation' || CODING_MUTATION_TASK_TYPES.includes(task.task_type))))) {
     let reason = task.payload?.director_request ? 'DIRECTOR_DELIVERY_PENDING' : null;
     if (!reason) {
       try {
