@@ -51,6 +51,24 @@ if (a[0] === 'build') {
   if (fault === 'tag-race') for (const tag of Object.keys(state.tags)) state.tags[tag] = e.OLD_IMAGE;
   save(); if(fault==='partial-build') fail('build loaded image then failed'); process.exit(0);
 }
+if (a.join(' ') === 'system dial-stdio') {
+  enforceCandidate();
+  const request = fs.readFileSync(0, 'utf8');
+  if (!request.startsWith('GET /v1.48/images/json?manifests=true HTTP/1.1\r\n')) fail('unexpected API request');
+  const Content = Number(e.CONTENT_BYTES ?? 268435456);
+  const Unpacked = Number(e.UNPACKED_BYTES ?? 805306368);
+  const Total = Content + Unpacked;
+  const manifest = {Kind:'image', Available:true, Size:{Content, Total},
+    ImageData:{Platform:{os:'linux', architecture:'amd64'}, Size:{Unpacked}}};
+  const entry = {Id:e.IMAGE, Size:Total, Manifests:[manifest]};
+  if (fault === 'wrong-image') entry.Id = e.OLD_IMAGE;
+  if (fault === 'unavailable') manifest.Available = false;
+  if (fault === 'inconsistent') manifest.Size.Total++;
+  const body = JSON.stringify(fault === 'duplicate' ? [entry, entry] : [entry]);
+  fs.writeSync(1, 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n' +
+    body.length.toString(16) + '\r\n' + body + '\r\n0\r\n\r\n');
+  process.exit(fault === 'disconnect' ? 1 : 0);
+}
 if (a[0] === 'image') {
   if (a[1] === 'ls') { if (fault === 'inventory') fail('inventory unavailable'); result(Object.keys(state.images).join('\n')); }
   if (a[1] === 'inspect') {
@@ -63,7 +81,7 @@ if (a[0] === 'image') {
     if (format === '{{.Size}}') {
       enforceCandidate();
       if (ref !== e.IMAGE) fail('expected immutable image ID');
-      result(fault === 'invalid-size' ? '0' : '1073741824');
+      result(fault === 'invalid-size' ? '0' : (e.CONTENT_BYTES ?? '268435456'));
     }
     if (format === '{{.Id}}') result(tamper && fault === prefix + 'id' ? e.OLD_IMAGE : id);
     if (format.includes('Architecture')) result(tamper && fault === prefix + 'platform' ? 'linux/arm64' : value.platform);

@@ -96,6 +96,7 @@ test('美国同设备挂载时按数据盘核算快照与镜像导入，严格�
       const result = f.run(`source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget ${arg}`);
       assert.equal(result.status, extra > 0 ? 0 : 1, result.stderr + result.stdout);
       assert.match(result.stdout, new RegExp(`us_available_bytes=${kib * 1024} required_bytes=${gib * 1024 ** 3}`));
+      assert.match(result.stdout, new RegExp('shortfall_bytes=' + Math.max(0, 1 - extra * 1024) + '\\b'));
     }
   }
 });
@@ -120,6 +121,27 @@ test('美国数据盘拒绝假挂载、重复记录及无效容量', t => {
     assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget').status, 1, value);
   }
 });
+
+test('同 SHA 重试按完整展开占用拒绝导入，不抵扣已有镜像', t => {
+  const f = fixture(t);
+  Object.assign(f.env, {ENV_REGION: 'us', US_FREE_KIB: '6291456',
+    CONTENT_BYTES: '514495782', UNPACKED_BYTES: String(1734795264 - 514495782)});
+  const result = runBuild(f);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stdout, /us_available_bytes=6442450944 required_bytes=7103504384 shortfall_bytes=661053441/);
+  assert.ok(!f.commands().some(a => a.includes('save') || a.includes('load') || a[0] === 'tag'));
+});
+
+for (const fault of ['wrong-image', 'unavailable', 'inconsistent', 'duplicate', 'disconnect']) {
+  test('无法确认展开占用时拒绝导入：' + fault, t => {
+    const f = fixture(t, fault);
+    f.env.ENV_REGION = 'us';
+    const result = runBuild(f);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /美国数据盘/);
+    assert.ok(!f.commands().some(a => a.includes('save') || a.includes('load') || a[0] === 'tag'));
+  });
+}
 
 for (const fault of ['low', 'invalid-size']) test('美国数据盘在导入前预留镜像大小和5GiB：' + fault, t => {
   const f = fixture(t, fault);
