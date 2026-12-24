@@ -78,7 +78,7 @@ beforeEach(async () => {
   });
   fixture=await privateFixtureDatabase('fleetdispatch',async db=>{
     // 复制已经迁移的正式列；所有数据和写入均留在本例的独立 schema。
-    for (const table of ['tasks','work_routing_receipts','task_dependencies','harness_gap_dependencies','initiative_runs',
+    for (const table of ['tasks','work_routing_receipts','task_dependencies','task_leases','harness_gap_dependencies','initiative_runs',
       'map_scope_repositories','execution_nodes','execution_node_versions','system_registry','execution_grants','task_runs',
       'working_memory','circuit_breaker_states','decision_log','task_events','device_locks','cecelia_events','workflows','harness_attempts']) {
       await db.query('CREATE TABLE '+table+' AS TABLE public.'+table+' WITH NO DATA');
@@ -181,7 +181,8 @@ it('全局 drain 阻止已获得单仓开发授权的 Workspace 候选进入 Fle
   }
 });
 
-it.each([false,true])('needs_rebase 保留原候选和运行，派发期间失权=%s', async lost => {
+it.each(['unchanged', 'new_owner', 'new_claim', 'lease_expired', 'cancelled'])(
+  'needs_rebase 保留原候选和运行，派发期间状态为 %s', async change => {
   const id = await enqueue(repo);
   const db = harness.pool;
   const run = randomUUID(), actor = 'original-worker';
@@ -192,8 +193,14 @@ it.each([false,true])('needs_rebase 保留原候选和运行，派发期间失�
   await db.query(`UPDATE tasks SET result=$2, payload=payload || $3::jsonb WHERE id=$1`,
     [id, result, {current_run_id: run}]);
   const executor = await import('../../executor.js');
+  let beforeFailure;
   const launch = vi.spyOn(executor, 'triggerCeceliaRun').mockImplementationOnce(async () => {
-    if (lost) await db.query("UPDATE tasks SET claimed_by=$2, claimed_at=clock_timestamp() WHERE id=$1", [id, actor]);
+    if (change === 'new_owner') await db.query("UPDATE tasks SET claimed_by=$2 WHERE id=$1", [id, actor]);
+    if (change === 'new_claim') await db.query("UPDATE tasks SET claimed_at=clock_timestamp() WHERE id=$1", [id]);
+    if (change === 'cancelled') await db.query("UPDATE tasks SET status='cancelled' WHERE id=$1", [id]);
+    if (change === 'lease_expired') await db.query(`INSERT INTO task_leases(task_id,claimer,claimed_at,lease_until)
+      SELECT id, claimed_by, claimed_at, now()-interval '1 minute' FROM tasks WHERE id=$1`, [id]);
+    beforeFailure = (await db.query('SELECT * FROM tasks WHERE id=$1', [id])).rows[0];
     return {success:false, error:'needs_rebase', detail:{branch, old_base_sha:base, new_base_sha:'e'.repeat(40)}};
   });
 
@@ -201,14 +208,14 @@ it.each([false,true])('needs_rebase 保留原候选和运行，派发期间失�
   expect(launch).toHaveBeenCalledTimes(1);
   const {rows:[task]} = await db.query('SELECT * FROM tasks WHERE id=$1', [id]);
   expect(task).toMatchObject({result,payload:{current_run_id:run,branch,base_sha:base}});
-  if (lost) {
-    expect(task).toMatchObject({status:'in_progress',claimed_by:actor,blocked_reason:null,metadata:{}});
+  if (change !== 'unchanged') {
+    expect(task).toEqual(beforeFailure);
   } else {
-    expect(task).toMatchObject({status:'blocked',blocked_reason:'needs_rebase',
+    expect(task).toMatchObject({status:'blocked',blocked_reason:'needs_rebase',claimed_by:null,claimed_at:null,
       blocked_detail:{branch,old_base_sha:base,new_base_sha:'e'.repeat(40),actor,run_id:run}});
     expect(task.blocked_detail.message).toContain('P-Stack');
   }
-  expect(outcome).toMatchObject({dispatched:false,reason:'needs_rebase',task_id:id});
+  expect(outcome).toMatchObject({dispatched:false,reason:'needs_rebase',task_id:id,parked:change === 'unchanged'});
   await dispatchNextTask(null);
   expect(launch).toHaveBeenCalledTimes(1);
   expect(hits).toEqual([]);
