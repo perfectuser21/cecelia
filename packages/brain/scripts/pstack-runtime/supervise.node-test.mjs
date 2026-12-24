@@ -168,14 +168,15 @@ test('读后结单与续租冲突时先停客户端，仅凭同单终态修正�
     const { options, current, state, calls } = setup();
     let stopped = false;
     let renewals = 0;
+    options.read = async () => {
+      if (!renewals) return current;
+      assert.ok(stopped);
+      return outcome === 'other' ? { id: 'other', status: 'completed' } : { ...current, status: outcome };
+    };
     options.run = async ({ signal }) => {
       calls.push('running');
       options.renew = async () => {
         renewals++;
-        options.read = async () => {
-          assert.ok(stopped);
-          return outcome === 'other' ? { id: 'other', status: 'completed' } : { ...current, status: outcome };
-        };
         return false;
       };
       await new Promise(resolve => signal.addEventListener('abort', resolve));
@@ -194,12 +195,13 @@ test('启动续租被拒后遇短断只复读终态，不重发心跳', async ()
   options.retryMs = 1;
   let reads = 0;
   let renewals = 0;
+  options.read = async () => {
+    if (!renewals) return task;
+    if (++reads === 1) throw Error('brain_unavailable');
+    return { id, status: 'completed' };
+  };
   options.renew = async () => {
     renewals++;
-    options.read = async () => {
-      if (++reads === 1) throw Error('brain_unavailable');
-      return { id, status: 'completed' };
-    };
     return false;
   };
   await supervise(options);
