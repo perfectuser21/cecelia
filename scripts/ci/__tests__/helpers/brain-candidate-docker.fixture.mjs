@@ -60,6 +60,11 @@ if (a[0] === 'image') {
     const tamper = !state.tags[ref] && id === e.IMAGE;
     const format = option('--format');
     if (format === '{{json .}}') result(JSON.stringify({Id:id,RepoTags:Object.keys(state.tags).filter(tag=>state.tags[tag]===id),RepoDigests:fault==='self-digest'?['cecelia-brain@'+id]:fault==='foreign-self-digest'?['other-repo@'+id]:fault==='wrong-self-digest'?['cecelia-brain@'+e.OLD_IMAGE]:fault==='multiple-self-digests'?['cecelia-brain@'+id,'other-repo@'+id]:fault==='digest'?['repo@sha256:digest']:[],Config:{Env:['GIT_SHA='+value.sha]}}));
+    if (format === '{{.Size}}') {
+      enforceCandidate();
+      if (ref !== e.IMAGE) fail('expected immutable image ID');
+      result(fault === 'invalid-size' ? '0' : '1073741824');
+    }
     if (format === '{{.Id}}') result(tamper && fault === prefix + 'id' ? e.OLD_IMAGE : id);
     if (format.includes('Architecture')) result(tamper && fault === prefix + 'platform' ? 'linux/arm64' : value.platform);
     if (format.includes('Config.Env')) result('GIT_SHA=' + (tamper && fault === prefix + 'sha' ? 'c'.repeat(40) : value.sha));
@@ -134,6 +139,13 @@ if (a[0] === 'exec') {
   const name = a.find(value => ['cecelia-node-brain','cecelia-admission-brain','cecelia-admission-db','e'.repeat(64)].includes(value));
   if (name === 'cecelia-node-brain') {
     enforceProduction();
+    if (a.slice(2).join(' ') === 'df -Pk /run/cecelia-docker-data') {
+      const free = e.US_FREE_KIB ?? '25000000';
+      const mount = fault === 'wrong-mount' ? '/' : '/run/cecelia-docker-data';
+      console.log('Filesystem 1024-blocks Used Available Capacity Mounted on');
+      console.log('fixture 30000000 5000000 ' + free + ' 10% ' + mount);
+      process.exit(fault === 'df-failed' ? 1 : 0);
+    }
     if (contains('pg_database_size')) result(fault==='capacity-invalid'?'9007199254740992':fault==='capacity-reserve'?'999999999999':'100000000');
     if (contains('pg_dump')) { if (fault === 'dump') fail('dump failed'); if(fault==='dump-empty')process.exit(0);if(fault==='dump-partial'){fs.writeSync(1,'partial');fail('producer failed after bytes');} result('snapshot'); }
     fail('unexpected production exec');

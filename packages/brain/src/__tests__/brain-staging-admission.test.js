@@ -67,6 +67,9 @@ case "$1" in
   echo container; exit 0;;
  exec)
   if [[ "$*" == *pg_database_size* ]]; then echo 100000000; exit 0; fi
+  if [[ "$*" == 'exec cecelia-node-brain df -Pk /run/cecelia-docker-data' ]]; then
+   printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 30000000 5000000 25000000 10%% /run/cecelia-docker-data\n'; exit 0
+  fi
   if [[ "$*" == *'df -Pk'* ]]; then if [[ "$MODE" == disk-full ]]; then printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 1000 950 50 95%% /\n'; exit; fi; printf "Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 30000000 5000000 25000000 10%% /\n"; exit 0; fi
   if [[ "$*" == *pg_dump* ]]; then echo dump; exit 0; fi
   if [[ "$*" == *pg_restore* ]]; then

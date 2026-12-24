@@ -134,6 +134,9 @@ NODE
   candidate_verify_image candidate_docker "$CANDIDATE_ID" "$BUILD_SHA"
   build_phase_completed image_build
   # 用 ID 导出不携带可变发布 tag；任一端失败均拒绝晋升。
+  if [[ "${ENV_REGION:-}" == us ]]; then
+    brain_us_disk_budget "$CANDIDATE_ID" || { echo '美国数据盘余量不足或未知，禁止镜像导入' >&2; exit 1; }
+  fi
   build_phase_begin image_transfer
   candidate_docker image save "$CANDIDATE_ID" | docker image load
   candidate_verify_image docker "$CANDIDATE_ID" "$BUILD_SHA"

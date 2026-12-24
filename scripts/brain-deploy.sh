@@ -227,7 +227,7 @@ if [[ "$DEPLOY_MODE" == "docker" ]]; then
         echo "  [dry-run] bash $SCRIPT_DIR/brain-build.sh"
     else
         export BRAIN_CANDIDATE_OWNERSHIP_FILE="$ROOT_DIR/logs/brain-candidate-$(node -e 'process.stdout.write(require("crypto").randomUUID())').json"
-        bash "$SCRIPT_DIR/brain-build.sh"
+        ENV_REGION="$ENV_REGION" bash "$SCRIPT_DIR/brain-build.sh"
     fi
     echo ""
 

@@ -87,8 +87,45 @@ function fixture(t, fault = '', context = 'mac-studio') {
 const runBuild = f => f.run('bash scripts/brain-build.sh');
 const runStage = f => f.run(`set -euo pipefail; SCRIPT_DIR="$PWD/scripts"; ROOT_DIR="$PWD"; source scripts/lib/brain-staging.sh; brain_release_lock; stage_candidate "$EXPECTED_SHA" "$IMAGE" 1.0.0`);
 
+for (const fault of ['low', 'invalid-size']) test('美国数据盘在导入前预留镜像大小和5GiB：' + fault, t => {
+  const f = fixture(t, fault);
+  f.env.ENV_REGION = 'us';
+  if (fault === 'low') f.env.US_FREE_KIB = String(6 * 1024 ** 2);
+  const result = runBuild(f);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stderr, /美国数据盘/);
+  assert.ok(!f.commands().some(a => a.includes('save') || a.includes('load')));
+  assert.equal(f.state('local').tags['cecelia-brain:1.0.0'], oldImage);
+  assert.equal(f.state('local').tags['cecelia-brain:latest'], oldImage);
+});
+
+for (const fault of ['low', 'invalid', 'wrong-mount', 'df-failed']) test('美国数据盘异常在快照前阻止导出：' + fault, t => {
+  const f = fixture(t, fault);
+  f.env.ENV_REGION = 'us';
+  if (fault === 'low') f.env.US_FREE_KIB = String(5 * 1024 ** 2);
+  if (fault === 'invalid') f.env.US_FREE_KIB = '9007199254740993';
+  const result = runStage(f);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stderr, /美国数据盘/);
+  assert.equal(f.receipt().phase, 'disk-budget');
+  assert.ok(!f.commands().some(a => a.some(arg => arg.includes('pg_dump') || arg.includes('pg_restore'))));
+});
+
+test('美国数据盘在镜像导入后重新采样，不复用构建时的充足余量', t => {
+  const f = fixture(t);
+  f.env.ENV_REGION = 'us';
+  const build = runBuild(f);
+  assert.equal(build.status, 0, build.stderr);
+  f.env.US_FREE_KIB = '100';
+  assert.equal(runStage(f).status, 1);
+  assert.equal(f.commands().filter(a => a.includes('/run/cecelia-docker-data')).length, 2);
+  assert.ok(!f.commands().some(a => a.some(arg => arg.includes('pg_dump'))));
+});
+
 test('完整快照导出实际使用低压缩，保留完整参数且stdout只有归档字节', t => {
-  const f = fixture(t), result = runStage(f);
+  const f = fixture(t);
+  f.env.ENV_REGION = 'us';
+  const result = runStage(f);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const dump = f.commands().find(a => a[0] === 'exec' && a[1] === 'cecelia-node-brain' && a[2] === 'sh');
   assert.ok(dump, '必须执行生产Brain的导出入口');

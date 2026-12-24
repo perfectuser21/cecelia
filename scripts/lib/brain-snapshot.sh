@@ -40,6 +40,9 @@ stage_snapshot_restore() {
     available=$(candidate_docker exec "$snapshot_container" df -Pk /var/lib/postgresql/data | awk 'NR==2 {print $4}')
     reserve=$(stage_snapshot_budget "$estimated" "$available") || { echo 'Docker盘不足以安全恢复候选快照或容量非法' >&2; return 1; }
     echo "[staging] request=$request_id sha=$sha database_bytes=$estimated available_kib=$available reserve_bytes=$reserve"
+    if [[ "${ENV_REGION:-}" == us ]]; then
+        brain_us_disk_budget || { echo '美国数据盘余量不足或未知，禁止快照导出' >&2; return 1; }
+    fi
     phase=snapshot-restore
     stage_timing_begin export_transfer_restore
     stage_snapshot_identity
