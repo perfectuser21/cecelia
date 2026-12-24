@@ -35,7 +35,8 @@ candidate_docker() {
 
 # 美国生产库与 Docker 共用数据盘。只读挂载缺失时不能接受容器根盘的余量。
 brain_us_disk_budget() {
-    local image_bytes=0 sample mount=/run/cecelia-docker-data
+    local compose="${COMPOSE_FILE:-}" image_bytes=0 sample mount=/run/cecelia-docker-data
+    [[ "${compose##*/}" != docker-compose.yml ]] || return 0
     if [[ -n "${1:-}" ]]; then
         image_bytes=$(candidate_docker image inspect --format '{{.Size}}' "$1") || return 1
         [[ "$image_bytes" =~ ^[1-9][0-9]*$ ]] || return 1
