@@ -101,6 +101,16 @@ export function readTools({ areaId, get, project, task }) {
   }
 
   return {
+    find_project_request: {
+      description: '按提交时的项目和 request_id 回查任务 ID。空值表示未确认，不要重发。取得 ID 后用 get_task_result 查看运行阶段、阻塞原因和结果凭证，用 get_task_dependencies 查依赖。',
+      inputSchema: z.strictObject({ project_id: id, request_id: z.uuid() }),
+      async run({ project_id, request_id }) {
+        await project(project_id);
+        const query = new URLSearchParams({ area_id: areaId, project_id });
+        return z.object({ task_id: id.nullable() }).parse(
+          await get(`workflow-foundation/director/requests/${request_id}?${query}`));
+      },
+    },
     list_tasks: {
       description: '分页读取指定项目任务的标题、状态、优先级和时间。',
       inputSchema: z.strictObject({ project_id: id, ...page }),

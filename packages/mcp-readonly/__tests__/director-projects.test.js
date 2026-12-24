@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { managementTools } from '../src/director-management.js';
 import { projectTools } from '../src/director-projects.js';
 import { readTools } from '../src/director-reads.js';
 
@@ -136,4 +137,37 @@ it('目录按授权项目分页，分开显示当前定义、执行准入、Dire
   expect(() => call('list_project_workflows', { ...args, area_id: areaId })).toThrow();
   project.mockRejectedValueOnce(new Error('项目越权'));
   await expect(call('list_project_workflows', args)).rejects.toThrow();
+});
+
+it('派发默认关闭，限制调用形状，超时只按原请求回查，不重发', async () => {
+  const env = { DIRECTOR_MANAGEMENT_READS: '1', DIRECTOR_AREA_ID: areaId, CECELIA_INTERNAL_TOKEN: 'isolated-test' };
+  expect(managementTools(env).submit_project_goal).toBeUndefined();
+  const registry = managementTools({ ...env, DIRECTOR_INTAKE_WRITE: '1' });
+  const submit = registry.submit_project_goal;
+  const request_id = '3f8aa758-e24f-4be1-b30a-2e8454dcc9af';
+  const input = { project_id: id, request_id, kind: 'workflow', goal: '生成汇总', title: '汇总',
+    workflow_id: areaId };
+  const args = { ...input, confirm: 'QUEUE_AND_EXECUTE' };
+  for (const bad of [{ confirm: undefined }, { task_type: 'dev' }, { kind: 'coding' }, { script: '外部' },
+    { workflow_id: undefined }, { area_id: id }, { payload: {} }, { device_id: id }, { depends_on: [id] }]) {
+    expect(submit.inputSchema.safeParse({ ...args, ...bad }).success).toBe(false);
+  }
+  const fetch = vi.fn().mockRejectedValueOnce(new Error('超时'))
+    .mockResolvedValueOnce(Response.json(row))
+    .mockResolvedValueOnce(Response.json({ task_id: id, raw: '机密' }));
+  vi.stubGlobal('fetch', fetch);
+  try {
+    await expect(submit.run(submit.inputSchema.parse(args))).rejects.toThrow();
+    const lookup = registry.find_project_request;
+    expect(await lookup.run(lookup.inputSchema.parse({ project_id: id, request_id }))).toEqual({ task_id: id });
+    expect(fetch.mock.calls.map(([, opt]) => opt.method)).toEqual(['POST', 'GET', 'GET']);
+    const base = 'http://127.0.0.1:5221/api/brain/workflow-foundation/director/requests';
+    expect(fetch.mock.calls[0][0]).toBe(base);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ ...input, area_id: areaId });
+    expect(fetch.mock.calls[2][0]).toBe(`${base}/${request_id}?area_id=${areaId}&project_id=${id}`);
+    expect(fetch.mock.calls.map(([, opt]) => opt.headers['X-Internal-Token']))
+      .toEqual(['isolated-test', undefined, 'isolated-test']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

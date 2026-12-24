@@ -9,7 +9,7 @@ import {rateLimit} from 'express-rate-limit';
 import {TASK_MUTATION_RATE_LIMIT_OPTIONS} from './task-mutation-rate-limit.js';
 import defaultPool from '../db.js';
 import {internalAuth,internalAuthOrLoopback} from '../middleware/internal-auth.js';
-import { directorCatalog } from '../workflow-foundation/director.js';
+import { directorCatalog, directorRequest, directorTask } from '../workflow-foundation/director.js';
 import {listFoundationCatalog,createFoundationTask} from '../workflow-foundation/registry.js';
 import {claimFoundationTask,prepareFoundationTask,resumePreclaimTask} from '../workflow-foundation/claim.js';
 import {attestStandaloneNotionTask,authorizeStandaloneOutreach,claimStandaloneNotionTask,finishStandaloneNotionTask} from '../workflow-foundation/standalone-notion.js';
@@ -36,6 +36,8 @@ export function createWorkflowFoundationRouter({pool=defaultPool,services={}}={}
  router.post('/coordination/:tenant/:request/confirm',
   (req,res,next)=>process.env.CECELIA_INTERNAL_TOKEN?internalAuth(req,res,next):res.status(503).json({error:'coordination_auth_unconfigured'}),
   handle(req=>tenantBoard(pool,registryFromEnvironment(),req.params.tenant).confirm(req.params.request,req.body)));
+ router.get('/director/requests/:request_id',handle(req=>directorTask(pool,req.query,req.params.request_id)));
+ router.post('/director/requests',handle(req=>directorRequest(pool,req.body,services.env)));
  router.get('/catalog',handle(()=>listFoundationCatalog(pool)));
  router.post('/tasks',handle(req=>createFoundationTask(pool,req.body,services)));
  router.post('/operator/tasks',
