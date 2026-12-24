@@ -64,6 +64,13 @@ const publicReasons = new Set([
   'foundation_native_agent_required', 'escalation_graceful_degrade', 'escalation_emergency_brake',
 ]);
 
+function isFoundationWorkflow(row) {
+  return row.task_type === 'workflow_dispatch' && (
+    row.payload?.director_request_id || row.payload?.commander_protocol === 'commander-foundation-v1' ||
+    row.result?.foundation_runner || row.result?.foundation_reconciliation
+  );
+}
+
 function progress(row) {
   if (row.status === 'dep_failed') return { phase: row.status, reason: 'dependency_failed' };
   if (row.status === 'quota_exhausted') return { phase: row.status, reason: 'quota_exhausted' };
@@ -73,7 +80,7 @@ function progress(row) {
     return { phase: row.status, reason: reason ?? 'reason_unavailable' };
   }
   if (row.status !== 'in_progress') return { phase: row.status };
-  if (row.task_type === 'workflow_dispatch') {
+  if (isFoundationWorkflow(row)) {
     const runner = row.result?.foundation_runner;
     if (runner?.run_id && row.result?.foundation_agent_process?.run_id === runner.run_id) {
       return { phase: 'agent_exited' };
@@ -117,7 +124,7 @@ function workflowResult(row) {
 }
 
 function deliveryResult(row) {
-  if (row.task_type === 'workflow_dispatch') return workflowResult(row);
+  if (isFoundationWorkflow(row)) return workflowResult(row);
   const result = row.payload?.director_request_id
     ? z.object({ handoff: verdict.nullish() }).parse(row.result ?? {})
     : resultFields.nullish().parse(row.result) ?? {};

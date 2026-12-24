@@ -197,7 +197,8 @@ it('工作流按同次运行读取验收凭证，不输出流程输入、原始�
 
 it('区分排队、执行、待复核、失败，仅展示明确的原因码和证据缺项', async () => {
   const { call, task } = fixture();
-  const workflow = { ...row, task_type: 'workflow_dispatch', status: 'queued' };
+  const workflow = { ...row, task_type: 'workflow_dispatch', status: 'queued',
+    payload: { director_request_id: randomUUID() } };
   task.mockResolvedValueOnce(workflow);
   const queued = await call('get_task_result', ref);
   expect(queued.task.phase).toBe('queued');
@@ -212,4 +213,29 @@ it('区分排队、执行、待复核、失败，仅展示明确的原因码和�
   const failed = await call('get_task_result', ref);
   expect(failed.task.reason).toBe('reason_unavailable');
   expect(JSON.stringify(failed)).not.toContain('机密');
+});
+
+it.each(['completed', 'failed', 'blocked'])('公共 Runner %s 沿用原摘要和交接，不要求 Foundation 凭证', async status => {
+  const { call, task } = fixture();
+  const summary = '公共Runner独立验收与中央记录读回已完成';
+  task.mockResolvedValueOnce({ ...row, status, task_type: 'workflow_dispatch', result: {
+    actor: 'common-runner', workflow_common_runner: { run_id: randomUUID() }, summary,
+    evidence: [{ receipt: '机密' }], handoff: { summary: '保持原task/run身份完成归位', next_steps: [] },
+  } });
+  expect((await call('get_task_result', ref)).result).toEqual({ summary, handoff: { next_steps: [] } });
+});
+
+it('Foundation 执行前失败可回读未启动凭证，隐藏原始诊断', async () => {
+  const { call, task } = fixture();
+  const run_id = randomUUID();
+  const proof = { run_id, status: 'failed', dbos_status: 'NOT_STARTED' };
+  task.mockResolvedValueOnce({ ...row, status: 'failed', task_type: 'workflow_dispatch',
+    payload: { commander_protocol: 'commander-foundation-v1' }, result: {
+      foundation_runner: { task_id, run_id },
+      foundation_reconciliation: { ...proof, reason_code: '机密' },
+      handoff: { task_id, verdict: 'FAIL' },
+    } });
+  expect((await call('get_task_result', ref)).result).toEqual({
+    foundation_reconciliation: proof, handoff: { task_id, verdict: 'FAIL' }, missing: [],
+  });
 });
