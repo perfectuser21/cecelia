@@ -60,3 +60,16 @@ export function fixedLocalSourceOptions(root,repo,options={}){
  const read=createFixedLocalSourceReader(root,repo,options),text=value=>value===null?null:Buffer.from(value).toString('utf8');
  return {...options,readFile:(location,settings)=>{const value=read(location,settings);return value?.then?value.then(text):text(value);}};
 }
+
+export function createLocalWorkspaceMainVerifier(root) {
+  return async ({ previous, revision }) => {
+    if (previous === revision || ![previous, revision].every(sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha))) return false;
+    try {
+      fixedLocalGit(root, ['merge-base', '--is-ancestor', previous, revision]);
+      const main = fixedLocalGit(root, ['show-ref', '--verify', '--hash', 'refs/heads/main'], { encoding: 'utf8' });
+      return main.trim() === revision;
+    } catch {
+      return false;
+    }
+  };
+}
