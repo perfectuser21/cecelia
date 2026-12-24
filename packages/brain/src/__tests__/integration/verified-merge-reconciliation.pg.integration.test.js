@@ -325,6 +325,9 @@ it('受保护复核只恢复已退出的误阻塞原单，原始证据不变，�
     expect(row.result.handoff).toMatchObject({verdict:'PASS',next_steps:[]});
     expect(terminalHook).toHaveBeenCalledTimes(1);
     expect((await db.query("SELECT * FROM task_events WHERE task_id=$1 AND event_type='verified_merge_reconciled'",[id])).rowCount).toBe(1);
+    await db.query("UPDATE pg_temp.tasks SET description='已变化' WHERE id=$1",[id]);
+    expect(await post()).toMatchObject(refused('SNAPSHOT_CHANGED'));
+    await db.query("UPDATE pg_temp.tasks SET description=$2 WHERE id=$1",[id, task.description]);
     await db.query("UPDATE pg_temp.tasks SET result=jsonb_set(result,'{handoff,verdict}',to_jsonb('FAIL'::text)) WHERE id=$1",[id]);
     expect(await post()).toMatchObject(refused('TERMINAL_CONFLICT'));
   } finally {
