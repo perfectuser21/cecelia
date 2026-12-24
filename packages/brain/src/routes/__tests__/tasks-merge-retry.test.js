@@ -129,3 +129,12 @@ it.each([
   expect(response.body.reason).toBe(reason);
   expect(writes).toEqual(expectedWrites);
 });
+
+it.each([undefined, null, '', {length:0}])('终态待验项字段缺失或不是数组 %s 时须补证', async pending_criteria => {
+  const ship_terminal = {...terminal, pending_criteria};
+  const response = await request(app).patch('/tasks/'+id).send({status:'completed', result:{ship_terminal}});
+  expect(response.status).toBe(422);
+  expect(response.body).toMatchObject({code:'PR_MERGE_UNVERIFIED', reason:'pr_evidence_pending'});
+  expect(writes).toEqual([]);
+  expect(fx.relay).not.toHaveBeenCalled();
+});
