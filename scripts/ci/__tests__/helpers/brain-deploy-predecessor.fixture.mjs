@@ -79,7 +79,7 @@ if(e.FULL_SCENARIO.startsWith('handoff-')){
  if(original[0]==='rm'){if(original.includes('cecelia-node-brain')){fs.appendFileSync(e.FULL_HANDOFF_LOG,'blue-removed\n');full.production.status='absent';fs.writeFileSync(disk,JSON.stringify(full));}process.exit(0);}
  if(original[0]==='inspect'&&original.includes('cecelia-node-brain')){
   if(format.includes('NetworkSettings.Networks')){console.log('host');process.exit(0);}
-  if(format.includes('.Mounts'))process.exit(0);
+  if(format.startsWith('{{range .Mounts}}-v '))process.exit(0);
   if(format.includes('.Config.Env')){console.log(format.includes('json .Config.Env')?JSON.stringify(['DB_NAME=cecelia']):'DB_NAME=cecelia');process.exit(0);}
  }
 }
