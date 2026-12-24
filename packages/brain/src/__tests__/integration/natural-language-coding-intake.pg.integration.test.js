@@ -1,3 +1,4 @@
+import { seedWorkspaceScope, verifyWorkspaceFile } from '../helpers/workspace-file-intake.js';
 import { checkInvestigationIntake } from './coding-investigation-intake-cases.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ app.use('/api/brain', router);
 const post = (route, body) => request(app).post('/api/brain/intent/' + route).send(body);
 const originalQuery = pool.query;
 const originalConnect = pool.connect;
-let client, projectId, workspaceCheckout, workspaceRun;
+let client, projectId, workspaceCheckout, workspaceHead, workspaceRun;
 
 beforeAll(async () => {
   await verifyDebt02Scratch(pool);
@@ -48,6 +49,15 @@ beforeAll(async () => {
     'INSERT INTO projects (name, repo_path) VALUES ($1,$2) RETURNING id',
     ['Toonflow', 'https://github.com/' + repo],
   )).rows[0].id;
+  workspaceCheckout = await mkdtemp(join(tmpdir(), 'workspace-intake-git-'));
+  const git = (...args) => execFileSync('git', args, { cwd: workspaceCheckout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '--quiet');
+  git('-c', 'user.name=Workspace Intake Test', '-c', 'user.email=intake@example.test',
+    'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  workspaceHead = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', workspaceHead);
+  vi.stubEnv('REPO_ROOT_ZENITHJOY', workspaceCheckout);
+
   const transaction = {
     query: (sql, args) => client.query(sql === 'BEGIN' ? 'SAVEPOINT intent_api'
       : sql === 'COMMIT' ? 'RELEASE SAVEPOINT intent_api'
@@ -77,26 +87,6 @@ afterAll(async () => {
 const counts = async () => (await client.query(`SELECT
   (SELECT count(*)::int FROM projects) AS projects,
   (SELECT count(*)::int FROM tasks) AS tasks`)).rows[0];
-
-async function seedWorkspaceScope() {
-  const decisionId = randomUUID();
-  const manifestId = randomUUID();
-  const runId = randomUUID();
-  workspaceRun = runId;
-  const digest = randomUUID().replaceAll('-', '').repeat(2);
-  await client.query(`INSERT INTO decisions(id,category,topic,decision)
-    VALUES($1,'testing','Workspace intake fixture','开发文档范围')`, [decisionId]);
-  await client.query(`INSERT INTO map_manifest_versions(
-    id,scope_key,version,source_decision_id,manifest,digest,status,activated_at
-    ) VALUES($1,$2,1,$3,$4,$5,'active',NOW())`,
-  [manifestId, workspaceRepo, decisionId, { schema_version: 1, scope_key: workspaceRepo }, digest]);
-  await client.query(`INSERT INTO map_projection_runs(
-    id,scope_key,manifest_version_id,manifest_digest,fact_revisions,
-    projector_version,projection_digest,status,activated_at
-    ) VALUES($1,$2,$3,$4,'{}','test-v1',$4,'active',NOW())`, [runId, workspaceRepo, manifestId, digest]);
-  await client.query(`INSERT INTO map_projection_nodes(run_id,node_id,node_type,node_key,name)
-    VALUES($1,$2,'capability',$3,'开发文档')`, [runId, randomUUID().replaceAll('-', '').repeat(2), workspaceMapNode]);
-}
 
 verifyRegisteredFileIntake({ getClient: () => client, post, counts, app });
 
@@ -167,17 +157,11 @@ describe('Workspace 自然语言编码入口', () => {
     expect(await counts()).toEqual(before);
   });
 
-  it('真实地图范围与 Git 基线齐备时进入现有 Workspace 开发路径', async () => {
-    await seedWorkspaceScope();
-    workspaceCheckout = await mkdtemp(join(tmpdir(), 'workspace-intake-git-'));
-    const git = (...args) => execFileSync('git', args, { cwd: workspaceCheckout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    git('init', '--quiet');
-    git('-c', 'user.name=Workspace Intake Test', '-c', 'user.email=intake@example.test',
-      'commit', '--quiet', '--allow-empty', '-m', 'fixture');
-    const workspaceHead = git('rev-parse', 'HEAD');
-    git('update-ref', 'refs/remotes/origin/main', workspaceHead);
-    vi.stubEnv('REPO_ROOT_ZENITHJOY', workspaceCheckout);
+  it('Workspace 唯一业务文件只按当前精确归属派发', () =>
+    verifyWorkspaceFile({ client, app, post, counts, workspaceRepo, workspaceMapNode }));
 
+  it('真实地图范围与 Git 基线齐备时进入现有 Workspace 开发路径', async () => {
+    workspaceRun = await seedWorkspaceScope(client, workspaceRepo, workspaceMapNode);
     const input = explicitWorkspaceRequest;
     const before = await counts();
     const body = { input, options: { mapScope: [workspaceMapNode] } };
