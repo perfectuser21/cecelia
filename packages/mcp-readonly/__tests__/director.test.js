@@ -365,22 +365,27 @@ it('优先级调优要求确认、拒绝越界并通过正式 PATCH 回读', asy
   replies(parent, row, { id: taskId, priority: 'P0' }, parent, { ...row, priority: 'P0' });
   expect(await invoke('set_task_priority', args)).toEqual({ id: taskId, project_id: projectId, priority: 'P0' });
   const write = fetch.mock.calls.find(([, options]) => options.method === 'PATCH');
-  expect(write[0]).toBe(`http://127.0.0.1:5221/api/brain/tasks/${taskId}`);
+  expect(write[0]).toBe(`http://127.0.0.1:5221/api/brain/tasks/tasks/${taskId}`);
   expect(JSON.parse(write[1].body)).toEqual({ priority: 'P0' });
 });
 
-it('提交待决策创建 owner_decision 且回读归属，不代替 owner 审批', async () => {
+it('提交待决策经任务阻塞正式协议创建可审批 owner_decision，不直写 pending-actions', async () => {
   enable(true);
   const actionId = '4aa5d111-4784-45ea-a60d-462887fc5fd3';
+  const deadline = '2027-01-02T03:04:05.000Z';
   const args = { project_id: projectId, task_id: taskId, question: '选择发布窗口',
+    options: ['A: 今晚', 'B: 明早'], default: 'B', deadline, reversible: true,
     confirm: 'SUBMIT_OWNER_DECISION' };
   const action = { id: actionId, action_type: 'owner_decision', status: 'pending_approval',
-    context: { requester: 'project-director', project_id: projectId, area_id: areaId, task_id: taskId,
-      question: args.question } };
-  replies(parent, row, { success: true, actions: [] },
-    { id: actionId, action_type: 'owner_decision', status: 'pending_approval' },
-    { success: true, action }, parent, row, { success: true, actions: [action,
-      { ...action, id: taskId, context: { ...action.context, area_id: taskId, question: '不可见' } }] });
+    source: 'owner_decision_guard', signature: `owner-decision:${taskId}`,
+    params: { task_id: taskId, default: 'B', reversible: true },
+    context: { task_id: taskId, question: args.question, deadline } };
+  const blocked = { ...row, status: 'blocked', blocked_reason: 'owner_decision', blocked_detail: {
+    question: args.question, options: args.options, default: args.default, deadline,
+    reversible: true, waiting_on: 'human',
+  } };
+  replies(parent, row, { success: true }, parent, blocked, { success: true, actions: [action] },
+    parent, blocked, { success: true, actions: [action] });
   expect(await invoke('submit_owner_decision', args)).toEqual({ action_id: actionId, project_id: projectId,
     task_id: taskId, status: 'pending_approval', created: true });
   expect(await invoke('submit_owner_decision', args)).toEqual({ action_id: actionId, project_id: projectId,
@@ -388,9 +393,11 @@ it('提交待决策创建 owner_decision 且回读归属，不代替 owner 审�
   const writes = fetch.mock.calls.filter(([, options]) => options.method === 'POST');
   expect(writes).toHaveLength(1);
   const write = writes[0];
-  expect(write[0]).toBe('http://127.0.0.1:5221/api/brain/pending-actions');
-  expect(JSON.parse(write[1].body)).toMatchObject({ action_type: 'owner_decision', requester: 'project-director',
-    context: { project_id: projectId, area_id: areaId, task_id: taskId, question: args.question } });
+  expect(write[0]).toBe(`http://127.0.0.1:5221/api/brain/tasks/${taskId}/block`);
+  expect(JSON.parse(write[1].body)).toEqual({ reason: 'owner_decision', detail: {
+    question: args.question, options: args.options, default: args.default, deadline,
+    reversible: true, waiting_on: 'human',
+  } });
 });
 
 it('任务日志先核实归属，只返回统一脱敏后的行且不泄露路径', async () => {

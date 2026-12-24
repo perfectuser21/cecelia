@@ -105,7 +105,7 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
       run: ({ project_id, task_id, priority }) => once(`priority:${task_id}`, async () => {
         if (project_id !== allowedProject) throw new Error('未授权项目');
         await task(project_id, task_id);
-        await patch(`tasks/${task_id}`, { priority });
+        await patch(`tasks/tasks/${task_id}`, { priority });
         const row = await task(project_id, task_id);
         if (row.priority !== priority) throw new Error('优先级回读不符');
         return { id: row.id, project_id, priority };
@@ -114,32 +114,46 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
 
     tools.submit_owner_decision = {
       write: true,
-      description: '为已授权项目任务提交 owner_decision 待办，不执行或代替 owner 审批。',
+      description: '按正式任务阻塞协议为已授权项目提交 owner_decision，不执行或代替 owner 审批。',
       inputSchema: z.strictObject({
         project_id: uuid, task_id: uuid, question: z.string().trim().min(1).max(2048),
+        options: z.array(z.string().trim().min(1).max(512)).min(2).max(10),
+        default: z.string().trim().min(1).max(512), deadline: z.string().datetime(),
+        reversible: z.boolean(),
         confirm: z.literal('SUBMIT_OWNER_DECISION'),
       }),
-      run: ({ project_id, task_id, question }) => once(`decision:${task_id}`, async () => {
+      run: ({ project_id, task_id, question, options, default: defaultChoice, deadline, reversible }) =>
+        once(`decision:${task_id}`, async () => {
         if (project_id !== allowedProject) throw new Error('未授权项目');
-        await task(project_id, task_id);
-        const pending = await get('pending-actions');
-        const existing = Array.isArray(pending?.actions) ? pending.actions.find(action =>
+        const before = await task(project_id, task_id);
+        const signature = `owner-decision:${task_id}`;
+        const expectedDetail = { question, options, default: defaultChoice, deadline, reversible, waiting_on: 'human' };
+        const hasProtocol = row => row.status === 'blocked' && row.blocked_reason === 'owner_decision' &&
+          row.blocked_detail?.question === question && row.blocked_detail?.default === defaultChoice &&
+          row.blocked_detail?.deadline === deadline && row.blocked_detail?.reversible === reversible &&
+          row.blocked_detail?.waiting_on === 'human' && Array.isArray(row.blocked_detail?.options) &&
+          row.blocked_detail.options.length === options.length &&
+          row.blocked_detail.options.every((option, index) => option === options[index]);
+        const findAction = pending => Array.isArray(pending?.actions) ? pending.actions.find(action =>
           action?.action_type === 'owner_decision' && action.status === 'pending_approval' &&
-          action.context?.requester === 'project-director' && action.context?.area_id === areaId &&
-          action.context?.project_id === project_id && action.context?.task_id === task_id &&
-          action.context?.question === question && uuid.safeParse(action.id).success) : null;
-        if (existing) return { action_id: existing.id, task_id, project_id,
-          status: 'pending_approval', created: false };
-        const created = await post('pending-actions', { action_type: 'owner_decision',
-          requester: 'project-director', context: { project_id, area_id: areaId, task_id, question } });
-        const result = await get(`pending-actions/${created.id}`);
-        const action = result.action;
-        if (action?.id !== created.id || action.action_type !== 'owner_decision' ||
-            action.status !== 'pending_approval' || action.context?.requester !== 'project-director' ||
-            action.context?.project_id !== project_id || action.context?.area_id !== areaId ||
-            action.context?.task_id !== task_id || action.context?.question !== question) {
-          throw new Error('待决策归属不符');
+          action.source === 'owner_decision_guard' && action.signature === signature &&
+          action.params?.task_id === task_id && action.context?.task_id === task_id &&
+          uuid.safeParse(action.id).success) : null;
+        if (hasProtocol(before)) {
+          const existing = findAction(await get('pending-actions'));
+          if (!existing) throw new Error('任务缺少可审批的负责人决策待办');
+          return { action_id: existing.id, task_id, project_id,
+            status: 'pending_approval', created: false };
         }
+        if (before.status === 'blocked') throw new Error('任务已因其他原因阻塞');
+        await post(`tasks/${task_id}/block`, { reason: 'owner_decision', detail: expectedDetail });
+        const blocked = await task(project_id, task_id);
+        if (!hasProtocol(blocked)) {
+          throw new Error('负责人决策阻塞回读不符');
+        }
+        const action = findAction(await get('pending-actions'));
+        if (!action || action.context?.question !== question || action.params?.default !== defaultChoice ||
+            action.params?.reversible !== reversible) throw new Error('待决策协议回读不符');
         return { action_id: action.id, task_id, project_id, status: action.status, created: true };
       }),
     };
