@@ -140,12 +140,18 @@ export function observeWorkflows(data) {
 
 /** SQL只读同一个source快照，不读取/投影凭据和整条任务指令。去重和统计先缓存窄行，运行明细再按主键读取。 */
 export const WORKFLOW_OBSERVATION_PREFIX_SQL = `WITH
- task_associations AS (
-   SELECT t.id AS task_id,w.id AS workflow_id FROM tasks t JOIN workflows w ON w.id::text=t.payload->>'workflow_id'
-   UNION
-   SELECT DISTINCT r.task_id,r.workflow_id FROM task_runs r JOIN workflows w ON w.id=r.workflow_id
- ),
  recent_task_ids AS (SELECT DISTINCT task_id FROM task_runs WHERE started_at>=now()-interval '7 days'),
+ eligible_tasks AS MATERIALIZED (
+   SELECT t.id,t.payload->>'workflow_id' AS workflow_id FROM tasks t
+   LEFT JOIN recent_task_ids recent ON recent.task_id=t.id
+   WHERE t.created_at>=now()-interval '30 days' OR t.status IN ('queued','in_progress','blocked','paused')
+     OR recent.task_id IS NOT NULL
+ ),
+ task_associations AS (
+   SELECT t.id AS task_id,w.id AS workflow_id FROM eligible_tasks t JOIN workflows w ON w.id::text=t.workflow_id
+   UNION
+   SELECT r.task_id,r.workflow_id FROM task_runs r JOIN eligible_tasks t ON t.id=r.task_id
+ ),
  workflow_task_runs AS MATERIALIZED (
    SELECT r.id,r.run_id,w.id AS resolved_workflow_id FROM task_runs r JOIN tasks t ON t.id=r.task_id
    JOIN workflows w ON w.id::text=COALESCE(r.workflow_id::text,
@@ -164,10 +170,7 @@ export const WORKFLOW_OBSERVATION_SQL = `
  'task_records',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'workflow_id',w.id,'title',t.title,'status',t.status,
    'notion_id',t.notion_id,'created_at',t.created_at,'parent_task_id',t.parent_task_id,
    'script',jsonb_build_object('run_id',t.result->'script'->>'run_id','stdout',t.result->'script'->>'stdout')))
-   FROM task_associations a JOIN tasks t ON t.id=a.task_id JOIN workflows w ON w.id=a.workflow_id
-   LEFT JOIN recent_task_ids recent ON recent.task_id=t.id
-   WHERE t.created_at>=now()-interval '30 days' OR t.status IN ('queued','in_progress','blocked','paused')
-     OR recent.task_id IS NOT NULL),'[]'::jsonb),
+   FROM task_associations a JOIN tasks t ON t.id=a.task_id JOIN workflows w ON w.id=a.workflow_id),'[]'::jsonb),
  'run_records',COALESCE((SELECT jsonb_agg(to_jsonb(x)) FROM (
    SELECT r.id,r.run_id,r.task_id,tr.resolved_workflow_id AS workflow_id,r.started_at,r.ended_at,r.status,NULL::text AS outcome,
      NULL::bigint AS duration_ms,
