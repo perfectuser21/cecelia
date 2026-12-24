@@ -1,3 +1,4 @@
+import { verifyDirectoryHistory } from './directory-history.fixture.js';
 import { verifyDirectoryDeadline, verifyDirectoryRollback } from './directory-deadline.fixture.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
@@ -53,6 +54,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { if (client) { await client.query('ROLLBACK'); if (schema) await client.query(`DROP SCHEMA ${schema} CASCADE`); await client.end(); } });
 describe('六层目录真实PG边界', () => {
+  it('目录过滤冷历史时不逐行读取外置字段，保留活跃、边界和跨流程任务', () => verifyDirectoryHistory(client));
   it('目录保留连接原有的更短超时，并在取消后回滚事务', () => verifyDirectoryRollback(client, schema));
   it('目录 SQL 到期取消，释放连接和锁，下一轮从原游标推进', () => verifyDirectoryDeadline(client, schema));
   it('真PG价值流与能力改名更新原页摘要，标题读回失败不刷新收据，重试后幂等', async () => {

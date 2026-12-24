@@ -43,7 +43,7 @@ export async function replaceActivityBody(token, pageId, block, notionReq) {
   await notionReq(token, `/blocks/${pageId}/children`, 'PATCH', { children: [block] });
 }
 
-export async function syncActivityBodies(pool, { token, notionReq, limit = BODY_PAGES_PER_RUN } = {}) {
+export async function syncActivityBodies(pool, { token, notionReq, limit = BODY_PAGES_PER_RUN, canStart = () => true } = {}) {
   if (!token) return null;
   const { rows } = await pool.query(
     `SELECT a.id, pl.external_id AS page_id, a.preconditions, a.invariants, a.nfr, a.failure, a.readback, a.judgment, a.adversarial,
@@ -58,7 +58,7 @@ export async function syncActivityBodies(pool, { token, notionReq, limit = BODY_
     const block = buildActivityBodyBlock(r, r.uses || []);
     const digest = propsDigest({}, [block]);
     if (r.notion_body_digest === digest) { stat.unchanged++; continue; }
-    if (stat.rewritten + stat.failed >= limit) break;
+    if (stat.rewritten + stat.failed >= limit || !canStart()) break;
     try {
       await replaceActivityBody(token, r.page_id, block, notionReq);
       await pool.query('UPDATE activities SET notion_body_digest = $2 WHERE id = $1', [r.id, digest]);
