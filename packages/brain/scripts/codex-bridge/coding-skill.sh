@@ -35,19 +35,25 @@ uses_native_shipping() {
 }
 
 require_runner_binding() {
-    node -e '
-        const [id, branch, run, owner] = process.argv.slice(1);
+    BOUND_CLAIM=$(node -e '
+        const [id, branch, run, owner, previous] = process.argv.slice(1);
+        const prior = JSON.parse(previous);
         let task;
         try { task = JSON.parse(require("node:fs").readFileSync(0,"utf8")); } catch { process.exit(1); }
         if (!task || typeof task !== "object" || Array.isArray(task) || (task.id != null && task.id !== id)
             || (task.id == null && !task.title && !task.description)
             || ["blocked","paused","cancelled","canceled","failed"].includes(task.status)
             || (task.lease_until != null && !(Date.parse(task.lease_until) > Date.now()))) process.exit(1);
-        if (!run && !owner) process.exit(0);
-        if (task.id !== id || (task.payload?.current_run_id ?? "") !== run
+        if ((run || owner) && (task.id !== id || (task.payload?.current_run_id ?? "") !== run
             || (task.claimed_by ?? "") !== owner || (task.payload?.branch ?? branch) !== branch
-            || !["in_progress","dispatched","queued"].includes(task.status)) process.exit(1);
-    ' "$TASK_ID" "$BRANCH" "$BOUND_RUN" "$BOUND_OWNER" <<< "$TASK_SNAPSHOT" || {
+            || !["in_progress","dispatched","queued"].includes(task.status))) process.exit(1);
+        const claim = {
+            claimed_at: task.claimed_at, claim_epoch: task.claim_epoch,
+            branch: task.payload?.branch, leased: task.lease_until != null,
+        };
+        if (Object.keys(prior).some(key => prior[key] != null && prior[key] !== claim[key])) process.exit(1);
+        process.stdout.write(JSON.stringify(claim));
+    ' "$TASK_ID" "$BRANCH" "$BOUND_RUN" "$BOUND_OWNER" "$BOUND_CLAIM" <<< "$TASK_SNAPSHOT") || {
         echo "coding_managed_binding_lost" >&2
         exit 1
     }

@@ -100,6 +100,7 @@ read_task() {
 
 BOUND_RUN=""
 BOUND_OWNER=""
+BOUND_CLAIM="{}"
 if [[ -n "$TASK_ID" ]]; then
     TASK_SNAPSHOT=$(read_task 10 || true)
     if [[ "$SKILL" == dev && "$DRY_RUN" == false ]]; then
