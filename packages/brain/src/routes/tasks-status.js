@@ -406,10 +406,16 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     }
     if (err.code?.startsWith('DIRECTOR_')) return res.status(422).json({success:false,code:err.code,error:err.code});
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
-      pool.blockOnRejection(err.code, completionDb => blockTask(req.params.task_id, {
-        reason:'pr_not_merged', detail:err.message, completionDb,
-      }));
-      return res.status(422).json({success:false,code:err.code,error:err.message,...(err.pr_url?{pr_url:err.pr_url}:{})});
+      const reason = err.code === 'PR_NOT_MERGED' ? 'pr_not_merged' : err.reason;
+      const retryable = reason === 'pr_upstream_unavailable';
+      if (reason === 'pr_not_merged' || reason === 'pr_identity_mismatch') {
+        pool.blockOnRejection(err.code, completionDb => blockTask(req.params.task_id, {
+          reason, detail:err.message, completionDb,
+        }));
+      }
+      return res.status(retryable ? 503 : 422).json({
+        success:false, code:err.code, error:err.message, reason, retryable, ...(err.pr_url && {pr_url:err.pr_url}),
+      });
     }
     console.error('Failed to update task:', err);
     res.status(500).json({

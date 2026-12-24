@@ -12,20 +12,24 @@ const receiptKeys = ['code','exit_code','repo','pr','head','base','development_r
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-function headedCecelia(task) {
-  const {payload, result:{ship_candidate:c}} = task;
+function headedTask(task) {
+  const {payload} = task;
   return task.task_type === 'dev' && task.executor_kind === 'headed-session'
-    && payload.repo === 'cecelia' && payload.work_kind === 'coding_mutation' && payload.headed_manual === 'true'
+    && payload.work_kind === 'coding_mutation' && payload.headed_manual === 'true'
     && payload.current_run_id == null && (payload.mode == null || payload.mode === 'headed')
-    && typeof payload.routing_receipt_id === 'string' && uuid.test(payload.routing_receipt_id)
-    && c.repo === 'perfectuser21/cecelia';
+    && typeof payload.routing_receipt_id === 'string' && uuid.test(payload.routing_receipt_id);
 }
 
-const headedCeceliaSql = `tasks.task_type = 'dev' AND to_jsonb(tasks)->>'executor_kind' = 'headed-session'
-    AND tasks.payload @> '{"repo":"cecelia","work_kind":"coding_mutation","headed_manual":"true"}'::jsonb
+function headedCecelia(task) {
+  return headedTask(task) && task.payload.repo === 'cecelia' && task.result.ship_candidate.repo === 'perfectuser21/cecelia';
+}
+
+const headedTaskSql = `tasks.task_type = 'dev' AND to_jsonb(tasks)->>'executor_kind' = 'headed-session'
+    AND tasks.payload @> '{"work_kind":"coding_mutation","headed_manual":"true"}'::jsonb
     AND coalesce(tasks.payload->'current_run_id','null'::jsonb) = 'null'::jsonb
     AND coalesce(tasks.payload->>'mode','headed') = 'headed'
-    AND tasks.payload->>'routing_receipt_id' ~ '${uuid.source}' AND candidate->>'repo' = 'perfectuser21/cecelia'`;
+    AND tasks.payload->>'routing_receipt_id' ~ '${uuid.source}'`;
+const headedCeceliaSql = `${headedTaskSql} AND tasks.payload->>'repo' = 'cecelia' AND candidate->>'repo' = 'perfectuser21/cecelia'`;
 
 // 按旧调度器的原始参数核对历史记录。退出 1 未区分进程异常与判定失败。
 function matchesPreviousRun(task, acceptance, prior) {
@@ -76,32 +80,54 @@ function recoverySql({acceptance, arrayElements, arrayEvery, rows, independent, 
       WHERE report.value ? 'verifier' AND report.value->'sha256' = candidate->'dod_evidence'->(item.value#>>'{}'))`)})`;
 }
 
-function validReportLink(task, acceptance) {
-  const c = task.result.ship_candidate;
-  const link = c.dod_report_link;
-  const reports = c.evidence.filter(item => item && (Object.hasOwn(item,'verifier') || Object.hasOwn(item,'head_sha')));
-  const [report] = reports;
-  const criterion = link?.criterion;
-  return headedCecelia(task) && reports.length === 1 && Object.hasOwn(report,'base_sha')
-    && acceptance.includes(criterion) && Object.hasOwn(c.dod_evidence,criterion)
-    && !Object.values(c.dod_evidence).includes(report.sha256)
-    && isDeepStrictEqual(link, {criterion, original_sha256:c.dod_evidence[criterion],
-      report_sha256:report.sha256, verifier:report.verifier, head_sha:report.head_sha, base_sha:report.base_sha});
+export function hasReportLinks(candidate) {
+  return Object.hasOwn(candidate ?? {}, 'dod_report_link') || Object.hasOwn(candidate ?? {}, 'dod_report_links');
 }
 
-function reportLinkSql(rows, independent, trimWhitespaceSql) {
-  return `(${headedCeceliaSql}
-    AND (SELECT count(*) FROM ${rows} AS item(value) WHERE ${independent}) = 1
+function validReportLinks(task, acceptance) {
+  const {payload, result:{ship_candidate:c}} = task;
+  const single = Object.hasOwn(c,'dod_report_link');
+  const links = single ? [c.dod_report_link] : c.dod_report_links;
+  const reports = c.evidence.filter(item => item && (Object.hasOwn(item,'verifier') || Object.hasOwn(item,'head_sha')));
+  if (single) {
+    if (!headedCecelia(task) || Object.hasOwn(c,'dod_report_links') || reports.length !== 1) return false;
+  } else if (!headedTask(task) || !text(payload.repo)
+    || ![payload.base_repo, payload.repo, 'perfectuser21/' + payload.repo].includes(c.repo)) return false;
+  if (!Array.isArray(links) || !links.length || new Set(links.map(link => link?.criterion)).size !== links.length
+    || reports.some(report => !Object.hasOwn(report,'base_sha') || report.base_sha !== reports[0].base_sha)) return false;
+  const direct = new Set(Object.values(c.dod_evidence));
+  const matches = (link, report) => isDeepStrictEqual(link, {
+    criterion:link.criterion, original_sha256:c.dod_evidence[link.criterion],
+    report_sha256:report.sha256, verifier:report.verifier, head_sha:report.head_sha, base_sha:report.base_sha,
+  });
+  return links.every(link => acceptance.includes(link?.criterion) && Object.hasOwn(c.dod_evidence,link.criterion)
+    && !direct.has(link.report_sha256) && reports.some(report => matches(link, report)))
+    && reports.every(report => direct.has(report.sha256) || links.some(link => matches(link, report)));
+}
+
+const linkFieldsSql = "candidate ?| ARRAY['dod_report_link','dod_report_links']";
+const linksSql = `CASE WHEN candidate ? 'dod_report_link' THEN jsonb_build_array(candidate->'dod_report_link')
+  ELSE candidate->'dod_report_links' END`;
+
+function reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arrayEvery) {
+  return `(CASE WHEN candidate ? 'dod_report_link' THEN ${headedCeceliaSql}
+      AND NOT (candidate ? 'dod_report_links')
+      AND (SELECT count(*) FROM ${rows} AS item(value) WHERE ${independent}) = 1
+    ELSE ${headedTaskSql} AND jsonb_typeof(tasks.payload->'repo') = 'string'
+      AND candidate->>'repo' IN (tasks.payload->>'base_repo',tasks.payload->>'repo','perfectuser21/' || (tasks.payload->>'repo')) END
     AND NOT EXISTS (SELECT 1 FROM ${rows} AS item(value)
-      WHERE upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('FAIL','FAILED','FAILURE','ERROR'))
-    AND EXISTS (SELECT 1 FROM ${rows} AS item(value)
-      WHERE ${independent} AND item.value ? 'base_sha'
-      AND item.value->'head_sha' = candidate->'head_sha'
-      AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = item.value->'sha256')
+      WHERE upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('FAIL','FAILED','FAILURE','ERROR')
+        OR ((${independent}) AND NOT (item.value ? 'base_sha')))
+    AND (SELECT count(DISTINCT item.value->>'base_sha') FROM ${rows} AS item(value) WHERE ${independent}) = 1
+    AND NOT EXISTS (SELECT 1 FROM ${arrayElements(linksSql)} AS link(value)
+      GROUP BY link.value->'criterion' HAVING count(*) > 1)
+    AND ${arrayEvery(linksSql, `EXISTS (SELECT 1 FROM ${rows} AS report(value)
+      WHERE report.value ? 'verifier'
+      AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = report.value->'sha256')
       AND EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding
-        WHERE candidate->'dod_report_link' = jsonb_build_object('criterion',binding.key,'original_sha256',binding.value,
-          'report_sha256',item.value->'sha256','verifier',item.value->'verifier',
-          'head_sha',item.value->'head_sha','base_sha',item.value->'base_sha'))))`;
+        WHERE item.value = jsonb_build_object('criterion',binding.key,'original_sha256',binding.value,
+          'report_sha256',report.value->'sha256','verifier',report.value->'verifier',
+          'head_sha',report.value->'head_sha','base_sha',report.value->'base_sha')))`)})`;
 }
 
 const bindingsSql = `CASE WHEN jsonb_typeof(candidate->'dod_evidence') = 'object'
@@ -128,8 +154,8 @@ export function shippingAssessment(task, selection) {
     || !Array.isArray(c.evidence) || !c.evidence.length || !c.dod_evidence
     || typeof c.dod_evidence !== 'object' || Array.isArray(c.dod_evidence)) return null;
 
-  const linked = Object.hasOwn(c,'dod_report_link');
-  if (linked && !validReportLink(task,selection.acceptance)) return null;
+  const linked = hasReportLinks(c);
+  if (linked && !validReportLinks(task,selection.acceptance)) return null;
   let verifier = null, base = payload.base_sha;
   const local = new Set(), failures = new Set();
   for (const item of c.evidence) {
@@ -173,12 +199,18 @@ export function shippingAssessment(task, selection) {
 }
 
 export function preservesShippingEvidence(previous, candidate) {
-  const linked = Object.hasOwn(candidate ?? {},'dod_report_link');
+  const linked = hasReportLinks(candidate);
   if (!usesShippingEvidence(previous)) return !linked;
   const old = previous.ship_candidate;
   if (!candidate || candidate.task_id !== old.task_id || candidate.repo !== old.repo || candidate.actor !== old.actor) return false;
   if (candidate.head_sha !== old.head_sha) return !linked;
   if (Object.hasOwn(old,'dod_report_link')) return isDeepStrictEqual(candidate,old);
+  if (Object.hasOwn(old,'dod_report_links') || Object.hasOwn(candidate,'dod_report_links')) {
+    const prior = Object.hasOwn(old,'dod_report_links') ? old.dod_report_links : [];
+    const next = candidate.dod_report_links;
+    return Array.isArray(prior) && Array.isArray(next) && isDeepStrictEqual(next.slice(0,prior.length),prior)
+      && isDeepStrictEqual(candidate,{...old,dod_report_links:next});
+  }
   if (linked) return isDeepStrictEqual(candidate,{...old,dod_report_link:candidate.dod_report_link});
   return candidate.pr_url === old.pr_url && Array.isArray(candidate.evidence)
     && old.evidence.every(prior => candidate.evidence.some(item => isDeepStrictEqual(item, prior)))
@@ -215,7 +247,7 @@ export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, no
     AND jsonb_typeof(terminal->'merge_sha') = 'string' AND terminal->>'merge_sha' ~ '^[a-f0-9]{40}$'
     AND terminal->'pending_criteria' = '[]'::jsonb
     AND ${terminalIdentity.map(key => `terminal->'${key}' = candidate->'${key}'`).join(' AND ')}
-    AND (NOT (candidate ? 'dod_report_link') OR ${reportLinkSql(rows, independent, trimWhitespaceSql)})
+    AND (NOT (${linkFieldsSql}) OR ${reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arrayEvery)})
     AND EXISTS (SELECT 1 FROM ${rows} AS item(value) WHERE ${independent})
     AND ${arrayEvery("candidate->'evidence'", `
       ${nonblank("item.value->'path'")} AND ${nonblank("item.value->'command'")} AND ${nonblank("item.value->'result'")}
@@ -226,8 +258,9 @@ export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, no
         AND (NOT (item.value ? 'base_sha') OR (
           jsonb_typeof(item.value->'base_sha') = 'string' AND item.value->>'base_sha' ~ '^[0-9a-f]{40}$'
           AND item.value->>'base_sha' <> candidate->>'head_sha'
-          AND (candidate ? 'dod_report_link' OR EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding
-            WHERE binding.value = item.value->'sha256'))))
+          AND (EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = item.value->'sha256')
+            OR EXISTS (SELECT 1 FROM ${arrayElements(linksSql)} AS link(value)
+              WHERE link.value->'report_sha256' = item.value->'sha256' AND link.value->'verifier' = item.value->'verifier'))))
         AND upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('PASS','PASS+NOTES')))`)}
     AND jsonb_typeof(candidate->'dod_evidence') = 'object'
     AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) AS binding
@@ -281,10 +314,13 @@ export function historicalIndependentSql({toonflowScope, nonblank, revision, dig
 
 const terminalIdentity = ['task_id', 'repo', 'actor', 'pr_number', 'pr_url', 'head_sha'];
 
-export function shippingTerminalMatches(result, terminal = result.ship_terminal) {
+export function shippingTerminalIdentityMatches(result, terminal) {
   const candidate = result.ship_candidate;
   if (!terminal || terminal.schema_version !== 1 || terminal.pr_state !== 'MERGED'
-    || typeof terminal.merge_sha !== 'string' || !sha.test(terminal.merge_sha ?? '') || !Array.isArray(terminal.pending_criteria)
-    || terminal.pending_criteria.length !== 0) return false;
+    || typeof terminal.merge_sha !== 'string' || !sha.test(terminal.merge_sha ?? '') || !Array.isArray(terminal.pending_criteria)) return false;
   return terminalIdentity.every(key => terminal[key] === candidate?.[key]);
+}
+
+export function shippingTerminalMatches(result, terminal = result.ship_terminal) {
+  return shippingTerminalIdentityMatches(result, terminal) && terminal.pending_criteria.length === 0;
 }

@@ -1,4 +1,4 @@
-import { shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
+import { hasReportLinks, shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
@@ -425,7 +425,7 @@ export function codingPathwayMutationError(task, patch, status) {
   const updatedTask = { ...task, result: next };
   const candidate = next.ship_candidate;
   if (touchesCandidate && (!preservesShippingEvidence(old,candidate)
-    || (Object.hasOwn(candidate ?? {},'dod_report_link') && (task.status !== 'in_progress'
+    || (hasReportLinks(candidate) && (task.status !== 'in_progress'
       || !selection || !readShippingEvidence(updatedTask))))) {
     return {code:'SHIP_EVIDENCE_IMMUTABLE',error:'同一候选不得删除或替换既有证据'};
   }
