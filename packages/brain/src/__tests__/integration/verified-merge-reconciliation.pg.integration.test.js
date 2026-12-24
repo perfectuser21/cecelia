@@ -29,7 +29,8 @@ beforeAll(async () => {
   await db.query(`CREATE TEMP TABLE tasks (
     id uuid PRIMARY KEY, project_id uuid, task_type text, executor_kind text, description text, status text, updated_at timestamptz, completed_at timestamptz,
     claimed_by text, claimed_at timestamptz, payload jsonb, result jsonb, pr_url text,
-    pr_status text, pr_merged_at timestamptz, blocked_reason text, blocked_detail jsonb, blocked_at timestamptz
+    pr_status text, pr_merged_at timestamptz, blocked_reason text, blocked_detail jsonb, blocked_at timestamptz,
+    reviewed_by text, review_status text DEFAULT 'pending', blocked_until timestamptz
   )`);
   await db.query(`CREATE TEMP TABLE task_runs (
     task_id uuid, run_id uuid, status text, result jsonb, context jsonb, ended_at timestamptz
@@ -182,26 +183,52 @@ it('受保护复核只恢复已退出的误阻塞原单，原始证据不变，�
   task.description = '仅验收原始候选';
   candidate.actor = task.claimed_by = task.result.coding_pathway_selection.actor = 'interactive-dev-skill';
   const epoch = '2026-12-23 12:00:00.123456+00', authority_epoch = '2026-12-24 12:00:00.654321+00';
+  const thread_id = randomUUID(), supervisor_pid = 7890;
   const owner_sha256 = '9'.repeat(64);
   const snapshot = createHash('sha256').update(JSON.stringify([id,task.description,task.payload,task.result],
     (_, value) => value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(k => [k,value[k]])) : value)).digest('hex');
-  const grant = {id, epoch, owner_sha256, snapshot, criterion:link.criterion, authority_id, authority_epoch};
-  const proof = {authority_id, epoch, owner_sha256, thread_id:randomUUID(), supervisor_pid:7890,
+  const grant = {id, epoch, owner_sha256, snapshot, criterion:link.criterion, authority_id, authority_epoch, thread_id, supervisor_pid};
+  const proof = {authority_id, epoch, owner_sha256, thread_id, supervisor_pid,
     checked_at:new Date().toISOString(), artifacts:candidate.evidence.map(e => e.sha256),
     status:'blocked', client_exited:true, supervisor_exited:true, stop_requested:false};
   await db.query(`INSERT INTO tasks(id,task_type,status,claimed_by,claimed_at,description,payload,result,executor_kind,
       blocked_reason,blocked_detail,blocked_at)
     VALUES($1,'dev','blocked',$2,$3,$4,$5,$6,'headed-session','pr_not_merged','{"message":"PR_MERGE_UNVERIFIED"}',now())`,
     [id,task.claimed_by,epoch,task.description,task.payload,task.result]);
+  await db.query(`
+    CREATE TEMP TABLE task_leases(task_id uuid,claimed_at timestamptz,claimer text,source text DEFAULT 'claim',
+      lease_until timestamptz,released_at timestamptz,release_reason text);
+    CREATE TEMP TABLE pending_actions(status text,params jsonb,context jsonb,signature text);
+    CREATE TEMP TABLE task_dependencies(from_task_id uuid,status text,edge_type text);
+    CREATE TEMP TABLE initiative_runs(current_task_id uuid);
+    CREATE TEMP TABLE kernel_controller_sessions(task_id uuid,status text);
+    CREATE TEMP TABLE capacity_reservations(task_id uuid,status text);
+    CREATE TEMP TABLE device_locks(locked_by text);
+    CREATE TEMP TABLE callback_queue(task_id uuid,processed_at timestamptz);
+    CREATE TEMP TABLE harness_gaps(source_task_id uuid,status text);
+    CREATE TEMP TABLE harness_gap_dependencies(source_task_id uuid,status text);
+    CREATE TEMP TABLE headed_task_takeovers(task_id uuid);
+    CREATE TEMP TABLE projection_commands(entity_id uuid,entity_type text,command_type text)`);
+  await db.query(`INSERT INTO tasks(id,task_type,status,claimed_by,claimed_at,payload,executor_kind)
+    VALUES($1,'dev','in_progress',$2,$3,$4,'headed-session')`,
+    [authority_id,task.claimed_by,authority_epoch,{...task.payload,repo:'cecelia',branch:'cp-12242045-reconcile-blocked'}]);
+  await db.query(`INSERT INTO task_leases(task_id,claimed_at,claimer,lease_until,released_at,release_reason)
+    VALUES($1,$2,$3,now()-interval '1 hour',now(),'task_terminal'),($4,$5,$3,now()+interval '1 hour',null,null)`,
+    [id,epoch,task.claimed_by,authority_id,authority_epoch]);
+  await db.query(`INSERT INTO task_events(task_id,event_type,payload)
+    SELECT id,'pstack_supervisor_bound',jsonb_build_object('epoch',extract(epoch from claimed_at)::text,
+      'owner_sha256',CASE WHEN id=$1 THEN $3::text ELSE $4::text END) FROM tasks WHERE id IN ($1,$2)`,
+    [id,authority_id,owner_sha256,'a'.repeat(64)]);
   const pool = {query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})};
   const terminalHook = vi.fn();
   const pr = {url:candidate.pr_url,state:'MERGED',headRefOid:candidate.head_sha,baseRefName:'main',
     headRefName:task.payload.branch,isCrossRepository:false,mergedAt:'2026-12-23T13:00:00Z',mergeCommit:{oid:MERGE}};
+  const github = {bucket:'pass', base:task.payload.base_sha};
   const read = async args => {
-    if (args[0] === 'pr') return [{name:'required',bucket:'pass'}];
+    if (args[0] === 'pr') return [{name:'required',bucket:github.bucket}];
     if (args[1].includes('/compare/')) return {status:'ahead',ancestor:MERGE};
-    if (args[1].includes('/commits/')) return {base:task.payload.base_sha};
+    if (args[1].includes('/commits/')) return {base:github.base};
     return 'main';
   };
   const router = createCodingMergeGateRouter({pool, reconcileMerge:opts => reconcileVerifiedMerge({...opts,
@@ -218,6 +245,34 @@ it('受保护复核只恢复已退出的误阻塞原单，原始证据不变，�
   }
   try {
     expect(await post(proof,'wrong')).toMatchObject({status:401});
+    for (const change of [{authority_id:randomUUID()}, {supervisor_exited:false}, {client_exited:false},
+      {stop_requested:true}, {artifacts:proof.artifacts.slice(1)}, {owner_sha256:'1'.repeat(64)}, {epoch:authority_epoch}]) {
+      expect(await post({...proof,...change}),JSON.stringify(change)).toMatchObject({status:409});
+    }
+    for (const [sql,key] of [
+      ["UPDATE task_leases SET lease_until=now()+interval '1 hour',released_at=null WHERE task_id=$1",id],
+      ["UPDATE tasks SET claimed_at=claimed_at+interval '1 microsecond' WHERE id=$1",id],
+      ["UPDATE tasks SET description='变更' WHERE id=$1",id],
+      ["UPDATE tasks SET status='cancelled' WHERE id=$1",authority_id],
+      ["INSERT INTO pending_actions(status,params) VALUES('pending',jsonb_build_object('task_id',$1::text))",id],
+      ["INSERT INTO task_dependencies VALUES($1,'pending','hard')",id],
+      ["INSERT INTO task_runs(task_id,status) VALUES($1,'running')",id],
+    ]) {
+      await db.query(sql,[key]);
+      expect(await post(),sql).toMatchObject({status:409});
+      await db.query("UPDATE tasks SET claimed_at=$2,description=$3 WHERE id=$1",[id,epoch,task.description]);
+      await db.query("UPDATE tasks SET status='in_progress' WHERE id=$1",[authority_id]);
+      await db.query("UPDATE task_leases SET lease_until=now()-interval '1 hour',released_at=now() WHERE task_id=$1",[id]);
+      await db.query('TRUNCATE pg_temp.pending_actions, pg_temp.task_dependencies, pg_temp.task_runs');
+    }
+    github.bucket = 'fail';
+    expect(await post()).toMatchObject({status:409});
+    github.bucket = 'pass';
+    github.base = '0'.repeat(40);
+    expect(await post()).toMatchObject({status:409});
+    github.base = task.payload.base_sha;
+    expect((await db.query('SELECT status,result FROM tasks WHERE id=$1',[id])).rows[0])
+      .toEqual({status:'blocked',result:task.result});
     expect(await post()).toMatchObject({status:200,body:{status:'completed',replay:false}});
     expect(await post()).toMatchObject({status:200,body:{status:'completed',replay:true}});
     const row = (await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
