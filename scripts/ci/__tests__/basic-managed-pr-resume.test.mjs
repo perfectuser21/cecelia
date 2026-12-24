@@ -191,9 +191,10 @@ test('同版 Cecelia 的真实 Git 分支只写任务和会话身份，保留已
 
 test('旧发行、身份不全、分支或来源不符及受管产品仍保留交付阶段', async t => {
   const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
+  const legacy = { ...lock, revision: '4acb79083ed8a43b3097c2dd9e2ae5df8e2a8df0' };
   for (const native of [
-    { lock: { ...lock, revision: '4acb79083ed8a43b3097c2dd9e2ae5df8e2a8df0' } },
-    { release: { ...lock, revision: '4acb79083ed8a43b3097c2dd9e2ae5df8e2a8df0' } },
+    { lock: legacy }, { release: legacy }, { lock: legacy, release: legacy },
+    { payload: { base_repo: 'perfectuser21/zenithjoy-workspace' } },
     { payload: { repo: 'other' } }, { payload: { branch: undefined } },
     { branch: 'cp-other' }, { origin: 'https://github.com/other/cecelia.git' },
     { env: { POTETO_WORKSPACE_MANAGED: '1' } }, { env: { POTETO_TOONFLOW_MANAGED_BASE: head } },
