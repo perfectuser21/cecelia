@@ -38,35 +38,58 @@ export function digestOf(props, blocks) {
   return createHash('sha1').update(JSON.stringify({ p: props, b: blocks })).digest('hex');
 }
 
-/**
- * 一条链的快照：有序子任务 / 待拍板 / 最近交接。
- * 棒1（决策 ee4842a6/3feeae3e）：root 现在是 projects 行，全部按 project_id 取
- * （不再是 tasks.parent_task_id 递归——root.id 是 projects.id，不是 task id）。
- */
-export async function buildProjectSnapshot(pool, root) {
+async function loadProjectSnapshots(pool, ids) {
+  const snapshots = new Map(ids.map(id => [id, { children: [], pending: [], log: [] }]));
+  if (!ids.length) return snapshots;
   const { rows: children } = await pool.query(
-    `SELECT id, title, status, task_type, sequence_no, completed_at, updated_at,
+    `SELECT project_id, id, title, status, task_type, sequence_no, completed_at, updated_at,
             CASE WHEN status IN ('in_progress', 'blocked') THEN result END AS result,
+            jsonb_typeof(result->'handoff_log') <> 'array' AS invalid_log,
             result->'handoff'->>'verdict' AS verdict,
             result->'handoff'->'done'->>0 AS last_done
-       FROM tasks WHERE project_id = $1::uuid AND task_type <> 'project'
-      ORDER BY sequence_no NULLS LAST, created_at`,
-    [root.id]
+       FROM tasks WHERE project_id = ANY($1::uuid[]) AND task_type <> 'project'
+      ORDER BY project_id, sequence_no NULLS LAST, created_at`,
+    [ids]
   );
+  for (const { project_id, invalid_log, ...child } of children) {
+    const snap = snapshots.get(project_id);
+    if (invalid_log) snap.invalidLog = true;
+    snap.children.push(child);
+  }
+
   const { rows: pending } = await pool.query(
-    `SELECT id, topic, decision, priority, created_at FROM decisions
-      WHERE status = 'pending' AND trigger = 'handoff' AND context->>'project_id' = $1
-      ORDER BY created_at DESC LIMIT 20`,
-    [String(root.id)]
+    `SELECT project_id, id, topic, decision, priority, created_at FROM (
+       SELECT context->>'project_id' AS project_id, id, topic, decision, priority, created_at,
+              row_number() OVER (PARTITION BY context->>'project_id' ORDER BY created_at DESC) AS rank
+         FROM decisions
+        WHERE status = 'pending' AND trigger = 'handoff' AND context->>'project_id' = ANY($1::text[])
+     ) ranked WHERE rank <= 20 ORDER BY project_id, rank`,
+    [ids]
   );
+  for (const { project_id, ...decision } of pending) snapshots.get(project_id).pending.push(decision);
+
   const { rows: logRows } = await pool.query(
-    `SELECT e AS entry FROM tasks t,
-            jsonb_array_elements(COALESCE(t.result->'handoff_log', '[]'::jsonb)) e
-      WHERE t.project_id = $1::uuid AND t.task_type <> 'project'
-      ORDER BY e->>'at' DESC LIMIT 10`,
-    [root.id]
+    `SELECT project_id, entry FROM (
+       SELECT t.project_id, e AS entry,
+              row_number() OVER (PARTITION BY t.project_id ORDER BY e->>'at' DESC) AS rank
+         FROM tasks t, jsonb_array_elements(CASE WHEN jsonb_typeof(t.result->'handoff_log') = 'array'
+              THEN t.result->'handoff_log' ELSE '[]'::jsonb END) e
+        WHERE t.project_id = ANY($1::uuid[]) AND t.task_type <> 'project'
+     ) ranked WHERE rank <= 10 ORDER BY project_id, rank`,
+    [ids]
   );
-  return { children, pending, log: logRows.map((r) => r.entry) };
+  for (const { project_id, entry } of logRows) snapshots.get(project_id).log.push(entry);
+  return snapshots;
+}
+
+function projectSnapshot(snapshots, id) {
+  const snap = snapshots.get(id);
+  if (snap.invalidLog) throw new Error('交接记录不是数组');
+  return snap;
+}
+
+export async function buildProjectSnapshot(pool, root) {
+  return projectSnapshot(await loadProjectSnapshots(pool, [root.id]), root.id);
 }
 
 function activeProgress(snap) {
@@ -202,9 +225,10 @@ function isGone(err) {
 export async function pushProjectRoots(pool, token, { notionReq = defaultNotionReq, dbId = PROJECTS_DB, log = console } = {}) {
   const stat = { pushed: 0, skipped: 0, failed: 0 };
   const { rows: roots } = await pool.query('SELECT *, name AS title FROM projects ORDER BY updated_at DESC, id');
+  const snapshots = await loadProjectSnapshots(pool, roots.map(root => root.id));
   for (let root of roots) {
     try {
-      const snap = await buildProjectSnapshot(pool, root);
+      const snap = projectSnapshot(snapshots, root.id);
       let props = buildProjectProps(root, snap);
       const body = root.metadata?.source === 'notion' ? [] : buildProjectBody(root, snap);
       const bodyDigest = digestOf({}, body);
@@ -240,7 +264,9 @@ export async function pushProjectRoots(pool, token, { notionReq = defaultNotionR
         digest = digestOf(props, body);
       }
       const values = brainHuman(root, root.notion_props?.human_baseline);
-      await pool.query(`UPDATE projects SET notion_props = notion_props || jsonb_build_object('pending_human_push', $2::jsonb) WHERE id = $1`,
+      // 远端可能只写成功一部分。即使源数据随后回退，也必须重新核对属性和正文。
+      await pool.query(`UPDATE projects SET notion_props = (notion_props - 'project_digest' - 'body_digest') ||
+        jsonb_build_object('pending_human_push', $2::jsonb) WHERE id = $1`,
         [root.id, JSON.stringify(values)]);
       const outgoing = { ...props };
       if (pageId) {
