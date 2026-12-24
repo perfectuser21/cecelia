@@ -273,10 +273,13 @@ export function createCodingMergeGateRouter({ pool,
         : res.status(503).json({ code: 'WORKSPACE_POST_MERGE_UNAVAILABLE' });
     }
   });
-  router.post('/reconcile', limiter, internalAuthOrLoopback, async (req, res) => {
+  router.post('/reconcile', limiter, (req, res, next) => {
+    const authenticate = req.body?.history === undefined ? internalAuthOrLoopback : requireInternalService;
+    return authenticate(req, res, next);
+  }, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const result = await reconcileMerge({ pool, taskId: req.body?.task_id });
+      const result = await reconcileMerge({ pool, taskId: req.body?.task_id, history: req.body?.history });
       return res.json({ success: true, ...result });
     } catch (error) {
       const input = error instanceof TypeError;

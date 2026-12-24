@@ -1,0 +1,74 @@
+{
+  "7401e942-ca9a-440d-9b4c-74fbaae7d4b9": {
+    "id": "7401e942-ca9a-440d-9b4c-74fbaae7d4b9",
+    "epoch": "2026-12-23 11:45:39.624548+00",
+    "owner_sha256": "9f8e06260dd6fe85ec3c501648c81c01339908e8f9dc7e126bcaef8cbdfabfc9",
+    "snapshot": "1311944967b60f6c926cbdc6c6ffd9eb7cc747705767c875d159c84a3ba71ce3",
+    "criterion": null,
+    "authority_id": "09c181a2-e657-4100-a02d-92f2ec3e2e84",
+    "authority_epoch": "2026-12-24 12:45:06.317476+00",
+    "thread_id": "01a2a2b8-af56-71d2-82dd-feb8fd964afa",
+    "supervisor_pid": 10320,
+    "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  },
+  "18c1bb59-7ffd-46a7-940b-6d90160edcb7": {
+    "id": "18c1bb59-7ffd-46a7-940b-6d90160edcb7",
+    "epoch": "2026-12-24 08:58:26.105984+00",
+    "owner_sha256": "e76b00e3f2d9554ecab502f2563d928f6befacb8071ca4758485bb263a769d52",
+    "snapshot": "c939e9f7496b457cdf124bc0319805e841996a527ff3fd856dc92350f5ed2153",
+    "criterion": "回归和独立验证、主线读回",
+    "authority_id": "09c181a2-e657-4100-a02d-92f2ec3e2e84",
+    "authority_epoch": "2026-12-24 12:45:06.317476+00",
+    "thread_id": "01a2a745-efe3-73e2-80b6-9c0b48fb9215",
+    "supervisor_pid": 29703,
+    "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  },
+  "f9292d59-1dab-452f-b7d6-5dcdeb39df94": {
+    "id": "f9292d59-1dab-452f-b7d6-5dcdeb39df94",
+    "epoch": "2026-12-23 11:57:20.206713+00",
+    "owner_sha256": "18313cff140384844c83fe9727440b56cc445c7e749996a95bdfcedd76c793ea",
+    "snapshot": "9b00a443c6423291aea6be977d7101c1254dda49e8dded16034a584962d00b1f",
+    "criterion": null,
+    "authority_id": "09c181a2-e657-4100-a02d-92f2ec3e2e84",
+    "authority_epoch": "2026-12-24 12:45:06.317476+00",
+    "thread_id": "01a2a2c3-5d8d-7701-ba89-49c1b831fb8d",
+    "supervisor_pid": 38334,
+    "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  },
+  "663a3940-fe77-4374-b9eb-ffaf773119e4": {
+    "id": "663a3940-fe77-4374-b9eb-ffaf773119e4",
+    "epoch": "2026-12-24 03:13:47.363801+00",
+    "owner_sha256": "309425e45e31f71817687252933e04c6ef5bef6e4e08ce4a2f3a475eeec9349e",
+    "snapshot": "41e3efca143e2ee5ba1c548791e8390603cae9c8e8b9d8d63c2a3953f6af57db",
+    "criterion": "独立验证、CI、受保护合并、主线读回",
+    "authority_id": "09c181a2-e657-4100-a02d-92f2ec3e2e84",
+    "authority_epoch": "2026-12-24 12:45:06.317476+00",
+    "thread_id": "01a2a60a-6a7d-7d02-ab98-0ac4a06882c7",
+    "supervisor_pid": 27267,
+    "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  },
+  "56607f94-2573-421b-b337-499b7de1995f": {
+    "id": "56607f94-2573-421b-b337-499b7de1995f",
+    "epoch": "2026-12-23 23:36:31.216365+00",
+    "owner_sha256": "21748d01b5c060aa78b1252bcdabde8d98b65057cc3055acb141a5d041cf3cc5",
+    "snapshot": "4bf8e88bd6dd61652fd7df0234f769b15403bc5f0cf613b0fa84a7773f5a305c",
+    "criterion": "独立实跑、CI、受保护合并和主线版本读回",
+    "authority_id": "09c181a2-e657-4100-a02d-92f2ec3e2e84",
+    "authority_epoch": "2026-12-24 12:45:06.317476+00",
+    "thread_id": "01a2a543-7fc3-77f0-b752-91dbd788b2c0",
+    "supervisor_pid": 20112,
+    "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  },
+  "b8b8ab1c-24b2-4eea-8422-af31bd4db3a9": {
+    "id": "b8b8ab1c-24b2-4eea-8422-af31bd4db3a9",
+    "epoch": "2026-12-23 22:17:38.397697+00",
+    "owner_sha256": "1f6382d8e462346c8125d12a1359e6f71d90e7f44510a921d50651b9948b89c0",
+    "snapshot": "ed9ba16e1138be9c748fa81e8c60a98f55079bda703e00e64b82a7be64c10bb4",
+    "criterion": "真实候选与旧版对照、原生CI及发布回归兼容，保留防重和授权",
+    "authority_id": "09c181a2-e657-4100-a02d-92f2ec3e2e84",
+    "authority_epoch": "2026-12-24 12:45:06.317476+00",
+    "thread_id": "01a2a4fb-5050-7592-aa72-7c02f2fb8a48",
+    "supervisor_pid": 66888,
+    "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  }
+}
