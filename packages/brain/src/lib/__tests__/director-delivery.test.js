@@ -58,3 +58,25 @@ it('只有原候选合并进主线时才给项目读取提供真实合并版本'
     expect(await directorMerge(task, async () => ({ ...merged, ...patch }))).toBeNull();
   }
 });
+
+it('自动投递只接续授权范围内的候选，不替原工作区签收', async () => {
+  const mode = 'authorized_automation';
+  const automated = { ...event, mode };
+  const observe = async () => ({ version: merge, events: [automated] });
+  const result = await verifyDirectorDelivery(task, pr, { changes, observe });
+  expect(result.director_delivery).toMatchObject({ mode, receipt_id: event.receipt_id, channel: 'project_task' });
+  expect(result.director_delivery).not.toHaveProperty('read');
+  for (const payload of [{ director_request: true }, { director_read_policy: 'original_workspace' },
+    { director_read_policy: 'unknown' }]) {
+    await expect(verifyDirectorDelivery({ ...task, payload }, pr, { changes, observe }))
+      .rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+  }
+  await expect(verify([{ ...event, mode: 'unknown' }])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+});
+
+it('普通投递和自动投递并存时原请求仍匹配自己的真实投递', async () => {
+  const events = [event, { ...event, mode: 'authorized_automation', receipt_id: project_id }];
+  const original = { ...task, payload: { director_request: true } };
+  const result = await verifyDirectorDelivery(original, pr, { changes, observe: async () => ({ version: merge, events }) });
+  expect(result.director_delivery.receipt_id).toBe(event.receipt_id);
+});

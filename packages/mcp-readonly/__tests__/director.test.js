@@ -1,3 +1,4 @@
+import { directorGrants } from '../../../scripts/dev/director-grants.mjs';
 import { once } from 'node:events';
 import { afterEach, onTestFinished, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
@@ -177,14 +178,14 @@ const create = { area_id: areaId, name: parent.name, confirm: 'CREATE_PROJECT' }
 const activeMap = { scope_key: 'cecelia', nodes: [{ key: 'test.feature', type: 'feature' }] };
 const enqueue = { project_id: projectId, title: row.title, description: '仅模拟上游', confirm: 'QUEUE_AND_EXECUTE' };
 
-function enable(writes = false) {
+function enable(writes = false, directorSha) {
   vi.stubEnv('DIRECTOR_MANAGEMENT_READS', '1');
   vi.stubEnv('DIRECTOR_AREA_ID', areaId);
   vi.stubEnv('DIRECTOR_CREATE_PROJECT', writes ? '1' : '0');
   vi.stubEnv('DIRECTOR_QUEUE_CODEX', writes ? '1' : '0');
   vi.stubEnv('DIRECTOR_CODEX_PROJECT_ID', projectId);
   vi.stubEnv('DIRECTOR_CODEX_MAP_NODE', 'test.feature');
-  app = createDirectorApp({ aud, email, jwks });
+  app = createDirectorApp({ aud, email, jwks, directorSha });
 }
 function replies(...values) {
   for (const v of values) fetch.mockResolvedValueOnce(Response.json(v));
@@ -205,31 +206,6 @@ it('部门读取单独启用，不开放写入，沿用 Access 鉴权', async ()
   expect((await invoke('list_projects', { name: parent.name })).projects).toEqual([parent]);
   expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:5221/api/brain/projects?area_id=' + areaId,
     expect.objectContaining({ method: 'GET', redirect: 'error' }));
-});
-it('写入需独立开关和明确意图，拒绝未知字段及跨区调用', async () => {
-  enable(true);
-  const { body } = await rpc(list);
-  expect(body.result.tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name).sort())
-    .toEqual(['block_task', 'create_project', 'enqueue_codex_task', 'set_task_priority',
-      'submit_owner_decision', 'unblock_task']);
-  for (const [name, args] of [['create_project', { ...create, area_id: taskId }],
-    ['create_project', { ...create, confirm: undefined }], ['create_project', { ...create, url: 'https://example.invalid' }],
-    ['enqueue_codex_task', { ...enqueue, project_id: taskId }], ['enqueue_codex_task', { ...enqueue, payload: {} }]]) {
-    const r = await rpc(call(name, args));
-    expect(r.body.result?.isError || !!r.body.error).toBe(true);
-  }
-  expect(fetch).not.toHaveBeenCalled();
-});
-it('新建项目后独立回读，同名重放不会再写', async () => {
-  enable(true);
-  replies(area, [], parent, parent, area, [parent], parent);
-  expect(await invoke('create_project', create)).toMatchObject({ created: true, id: projectId });
-  expect(await invoke('create_project', create)).toMatchObject({ created: false, id: projectId });
-  const writes = fetch.mock.calls.filter(([, opts]) => opts.method === 'POST');
-  expect(writes).toHaveLength(1);
-  expect(writes[0][0]).toBe('http://127.0.0.1:5221/api/brain/projects');
-  expect(JSON.parse(writes[0][1].body)).toEqual({ area_id: areaId, name: parent.name, status: 'planning', ai_tier: '知情' });
-  expect(fetch.mock.calls[3][0]).toMatch(new RegExp('/projects/' + projectId + '$'));
 });
 it('拒绝不匹配的回读，不泄露其他部门的数据', async () => {
   enable(true);
@@ -325,79 +301,6 @@ it('启用入队时必须指定非空节点，调用者不能自行更换节点'
   expect(fetch).not.toHaveBeenCalled();
   vi.stubEnv('DIRECTOR_CODEX_MAP_NODE', ' ');
   expect(() => createDirectorApp({ aud, email, jwks })).toThrow();
-});
-
-it('只暴露真实 block/unblock 语义，不把外部 worker 冒充为已启动 Planner', async () => {
-  enable(true);
-  const toolNames = (await rpc(list)).body.result.tools.map(tool => tool.name);
-  expect(toolNames).toContain('block_task');
-  expect(toolNames).toContain('unblock_task');
-  expect(toolNames).not.toContain('pause_task');
-  expect(toolNames).not.toContain('resume_task');
-
-  replies(area, parent, activeMap, row, parent, row);
-  expect(await invoke('enqueue_codex_task', enqueue)).toMatchObject({
-    id: taskId, status: 'queued', dispatch_requested: true, dispatcher_status: 'waiting',
-    run_status: null, run_id: null,
-  });
-  expect(fetch.mock.calls.some(([url]) => String(url).endsWith(`/tasks/${taskId}/dispatch`))).toBe(false);
-});
-
-it('block/unblock 逐次确认、校验归属并回读真实状态', async () => {
-  enable(true);
-  for (const [name, confirm] of [['block_task', 'BLOCK_TASK'], ['unblock_task', 'UNBLOCK_TASK']]) {
-    expect((await rpc(call(name, { project_id: projectId, task_id: taskId, confirm: 'WRONG' }))).body.result.isError).toBe(true);
-    expect((await rpc(call(name, { project_id: taskId, task_id: taskId, confirm }))).body.result.isError).toBe(true);
-  }
-  expect(fetch).not.toHaveBeenCalled();
-  replies(parent, row, { success: true }, parent, { ...row, status: 'blocked' });
-  expect(await invoke('block_task', { project_id: projectId, task_id: taskId, confirm: 'BLOCK_TASK' }))
-    .toMatchObject({ status: 'blocked' });
-  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({ reason: 'project_director' });
-});
-
-it('优先级调优要求确认、拒绝越界并通过正式 PATCH 回读', async () => {
-  enable(true);
-  const args = { project_id: projectId, task_id: taskId, priority: 'P0', confirm: 'SET_TASK_PRIORITY' };
-  expect((await rpc(call('set_task_priority', { ...args, confirm: 'WRONG' }))).body.result.isError).toBe(true);
-  expect((await rpc(call('set_task_priority', { ...args, project_id: areaId }))).body.result.isError).toBe(true);
-  expect(fetch).not.toHaveBeenCalled();
-  replies(parent, row, { id: taskId, priority: 'P0' }, parent, { ...row, priority: 'P0' });
-  expect(await invoke('set_task_priority', args)).toEqual({ id: taskId, project_id: projectId, priority: 'P0' });
-  const write = fetch.mock.calls.find(([, options]) => options.method === 'PATCH');
-  expect(write[0]).toBe(`http://127.0.0.1:5221/api/brain/tasks/tasks/${taskId}`);
-  expect(JSON.parse(write[1].body)).toEqual({ priority: 'P0' });
-});
-
-it('提交待决策经任务阻塞正式协议创建可审批 owner_decision，不直写 pending-actions', async () => {
-  enable(true);
-  const actionId = '4aa5d111-4784-45ea-a60d-462887fc5fd3';
-  const deadline = '2027-01-02T03:04:05.000Z';
-  const args = { project_id: projectId, task_id: taskId, question: '选择发布窗口',
-    options: ['A: 今晚', 'B: 明早'], default: 'B', deadline, reversible: true,
-    confirm: 'SUBMIT_OWNER_DECISION' };
-  const action = { id: actionId, action_type: 'owner_decision', status: 'pending_approval',
-    source: 'owner_decision_guard', signature: `owner-decision:${taskId}`,
-    params: { task_id: taskId, default: 'B', reversible: true },
-    context: { task_id: taskId, question: args.question, deadline } };
-  const blocked = { ...row, status: 'blocked', blocked_reason: 'owner_decision', blocked_detail: {
-    question: args.question, options: args.options, default: args.default, deadline,
-    reversible: true, waiting_on: 'human',
-  } };
-  replies(parent, row, { success: true }, parent, blocked, { success: true, actions: [action] },
-    parent, blocked, { success: true, actions: [action] });
-  expect(await invoke('submit_owner_decision', args)).toEqual({ action_id: actionId, project_id: projectId,
-    task_id: taskId, status: 'pending_approval', created: true });
-  expect(await invoke('submit_owner_decision', args)).toEqual({ action_id: actionId, project_id: projectId,
-    task_id: taskId, status: 'pending_approval', created: false });
-  const writes = fetch.mock.calls.filter(([, options]) => options.method === 'POST');
-  expect(writes).toHaveLength(1);
-  const write = writes[0];
-  expect(write[0]).toBe(`http://127.0.0.1:5221/api/brain/tasks/${taskId}/block`);
-  expect(JSON.parse(write[1].body)).toEqual({ reason: 'owner_decision', detail: {
-    question: args.question, options: args.options, default: args.default, deadline,
-    reversible: true, waiting_on: 'human',
-  } });
 });
 
 it('任务日志先核实归属，只返回统一脱敏后的行且不泄露路径', async () => {
@@ -566,30 +469,5 @@ it('失败配额耗尽后不再验签，新窗口恢复', async () => {
   }
 });
 
-it('仅在授权项目实际取得合并与现役版本后留下可比对的投递编号', async () => {
-  enable();
-  const director_sha = 'b'.repeat(40);
-  app = createDirectorApp({ aud, email, jwks, directorSha: director_sha });
-  const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  const ref = { project_id: projectId, task_id: taskId };
-  const candidate = { schema_version: 1, stage: 'candidate', task_id: taskId,
-    actor: 'owner', repo: 'perfectuser21/cecelia', pr_number: 7424, pr_state: 'OPEN',
-    pr_url: 'https://github.com/perfectuser21/cecelia/pull/7424', merged: false,
-    head_sha: 'a'.repeat(40), facts: ['不要记录原文'] };
-  replies({ ...parent, area_id: taskId }, parent, row, parent, { ...row, result: { ship_candidate: candidate } });
-  await rpc(call('get_task_result', ref), null).expect(401);
-  expect((await rpc(call('get_task_result', ref))).body.result.isError).toBe(true);
-  expect((await invoke('get_task_result', ref)).receipt_id).toBeUndefined();
-  expect((await invoke('get_task_result', ref)).receipt_id).toBeUndefined();
-  const merge = { head_sha: candidate.head_sha, pr_number: candidate.pr_number, merge_sha: director_sha };
-  replies(parent, { ...row, director_merge: merge, result: { ship_candidate: candidate } });
-  const answer = await invoke('get_task_result', ref);
-  expect(answer.delivery).toEqual({ ...merge, director_sha });
-  const events = output.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('director.delivery '));
-  expect(events).toHaveLength(1);
-  expect(answer.receipt_id).toMatch(/^[a-f0-9-]{36}$/);
-  expect(JSON.parse(events[0].slice('director.delivery '.length))).toEqual({
-    ...ref, ...merge, director_sha, receipt_id: answer.receipt_id,
-    delivered_at: expect.any(String),
-  });
-});
+directorGrants({ it, expect, vi, enable, rpc, call, list, replies, invoke, areaId,
+  projectId, taskId, area, parent, row, create, enqueue, activeMap });
