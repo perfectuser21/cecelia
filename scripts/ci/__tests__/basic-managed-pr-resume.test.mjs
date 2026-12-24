@@ -14,6 +14,8 @@ const repo = 'perfectuser21/cecelia';
 const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
 const head = '1'.repeat(40);
+const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
+const previous = { ...lock, revision: '3904b6d123e075bd0b38067b1a41a2eb98d8d0dd' };
 
 async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
   first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, quota = false } = {}) {
@@ -30,7 +32,6 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(dirname(runner), '../..', file), target);
   }
-  const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
   writeFileSync(join(root, '.skills-source.json'), JSON.stringify(native?.lock ?? lock));
   if (native) {
     writeFileSync(join(release, '.skills-source.json'), JSON.stringify(native.release ?? lock));
@@ -277,10 +278,17 @@ test('同版 Cecelia 的真实 Git 分支只写任务和会话身份，保留已
   assert.ok(result.prompts[1].includes(url));
 });
 
+test('两端同为上一版时仍使用原生交付', async t => {
+  const result = await run(t, { native: { lock: previous, release: previous } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(readFileSync(result.marker, 'utf8'), /^step_/m);
+});
+
 test('旧发行、身份不全、分支或来源不符及受管产品仍保留交付阶段', async t => {
-  const lock = JSON.parse(readFileSync(new URL('../../../.skills-source.json', import.meta.url)));
   const legacy = { ...lock, revision: '4acb79083ed8a43b3097c2dd9e2ae5df8e2a8df0' };
+  const wrongLoader = { ...lock, loader_sha256: '0'.repeat(64) };
   for (const native of [
+    { lock: previous }, { release: previous }, { lock: wrongLoader, release: wrongLoader },
     { lock: legacy }, { release: legacy }, { lock: legacy, release: legacy },
     { payload: { base_repo: 'perfectuser21/zenithjoy-workspace' } },
     { payload: { repo: 'other' } }, { payload: { branch: undefined } },
