@@ -15,7 +15,8 @@ const branch = 'cp-existing';
 const url = `https://github.com/${repo}/pull/71`;
 const head = '1'.repeat(40);
 
-async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false, first = {}, second = {} } = {}) {
+async function run(t, { candidateAt = 1, workspace = false, native, remote = {}, rejectRemote = false,
+  first = {}, second = {}, readErrors = [], stopAt = 4, legacy = false, quota = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-managed-pr-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const release = native ? join(root, 'release') : root;
@@ -51,21 +52,35 @@ async function run(t, { candidateAt = 1, workspace = false, native, remote = {},
   writeFileSync(codex, `#!${process.execPath}
 require('node:fs').copyFileSync('.dev-mode.${branch}', process.env.CALLS + '.marker');
 require('node:fs').appendFileSync(process.env.CALLS, JSON.stringify(process.argv.at(-1)) + '\\n');
+if (${quota} && require('node:fs').readFileSync(process.env.CALLS, 'utf8').trim().split('\\n').length <= 3) {
+  console.error('Quota exceeded');
+  process.exit(1);
+}
 `, { mode: 0o700 });
   writeFileSync(join(bin, 'gh'), `#!${process.execPath}
 require('node:fs').appendFileSync(process.env.GITHUB_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.env.REJECT_REMOTE === 'true') process.exit(1);
+if (process.env.REJECT_REMOTE === 'once' && require('node:fs').readFileSync(process.env.GITHUB_CALLS, 'utf8').trim().split('\\n').length === 1) {
+  console.error('HTTP 503: Service Unavailable');
+  process.exit(1);
+}
 console.log(process.env.GITHUB_PR);
 `, { mode: 0o700 });
   if (!native) writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "https://github.com/perfectuser21/cecelia.git"\n', { mode: 0o700 });
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
   let reads = 0;
+  const methods = [];
   const server = createServer((req, res) => {
     assert.equal(req.url, `/api/brain/tasks/${taskId}`);
+    methods.push(req.method);
+    if (reads === 1 && readErrors.length) {
+      res.statusCode = readErrors.shift();
+      return res.end('unavailable');
+    }
     reads += 1;
     const candidate = { task_id: taskId, repo, pr_number: 71, pr_url: url, head_sha: head };
-    const status = reads >= 4 ? 'blocked' : 'in_progress';
+    const status = reads >= stopAt ? 'blocked' : 'in_progress';
     const result = reads >= candidateAt ? { ship_candidate: candidate } : {};
     res.setHeader('content-type', 'application/json');
     if (reads === 1) res.statusCode = first.http ?? 200;
@@ -78,13 +93,14 @@ console.log(process.env.GITHUB_PR);
     const child = spawn('bash', [controller, '--task-id', taskId, '--branch', branch], {
       cwd: root,
       env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`,
-        CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: managedArgs,
+        CODEX_PROJECT_ROOT: root, CODEX_BIN: codex, CODEX_MANAGED_ARGS_FILE: legacy ? '' : managedArgs,
         ...native?.env,
         ...(workspace && {
           POTETO_REGISTERED_BASE_REF: 'refs/heads/main', POTETO_REGISTERED_BASE_SHA: head,
           POTETO_WORKSPACE_SHIPPING_RUN_ROOT: root, POTETO_WORKSPACE_SHIPPING_BASE: head,
         }),
-        POTETO_EXPECTED_RUN: 'original', POTETO_EXPECTED_OWNER: 'worker', CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
+        POTETO_EXPECTED_RUN: legacy ? '' : 'original', POTETO_EXPECTED_OWNER: legacy ? '' : 'worker',
+        CODEX_MAX_RETRIES: '2', BRAIN_API_URL: `http://127.0.0.1:${server.address().port}`,
         CALLS: calls, GITHUB_CALLS: github, REJECT_REMOTE: String(rejectRemote),
         GITHUB_PR: JSON.stringify({ number: 71, url, headRefName: branch, headRefOid: head, state: 'OPEN',
           isCrossRepository: false, ...remote }) },
@@ -98,7 +114,7 @@ console.log(process.env.GITHUB_PR);
     });
     const lines = path => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
     const marker = calls + '.marker';
-    return { status, stderr, marker, original: join(root, '.dev-mode.' + branch), lockPath: join(root, '.dev-lock.' + branch), prompts: lines(calls), github: lines(github) };
+    return { status, stderr, marker, methods, original: join(root, '.dev-mode.' + branch), lockPath: join(root, '.dev-lock.' + branch), prompts: lines(calls), github: lines(github) };
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -144,6 +160,53 @@ test('第一次交候选后中断，第二轮复用同一 PR 和验收', async t
   assert.deepEqual(marker.match(/^step_.*$/gm), ['step_4_ship: pending']);
   assert.ok(result.prompts[1].includes(url));
   assertNativeDelivery(result.prompts[1]);
+});
+
+test('受管 Runner 在交候选后遇到 Brain 503，恢复同一 PR 且不重复运行', async t => {
+  const result = await run(t, { candidateAt: 2, readErrors: [503] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.prompts.length, 2);
+  assert.ok(result.prompts[1].includes(url));
+  assert.ok(result.methods.every(method => method === 'GET'));
+});
+
+test('受管 Runner 遇到 GitHub 503，复核原单后仅恢复同一个 PR', async t => {
+  const result = await run(t, { rejectRemote: 'once', stopAt: 3 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.prompts.length, 1);
+  assert.ok(result.prompts[0].includes(url));
+  const revoked = await run(t, { rejectRemote: 'once', second: { claimed_by: 'other' } });
+  assert.equal(revoked.prompts.length, 0);
+});
+
+test('受管 Runner 重试耗尽停机，不直接改写调度方原单状态', async t => {
+  const result = await run(t, { stopAt: Infinity });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.prompts.length, 2);
+  assert.ok(result.methods.every(method => method === 'GET'), result.methods.join(','));
+});
+
+test('受管 Runner 读回过期租期或权限错误即停机', async t => {
+  for (const options of [{ second: { lease_until: '2020-01-01T00:00:00.000Z' } }, { readErrors: [403] }]) {
+    const result = await run(t, options);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.prompts.length, 1);
+    assert.deepEqual(result.methods, ['GET', 'GET']);
+  }
+});
+
+test('非受管 Runner 的账号池耗尽也消耗重试预算', async t => {
+  const result = await run(t, { legacy: true, quota: true, stopAt: Infinity });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.prompts.length, 2);
+});
+
+test('非受管 Runner 在原单改派、暂停、取消后不再启动下一轮', async t => {
+  for (const second of [{ claimed_by: 'other' }, { status: 'paused' }, { status: 'cancelled' }]) {
+    const result = await run(t, { legacy: true, second });
+    assert.equal(result.prompts.length, 1);
+    assert.deepEqual(result.methods, ['GET', 'GET']);
+  }
 });
 
 test('错提交、跨仓、GitHub 未知时不会让模型另开 PR 或修错分支', async t => {
