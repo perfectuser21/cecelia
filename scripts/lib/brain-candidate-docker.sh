@@ -34,7 +34,7 @@ candidate_docker() {
 }
 
 # containerd 的 inspect.Size 只计内容。按当前 ID 的完整展开量核算，不抵扣共享层。
-candidate_import_bytes() (
+candidate_image_usage() (
     set -o pipefail
     local inspected
     [[ "$1" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
@@ -64,19 +64,38 @@ def measure():
     unpacked = data["Size"]["Unpacked"]
     content, total = manifest["Size"]["Content"], manifest["Size"]["Total"]
     disk = image["Size"]
-    if any(type(n) is not int or n <= 0 for n in (unpacked, content, total, disk)):
+    if type(unpacked) is not int or unpacked < 0 or any(type(n) is not int or n <= 0 for n in (content, total, disk)):
         raise ValueError("镜像占用无效")
     if content + unpacked != total or disk < total:
         raise ValueError("镜像占用不一致")
-    budget = max(disk, int(inspected) + unpacked)
-    print(f"[release] image={image_id} inspect_bytes={inspected} unpacked_bytes={unpacked} import_bytes={budget}", file=sys.stderr)
-    print(budget)
+    print(max(disk - unpacked, int(inspected)), unpacked)
 
 try:
     measure()
 except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException) as error:
     sys.exit(f"候选镜像导入占用未知：{error}")
 ' "$1" "$inspected"
+)
+
+candidate_import_bytes() (
+    set -o pipefail
+    local usage content unpacked layers helper
+    usage=$(candidate_image_usage "$1") || return 1
+    read -r content unpacked <<< "$usage"
+    if [[ "$unpacked" == 0 ]]; then
+        # buildx --load 跨架构时可能只存压缩层。只读校验导出流，生产端尚未 load。
+        layers=$(candidate_docker image inspect --format '{{json .RootFS.Layers}}' "$1") || return 1
+        helper="$(dirname "${BASH_SOURCE[0]}")/brain-image-archive.py"
+        unpacked=$(candidate_docker image save "$1" | python3 "$helper" "$layers") || return 1
+    fi
+    [[ "$content" =~ ^[1-9][0-9]*$ && "$unpacked" =~ ^[1-9][0-9]*$ ]] || return 1
+    python3 -c '
+import sys
+image, content, unpacked = sys.argv[1:]
+budget = int(content) + int(unpacked)
+print(f"[release] image={image} content_bytes={content} unpacked_bytes={unpacked} import_bytes={budget}", file=sys.stderr)
+print(budget)
+' "$1" "$content" "$unpacked"
 )
 
 # 美国生产库与 Docker 共用数据盘。只读挂载缺失时不能接受容器根盘的余量。

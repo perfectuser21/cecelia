@@ -54,7 +54,7 @@ function fixture(t, fault = '', context = 'mac-studio') {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const path of ['bin', 'state', 'fixture-hooks', 'repo/scripts/lib', 'repo/packages/brain', 'repo/logs']) mkdirSync(join(dir, path), { recursive: true });
   const repo = join(dir, 'repo');
-  for (const file of ['brain-build.sh', 'staging-deploy.sh', 'staging-verify.sh', 'lib/brain-staging.sh', 'lib/brain-snapshot.sh', 'lib/brain-candidate-docker.sh']) copyFileSync(join(root, 'scripts', file), join(repo, 'scripts', file));
+  for (const file of ['brain-build.sh', 'staging-deploy.sh', 'staging-verify.sh', 'lib/brain-staging.sh', 'lib/brain-snapshot.sh', 'lib/brain-candidate-docker.sh', 'lib/brain-image-archive.py']) copyFileSync(join(root, 'scripts', file), join(repo, 'scripts', file));
   writeFileSync(join(dir, 'bin/docker'), `#!${process.execPath}\n${dockerFixture}`, { mode: 0o755 });
   for (const name of ['sleep', 'flock']) writeFileSync(join(dir, 'bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(join(dir, 'bin/df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 30000000 5000000 25000000 10%% /\\n"\n', { mode: 0o755 });
@@ -146,6 +146,10 @@ for (const fault of ['', 'wrong-diff', 'archive-disconnect']) test('构建端未
   assert.equal(result.status, 1, result.stdout + result.stderr);
   if (!fault) assert.ok(Number(result.stdout.match(/shortfall_bytes=(\d+)/)?.[1]) >= 421889, result.stdout + result.stderr);
   else assert.doesNotMatch(result.stdout, /shortfall_bytes/);
+  if (!fault) {
+    f.env.US_FREE_KIB = '6291456';
+    assert.equal(f.run('source scripts/lib/brain-candidate-docker.sh; brain_us_disk_budget "$IMAGE"').status, 0);
+  }
   assert.ok(f.commands().some(a => a.includes('save')));
   assert.ok(!f.commands().some(a => a.includes('load') || a[0] === 'tag'));
 });
