@@ -1,0 +1,49 @@
+import { expect, it, vi } from 'vitest';
+import { verifyDirectorDelivery } from '../director-delivery.js';
+
+const task_id = 'f4d6d67e-98b8-4b6d-8b2a-bdc1791af6c2';
+const project_id = 'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1';
+const head_sha = 'a'.repeat(40);
+const merge = 'b'.repeat(40);
+const url = 'https://github.com/perfectuser21/cecelia/pull/7424';
+const pr = { url, headRefOid: head_sha, mergeCommit: { oid: merge }, mergedAt: '2025-01-01T00:00:00Z' };
+const candidate = { task_id, head_sha, repo: 'perfectuser21/cecelia', pr_url: url, pr_number: 7424 };
+const task = { id: task_id, project_id, result: { ship_candidate: candidate } };
+const event = { task_id, project_id, head_sha, pr_number: 7424, delivered_at: '2025-01-01T00:01:00Z',
+  receipt_id: 'daa4e083-29be-4cce-b164-7c967b917aad' };
+const changes = async () => true;
+const verify = (events, version = merge) => verifyDirectorDelivery(task, pr, {
+  changes, observe: async () => ({ version, events }),
+});
+
+it('只采信现役版本上同一项目任务在合并后的真实读取记录', async () => {
+  await expect(verify([event])).resolves.toMatchObject({ director_delivery: {
+    task_id, project_id, head_sha, merge_sha: merge, channel: 'project_task', receipt_id: event.receipt_id,
+  } });
+  await expect(verify([event], head_sha)).rejects.toMatchObject({ code: 'DIRECTOR_VERSION_MISMATCH' });
+  await expect(verify([])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+});
+
+it.each([{ task_id: project_id }, { project_id: task_id }, { pr_number: 7423 }, { head_sha: merge },
+  { delivered_at: '2024-12-31T23:59:59Z' }, { receipt_id: '' }])('拒绝错配或过期的读取 %j', async patch => {
+  await expect(verify([{ ...event, ...patch }])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+});
+
+it('无法查明变更或服务状态时不接受任务自报', async () => {
+  const unavailable = async () => { throw Error('unavailable'); };
+  const reported = { ...task, result: { ...task.result, director_delivery: event } };
+  await expect(verifyDirectorDelivery(reported, pr, { changes: unavailable }))
+    .rejects.toMatchObject({ code: 'DIRECTOR_SCOPE_UNKNOWN' });
+  await expect(verifyDirectorDelivery(reported, pr, { changes, observe: unavailable }))
+    .rejects.toMatchObject({ code: 'DIRECTOR_READBACK_UNAVAILABLE' });
+});
+
+it('无关提交不依赖 Director，来自 Director 的任务仍核对实际投递', async () => {
+  const observe = vi.fn().mockResolvedValue({ version: head_sha, events: [event] });
+  const deps = { changes: async () => false, observe };
+  expect(await verifyDirectorDelivery(task, pr, deps)).toBeNull();
+  expect(observe).not.toHaveBeenCalled();
+  const routed = { ...task, payload: { director_request: true } };
+  expect((await verifyDirectorDelivery(routed, pr, deps)).director_delivery.director_sha).toBe(head_sha);
+  expect(observe).toHaveBeenCalledWith(task.id);
+});

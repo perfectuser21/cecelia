@@ -1,0 +1,64 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { directorChanged } from './director-inputs.js';
+
+const run = promisify(execFile);
+const sha = /^[a-f0-9]{40}$/;
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+
+function refuse(code) {
+  throw Object.assign(new Error(code), { code });
+}
+
+async function changed(merge) {
+  const cwd = process.env.REPO_ROOT;
+  if (!cwd || !sha.test(merge)) refuse('DIRECTOR_SCOPE_UNKNOWN');
+  const { stdout } = await run('git', ['--no-replace-objects', 'rev-parse', merge + '^1'], { cwd });
+  return directorChanged(stdout.trim(), merge, cwd);
+}
+
+async function readCurrent(taskId) {
+  const command = `set -eu
+unit=cecelia-director.service
+systemctl is-active --quiet "$unit"
+pid=$(systemctl show -p MainPID --value "$unit")
+invocation=$(systemctl show -p InvocationID --value "$unit")
+test -n "$invocation"
+root=$(readlink -f /opt/cecelia-director/current)
+test "$(readlink -f /proc/$pid/cwd)" = "$root/packages/mcp-readonly"
+ss -H -lntp 'sport = :8788' | grep -Eq "127[.]0[.]0[.]1:8788 .*pid=$pid,"
+printf '%s\\n' "$root"
+journalctl --no-pager --quiet -o cat -n 20 -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" "_PID=$pid" --grep='^director[.]delivery .*"task_id":"${taskId}"' || test "$?" = 1
+test "$invocation" = "$(systemctl show -p InvocationID --value "$unit")"
+test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
+  const { stdout } = await run('ssh', [
+    '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5',
+    'root@172.17.0.1', command,
+  ], { timeout: 10000, maxBuffer: 65536 });
+  const [root, ...lines] = stdout.trim().split('\n');
+  return {
+    version: /^\/mnt\/openclaw_data\/cecelia-director\/([a-f0-9]{40})$/.exec(root)?.[1],
+    events: lines.filter(line => line.startsWith('director.delivery '))
+      .map(line => JSON.parse(line.slice('director.delivery '.length))),
+  };
+}
+
+export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent } = {}) {
+  const merge = pr.mergeCommit?.oid;
+  const touched = await changes(merge).catch(() => refuse('DIRECTOR_SCOPE_UNKNOWN'));
+  if (!touched && !task.payload?.director_request) return null;
+  const candidate = task.result?.ship_candidate;
+  if (!uuid.test(task.id) || !uuid.test(task.project_id) || candidate?.task_id !== task.id
+    || candidate.repo !== 'perfectuser21/cecelia' || candidate.head_sha !== pr.headRefOid
+    || candidate.pr_url !== pr.url || !sha.test(merge) || !sha.test(pr.headRefOid)) refuse('DIRECTOR_REQUEST_MISMATCH');
+  const { version, events } = await observe(task.id).catch(() => refuse('DIRECTOR_READBACK_UNAVAILABLE'));
+  if (!sha.test(version) || (touched && version !== merge)) refuse('DIRECTOR_VERSION_MISMATCH');
+  const event = events.findLast(row => row.task_id === task.id && row.project_id === task.project_id
+    && row.head_sha === candidate.head_sha && row.pr_number === candidate.pr_number && uuid.test(row.receipt_id)
+    && Date.parse(row.delivered_at) >= Date.parse(pr.mergedAt) && Date.parse(row.delivered_at) <= Date.now());
+  if (!event) refuse('DIRECTOR_RESULT_READ_REQUIRED');
+  return { director_delivery: {
+    task_id: task.id, project_id: task.project_id, head_sha: candidate.head_sha, merge_sha: merge,
+    director_sha: version, receipt_id: event.receipt_id, delivered_at: event.delivered_at, channel: 'project_task',
+  } };
+}
