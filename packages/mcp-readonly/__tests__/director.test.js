@@ -246,7 +246,7 @@ it('模拟入队后只回读，不二次派工', async () => {
   expect(fetch.mock.calls.map(([, opt]) => opt.method)).toEqual(['GET','GET','GET','POST','GET','GET']);
   expect(fetch.mock.calls[2][0]).toBe('http://127.0.0.1:5221/api/brain/map?scope=cecelia');
   expect(JSON.parse(fetch.mock.calls[3][1].body)).toMatchObject({
-    project_id: projectId, map_scope_hint: ['test.feature'], payload: { executor: 'codex' },
+    project_id: projectId, map_scope_hint: ['test.feature'], payload: { executor: 'codex', director_request: true },
   });
 });
 it('跨项目依赖不能入队，写入超时不自动重试', async () => {
@@ -564,4 +564,26 @@ it('失败配额耗尽后不再验签，新窗口恢复', async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('仅在授权项目实际取得候选结果后留下可比对的投递编号', async () => {
+  enable();
+  const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  const ref = { project_id: projectId, task_id: taskId };
+  const candidate = { schema_version: 1, stage: 'candidate', task_id: taskId,
+    actor: 'owner', repo: 'perfectuser21/cecelia', pr_number: 7424, pr_state: 'OPEN',
+    pr_url: 'https://github.com/perfectuser21/cecelia/pull/7424', merged: false,
+    head_sha: 'a'.repeat(40), facts: ['不要记录原文'] };
+  replies({ ...parent, area_id: taskId }, parent, row, parent, { ...row, result: { ship_candidate: candidate } });
+  await rpc(call('get_task_result', ref), null).expect(401);
+  expect((await rpc(call('get_task_result', ref))).body.result.isError).toBe(true);
+  expect((await invoke('get_task_result', ref)).receipt_id).toBeUndefined();
+  const answer = await invoke('get_task_result', ref);
+  const events = output.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('director.delivery '));
+  expect(events).toHaveLength(1);
+  expect(answer.receipt_id).toMatch(/^[a-f0-9-]{36}$/);
+  expect(JSON.parse(events[0].slice('director.delivery '.length))).toEqual({
+    ...ref, head_sha: candidate.head_sha, pr_number: 7424, receipt_id: answer.receipt_id,
+    delivered_at: expect.any(String),
+  });
 });
