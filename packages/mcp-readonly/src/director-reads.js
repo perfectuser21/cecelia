@@ -48,7 +48,10 @@ const terminal = identity.extend({
   pr_state: z.literal('MERGED'), merge_sha: sha, pending_criteria: z.array(z.unknown()),
 });
 
+const mergedCandidate = z.object({ head_sha: sha, merge_sha: sha, pr_number: z.int().positive() });
+const automation = z.strictObject({ ...mergedCandidate.shape, director_sha: sha });
 const receipt = z.object({
+  mode: z.literal('authorized_automation').optional(),
   task_id: id, project_id: id, head_sha: sha, merge_sha: sha, receipt_id: z.uuid(),
   delivered_at: z.iso.datetime({ offset: true }), channel: z.literal('project_task'),
 });
@@ -110,17 +113,23 @@ export function readTools({ areaId, get, project, task }) {
       },
     },
     get_task_result: {
-      description: '读取指定项目的任务时间、候选快照、合并版本、交接结论、项目任务回执和缺项。回执仅表示可按项目任务拉取，不能证明对话已读或界面已唤醒，不返回原始载荷或日志。',
-      inputSchema: z.strictObject(taskRef),
-      async run({ project_id, task_id }) {
+      description: '读取项目任务的时间、候选、合并版本、交接、投递回执和缺项。自动化验收须有服务端对该项目、任务和候选的明确授权，调用方用 automation 指定预期候选和运行版本。要求原工作区读取时须由原工作区调用。投递不证明对话已读或界面已唤醒。',
+      inputSchema: z.strictObject({ ...taskRef, automation: automation.optional() }),
+      async run({ project_id, task_id, automation }) {
         const row = await task(project_id, task_id, true);
         const head = sameProject(row, project_id, task_id);
         const result = deliveryResult(row);
         if (row.director_merge) {
-          const merge = z.object({ head_sha: sha, merge_sha: sha, pr_number: z.int().positive() }).parse(row.director_merge);
+          const merge = mergedCandidate.parse(row.director_merge);
           if (merge.head_sha !== result.ship_candidate?.head_sha || merge.pr_number !== result.ship_candidate.pr_number ||
               (result.ship_terminal && merge.merge_sha !== result.ship_terminal.merge_sha)) throw new Error('合并版本不符');
           result.merge = merge;
+        }
+        if (automation && (row.director_merge?.automation_allowed !== true ||
+            row.payload?.director_request || row.payload?.director_read_policy != null ||
+            result.ship_candidate?.repo !== 'perfectuser21/cecelia' ||
+            Object.keys(mergedCandidate.shape).some(key => automation[key] !== result.merge?.[key]))) {
+          throw new Error('无法按指定候选自动读取');
         }
         return { task: head, result };
       },

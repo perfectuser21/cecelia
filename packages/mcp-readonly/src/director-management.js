@@ -36,10 +36,10 @@ export function managementTools(env) {
 }
 
 export function registerManagement(server, registry) {
-  for (const [name, { description, inputSchema, run, write = false }] of Object.entries(registry)) {
+  for (const [name, { description, inputSchema, run, write = false, destructiveHint = write }] of Object.entries(registry)) {
     server.registerTool(name, {
       description, inputSchema,
-      annotations: { readOnlyHint: !write, destructiveHint: write, idempotentHint: !write },
+      annotations: { readOnlyHint: !write, destructiveHint, idempotentHint: !write },
     }, async args => {
       try {
         const result = await run(inputSchema.parse(args));

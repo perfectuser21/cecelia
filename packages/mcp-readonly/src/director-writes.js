@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const uuid = z.string().uuid();
 const label = z.string().trim().min(1).max(160);
+const authorized = '仅在已有授权范围内执行，调用方按协议填写 confirm。超出授权或需要审批时先取得批准。';
 const repo = 'https://github.com/perfectuser21/cecelia';
 const routingTypes = new Set(['value_stream', 'capability', 'crosscut', 'prerequisite', 'backbone', 'feature']);
 
@@ -22,7 +23,8 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
   if (env.DIRECTOR_CREATE_PROJECT === '1') {
     tools.create_project = {
       write: true,
-      description: '在指定授权部门新建规划中项目。先按名称查重，已有同名项目时返回原记录，不创建任务。',
+      destructiveHint: false,
+      description: '在指定授权部门新建规划中项目。同名时返回原记录，不创建任务。' + authorized,
       inputSchema: z.strictObject({ area_id: uuid, name: label, confirm: z.literal('CREATE_PROJECT') }),
       run: ({ area_id, name }) => once('project:' + name, async () => {
         if (area_id !== areaId) throw new Error('未授权部门');
@@ -83,23 +85,29 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
 
     const taskCommand = (name, confirm, body, expected) => ({
       write: true,
-      description: `仅对已授权项目任务执行${name}，先回读归属并要求逐次确认。`,
+      destructiveHint: false,
+      description: name + authorized,
       inputSchema: z.strictObject({ project_id: uuid, task_id: uuid, confirm: z.literal(confirm) }),
       run: ({ project_id, task_id }) => once(`${name}:${task_id}`, async () => {
         if (project_id !== allowedProject) throw new Error('未授权项目');
-        await task(project_id, task_id);
+        const before = await task(project_id, task_id);
+        if (body === 'block' ? before.status !== 'queued'
+          : before.status !== 'blocked' || before.blocked_reason !== 'project_director') {
+          throw new Error('任务不属于可逆的项目阻塞操作');
+        }
         await post(`tasks/${task_id}/${body}`, body === 'block' ? { reason: 'project_director' } : {});
         const row = await task(project_id, task_id);
         if (row.status !== expected) throw new Error('任务状态回读不符');
         return { id: row.id, project_id, status: row.status };
       }),
     });
-    tools.block_task = taskCommand('阻塞', 'BLOCK_TASK', 'block', 'blocked');
-    tools.unblock_task = taskCommand('解除阻塞', 'UNBLOCK_TASK', 'unblock', 'queued');
+    tools.block_task = taskCommand('阻塞排队中的项目任务。', 'BLOCK_TASK', 'block', 'blocked');
+    tools.unblock_task = taskCommand('仅解除项目 Director 设置的阻塞。任务重新入队后可能立即执行。', 'UNBLOCK_TASK', 'unblock', 'queued');
 
     tools.set_task_priority = {
       write: true,
-      description: '仅对已授权项目任务设置 P0/P1/P2 优先级，逐次确认并通过正式任务 PATCH 回读。',
+      destructiveHint: false,
+      description: '设置项目任务 P0/P1/P2 优先级并回读。' + authorized,
       inputSchema: z.strictObject({ project_id: uuid, task_id: uuid,
         priority: z.enum(['P0', 'P1', 'P2']), confirm: z.literal('SET_TASK_PRIORITY') }),
       run: ({ project_id, task_id, priority }) => once(`priority:${task_id}`, async () => {

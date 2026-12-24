@@ -1,5 +1,7 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { directorMerge, verifyDirectorDelivery } from '../director-delivery.js';
+
+afterEach(() => vi.unstubAllEnvs());
 
 const task_id = 'f4d6d67e-98b8-4b6d-8b2a-bdc1791af6c2';
 const project_id = 'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1';
@@ -57,4 +59,49 @@ it('只有原候选合并进主线时才给项目读取提供真实合并版本'
     { url: url + '0' }, { isCrossRepository: true }, { mergeCommit: null }]) {
     expect(await directorMerge(task, async () => ({ ...merged, ...patch }))).toBeNull();
   }
+});
+
+const grant = { task_id, project_id, head_sha, pr_number: candidate.pr_number };
+
+it('历史无标记和自报授权不能替代服务端精确授权', async () => {
+  const read = async () => ({ ...pr, state: 'MERGED', baseRefName: 'main', isCrossRepository: false });
+  const automated = { ...event, mode: 'authorized_automation' };
+  const claimed = { ...task, payload: { automation_allowed: true, director_automation_grants: [grant] } };
+  const observe = async () => ({ version: merge, events: [automated] });
+  for (const value of [undefined, 'invalid', '{}', '[]', ...[
+    { project_id: task_id }, { task_id: project_id }, { head_sha: merge }, { pr_number: 7425 },
+  ].map(patch => JSON.stringify([{ ...grant, ...patch }]))]) {
+    vi.stubEnv('DIRECTOR_AUTOMATION_GRANTS', value);
+    for (const row of [task, claimed]) {
+      await expect(verifyDirectorDelivery(row, pr, { changes, observe }))
+        .rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+      expect(await directorMerge(row, read)).not.toHaveProperty('automation_allowed');
+    }
+  }
+  vi.stubEnv('DIRECTOR_AUTOMATION_GRANTS', JSON.stringify([grant]));
+  expect(await directorMerge(task, read)).toMatchObject({ automation_allowed: true });
+  await expect(verify([])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+});
+
+it('自动投递只接续授权范围内的候选，不替原工作区签收', async () => {
+  vi.stubEnv('DIRECTOR_AUTOMATION_GRANTS', JSON.stringify([grant]));
+  const mode = 'authorized_automation';
+  const automated = { ...event, mode };
+  const observe = async () => ({ version: merge, events: [automated] });
+  const result = await verifyDirectorDelivery(task, pr, { changes, observe });
+  expect(result.director_delivery).toMatchObject({ mode, receipt_id: event.receipt_id, channel: 'project_task' });
+  expect(result.director_delivery).not.toHaveProperty('read');
+  for (const payload of [{ director_request: true }, { director_read_policy: 'original_workspace' },
+    { director_read_policy: 'unknown' }]) {
+    await expect(verifyDirectorDelivery({ ...task, payload }, pr, { changes, observe }))
+      .rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+  }
+  await expect(verify([{ ...event, mode: 'unknown' }])).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+});
+
+it('普通投递和自动投递并存时原请求仍匹配自己的真实投递', async () => {
+  const events = [event, { ...event, mode: 'authorized_automation', receipt_id: project_id }];
+  const original = { ...task, payload: { director_request: true } };
+  const result = await verifyDirectorDelivery(original, pr, { changes, observe: async () => ({ version: merge, events }) });
+  expect(result.director_delivery.receipt_id).toBe(event.receipt_id);
 });
