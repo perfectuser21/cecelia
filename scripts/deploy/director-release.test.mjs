@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -41,4 +41,81 @@ test('主线 Brain 发布结算后必须请求同版本 Director，拒绝旧版�
   assert.deepEqual(events, [['brain\n', 'POST', '/api/brain/deploy', { mode: 'director', sha }]]);
   actual = 'b'.repeat(40);
   await assert.rejects(deploy());
+});
+
+test('拒绝未结算、运行身份错配或宿主回执错误', async () => {
+  const { releaseDirector } = await import('../../packages/brain/src/lib/director-release.js');
+  const env = { GIT_SHA: sha, ENV_REGION: 'us' };
+  let receipt = null;
+  let calls = 0;
+  const loadRuntime = async () => ({ createRuntime: () => ({ ledger: { settlement: () => receipt } }) });
+  const state = { status: 'success' };
+  const options = { env, loadRuntime, publish: () => { calls++; return 'b'.repeat(40); } };
+  await assert.rejects(releaseDirector(sha, state, options), /未结算/);
+  receipt = { outcome: 'success', git_sha: sha };
+  await assert.rejects(releaseDirector('b'.repeat(40), state, options), /现役不符/);
+  await assert.rejects(releaseDirector(sha, { status: 'running' }, options), /现役不符/);
+  assert.equal(calls, 0);
+  await assert.rejects(releaseDirector(sha, state, options), /版本不符/);
+  const result = await releaseDirector(sha, state, { ...options, publish: target => target });
+  assert.equal(result.director_sha, sha);
+});
+
+test('无关改动不触发发布，传递依赖变更触发，重启失败切回原目录且拒绝降级', async t => {
+  const { directorChanged } = await import('../../packages/brain/src/lib/director-inputs.js');
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'director-host-')));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = async (...args) => (await run('git', args, { cwd, env })).stdout.trim();
+  await git('init', '-b', 'main');
+  await git('config', 'user.name', 'fixture');
+  await git('config', 'user.email', 'fixture@example.invalid');
+  const workspace = 'packages/mcp-readonly';
+  const lock = { packages: { [workspace]: { dependencies: { direct: '1' } },
+    'node_modules/direct': { dependencies: { indirect: '1' } }, 'node_modules/indirect': { version: '1' } } };
+  await mkdir(join(cwd, workspace), { recursive: true });
+  await writeFile(join(cwd, 'package.json'), '{}');
+  await writeFile(join(cwd, workspace, 'package.json'), '{}');
+  async function commit() {
+    await writeFile(join(cwd, 'package-lock.json'), JSON.stringify(lock));
+    await git('add', 'package.json', 'package-lock.json', workspace);
+    await git('commit', '-m', 'test: isolated release');
+    return git('rev-parse', 'HEAD');
+  }
+  const base = await commit();
+  lock.packages['node_modules/unrelated'] = { version: '1' };
+  const unrelated = await commit();
+  assert.equal(directorChanged(base, unrelated, cwd), false);
+  lock.packages['node_modules/indirect'].version = '2';
+  const head = await commit();
+  assert.equal(directorChanged(unrelated, head, cwd), true);
+  await git('update-ref', 'refs/remotes/origin/main', head);
+  const releases = join(cwd, 'releases');
+  const current = join(cwd, 'current');
+  await mkdir(join(releases, base), { recursive: true });
+  await symlink(join(releases, base), current);
+  const script = `
+    source "$1"
+    current="$PWD/current"
+    releases="$PWD/releases"
+    if command -v gmv >/dev/null; then mv() { gmv "$@"; }; fi
+    timeout() { test "$2" = npm; }
+    systemctl() { readlink "$current" >> restarts; [[ "$(readlink "$current")" != "$failed" ]]; }
+    ready() { [[ "$(readlink "$current")" == "$1" ]]; }
+    release "$2"
+  `;
+  const deploy = (target, failed = '') => run('bash', ['-c', script, 'fixture',
+    join(import.meta.dirname, 'director-host.sh'), target], { cwd, env: { ...env, failed } });
+  await assert.rejects(deploy(head, join(releases, head)));
+  assert.equal(await readlink(current), join(releases, base));
+  assert.equal(await readFile(join(cwd, 'restarts'), 'utf8'), join(releases, head) + '\n' + join(releases, base) + '\n');
+  await deploy(head);
+  await deploy(head);
+  assert.equal(await readlink(current), join(releases, head));
+  assert.equal((await readFile(join(cwd, 'restarts'), 'utf8')).trim().split('\n').length, 3);
+  await writeFile(join(current, 'package-lock.json'), '{}');
+  await assert.rejects(deploy(head));
+  await git('checkout', '--detach', base);
+  await assert.rejects(deploy(base));
+  assert.equal(await readlink(current), join(releases, head));
 });
