@@ -41,3 +41,27 @@ export function withLegacySelectionFields(result, keepModern = false) {
   };
   return result;
 }
+
+export function frozenShippingTask(id, repo = 'zenithjoy-workspace') {
+  const { coding_pathway_selection: selection, ship_candidate: candidate } = codingStageReceipt(id);
+  const { head_sha, actor } = candidate;
+  const base_sha = 'b'.repeat(40);
+  const live = { path: '/tmp/live', command: 'node --test', result: 'PASS', sha256: '1'.repeat(64),
+    verifier: 'live', head_sha, base_sha };
+  const audit = { ...live, path: '/tmp/audit', result: 'PASS+NOTES', sha256: '2'.repeat(64), verifier: 'audit' };
+  const originals = ['3','4'].map(n => ({path:'/tmp/log'+n, command:'npm test', result:'通过', sha256:n.repeat(64)}));
+  const [first, second, third] = selection.acceptance;
+  candidate.repo = 'perfectuser21/' + repo;
+  candidate.pr_url = 'https://github.com/' + candidate.repo + '/pull/41';
+  candidate.evidence = [...originals, audit];
+  if (repo === 'zenithjoy-workspace') candidate.evidence.push(live, {...live});
+  candidate.dod_evidence = {[first]: originals[0].sha256, [second]: originals[1].sha256,
+    [third]: repo === 'zenithjoy-workspace' ? live.sha256 : originals[1].sha256};
+  const links = [first, second].map(criterion => ({criterion, original_sha256:candidate.dod_evidence[criterion],
+    report_sha256:audit.sha256, verifier:audit.verifier, head_sha, base_sha}));
+  const task = {id, task_type:'dev', claimed_by:actor, status:'in_progress', executor_kind:'headed-session',
+    payload:{repo, branch:'cp-test', work_kind:'coding_mutation', headed_manual:'true', base_sha,
+      routing_receipt_id:'cd59158c-95fe-4fcf-aa37-9ef4edb7bb46'},
+    result:{coding_pathway_selection:selection, ship_candidate:candidate}};
+  return {task, links, candidate};
+}

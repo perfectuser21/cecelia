@@ -1,3 +1,5 @@
+import {frozenShippingTask} from "../../routes/__tests__/helpers/coding-pathway-receipt.js";
+import {verifyCodingDelivery} from "../coding-delivery-readback.js";
 import {expect,it} from 'vitest';
 import {independentBase,codingPathwayReadbackTerminalStatus,codingPathwayCompletionError,codingPathwayMutationError,readShippingEvidence} from '../coding-pathway-completion.js';
 import {verifyTaskCompletionPr} from '../task-completion-pr.js';
@@ -158,4 +160,39 @@ it.each([
   expect(codingPathwayMutationError(copy,{ship_candidate})).not.toBeNull();
   copy.result.ship_candidate=ship_candidate;
   expect(readShippingEvidence(copy)).toBeNull();
+});
+
+it('跨仓冻结报告同时允许直接与追加关联，仍核对真实合并父提交和原候选',async()=>{
+  const {task, links, candidate} = frozenShippingTask('task');
+  expect(readShippingEvidence(task)).toBeNull();
+  candidate.dod_report_links = links;
+  expect(readShippingEvidence(task)).toMatchObject({base, head_sha:head, pending_criteria:[]});
+  const pr = {...await readPr(), url:candidate.pr_url, baseRefName:'main', headRefName:'cp-test', isCrossRepository:false};
+  const verify = parent => verifyCodingDelivery(task, pr, async args => {
+    if (args[0] === 'pr') return [{bucket:'pass'}];
+    if (args[1].includes('/compare/')) return {status:'ahead',ancestor:pr.mergeCommit.oid};
+    return {base:parent};
+  });
+  await expect(verify(base)).resolves.toBe(true);
+  await expect(verify('f'.repeat(40))).resolves.toBe(false);
+});
+
+it.each([
+  ['丢失主张身份',t=>t.claimed_by='else'],
+  ['丢失路由',t=>delete t.payload.routing_receipt_id],
+  ['非原有头任务',t=>t.executor_kind='external-worker'],
+  ['复验基线分叉',(_t,c)=>c.evidence.at(-1).base_sha='7'.repeat(40)],
+  ['独立报告悬空',(_t,c)=>c.evidence.push({...c.evidence[2],sha256:'9'.repeat(64)})],
+  ['报告失败',(_t,c)=>c.evidence[2].result='FAIL'],
+  ['验收缺项',(_t,c)=>delete c.dod_evidence['合并后站点验收']],
+  ['重复关联',(_t,c)=>c.dod_report_links.push(c.dod_report_links[0])],
+  ['未知字段',(_t,c)=>c.dod_report_links[0].extra=true],
+  ...Object.keys(link).map(key=>[key,(_t,c)=>c.dod_report_links[0][key]='0'.repeat(link[key].length)]),
+])('跨仓关联不能写入或读回：%s',(_,alter)=>{
+  const {task, links, candidate} = frozenShippingTask('task');
+  const ship_candidate = {...candidate, dod_report_links:links};
+  alter(task,ship_candidate);
+  expect(codingPathwayMutationError(task,{ship_candidate})).toMatchObject({code:'SHIP_EVIDENCE_IMMUTABLE'});
+  task.result.ship_candidate = ship_candidate;
+  expect(readShippingEvidence(task)).toBeNull();
 });
