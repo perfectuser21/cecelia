@@ -32,6 +32,11 @@ export function prepareBlockedMerge(task, grant, history) {
   verifyBlockedSnapshot(task, grant);
   const { ship_candidate: candidate } = task.result;
   verifyHost(candidate, grant, history);
+  return linkReport(task, grant);
+}
+
+function linkReport(task, grant) {
+  const candidate = task.result.ship_candidate;
   const { criterion } = grant;
   if (!criterion) return task;
   const direct = new Set(Object.values(candidate.dod_evidence));
@@ -51,4 +56,16 @@ export function blockedHandoff(task, receipt) {
     done: task.result.coding_pathway_selection.acceptance, next_steps: [],
     artifacts: { pr_urls: [receipt.pr_url], branch: task.payload.branch },
   });
+}
+
+export function verifyBlockedReplay(task, grant, history) {
+  const result = { ...task.result, ship_candidate: { ...task.result.ship_candidate } };
+  for (const key of ['handoff','verified_merge_reconciliation','ship_terminal']) delete result[key];
+  if (grant.criterion) delete result.ship_candidate.dod_report_links;
+  const original = { ...task, result };
+  verifyBlockedSnapshot(original, grant);
+  if (!isDeepStrictEqual(linkReport(original, grant).result.ship_candidate, task.result.ship_candidate)) {
+    reject('VERIFIED_MERGE_TERMINAL_CONFLICT');
+  }
+  verifyHost(result.ship_candidate, grant, history);
 }

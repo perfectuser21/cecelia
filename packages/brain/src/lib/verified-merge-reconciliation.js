@@ -1,6 +1,6 @@
-import grants from './blocked-merge-grants.json' with { type: 'json' };
+import { createRequire } from 'node:module';
 import { lockBlockedMerge } from './blocked-merge-authority.js';
-import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost } from './blocked-merge-evidence.js';
+import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost, verifyBlockedReplay } from './blocked-merge-evidence.js';
 import { directorCompletion } from './director-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { execFile } from 'node:child_process';
@@ -11,6 +11,7 @@ import { hasCompleteCodingPathwayEvidence, readShippingEvidence } from './coding
 import { verifyCodingDelivery } from './coding-delivery-readback.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 
+const grants = createRequire(import.meta.url)('./blocked-merge-grants.json');
 const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA = /^[a-f0-9]{40}$/;
@@ -83,7 +84,7 @@ export async function reconcileVerifiedMerge({
         || receipt.authority_id !== historyGrant.authority_id || receipt.authority_epoch !== historyGrant.authority_epoch
         || handoff?.task_id !== taskId || handoff.verdict !== 'PASS' || handoff.next_steps?.length !== 0
         || !handoff.artifacts?.pr_urls?.includes(receipt.pr_url)) reject('VERIFIED_MERGE_TERMINAL_CONFLICT');
-      verifyHost(original.result.ship_candidate, historyGrant, history);
+      verifyBlockedReplay(original, historyGrant, history);
     }
     return prior;
   }

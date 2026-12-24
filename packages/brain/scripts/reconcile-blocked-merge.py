@@ -119,6 +119,31 @@ def check_runtime(task, grant, path):
     return state['status']
 
 
+def verify_snapshot(task, result, grant):
+    frozen = [task['id'], task['description'], task['payload'], result]
+    snapshot = json.dumps(frozen, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    require(task['id'] == grant['id'] and hashlib.sha256(snapshot.encode()).hexdigest() == grant['snapshot'],
+            '原单快照变化，请读回原单确认')
+
+
+def verify_original(task, grant):
+    result = dict(task['result'])
+    for key in ('handoff', 'ship_terminal', 'verified_merge_reconciliation'):
+        del result[key]
+    candidate = result['ship_candidate'] = dict(result['ship_candidate'])
+    criterion = grant['criterion']
+    if criterion:
+        links = candidate.pop('dod_report_links')
+        reports = [r for r in candidate['evidence'] if 'verifier' in r
+                   and r['sha256'] not in candidate['dod_evidence'].values()]
+        require(len(reports) == 1, '独立报告不唯一')
+        report = reports[0]
+        require(links == [dict(criterion=criterion, original_sha256=candidate['dod_evidence'][criterion],
+                               report_sha256=report['sha256'], verifier=report['verifier'],
+                               base_sha=report['base_sha'], head_sha=report['head_sha'])], '报告关联不符')
+    verify_snapshot(task, result, grant)
+
+
 def reconcile(grant, apply):
     task_id = grant['id']
     task = brain(TASKS + task_id)
@@ -126,19 +151,21 @@ def reconcile(grant, apply):
         result = task['result']
         receipt = result['verified_merge_reconciliation']
         terminal = result['ship_terminal']
-        require(task['id'] == receipt['task_id'] == terminal['task_id'] == task_id
+        verify_original(task, grant)
+        require(result['handoff']['task_id'] == task_id and receipt['authority_epoch'] == grant['authority_epoch']
+                and result['handoff']['artifacts']['pr_urls'] == [receipt['pr_url']]
+                and all(terminal[k] == result['ship_candidate'][k] for k in
+                        ('repo', 'pr_number', 'pr_url', 'head_sha', 'task_id', 'actor'))
+                and task['id'] == receipt['task_id'] == terminal['task_id'] == task_id
                 and receipt['snapshot'] == grant['snapshot'] and receipt['authority_id'] == grant['authority_id']
                 and receipt['source_status'] == 'blocked' and receipt['source_error'] == 'PR_MERGE_UNVERIFIED'
                 and re.fullmatch('[0-9a-f]{40}', receipt['merge_sha'])
                 and terminal['pending_criteria'] == [] and result['handoff']['verdict'] == 'PASS'
                 and result['handoff']['next_steps'] == [] and terminal['pr_state'] == 'MERGED'
-                and all(terminal[k] == receipt[k] for k in ('repo', 'pr_url', 'head_sha', 'merge_sha')),
+                and all(terminal[k] == receipt[k] for k in ('repo', 'pr_number', 'pr_url', 'head_sha', 'merge_sha')),
                 '终态或交接回执不一致')
         return {'task_id': task_id, 'status': 'completed', 'read_only': True, 'merge_sha': receipt['merge_sha']}
-    frozen = [task['id'], task['description'], task['payload'], task['result']]
-    snapshot = json.dumps(frozen, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    require(task['id'] == task_id and hashlib.sha256(snapshot.encode()).hexdigest() == grant['snapshot'],
-            '原单快照变化，请读回原单确认')
+    verify_snapshot(task, task['result'], grant)
     require(task['status'] == 'blocked' and task['blocked_reason'] == 'pr_not_merged'
             and task['blocked_detail']['message'] == 'PR_MERGE_UNVERIFIED', '阻塞原因不符')
     info = ROOT.lstat()
