@@ -119,6 +119,7 @@ export function commandsFor(component, shard) {
       if (!tests.length) throw new Error('Node测试集合为空');
       return [
         step('packages/brain', 'npm', 'run', 'lint'),
+        step('packages/mcp-readonly', 'npm', 'test', '--', '__tests__/director.test.js', '--reporter=verbose'),
         step('.', 'node', '--test', ...tests),
         step('.', 'python3', '-B', '-m', 'unittest', 'discover', '-s', 'scripts/offline-eval'),
         step('.', 'python3', '-B', 'scripts/offline-eval/replay.py'),

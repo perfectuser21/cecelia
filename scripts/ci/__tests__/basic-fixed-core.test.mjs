@@ -40,6 +40,14 @@ test('版本递增只由scripts矩阵执行，保持事件真实base/head',()=>{
   assert.equal(gates[0].step.run,'bash scripts/ci/check-brain-version-bump.sh');
 });
 
+test('scripts 必需作业执行完整 Director 回归',()=>{
+  const steps=commandsFor('scripts').filter(step=>step.args.includes('__tests__/director.test.js'));
+  assert.equal(steps.length,1);
+  assert.ok(steps[0].cwd.endsWith('/packages/mcp-readonly'));
+  assert.equal(steps[0].command,'npm');
+  assert.deepEqual(steps[0].args,['test','--','__tests__/director.test.js','--reporter=verbose']);
+});
+
 test('MCP保留显式执行入口，不自动加入核心；旧API无独立核心构建',()=>{
   assert.ok(!expected.some(row=>row.component==='mcp'));
   assert.ok(commandsFor('mcp').every(step=>step.cwd.endsWith('/packages/mcp-readonly')));
