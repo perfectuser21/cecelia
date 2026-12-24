@@ -122,6 +122,14 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
       run: ({ project_id, task_id, question }) => once(`decision:${task_id}`, async () => {
         if (project_id !== allowedProject) throw new Error('未授权项目');
         await task(project_id, task_id);
+        const pending = await get('pending-actions');
+        const existing = Array.isArray(pending?.actions) ? pending.actions.find(action =>
+          action?.action_type === 'owner_decision' && action.status === 'pending_approval' &&
+          action.context?.requester === 'project-director' && action.context?.area_id === areaId &&
+          action.context?.project_id === project_id && action.context?.task_id === task_id &&
+          action.context?.question === question && uuid.safeParse(action.id).success) : null;
+        if (existing) return { action_id: existing.id, task_id, project_id,
+          status: 'pending_approval', created: false };
         const created = await post('pending-actions', { action_type: 'owner_decision',
           requester: 'project-director', context: { project_id, area_id: areaId, task_id, question } });
         const result = await get(`pending-actions/${created.id}`);
@@ -132,7 +140,7 @@ export function writeTools({ areaId, get, post, patch, project, task }, env) {
             action.context?.task_id !== task_id || action.context?.question !== question) {
           throw new Error('待决策归属不符');
         }
-        return { action_id: action.id, task_id, project_id, status: action.status };
+        return { action_id: action.id, task_id, project_id, status: action.status, created: true };
       }),
     };
   }
