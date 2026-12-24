@@ -5,6 +5,10 @@ import { rateLimit } from 'express-rate-limit';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  CallToolRequestSchema, InitializeRequestSchema, InitializedNotificationSchema,
+  JSONRPCRequestSchema, JSONRPCNotificationSchema, ListToolsRequestSchema, PingRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
 const issuer = 'https://zenithjoy.cloudflareaccess.com';
@@ -52,14 +56,34 @@ async function readBrain({ path, schema }) {
   }
 }
 
-async function handleMcp(req, res, management) {
+const readRequest = z.union([InitializeRequestSchema, ListToolsRequestSchema, PingRequestSchema]);
+
+function isRead(body, management) {
+  if (body?.method === 'notifications/initialized') {
+    return JSONRPCNotificationSchema.safeParse(body).success && InitializedNotificationSchema.safeParse(body).success;
+  }
+  if (!JSONRPCRequestSchema.safeParse(body).success) return false;
+  if (body.method !== 'tools/call') return readRequest.safeParse(body).success;
+  if (!CallToolRequestSchema.safeParse(body).success) return false;
+  const name = body.params.name;
+  return Object.hasOwn(tools, name) || (Object.hasOwn(management, name) && !management[name].write);
+}
+
+function perMinute(limit) {
+  return rateLimit({
+    windowMs: 60_000, limit, keyGenerator: () => 'director',
+    standardHeaders: true, legacyHeaders: false,
+  });
+}
+
+async function handleMcp(req, res, management, run = fn => fn()) {
   const server = new McpServer({ name: 'cecelia-director', version: '1.0.0' });
   for (const [name, tool] of Object.entries(tools)) {
     server.registerTool(name, {
       description: tool.description,
       inputSchema: z.strictObject({}),
       annotations: { readOnlyHint: true },
-    }, () => readBrain(tool));
+    }, () => run(() => readBrain(tool)));
   }
   registerManagement(server, management);
   const transport = new StreamableHTTPServerTransport({
@@ -82,11 +106,19 @@ export function createDirectorApp({
   const app = express();
   app.enable('case sensitive routing');
   app.enable('strict routing');
-  const limit = rateLimit({
-    windowMs: 60_000, limit: 20, keyGenerator: () => 'director',
-    standardHeaders: true, legacyHeaders: false,
-  });
+  const rpm = process.env.DIRECTOR_READ_RPM;
+  const reads = perMinute(/^\d+$/.test(rpm) && rpm >= 20 && rpm <= 400 ? Number(rpm) : 20);
+  const writes = perMinute(20);
+  let activeReads = 0;
+  let attempts = { reset: 0, count: 0 };
   async function authenticate(req, res, next) {
+    const now = Date.now();
+    if (now >= attempts.reset) attempts = { reset: now + 60_000, count: 0 };
+    const window = attempts;
+    if (window.count >= 20) {
+      return res.set('Retry-After', String(Math.ceil((window.reset - now) / 1000))).sendStatus(429);
+    }
+    window.count++;
     try {
       const { payload } = await jwtVerify(req.get('Cf-Access-Jwt-Assertion'), jwks, {
         issuer, audience: aud, algorithms: ['RS256'], requiredClaims: ['exp', 'email'],
@@ -95,11 +127,46 @@ export function createDirectorApp({
     } catch {
       return res.sendStatus(401);
     }
+    window.count--;
     next();
   }
-  app.post('/mcp', limit, authenticate, express.json(), (req, res, next) => {
-    handleMcp(req, res, management).catch(next);
-  });
+  function limitRequest(req, res, next) {
+    res.locals.read = isRead(req.body, management);
+    const limit = res.locals.read ? reads : writes;
+    limit(req, res, next);
+  }
+  function dispatch(req, res, next) {
+    if (Array.isArray(req.body)) return res.sendStatus(400);
+    if (!res.locals.read || req.body.method !== 'tools/call') {
+      return handleMcp(req, res, management).catch(next);
+    }
+    if (activeReads >= 4) return res.set('Retry-After', '1').sendStatus(429);
+    activeReads++;
+    const release = () => { activeReads--; };
+    res.once('close', release);
+    async function run(fn) {
+      if (res.destroyed) throw new Error('连接已关闭');
+      res.off('close', release);
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    }
+    const name = req.body.params.name;
+    const tool = management[name];
+    const registry = tool
+      ? { ...management, [name]: { ...tool, run: args => run(() => tool.run(args)) } }
+      : management;
+    handleMcp(req, res, registry, run).catch(next);
+  }
+  const parse = express.json();
+  app.post('/mcp', authenticate, (req, res, next) => {
+    parse(req, res, error => {
+      if (error) return writes(req, res, failure => next(failure ?? error));
+      next();
+    });
+  }, limitRequest, dispatch);
   app.all('/mcp', (_req, res) => {
     res.set('Allow', 'POST').status(405).json({
       jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null,

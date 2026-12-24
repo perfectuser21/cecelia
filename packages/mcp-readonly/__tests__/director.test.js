@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { afterEach, onTestFinished, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import express from 'express';
@@ -322,4 +323,114 @@ it('启用入队时必须指定非空节点，调用者不能自行更换节点'
   expect(fetch).not.toHaveBeenCalled();
   vi.stubEnv('DIRECTOR_CODEX_MAP_NODE', ' ');
   expect(() => createDirectorApp({ aud, email, jwks })).toThrow();
+});
+
+async function startDirector(writes = false) {
+  enable(writes);
+  const server = app.listen(0, '127.0.0.1');
+  onTestFinished(() => server.close());
+  await once(server, 'listening');
+  app = server;
+}
+
+it('读取额度耗尽仍可写入，下一分钟恢复读取', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    await startDirector(true);
+    for (let i = 0; i < 20; i++) await rpc(list).expect(200);
+    await rpc(list).expect(429);
+    replies(area, [], parent, parent);
+    expect(await invoke('create_project', create)).toMatchObject({ created: true });
+    vi.setSystemTime(Date.now() + 60_001);
+    await rpc(list).expect(200);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('写入耗尽后未知方法与未注册工具不可借用读额度', async () => {
+  vi.stubEnv('DIRECTOR_READ_RPM', '120');
+  await startDirector(true);
+  for (let i = 0; i < 20; i++) await rpc(call('create_project')).expect(200);
+  for (const payload of [call('create_project', create), call('enqueue_codex_task', enqueue),
+    call('get_unknown'), call('constructor'), { method: 'other' }]) {
+    await rpc(payload).expect(429);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  await rpc(list).expect(200);
+  replies([parent]);
+  expect((await invoke('list_projects', { name: parent.name })).projects).toEqual([parent]);
+});
+
+it('读档提升不会放宽未认证保护', async () => {
+  vi.stubEnv('DIRECTOR_READ_RPM', '400');
+  await startDirector();
+  for (let i = 0; i < 20; i++) await rpc(list, null).expect(401);
+  await rpc(list, null).expect(429);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(['401', '0', '120x', '20.5'])('读额度 %s 无效时回退至 20', async value => {
+  vi.stubEnv('DIRECTOR_READ_RPM', value);
+  await startDirector();
+  for (let i = 0; i < 20; i++) await rpc(list).expect(200);
+  await rpc(list).expect(429);
+});
+
+it.each([120, 400])('四个客户端共享每分钟 %i 次读额度，握手和列表也计数', async rpm => {
+  vi.stubEnv('DIRECTOR_READ_RPM', String(rpm));
+  await startDirector();
+  const clients = await Promise.all([0, 1, 2, 3].map(session => sign({ session })));
+  const health = { git_sha: 'a'.repeat(40), version: '1.0.0', uptime_seconds: 7 };
+  fetch.mockImplementation(async () => Response.json(health));
+  for (let count = 0; count < rpm; count += clients.length) {
+    await Promise.all(clients.map(async (token, index) => {
+      const init = { method: 'initialize', params: { protocolVersion: '2025-03-26',
+        capabilities: {}, clientInfo: { name: 'client' + index, version: '1' } } };
+      const payload = count === 0 ? init : count === 4 ? list : call('get_deployment_status');
+      const { body } = await rpc(payload, token).expect(200);
+      if (count === 0) expect(body.result.serverInfo.name).toBe('cecelia-director');
+      else if (count === 4) expect(body.result.tools.length).toBeGreaterThan(0);
+      else expect(JSON.parse(body.result.content[0].text)).toEqual(health);
+    }));
+  }
+  await rpc(call('get_deployment_status')).expect(429);
+  expect(fetch).toHaveBeenCalledTimes(rpm - 8);
+}, 15_000);
+
+it('四个慢读占满并发时保护 Brain，完成后恢复', async () => {
+  vi.stubEnv('DIRECTOR_READ_RPM', '400');
+  await startDirector();
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const health = { git_sha: 'a'.repeat(40), version: '1.0.0', uptime_seconds: 7 };
+  fetch.mockImplementation(async () => {
+    await pending;
+    return Response.json(health);
+  });
+  const read = () => invoke('get_deployment_status', {});
+  const active = Promise.all(Array.from({ length: 4 }, read));
+  try {
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+    await rpc(call('get_deployment_status')).timeout(1500).expect(429);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    release();
+    await active;
+  }
+  expect(await read()).toEqual(health);
+});
+
+it('混合批量不会执行其中的写入，坏 JSON 同样计入保守额度', async () => {
+  vi.stubEnv('DIRECTOR_READ_RPM', '120');
+  await startDirector(true);
+  const batch = [list, call('create_project', create)].map((item, id) => ({ jsonrpc: '2.0', id, ...item }));
+  await request(app).post('/mcp').set(assertion, valid)
+    .set('Accept', 'application/json, text/event-stream').send(batch).expect(400);
+  for (let i = 0; i < 19; i++) {
+    await request(app).post('/mcp').set(assertion, valid).type('json').send('{').expect(400);
+  }
+  await rpc(call('create_project', create)).expect(429);
+  await rpc(list).expect(200);
+  expect(fetch).not.toHaveBeenCalled();
 });
