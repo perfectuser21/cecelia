@@ -1,7 +1,7 @@
 import { managementTools, registerManagement } from './src/director-management.js';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { MemoryStore, rateLimit } from 'express-rate-limit';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -111,15 +111,13 @@ export function createDirectorApp({
   const writes = perMinute(20);
   let activeReads = 0;
   const waitingReads = new Set();
-  let attempts = { reset: 0, count: 0 };
+  const authStore = new MemoryStore();
+  const authLimit = rateLimit({
+    windowMs: 60_000, limit: 20, keyGenerator: () => 'director',
+    standardHeaders: true, legacyHeaders: false, store: authStore,
+  });
   async function authenticate(req, res, next) {
-    const now = Date.now();
-    if (now >= attempts.reset) attempts = { reset: now + 60_000, count: 0 };
-    const window = attempts;
-    if (window.count >= 20) {
-      return res.set('Retry-After', String(Math.ceil((window.reset - now) / 1000))).sendStatus(429);
-    }
-    window.count++;
+    const resetAt = req.rateLimit.resetTime.getTime();
     try {
       const { payload } = await jwtVerify(req.get('Cf-Access-Jwt-Assertion'), jwks, {
         issuer, audience: aud, algorithms: ['RS256'], requiredClaims: ['exp', 'email'],
@@ -128,7 +126,7 @@ export function createDirectorApp({
     } catch {
       return res.sendStatus(401);
     }
-    window.count--;
+    if (Date.now() < resetAt) await authStore.decrement(req.rateLimit.key);
     next();
   }
   function limitRequest(req, res, next) {
@@ -194,7 +192,7 @@ export function createDirectorApp({
     handleMcp(req, res, registry, run).catch(next);
   }
   const parse = express.json();
-  app.post('/mcp', authenticate, (req, res, next) => {
+  app.post('/mcp', authLimit, authenticate, (req, res, next) => {
     parse(req, res, error => {
       if (error) return writes(req, res, failure => next(failure ?? error));
       next();

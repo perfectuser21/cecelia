@@ -328,6 +328,10 @@ it('启用入队时必须指定非空节点，调用者不能自行更换节点'
 
 async function startDirector(writes = false) {
   enable(writes);
+  await listenOnLoopback();
+}
+
+async function listenOnLoopback() {
   const server = app.listen(0, '127.0.0.1');
   onTestFinished(() => server.close());
   await once(server, 'listening');
@@ -455,4 +459,26 @@ it('六个客户端短时重叠时都能读取，最多四个同时访问后端'
   }));
   expect(peak).toBeLessThanOrEqual(4);
   expect(fetch).toHaveBeenCalledTimes(6);
+});
+
+it('失败配额耗尽后不再验签，新窗口恢复', async () => {
+  const resolveKey = vi.fn(jwks);
+  const denied = await sign({ email: 'another@example.invalid' });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    app = createDirectorApp({ aud, email, jwks: resolveKey });
+    await listenOnLoopback();
+    for (let i = 0; i < 20; i++) {
+      await rpc(list).expect(200);
+      await rpc(list, denied).expect(403);
+    }
+    expect(resolveKey).toHaveBeenCalledTimes(40);
+    await rpc(list, denied).expect(429);
+    expect(resolveKey).toHaveBeenCalledTimes(40);
+    vi.setSystemTime(Date.now() + 60_001);
+    await rpc(list).expect(200);
+    expect(resolveKey).toHaveBeenCalledTimes(41);
+  } finally {
+    vi.useRealTimers();
+  }
 });
