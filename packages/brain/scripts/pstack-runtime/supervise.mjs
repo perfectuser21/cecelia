@@ -35,7 +35,7 @@ export function authorize(task, receipt, state) {
 }
 
 function objective(state) {
-  return [
+  const lines = [
     '接续已授权的 P-Stack 开发原单 ' +
       state.id +
       '，当前工作树已隔离，已有监督者，禁止重新建单、认领或启动监督者。',
@@ -48,7 +48,15 @@ function objective(state) {
       state.selection.playbook +
       '、autonomous-run 和适用的 autopilot-full，从缺失的证据继续。保留原仓门禁和独立验收要求。',
     '以 Brain 原单完成且交付结果读回为目标。真实授权缺口、安全停机或必须用户决策时报告 blocked，禁止自行扩大权限。',
-  ].join('\n');
+  ];
+  if (state.deliveryRetry) {
+    lines.push(
+      '授权内可恢复的技术阻碍保持目标 active，原负责人先查现场和回执，再处理并复核。结果未知只查证，不重复执行。needs_rebase 保留已有产出，在原分支按 P-Stack 处理。',
+      '仅当自动交付仍在等待外部技术条件、确认可安全复查且必须标记 blocked 时，最终消息只写 PSTACK_RETRY:delivery_pending。接续后先读回原单和交付状态。',
+      '用户叫停、权限缺口、需产品裁决、安全停机或情况不明时禁止发此回执。不得代签、改变发布授权或重启在途任务。',
+    );
+  }
+  return lines.join('\n');
 }
 
 export async function supervise(options) {
@@ -97,6 +105,8 @@ export async function supervise(options) {
     const active = AbortSignal.any([turn.signal, signal]);
     let last = Date.now();
     if (signal.aborted) return mark('stopped');
+    if ((state.restarts ?? 0) > 4) return mark('needs_review');
+    if (!state.threadId && state.runtime === 'codex') state.deliveryRetry = true;
     mark('running');
     const watch = (async () => {
       while (!active.aborted) {
@@ -127,6 +137,8 @@ export async function supervise(options) {
         cwd: state.cwd,
         prompt: objective(state),
         threadId: state.threadId,
+        deliveryRetry: state.deliveryRetry,
+        retryTurn: state.retryTurn,
         signal: active,
         onActivity: () => {
           last = Date.now();
@@ -136,10 +148,11 @@ export async function supervise(options) {
           save(state);
         },
       });
+      state.retryTurn = response.retryTurn;
       status = response.status;
     } catch (error) {
       const interrupted = ['pstack_client_exit', 'pstack_turn_failed'].includes(error.message);
-      status = error.message === 'pstack_guard_lost'
+      status = ['pstack_guard_lost', 'pstack_user_interrupted', 'pstack_authorization_required'].includes(error.message)
         ? 'client_error'
         : turn.signal.reason || (interrupted ? 'interrupted' : 'client_error');
       state.error = /^pstack_[a-z_]+$/.test(error.message) ? error.message : 'client_interrupted';
@@ -155,8 +168,6 @@ export async function supervise(options) {
       state.lastThread = state.threadId;
       delete state.threadId;
     }
-    if (state.previousCandidate !== state.candidate) state.restarts = 0;
-    state.previousCandidate = state.candidate;
     state.restarts = (state.restarts ?? 0) + 1;
     if (state.restarts > 4) return mark('needs_review');
     mark('waiting');
