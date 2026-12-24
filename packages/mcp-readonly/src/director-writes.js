@@ -5,7 +5,7 @@ const label = z.string().trim().min(1).max(160);
 const repo = 'https://github.com/perfectuser21/cecelia';
 const routingTypes = new Set(['value_stream', 'capability', 'crosscut', 'prerequisite', 'backbone', 'feature']);
 
-export function writeTools({ areaId, get, post, project, task }, env) {
+export function writeTools({ areaId, get, post, patch, project, task }, env) {
   const tools = {};
   async function checkArea() {
     const area = await get('tasks/areas/' + areaId);
@@ -71,7 +71,90 @@ export function writeTools({ areaId, get, post, project, task }, env) {
           return { id: row.id, project_id, created: false, conflict: 'existing_task' };
         }
         if (row.title !== title || row.task_type !== 'codex_dev') throw new Error('任务回读不符');
-        return { id: row.id, project_id, title, status: row.status, created: true };
+        const runStatus = ['triggered', 'running', 'completed', 'failed', 'blocked'].includes(row.payload?.run_status)
+          ? row.payload.run_status : null;
+        const runId = uuid.safeParse(row.payload?.current_run_id);
+        const dispatcherStatus = runStatus === 'triggered' || runStatus === 'running' ? 'claimed' : 'waiting';
+        return { id: row.id, project_id, title, status: row.status, created: true,
+          dispatch_requested: true, dispatcher_status: dispatcherStatus, run_status: runStatus,
+          run_id: runId.success ? runId.data : null };
+      }),
+    };
+
+    const taskCommand = (name, confirm, body, expected) => ({
+      write: true,
+      description: `仅对已授权项目任务执行${name}，先回读归属并要求逐次确认。`,
+      inputSchema: z.strictObject({ project_id: uuid, task_id: uuid, confirm: z.literal(confirm) }),
+      run: ({ project_id, task_id }) => once(`${name}:${task_id}`, async () => {
+        if (project_id !== allowedProject) throw new Error('未授权项目');
+        await task(project_id, task_id);
+        await post(`tasks/${task_id}/${body}`, body === 'block' ? { reason: 'project_director' } : {});
+        const row = await task(project_id, task_id);
+        if (row.status !== expected) throw new Error('任务状态回读不符');
+        return { id: row.id, project_id, status: row.status };
+      }),
+    });
+    tools.block_task = taskCommand('阻塞', 'BLOCK_TASK', 'block', 'blocked');
+    tools.unblock_task = taskCommand('解除阻塞', 'UNBLOCK_TASK', 'unblock', 'queued');
+
+    tools.set_task_priority = {
+      write: true,
+      description: '仅对已授权项目任务设置 P0/P1/P2 优先级，逐次确认并通过正式任务 PATCH 回读。',
+      inputSchema: z.strictObject({ project_id: uuid, task_id: uuid,
+        priority: z.enum(['P0', 'P1', 'P2']), confirm: z.literal('SET_TASK_PRIORITY') }),
+      run: ({ project_id, task_id, priority }) => once(`priority:${task_id}`, async () => {
+        if (project_id !== allowedProject) throw new Error('未授权项目');
+        await task(project_id, task_id);
+        await patch(`tasks/tasks/${task_id}`, { priority });
+        const row = await task(project_id, task_id);
+        if (row.priority !== priority) throw new Error('优先级回读不符');
+        return { id: row.id, project_id, priority };
+      }),
+    };
+
+    tools.submit_owner_decision = {
+      write: true,
+      description: '按正式任务阻塞协议为已授权项目提交 owner_decision，不执行或代替 owner 审批。',
+      inputSchema: z.strictObject({
+        project_id: uuid, task_id: uuid, question: z.string().trim().min(1).max(2048),
+        options: z.array(z.string().trim().min(1).max(512)).min(2).max(10),
+        default: z.string().trim().min(1).max(512), deadline: z.string().datetime(),
+        reversible: z.boolean(),
+        confirm: z.literal('SUBMIT_OWNER_DECISION'),
+      }),
+      run: ({ project_id, task_id, question, options, default: defaultChoice, deadline, reversible }) =>
+        once(`decision:${task_id}`, async () => {
+        if (project_id !== allowedProject) throw new Error('未授权项目');
+        const before = await task(project_id, task_id);
+        const signature = `owner-decision:${task_id}`;
+        const expectedDetail = { question, options, default: defaultChoice, deadline, reversible, waiting_on: 'human' };
+        const hasProtocol = row => row.status === 'blocked' && row.blocked_reason === 'owner_decision' &&
+          row.blocked_detail?.question === question && row.blocked_detail?.default === defaultChoice &&
+          row.blocked_detail?.deadline === deadline && row.blocked_detail?.reversible === reversible &&
+          row.blocked_detail?.waiting_on === 'human' && Array.isArray(row.blocked_detail?.options) &&
+          row.blocked_detail.options.length === options.length &&
+          row.blocked_detail.options.every((option, index) => option === options[index]);
+        const findAction = pending => Array.isArray(pending?.actions) ? pending.actions.find(action =>
+          action?.action_type === 'owner_decision' && action.status === 'pending_approval' &&
+          action.source === 'owner_decision_guard' && action.signature === signature &&
+          action.params?.task_id === task_id && action.context?.task_id === task_id &&
+          uuid.safeParse(action.id).success) : null;
+        if (hasProtocol(before)) {
+          const existing = findAction(await get('pending-actions'));
+          if (!existing) throw new Error('任务缺少可审批的负责人决策待办');
+          return { action_id: existing.id, task_id, project_id,
+            status: 'pending_approval', created: false };
+        }
+        if (before.status === 'blocked') throw new Error('任务已因其他原因阻塞');
+        await post(`tasks/${task_id}/block`, { reason: 'owner_decision', detail: expectedDetail });
+        const blocked = await task(project_id, task_id);
+        if (!hasProtocol(blocked)) {
+          throw new Error('负责人决策阻塞回读不符');
+        }
+        const action = findAction(await get('pending-actions'));
+        if (!action || action.context?.question !== question || action.params?.default !== defaultChoice ||
+            action.params?.reversible !== reversible) throw new Error('待决策协议回读不符');
+        return { action_id: action.id, task_id, project_id, status: action.status, created: true };
       }),
     };
   }

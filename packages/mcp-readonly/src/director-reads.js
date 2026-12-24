@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { redact } from './redact.js';
 
 const id = z.guid();
 const taskRef = { project_id: id, task_id: id };
@@ -115,6 +116,20 @@ export function readTools({ areaId, get, project, task }) {
             title: short.nullish(), question: z.string().max(2048).nullish(),
           }),
         })).parse(items) };
+      },
+    },
+    get_task_logs: {
+      description: '分页读取指定项目任务日志；裁掉文件路径、凭据和超长行。',
+      inputSchema: z.strictObject({ ...taskRef, ...page }),
+      async run({ project_id, task_id, limit, offset }) {
+        sameProject(await task(project_id, task_id), project_id, task_id);
+        const raw = await get(`tasks/${task_id}/logs?limit=${limit}&offset=${offset}`);
+        const parsed = z.object({ task_id: z.literal(task_id), logs: z.array(z.string()).max(20) }).parse(raw);
+        return {
+          task_id,
+          logs: parsed.logs.map(line => redact(line).slice(0, 1000)),
+          next_offset: parsed.logs.length === limit ? offset + limit : null,
+        };
       },
     },
   };
