@@ -251,7 +251,8 @@ async function main() {
           throw Error('resume_identity_changed');
         Object.assign(state, {
           restarts: previous.restarts,
-          previousCandidate: previous.previousCandidate,
+          deliveryRetry: previous.deliveryRetry,
+          retryTurn: previous.retryTurn,
           selection: previous.selection,
           threadId: previous.threadId,
           owner: previous.owner,

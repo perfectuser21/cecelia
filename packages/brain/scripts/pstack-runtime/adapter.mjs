@@ -68,7 +68,12 @@ export async function probeClient(runtime) {
   return version;
 }
 
-async function codex({ send, receive, cwd, prompt, threadId, onThread }) {
+function pendingDelivery(item) {
+  return item?.type === 'agentMessage' && item.phase === 'final_answer' && item.text === 'PSTACK_RETRY:delivery_pending';
+}
+
+async function codex({ send, receive, cwd, prompt, threadId, onThread, retryTurn, deliveryRetry }) {
+  let finalId, completedId;
   let seq = 0,
     text = '',
     turnDone = false;
@@ -77,9 +82,14 @@ async function codex({ send, receive, cwd, prompt, threadId, onThread }) {
     const { method, params, id } = message;
     if (method && id != null) throw Error('pstack_authorization_required');
     if (method && params?.threadId === threadId && threadId) {
-      if (method === 'item/completed' && params.item?.type === 'agentMessage') text = params.item.text;
+      if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+        text = params.item.text;
+        finalId = pendingDelivery(params.item) ? params.turnId : undefined;
+      }
       if (method === 'turn/completed') {
+        if (params.turn?.status === 'interrupted') throw Error('pstack_user_interrupted');
         if (params.turn?.status !== 'completed') throw Error('pstack_turn_failed');
+        completedId = params.turn.id;
         turnDone = true;
       }
     }
@@ -124,9 +134,22 @@ async function codex({ send, receive, cwd, prompt, threadId, onThread }) {
   send({ method: 'initialized', params: {} });
   let status;
   if (threadId) {
-    verifyThread(await request('thread/read', { threadId, includeTurns: false }));
-    status = verifyGoal(await request('thread/goal/get', { threadId }));
+    const saved = await request('thread/read', { threadId, includeTurns: Boolean(retryTurn) });
+    verifyThread(saved);
+    const snapshot = await request('thread/goal/get', { threadId });
+    status = verifyGoal(snapshot);
     if (status === 'active') verifyThread(await request('thread/resume', { threadId, cwd }));
+    else if (deliveryRetry && status === 'blocked' && retryTurn && snapshot.goal.updatedAt === retryTurn.updatedAt) {
+      const last = saved.thread.turns?.at(-1);
+      if (last?.status === 'completed' && last.id === retryTurn.id && pendingDelivery(last.items?.at(-1))) {
+        verifyThread(await request('thread/resume', { threadId, cwd }));
+        const current = await request('thread/goal/get', { threadId });
+        status = verifyGoal(current);
+        if (status === 'blocked' && current.goal.updatedAt === retryTurn.updatedAt) {
+          status = verifyGoal(await request('thread/goal/set', { threadId, status: 'active' }));
+        }
+      }
+    }
   } else {
     verifyThread(await request('thread/start', { cwd, ephemeral: false }));
     await onThread(threadId);
@@ -135,7 +158,12 @@ async function codex({ send, receive, cwd, prompt, threadId, onThread }) {
   while (status === 'active') {
     while (!turnDone) await next();
     turnDone = false;
-    status = verifyGoal(await request('thread/goal/get', { threadId }));
+    const snapshot = await request('thread/goal/get', { threadId });
+    status = verifyGoal(snapshot);
+    if (deliveryRetry && status === 'blocked' && finalId && finalId === completedId && Number.isSafeInteger(snapshot.goal.updatedAt)) {
+      return { threadId, status: 'interrupted', retryTurn: { id: finalId, updatedAt: snapshot.goal.updatedAt } };
+    }
+    finalId = undefined;
   }
   return { threadId, text, status };
 }
@@ -177,7 +205,7 @@ async function cursor({ receive, threadId }) {
   }
 }
 
-export async function runClient({ runtime, cwd, prompt, threadId, onThread, signal, onActivity, lockFd }) {
+export async function runClient({ runtime, cwd, prompt, threadId, onThread, signal, onActivity, lockFd, retryTurn, deliveryRetry }) {
   signal?.throwIfAborted();
   if (
     typeof cwd !== 'string' ||
@@ -245,7 +273,7 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
       if (code !== 0) throw Error('pstack_client_exit');
       return result;
     }
-    return await codex({ send, receive, cwd, prompt, threadId, onThread });
+    return await codex({ send, receive, cwd, prompt, threadId, onThread, retryTurn, deliveryRetry });
   } finally {
     signal?.removeEventListener('abort', stop);
     lines.close();
