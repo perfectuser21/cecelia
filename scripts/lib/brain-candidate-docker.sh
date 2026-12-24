@@ -33,6 +33,31 @@ candidate_docker() {
     candidate_docker_cli --context "$context" "$@"
 }
 
+# 美国生产库与 Docker 共用数据盘。只读挂载缺失时不能接受容器根盘的余量。
+brain_us_disk_budget() {
+    local compose="${COMPOSE_FILE:-}" image_bytes=0 sample mount=/run/cecelia-docker-data
+    [[ "${compose##*/}" != docker-compose.yml ]] || return 0
+    if [[ -n "${1:-}" ]]; then
+        image_bytes=$(candidate_docker image inspect --format '{{.Size}}' "$1") || return 1
+        [[ "$image_bytes" =~ ^[1-9][0-9]*$ ]] || return 1
+    fi
+    sample=$(docker exec cecelia-node-brain df -Pk "$mount") || return 1
+    node - "$mount" "$sample" "$image_bytes" <<'NODE'
+const [mount, sample, bytes] = process.argv.slice(2);
+const rows = sample.split('\n');
+const fields = rows[1]?.trim().split(/\s+/);
+if (rows.length !== 2 || fields.length !== 6 || fields[5] !== mount) process.exit(1);
+const sizes = fields.slice(1, 4);
+if (!sizes.every(value => /^(0|[1-9][0-9]*)$/.test(value))) process.exit(1);
+const [total, used, free] = sizes.map(BigInt);
+if (used + free > total) process.exit(1);
+const available = free * 1024n;
+const required = 5n * 1024n ** 3n + BigInt(bytes);
+console.log(`[release] us_available_bytes=${available} required_bytes=${required}`);
+if (available > BigInt(Number.MAX_SAFE_INTEGER) || available <= required) process.exit(1);
+NODE
+}
+
 # 同一不可变镜像在构建端与生产端都必须通过身份/平台校验。
 candidate_verify_image() {
     local executor="$1" image="$2" sha="$3" actual

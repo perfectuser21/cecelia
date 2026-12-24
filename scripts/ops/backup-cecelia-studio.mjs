@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { once } from 'node:events';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +39,48 @@ function guard(condition) {
   if (!condition) throw new Error('backup_guard_failed');
 }
 
+function lockCommand(bytes) {
+  const budget = bytes === undefined ? '' : `
+    mountpoint -q /mnt/openclaw_data
+    test "$(readlink -f ${REMOTE})" = /mnt/openclaw_data/cecelia-backups-offsite
+    sample=$(df -Pk /mnt/openclaw_data/cecelia-backups-offsite)
+    set -- $(echo "$sample" | tail -1)
+    case "$4" in ""|*[!0-9]*) exit 1;; esac
+    test "\${#4}" -le 16
+    if test "$4" -lt ${5242880 + Math.ceil(bytes / 1024)}; then echo low; exit 75; fi
+  `;
+  return `flock -x /root/cecelia/logs/brain-release.lock sh -ec '
+    ${budget}
+    echo held
+    read answer && test "$answer" = done'`;
+}
+
+async function withReleaseLock(launch, cmd, args, options, bytes) {
+  const session = launch('/usr/bin/ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
+    '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', 'us-vps', lockCommand(bytes)],
+    { stdio: ['pipe', 'pipe', 'ignore'] });
+  let job;
+  session.stdin.on('error', () => session.kill());
+  const closed = once(session, 'close').then(([code]) => code, () => -1);
+  closed.then(() => job?.kill('SIGKILL'));
+  try {
+    const lines = createInterface({ input: session.stdout });
+    const [ready] = await Promise.race([once(lines, 'line'), closed.then(() => [])]);
+    if (bytes !== undefined && ready === 'low' && await closed === 75) return false;
+    guard(ready === 'held');
+    const stdio = options.stdio ?? ['ignore', 'ignore', 'ignore'];
+    job = launch(cmd, args, { ...options, stdio: [...stdio, session.stdin], killSignal: 'SIGKILL' });
+    guard((await once(job, 'close'))[0] === 0);
+    job = undefined;
+    session.stdin.end('done\n');
+    guard(await closed === 0);
+    return true;
+  } finally {
+    session.stdin.end();
+    await closed;
+  }
+}
+
 function timestamp(name) {
   const match = strictName.exec(name);
   if (!match) return null;
@@ -66,7 +111,7 @@ function hashFile(file, expectedUid) {
 
 // 只给测试注入边界依赖；CLI入口不读取任意目标/路径/删除开关。
 export async function runBackup({ home = process.env.HOME, now = () => new Date(Math.floor(Date.now() / 1000) * 1000),
-  command = execFileSync, expectedUid = UID } = {}) {
+  command = execFileSync, launch = spawn, wait = delay, expectedUid = UID } = {}) {
   const local = path.join(home, 'cecelia-backups');
   const credentials = path.join(home, '.credentials');
   const runId = crypto.randomUUID();
@@ -123,8 +168,8 @@ export async function runBackup({ home = process.env.HOME, now = () => new Date(
     stage = 'archive';
     descriptor = fs.openSync(temporary, 'wx', 0o600);
     partIdentity = identity(fs.fstatSync(descriptor)).slice(0, 4);
-    invoke('/opt/homebrew/bin/pg_dump', ['-h', '127.0.0.1', '-p', '15432', '-U', 'cecelia', '-d', 'cecelia', '-Fc'], {
-      env: databaseEnvironment, stdio: ['ignore', descriptor, 'pipe'], timeout: 1800000,
+    await withReleaseLock(launch, '/opt/homebrew/bin/pg_dump', ['-h', '127.0.0.1', '-p', '15432', '-U', 'cecelia', '-d', 'cecelia', '-Fc'], {
+      env: databaseEnvironment, stdio: ['ignore', descriptor, 'ignore'], timeout: 1800000,
     });
     fs.closeSync(descriptor);
     descriptor = undefined;
@@ -136,7 +181,14 @@ export async function runBackup({ home = process.env.HOME, now = () => new Date(
     partIdentity = undefined;
     const copy = hashFile(output, expectedUid);
     stage = 'transfer';
-    invoke('/usr/bin/rsync', ['-az', '--timeout=600', output, `us-vps:${REMOTE}/`], { timeout: 900000 });
+    const args = ['-az', '--timeout=600', output, `us-vps:${REMOTE}/`];
+    for (let retry = 0; ; retry++) {
+      if (await withReleaseLock(launch, '/usr/bin/rsync', args, { timeout: 900000 }, copy.bytes)) break;
+      stage = 'offsite-capacity';
+      guard(retry < 12);
+      await wait(5 * 60 * 1000);
+      stage = 'transfer';
+    }
     const request = { run_id: runId, now: instant.valueOf() / 1000,
       cutoff: instant.valueOf() / 1000 - 14 * 86400,
       new: { name: filename, bytes: copy.bytes, sha256: copy.sha256 } };

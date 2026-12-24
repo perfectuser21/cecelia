@@ -67,6 +67,10 @@ case "$1" in
   echo container; exit 0;;
  exec)
   if [[ "$*" == *pg_database_size* ]]; then echo 100000000; exit 0; fi
+  if [[ "$*" == 'exec cecelia-node-brain df -Pk /run/cecelia-docker-data' ]]; then
+   [[ "$MODE" != *-no-mount ]] || exit 1
+   printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 30000000 5000000 25000000 10%% /run/cecelia-docker-data\n'; exit 0
+  fi
   if [[ "$*" == *'df -Pk'* ]]; then if [[ "$MODE" == disk-full ]]; then printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 1000 950 50 95%% /\n'; exit; fi; printf "Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 30000000 5000000 25000000 10%% /\n"; exit 0; fi
   if [[ "$*" == *pg_dump* ]]; then echo dump; exit 0; fi
   if [[ "$*" == *pg_restore* ]]; then
@@ -119,6 +123,10 @@ exit 0
  const origin=join(dir,'origin.git');git('init','--bare','-q',origin);git('remote','add','origin',origin);git('push','-q','origin','main');
  const env={...process.env,PATH:`${dir}/bin:${process.env.PATH}`,EXPECTED_SHA:sha,SHA:sha,DIGEST:digest,MODE:mode,
   EVENTS:join(dir,'events'),COMMANDS:join(dir,'commands'),STATE:join(dir,'state'),CECELIA_INTERNAL_TOKEN:'synthetic_production_token',CECELIA_INTERNAL_ENV_FILE:join(dir,'internal.env')};
+ if(mode.endsWith('-no-mount')){
+  env.ENV_REGION='us';
+  env.COMPOSE_FILE=mode==='mac-no-mount'?'docker-compose.yml':'docker-compose.us-vps.yml';
+ }
  const result=spawnSync('bash',[join(dir,'scripts/brain-deploy.sh')],{env,encoding:'utf8',timeout:10000});
  return {...result,events:existsSync(env.EVENTS)?readFileSync(env.EVENTS,'utf8'): '',commands:existsSync(env.COMMANDS)?readFileSync(env.COMMANDS,'utf8'):'',remaining:readdirSync(env.STATE),receipt:existsSync(join(dir,'logs/brain-staging-receipt.json'))?JSON.parse(readFileSync(join(dir,'logs/brain-staging-receipt.json'),'utf8')):null};
 }
@@ -133,6 +141,18 @@ it.each(['sidecar-running','sidecar-query-failure'])('共同锁之后%s必须拒
  expect(result.commands).not.toContain('run ');expect(result.commands).not.toMatch(/(?:stop|rm).*sidecar/);
  expect(result.receipt).toBeNull();expect(result.remaining).toEqual([]);
  expect(result.commands.indexOf('lock-acquired')).toBeLessThan(result.commands.indexOf('ps '));
+});
+it('Mac 默认 Compose 无美国数据盘挂载也能通过准入',()=>{
+ const result=run('mac-no-mount');
+ expect(result.status,result.stderr+result.stdout).toBe(88);
+ expect(result.commands).not.toContain('/run/cecelia-docker-data');
+ expect(result.receipt.status).toBe('success');
+});
+it('美国机 Compose 缺少数据盘挂载时不得导出',()=>{
+ const result=run('us-no-mount');
+ expect(result.receipt.phase).toBe('disk-budget');
+ expect(result.commands).not.toContain('pg_dump');
+ expect(result.events).not.toContain('production-migrate');
 });
 it('固定sidecar已退出不阻塞正常候选路径',()=>{
  const result=run('sidecar-exited');expect(result.status,result.stderr+result.stdout).toBe(88);

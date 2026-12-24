@@ -56,7 +56,7 @@ function fixture(t, failure) {
     set beforeInspect(value) { beforeInspect = value; },
     set beforePrune(value) { beforePrune = value; },
     set afterReservation(value) { afterReservation = value; } };
-  const command = (cmd, args, options = {}) => {
+  const command = (cmd, args, options = {}, execute = execFileSync) => {
     calls.push(path.basename(cmd));
     if (cmd === '/usr/local/bin/flock') {
       assert.deepEqual(args, ['-n', '-E', '75', '3']);
@@ -75,9 +75,8 @@ function fixture(t, failure) {
       assert.deepEqual(args, ['-h', '127.0.0.1', '-p', '15432', '-U', 'cecelia', '-d', 'cecelia', '-Fc']);
       assert.equal(options.env.PGPASSWORD, undefined);
       assert.equal(fs.statSync(checked(options.env.PGPASSFILE)).mode & 0o777, 0o600);
-      if (failure === 'dump') throw new Error('synthetic-fixture-only');
-      if (failure !== 'empty') fs.writeSync(options.stdio[1], 'PGDMP:synthetic-valid-archive');
-      return Buffer.alloc(0);
+      const script = { dump: 'exit 1', empty: 'exit 0', disconnect: 'exec sleep 30' }[failure] || 'printf PGDMP:synthetic-valid-archive';
+      return execute('/bin/sh', ['-c', script], options);
     }
     if (cmd === '/opt/homebrew/bin/pg_restore') {
       assert.deepEqual(args.slice(0, 2), ['-f', '/dev/null']);
@@ -88,9 +87,8 @@ function fixture(t, failure) {
     if (cmd === '/usr/bin/rsync') {
       assert.deepEqual(args, ['-az', '--timeout=600', path.join(local, newName), 'us-vps:/root/cecelia-backups-offsite/']);
       if (failure === 'rsync') throw new Error('synthetic-fixture-only');
-      fs.copyFileSync(checked(args[2]), path.join(remote, newName));
-      if (failure === 'checksum') fs.writeFileSync(path.join(remote, newName), 'bad-archive');
-      return Buffer.alloc(0);
+      const copy = failure === 'checksum' ? 'echo bad > "$2"' : 'cp "$1" "$2"';
+      return execute('/bin/sh', ['-c', copy, 'receiver', checked(args[2]), path.join(remote, newName)], options);
     }
     assert.equal(cmd, '/usr/bin/ssh', '拒绝未批准外部命令');
     assert.deepEqual(args, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'us-vps', 'python3', '-']);
@@ -145,7 +143,31 @@ function fixture(t, failure) {
       assert.deepEqual(violations, [], '不得吞掉FS越界拒绝');
     }
   };
-  const options = { home, command, expectedUid: uid, now: () => new Date(now) };
+  fs.mkdirSync(path.join(root, 'logs'));
+  const release = path.join(root, 'logs', 'brain-release.lock');
+  f.waits = [];
+  const wait = async ms => {
+    execFileSync(flock, ['-n', release, 'true']);
+    f.waits.push(ms);
+  };
+  const launch = (cmd, args, options) => {
+    if (cmd === '/usr/bin/ssh') {
+      assert.equal(args.at(-2), 'us-vps');
+      assert.match(args.at(-1), /flock -x \/root\/cecelia\/logs\/brain-release.lock/);
+      const low = failure === 'low' || (failure === 'recover' && !f.waits.length);
+      const script = failure === 'disconnect' ? 'echo held; sleep 0.1; exit 1'
+        : args.at(-1).replace('/root/cecelia/logs/brain-release.lock', release)
+          .replace('mountpoint -q /mnt/openclaw_data', 'true')
+          .replace('readlink -f /root/cecelia-backups-offsite', 'echo /mnt/openclaw_data/cecelia-backups-offsite')
+          .replace('df -Pk /mnt/openclaw_data/cecelia-backups-offsite', `echo fs 1 1 ${low ? 5242880 : 5242881}`);
+      return spawn('sh', ['-c', script], options);
+    }
+    if (failure !== 'disconnect') {
+      assert.throws(() => execFileSync(flock, ['-n', release, 'true']), { status: 1 });
+    }
+    return command(cmd, args, options, spawn);
+  };
+  const options = { home, command, launch, wait, expectedUid: uid, now: () => new Date(now) };
   f.run = () => confined(() => runBackup(options));
   f.runCli = () => confined(() => runCli(options));
   f.assertLocal = () => {
@@ -162,6 +184,73 @@ function fixture(t, failure) {
   };
   return f;
 }
+
+for (const exit of [0, 42]) test(`发布快照退出码 ${exit} 后排队备份执行一次并完成留存`, async t => {
+  const f = fixture(t);
+  const holder = spawn('bash', ['-c', `
+    set -euo pipefail
+    source scripts/lib/brain-staging.sh
+    db=stage request_id=spacing sha=test
+    docker() {
+      case "$*" in
+        ps*) return 0 ;;
+        *pg_database_size*) echo 100000 ;;
+        *pg_dump*) echo exporting >&2; read -t 10 -r gate; echo snapshot; return "$DUMP_EXIT" ;;
+        *) return 99 ;;
+      esac
+    }
+    candidate_docker() {
+      case "$*" in
+        *'.Id'*) printf '%064d' 1 ;;
+        *staging.request*) echo "$request_id" ;;
+        *cecelia.staging*) echo admission-v1 ;;
+        *'df -Pk'*) printf 'header\nfixture 30000000 5000000 25000000 10%% /\n' ;;
+        *pg_restore*) test "$(cat)" = snapshot ;;
+        *) return 99 ;;
+      esac
+    }
+    brain_release_lock
+    stage_snapshot_restore
+  `], { env: { PATH: process.env.PATH, ROOT_DIR: f.root, DUMP_EXIT: String(exit) } });
+  const closed = once(holder, 'close');
+  t.after(() => holder.stdin.end());
+  const [ready] = await Promise.race([once(holder.stderr, 'data'), closed]);
+  assert.equal(String(ready).trim(), 'exporting');
+  const pending = f.run();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const overlap = f.calls.includes('pg_dump');
+  holder.stdin.end('continue\n');
+  const result = await pending;
+  assert.equal((await closed)[0], exit);
+  assert.equal(overlap, false, '发布仍占锁时 pg_dump 已启动');
+  assert.equal(f.calls.filter(cmd => cmd === 'pg_dump').length, 1);
+  assert.equal(result.retention.status, 'verified');
+});
+
+test('SSH 断开时中止正在执行的备份', async t => {
+  const f = fixture(t, 'disconnect');
+  await assert.rejects(f.run, /studio_backup_failed:archive/);
+  assert.ok(f.calls.includes('pg_dump'));
+  assert.ok(!f.calls.includes('pg_restore'));
+  f.assertLocal(); f.assertRemote();
+});
+
+test('空间不足时保留本地备份，不覆盖远端和成功回执', async t => {
+  const f = fixture(t, 'low');
+  await assert.rejects(f.run, /studio_backup_failed:offsite-capacity/);
+  assert.equal(f.waits.length, 12);
+  assert.equal(fs.readFileSync(path.join(f.local, newName), 'utf8'), 'PGDMP:synthetic-valid-archive');
+  assert.ok(!fs.existsSync(path.join(f.remote, newName)));
+  f.assertLocal(); f.assertRemote();
+});
+
+test('空间恢复后重用本次完整备份，等待期间不占发布锁', async t => {
+  const f = fixture(t, 'recover');
+  const result = await f.run();
+  assert.deepEqual(f.waits, [300000]);
+  assert.equal(f.calls.filter(name => name === 'pg_dump').length, 1);
+  assert.equal(result.retention.status, 'verified');
+});
 
 test('新archive读取及双SHA通过后只回收远端14天外同SHA副本，Mac历史不减', async t => {
   const f = fixture(t);
