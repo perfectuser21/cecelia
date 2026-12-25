@@ -364,19 +364,26 @@ describe('通用池按 Commander 实际执行归属计数', () => {
     expect((await fx.pool.query("SELECT count(*)::int AS n FROM tasks WHERE status='in_progress'")).rows[0].n).toBe(10);
   });
 
-  it.each(['retry', 'missing', 'foreign', 'identity', 'lease', 'running', 'launch', 'process', 'registry'])(
+  it.each(['retry', 'missing', 'foreign', 'identity', 'lease', 'running', 'launch', 'process', 'alias', 'unrecognized', 'registry'])(
     '证据不足或仍有执行归属时保留容量 %s', async variant => {
       const id = await commander('failed', variant);
       if (variant === 'lease') await setBrainLease(fx.pool, id, 60);
       if (variant === 'running') expect((await startRun({ taskId: id, runId: randomUUID(), source: 'dispatcher' }, { pool: fx.pool })).created).toBe(true);
       if (variant === 'process') context.processes = [{ taskId: id, alive: true }];
+      if (variant === 'alias') {
+        const { rows: [run] } = await fx.pool.query('SELECT run_id FROM task_runs WHERE task_id=$1', [id]);
+        context.processes = [{ taskId: randomUUID(), runId: run.run_id, alive: true }];
+      }
+      if (variant === 'unrecognized') {
+        await fx.pool.query("UPDATE task_runs SET status='unrecognized' WHERE task_id=$1", [id]);
+      }
       if (variant === 'registry') context.registryError = true;
       const token = variant === 'launch' && beginBrainLaunch(id);
       try { expect((await calculateSlotBudget()).taskPool.used).toBe(1); }
       finally { if (token) finishBrainLaunch(token); }
     });
 
-  it.each(['claim', 'lease', 'launch'])('两次观测之间出现变化不得减计 %s', async variant => {
+  it.each(['claim', 'lease', 'launch', 'run'])('两次观测之间出现变化不得减计 %s', async variant => {
     const id = await commander();
     const query = fx.pool.query.bind(fx.pool);
     let changed = false, token;
@@ -384,6 +391,7 @@ describe('通用池按 Commander 实际执行归属计数', () => {
       const result = await query(...args);
       if (!changed && result.rows[0]?.independent_tasks?.length) {
         changed = true;
+        if (variant === 'run') await query('UPDATE task_runs SET updated_at=clock_timestamp() WHERE task_id=$1', [id]);
         if (variant === 'claim') await query("UPDATE tasks SET claimed_at=claimed_at+interval '1 microsecond' WHERE id=$1", [id]);
         if (variant === 'lease') await setBrainLease({ query }, id, 60);
         if (variant === 'launch') token = beginBrainLaunch(id);
