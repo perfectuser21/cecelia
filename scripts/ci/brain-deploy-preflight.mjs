@@ -140,6 +140,32 @@ function changedExclusions(baseline, target) {
   }
   return result.sort();
 }
+
+function verifyOrder(repoRoot, live, target, timeout) {
+  const read = (...args) => git(repoRoot, args, timeout).toString('utf8');
+  if (typeof live !== 'string' || !SHA.test(live)) fail('unknown_commit');
+  if (read('rev-parse', '--verify', 'HEAD^{commit}').trim() !== target) fail('head_target_mismatch');
+  try {
+    if (read('rev-parse', '--verify', live + '^{commit}').trim() !== live) fail('unknown_commit');
+  } catch { fail('unknown_commit'); }
+  try { read('merge-base', '--is-ancestor', live, target); }
+  catch (error) { fail(error.status === 1 ? 'target_stale' : 'order_unknown'); }
+  if (live === target) return;
+
+  const changes = read('log', '--first-parent', '--reverse', '--format=', '--name-status', '-z',
+    '--no-renames', live + '..' + target, '--', ':(glob)packages/brain/migrations/*.sql');
+  if (!changes) return;
+  const entries = changes.split('\0');
+  const version = path => /^packages\/brain\/migrations\/(\d+_)/.exec(path)?.[1];
+  let last = read('ls-tree', '-r', '--name-only', '-z', live, '--', 'packages/brain/migrations/')
+    .split('\0').filter(path => path.endsWith('.sql')).map(version).filter(Boolean).sort().at(-1) ?? '';
+  for (let i = 0; i < entries.length - 1; i += 2) {
+    const next = version(entries[i + 1]);
+    if (entries[i] !== 'A' || !next || next <= last) fail('migration_order');
+    last = next;
+  }
+}
+
 export async function runPreflight({ repoRoot, target, brainUrl, force = false, requestTimeoutMs = 10000, gitTimeoutMs = 10000 }) {
   const report = { schema: 'brain-deploy-preflight/v1', action: 'deploy', deploy_required: true,
     target_sha: SHA.test(target ?? '') ? target : null, actual_runtime_sha: null, observed_at: [],
@@ -150,7 +176,6 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     report.run = {id:GITHUB_RUN_ID, attempt:GITHUB_RUN_ATTEMPT};
   }
   try {
-    if (force) fail('forced');
     if (!SHA.test(target ?? '')) fail('invalid_target');
     const baseUrl = new URL(brainUrl);
     if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) fail('invalid_brain_url');
@@ -164,14 +189,18 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
         await delay(250 * retry);
         status = await jsonGet(url, requestTimeoutMs);
       }
+      const detail = unsettledDetail(status);
+      if (previous && status.git_sha !== previous.id.git_sha) fail('runtime_drift');
+      if (!previous && !['busy', 'unknown'].includes(detail)) {
+        verifyOrder(repoRoot, status.git_sha, target, gitTimeoutMs);
+        report.order_checked_sha = status.git_sha;
+      }
       const receipt = status.settlement;
       const business = receipt?.business_readback;
-      const detail = unsettledDetail(status);
       if (detail === 'busy' || detail === 'previous_failed' || detail === 'unknown') {
         report.detail = detail;
         fail('native_unsettled');
       }
-      if (previous && status.git_sha !== previous.id.git_sha) fail('runtime_drift');
       if ((receipt?.git_sha && receipt.git_sha !== status.git_sha)
           || (business?.container_id && business.container_id !== receipt.container_id)) {
         report.detail = 'identity_mismatch';
@@ -195,14 +224,7 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
       return { id, evidence: receiptEvidence(id, status.settlement) };
     };
     const first = await observe(); report.actual_runtime_sha = first.id.git_sha;
-    if (git(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}'], gitTimeoutMs).toString().trim() !== target) fail('head_target_mismatch');
-    try {
-      for (const sha of [target, first.id.git_sha]) {
-        if (git(repoRoot, ['rev-parse', '--verify', `${sha}^{commit}`], gitTimeoutMs).toString().trim() !== sha) fail('unknown_commit');
-      }
-    } catch { fail('unknown_commit'); }
-    try { git(repoRoot, ['merge-base', '--is-ancestor', first.id.git_sha, target], gitTimeoutMs); }
-    catch (error) { fail(error.status === 1 ? 'target_stale' : 'order_unknown'); }
+    if (force) fail('forced');
     const baseline = projection(repoRoot, first.id.git_sha, gitTimeoutMs);
     const sameCommit = first.id.git_sha === target;
     const current = sameCommit ? baseline : projection(repoRoot, target, gitTimeoutMs);
@@ -235,14 +257,14 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
       certified_excluded_changed_paths: changedExclusions(baseline, current), reason: 'stable_native_proof' });
   } catch (error) {
     if (['busy', 'identity_mismatch'].includes(report.detail)
-        || ['runtime_drift','target_stale','order_unknown','unknown_commit','invalid_target','head_target_mismatch'].includes(error.message)) {
+        || ['runtime_drift','target_stale','migration_order','order_unknown','unknown_commit','invalid_target','head_target_mismatch'].includes(error.message)) {
       report.action = 'rejected'; report.deploy_required = false; report.result = 'rejected';
     }
     // Do not copy subprocess output, network bodies, credentials or arbitrary paths into logs.
     const known = new Set(['forced','invalid_target','invalid_brain_url','head_target_mismatch','unknown_commit',
       'runtime_drift','brain_projection_changed','native_unsettled','business_unverified','health_unverified',
       'http_unavailable','response_too_large','invalid_json_shape','invalid_git_tree',
-      'certification_unavailable','certification_changed','certification_expired','target_stale','order_unknown']);
+      'certification_unavailable','certification_changed','certification_expired','target_stale','migration_order','order_unknown']);
     if (error.message === 'request_timeout' || error.code === 'ETIMEDOUT') report.detail = 'timeout';
     report.reason = known.has(error.message) ? error.message : 'preflight_unavailable';
   }

@@ -1,3 +1,5 @@
+import {execFile, execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
 import {test, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, mkdtempSync, writeFileSync, rmSync} from 'node:fs';
@@ -6,6 +8,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {buildSync} from 'esbuild';
+import {fixture, git, runtime} from './helpers/brain-deploy-preflight-fixture.mjs';
 
 // 官方包的发布ESM含JSON裸import，Node22不能直接加载；只做CJS打包，不改schema/引擎。
 const directory = mkdtempSync(join(tmpdir(), 'ci-official-concurrency-'));
@@ -34,9 +37,9 @@ function evaluate(token, github) {
   const result = new Evaluator(ast, context({github})).evaluate();
   return typeof result.value === 'boolean' ? result.value : result.coerceString();
 }
-function policy(github) {
+function policy(github, scope = concurrency) {
   return Object.fromEntries(['group', 'queue', 'cancel-in-progress'].map(key => {
-    const token = concurrency.find(key);
+    const token = scope.find(key);
     return [key, token ? evaluate(token, github) : (key === 'queue' ? 'single' : false)];
   }));
 }
@@ -67,9 +70,24 @@ test('人类PR按ref分组，single且取消同PR旧提交，不被actor误判bo
   assert.notEqual(one.group, two.group);
 });
 
-for (const event of ['push', 'workflow_dispatch']) test(event + '保持main分组、max和不取消，不丢pending提交验收', () => {
-  assert.deepEqual(policy({event_name: event, ref: 'refs/heads/main', actor: 'dependabot[bot]', event: {}}),
-    {group: 'ci-refs/heads/main', queue: 'max', 'cancel-in-progress': false});
+function mainRun(run_id, event_name = 'push') {
+  return {event_name, ref:'refs/heads/main', actor:'dependabot[bot]', run_id, event:{}};
+}
+
+const release = parsed.value.find('jobs').find('brain-deploy').find('concurrency');
+test('主线检查按运行隔离，发布与旧工作流共享 max 队列且不取消', () => {
+  const legacy = {group:'ci-refs/heads/main', queue:'max', 'cancel-in-progress':false};
+  for (const event of ['push', 'workflow_dispatch']) {
+    const first = policy(mainRun('101', event));
+    const second = policy(mainRun('102', event));
+    assert.notEqual(first.group, second.group);
+    for (const run of [first, second]) {
+      assert.notEqual(run.group, legacy.group);
+      assert.equal(run.queue, 'max');
+      assert.equal(run['cancel-in-progress'], false);
+    }
+  }
+  for (const id of ['101','102']) assert.deepEqual(policy(mainRun(id), release), legacy);
 });
 
 for (const event of ['push', 'workflow_dispatch']) test(event + '非main ref仍保single且不取消', () => {
@@ -124,3 +142,70 @@ test('根 CI 直接声明 esbuild，避免依赖工作区的传递提升', () =>
   const manifest = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
   assert.ok(manifest.devDependencies?.esbuild);
 });
+
+const execute = promisify(execFile);
+const script = name => fileURLToPath(new URL('../' + name, import.meta.url));
+const lock = group => join(directory, encodeURIComponent(group.toLowerCase()));
+
+for (let pair = 1; pair <= 5; pair++) {
+  test('慢发布与反序完成，双提交配对 ' + pair, async t => {
+    const f = await fixture(t);
+    const commits = [];
+    for (const value of ['A', 'B']) {
+      await f.put('packages/brain/server.js', pair + value);
+      const sha = f.commit();
+      const cwd = join(directory, pair + value);
+      git(f.root, 'worktree', 'add', '-q', '--detach', cwd, sha);
+      commits.push({sha, cwd, event:mainRun(pair + value)});
+    }
+    const [a, b] = commits;
+    const check = ({event, cwd}, result = 'success') => {
+      const needs = Object.fromEntries(['checks','security','runtime-integration','codeql']
+        .map(id => [id, {result:id === 'checks' ? result : 'success'}]));
+      return execFileSync('flock', ['-n', lock(policy(event).group), process.execPath, script('check-basic-results.mjs')],
+        {cwd, env:{PATH:process.env.PATH, NEEDS_JSON:JSON.stringify(needs)}, stdio:'pipe'});
+    };
+    const deploy = ({event, cwd, sha}) => execute('flock', [
+      lock(policy(event, release).group), 'bash', script('run-brain-deploy.sh'), f.url, sha, join(cwd, 'report.json'),
+    ], {cwd, timeout:15000, env:{PATH:process.env.PATH, GITHUB_SHA:sha, REQUIRE_EXACT_SHA:'1',
+      POLL_INTERVAL_S:'0', MAX_POLLS:'3', MAX_RETRIGGER:'0', DEPLOY_TOKEN:'fixture'}});
+    for (const [first, second] of [[a,b],[b,a]]) {
+      runtime(f, f.a);
+      const writes = [];
+      const started = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      let active = 0, peak = 0;
+      f.post = async (req, res) => {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const {sha} = JSON.parse(body);
+        peak = Math.max(peak, ++active);
+        writes.push(sha);
+        started.resolve();
+        await resume.promise;
+        runtime(f, sha);
+        active--;
+        res.writeHead(202).end('{}');
+      };
+      check(first);
+      const slow = deploy(first);
+      let queued;
+      try {
+        await Promise.race([started.promise, slow.then(() => assert.fail('未进入切换'))]);
+        assert.throws(() => execFileSync('flock', ['-n', lock('ci-refs/heads/main'), 'true']), {status:1});
+        check(second);
+        assert.equal(active, 1);
+        queued = deploy(second);
+      } finally { resume.resolve(); }
+      await slow;
+      if (second === a) await assert.rejects(queued, /DEPLOY_TARGET_REJECTED/);
+      else await queued;
+      assert.equal(peak, 1);
+      assert.deepEqual(writes, first === a ? [a.sha,b.sha] : [b.sha]);
+      assert.equal(f.state.git_sha, b.sha);
+      await deploy(b);
+      assert.equal(writes.length, first === a ? 2 : 1);
+    }
+    for (const result of ['failure','cancelled']) assert.throws(() => check(b, result), /checks 未完成/);
+  });
+}

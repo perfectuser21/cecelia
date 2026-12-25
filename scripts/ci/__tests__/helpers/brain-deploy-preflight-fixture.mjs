@@ -30,6 +30,7 @@ export async function fixture(t, { certified = true } = {}) {
   const calls = []; let statusReads = 0;
   const server = createServer((req, res) => {
     calls.push([req.method, req.url]);
+    if (req.method === 'POST' && f.post) return f.post(req, res);
     if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
     const value = req.url === '/api/brain/deploy/status' ? (statusReads++, state) : req.url === '/api/brain/health' ? health : null;
     if (!value) { res.writeHead(404); res.end(); return; }
@@ -38,7 +39,7 @@ export async function fixture(t, { certified = true } = {}) {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const f = { root, a, put, commit, state, receipt, health, calls, ledger, respond: null,
+  const f = { url: `http://127.0.0.1:${server.address().port}`, root, a, put, commit, state, receipt, health, calls, ledger, respond: null,
     async run(target = git(root, 'rev-parse', 'HEAD'), extra = [], env = {}) {
       const output = join(root, 'report.json'), github = join(root, 'github-output');
       await rm(output, { force: true }); await rm(github, { force: true });

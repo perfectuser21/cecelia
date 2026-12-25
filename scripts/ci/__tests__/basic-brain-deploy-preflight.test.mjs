@@ -231,3 +231,23 @@ for (const fault of ['receipt_http', 'business_health', 'drift_health', 'busy_ht
     assert.equal((await assertDecision(f, false)).action, 'rejected');
   });
 }
+
+for (const change of ['delete', 'rewrite', 'reorder', 'prefix', 'append']) {
+  test('跨提交发布按主线顺序核对迁移 ' + change, async t => {
+    const f = await fixture(t);
+    const migration = 'packages/brain/migrations/580_first.sql';
+    await f.put(migration, 'SELECT 1;');
+    f.commit();
+    if (change === 'delete') await rm(join(f.root, migration));
+    if (change === 'rewrite') await f.put(migration, 'SELECT 2;');
+    if (change === 'reorder') await f.put('packages/brain/migrations/579_second.sql');
+    if (change === 'prefix') await f.put('packages/brain/migrations/5800_second.sql');
+    if (change === 'append') await f.put('packages/brain/migrations/581_second.sql');
+    const target = f.commit();
+    for (const flags of [[], ['--force']]) {
+      const {report} = await f.run(target, flags);
+      assert.equal(report.action, change === 'append' ? 'deploy' : 'rejected');
+      if (change !== 'append') assert.equal(report.reason, 'migration_order');
+    }
+  });
+}
