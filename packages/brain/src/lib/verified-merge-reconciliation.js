@@ -104,7 +104,7 @@ export async function reconcileVerifiedMerge({
   if (observed?.url !== expected.url || observed.state !== 'MERGED'
     || observed.headRefOid !== expected.head || !SHA.test(mergeSha ?? '')
     || !Number.isFinite(Date.parse(observed.mergedAt ?? ''))) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
-  if (await verifyDelivery(initial, observed).catch(() => false) !== true) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
+  if (await verifyDelivery(initial, observed, undefined, evidence?.base).catch(() => false) !== true) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
   const terminal = initial.result?.ship_terminal;
   if (terminal && ((shipping && !shippingTerminalMatches(initial.result))
     || terminal.repo !== expected.repo || terminal.pr_number !== expected.pr

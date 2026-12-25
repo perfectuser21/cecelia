@@ -333,17 +333,17 @@ export function codingPathwayCandidateVerification(task) {
 
 export function codingPathwayCompletionError(task, status, { durablePostMerge = false, terminal } = {}) {
   if (!usesShippingEvidence(task.result) && !CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation') return null;
-  return completionError(task, status, false, durablePostMerge, terminal);
+  const assessment = assessCodingCompletion(task, status, { durablePostMerge, terminal });
+  return assessment?.code ? assessment : null;
 }
 export function codingPathwayReadbackTerminalStatus(task, taskId) {
   if (!taskId || task?.id !== taskId) return null;
   const { status } = task;
-  if (status === 'blocked' || status === 'cancelled') return status;
-  if (!RELAY_TERMINAL_STATUSES.includes(status)) return null;
-  return completionError(task, status, true) ? null : status;
+  if (!RELAY_TERMINAL_STATUSES.includes(status)) return ['blocked', 'cancelled'].includes(status) ? status : null;
+  return assessCodingCompletion(task, status, { readback: true })?.code ? null : status;
 }
 
-function completionError(task, status, readback = false, durablePostMerge = false, terminal) {
+export function assessCodingCompletion(task, status, { readback = false, durablePostMerge = false, terminal } = {}) {
   if (requiresDirectorRead(task) && (status !== 'completed' || !usesShippingEvidence(task.result))) return {code:'DIRECTOR_PR_REQUIRED',error:'读取合同需要合并证据'};
   const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
   if (!selection) {
@@ -359,7 +359,7 @@ function completionError(task, status, readback = false, durablePostMerge = fals
     if (status !== 'completed' || !shippingTerminalMatches(task.result, terminal) || !evidence?.verifier || evidence.pending_criteria.length) {
       return { code:'CODING_INDEPENDENT_EVIDENCE_REQUIRED', error:'须核对同一候选的独立验证和全部验收证据' };
     }
-    return null;
+    return evidence;
   }
   const proof = task.result?.[verificationKey];
   if (!validFullVerification(task, selection, readback)) {

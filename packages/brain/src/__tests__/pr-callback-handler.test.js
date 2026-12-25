@@ -189,7 +189,7 @@ describe('matchTaskByBranchOrUrl', () => {
     expect(result).toEqual(mockTask);
     expect(mockPool.query).toHaveBeenCalledWith(
       expect.stringContaining("status = 'in_progress'"),
-      ['cp-03050939-task-name']
+      ['cp-03050939-task-name', null]
     );
   });
 

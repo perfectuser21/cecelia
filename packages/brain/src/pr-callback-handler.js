@@ -67,19 +67,17 @@ export function verifyWebhookSignature(secret, signature, body) {
 export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
   if (!branchName && !prUrl) return null;
 
-  // 1. in_progress by branch name
   if (branchName) {
     const r = await pool.query(`
       SELECT id, title, status, project_id, goal_id, metadata, payload, task_type, result
       FROM tasks
-      WHERE status = 'in_progress'
-        AND (
-          metadata->>'branch' = $1
-          OR payload->>'pr_branch' = $1
-          OR payload->>'expected_branch' = $1
-        )
-      ORDER BY updated_at DESC LIMIT 1
-    `, [branchName]);
+      WHERE status = 'in_progress' AND CASE WHEN result->'ship_candidate' ? 'dod_evidence'
+        THEN result#>>'{ship_candidate,task_id}' = id::text
+          AND result#>>'{ship_candidate,pr_url}' = $2 AND payload->>'branch' = $1
+        ELSE metadata->>'branch' = $1 OR payload->>'pr_branch' = $1 OR payload->>'expected_branch' = $1
+      END
+      ORDER BY (result->'ship_candidate' ? 'dod_evidence') DESC NULLS LAST, updated_at DESC LIMIT 1
+    `, [branchName, prUrl ?? null]);
     if (r.rows.length > 0) return r.rows[0];
   }
 
@@ -244,7 +242,7 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
         mergePayload: { run_status: 'merged' },
         dropPayloadKeys: ['current_run_id'],
         onlyIfStatus: ['completed', 'completed_no_pr'],
-        where: { sql: 'pr_merged_at IS NULL' },
+        where: { sql: "pr_merged_at IS NULL AND result->'ship_candidate' IS NOT DISTINCT FROM $1::jsonb", params: [task.result?.ship_candidate ?? null] },
         relay: false,
       });
 
@@ -334,6 +332,7 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
       mergePayload: payloadUpdate,
       dropPayloadKeys: ['current_run_id'],
       onlyIfStatus: 'in_progress',
+      where: { sql: "result->'ship_candidate' IS NOT DISTINCT FROM $1::jsonb", params: [task.result?.ship_candidate ?? null] },
       codingMergeProof: { prUrl, headSha },
       returning: ['goal_id', 'project_id', 'pr_url', 'pr_merged_at'],
       relay: false,
@@ -345,8 +344,9 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
         `UPDATE tasks SET pr_url = COALESCE(pr_url, $2), pr_merged_at = COALESCE(pr_merged_at, $3),
           pr_status = 'merged', updated_at = NOW()
         WHERE id = $1 AND status = 'in_progress' AND (pr_url IS NULL OR pr_url = $2)
+          AND result->'ship_candidate' IS NOT DISTINCT FROM $5::jsonb
           AND NOT (${CODING_PATHWAY_COMPLETION_SQL} AND ${codingPathwayPrMatchesSql('$2', '$4')}) RETURNING id`,
-        [taskId, prUrl, mergedAt || new Date(), headSha],
+        [taskId, prUrl, mergedAt || new Date(), headSha, task.result?.ship_candidate ?? null],
       );
       if (pendingProof.rowCount > 0) {
         await client.query('COMMIT');

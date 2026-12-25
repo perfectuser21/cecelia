@@ -3,7 +3,7 @@ import { directorCompletion } from './director-delivery.js';
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
-import { codingPathwayCompletionError, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
+import { assessCodingCompletion, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
 import { checkCodingDelivery } from './coding-delivery-readback.js';
 import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
@@ -82,7 +82,7 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   const verification = shipping ? task.result.ship_candidate : delivery ? task.result?.coding_pathway_verification : null;
   const expectedHead=verification?.head_sha;
   const expectedUrl=verification?.pr_url;
-  if (expectedHead!=null && (typeof expectedHead!=='string' || !/^[a-f0-9]{40}$/.test(expectedHead)
+  if ((shipping || expectedHead != null) && (typeof expectedHead!=='string' || !/^[a-f0-9]{40}$/.test(expectedHead)
     || typeof expectedUrl!=='string' || !PR.test(expectedUrl))) refuse('PR_MERGE_UNVERIFIED');
   const reported=[task.pr_url,request.pr_url,...(delivery?[task.payload?.pr_url,task.result?.pr_url,request.result?.pr_url,expectedUrl]:[])]
     .filter(value=>value!=null && value!=='');
@@ -120,15 +120,16 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   if (requireIndependent || shipping) {
     const terminal = Object.hasOwn(request.result ?? {}, 'ship_terminal')
       ? request.result.ship_terminal : task.result?.ship_terminal;
+    let assessment;
     if (shipping) {
       if (!terminal) pending(url);
       if (!SHA.test(pr.mergeCommit?.oid ?? '')) unavailable(url);
       if (terminal.merge_sha !== pr.mergeCommit.oid || !shippingTerminalIdentityMatches(task.result, terminal)) refuse('PR_MERGE_UNVERIFIED',url);
-      const error = codingPathwayCompletionError(task, 'completed', { terminal, durablePostMerge });
-      if (error?.code === 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED') throw Object.assign(Error(error.error), error);
-      if (error) pending(url);
+      assessment = assessCodingCompletion(task, 'completed', { terminal, durablePostMerge });
+      if (assessment?.code === 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED') throw Object.assign(Error(assessment.error), assessment);
+      if (!assessment?.base) pending(url);
     } else if (!expectedHead || !independentReview(task)) pending(url);
-    const delivered = await verifyDelivery(task, pr).catch(() => 'pr_upstream_unavailable');
+    const delivered = await verifyDelivery(task, pr, undefined, assessment?.base).catch(() => 'pr_upstream_unavailable');
     if (delivered === 'pr_upstream_unavailable') unavailable(url);
     if (delivered === 'pr_identity_mismatch') refuse('PR_MERGE_UNVERIFIED', url);
     if (delivered !== true) pending(url);
