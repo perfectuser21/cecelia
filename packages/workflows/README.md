@@ -27,10 +27,8 @@
 cecelia-workflows/
 ├── n8n/                               # 工作流程 (Workflows)
 │   ├── workflows/                     # 所有 workflow JSON 文件
-│   │   ├── cecelia/                   # Cecelia 相关
 │   │   ├── media/                     # 自媒体相关
 │   │   └── tools/                     # 基础工具
-│   ├── templates/                     # 模板库
 │   └── archive/                       # 归档
 │
 ├── staff/                             # 员工管理 (Staff)
@@ -50,9 +48,6 @@ cecelia-workflows/
 
 | 部门 | 员工 | 角色 | 职责 |
 |------|------|------|------|
-| **研发部** | Spark (小火) | 执行者 | 解析 PRD，调用 Claude Code |
-| | Echo (小回) | 协调者 | 监控状态，处理多阶段任务 |
-| | Prism (小棱) | 分析者 | 多维度分析结果 (planned) |
 | **新媒体部** | 小运 | 内容运营 | 账号登录、内容发布 |
 | | 小析 | 数据分析 | 各平台数据采集分析 |
 | **运维部** | 小维 | 系统运维 | 定时任务、监控、清理 |
@@ -64,22 +59,7 @@ cecelia-workflows/
 
 ## 历史 Workflows
 
-### 📁 Cecelia (5 个)
-- [Flow] Cecelia 任务启动器
-- [Flow] DevGate 每夜推送
-- [Unit] Cecelia 回调处理
-- [Unit] Claude Code 异步执行
-- [Unit] Claude HTTP 触发器
-
-### 📁 自媒体 (11 个)
-- [Flow] 数据采集调度器
-- [Flow] 内容发布
-- [Flow] Notion到头条发布
-- [Unit] 7 个平台数据爬取
-
-### 📁 基础工具 (8 个)
-- [Flow] 夜间任务调度器
-- [Unit] 健康检查、备份、Webhook 等
+仓库编程统一使用团队 `/dev` 和 P-Stack。保留的媒体和工具定义见 [n8n 历史工作流](n8n/README.md)。
 
 ## 工作流程
 

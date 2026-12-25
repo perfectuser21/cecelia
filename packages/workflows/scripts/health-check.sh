@@ -1,5 +1,4 @@
 #!/bin/bash
-# 健康检查：检查美国和香港的 N8N + AI Gateway
 # 失败时发送飞书通知
 #
 # 用法: ./health-check.sh
@@ -33,12 +32,10 @@ echo ""
 
 echo "🇺🇸 美国:"
 check_service "N8N" "http://localhost:5679/healthz"
-check_service "AI Gateway" "http://localhost:9876/health"
 
 echo ""
 echo "🇭🇰 香港:"
 check_service "香港 N8N" "http://localhost:5679/healthz" "hk"
-check_service "香港 AI Gateway" "http://localhost:9876/health" "hk"
 
 # 如果有错误且配置了飞书，发送通知
 if [[ -n "$ERRORS" ]] && [[ -n "$FEISHU_WEBHOOK" ]]; then

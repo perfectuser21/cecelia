@@ -1,5 +1,7 @@
 # Workflow Management System
 
+> n8n 已停用。以下为历史设计示例。仓库编程统一使用团队 `/dev` 和 P-Stack。
+
 ## Overview
 
 This document defines the comprehensive workflow management system for the Cecelia ecosystem, integrating N8N workflows with Brain's intelligent task scheduling.
@@ -28,7 +30,7 @@ This document defines the comprehensive workflow management system for the Cecel
 |----------|------|---------|-----|
 | **P0 - Critical** | System health, security | Health checks, backup | < 1 min response |
 | **P1 - High** | Production tasks | Content publishing, data sync | < 5 min response |
-| **P2 - Medium** | Development tasks | Code review, testing | < 30 min response |
+| **P2 - Medium** | Maintenance tasks | Health checks, backups | < 30 min response |
 | **P3 - Low** | Maintenance | Log cleanup, archiving | Best effort |
 
 ### 3. By Department
@@ -67,7 +69,7 @@ graph LR
 {department}-{type}-{name}-v{major}.{minor}.{patch}
 ```
 
-Example: `RD-AUTO-code-review-v1.2.3`
+Example: `OP-AUTO-health-check-v1.2.3`
 
 ### Version Rules
 - **Major**: Breaking changes, incompatible updates
@@ -81,9 +83,9 @@ Example: `RD-AUTO-code-review-v1.2.3`
 ```javascript
 // Register workflow with Brain
 const workflow = {
-  id: "RD-AUTO-code-review",
+  id: "OP-AUTO-health-check",
   version: "1.2.3",
-  triggers: ["pr_created", "manual"],
+  triggers: ["scheduled", "manual"],
   priority: "P1",
   timeout: 3600, // seconds
   retry: {
@@ -100,9 +102,7 @@ await brain.registerWorkflow(workflow);
 ```javascript
 // Brain decides when to trigger workflows
 const decision = await brain.analyzeContext({
-  event: "code_pushed",
-  repository: "cecelia-core",
-  branch: "develop"
+  event: "scheduled"
 });
 
 if (decision.shouldTrigger) {
@@ -115,7 +115,7 @@ if (decision.shouldTrigger) {
 ```javascript
 // Workflow reports status back to Brain
 const callback = {
-  workflowId: "RD-AUTO-code-review",
+  workflowId: "OP-AUTO-health-check",
   executionId: "exec_123",
   status: "completed", // queued, running, completed, failed
   result: {
@@ -144,7 +144,7 @@ await brain.updateWorkflowStatus(callback);
 ```json
 {
   "timestamp": "2024-02-15T10:30:00Z",
-  "workflowId": "RD-AUTO-code-review",
+  "workflowId": "OP-AUTO-health-check",
   "executionId": "exec_123",
   "level": "info",
   "event": "workflow_started",
@@ -198,7 +198,7 @@ Workflows are quarantined when:
 ### 1. Local Development
 ```bash
 # Test locally
-npm run test:workflow RD-AUTO-code-review
+npm run test:workflow OP-AUTO-health-check
 
 # Validate schema
 npm run validate:workflow
@@ -207,7 +207,7 @@ npm run validate:workflow
 ### 2. Staging
 ```bash
 # Deploy to staging
-./deploy/deploy-workflow.sh staging RD-AUTO-code-review
+./deploy/deploy-workflow.sh staging OP-AUTO-health-check
 
 # Run integration tests
 npm run test:integration
@@ -216,7 +216,7 @@ npm run test:integration
 ### 3. Production
 ```bash
 # Deploy to production with approval
-./deploy/deploy-workflow.sh production RD-AUTO-code-review --require-approval
+./deploy/deploy-workflow.sh production OP-AUTO-health-check --require-approval
 
 # Monitor deployment
 npm run monitor:deployment

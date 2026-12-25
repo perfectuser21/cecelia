@@ -1,5 +1,7 @@
 # Cecelia Workflows - Complete Setup Guide
 
+> n8n 已停用。以下为历史设计示例。仓库编程统一使用团队 `/dev` 和 P-Stack。
+
 > 历史 n8n 安装资料：n8n 已停用，本页不作为现役部署指南。旧能力映射及生成器已清退；当前 CI/CD 以仓库主工作流为准。
 
 ## Table of Contents
@@ -62,11 +64,9 @@ graph TB
 cecelia-workflows/
 ├── .github/workflows/          # CI/CD pipelines
 ├── n8n/                        # N8N workflow definitions
-│   ├── workflows/
-│   │   ├── cecelia/           # Core system workflows
+│   └── workflows/
 │   │   ├── media/             # Media automation
 │   │   └── tools/             # Utility workflows
-│   ├── templates/             # Workflow templates
 ├── staff/                      # Staff configurations
 │   └── workers.config.json    # Worker definitions
 ├── protocols/                  # Automation protocols
@@ -217,10 +217,10 @@ Use templates as starting points:
 ```bash
 # Copy template
 cp templates/workflow-template-webhook.json \
-   n8n/workflows/cecelia/new-webhook-handler.json
+   n8n/workflows/tools/new-webhook-handler.json
 
 # Customize the workflow
-vim n8n/workflows/cecelia/new-webhook-handler.json
+vim n8n/workflows/tools/new-webhook-handler.json
 
 # Register
 ./scripts/register-workflow.sh new-webhook-handler
@@ -235,7 +235,7 @@ vim n8n/workflows/cecelia/new-webhook-handler.json
 ./scripts/validate-workflows.sh
 
 # Test specific workflow
-./scripts/test-workflow.sh RD-AUTO-code-review
+./scripts/test-workflow.sh OP-AUTO-health-check
 
 # Run integration tests
 npm test
@@ -323,7 +323,7 @@ tail -f /var/log/cecelia/workflows/errors.log
 open http://localhost:3000/d/workflows
 
 # Check specific workflow metrics
-curl $BRAIN_URL/api/workflows/metrics/RD-AUTO-code-review
+curl $BRAIN_URL/api/workflows/metrics/OP-AUTO-health-check
 
 # Export metrics for analysis
 ./scripts/export-metrics.sh --last-24h > metrics.json

@@ -1,5 +1,7 @@
 # Workflow Monitoring & Logging Setup
 
+> n8n 已停用。以下为历史设计示例。仓库编程统一使用团队 `/dev` 和 P-Stack。
+
 ## Overview
 
 This document describes the monitoring and logging infrastructure for Cecelia workflows, providing real-time visibility into workflow execution, performance metrics, and system health.
@@ -54,8 +56,8 @@ All workflow logs follow a structured format:
   "timestamp": "2024-02-15T10:30:00.000Z",
   "level": "info|warn|error|debug",
   "workflow": {
-    "id": "RD-AUTO-code-review",
-    "name": "Code Review Automation",
+    "id": "OP-AUTO-health-check",
+    "name": "服务健康检查",
     "version": "1.2.3",
     "executionId": "exec_123"
   },
@@ -65,7 +67,7 @@ All workflow logs follow a structured format:
     "taskId": "task_456",
     "userId": "user_789",
     "trigger": "webhook|scheduled|manual|brain",
-    "department": "research"
+    "department": "operations"
   },
   "performance": {
     "duration_ms": 1234,
@@ -174,7 +176,7 @@ ws://localhost:5221/api/workflows/metrics/stream
 // Message format
 {
   "type": "metric",
-  "workflow_id": "RD-AUTO-code-review",
+  "workflow_id": "OP-AUTO-health-check",
   "name": "execution_started",
   "value": 1,
   "timestamp": "2024-02-15T10:30:00Z"
@@ -307,7 +309,7 @@ groups:
 /var/log/cecelia/workflows/
 ├── execution/
 │   ├── 2024-02-15/
-│   │   ├── RD-AUTO-code-review.log
+│   │   ├── OP-AUTO-health-check.log
 │   │   └── MD-PUBLISH-content.log
 ├── errors/
 │   └── 2024-02-15-errors.log
@@ -393,7 +395,7 @@ curl -s http://localhost:5221/api/workflows/status | jq
 curl -s http://localhost:5221/api/workflows/errors?limit=10 | jq
 
 # Get workflow metrics
-curl -s http://localhost:5221/api/workflows/metrics/RD-AUTO-code-review | jq
+curl -s http://localhost:5221/api/workflows/metrics/OP-AUTO-health-check | jq
 
 # Tail live logs
 tail -f /var/log/cecelia/workflows/execution/$(date +%Y-%m-%d)/*.log

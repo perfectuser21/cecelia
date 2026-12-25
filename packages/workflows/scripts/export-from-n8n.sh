@@ -1,5 +1,4 @@
 #!/bin/bash
-# 从 N8N 导出所有 workflows 到 Git 仓库
 
 set -e
 
@@ -11,12 +10,11 @@ echo "=== 从 N8N 导出 Workflows ==="
 echo ""
 
 # 清空现有目录（保留目录结构）
-rm -f "$WORKFLOWS_DIR"/cecelia/*.json
 rm -f "$WORKFLOWS_DIR"/media/*.json
 rm -f "$WORKFLOWS_DIR"/tools/*.json
 
 # 使用 Docker 运行 Python 脚本导出
-docker run --rm \
+docker run -i --rm \
   -v n8n-self-hosted_n8n_data:/data \
   -v "$WORKFLOWS_DIR":/output \
   python:3.11-alpine \
@@ -39,7 +37,8 @@ SELECT
   w.active
 FROM workflow_entity w
 LEFT JOIN folder f ON w.parentFolderId = f.id
-WHERE f.name IN ('Cecelia', '自媒体', '基础工具')
+WHERE f.name IN ('自媒体', '基础工具')
+  AND COALESCE(w.nodes, '') NOT LIKE '%claude -p%'
 ORDER BY f.name, w.name
 """)
 
@@ -48,7 +47,6 @@ conn.close()
 
 # 文件夹映射
 folder_map = {
-    'Cecelia': '/output/cecelia',
     '自媒体': '/output/media',
     '基础工具': '/output/tools'
 }
