@@ -177,8 +177,10 @@ async function history(db) {
     VALUES($1,$2,'deployment','attempt',$3,'{}','fixture','fixture',now())`,[observation,release,hash]);
   const {rows:[{contract}]}=await db.query("SELECT payload->'contract' AS contract FROM workflow_definition_versions WHERE id=$1",
     [order.workflow_definition_version_id]);
+  const team='8d760098-abb7-43d5-ae95-dad7936e657f';
+  const tenants=[team,'other',team,team,'default',null,...Array(11).fill(team)];
   const ids=[];
-  for (const [i,tenant] of ['default','other','default','default'].entries()) {
+  for (const [i,tenant] of tenants.entries()) {
     const run_id=randomUUID(), task=randomUUID();
     ids.push(run_id);
     const review={run_id,task_id:task,goal_met:false,suggestion:'补采缺少的依据',
@@ -196,7 +198,8 @@ async function history(db) {
       [task,run_id,new Date(Date.UTC(2026,11,i+1)),{run_report},
         release,observation,order.workflow_id,order.workflow_definition_version_id,hash]);
   }
-  return ids;
+  const [first,foreign,second,missing,fallback,unbound,gap,...recent]=ids;
+  return {first,foreign,second,missing,fallback,unbound,gap,recent};
 }
 
 async function checkManagementReadback(target,expectedReviews) {
@@ -245,7 +248,7 @@ it('真实账本复盘仅回放截止点内同租户记录，复核重复问题�
     })),
   });
   const body={workflow_id:receipt.workflow_id,workflow_definition_version_id:receipt.current_definition_version_id,
-    request_key:randomUUID(),input:{workflow_id:order.workflow_id,through_run_id:ids[2]}};
+    request_key:randomUUID(),input:{workflow_id:order.workflow_id,through_run_id:ids.second}};
   const {run,spans}=(await post(body).expect(200)).body;
   expect(run.detail.report.verdict,JSON.stringify(run.detail.report)).toBe('PASS');
   expect(spans).toHaveLength(3);
@@ -256,12 +259,31 @@ it('真实账本复盘仅回放截止点内同租户记录，复核重复问题�
   expect(reflect.recommendations).toContain('review_data');
   expect(correct.repeated_issues).toEqual(['["lookup","data"]']);
   expect(evaluation).toMatchObject({baseline_alerts:2,candidate_alerts:1});
-  await checkManagementReadback(body.input,[reflect,correct,evaluation]);
-  const {rows:[{result}]}=await fixture.db.query('SELECT result FROM task_runs WHERE run_id=$1',[ids[0]]);
+  async function replayAt(through_run_id) {
+    const response=await post({...body,request_key:randomUUID(),input:{...body.input,through_run_id}}).expect(200);
+    return response.body.run.detail.report;
+  }
+  const single=await replayAt(ids.first);
+  expect(single.results.map(r=>r.status)).toEqual(['PASS','UNKNOWN','UNKNOWN']);
+  expect(single.results[0].output.sample_size).toBe(1);
+  for (const anchor of [ids.foreign,ids.fallback,ids.unbound,randomUUID()]) {
+    expect((await replayAt(anchor)).summary.UNKNOWN).toBe(3);
+  }
+  await fixture.db.query("UPDATE task_runs SET result=result #- '{run_report,review}' WHERE run_id=$1",[ids.missing]);
+  await fixture.db.query("UPDATE task_runs SET result=jsonb_set(result,'{run_report,review}','null') WHERE run_id=$1",[ids.gap]);
+  for (const anchor of [ids.missing,ids.gap,ids.recent.at(-2)]) {
+    expect((await replayAt(anchor)).summary.UNKNOWN).toBe(3);
+  }
+  const recent=await replayAt(ids.recent.at(-1));
+  expect(recent.verdict).toBe('PASS');
+  expect(recent.results.map(r=>r.output.sample_size)).toEqual([10,10,10]);
+  expect(recent.results[2].output).toMatchObject({baseline_alerts:10,candidate_alerts:9});
+  await checkManagementReadback({...body.input,through_run_id:ids.recent.at(-1)},recent.results.map(r=>r.output));
+  const {rows:[{result}]}=await fixture.db.query('SELECT result FROM task_runs WHERE run_id=$1',[ids.first]);
   for (const field of ['review.task_id','task_id','workflow_definition_version_id','release_id']) {
     const path=['run_report',...field.split('.')];
     await fixture.db.query('UPDATE task_runs SET result=jsonb_set($1::jsonb,$2,to_jsonb($3::text)) WHERE run_id=$4',
-      [result,path,randomUUID(),ids[0]]);
+      [result,path,randomUUID(),ids.first]);
     const response=await post({...body,request_key:randomUUID()}).expect(200);
     expect(response.body.run.detail.report.verdict,field).toBe('STOP');
     expect(response.body.spans.map(s=>s.outcome),field).toEqual(['fail','fail','fail']);
