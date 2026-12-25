@@ -12,7 +12,7 @@ vi.mock('../../db.js', () => ({ default: pool }));
 const app = express();
 const parent = '7a2beb55-b1d6-469a-9dd5-f39cec273a0c';
 const child = '5dc3a089-714f-8716-b38d-fc2ec5f02c4b';
-const route = randomUUID();
+const route = randomUUID(), parentRoute = randomUUID();
 const binding = {
   task_id: parent, author_task_id: child, repo: 'perfectuser21/cecelia', pr: 71,
   base: 'a'.repeat(40), head: 'b'.repeat(40), criteria_sha256: '361fed06f0f38173e80dbce2d085fb1154a24ea8892538837c50132eb6d7ad31',
@@ -35,7 +35,7 @@ beforeAll(async () => {
     CREATE TABLE task_runs(id uuid, task_id uuid, run_id text, status text, ended_at timestamptz, context jsonb, result jsonb);
     CREATE TABLE task_events(id bigserial, task_id uuid, event_type text, payload jsonb);
     CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text, work_kind text,
-      canonical_task_type text, repo text);
+      canonical_task_type text, repo text, pipeline text, router_version text, evidence jsonb, supersedes_receipt_id uuid);
     CREATE TABLE headed_task_takeovers(task_id uuid);
     CREATE TABLE task_leases(task_id uuid, released_at timestamptz);
     CREATE TABLE initiative_runs(id uuid, current_task_id uuid, phase text);
@@ -58,11 +58,16 @@ beforeEach(async () => {
   await pool.query(`TRUNCATE tasks, task_runs, task_events, device_locks, work_routing_receipts,
     headed_task_takeovers, task_leases, initiative_runs, kernel_controller_sessions, capacity_reservations, callback_queue`);
   await pool.query(`INSERT INTO work_routing_receipts VALUES
-    ($1,$2,'child',$3,'coding_review','codex_test_gen','cecelia')`, [route, child, 'poteto-qa-case-author:' + child]);
+    ($1,$2,'child',$3,'coding_review','codex_test_gen','cecelia','code_review','work-router-v1',$4,null)`,
+  [route, child, 'poteto-qa-case-author:' + child, {
+    owner: 'poteto:independent-qa-author', parent_task_id: parent, parent_routing_receipt_id: parentRoute,
+    author_task_id: child, development_run_id: null, repo: binding.repo, pr: binding.pr,
+    base: binding.base, head: binding.head, criteria_sha256: binding.criteria_sha256,
+  }]);
   await pool.query(`INSERT INTO tasks(id,parent_task_id,task_type,executor_kind,status,trigger_source,payload,result)
     VALUES ($1,null,'dev','headed-session','completed','manual',$3,'{"ship_candidate":{"head_sha":"later"}}'),
       ($2,$1,'codex_test_gen','external-worker','queued','child',$4,'{"worker_receipt":{"old":true}}')`,
-  [parent, child, { repo: 'cecelia', work_kind: 'coding_mutation', headed_manual: 'true' },
+  [parent, child, { repo: 'cecelia', work_kind: 'coding_mutation', headed_manual: 'true', routing_receipt_id: parentRoute },
     { repo: 'cecelia', work_kind: 'coding_review', requested_task_type: 'codex_test_gen',
       parent_task_id: parent, routing_receipt_id: route, registered_qa_author: binding }]);
 });
@@ -133,6 +138,8 @@ it.each([
   "UPDATE tasks SET row_version=1 WHERE id=$1",
   "UPDATE tasks SET payload=payload-'registered_qa_author' WHERE id=$1",
   "UPDATE tasks SET payload=payload||'{\"current_run_id\":\"active\"}' WHERE id=$1",
+  "UPDATE work_routing_receipts SET evidence='{}' WHERE task_id=$1",
+  "UPDATE work_routing_receipts SET supersedes_receipt_id=id WHERE task_id=$1",
   "UPDATE work_routing_receipts SET source='manual' WHERE task_id=$1",
   "INSERT INTO task_runs(task_id,status) VALUES($1,'failed')",
   "INSERT INTO task_runs(task_id,status,ended_at) VALUES($1,'running',now())",
@@ -173,4 +180,21 @@ it('写审计失败时回滚取消', async () => {
   } finally {
     await pool.query('ALTER TABLE task_events DROP CONSTRAINT reject_event');
   }
+});
+
+it('并发设备占用尚未提交时拒绝，释放后并发重试仅取消一次', async () => {
+  const other = await pool.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query('INSERT INTO device_locks(locked_by) VALUES($1)', [child]);
+    expect((await cancel()).status).toBe(409);
+    expect((await read(child)).status).toBe('queued');
+  } finally {
+    await other.query('ROLLBACK');
+    other.release();
+  }
+  const responses = await Promise.all([cancel(), cancel()]);
+  expect(responses.filter(r => r.body.replayed === false)).toHaveLength(1);
+  expect(responses.every(r => [200, 409].includes(r.status))).toBe(true);
+  expect(await events()).toHaveLength(1);
 });

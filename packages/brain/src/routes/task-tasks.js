@@ -1,3 +1,4 @@
+import { registerRetiredQaCancelRoute } from './task-retired-qa-cancel.js';
 import { registerTaskReadRoutes } from './task-read-routes.js';
 import { assertAudioPlanStatusChange, isAudioPlanFailure, readAudioPlanCreation } from '../lib/audio-source-plan-authority.js';
 import { registerAudioPlanEvaluationRoute } from './task-audio-source-plan.js';
@@ -35,6 +36,7 @@ import { registerTaskDependencyRoutes } from './task-dependencies.js';
 import { ACTIVE_DEDUP_STATUSES, findTaskTitleMatch, readTaskTitleWinner } from './task-title-dedup.js';
 
 const router = Router();
+registerRetiredQaCancelRoute(router, pool);
 registerHeadedTakeoverRoute(router,{pool,path:'/:id/headed-takeover'});
 
 // 状态机保护：已终止的任务不能回退到非终止状态（PATCH /:id 与 DELETE /:id 共用同一常量，
