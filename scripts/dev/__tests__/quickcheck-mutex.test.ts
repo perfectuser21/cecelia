@@ -1,12 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execSync, spawn, spawnSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
+import { execFileSync, execSync, spawn, spawnSync } from 'child_process';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
 
-// quickcheck 互斥锁：同一 repo 同时只跑一个 quickcheck。
-// 2026-10-08 起语义：拿不到锁时**等待**（上限 QUICKCHECK_LOCK_WAIT_SEC），等到后照常检查；
-// 超时失败（exit 1）而不是放行——旧行为"跳过并 exit 0"等于没检查就让 push 通过。
 const LOCK_LIB = resolve(__dirname, '../../lib/quickcheck-lock.sh');
 const HAS_FLOCK = spawnSync('bash', ['-c', 'command -v flock']).status === 0;
 
@@ -26,8 +23,8 @@ function writeWorkload(dir: string, impl: 'flock' | 'mkdir'): string {
   return script;
 }
 
-function runAsync(script: string, env: Record<string, string> = {}) {
-  const child = spawn('bash', [script], { env: { ...process.env, ...env }, stdio: 'pipe' });
+function runAsync(script: string, env: NodeJS.ProcessEnv = {}, cwd?: string) {
+  const child = spawn('bash', [script], { cwd, env: { ...process.env, ...env }, stdio: 'pipe' });
   let out = '';
   child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
   child.stderr.on('data', (d: Buffer) => { out += d.toString(); });
@@ -45,6 +42,45 @@ describe.each([
   let dir: string;
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'qcmutex-')); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.skipIf(!available)('两个工作树能同时执行归档检查，同树竞争仍拒绝推送', async () => {
+    const main = join(dir, 'main'), peer = join(dir, 'peer');
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+      QUICKCHECK_LOCK_IMPL: impl, QUICKCHECK_LOCK_WAIT_SEC: '5' };
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) env[key] = undefined;
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: main, env });
+    mkdirSync(main);
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    for (const path of ['quickcheck.sh', 'lib/quickcheck-lock.sh', 'lib/worktree-node-modules.sh']) {
+      const dest = join(main, 'scripts', path);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(resolve(__dirname, '../..', path), dest);
+    }
+    git('add', '.'); git('commit', '-qm', 'base');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const test = join(main, 'scripts/ci/__tests__/basic-brain-archive-host.test.mjs');
+    mkdirSync(dirname(test), { recursive: true });
+    writeFileSync(test, `
+      import {writeFileSync, existsSync} from 'node:fs';
+      writeFileSync('ready', '');
+      const end = Date.now() + 8000;
+      while (!existsSync('../main/ready') || !existsSync('../peer/ready')) {
+        if (Date.now() > end) throw new Error('工作树未并发');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }`);
+    git('add', '.'); git('commit', '-qm', 'archive');
+    git('worktree', 'add', '--detach', '-q', peer, 'HEAD');
+    const script = 'scripts/quickcheck.sh';
+    const first = runAsync(script, env, main);
+    await expect.poll(() => existsSync(join(main, 'ready')), { timeout: 4000 }).toBe(true);
+    const clash = spawnSync('bash', [script], { cwd: main, env: { ...env, QUICKCHECK_LOCK_WAIT_SEC: '0' } });
+    const second = runAsync(script, env, peer);
+    for (const result of await Promise.all([first.done, second.done])) expect(result.code, result.out).toBe(0);
+    expect(clash.status).toBe(1);
+    expect(clash.stderr.toString()).toContain('未拿到锁');
+  }, 20000);
 
   it.skipIf(!available)('并发第二个等待第一个结束后照常执行，两个都跑完', async () => {
     const script = writeWorkload(dir, impl);

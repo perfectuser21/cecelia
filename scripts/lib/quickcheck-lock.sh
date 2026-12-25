@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# quickcheck-lock.sh — quickcheck 的同 repo 互斥锁
-#
 # acquire_quickcheck_lock <lock_file> <lock_dir>
 #   拿到锁返回 0；等待超过 QUICKCHECK_LOCK_WAIT_SEC（默认 600 秒）返回 1。
 #   调用方拿不到锁必须失败退出——"跳过并放行"等于没检查就让 push 通过。
@@ -19,11 +17,11 @@ acquire_quickcheck_lock() {
   [[ "$wait_sec" =~ ^[0-9]+$ ]] || wait_sec=600
   local impl="${QUICKCHECK_LOCK_IMPL:-}"
   if [[ -z "$impl" ]]; then
-    if command -v flock >/dev/null 2>&1; then impl=flock; else impl=mkdir; fi
+    if command -v flock >/dev/null 2>&1; then impl=flock; else impl="mkdir"; fi
   fi
 
   if [[ "$impl" == flock ]]; then
-    exec 200>"$lock_file"
+    exec 200>"$lock_file" || return 1
     if ! flock -n 200; then
       echo "[QuickCheck] 另一个 quickcheck 正在运行，等待其结束（上限 ${wait_sec}s）…" >&2
       flock -w "$wait_sec" 200 || return 1
