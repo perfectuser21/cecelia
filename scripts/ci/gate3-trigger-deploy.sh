@@ -12,6 +12,15 @@ if [[ -n "$TARGET_SHA" ]]; then
   [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "非法 target_sha" >&2; exit 1; }
   PAYLOAD=$(jq -nc --arg sha "$TARGET_SHA" '{sha:$sha}')
 fi
+if [[ -n "${BRAIN_RELEASE_REPORT:-}" ]]; then
+  if [[ "$TARGET_SHA" != "${GITHUB_SHA:-}" ]] || ! jq -e --arg target "$TARGET_SHA" '
+    .target_sha == $target and .action == "deploy" and .deploy_required == true and
+    (.order_checked_sha | type == "string" and test("^[a-f0-9]{40}$"))
+  ' "$BRAIN_RELEASE_REPORT" >/dev/null; then
+    echo '::error::DEPLOY_ORDER_UNKNOWN：无法核对目标、现役提交和迁移顺序。' >&2
+    exit 1
+  fi
+fi
 REQUEST_BUDGET="${3:-60}"
 [[ "$REQUEST_BUDGET" =~ ^[0-9]+$ ]] && [ "$REQUEST_BUDGET" -gt 0 ] && [ "$REQUEST_BUDGET" -le 60 ] || exit 1
 CONNECT_BUDGET=30; [ "$REQUEST_BUDGET" -ge 30 ] || CONNECT_BUDGET="$REQUEST_BUDGET"

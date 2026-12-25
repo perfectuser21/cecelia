@@ -31,14 +31,14 @@ function runShell(script, cwd, env) {
   });
 }
 
-async function scenario(t, {same = false, brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, switchFailure, oldReceipt = false, timeout = false} = {}) {
+async function scenario(t, {same = false, brainChanged = false, force = false, cancelled = false, afterPost, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, switchFailure, oldReceipt = false, timeout = false} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'brain-deploy-routing-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   mkdirSync(join(dir, 'home'));
   const env = {PATH: process.env.PATH, HOME: join(dir, 'home'), LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     DEPLOY_TOKEN: 'synthetic-fixture-only', REQUIRE_EXACT_SHA: '1',
-    POLL_INTERVAL_S: '0', MAX_POLLS: '2', MAX_RETRIGGER: '0',
+    POLL_INTERVAL_S: '0', MAX_POLLS: '2', MAX_RETRIGGER: afterPost ? '2' : '0',
     GITHUB_OUTPUT: join(dir, 'outputs'), GITHUB_STEP_SUMMARY: join(dir, 'summary'),
     RUNNER_TEMP: join(dir, 'runner'), FORCE_BRAIN_DEPLOY: force ? '1' : '0'};
   const git = (...args) => execFileSync('git', args, {cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
@@ -98,6 +98,10 @@ async function scenario(t, {same = false, brainChanged = false, force = false, i
         return;
       }
       if (rejectPost) { res.writeHead(403); res.end('{}'); return; }
+      if (afterPost && requests.filter(r => r.method === 'POST').length === 1) {
+        res.writeHead(afterPost === 'busy' ? 409 : 202).end('{}');
+        return;
+      }
       actual = target; res.writeHead(202); res.end(JSON.stringify({log, token:'DO_NOT_RECORD'})); return;
     }
     if (req.method === 'GET' && req.url === '/api/brain/health') {
@@ -105,6 +109,11 @@ async function scenario(t, {same = false, brainChanged = false, force = false, i
         runtime: {isolated: false, background_automation: true}})); return;
     }
     if (req.method === 'GET' && req.url === '/api/brain/deploy/status') {
+      if (afterPost && requests.some(r => r.method === 'POST') && actual !== target) {
+        if (afterPost === 'rolled_back') return res.end(JSON.stringify({status:'rolled_back', git_sha:actual}));
+        if (afterPost === 'delayed' && requests.at(-2).method === 'GET') actual = target;
+      }
+      if (cancelled) return res.end(JSON.stringify({status:'cancelled', git_sha:actual}));
       const settlement = {...receipt(), confirmed_at: confirmedAt};
       if (oldReceipt) settlement.deployment_id = '22222222-2222-4222-8222-222222222222';
       const release = await deployStages(dir, req.headers['x-cecelia-deploy-log']);
@@ -244,4 +253,26 @@ test('同版发布中持续忙，CI 拒绝发布且不触发请求', async t => 
   assert.notEqual(s.result.code, 0);
   assert.equal(s.requests.filter(r => r.method === 'POST').length, 0);
   assert.equal(s.requests.filter(r => r.path.endsWith('/status')).length, 3);
+});
+
+test('强制发布也不能将已结算的后继回退到旧提交', async t => {
+  const s = await scenario(t, {stale:true, force:true});
+  assert.notEqual(s.result.code, 0, s.result.output);
+  assert.equal(s.requests.some(r => r.method === 'POST'), false);
+});
+
+for (const afterPost of ['delayed', 'busy', 'rolled_back']) {
+  test('发布队列仅在明确冲突后重发 ' + afterPost, async t => {
+    const s = await scenario(t, {brainChanged:true, afterPost});
+    assert.equal(s.result.code, afterPost === 'rolled_back' ? 1 : 0, s.result.output);
+    assert.equal(s.requests.filter(r => r.method === 'POST').length, afterPost === 'busy' ? 2 : 1);
+    assert.equal(s.actual, afterPost === 'rolled_back' ? s.baseline : s.target);
+  });
+}
+
+test('前次取消且结算不明时强制发布也不得写入', async t => {
+  const s = await scenario(t, {force:true, cancelled:true});
+  assert.notEqual(s.result.code, 0);
+  assert.match(s.result.output, /DEPLOY_ORDER_UNKNOWN/);
+  assert.equal(s.requests.some(r => r.method === 'POST'), false);
 });

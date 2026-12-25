@@ -4,14 +4,6 @@
 # 背景（2026-09-28/29 两次实证，#5635 / #5654）：合并触发 webhook 时上一次部署仍在跑，
 # 本次请求没有真正执行；旧逻辑轮询到 idle 即「视为成功」，生产 git_sha 仍是旧提交。
 #
-# 判定规则：
-#   - running / rolling_back → 只等待，在线 SHA 不代表部署已结算。
-#   - 不可达 → 继续等待
-#   - failed → exit 1
-#   - idle / success / succeeded：实际已结算成功收据匹配在线镜像/SHA，且 SHA 包含目标 → exit 0；
-#     否则重触发一次 webhook（最多 MAX_RETRIGGER 次）继续轮询，耗尽 → exit 1
-#   - 轮询预算（MAX_POLLS 次）耗尽 → exit 1
-#
 # 用法：bash scripts/ci/gate3-wait-deploy.sh <brain_url> <target_sha>
 # 可调 env：POLL_INTERVAL_S(10) MAX_POLLS(570) MAX_RETRIGGER(2) REPO_DIR(.)
 # 测试注入：STATUS_CMD（输出 status JSON 的命令）/ TRIGGER_CMD（输出 HTTP 码的命令）
@@ -81,7 +73,8 @@ retrigger_or_fail() {
   left=$((DEADLINE - $(date +%s))); [ "$left" -gt 0 ] || return 1
   limit=60; [ "$left" -ge 60 ] || limit="$left"
   if [ -n "$TRIGGER_CMD" ]; then code=$($TRIGGER_CMD); else
-    code=$(bash "$SCRIPT_DIR/gate3-trigger-deploy.sh" "$BRAIN_URL" "$TARGET_SHA" "$limit")
+    code=$(bash "$SCRIPT_DIR/gate3-trigger-deploy.sh" "$BRAIN_URL" "$TARGET_SHA" "$limit") || exit 1
+    [[ "$code" == 202 || "$code" == 409 ]] || { echo "::error::重触发结果未确认 HTTP $code"; exit 1; }
   fi
   echo "::warning::${reason} → 重触发部署 webhook（第 ${RETRIGGERS}/${MAX_RETRIGGER} 次）HTTP ${code}"
 }
@@ -146,7 +139,13 @@ while [ "$POLL" -lt "$MAX_POLLS" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
           echo "::error::DEPLOY_TARGET_REJECTED：现役新于目标、分叉或次序未知，禁止重触发"
           exit 1
         fi
-        retrigger_or_fail "status=${STATUS} 但部署 sha $(short "$DEPLOYED") 不含本次提交"
+        if [[ -n "${BRAIN_RELEASE_REPORT:-}" ]] && ! jq -e --arg sha "$DEPLOYED" '.order_checked_sha == $sha' "$BRAIN_RELEASE_REPORT" >/dev/null; then
+          echo "::error::DEPLOY_TARGET_REJECTED：现役提交已变，必须重新核对迁移顺序"
+          exit 1
+        fi
+        if [[ -z "${BRAIN_RELEASE_REPORT:-}" ]] || jq -e --argjson index "$RETRIGGERS" '.queue[$index].http == "409"' "$BRAIN_RELEASE_REPORT" >/dev/null; then
+          retrigger_or_fail "status=${STATUS} 但部署 sha $(short "$DEPLOYED") 不含本次提交"
+        fi
       else
         echo "    ⏳ SHA在线但结算未确认，继续等待真实收据"
       fi

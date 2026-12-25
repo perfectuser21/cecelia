@@ -28,7 +28,7 @@ run-name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && format('metadata-{0}', github.ref) || github.event_name == 'schedule' && 'weekly-codeql' || github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot' || github.ref }}
+  group: ci-${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && format('main-{0}', github.run_id) || github.event.action == 'edited' && !github.event.changes.base.ref.from && format('metadata-{0}', github.ref) || github.event_name == 'schedule' && 'weekly-codeql' || github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot' || github.ref }}
   queue: ${{ (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') && 'max' || 'single' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base.ref.from != null) && github.event.pull_request.user.login != 'dependabot[bot]' }}
 jobs:
@@ -311,6 +311,10 @@ jobs:
     needs: [ci-passed]
     runs-on: ubuntu-latest
     timeout-minutes: 100
+    concurrency:
+      group: ci-refs/heads/main
+      queue: max
+      cancel-in-progress: false
     permissions: {contents: read}
     env:
       BRAIN_URL: http://100.79.41.61:5221
