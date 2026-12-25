@@ -1,8 +1,7 @@
-import { requiresDirectorRead } from './director-events.js';
 import { directorCompletion } from './director-delivery.js';
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
+import { requiresDirectorRead, shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
 import { assessCodingCompletion, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
 import { checkCodingDelivery } from './coding-delivery-readback.js';
 import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';

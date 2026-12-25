@@ -1,6 +1,5 @@
-import { usesShippingEvidence } from './lib/shipping-evidence.js';
+import { requiresDirectorRead, usesShippingEvidence } from './lib/shipping-evidence.js';
 import { CODING_MUTATION_TASK_TYPES } from './lib/task-type-registry.js';
-import { requiresDirectorRead } from './lib/director-events.js';
 import { verifyDirectorDelivery } from './lib/director-delivery.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 /**
