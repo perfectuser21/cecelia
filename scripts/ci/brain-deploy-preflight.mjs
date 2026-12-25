@@ -156,7 +156,7 @@ function verifyOrder(repoRoot, live, target, timeout) {
     '--no-renames', live + '..' + target, '--', ':(glob)packages/brain/migrations/*.sql');
   if (!changes) return;
   const entries = changes.split('\0');
-  const version = path => /^packages\/brain\/migrations\/(\d+)_/.exec(path)?.[1];
+  const version = path => /^packages\/brain\/migrations\/(\d+_)/.exec(path)?.[1];
   let last = read('ls-tree', '-r', '--name-only', '-z', live, '--', 'packages/brain/migrations/')
     .split('\0').filter(path => path.endsWith('.sql')).map(version).filter(Boolean).sort().at(-1) ?? '';
   for (let i = 0; i < entries.length - 1; i += 2) {

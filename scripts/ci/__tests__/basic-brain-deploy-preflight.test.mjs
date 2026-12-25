@@ -232,7 +232,7 @@ for (const fault of ['receipt_http', 'business_health', 'drift_health', 'busy_ht
   });
 }
 
-for (const change of ['delete', 'rewrite', 'reorder', 'append']) {
+for (const change of ['delete', 'rewrite', 'reorder', 'prefix', 'append']) {
   test('跨提交发布按主线顺序核对迁移 ' + change, async t => {
     const f = await fixture(t);
     const migration = 'packages/brain/migrations/580_first.sql';
@@ -241,6 +241,7 @@ for (const change of ['delete', 'rewrite', 'reorder', 'append']) {
     if (change === 'delete') await rm(join(f.root, migration));
     if (change === 'rewrite') await f.put(migration, 'SELECT 2;');
     if (change === 'reorder') await f.put('packages/brain/migrations/579_second.sql');
+    if (change === 'prefix') await f.put('packages/brain/migrations/5800_second.sql');
     if (change === 'append') await f.put('packages/brain/migrations/581_second.sql');
     const target = f.commit();
     for (const flags of [[], ['--force']]) {
