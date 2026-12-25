@@ -1,9 +1,9 @@
 /**
  * Tests for Zombie Sweep Module
  *
- * 三维清理逻辑单元测试：
+ * 清理逻辑单元测试：
  * 1. Stale Worktree
- * 2. Orphan Process
+ * 2. 退役的进程清理接口
  * 3. Stale Lock Slot
  */
 
@@ -532,16 +532,14 @@ branch refs/heads/cp-02020000-active-task`;
   // ─── zombieSweep (integration) ────────────────────────────────────────────
 
   describe('zombieSweep', () => {
-    it('运行三维清理并写入 working_memory', async () => {
+    it('清理工作树和锁并写入 working_memory', async () => {
       // No git worktree to sweep
       execSync.mockImplementation((cmd) => {
         if (cmd.includes('rev-parse --show-toplevel')) return '/repo\n';
         if (cmd.includes('worktree list --porcelain')) return 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n';
-        if (cmd.includes('ps -eo')) return '    1     0 launchd\n';
         return '';
       });
       existsSync.mockReturnValue(false); // no lock slot dir
-      getActiveProcesses.mockReturnValue([]);
       pool.query.mockResolvedValue({ rows: [] });
 
       const result = await zombieSweep();
@@ -549,7 +547,7 @@ branch refs/heads/cp-02020000-active-task`;
       expect(result).toHaveProperty('started_at');
       expect(result).toHaveProperty('completed_at');
       expect(result.worktrees).toHaveProperty('checked');
-      expect(result.processes).toHaveProperty('killed');
+      expect(result.processes).toEqual({ status: 'retired', checked: 0, killed: 0, errors: [] });
       expect(result.lock_slots).toHaveProperty('removed');
 
       // working_memory write: SQL contains 'working_memory', params contain key
@@ -563,11 +561,9 @@ branch refs/heads/cp-02020000-active-task`;
       // git rev-parse 失败 -> worktree sweep 返回 error
       execSync.mockImplementation((cmd) => {
         if (cmd.includes('rev-parse')) throw new Error('git not found');
-        if (cmd.includes('ps -eo')) return '    1     0 launchd\n';
         return '';
       });
       existsSync.mockReturnValue(false);
-      getActiveProcesses.mockReturnValue([]);
       pool.query.mockResolvedValue({ rows: [] });
 
       const result = await zombieSweep();

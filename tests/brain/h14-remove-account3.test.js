@@ -16,8 +16,8 @@
 //
 // 本回归测试守护的不变量是【account3 永不出现在任何池里】（org 禁用）：
 //   - account-usage.js（调度池）= [account1, account2]（account1 凭据已恢复，与 account2 轮换）
-//   - credentials-health-scheduler.js / credential-expiry-checker.js = [account1, account2]（#3506 起监控 account1）
-//   - 三处一律禁 account3。
+//   - credentials-health-scheduler.js = [account1, account2]（#3506 起监控 account1）
+//   - 旧 OAuth 巡检已退役，不再维护账号池。
 
 import { describe, test, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -50,12 +50,9 @@ describe('账号池守护 — account3 永不出现在任何池里（org 禁用�
     expect(m[1]).not.toContain('account3');
   });
 
-  test('credential-expiry-checker.js ACCOUNTS = [account1, account2]（#3506 起监控 account1；禁 account3）', () => {
+  test('credential-expiry-checker.js 不再维护 Claude 账号池', () => {
     const src = loadSrc('packages/brain/src/credential-expiry-checker.js');
-    const m = src.match(/const ACCOUNTS\s*=\s*\[([^\]]+)\]/);
-    expect(m).toBeTruthy();
-    expect(m[1]).toContain('account1');
-    expect(m[1]).toContain('account2');
-    expect(m[1]).not.toContain('account3');
+    expect(src).not.toMatch(/const ACCOUNTS\s*=/);
+    expect(src).not.toContain('account3');
   });
 });

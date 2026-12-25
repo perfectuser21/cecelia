@@ -13,14 +13,9 @@ import os from 'os';
 import pool from './db.js';
 import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueCounts, getQueueDepth, countManagedCodingInProgress } from './lib/slot-ownership-count.js';
 import { resolvePrimaryWorkerId } from './machine-registry.js';
-import { MAX_SEATS, checkServerResources, getActiveProcessCount as _getActiveProcessCount, getEffectiveMaxSeats, PHYSICAL_CAPACITY as _PHYSICAL_CAPACITY, getBudgetCap } from './executor.js';
+import { MAX_SEATS, checkServerResources, getEffectiveMaxSeats, getBudgetCap } from './executor.js';
 import { BACKPRESSURE_BYPASS_TASK_TYPES } from './lib/task-type-registry.js';
-import {
-  listProcessesWithElapsed,
-  listProcessesWithPpid,
-  evaluateMemoryHealth,
-  getBrainRssMB,
-} from './platform-utils.js';
+import { evaluateMemoryHealth, getBrainRssMB } from './platform-utils.js';
 import { getFleetStatus, getRemoteCapacity, getTotalEffectiveSlots } from './fleet-resource-cache.js';
 
 // ============================================================
@@ -32,7 +27,6 @@ function getTotalCapacity() { return getEffectiveMaxSeats(); }
 const CECELIA_RESERVED = 0;                  // Pool A: removed static reserve — dynamic model handles this
 const USER_RESERVED_BASE = 1;                // Pool B: minimum when user absent (1 slot suffices)
 const USER_PRIORITY_HEADROOM = 1;            // Extra free slots when user is active (1 headroom)
-const SESSION_TTL_SECONDS = 24 * 60 * 60;   // 24 hours: long-running interactive sessions stay valid
 const CODEX_ACCOUNT_COUNT = 5;              // Codex 账号总数（硬上限）
 
 function getCodexMaxConcurrent() {
@@ -76,70 +70,9 @@ function shouldBypassBackpressure(task) {
 // Process Detection
 // ============================================================
 
-/**
- * Detect and classify all claude processes on the system.
- * headed = `claude` without `-p` (user interactive sessions)
- * headless = `claude -p ...` (Cecelia auto-dispatched)
- *
- * Sessions older than SESSION_TTL_SECONDS are excluded from the headed count
- * to prevent orphaned worktree processes from permanently triggering team mode.
- *
- * Platform-aware: uses listProcessesWithElapsed() from platform-utils.js
- * (Darwin: ps -ax -o pid=,etime=,comm=,args= with etime parsing;
- *  Linux: ps -eo pid,etimes,comm,args --no-headers)
- *
- * PPID Detection (macOS fix):
- * On macOS, claude overrides its process title so `-p` flag disappears from ps args.
- * Solution: check parent process (PPID) args for CECELIA_HEADLESS=true, which
- * cecelia-run sets when launching headless tasks. Falls back to -p detection on error.
- */
+// 兼容槽位接口。进程名不能证明本机或远端的会话归属。
 function detectUserSessions() {
-  try {
-    const allProcs = listProcessesWithElapsed();
-    // Filter to claude processes only
-    const claudeProcs = allProcs.filter(p => p.comm === 'claude');
-
-    if (claudeProcs.length === 0) return { headed: [], headless: [], total: 0 };
-
-    // Build pid→ppid and pid→args maps for PPID-based headless detection.
-    // listProcessesWithPpid() returns [] on error (graceful degradation).
-    const ppidProcs = listProcessesWithPpid();
-    const pidToPpid = new Map();
-    const pidToArgs = new Map();
-    for (const p of ppidProcs) {
-      pidToPpid.set(p.pid, p.ppid);
-      pidToArgs.set(p.pid, p.cmd);
-    }
-
-    const headed = [];
-    const headless = [];
-
-    for (const proc of claudeProcs) {
-      const { pid, elapsedSec, args } = proc;
-
-      // Primary: PPID detection — parent process args contain CECELIA_HEADLESS=true
-      // (cecelia-run sets this when launching headless tasks via `env CECELIA_HEADLESS=true ...`)
-      // Fallback: -p / --print flag detection (works on Linux, unreliable on macOS)
-      const ppid = pidToPpid.get(pid);
-      const parentArgs = ppid !== undefined ? (pidToArgs.get(ppid) || '') : '';
-      const isHeadlessViaPpid = /CECELIA_HEADLESS=true/.test(parentArgs);
-
-      if (isHeadlessViaPpid || / -p /.test(args) || /^-p /.test(args) || / --print /.test(args)) {
-        headless.push({ pid, args: args.slice(0, 100) });
-      } else {
-        // Filter out sessions older than TTL — likely orphaned worktree/agent processes
-        if (!isNaN(elapsedSec) && elapsedSec > SESSION_TTL_SECONDS) {
-          console.log(`[slot-allocator] Ignoring stale headed session PID ${pid} (elapsed ${Math.round(elapsedSec / 3600)}h > TTL ${SESSION_TTL_SECONDS / 3600}h)`);
-          continue;
-        }
-        headed.push({ pid, args: args.slice(0, 100) });
-      }
-    }
-
-    return { headed, headless, total: headed.length + headless.length };
-  } catch {
-    return { headed: [], headless: [], total: 0 };
-  }
+  return { headed: [], headless: [], total: 0 };
 }
 
 /**
@@ -324,12 +257,6 @@ async function calculateSlotBudget() {
     ? getTotalEffectiveSlots()
     : resources.effectiveSlots;
 
-  // Running processes = headed sessions (ps, accurate for real user sessions) +
-  // DB counts for dispatched tasks (authoritative truth for in_progress).
-  // Previously: Math.max(sessions.total, ceceliaUsed + autoDispatchUsed) also included
-  // orphaned/zombie headless processes whose DB tasks had already completed — this caused
-  // dispatcher deadlock when DB in_progress=0 but 8 zombie procs still visible in ps.
-  // Fix: use userSlotsUsed (headed only, no zombies) + DB task counts.
   const ceceliaUsed = await countCeceliaInProgress();
   const autoDispatchUsed = await countAutoDispatchInProgress();
   const totalRunning = userSlotsUsed + ceceliaUsed + autoDispatchUsed;
@@ -346,8 +273,7 @@ async function calculateSlotBudget() {
   // Backpressure: throttle burst limit when queue is deep or Brain is leaking.
   //
   // PIVOT 2026-04-18: Brain used to stop dispatching whenever system-wide
-  // available memory was low. On dev laptops with many claude sessions that
-  // was "Brain 被环境勒索". We now evaluate Brain's own RSS vs system-wide
+  // available memory was low. We evaluate Brain's own RSS vs system-wide
   // available separately. Only a real Brain-level leak halts dispatch;
   // system-low-but-Brain-fine downgrades to a warn log.
   const { eligible: queueDepth, total: queueTotal } = await getQueueCounts();
@@ -471,7 +397,6 @@ export {
   CECELIA_RESERVED,
   USER_RESERVED_BASE,
   USER_PRIORITY_HEADROOM,
-  SESSION_TTL_SECONDS,
   getCodexMaxConcurrent,
   CODEX_ACCOUNT_COUNT,
   BACKPRESSURE_THRESHOLD,

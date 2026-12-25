@@ -413,13 +413,22 @@ describe('alertness/healing', () => {
     });
 
     it('旧孤儿进程动作不扫描 Claude 或向无关进程发信号', async () => {
-      mockExec.mockImplementation((_cmd, callback) => callback(null, '1001\n1002\n', ''));
+      mockExec.mockImplementationOnce((_cmd, callback) => callback(null, '1001\n1002\n', ''));
       const killSpy = vi.spyOn(process, 'kill').mockReturnValue(true);
       const { executeAction } = await import('../../alertness/healing.js');
       const result = await executeAction('kill_orphan_processes');
       expect(killSpy).not.toHaveBeenCalled();
       expect(mockExec).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ orphansKilled: 0 });
+      expect(result).toMatchObject({ status: 'retired', orphansKilled: 0 });
+    });
+
+    it('进程恢复计划保留卡死执行器处理，撤下按进程名清理的动作', async () => {
+      isolatedQueries();
+      await startRecovery(['zombie_processes']);
+      const started = mockEmit.mock.calls.find(([event]) => event === 'healing:started');
+      const actions = started[1].strategies.flatMap(strategy => strategy.actions);
+      expect(actions).toContain('restart_stuck_executors');
+      expect(actions).not.toContain('kill_orphan_processes');
     });
 
     it('策略选择按优先级发出真实恢复计划，不受输入 issue 顺序影响', async () => {

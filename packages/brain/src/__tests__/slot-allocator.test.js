@@ -8,7 +8,7 @@
  *
  * 覆盖范围:
  *   - 常量导出验证
- *   - detectUserSessions: 进程分类、TTL 过滤、异常处理
+ *   - detectUserSessions: 保留会话结构
  *   - detectUserMode: absent / interactive / team 模式判定
  *   - DB 查询函数: hasPendingInternalTasks, countCeceliaInProgress, countAutoDispatchInProgress
  *   - calculateSlotBudget: 三池数学计算、压力节流、边界条件
@@ -66,7 +66,6 @@ import {
   CECELIA_RESERVED,
   USER_RESERVED_BASE,
   USER_PRIORITY_HEADROOM,
-  SESSION_TTL_SECONDS,
   BACKPRESSURE_THRESHOLD,
   BACKPRESSURE_BURST_LIMIT,
   MEMORY_PRESSURE_THRESHOLD_MB,
@@ -95,7 +94,6 @@ describe('Slot Allocator Constants', () => {
     expect(CECELIA_RESERVED).toBe(0); // dynamic model: no static reserve
     expect(USER_RESERVED_BASE).toBe(1);
     expect(USER_PRIORITY_HEADROOM).toBe(1);
-    expect(SESSION_TTL_SECONDS).toBe(24 * 60 * 60); // 24 hours
   });
 
   it('TOTAL_CAPACITY equals MAX_SEATS from executor', () => {
@@ -107,135 +105,10 @@ describe('Slot Allocator Constants', () => {
 // detectUserSessions
 // ============================================================
 
-describe('detectUserSessions', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should return empty when no claude processes', () => {
-    execSync.mockReturnValue('');
-    const result = detectUserSessions();
-    expect(result).toEqual({ headed: [], headless: [], total: 0 });
-  });
-
-  // ps output format: pid etimes comm args (etimes = elapsed seconds)
-  it('should classify headed sessions (no -p flag)', () => {
-    execSync.mockReturnValue(
-      '12345 300 claude claude --resume abc123\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(1);
-    expect(result.headed[0].pid).toBe(12345);
-    expect(result.headless).toHaveLength(0);
-    expect(result.total).toBe(1);
-  });
-
-  it('should classify headless sessions (with -p flag)', () => {
-    execSync.mockReturnValue(
-      '12345 300 claude claude -p "do something"\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headless).toHaveLength(1);
-    expect(result.headless[0].pid).toBe(12345);
-    expect(result.headed).toHaveLength(0);
-    expect(result.total).toBe(1);
-  });
-
-  it('should classify headless sessions (with --print flag)', () => {
-    execSync.mockReturnValue(
-      '99999 300 claude claude --print "task prompt"\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headless).toHaveLength(1);
-    expect(result.headed).toHaveLength(0);
-  });
-
-  it('should handle mix of headed and headless', () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude --resume sess1\n' +
-      '200 300 claude claude -p "decompose"\n' +
-      '300 300 claude claude\n' +
-      '400 300 claude claude -p "dev task"\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(2); // pid 100, 300
-    expect(result.headless).toHaveLength(2); // pid 200, 400
-    expect(result.total).toBe(4);
-  });
-
-  it('should handle execSync error gracefully', () => {
-    execSync.mockImplementation(() => { throw new Error('ps failed'); });
-    const result = detectUserSessions();
-    expect(result).toEqual({ headed: [], headless: [], total: 0 });
-  });
-
-  it('should truncate args to 100 chars', () => {
-    const longArgs = 'claude -p "' + 'x'.repeat(200) + '"';
-    execSync.mockReturnValue(`12345 300 claude ${longArgs}\n`);
-    const result = detectUserSessions();
-    expect(result.headless[0].args.length).toBeLessThanOrEqual(100);
-  });
-
-  // --- Session TTL filtering ---
-
-  it('should filter out headed sessions older than SESSION_TTL_SECONDS', () => {
-    const oldElapsed = SESSION_TTL_SECONDS + 1; // 1 second past TTL
-    execSync.mockReturnValue(
-      `99001 ${oldElapsed} claude claude --resume old-session\n`
-    );
-    const result = detectUserSessions();
-    // Old session should be excluded from headed count
-    expect(result.headed).toHaveLength(0);
-    expect(result.total).toBe(0);
-  });
-
-  it('should include headed sessions within SESSION_TTL_SECONDS', () => {
-    const freshElapsed = SESSION_TTL_SECONDS - 1; // 1 second before TTL
-    execSync.mockReturnValue(
-      `99002 ${freshElapsed} claude claude --resume fresh-session\n`
-    );
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(1);
-    expect(result.headed[0].pid).toBe(99002);
-  });
-
-  it('TTL does not apply to headless sessions (always included)', () => {
-    const oldElapsed = SESSION_TTL_SECONDS + 10000; // way past TTL
-    execSync.mockReturnValue(
-      `99003 ${oldElapsed} claude claude -p "old headless task"\n`
-    );
-    const result = detectUserSessions();
-    // Headless sessions are not filtered by TTL (they are managed tasks, not user sessions)
-    expect(result.headless).toHaveLength(1);
-  });
-
-  it('mix of fresh and stale headed sessions — only fresh counted', () => {
-    const freshElapsed = 300; // 5 minutes — fresh
-    const staleElapsed = SESSION_TTL_SECONDS + 3600; // 5 hours — stale
-    execSync.mockReturnValue(
-      `100 ${freshElapsed} claude claude --resume fresh\n` +
-      `200 ${staleElapsed} claude claude --resume stale\n` +
-      `300 ${freshElapsed} claude claude\n`
-    );
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(2); // pid 100, 300 (fresh)
-    expect(result.headed.map(s => s.pid)).toContain(100);
-    expect(result.headed.map(s => s.pid)).toContain(300);
-    expect(result.headed.map(s => s.pid)).not.toContain(200);
-  });
-
-  it('with TTL filtering: 1 fresh + 2 stale → interactive mode (not team)', () => {
-    const fresh = 600; // 10 minutes
-    const stale = SESSION_TTL_SECONDS + 3600; // 5 hours
-    execSync.mockReturnValue(
-      `100 ${stale} claude claude\n` +   // stale → filtered
-      `200 ${stale} claude claude\n` +   // stale → filtered
-      `300 ${fresh} claude claude\n`     // fresh → counted
-    );
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(1); // only PID 300
-    expect(detectUserMode(result)).toBe('interactive'); // not team!
-  });
+it('保留空会话结构，不从系统进程推断用户身份', () => {
+  execSync.mockClear();
+  expect(detectUserSessions()).toEqual({ headed: [], headless: [], total: 0 });
+  expect(execSync).not.toHaveBeenCalled();
 });
 
 // ============================================================
@@ -420,96 +293,6 @@ describe('calculateSlotBudget', () => {
     expect(budget.taskPool.budget).toBe(12);
   });
 
-  // --- Interactive mode (1-2 headed sessions) ---
-
-  it('interactive mode: user budget = used + headroom', async () => {
-    execSync.mockReturnValue('100 300 claude claude --resume s1\n');
-
-    const budget = await calculateSlotBudget();
-    expect(budget.user.mode).toBe('interactive');
-    expect(budget.user.used).toBe(1);
-    expect(budget.user.budget).toBe(1 + USER_PRIORITY_HEADROOM); // 2
-    expect(budget.user.headroom).toBe(USER_PRIORITY_HEADROOM); // 1
-  });
-
-  it('interactive mode with 2 headed: Pool C = 12 - 2 - 1 = 9', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude --resume s1\n' +
-      '200 300 claude claude --resume s2\n'
-    );
-
-    const budget = await calculateSlotBudget();
-    expect(budget.user.mode).toBe('interactive');
-    expect(budget.user.budget).toBe(3); // 2 + 1 headroom
-    expect(budget.taskPool.budget).toBe(9); // 12 - 2(running) - 1(headroom) = 9
-  });
-
-  // --- Team mode (3+ headed sessions) ---
-
-  it('team mode: user budget = used + headroom', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude\n' +
-      '200 300 claude claude\n' +
-      '300 300 claude claude\n'
-    );
-
-    const budget = await calculateSlotBudget();
-    expect(budget.user.mode).toBe('team');
-    expect(budget.user.used).toBe(3);
-    expect(budget.user.budget).toBe(3 + USER_PRIORITY_HEADROOM); // 4
-  });
-
-  it('team mode: no static Cecelia reserve in dynamic model', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude\n200 300 claude claude\n300 300 claude claude\n'
-    );
-
-    const budget = await calculateSlotBudget();
-    expect(budget.cecelia.budget).toBe(0); // dynamic model: no static reserve
-  });
-
-  it('team mode with 4 agents: Pool C = 12 - 4 - 1 = 7', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude\n200 300 claude claude\n' +
-      '300 300 claude claude\n400 300 claude claude\n'
-    );
-
-    const budget = await calculateSlotBudget();
-    expect(budget.user.budget).toBe(5); // 4 + 1 headroom
-    expect(budget.taskPool.budget).toBe(7); // 12 - 4(running) - 1(headroom) = 7
-  });
-
-  // --- TTL: stale sessions do not trigger team mode ---
-
-  it('TTL filtering: 1 fresh + 2 stale = interactive (not team), Pool C larger', async () => {
-    const fresh = 300;
-    const stale = SESSION_TTL_SECONDS + 3600;
-    execSync.mockReturnValue(
-      `100 ${stale} claude claude\n` +   // stale → filtered
-      `200 ${stale} claude claude\n` +   // stale → filtered
-      `300 ${fresh} claude claude\n`     // fresh → counted
-    );
-
-    const budget = await calculateSlotBudget();
-    expect(budget.user.mode).toBe('interactive'); // only 1 active session
-    expect(budget.user.used).toBe(1);
-    expect(budget.user.budget).toBe(2); // 1 + 1 headroom
-    // total=1 (only fresh counted in sessions.total), userReserve=1
-    expect(budget.taskPool.budget).toBe(10); // 12 - 1(running) - 1(headroom) = 10
-  });
-
-  // --- Pool C never negative ---
-
-  it('Pool C never goes negative even when user takes most slots', async () => {
-    // 10 headed sessions → user budget = 11 (10+1), but total is 12
-    execSync.mockReturnValue(
-      Array.from({ length: 10 }, (_, i) => `${100 + i} 300 claude claude`).join('\n') + '\n'
-    );
-
-    const budget = await calculateSlotBudget();
-    expect(budget.taskPool.budget).toBeGreaterThanOrEqual(0);
-  });
-
   // --- Pressure throttling ---
 
   it('should throttle Pool C by resource pressure', async () => {
@@ -574,24 +357,6 @@ describe('getSlotStatus', () => {
     expect(status.capacity).toEqual({ budget: null, physical: 12, effective: 12 });
   });
 
-  it('should include session PIDs in user pool', async () => {
-    execSync.mockReturnValue('12345 300 claude claude --resume s1\n');
-    const status = await getSlotStatus();
-    expect(status.pools.user.sessions).toEqual([
-      { pid: 12345, type: 'headed' },
-    ]);
-  });
-
-  it('headless_count 应正确反映无头进程数', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude -p "task1"\n' +
-      '200 300 claude claude -p "task2"\n' +
-      '300 300 claude claude -p "task3"\n'
-    );
-    const status = await getSlotStatus();
-    expect(status.headless_count).toBe(3);
-  });
-
   it('pressure 字段应包含 max 和 effective_slots', async () => {
     checkServerResources.mockReturnValue({
       effectiveSlots: 6,
@@ -600,26 +365,6 @@ describe('getSlotStatus', () => {
     const status = await getSlotStatus();
     expect(status.pressure.max).toBe(0.55);
     expect(status.pressure.effective_slots).toBe(6);
-  });
-
-  it('团队模式下 user.mode 应为 team', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude\n200 300 claude claude\n300 300 claude claude\n'
-    );
-    const status = await getSlotStatus();
-    expect(status.pools.user.mode).toBe('team');
-    expect(status.pools.cecelia.budget).toBe(0); // dynamic model: no static reserve
-  });
-
-  it('多个有头会话应全部出现在 sessions 列表', async () => {
-    execSync.mockReturnValue(
-      '111 300 claude claude --resume a\n' +
-      '222 300 claude claude --resume b\n'
-    );
-    const status = await getSlotStatus();
-    expect(status.pools.user.sessions).toHaveLength(2);
-    expect(status.pools.user.sessions.map(s => s.pid)).toContain(111);
-    expect(status.pools.user.sessions.map(s => s.pid)).toContain(222);
   });
 
   it('capacity 应包含 dual-layer 容量模型', async () => {
@@ -692,13 +437,9 @@ describe('边界条件', () => {
   });
 
   it('autoDispatchUsed 超过 Pool C budget 时 available 不为负', async () => {
-    // In dynamic model, available is based on process detection, not DB
-    // Force effectiveSlots=0 to get available=0
-    checkServerResources.mockReturnValue({
-      effectiveSlots: 0,
-      metrics: { max_pressure: 1.0 },
-    });
-
+    pool.query
+      .mockResolvedValueOnce({ rows: [{ count: '0' }] })
+      .mockResolvedValueOnce({ rows: [{ count: '13' }] });
     const budget = await calculateSlotBudget();
     expect(budget.taskPool.available).toBe(0);
     expect(budget.dispatchAllowed).toBe(false);
@@ -781,168 +522,6 @@ describe('边界条件', () => {
 });
 
 // ============================================================
-// detectUserSessions PPID 检测（macOS 进程标题覆盖修复）
-// ============================================================
-
-describe('detectUserSessions PPID 检测（macOS 进程标题覆盖修复）', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('PPID 检测: 父进程含 CECELIA_HEADLESS=true → 分类为 headless', () => {
-    // 第一次调用: listProcessesWithElapsed — claude 无 -p（macOS 标题覆盖场景）
-    execSync.mockReturnValueOnce('12345 300 claude claude\n');
-    // 第二次调用: listProcessesWithPpid — 父进程含 CECELIA_HEADLESS=true
-    execSync.mockReturnValueOnce(
-      '12345 99999 claude\n' +
-      '99999 1 env CECELIA_HEADLESS=true /Users/administrator/bin/cecelia-run /dev\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headless).toHaveLength(1);
-    expect(result.headless[0].pid).toBe(12345);
-    expect(result.headed).toHaveLength(0);
-    expect(result.total).toBe(1);
-  });
-
-  it('PPID 检测: 父进程不含 CECELIA_HEADLESS → 分类为 headed', () => {
-    execSync.mockReturnValueOnce('12345 300 claude claude\n');
-    execSync.mockReturnValueOnce(
-      '12345 99999 claude\n' +
-      '99999 1 /opt/homebrew/bin/claude --resume session-abc\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(1);
-    expect(result.headed[0].pid).toBe(12345);
-    expect(result.headless).toHaveLength(0);
-  });
-
-  it('PPID 检测: 4 个无头任务不被误判为 headed（积压根因修复）', () => {
-    // 4 个 claude 进程无 -p 标志（macOS 标题覆盖）
-    execSync.mockReturnValueOnce(
-      '1001 300 claude claude\n' +
-      '1002 300 claude claude\n' +
-      '1003 300 claude claude\n' +
-      '1004 300 claude claude\n'
-    );
-    // 父进程（cecelia-run）含 CECELIA_HEADLESS=true
-    execSync.mockReturnValueOnce(
-      '1001 9999 claude\n' +
-      '1002 9999 claude\n' +
-      '1003 9999 claude\n' +
-      '1004 9999 claude\n' +
-      '9999 1 env CECELIA_HEADLESS=true /Users/administrator/bin/cecelia-run /dev\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headless).toHaveLength(4);
-    expect(result.headed).toHaveLength(0);
-    // user.mode 应为 absent（无有头 session）
-    expect(detectUserMode(result)).toBe('absent');
-  });
-
-  it('PPID 检测: 父进程 PID 不在进程列表中时安全降级', () => {
-    // claude 进程 ppid=88888 不在进程列表中 → 安全降级
-    execSync.mockReturnValueOnce('12345 300 claude claude\n');
-    execSync.mockReturnValueOnce('12345 88888 claude\n'); // ppid 88888 不在列表中
-    const result = detectUserSessions();
-    // 无 -p 标志，无 PPID 匹配 → headed
-    expect(result.headed).toHaveLength(1);
-    expect(result.headless).toHaveLength(0);
-  });
-
-  it('PPID 检测失败时（listProcessesWithPpid 异常）降级到 -p 检测', () => {
-    // 第一次: listProcessesWithElapsed 正常返回带 -p 的进程
-    execSync.mockReturnValueOnce('12345 300 claude claude -p "task"\n');
-    // 第二次: listProcessesWithPpid 抛出异常
-    execSync.mockImplementationOnce(() => { throw new Error('ps unavailable'); });
-    // 应降级到 -p 检测，仍正确分类为 headless
-    const result = detectUserSessions();
-    expect(result.headless).toHaveLength(1);
-    expect(result.headed).toHaveLength(0);
-  });
-
-  it('PPID 和 -p 双重检测: 混合场景正确分类', () => {
-    // PID 1001: 无 -p，但父进程有 CECELIA_HEADLESS=true → headless
-    // PID 1002: 有 -p，父进程无 CECELIA_HEADLESS → headless（-p 检测）
-    // PID 1003: 无 -p，父进程无 CECELIA_HEADLESS → headed
-    execSync.mockReturnValueOnce(
-      '1001 300 claude claude\n' +
-      '1002 300 claude claude -p "task"\n' +
-      '1003 300 claude claude\n'
-    );
-    execSync.mockReturnValueOnce(
-      '1001 9001 claude\n' +
-      '1002 9002 claude\n' +
-      '1003 9003 claude\n' +
-      '9001 1 env CECELIA_HEADLESS=true /Users/administrator/bin/cecelia-run\n' +
-      '9002 1 /opt/homebrew/bin/claude\n' +
-      '9003 1 /opt/homebrew/bin/claude\n'
-    );
-    const result = detectUserSessions();
-    expect(result.headless.map(s => s.pid)).toContain(1001); // PPID 检测
-    expect(result.headless.map(s => s.pid)).toContain(1002); // -p 检测
-    expect(result.headed.map(s => s.pid)).toContain(1003);   // headed
-    expect(result.headless).toHaveLength(2);
-    expect(result.headed).toHaveLength(1);
-  });
-});
-
-// ============================================================
-// detectUserSessions 额外边界测试
-// ============================================================
-
-describe('detectUserSessions 额外边界', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('仅空白行应返回空结果', () => {
-    execSync.mockReturnValue('   \n   \n');
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(0);
-    expect(result.headless).toHaveLength(0);
-    expect(result.total).toBe(0);
-  });
-
-  it('-p 在行首（无前缀空格）应识别为 headless', () => {
-    // args = "-p something" (行首)
-    execSync.mockReturnValue('555 300 claude -p something\n');
-    const result = detectUserSessions();
-    expect(result.headless).toHaveLength(1);
-    expect(result.headed).toHaveLength(0);
-  });
-
-  it('PID 不是数字的行应被跳过', () => {
-    execSync.mockReturnValue('abc 300 claude claude --resume x\n');
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(0);
-    expect(result.headless).toHaveLength(0);
-    expect(result.total).toBe(0);
-  });
-
-  it('恰好在 TTL 边界（等于 TTL）的会话应被保留', () => {
-    // elapsedSec === SESSION_TTL_SECONDS → 不大于 TTL，应保留
-    execSync.mockReturnValue(`888 ${SESSION_TTL_SECONDS} claude claude\n`);
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(1);
-  });
-
-  it('大量进程（20个）应全部正确分类', () => {
-    const lines = [];
-    for (let i = 0; i < 10; i++) {
-      lines.push(`${1000 + i} 300 claude claude --resume s${i}`);  // headed
-    }
-    for (let i = 0; i < 10; i++) {
-      lines.push(`${2000 + i} 300 claude claude -p "task${i}"`);   // headless
-    }
-    execSync.mockReturnValue(lines.join('\n') + '\n');
-    const result = detectUserSessions();
-    expect(result.headed).toHaveLength(10);
-    expect(result.headless).toHaveLength(10);
-    expect(result.total).toBe(20);
-  });
-});
-
-// ============================================================
 // calculateSlotBudget 三池模型验证
 // ============================================================
 
@@ -981,13 +560,6 @@ describe('calculateSlotBudget 三池模型完整性', () => {
     getEffectiveMaxSeats.mockReturnValue(12);
   });
 
-  it('user.headroom 计算正确（budget - used）', async () => {
-    execSync.mockReturnValue('100 300 claude claude\n');
-    const budget = await calculateSlotBudget();
-    // interactive: budget = 1+1=2, used=1 → headroom=1
-    expect(budget.user.headroom).toBe(1);
-  });
-
   it('absent 模式下 headroom = 0（无需保留）', async () => {
     const budget = await calculateSlotBudget();
     // absent: userReserve=0 → headroom = 0
@@ -1006,15 +578,6 @@ describe('calculateSlotBudget 三池模型完整性', () => {
 
   it('三个池的预算之和不超过 total', async () => {
     execSync.mockReturnValue('100 300 claude claude\n200 300 claude claude\n');
-    const budget = await calculateSlotBudget();
-    const poolSum = budget.user.budget + budget.cecelia.budget + budget.taskPool.budget;
-    expect(poolSum).toBeLessThanOrEqual(budget.total);
-  });
-
-  it('团队模式下三个池的预算之和不超过 total', async () => {
-    execSync.mockReturnValue(
-      '100 300 claude claude\n200 300 claude claude\n300 300 claude claude\n400 300 claude claude\n500 300 claude claude\n'
-    );
     const budget = await calculateSlotBudget();
     const poolSum = budget.user.budget + budget.cecelia.budget + budget.taskPool.budget;
     expect(poolSum).toBeLessThanOrEqual(budget.total);

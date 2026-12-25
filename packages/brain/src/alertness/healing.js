@@ -11,15 +11,11 @@
  * 观察期 → 试探恢复 → 逐步恢复 → 完全恢复
  */
 
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { readdirSync, readFileSync, existsSync } from 'fs';
 import pool from '../db.js';
 import { emit } from '../event-bus.js';
 import { finalizeTask } from '../lib/task-terminal.js';
 import { assessTaskLiveness } from '../executor-contracts.js';
-
-const execAsync = promisify(exec);
 
 // ============================================================
 // 常量定义
@@ -85,7 +81,6 @@ const HEALING_STRATEGIES = {
     condition: 'zombie_processes',
     priority: 2,
     actions: [
-      'kill_orphan_processes',
       'restart_stuck_executors',
       'reset_process_pool'
     ]
@@ -429,18 +424,8 @@ async function executeAction(action) {
       return { connectionsCompacted: true };
 
     // 进程恢复动作
-    case 'kill_orphan_processes': {
-      const orphans = await findOrphanProcesses();
-      for (const pid of orphans) {
-        try {
-          process.kill(pid, 'SIGTERM');
-        } catch {
-          // 进程可能已经不存在
-        }
-      }
-      console.log(`[Healing] Killed ${orphans.length} orphan processes`);
-      return { orphansKilled: orphans.length };
-    }
+    case 'kill_orphan_processes':
+      return { status: 'retired', orphansKilled: 0 };
 
     case 'restart_stuck_executors':
       return await restartStuckExecutors();
@@ -489,41 +474,6 @@ async function executeAction(action) {
 // ============================================================
 // 具体动作实现
 // ============================================================
-
-async function findOrphanProcesses() {
-  try {
-    // countClaudeProcesses() 是跨平台封装，但只返回数量。
-    // 此处需要 PID 列表来对比 DB 中活跃的 task_runs，
-    // 仍需 pgrep/ps，但用平台安全方式：
-    //   macOS: ps ax -o pid=,args= | grep 'claude.*-p'
-    //   Linux: pgrep -f "claude.*-p"
-    let pids = [];
-    try {
-      const cmd = process.platform === 'darwin'
-        ? `ps ax -o pid=,args= | grep 'claude.*-p' | grep -v grep | awk '{print $1}'`
-        : `pgrep -f "claude.*-p"`;
-      const { stdout } = await execAsync(cmd);
-      pids = stdout.split('\n').filter(p => p.trim()).map(p => parseInt(p.trim(), 10)).filter(n => !isNaN(n));
-    } catch { /* no processes found */ }
-
-    // 检查哪些是孤儿进程（没有对应的 task）
-    const client = await pool.connect();
-    try {
-      const result = await client.query(`
-        SELECT pid FROM task_runs
-        WHERE status = 'in_progress'
-          AND pid IS NOT NULL
-      `);
-
-      const activePids = new Set(result.rows.map(r => r.pid));
-      return pids.filter(pid => !activePids.has(pid));
-    } finally {
-      client.release();
-    }
-  } catch {
-    return [];
-  }
-}
 
 async function redistributeTasks() {
   const client = await pool.connect();
