@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import * as R from '../task-type-registry.js';
 
 const active=Object.keys(R.TASK_TYPE_REGISTRY);
-const retired=[...R.RETIRED_DEVELOPMENT_TASK_TYPES,...R.RETIRED_CONTENT_TASK_TYPES];
+const retired=[...R.RETIRED_DEVELOPMENT_TASK_TYPES,...R.RETIRED_REVIEW_TYPES,...R.RETIRED_CONTENT_TASK_TYPES];
 const maps=['EXECUTOR_KIND_FOR_TASK_TYPE','EXECUTOR_SKILL_MAP','EXECUTOR_MODE_MAP','LOCATION_MAP','SKILL_WHITELIST','TASK_REQUIREMENTS'];
 describe('现役任务类型注册表与历史枚举分离',()=>{
   it('声明字段完备、类型唯一且显式区分agent/workflow',()=>{

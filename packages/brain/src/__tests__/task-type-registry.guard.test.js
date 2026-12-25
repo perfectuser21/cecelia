@@ -94,7 +94,7 @@ export const REMAINING_LEGACY_SITES = {
   // 五个业务角色的任务归属划分（key===value 恒等映射，充当归属集合），是与现有 9 个字段
   // （surface/coding/pr/executor/watchdog/push_to_notion/tick_dispatchable/cleanup_class/db）
   // 正交的第 10 个业务归属轴，新增会是主理人裁决范畴（角色边界怎么划），非 PR1 零行为变化范围
-  'role-registry.js': ['26:task_types', '49:task_types', '70:task_types', '89:task_types'],
+  'role-registry.js': ['26:task_types', '47:task_types', '68:task_types', '87:task_types'],
   // kind: map（long-lived）— Task 6 评估：:17 SKILL_BY_TASK_TYPE 只覆盖 10 个
   // task_type（不是全量），且值与 SKILL_WHITELIST/EXECUTOR_SKILL_MAP 都不同（如
   // harness_initiative 这里写 'harness(skill-relay)'，两处已有映射表都是别的值）——是运行舱只读

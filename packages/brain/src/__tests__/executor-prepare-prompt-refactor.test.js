@@ -1,5 +1,5 @@
 /** 通过现役triggerCeceliaRun→Codex review→preparePrompt观察实际写出的prompt，预检处阻断spawn。 */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { routeWork } from '../work-router.js';
 import { readMethod } from '../lib/coding-investigation-materials.js';
@@ -7,7 +7,6 @@ vi.mock('../lib/coding-investigation-materials.js', () => ({ readMethod: vi.fn()
 vi.mock('../execution-directory/legacy-relay.js', () => ({ withLegacyRelayExecution: async (_, run) => run() }));
 const io = vi.hoisted(() => ({ query: vi.fn(), writeFile: vi.fn(), access: vi.fn(),
   spawn: vi.fn(() => { throw new Error('禁止真实spawn'); }), execSync: vi.fn(),
-  card: null, diff: '',
 }));
 vi.mock('../db.js', () => ({ default: { query: io.query } }));
 // 只放行单测中的入口保护；所有外部边界另行拒绝，绝不启动真实执行者。
@@ -23,10 +22,6 @@ vi.mock('fs', async (original) => {
   return { ...actual, readdirSync: vi.fn(() => []), unlinkSync: vi.fn(), existsSync: vi.fn(() => false),
     readFileSync: vi.fn((file, ...args) => {
       const target = file instanceof URL ? fileURLToPath(file) : resolve(String(file));
-      if (target.includes('/.task-')) {
-        if (io.card === null) throw new Error('owned fixture: no task card');
-        return io.card;
-      }
       if (!target.startsWith(`${root}/`) || target.includes('/.env') || /credential|auth\.json/.test(target)) throw new Error('禁止仓外文件/凭据读取');
       return actual.readFileSync(file, ...args);
     }),
@@ -41,10 +36,9 @@ beforeAll(async () => {
 });
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => {
-  vi.clearAllMocks(); resetBindings(); io.card = null; io.diff = '';
+  vi.clearAllMocks(); resetBindings();
   io.query.mockResolvedValue({ rows: [] }); io.writeFile.mockResolvedValue(undefined);
-  io.execSync.mockImplementation((command) => {
-    if (command === 'git diff origin/main..HEAD') return io.diff;
+  io.execSync.mockImplementation(() => {
     throw new Error('禁止非fixture shell');
   });
   io.access.mockRejectedValue(Object.assign(new Error('owned binary unavailable'), { code: 'ENOENT' }));
@@ -63,21 +57,28 @@ function task(type, payload = {}) {
   return { id: `owned-prompt-${type}`, task_type: type, title: 'owned title', description: 'owned description', payload };
 }
 describe('现役review消费者的真实prompt路由', () => {
-  it('spec_review读取实际Task Card输入并写出/spec-review内容', async () => {
-    io.card = 'owned task card';
-    expect(await reviewPrompt(task('spec_review', { branch: 'cp-owned-review' }))).toBe('/spec-review\n\nowned task card');
-  });
-  it('Task Card不存在时spec_review使用description，不退到默认/dev', async () => {
-    expect(await reviewPrompt(task('spec_review', { branch: 'cp-owned-missing' }))).toBe('/spec-review\n\nowned description');
-  });
-  it('code_review_gate消费真实git差异边界输入', async () => {
-    io.diff = '+owned change';
-    expect(await reviewPrompt(task('code_review_gate', { branch: 'cp-owned-diff' }))).toBe('/code-review-gate\n\nowned description\n\n## Git Diff\n```diff\n+owned change\n```');
-    expect(io.execSync).toHaveBeenCalledWith('git diff origin/main..HEAD', expect.objectContaining({ encoding: 'utf-8', timeout: 15000 }));
-  });
-  it('code_review_gate没有branch不读取工作树diff', async () => {
-    expect(await reviewPrompt(task('code_review_gate'))).toBe('/code-review-gate\n\nowned description');
+  it('动态本机知识任务使用自身技能，不执行编码门禁脚本', async () => {
+    const { loadCache } = await import('../task-type-config-cache.js');
+    await loadCache({query: async () => ({rows:[{task_type:'knowledge', location:'us', executor:'codex'}]})});
+    const prompt = await reviewPrompt(task('knowledge', {branch:'cp-owned-dynamic'}));
+    expect(prompt).toMatch(/^\/knowledge\s/);
+    expect(prompt).toContain('owned description');
     expect(io.execSync).not.toHaveBeenCalled();
+    expect(io.writeFile.mock.calls.some(([file]) => file.endsWith('.sh'))).toBe(false);
+  });
+  it.each(['/spec-review', '/code-review-gate', '/dev'])('旧技能覆盖 %s 不可借动态路由启动', async skill_override => {
+    const { loadCache } = await import('../task-type-config-cache.js');
+    await loadCache({query: async () => ({rows:[{task_type:'knowledge', location:'us', executor:'codex'}]})});
+    expect(await executor.triggerCeceliaRun(task('knowledge', {skill_override}))).toMatchObject({retiredBeforeStart:true});
+    expect(io.writeFile).not.toHaveBeenCalled();
+  });
+  it.each(['spec_review','code_review_gate'])('%s 退役后禁止启动、回落和写入', async type => {
+    expect(() => routeWork({source:'api', source_id:'old', declared_domain:'coding', mutation_intent:'read_only', requested_task_type:type})).toThrow('task_type_retired');
+    const input = task(type, {branch:'cp-owned-review'});
+    for (const run of [executor.triggerCeceliaRun, executor.triggerCodexReview]) {
+      expect(await run(input)).toMatchObject({success:false, reason:'task_type_retired', retiredBeforeStart:true});
+    }
+    for (const fn of [io.query, io.writeFile, io.spawn, io.execSync, global.fetch]) expect(fn).not.toHaveBeenCalled();
   });
   it.each([
     ['prd_review', {}, '/prd-review\n\nowned description'],
@@ -156,7 +157,9 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
 describe('独立编码评审的进程输出与回调', () => {
   const valid = {verdict:'PASS', summary:'订单检查完整'};
   const rejected = {verdict:'FAIL', summary:'重复支付', findings:[{path:'orders.js',line:9}]};
+  afterEach(() => vi.unstubAllEnvs());
   async function launch(type = 'code_review', kind = 'coding_review') {
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'fixture-review-only');
     const child = Object.assign(new EventEmitter(), {stdout:new EventEmitter(), stderr:new EventEmitter(), unref:vi.fn()});
     io.spawn.mockReturnValueOnce(child);
     io.access.mockResolvedValueOnce(undefined);
@@ -171,6 +174,7 @@ describe('独立编码评审的进程输出与回调', () => {
     expect(global.fetch).toHaveBeenCalledOnce();
     const [url, request] = global.fetch.mock.calls[0];
     expect(url).toMatch(/\/api\/brain\/execution-callback$/);
+    expect(request.headers.Authorization).toBe('Bearer fixture-review-only');
     const payload = JSON.parse(request.body);
     expect(payload).toMatchObject({task_id:launch.taskId,run_id:launch.runId,coding_type:'codex-review'});
     return payload;
@@ -217,8 +221,18 @@ describe('独立编码评审的进程输出与回调', () => {
     expect(callback(run)).toMatchObject({status:'AI Failed',result:{verdict:'FAIL'}});
   });
 
+  it.each(['APPROVED','NEEDS_REVISION','REJECTED',null])('项目验收只传递明确结论 %s', async verdict => {
+    const {child, launch:run} = await launch('initiative_verify','operations');
+    child.stdout.emit('data',Buffer.from(verdict ? JSON.stringify({verdict}) : '无结论'));
+    child.emit('exit',0);
+    child.emit('close',0);
+    expect(callback(run)).toMatchObject(verdict
+      ? {status:'AI Done',result:{verdict}}
+      : {status:'AI Failed',result:{verdict:'FAIL'}});
+  });
+
   it('其他审查仍按原退出事件和文本摘要回调', async () => {
-    const {child, launch:run} = await launch('spec_review','operations');
+    const {child, launch:run} = await launch('prd_review','operations');
     child.stdout.emit('data',Buffer.from('原有文本'));
     child.emit('exit',0);
     expect(callback(run)).toMatchObject({status:'AI Done',result:{verdict:'PASS',summary:'原有文本'}});

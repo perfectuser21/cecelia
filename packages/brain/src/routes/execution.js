@@ -1011,11 +1011,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
         console.error(`[execution-callback] architecture_design callback handling failed (non-fatal): ${adErr.message}`);
       }
 
-      // 5c8. 断链 #4: code_review 完成 → 根据 decision 路由
-      // scope=initiative 的 code_review 根据 decision 决定后续：
-      // - PASS（默认）→ initiative_verify
-      // - NEEDS_FIX / TEST_BLOCK → 留存问题事件，不衍生开发任务
-      // - CRITICAL_BLOCK → cecelia_events P0告警，停止 pipeline
       try {
         const crRow = await pool.query(
           'SELECT task_type, project_id, goal_id, title, payload FROM tasks WHERE id = $1',
@@ -1028,10 +1023,9 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
         if (isInitiativeCodeReview) {
           const projectId = crTask.project_id;
           const resultObj = typeof result === 'object' && result !== null ? result : {};
-          const decision = resultObj.decision || 'PASS';
+          const decision = resultObj.decision ?? resultObj.verdict ?? resultObj.result?.verdict;
           const resultStr = typeof result === 'string' ? result : JSON.stringify(result || '');
           const hasTestBlock = resultStr.includes('TEST_BLOCK') || resultStr.includes('[BLOCK]');
-          const { createTask: createCrFollowTask } = await import('../actions.js');
 
           if (decision === 'CRITICAL_BLOCK') {
             // 停止 pipeline：写入 P0 告警事件（CRITICAL_BLOCK = L1 安全/架构问题，必须人工介入）
@@ -1052,27 +1046,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
                 code_review_task_id: task_id,
               })]
             );
-          } else {
-            // PASS: 创建 initiative_verify
-            const existingIv = await pool.query(
-              `SELECT id FROM tasks WHERE project_id = $1 AND task_type = 'initiative_verify' AND status IN ('queued', 'in_progress') LIMIT 1`,
-              [projectId]
-            );
-            if (existingIv.rows.length > 0) {
-              console.log(`[execution-callback] initiative_verify already queued for project ${projectId}, skip`);
-            } else {
-              await createCrFollowTask({
-                title: `[验收] initiative_verify — ${crTask.title}`,
-                description: `code_review「${crTask.title}」已完成（PASS），开始 Initiative 验收（DoD 检查）。\n原始 code_review task_id: ${task_id}`,
-                priority: 'P1',
-                project_id: projectId,
-                goal_id: crTask.goal_id,
-                task_type: 'initiative_verify',
-                trigger_source: 'execution_callback_auto',
-                payload: { parent_task_id: task_id, code_review_task_id: task_id }
-              });
-              console.log(`[execution-callback] 断链#4 PASS: initiative_verify created project=${projectId}`);
-            }
           }
         } else if (crTask?.task_type === 'code_review') {
           console.log(`[execution-callback] code_review=${task_id} scope=${crPayload.scope || 'none'}, not initiative-level, skip`);
@@ -1082,7 +1055,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       }
 
       // 5c8b. 审查任务完成 → 写入 review_result（共享后处理管道）
-      await writeReviewResult(task_id, result, pool).catch(err =>
+      const review = await writeReviewResult(task_id, result, pool).catch(err =>
         console.error(`[execution-callback] writeReviewResult 失败 (non-fatal): ${err.message}`)
       );
 
@@ -1105,11 +1078,11 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
         if (ivTask?.task_type === 'initiative_verify') {
           const projectId = ivTask.project_id;
           const resultObj = typeof result === 'object' && result !== null ? result : {};
-          const verdict = resultObj.verdict || 'APPROVED';
+          const verdict = resultObj.verdict;
           const revisionRound = ivTask.payload?.revision_round || 0;
           const MAX_REVISION_ROUNDS = 3;
 
-          if (verdict === 'APPROVED') {
+          if (verdict === 'APPROVED' && review?.decision === 'APPROVED') {
             await pool.query(
               `UPDATE okr_initiatives SET status = 'done', completed_at = NOW(), updated_at = NOW() WHERE id = $1`,
               [projectId]
