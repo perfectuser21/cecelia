@@ -1,6 +1,7 @@
 import {createDirectorCatalogRouter,createWorkflowFoundationRouter} from './routes/workflow-foundation.js';
 import { Router } from 'express';
 import {createNativeAssemblyRouter} from './routes/workflow-assembly-native.js';
+import {createWorkflowLiveRouter} from './routes/workflow-live.js';
 import nativeAssemblyPool from './db.js';
 import statusRouter from './routes/status.js';
 import tasksRouter from './routes/tasks.js';
@@ -43,6 +44,7 @@ router.use('/workflow-foundation',createDirectorCatalogRouter({pool:directoryPoo
 router.use('/workflow-foundation',createWorkflowFoundationRouter({pool:directoryPool}));
 router.use('/common-runner', createCommonRunnerRouter({ pool: directoryPool }));
 router.use('/workflow-assembly-maintenance',createNativeAssemblyRouter({pool:nativeAssemblyPool}));
+router.use('/workflow-live',createWorkflowLiveRouter(directoryPool));
 router.use('/session-provenance', sessionProvenanceRouter);
 router.use('/projections/notion/directory', createDirectoryProjectionRouter({ pool: directoryPool }));
 for (const subRouter of [statusRouter, tasksRouter, tickRouter, actionsRouter, executionRouter, goalsRouter, analyticsRouter, brainMetaRouter, opsRouter, capacityBudgetRouter]) {

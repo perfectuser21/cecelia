@@ -4,7 +4,7 @@ import {UUID} from './contracts.js';
 // 保留数据库的微秒精度，翻页时同刻的多条运行按 run_id 分开。
 const WINDOW_SQL = `
   WITH scoped AS NOT MATERIALIZED (
-    SELECT r.run_id, r.started_at, r.ended_at, r.status, r.result, b.workflow_definition_version_id,
+    SELECT r.run_id, r.task_id, b.release_id, r.started_at, r.ended_at, r.status, r.result, b.workflow_definition_version_id,
       CASE WHEN t.result #>> '{foundation_reconciliation,run_id}' = r.run_id
            THEN t.result #>> '{foundation_reconciliation,status}' END AS reconciled
     FROM task_runs r
@@ -24,7 +24,7 @@ const WINDOW_SQL = `
       AND ($4::timestamptz IS NULL OR (ended_at, run_id) < ($4, $5::text))
     ORDER BY ended_at DESC, run_id DESC LIMIT $6
   )
-  SELECT run_id, workflow_definition_version_id, status, reconciled,
+  SELECT run_id, task_id, release_id, workflow_definition_version_id, status, reconciled,
     to_char(ended_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ended_at,
     round(extract(epoch FROM ended_at - started_at)*1000)::float8 AS duration_ms,
     result->'run_report' AS report, result->'agent_sessions' AS sessions,
@@ -40,7 +40,7 @@ function validCursor(cursor) {
 }
 
 // 调用方从已认证的任务上下文提供 tenantId。未绑定租户的旧单不共享经验。
-export async function loadRunInsights(db,{tenantId,workflowId,limit=100,before=null,throughRunId=null,machineId=null}={}) {
+export async function loadInsightWindow(db,{tenantId,workflowId,limit=100,before=null,throughRunId=null,machineId=null}={}) {
   if (typeof tenantId !== 'string' || !tenantId.trim() || !validId(workflowId)
     || (machineId !== null && (typeof machineId !== 'string' || !/^[a-zA-Z0-9_.-]{1,100}$/.test(machineId)))
     || !Number.isInteger(limit) || limit < 1 || limit > 100
@@ -48,6 +48,13 @@ export async function loadRunInsights(db,{tenantId,workflowId,limit=100,before=n
     || (before !== null && !validCursor(before))) return null;
   const {rows} = await db.query(WINDOW_SQL,[tenantId,workflowId,throughRunId,
     before?.ended_at ?? null,before?.run_id ?? null,limit+1,machineId]);
+  return rows;
+}
+
+export async function loadRunInsights(db,options={}) {
+  const rows = await loadInsightWindow(db,options);
+  if (!rows) return null;
+  const {workflowId,limit=100,throughRunId=null} = options;
   const last = rows[limit-1];
   return {
     workflow_id:workflowId,through_run_id:throughRunId ?? rows[0]?.run_id ?? null,
