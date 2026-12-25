@@ -403,7 +403,7 @@ test('构建前inventory未知必须失败，不能创建镜像或追认清理',
  assert.equal(f.commands().some(a=>a.includes('rm')&&a.includes(image)),false);
 });
 test('同SHA每次build使用不同UUIDtag；ownership记录在build前且延续到stage',t=>{
- const f=fixture(t);freshCandidate(f);
+ const f=fixture(t);freshCandidate(f); f.env.CECELIA_IMAGE_DEPLOYMENT_ID=request;
  assert.equal(f.run('export BRAIN_CANDIDATE_OWNERSHIP_FILE="$PWD/logs/brain-candidate-11111111-2222-3333-4444-555555555555.json"; bash scripts/brain-build.sh').status,0);
  const record=JSON.parse(readFileSync(join(f.repo,'logs/brain-candidate-11111111-2222-3333-4444-555555555555.json'),'utf8'));
  assert.equal(record.sha,f.sha);assert.equal(record.image,image);assert.ok(!record.preexisting.includes(image));

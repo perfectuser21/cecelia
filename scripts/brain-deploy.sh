@@ -226,7 +226,7 @@ if [[ "$DEPLOY_MODE" == "docker" ]]; then
     if [[ "$DRY_RUN" == true ]]; then
         echo "  [dry-run] bash $SCRIPT_DIR/brain-build.sh"
     else
-        export BRAIN_CANDIDATE_OWNERSHIP_FILE="$ROOT_DIR/logs/brain-candidate-$(node -e 'process.stdout.write(require("crypto").randomUUID())').json"
+        export BRAIN_CANDIDATE_OWNERSHIP_FILE="$ROOT_DIR/logs/brain-candidate-${CECELIA_IMAGE_DEPLOYMENT_ID:-$(node -e 'process.stdout.write(require("crypto").randomUUID())')}.json"
         COMPOSE_FILE="$COMPOSE_FILE" ENV_REGION="$ENV_REGION" bash "$SCRIPT_DIR/brain-build.sh"
     fi
     echo ""

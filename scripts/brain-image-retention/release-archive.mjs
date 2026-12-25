@@ -1,5 +1,6 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { fail, IMAGE } from './policy.mjs';
+import { fail, IMAGE, UUID } from './policy.mjs';
 import { createRuntime } from './runtime.mjs';
 import { outermostReleaseLockHolder } from './release-owner.mjs';
 import { restoreCapacity, validRequest } from './release-capacity.mjs';
@@ -12,15 +13,31 @@ function probe(script, args) {
   }).trim();
 }
 
+function candidateTag(image, request) {
+  const file = `/root/cecelia/logs/brain-candidate-${request.deployment_id}.json`;
+  if (realpathSync(file) !== file) throw fail('INVALID_CANDIDATE_PATH');
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== 0 || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600
+        || stat.size > 1024 * 1024) throw fail('INVALID_CANDIDATE_FILE');
+    const ticket = JSON.parse(readFileSync(fd, 'utf8'));
+    const prefix = `cecelia-brain:candidate-${request.git_sha}-`;
+    if (ticket.schema !== 1 || ticket.delete_attempted || ticket.sha !== request.git_sha || ticket.image !== image
+        || !ticket.tag.startsWith(prefix) || !UUID.test(ticket.tag.slice(prefix.length))) throw fail('INVALID_CANDIDATE_TICKET');
+    return ticket.tag;
+  } finally { closeSync(fd); }
+}
+
 function measureBudget(image, request) {
   let bytes;
   return () => {
     if (bytes === undefined) {
       bytes = image ? probe(`
-        [[ "$(candidate_docker image inspect --format '{{.Id}}' "cecelia-brain:candidate-$2-$3")" == "$1" ]]
+        [[ "$(candidate_docker image inspect --format '{{.Id}}' "$3")" == "$1" ]]
         candidate_verify_image candidate_docker "$1" "$2"
         candidate_import_bytes "$1"
-      `, [image, request.git_sha, request.deployment_id]) : '0';
+      `, [image, request.git_sha, candidateTag(image, request)]) : '0';
       if (image && !/^[1-9]\d*$/.test(bytes)) throw fail('IMPORT_BUDGET_UNKNOWN');
     }
     const sample = probe('brain_us_disk_sample "$1" || [[ "$?" == 75 ]]', [bytes]);

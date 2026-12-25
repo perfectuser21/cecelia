@@ -116,9 +116,7 @@ fi
 if [[ -n "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" || -n "${BRAIN_CANDIDATE_DOCKER_HOST:-}" ]]; then
   mkdir -p "$ROOT_DIR/logs"
   BRAIN_CANDIDATE_OWNERSHIP_FILE="${BRAIN_CANDIDATE_OWNERSHIP_FILE:-$ROOT_DIR/logs/brain-candidate-$(node -e 'process.stdout.write(require("crypto").randomUUID())').json}"
-  CANDIDATE_RUN="${CECELIA_IMAGE_DEPLOYMENT_ID:-$(node -e 'process.stdout.write(require("crypto").randomUUID())')}"
-  [[ "$CANDIDATE_RUN" =~ ^[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}$ ]] || exit 1
-  CANDIDATE_TAG="${IMAGE_REPO}:candidate-${BUILD_SHA}-${CANDIDATE_RUN}"
+  CANDIDATE_TAG="${IMAGE_REPO}:candidate-${BUILD_SHA}-$(node -e 'process.stdout.write(require("crypto").randomUUID())')"
   candidate_image_prepare "$BRAIN_CANDIDATE_OWNERSHIP_FILE" "$CANDIDATE_TAG" "$BUILD_SHA"
   CANDIDATE_OWNERSHIP_CREATED=true
   build_phase_begin image_build
