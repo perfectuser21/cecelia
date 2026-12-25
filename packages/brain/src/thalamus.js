@@ -36,8 +36,9 @@ let _selfAwarenessCache = { context: '', refreshedAt: 0 };
 // Skills 能力摘要（静态，来自 AGENTS.md + skills-index）
 const SKILLS_SUMMARY = `## Cecelia 能力地图
 **任务路由（task_type → 执行位置）**
-- dev / review / qa / audit / code_review → 美国 Mac mini（Claude Code）
-- codex_dev / codex_qa / crystallize → 西安 M4（Codex）
+- dev → 有头开发会话，codex_dev → 现役主工作机 Mac Studio（受管编码）
+- 独立编码评审 → Brain 本机 Codex 评审锁
+- crystallize → 西安 M4（Codex）
 - explore / talk / research / data → 香港（MiniMax + N8N）
 
 **核心 Skills（63个）**

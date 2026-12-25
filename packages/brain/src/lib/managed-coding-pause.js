@@ -32,13 +32,18 @@ const pausedManagedCoding = `
   AND NOT EXISTS (SELECT 1 FROM headed_task_takeovers takeover WHERE takeover.task_id = t.id)
 `;
 
+export function hasManagedCodingCapacity(slotBudget) {
+  const capacity = slotBudget?.managedCoding;
+  return !slotBudget?.resourceAdmissionBlocked && slotBudget?.user?.mode !== 'team'
+    && capacity?.available === true && Number.isSafeInteger(capacity.max)
+    && Number.isSafeInteger(capacity.running) && capacity.running >= 0 && capacity.running < capacity.max;
+}
+
 export async function recoverPausedManagedCodingTask(pool, slotBudget, responseLevel, goalIds, {
   withAuthority = withManagedCodingAuthority,
 } = {}) {
   const capacity = slotBudget.managedCoding;
-  if (slotBudget.resourceAdmissionBlocked || slotBudget.user?.mode === 'team'
-    || capacity?.available !== true || !Number.isSafeInteger(capacity.max) || !Number.isSafeInteger(capacity.running)
-    || capacity.running < 0 || capacity.running >= capacity.max
+  if (!hasManagedCodingCapacity(slotBudget)
     || (responseLevel !== null && responseLevel !== 'auto_recovery')) return null;
 
   const inputs = [SYSTEM_AUTO_TRIGGER_SOURCES, pausedByCapacity];

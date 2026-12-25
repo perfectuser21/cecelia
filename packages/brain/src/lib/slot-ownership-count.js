@@ -1,6 +1,6 @@
 import pool from '../db.js';
 import { deterministicScriptSql } from './code-script-policy.js';
-import { CODEX_SLOT_TASK_TYPES, TASK_TYPE_REGISTRY, TICK_DISPATCH_EXCLUDED, isExternalWorkerTask } from './task-type-registry.js';
+import { TASK_TYPE_REGISTRY, TICK_DISPATCH_EXCLUDED, isExternalWorkerTask } from './task-type-registry.js';
 import { TERMINAL_STATUSES } from './task-status-transitions.js';
 import { tickTaskOwnershipSql } from './tick-task-ownership.js';
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
@@ -40,27 +40,14 @@ export async function getQueueDepth() {
   return (await getQueueCounts()).total;
 }
 
-export async function countCodexInProgress() {
-  try {
-    const result = await pool.query(
-      `SELECT COUNT(*) FROM tasks WHERE status = 'in_progress'
-       AND (task_type = ANY($1::text[]) OR payload->>'executor' = 'codex')`,
-      [[...CODEX_SLOT_TASK_TYPES]],
-    );
-    return parseInt(result.rows[0].count, 10);
-  } catch {
-    return 0;
-  }
-}
-
 export const MANAGED_CODING_LIVE_SQL = "status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'";
 
 export async function countManagedCodingInProgress() {
   try {
     const result = await pool.query(`SELECT COUNT(*) FROM tasks WHERE ${MANAGED_CODING_LIVE_SQL}`);
     const count = result.rows[0]?.count;
-    const running = Number(count);
-    return count != null && count !== '' && Number.isSafeInteger(running) && running >= 0 ? running : null;
+    const running = typeof count === 'string' && /^\d+$/.test(count) ? Number(count) : count;
+    return Number.isSafeInteger(running) && running >= 0 ? running : null;
   } catch {
     return null;
   }

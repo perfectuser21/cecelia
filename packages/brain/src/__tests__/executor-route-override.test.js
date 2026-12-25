@@ -177,6 +177,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
   it.each([
     ['dev', { headed_manual: 'true' }],
+    ['codex_dev', { work_kind: 'coding_review' }],
     ['codex_qa', {}],
     ['codex_test_gen', {}],
     ['research', { work_kind: 'coding_mutation' }],
@@ -187,6 +188,8 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     const result = await triggerCeceliaRun({ id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef', task_type, title: '编码', payload });
     expect(codexFetchCalls()).toHaveLength(0);
     expect(result.success).toBe(false);
+    const { checkCeceliaRunAvailable } = await import('../executor.js');
+    expect(await checkCeceliaRunAvailable({ task_type, payload })).toMatchObject({ available: false });
   });
 
   it('编码任务的显式 override 不能送到手机宿主', async () => {
@@ -213,7 +216,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
 
     const res = await triggerCeceliaRun(task);
 
-    expect(resolveExecutorMock).toHaveBeenCalledWith(task);
+    expect(resolveExecutorMock).not.toHaveBeenCalled();
     // 没有任何 codex bridge /run 调用
     expect(codexFetchCalls().length).toBe(0);
     // 原断言「进入 US claude 默认路径（traceStep 被调）」→ 已退役：返回 claude_channel_retired
@@ -230,7 +233,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     );
     const task = {
       id: 'cccccccc-dddd-eeee-ffff-000000000000',
-      task_type: 'dev',
+      task_type: 'research',
       title: 't',
       payload: { machine: 'xian-m4', executor: 'claude' },
     };
@@ -253,7 +256,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
   });
 
   it('[BLOCKER 1] claude override + getTaskLocation=xian → 短路 location 路由，落 US claude 收口（不被西安劫持）→ claude_channel_retired', async () => {
-    // 天然 location='xian' 的 task_type（如 codex_dev/explore），显式 payload.executor='claude'
+    // 天然 location='xian' 的 task_type（如 explore），显式 payload.executor='claude'
     // 必须落 US claude，绝不能被下方 if(location==='xian') 二次劫持送到西安 codex。
     resolveExecutorMock.mockResolvedValue({
       machineId: 'mac-mini-m4-us',

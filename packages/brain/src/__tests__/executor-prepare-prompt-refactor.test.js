@@ -57,6 +57,15 @@ function task(type, payload = {}) {
   return { id: `owned-prompt-${type}`, task_type: type, title: 'owned title', description: 'owned description', payload };
 }
 describe('现役review消费者的真实prompt路由', () => {
+  it.each(['pr_review', 'code_review'])('%s 本机两把锁占满时不转远端', async type => {
+    const { readdirSync } = await import('fs');
+    readdirSync.mockReturnValueOnce(['first.lock', 'second.lock']);
+    const review = task(type, { work_kind: 'coding_review', executor: 'codex', machine: 'xian-m4' });
+    expect(await executor.triggerCeceliaRun(review)).toMatchObject({ success: false, reason: 'codex_review_pool_full' });
+    expect(io.spawn).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('动态本机知识任务使用自身技能，不执行编码门禁脚本', async () => {
     const { loadCache } = await import('../task-type-config-cache.js');
     await loadCache({query: async () => ({rows:[{task_type:'knowledge', location:'us', executor:'codex'}]})});

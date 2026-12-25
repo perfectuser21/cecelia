@@ -11,7 +11,8 @@
 
 import { DOMAIN_TO_ROLE, ROLES } from './role-registry.js';
 import {
-  VALID_TASK_TYPES, ASYNC_CALLBACK_TASK_TYPES,
+  VALID_TASK_TYPES, ASYNC_CALLBACK_TASK_TYPES, UNASSIGNED_CODING_TYPES,
+  CODING_MUTATION_TASK_TYPES, isStandaloneCodingReview, isUnassignedCodingTask, REVIEW_ISOLATION_TASK_TYPES,
   SKILL_WHITELIST as SKILL_WHITELIST_REGISTRY,
   LOCATION_MAP as LOCATION_MAP_REGISTRY,
   TASK_REQUIREMENTS as TASK_REQUIREMENTS_REGISTRY,
@@ -110,23 +111,17 @@ function identifyWorkType(input) {
 /**
  * Get task location based on task_type
  * @param {string} taskType - Task type (dev, review, talk, data, etc.)
- * @returns {'us' | 'hk'} - Location
+ * @returns {string|null} - 无可用编码入口时没有派发位置
  */
 function getTaskLocation(taskTypeOrTask) {
-  // 对象入参：task.location DB 字段优先（非 null/undefined 才覆盖）
-  if (taskTypeOrTask && typeof taskTypeOrTask === 'object') {
-    if (taskTypeOrTask.location != null) {
-      return taskTypeOrTask.location;
-    }
-    // 对象但无 location 字段 → 回退到 task_type 静态映射
-    const taskType = taskTypeOrTask.task_type;
-    return LOCATION_MAP[taskType?.toLowerCase()] || DEFAULT_LOCATION;
-  }
-  // 原有字符串签名：零回归
-  if (!taskTypeOrTask || typeof taskTypeOrTask !== 'string') {
-    return DEFAULT_LOCATION;
-  }
-  return LOCATION_MAP[taskTypeOrTask.toLowerCase()] || DEFAULT_LOCATION;
+  const task = typeof taskTypeOrTask === 'object' ? taskTypeOrTask : null;
+  const type = task ? task.task_type : taskTypeOrTask;
+  const key = typeof type === 'string' ? type.toLowerCase() : null;
+  if (UNASSIGNED_CODING_TYPES.includes(key)) return null;
+  if (task && (task.payload?.work_kind || key === 'codex_dev') && isUnassignedCodingTask(task)) return null;
+  if (task && (isStandaloneCodingReview(task) || REVIEW_ISOLATION_TASK_TYPES.includes(key))) return 'us';
+  if (task?.location != null && !CODING_MUTATION_TASK_TYPES.includes(key)) return task.location;
+  return LOCATION_MAP[key] || DEFAULT_LOCATION;
 }
 
 /**
@@ -217,7 +212,7 @@ function routeTaskCreate(taskData) {
     domain
   } = taskData;
 
-  const location = getTaskLocation(task_type);
+  const location = getTaskLocation({ task_type, payload: taskData.payload });
   const executionMode = determineExecutionMode({
     input: title,
     feature_id,

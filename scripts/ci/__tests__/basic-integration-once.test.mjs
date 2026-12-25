@@ -48,8 +48,8 @@ function inspect(mode){
 test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,51);
- for(const name of ['agent-lifecycle.integration','brain-endpoint-contracts','retired-qa-cancel.pg.integration']){
+ assert.equal(pr.length,52);
+ for(const name of ['agent-lifecycle.integration','brain-endpoint-contracts','retired-qa-cancel.pg.integration','studio-coding.pg.integration']){
   assert.equal(pr.filter(file=>file===`src/__tests__/integration/${name}.test.js`).length,1);
  }
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/direct-recovery.pg.integration.test.js').length,1,'直接编程原单复核必须执行一次');

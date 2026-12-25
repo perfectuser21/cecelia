@@ -63,14 +63,26 @@ describe('resolveDispatchRoute：按 executor 分支顺序判真实路由', () =
     expect(route('coding_workflow')).toMatchObject({ route: 'retired-development', available: false });
   });
 
-  it('动态配置把 us 类型改到 xian / executor=codex → 有执行者', () => {
-    expect(route('dev', {}, { dynamic: { location: 'xian' } })).toMatchObject({ route: 'codex-bridge', available: true });
+  it('受管编程使用主工作机，缺失执行入口的编码不接受动态或显式西安路由', () => {
+    expect(route('codex_dev')).toMatchObject({ route: 'managed-coding', executor: 'external-worker', available: true });
+    expect(route('codex_dev', { machine: 'xian-m4' }).available).toBe(false);
+    expect(route('codex_dev', { machine: 'xian-m1' }).available).toBe(false);
+    expect(route('codex_dev', { work_kind: 'coding_review' }).available).toBe(false);
+    for (const type of ['dev', 'codex_qa', 'codex_test_gen']) {
+      expect(route(type, {}, { dynamic: { location: 'xian' } }).available).toBe(false);
+      expect(route(type, { executor: 'codex', machine: 'xian-m4' }).available).toBe(false);
+    }
+    expect(route('pr_review', { work_kind: 'coding_review' })).toMatchObject({ executor: 'codex-review-local' });
+  });
+
+  it('非编程动态配置仍可指定执行者', () => {
+    expect(route('trigger_backup', {}, { dynamic: { location: 'xian' } })).toMatchObject({ route: 'codex-bridge', available: true });
     expect(route('trigger_backup', {}, { dynamic: { location: 'us', executor: 'codex' } }).available).toBe(true);
   });
 
   it('显式 override：executor=claude 仍是退役通道；executor=codex 走指定机', () => {
     expect(route('dev', { executor: 'claude', machine: 'x' }).available).toBe(false);
-    expect(route('dev', { executor: 'codex', machine: 'xian-m4' }).available).toBe(true);
+    expect(route('research', { executor: 'codex', machine: 'xian-m4' }).available).toBe(true);
   });
 
   it('未登记类型不抢 DB CHECK 的错误语义', () => {

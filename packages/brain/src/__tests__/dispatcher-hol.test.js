@@ -1,18 +1,3 @@
-/**
- * dispatcher-hol.test.js — Head-of-Line Blocking Fix
- *
- * 问题：队首 codex 任务（codex_dev/codex_qa/codex_test_gen）派不出时
- * dispatcher 直接返回 codex_pool_full，永远不尝试队列后面的 claude 类任务。
- *
- * 修复：检测到队首因 codex pool 不可用被阻塞时，跳过该任务继续找下一个
- * 可派发的非 codex 任务，最多跳过 MAX_SKIP_HEAD_FOR_BLOCKED=10 次。
- *
- * 验收：
- * - C1: 队首 codex task + codex pool 不可用 + 第二位 claude dev task → 派第二位
- * - C2: 队首 P0 codex task + codex pool 不可用 → 全停，不绕过 P0
- * - C3: skip cap 触发（全是 codex task + codex 不可用）→ reason='hol_skip_cap_exceeded'
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TICK_DISPATCH_EXCLUDED } from '../lib/task-type-registry.js';
 

@@ -10,14 +10,14 @@ import {dispatchNextTask} from '../../dispatcher.js';
 import {drainTick, cancelDrain} from '../../drain.js';
 import {FAILURE_THRESHOLD, getState, recordFailure, reset} from '../../circuit-breaker.js';
 
-const harness = vi.hoisted(() => ({pool:null,budgetAvailable:true}));
+const harness = vi.hoisted(() => ({pool:null,primaryOnline:true,xianOnline:false}));
 vi.mock('../../db.js', () => ({ default: {
   query:(...args) => harness.pool.query(...args), connect:(...args) => harness.pool.connect(...args),
 }}));
-// 外部容量与远程配额使用固定可用值；选单、任务归属、数据库授权和 Fleet 服务都使用正式代码。
-vi.mock('../../slot-allocator.js', async actual => ({...await actual(), calculateSlotBudget:async () => ({
-  dispatchAllowed:true,managedCoding:{available:harness.budgetAvailable,running:1,max:1},user:{mode:'normal'}, taskPool:{budget:1},
-})}));
+vi.mock('../../fleet-resource-cache.js', async actual => ({...await actual(),
+  getRemoteCapacity:id=>({online:id==='us-mac-m4'?harness.primaryOnline:harness.xianOnline,effectiveSlots:1}),
+}));
+vi.mock('../../platform-utils.js', async actual => ({...await actual(),listProcessesWithElapsed:()=>[]}));
 vi.mock('../../pre-flight-check.js', async actual => ({...await actual(),preFlightCheck:async () => ({passed:true})}));
 vi.mock('../../alerting.js', async actual => ({...await actual(),raise:async () => {}}));
 vi.mock('../../incident-reporter.js',async actual=>({...await actual(),reportIncident:async () => {}}));
@@ -27,7 +27,8 @@ vi.mock('../../lib/managed-coding-pause.js', async actual => ({...await actual()
 vi.mock('../../runtime-safety.js', async actual => ({...await actual(),assertExternalExecutionAllowed:() => {}}));
 vi.mock('../../github-credentials.js', () => ({resolveGitHubToken:async () => 'local-fixture-only'}));
 vi.mock('../../dispatch-stats.js', async actual => ({...await actual(),recordDispatchResult:vi.fn()}));
-vi.mock('../../executor.js', async actual => ({...await actual(), getBillingPause:() => ({active:false})}));
+vi.mock('../../executor.js', async actual => ({...await actual(), getBillingPause:() => ({active:false}),
+  checkServerResources:()=>({effectiveSlots:8,metrics:{max_pressure:0}})}));
 
 const require=createRequire(import.meta.url);
 const {createFleetWorkerServer}=require('../../../scripts/fleet-worker/fleet-worker.cjs');
@@ -39,7 +40,9 @@ let fixture, root, server, hits, endpoint;
 const key='local-fixture-token-' + randomUUID();
 
 beforeEach(async () => {
-  harness.budgetAvailable=true;
+  harness.primaryOnline=true;
+  harness.xianOnline=false;
+  vi.stubEnv('CECELIA_LOCAL_EXECUTION_ENABLED','true');
   const realFetch=globalThis.fetch;
   root=fs.mkdtempSync(path.join(process.getuid()===0?os.homedir():os.tmpdir(),'fleet-dispatch-'));
   const launcher=path.join(root,'model'), script='#!/bin/sh\ncp "$1" ./model-input.json\n';
@@ -125,7 +128,8 @@ async function enqueue(physical,{forge=false,revoke=false,wide=false}={}) {
   return id;
 }
 
-it.each([repo,ws])('旧桥 OPEN 时，%s 在一个 tick 被正式主 Worker 接受',async physical=>{
+it.each([[repo,true],[repo,false],[ws,false]])('旧桥 OPEN 时，%s 在一个 tick 被正式主 Worker 接受（西安在线 %s）',async (physical,online)=>{
+  harness.xianOnline=online;
   const id=await enqueue(physical);
   const result=await dispatchNextTask(null);
   expect(result,JSON.stringify(result)).toMatchObject({dispatched:true,task_id:id});
@@ -163,7 +167,17 @@ it.each([
 it('登记仓 P0 任务在编程配额满时留在队列，归还本轮认领',async ()=>{
   const id=await enqueue(repo);
   await harness.pool.query("UPDATE tasks SET priority='P0' WHERE id=$1",[id]);
-  harness.budgetAvailable=false;
+  await harness.pool.query(`INSERT INTO tasks(id,status,task_type,executor_kind,payload)
+    VALUES($1,'in_progress','codex_dev','external-worker','{}')`,[randomUUID()]);
+  expect(await dispatchNextTask(null)).toMatchObject({dispatched:false,reason:'codex_pool_full',task_id:id});
+  await expectNoWorkerRun(id);
+});
+
+it('西安在线但主 Worker 不可用时不派发也不回退',async ()=>{
+  const id=await enqueue(repo);
+  await harness.pool.query("UPDATE tasks SET priority='P0' WHERE id=$1",[id]);
+  harness.primaryOnline=false;
+  harness.xianOnline=true;
   expect(await dispatchNextTask(null)).toMatchObject({dispatched:false,reason:'codex_pool_full',task_id:id});
   await expectNoWorkerRun(id);
 });
