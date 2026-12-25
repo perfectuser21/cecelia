@@ -82,9 +82,8 @@ Brain (Node.js, port 5221)
 
 - 每个提交对应一个 Task
 - Version bump 遵循 semver
-- Brain 改动触发 brain-ci.yml
-- Workspace 改动触发 workspace-ci.yml
-- 开发工具改动进入主 CI 的 scripts 回归
+- 面向 main 的 PR 由 `.github/workflows/ci.yml` 统一检查。合并前核对“源码保底通过”，开发工具回归见 scripts 组件。
+- 按需验证和合并后的发布条件见 `docs/current/CI_PIPELINE.md`。
 
 ---
 

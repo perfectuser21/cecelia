@@ -12,7 +12,8 @@ import { extractWorkspaceCiSourceBundle, F3_IDENTITY } from '../../../../package
 const WR='perfectuser21/zenithjoy-workspace', BR='perfectuser21/cecelia';
 const specs=[['implementation-impact','impact','gate','implementation-pr-gate.mjs'],['pilot-release-verification','verify','verify','pilot-release-verification.mjs']];
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const require=createRequire(import.meta.url);
+const parser=new URL('../../../../packages/brain/src/lib/workspace-ci-source-bundle.js',import.meta.url);
+const require=createRequire(parser);
 test('隔离目录只提供解析运行依赖，导入不依赖eslint或espree',t=>{
  const dir=mkdtempSync(join(tmpdir(),'workspace-ci-parser-runtime-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -21,7 +22,8 @@ test('隔离目录只提供解析运行依赖，导入不依赖eslint或espree',
   cpSync(dirname(require.resolve(`${name}/package.json`)),join(dir,'node_modules',name),{recursive:true});
  }
  const modulePath=join(dir,'source-bundle.mjs');
- copyFileSync(fileURLToPath(new URL('../../../../packages/brain/src/lib/workspace-ci-source-bundle.js',import.meta.url)),modulePath);
+ copyFileSync(fileURLToPath(parser),modulePath);
+ copyFileSync(new URL('./yaml-compat.js',parser),join(dir,'yaml-compat.js'));
  assert.equal(existsSync(join(dir,'node_modules','espree')),false);
  assert.equal(existsSync(join(dir,'node_modules','eslint')),false);
  const probe='const m=await import(process.argv[1]);if(typeof m.extractWorkspaceCiSourceBundle!=="function")throw Error("缺少来源提取入口");process.stdout.write("runtime-import-ok");';

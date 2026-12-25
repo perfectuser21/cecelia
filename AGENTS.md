@@ -47,6 +47,7 @@ curl -X POST localhost:5221/api/brain/tick
 | Brain | `packages/brain/` | 核心调度、决策、保护 | → [brain/AGENTS.md](.agent-knowledge/brain.md) |
 | 公共 Activity Runner + Commander | `packages/brain/src/orchestrator/` | 固定 Activity 顺序、独立判定、状态路由与记录；旧 Kernel 新运行入口已退役 | → [KERNEL_HARNESS_MAP.md](docs/current/KERNEL_HARNESS_MAP.md) |
 | 开发工具 | `scripts/dev/` | 写入守卫、worktree 与回归 | → [开发工具说明](.agent-knowledge/dev.md) |
+| CI 与发布 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | [必需检查、按需验证与发布回读](docs/current/CI_PIPELINE.md) |
 | Apps | `apps/dashboard/` | React 前端界面 port 5211 | — |
 | Skills | `~/.claude/skills/` | 外部能力库 | — |
 

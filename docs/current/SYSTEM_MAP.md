@@ -35,7 +35,7 @@ Cecelia Monorepo
 │   └── dashboard/   React UI（端口 5211）
 ├── scripts/         工具脚本（facts-check、devgate、deploy 等）
 ├── docs/            文档库
-└── .github/workflows/  CI/CD（7 个 workflow）
+└── .github/workflows/  CI/CD（现役清单见 CI_PIPELINE.md）
 ```
 
 ---
@@ -181,18 +181,9 @@ packages/engine/
 
 ---
 
-## 7. 历史 CI/CD Workflow 列表（非现役清单）
+## 7. CI/CD 入口
 
-| 文件 | 触发条件 | Runner |
-|------|---------|--------|
-| `ci-l1-process.yml` | PR → main（所有 PR 必跑） | ubuntu |
-| `ci-l2-consistency.yml` | push + PR → main | ubuntu |
-| `ci-l3-code.yml` | push + PR → main（brain 变更时） | ubuntu |
-| `ci-l4-runtime.yml` | push + PR → main（brain 变更时） | macOS |
-| `deploy.yml` | 部署（详情待审计） | — |
-| `auto-version.yml` | push → main，自动 bump 版本 | ubuntu |
-
-详细结构见 `docs/current/CI_PIPELINE.md`。
+面向 main 的 PR 由 [ci.yml](../../.github/workflows/ci.yml) 汇总为“源码保底通过”。主线快照、夜间回归、健康告警与发布回读见 [CI 指引](CI_PIPELINE.md)。
 
 ---
 
@@ -223,13 +214,9 @@ POST /api/brain/execution-callback
 
 ---
 
-## 10. 交付轴能力 Capability（旧称 Golden Path，合并即上线）
+## 10. 发布核验
 
-| 件 | 名称 | 实现路径 | 状态 |
-|----|------|---------|------|
-| G1 | SHA 对账判变（假跳过根治） | brain-ci-deploy.yml SHA 对账 + brain-deploy.sh SHA 回读断言 | ✅ 已上线 |
-| G2 | 漂移哨兵 | packages/brain/src/cron/drift-sentinel.js（每 30min 自动补部署） | ✅ 已上线 |
-| G3 | 每日演习 | scripts/smoke/e2e/deploy-daily-drill.sh（nightly 09:00 对账断言） | 🆕 本 PR |
+合并后查主 CI 的 `brain-deploy` 作业与目标 SHA 回执。历史部署路径和演习记录不能证明当前版本已上线。
 
 ---
 
