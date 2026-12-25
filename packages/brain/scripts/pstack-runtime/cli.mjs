@@ -52,8 +52,9 @@ function alive(pid) {
     throw e;
   }
 }
-function acquire(path) {
-  const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+function acquire(path, verifyOnly = false) {
+  const flags = verifyOnly ? constants.O_RDONLY : constants.O_CREAT | constants.O_RDWR;
+  const fd = openSync(path, flags | constants.O_NOFOLLOW, 0o600);
   privatePath(path);
   const result = spawnSync(
     'python3',
@@ -74,7 +75,7 @@ function acquire(path) {
   const pending = readFileSync(path, 'utf8');
   if (pending) {
     const pid = Number(pending);
-    if (!Number.isSafeInteger(pid) || pid <= 1 || alive(pid)) throw Error('client_stop_unconfirmed');
+    if (verifyOnly || !Number.isSafeInteger(pid) || pid <= 1 || alive(pid)) throw Error('client_stop_unconfirmed');
     ftruncateSync(fd, 0);
   }
   return fd;
@@ -122,16 +123,60 @@ async function main() {
   const file = join(root, id + '.json'),
     lock = file + '.lock',
     stop = file + '.stop';
-  const running = () => existsSync(lock) && alive(read(lock));
-  if (action === 'status' || action === 'stop') {
-    if (action === 'stop' && running()) {
-      atomic(stop, read(lock));
-      for (let n = 0; n < 150 && running(); n++) await sleep(100);
-      if (running()) throw Error('stop_not_confirmed');
+  function lockPid() {
+    try {
+      privatePath(lock);
+      const pid = read(lock);
+      if (!Number.isSafeInteger(pid) || pid <= 1) throw Error('stale_lock_review_required');
+      return pid;
+    } catch (error) {
+      if (error.code === 'ENOENT' && error.path === lock) return null;
+      throw error;
     }
-    if (existsSync(lock) && !running()) throw Error('stale_lock_review_required');
-    const { status, updatedAt, runtime, threadId, restarts, error } = read(file);
-    console.log(JSON.stringify({ id, running: running(), status, updatedAt, runtime, threadId, restarts, error }));
+  }
+  if (action === 'status' || action === 'stop') {
+    privatePath(file);
+    const initial = read(file);
+    const target = initial.lockPid;
+    const snapshot = () => {
+      let pid = lockPid();
+      if (pid !== null && !alive(pid)) {
+        if (lockPid() !== null) throw Error('stale_lock_review_required');
+        pid = null;
+      }
+      const state = read(file);
+      if (
+        initial.id !== id ||
+        !initial.owner ||
+        !initial.epoch ||
+        state.owner !== initial.owner ||
+        state.epoch !== initial.epoch ||
+        state.id !== id ||
+        state.lockPid !== target ||
+        (pid !== null && pid !== target)
+      )
+        throw Error('resume_identity_changed');
+      return { pid, state };
+    };
+    let { pid, state } = snapshot();
+    if (action === 'stop') {
+      if (!Number.isSafeInteger(target) || target <= 1) throw Error('stop_not_confirmed');
+      if (pid !== null && ['starting', 'running', 'waiting'].includes(state.status)) atomic(stop, target);
+      else if (!['stopped', 'completed'].includes(state.status)) throw Error('stop_not_confirmed');
+      for (let n = 0; n < 150 && (pid !== null || alive(target)); n++) {
+        await sleep(100);
+        ({ pid, state } = snapshot());
+      }
+      if (pid !== null || alive(target)) throw Error('stop_not_confirmed');
+      // 独占确认 guard 和客户端已释放描述符，保留异常残留记录。
+      acquire(file + '.flock', true);
+      ({ pid, state } = snapshot());
+      if (pid !== null || !['stopped', 'completed'].includes(state.status)) throw Error('stop_not_confirmed');
+    }
+    if (pid === null && (alive(target) || ['starting', 'running', 'waiting'].includes(state.status)))
+      throw Error('stop_not_confirmed');
+    const { status, updatedAt, runtime, threadId, restarts, error } = state;
+    console.log(JSON.stringify({ id, running: pid !== null, status, updatedAt, runtime, threadId, restarts, error }));
     return;
   }
   const entry = fileURLToPath(import.meta.url);
@@ -190,8 +235,9 @@ async function main() {
   const url = base + '/api/brain/tasks/' + id;
   const identity = workspace();
   const lockFd = acquire(file + '.flock');
-  if (running()) throw Error('already_supervised');
-  const stale = existsSync(lock);
+  const previousPid = lockPid();
+  if (alive(previousPid)) throw Error('already_supervised');
+  const stale = previousPid !== null;
   if (stale && !existsSync(file)) throw Error('stale_lock_review_required');
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -226,11 +272,9 @@ async function main() {
       privatePath(file);
       const previous = read(file);
       if (stale) {
-        privatePath(lock);
-        const pid = read(lock);
+        const pid = lockPid();
         if (
-          !Number.isSafeInteger(pid) ||
-          pid <= 1 ||
+          pid !== previousPid ||
           previous.lockPid !== pid ||
           !['running', 'waiting', 'starting'].includes(previous.status) ||
           (existsSync(stop) && read(stop) === pid)
@@ -319,7 +363,7 @@ async function main() {
     throw error;
   } finally {
     clearInterval(timer);
-    if (published) unlinkSync(lock);
+    if (published && lockPid() === process.pid) unlinkSync(lock);
   }
 }
 main().catch((error) => {

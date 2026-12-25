@@ -122,7 +122,7 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
     server.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { cli, cwd, home, id, owners, receipt };
+  return { cli, cwd, home, id, owners, receipt, env };
 }
 
 test(
@@ -222,4 +222,94 @@ test('终端退出后继续运行，重复启动被拒，停止后无存活进�
   } finally {
     process.kill(orphan, 'SIGKILL');
   }
+});
+
+test('停止轮询读锁之前监督进程已清锁，仍确认原进程退出', async (t) => {
+  const { cli, home, id, env } = await setup(t);
+  await cli('start');
+  const file = join(home, '.local/state/pstack', id + '.json');
+  const worker = JSON.parse(readFileSync(file + '.lock', 'utf8'));
+  const hook = join(home, 'delay.cjs');
+  writeFileSync(hook, `
+    const fs = require('node:fs');
+    const read = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === ${JSON.stringify(file + '.lock')} && fs.existsSync(${JSON.stringify(file + '.stop')})) {
+        for (let i = 0; i < 500 && fs.existsSync(path); i++)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        if (fs.existsSync(path)) throw Error('worker_did_not_unlink');
+        fs.writeFileSync('observed', '');
+      }
+      return read.call(this, path, ...args);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  env.NODE_OPTIONS = '--require=' + hook;
+  const result = await cli('stop');
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.running, false);
+  assert.ok(existsSync(join(home, 'work/observed')));
+  assert.throws(() => process.kill(worker, 0), { code: 'ESRCH' });
+});
+
+test('停止只针对原监督进程，拒绝替换锁、损坏锁和无法确认的终态', async (t) => {
+  const { cli, home, id } = await setup(t);
+  await cli('start');
+  const file = join(home, '.local/state/pstack', id + '.json');
+  const lock = file + '.lock';
+  const original = readFileSync(lock);
+  try {
+    writeFileSync(lock, String(process.pid));
+    await assert.rejects(cli('stop'), /resume_identity_changed/);
+    writeFileSync(lock, '{');
+    await assert.rejects(cli('stop'), /JSON/);
+    assert.ok(!existsSync(file + '.stop'));
+  } finally {
+    writeFileSync(lock, original);
+  }
+  assert.equal((await cli('stop')).status, 'stopped');
+  const state = JSON.parse(readFileSync(file));
+  for (const status of ['authority_changed', 'lease_lost', 'running', 'unknown']) {
+    writeFileSync(file, JSON.stringify({ ...state, status }));
+    await assert.rejects(cli('stop'), /stop_not_confirmed/);
+    if (status === 'lease_lost') assert.equal((await cli('status')).status, status);
+  }
+  writeFileSync(file, JSON.stringify(state));
+  writeFileSync(file + '.flock', String(process.pid));
+  await assert.rejects(cli('stop'), /client_stop_unconfirmed/);
+  assert.equal(readFileSync(file + '.flock', 'utf8'), String(process.pid));
+});
+
+test('停止请求发布时换锁，不改投新进程也不删除新锁', async (t) => {
+  const { cli, home, id, env } = await setup(t);
+  await cli('start');
+  const file = join(home, '.local/state/pstack', id + '.json');
+  const worker = JSON.parse(readFileSync(file + '.lock'));
+  const hook = join(home, 'replace.cjs');
+  writeFileSync(hook, `
+    const fs = require('node:fs');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (to === ${JSON.stringify(file + '.stop')}) {
+        fs.writeFileSync(${JSON.stringify(file + '.lock')}, '${process.pid}');
+      }
+      rename(from, to);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  env.NODE_OPTIONS = '--require=' + hook;
+  await assert.rejects(cli('stop'), /resume_identity_changed/);
+  delete env.NODE_OPTIONS;
+  for (let i = 0; i < 150; i++) {
+    try {
+      process.kill(worker, 0);
+    } catch (error) {
+      if (error.code === 'ESRCH') break;
+      throw error;
+    }
+    await sleep(100);
+  }
+  assert.throws(() => process.kill(worker, 0), { code: 'ESRCH' });
+  assert.equal(JSON.parse(readFileSync(file + '.stop')), worker);
+  assert.equal(JSON.parse(readFileSync(file + '.lock')), process.pid);
 });
