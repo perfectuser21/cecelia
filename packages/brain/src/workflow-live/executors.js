@@ -3,7 +3,8 @@ import { listWorkflows, readActivity } from '../lib/workflow-read-service.js';
 import { definitionDigest, uuid } from '../workflow-authoring/contracts.js';
 import { loadInsightWindow, summarizeRunInsights } from '../workflow-foundation/run-insights.js';
 
-const limit = 100;
+const leadgenTenantId = '8d760098-abb7-43d5-ae95-dad7936e657f';
+const limit = 10;
 
 async function readLedger(pool, target) {
   const {rows} = await pool.query(`
@@ -16,13 +17,13 @@ async function readLedger(pool, target) {
       JOIN tasks t ON t.id=r.task_id
       JOIN release_versions v ON v.id=b.release_id
       WHERE b.workflow_id=$1 AND b.source_kind='internal' AND b.actor='commander-foundation'
-        AND t.tenant_id='default' AND t.payload->>'source' IS DISTINCT FROM 'foundation_run_review'
+        AND t.tenant_id=$4 AND t.payload->>'source' IS DISTINCT FROM 'foundation_run_review'
         AND r.context->>'source'='commander-foundation' AND r.ended_at IS NOT NULL
         AND r.status IN ('success','failed','timeout','cancelled')
     )
     SELECT e.* FROM eligible e JOIN eligible anchor ON anchor.run_id=$2
       AND (e.ended_at,e.run_id)<=(anchor.ended_at,anchor.run_id)
-    ORDER BY e.ended_at DESC,e.run_id DESC LIMIT $3`,[target.workflow_id,target.through_run_id,limit]);
+    ORDER BY e.ended_at DESC,e.run_id DESC LIMIT $3`,[target.workflow_id,target.through_run_id,limit,leadgenTenantId]);
   return rows;
 }
 
@@ -49,7 +50,7 @@ function replay(reader, rows) {
 
 async function reviewWindow(pool,reader,target,independent) {
   const rows = independent ? await readLedger(pool,target)
-    : (await loadInsightWindow(pool,{tenantId:'default',workflowId:target.workflow_id,
+    : (await loadInsightWindow(pool,{tenantId:leadgenTenantId,workflowId:target.workflow_id,
       throughRunId:target.through_run_id,limit}))?.slice(0,limit);
   if (!rows?.length || rows[0].run_id !== target.through_run_id) return null;
   for (const {run_id,task_id,release_id,workflow_definition_version_id,report} of rows) {
