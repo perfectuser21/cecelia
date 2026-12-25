@@ -74,7 +74,7 @@ Cecelia → Autumnrice → 执行者
     ▼
 分析任务类型
     │
-    ├── 编程类 → Caramel
+    ├── 编程类 → 团队 `/dev`（P-Stack，沿用原单）
     │   - 关键词: 写代码、改 bug、加功能、重构、测试
     │   - 产出: PR、代码文件
     │
@@ -97,28 +97,6 @@ Cecelia → Autumnrice → 执行者
 2. **可验收**：每个 Task 有明确的 DoD
 3. **可并行**：无依赖的 Task 可以并行
 4. **可回滚**：每个 Task 失败不影响其他
-
-### 示例拆分
-
-```
-用户: "写一个登录页面并发布到测试环境"
-
-拆分:
-├── task-1: 写登录页面代码 (Caramel)
-│   └── DoD: PR 创建，CI 通过
-├── task-2: Code Review (小检)
-│   └── DoD: 代码质量通过
-│   └── depends_on: task-1
-├── task-3: 安全审计 (小审)
-│   └── DoD: 无安全问题
-│   └── depends_on: task-1
-├── task-4: 合并 PR (Caramel)
-│   └── DoD: PR 合并到 main
-│   └── depends_on: task-2, task-3
-└── task-5: 部署到测试环境 (Nobel → 小维)
-    └── DoD: 测试环境可访问
-    └── depends_on: task-4
-```
 
 ## Nobel 调度规则
 

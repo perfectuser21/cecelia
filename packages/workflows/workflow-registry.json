@@ -100,68 +100,11 @@
       }
     }
   },
-  "workflows": [
-    {
-      "id": "RD-BRAIN-cecelia-launcher",
-      "name": "Cecelia Task Launcher",
-      "department": "research",
-      "version": "2.0.0",
-      "description": "Launches Cecelia tasks via Claude Code",
-      "trigger_type": "webhook",
-      "priority": "P0",
-      "status": "active",
-      "n8n_id": "1",
-      "file": "n8n/workflows/cecelia/cecelia-launcher-v2.json",
-      "dependencies": ["brain-api"],
-      "timeout_seconds": 3600,
-      "retry_policy": {
-        "max_attempts": 3,
-        "backoff": "exponential"
-      }
-    },
-    {
-      "id": "RD-BRAIN-callback-handler",
-      "name": "Cecelia Callback Handler",
-      "department": "research",
-      "version": "1.0.0",
-      "description": "Handles task execution callbacks",
-      "trigger_type": "webhook",
-      "priority": "P0",
-      "status": "active",
-      "n8n_id": "2",
-      "file": "n8n/workflows/cecelia/cecelia-callback-handler.json",
-      "dependencies": ["brain-api"],
-      "timeout_seconds": 60,
-      "retry_policy": {
-        "max_attempts": 5,
-        "backoff": "fixed",
-        "delay_seconds": 10
-      }
-    },
-    {
-      "id": "OP-SCHED-devgate-push",
-      "name": "DevGate Nightly Push",
-      "department": "operations",
-      "version": "1.0.0",
-      "description": "Nightly development gate push",
-      "trigger_type": "scheduled",
-      "priority": "P1",
-      "status": "active",
-      "n8n_id": "3",
-      "file": "n8n/workflows/tools/devgate-nightly-push.json",
-      "schedule": "0 2 * * *",
-      "dependencies": ["git", "ci-pipeline"],
-      "timeout_seconds": 1800,
-      "retry_policy": {
-        "max_attempts": 2,
-        "backoff": "linear"
-      }
-    }
-  ],
+  "workflows": [],
   "metrics": {
-    "total_workflows": 3,
-    "active_workflows": 3,
-    "departments_active": 2,
+    "total_workflows": 0,
+    "active_workflows": 0,
+    "departments_active": 0,
     "last_deployment": "2026-03-07T00:00:00Z"
   }
 }

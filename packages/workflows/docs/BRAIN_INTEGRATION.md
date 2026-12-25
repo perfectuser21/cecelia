@@ -1,5 +1,7 @@
 # Brain Integration Architecture
 
+> n8n 已停用。以下为历史设计示例。仓库编程统一使用团队 `/dev` 和 P-Stack。
+
 ## Overview
 
 This document describes how workflows integrate with Cecelia Brain for intelligent task scheduling and execution management.
@@ -13,10 +15,10 @@ All workflows must register with Brain to be eligible for automated scheduling:
 ```javascript
 POST /api/brain/workflows/register
 {
-  "id": "RD-AUTO-code-review",
-  "name": "Code Review Automation",
+  "id": "OP-AUTO-health-check",
+  "name": "服务健康检查",
   "version": "1.2.3",
-  "department": "research",
+  "department": "operations",
   "triggers": ["webhook", "brain"],
   "priority": "P1",
   "timeout": 3600,
@@ -29,7 +31,7 @@ POST /api/brain/workflows/register
       "cpu": "low",
       "memory": "medium"
     },
-    "dependencies": ["git", "claude-code"]
+    "dependencies": ["curl"]
   }
 }
 ```
@@ -67,7 +69,7 @@ Workflows report their status back to Brain at key points:
 ```javascript
 POST /api/brain/execution-callback
 {
-  "workflowId": "RD-AUTO-code-review",
+  "workflowId": "OP-AUTO-health-check",
   "executionId": "exec_123",
   "taskId": "task_456",
   "status": "started",
@@ -79,12 +81,12 @@ POST /api/brain/execution-callback
 ```javascript
 POST /api/brain/execution-callback
 {
-  "workflowId": "RD-AUTO-code-review",
+  "workflowId": "OP-AUTO-health-check",
   "executionId": "exec_123",
   "taskId": "task_456",
   "status": "in_progress",
   "progress": 50,
-  "message": "Analyzing code patterns",
+  "message": "Checking service availability",
   "timestamp": "2024-02-15T10:05:00Z"
 }
 ```
@@ -93,7 +95,7 @@ POST /api/brain/execution-callback
 ```javascript
 POST /api/brain/execution-callback
 {
-  "workflowId": "RD-AUTO-code-review",
+  "workflowId": "OP-AUTO-health-check",
   "executionId": "exec_123",
   "taskId": "task_456",
   "status": "completed",
@@ -117,7 +119,7 @@ POST /api/brain/execution-callback
 ```javascript
 POST /api/brain/execution-callback
 {
-  "workflowId": "RD-AUTO-code-review",
+  "workflowId": "OP-AUTO-health-check",
   "executionId": "exec_123",
   "taskId": "task_456",
   "status": "failed",
@@ -301,7 +303,7 @@ All workflow-Brain communication uses API keys:
 // N8N → Brain
 headers: {
   'X-Brain-API-Key': process.env.BRAIN_API_KEY,
-  'X-Workflow-ID': 'RD-AUTO-code-review'
+  'X-Workflow-ID': 'OP-AUTO-health-check'
 }
 ```
 
@@ -356,7 +358,7 @@ Workflows are quarantined when:
 // Manual recovery from quarantine
 POST /api/brain/workflows/recover
 {
-  "workflowId": "RD-AUTO-code-review",
+  "workflowId": "OP-AUTO-health-check",
   "reason": "Issue resolved, dependency fixed",
   "authorizedBy": "admin"
 }

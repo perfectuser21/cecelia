@@ -1,5 +1,7 @@
 # Cecelia Workflows 架构
 
+> n8n 已停用。以下为历史设计示例。仓库编程统一使用团队 `/dev` 和 P-Stack。
+
 ## 设计原则
 
 ### 单一数据源（Single Source of Truth）
@@ -7,7 +9,7 @@
 ```
 cecelia-workflows (Git Repo)
     ↓ 唯一的定义源
-运行时环境 (N8N / Bridge / Workers)
+运行时环境 (N8N)
     ↓ 只负责执行
 Dashboard (Cecelia-OS / autopilot)
     ↓ 只负责展示
@@ -19,7 +21,6 @@ Dashboard (Cecelia-OS / autopilot)
 |------|------|----------|
 | **cecelia-workflows** | 定义 workflows，版本控制 | ❌ 不运行 |
 | **N8N Container** | 执行 N8N workflows | ❌ 不是数据源 |
-| **Cecelia Bridge** | 执行代码 workflows | ❌ 不存储定义 |
 | **Cecelia-OS** | 展示状态，API 代理 | ❌ 不管理 workflows |
 | **autopilot** | 展示状态，API 代理 | ❌ 不管理 workflows |
 
@@ -47,60 +48,6 @@ Dashboard (Cecelia-OS / autopilot)
 │    git commit + push                                        │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
-```
-
-### Code Workflows (未来)
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                开发 Code Workflow                            │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  编辑 cecelia-workflows/code/*.ts                           │
-│    ↓                                                        │
-│  运行 deploy-code.sh                                        │
-│    ↓                                                        │
-│  部署到 Cecelia Bridge / Workers                            │
-│    ↓                                                        │
-│  git commit + push                                          │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## 运行时架构
-
-```
-                    ┌─────────────────────┐
-                    │   Trigger Source    │
-                    │  (Webhook / Cron)   │
-                    └──────────┬──────────┘
-                               │
-              ┌────────────────┴────────────────┐
-              │                                 │
-              ▼                                 ▼
-    ┌──────────────────┐            ┌──────────────────┐
-    │  N8N Container   │            │  Direct Webhook  │
-    │  (localhost:5679)│            │   to Bridge      │
-    └────────┬─────────┘            └────────┬─────────┘
-             │                               │
-             ▼                               │
-    ┌──────────────────┐                     │
-    │ Cecelia Bridge   │◄────────────────────┘
-    │ (localhost:3457) │
-    └────────┬─────────┘
-             │
-             ▼
-    ┌──────────────────┐
-    │  Cecelia Run     │
-    │  (Headless       │
-    │   Claude Code)   │
-    └────────┬─────────┘
-             │
-             ▼
-    ┌──────────────────┐
-    │   /dev Skill     │
-    │   (Engine)       │
-    └──────────────────┘
 ```
 
 ## 展示层架构
@@ -206,5 +153,3 @@ class DataPipeline:
 ## 相关文档
 
 - [N8N Workflows](../n8n/README.md)
-- [如何触发 Cecelia](../../Cecelia-OS/docs/HOW_TO_TRIGGER_CECELIA.md)
-- [开发流程](../../Cecelia-OS/docs/GOLDEN-PATHS.md)
