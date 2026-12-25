@@ -11,20 +11,9 @@ YAML="scripts/cross-ref-registry.yaml"
 # 切换到仓库根目录
 cd "$(git rev-parse --show-toplevel)"
 
-assert_eq() {
-  local name="$1" expected="$2" actual="$3"
-  if [[ "$actual" == "$expected" ]]; then
-    echo "✅ $name"
-    PASS=$((PASS+1))
-  else
-    echo "❌ $name (expected='$expected', got='$actual')"
-    FAIL=$((FAIL+1))
-  fi
-}
-
 assert_nonzero() {
   local name="$1" actual="$2"
-  if [[ -n "$actual" && "$actual" != "0" ]]; then
+  if [[ "$actual" =~ ^[1-9][0-9]*$ ]]; then
     echo "✅ $name (output: $actual)"
     PASS=$((PASS+1))
   else
@@ -33,27 +22,18 @@ assert_nonzero() {
   fi
 }
 
-# ─── Test 1: YAML 文件存在 ───
 [[ -f "$YAML" ]] && { echo "✅ YAML 文件存在"; PASS=$((PASS+1)); } || { echo "❌ YAML 文件不存在"; FAIL=$((FAIL+1)); }
 
-# ─── Test 2: 4 条规则都在文件中 ───
-for rule in devmode-fields task-types skill-names model-ids; do
-  grep -q "$rule" "$YAML" && { echo "✅ 规则存在: $rule"; PASS=$((PASS+1)); } || { echo "❌ 规则缺失: $rule"; FAIL=$((FAIL+1)); }
+for rule in task-types skill-names; do
+  grep -Eq "^[[:space:]]*- id: ${rule}$" "$YAML" && { echo "✅ 规则存在: $rule"; PASS=$((PASS+1)); } || { echo "❌ 规则缺失: $rule"; FAIL=$((FAIL+1)); }
 done
 
-# ─── Test 3: devmode-fields extract 命令可执行 ───
-DEVMODE_COUNT=$(grep -E 'step_[0-9]+_[a-z]+:|cleanup_done:|intent_expand_task_id:|cto_review_task_id:' \
-  packages/engine/lib/devloop-check.sh | \
-  grep -oE 'step_[0-9]+_[a-z]+|cleanup_done|intent_expand_task_id|cto_review_task_id' | \
-  sort -u | grep -c step_ || echo "0")
-assert_nonzero "devmode-fields extract 输出 step_ 字段数量" "$DEVMODE_COUNT"
+node scripts/check-cross-ref.mjs --all
 
-# ─── Test 4: task-types extract 命令可执行 ───
 TASK_TYPE_COUNT=$(node --input-type=module -e \
   "import { VALID_TASK_TYPES } from './packages/brain/src/task-router.js'; console.log(VALID_TASK_TYPES.length);" 2>/dev/null || echo "0")
 assert_nonzero "task-types extract 输出类型数量" "$TASK_TYPE_COUNT"
 
-# ─── Test 5: skill-names extract 命令可执行 ───
 SKILL_COUNT=$(node --input-type=module -e \
   "import { SKILL_WHITELIST } from './packages/brain/src/task-router.js'; console.log(Object.keys(SKILL_WHITELIST).length);" 2>/dev/null || echo "0")
 assert_nonzero "skill-names extract 输出 skill 数量" "$SKILL_COUNT"
