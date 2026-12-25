@@ -11,41 +11,23 @@ REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 1
 cd "$REPO_ROOT" || exit 1
 command -v node >/dev/null || { echo '[QuickCheck] 缺少 node，push 被阻止' >&2; exit 1; }
 
-# ============================================================================
-# 互斥锁：同一 repo 最多一个 quickcheck 实例
-# 拿不到锁时等待（上限 QUICKCHECK_LOCK_WAIT_SEC，默认 600s），超时失败——不放行
-# ============================================================================
-_GIT_DIR="$(git rev-parse --git-dir 2>/dev/null || echo "${REPO_ROOT}/.git")"
-# git-dir 对 worktree 返回 .git/worktrees/<name> -- 锁应放到主 repo 的 .git 下
-_GIT_COMMON="$(git rev-parse --git-common-dir 2>/dev/null || echo "${_GIT_DIR}")"
-_LOCK_FILE="${_GIT_COMMON}/quickcheck.lock"
-_LOCK_DIR="${_GIT_COMMON}/quickcheck.lockdir"
+_GIT_DIR=$(git rev-parse --absolute-git-dir) || exit 1
+_GIT_COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+MAIN_REPO_ROOT=$(dirname "$_GIT_COMMON")
+ROOT_NM="$MAIN_REPO_ROOT/node_modules"
 
 # shellcheck source=scripts/lib/quickcheck-lock.sh
 source "$REPO_ROOT/scripts/lib/quickcheck-lock.sh" || exit 1
-if ! acquire_quickcheck_lock "${_LOCK_FILE}" "${_LOCK_DIR}"; then
-    echo "[QuickCheck] 等待 ${QUICKCHECK_LOCK_WAIT_SEC:-600}s 仍未拿到锁 — push 被阻止，请稍后重试" >&2
+acquire_lock_at() {
+  acquire_quickcheck_lock "$1.lock" "$1.lockdir" || {
+    echo "[QuickCheck] 等待 ${QUICKCHECK_LOCK_WAIT_SEC:-600}s 仍未拿到锁，push 被阻止" >&2
     exit 1
-fi
+  }
+}
 
-# worktree 兼容：二进制在主仓库根目录 node_modules/.bin/
-_GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || echo "$REPO_ROOT/.git")"
-MAIN_REPO_ROOT="$(dirname "$(cd "$REPO_ROOT" && cd "$_GIT_COMMON_DIR" && pwd)")"
-ROOT_NM="$MAIN_REPO_ROOT/node_modules"
-
+acquire_lock_at "$_GIT_DIR/quickcheck-worktree"
 # shellcheck source=scripts/lib/worktree-node-modules.sh
 source "$REPO_ROOT/scripts/lib/worktree-node-modules.sh" || exit 1
-
-# worktree 中 ESM 模块解析向上找 node_modules 时找不到主仓库（不同目录树）
-# 创建符号链接使本地检查入口能解析依赖
-if [[ "$REPO_ROOT" != "$MAIN_REPO_ROOT" ]]; then
-  link_missing_node_modules "$ROOT_NM" "$REPO_ROOT/node_modules"
-  for package_dir in packages/brain apps/api apps/dashboard; do
-    link_missing_node_modules \
-      "$MAIN_REPO_ROOT/$package_dir/node_modules" \
-      "$REPO_ROOT/$package_dir/node_modules"
-  done
-fi
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; RESET='\033[0m'
 
@@ -55,13 +37,15 @@ echo -e "${BOLD}  🔍 QuickCheck — push 前本地准备检查${RESET}"
 echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}\n"
 echo '完整组件单测由 GitHub 必需检查“源码保底通过”验收。'
 
-git fetch origin main --quiet 2>/dev/null || true
-BASE_REF="origin/main"
-if ! git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+if ! BASE_REF=$(
+  acquire_lock_at "$_GIT_COMMON/quickcheck"
+  git fetch origin main --quiet 2>/dev/null || true
+  git rev-parse --verify 'origin/main^{commit}' 2>/dev/null
+); then
   echo '[QuickCheck] 缺少 origin/main 差异基线，push 被阻止' >&2
   exit 1
 fi
-if ! CHANGED_FILES=$(git diff --name-only "${BASE_REF}...HEAD"); then
+if ! CHANGED_FILES=$(git -c core.quotePath=false diff --no-renames --name-only "${BASE_REF}...HEAD"); then
   echo '[QuickCheck] 无法读取真实变更范围，push 被阻止' >&2
   exit 1
 fi
@@ -94,17 +78,81 @@ run_preflight() {
   fi
 }
 
-# 本地按变更包运行快速准备命令，不重复 GitHub 的完整组件测试。
-if echo "$CHANGED_FILES" | grep -q '^packages/brain/'; then
-  run_preflight packages/brain npm run lint
-fi
-# apps/api现在只承载共享前端；准备命令跟随真正消费它的Dashboard。
-if echo "$CHANGED_FILES" | grep -Eq '^apps/(api|dashboard)/'; then
-  run_preflight apps/dashboard npm run build
-fi
-if echo "$CHANGED_FILES" | grep -Eq '(^scripts/ci/|^\.github/|^package[^/]*\.json$|^npm-shrinkwrap\.json$)'; then
-  run_preflight . node scripts/ci/run-basic-check.mjs scripts
-fi
+tests=()
+full=false
+isolated=true
+brain=false
+dashboard=false
+quickcheck=false
+select_test() {
+  local test_path="scripts/ci/__tests__/$1.test.mjs"
+  if [[ ! -f "$test_path" || -L "$test_path" ]]; then full=true; return; fi
+  local selected
+  for selected in "${tests[@]-}"; do
+    [[ "$selected" != "$test_path" ]] || return 0
+  done
+  tests+=("$test_path")
+}
+
+while IFS= read -r path; do
+  case "$path" in
+    */package-lock.json|*/npm-shrinkwrap.json) full=true ;;
+  esac
+  case "$path" in
+    scripts/brain-image-retention/archive.py|scripts/ci/__tests__/fixtures/docker-attestation.tar.gz|scripts/ci/__tests__/basic-brain-archive-host.test.mjs)
+      select_test basic-brain-archive-host ;;
+    packages/workflows/n8n/archive/*|scripts/dev/__tests__/*/*) full=true ;;
+    packages/workflows/n8n/*.json|packages/workflows/workflow-registry.json|packages/workflows/scripts/export-from-n8n.sh|scripts/ci/__tests__/basic-n8n-retirement.test.mjs)
+      select_test basic-n8n-retirement ;;
+    packages/workflows/scripts/compare-test.sh)
+      if [[ -e "$path" || -L "$path" ]]; then full=true; else select_test basic-n8n-retirement; fi ;;
+    packages/workflows/scripts/health-check.sh|scripts/ci/__tests__/basic-workflow-health.test.mjs)
+      select_test basic-workflow-health ;;
+    scripts/quickcheck.sh|scripts/lib/quickcheck-lock.sh|scripts/dev/__tests__/quickcheck-*.test.ts)
+      quickcheck=true ;;
+    scripts/ci/brain-deploy-preflight.mjs|scripts/ci/run-brain-deploy.sh)
+      isolated=false
+      select_test basic-brain-deploy-preflight
+      select_test basic-brain-deploy-certification
+      select_test basic-brain-deploy-routing
+      select_test basic-brain-auto-deploy ;;
+    scripts/ci/__tests__/*/*) full=true ;;
+    scripts/ci/__tests__/basic-*.test.mjs|scripts/ci/__tests__/brain-source-only-deploy.test.mjs|scripts/ci/__tests__/run-basic-check.test.mjs)
+      isolated=false
+      name=${path##*/}
+      select_test "${name%.test.mjs}" ;;
+    packages/brain/*) brain=true ;;
+    apps/api/*|apps/dashboard/*) dashboard=true ;;
+    scripts/*|.github/*) full=true ;;
+    *.md) ;;
+    *) full=true ;;
+  esac
+done <<< "$CHANGED_FILES"
+
+(
+  if $full || $brain || $dashboard || $quickcheck || ! $isolated; then
+    acquire_lock_at "$_GIT_COMMON/quickcheck"
+    if [[ "$REPO_ROOT" != "$MAIN_REPO_ROOT" ]]; then
+      link_missing_node_modules "$ROOT_NM" "$REPO_ROOT/node_modules"
+      for package_dir in packages/brain apps/api apps/dashboard; do
+        link_missing_node_modules \
+          "$MAIN_REPO_ROOT/$package_dir/node_modules" \
+          "$REPO_ROOT/$package_dir/node_modules"
+      done
+    fi
+  fi
+  if $dashboard; then run_preflight apps/dashboard npm run build; fi
+  if $full; then
+    run_preflight . node scripts/ci/run-basic-check.mjs scripts
+  else
+    if $brain; then run_preflight packages/brain npm run lint; fi
+    if $quickcheck; then
+      run_preflight . npx --no-install vitest run --config scripts/dev/vitest.config.mjs scripts/dev/__tests__/quickcheck
+    fi
+    if (( ${#tests[@]} )); then run_preflight . node --test "${tests[@]}"; fi
+  fi
+  [[ "$PASS" == true ]]
+) || PASS=false
 
 END_TIME=$(date +%s)
 echo -e "${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
