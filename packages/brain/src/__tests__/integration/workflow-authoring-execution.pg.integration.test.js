@@ -73,7 +73,11 @@ function prepareFixedGitSkill(dir,f){
  writeFileSync(join(dir,'skills/pure/SKILL.md'),f.content);
  writeFileSync(join(dir,'contracts/pure.json'),JSON.stringify(Object.fromEntries(Object.entries(f.definition).filter(([key])=>key!=='source'))));
  git(['init','-b','cp-authoring-fixture']);git(['config','user.name','Authoring fixture']);git(['config','user.email','fixture@example.invalid']);git(['add','.']);git(['commit','-m','test: fixed pure authoring skill']);
- f.definition.source.revision=git(['rev-parse','HEAD']);f.reader=source=>git(['show',`${source.revision}:${source.path}`]);
+ f.definition.source.revision=git(['rev-parse','HEAD']);
+ f.reader=({revision,path},{allowMissing=false}={})=>{
+  if(allowMissing&&!git(['ls-tree',revision,'--',path]))return null;
+  return git(['show',`${revision}:${path}`]);
+ };
 }
 
 it('固定Git读取器只允许可选路径缺失，必需文件缺失和版本错误仍抛出',()=>{
