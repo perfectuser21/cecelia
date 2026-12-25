@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 
 const safety = vi.hoisted(() => ({
   query: vi.fn(async () => { throw new Error('launchd_test_canonical_db_forbidden'); }),
@@ -12,6 +12,7 @@ vi.mock('../incident-reporter.js', () => ({ reportIncident: vi.fn().mockResolved
 import {
   runLaunchdPatrol,
   __resetLaunchdPatrolForTest,
+  MUST_RUN_DAEMONS,
   MUST_LISTEN_PORTS,
   MUST_LOAD_DAEMONS,
 } from '../launchd-patrol.js';
@@ -52,6 +53,16 @@ function makeExec(overrides = {}) {
   });
 }
 
+function makeAsyncExec(overrides) {
+  const exec = makeExec(overrides);
+  return async (cmd) => exec(cmd);
+}
+
+function addTestPort() {
+  MUST_LISTEN_PORTS.push({ port: 12345, name: 'test-api' });
+  onTestFinished(() => { MUST_LISTEN_PORTS.pop(); });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   __resetLaunchdPatrolForTest();
@@ -70,27 +81,45 @@ describe('launchd-patrol manifest 核对', () => {
     expect(r.ok).toBe(true);
     expect(r.anomalies).toEqual([]);
     expect(exec).not.toHaveBeenCalledWith('launchctl print system/com.cecelia.smoke-nightly');
-    expect(r.checked).toBe(5);
+    expect(r.checked).toBe(1);
     expect(sendBark).not.toHaveBeenCalled();
     expect(raise).not.toHaveBeenCalled();
     expect(reportIncident).not.toHaveBeenCalled();
   });
 
-  it('必跑 daemon 被 disabled → 检出 + Bark(6h dedupe) + raise P1', async () => {
+  it('桥接、保活和旧刷新器已停用，3457 已关闭，只巡检现役防火墙', async () => {
+    const disabledOut = [
+      '"com.cecelia.bridge" => disabled',
+      '"com.cecelia.bridge-keepalive" => disabled',
+      '"com.cecelia.token-refresh" => disabled',
+    ].join('\n');
+    const exec = makeExec({ disabledOut, portDown: [3457] });
+    const result = await runLaunchdPatrol({ exec, inContainer: false });
+    expect(result.anomalies).toEqual([]);
+    expect(exec.mock.calls).toEqual([
+      ['launchctl print-disabled system'],
+      ['launchctl print system/com.cecelia.pf-firewall'],
+    ]);
+    expect(sendBark).not.toHaveBeenCalled();
+    expect(raise).not.toHaveBeenCalled();
+    expect(reportIncident).not.toHaveBeenCalled();
+  });
+
+  it('防火墙被 disabled → 检出 + Bark(6h dedupe) + raise P1', async () => {
     const disabledOut = HEALTHY_DISABLED_OUT.replace(
       '"com.n8n" => disabled',
-      '"com.n8n" => disabled\n\t\t"com.cecelia.bridge" => disabled',
+      '"com.n8n" => disabled\n\t\t"com.cecelia.pf-firewall" => disabled',
     );
     const r = await runLaunchdPatrol({ exec: makeExec({ disabledOut }), inContainer: false });
-    expect(r.anomalies).toContain('disabled:com.cecelia.bridge');
+    expect(r.anomalies).toContain('disabled:com.cecelia.pf-firewall');
     expect(reportIncident).toHaveBeenCalledTimes(1);
     expect(reportIncident).toHaveBeenCalledWith(
-      'launchd-patrol', 'launchd-patrol:com.cecelia.bridge', 'p1',
-      { anomaly: 'disabled:com.cecelia.bridge', msg: '宿主 launchd 巡检发现 1 项异常: disabled:com.cecelia.bridge' },
+      'launchd-patrol', 'launchd-patrol:com.cecelia.pf-firewall', 'p1',
+      { anomaly: 'disabled:com.cecelia.pf-firewall', msg: '宿主 launchd 巡检发现 1 项异常: disabled:com.cecelia.pf-firewall' },
     );
     expect(sendBark).toHaveBeenCalledWith(
       'launchd 巡检异常',
-      expect.stringContaining('disabled:com.cecelia.bridge'),
+      expect.stringContaining('disabled:com.cecelia.pf-firewall'),
       expect.objectContaining({
         dedupeKey: expect.stringContaining('launchd-patrol:'),
         dedupeTtlSec: 6 * 3600,
@@ -99,31 +128,33 @@ describe('launchd-patrol manifest 核对', () => {
     expect(raise).toHaveBeenCalledWith(
       'P1',
       'launchd_patrol_anomaly',
-      expect.stringContaining('disabled:com.cecelia.bridge'),
+      expect.stringContaining('disabled:com.cecelia.pf-firewall'),
     );
   });
 
   it('daemon 未加载（launchctl print 非零退出）→ not_loaded 检出', async () => {
     const r = await runLaunchdPatrol({
-      exec: makeExec({ notLoaded: ['com.cecelia.token-refresh'] }),
+      exec: makeAsyncExec({ notLoaded: ['com.cecelia.pf-firewall'] }),
       inContainer: false,
     });
-    expect(r.anomalies).toEqual(['not_loaded:com.cecelia.token-refresh']);
+    expect(r.anomalies).toEqual(['not_loaded:com.cecelia.pf-firewall']);
     expect(reportIncident).toHaveBeenCalledTimes(1);
-    expect(reportIncident).toHaveBeenCalledWith('launchd-patrol', 'launchd-patrol:com.cecelia.token-refresh', 'p1', {
-      anomaly: 'not_loaded:com.cecelia.token-refresh', msg: '宿主 launchd 巡检发现 1 项异常: not_loaded:com.cecelia.token-refresh',
+    expect(reportIncident).toHaveBeenCalledWith('launchd-patrol', 'launchd-patrol:com.cecelia.pf-firewall', 'p1', {
+      anomaly: 'not_loaded:com.cecelia.pf-firewall', msg: '宿主 launchd 巡检发现 1 项异常: not_loaded:com.cecelia.pf-firewall',
     });
   });
 
   it('必跑 daemon state 非 running → not_running 检出', async () => {
+    MUST_RUN_DAEMONS.push('com.example.worker');
+    onTestFinished(() => { MUST_RUN_DAEMONS.pop(); });
     const r = await runLaunchdPatrol({
-      exec: makeExec({ notRunning: ['com.cecelia.bridge'] }),
+      exec: makeExec({ notRunning: ['com.example.worker'] }),
       inContainer: false,
     });
-    expect(r.anomalies).toEqual(['not_running:com.cecelia.bridge']);
+    expect(r.anomalies).toEqual(['not_running:com.example.worker']);
     expect(reportIncident).toHaveBeenCalledTimes(1);
-    expect(reportIncident).toHaveBeenCalledWith('launchd-patrol', 'launchd-patrol:com.cecelia.bridge', 'p1', {
-      anomaly: 'not_running:com.cecelia.bridge', msg: '宿主 launchd 巡检发现 1 项异常: not_running:com.cecelia.bridge',
+    expect(reportIncident).toHaveBeenCalledWith('launchd-patrol', 'launchd-patrol:com.example.worker', 'p1', {
+      anomaly: 'not_running:com.example.worker', msg: '宿主 launchd 巡检发现 1 项异常: not_running:com.example.worker',
     });
   });
 
@@ -146,14 +177,15 @@ describe('launchd-patrol manifest 核对', () => {
   });
 
   it('端口不通 → port_down 检出', async () => {
+    addTestPort();
     const r = await runLaunchdPatrol({
-      exec: makeExec({ portDown: [3457] }),
+      exec: makeAsyncExec({ portDown: [12345] }),
       inContainer: false,
     });
-    expect(r.anomalies).toEqual(['port_down:3457(cecelia-bridge)']);
+    expect(r.anomalies).toEqual(['port_down:12345(test-api)']);
     expect(reportIncident).toHaveBeenCalledTimes(1);
-    expect(reportIncident).toHaveBeenCalledWith('launchd-patrol', 'launchd-patrol:3457(cecelia-bridge)', 'p1', {
-      anomaly: 'port_down:3457(cecelia-bridge)', msg: '宿主 launchd 巡检发现 1 项异常: port_down:3457(cecelia-bridge)',
+    expect(reportIncident).toHaveBeenCalledWith('launchd-patrol', 'launchd-patrol:12345(test-api)', 'p1', {
+      anomaly: 'port_down:12345(test-api)', msg: '宿主 launchd 巡检发现 1 项异常: port_down:12345(test-api)',
     });
   });
 
@@ -165,7 +197,7 @@ describe('launchd-patrol manifest 核对', () => {
 
   it('宿主不可达（连通性探针失败）→ fail-open，不产生服务异常不告警', async () => {
     const r = await runLaunchdPatrol({
-      exec: makeExec({ hostUnreachable: true }),
+      exec: makeAsyncExec({ hostUnreachable: true }),
       inContainer: false,
     });
     expect(r.ok).toBe(false);
@@ -214,14 +246,15 @@ describe('launchd-patrol gate 与 ssh 逃逸', () => {
 // 一个结果里每个异常都必须委托事故记录，冷却内不得重复发送。
 describe('launchd-patrol incident 委托隔离', () => {
   it('多异常各记一次，15min gate 内不重记、不重发告警', async () => {
-    const exec = makeExec({ notLoaded: ['com.cecelia.token-refresh'], portDown: [3457] });
+    addTestPort();
+    const exec = makeExec({ notLoaded: ['com.cecelia.pf-firewall'], portDown: [12345] });
     const t0 = 1_800_000_000_000;
     const result = await runLaunchdPatrol({ exec, inContainer: false, now: t0 });
-    expect(result.anomalies).toEqual(['not_loaded:com.cecelia.token-refresh', 'port_down:3457(cecelia-bridge)']);
-    const msg = '宿主 launchd 巡检发现 2 项异常: not_loaded:com.cecelia.token-refresh, port_down:3457(cecelia-bridge)';
+    expect(result.anomalies).toEqual(['not_loaded:com.cecelia.pf-firewall', 'port_down:12345(test-api)']);
+    const msg = '宿主 launchd 巡检发现 2 项异常: not_loaded:com.cecelia.pf-firewall, port_down:12345(test-api)';
     expect(reportIncident.mock.calls).toEqual([
-      ['launchd-patrol', 'launchd-patrol:com.cecelia.token-refresh', 'p1', { anomaly: 'not_loaded:com.cecelia.token-refresh', msg }],
-      ['launchd-patrol', 'launchd-patrol:3457(cecelia-bridge)', 'p1', { anomaly: 'port_down:3457(cecelia-bridge)', msg }],
+      ['launchd-patrol', 'launchd-patrol:com.cecelia.pf-firewall', 'p1', { anomaly: 'not_loaded:com.cecelia.pf-firewall', msg }],
+      ['launchd-patrol', 'launchd-patrol:12345(test-api)', 'p1', { anomaly: 'port_down:12345(test-api)', msg }],
     ]);
     expect(sendBark).toHaveBeenCalledTimes(1);
     expect(raise).toHaveBeenCalledTimes(1);

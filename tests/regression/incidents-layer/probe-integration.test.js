@@ -77,11 +77,8 @@ function expectIncident(probe, fingerprint, severity, evidence) {
 // 白名单只提供stdout，绝不执行launchctl、nc或SSH。
 function launchdOutput(disabled = false) {
   const outputs = new Map([
-    ['launchctl print-disabled system', disabled ? '"com.cecelia.bridge" => disabled' : ''],
-    ['launchctl print system/com.cecelia.bridge', 'state = running'],
-    ...['bridge-keepalive', 'token-refresh', 'pf-firewall', 'coding-workflow-runner']
-      .map(name => [`launchctl print system/com.cecelia.${name}`, 'state = running']),
-    ['nc -z -G 3 localhost 3457', ''],
+    ['launchctl print-disabled system', disabled ? '"com.cecelia.pf-firewall" => disabled' : '"com.cecelia.bridge" => disabled'],
+    ['launchctl print system/com.cecelia.pf-firewall', 'state = not running'],
   ]);
   return vi.fn(command => {
     if (!outputs.has(command)) {
@@ -95,11 +92,11 @@ describe('真实探针红信号经reporter到SQL边界', () => {
   it('launchd禁用服务写入规范fingerprint与异常证据', async () => {
     const exec = launchdOutput(true);
     const result = await runLaunchdPatrol({ now: 2_000_000, inContainer: false, exec });
-    expect(result).toMatchObject({ ok: true, anomalies: ['disabled:com.cecelia.bridge'] });
-    expect(exec).not.toHaveBeenCalledWith('launchctl print system/com.cecelia.bridge');
-    expectIncident('launchd-patrol', 'launchd-patrol:com.cecelia.bridge', 'p1', {
-      anomaly: 'disabled:com.cecelia.bridge',
-      msg: '宿主 launchd 巡检发现 1 项异常: disabled:com.cecelia.bridge',
+    expect(result).toMatchObject({ ok: true, anomalies: ['disabled:com.cecelia.pf-firewall'] });
+    expect(exec).not.toHaveBeenCalledWith('launchctl print system/com.cecelia.pf-firewall');
+    expectIncident('launchd-patrol', 'launchd-patrol:com.cecelia.pf-firewall', 'p1', {
+      anomaly: 'disabled:com.cecelia.pf-firewall',
+      msg: '宿主 launchd 巡检发现 1 项异常: disabled:com.cecelia.pf-firewall',
     });
     expect(boundary.raise).toHaveBeenCalledWith('P1', 'launchd_patrol_anomaly', expect.any(String));
     expect(boundary.sendBark).toHaveBeenCalledOnce();
