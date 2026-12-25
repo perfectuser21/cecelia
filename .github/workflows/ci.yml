@@ -239,6 +239,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: 等待当前工作流运行记录可读
+        shell: node {0}
+        timeout-minutes: 6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          const { GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GH_TOKEN } = process.env;
+          const url = `https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}`;
+          class RunError extends Error {}
+          async function waitForRun() {
+            const deadline = performance.now() + 300_000;
+            for (let delay = 2000; ; delay = Math.min(delay * 2, 30_000)) {
+              const remaining = Math.floor(deadline - performance.now());
+              if (remaining <= 0) break;
+              const response = await fetch(url, {
+                headers: { Authorization: `Bearer ${GH_TOKEN}` },
+                redirect: 'error',
+                signal: AbortSignal.timeout(Math.min(remaining, 15_000)),
+              });
+              if (response.status === 200) {
+                const run = await response.json();
+                if (run.id !== Number(GITHUB_RUN_ID) || run.run_attempt !== Number(GITHUB_RUN_ATTEMPT) ||
+                    run.repository?.full_name !== GITHUB_REPOSITORY) {
+                  throw new RunError('运行记录身份不符');
+                }
+                return;
+              }
+              if (response.status !== 404) throw new RunError(`读取运行记录失败 HTTP ${response.status}`);
+              if (performance.now() + delay >= deadline) break;
+              await new Promise(resolve => setTimeout(resolve, delay));
+            }
+            throw new RunError('等待运行记录超时');
+          }
+          waitForRun().catch(error => {
+            console.error(error instanceof RunError ? error.message : '运行记录请求或解析失败');
+            process.exitCode = 1;
+          });
       - uses: github/codeql-action/init@v4
         with:
           languages: '${{ matrix.language }}'
