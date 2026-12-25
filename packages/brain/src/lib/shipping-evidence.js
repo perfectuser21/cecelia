@@ -217,13 +217,18 @@ export function preservesShippingEvidence(previous, candidate) {
     && Object.entries(old.dod_evidence).every(([key, value]) => candidate.dod_evidence?.[key] === value);
 }
 
-export function shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql}) {
+export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql}) {
   const rows = arrayElements("candidate->'evidence'");
   const independent = "item.value ?| ARRAY['verifier','head_sha']";
   return `candidate->>'task_id' = tasks.id::text AND candidate->>'stage' = 'candidate'
     AND candidate->'schema_version' = '1'::jsonb AND candidate->>'pr_state' = 'OPEN'
     AND candidate->'merged' = 'false'::jsonb AND candidate->'actor' = ${actorSql}
-    AND (candidate->>'actor' = tasks.claimed_by OR (tasks.claimed_by IS NULL
+    AND (candidate->>'actor' = tasks.claimed_by
+      ${releasedEpoch ? `OR (tasks.status='queued' AND tasks.claimed_by IS NULL AND tasks.claimed_at IS NULL
+        AND EXISTS (SELECT 1 FROM task_leases l WHERE l.task_id=tasks.id AND l.claimer=candidate->>'actor'
+          AND l.claimed_at=${releasedEpoch}::timestamptz AND l.source='claim'
+          AND l.lease_until<=l.released_at AND l.release_reason='expired_requeued'))` : ''}
+      OR (tasks.claimed_by IS NULL
       AND tasks.status = 'failed' AND tasks.payload#>>'{error_details,type}' = 'orphan_detected'))
     AND candidate->>'current_run_id' IS NOT DISTINCT FROM tasks.payload->>'current_run_id'
     AND candidate->>'repo' = coalesce(tasks.payload->>'base_repo',candidate->>'repo')

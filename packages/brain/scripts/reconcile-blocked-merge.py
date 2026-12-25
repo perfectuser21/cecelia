@@ -54,7 +54,7 @@ def open_regular(path, private=False):
     return file
 
 
-def artifacts(task):
+def artifacts(task, grant):
     candidate = task['result']['ship_candidate']
     digests = []
     reports = 0
@@ -69,7 +69,7 @@ def artifacts(task):
         if 'verifier' not in item:
             continue
         report = json.loads(data)['body'] if path.suffix == '.json' else data.decode()
-        base, head = task['payload']['base_sha'], candidate['head_sha']
+        base, head = grant.get('base_sha', task['payload']['base_sha']), candidate['head_sha']
         require(item['head_sha'] == head and item.get('base_sha', base) == base
                 and head in report and base in report and re.match(r'^(?:\*\*)?PASS\b', report),
                 f'独立报告结论或基线、候选不符 {path}')
@@ -126,11 +126,56 @@ def verify_snapshot(task, result, grant):
             '原单快照变化，请读回原单确认')
 
 
+def deployment_artifact(task, deployment):
+    result = task['result']
+    candidate = result['ship_candidate']
+    identity = [task['id'], candidate['head_sha'], result['ship_terminal']['merge_sha'],
+                deployment['brain_sha'], deployment['deployment_id']]
+    data = json.dumps(identity, separators=(',', ':')).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    path = Path(candidate['evidence'][0]['path']).with_name(digest + '.json')
+    return path, digest, data
+
+
+def deployment_proof(task):
+    status = brain('/api/brain/deploy/status')
+    receipt = status['settlement']
+    require(status['settled'] is True and status['git_sha'] == receipt['git_sha']
+            and receipt['outcome'] == 'success' and receipt['business_readback']['status'] == 'passed',
+            '现役发布未确认')
+    deployment = dict(brain_sha=receipt['git_sha'], deployment_id=receipt['deployment_id'])
+    path, _, data = deployment_artifact(task, deployment)
+    try:
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as file:
+            file.write(data)
+    except FileExistsError:
+        with open_regular(path, private=True) as file:
+            require(file.read() == data, '发布产物不一致')
+    return deployment
+
+
 def verify_original(task, grant):
     result = dict(task['result'])
     for key in ('handoff', 'ship_terminal', 'verified_merge_reconciliation'):
         del result[key]
     candidate = result['ship_candidate'] = dict(result['ship_candidate'])
+    if 'direct' in grant:
+        receipt = task['result']['verified_merge_reconciliation']
+        result['ship_terminal'] = receipt['previous_terminal']
+        runtime = receipt['direct']
+        require(runtime['decision_id'] == grant['direct']['decision_id']
+                and runtime['receipt_id'] == grant['direct']['receipt_id']
+                and task['project_id'] == grant['direct']['project_id']
+                and 'director_delivery' not in result, '来源核验回执不符')
+        path, digest, data = deployment_artifact(task, runtime)
+        with open_regular(path, private=True) as file:
+            require(file.read() == data, '发布产物变化')
+        candidate['evidence'] = list(candidate['evidence'])
+        candidate['dod_evidence'] = dict(candidate['dod_evidence'])
+        item = candidate['evidence'].pop()
+        require(item['path'] == str(path) and item['sha256'] == digest
+                and candidate['dod_evidence'].pop(result['ship_terminal']['pending_criteria'][0]) == digest,
+                '发布证据关联不符')
     criterion = grant['criterion']
     if criterion:
         links = candidate.pop('dod_report_links')
@@ -158,7 +203,8 @@ def reconcile(grant, apply):
                         ('repo', 'pr_number', 'pr_url', 'head_sha', 'task_id', 'actor'))
                 and task['id'] == receipt['task_id'] == terminal['task_id'] == task_id
                 and receipt['snapshot'] == grant['snapshot'] and receipt['authority_id'] == grant['authority_id']
-                and receipt['source_status'] == 'blocked' and receipt['source_error'] == 'PR_MERGE_UNVERIFIED'
+                and (receipt['source_status'], receipt['source_error']) == (
+                    ('queued', 'expired_requeued') if 'direct' in grant else ('blocked', 'PR_MERGE_UNVERIFIED'))
                 and re.fullmatch('[0-9a-f]{40}', receipt['merge_sha'])
                 and terminal['pending_criteria'] == [] and result['handoff']['verdict'] == 'PASS'
                 and result['handoff']['next_steps'] == [] and terminal['pr_state'] == 'MERGED'
@@ -166,8 +212,12 @@ def reconcile(grant, apply):
                 '终态或交接回执不一致')
         return {'task_id': task_id, 'status': 'completed', 'read_only': True, 'merge_sha': receipt['merge_sha']}
     verify_snapshot(task, task['result'], grant)
-    require(task['status'] == 'blocked' and task['blocked_reason'] == 'pr_not_merged'
-            and task['blocked_detail']['message'] == 'PR_MERGE_UNVERIFIED', '阻塞原因不符')
+    if 'direct' in grant:
+        require(task['status'] == 'queued' and task['claimed_by'] is None and task['claimed_at'] is None
+                and task['project_id'] == grant['direct']['project_id'], '过期原单身份不符')
+    else:
+        require(task['status'] == 'blocked' and task['blocked_reason'] == 'pr_not_merged'
+                and task['blocked_detail']['message'] == 'PR_MERGE_UNVERIFIED', '阻塞原因不符')
     info = ROOT.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
             and stat.S_IMODE(info.st_mode) == 0o700, '运行目录权限异常')
@@ -175,13 +225,15 @@ def reconcile(grant, apply):
     guard = Path(str(path) + '.flock')
     with open_regular(guard, private=True) as file:
         fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        hashes = artifacts(task)
+        hashes = artifacts(task, grant)
         status = check_runtime(task, grant, path)
         locked = os.fstat(file.fileno())
         require(os.path.samestat(locked, guard.lstat()) and locked.st_size == 0, '客户端退出未确认')
         if not apply:
             return {'task_id': task_id, 'status': status, 'artifacts': len(hashes), 'read_only': True}
         proof = {k: grant[k] for k in ('authority_id', 'epoch', 'owner_sha256', 'thread_id', 'supervisor_pid')}
+        if 'direct' in grant:
+            proof.update(runtime='codex', deployment=deployment_proof(task))
         now = dt.datetime.now(dt.timezone.utc).isoformat(timespec='milliseconds')
         proof.update(status=status, artifacts=hashes, client_exited=True, supervisor_exited=True,
                      stop_requested=False, checked_at=now.replace('+00:00', 'Z'))

@@ -13,7 +13,7 @@ it('按冻结授权复核过期原单，保留历史并单独关联发布证据'
   expect(proposed.result.director_delivery).toBeUndefined();
   const result = { ...proposed.result, verified_merge_reconciliation: { previous_terminal: task.result.ship_terminal } };
   verifyBlockedReplay({ ...task, result }, grant, history);
-  result.ship_candidate.evidence[1].sha256 = sha256;
+  result.ship_candidate.evidence[1].sha256 = 'a'.repeat(64);
   expect(() => verifyBlockedReplay({ ...task, result }, grant, history)).toThrow();
 });
 

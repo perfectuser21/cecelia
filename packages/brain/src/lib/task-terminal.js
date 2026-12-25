@@ -1,3 +1,4 @@
+import { releasedClaimEpoch } from './blocked-merge-authority.js';
 /**
  * task-terminal.js — 任务终态写入的唯一收口（链 bf5088a3 第 2 棒，决策 105a5868 / ec7bf540）。
  *
@@ -263,13 +264,14 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   if (isRelayTerminalStatus(status)) {
     const merge = status === 'completed' ? opts.codingMergeProof : null;
     if (merge && !opts.mergeResult?.director_delivery) where.push("payload->>'director_request' IS DISTINCT FROM 'true'");
+    const releasedEpoch = merge?.recovery ? '$' + push(releasedClaimEpoch(merge.recovery, taskId)) : null;
     const currentStatus = `'${status}'`;
     const durablePostMerge = opts.durablePostMerge === true;
     if (durablePostMerge && (!merge || opts.mergeResult?.[TOONFLOW_POST_MERGE_RELAY]?.state !== 'pending')) {
       throw Error('toonflow_post_merge_relay_required');
     }
     where.push(merge
-      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge, terminal })
+      ? codingPathwayTerminalGateSql(currentStatus, `$${push(merge.prUrl)}`, `$${push(merge.headSha)}`, { durablePostMerge, terminal, releasedEpoch })
       : codingPathwayTerminalGateSql(currentStatus));
   }
   const returning = ['id', 'status', ...toList(opts.returning).filter((c) => c !== 'id' && c !== 'status')];

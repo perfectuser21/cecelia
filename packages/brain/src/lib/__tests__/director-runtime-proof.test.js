@@ -1,0 +1,63 @@
+import { expect, it, vi } from 'vitest';
+import { verifyDirectorRuntime } from '../director-runtime-proof.js';
+
+const task = {
+  id: '507868e0-5757-4330-9b48-50fdede319a5', project_id: 'b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1',
+  result: { ship_candidate: { task_id: '507868e0-5757-4330-9b48-50fdede319a5',
+    repo: 'perfectuser21/cecelia', head_sha: 'a'.repeat(40), pr_number: 7428,
+    pr_url: 'https://github.com/perfectuser21/cecelia/pull/7428' } },
+};
+const pr = { url: task.result.ship_candidate.pr_url, mergedAt: '2026-01-01T00:00:00Z', mergeCommit: { oid: 'b'.repeat(40) }, headRefOid: 'a'.repeat(40) };
+const version = 'c'.repeat(40);
+const invocation = 'd'.repeat(32);
+const git_sha = 'e'.repeat(40);
+const settlement = {
+  git_sha, outcome: 'success', business_readback: { status: 'passed' },
+  deployment_id: '58ed5b24-48cc-46f6-8ff2-26f117e68726', confirmed_at: '2026-01-01T00:01:00Z',
+};
+const deployment = { status: 'success', git_sha, settled: true, settlement };
+const check = (overrides = {}) => verifyDirectorRuntime(task, pr, {
+  env: { GIT_SHA: git_sha, ENV_REGION: 'us' }, observe: async () => ({ version, invocation, events: [] }),
+  release: async () => deployment, changed: () => false, probe: async () => ({ reversible: 4, protected: 2, automationDenied: true }),
+  ...overrides,
+});
+
+it('正式发布的现役后继版通过实际工具核验后可验收，不生成投递回执', async () => {
+  const proof = await check();
+  expect(proof).toMatchObject({ director_sha: version, brain_sha: git_sha, deployment_id: settlement.deployment_id });
+  expect(proof).not.toHaveProperty('director_delivery');
+});
+
+it.each([
+  { outcome: 'recovered' }, { git_sha: version }, { confirmed_at: '2025-12-31T23:59:00Z' },
+  { deployment_id: null }, { business_readback: { status: 'failed' } },
+])('正式发布收据不符时不执行现役探测 %j', async patch => {
+  const probe = vi.fn();
+  await expect(check({ release: async () => ({ ...deployment, settlement: { ...settlement, ...patch } }), probe }))
+    .rejects.toMatchObject({ code: 'DIRECTOR_RELEASE_UNVERIFIED' });
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it('进程未核实、主线不含候选或授权行为退化都不能验收', async () => {
+  for (const overrides of [
+    { observe: async () => ({ version }) },
+    { changed: () => true },
+    { probe: async () => { throw Error('merge-base'); } },
+    { probe: async () => ({ reversible: 4, protected: 2, automationDenied: false }) },
+  ]) await expect(check(overrides)).rejects.toMatchObject({ code: 'DIRECTOR_RUNTIME_UNVERIFIED' });
+});
+
+
+it.each([
+  { settled: false }, { status: 'running' }, { git_sha: version },
+])('拒绝未结算或运行版本不符的发布 %j', async patch => {
+  await expect(check({ release: async () => ({ ...deployment, ...patch }) }))
+    .rejects.toMatchObject({ code: 'DIRECTOR_RELEASE_UNVERIFIED' });
+});
+
+it('候选不属于原任务时不探测宿主', async () => {
+  const release = vi.fn();
+  await expect(verifyDirectorRuntime({ ...task, id: task.project_id }, pr,
+    { env: { GIT_SHA: git_sha, ENV_REGION: 'us' }, release })).rejects.toMatchObject({ code: 'DIRECTOR_REQUEST_MISMATCH' });
+  expect(release).not.toHaveBeenCalled();
+});

@@ -24,7 +24,7 @@ export async function seedSource(db, grant) {
       anchor_generation int,supersedes_receipt_id uuid,evidence jsonb);
     CREATE TABLE task_leases(task_id uuid PRIMARY KEY,claimer text,source text,claimed_at timestamptz,
       lease_until timestamptz,released_at timestamptz,release_reason text,on_expire text,requeue_count int);
-    CREATE TABLE task_runs(task_id uuid,ended_at timestamptz,status text);
+    CREATE TABLE task_runs(task_id uuid,run_id uuid,context jsonb,result jsonb,ended_at timestamptz,status text);
     CREATE TABLE initiative_runs(current_task_id uuid);
     CREATE TABLE headed_task_takeovers(task_id uuid);
     CREATE TABLE kernel_controller_sessions(task_id uuid,status text);

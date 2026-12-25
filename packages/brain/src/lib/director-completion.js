@@ -10,6 +10,10 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
   const receipt = await verifyDirector(task, pr);
   if (!receipt && !task.payload?.director_request) return null;
   if (!receipt?.director_delivery) throw directorCompletionError('DIRECTOR_DELIVERY_MISSING');
+  return { director_delivery: receipt.director_delivery, ...checkDirectorHandoff(task, pr, patch) };
+}
+
+export function checkDirectorHandoff(task, pr, patch) {
   const ship_terminal = patch?.ship_terminal ?? task.result?.ship_terminal;
   const handoff = patch?.handoff ?? task.result?.handoff;
   if (!shippingTerminalMatches(task.result, ship_terminal) || ship_terminal.merge_sha !== pr.mergeCommit?.oid
@@ -20,5 +24,5 @@ export async function directorCompletion(task, pr, patch, verifyDirector = verif
     || !Array.isArray(handoff.artifacts?.pr_urls) || !handoff.artifacts.pr_urls.includes(pr.url)) {
     throw directorCompletionError('DIRECTOR_HANDOFF_MISSING');
   }
-  return { director_delivery: receipt.director_delivery, ship_terminal, handoff };
+  return { ship_terminal, handoff };
 }
