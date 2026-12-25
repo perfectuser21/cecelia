@@ -73,6 +73,19 @@ test('同版错 ID、错 SHA、别名、外部摘要、prev 和所有容器引�
   }
 });
 
+test('标签重指后仍保护停止容器的 Docker Hub 标签和带摘要引用', () => {
+  for (const registry of ['docker.io/', 'index.docker.io/', '']) {
+    for (const namespace of ['', 'library/']) {
+      for (const digest of ['', '@' + id(8)]) {
+        const f = fixture();
+        const source = registry + namespace + tag(3) + digest;
+        f.snapshot.containers.push({ id: 'b'.repeat(64), name: '/old', running: false, image_id: id(8), source });
+        assert.deepEqual(f.eligible(), [1,2,4,5].map(tag), source);
+      }
+    }
+  }
+});
+
 test('外部身份不能顶替 pending，清理在途、回退、收账或锁持有人变化均拒绝', () => {
   for (const change of [
     f => { f.ledger.pending.deployment_id = randomUUID(); },

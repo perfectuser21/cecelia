@@ -42,7 +42,8 @@ export function retiredImages(snapshot, ledger, row, request, owner, now = Date.
     .map(tag => tag.slice(prefix.length)).filter(tag => VERSION.test(tag))));
   const protectedVersions = new Set([request.version, ...[...versions].sort(byVersion).slice(0, 5),
     ...[...new Set(successes.map(x => x.version))].slice(0, 5)]);
-  const references = new Set(snapshot.containers.map(x => x.source.replace(/^(docker\.io\/)?library\//, '')));
+  const references = new Set(snapshot.containers.map(({ source }) =>
+    source.split('@', 1)[0].replace(/^(?:(?:index\.)?docker\.io\/)?(?:library\/)?/, '')));
   const candidates = [];
   for (const success of successes.slice(5).reverse()) {
     const { image_id: id, version, git_sha } = success;
