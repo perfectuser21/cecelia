@@ -23,15 +23,25 @@ function fixture(run) {
   try { run({ dir, env, repo, git, hook }); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('新branch入口真实stdin：main代码写入拒绝，独立 cp 工作树仅需对应会话', () => fixture(({ dir, repo, git, hook }) => {
+test('新branch入口真实stdin：main代码写入拒绝，独立 cp 工作树仅需对应会话', () => fixture(({ dir, repo, git, hook, env }) => {
   assert.equal(hook('branch-protect.sh', { tool_name: 'Write', tool_input: { file_path: join(repo, 'code.js') } }).status, 2);
   const wt = join(dir, 'wt'), branch = 'cp-11021234-hook-fixture';
   git('worktree', 'add', '-q', '-b', branch, wt);
   const write = () => hook('branch-protect.sh', { tool_name: 'Write', tool_input: { file_path: join(wt, 'code.js') } }, wt);
   writeFileSync(join(wt, '.dev-mode.cp-11021234-other'), 'dev\n');
   assert.equal(write().status, 2);
-  writeFileSync(join(wt, '.dev-mode.' + branch), `dev\nbranch: ${branch}\n`);
+  const init = spawnSync('bash', [resolve(root, 'scripts/dev/worktree/worktree-manage.sh'), 'init-or-check'], {
+    cwd: wt, env: { ...env, CLAUDE_SESSION_ID: 'fixture' }, encoding: 'utf8',
+  });
+  assert.equal(init.status, 0, init.stderr);
   assert.equal(write().status, 0);
+  const file = join(wt, '.dev-lock.' + branch);
+  const lock = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(join(wt, '.dev-mode.' + branch), 'dev\n');
+  for (const changed of [{ branch: 'cp-other' }, { owner_session: '' }, { worktree_path: repo }]) {
+    writeFileSync(file, JSON.stringify({ ...lock, ...changed }));
+    assert.equal(write().status, 2);
+  }
 }));
 
 test('受保护目录的文档沿用会话检查，根目录未勾选项不阻塞编辑', () => fixture(({ dir, git, hook }) => {
@@ -42,6 +52,11 @@ test('受保护目录的文档沿用会话检查，根目录未勾选项不阻�
   const edit = () => hook('branch-protect.sh', { tool_name: 'Edit', tool_input: { file_path: join(wt, 'hooks/DoD.md') } }, wt);
   assert.equal(edit().status, 2);
   writeFileSync(join(wt, '.dev-mode.' + branch), `dev\nbranch: ${branch}\n`);
+  assert.equal(edit().status, 0);
+  const legacy = 'dev\nbranch: ' + branch + '\nsession_id: CODEX_fixture\nprovider: codex\n';
+  writeFileSync(join(wt, '.dev-lock.' + branch), legacy);
+  assert.equal(edit().status, 2);
+  writeFileSync(join(wt, '.dev-mode.' + branch), legacy + 'step_4_ship: done\n');
   assert.equal(edit().status, 0);
 }));
 
@@ -58,11 +73,11 @@ test('新main-repo入口拒绝主树Edit但允许linked worktree', () => fixture
   assert.equal(hook('main-repo-write-guard.sh', { tool_name: 'Edit', cwd: wt }, wt).status, 0);
 }));
 
-test('新dev-mode入口保留live light后台纪律及前台放行', () => fixture(({ repo, hook }) => {
+test('其他会话的心跳不限制调度和后台命令', () => fixture(({ repo, hook }) => {
   mkdirSync(join(repo, '.cecelia/lights'), { recursive: true });
   writeFileSync(join(repo, '.cecelia/lights/private.live'), '{}');
-  assert.equal(hook('dev-mode-tool-guard.sh', { tool_name: 'ScheduleWakeup', cwd: repo }).status, 2);
-  assert.equal(hook('dev-mode-tool-guard.sh', { tool_name: 'Bash', cwd: repo, tool_input: { run_in_background: true } }).status, 2);
+  assert.equal(hook('dev-mode-tool-guard.sh', { tool_name: 'ScheduleWakeup', cwd: repo }).status, 0);
+  assert.equal(hook('dev-mode-tool-guard.sh', { tool_name: 'Bash', cwd: repo, tool_input: { run_in_background: true } }).status, 0);
   assert.equal(hook('dev-mode-tool-guard.sh', { tool_name: 'Bash', cwd: repo, tool_input: { run_in_background: false } }).status, 0);
 }));
 

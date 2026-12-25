@@ -31,7 +31,6 @@ const manifest: FeatureManifest = {
     { path: '/initiatives/:id', component: 'InitiativeDetail' },
     // Planner (PlannerOverview removed — use CommandCenter)
     { path: '/planner', redirect: '/dashboard/command' },
-    { path: '/scheduler', component: 'Scheduler' },
     { path: '/today', component: 'TodayPlan' },
     { path: '/roadmap', component: 'RoadmapPage' },
     // Canvas removed — use ProjectPanorama
@@ -50,7 +49,6 @@ const manifest: FeatureManifest = {
     { path: '/company/ai-team/live-status/:instance/:executionId', component: 'CompanyLiveStatusDetail' },
     // Redirects from old /ops/* paths
     { path: '/ops/planner', redirect: '/dashboard/command' },
-    { path: '/ops/scheduler', redirect: '/scheduler' },
     { path: '/ops/roadmap', redirect: '/roadmap' },
     { path: '/ops/panorama', redirect: '/panorama' },
     { path: '/ops/panorama/canvas', redirect: '/work/project-panorama' },
@@ -67,7 +65,6 @@ const manifest: FeatureManifest = {
     ProjectCompare: () => import('./pages/ProjectCompare'),
     ProjectDetail: () => import('./pages/ProjectDetail'),
     InitiativeDetail: () => import('./pages/InitiativeDetail'),
-    Scheduler: () => import('./pages/Scheduler'),
     TodayPlan: () => import('./components/TodayPlan'),
     RoadmapView: () => import('./pages/RoadmapView'),
     RoadmapPage: () => import('./pages/RoadmapPage'),

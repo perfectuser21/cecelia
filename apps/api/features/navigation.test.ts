@@ -9,6 +9,19 @@ describe('Cecelia 主导航', () => {
     config = await buildCoreConfig();
   });
 
+  it('旧 PRD 调度地址只转到需要登录的任务列表', () => {
+    for (const path of ['/scheduler', '/ops/scheduler', '/today/scheduler', '/today/queue']) {
+      expect(config.allRoutes.filter(route => route.path === path)).toEqual([
+        expect.objectContaining({ redirect: '/workbench/tasks' }),
+      ]);
+    }
+    expect(config.allRoutes.find(route => route.path === '/workbench/tasks')).toMatchObject({
+      component: 'WorkbenchTasks', requireAuth: true,
+    });
+    expect(config.pageComponents.WorkbenchTasks).toBeTypeOf('function');
+    expect(config.pageComponents.Scheduler).toBeUndefined();
+  });
+
   it('只展示三个可折叠分类及其职责内的入口', () => {
     expect(config.navGroups).toHaveLength(1);
     expect(config.navGroups[0].title).toBe('');

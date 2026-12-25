@@ -188,15 +188,12 @@ cmd_init_or_check() {
 
     if [[ "$git_dir" == *"worktrees"* ]]; then
         echo "✅ 已在 worktree 中"
-        local current_branch project_root dev_mode_file dev_lock_file
+        local current_branch project_root dev_lock_file
         current_branch=$(git rev-parse --abbrev-ref HEAD)
         project_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-        dev_mode_file="$project_root/.dev-mode.${current_branch}"
         dev_lock_file="$project_root/.dev-lock.${current_branch}"
 
         if [[ ! -f "$dev_lock_file" ]]; then
-            # v17.0.0: owner_session 必须是 Claude session UUID（从父 claude cmdline 解析），
-            # 否则 Stop Hook 无法按 session_id 精确匹配
             local _claude_sid
             _claude_sid=$(_resolve_claude_session_id)
             [[ -z "$_claude_sid" ]] && _claude_sid="${CLAUDE_SESSION_ID:-unknown}"

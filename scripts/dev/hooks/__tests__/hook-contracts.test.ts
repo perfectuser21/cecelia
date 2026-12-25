@@ -1,18 +1,3 @@
-/**
- * Hook 契约集成测试
- *
- * 测试 branch-protect.sh 的隐式契约：
- *   1. .dev-mode 文件格式契约
- *   2. Worktree 检测契约
- *   3. hook-utils 共享函数契约
- *
- * 这些测试在真实的 git repo + worktree 环境中运行，
- * 确保修改一个 hook 不会破坏另一个。
- *
- * NOTE: vitest 子进程中 bash 管道不工作（已知限制），
- * 因此 hook 的 `INPUT=$(cat)` 被 patch 为从环境变量读取。
- */
-
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -23,27 +8,16 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 
 const DEV_ROOT = path.resolve(__dirname, "../..");
 
-// System PATH — inherit fully so git, jq, etc. are available
-const SYSTEM_PATH = process.env.PATH ?? "/usr/bin:/bin";
-
-// ── Helpers ────────────────────────────────────────────────────────────
-
 interface TestEnv {
   mainRepo: string;
   worktree: string;
   branch: string;
-  mockBin: string;
 }
 
-/**
- * Run a bash script, return { exitCode, stdout, stderr }.
- * Pass hookInput via HOOK_INPUT env var (vitest stdin piping is broken).
- */
 function runBash(
   script: string,
   cwd: string,
-  hookInput?: string,
-  extraEnv?: Record<string, string>
+  hookInput?: string
 ): { exitCode: number; stdout: string; stderr: string } {
   // 清除 git 环境变量，防止外层 git 仓库干扰测试中的临时 repo
   const cleanEnv = { ...(process.env as Record<string, string>) };
@@ -52,21 +26,14 @@ function runBash(
       delete cleanEnv[key];
     }
   }
-  const env: Record<string, string> = {
-    ...cleanEnv,
-    HOME: os.homedir(),
-    ...extraEnv,
-  };
-  if (hookInput) {
-    env.HOOK_INPUT = hookInput;
-  }
   try {
     const stdout = execFileSync("/bin/bash", [script], {
       encoding: "utf-8",
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 15_000,
-      env,
+      env: cleanEnv,
+      input: hookInput,
     });
     return { exitCode: 0, stdout, stderr: "" };
   } catch (err: unknown) {
@@ -77,20 +44,6 @@ function runBash(
       stderr: e.stderr ?? "",
     };
   }
-}
-
-/**
- * Patch a hook script's `INPUT=$(cat)` to read from HOOK_INPUT env var.
- * This is needed because vitest child processes can't pipe stdin.
- */
-function patchHookStdin(hookPath: string): void {
-  let content = fs.readFileSync(hookPath, "utf-8");
-  // branch-protect: INPUT=$(cat)
-  content = content.replace(
-    /^INPUT=\$\(cat\)$/m,
-    'INPUT="${HOOK_INPUT:-$(cat)}"'
-  );
-  fs.writeFileSync(hookPath, content);
 }
 
 /** Create an isolated git repo + worktree for testing */
@@ -112,29 +65,7 @@ function createTestEnv(name: string): TestEnv {
   const worktree = path.join(base, "wt");
   execFileSync("git", ["-C", mainRepo, "worktree", "add", worktree, branch], { encoding: "utf-8" });
 
-  // Copy engine libs
-  const libDir = path.join(worktree, "scripts/dev/lib");
-  fs.mkdirSync(libDir, { recursive: true });
-  for (const f of ["hook-utils.sh"]) {
-    const src = path.resolve(DEV_ROOT, "lib", f);
-    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(libDir, f));
-  }
-
-  // Copy and patch hooks
-  const hookDir = path.join(worktree, "scripts/dev/hooks");
-  fs.mkdirSync(hookDir, { recursive: true });
-  for (const f of ["branch-protect.sh"]) {
-    const src = path.resolve(DEV_ROOT, "hooks", f);
-    if (fs.existsSync(src)) {
-      fs.copyFileSync(src, path.join(hookDir, f));
-      patchHookStdin(path.join(hookDir, f));
-    }
-  }
-
-  const mockBin = path.join(base, "mock-bin");
-  fs.mkdirSync(mockBin, { recursive: true });
-
-  return { mainRepo, worktree, branch, mockBin };
+  return { mainRepo, worktree, branch };
 }
 
 /** Clean up test environment */
@@ -151,112 +82,7 @@ function destroyTestEnv(env: TestEnv): void {
   fs.rmSync(base, { recursive: true, force: true });
 }
 
-function writeDevMode(dir: string, branch: string, extra: Record<string, string> = {}): void {
-  let content = `dev\nbranch: ${branch}\nstarted: 2026-03-05T10:00:00+00:00\ntasks_created: true\n`;
-  for (const [k, v] of Object.entries(extra)) {
-    content += `${k}: ${v}\n`;
-  }
-  fs.writeFileSync(path.join(dir, `.dev-mode.${branch}`), content);
-}
-
-/** Create a mock `gh` CLI script */
-function createMockGh(mockBin: string, output: string, exitCode = 0): void {
-  const script = `#!/bin/bash\necho '${output}'\nexit ${exitCode}\n`;
-  fs.writeFileSync(path.join(mockBin, "gh"), script, { mode: 0o755 });
-}
-
-/** Copy hooks/libs into a directory (for main repo tests) */
-function copyEngineFiles(targetDir: string): void {
-  const libDir = path.join(targetDir, "scripts/dev/lib");
-  const hookDir = path.join(targetDir, "scripts/dev/hooks");
-  fs.mkdirSync(libDir, { recursive: true });
-  fs.mkdirSync(hookDir, { recursive: true });
-  for (const f of ["hook-utils.sh"]) {
-    const src = path.resolve(DEV_ROOT, "lib", f);
-    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(libDir, f));
-  }
-  for (const f of ["branch-protect.sh"]) {
-    const src = path.resolve(DEV_ROOT, "hooks", f);
-    if (fs.existsSync(src)) {
-      fs.copyFileSync(src, path.join(hookDir, f));
-      patchHookStdin(path.join(hookDir, f));
-    }
-  }
-}
-
-// ── Contract 1: .dev-mode format ──────────────────────────────────────
-
-describe("Contract 1: .dev-mode 格式契约", () => {
-  let env: TestEnv;
-
-  beforeAll(() => { env = createTestEnv("devmode"); });
-  afterAll(() => { destroyTestEnv(env); });
-
-  it("branch-protect 允许有效 .dev-mode 的 worktree", () => {
-    writeDevMode(env.worktree, env.branch);
-
-    const hookPath = path.join(env.worktree, "scripts/dev/hooks/branch-protect.sh");
-    const input = JSON.stringify({
-      tool_name: "Write",
-      tool_input: { file_path: path.join(env.worktree, "test.ts"), content: "// test" },
-    });
-
-    const result = runBash(hookPath, env.worktree, input);
-    expect(result.exitCode).toBe(0);
-  });
-
-  it("branch-protect 拒绝没有 .dev-mode 的 worktree", () => {
-    const env2 = createTestEnv("devmode-reject");
-    try {
-      const hookPath = path.join(env2.worktree, "scripts/dev/hooks/branch-protect.sh");
-      const input = JSON.stringify({
-        tool_name: "Write",
-        tool_input: { file_path: path.join(env2.worktree, "test.ts"), content: "// test" },
-      });
-
-      const result = runBash(hookPath, env2.worktree, input);
-      expect(result.exitCode).toBe(2);
-      expect(result.stderr).toContain(".dev-mode");
-    } finally {
-      destroyTestEnv(env2);
-    }
-  });
-
-  it(".dev-mode branch 字段格式验证", () => {
-    writeDevMode(env.worktree, env.branch);
-
-    const devModeContent = fs.readFileSync(path.join(env.worktree, `.dev-mode.${env.branch}`), "utf-8");
-    const lines = devModeContent.split("\n");
-
-    expect(lines[0]).toBe("dev");
-
-    const branchLine = lines.find((l) => l.startsWith("branch:"));
-    expect(branchLine).toBeDefined();
-    expect(branchLine!.split(":")[1].trim()).toBe(env.branch);
-
-    const tcLine = lines.find((l) => l.startsWith("tasks_created:"));
-    expect(tcLine).toBeDefined();
-    expect(tcLine).toContain("true");
-  });
-
-  it("retry_count 字段格式验证", () => {
-    writeDevMode(env.worktree, env.branch, { retry_count: "5" });
-    const content = fs.readFileSync(path.join(env.worktree, `.dev-mode.${env.branch}`), "utf-8");
-    const match = content.match(/^retry_count:\s*(\d+)/m);
-    expect(match).not.toBeNull();
-    expect(parseInt(match![1], 10)).toBe(5);
-  });
-
-  it("cleanup_done: true 格式验证", () => {
-    writeDevMode(env.worktree, env.branch, { cleanup_done: "true" });
-    const content = fs.readFileSync(path.join(env.worktree, `.dev-mode.${env.branch}`), "utf-8");
-    expect(content).toMatch(/cleanup_done: true/);
-  });
-});
-
-// ── Contract 2: Worktree detection ────────────────────────────────────
-
-describe("Contract 2: Worktree 检测契约", () => {
+describe("Worktree 检测契约", () => {
   let env: TestEnv;
 
   beforeAll(() => { env = createTestEnv("worktree"); });
@@ -291,9 +117,7 @@ describe("Contract 2: Worktree 检测契约", () => {
       encoding: "utf-8", stdio: "pipe",
     });
 
-    copyEngineFiles(env.mainRepo);
-
-    const hookPath = path.join(env.mainRepo, "scripts/dev/hooks/branch-protect.sh");
+    const hookPath = path.join(DEV_ROOT, "hooks/branch-protect.sh");
     const input = JSON.stringify({
       tool_name: "Write",
       tool_input: { file_path: path.join(env.mainRepo, "test.ts"), content: "// test" },
@@ -313,9 +137,9 @@ describe("Contract 2: Worktree 检测契约", () => {
   });
 
   it("branch-protect 允许 worktree 中有效的 cp-* 分支", () => {
-    writeDevMode(env.worktree, env.branch);
+    fs.writeFileSync(path.join(env.worktree, `.dev-mode.${env.branch}`), "dev\n");
 
-    const hookPath = path.join(env.worktree, "scripts/dev/hooks/branch-protect.sh");
+    const hookPath = path.join(DEV_ROOT, "hooks/branch-protect.sh");
     const input = JSON.stringify({
       tool_name: "Write",
       tool_input: { file_path: path.join(env.worktree, "src/feature.ts"), content: "export const x = 1;" },
@@ -326,11 +150,7 @@ describe("Contract 2: Worktree 检测契约", () => {
   });
 });
 
-// Contract 3 已删除（ci-status.sh 在 slim-engine-heartbeat 中移除）
-
-// ── Contract 4: hook-utils shared functions ───────────────────────────
-
-describe("Contract 4: hook-utils 共享函数契约", () => {
+describe("hook-utils 共享函数契约", () => {
   let env: TestEnv;
 
   beforeAll(() => { env = createTestEnv("utils"); });
@@ -338,7 +158,7 @@ describe("Contract 4: hook-utils 共享函数契约", () => {
 
   function runUtilTest(body: string): { exitCode: number; stdout: string; stderr: string } {
     const testScript = path.join(env.worktree, "test-utils.sh");
-    const utilsLib = path.join(env.worktree, "scripts/dev/lib/hook-utils.sh");
+    const utilsLib = path.join(DEV_ROOT, "lib/hook-utils.sh");
     fs.writeFileSync(testScript, `#!/bin/bash\nsource "${utilsLib}"\n${body}\n`, { mode: 0o755 });
     return runBash(testScript, env.worktree);
   }

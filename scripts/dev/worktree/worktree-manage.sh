@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 # Cecelia 开发工作树管理脚本
-# v1.4.0: 自动创建 .dev-lock（含 tty/session_id），修复 Stop Hook 会话隔离
-# v1.3.0: WORKTREE_BASE 支持 — 默认路径改为 ~/worktrees/{project}，跨会话持久化
-# v1.2.0: 路径迁移到 .claude/worktrees/（对齐官方 Claude Code 约定）
-# v1.1.0: rm -rf 安全验证
-# v1.0.0: 初始版本 - 创建、列表、清理 worktree
-#
 # 用法:
 #   worktree-manage.sh create <task-name>   # 创建新 worktree
 #   worktree-manage.sh list                 # 列出所有 worktree
@@ -186,51 +180,6 @@ cmd_create() {
         exit 1
     fi
 
-    # v1.5.0: 撞车检查 — open PR + 近7天 merged PR
-    # 1) 检查 open PR（原有逻辑）
-    local _collision_open_num
-    _collision_open_num=$(gh pr list --state open --search "$task_name" \
-        --json number,title,headRefName 2>/dev/null \
-        | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-task = '$task_name'
-hits = [p for p in data if task in p.get('headRefName','') or task in p.get('title','')]
-print(hits[0]['number'] if hits else '')
-" 2>/dev/null || echo "")
-    if [[ -n "$_collision_open_num" ]]; then
-        echo -e "${RED}[COLLISION] 疑似已被 PR#${_collision_open_num} 完成——请核对后关闭本任务，禁止重复实现${NC}" >&2
-        exit 1
-    fi
-
-    # 2) 检查近7天内 merged PR（修复时间盲区）
-    local _collision_merged_num
-    _collision_merged_num=$(gh pr list --state merged --search "$task_name" \
-        --json number,title,mergedAt,headRefName 2>/dev/null \
-        | python3 -c "
-import json, sys
-from datetime import datetime, timezone, timedelta
-data = json.load(sys.stdin)
-cutoff = datetime.now(timezone.utc) - timedelta(days=7)
-task = '$task_name'
-for pr in data:
-    merged_at_str = pr.get('mergedAt', '')
-    if not merged_at_str:
-        continue
-    try:
-        merged_at = datetime.fromisoformat(merged_at_str.replace('Z', '+00:00'))
-    except Exception:
-        continue
-    name_match = task in pr.get('headRefName', '') or task in pr.get('title', '')
-    if merged_at >= cutoff and name_match:
-        print(pr['number'])
-        break
-" 2>/dev/null || echo "")
-    if [[ -n "$_collision_merged_num" ]]; then
-        echo -e "${RED}[COLLISION] 疑似已被 PR#${_collision_merged_num} 完成（7天内 merged）——请核对后关闭本任务，禁止重复实现${NC}" >&2
-        exit 1
-    fi
-
     # 生成分支名和 worktree 路径
     local timestamp
     timestamp=$(date +%m%d%H%M%S)
@@ -321,14 +270,12 @@ for pr in data:
 
     # 创建 worktree（同时创建新分支）
     if git worktree add -b "$branch_name" "$worktree_path" "${base_branch}" 2>&2; then
+        worktree_path=$(git -C "$worktree_path" rev-parse --show-toplevel)
         # 保存 base 分支到 git config
         git config "branch.$branch_name.base-branch" "${base_branch}"
 
         echo -e "${GREEN}✅ Worktree 创建成功${NC}" >&2
 
-        # v1.5.0: .dev-lock 写入 worktree 目录（不再写主仓库，防止跨会话污染）
-        # Stop Hook 通过 _collect_search_dirs 扫描所有 worktree，能正确找到
-        # v17.0.0: owner_session 从父 claude cmdline 解析，保证 Stop Hook 按 session_id 精确匹配
         local _claude_sid_create
         _claude_sid_create=$(_resolve_claude_session_id 2>/dev/null || echo "")
         [[ -z "$_claude_sid_create" ]] && _claude_sid_create="${CLAUDE_SESSION_ID:-unknown}"
@@ -336,7 +283,7 @@ for pr in data:
         write_routing_dev_lock "$dev_lock_file" "$branch_name" "$_claude_sid_create" "$worktree_path"
         echo -e "${GREEN}✅ .dev-lock 已写入: .dev-lock.${branch_name}${NC}" >&2
 
-        # v19.0.0: 同步写 .dev-mode 标准格式（stop-dev.sh 用文件存在性判 /dev 流程身份）
+        # Brain 清理器仍按分支标记读取 task_id 和活跃时间。
         local dev_mode_file="$worktree_path/.dev-mode.${branch_name}"
         if [[ ! -f "$dev_mode_file" ]]; then
             cat > "$dev_mode_file" <<DEV_MODE_EOF
@@ -350,8 +297,6 @@ DEV_MODE_EOF
             fi
             echo -e "${GREEN}✅ .dev-mode 已写入: .dev-mode.${branch_name}${NC}" >&2
         fi
-
-        # === v23 PR-3: 不再写 .cecelia/dev-active-*.json（已不被 hook 读，dev-mode-tool-guard 已切 lights/）===
 
         # === v23 PR-2: 心跳模型 — 启动 guardian + 写灯文件 ===
         local main_repo
@@ -384,8 +329,7 @@ DEV_MODE_EOF
   "worktree_path": "${worktree_path}",
   "started_at": "$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S+08:00)",
   "host": "$(hostname -s 2>/dev/null || echo unknown)",
-  "guardian_pid": ${_guardian_pid},
-  "stage": "stage_0_init"
+  "guardian_pid": ${_guardian_pid}
 }
 LIGHT_EOF
                 echo -e "${GREEN}✅ .cecelia/lights/${_sid_short}-${branch_name}.live 已写（guardian PID=${_guardian_pid}）${NC}" >&2

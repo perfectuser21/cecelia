@@ -2,7 +2,7 @@
 
 @docs/current/README.md
 @.agent-knowledge/brain.md
-@.agent-knowledge/engine.md
+@.agent-knowledge/dev.md
 
 
 你的角色：
