@@ -27,7 +27,7 @@ export function createDockerAdapter({ root, dataPath = '/run/cecelia-docker-data
         || new Set(images.map(x => x.Id)).size !== imageIds.length || new Set(containers.map(x => x.Id)).size !== containerIds.length
         || images.some(x => !imageIds.includes(x.Id)) || containers.some(x => !containerIds.includes(x.Id))) throw fail('DOCKER_SNAPSHOT_INCOMPLETE');
     return { ...expected, observed_at: new Date(now()).toISOString(), disk: { total_bytes: disk.blocks * disk.bsize, available_bytes: disk.bavail * disk.bsize },
-      images: images.map(x => ({ id: x.Id, tags: x.RepoTags, digests: x.RepoDigests, created_at: x.Created,
+      images: images.map(x => ({ id: x.Id, ...(x.Parent ? { parent: x.Parent } : {}), tags: x.RepoTags, digests: x.RepoDigests, created_at: x.Created,
         git_sha: (x.Config?.Env ?? []).filter(value => value.startsWith('GIT_SHA=')).length === 1
           ? x.Config.Env.find(value => value.startsWith('GIT_SHA=')).slice(8) : null })),
       containers: containers.map(x => ({ id: x.Id, image_id: x.Image, source: x.Config?.Image, name: x.Name, running: x.State?.Running })) };
@@ -87,6 +87,16 @@ export function createDockerAdapter({ root, dataPath = '/run/cecelia-docker-data
     await identity(lease);
     return run(['image', 'rm', id], lease);
   }
+  async function removeFailed({ id, git_sha, daemon_id }, lease) {
+    if (!IMAGE.test(id) || daemon_id !== expected.daemon_id) throw fail('INVALID_IMAGE');
+    await identity(lease);
+    const images = JSON.parse(await run(['image', 'inspect', id], lease));
+    const [image] = images;
+    if (images.length !== 1 || image.Id !== id || !Array.isArray(image.RepoTags) || image.RepoTags.length
+        || !Array.isArray(image.RepoDigests) || image.RepoDigests.length
+        || image.Config.Env.filter(x => x.startsWith('GIT_SHA=')).join() !== 'GIT_SHA=' + git_sha) throw fail('CANDIDATE_CHANGED');
+    return run(['image', 'rm', '--no-prune', id], lease);
+  }
   async function removeArchivedTag({ tag, id }, lease) {
     if (!IMAGE.test(id) || !tag.startsWith('cecelia-brain:') || !VERSION.test(tag.slice('cecelia-brain:'.length))) throw fail('INVALID_IMAGE');
     await identity(lease);
@@ -97,5 +107,5 @@ export function createDockerAdapter({ root, dataPath = '/run/cecelia-docker-data
           || (image.RepoDigests.length === 1 && image.RepoDigests[0] === `cecelia-brain@${id}`))) throw fail('CANDIDATE_CHANGED');
     return run(['image', 'rm', '--no-prune', tag], lease);
   }
-  return Object.freeze({ snapshot, deploymentSnapshot, remove, removeArchivedTag, absent, containerHealth, containerBusinessReadback });
+  return Object.freeze({ snapshot, deploymentSnapshot, remove, removeFailed, removeArchivedTag, absent, containerHealth, containerBusinessReadback });
 }

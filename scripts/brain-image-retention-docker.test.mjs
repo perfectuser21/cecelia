@@ -17,7 +17,7 @@ if(args[0]==='info')v={ID:s.daemon,DockerRootDir:s.data,OSType:'linux'};
 else if(args[0]==='image'&&args[1]==='ls'){process.stdout.write(s.absent?'':s.image+'\\n');process.exit(0);}
 else if(args[0]==='container'&&args[1]==='ls'){process.stdout.write(s.container+'\\n');process.exit(0);}
 else if(args[0]==='image'&&args[1]==='inspect'&&s.absent){process.stdout.write('[]');process.stderr.write(s.inspectError||('Error response from daemon: No such image: '+s.image));process.exit(1);}
-else if(args[0]==='image'&&args[1]==='inspect')v=[{Id:s.image,RepoTags:['cecelia-brain:1.0.1'],RepoDigests:[],Created:'2026-01-01T00:00:00Z'}];
+else if(args[0]==='image'&&args[1]==='inspect')v=[{Id:s.image,RepoTags:s.tags??['cecelia-brain:1.0.1'],RepoDigests:s.digests??[],Config:{Env:s.env??[]},Created:'2026-01-01T00:00:00Z'}];
 else if(args[0]==='container'&&args[1]==='inspect')v=[{Id:s.container,Image:s.image,Name:'/cecelia-node-brain',State:{Running:true}}];
 else if(args[0]==='image'&&args[1]==='rm'){if(s.fail)process.exit(1);s.absent=true;fs.writeFileSync(path.join(root,'daemon.json'),JSON.stringify(s));process.stdout.write('Deleted');process.exit(0);}
 else process.exit(2);
@@ -79,4 +79,26 @@ test('精确完整ID inspect不存在才证缺失，权限/别ID/未知错误均
    x.state.inspectError=inspectError;await x.save();await assert.rejects(x.docker.absent(image,lease),/DOCKER_INSPECT_UNCONFIRMED/);
   }
  });
+});
+
+test('失败验收镜像在实际 Docker 命令前核对标签、摘要与提交，只允许完整 ID 且保留父层', async t => {
+  const x = await setup(t);
+  const proof = { id: image, git_sha: 'c'.repeat(40), daemon_id: x.state.daemon };
+  await x.store.withLock(async lease => {
+    x.state.env = ['GIT_SHA=' + proof.git_sha];
+    await x.save();
+    await assert.rejects(x.docker.removeFailed(proof, lease), /CANDIDATE_CHANGED/);
+    x.state.tags = [];
+    x.state.digests = ['alias@' + image];
+    await x.save();
+    await assert.rejects(x.docker.removeFailed(proof, lease), /CANDIDATE_CHANGED/);
+    x.state.digests = [];
+    await x.save();
+    await assert.rejects(x.docker.removeFailed({ ...proof, git_sha: 'd'.repeat(40) }, lease), /CANDIDATE_CHANGED/);
+    await assert.rejects(x.docker.removeFailed({ ...proof, id: 'aaaa' }, lease), /INVALID_IMAGE/);
+    await x.docker.removeFailed(proof, lease);
+    assert.equal(await x.docker.absent(image, lease), true);
+  });
+  const calls = (await readFile(join(x.root, 'calls'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(calls.filter(args => args[1] === 'rm'), [['image', 'rm', '--no-prune', image]]);
 });

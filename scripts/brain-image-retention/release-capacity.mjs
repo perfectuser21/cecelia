@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util';
+import { failedAdmission } from './failed-admission.mjs';
 import { fail, IMAGE, UUID, VERSION, protectedImages } from './policy.mjs';
 
 const prefix = 'cecelia-brain:';
@@ -32,7 +33,7 @@ function validateDeployment(snapshot, ledger, row, request, owner, now) {
       || snapshot.containers.some(x => typeof x.source !== 'string' || !x.source || (x.running && x.name === '/cecelia-bluegreen-sidecar'))) throw fail('RELEASE_IDENTITY_CHANGED');
 }
 
-export function retiredImages(snapshot, ledger, row, request, owner, now = Date.now()) {
+function releaseState(snapshot, ledger, row, request, owner, now = Date.now()) {
   validateDeployment(snapshot, ledger, row, request, owner, now);
   const keep = protectedImages(snapshot, { ...ledger, pending: null }, now);
   const successes = ledger.successes.toSorted((a, b) => Date.parse(b.confirmed_at) - Date.parse(a.confirmed_at));
@@ -55,7 +56,11 @@ export function retiredImages(snapshot, ledger, row, request, owner, now = Date.
         && (image.digests.length === 0 || equal(image.digests, [`cecelia-brain@${id}`])))
       candidates.push({ id, tag, daemon_id: snapshot.daemon_id });
   }
-  return candidates;
+  return { images: candidates, snapshot, ledger, keep, protectedVersions, now };
+}
+
+export function retiredImages(...args) {
+  return releaseState(...args).images;
 }
 
 const auditName = id => {
@@ -63,7 +68,7 @@ const auditName = id => {
   return `archive-${id.slice(7)}.json`;
 };
 
-export async function restoreCapacity({ store, docker, request, owner, measure, archive }) {
+export async function restoreCapacity({ store, docker, request, owner, measure, archive, evidence, inFlight }) {
   return store.withLock(async held => {
     const initialOwner = owner();
     const lease = { ...held, assertHeld: async () => {
@@ -75,13 +80,16 @@ export async function restoreCapacity({ store, docker, request, owner, measure, 
       const snapshot = await docker.snapshot(lease);
       const ledger = await store.read('ledger.json');
       const row = await store.read(`deployment-${request.deployment_id}.json`);
-      const images = retiredImages(snapshot, ledger, row, request, owner());
-      return { snapshot, images };
+      return releaseState(snapshot, ledger, row, request, owner());
     };
     let state = await inspect();
     const settle = async attempt => {
-      const { id, tag } = attempt.archive;
-      if (!validReceipt(attempt.archive, { tag, id, daemon_id: state.snapshot.daemon_id })
+      const { id, tag } = attempt.failed ?? attempt.archive;
+      const valid = attempt.failed ? !attempt.archive && IMAGE.test(id) && attempt.failed.daemon_id === state.snapshot.daemon_id
+        && attempt.failed.recovered?.outcome === 'recovered' && attempt.failed.success?.outcome === 'success'
+        && attempt.failed.success.image_id !== id && /^[a-f0-9]{64}$/.test(attempt.failed.log_sha256)
+        : validReceipt(attempt.archive, { tag, id, daemon_id: state.snapshot.daemon_id });
+      if (!valid
           || !validRequest(attempt.request) || !Number.isFinite(Date.parse(attempt.attempted_at))
           || !Number.isSafeInteger(attempt.before.shortfall_bytes) || attempt.before.shortfall_bytes <= 0
           || state.snapshot.images.some(x => x.id === id || x.tags.includes(tag))
@@ -94,21 +102,28 @@ export async function restoreCapacity({ store, docker, request, owner, measure, 
     const pending = await store.read('release-archive.json');
     if (pending?.status === 'attempted') await settle(pending);
     else if (pending && pending.status !== 'settled') throw fail('RELEASE_DELETE_UNCONFIRMED');
+    const failedCandidate = async () => {
+      if (!evidence) return;
+      try { return await failedAdmission({ ...state, store, evidence, inFlight }); }
+      catch { process.stderr.write('FAILED_ADMISSION_UNCONFIRMED\n'); }
+    };
     let before = measure();
     while (before.shortfall_bytes > 0) {
-      const [image] = state.images;
+      const failed = await failedCandidate();
+      const image = failed ?? state.images[0];
       if (!image) throw fail('RELEASE_CAPACITY_INSUFFICIENT');
       if (await store.read(auditName(image.id))) throw fail('RELEASE_DELETE_ALREADY_ATTEMPTED');
       await lease.assertHeld();
-      const proof = archive(image);
-      if (!validReceipt(proof, image)) throw fail('INVALID_ARCHIVE_RECEIPT');
+      const proof = failed ?? archive(image);
+      if (!failed && !validReceipt(proof, image)) throw fail('INVALID_ARCHIVE_RECEIPT');
       state = await inspect();
-      if (!state.images.some(x => equal(image, x))) throw fail('CANDIDATE_CHANGED');
+      if (failed ? !equal(failed, await failedCandidate()) : !state.images.some(x => equal(image, x))) throw fail('CANDIDATE_CHANGED');
       before = measure();
       if (before.shortfall_bytes === 0) return;
-      const attempt = { status: 'attempted', request, before, archive: proof, attempted_at: new Date().toISOString() };
+      const attempt = { status: 'attempted', request, before, ...(failed ? { failed } : { archive: proof }), attempted_at: new Date().toISOString() };
       await store.save('release-archive.json', attempt, lease);
-      await docker.removeArchivedTag(image, lease);
+      if (failed) await docker.removeFailed(image, lease);
+      else await docker.removeArchivedTag(image, lease);
       state = await inspect();
       before = await settle(attempt);
     }

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { fail, IMAGE, UUID } from './policy.mjs';
 import { createRuntime } from './runtime.mjs';
 import { outermostReleaseLockHolder } from './release-owner.mjs';
+import { releaseEvidence } from './release-evidence.mjs';
 import { restoreCapacity, validRequest } from './release-capacity.mjs';
 
 const shell = 'set -euo pipefail; source /root/cecelia/scripts/lib/brain-candidate-docker.sh; ';
@@ -65,7 +66,8 @@ try {
   process.env = { ...env };
   const runtime = await createRuntime({ executable: '/usr/bin/docker' });
   if (!runtime) throw fail('HOST_CONFIG_MISSING');
-  await restoreCapacity({ ...runtime, request, owner: outermostReleaseLockHolder, measure: measureBudget(image, request), archive });
+  await restoreCapacity({ ...runtime, inFlight: image, evidence: releaseEvidence('/root/cecelia'), request,
+    owner: outermostReleaseLockHolder, measure: measureBudget(image, request), archive });
 } catch (error) {
   process.stderr.write(`${error.code || 'RELEASE_ARCHIVE_UNCONFIRMED'}\n`);
   process.exitCode = 1;
