@@ -37,12 +37,14 @@ describe('ops-panorama 真实router同步阻塞回归', () => {
   it('现役账号的采集状态经真实接口返回且敏感字段继续移除', async () => {
     state.sleep = false;
     vi.mocked(getLlmCapacitySnapshot).mockResolvedValueOnce({ sentinel: 'ok', vendors: {
-      codex: { poller: 'error', error: 'private detail', accounts: [{ name: 'team1', source: 'ledger:unknown:no_data', available: true, token: 'private token' }] },
+      codex: { poller: 'error', unknown_count: 1, error: 'private detail', accounts: [{ name: 'team1', source: 'ledger:unknown:no_data', verdict: 'unknown', available: false, token: 'private token' }] },
       grok: { poller: 'ok', accounts: [{ name: 'grok', source: 'ledger:unusable:exhausted', available: false }] },
     } });
     const { promise, res } = run(); await promise;
     const capacity = res.json.mock.calls[0][0].llm_capacity;
-    expect(capacity.vendors.codex.poller).toBe('error');
+    expect(capacity.vendors.codex).toMatchObject({
+      poller: 'error', unknown_count: 1, accounts: [{ name: 'team1', verdict: 'unknown', available: false }],
+    });
     expect(capacity.vendors.grok.poller).toBe('ok');
     expect(JSON.stringify(capacity)).not.toContain('private');
   });

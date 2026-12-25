@@ -5,7 +5,7 @@ import { callLLM as _callLLM } from '../llm-caller.js';
 import { loadUserProfile, upsertUserProfile } from '../user-profile.js';
 import { getRealtimeConfig, handleRealtimeTool } from '../orchestrator-realtime.js';
 import { getActiveProfile } from '../model-profile.js';
-import { getAccountUsage, selectBestAccount } from '../account-usage.js';
+import { registerAccountUsageRoutes } from './account-usage.js';
 import { handleChat, handleChatStream } from '../orchestrator-chat.js';
 import { handleCodingChat } from './coding-intent-auth.js';
 import { acquireDeviceLock } from '../device-lock-helpers.js';
@@ -1030,104 +1030,7 @@ router.get('/staff', moduleRouteRateLimit, async (_req, res) => {
   }
 });
 
-// ==================== Account Usage API ====================
-
-/**
- * GET /api/brain/account-usage
- * 返回所有 Claude Max 账号当前用量（读缓存，10分钟 TTL）
- */
-router.get('/account-usage', async (_req, res) => {
-  try {
-    const usage = await getAccountUsage();
-    res.json({ ok: true, usage });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
-/**
- * POST /api/brain/account-usage/refresh
- * 强制刷新账号用量缓存（忽略 TTL，直接从 Anthropic API 获取）
- */
-router.post('/account-usage/refresh', async (_req, res) => {
-  try {
-    const usage = await getAccountUsage(true); // forceRefresh=true
-    const best = await selectBestAccount();
-    res.json({ ok: true, usage, recommended: best || 'minimax (all at capacity)' });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
-// ==================== Account Best API ====================
-
-/**
- * GET /api/brain/account/best
- * 返回当前最优可用账号（供 cecelia-claude wrapper 和外部工具调用）
- * 响应: { ok: true, account: "account2", model: "sonnet" }
- *       { ok: true, account: null, model: "minimax" }  当所有账号不可用时
- */
-router.get('/account/best', async (_req, res) => {
-  try {
-    const best = await selectBestAccount();
-    if (best) {
-      res.json({ ok: true, account: best.accountId, model: best.model });
-    } else {
-      res.json({ ok: true, account: null, model: 'minimax' });
-    }
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
-// ==================== Codex Usage API ====================
-
-/**
- * GET /api/brain/codex-usage
- * 代理西安 codex-bridge 的 /accounts 端点，返回 5 个 Codex 账号用量
- */
-let _codexUsageCache = null;
-let _codexUsageFetchedAt = 0;
-const CODEX_USAGE_TTL_MS = 3 * 60 * 1000; // 3 分钟缓存
-const CODEX_BRIDGE_URL = process.env.XIAN_CODEX_BRIDGE_URL || 'http://100.86.57.69:3458';
-
-router.get('/codex-usage', async (_req, res) => {
-  try {
-    const now = Date.now();
-    if (_codexUsageCache && (now - _codexUsageFetchedAt) < CODEX_USAGE_TTL_MS) {
-      return res.json({ ok: true, usage: _codexUsageCache, cached: true });
-    }
-    const resp = await fetch(`${CODEX_BRIDGE_URL}/accounts`, {
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!resp.ok) throw new Error(`codex-bridge returned ${resp.status}`);
-    const data = await resp.json();
-    _codexUsageCache = data.accounts || {};
-    _codexUsageFetchedAt = now;
-    res.json({ ok: true, usage: _codexUsageCache, cached: false });
-  } catch (err) {
-    // 返回缓存（即使过期）或空对象
-    if (_codexUsageCache) {
-      return res.json({ ok: true, usage: _codexUsageCache, cached: true, stale: true });
-    }
-    res.status(502).json({ ok: false, error: `codex-bridge unreachable: ${err.message}` });
-  }
-});
-
-router.post('/codex-usage/refresh', async (_req, res) => {
-  try {
-    const resp = await fetch(`${CODEX_BRIDGE_URL}/accounts`, {
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!resp.ok) throw new Error(`codex-bridge returned ${resp.status}`);
-    const data = await resp.json();
-    _codexUsageCache = data.accounts || {};
-    _codexUsageFetchedAt = Date.now();
-    res.json({ ok: true, usage: _codexUsageCache });
-  } catch (err) {
-    res.status(502).json({ ok: false, error: `codex-bridge unreachable: ${err.message}` });
-  }
-});
+registerAccountUsageRoutes(router, pool, moduleRouteRateLimit);
 
 // ==================== Memory Search API ====================
 
@@ -1241,83 +1144,15 @@ router.get('/runner-status', moduleRouteRateLimit, async (_req, res) => {
   }
 });
 
-/**
- * GET /api/brain/slot-recommendation
- * 动态推荐 slot 数：floor(剩余请求 / 预计剩余小时 / 平均请求每任务)
- */
-router.get('/slot-recommendation', moduleRouteRateLimit, async (_req, res) => {
-  try {
-    const usage = await getAccountUsage();
-    const accounts = Object.values(usage);
-    const now = Date.now();
-
-    const available = accounts.filter(a => (a.five_hour_pct ?? 0) < 90);
-    const totalRemPct = available.reduce((s, a) => s + Math.max(0, 100 - (a.five_hour_pct ?? 0)), 0);
-    const REQUESTS_PER_5H = 80;
-    const remainingRequests = Math.round((totalRemPct / 100) * REQUESTS_PER_5H * Math.max(available.length, 1));
-
-    let remainingHours = 5;
-    const resetsAts = accounts.map(a => a.resets_at).filter(Boolean);
-    if (resetsAts.length > 0) {
-      const soonest = Math.min(...resetsAts.map(r => new Date(r).getTime()));
-      remainingHours = Math.max(0.25, (soonest - now) / 3600000);
-    }
-
-    let avgRequestsPerTask = 6;
-    try {
-      const metricsResult = await pool.query(`
-        SELECT AVG(est_requests) AS avg_req
-        FROM task_execution_metrics
-        WHERE recorded_at > NOW() - INTERVAL '24 hours'
-          AND est_requests IS NOT NULL
-      `);
-      const avg = parseFloat(metricsResult.rows[0]?.avg_req);
-      if (!isNaN(avg) && avg > 0) avgRequestsPerTask = Math.round(avg * 10) / 10;
-    } catch { /* use default */ }
-
-    const recommendedSlots = Math.max(1, Math.floor(remainingRequests / remainingHours / avgRequestsPerTask));
-
-    res.json({
-      ok: true,
-      recommended_slots: recommendedSlots,
-      formula: 'floor(remaining_requests / remaining_hours / avg_requests_per_task)',
-      inputs: {
-        remaining_requests:    remainingRequests,
-        remaining_hours:       Math.round(remainingHours * 10) / 10,
-        avg_requests_per_task: avgRequestsPerTask,
-        available_accounts:    available.length,
-      },
-      updated_at: new Date().toISOString(),
-    });
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
 // ==================== Credentials API ====================
 
 /**
  * GET /api/brain/credentials
- * 返回可用账户列表（扫描 account*.json 和 ~/.credentials/*.json）
+ * 返回 API 账户列表（扫描 ~/.credentials/*.json）
  */
 router.get('/credentials', moduleRouteRateLimit, async (_req, res) => {
   const credentials = [];
 
-  // 1. Anthropic OAuth accounts: ~/.claude/.account*.json
-  const claudeDir = '/Users/administrator/.claude';
-  try {
-    const files = readdirSync(claudeDir);
-    files.filter(f => /^\.account\d+\.json$/.test(f)).sort().forEach(file => {
-      const num = file.match(/\.account(\d+)\.json/)[1];
-      credentials.push({
-        name: `account${num}`,
-        type: 'anthropic_oauth',
-        provider: 'anthropic'
-      });
-    });
-  } catch { /* dir may not exist in test env */ }
-
-  // 2. API key credentials: ~/.credentials/*.json
   const credDir = process.env.CREDENTIALS_DIR || `${process.env.HOME || '/Users/administrator'}/.credentials`;
   try {
     const files = readdirSync(credDir);

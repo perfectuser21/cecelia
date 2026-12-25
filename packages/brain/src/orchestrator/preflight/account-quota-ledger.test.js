@@ -141,9 +141,16 @@ describe('judgeAccount — 即将重置的窗当 0 算（soon-reset 豁免）', 
       .toMatchObject({ verdict: 'unusable', reason: 'seven_day_exhausted' });
   });
 
-  it('重置时刻已过（采集器还没刷新）也当 0 算', () => {
+  it('重置时刻已过但未刷新时不计入可用', () => {
     expect(judgeAccount(row({ seven_day_pct: 95, seven_day_reset_at: at(-10) })))
-      .toMatchObject({ verdict: 'usable' });
+      .toMatchObject({ verdict: 'unknown', reason: 'window_expired' });
+  });
+
+  it('100% 耗尽即使即将重置也不可用', () => {
+    expect(judgeAccount(row({ seven_day_pct: 100, seven_day_reset_at: at(5) })))
+      .toMatchObject({ verdict: 'unusable', reason: 'seven_day_exhausted' });
+    expect(judgeAccount(row({ five_hour_pct: 100, reset_at: at(10) })))
+      .toMatchObject({ verdict: 'unusable', reason: 'five_hour_exhausted' });
   });
 
   it('非法时间串不豁免，也不崩', () => {
@@ -183,8 +190,8 @@ describe('judgeAccount — 防假绿的自洽约束', () => {
 });
 
 const okRows = [
-  { account_id: 'codex-team2', provider: 'codex', five_hour_pct: 11, seven_day_pct: 32, status: 'ok', consecutive_failures: 0 },
-  { account_id: 'codex-team1', provider: 'codex', five_hour_pct: null, seven_day_pct: 18, status: 'ok', consecutive_failures: 0 },
+  row({ account_id: 'codex-team6', five_hour_pct: 11, seven_day_pct: 32 }),
+  row({ five_hour_pct: null, seven_day_pct: 18 }),
 ];
 
 // ── 机械守卫：判据读的每一列，SELECT 都得取（0921，task eedefe3f）────────
@@ -224,9 +231,9 @@ describe('createQuotaLedgerLoader', () => {
   it('一次 evaluate 只查一次库（禁逐候选查询）', async () => {
     let calls = 0;
     const load = createQuotaLedgerLoader({ query: async () => { calls += 1; return { rows: okRows }; } });
-    const snap = await load(['team2', 'team1']);
+    const snap = await load(['team6', 'team1']);
     expect(calls).toBe(1);
-    expect(snap.verdictFor('team2')).toMatchObject({ verdict: 'usable' });
+    expect(snap.verdictFor('team6')).toMatchObject({ verdict: 'usable' });
     expect(snap.verdictFor('team1')).toMatchObject({ verdict: 'usable' });
   });
 
@@ -237,11 +244,11 @@ describe('createQuotaLedgerLoader', () => {
       query: async () => { calls += 1; return { rows: okRows }; },
       now: () => t,
     });
-    await load(['team2']);
-    await load(['team2']);
+    await load(['team6']);
+    await load(['team6']);
     expect(calls).toBe(1);
     t += LEDGER_CACHE_TTL_MS + 1;
-    await load(['team2']);
+    await load(['team6']);
     expect(calls).toBe(2);
   });
 
@@ -253,8 +260,8 @@ describe('createQuotaLedgerLoader', () => {
 
   it('查库失败 → 全部 unknown/ledger_unavailable + degraded 标记（不静默 fail-open）', async () => {
     const load = createQuotaLedgerLoader({ query: async () => { throw new Error('ECONNREFUSED'); }, now: () => 1_000 });
-    const snap = await load(['team2']);
-    expect(snap.verdictFor('team2')).toMatchObject({ verdict: 'unknown', reason: 'ledger_unavailable' });
+    const snap = await load(['team6']);
+    expect(snap.verdictFor('team6')).toMatchObject({ verdict: 'unknown', reason: 'ledger_unavailable' });
     expect(snap.degraded).toBe(true);
     expect(snap.degradedReason).toContain('ECONNREFUSED');
   });
@@ -262,41 +269,41 @@ describe('createQuotaLedgerLoader', () => {
   it('表不存在（42P01）同样降级，不当成「没有账号」', async () => {
     const err = Object.assign(new Error('relation "ops_model_accounts" does not exist'), { code: '42P01' });
     const load = createQuotaLedgerLoader({ query: async () => { throw err; }, now: () => 1_000 });
-    const snap = await load(['team2']);
-    expect(snap.verdictFor('team2')).toMatchObject({ verdict: 'unknown', reason: 'ledger_unavailable' });
+    const snap = await load(['team6']);
+    expect(snap.verdictFor('team6')).toMatchObject({ verdict: 'unknown', reason: 'ledger_unavailable' });
   });
 
   it('空表 → 全部 unknown/ledger_empty（系统未就绪，不是「都没额度」）', async () => {
     const load = createQuotaLedgerLoader({ query: async () => ({ rows: [] }) });
-    const snap = await load(['team2']);
-    expect(snap.verdictFor('team2')).toMatchObject({ verdict: 'unknown', reason: 'ledger_empty' });
+    const snap = await load(['team6']);
+    expect(snap.verdictFor('team6')).toMatchObject({ verdict: 'unknown', reason: 'ledger_empty' });
     expect(snap.degraded).toBe(true);
   });
 
   it('连续读不到超过 15 分钟 → 转 fail-closed（unusable）', async () => {
     let t = 1_000;
     const load = createQuotaLedgerLoader({ query: async () => { throw new Error('down'); }, now: () => t });
-    await load(['team2']);
+    await load(['team6']);
     t += LEDGER_UNAVAILABLE_FAIL_CLOSED_MS - 1;
-    expect((await load(['team2'])).verdictFor('team2').verdict).toBe('unknown');
+    expect((await load(['team6'])).verdictFor('team6').verdict).toBe('unknown');
     t += 2;
-    const snap = await load(['team2']);
-    expect(snap.verdictFor('team2')).toMatchObject({ verdict: 'unusable', reason: 'ledger_unavailable_fail_closed' });
+    const snap = await load(['team6']);
+    expect(snap.verdictFor('team6')).toMatchObject({ verdict: 'unusable', reason: 'ledger_unavailable_fail_closed' });
   });
 
   it('恢复一次即清零 fail-closed 计时', async () => {
     let t = 1_000;
     let fail = true;
     const load = createQuotaLedgerLoader({
-      query: async () => { if (fail) throw new Error('down'); return { rows: okRows }; },
+      query: async () => { if (fail) throw new Error('down'); return { rows: [row({ account_id: 'codex-team6', last_checked_at: new Date(t) })] }; },
       now: () => t,
     });
-    await load(['team2']);
+    await load(['team6']);
     t += LEDGER_UNAVAILABLE_FAIL_CLOSED_MS + 1;
     fail = false;
-    expect((await load(['team2'])).verdictFor('team2').verdict).toBe('usable');
+    expect((await load(['team6'])).verdictFor('team6').verdict).toBe('usable');
     fail = true;
     t += LEDGER_CACHE_TTL_MS + 1;
-    expect((await load(['team2'])).verdictFor('team2').verdict).toBe('unknown');
+    expect((await load(['team6'])).verdictFor('team6').verdict).toBe('unknown');
   });
 });

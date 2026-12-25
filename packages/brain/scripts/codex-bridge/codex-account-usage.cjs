@@ -2,7 +2,7 @@
  * codex-account-usage.cjs
  * Codex 账号用量查询与智能调度选择
  *
- * 通过 wham/usage API 查询 5 个 Codex 账号的用量，
+ * 通过 wham/usage API 查询旧桥现役账号的用量，
  * 选择 used_percent 最低的账号执行任务。
  * 内存缓存 3 分钟，无需数据库。
  */
@@ -11,11 +11,9 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-// BRIDGE_ACCOUNTS 环境变量：逗号分隔的账号列表（如 "team3,team4"）
-// 未设置时默认 team1-5（向后兼容）
-const ACCOUNTS = process.env.BRIDGE_ACCOUNTS
-  ? process.env.BRIDGE_ACCOUNTS.split(',').map(s => s.trim()).filter(Boolean)
-  : ['team1', 'team2', 'team3', 'team4', 'team5'];
+const { LEGACY_BRIDGE_TEAMS } = require('../../src/active-codex-teams.cjs');
+const configured = process.env.BRIDGE_ACCOUNTS?.split(',').map(s => s.trim());
+const ACCOUNTS = LEGACY_BRIDGE_TEAMS.filter(id => !configured || configured.includes(id));
 const CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes
 const USAGE_THRESHOLD = 80; // 5h used_percent 超过此值则降级
 const WHAM_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
@@ -25,7 +23,7 @@ const _cache = new Map();
 
 /**
  * 读取 Codex 账号的 auth.json
- * @param {string} accountId - team1..team5
+ * @param {string} accountId - 旧桥账号
  * @returns {{ accessToken: string, accountId: string } | null}
  */
 function getCodexAuth(accountId) {
@@ -47,7 +45,7 @@ function getCodexAuth(accountId) {
 
 /**
  * 从 wham/usage API 获取单个账号的用量数据
- * @param {string} accountId - team1..team5
+ * @param {string} accountId - 旧桥账号
  * @returns {Object|null} 用量数据
  */
 async function fetchUsageFromAPI(accountId) {
@@ -87,7 +85,7 @@ async function fetchUsageFromAPI(accountId) {
  * @returns {{ primaryUsedPct: number, primaryResetSeconds: number, secondaryUsedPct: number, codeReviewUsedPct: number }}
  */
 function parseUsageData(data) {
-  if (!data || data.error) {
+  if (!Number.isFinite(data?.rate_limit?.primary_window?.used_percent) || data.error) {
     return {
       primaryUsedPct: 100, // 不可用时视为满载
       primaryResetSeconds: 0,
@@ -132,7 +130,7 @@ async function getAccountUsageSingle(accountId, forceRefresh = false) {
 /**
  * 获取所有账号的用量
  * @param {boolean} forceRefresh
- * @returns {Object} { team1: {...}, team2: {...}, ... }
+ * @returns {Object} 按账号 ID 索引的用量
  */
 async function getAllAccountUsage(forceRefresh = false) {
   const results = {};
@@ -154,7 +152,10 @@ async function selectBestCodexAccount(options = {}) {
   try {
     const usage = await getAllAccountUsage();
 
-    const candidates = ACCOUNTS.map(id => {
+    const candidates = ACCOUNTS.filter(id => {
+      const u = usage[id];
+      return !u.tokenExpired && u.primaryUsedPct < 100 && u.secondaryUsedPct < 100;
+    }).map(id => {
       const u = usage[id];
       const pct = taskType === 'code_review' ? u.codeReviewUsedPct : u.primaryUsedPct;
       return {
@@ -172,7 +173,7 @@ async function selectBestCodexAccount(options = {}) {
 
     // 过滤掉 token 过期和超阈值的
     const available = candidates
-      .filter(c => !c.tokenExpired && c.pct < USAGE_THRESHOLD)
+      .filter(c => c.pct < USAGE_THRESHOLD)
       .sort((a, b) => a.pct - b.pct || a.secondaryPct - b.secondaryPct);
 
     if (available.length > 0) {
@@ -184,7 +185,7 @@ async function selectBestCodexAccount(options = {}) {
 
     // 所有账号超阈值，选最低的继续用（降级）
     const fallback = candidates
-      .filter(c => !c.tokenExpired)
+      .filter(c => c.pct < 100)
       .sort((a, b) => a.pct - b.pct);
 
     if (fallback.length > 0) {
@@ -194,7 +195,7 @@ async function selectBestCodexAccount(options = {}) {
       return { accountId: sel.id, codexHome, usedPct: sel.pct };
     }
 
-    console.error(`[codex-usage] ❌ 所有账号不可用（token 均过期） | ${usageSummary}`);
+    console.error(`[codex-usage] ❌ 无可用账号 | ${usageSummary}`);
     return null;
   } catch (err) {
     console.error(`[codex-usage] selectBestCodexAccount 异常: ${err.message}`);

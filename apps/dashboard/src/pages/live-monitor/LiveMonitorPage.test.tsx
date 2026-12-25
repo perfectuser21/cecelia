@@ -84,7 +84,8 @@ describe('LiveMonitorPage v19', () => {
     expect(screen.queryByText('ACC')).not.toBeInTheDocument();
     expect(screen.getAllByText(/^CDX\d$/).map(node => node.textContent)).toEqual(['CDX1', 'CDX6']);
     expect(screen.getByText('37%')).toBeInTheDocument();
-    expect(screen.getByText('未知')).toBeInTheDocument();
+    expect(screen.getByTitle('查看 Codex 用量详情')).toHaveTextContent('未知CDX1');
+    expect(screen.getByTitle('推荐账号')).toHaveTextContent('37%CDX67d');
     expect(fetch).not.toHaveBeenCalledWith('/api/brain/account-usage');
   });
 

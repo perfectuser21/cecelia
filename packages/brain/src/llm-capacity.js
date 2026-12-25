@@ -1,21 +1,12 @@
+import { ACTIVE_CODEX_TEAMS } from './model-accounts.js';
 import { homedir } from 'os';
 import { join } from 'path';
 
 const CACHE_TTL_MS = 60 * 1000;
 
-// team1~5 auth.json 全在本机（07-21 拍板 a1c86e2e：t1=Pro 大池，跨机只发 token 不跨机执行）
-//
-// 导出为 Codex 账号的**单一来源**：llm-caller.js 的调用池由它派生。
-// 曾经两处各写一份，llm-caller 只有 team1/team2 而这里有 5 个，导致 T3/T4/T5
-// 三个满额度账号从未被调用，容量统计却按 5 个账号规划（2026-09-06 实测）。
-// 加账号只改这一处；tests/gp/g5/step1-codex-account-pool-consistency 机械校验一致性。
-export const CODEX_ACCOUNTS = [
-  { vendor: 'codex', name: 'team1', home: join(homedir(), '.codex-team1') },
-  { vendor: 'codex', name: 'team2', home: join(homedir(), '.codex-team2') },
-  { vendor: 'codex', name: 'team3', home: join(homedir(), '.codex-team3') },
-  { vendor: 'codex', name: 'team4', home: join(homedir(), '.codex-team4') },
-  { vendor: 'codex', name: 'team5', home: join(homedir(), '.codex-team5') },
-];
+export const CODEX_ACCOUNTS = ACTIVE_CODEX_TEAMS.map(name => ({
+  vendor: 'codex', name, home: join(homedir(), `.codex-${name}`),
+}));
 
 const GROK_ACCOUNTS = [
   { vendor: 'grok', name: 'grok', home: join(homedir(), '.grok') },
@@ -29,6 +20,7 @@ function buildVendorLedger(vendor, accounts, error = null) {
   return {
     vendor,
     available_count: available.length,
+    ...(vendor === 'codex' && { unknown_count: accounts.filter(a => a.verdict === 'unknown').length }),
     total_count: accounts.length,
     poller: error ? 'error' : 'ok',
     error,
@@ -42,40 +34,22 @@ function buildCapacityDigest(snapshot) {
     digest.vendors[vendor] = {
       available_count: ledger.available_count,
       total_count: ledger.total_count,
+      ...(ledger.unknown_count != null && { unknown_count: ledger.unknown_count }),
       poller: ledger.poller,
     };
   }
   return digest;
 }
 
-/**
- * 一批账号 + 一份配额账本裁决 → vendor ledger。
- *
- * ── 为什么不再读本机凭据文件（2026-09-22 根因）─────────────────────────────
- * 原来 codex 读 `~/.codex-teamN/auth.json` 自己打 usage API、grok 用
- * `existsSync(~/.grok/auth.json)` 判在不在。而 Brain 跑在 us-vps 容器里，
- * `/root/.codex*` `/root/.grok*` **根本不存在**（ssh 实证）→ 两家 available_count
- * 恒 0 → chooseGuidedExecutor 在 vendor 层就把 codex/grok 整个排除。
- * 实证后果：7 天 61 次派单 61 次全落 claude，5 个 codex 号和 grok 一次没被选过；
- * 刀1 接进 capability-gate 的配额账本对这 6 个号根本没机会生效 ——
- * 闸门装在了一扇已经焊死的门后面。
- *
- * 现在改读 ops_model_accounts（生产唯一真配额来源），判据直接复用
- * account-quota-ledger 的 judgeAccount，**不另发明第二套** —— 同一个号在
- * vendor 层和选号层必须得出同一个结论，两套判据迟早对不上（#5472 的教训）。
- *
- * ⚠️ `unknown` 记作**可用**，这不是笔误：三态的全部意义就是别把「读不到数据」
- *    压成「没额度」（0819 三起事故的形状）。真正的否定事实只有 unusable。
- *    账本整体不可用时的 fail-open/fail-closed 由 loader 负责（15 分钟后转
- *    fail-closed，届时每个号都会拿到 unusable），这里忠实反映即可。
- */
+// Codex 仅统计确认可用的账号。Grok 探针没有用量字段，沿用其原有兜底策略。
 function buildLedgerFromQuota(vendor, accounts, quotaSnapshot) {
   const rows = accounts.map((account) => {
     const v = quotaSnapshot?.verdictFor?.(account.name)
       ?? { verdict: 'unknown', reason: 'no_quota_snapshot', pct: null };
     return {
       ...account,
-      available: v.verdict !== 'unusable',
+      verdict: v.verdict,
+      available: vendor === 'codex' ? v.verdict === 'usable' : v.verdict !== 'unusable',
       used_percent: v.pct ?? null,
       source: `ledger:${v.verdict}:${v.reason}`,
     };
@@ -159,7 +133,7 @@ export async function getLlmCapacitySnapshot(opts = {}) {
     vendors.codex = await pollCodexLedger();
   } catch (error) {
     errors.push(`codex:${error.message}`);
-    vendors.codex = buildVendorLedger('codex', [], error.message);
+    vendors.codex = buildCodexLedgerFromQuota({ degradedReason: error.message });
   }
 
   try {
@@ -200,4 +174,5 @@ export function summarizeLlmCapacity(snapshot) {
 export function clearLlmCapacityCache() {
   _cachedSnapshot = null;
   _cachedAt = 0;
+  _quotaLoader = null;
 }

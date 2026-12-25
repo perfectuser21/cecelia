@@ -86,7 +86,7 @@ function sanitizeLlmCapacity(snapshot) {
     const accounts = (ledger.accounts ?? []).map((acc) => {
       // 仅保留安全字段，移除 token/key/secret 等凭据字段
       const safe = {};
-      const SAFE_FIELDS = ['id', 'name', 'vendor', 'available', 'used_percent', 'five_hour_pct', 'source'];
+      const SAFE_FIELDS = ['id', 'name', 'vendor', 'available', 'verdict', 'used_percent', 'five_hour_pct', 'source'];
       for (const key of SAFE_FIELDS) {
         if (acc[key] !== undefined) safe[key] = acc[key];
       }
@@ -96,6 +96,7 @@ function sanitizeLlmCapacity(snapshot) {
     vendors[vendorName] = {
       available_count: ledger.available_count ?? 0,
       total_count: ledger.total_count ?? 0,
+      ...(ledger.unknown_count != null && { unknown_count: ledger.unknown_count }),
       poller: ['ok', 'error'].includes(ledger.poller) ? ledger.poller : 'unknown',
       accounts,
     };

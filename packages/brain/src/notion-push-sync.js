@@ -1379,7 +1379,7 @@ async function pushOpsGraph(pool, token, startedAt = Date.now()) {
   let modelAccounts = [];
   try {
     modelAccounts = (await pool.query(
-      `SELECT account_id, provider, status, five_hour_pct, seven_day_pct, last_checked_at FROM ops_model_accounts`,
+      `SELECT account_id, provider, status, consecutive_failures, five_hour_pct, seven_day_pct, reset_at, seven_day_reset_at, last_checked_at FROM ops_model_accounts`,
     )).rows;
   } catch (err) {
     await logSyncError(pool, `[ops-push] ops_model_accounts 读取失败（配额列本轮留空）: ${err.message}`);

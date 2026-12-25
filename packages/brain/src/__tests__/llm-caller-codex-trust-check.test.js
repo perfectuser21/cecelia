@@ -67,14 +67,14 @@ describe('callCodexHeadless — spawn 参数行为验证', () => {
     reportCall: vi.fn(async () => {}),
   }));
 
-  // 2026-09-02：callCodexHeadless 的 API Key fallback 已被禁止（生产曾因此静默烧钱
-  // ~24 美元且无告警，见 commit 5e59d2151）——无可用 OAuth team 账号时现在直接 throw，
-  // 不再碰 OPENAI_API_KEY。要让执行到达 spawn()，mock 必须让 getNextCodexTeamHome()
-  // 找到一个"真实可用"的 team 账号（team1），而不是继续依赖已被禁止的 fallback 路径。
-  // auth.json 只要求 `tokens` 字段有值（见 llm-caller.js getNextCodexTeamHome()）。
+  vi.doMock('../db.js', () => ({ default: { query: async () => ({ rows: [
+    { account_id: 'codex-team1', provider: 'codex', status: 'ok', last_checked_at: new Date(), seven_day_pct: 100 },
+    { account_id: 'codex-team6', provider: 'codex', status: 'ok', last_checked_at: new Date(), seven_day_pct: 26 },
+  ] }) } }));
+
   vi.doMock('fs', () => ({
     readFileSync: vi.fn((path) => {
-      if (String(path).includes('.codex-team1')) {
+      if (/\.codex-team[16]/.test(String(path))) {
         return JSON.stringify({
           tokens: { access_token: 'test-access-token', refresh_token: 'test-refresh-token' },
         });
@@ -100,9 +100,8 @@ describe('callCodexHeadless — spawn 参数行为验证', () => {
     const callPromise = callLLM('rumination', '测试 prompt');
 
     // 等待 spawn 被调用（microtask 队列）
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(capturedArgs).not.toBeNull();
+    await vi.waitFor(() => expect(capturedArgs).not.toBeNull());
+    expect(capturedArgs[2].env.CODEX_HOME).toMatch(/\.codex-team6$/);
     const [, spawnArgs] = capturedArgs;
     expect(spawnArgs).toContain('--skip-git-repo-check');
 

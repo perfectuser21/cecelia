@@ -4,7 +4,7 @@
  * 凭据健康巡检调度器单元测试（Gate 5 DoD）
  * 覆盖：
  *   - isInCredentialsHealthWindow 时间窗口判断
- *   - checkClaudeCredentials 凭据文件解析与状态分级
+ *   - Codex 账本巡检和退役账号隔离
  *   - runCredentialsHealthCheck 主流程：窗口外跳过 / 去重 / 告警 + 任务创建
  *   - 故意使凭据失效 → 飞书告警 + Brain task 被创建
  */
@@ -13,13 +13,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ── Mock 依赖 ─────────────────────────────────────────────────────────────────
 
-vi.mock('fs', () => ({
-  readFileSync: vi.fn(),
+vi.mock('fs', async original => ({
+  ...await original(),
+  readFileSync: vi.fn(() => { throw new Error('禁止读取凭据'); }),
   existsSync: vi.fn(),
-}));
-
-vi.mock('os', () => ({
-  homedir: vi.fn(() => '/mock/home'),
 }));
 
 vi.mock('../alerting.js', () => ({
@@ -30,20 +27,14 @@ vi.mock('../actions.js', () => ({
   createTask: vi.fn().mockResolvedValue({ id: 'mock-task-id' }),
 }));
 
-vi.mock('../notifier.js', () => ({
-  sendBark: vi.fn().mockResolvedValue(true),
-}));
-
 // fetch mock（全局）
 global.fetch = vi.fn();
 
 import { readFileSync, existsSync } from 'fs';
 import { raise } from '../alerting.js';
 import { createTask } from '../actions.js';
-import { sendBark } from '../notifier.js';
 import {
   isInCredentialsHealthWindow,
-  checkClaudeCredentials,
   checkNotebookLmAuth,
   checkCodexAuth,
   hasTodayCredentialsCheck,
@@ -55,12 +46,13 @@ import {
 
 // ── 测试工具 ──────────────────────────────────────────────────────────────────
 
-function makePool({ hasToday = false, insertOk = true } = {}) {
+function makePool({ hasToday = false, insertOk = true, accounts = [] } = {}) {
   return {
     query: vi.fn().mockImplementation(async (sql) => {
       if (sql.includes('SELECT id FROM cecelia_events') && sql.includes('credentials_health_completed')) {
         return { rows: hasToday ? [{ id: 'existing' }] : [] };
       }
+      if (sql.includes('FROM ops_model_accounts')) return { rows: accounts };
       if (sql.includes('INSERT INTO cecelia_events')) {
         if (!insertOk) throw new Error('DB insert failed');
         return { rows: [] };
@@ -68,10 +60,6 @@ function makePool({ hasToday = false, insertOk = true } = {}) {
       return { rows: [] };
     }),
   };
-}
-
-function makeCredJson(expiresAtMs) {
-  return JSON.stringify({ claudeAiOauth: { expiresAt: expiresAtMs } });
 }
 
 function utcDate(hour, minute = 0) {
@@ -108,90 +96,6 @@ describe('isInCredentialsHealthWindow', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-describe('checkClaudeCredentials', () => {
-  const DAY_MS = 24 * 60 * 60 * 1000;
-
-  it('status=ok：凭据 > 30 天到期', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 60 * DAY_MS));
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('ok');
-      expect(r.remainingMs).toBeGreaterThan(30 * DAY_MS);
-    }
-  });
-
-  it('status=warning：30 天内到期（> 7 天）', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 15 * DAY_MS));
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('warning');
-    }
-  });
-
-  it('status=critical：7 天内到期（> 0）', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 3 * DAY_MS));
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('critical');
-    }
-  });
-
-  it('status=expired：凭据已过期', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() - 1000));
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('expired');
-    }
-  });
-
-  it('status=missing：credentials.json 不存在', () => {
-    existsSync.mockReturnValue(false);
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('missing');
-    }
-  });
-
-  it('status=unknown：文件存在但无 expiresAt 字段', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(JSON.stringify({ claudeAiOauth: {} }));
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('unknown');
-    }
-  });
-
-  it('status=error：JSON 解析失败', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue('not-valid-json');
-
-    const results = checkClaudeCredentials();
-    for (const r of results) {
-      expect(r.status).toBe('error');
-    }
-  });
-
-  it('监控账号包含 account1（回归：曾被漏排除导致故障永远无告警，决策 7702b938）', () => {
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 60 * DAY_MS));
-
-    const results = checkClaudeCredentials();
-    const names = results.map(r => r.account);
-    expect(names).toContain('account1');
-  });
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
 describe('checkNotebookLmAuth', () => {
   it('bridge 返回 ok=true → auth 通过', async () => {
     global.fetch.mockResolvedValue({
@@ -223,52 +127,20 @@ describe('checkNotebookLmAuth', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 describe('checkCodexAuth', () => {
-  it('bridge 返回正常数据 → 所有账号 ok', async () => {
-    const mockData = {
-      team1: { used_percent: 30 },
-      team2: { used_percent: 10 },
-      team3: { used_percent: 50 },
-      team4: { used_percent: 5 },
-      team5: { used_percent: 20 },
-    };
-    global.fetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve(mockData),
-    });
-
-    const results = await checkCodexAuth();
-    expect(results.every(r => r.status === 'ok')).toBe(true);
-  });
-
-  it('bridge 返回 auth_failed → 对应账号 status=expired', async () => {
-    const mockData = {
-      team1: { auth_failed: true },
-      team2: { used_percent: 10 },
-      team3: { used_percent: 50 },
-      team4: { used_percent: 5 },
-      team5: { used_percent: 20 },
-    };
-    global.fetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve(mockData),
-    });
-
-    const results = await checkCodexAuth();
-    expect(results.find(r => r.account === 'team1')?.status).toBe('expired');
-    expect(results.find(r => r.account === 'team2')?.status).toBe('ok');
-  });
-
-  it('bridge 不可达 → 所有账号 status=bridge_unreachable', async () => {
-    global.fetch.mockRejectedValue(new Error('ECONNREFUSED'));
-
-    const results = await checkCodexAuth();
-    expect(results.every(r => r.status === 'bridge_unreachable')).toBe(true);
+  it('只读现役账号账本，不把缺失读数当作健康', async () => {
+    const pool = makePool({ accounts: [
+      { account_id: 'codex-team1', provider: 'codex', last_checked_at: new Date(), status: 'ok', seven_day_pct: 100 },
+      { account_id: 'codex-team3', provider: 'codex', status: 'key_expired' },
+    ] });
+    expect(await checkCodexAuth(pool)).toEqual([
+      { account: 'team1', status: 'ok' },
+      { account: 'team6', status: 'unknown' },
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
 describe('runCredentialsHealthCheck', () => {
-  const DAY_MS = 24 * 60 * 60 * 1000;
 
   it('非触发时间 → skipped_window=true，不告警', async () => {
     const pool = makePool();
@@ -285,14 +157,6 @@ describe('runCredentialsHealthCheck', () => {
     const pool = makePool({ hasToday: true });
     const now = utcDate(TRIGGER_HOUR_UTC, 2);
 
-    // NotebookLM ok, Claude ok, Codex ok
-    global.fetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ ok: true }),
-    });
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 60 * DAY_MS));
-
     const result = await runCredentialsHealthCheck(pool, now);
 
     expect(result.skipped_today).toBe(true);
@@ -303,24 +167,7 @@ describe('runCredentialsHealthCheck', () => {
     const pool = makePool();
     const now = utcDate(TRIGGER_HOUR_UTC, 1);
 
-    // NotebookLM auth 失败
-    global.fetch.mockImplementation((url) => {
-      if (url.includes('auth-check')) {
-        return Promise.resolve({
-          json: () => Promise.resolve({ ok: false, error: 'cookie expired' }),
-        });
-      }
-      // Codex bridge ok
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
-    });
-
-    // Claude ok
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 60 * DAY_MS));
-
+    global.fetch.mockResolvedValue({ json: async () => ({ ok: false, error: 'cookie expired' }) });
     const result = await runCredentialsHealthCheck(pool, now);
 
     expect(result.skipped_window).toBe(false);
@@ -335,93 +182,17 @@ describe('runCredentialsHealthCheck', () => {
     }));
   });
 
-  it('Claude 凭据已过期 → P0 告警 + P0 task', async () => {
-    const pool = makePool();
-    const now = utcDate(TRIGGER_HOUR_UTC, 1);
-
-    // NotebookLM ok
-    global.fetch.mockImplementation(() => Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve({ ok: true }),
-    }));
-
-    // Claude 已过期
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() - 1000));
-
-    await runCredentialsHealthCheck(pool, now);
-
-    // Claude 账号告警走 Bark（手机推送），不走飞书/raise（回归：决策 7702b938）
-    expect(sendBark).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('过期'));
-    expect(raise.mock.calls.some(c => c[1]?.startsWith('cred_health_claude_'))).toBe(false);
-    expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ priority: 'P0' }));
-  });
-
-  it('Claude 凭据 < 7 天到期 → P0 告警 + P1 task', async () => {
-    const pool = makePool();
-    const now = utcDate(TRIGGER_HOUR_UTC, 1);
-
-    global.fetch.mockImplementation(() => Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve({ ok: true }),
-    }));
-
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 3 * DAY_MS));
-
-    await runCredentialsHealthCheck(pool, now);
-
-    // Claude 账号告警走 Bark，不走飞书/raise（回归：决策 7702b938）
-    const barkCall = sendBark.mock.calls.find(c => /[23] 天/.test(c[1]));
-    expect(barkCall).toBeTruthy();
-    expect(raise.mock.calls.some(c => c[1]?.startsWith('cred_health_claude_'))).toBe(false);
-
-    const taskCall = createTask.mock.calls.find(c => c[0].priority === 'P1');
-    expect(taskCall).toBeTruthy();
-  });
-
-  it('Claude 凭据 30 天内到期 → P1 告警 + P2 task', async () => {
-    const pool = makePool();
-    const now = utcDate(TRIGGER_HOUR_UTC, 1);
-
-    global.fetch.mockImplementation(() => Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve({ ok: true }),
-    }));
-
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 15 * DAY_MS));
-
-    await runCredentialsHealthCheck(pool, now);
-
-    // Claude 账号告警走 Bark，不走飞书/raise（回归：决策 7702b938）
-    expect(sendBark).toHaveBeenCalled();
-    expect(raise.mock.calls.some(c => c[1]?.startsWith('cred_health_claude_'))).toBe(false);
-
-    const p2Task = createTask.mock.calls.find(c => c[0].priority === 'P2');
-    expect(p2Task).toBeTruthy();
-  });
-
-  it('Codex token 过期 → P0 告警 + P0 task', async () => {
-    const pool = makePool();
-    const now = utcDate(TRIGGER_HOUR_UTC, 1);
-
-    global.fetch.mockImplementation((url) => {
-      if (url.includes('auth-check')) {
-        return Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
-      }
-      // Codex bridge: team1 auth failed
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ team1: { auth_failed: true }, team2: {}, team3: {}, team4: {}, team5: {} }),
-      });
-    });
-
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 60 * DAY_MS));
-
-    await runCredentialsHealthCheck(pool, now);
-
+  it('巡检不读 Claude 凭据，不请求旧桥全量账号，现役凭据失效仍告警', async () => {
+    const pool = makePool({ accounts: [
+      { account_id: 'codex-team1', provider: 'codex', status: 'key_expired', consecutive_failures: 3 },
+    ] });
+    global.fetch.mockResolvedValue({ json: async () => ({ ok: true }) });
+    const { results } = await runCredentialsHealthCheck(pool, utcDate(TRIGGER_HOUR_UTC, 1));
+    expect(results).not.toHaveProperty('claude');
+    expect(readFileSync).not.toHaveBeenCalled();
+    expect(existsSync).not.toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch.mock.calls[0][0]).toContain('/notebook/auth-check');
     expect(raise).toHaveBeenCalledWith('P0', 'cred_health_codex', expect.stringContaining('team1'));
     expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ priority: 'P0' }));
   });
@@ -434,9 +205,6 @@ describe('runCredentialsHealthCheck', () => {
       ok: true,
       json: () => Promise.resolve({ ok: true }),
     }));
-
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 90 * DAY_MS));
 
     await runCredentialsHealthCheck(pool, now);
 
@@ -455,17 +223,11 @@ describe('runCredentialsHealthCheck', () => {
     global.fetch.mockImplementation(() => Promise.resolve({
       json: () => Promise.resolve({ ok: false, error: 'expired' }),
     }));
-    existsSync.mockReturnValue(true);
-    readFileSync.mockReturnValue(makeCredJson(Date.now() + 60 * 24 * 60 * 60 * 1000));
-
     await runCredentialsHealthCheck(pool, now);
     const firstCount = raise.mock.calls.length;
 
-    // 再次运行（hasToday 返回 false，但内存去重生效）
-    _resetAlertDedup(); // 不重置去重来测试... 实际用 _resetAlertDedup 测试反向
-    // 重置后再告警一次
     await runCredentialsHealthCheck(makePool(), now);
 
-    expect(raise.mock.calls.length).toBeGreaterThan(firstCount);
+    expect(raise.mock.calls.length).toBe(firstCount);
   });
 });

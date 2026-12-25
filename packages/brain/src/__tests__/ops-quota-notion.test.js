@@ -16,6 +16,7 @@ const accounts = [
   { account_id: 'claude-account2', provider: 'claude', status: 'ok', five_hour_pct: 19, seven_day_pct: 42, last_checked_at: '2026-09-19T10:00:01Z' },
   { account_id: 'codex-team1', provider: 'codex', status: 'ok', five_hour_pct: null, seven_day_pct: 2, last_checked_at: '2026-09-19T10:00:02Z' },
   { account_id: 'codex-team3', provider: 'codex', status: 'ok', five_hour_pct: 24, seven_day_pct: 56, last_checked_at: '2026-09-19T10:00:03Z' },
+  { account_id: 'codex-team6', provider: 'codex', status: 'ok', seven_day_pct: 37, last_checked_at: new Date() },
   { account_id: 'grok', provider: 'grok', status: 'key_expired', five_hour_pct: null, seven_day_pct: null, last_checked_at: '2026-09-19T10:00:04Z' },
 ];
 
@@ -34,8 +35,9 @@ describe('inferProviderFromModelId', () => {
 
 describe('pickProviderQuota', () => {
   it('同 provider 取 seven_day_pct 最大者（最紧张的那份），只看 status=ok', () => {
-    expect(pickProviderQuota(accounts, 'claude')).toMatchObject({ account_id: 'claude-account2', seven_day_pct: 42, five_hour_pct: 19 });
-    expect(pickProviderQuota(accounts, 'codex')).toMatchObject({ account_id: 'codex-team3', seven_day_pct: 56 });
+    expect(pickProviderQuota(accounts, 'claude')).toBeNull();
+    expect(pickProviderQuota(accounts.slice(0, 4), 'codex')).toBeNull();
+    expect(pickProviderQuota(accounts, 'codex')).toMatchObject({ account_id: 'codex-team6', seven_day_pct: 37 });
   });
   it('provider 无 ok 账号（grok 全 key_expired）或 provider 为空 → null', () => {
     expect(pickProviderQuota(accounts, 'grok')).toBeNull();

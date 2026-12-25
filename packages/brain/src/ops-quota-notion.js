@@ -10,6 +10,8 @@
  * 缺列即补：ops-notion-schema.js 的 diffMissingProps 此前无人调用（"幂等补列"只落了注释），
  * 这里补成真的：GET 库属性 → 只 PATCH 缺的列，已有列绝不重发（防覆盖人调过的 select 颜色）。
  */
+import { judgeAccount } from './orchestrator/preflight/account-quota-ledger.js';
+import { ledgerToRuntimeAccountId } from './model-accounts.js';
 import { diffMissingProps } from './ops-notion-schema.js';
 
 const PROVIDER_PATTERNS = [
@@ -34,7 +36,9 @@ export function pickProviderQuota(accounts, provider) {
   const p = String(provider).toLowerCase();
   const candidates = accounts.filter((a) => a
     && String(a.provider || '').toLowerCase() === p
+    && ledgerToRuntimeAccountId(a.account_id)
     && a.status === 'ok'
+    && judgeAccount(a).verdict !== 'unknown'
     && typeof a.seven_day_pct === 'number');
   if (candidates.length === 0) return null;
   return candidates.reduce((best, a) => {

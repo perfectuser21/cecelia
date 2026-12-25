@@ -107,41 +107,29 @@ describe('codex/grok 可用性走账本（生产恒 0 可用的根因）', () =>
   }
 
   it('账本说有额度 → codex 可用数按账本走（不再恒 0）', () => {
-    // 生产实况：team2/4/5 七天用量 0%，却因为读不到本机文件被判 0 可用
     const led = buildCodexLedgerFromQuota(quota({
       team1: V('usable', 'within_budget', 27),
-      team2: V('usable', 'within_budget', 0),
-      team3: V('usable', 'within_budget', 1),
-      team4: V('usable', 'within_budget', 0),
-      team5: V('usable', 'within_budget', 0),
+      team6: V('usable', 'within_budget', 0),
     }));
-    expect(led.vendor).toBe('codex');
-    expect(led.total_count).toBe(5);
-    expect(led.available_count).toBe(5);
+    expect(led).toMatchObject({ vendor: 'codex', total_count: 2, available_count: 2, unknown_count: 0 });
   });
 
-  it('只有 unusable 才扣可用数', () => {
+  it('耗尽账号和停用账号都不计入可用数', () => {
     const led = buildCodexLedgerFromQuota(quota({
       team1: V('unusable', 'seven_day_over_budget', 93),
       team2: V('usable', 'within_budget', 0),
-      team3: V('usable', 'within_budget', 1),
-      team4: V('usable', 'within_budget', 0),
-      team5: V('usable', 'within_budget', 0),
+      team6: V('usable', 'within_budget', 1),
     }));
-    expect(led.available_count).toBe(4);
+    expect(led.available_count).toBe(1);
   });
 
-  it('unknown 是弃权，不等于不可用', () => {
-    // 三态设计的全部意义就在这：把「读不到数据」压成「没额度」正是 0819 三起事故的形状。
-    // 压成不可用 → 一个只是缺数据的号被判死；grok 全列 NULL 时更会连 L4 兜底都没了。
-    const led = buildCodexLedgerFromQuota(quota({
+  it('容量摘要区分未知和已耗尽', () => {
+    const codex = buildCodexLedgerFromQuota(quota({
       team1: V('unknown', 'pct_unknown'),
-      team2: V('unknown', 'no_ledger_row'),
-      team3: V('usable', 'within_budget', 1),
-      team4: V('unknown', 'pct_unknown'),
-      team5: V('unknown', 'pct_unknown'),
+      team6: V('unusable', 'seven_day_exhausted', 100),
     }));
-    expect(led.available_count, 'unknown 被当成不可用 → 又把未知压成了否定事实').toBe(5);
+    const digest = summarizeLlmCapacity({ vendors: { codex } });
+    expect(digest.vendors.codex).toMatchObject({ available_count: 0, unknown_count: 1 });
   });
 
   it('grok 全列 NULL（探针诚实留空）时仍可当 L4 兜底', () => {
@@ -166,10 +154,7 @@ describe('codex/grok 可用性走账本（生产恒 0 可用的根因）', () =>
     // 这里只要忠实反映它给出的裁决，不自作主张。
     const led = buildCodexLedgerFromQuota(quota({
       team1: V('unusable', 'ledger_unavailable_fail_closed'),
-      team2: V('unusable', 'ledger_unavailable_fail_closed'),
-      team3: V('unusable', 'ledger_unavailable_fail_closed'),
-      team4: V('unusable', 'ledger_unavailable_fail_closed'),
-      team5: V('unusable', 'ledger_unavailable_fail_closed'),
+      team6: V('unusable', 'ledger_unavailable_fail_closed'),
     }, { degraded: true, degradedReason: 'ledger_unavailable' }));
     expect(led.available_count).toBe(0);
     expect(led.poller).toBe('error');
@@ -193,8 +178,9 @@ describe('codex/grok 可用性走账本（生产恒 0 可用的根因）', () =>
       degradedReason: 'quota_loader_unavailable:boom',
       verdictFor: () => V('unknown', 'quota_loader_unavailable'),
     });
-    expect(led.total_count, '装载器故障把账号列表清空了').toBe(5);
-    expect(led.available_count).toBe(5);
+    expect(led.total_count, '装载器故障把账号列表清空了').toBe(2);
+    expect(led.available_count).toBe(0);
+    expect(led.unknown_count).toBe(2);
     expect(led.poller, '降级没留痕，出事时看不出是账本挂了').toBe('error');
     expect(led.error).toContain('quota_loader_unavailable');
   });

@@ -73,11 +73,11 @@ else ok('禁用的活也进台账并标 disabled');
   await pool.query(
     `INSERT INTO ops_model_accounts
        (account_id, provider, five_hour_pct, seven_day_pct, seven_day_reset_at,
-        host_alias, forwardable, forward_targets, status, consecutive_failures)
-     VALUES ('codex-team1','codex',1,95,$1,'mmv',false,'[]'::jsonb,'ok',0)
+        host_alias, forwardable, forward_targets, status, consecutive_failures, last_checked_at)
+     VALUES ('codex-team1','codex',1,95,$1,'mmv',false,'[]'::jsonb,'ok',0,NOW())
      ON CONFLICT (account_id) DO UPDATE SET
        five_hour_pct=1, seven_day_pct=95, seven_day_reset_at=EXCLUDED.seven_day_reset_at,
-       status='ok', consecutive_failures=0`,
+       status='ok', consecutive_failures=0, last_checked_at=NOW()`,
     [soon],
   );
   const snap = await (createQuotaLedgerLoader({ pool }))();

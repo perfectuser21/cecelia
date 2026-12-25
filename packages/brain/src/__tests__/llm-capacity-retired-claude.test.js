@@ -70,7 +70,8 @@ describe('退役 Claude 不影响可执行模型容量快照', () => {
     mocks.verdictFor.mockReturnValue({ verdict, reason: 'ledger_unavailable', pct: null });
     const snapshot = await getLlmCapacitySnapshot({ forceRefresh: true });
     expect(snapshot.vendors.codex.poller).toBe('error');
-    expect(snapshot.vendors.codex.available_count).toBe(verdict === 'unknown' ? 5 : 0);
+    expect(snapshot.vendors.codex.available_count).toBe(0);
+    expect(snapshot.vendors.codex.unknown_count).toBe(verdict === 'unknown' ? 2 : 0);
     expect(snapshot.vendors.grok.available_count).toBe(verdict === 'unknown' ? 1 : 0);
     expect(snapshot.errors).toEqual(expect.arrayContaining(['codex:ledger_unavailable', 'grok:ledger_unavailable']));
     expect(snapshot.sentinel).toBe('degraded');

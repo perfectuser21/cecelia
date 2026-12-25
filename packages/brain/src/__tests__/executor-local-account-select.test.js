@@ -42,35 +42,27 @@ afterEach(() => {
 });
 
 describe('pickLocalAccountByDeficit 真实账号选择器', () => {
-  it('同 deficit 按 5h 用量升序，返回原账号认证对象', async () => {
-    respondByAccount({ team1: usage(80), team2: usage(10), team3: usage(50), team4: usage(20), team5: usage(90) });
-    expect(await pickLocalAccountByDeficit(3)).toEqual(['team2', 'team4', 'team3'].map(id => ({ id, auth: authFor(id) })));
-    expect(fetchUsage).toHaveBeenCalledTimes(5);
+  it('旧桥只探测原有授权和现役名单的交集，不转发 team6', async () => {
+    respondByAccount({ team1: usage(80), team2: usage(10), team6: usage(1) });
+    expect(await pickLocalAccountByDeficit(3)).toEqual([{ id: 'team1', auth: authFor('team1') }]);
+    expect(readAuth).toHaveBeenCalledTimes(1);
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
   });
-  it('单账号 HTTP 失败仍保留其余账号', async () => {
-    respondByAccount({ team3: usage(50), team4: usage(50), team5: usage(50) });
-    expect((await pickLocalAccountByDeficit(5)).map(a => a.id)).toEqual(['team3', 'team4', 'team5']);
-  });
-  it('全部 HTTP 失败返回空数组', async () => {
+  it('HTTP 失败不回退到停用账号', async () => {
     expect(await pickLocalAccountByDeficit()).toEqual([]);
-    expect(fetchUsage).toHaveBeenCalledTimes(5);
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
   });
   it('maxAccounts 限制返回数量', async () => {
-    respondByAccount({ team1: usage(10), team2: usage(10), team3: usage(10) });
-    expect((await pickLocalAccountByDeficit(2)).map(a => a.id)).toEqual(['team1', 'team2']);
+    respondByAccount({ team1: usage(10) });
+    expect(await pickLocalAccountByDeficit(0)).toEqual([]);
   });
-  it('缺少 token 或认证文件损坏的账号不请求用量', async () => {
-    readAuth.mockImplementation(file => {
-      if (file.includes('team1')) return JSON.stringify({ tokens: {} });
-      if (file.includes('team2')) throw new Error('fixture_auth_unreadable');
-      return JSON.stringify(authFor(/codex-(team\d)/.exec(file)[1]));
-    });
-    respondByAccount({ team3: usage(10), team4: usage(10), team5: usage(10) });
-    expect((await pickLocalAccountByDeficit(5)).map(a => a.id)).toEqual(['team3', 'team4', 'team5']);
-    expect(fetchUsage).toHaveBeenCalledTimes(3);
+  it.each(['{}', 'invalid'])('缺少 token 或认证文件损坏的账号不请求用量', async raw => {
+    readAuth.mockReturnValue(raw);
+    expect(await pickLocalAccountByDeficit()).toEqual([]);
+    expect(fetchUsage).not.toHaveBeenCalled();
   });
-  it('deficit 排序优先于 5h 用量，95% 可用而超过95%被排除', async () => {
-    respondByAccount({ team1: usage(5, 45), team2: usage(95, 5), team3: usage(96, 0), team4: usage(20, 20) });
-    expect((await pickLocalAccountByDeficit(5)).map(a => a.id)).toEqual(['team2', 'team4', 'team1']);
+  it.each([[96, 0], [5, 100]])('拒绝超过上限的用量 %i, %i', async (five, seven) => {
+    respondByAccount({ team1: usage(five, seven) });
+    expect(await pickLocalAccountByDeficit()).toEqual([]);
   });
 });
