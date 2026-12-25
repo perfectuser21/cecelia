@@ -35,12 +35,14 @@ docker() {
     "exec $container_id df -Pk /var/lib/postgresql/data")
       echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
       value="/dev/vda 9000000 3757119 $kib 42% $mount"
+      if [[ $kib == 0 ]]; then value="/dev/vda 9000000 9000000 0 100% $mount"; fi
       if [[ $fault == duplicate ]]; then echo "$value"; fi
       touch "$scratch/measured"; key=df ;;
     "exec -i $container_id pg_restore "*) cat; return ;;
     *) return 1 ;;
   esac
   if [[ $fault == "$key" && -f "$scratch/measured" ]]; then value=9\${value:1}; fi
+  if [[ $fault == "before-$key" && ! -f "$scratch/measured" ]]; then value=PRIVATE; fi
   echo "$value"
   if [[ $fault == "failed-$key" ]]; then echo PRIVATE >&2; return 1; fi
 }
@@ -73,6 +75,16 @@ test('快照预算等值时仍差一字节，原日志仅一条完整记录', t 
   });
 });
 
+test('可用空间为零时保留完整字节差额', t => {
+  const log = run(t, { bytes: '10000000000', kib: '0' });
+  const line = log.split('\n').find(row => row.startsWith('[staging-disk] '));
+  assert.ok(line, log);
+  assert.deepEqual(JSON.parse(line.slice('[staging-disk] '.length)), {
+    ...identity, database_bytes: '10000000000', available_bytes: '0',
+    required_bytes: '25368709121', shortfall_bytes: '25368709121',
+  });
+});
+
 test('容量充足沿用原日志并恢复', t => {
   const log = run(t, { bytes: '508' }, 0);
   assert.match(log, /database_bytes=508 available_kib=5242881 reserve_bytes=5368710136/);
@@ -85,6 +97,7 @@ test('缺证、错挂载、身份漂移、测量失败和非法容量均不发�
     { bytes: '0512' }, { bytes: '9007199254740991' }, { kib: 'PRIVATE' }, { fault: 'duplicate' },
     { mount: '/' }, { filesystem_id: '0000' }, { daemon_id: 'PRIVATE' }, { request_id: '-'.repeat(36) },
     { sha: 'A'.repeat(40) }, { image_id: 'PRIVATE' },
-    ...['container', 'label', 'request', 'daemon', 'filesystem', 'failed-df', 'failed-filesystem'].map(fault => ({ fault })),
+    ...['container', 'label', 'request', 'daemon', 'filesystem', 'before-daemon', 'before-filesystem',
+      'failed-df', 'failed-filesystem', 'failed-daemon', 'failed-label'].map(fault => ({ fault })),
   ]) assert.doesNotMatch(run(t, input), /staging-disk/, JSON.stringify(input));
 });
