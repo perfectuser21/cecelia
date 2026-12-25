@@ -44,6 +44,16 @@ function fixture(changes: string[], options: { directorFailure?: boolean; missin
     put('packages/mcp-readonly/check.cjs', `require('node:assert/strict').equal(process.argv[2], '__tests__/director.test.js');
       require('node:fs').appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:director\\n');
       process.exit(${options.directorFailure ? 24 : 0});`);
+    if (changes.some(path => path.startsWith('packages/workflows/'))) {
+      put('scripts/ci/__tests__/basic-n8n-retirement.test.mjs', 'import "node:test";');
+      put('scripts/ci/__tests__/basic-workflow-health.test.mjs', 'import "node:test";');
+    }
+    if (changes.includes('scripts/ci/run-brain-deploy.sh')) {
+      for (const test of ['auto-deploy', 'deploy-certification', 'deploy-preflight', 'deploy-routing']) {
+        put(`scripts/ci/__tests__/basic-brain-${test}.test.mjs`, `import {appendFileSync} from 'node:fs';
+          appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, '${test}\\n');`);
+      }
+    }
     put('scripts/ci/__tests__/basic-fixture.test.mjs', `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:node-test\\n');`);
     put('scripts/dev/check.mjs', `import {appendFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:dev-tools\\n');`);
     put('scripts/facts-check.mjs', ''); put('scripts/check-version-sync.sh', '#!/bin/bash\nexit 0\n');
@@ -71,7 +81,13 @@ raise SystemExit(${options.ownershipScannerFailure ? 19 : 0})
     git('config', 'user.name', 'fixture'); git('config', 'user.email', 'fixture@example.invalid');
     git('add', '.'); git('commit', '-qm', 'base');
     if (!options.noBase) git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-    for (const path of changes) put(path, path.endsWith('.json') ? '{}\n' : 'changed\n');
+    for (const path of changes) {
+      if (path.endsWith('.test.mjs')) {
+        put(path, `import {appendFileSync} from 'node:fs';
+          appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'changed-test\\n');
+          process.exitCode = ${options.failure || 0};`);
+      } else put(path, path.endsWith('.json') ? '{}\n' : 'changed\n');
+    }
     git('add', '.'); git('commit', '-qm', 'change');
     if (options.missingRunner) rmSync(join(root, 'scripts/ci/run-basic-check.mjs'));
     const result = spawnSync('bash', ['scripts/quickcheck.sh'], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
@@ -99,6 +115,35 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.markers.sort()).toEqual(['apps/dashboard:build', 'packages/brain:lint']);
   });
+  it('部署脚本变更会运行路由、预检、认证和发布检查', () => {
+    const result = fixture(['scripts/ci/run-brain-deploy.sh', 'scripts/ci/brain-deploy-preflight.mjs']);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.markers.sort()).toEqual(['auto-deploy', 'deploy-certification', 'deploy-preflight', 'deploy-routing']);
+  });
+  const changedTest = 'scripts/ci/__tests__/basic-deploy-example.test.mjs';
+  it('只改必需 CI 收集的测试时只跑变更测试', () => {
+    const result = fixture([changedTest]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.markers).toEqual(['changed-test']);
+  });
+  it('部署测试故障必须在本地阻止推送', () => {
+    const result = fixture([changedTest], { failure: 29 });
+    expect(result.status).toBe(1);
+    expect(result.markers).toEqual(['changed-test']);
+    expect(result.stdout).toContain('push 被阻止');
+  });
+  it.each([
+    'scripts/ci/unknown.sh', 'package-lock.json', 'packages/brain/package-lock.json',
+    'other/unclassified', '.github/workflows/change.yml', 'packages/workflows/scripts/future.sh',
+    'packages/workflows/scripts/compare-test.sh', 'packages/workflows/n8n/archive/example.json',
+    'scripts/dev/__tests__/quickcheck-extra/nested.test.ts',
+  ])(
+    '定向测试混入 %s 时恢复全套', path => {
+      const result = fixture([changedTest, path]);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.markers).toContain('changed-test');
+      expect(result.markers).toContain('scripts:ownership-scan');
+    });
   it.each(['scripts/ci/change.mjs', '.github/workflows/change.yml', 'package-lock.json', 'package.json'])('共享入口 %s 实际执行 scripts CI runner', path => {
     const result = fixture([path]);
     expect(result.status, result.stdout + result.stderr).toBe(0);
