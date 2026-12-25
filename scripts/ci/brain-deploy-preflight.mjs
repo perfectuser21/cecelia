@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SHA = /^[a-f0-9]{40}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -268,8 +268,26 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     if (error.message === 'request_timeout' || error.code === 'ETIMEDOUT') report.detail = 'timeout';
     report.reason = known.has(error.message) ? error.message : 'preflight_unavailable';
   }
+  report.impact_shadow = impactShadow(repoRoot, report);
   return report;
 }
+
+function impactShadow(repoRoot, { actual_runtime_sha, target_sha, action }) {
+  const fallback = { recommendation: 'full_check', inputs: ['unknown'], director: 'unknown', brain: 'unproven', host: 'unproven' };
+  if (!actual_runtime_sha || action === 'rejected') return fallback;
+  if (action === 'already_current') return { recommendation: 'already_current', inputs: [], director: 'unchanged', brain: 'already_current', host: 'unproven', revision_changed: false };
+  try {
+    const entry = fileURLToPath(new URL('./brain-impact-shadow.mjs', import.meta.url));
+    const output = execFileSync(process.execPath, [entry, actual_runtime_sha, target_sha], {
+      cwd: repoRoot, timeout: 3000, maxBuffer: 16384, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' },
+    });
+    return { ...JSON.parse(output), recommendation: 'full_check' };
+  } catch {
+    return fallback;
+  }
+}
+
 function options(args) {
   const result = {};
   const keys = { '--repo-root': 'repoRoot', '--target': 'target', '--brain-url': 'brainUrl', '--output': 'output',

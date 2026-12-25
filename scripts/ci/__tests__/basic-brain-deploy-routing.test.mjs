@@ -147,6 +147,7 @@ test('actual main CI shell avoids POST for a certified independent watchdog chan
   assert.equal(report.actual_runtime_sha, s.baseline);
   assert.equal(report.target_sha, s.target);
   assert.equal(report.host_ops_installation, 'not_evaluated');
+  assert.deepEqual(report.impact_shadow.inputs, ['unknown'], '缺失旁路程序仍沿用认证决定');
 });
 
 for (const [name, options] of [
