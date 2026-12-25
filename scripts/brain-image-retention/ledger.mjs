@@ -1,4 +1,5 @@
 import { fail, UUID, VERSION, IMAGE } from './policy.mjs';
+import { outermostReleaseLockHolder } from './release-owner.mjs';
 import { digest } from './storage.mjs';
 export const RECONCILE_MIN_AGE_MS = 15 * 60 * 1000;
 function current(snapshot, expectedContainerId) {
@@ -27,9 +28,16 @@ export function createDeploymentLedger({ store, docker, health, now = Date.now, 
     if (old) { if (digest(old.request) !== digest(request) || old.target_image_id !== target_image_id) throw fail('DEPLOYMENT_CONFLICT'); return old; }
     if (ledger.pending && digest(ledger.pending.request) !== digest(request)) throw fail('DEPLOYMENT_PENDING');
     const previous = ledger.pending?.previous ?? current(await docker.snapshot(lease));
-    const pending = ledger.pending ?? { deployment_id: request.deployment_id, request, previous: { id: previous.id, git_sha: previous.git_sha, tags: previous.tags }, ...(target_image_id ? { target_image_id } : {}), begun_at: new Date(now()).toISOString() };
+    const owner = !target_image_id && outermostReleaseLockHolder();
+    const pending = ledger.pending ?? {
+      deployment_id: request.deployment_id, request, ...(owner ? { release_owner: owner } : {}),
+      previous: { id: previous.id, git_sha: previous.git_sha, tags: previous.tags },
+      ...(target_image_id ? { target_image_id } : {}), begun_at: new Date(now()).toISOString(),
+    };
     await store.save('ledger.json', { ...ledger, generation: ledger.generation + 1, pending }, lease);
-    const row = { request, previous: pending.previous, ...(pending.target_image_id ? { target_image_id: pending.target_image_id } : {}), receipt: null };
+    const row = { request, previous: pending.previous, receipt: null,
+      ...(pending.release_owner ? { release_owner: pending.release_owner } : {}),
+      ...(pending.target_image_id ? { target_image_id: pending.target_image_id } : {}) };
     await store.save(name(request.deployment_id), row, lease); return row;
   }
   function validate(request) {

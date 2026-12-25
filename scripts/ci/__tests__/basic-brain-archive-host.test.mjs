@@ -1,0 +1,130 @@
+import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import test from 'node:test';
+
+const entry = resolve(import.meta.dirname, '../../brain-image-retention/archive.py');
+const run = (args, input) => spawnSync('python3', ['-I', ...args], { encoding: 'utf8', input });
+
+function check(source) {
+  const result = run(['-c', `
+import hashlib, io, json, os, runpy, sys, tarfile, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+host = runpy.run_path(sys.argv[1])
+def rejects(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    raise AssertionError("应拒绝该请求")
+${source}
+`, entry]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+test('归档入口只接受固定请求，不可覆盖路径、命令、预算、部署或选择别名', () => {
+  const request = {
+    tag: 'cecelia-brain:1.2.3', id: 'sha256:' + 'a'.repeat(64),
+    daemon_id: '12345678-1234-1234-1234-123456789abc',
+  };
+  for (const extra of [{ path: '/tmp' }, { command: 'true' }, { limit: 0 }, { deployment_id: 'x' },
+    { tag: 'cecelia-brain:prev-1.2.3-0123456789ab' }, { tag: 'cecelia-brain:1.02.3' },
+    { tag: 'cecelia-brain:1.2.3\n' }, { id: 'sha256:123' }, { daemon_id: '../' }]) {
+    const result = run([entry], JSON.stringify({ ...request, ...extra }) + '\n');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /归档身份无效/);
+  }
+  assert.match(run([entry, '--root'], '{}\n').stderr, /不接受参数/);
+  assert.match(run([entry], '{}\n{}\n').stderr, /归档请求无效/);
+  assert.match(run([entry], '{"tag":"a","tag":"b"}\n').stderr, /重复键/);
+});
+
+test('根盘预留使用真实可用块和向上取整的告警边界，并在 save 前拒绝空间不足及路径替换', () => {
+  check(`
+unit = host['MIB']
+disk = SimpleNamespace(f_frsize=unit, f_blocks=10200, f_bfree=2700, f_bavail=2500)
+with tempfile.TemporaryDirectory() as tmp, patch('os.statvfs', return_value=disk):
+    root = Path(tmp)
+    host['budget'](root, 399 * unit)
+    rejects(host['budget'], root, 400 * unit)
+    with patch('subprocess.Popen') as launch:
+        rejects(host['save'], root / 'unsafe', 'unused', 400 * unit)
+        launch.assert_not_called()
+    disk.f_blocks, disk.f_bfree, disk.f_bavail = 1000, 510, 510
+    rejects(host['budget'], root)
+    disk.f_bavail = 511
+    rejects(host['budget'], root)
+    (root / 'link').symlink_to(root)
+    rejects(host['check_directory'], root / 'link')
+`);
+});
+
+test('流式校验真实入口核对 OCI 索引、所有分支、清单关联、逐层摘要及归档尾部', () => {
+  check(`
+files = {}
+def encode(data):
+    return json.dumps(data).encode()
+def blob(data):
+    digest = hashlib.sha256(data).hexdigest()
+    files['blobs/sha256/' + digest] = data
+    return dict(digest='sha256:' + digest, size=len(data))
+def name(item):
+    return 'blobs/sha256/' + item['digest'][7:]
+tag = 'cecelia-brain:1.2.3'
+config = blob(b'{}')
+layers = [blob(b'one'), blob(os.urandom(2 * host['MIB']))]
+other = blob(b'provenance')
+image = blob(encode(dict(schemaVersion=2, config=config, layers=layers)))
+attestation = blob(encode(dict(schemaVersion=2, config=config, layers=[other])))
+index = blob(encode(dict(schemaVersion=2, manifests=[image, attestation])))
+index['annotations'] = {'io.containerd.image.name': 'docker.io/library/' + tag, 'org.opencontainers.image.ref.name': '1.2.3'}
+manifest = dict(RepoTags=[tag], Config=name(config), Layers=list(map(name,layers)))
+files['manifest.json'] = encode([manifest])
+files['index.json'] = encode(dict(schemaVersion=2, manifests=[index]))
+files['oci-layout'] = encode(dict(imageLayoutVersion='1.0.0'))
+request = dict(tag=tag, id=index['digest'])
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'image.tar.gz'
+    def pack(entries):
+        with tarfile.open(path, 'w:gz') as tar:
+            for key, value in entries:
+                header = tarfile.TarInfo(key)
+                header.size = len(value)
+                tar.addfile(header, io.BytesIO(value))
+    verify = host['verify_image']
+    pack(files.items())
+    verify(path, request)
+    rejects(verify, path, dict(request, tag='cecelia-brain:1.2.4'))
+    rejects(verify, path, dict(request, id=image['digest']))
+    for change in ({name(other): b'forged'}, {name(layers[1]): files[name(layers[1])][:-1] + bytes([files[name(layers[1])][-1] ^ 1])},
+                   {'manifest.json': encode([dict(manifest, Layers=manifest['Layers'][::-1])])},
+                   {'../bad': b'x'}):
+        pack({**files, **change}.items())
+        rejects(verify, path, request)
+    pack([(k,v) for k,v in files.items() if k != name(other)])
+    rejects(verify, path, request)
+    pack([*files.items(), ('index.json', files['index.json'])])
+    rejects(verify, path, request)
+    pack(files.items())
+    import gzip
+    with gzip.open(path, 'ab') as stream:
+        stream.write(b'more')
+    rejects(verify, path, request)
+`);
+});
+
+test('保存流超过上界或 docker 非零退出时均不能交付，即使 gzip 正常退出', () => {
+  check(`
+def pipe(script, output, limit):
+    with patch.dict(host['save'].__globals__, DOCKER=[sys.executable, '-I', '-c', script], budget=lambda *_: None):
+        host['save'](output, 'cecelia-brain:1.2.3', limit)
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    pipe('print("data")', root / 'ok', 4096)
+    rejects(pipe, 'print("data");raise SystemExit(1)', root / 'bad', 4096)
+    rejects(pipe, 'print("data")', root / 'short', 1)
+    assert (root / 'short').stat().st_size == 0
+`);
+});

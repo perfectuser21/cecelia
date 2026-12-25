@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import { runDockerProcess } from './process.mjs';
 import { stat, statfs } from 'node:fs/promises';
-import { deployHealth, fail, IMAGE, US_MACHINE_ID } from './policy.mjs';
+import { deployHealth, fail, IMAGE, US_MACHINE_ID, VERSION } from './policy.mjs';
 export function createDockerAdapter({ root, dataPath = '/run/cecelia-docker-data', expected, executable = 'docker', now = Date.now, timeoutMs = 30000 }) {
   if (expected?.machine_registry_id !== US_MACHINE_ID || !expected.daemon_id || !expected.docker_root_dir?.startsWith('/')
       || !Number.isSafeInteger(expected.volume_dev)) throw fail('HOST_IDENTITY_UNKNOWN');
@@ -30,7 +30,7 @@ export function createDockerAdapter({ root, dataPath = '/run/cecelia-docker-data
       images: images.map(x => ({ id: x.Id, tags: x.RepoTags, digests: x.RepoDigests, created_at: x.Created,
         git_sha: (x.Config?.Env ?? []).filter(value => value.startsWith('GIT_SHA=')).length === 1
           ? x.Config.Env.find(value => value.startsWith('GIT_SHA=')).slice(8) : null })),
-      containers: containers.map(x => ({ id: x.Id, image_id: x.Image, name: x.Name, running: x.State?.Running })) };
+      containers: containers.map(x => ({ id: x.Id, image_id: x.Image, source: x.Config?.Image, name: x.Name, running: x.State?.Running })) };
   }
   // 状态读取只证明固定生产实例及收据镜像；janitor仍使用完整库存snapshot。
   async function deploymentSnapshot(imageId, lease) {
@@ -87,5 +87,15 @@ export function createDockerAdapter({ root, dataPath = '/run/cecelia-docker-data
     await identity(lease);
     return run(['image', 'rm', id], lease);
   }
-  return Object.freeze({ snapshot, deploymentSnapshot, remove, absent, containerHealth, containerBusinessReadback });
+  async function removeArchivedTag({ tag, id }, lease) {
+    if (!IMAGE.test(id) || !tag.startsWith('cecelia-brain:') || !VERSION.test(tag.slice('cecelia-brain:'.length))) throw fail('INVALID_IMAGE');
+    await identity(lease);
+    const images = JSON.parse(await run(['image', 'inspect', tag], lease));
+    const [image] = images;
+    if (images.length !== 1 || image.Id !== id || image.RepoTags?.length !== 1 || image.RepoTags[0] !== tag
+        || !Array.isArray(image.RepoDigests) || !(image.RepoDigests.length === 0
+          || (image.RepoDigests.length === 1 && image.RepoDigests[0] === `cecelia-brain@${id}`))) throw fail('CANDIDATE_CHANGED');
+    return run(['image', 'rm', '--no-prune', tag], lease);
+  }
+  return Object.freeze({ snapshot, deploymentSnapshot, remove, removeArchivedTag, absent, containerHealth, containerBusinessReadback });
 }
