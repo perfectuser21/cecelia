@@ -274,7 +274,7 @@ export async function intakeCodingRequest(parsed, options, expectedScope) {
   const created = { project: project ? { id: project.id, name: project.name, created: false } : null, tasks: [] };
   const result = status => {
     const investigate = repo && repo !== workspaceRepo && (!managedToonflow || targetPaths) && (codingRequest.repoHint || targetPaths) && missingContext.includes('map_scope');
-    const nextStep = investigate ? { playbook: 'investigation', reason: 'unique_file_scope_required' } : null;
+    const nextStep = investigate ? { reason: 'unique_file_scope_required' } : null;
     return { parsed, created, codingIntake: { ...context, status, ...(nextStep && { nextStep }) } };
   };
   if (missingContext.length) return result('read_only');

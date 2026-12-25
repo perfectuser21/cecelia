@@ -78,15 +78,9 @@ export async function investigateCodingRequest(preview, options) {
   const { task, deduplicated } = await createRoutedTask(pool, {
     source: 'conversation', source_id: sourceId, title: '调查编码请求：' + originalInput.slice(0, 82),
     description: [
-      '通过团队 /dev 固定读取器读取 Poteto Mode 与 investigation 原稿（' + investigationRevision + '），只读调查本次编码请求。',
+      '按团队 /dev 固定版 Poteto Mode（' + investigationRevision + '）只读调查，保留原请求的范围和授权。',
       '用户原话：' + originalInput,
-      ...(managed ? ['调查证据须覆盖用户点名的每个目标。map_scope_hint 填这些文件在活动地图中的功能节点。'] : []),
-      '从 ' + slug + ' 的 ' + source.base_ref + ' 和提交 ' + source.base_sha + ' 复查行为、映射归属和需求。记录来源、意图及可证伪的验收条件。',
-      '原请求、执行权和证据均充足时，把一个开发步骤交回原单。用 buildHandoff 或正式任务 PATCH 创建 result.handoff；'
-        + 'schema_version=' + HANDOFF_SCHEMA_VERSION + '，task_id 为本调查 ID，verdict=PASS，done 为已证实的事实。'
-        + 'next_steps 中唯一一步为 {kind:"dispatch_headless",title:"按调查结果继续",map_scope_hint:[本仓已发布的归属节点],'
-        + 'coding_investigation:{intent,acceptance:[验收条件],evidence:[{path,blob_sha}]}}。将调查状态转为 completed 并核对承接结果。',
-      '证据不足或需要产品取舍时把事实、待决定事项交回原单；调查本身不修改仓库。',
+      '源码：' + slug + ' ' + source.base_ref + ' ' + source.base_sha,
     ].join('\n'),
     requested_task_type: 'research', declared_domain: 'research', mutation_intent: 'read_only',
     metadata: { coding_investigation: contract }, task: { project_id: projectId, goal_id: goalId, trigger_source: 'user_headed',

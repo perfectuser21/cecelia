@@ -1896,16 +1896,16 @@ const _TASK_ROUTES = {
 // ─── preparePrompt 主入口（dispatcher）────────────────────────────────────────
 
 async function preparePrompt(task) {
+  if (isStandaloneCodingReview(task)) {
+    const { prepareCodingReviewPrompt } = await import('./lib/coding-review-prompt.js');
+    return prepareCodingReviewPrompt(task);
+  }
+
   const taskType = task.task_type || 'dev';
   // skill_override 最优先（不碰库）；否则先刷新 skill_registry 快照（TTL 内零查库、失败开放）再解析。
   const skill = arguments.length > 1 ? arguments[1] : await resolveSkillWithLedger(pool, { ...task, task_type: taskType }, getSkillForTaskType);
 
   if (_DECOMP_TYPES.has(task.payload?.decomposition)) return _prepareDecompositionPrompt(task);
-
-  if (isStandaloneCodingReview(task)) {
-    const { prepareCodingReviewPrompt } = await import('./lib/coding-review-prompt.js');
-    return prepareCodingReviewPrompt(task);
-  }
 
   const handler = _TASK_ROUTES[taskType];
   if (handler) return handler(task);

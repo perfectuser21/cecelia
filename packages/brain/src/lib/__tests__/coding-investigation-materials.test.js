@@ -27,7 +27,7 @@ describe('正式调查仅消费原提交的已核对材料', () => {
 });
 
 describe('隔离编码调查所用的固定原稿', () => {
-  it('把 sharpen 和 unslop 原文与路径交给无工具调查，保留原话和归属', async () => {
+  it('无工具调查获得固定原稿和原话，由 Poteto Mode 选择方法', async () => {
     const { createInvestigationLaunch } = await import('../coding-investigation-native.js');
     const { collectInvestigationMaterials } = await import('../coding-investigation-materials.js');
     const { request, investigation } = await createInvestigationLaunch(db,{id:'readonly'},origin,{
@@ -40,8 +40,10 @@ describe('隔离编码调查所用的固定原稿', () => {
       {path:'pstack/skills/sharpen/SKILL.md',blob_sha:'2a03402b704012a626e9351b4db9c05cfd3afd20'},
       {path:'pstack/skills/unslop/SKILL.md',blob_sha:'583fe48499c8f8f71bd2deef4228d1f0129c03c7'},
     ]);
-    expect(instructions).toMatch(/方法或验收.*sharpen/);
-    expect(instructions).toMatch(/unslop/);
+    expect(instructions).toContain('Poteto Mode');
+    expect(instructions).not.toMatch(/sharpen|unslop|按固定 Poteto Mode 与 Investigation|后续要做的实验|向用户提问/i);
+    expect(instructions).toContain('只读');
+    expect(request.access).toBe('coding-investigation-read-only/v1');
     expect(materials.original_input).toBe(origin.original_input);
     expect(investigation.files).toEqual([{path,blob_sha:blob,scope:'ci'}]);
     expect(request.skill_ids).toEqual([]);

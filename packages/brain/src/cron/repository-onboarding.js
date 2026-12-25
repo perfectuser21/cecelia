@@ -6,7 +6,7 @@ function researchRequest({id, source, scope}) {
     source_id: 'github-repository-onboarding:' + id,
     title: '核对 ' + source + ' 的 P-Stack 接入条件',
     description: [
-      '通过团队 /dev 的固定原稿读取器运行 --mode 和 --skill figure-it-out。先记来源版本、调查意图和可验证的验收条件。',
+      '通过团队 /dev 读取固定版 Poteto Mode，按适用原稿只读核对接入条件。',
       '从 GitHub 仓库 ID ' + id + ' 和完整仓名 ' + source + ' 核对所有者与真实默认分支，固定 commit。记录实际 CI、保护规则、源码路径及文件证据。',
       '对照 Brain 范围 ' + scope + ' 与已有产品地图，依据固定源码提出地图草案并列出证据不足的项。核对这一个仓的已批准执行政策。',
       '把可读回的证据、地图草案和 CI 结论交回原单。按原接力机制，用 handoff.next_steps 交给已有地图登记或已获单仓授权的执行入口；产品取舍或缺授权列为 decision。',

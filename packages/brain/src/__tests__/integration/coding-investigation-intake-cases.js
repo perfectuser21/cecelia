@@ -151,8 +151,10 @@ export function checkInvestigationIntake(getClient) {
           FROM tasks t JOIN work_routing_receipts r ON t.id=r.task_id WHERE t.id=$1`, [id]);
         expect(rows).toEqual([expect.objectContaining({ task_type: 'research', source: 'conversation',
           source_id: expect.stringMatching(/^coding-investigation:[a-f0-9]{64}$/), work_kind: 'research',
-          description: expect.stringContaining('investigation'), evidence: expect.objectContaining({ coding_investigation: expect.objectContaining(frozen) }),
+          description: expect.stringContaining('Poteto Mode'), evidence: expect.objectContaining({ coding_investigation: expect.objectContaining(frozen) }),
           payload: expect.objectContaining({ coding_investigation: expect.objectContaining(frozen) }) })]);
+        expect(rows[0].description).not.toMatch(/buildHandoff|PATCH|next_steps|investigation 原稿/);
+        expect(rows[0].description).toContain(input);
         expect((await post('intent/create', { input }).expect(200)).body.created.tasks[0].id).toBe(id);
         expect((await post('intent/execute', { input }).expect(200)).body.codingIntake.status).toBe('investigating');
         const stream = await post('orchestrator/chat/stream', { message: input }).expect(200);

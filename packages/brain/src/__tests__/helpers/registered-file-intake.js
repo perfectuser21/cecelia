@@ -36,13 +36,18 @@ export function verifyRegisteredFileIntake({ getClient, post, counts, app }) {
         const before = await counts();
         vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'registered-scope-test');
         const preview = body => post('create', {input:body,options:{createProject:false,createTasks:false}});
+        const checkMissingScope = async text => {
+          const { codingIntake } = (await preview(text)).body;
+          expect(codingIntake).toMatchObject({status:'read_only',missingContext:expect.arrayContaining(['map_scope'])});
+          expect(codingIntake.nextStep).toEqual({reason:'unique_file_scope_required'});
+        };
         expect((await preview(input)).body.codingIntake).toMatchObject({status:'ready',repo:name,
           scopeEvidence:{file,nodeKey:key,manifestVersionId:manifestId,projectionRunId:runId}});
         expect((await preview(input.replace(file+'。',file+' 离线读取失败。'))).body.codingIntake?.status).toBe('ready');
         expect((await post('create',{input})).status).toBe(401);
         for (const target of [file+' 和 Dockerfile', file+' 与第二个文件', './'+file, '../'+file,
           file+' 与 README.md',file+'，然后修改其他设置', 'other/'+file]) {
-          expect((await preview(input.replace(file,target))).body.codingIntake).toMatchObject({status:'read_only',missingContext:expect.arrayContaining(['map_scope']),nextStep:{playbook:'investigation'}});
+          await checkMissingScope(input.replace(file,target));
         }
         const authorized = await request(app).post('/api/brain/intent/create').set('X-Internal-Token','registered-scope-test').send({input});
         expect(authorized.status).toBe(200);
@@ -68,7 +73,7 @@ export function verifyRegisteredFileIntake({ getClient, post, counts, app }) {
         const conflict = await preview(input.replace(file, file + ' 和 other-owner/' + name));
         expect(conflict.body.codingIntake).toMatchObject({status:'read_only'});
         await addOwner('another_owner');
-        expect((await preview(input)).body.codingIntake).toMatchObject({status:'read_only',missingContext:expect.arrayContaining(['map_scope']),nextStep:{playbook:'investigation'}});
+        await checkMissingScope(input);
         expect(await counts()).toEqual(before);
       } finally {
         vi.stubEnv('CECELIA_INTERNAL_TOKEN', '');
