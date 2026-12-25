@@ -244,7 +244,7 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
         CREATE TEMP TABLE task_runs (LIKE public.task_runs INCLUDING DEFAULTS);
         INSERT INTO recurring_tasks(id,title,cron_expression,is_active,task_type) VALUES
           ('cecd1e6d-c214-46ed-895e-8a551d9ed4f8','A','1 * * * *',true,'script_run'),
-          (gen_random_uuid(),'B<script>','1 * * * *',true,'script_run'),
+          (gen_random_uuid(),'B<ScRiPt type="text/plain">','1 * * * *',true,'script_run'),
           (gen_random_uuid(),'C','1 * * * *',false,'script_run');
 
         INSERT INTO tasks(title,trigger_source,status,owner_role,created_at,queued_at,payload)
@@ -267,8 +267,9 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       `);
       const { body: { plans } } = await request(app).get('/r/recent').expect(200);
       const { text } = await request(app).get('/r/board').expect('Content-Type', /html/).expect(200);
-      expect(text).toContain('B&lt;script&gt;');
-      expect(text).not.toMatch(/<script>|secret/);
+      expect(text).toContain('B&lt;ScRiPt type=&quot;text/plain&quot;&gt;');
+      expect(text).not.toMatch(/<script\b/i);
+      expect(text).not.toContain('secret');
       for (const label of ['电商主管', '建单快照', '按当前归属', '已重排', '记录缺失', '派发 2 次', 'us-mac-m4', plans[0].runs[0].id]) {
         expect(text).toContain(label);
       }
