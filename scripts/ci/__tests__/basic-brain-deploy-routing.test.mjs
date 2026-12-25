@@ -31,7 +31,7 @@ function runShell(script, cwd, env) {
   });
 }
 
-async function scenario(t, {brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, oldReceipt = false, timeout = false} = {}) {
+async function scenario(t, {brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, switchFailure, oldReceipt = false, timeout = false} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'brain-deploy-routing-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   mkdirSync(join(dir, 'home'));
@@ -100,7 +100,9 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
       const settlement = {...receipt(), confirmed_at: confirmedAt};
       if (oldReceipt) settlement.deployment_id = '22222222-2222-4222-8222-222222222222';
       const release = await deployStages(dir, req.headers['x-cecelia-deploy-log']);
-      res.end(JSON.stringify({release, error:'DO_NOT_RECORD', status: timeout && actual === target ? 'running' : failWait && actual === target ? 'failed' : 'success', git_sha: actual,
+      const log_path = switchFailure === 'same' ? '/logs/' + log
+        : switchFailure === 'other' ? '/logs/' + log.replace('07-57', '08-57') : undefined;
+      res.end(JSON.stringify({release, log_path, error:'DO_NOT_RECORD', status: timeout && actual === target ? 'running' : (failWait || switchFailure) && actual === target ? 'failed' : 'success', git_sha: actual,
         settled: !(invalidReceipt && actual === baseline), settlement})); return;
     }
     res.writeHead(404); res.end('{}');
@@ -189,5 +191,16 @@ for (const option of ['success', 'failWait', 'expired', 'oldReceipt', 'timeout']
       assert.equal(report.actual_image_id, 'sha256:' + 'a'.repeat(64));
       assert.equal(report.stages.switch, ['expired','oldReceipt'].includes(option) ? 'unknown' : 'passed');
     }
+  });
+}
+
+for (const owner of ['same', 'other', 'missing']) {
+  test('全局失败只归因到对应发布的切换阶段 ' + owner, async t => {
+    const s = await scenario(t, {brainChanged:true, switchFailure:owner});
+    const report = JSON.parse(readFileSync(join(s.dir, 'runner/brain-deploy-preflight/report.json'), 'utf8'));
+    assert.equal(s.result.code, 1);
+    assert.equal(report.settlement, 'failed');
+    assert.equal(report.stages.switch, owner === 'same' ? 'failed' : 'unknown');
+    assert.equal(report.result, owner === 'same' ? 'switch_failed' : 'unknown_failure');
   });
 }

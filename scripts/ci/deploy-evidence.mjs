@@ -44,10 +44,11 @@ function collect(report, event, code, log, polls) {
   if (!status) return;
   const evidence = status.release;
   if (log && evidence?.log === log && evidence.target_sha === report.target_sha) {
-    for (const phase of ['build','us_import','snapshot','switch']) {
+    for (const phase of ['build','us_import','snapshot']) {
       const value = evidence.stages?.[phase];
       if (outcomes.has(value)) stages[phase] = value;
     }
+    if (['running','skipped'].includes(evidence.stages?.switch)) stages.switch = evidence.stages.switch;
     if (typeof evidence.deployment_id === 'string' && /^[a-f0-9-]{36}$/.test(evidence.deployment_id)) {
       report.deployment_id = evidence.deployment_id;
     }
@@ -60,7 +61,10 @@ function collect(report, event, code, log, polls) {
       stages.switch = report.deployment_id && report.deployment_id === status.settlement.deployment_id
         && report.candidate_image_id === report.actual_image_id ? 'passed' : 'unknown';
     }
-  } else if (code === 'failed' && stages.switch === 'running') stages.switch = 'failed';
+  } else if (stages.switch === 'running') {
+    const sameLog = typeof status.log_path === 'string' && status.log_path.split('/').at(-1) === log;
+    stages.switch = code === 'failed' && sameLog ? 'failed' : 'unknown';
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
