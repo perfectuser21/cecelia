@@ -1,0 +1,383 @@
+{
+  "key": "workflow_management_readback",
+  "name": "管理流程运行核验",
+  "version": "1.0.0",
+  "capability_id": "e6f803f2-8c48-4cce-a7a1-5b1bda5e9c29",
+  "channel": "internal",
+  "form": "code",
+  "runtime": {
+    "kind": "workflow-live-v1",
+    "entrypoint": "POST /api/brain/workflow-live/runs",
+    "skill_id": "e59948d1-2c22-4780-afab-5afaa559cd4b",
+    "ends": [
+      "catalog",
+      "confirm",
+      "reflect",
+      "correct",
+      "eval"
+    ]
+  },
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "workflow_id",
+      "activity_id",
+      "include_activity",
+      "through_run_id",
+      "include_review"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "workflow_id": { "type": "string" },
+      "activity_id": { "type": "string" },
+      "include_activity": { "type": "boolean" },
+      "through_run_id": { "type": "string" },
+      "include_review": { "type": "boolean" }
+    }
+  },
+  "activities": [
+    {
+      "key": "catalog",
+      "reader": "workflow",
+      "name": "核验工作流目录",
+      "action": "read",
+      "needs": [],
+      "critical": true,
+      "executor_kind": "code",
+      "mutation_intent": "none",
+      "implementation": {
+        "kind": "code",
+        "path": "packages/brain/src/workflow-live/executors.js",
+        "ref": "packages/brain/src/workflow-live/executors.js",
+        "version": "1.0.0",
+        "repo": "perfectuser21/cecelia",
+        "revision": "contract"
+      },
+      "acceptance": [
+        "独立读回工作流标识、状态及活动数量，与目录一致"
+      ],
+      "sources": {
+        "workflow_id": "$input.workflow_id"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "key",
+          "active",
+          "activity_count"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "key": { "type": "string" },
+          "active": { "type": "boolean" },
+          "activity_count": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "key": "lookup",
+      "reader": "activity",
+      "name": "查询指定活动",
+      "action": "read",
+      "needs": [],
+      "critical": true,
+      "when": {
+        "path": "$input.include_activity",
+        "equals": true
+      },
+      "executor_kind": "code",
+      "mutation_intent": "none",
+      "implementation": {
+        "kind": "code",
+        "path": "packages/brain/src/workflow-live/executors.js",
+        "ref": "packages/brain/src/workflow-live/executors.js",
+        "version": "1.0.0",
+        "repo": "perfectuser21/cecelia",
+        "revision": "contract"
+      },
+      "acceptance": [
+        "按活动 ID 单独读取活动标识和状态，活动已启用"
+      ],
+      "sources": {
+        "activity_id": "$input.activity_id"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "activity_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "activity_id",
+          "key",
+          "active"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": { "type": "string" },
+          "key": { "type": "string" },
+          "active": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "key": "confirm",
+      "reader": "verification",
+      "name": "独立确认活动",
+      "action": "read",
+      "needs": [
+        "lookup"
+      ],
+      "executor_kind": "code",
+      "mutation_intent": "none",
+      "implementation": {
+        "kind": "code",
+        "path": "packages/brain/src/workflow-live/executors.js",
+        "ref": "packages/brain/src/workflow-live/executors.js",
+        "version": "1.0.0",
+        "repo": "perfectuser21/cecelia",
+        "revision": "contract"
+      },
+      "acceptance": [
+        "独立读回活动 ID、标识及状态，与查询结果一致"
+      ],
+      "sources": {
+        "activity_id": "$activity.lookup.activity_id",
+        "key": "$activity.lookup.key",
+        "active": "$activity.lookup.active"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "activity_id",
+          "key",
+          "active"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": { "type": "string" },
+          "key": { "type": "string" },
+          "active": { "type": "boolean" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "activity_id",
+          "verified"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": { "type": "string" },
+          "verified": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "key": "reflect",
+      "reader": "reflect",
+      "name": "复盘工作流历史",
+      "action": "read",
+      "needs": [],
+      "when": {
+        "path": "$input.include_review",
+        "equals": true
+      },
+      "executor_kind": "code",
+      "mutation_intent": "none",
+      "implementation": {
+        "kind": "code",
+        "path": "packages/brain/src/workflow-live/executors.js",
+        "ref": "packages/brain/src/workflow-live/executors.js",
+        "version": "1.0.0",
+        "repo": "perfectuser21/cecelia",
+        "revision": "contract"
+      },
+      "acceptance": [
+        "复核截至指定运行的样本与建议，仅提交人审，不自动应用"
+      ],
+      "sources": {
+        "workflow_id": "$input.workflow_id",
+        "through_run_id": "$input.through_run_id"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "through_run_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "through_run_id": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "through_run_id",
+          "sample_size",
+          "human_review_required",
+          "applied",
+          "recommendations"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "through_run_id": { "type": "string" },
+          "sample_size": { "type": "integer" },
+          "human_review_required": { "type": "boolean" },
+          "applied": { "type": "boolean" },
+          "recommendations": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "key": "correct",
+      "reader": "correct",
+      "name": "核对重复问题",
+      "action": "read",
+      "needs": [],
+      "when": {
+        "path": "$input.include_review",
+        "equals": true
+      },
+      "executor_kind": "code",
+      "mutation_intent": "none",
+      "implementation": {
+        "kind": "code",
+        "path": "packages/brain/src/workflow-live/executors.js",
+        "ref": "packages/brain/src/workflow-live/executors.js",
+        "version": "1.0.0",
+        "repo": "perfectuser21/cecelia",
+        "revision": "contract"
+      },
+      "acceptance": [
+        "复核截至指定运行的重复问题清单，仅提交人审，不自动应用"
+      ],
+      "sources": {
+        "workflow_id": "$input.workflow_id",
+        "through_run_id": "$input.through_run_id"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "through_run_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "through_run_id": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "through_run_id",
+          "sample_size",
+          "human_review_required",
+          "applied",
+          "repeated_issues"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "through_run_id": { "type": "string" },
+          "sample_size": { "type": "integer" },
+          "human_review_required": { "type": "boolean" },
+          "applied": { "type": "boolean" },
+          "repeated_issues": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    {
+      "key": "eval",
+      "reader": "eval",
+      "name": "比较告警策略",
+      "action": "read",
+      "needs": [],
+      "when": {
+        "path": "$input.include_review",
+        "equals": true
+      },
+      "executor_kind": "code",
+      "mutation_intent": "none",
+      "implementation": {
+        "kind": "code",
+        "path": "packages/brain/src/workflow-live/executors.js",
+        "ref": "packages/brain/src/workflow-live/executors.js",
+        "version": "1.0.0",
+        "repo": "perfectuser21/cecelia",
+        "revision": "contract"
+      },
+      "acceptance": [
+        "按同一截止运行复核基线和候选策略的告警次数，仅提交人审，不自动应用"
+      ],
+      "sources": {
+        "workflow_id": "$input.workflow_id",
+        "through_run_id": "$input.through_run_id"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "through_run_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "through_run_id": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "workflow_id",
+          "through_run_id",
+          "sample_size",
+          "human_review_required",
+          "applied",
+          "baseline_alerts",
+          "candidate_alerts"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": { "type": "string" },
+          "through_run_id": { "type": "string" },
+          "sample_size": { "type": "integer" },
+          "human_review_required": { "type": "boolean" },
+          "applied": { "type": "boolean" },
+          "baseline_alerts": { "type": "integer" },
+          "candidate_alerts": { "type": "integer" }
+        }
+      }
+    }
+  ]
+}
