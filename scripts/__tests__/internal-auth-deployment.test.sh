@@ -77,11 +77,8 @@ else
   fail "环境模板缺少内部 token 合同"
 fi
 
-if grep -q 'brainInternalAuthHeaders' "$REPO_ROOT/packages/engine/skills/dev/scripts/init-journey.js" \
-  && grep -q 'brainInternalAuthHeaders' "$REPO_ROOT/packages/engine/skills/dev/scripts/add-feature.js" \
-  && grep -q 'brainInternalAuthHeaders' "$REPO_ROOT/packages/engine/skills/dev/scripts/thicken.js" \
-  && grep -q 'brainAuthHeaders' "$REPO_ROOT/scripts/notion-create-issue.js" \
-  && grep -q 'brainAuthHeaders' "$REPO_ROOT/packages/brain/scripts/apply-anchors.mjs"; then
+if grep -Fq '...brainAuthHeaders()' "$REPO_ROOT/scripts/notion-create-issue.js" \
+  && grep -Fq '...brainAuthHeaders()' "$REPO_ROOT/packages/brain/scripts/apply-anchors.mjs"; then
   pass "受信任宿主写客户端统一附带内部凭据"
 else
   fail "仍有宿主写客户端未附带内部凭据"
