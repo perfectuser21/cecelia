@@ -18,12 +18,13 @@
  *   own-consumer   → tick 不派（tick_dispatchable=false），由该类型专属消费方领单，surface 不受约束
  *   headed         → payload.headed_manual=true，执行者是有头会话（人），不进 tick
  */
+import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
 import { isCommanderVerification } from './commander-verification-transport.js';
 import {
   getTaskType,
   LOCATION_MAP,
   REVIEW_TASK_TYPES,
-  isRetiredDevelopmentTask, assertActiveDevelopmentTask,
+  isRetiredDevelopmentTask, assertActiveDevelopmentTask, isUnassignedCodingTask,
 } from './task-type-registry.js';
 
 export const NO_EXECUTOR_FOR_TASK_TYPE = 'no_executor_for_task_type';
@@ -38,6 +39,8 @@ export const SURFACE_FOR_ROUTE = Object.freeze({
   'native-agent':'native-agent',
   script: 'script',
   'codex-bridge': 'codex-bridge',
+  'managed-coding': 'codex-bridge',
+  'coding-unavailable': 'none',
   'local-codex': 'codex-review',
   'claude-retired': 'none',
   'retired-development': 'none',
@@ -47,6 +50,7 @@ export const SURFACE_FOR_ROUTE = Object.freeze({
 const REVIEW = new Set(REVIEW_TASK_TYPES);
 
 const ROUTE_REASON = Object.freeze({
+  'coding-unavailable': '编码任务缺少可用执行入口',
   'retired-development': '旧自主开发编排已删除；用户开发由dev会话或codex_dev Agent执行',
   'claude-retired': 'location=us 落在已退役的 US Claude 桥接路径（任务 76a160b3），无执行者',
   'external-mirror': '外部起跑的账本镜像（执行机自己起跑，Brain 只记账），只以 in_progress/终态入账，queued 无人领',
@@ -79,13 +83,20 @@ export function resolveDispatchRoute(task, { dynamic = null } = {}) {
   // 先于动态配置 / 显式 override：无头单不能被 location/executor 绕回别的执行面。
   // 外部 run 镜像（判据同 external-mirror-liveness：kind=workflow + surface=external + watchdog=none，即 workflow_run）
   if (entry.kind === 'workflow' && entry.surface === 'external' && entry.watchdog === 'none') return none('external-mirror');
+  if (isUnassignedCodingTask(task)) {
+    if (payload.executor === 'claude' || (type === 'dev' && !payload.machine && !payload.executor)) return none('claude-retired');
+    return none('coding-unavailable');
+  }
   if (REVIEW.has(type)) return ok('codex-review', 'codex-review-local');
   if (type === 'staging_e2e') return ok('internal', 'brain-local');
   if (isCommanderVerification(task)) return ok('openclaw-agent', 'openclaw-agent');
   if (type === 'qiumi_task') return ok('native-agent', 'native-agent');
   if (type === 'script_run') return ok('script', 'script');
   if (type === 'codex_dev') {
-    return payload.executor === 'claude' ? none('claude-retired') : ok('codex-bridge', 'bridge');
+    if (payload.executor === 'claude') return none('claude-retired');
+    if ((payload.executor && payload.executor !== 'codex') ||
+      (payload.machine && resolveMachineId(payload.machine) !== resolvePrimaryWorkerId())) return none('coding-unavailable');
+    return ok('managed-coding', 'external-worker');
   }
   // 显式 override（payload.machine/executor）：executor=claude 强制落退役收口；其余（codex / 只给 machine）
   // 由 resolveExecutor 在派发时决定，解析失败在派发点 loud-fail，不在建单时猜。

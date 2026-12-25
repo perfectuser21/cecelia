@@ -40,7 +40,7 @@ describe('机器容量不再读取退役 Claude 展示指标', () => {
     const budget = await calculateSlotBudget();
     expect(budget.resources.effectiveSlots).toBe(8);
     expect(budget.taskPool.available).toBe(8);
-    expect(budget.codex).toEqual({ running: 0, max: 4, available: true });
+    expect(budget.codex).toEqual({ running: 0, max: 2, available: true });
     expect(budget.dispatchAllowed).toBe(true);
     expect(retired.budget).not.toHaveBeenCalled();
     expect(retired.pressure).not.toHaveBeenCalled();

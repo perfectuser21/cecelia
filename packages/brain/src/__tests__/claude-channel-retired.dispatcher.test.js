@@ -42,7 +42,7 @@ vi.mock('../slot-allocator.js', () => ({
     dispatchAllowed: true,
     taskPool: { budget: 5, available: 3 },
     user: { mode: 'absent', used: 0 },
-    codex: { available: true, running: 0, max: 5 },
+    managedCoding: { available: true, running: 0, max: 5 },
   }),
   shouldBypassBackpressure: vi.fn(() => false),
 

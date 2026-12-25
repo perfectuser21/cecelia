@@ -32,7 +32,7 @@ import {
 } from './executor.js';
 import { calculateSlotBudget } from './slot-allocator.js';
 import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from './lib/managed-project-dispatch.js';
-import { recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
+import { hasManagedCodingCapacity, recoverPausedManagedCodingTask } from './lib/managed-coding-pause.js';
 import { isQueuedToonflowCandidate, isQueuedWorkspaceCandidate, prepareQueuedToonflowCandidate,
   prepareQueuedWorkspaceCandidate } from './lib/toonflow-queued-base.js';
 import { restoreUnstartedToonflowTask, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
@@ -432,7 +432,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     slotBudget = await calculateSlotBudget();
     if (!slotBudget.dispatchAllowed) {
       const eligibleTypes = [...OPENCLAW_PASSTHROUGH_TASK_TYPES];
-      if (slotBudget.user.mode !== 'team' && slotBudget.managedCoding?.available) eligibleTypes.push('codex_dev');
+      if (hasManagedCodingCapacity(slotBudget)) eligibleTypes.push('codex_dev');
       try {
         const poolProbe = await selectNextDispatchableTask(goalIds, [], {
           priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true, includeCodingInvestigations: true,
@@ -777,9 +777,6 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       break;
     }
 
-    // 3d. Codex Pool D: check concurrent limit for Codex-native task types.
-    //     HOL fix: non-P0 codex tasks blocked by full pool → release claim, skip, try next.
-    //     P0 tasks stop the loop immediately (high-priority signal must not be bypassed).
     const budgetState = slotBudget?.budgetState?.state || 'abundant';
     if (!llmCapacitySnapshot && (candidate.task_type === 'dev')) {
       try {
@@ -789,42 +786,31 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       }
     }
     const guidedCandidate = applyDispatchAllocationGuide(candidate, { budgetState, llmCapacity: llmCapacitySnapshot }).task;
-    const isCodexNativeTask = candidate.task_type === 'codex_qa'
-      || candidate.task_type === 'codex_dev'
-      || candidate.task_type === 'codex_test_gen'
-      || guidedCandidate?.payload?.executor === 'codex';
-    if (isCodexNativeTask) {
-      const codexSlots = candidate.task_type === 'codex_dev'
-        ? slotBudget?.managedCoding ?? slotBudget?.codex : slotBudget?.codex;
-      if (codexSlots && !codexSlots.available) {
-        if (candidate.priority === 'P0') {
-          // P0 blocked: stop immediately — do not bypass P0 HOL signal
-          tickLog(`[dispatch] Codex pool full (${codexSlots.running}/${codexSlots.max}), P0 codex task ${candidate.id} stops dispatch`);
-          await pool.query(
-            `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-            [candidate.id]
-          );
-          await recordDispatchResult(pool, false, 'codex_pool_full', undefined, candidate.id);
-          return { dispatched: false, reason: 'codex_pool_full', codex_running: codexSlots.running, codex_max: codexSlots.max, task_id: candidate.id, actions };
-        }
-
-        // Non-P0: HOL skip — release claim, add to holSkipIds, retry with next candidate
-        tickLog(`[dispatch] HOL skip: codex pool full (${codexSlots.running}/${codexSlots.max}), skipping ${candidate.priority} codex task ${candidate.id} (skip ${holSkipIds.length + 1}/${MAX_SKIP_HEAD_FOR_BLOCKED})`);
-        await pool.query(
-          `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
-          [candidate.id]
-        );
-        holSkipIds.push(candidate.id);
-
-        if (holSkipIds.length >= MAX_SKIP_HEAD_FOR_BLOCKED) {
-          tickLog(`[dispatch] HOL skip cap reached (${MAX_SKIP_HEAD_FOR_BLOCKED}), giving up`);
-          await recordDispatchResult(pool, false, 'hol_skip_cap_exceeded');
-          return { dispatched: false, reason: 'hol_skip_cap_exceeded', hol_skipped: holSkipIds.length, actions };
-        }
-        // HOL skip does not count against pre-flight attempt limit
-        attempt--;
-        continue;
+    if (candidate.task_type === 'codex_dev' && !hasManagedCodingCapacity(slotBudget)) {
+      const codexSlots = slotBudget?.managedCoding ?? { running: null, max: 0 };
+      await pool.query(
+        `UPDATE tasks SET claimed_by = NULL, claimed_at = NULL WHERE id = $1`,
+        [candidate.id]
+      );
+      if (candidate.priority === 'P0') {
+        // P0 blocked: stop immediately — do not bypass P0 HOL signal
+        tickLog(`[dispatch] Codex pool full (${codexSlots.running}/${codexSlots.max}), P0 codex task ${candidate.id} stops dispatch`);
+        await recordDispatchResult(pool, false, 'codex_pool_full', undefined, candidate.id);
+        return { dispatched: false, reason: 'codex_pool_full', codex_running: codexSlots.running, codex_max: codexSlots.max, task_id: candidate.id, actions };
       }
+
+      // Non-P0: HOL skip — release claim, add to holSkipIds, retry with next candidate
+      tickLog(`[dispatch] HOL skip: codex pool full (${codexSlots.running}/${codexSlots.max}), skipping ${candidate.priority} codex task ${candidate.id} (skip ${holSkipIds.length + 1}/${MAX_SKIP_HEAD_FOR_BLOCKED})`);
+      holSkipIds.push(candidate.id);
+
+      if (holSkipIds.length >= MAX_SKIP_HEAD_FOR_BLOCKED) {
+        tickLog(`[dispatch] HOL skip cap reached (${MAX_SKIP_HEAD_FOR_BLOCKED}), giving up`);
+        await recordDispatchResult(pool, false, 'hol_skip_cap_exceeded');
+        return { dispatched: false, reason: 'hol_skip_cap_exceeded', hol_skipped: holSkipIds.length, actions };
+      }
+      // HOL skip does not count against pre-flight attempt limit
+      attempt--;
+      continue;
     }
 
     // 3e. 设备锁（G5 横切件，task 104ab89f）：payload.device_serial 存在时派前必抢。

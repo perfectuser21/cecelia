@@ -269,7 +269,7 @@ describe('buildCodexBridgePayload — callback_url 必填字段', () => {
     const executor = await import('../executor.js');
     triggerCeceliaRun = executor.triggerCeceliaRun;
 
-    for (const taskType of ['codex_qa', 'crystallize_forge']) {
+    for (const taskType of ['research', 'crystallize_forge']) {
       fetchMock.mockClear();
       const task = {
         id: `${taskType}-task-id-0001`,

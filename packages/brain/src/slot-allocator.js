@@ -11,7 +11,7 @@
  */
 import os from 'os';
 import pool from './db.js';
-import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueCounts, getQueueDepth, countCodexInProgress, countManagedCodingInProgress } from './lib/slot-ownership-count.js';
+import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueCounts, getQueueDepth, countManagedCodingInProgress } from './lib/slot-ownership-count.js';
 import { resolvePrimaryWorkerId } from './machine-registry.js';
 import { MAX_SEATS, checkServerResources, getActiveProcessCount as _getActiveProcessCount, getEffectiveMaxSeats, PHYSICAL_CAPACITY as _PHYSICAL_CAPACITY, getBudgetCap } from './executor.js';
 import { BACKPRESSURE_BYPASS_TASK_TYPES } from './lib/task-type-registry.js';
@@ -35,24 +35,18 @@ const USER_PRIORITY_HEADROOM = 1;            // Extra free slots when user is ac
 const SESSION_TTL_SECONDS = 24 * 60 * 60;   // 24 hours: long-running interactive sessions stay valid
 const CODEX_ACCOUNT_COUNT = 5;              // Codex 账号总数（硬上限）
 
-/**
- * 动态计算 Codex 并发上限（基于 fleet cache 的远程机器 effectiveSlots）
- * 上限不超过 CODEX_ACCOUNT_COUNT（5 个账号）
- */
 function getCodexMaxConcurrent() {
-  const m4 = getRemoteCapacity('xian-mac-m4');
-  const m1 = getRemoteCapacity('xian-mac-m1');
-  const remoteSlots = (m4?.online ? m4.effectiveSlots : 0) + (m1?.online ? m1.effectiveSlots : 0);
-  return Math.min(remoteSlots, CODEX_ACCOUNT_COUNT);
+  const worker = getRemoteCapacity(resolvePrimaryWorkerId());
+  return worker?.online === true && Number.isSafeInteger(worker.effectiveSlots) && worker.effectiveSlots > 0
+    ? Math.min(worker.effectiveSlots, CODEX_ACCOUNT_COUNT) : 0;
 }
 
 async function getManagedCodingBudget() {
-  const worker = getRemoteCapacity(resolvePrimaryWorkerId());
-  const max = worker?.online && Number.isSafeInteger(worker.effectiveSlots) && worker.effectiveSlots > 0
-    ? Math.min(worker.effectiveSlots, CODEX_ACCOUNT_COUNT) : 0;
-  const running = max > 0 ? await countManagedCodingInProgress() : null;
+  const running = await countManagedCodingInProgress();
+  const max = getCodexMaxConcurrent();
   return { running, max, available: running !== null && running < max };
 }
+
 const BACKPRESSURE_THRESHOLD = 20;          // 队列深度超过此值时触发降速（从5调到20，防止正常KR拆解任务卡死系统）
 const BACKPRESSURE_BURST_LIMIT = 3;         // 背压激活时 burst limit（动态检测已做防雪崩，不需要压到 1）
 const MEMORY_PRESSURE_THRESHOLD_MB = 600;   // 系统可用内存低于此值时触发背压，防止 dev 任务叠加 vitest OOM
@@ -383,10 +377,6 @@ async function calculateSlotBudget() {
     console.log(`[slot-allocator] Backpressure active: ${reason}, override_burst_limit=${BACKPRESSURE_BURST_LIMIT}`);
   }
 
-  // Codex Pool D: concurrent limit for Codex tasks (dynamic based on fleet cache)
-  const codexRunning = await countCodexInProgress();
-  const codexMax = getCodexMaxConcurrent();
-  const codexAvailable = codexRunning < codexMax;
   const managedCoding = await getManagedCodingBudget();
 
   // Capacity info from dual-layer model
@@ -411,11 +401,7 @@ async function calculateSlotBudget() {
       used: autoDispatchUsed,
       available: availableBuffered,
     },
-    codex: {
-      running: codexRunning,
-      max: codexMax,
-      available: codexAvailable,
-    },
+    codex: managedCoding,
     managedCoding,
     fleet: getFleetStatus(),
     pressure: resources.metrics.max_pressure,
@@ -427,7 +413,7 @@ async function calculateSlotBudget() {
     tokenPressure: null,
     budgetState: null,
     dispatchAllowed: availableBuffered > 0,
-    resourceAdmissionBlocked: effectiveSlots === 0 && codexMax === 0,
+    resourceAdmissionBlocked: effectiveSlots === 0 && managedCoding.max === 0,
     backpressure: { ...backpressure, queue_total: queueTotal },
   };
 }
@@ -501,7 +487,7 @@ export {
   hasPendingInternalTasks,
   countCeceliaInProgress,
   countAutoDispatchInProgress,
-  countCodexInProgress,
+  countManagedCodingInProgress as countCodexInProgress,
   getQueueDepth,
   getBackpressureState,
   calculateSlotBudget,

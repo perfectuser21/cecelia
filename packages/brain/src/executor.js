@@ -49,6 +49,7 @@ import { codingReviewResult, initiativeVerificationResult } from './lib/coding-r
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import {
   isStandaloneCodingReview,
+  isUnassignedCodingTask,
   REVIEW_ISOLATION_TASK_TYPES,
   isRetiredDevelopmentTask,
   isExternalWorkerTask,
@@ -2427,22 +2428,6 @@ async function triggerMiniMaxExecutor(task) {
 }
 
 /**
- * Trigger cecelia-run for a task.
- *
- * v2: Uses spawn() for PID tracking + task-level dedup.
- * v3: Routes to HK MiniMax for talk/research/data tasks.
- *
- * @param {Object} task - The task object from database
- * @returns {Object} - { success, runId, taskId, error?, reason? }
- */
-// 路由规则（v2.3 — 以 task-router.js LOCATION_MAP 为唯一 SSOT）：
-//   location='hk'   → HK MiniMax
-//   location='xian' → 西安 Codex Bridge
-//   location='us'   → 原 US cecelia-bridge（Claude Code）——已退役，返回 claude_channel_retired（任务 76a160b3）
-// 注意：Coding 通道（dev/codex_dev/initiative_plan 等）在 task-router.js 中标注为 'us'，
-//       不需要在此维护第二份白名单，改 task-router.js 即可影响路由。
-
-/**
  * 所有执行的漏斗（dispatcher / routes/tasks / routes/execution 三处调用）：
  * 内层分派完成后统一经 run 原语落一行 task_runs（一次执行 = 一行，幂等；fail-open 不拖垮执行）。
  * openclaw-agent 等自己已 startRun 的分支先落（source 更精确），这里只是幂等兜底。
@@ -2466,6 +2451,11 @@ async function triggerAdmittedCeceliaRun(task, toonflowClaim, selectedInvestigat
   }
   if (isRetiredDevelopmentTask(task)) {
     return { success: false, taskId: task?.id, reason: RETIRED_DEVELOPMENT_CODE, error: RETIRED_DEVELOPMENT_CODE, retiredBeforeStart: true };
+  }
+  if (isUnassignedCodingTask(task)) {
+    const reason = task.payload?.executor === 'claude' || (task.task_type === 'dev' && !task.payload?.executor && !task.payload?.machine)
+      ? CLAUDE_CHANNEL_RETIRED_CODE : 'coding_executor_unavailable';
+    return { success: false, taskId: task.id, reason, error: reason };
   }
   if (task.task_type === 'research' && selectedInvestigation !== false) {
     const { codingInvestigationReceipt } = await import('./lib/coding-investigation-relay.js');
@@ -2558,7 +2548,6 @@ async function _triggerCeceliaRunInner(task, toonflowClaim) {
     }
     // [BLOCKER 1] route.executor === 'claude' → 必须落到下方 US Claude 收口（现为退役拒绝）。
     // 置 forceUsClaude 短路掉后续所有 location 分支（xian / xian_m1 / review / us+codex），
-    // 否则天然 location='xian' 的 task_type（codex_dev 等）会被二次劫持送到西安 codex。
     forceUsClaude = true;
   }
 
@@ -2602,12 +2591,11 @@ async function _triggerCeceliaRunInner(task, toonflowClaim) {
 /**
  * Check if cecelia-run is available (via cecelia-bridge on port 3457)
  *
- * 传入候选任务（派发前检查）→ 恒可用：Claude 桥接已退役（任务 76a160b3），探活它没有意义，
- * 还会把不经 :3457 的 codex/西安/OpenClaw 任务误判成不可用。落到 claude 路径的任务在执行时由
- * triggerCeceliaRun 返回 claude_channel_retired 拦截。不传 task 的调用方（健康检查等）保持原探活行为。
+ * 任务派发只核对执行入口，不探活已退役的 Claude 桥。无任务参数时保留原健康检查。
  */
 async function checkCeceliaRunAvailable(task = null) {
   if (task) {
+    if (isUnassignedCodingTask(task)) return { available: false, error: 'coding_executor_unavailable' };
     return { available: true, path: null, bridge: false };
   }
   const EXECUTOR_BRIDGE_URL = process.env.EXECUTOR_BRIDGE_URL || 'http://localhost:3457';

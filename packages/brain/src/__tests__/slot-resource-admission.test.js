@@ -35,17 +35,18 @@ describe('资源硬零必须即时阻断派单', () => {
     expect(budget.codex.available).toBe(true);
   });
 
-  it('两个Codex节点未知时没有默认三个槽', async () => {
+  it('主 Worker 未知时没有默认容量', async () => {
     const budget = await calculateSlotBudget();
     expect(budget.codex).toMatchObject({ max: 0, available: false });
   });
 
-  it('两机离线时停止Codex新增派单，单机恢复只提供其真实容量', () => {
-    getRemoteCapacity.mockReturnValue({ online: false, effectiveSlots: 4 });
-    expect(getCodexMaxConcurrent()).toBe(0);
-    getRemoteCapacity.mockImplementation(id => id === 'xian-mac-m4'
-      ? { online: true, effectiveSlots: 2 } : null);
-    expect(getCodexMaxConcurrent()).toBe(2);
+  it.each([
+    [false, 4, 0], ['false', 4, 0], [true, -1, 0], [true, 1.5, 0],
+    [true, '3', 0], [true, 2, 2], [true, 8, 5],
+  ])('西安在线时主 Worker 在线值 %j、容量 %j 仅提供 %i 个槽', (online, effectiveSlots, max) => {
+    getRemoteCapacity.mockImplementation(id => id === 'us-mac-m4'
+      ? { online, effectiveSlots } : { online: true, effectiveSlots: 4 });
+    expect(getCodexMaxConcurrent()).toBe(max);
   });
 
   it('远端容量骤降零立即停派，恢复仍逐步增长', async () => {

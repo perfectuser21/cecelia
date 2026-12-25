@@ -45,7 +45,6 @@ const DEVDASH = 'dev_dashboard_query';  // routes/execution.js:3721 GET /api/bra
 const GPIMPL = 'gp_implementation';  // golden-path-contracts 现役签字实现单类型：有头dev
 const WARROOM = 'warroom_feed_types';    // routes/warroom.js:36 FEED_TYPES（战情室 feed 纳入的"有实质执行"任务类型）
 const BP = 'backpressure_bypass';    // slot-allocator BACKPRESSURE_BYPASS_TASK_TYPES
-const CODEX = 'codex_slot';          // slot-allocator countCodexInProgress
 const OCPASS = 'openclaw_passthrough'; // dispatcher 任务池总闸关着时仍可放行的类型（穿透 MMV 网关，不占 fleet 槽位）
 const GUIDE = 'allocation_guided';   // dispatch-allocation-guide GUIDED_TASK_TYPES
 const CM = 'coding_mutation';        // routes/task-tasks CODING_MUTATION_TASK_TYPES
@@ -95,9 +94,9 @@ export const TASK_TYPE_REGISTRY = Object.freeze({
   qa:                  T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW, PROJECT_REVIEW]),
   audit:               T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW]),
   decomp_review:       T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, REVIEWISO]),
-  codex_qa:            T('codex-review', false, false, null, 'kernel', true, true, 'recurring', true, [V, SYS, ANC, CODEX, FV, RECUR]),
-  codex_dev:           T('codex-bridge', true,  true,  null, 'kernel', true, true, 'none', true, [V, ANC, CODEX, CM, FK, RECMUT]),
-  codex_test_gen:      T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, ANC, CODEX, FV]),
+  codex_qa:            T('none', false, false, null, 'kernel', true, true, 'recurring', true, [V, SYS, ANC, FV, RECUR]),
+  codex_dev:           T('codex-bridge', true,  true,  null, 'kernel', true, true, 'none', true, [V, ANC, CM, FK, RECMUT]),
+  codex_test_gen:      T('none', false, false, null, 'kernel', true, true, 'none', true, [V, ANC, FV]),
   pr_review:           T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, FV, CODE_REVIEW]),
   code_review:         T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, CODE_REVIEW, REVIEWISO, PROJECT_REVIEW]),
   initiative_plan:     T('none', false, false, null, 'none', true, true, 'protected', true, [V, SYS, ANC, FR, PROT, REVIEWISO]),
@@ -120,11 +119,11 @@ export const TASK_TYPE_REGISTRY = Object.freeze({
   okr_scope_plan:      T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, FR]),
   okr_project_plan:    T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, FR]),
   pipeline_rescue:        T('none', true, true, null, 'kernel', true, true, 'none', true, [CM, FK, AUTHSKIP, RECMUT]),
-  crystallize:          workflow(T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, CODEX])),
-  crystallize_scope:    T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, CODEX]),
-  crystallize_forge:    T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, CODEX]),
-  crystallize_verify:   T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, CODEX]),
-  crystallize_register: T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, CODEX]),
+  crystallize:          workflow(T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC])),
+  crystallize_scope:    T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC]),
+  crystallize_forge:    T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC]),
+  crystallize_verify:   T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC]),
+  crystallize_register: T('codex-bridge', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC]),
   cecelia_event:           T('none', false, false, null, 'none', true, true, 'none', true, []),
   trigger_backup:           T('none', false, false, null, 'none', true, true, 'none', true, []),
   staging_e2e:              T('codex-review', false, false, null, 'none', true, true, 'none', true, [V, ANC, FV]),
@@ -167,7 +166,6 @@ export const TICK_DISPATCH_EXCLUDED = Object.freeze(
 );
 export const GUIDED_TASK_TYPES = tagged(GUIDE);
 export const BACKPRESSURE_BYPASS_TASK_TYPES = tagged(BP);
-export const CODEX_SLOT_TASK_TYPES = tagged(CODEX);
 export const OPENCLAW_PASSTHROUGH_TASK_TYPES = tagged(OCPASS);
 export const SYSTEM_TASK_TYPES = tagged(SYS);
 export const VALID_TASK_TYPES = tagged(V);
@@ -242,6 +240,18 @@ export function isStandaloneCodingReview(task) {
   return kind === 'coding_review' && getTaskType(task.task_type)?.tags?.includes(CODE_REVIEW) === true;
 }
 
+export const UNASSIGNED_CODING_TYPES = Object.freeze(['codex_qa', 'codex_test_gen']);
+
+export function isUnassignedCodingTask(task) {
+  const { task_type: type, payload } = task;
+  if (type === 'codex_dev') {
+    return task.executor_kind === 'headed-session' || payload?.headed_manual === true || payload?.headed_manual === 'true'
+      || (payload?.work_kind != null && payload.work_kind !== 'coding_mutation');
+  }
+  if (UNASSIGNED_CODING_TYPES.includes(type) || CODING_MUTATION_TASK_TYPES.includes(type)) return true;
+  return payload?.work_kind === 'coding_mutation';
+}
+
 export const RECURRING_CODING_MUTATION_TASK_TYPES = tagged(RECMUT);
 export const DB_WHITELISTED_TASK_TYPES = Object.freeze(
   [...RETIRED_DEVELOPMENT_TASK_TYPES.filter(type=>type!=='harness_controller'), ...RETIRED_REVIEW_TYPES, ...RETIRED_CONTENT_TASK_TYPES, ...Object.entries(TASK_TYPE_REGISTRY).filter(([, e]) => e.db).map(([k]) => k)],
@@ -268,8 +278,8 @@ export const SKILL_WHITELIST = Object.freeze({
   'crystallize_forge': '/playwright',   // Forge 阶段：Codex 探索写脚本
   'crystallize_verify': '/playwright',  // Verify 阶段：无 LLM 验证3次
   'crystallize_register': '/playwright', // Register 阶段：注册到 SKILL.md
-  'codex_test_gen': '/codex-test-gen',  // Codex 自动生成测试 — 西安 M4 扫描覆盖率低模块
-  'pr_review': '/review',  // 异步 PR 审查 → 西安 Codex 独立 LLM 审查
+  'codex_test_gen': '/codex-test-gen',
+  'pr_review': '/review',
   'code_review': '/code-review',
   'decomp_review': '/decomp-check',
   'dept_heartbeat': '/cecelia',
@@ -295,19 +305,17 @@ export const SKILL_WHITELIST = Object.freeze({
 });
 
 export const LOCATION_MAP = Object.freeze({
-  'dev': 'us',        // 写代码 → US (Nobel + Opus + /dev)
+  'dev': 'us',
   'review': 'us',     // 代码审查 → US (Sonnet + /review)
   'qa': 'us',         // QA → US (Sonnet)
   'audit': 'us',      // 审计 → US (Sonnet)
-  'codex_qa': 'xian',  // Codex 免疫检查 → 西安 Mac mini (Codex CLI via codex-bridge)
   'codex_dev': 'us', // Codex /dev → 主工作机上经 Fleet Worker 认证的 Runner
   'crystallize': 'xian',
   'crystallize_scope': 'xian',
   'crystallize_forge': 'xian',
   'crystallize_verify': 'xian',
   'crystallize_register': 'xian',
-  'codex_test_gen': 'xian',   // 自动生成测试 → 西安 M4 (Codex 扫描覆盖率低模块 + 生成测试)
-  'pr_review': 'xian',  // 异步 PR 审查 → 西安 Mac mini (MiniMax via Codex CLI, 独立账号)
+  'pr_review': 'xian',
   'code_review': 'us',      // 代码审查 → US 本机 Codex (需读代码上下文，/code-review skill)
   'decomp_review': 'us',    // 拆解审查 → US 本机 Codex (需读代码结构，Vivian 角色)
   'dept_heartbeat': 'us',   // 部门心跳 → US (MiniMax-M2.5-highspeed via cecelia-run)
@@ -408,7 +416,7 @@ export const EXECUTOR_SKILL_MAP = Object.freeze({
   'scope_plan': '/decomp',        // Phase 3: Scope 内规划下一个 Initiative
   'project_plan': '/decomp',      // Phase 4: Project 内规划下一个 Scope
   'pipeline_rescue': '/dev',       // 卡住的 pipeline 接管修复 → /dev 全流程
-  'codex_test_gen': '/codex-test-gen',  // Codex 自动生成测试 → 西安 M4
+  'codex_test_gen': '/codex-test-gen',
   'strategist_decision': '/line-strategist',  // Line 军师决策（PR3674 终态钩子派发，见 line-strategist-dispatch.js）
 });
 
