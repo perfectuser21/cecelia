@@ -44,6 +44,10 @@ function fixture(changes: string[], options: { directorFailure?: boolean; missin
     put('packages/mcp-readonly/check.cjs', `require('node:assert/strict').equal(process.argv[2], '__tests__/director.test.js');
       require('node:fs').appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:director\\n');
       process.exit(${options.directorFailure ? 24 : 0});`);
+    if (changes.some(path => path.startsWith('packages/workflows/'))) {
+      put('scripts/ci/__tests__/basic-n8n-retirement.test.mjs', 'import "node:test";');
+      put('scripts/ci/__tests__/basic-workflow-health.test.mjs', 'import "node:test";');
+    }
     if (changes.includes('scripts/ci/run-brain-deploy.sh')) {
       for (const test of ['auto-deploy', 'deploy-certification', 'deploy-preflight', 'deploy-routing']) {
         put(`scripts/ci/__tests__/basic-brain-${test}.test.mjs`, `import {appendFileSync} from 'node:fs';
@@ -128,7 +132,12 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
     expect(result.markers).toEqual(['changed-test']);
     expect(result.stdout).toContain('push 被阻止');
   });
-  it.each(['scripts/ci/unknown.sh', 'package-lock.json', 'packages/brain/package-lock.json', 'other/unclassified', '.github/workflows/change.yml'])(
+  it.each([
+    'scripts/ci/unknown.sh', 'package-lock.json', 'packages/brain/package-lock.json',
+    'other/unclassified', '.github/workflows/change.yml', 'packages/workflows/scripts/future.sh',
+    'packages/workflows/scripts/compare-test.sh', 'packages/workflows/n8n/archive/example.json',
+    'scripts/dev/__tests__/quickcheck-extra/nested.test.ts',
+  ])(
     '定向测试混入 %s 时恢复全套', path => {
       const result = fixture([changedTest, path]);
       expect(result.status, result.stdout + result.stderr).toBe(0);

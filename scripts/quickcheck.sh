@@ -101,11 +101,13 @@ while IFS= read -r path; do
   case "$path" in
     scripts/brain-image-retention/archive.py|scripts/ci/__tests__/fixtures/docker-attestation.tar.gz|scripts/ci/__tests__/basic-brain-archive-host.test.mjs)
       select_test basic-brain-archive-host ;;
-    packages/workflows/n8n/*.json|packages/workflows/workflow-registry.json|packages/workflows/scripts/*.sh)
-      select_test basic-n8n-retirement
+    packages/workflows/n8n/archive/*|scripts/dev/__tests__/*/*) full=true ;;
+    packages/workflows/n8n/*.json|packages/workflows/workflow-registry.json|packages/workflows/scripts/export-from-n8n.sh|scripts/ci/__tests__/basic-n8n-retirement.test.mjs)
+      select_test basic-n8n-retirement ;;
+    packages/workflows/scripts/compare-test.sh)
+      if [[ -e "$path" || -L "$path" ]]; then full=true; else select_test basic-n8n-retirement; fi ;;
+    packages/workflows/scripts/health-check.sh|scripts/ci/__tests__/basic-workflow-health.test.mjs)
       select_test basic-workflow-health ;;
-    scripts/ci/__tests__/basic-n8n-retirement.test.mjs) select_test basic-n8n-retirement ;;
-    scripts/ci/__tests__/basic-workflow-health.test.mjs) select_test basic-workflow-health ;;
     scripts/quickcheck.sh|scripts/lib/quickcheck-lock.sh|scripts/dev/__tests__/quickcheck-*.test.ts)
       quickcheck=true ;;
     scripts/ci/brain-deploy-preflight.mjs|scripts/ci/run-brain-deploy.sh)
