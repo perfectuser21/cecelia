@@ -55,8 +55,11 @@ bark() {
   local title body
   title=$(printf '%s' "死人开关" | "$JQ" -sRr @uri)
   body=$(printf '%s' "$msg" | "$JQ" -sRr @uri)
-  "$CURL" -sf --max-time 10 "https://api.day.app/${BARK_TOKEN}/${title}/${body}?group=dead-man-switch&level=critical" >/dev/null 2>&1 \
-    && log "[dead-man] 已告警: $msg" || log "[dead-man] Bark 推送失败: $msg"
+  if ! "$CURL" -sf --max-time 10 "https://api.day.app/${BARK_TOKEN}/${title}/${body}?group=dead-man-switch&level=critical" >/dev/null 2>&1; then
+    log "[dead-man] Bark 推送失败: $msg"
+    return 1
+  fi
+  log "[dead-man] 已告警: $msg"
 }
 
 alert_dedup() {
@@ -92,8 +95,8 @@ docker_engine_check() {
   now=$(date +%s)
   last=$(cat "$DOCKER_STATE_FILE" 2>/dev/null || echo 0)
   if (( now - last >= REALERT_MINUTES * 60 )); then
-    bark "docker 引擎死亡且自愈失败（orbctl start ${DOCKER_ENGINE_RETRY_SECONDS}s 后仍不通）"
-    echo "$now" > "$DOCKER_STATE_FILE"
+    bark "docker 引擎死亡且自愈失败（orbctl start ${DOCKER_ENGINE_RETRY_SECONDS}s 后仍不通）" &&
+      echo "$now" > "$DOCKER_STATE_FILE"
   else
     log "[dead-man] docker 引擎故障持续但告警冷却中"
   fi
