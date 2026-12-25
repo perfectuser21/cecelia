@@ -14,102 +14,56 @@ vi.mock('react-router-dom', () => ({
 
 import AccountUsagePage from './AccountUsagePage';
 
-const mockClaudeUsage = {
-  ok: true,
-  usage: {
-    account1: { five_hour_pct: 30, seven_day_pct: 50, seven_day_sonnet_pct: 20, resets_at: null, seven_day_resets_at: null },
-    account2: { five_hour_pct: 80, seven_day_pct: 90, seven_day_sonnet_pct: 60, resets_at: new Date(Date.now() + 3600000).toISOString(), seven_day_resets_at: null },
-    account3: { five_hour_pct: 10, seven_day_pct: 20, seven_day_sonnet_pct: 5, resets_at: null, seven_day_resets_at: null },
-  },
-};
-
 const mockCodexUsage = {
   ok: true,
   usage: {
-    team1: { accountId: 'team1', primaryUsedPct: 40, primaryResetSeconds: 7200, secondaryUsedPct: 30, codeReviewUsedPct: 10, tokenExpired: false },
-    team2: { accountId: 'team2', primaryUsedPct: 0, primaryResetSeconds: 0, secondaryUsedPct: 0, codeReviewUsedPct: 0, tokenExpired: true },
-    team3: { accountId: 'team3', primaryUsedPct: 20, primaryResetSeconds: 3600, secondaryUsedPct: 15, codeReviewUsedPct: 5, tokenExpired: false },
-    team4: { accountId: 'team4', primaryUsedPct: 55, primaryResetSeconds: 1800, secondaryUsedPct: 45, codeReviewUsedPct: 20, tokenExpired: false },
-    team5: { accountId: 'team5', primaryUsedPct: 5, primaryResetSeconds: 9000, secondaryUsedPct: 3, codeReviewUsedPct: 1, tokenExpired: false },
+    team1: { primaryUsedPct: 8, secondaryUsedPct: 6, verdict: 'unknown', tokenExpired: false },
+    team6: { primaryUsedPct: null, secondaryUsedPct: 37, verdict: 'usable', tokenExpired: false },
   },
 };
 
 beforeEach(() => {
-  vi.useFakeTimers();
-  global.fetch = vi.fn().mockImplementation((url: string) => {
-    if (typeof url === 'string' && url.includes('codex-usage')) {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(mockCodexUsage) });
-    }
-    return Promise.resolve({ ok: true, json: () => Promise.resolve(mockClaudeUsage) });
-  }) as unknown as typeof fetch;
+  global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => mockCodexUsage });
 });
 
 describe('AccountUsagePage', () => {
-  it('渲染页面标题"账号用量"', () => {
-    render(<AccountUsagePage />);
+  it('仅展示接口提供的现役账号，未知和缺失的窗口不显示为零', async () => {
+    await act(async () => { render(<AccountUsagePage />); });
     expect(screen.getByText('账号用量')).toBeInTheDocument();
-  });
-
-  it('渲染 Claude Code 分组标题', () => {
-    render(<AccountUsagePage />);
-    expect(screen.getByText('Claude Code')).toBeInTheDocument();
-  });
-
-  it('渲染 OpenAI Codex 分组标题', () => {
-    render(<AccountUsagePage />);
+    expect(screen.getByText('← 返回')).toBeInTheDocument();
     expect(screen.getByText('OpenAI Codex')).toBeInTheDocument();
+    expect(screen.queryByText('Claude Code')).not.toBeInTheDocument();
+    expect(screen.getAllByText(/^CDX-/).map(node => node.textContent)).toEqual(['CDX-1', 'CDX-6']);
+    expect(screen.getByText('37%')).toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+    expect(screen.queryByText('8%')).not.toBeInTheDocument();
+    expect(screen.getByText('用量未知')).toBeInTheDocument();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('加载后显示三个 Claude 账号卡片（AP01/LCH/ZJ）', async () => {
-    await act(async () => {
-      render(<AccountUsagePage />);
-    });
-    await act(async () => {});
-    expect(screen.getByText('AP01')).toBeInTheDocument();
-    expect(screen.getByText('LCH')).toBeInTheDocument();
-    expect(screen.getByText('ZJ')).toBeInTheDocument();
-  });
-
-  it('加载后显示 Codex 账号卡片（CDX-1）', async () => {
-    await act(async () => {
-      render(<AccountUsagePage />);
-    });
-    await act(async () => {});
-    expect(screen.getByText('CDX-1')).toBeInTheDocument();
-  });
-
-  it('Codex token 过期时显示 EXPIRED 标记', async () => {
-    await act(async () => {
-      render(<AccountUsagePage />);
-    });
-    await act(async () => {});
+  it('保留过期标记', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      ok: true, usage: { team1: { verdict: 'unusable', tokenExpired: true } },
+    }));
+    await act(async () => { render(<AccountUsagePage />); });
     expect(screen.getByText('EXPIRED')).toBeInTheDocument();
   });
 
-  it('API 错误时显示错误提示', async () => {
-    (global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('network error'));
-    (global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('network error'));
-    await act(async () => {
-      render(<AccountUsagePage />);
-    });
-    await act(async () => {});
-    // 错误提示应显示
-    const errorMsg = screen.queryByText(/数据加载失败|network error/);
-    expect(errorMsg || document.body).toBeTruthy();
+  it('请求失败显示错误信息', async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('network error'));
+    await act(async () => { render(<AccountUsagePage />); });
+    expect(screen.getByText(/network error/)).toBeInTheDocument();
   });
 
-  it('点击强制刷新按钮触发 POST refresh', async () => {
-    await act(async () => {
-      render(<AccountUsagePage />);
-    });
-    await act(async () => {});
-    const refreshBtn = screen.getByText('强制刷新');
-    fireEvent.click(refreshBtn);
-    expect(global.fetch).toHaveBeenCalledWith('/api/brain/account-usage/refresh', { method: 'POST' });
-  });
-
-  it('渲染返回按钮', () => {
-    render(<AccountUsagePage />);
-    expect(screen.getByText('← 返回')).toBeInTheDocument();
+  it('强制刷新只请求 Codex，并立即显示新读数', async () => {
+    await act(async () => { render(<AccountUsagePage />); });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      ok: true, usage: { team6: { verdict: 'usable', secondaryUsedPct: 0, primaryUsedPct: null } },
+    }));
+    await act(async () => { fireEvent.click(screen.getByText('强制刷新')); });
+    expect(vi.mocked(fetch).mock.calls).toEqual([
+      ['/api/brain/codex-usage'], ['/api/brain/codex-usage/refresh', { method: 'POST' }],
+    ]);
+    expect(screen.getByText('0%')).toBeInTheDocument();
   });
 });

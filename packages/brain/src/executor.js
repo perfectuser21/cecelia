@@ -56,6 +56,7 @@ import {
   EXTERNAL_WATCHDOG_TASK_TYPES,
   EXECUTOR_SKILL_MAP,
 } from './lib/task-type-registry.js';
+import { LEGACY_BRIDGE_TEAMS } from './active-codex-teams.cjs';
 import { CLAUDE_CHANNEL_RETIRED_CODE } from './lib/claude-channel.js';
 import { recordTaskEventSafe } from './lib/task-event-log.js';
 import { startRunForExecResult } from './lib/task-run.js';
@@ -2058,16 +2059,8 @@ async function triggerCodexReview(task) {
   }
 }
 
-/**
- * 从美国 M4 本地 auth.json 选出额度最低的 Codex 账号，用于注入到 Xi'an bridge。
- * 读取 ~/.codex-team{1-5}/auth.json，并发查询 wham/usage，按 5h 使用率升序排序。
- *
- * @param {number} maxAccounts - 最多返回账号数，默认 3
- * @returns {Promise<Array<{id: string, auth: object}>>}
- */
 export async function pickLocalAccountByDeficit(maxAccounts = 3) {
-  const teams = ['team1', 'team2', 'team3', 'team4', 'team5'];
-  const results = await Promise.all(teams.map(async (id) => {
+  const results = await Promise.all(LEGACY_BRIDGE_TEAMS.map(async (id) => {
     try {
       const authPath = path.join(os.homedir(), `.codex-${id}`, 'auth.json');
       const auth = JSON.parse(readFileSync(authPath, 'utf8'));
@@ -2090,6 +2083,7 @@ export async function pickLocalAccountByDeficit(maxAccounts = 3) {
       if (fiveHourPct > 95) return null;
       const sw = data.rate_limit?.secondary_window;
       const sevenDayPct = sw?.used_percent ?? 0;
+      if (sevenDayPct >= 100) return null;
       const resetAfterSecs = sw?.reset_after_seconds ?? 0;
       // 进度对齐（deficit）：已过时间占比 - 实际使用率，值越大越落后于目标
       const SEVEN_DAY_SECS = 7 * 24 * 3600;

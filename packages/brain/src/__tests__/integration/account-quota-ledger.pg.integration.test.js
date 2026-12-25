@@ -7,6 +7,8 @@
 // 一抛就中断整轮采集，后面的账号静默陈旧——见 ops-model-accounts-collector.js:107-114）。
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
+import { normalizeWhamUsage } from '../../model-accounts-usage-probe.js';
+import { buildCodexLedgerFromQuota } from '../../llm-capacity.js';
 import { DB_DEFAULTS } from '../../db-config.js';
 import { createQuotaLedgerLoader } from '../../orchestrator/preflight/account-quota-ledger.js';
 import { runModelAccountsCollector } from '../../ops-model-accounts-collector.js';
@@ -20,7 +22,7 @@ const pool = new pg.Pool({ ...DB_DEFAULTS });
 // unit 测试，brain-unit 用 --exclude 整目录排除、不会跑到这张真表）。
 // 本fixture会清理真实格式的账号id，因此仅允许CI+POSTGRES显式开关下的一次性服务库；
 // 禁止在本机持久scratch/test库执行，不能将DELETE称为事务回滚。
-const TEST_LEDGER_IDS = ['itest-float', 'itest-int', 'codex-team1', 'codex-team2'];
+const TEST_LEDGER_IDS = ['itest-float', 'itest-int', 'codex-team1', 'codex-team6'];
 const cleanup = () => pool.query(
   `DELETE FROM ops_model_accounts WHERE account_id = ANY($1::text[])`,
   [TEST_LEDGER_IDS],
@@ -56,9 +58,9 @@ describe.skipIf(process.env.CI !== 'true' || process.env.POSTGRES_INTEGRATION !=
   it('真表读出的行能被判据消费（走真实账号 id 映射）', async () => {
     await pool.query(
       `INSERT INTO ops_model_accounts
-         (account_id, provider, five_hour_pct, seven_day_pct, host_alias, forwardable, forward_targets, status, consecutive_failures)
-       VALUES ('codex-team1','codex',11,32,'mmv',false,'[]'::jsonb,'ok',0)
-       ON CONFLICT (account_id) DO UPDATE SET
+         (account_id, provider, five_hour_pct, seven_day_pct, host_alias, forwardable, forward_targets, status, consecutive_failures, last_checked_at)
+       VALUES ('codex-team1','codex',11,32,'mmv',false,'[]'::jsonb,'ok',0,NOW())
+       ON CONFLICT (account_id) DO UPDATE SET last_checked_at=NOW(),
          five_hour_pct=11, seven_day_pct=32, status='ok', consecutive_failures=0`,
     );
     const load = createQuotaLedgerLoader({ pool });
@@ -70,19 +72,19 @@ describe.skipIf(process.env.CI !== 'true' || process.env.POSTGRES_INTEGRATION !=
   it('阈值边界按整数 90/95 生效（表里不可能有 89.5）', async () => {
     await pool.query(
       `INSERT INTO ops_model_accounts
-         (account_id, provider, five_hour_pct, seven_day_pct, host_alias, forwardable, forward_targets, status, consecutive_failures)
-       VALUES ('codex-team2','codex',10,90,'mmv',false,'[]'::jsonb,'ok',0)
-       ON CONFLICT (account_id) DO UPDATE SET
+         (account_id, provider, five_hour_pct, seven_day_pct, host_alias, forwardable, forward_targets, status, consecutive_failures, last_checked_at)
+       VALUES ('codex-team6','codex',10,90,'mmv',false,'[]'::jsonb,'ok',0,NOW())
+       ON CONFLICT (account_id) DO UPDATE SET last_checked_at=NOW(),
          five_hour_pct=10, seven_day_pct=90, status='ok', consecutive_failures=0`,
     );
     const load = createQuotaLedgerLoader({ pool });
     const snap = await load();
-    expect(snap.verdictFor('team2')).toMatchObject({
+    expect(snap.verdictFor('team6')).toMatchObject({
       verdict: 'unusable', reason: 'seven_day_exhausted',
     });
   });
 
-  it('整轮真实采集只更新现役六账号，旧 Claude 历史行完整保留且不刷新', async () => {
+  it('整轮真实采集只更新现役三账号，停用账号 历史行完整保留且不刷新', async () => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -97,8 +99,11 @@ describe.skipIf(process.env.CI !== 'true' || process.env.POSTGRES_INTEGRATION !=
            consecutive_failures=7, last_error='historical-collector-failure',
            last_checked_at='2000-01-01', updated_at='2000-01-01'`,
       );
+      await client.query(
+        "INSERT INTO ops_model_accounts(account_id, provider) VALUES ('codex-team2', 'codex') ON CONFLICT DO NOTHING",
+      );
       const readHistory = () => client.query(
-        "SELECT * FROM ops_model_accounts WHERE account_id='claude-account1'",
+        "SELECT * FROM ops_model_accounts WHERE account_id IN ('claude-account1','codex-team2') ORDER BY account_id",
       );
       const before = (await readHistory()).rows;
       const probed = [];
@@ -107,12 +112,18 @@ describe.skipIf(process.env.CI !== 'true' || process.env.POSTGRES_INTEGRATION !=
         retryDelayMs: 0,
         fetchUsage: async account => {
           probed.push(account.account_id);
+          if (account.account_id === 'codex-team6') {
+            return normalizeWhamUsage({ rate_limit: {
+              primary_window: { limit_window_seconds: 604800, used_percent: 34, reset_after_seconds: 86400 },
+              secondary_window: null,
+            } });
+          }
           return account.provider === 'grok'
             ? { five_hour_pct: null, seven_day_pct: null }
             : { five_hour: { usage_percent: 12 }, seven_day: { usage_percent: 34 } };
         },
       });
-      const activeIds = ['codex-team1', 'codex-team2', 'codex-team3', 'codex-team4', 'codex-team5', 'grok'];
+      const activeIds = ['codex-team1', 'codex-team6', 'grok'];
       expect(probed).toEqual(activeIds);
       expect(result.results).toEqual(activeIds.map(account_id => ({ account_id, status: 'ok' })));
       const { rows } = await client.query(
@@ -122,10 +133,12 @@ describe.skipIf(process.env.CI !== 'true' || process.env.POSTGRES_INTEGRATION !=
       );
       expect(rows).toEqual(activeIds.map(account_id => ({
         account_id, provider: account_id === 'grok' ? 'grok' : 'codex',
-        five_hour_pct: account_id === 'grok' ? null : 12,
+        five_hour_pct: account_id === 'codex-team1' ? 12 : null,
         seven_day_pct: account_id === 'grok' ? null : 34,
         status: 'ok', consecutive_failures: 0,
       })));
+      const snapshot = await createQuotaLedgerLoader({ pool: client })();
+      expect(buildCodexLedgerFromQuota(snapshot)).toMatchObject({ available_count: 2, unknown_count: 0 });
       expect((await readHistory()).rows).toEqual(before);
     } finally {
       await client.query('ROLLBACK');

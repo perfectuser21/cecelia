@@ -73,9 +73,20 @@ describe('LiveMonitorPage v19', () => {
     expect(screen.getByText('BRAIN')).toBeInTheDocument();
   });
 
-  it('渲染左栏 ACC 账号区块', () => {
-    renderWithRouter();
-    expect(screen.getByText('ACC')).toBeInTheDocument();
+  it('只轮询现役 Codex 账号，并展示单周窗与未知状态', async () => {
+    vi.mocked(fetch).mockImplementation(async url => Response.json(url === '/api/brain/codex-usage'
+      ? { ok: true, usage: {
+          team1: { verdict: 'unknown', primaryUsedPct: 2, secondaryUsedPct: 3 },
+          team6: { verdict: 'usable', primaryUsedPct: null, secondaryUsedPct: 37 },
+        } }
+      : {}));
+    await act(async () => { renderWithRouter(); });
+    expect(screen.queryByText('ACC')).not.toBeInTheDocument();
+    expect(screen.getAllByText(/^CDX\d$/).map(node => node.textContent)).toEqual(['CDX1', 'CDX6']);
+    expect(screen.getByText('37%')).toBeInTheDocument();
+    expect(screen.getByTitle('查看 Codex 用量详情')).toHaveTextContent('未知CDX1');
+    expect(screen.getByTitle('推荐账号')).toHaveTextContent('37%CDX67d');
+    expect(fetch).not.toHaveBeenCalledWith('/api/brain/account-usage');
   });
 
   it('渲染左栏 AGENTS 区块', () => {

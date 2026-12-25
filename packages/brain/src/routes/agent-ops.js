@@ -9,14 +9,14 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import pool from '../db.js';
 import { INTERVAL_MS } from '../ops-collector.js';
-import { MODEL_ACCOUNT_STATUS } from '../ops-model-accounts-collector.js';
+import { MODEL_ACCOUNT_STATUS, ledgerToRuntimeAccountId } from '../model-accounts.js';
+import { judgeAccount } from '../orchestrator/preflight/account-quota-ledger.js';
 import { statusFromCollectorState } from '../ops-alarm-ledger.js';
 import { importInventorySnapshot } from '../ops-alarm-import.js';
 import { internalAuthOrLoopback } from '../middleware/internal-auth.js';
 import { TREE_NODES_SQL } from '../lib/tree-nodes-sql.js';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 
-// MODEL_ACCOUNT_STATUS 单源 import（INV-3 [枚举单份]）——只从 collector 引用，禁在此手抄字面量副本。
 export { MODEL_ACCOUNT_STATUS };
 
 export const STALE_FACTOR = 3;
@@ -90,8 +90,7 @@ export function buildModelRole(agent, primaryCounts, fallbackCounts) {
   };
 }
 
-// GET /agent-ops/model-accounts — 8 个静态模型账号的配额快照（只读投影，刀2）。
-// 全表读回；每条含 PRD 约定 11 字段（+ account_id 身份键）。单账号失败仍 200（status+last_error 双写）。
+// 只投影现役账号，退役行原样保留在账本。
 // 表不存在(42P01) → 503 migration_pending（沿用刀1 handle 契约）。
 export async function buildModelAccountsPayload(dbPool, now = new Date()) {
   let rows;
@@ -102,7 +101,7 @@ export async function buildModelAccountsPayload(dbPool, now = new Date()) {
     throw err;
   }
   return {
-    accounts: rows.map((r) => ({
+    accounts: rows.filter(r => ledgerToRuntimeAccountId(r.account_id)).map((r) => ({
       account_id: r.account_id,
       provider: r.provider,
       plan: r.plan ?? null,
@@ -118,6 +117,7 @@ export async function buildModelAccountsPayload(dbPool, now = new Date()) {
       forwardable: r.forwardable,
       forward_targets: r.forward_targets ?? [],
       status: r.status,
+      quota: judgeAccount(r, { now: now.getTime() }),
       last_checked_at: r.last_checked_at ?? null,
       last_error: r.last_error ?? null,
     })),
@@ -348,7 +348,7 @@ function handle(builder) {
 router.get('/agents', handle(buildAgentsPayload));
 router.get('/calendar', handle(buildCalendarPayload));
 router.get('/graph', handle(buildGraphPayload)); // 合并视图：运行单元行（agent+schedule 去重，role/workflow 现算）
-router.get('/model-accounts', handle(buildModelAccountsPayload)); // 8 模型账号配额快照（刀2）
+router.get('/model-accounts', handle(buildModelAccountsPayload));
 router.get('/alarms', handle(buildAlarmsPayload)); // 闹钟总账（扩 ops_schedule_entries，任务 fe10d1a0）
 
 // POST /agent-ops/alarms/import — 盘点静态快照一次性导入（E.4）。内部令牌鉴权；缺省 dry_run=true，必须显式 false 才写。

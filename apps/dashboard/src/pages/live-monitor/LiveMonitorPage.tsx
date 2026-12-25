@@ -1,6 +1,6 @@
 /**
  * LiveMonitor v16 — v3.5
- * LEFT (220px): INFRA (US+HK 真正左右并排) | BRAIN | ACC | AGENTS
+ * LEFT (220px): INFRA (US+HK 真正左右并排) | BRAIN | CDX | AGENTS
  * RIGHT (1fr):  OKR 总览 | Projects by Area (Notion 风格表格)
  * v3.5 变更：修复 INFRA grid bug + 去掉 CECELIA NOC + Projects 改 Notion 表格（按 Area 分组）
  */
@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { AutonomousPRCounter } from '../../components/AutonomousPRCounter';
 import { PRProgressDashboard } from '../../components/PRProgressDashboard';
 import { OpsPanoramaCard } from './OpsPanoramaCard';
+import type { CodexAccountUsage } from '../account-usage/AccountUsagePage';
 import { normalizeLiveGoals } from './goal-normalization';
 
 // ── Types ────────────────────────────────────────────────────────
@@ -122,14 +123,6 @@ interface MutedState {
   enabled: boolean;
   last_toggled_at: string | null;
   env_override: boolean;
-}
-
-interface AccountUsage {
-  five_hour_pct: number;
-  seven_day_pct: number;
-  seven_day_sonnet_pct: number;
-  resets_at: string | null;
-  seven_day_resets_at: string | null;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -506,100 +499,9 @@ function AgentRow({ type, pid, cpu, mem, startTime, title, skill, accent, onKill
   );
 }
 
-// ── Account Usage Rings ────────────────────────────────────────
-
-const ACCOUNTS = ['account1', 'account2', 'account3'];
-const ACCOUNT_LABELS: Record<string, string> = {
-  account1: 'AP01',  // alexperfectapi01@gmail.com
-  account2: 'LCH',   // chalexlch@gmail.com
-  account3: 'ZJ',    // zenithjoy21xx@gmail.com
-};
-const usageColor = (pct: number) => pct >= 80 ? '#f85149' : pct >= 50 ? '#f59e0b' : '#10b981';
-
-function AccUsageRings() {
-  const [usage, setUsage] = useState<Record<string, AccountUsage> | null>(null);
-  const navigate = useNavigate();
-
-  const fetchUsage = useCallback(async () => {
-    try {
-      const res = await fetch('/api/brain/account-usage');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.ok) setUsage(data.usage);
-    } catch { /* 静默 */ }
-  }, []);
-
-  useEffect(() => {
-    fetchUsage();
-    const t = setInterval(fetchUsage, 60000);
-    return () => clearInterval(t);
-  }, [fetchUsage]);
-
-  if (!usage) return null;
-
-  const bestId = Object.entries(usage).reduce<{ id: string; pct: number } | null>((best, [id, u]) => {
-    if (!best || u.five_hour_pct < best.pct) return { id, pct: u.five_hour_pct };
-    return best;
-  }, null)?.id;
-
-  return (
-    <>
-      {ACCOUNTS.map(id => {
-        const u = usage[id];
-        const pct = u?.five_hour_pct ?? 0;
-        const isBest = id === bestId;
-        const color = isBest ? '#818cf8' : usageColor(pct);
-        const label = ACCOUNT_LABELS[id] ?? id.replace('account', 'ACC');
-        const fiveHrResets = u?.resets_at
-          ? (() => {
-              const now = Date.now();
-              const resetMs = new Date(u.resets_at).getTime();
-              const diffMs = resetMs - now;
-              if (diffMs <= 0) return null;
-              const diffMin = Math.floor(diffMs / 60000);
-              const h = Math.floor(diffMin / 60);
-              const m = diffMin % 60;
-              return h > 0 ? `${h}:${String(m).padStart(2, '0')}` : `${m}m`;
-            })()
-          : null;
-        return (
-          <div
-            key={id}
-            onClick={() => navigate('/account-usage')}
-            style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, cursor: 'pointer' }}
-            title={`5h: ${pct}% | 7d: ${u?.seven_day_pct ?? 0}%`}
-          >
-            <Ring pct={pct} color={color} label={label} value={`${pct}%`} />
-            {fiveHrResets && (
-              <div style={{ fontSize: 8, color: '#6e7681', fontFamily: 'monospace', marginTop: -2 }}>
-                ↺{fiveHrResets}
-              </div>
-            )}
-            {(u?.seven_day_pct ?? 0) > 0 && (
-              <div style={{ fontSize: 7, color: (u?.seven_day_pct ?? 0) > 80 ? '#f85149' : '#484f58', fontFamily: 'monospace' }}>
-                7d:{u?.seven_day_pct ?? 0}%
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </>
-  );
-}
-
 // ── Codex Usage Rings ─────────────────────────────────────────────
 
-const CODEX_ACCOUNTS = ['team1', 'team2', 'team3', 'team4', 'team5'];
-const CODEX_LABELS: Record<string, string> = {
-  team1: 'CDX1', team2: 'CDX2', team3: 'CDX3', team4: 'CDX4', team5: 'CDX5',
-};
-
-interface CodexAccountUsage {
-  primaryUsedPct: number;
-  primaryResetSeconds: number;
-  secondaryUsedPct: number;
-  tokenExpired: boolean;
-}
+const usageColor = (pct: number) => pct >= 80 ? '#f85149' : pct >= 50 ? '#f59e0b' : '#10b981';
 
 function CodexUsageRings() {
   const [codexUsage, setCodexUsage] = useState<Record<string, CodexAccountUsage> | null>(null);
@@ -608,10 +510,11 @@ function CodexUsageRings() {
   const fetchCodex = useCallback(async () => {
     try {
       const res = await fetch('/api/brain/codex-usage');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.ok) setCodexUsage(data.usage);
-    } catch { /* 静默 */ }
+      const data = res.ok ? await res.json() : null;
+      setCodexUsage(data?.ok ? data.usage : null);
+    } catch {
+      setCodexUsage(null);
+    }
   }, []);
 
   useEffect(() => {
@@ -622,23 +525,23 @@ function CodexUsageRings() {
 
   if (!codexUsage) return null;
 
-  const bestId = Object.entries(codexUsage).reduce<{ id: string; pct: number } | null>((best, [id, u]) => {
-    if (u.tokenExpired) return best;
-    if (!best || u.primaryUsedPct < best.pct) return { id, pct: u.primaryUsedPct };
-    return best;
-  }, null)?.id;
+  const readings = Object.entries(codexUsage).map(([id, u]) => ({
+    id,
+    pct: u.tokenExpired || u.verdict === 'unknown' ? null : u.primaryUsedPct ?? u.secondaryUsedPct,
+    weekly: u.primaryUsedPct == null,
+    usage: u,
+  }));
+  const best = readings.filter(r => r.usage.verdict === 'usable' && r.pct != null)
+    .sort((a, b) => Number(a.pct) - Number(b.pct))[0];
 
   return (
     <>
-      {CODEX_ACCOUNTS.map(id => {
-        const u = codexUsage[id];
-        const pct = u?.primaryUsedPct ?? 0;
-        const isBest = id === bestId;
-        const expired = u?.tokenExpired;
-        const color = expired ? '#484f58' : isBest ? '#818cf8' : usageColor(pct);
-        const label = CODEX_LABELS[id] ?? id;
-        const resetSec = u?.primaryResetSeconds;
-        const resetStr = resetSec && resetSec > 0
+      {readings.map(({ id, pct, weekly, usage }) => {
+        const expired = usage.tokenExpired;
+        const color = pct == null ? '#8b949e' : best?.id === id ? '#818cf8' : usageColor(pct);
+        const label = id.replace(/^team/, 'CDX');
+        const resetSec = weekly ? usage.secondaryResetSeconds : usage.primaryResetSeconds;
+        const resetStr = pct != null && resetSec && resetSec > 0
           ? (() => {
               const h = Math.floor(resetSec / 3600);
               const m = Math.floor((resetSec % 3600) / 60);
@@ -650,9 +553,10 @@ function CodexUsageRings() {
             key={id}
             onClick={() => navigate('/account-usage')}
             style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, cursor: 'pointer', opacity: expired ? 0.4 : 1 }}
-            title={expired ? 'Token 已过期' : '查看 Codex 用量详情'}
+            title={expired ? 'Token 已过期' : best?.id === id ? '推荐账号' : '查看 Codex 用量详情'}
           >
-            <Ring pct={pct} color={color} size={44} label={label} value={`${pct}%`} />
+            <Ring pct={pct ?? 0} color={color} size={44} label={label} value={pct == null ? '未知' : `${pct}%`} />
+            {weekly && pct != null && <span style={{ fontSize: 9, color: '#8b949e' }}>7d</span>}
             {resetStr && (
               <div style={{ fontSize: 8, color: '#6e7681', fontFamily: 'monospace', marginTop: -2 }}>
                 ↺{resetStr}
@@ -821,7 +725,7 @@ function RunnerSlotPanel() {
         fetch('/api/brain/slot-recommendation'),
       ]);
       if (sRes.ok) { const d = await sRes.json(); if (d.ok) setStatus(d); }
-      if (rRes.ok) { const d = await rRes.json(); if (d.ok) setRec(d); }
+      if (rRes.ok) { const d = await rRes.json(); setRec(d.ok && !d.retired ? d : null); }
     } catch { /* 静默 */ }
   }, []);
 
@@ -1533,14 +1437,6 @@ export default function LiveMonitorPage() {
                     )}
                   </div>
                 )}
-              </div>
-
-              {/* ACC — Account Usage */}
-              <div style={cardStyle}>
-                <SectionLabel label="ACC" />
-                <div style={{ display: 'flex', justifyContent: 'space-around' }}>
-                  <AccUsageRings />
-                </div>
               </div>
 
               {/* CDX — Codex Usage */}

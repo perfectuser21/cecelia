@@ -26,7 +26,6 @@ import {
   runModelAccountsCollector,
   COLLECT_INTERVAL_MS,
   MODEL_ACCOUNT_STATUS,
-  MODEL_ACCOUNTS,
 } from '../../../packages/brain/src/ops-model-accounts-collector.js';
 
 /**
@@ -104,7 +103,7 @@ describe('G5 step1 · 根因① 采集器自 gate（停止自造 429）', () => 
     const poolOnly = makePool({ lastCollectedAt: new Date(NOW - 1000).toISOString() });
     const execOnly = vi.fn(async () => okUsage);
     const rOnly = await runModelAccountsCollector(poolOnly, {
-      only: 'codex-team2', exec: execOnly, inContainer: false, now: () => NOW,
+      only: 'codex-team6', exec: execOnly, inContainer: false, now: () => NOW,
     });
     expect(rOnly.skipped).toBeFalsy();
     expect(execOnly).toHaveBeenCalledTimes(1);
@@ -134,14 +133,13 @@ describe('G5 step1 · 根因② 异步化（不许同步掐死 Brain 事件循�
   it('单轮全部账号的探测有总预算，超预算的剩余账号本轮跳过（不让一轮无限延长）', async () => {
     const pool = makePool({ lastCollectedAt: null });
     let virtualNow = NOW;
-    // 每个账号耗 20s 虚拟时间；8 账号串行 = 160s，必须在总预算处截断
-    const exec = vi.fn(async () => { virtualNow += 20_000; return okUsage; });
+    const exec = vi.fn(async () => { virtualNow += 30_000; return okUsage; });
 
     const r = await runModelAccountsCollector(pool, {
       exec, inContainer: false, now: () => virtualNow,
     });
 
-    expect(exec.mock.calls.length).toBeLessThan(MODEL_ACCOUNTS.length);
+    expect(exec).toHaveBeenCalledTimes(2);
     expect(r.budget_exhausted).toBe(true);
   });
 });

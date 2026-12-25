@@ -19,7 +19,7 @@ import { homedir } from 'os';
 import { join } from 'path';
 import { spawn } from 'child_process';
 import { getActiveProfile } from './model-profile.js';
-import { CODEX_ACCOUNTS } from './llm-capacity.js';
+import { CODEX_ACCOUNTS, getLlmCapacitySnapshot } from './llm-capacity.js';
 import { reportCall } from './langfuse-reporter.js';
 import { assertLiveLLMAllowed } from './runtime-safety.js';
 import { ClaudeChannelRetiredError } from './lib/claude-channel.js';
@@ -412,28 +412,19 @@ export async function callLLMStream(agentId, prompt, options = {}, onChunk) {
   }
 }
 
-// Codex OAuth team 账号目录列表（round-robin 轮换）
-//
-// 从 llm-capacity.js 的 CODEX_ACCOUNTS 派生，不再各写一份。
-// 2026-09-06 事故：这里曾硬编码只有 team1/team2，而 llm-capacity 登记了 team1~team5，
-// 结果 T3/T4/T5 三个 5h 与 7d 均为 0% 的满额度账号从未被派过活，
-// 调度侧却按 5 个账号的容量做规划。加账号只改 llm-capacity.js 一处。
-// 导出供 tests/gp/g5/step1-codex-account-pool-consistency 机械校验两者一致。
 export const CODEX_TEAM_HOMES = CODEX_ACCOUNTS.map((a) => a.home);
 let _codexTeamIndex = 0;
 
-/**
- * 获取下一个可用的 Codex team 账号 HOME 路径（round-robin）
- * 检查 auth.json 存在且 tokens 字段有值（OAuth 登录状态）
- * 若无可用 team 账号，返回 null（调用方直接抛错，不再 fallback 到 API key 计费）
- */
-function getNextCodexTeamHome() {
+async function getNextCodexTeamHome() {
+  const { vendors } = await getLlmCapacitySnapshot();
+  const available = new Set(vendors.codex.accounts.filter(a => a.available).map(a => a.home));
   for (let i = 0; i < CODEX_TEAM_HOMES.length; i++) {
     const idx = (_codexTeamIndex + i) % CODEX_TEAM_HOMES.length;
     const home = CODEX_TEAM_HOMES[idx];
+    if (!available.has(home)) continue;
     try {
       const auth = JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8'));
-      if (auth.tokens) {
+      if (auth.tokens?.access_token) {
         _codexTeamIndex = (idx + 1) % CODEX_TEAM_HOMES.length;
         return home;
       }
@@ -456,14 +447,14 @@ async function callCodexHeadless(prompt, model, options = {}) {
   const actualModel = model.startsWith('codex/') ? model.slice(6) : model;
 
   // 优先用 OAuth team 账号（走订阅，不消耗 API 额度）
-  const teamHome = getNextCodexTeamHome();
+  const teamHome = await getNextCodexTeamHome();
   if (!teamHome) {
     // 2026-09-02：曾经这里会 fallback 到 OPENAI_API_KEY 直接计费调用 Codex，
     // 在 team 账号掉线期间静默烧掉约 24 美元且无任何告警。禁止这条路径——
     // 直接失败，交给 callLLM() 既有的 anthropic-api 紧急兜底机制接管。
     const poolNames = CODEX_ACCOUNTS.map((a) => a.name).join('/');
     throw new Error(
-      `Codex: 无可用 OAuth team 账号（${poolNames} 全部掉线），已禁止 fallback 到 API Key 计费，请检查 codex 账号登录状态`
+      `Codex: 无可用 OAuth team 账号（${poolNames} 无已确认额度或登录失效），已禁止 fallback 到 API Key 计费`
     );
   }
   const env = { ...process.env };

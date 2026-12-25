@@ -8,7 +8,7 @@
  * 三态而非布尔：当前布尔把「数据说这个号满了」和「我读不到数据」压成同一个 true，
  * 正是 2026-08-19 三起事故的根因形状（capability-gate.js:190-196 案卷）。
  */
-import { MODEL_ACCOUNT_STATUS, runtimeToLedgerAccountId } from '../../ops-model-accounts-collector.js';
+import { MODEL_ACCOUNT_STATUS, runtimeToLedgerAccountId } from '../../model-accounts.js';
 
 /** 主理人 0920 拍板：7d ≥ 90 或 5h ≥ 95 排除。 */
 export const DISPATCH_GATE_FIVE_HOUR_PCT = 95;
@@ -44,7 +44,7 @@ export const RESET_SOON_MINUTES = 30;
  */
 function effectivePct(pct, resetAt, now) {
   if (typeof pct !== 'number' || !Number.isFinite(pct)) return pct;
-  if (!resetAt) return pct;
+  if (!resetAt || pct >= 100) return pct;
   const t = new Date(resetAt).getTime();
   if (!Number.isFinite(t)) return pct;           // 非法时间串 → 不豁免
   return (t - now) / 60_000 <= RESET_SOON_MINUTES ? 0 : pct;
@@ -87,6 +87,19 @@ export function judgeAccount(row, { now = Date.now() } = {}) {
   // 4. 新鲜度：本轮没被验证过的读数不作数。
   //    last_checked_at 不是新鲜度证据 —— 失败路径照刷它。
   if (failures > 0) return verdict('unknown', 'reading_unverified', worstPct);
+  if (row.provider === 'codex' || row.account_id?.startsWith('codex-')) {
+    if ([row.five_hour_pct, row.seven_day_pct].some(p => p != null && (!Number.isFinite(p) || p < 0 || p > 100))) {
+      return verdict('unknown', 'invalid_pct');
+    }
+    if (status !== 'ok') return verdict('unknown', 'reading_unverified', worstPct);
+    const checked = new Date(row.last_checked_at).getTime();
+    if (!row.last_checked_at || !Number.isFinite(checked) || checked > now || now - checked >= LEDGER_UNAVAILABLE_FAIL_CLOSED_MS) {
+      return verdict('unknown', 'stale_reading', worstPct);
+    }
+    if ([row.reset_at, row.seven_day_reset_at].some(t => t && new Date(t).getTime() <= now)) {
+      return verdict('unknown', 'window_expired', worstPct);
+    }
+  }
 
   // 5/6. 额度闸（pct 只可能是整数，node-pg 对 int4 列不接受浮点）
   if (typeof fiveHour === 'number' && fiveHour >= DISPATCH_GATE_FIVE_HOUR_PCT) {
@@ -145,13 +158,16 @@ export function createQuotaLedgerLoader({ query, pool, now = Date.now } = {}) {
     return {
       degraded: Boolean(degradedReason),
       degradedReason,
+      rowFor(runtimeAccountId) {
+        return byLedgerId.get(runtimeToLedgerAccountId(runtimeAccountId));
+      },
       verdictFor(runtimeAccountId) {
         if (degradedReason) {
           if (failClosed) return verdict('unusable', 'ledger_unavailable_fail_closed');
           return verdict('unknown', degradedReason === 'ledger_empty' ? 'ledger_empty' : 'ledger_unavailable');
         }
         const ledgerId = runtimeToLedgerAccountId(runtimeAccountId);
-        return judgeAccount(ledgerId ? byLedgerId.get(ledgerId) : null);
+        return judgeAccount(ledgerId ? byLedgerId.get(ledgerId) : null, { now: now() });
       },
     };
   }

@@ -5,6 +5,8 @@
 // ⚠️ 禁止出现任何以 `run` 结尾的 mock 路径（连注释里的示例字面量也不行）：本刀改了
 //    run.js，闸的 MOD_BASES 带上基名 `run` 后，其检测正则会把形如「dry-run.js 的
 //    模块替身声明」误判成「把边 mock 掉」——本文件第一版就是被自己的注释点红的。
+import '../../../packages/brain/src/__tests__/helpers/execution-directory-fixture.js';
+import { directory, MANAGED_CODING_PROFILE } from '../../../packages/brain/src/execution-directory/directory.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
@@ -99,24 +101,23 @@ describe('账号 id 映射：候选池与配额账本必须一一对上', () => 
     expect(`${grok.provider}-${grok.runtime_account_id}`).not.toBe(grok.account_id);
   });
 
-  it('现役候选能映射到账本，历史 Claude 候选不再进入采集注册表', () => {
-    const ledgerIds = new Set(MODEL_ACCOUNTS.map((a) => a.account_id));
-    for (const target of listVerifiedExecutionTargets()) {
-      const ledgerId = runtimeToLedgerAccountId(target.account);
-      if (target.provider === 'claude') {
-        expect(ledgerId).toBeNull();
-        continue;
-      }
-      expect(ledgerId, `候选 ${target.provider}:${target.account} 映射不到账本行`).toBeTruthy();
-      expect(ledgerIds.has(ledgerId)).toBe(true);
+  it('旧授权不激活停用账号，team6 仍限于原受管目录', () => {
+    for (const account of ['account1', 'account2', 'team2', 'team3', 'team4', 'team5']) {
+      expect(runtimeToLedgerAccountId(account)).toBeNull();
     }
+    expect(listVerifiedExecutionTargets().some(t => t.account === 'team6')).toBe(false);
+    expect(directory.targets(MANAGED_CODING_PROFILE).filter(t => t.account === 'team6'))
+      .toEqual([{ provider: 'codex', account: 'team6', machine: 'us-mac-m4' }]);
   });
 
-  it('账本每行都能反查回候选池用的运行时 id', () => {
-    const runtimeIds = new Set(listVerifiedExecutionTargets().map((t) => t.account));
+  it('现役账号在账本和运行时之间可双向映射', () => {
+    const targets = [...listVerifiedExecutionTargets(), ...directory.targets(MANAGED_CODING_PROFILE)];
     for (const acct of MODEL_ACCOUNTS) {
+      expect(runtimeToLedgerAccountId(acct.runtime_account_id)).toBe(acct.account_id);
       expect(ledgerToRuntimeAccountId(acct.account_id)).toBe(acct.runtime_account_id);
-      expect(runtimeIds.has(acct.runtime_account_id)).toBe(true);
+      expect(targets).toContainEqual(expect.objectContaining({
+        provider: acct.provider, account: acct.runtime_account_id,
+      }));
     }
   });
 

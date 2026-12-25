@@ -5,9 +5,8 @@
 #
 # 检查范围：
 #   1. NotebookLM     — notebooklm auth check --test 真调 API
-#   2. Claude OAuth   — ~/.claude-accountN/.credentials.json expiresAt
-#   3. Codex          — ~/.codex-teamN/auth.json + wham/usage API
-#   4. 发布器 cookies — Playwright state 文件修改时间（Windows PC 需人工核查）
+#   2. Codex          — ~/.codex-teamN/auth.json + wham/usage API
+#   3. 发布器 cookies — Playwright state 文件修改时间（Windows PC 需人工核查）
 #
 # 输出：JSON 到 stdout
 # 用法：bash credentials-health-check.sh [--json]
@@ -21,7 +20,6 @@ set -euo pipefail
 DAYS_WARN=${CRED_WARN_DAYS:-30}
 DAYS_CRIT=${CRED_CRIT_DAYS:-7}
 NOW_EPOCH=$(date +%s)
-NOW_MS=$(( NOW_EPOCH * 1000 ))
 
 NOTEBOOKLM_BIN="${NOTEBOOKLM_BIN:-/opt/homebrew/bin/notebooklm}"
 WHAM_USAGE_URL="https://chatgpt.com/backend-api/wham/usage"
@@ -43,11 +41,6 @@ for p in parts[:-1]:
 cur[parts[-1]] = json.loads(sys.argv[3])
 print(json.dumps(data))
 " "$results" "$path" "$value")
-}
-
-ms_to_days() {
-  local ms="$1"
-  echo $(( ms / 86400000 ))
 }
 
 days_status() {
@@ -92,65 +85,7 @@ check_notebooklm() {
   fi
 }
 
-# ─── 2. Claude OAuth 账号 ────────────────────────────────────────────────────
-
-check_claude_account() {
-  local account="$1"
-  local cred_path="${HOME}/.claude-${account}/.credentials.json"
-
-  if [[ ! -f "$cred_path" ]]; then
-    json_set "credentials.claude_${account}" '{"status":"missing","account":"'"$account"'"}'
-    echo "[claude] ❌ ${account}: credentials.json 不存在" >&2
-    return
-  fi
-
-  local expires_at_ms remaining_ms remaining_days status
-  expires_at_ms=$(python3 -c "
-import json
-d = json.load(open('${cred_path}'))
-print(d.get('claudeAiOauth', {}).get('expiresAt', 0))
-" 2>/dev/null || echo "0")
-
-  if [[ "$expires_at_ms" == "0" ]]; then
-    json_set "credentials.claude_${account}" '{"status":"unknown","account":"'"$account"'","error":"no expiresAt"}'
-    echo "[claude] ⚠️  ${account}: 无 expiresAt 字段" >&2
-    return
-  fi
-
-  remaining_ms=$(( expires_at_ms - NOW_MS ))
-  remaining_days=$(( remaining_ms / 86400000 ))
-  status=$(days_status "$remaining_days")
-
-  local expires_str
-  expires_str=$(python3 -c "
-from datetime import datetime, timezone, timedelta
-ts = ${expires_at_ms} / 1000
-dt = datetime.fromtimestamp(ts, tz=timezone(timedelta(hours=8)))
-print(dt.strftime('%Y-%m-%d %H:%M +08'))
-" 2>/dev/null || echo "unknown")
-
-  json_set "credentials.claude_${account}" "{
-    \"status\": \"${status}\",
-    \"account\": \"${account}\",
-    \"remaining_days\": ${remaining_days},
-    \"expires_at\": \"${expires_str}\"
-  }"
-
-  case "$status" in
-    ok)       echo "[claude] ✅ ${account}: ok（${remaining_days}天后到期）" >&2 ;;
-    warning)  echo "[claude] ⚠️  ${account}: 还有 ${remaining_days} 天到期" >&2 ;;
-    critical) echo "[claude] 🚨 ${account}: 仅剩 ${remaining_days} 天！" >&2 ;;
-    expired)  echo "[claude] ❌ ${account}: 已过期" >&2 ;;
-  esac
-}
-
-check_claude_accounts() {
-  for account in account1 account2 account3; do
-    check_claude_account "$account"
-  done
-}
-
-# ─── 3. Codex 账号 (wham/usage) ──────────────────────────────────────────────
+# ─── 2. Codex 账号 (wham/usage) ──────────────────────────────────────────────
 
 check_codex_account() {
   local team="$1"
@@ -202,12 +137,14 @@ print(d.get('tokens', {}).get('account_id', ''))
 }
 
 check_codex_accounts() {
-  for team in team1 team2 team3 team4 team5; do
+  local teams team
+  teams=$(node -p 'require(process.argv[1]).ACTIVE_CODEX_TEAMS.join("\n")' "$(dirname "${BASH_SOURCE[0]}")/../../src/active-codex-teams.cjs")
+  while IFS= read -r team; do
     check_codex_account "$team"
-  done
+  done <<< "$teams"
 }
 
-# ─── 4. 发布器 cookies ───────────────────────────────────────────────────────
+# ─── 3. 发布器 cookies ───────────────────────────────────────────────────────
 # Publisher cookies 存在 Windows PC 上（Playwright 录制），无法从 Mac mini 直接访问。
 # 此处检查宿主机上 playwright state 文件的修改时间（如已同步）；
 # 否则输出 manual_check_required。
@@ -250,9 +187,6 @@ main() {
   echo "" >&2
 
   check_notebooklm
-  echo "" >&2
-
-  check_claude_accounts
   echo "" >&2
 
   check_codex_accounts

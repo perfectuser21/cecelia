@@ -81,7 +81,7 @@ describe('ops-model-accounts-collector 纯函数', () => {
         return { five_hour: { usage_percent: 12 }, seven_day: { usage_percent: 32 } };
       },
     });
-    const activeIds = ['codex-team1', 'codex-team2', 'codex-team3', 'codex-team4', 'codex-team5', 'grok'];
+    const activeIds = ['codex-team1', 'codex-team6', 'grok'];
     expect(probed).toEqual(activeIds);
     expect(result.results.map(row => row.account_id)).toEqual(activeIds);
     expect(pool.upserts().map(({ params }) => params[0])).toEqual(activeIds);
@@ -95,13 +95,13 @@ describe('ops-model-accounts-collector 纯函数', () => {
     );
   });
 
-  it('静态注册表恰好 6 个现役账号，account_id 各唯一，凭据全在 mmv', () => {
-    expect(MODEL_ACCOUNTS).toHaveLength(6);
-    expect(new Set(MODEL_ACCOUNTS.map((a) => a.account_id)).size).toBe(6);
+  it('静态注册表恰好 3 个现役账号，account_id 各唯一，凭据全在 mmv', () => {
+    expect(MODEL_ACCOUNTS).toHaveLength(3);
+    expect(new Set(MODEL_ACCOUNTS.map((a) => a.account_id)).size).toBe(3);
     expect(MODEL_ACCOUNTS.every((a) => a.host_alias === 'mmv')).toBe(true);
   });
 
-  it.each(['成功', '失败'])('五个Codex账号%s采集均写入当前无登记转发目的地，保留账号与状态', async (outcome) => {
+  it.each(['成功', '失败'])('两个Codex账号%s采集均写入当前无登记转发目的地，保留账号与状态', async (outcome) => {
     const writes = [];
     const pool = { query: async (sql, params) => {
       if (sql.includes('INSERT INTO ops_model_accounts')) writes.push({ sql, params });
@@ -115,8 +115,8 @@ describe('ops-model-accounts-collector 纯函数', () => {
         return { five_hour: { usage_percent: 31 }, seven_day: { usage_percent: 42 } };
       },
     });
-    const ids = Array.from({ length: 5 }, (_, i) => `codex-team${i + 1}`);
-    expect(result.collected).toBe(5);
+    const ids = ['codex-team1', 'codex-team6'];
+    expect(result.collected).toBe(2);
     expect(result.results).toEqual(ids.map(account_id => ({
       account_id, status: outcome === '成功' ? 'ok' : 'no_credential',
     })));

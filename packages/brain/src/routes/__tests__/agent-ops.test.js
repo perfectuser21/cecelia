@@ -1,5 +1,20 @@
 import { describe, it, expect } from 'vitest';
-import { buildAgentsPayload, buildCalendarPayload, buildGraphPayload, computeAgentRole, SKILL_BY_TASK_TYPE } from '../agent-ops.js';
+import { buildModelAccountsPayload, buildAgentsPayload, buildCalendarPayload, buildGraphPayload, computeAgentRole, SKILL_BY_TASK_TYPE } from '../agent-ops.js';
+
+it('账号投影排除退役行并区分陈旧快照与确认额度', async () => {
+  const now = new Date();
+  const rows = [
+    { account_id: 'claude-account1', provider: 'claude' },
+    { account_id: 'codex-team1', provider: 'codex', status: 'ok', seven_day_pct: 18, last_checked_at: new Date(0) },
+    { account_id: 'codex-team3', provider: 'codex' },
+    { account_id: 'codex-team6', provider: 'codex', status: 'ok', seven_day_pct: 8, last_checked_at: now },
+  ];
+  const data = await buildModelAccountsPayload({ query: async () => ({ rows }) }, now);
+  expect(data.accounts).toMatchObject([
+    { account_id: 'codex-team1', quota: { verdict: 'unknown' } },
+    { account_id: 'codex-team6', quota: { verdict: 'usable' } },
+  ]);
+});
 
 describe('computeAgentRole', () => {
   it('orchestrates 非空 → orchestrator（即使也被编排）', () => {

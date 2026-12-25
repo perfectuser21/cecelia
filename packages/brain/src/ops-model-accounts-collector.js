@@ -1,7 +1,7 @@
 /**
  * ops-model-accounts-collector.js — 模型账号配额+机器可达性采集器（工厂·F5 指挥舱 刀2）
  *
- * 只做可观测数据，不做派单决策。6 个现役模型账号（Codex team x5 + Grok）
+ * 只做可观测数据，不做派单决策。现役模型账号（Codex + Grok）
  * 的实时配额快照落 ops_model_accounts 表，端点只读投影。
  *
  * 铁律（INV-1 [不刷 refresh_token]）：Grok key 过期只标 key_expired，本采集器任何路径
@@ -14,16 +14,8 @@
  */
 import { existsSync, readFileSync } from 'fs';
 import { defaultExecAsync, buildHostCmd } from './host-exec.js';
-
-/**
- * status 五态枚举（唯一一份，route builder 同源 import，禁手抄副本）。
- *
- * `rate_limited` 是 0920 新增（任务 424d9dd2）：此前 429 被归进 `unknown`，
- * 与「真没查到」混为一谈，于是读侧既看不出该退避、也看不出账号其实健康。
- * usage 接口的 429 ≠ 配额耗尽 —— account-usage.js:585-613 已为这条踩过一次坑
- * （B49 把健康账号判死导致 pipeline 卡死）。
- */
-export const MODEL_ACCOUNT_STATUS = Object.freeze(['ok', 'unknown', 'rate_limited', 'key_expired', 'no_credential']);
+import { MODEL_ACCOUNTS } from './model-accounts.js';
+export { MODEL_ACCOUNTS, MODEL_ACCOUNT_STATUS, runtimeToLedgerAccountId, ledgerToRuntimeAccountId } from './model-accounts.js';
 
 /**
  * 自 gate 周期。scheduler 的调度模型是「统一 60s 轮询 + 模块自 gate」
@@ -42,56 +34,6 @@ const RETRY_DELAY_MS = 1000;
 
 /** 连续失败多少轮才算「真的有问题」（3 × 5min = 15min）。 */
 const FAILURE_STREAK_THRESHOLD = 3;
-
-/**
- * 6 个现役模型账号注册表；历史行保留在数据库，不再采集。
- * 凭据全在 mmv；forwardable/forward_targets 只投影已登记的转发目的地。
- * 当前无已登记转发目的地；不表示provider能力限制，也不参与实际执行授权。
- */
-export const MODEL_ACCOUNTS = Object.freeze([
-  { account_id: 'codex-team1', provider: 'codex', plan: 'team', host_alias: 'mmv',
-    forwardable: false, forward_targets: [], credential_path: '~/.codex-team1/auth.json',
-    runtime_account_id: 'team1' },
-  { account_id: 'codex-team2', provider: 'codex', plan: 'team', host_alias: 'mmv',
-    forwardable: false, forward_targets: [], credential_path: '~/.codex-team2/auth.json',
-    runtime_account_id: 'team2' },
-  { account_id: 'codex-team3', provider: 'codex', plan: 'team', host_alias: 'mmv',
-    forwardable: false, forward_targets: [], credential_path: '~/.codex-team3/auth.json',
-    runtime_account_id: 'team3' },
-  { account_id: 'codex-team4', provider: 'codex', plan: 'team', host_alias: 'mmv',
-    forwardable: false, forward_targets: [], credential_path: '~/.codex-team4/auth.json',
-    runtime_account_id: 'team4' },
-  { account_id: 'codex-team5', provider: 'codex', plan: 'team', host_alias: 'mmv',
-    forwardable: false, forward_targets: [], credential_path: '~/.codex-team5/auth.json',
-    runtime_account_id: 'team5' },
-  { account_id: 'grok', provider: 'grok', plan: null, host_alias: 'mmv',
-    forwardable: false, forward_targets: [], credential_path: '~/.grok/auth.json',
-    runtime_account_id: 'grok' },
-]);
-
-/**
- * 账号 id 双向映射（唯一来源，禁各处手写正则/拼串）。
- * 表侧 `codex-team1` / `grok`；运行时侧 `team1` / `grok`。
- * `${provider}-${runtime}` 对 grok 得到 'grok-grok' —— 拼串规则必然要写特例，所以用显式字段。
- */
-const RUNTIME_TO_LEDGER = Object.freeze(
-  Object.fromEntries(MODEL_ACCOUNTS.map((a) => [a.runtime_account_id, a.account_id])),
-);
-const LEDGER_TO_RUNTIME = Object.freeze(
-  Object.fromEntries(MODEL_ACCOUNTS.map((a) => [a.account_id, a.runtime_account_id])),
-);
-
-/** 运行时账号 id（候选池用）→ 账本 account_id。未知返回 null。 */
-export function runtimeToLedgerAccountId(runtimeId) {
-  if (!runtimeId) return null;
-  return RUNTIME_TO_LEDGER[runtimeId] ?? null;
-}
-
-/** 账本 account_id → 运行时账号 id。未知返回 null。 */
-export function ledgerToRuntimeAccountId(ledgerId) {
-  if (!ledgerId) return null;
-  return LEDGER_TO_RUNTIME[ledgerId] ?? null;
-}
 
 // 失败路径用的空快照。键必须与 EMPTY_USAGE 一致，否则 upsert 会往新列写 undefined。
 const EMPTY_SNAPSHOT = {
@@ -189,6 +131,7 @@ function parseUsageByProvider(provider, raw) {
 function classifyUsageError(err) {
   const msg = String(err?.message || '');
   if (/\b429\b|rate[_\s-]?limit|too many requests/i.test(msg)) return 'rate_limited';
+  if (/wham usage HTTP 401/i.test(msg)) return 'key_expired';
   if (/no_credential|No such file|not found|ENOENT|auth\.json|credentials\.json/i.test(msg)) return 'no_credential';
   return 'unknown';
 }
@@ -362,7 +305,8 @@ export async function runModelAccountsCollector(pool, opts = {}) {
   // only（选号侧按需刷新单账号）与 force 必须能绕过，否则刀1 的按需刷新接缝就没了。
   if (!force && !only) {
     const gate = await pool.query(
-      'SELECT MAX(last_checked_at) AS last_collected_at FROM ops_model_accounts',
+      'SELECT MAX(last_checked_at) AS last_collected_at FROM ops_model_accounts WHERE account_id = ANY($1::text[])',
+      [MODEL_ACCOUNTS.map(a => a.account_id)],
     );
     const lastAt = gate?.rows?.[0]?.last_collected_at;
     if (lastAt) {

@@ -216,7 +216,7 @@ function cleanupTmpDir(tmpDir) {
 /**
  * 读取本机某账号真实、完整的 auth.json 原始内容（不是 codex-account-usage.cjs
  * getCodexAuth() 那种精简形状，setupInjectedAccounts 需要原样写回临时目录）。
- * @param {string} accountId - team1..team5
+ * @param {string} accountId - 旧桥账号
  * @param {string} [homeDir] - 测试可覆盖，默认 os.homedir()
  */
 function loadRawAuth(accountId, homeDir = os.homedir()) {
@@ -637,6 +637,10 @@ async function handleBridgeRequest(
 
       // 账号选择：优先使用 US Brain 注入的 accounts，否则降级到本地选账号
       let primaryHome, tmpDir = null;
+      if (accounts?.length && !accounts.every(account => ACCOUNTS.includes(account.id))) {
+        sendJSON(res, 400, { ok: false, error: 'inactive_bridge_account' });
+        return;
+      }
       if (accounts && accounts.length > 0) {
         // 注入模式：写临时目录
         const injected = setupInjectedAccounts(task_id, accounts);
@@ -699,6 +703,10 @@ async function handleBridgeRequest(
 
       // 账号选择：优先使用注入账号，否则降级本地
       let execHome, execTmpDir = null;
+      if (accounts?.length && !accounts.every(account => ACCOUNTS.includes(account.id))) {
+        sendJSON(res, 400, { ok: false, error: 'inactive_bridge_account' });
+        return;
+      }
       if (accounts && accounts.length > 0) {
         const injected = setupInjectedAccounts(task_id, accounts);
         execHome = injected.primaryHome;
