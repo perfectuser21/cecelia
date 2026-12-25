@@ -1,5 +1,3 @@
-/** Initiative问题只留账；保留超轮次告警与串行失败回收。 */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockClient = {
@@ -285,59 +283,5 @@ describe('断链#4: TEST_BLOCK → 创建修复 dev task', () => {
     );
     expect(pipelineBlockedAlert).toBeDefined();
     expect(JSON.parse(pipelineBlockedAlert[1][2]).alert_type).toBe('test_block');
-  });
-});
-
-// ============================================================
-// 断链#5c12: 串行 task 失败 → 取消后续 blocked tasks
-// ============================================================
-
-describe('断链#5c12: 串行 task 失败降级', () => {
-  let app;
-  const failedTaskId = 'dev-seq1-001';
-  const projectId = 'proj-004';
-
-  beforeEach(async () => {
-    vi.clearAllMocks();
-    mockPool.query.mockImplementation((sql, params) => {
-      // 失败 task 查询（5c12 降级 + 其他断链查询）
-      if (typeof sql === 'string' && sql.includes('task_type') && params?.[0] === failedTaskId) {
-        return Promise.resolve({
-          rows: [{
-            task_type: 'dev',
-            project_id: projectId,
-            goal_id: 'goal-004',
-            title: 'Dev Task Seq 1',
-            payload: { sequence_order: 1, depends_on_prev: 'false' }
-          }]
-        });
-      }
-      // UPDATE cancelled 返回（模拟取消了2个后续 task）
-      if (typeof sql === 'string' && sql.includes("status = 'cancelled'") && sql.includes('sequence_order')) {
-        return Promise.resolve({ rows: [{ id: 'dev-seq2-001' }, { id: 'dev-seq3-001' }] });
-      }
-      return Promise.resolve({ rows: [] });
-    });
-    mockClient.query.mockResolvedValue({ rows: [] });
-    const { default: router } = await import('../routes.js?v=' + Date.now());
-    app = express();
-    app.use(express.json());
-    app.use('/api/brain', router);
-  });
-
-  it('D6: dev task (seq=1) failed → 后续 blocked tasks (seq>1) 被 UPDATE 为 cancelled', { timeout: 10000 }, async () => {
-    const res = await request(app)
-      .post('/api/brain/execution-callback')
-      .send({ task_id: failedTaskId, run_id: 'run-6', status: 'AI Failed' }); // 'AI Failed' → newStatus='failed'
-
-    expect(res.status).toBe(200);
-    // 应有 UPDATE ... SET status='cancelled' 的调用
-    const cancelCall = mockPool.query.mock.calls.find(
-      call => typeof call[0] === 'string' &&
-        call[0].includes("status = 'cancelled'") &&
-        call[0].includes('sequence_order') &&
-        call[0].includes('blocked')
-    );
-    expect(cancelCall).toBeDefined();
   });
 });

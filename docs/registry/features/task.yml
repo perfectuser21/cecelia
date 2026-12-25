@@ -446,7 +446,7 @@ features:
         - packages/brain/src/__tests__/bridge-llm-timeout.test.js
         - packages/brain/src/__tests__/bridge-timeout.test.js
         - packages/brain/src/__tests__/ci-diagnostics.test.js
-        - packages/brain/src/__tests__/code-review-trigger.test.js
+        - packages/brain/src/__tests__/dev-callback-ownership.test.js
         - packages/brain/src/__tests__/codex-bridge-lb.test.js
         - packages/brain/src/__tests__/codex-bridge-token-inject.test.js
         - packages/brain/src/__tests__/codex-oauth-team-rotation.test.js
@@ -506,7 +506,7 @@ features:
             - packages/brain/src/__tests__/bridge-llm-timeout.test.js
             - packages/brain/src/__tests__/bridge-timeout.test.js
             - packages/brain/src/__tests__/ci-diagnostics.test.js
-            - packages/brain/src/__tests__/code-review-trigger.test.js
+            - packages/brain/src/__tests__/dev-callback-ownership.test.js
             - packages/brain/src/__tests__/codex-bridge-lb.test.js
             - packages/brain/src/__tests__/codex-bridge-token-inject.test.js
             - packages/brain/src/__tests__/codex-oauth-team-rotation.test.js

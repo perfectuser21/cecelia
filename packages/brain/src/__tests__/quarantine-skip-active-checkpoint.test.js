@@ -2,7 +2,7 @@ import { effects } from './helpers/quarantine-process-boundary.js';
 /**
  * Tests for ACTIVE-CHECKPOINT guard in handleTaskFailure.
  *
- * 背景：shepherd/handleTaskFailure 在每个 tick 扫历史失败 >= N 的 task 并隔离。
+ * 背景：handleTaskFailure 在每个 tick 扫历史失败 >= N 的 task 并隔离。
  * 问题：docker 容器里正在跑的 task（checkpoints 表里有活跃记录）也被误判隔离。
  *
  * 修复：handleTaskFailure 先查 checkpoints 表，如果该 task 仍在活跃运行，

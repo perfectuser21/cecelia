@@ -44,7 +44,6 @@ vi.mock('../desire-feedback.js', () => ({ updateDesireFromTask: vi.fn().mockReso
 vi.mock('../routes/shared.js', () => ({ resolveRelatedFailureMemories: vi.fn().mockResolvedValue(null) }));
 vi.mock('../executor.js', () => ({ removeActiveProcess: vi.fn(), setBillingPause: vi.fn() }));
 vi.mock('../progress-ledger.js', () => ({ recordProgressStep: vi.fn().mockResolvedValue(null) }));
-vi.mock('../code-review-trigger.js', () => ({ checkAndCreateCodeReviewTrigger: vi.fn().mockResolvedValue(null) }));
 vi.mock('../lib/callback-postprocess.js', () => ({
   serialUnlockNext: vi.fn().mockResolvedValue(null),
   writeReviewResult: vi.fn().mockResolvedValue(null),

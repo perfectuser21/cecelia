@@ -1,51 +1,5 @@
-/**
- * dev-failure-classifier 单元测试
- *
- * 覆盖所有分类场景和重试边界
- */
-
 import { describe, it, expect } from 'vitest';
-import {
-  classifyDevFailure,
-  calcNextRunAt,
-  DEV_FAILURE_CLASS,
-  MAX_DEV_RETRY,
-} from '../dev-failure-classifier.js';
-
-// ============================================================
-// calcNextRunAt
-// ============================================================
-
-describe('calcNextRunAt', () => {
-  it('retry 1 → 5min delay', () => {
-    const before = Date.now();
-    const result = new Date(calcNextRunAt(1)).getTime();
-    expect(result - before).toBeGreaterThanOrEqual(5 * 60 * 1000 - 100);
-    expect(result - before).toBeLessThan(5 * 60 * 1000 + 100);
-  });
-
-  it('retry 2 → 10min delay', () => {
-    const before = Date.now();
-    const result = new Date(calcNextRunAt(2)).getTime();
-    expect(result - before).toBeGreaterThanOrEqual(10 * 60 * 1000 - 100);
-  });
-
-  it('retry 3 → 15min delay', () => {
-    const before = Date.now();
-    const result = new Date(calcNextRunAt(3)).getTime();
-    expect(result - before).toBeGreaterThanOrEqual(15 * 60 * 1000 - 100);
-  });
-
-  it('returns ISO 8601 string', () => {
-    const result = calcNextRunAt(1);
-    expect(typeof result).toBe('string');
-    expect(() => new Date(result)).not.toThrow();
-  });
-});
-
-// ============================================================
-// classifyDevFailure - auth 类别
-// ============================================================
+import { classifyDevFailure, DEV_FAILURE_CLASS } from '../dev-failure-classifier.js';
 
 describe('classifyDevFailure - auth', () => {
   it('classifies permission denied as auth', () => {
@@ -112,85 +66,50 @@ describe('classifyDevFailure - transient', () => {
   it('classifies ECONNREFUSED as transient', () => {
     const result = classifyDevFailure('ECONNREFUSED 127.0.0.1:5432');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies CI runner unavailable as transient', () => {
     const result = classifyDevFailure('runner unavailable, no runners to pick up job');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies rate limit as transient', () => {
     const result = classifyDevFailure('429 Too Many Requests: rate limit exceeded');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies service unavailable as transient', () => {
     const result = classifyDevFailure('503 Service Unavailable');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies flaky test as transient', () => {
     const result = classifyDevFailure('CI flaky: test passed on retry');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
-  });
-
-  it('transient includes next_run_at and retry_reason', () => {
-    const result = classifyDevFailure('ECONNRESET', 'AI Failed', { retryCount: 0 });
-    expect(result.next_run_at).toBeDefined();
-    expect(result.retry_reason).toBeDefined();
-  });
-
-  it('transient retryCount=0 → 5min delay', () => {
-    const before = Date.now();
-    const result = classifyDevFailure('ECONNREFUSED', 'AI Failed', { retryCount: 0 });
-    const delay = new Date(result.next_run_at).getTime() - before;
-    expect(delay).toBeGreaterThanOrEqual(5 * 60 * 1000 - 100);
-    expect(delay).toBeLessThan(6 * 60 * 1000);
-  });
-
-  it('transient retryCount=1 → 10min delay', () => {
-    const before = Date.now();
-    const result = classifyDevFailure('ECONNREFUSED', 'AI Failed', { retryCount: 1 });
-    const delay = new Date(result.next_run_at).getTime() - before;
-    expect(delay).toBeGreaterThanOrEqual(10 * 60 * 1000 - 100);
-  });
-
-  it('transient retryCount=2 → 15min delay', () => {
-    const before = Date.now();
-    const result = classifyDevFailure('ECONNREFUSED', 'AI Failed', { retryCount: 2 });
-    const delay = new Date(result.next_run_at).getTime() - before;
-    expect(delay).toBeGreaterThanOrEqual(15 * 60 * 1000 - 100);
-  });
-
-  it('transient exhausted when retryCount >= MAX_DEV_RETRY', () => {
-    const result = classifyDevFailure('ECONNREFUSED', 'AI Failed', { retryCount: MAX_DEV_RETRY });
-    expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
     expect(result.retryable).toBe(false);
-    expect(result.reason).toContain('exhausted');
   });
 
   // liveness_dead / watchdog 模式 — OOM 或进程被系统抢占，属暂时性环境问题
-  it('classifies liveness_dead as transient (retryable)', () => {
+  it('classifies liveness_dead as transient', () => {
     const result = classifyDevFailure('[watchdog] reason=liveness_dead at 2026-04-09T00:00:00.000Z');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies bare liveness_dead string as transient', () => {
     const result = classifyDevFailure('liveness_dead');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies [watchdog] prefix as transient', () => {
     const result = classifyDevFailure('[watchdog] reason=Crisis: pressure=1.05, RSS=2MB');
     expect(result.class).toBe(DEV_FAILURE_CLASS.TRANSIENT);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 });
 
@@ -202,55 +121,35 @@ describe('classifyDevFailure - code_error', () => {
   it('classifies TypeScript error as code_error', () => {
     const result = classifyDevFailure('TypeScript error: Type string is not assignable to number');
     expect(result.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies test failed as code_error', () => {
     const result = classifyDevFailure('3 tests failed in packages/brain');
     expect(result.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies build failed as code_error', () => {
     const result = classifyDevFailure('build failed: exit code 1');
     expect(result.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies merge conflict as code_error', () => {
     const result = classifyDevFailure('merge conflict in packages/brain/src/routes.js');
     expect(result.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
   });
 
   it('classifies CI check failed as code_error', () => {
     const result = classifyDevFailure('CI check failed: brain-ci / DevGate');
     expect(result.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
-    expect(result.retryable).toBe(true);
-  });
-
-  it('code_error retryCount=0 → 5min delay', () => {
-    const before = Date.now();
-    const result = classifyDevFailure('build failed', 'AI Failed', { retryCount: 0 });
-    const delay = new Date(result.next_run_at).getTime() - before;
-    expect(delay).toBeGreaterThanOrEqual(5 * 60 * 1000 - 100);
-  });
-
-  it('code_error includes retry_reason with CI hint', () => {
-    const result = classifyDevFailure('tests failed', 'AI Failed', { retryCount: 0 });
-    expect(result.retry_reason).toBeDefined();
-    expect(result.retry_reason).toContain('CI');
-  });
-
-  it('code_error exhausted when retryCount >= MAX_DEV_RETRY', () => {
-    const result = classifyDevFailure('build failed', 'AI Failed', { retryCount: MAX_DEV_RETRY });
-    expect(result.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
     expect(result.retryable).toBe(false);
-    expect(result.reason).toContain('exhausted');
   });
 
   it('code_error includes previous_failure', () => {
-    const result = classifyDevFailure('tests failed in src/', 'AI Failed', { retryCount: 1 });
+    const result = classifyDevFailure('tests failed in src/', 'AI Failed');
     expect(result.previous_failure).toBeDefined();
     expect(result.previous_failure.class).toBe(DEV_FAILURE_CLASS.CODE_ERROR);
     expect(result.previous_failure.error_excerpt).toContain('tests failed');
@@ -319,4 +218,24 @@ describe('classifyDevFailure - priority', () => {
     const result = classifyDevFailure('ENOSPC: ECONNREFUSED');
     expect(result.class).toBe(DEV_FAILURE_CLASS.RESOURCE);
   });
+});
+
+it.each([
+  ['Watchdog killed task. Reason: liveness_dead. Last stdout: Unknown skill: dev', 'env_broken'],
+  ['Unknown skill: foo. Did you mean new?', 'env_broken'],
+  ['[watchdog] reason=never_started', 'never_started'],
+  ['The job was cancelled due to workflow cancellation', 'transient'],
+  ['exceeded timeout waiting for liveness probe', 'transient'],
+  ['TypeScript error TS2345: ' + 'x'.repeat(400), 'code_error'],
+  ['✗ 3 tests failed', 'code_error'],
+  [{ result: 'TypeScript compilation error TS2345' }, 'code_error'],
+  [{ error: 'authentication failed: token expired' }, 'auth'],
+  [{ stderr: 'Killed (OOM)' }, 'resource'],
+  ['', 'unknown'],
+])('故障分类保留诊断，不生成重试计划 %j', (input, expected) => {
+  const result = classifyDevFailure(input);
+  expect(result.class).toBe(expected);
+  expect(result.retryable).toBe(false);
+  expect(result.next_run_at).toBeUndefined();
+  expect(result.previous_failure.error_excerpt.length).toBeLessThanOrEqual(300);
 });

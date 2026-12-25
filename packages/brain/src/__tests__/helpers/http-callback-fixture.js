@@ -65,6 +65,7 @@ vi.mock('../../alerting.js', () => ({
 }));
 
 vi.mock('../../quarantine.js', () => ({
+  classifyFailure: vi.fn().mockReturnValue({ class: 'task_error' }),
   handleTaskFailure: vi.fn().mockResolvedValue({ quarantined: false }),
 }));
 
@@ -94,10 +95,6 @@ vi.mock('../../lib/internal-service-auth.js', () => ({
 
 vi.mock('../../desire-feedback.js', () => ({
   updateDesireFromTask: vi.fn().mockResolvedValue(null),
-}));
-
-vi.mock('../../code-review-trigger.js', () => ({
-  checkAndCreateCodeReviewTrigger: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('../../routes/shared.js', () => ({
@@ -137,10 +134,6 @@ vi.mock('../../templates.js', () => ({
 
 vi.mock('../../ci-diagnostics.js', () => ({
   diagnoseCiFailure: vi.fn().mockResolvedValue(null),
-}));
-
-vi.mock('../../dev-failure-classifier.js', () => ({
-  classifyDevFailure: vi.fn().mockReturnValue({ class: 'other', retryable: false }),
 }));
 
 vi.mock('../../progress-ledger.js', () => ({

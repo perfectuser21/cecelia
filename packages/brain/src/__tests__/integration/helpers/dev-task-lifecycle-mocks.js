@@ -47,9 +47,6 @@ vi.mock('../../../progress-ledger.js', () => ({
   recordProgressStep: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../../../code-review-trigger.js', () => ({
-  checkAndCreateCodeReviewTrigger: vi.fn().mockResolvedValue(null),
-}));
 
 vi.mock('../../../domain-detector.js', () => ({
   detectDomain: vi.fn(() => ({ domain: 'agent_ops' })),
