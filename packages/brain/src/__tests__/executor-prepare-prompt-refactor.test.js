@@ -1,5 +1,5 @@
 /** 通过现役triggerCeceliaRun→Codex review→preparePrompt观察实际写出的prompt，预检处阻断spawn。 */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { routeWork } from '../work-router.js';
 import { readMethod } from '../lib/coding-investigation-materials.js';
@@ -157,7 +157,9 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
 describe('独立编码评审的进程输出与回调', () => {
   const valid = {verdict:'PASS', summary:'订单检查完整'};
   const rejected = {verdict:'FAIL', summary:'重复支付', findings:[{path:'orders.js',line:9}]};
+  afterEach(() => vi.unstubAllEnvs());
   async function launch(type = 'code_review', kind = 'coding_review') {
+    vi.stubEnv('CECELIA_INTERNAL_TOKEN', 'fixture-review-only');
     const child = Object.assign(new EventEmitter(), {stdout:new EventEmitter(), stderr:new EventEmitter(), unref:vi.fn()});
     io.spawn.mockReturnValueOnce(child);
     io.access.mockResolvedValueOnce(undefined);
@@ -172,6 +174,7 @@ describe('独立编码评审的进程输出与回调', () => {
     expect(global.fetch).toHaveBeenCalledOnce();
     const [url, request] = global.fetch.mock.calls[0];
     expect(url).toMatch(/\/api\/brain\/execution-callback$/);
+    expect(request.headers.Authorization).toBe('Bearer fixture-review-only');
     const payload = JSON.parse(request.body);
     expect(payload).toMatchObject({task_id:launch.taskId,run_id:launch.runId,coding_type:'codex-review'});
     return payload;

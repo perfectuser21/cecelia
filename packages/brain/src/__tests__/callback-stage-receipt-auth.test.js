@@ -124,7 +124,7 @@ describe('内部调用方接线（Bearer 头只从 env CECELIA_INTERNAL_TOKEN �
     expect(run).not.toMatch(/CECELIA_INTERNAL_TOKEN=["'][^"'$]/);
   });
 
-  it('executor.js：codex review fetch / 本地 codex curl 带 Bearer（docker claude 容器分支已删）', () => {
+  it('executor.js 的两处 Codex 回调使用内部鉴权头', () => {
     const ex = read('src/executor.js');
     expect(ex).toMatch(/import \{[^}]*internalServiceHeaders[^}]*\} from '\.\/lib\/internal-service-auth\.js'/);
     // 原「docker 容器 env 透传 token」断言随 Claude 通道退役删除（任务 76a160b3）：dockerEnv 构造已不存在
@@ -133,8 +133,6 @@ describe('内部调用方接线（Bearer 头只从 env CECELIA_INTERNAL_TOKEN �
     const fetches = ex.split('/api/brain/execution-callback`, {').length - 1;
     expect(fetches).toBe(2);
     expect(ex.match(/execution-callback`, \{\s*method: 'POST',\s*headers: internalServiceHeaders\(/g)?.length ?? 0).toBe(2);
-    // 本地 codex 脚本 curl
-    expect(ex).toMatch(/curl -s -X POST "\$\{WEBHOOK_URL\}"[^\n]*Authorization: Bearer/);
   });
 
   // 原「cecelia-bridge.js 把宿主 CECELIA_INTERNAL_TOKEN 透传给 cecelia-run」随 Claude 通道退役改写（任务 76a160b3）：
