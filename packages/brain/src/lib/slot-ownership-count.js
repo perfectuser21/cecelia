@@ -1,6 +1,7 @@
 import pool from '../db.js';
 import { deterministicScriptSql } from './code-script-policy.js';
 import { CODEX_SLOT_TASK_TYPES, TASK_TYPE_REGISTRY, TICK_DISPATCH_EXCLUDED, isExternalWorkerTask } from './task-type-registry.js';
+import { TERMINAL_STATUSES } from './task-status-transitions.js';
 import { tickTaskOwnershipSql } from './tick-task-ownership.js';
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
 
@@ -79,6 +80,7 @@ const stoppedCommander = `tasks.executor_kind='openclaw-agent' AND tasks.claimed
   AND control->>'resume_condition' IN ('recovery_budget_exhausted','no_compatible_verified_fallback')
   AND control#>>'{verification,verdict}' IN ('FAIL','INCONCLUSIVE')
   AND control->'envelope'=envelope AND control->'delivery'=delivery AND tasks.result->'delivery'=delivery
+  AND delivery#>'{cleanup,completed}'='true'::jsonb
   AND r.context->>'source'='workflow-commander-v2' AND r.ended_at BETWEEN r.started_at AND statement_timestamp()
   AND r.run_id ~ '^wfd-[a-f0-9-]+$' AND envelope->>'run_id'=r.run_id
   AND envelope->>'protocol'='commander-v2' AND envelope->>'task_id'=tasks.id::text
@@ -96,6 +98,12 @@ const stoppedCommander = `tasks.executor_kind='openclaw-agent' AND tasks.claimed
   AND NOT EXISTS (SELECT FROM task_runs other WHERE other.task_id=tasks.id AND other.id<>r.id
     AND (other.ended_at IS NULL OR other.ended_at>r.started_at OR other.status IS NULL
       OR other.status NOT IN ('success','failed','timeout','cancelled')))
+  AND NOT EXISTS (
+    SELECT FROM tasks child WHERE child.parent_task_id=tasks.id
+      AND ((child.status=ANY($3::text[])) IS NOT TRUE
+        OR EXISTS (SELECT FROM task_runs cr WHERE cr.task_id=child.id
+          AND (cr.ended_at BETWEEN cr.started_at AND statement_timestamp()
+            AND cr.status IN ('success','failed','timeout','cancelled')) IS NOT TRUE)))
   AND NOT EXISTS (SELECT FROM device_locks WHERE locked_by=tasks.id::text)`;
 
 function recoveryExpired({ deadline, cleanup }, observedAt) {
@@ -163,7 +171,7 @@ export async function countAutoDispatchInProgress() {
   const before = await runtimeOwners();
   let baseline;
   try {
-    baseline = (await pool.query(ownershipQuery(), [externalWorkerTypes, null])).rows[0];
+    baseline = (await pool.query(ownershipQuery(), [externalWorkerTypes, null, TERMINAL_STATUSES])).rows[0];
     if (!baseline || !Number.isSafeInteger(Number(baseline.count)) || Number(baseline.count) < 0) {
       throw Error('automatic pool baseline unavailable');
     }
@@ -175,7 +183,7 @@ export async function countAutoDispatchInProgress() {
   if (!before.ok || !Array.isArray(candidates) || candidates.length > used || candidates.length === 0) return used;
   try {
     const ids = candidates.map(item => item.id);
-    const checked = (await pool.query(ownershipQuery(), [externalWorkerTypes, ids])).rows[0];
+    const checked = (await pool.query(ownershipQuery(), [externalWorkerTypes, ids, TERMINAL_STATUSES])).rows[0];
     if (!Array.isArray(checked?.independent_tasks)) return used;
     const after = await runtimeOwners();
     if (!after.ok) return used;
