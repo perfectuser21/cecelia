@@ -911,31 +911,14 @@ else
   fi
 fi
 
-# 10. Docker 容器/镜像清理
-log "[10/$TOTAL_STEPS] Docker 容器/镜像清理..."
+# 10. 仅清理容器。验收中的 Brain 候选镜像可能尚无容器引用。
+log "[10/$TOTAL_STEPS] Docker 容器清理..."
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   if ! $DRY_RUN; then
     prune_out=$(docker container prune -f --filter "until=1h" 2>/dev/null || true)
     reclaimed=$(echo "$prune_out" | grep "Total reclaimed space" | awk -F': ' '{print $2}')
     [ -z "$reclaimed" ] && reclaimed="0B"
-
-    in_use_ids=$(docker ps -aq 2>/dev/null | xargs -I{} docker inspect --format '{{.Image}}' {} 2>/dev/null | sed 's/sha256://' | cut -c1-12 | sort -u)
-
-    img_deleted=0
-    for tag in $(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^cecelia-brain:'); do
-      case "$tag" in
-        cecelia-brain:latest|cecelia-brain:blue-fallback) continue ;;
-      esac
-      img_id=$(docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null | awk -v t="$tag" '$1==t{print $2}')
-      [ -z "$img_id" ] && continue
-      if echo "$in_use_ids" | grep -q "^${img_id}$"; then
-        continue
-      fi
-      if docker rmi "$tag" >/dev/null 2>&1; then
-        img_deleted=$((img_deleted + 1))
-      fi
-    done
-    log "  ✓ container prune 回收 ${reclaimed} | 删除 $img_deleted 个未引用旧版 cecelia-brain 镜像"
+    log "  ✓ container prune 回收 ${reclaimed}"
   else
     log "  ✓ [dry-run] 跳过 Docker 清理"
   fi
