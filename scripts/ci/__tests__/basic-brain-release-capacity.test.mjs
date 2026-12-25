@@ -1,0 +1,173 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { US_MACHINE_ID, selectImages } from '../../brain-image-retention/policy.mjs';
+import { createStore } from '../../brain-image-retention/storage.mjs';
+import { retiredImages, restoreCapacity } from '../../brain-image-retention/release-capacity.mjs';
+
+const id = n => 'sha256:' + n.toString(16).padStart(64, '0');
+const sha = n => n.toString(16).padStart(40, '0');
+const tag = n => 'cecelia-brain:1.0.' + n;
+
+function fixture() {
+  const time = minutes => new Date(Date.now() - 60000 * minutes).toISOString();
+  const owner = { pid: 45, start: '101', ino: 99, dev: 40 };
+  const request = { deployment_id: randomUUID(), version: '1.0.11', git_sha: sha(11) };
+  const previous = { id: id(10), git_sha: sha(10), tags: [tag(10), 'cecelia-brain:latest'] };
+  const pending = { deployment_id: request.deployment_id, request, release_owner: owner, previous, begun_at: time(1) };
+  const row = { request, release_owner: owner, previous, receipt: null };
+  const numbers = [10,9,8,7,6,5,4,3,2,1];
+  const successes = numbers.map(n => ({ deployment_id: randomUUID(), image_id: id(n), git_sha: sha(n),
+    version: '1.0.' + n, confirmed_at: time(20 - n), outcome: 'success' }));
+  const ledger = { schema_version: 1, generation: 42, pending, successes };
+  const snapshot = { machine_registry_id: US_MACHINE_ID, daemon_id: randomUUID(), docker_root_dir: '/mnt/openclaw_data/docker',
+    volume_dev: 10, observed_at: time(0), disk: { total_bytes: 100 * 2 ** 30, available_bytes: 4 * 2 ** 30 },
+    images: numbers.map(n => ({ id: id(n), tags: [tag(n)], git_sha: sha(n), digests: ['cecelia-brain@' + id(n)], created_at: time(60) })),
+    containers: [{ id: 'a'.repeat(64), image_id: id(10), name: '/cecelia-node-brain', running: true, source: tag(10) }] };
+  return { snapshot, ledger, row, request, owner, eligible: () => retiredImages(snapshot, ledger, row, request, owner).map(x => x.tag) };
+}
+
+test('发布仅挑过往成功且确已退役的版本，定时策略仍拒绝在途和未满一天的镜像', () => {
+  const f = fixture();
+  assert.deepEqual(f.eligible(), [1,2,3,4,5].map(tag));
+  assert.throws(() => selectImages(f.snapshot, f.ledger), /DEPLOYMENT_PENDING/);
+  assert.deepEqual(selectImages(f.snapshot, { ...f.ledger, pending: null }), []);
+  f.snapshot.images.find(x => x.id === id(1)).tags = [tag(11)];
+  f.ledger.successes.at(-1).version = '1.0.11';
+  assert.ok(!f.eligible().includes(tag(11)));
+  const images = f.snapshot.images;
+  images.push({ ...images[0], id: id(12), tags: [tag(12)] });
+  f.ledger.successes[2].version = '1.0.9';
+  assert.ok(!f.eligible().includes(tag(5)), '最近五个不同成功版本');
+  assert.ok(!f.eligible().includes(tag(8)), '最近五个数字版本');
+});
+
+test('同版本重建后上个现役只剩精确 prev 仍可识别，其他 prev 拒绝', () => {
+  const f = fixture();
+  f.request.version = '1.0.10';
+  f.snapshot.images[0].tags = ['cecelia-brain:prev-1.0.10-' + sha(10).slice(0, 12)];
+  assert.equal(f.eligible()[0], tag(1));
+  f.snapshot.images[0].tags = ['cecelia-brain:prev-1.0.10-aaaaaaaaaaaa'];
+  assert.throws(f.eligible, /RELEASE_IDENTITY_CHANGED/);
+});
+
+test('同版错 ID、错 SHA、别名、外部摘要、prev 和所有容器引用均受保护', () => {
+  for (const change of [
+    (image, f) => { f.ledger.successes.at(-1).image_id = id(100); },
+    image => { image.git_sha = sha(12); },
+    image => image.tags.push('cecelia-brain:latest'),
+    image => image.tags.push('cecelia-brain:blue-fallback'),
+    image => image.tags.push('other:one'),
+    image => image.digests.push('other@' + image.id),
+    image => { image.tags = ['cecelia-brain:prev-1.0.1-000000000000']; },
+    (image, f) => f.snapshot.containers.push({ id: 'b'.repeat(64), name: '/stopped', running: false, image_id: image.id, source: 'alias' }),
+    (image, f) => f.snapshot.containers.push({ id: 'b'.repeat(64), name: '/old', running: true, image_id: id(8), source: tag(1) }),
+  ]) {
+    const f = fixture();
+    change(f.snapshot.images.at(-1), f);
+    assert.deepEqual(f.eligible(), [2,3,4,5].map(tag));
+  }
+});
+
+test('外部身份不能顶替 pending，清理在途、回退、收账或锁持有人变化均拒绝', () => {
+  for (const change of [
+    f => { f.ledger.pending.deployment_id = randomUUID(); },
+    f => { f.ledger.pending.request = { ...f.request, git_sha: sha(15) }; },
+    f => { f.ledger.pending.release_owner = { ...f.owner, start: '200' }; },
+    f => { f.row.request = { ...f.request, version: '1.0.15' }; },
+    f => { f.row.previous = { ...f.row.previous, id: id(8) }; },
+    f => { f.row.receipt = {}; },
+    f => { f.ledger.pending.target_image_id = id(1); },
+    f => { f.ledger.pending.recovering = true; },
+    f => { f.ledger.cleanup_run_id = randomUUID(); },
+    f => { f.snapshot.containers[0].image_id = id(9); },
+    f => f.snapshot.containers.push({ name: '/cecelia-bluegreen-sidecar', running: true, source: 'sidecar' }),
+  ]) {
+    const f = fixture();
+    change(f);
+    assert.throws(f.eligible, /RELEASE_/);
+  }
+});
+
+async function scenario(t) {
+  const f = fixture();
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'release-space-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createStore(root);
+  await store.withLock(async lease => {
+    await store.save('ledger.json', f.ledger, lease);
+    await store.save('deployment-' + f.request.deployment_id + '.json', f.row, lease);
+  });
+  const events = [];
+  const docker = {
+    snapshot: async () => structuredClone(f.snapshot),
+    absent: async image => !f.snapshot.images.some(x => x.id === image),
+    async removeArchivedTag(image, lease) {
+      await lease.assertHeld();
+      assert.equal((await store.read('release-archive.json')).archive.id, image.id);
+      events.push('rm ' + image.tag);
+      f.snapshot.images = f.snapshot.images.filter(x => x.id !== image.id);
+    },
+  };
+  const input = { store, docker, request: f.request, owner: () => ({ ...f.owner }),
+    archive(image) { events.push('save ' + image.tag); return { ...image, bytes: 1024, sha256: 'a'.repeat(64) }; },
+    measure() {
+      events.push('df');
+      return { shortfall_bytes: Math.max(0, f.snapshot.images.length - 8) };
+    },
+  };
+  return { ...f, events, input, execute: () => restoreCapacity(input) };
+}
+
+test('锁内每份已验证归档后先复测，逐份精确移除再测，够用即停，重入不重复', async t => {
+  const f = await scenario(t);
+  await f.execute();
+  assert.deepEqual(f.events, ['df', 'save ' + tag(1), 'df', 'rm ' + tag(1), 'df', 'save ' + tag(2), 'df', 'rm ' + tag(2), 'df']);
+  assert.equal((await f.input.store.read('archive-' + id(1).slice(7) + '.json')).status, 'removed');
+  await f.execute();
+  assert.equal(f.events.filter(x => x.startsWith('rm')).length, 2);
+});
+
+test('归档回执不符、中途新增引用、空间恢复或锁失权均不移除', async t => {
+  for (const change of [
+    (f, proof) => { proof.id = id(2); },
+    (f, proof) => { proof.sha256 = 'bad'; },
+    (f, proof) => { proof.bytes = 0; },
+    f => { f.snapshot.images.at(-1).tags.push('other:alias'); },
+    f => { f.owner.start = 'disowned'; },
+    f => { f.snapshot.images.splice(4, 2); },
+  ]) {
+    const f = await scenario(t);
+    const archive = f.input.archive;
+    f.input.archive = image => { const proof = archive(image); change(f, proof); return proof; };
+    const result = await f.execute().then(() => 'ok', error => error.code);
+    assert.equal(result === 'ok', f.input.measure().shortfall_bytes === 0);
+    assert.equal(f.events.some(x => x.startsWith('rm')), false);
+  }
+});
+
+test('丢失删除回执后只读回，列表遗漏与 inspect 不一致不允许签收', async t => {
+  const f = await scenario(t);
+  const remove = f.input.docker.removeArchivedTag;
+  f.input.docker.removeArchivedTag = async (...args) => { await remove(...args); throw Error('lost'); };
+  await assert.rejects(f.execute(), /lost/);
+  f.input.docker.absent = async () => false;
+  await assert.rejects(f.execute(), /RELEASE_DELETE_UNCONFIRMED/);
+  f.input.docker.absent = async () => true;
+  f.input.measure = () => ({ shortfall_bytes: 0 });
+  await f.execute();
+  assert.equal(f.events.filter(event => event.startsWith('rm')).length, 1);
+});
+
+test('CLI 不接受外部额度、路径、命令或无真实锁的部署 ID', () => {
+  const args = [randomUUID(), '1.0.1', sha(1), ''];
+  for (const extra of [[], ['100000000'], ['--root', '/tmp'], ['--command', 'true']]) {
+    const result = spawnSync(process.execPath, ['scripts/brain-image-retention/release-archive.mjs', ...args, ...extra], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /RELEASE_OWNER_UNKNOWN/);
+  }
+});

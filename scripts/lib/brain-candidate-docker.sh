@@ -16,21 +16,26 @@ if(r.error)console.error('候选回收CLI未确认：'+r.error.message);
 process.exit(r.status??1);
 NODE
 }
-candidate_docker() {
+candidate_docker_target() {
     local context="${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" endpoint="${BRAIN_CANDIDATE_DOCKER_HOST:-}"
     if [[ -z "$context" ]]; then
         if [[ -n "$endpoint" ]]; then
             [[ "$endpoint" =~ ^ssh://[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+(:[0-9]+)?$ ]] || { echo '候选 Docker 端点必须使用固定 SSH 主机' >&2; return 1; }
-            candidate_docker_cli --host "$endpoint" "$@"
+            candidate_target=(--host "$endpoint")
         else
-            candidate_docker_cli "$@"
+            candidate_target=()
         fi
         return
     fi
     [[ "$context" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo '非法候选 Docker context' >&2; return 1; }
     endpoint=$(candidate_docker_cli context inspect "$context" --format '{{.Endpoints.docker.Host}}') || return 1
     [[ "$endpoint" == ssh://?* ]] || { echo '候选 Docker context 必须使用 SSH' >&2; return 1; }
-    candidate_docker_cli --context "$context" "$@"
+    candidate_target=(--context "$context")
+}
+candidate_docker() {
+    local -a candidate_target
+    candidate_docker_target || return 1
+    candidate_docker_cli ${candidate_target[@]+"${candidate_target[@]}"} "$@"
 }
 
 # containerd 的 inspect.Size 只计内容。按当前 ID 的完整展开量核算，不抵扣共享层。
@@ -40,22 +45,38 @@ candidate_image_usage() (
     [[ "$1" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
     inspected=$(candidate_docker image inspect --format '{{.Size}}' "$1") || return 1
     [[ "$inspected" =~ ^[1-9][0-9]*$ ]] || return 1
-    printf 'GET /v1.48/images/json?manifests=true HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' |
-        candidate_docker system dial-stdio |
-        python3 -c '
-import http.client, json, sys
-
-class ResponseStream:
-    def makefile(self, mode):
-        return sys.stdin.buffer
+    local -a candidate_target
+    candidate_docker_target || return 1
+    python3 -c '
+import http.client, json, signal, subprocess, sys
 
 def measure():
-    response = http.client.HTTPResponse(ResponseStream())
-    response.begin()
+    image_id, inspected, *target = sys.argv[1:]
+    # SSH dial-stdio 在 stdin EOF 时可能取消尚未读完的请求。
+    with subprocess.Popen(["docker", *target, "system", "dial-stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as docker:
+        class ResponseStream:
+            def makefile(self, mode):
+                return docker.stdout
+        def timeout(*_):
+            raise TimeoutError("候选 Docker API 超时")
+        signal.signal(signal.SIGALRM, timeout)
+        signal.alarm(60)
+        try:
+            docker.stdin.write(b"GET /v1.48/images/json?manifests=true HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            docker.stdin.flush()
+            response = http.client.HTTPResponse(ResponseStream())
+            response.begin()
+            body = response.read()
+            docker.stdin.close()
+            if docker.wait() != 0:
+                raise ValueError("候选 Docker API 断链")
+        finally:
+            signal.alarm(0)
+            if docker.poll() is None:
+                docker.kill()
     if response.status != 200:
         raise ValueError(f"Docker API HTTP {response.status}")
-    image_id, inspected = sys.argv[1:]
-    image, = (item for item in json.load(response) if item["Id"] == image_id)
+    image, = (item for item in json.loads(body) if item["Id"] == image_id)
     manifest, = (item for item in image["Manifests"] if item["Kind"] == "image")
     data = manifest["ImageData"]
     platform = data["Platform"]
@@ -74,7 +95,7 @@ try:
     measure()
 except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException) as error:
     sys.exit(f"候选镜像导入占用未知：{error}")
-' "$1" "$inspected"
+' "$1" "$inspected" ${candidate_target[@]+"${candidate_target[@]}"}
 )
 
 candidate_import_bytes() (
@@ -100,11 +121,24 @@ print(budget)
 
 # 美国生产库与 Docker 共用数据盘。只读挂载缺失时不能接受容器根盘的余量。
 brain_us_disk_budget() {
-    local compose="${COMPOSE_FILE:-}" image_bytes=0 binding device sample mount=/run/cecelia-docker-data
+    local compose="${COMPOSE_FILE:-}" image_bytes=0 status
     [[ "${compose##*/}" != docker-compose.yml ]] || return 0
     if [[ -n "${1:-}" ]]; then
         image_bytes=$(candidate_import_bytes "$1") || return 1
     fi
+    brain_us_disk_sample "$image_bytes" && return 0 || status=$?
+    [[ "$status" == 75 && "${ENV_REGION:-}" == us && "$compose" == docker-compose.us-vps.yml &&
+       "${ROOT_DIR:-}" == /root/cecelia && "${CECELIA_IMAGE_RETENTION_DIR:-}" == /mnt/openclaw_data/cecelia-janitor &&
+       -n "${CECELIA_IMAGE_DEPLOYMENT_ID:-}" && -z "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" &&
+       "${BRAIN_CANDIDATE_DOCKER_HOST:-}" == ssh://administrator@100.71.151.105 ]] || return 1
+    /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root /usr/local/bin/node \
+        /root/cecelia/scripts/brain-image-retention/release-archive.mjs \
+        "$CECELIA_IMAGE_DEPLOYMENT_ID" "${VERSION:-}" "${EXPECTED_SHA:-}" "${1:-}" 9>&9 || return 1
+    brain_us_disk_sample "$image_bytes" || return 1
+}
+
+brain_us_disk_sample() {
+    local image_bytes="$1" binding device sample mount=/run/cecelia-docker-data
     binding=$(docker inspect cecelia-node-brain --format \
         '{{range .Mounts}}{{if eq .Destination "'"$mount"'"}}{{println .Type .Source .RW}}{{end}}{{end}}') || return 1
     [[ "$binding" == 'bind /mnt/openclaw_data/docker false' ]] || return 1
@@ -132,7 +166,8 @@ const available = free * 1024n;
 const required = 5n * 1024n ** 3n + BigInt(bytes);
 const shortfall = available > required ? 0n : required + 1n - available;
 console.log(`[release] us_available_bytes=${available} required_bytes=${required} shortfall_bytes=${shortfall}`);
-if (available > BigInt(Number.MAX_SAFE_INTEGER) || available <= required) process.exit(1);
+if (available > BigInt(Number.MAX_SAFE_INTEGER) || required > BigInt(Number.MAX_SAFE_INTEGER)) process.exit(1);
+if (available <= required) process.exit(75);
 NODE
 }
 

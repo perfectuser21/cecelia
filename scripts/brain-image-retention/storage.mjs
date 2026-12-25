@@ -13,7 +13,7 @@ export function createStore(root) {
     return s;
   }
   const path = name => {
-    if (!/^(ledger|config|intent-[a-f0-9-]{36}|deployment-[a-f0-9-]{36}|plan-[a-f0-9-]{36})\.json$/.test(name)) throw fail('INVALID_JOURNAL_NAME');
+    if (!/^(ledger|config|release-archive|archive-[a-f0-9]{64}|intent-[a-f0-9-]{36}|deployment-[a-f0-9-]{36}|plan-[a-f0-9-]{36})\.json$/.test(name)) throw fail('INVALID_JOURNAL_NAME');
     return join(root, name);
   };
   async function read(name) {

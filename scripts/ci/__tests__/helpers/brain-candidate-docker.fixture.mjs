@@ -53,7 +53,13 @@ if (a[0] === 'build') {
 }
 if (a.join(' ') === 'system dial-stdio') {
   enforceCandidate();
-  const request = fs.readFileSync(0, 'utf8');
+  const data = Buffer.alloc(4096);
+  let request = "";
+  while (!request.includes("\r\n\r\n")) {
+    const size = fs.readSync(0, data);
+    if (!size || request.length + size > data.length) fail('invalid request');
+    request += data.toString("utf8", 0, size);
+  }
   if (!request.startsWith('GET /v1.48/images/json?manifests=true HTTP/1.1\r\n')) fail('unexpected API request');
   const Content = Number(e.CONTENT_BYTES ?? 268435456);
   const Unpacked = Number(e.UNPACKED_BYTES ?? 805306368);
