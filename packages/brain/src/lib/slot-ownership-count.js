@@ -24,10 +24,6 @@ export async function getQueueCounts() {
     const { rows: [row] } = await pool.query(`
       SELECT COUNT(*) AS count, COUNT(*) FILTER (
         WHERE ${tickTaskOwnershipSql('t', 1)}
-          AND t.payload->'registered_qa_author' IS NULL
-          AND COALESCE(t.payload->>'coding_workflow', '') NOT IN ('true', 't')
-          AND COALESCE(t.payload->>'harness_mode', '') NOT IN ('true', 't')
-          AND t.payload->'kernel_continuation' IS DISTINCT FROM 'true'::jsonb
           AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-v2'
           AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1'
           AND NOT ${nativeAgentOwnerSql('t.id')}
