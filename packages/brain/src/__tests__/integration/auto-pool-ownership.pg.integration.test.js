@@ -1,3 +1,4 @@
+import { makeEnvelope } from '../../lib/commander-v2-contract.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
@@ -50,6 +51,37 @@ beforeAll(async () => {
 });
 
 describe('队列压力只计算现役tick归属需求', { concurrent: false }, () => {
+  it('槽位背压保留排队总数，退役补件和已有执行归属不挤占可派队列', async () => {
+    const retired = [{ registered_qa_author: {} }, { harness_mode: 't' },
+      { coding_workflow: true }, { kernel_continuation: true }];
+    for (let i = 0; i < 22; i++) {
+      await seedTask(fx.pool, { task_type: 'codex_test_gen', payload: retired[i % retired.length] });
+    }
+    for (const payload of [{ headed_manual: true }, { common_runner: null }, { parallel_worker: 'true' },
+      { commander_protocol: 'commander-v2' }, { commander_protocol: 'commander-foundation-v1' }]) {
+      await seedTask(fx.pool, { task_type: 'research', payload });
+    }
+    await seedTask(fx.pool, { task_type: 'research', claimed_by: 'worker' });
+    await seedTask(fx.pool, { task_type: 'project' });
+    const taskId = await seedTask(fx.pool, { task_type: 'qiumi_task' });
+    expect((await startRun({ taskId, runId: randomUUID(), source: 'native-agent' }, { pool: fx.pool }))?.id).toBeTruthy();
+    await seedTask(fx.pool, { status: 'pending', task_type: 'research' });
+    await seedTask(fx.pool, { task_type: 'script_run' });
+    const { getQueueDepth } = await import('../../slot-allocator.js');
+    expect(await getQueueDepth()).toBe(31);
+    expect((await calculateSlotBudget()).backpressure).toMatchObject({
+      queue_total: 31, queue_depth: 1, queue_pressure: false, override_burst_limit: null,
+    });
+    for (let i = 0; i < 19; i++) await seedTask(fx.pool, { task_type: 'research' });
+    expect((await calculateSlotBudget()).backpressure).toMatchObject({
+      queue_total: 50, queue_depth: 20, queue_pressure: false,
+    });
+    await seedTask(fx.pool, { task_type: 'codex_qa' });
+    expect((await calculateSlotBudget()).backpressure).toMatchObject({
+      queue_total: 51, queue_depth: 21, queue_pressure: true, override_burst_limit: 3,
+    });
+  });
+
   async function queueMetric() {
     return (await (await import('../../alertness/metrics.js')).collectMetrics()).queueDepth;
   }
@@ -285,5 +317,82 @@ describe('真实目录记账与自动执行池归属', { concurrent: false }, ()
     await claim({ kind: 'script', taskType: 'script_run', payload: { runtime_requires_llm: false, workflow_id: workflow } });
     await claim({ kind: 'script', taskType: 'script_run', payload: { runtime_requires_llm: 'false', workflow_id: workflow } });
     expect((await calculateSlotBudget()).taskPool.used).toBe(1);
+  });
+});
+
+describe('通用池按 Commander 实际执行归属计数', () => {
+  async function commander(status = 'failed', variant) {
+    const id = randomUUID();
+    const definition = { snapshot_sha256: 'a'.repeat(64) };
+    const payload = { commander_protocol: 'commander-v2', workflow_key: 'report', workflow_input: {}, workflow_definition: definition };
+    const contract = { input_schema: { type: 'object' }, resources: {}, recovery: { max_attempts: 2, retry_safe: true, retry_on: ['execution_failed'] } };
+    const envelope = makeEnvelope({ id, payload }, definition, contract, undefined,
+      variant === 'retry' ? new Date() : new Date(Date.now() - 86400000));
+    const { protocol, run_id, attempt, owner_epoch, input, input_sha256 } = envelope;
+    const delivery = { protocol, task_id: id, run_id, attempt, owner_epoch, input, input_sha256, definition: envelope.definition,
+      status, outputs: {}, effects: [], evidence: [], cleanup: { completed: true, evidence: [] } };
+    const control = { envelope, delivery, phase: 'blocked', launch_state: 'sent', execution_stopped: true,
+      failure: { reason: status === 'completed' ? 'verification_failed' : 'execution_failed' },
+      verification: { verdict: status === 'completed' ? 'INCONCLUSIVE' : 'FAIL' },
+      resume_condition: status === 'blocked' ? 'no_compatible_verified_fallback' : 'recovery_budget_exhausted' };
+    if (variant === 'unknown') {
+      control.execution_stopped = false;
+      control.failure.reason = 'liveness_unknown';
+      control.resume_condition = 'official_child_wait_or_delivery';
+      delete control.delivery;
+    }
+    await seedTask(fx.pool, { id, status: 'in_progress', task_type: 'workflow_dispatch', executor_kind: 'openclaw-agent',
+      claimed_by: 'workflow-commander-v2', payload: { ...payload, run_id } });
+    await fx.pool.query('UPDATE tasks SET result=$2 WHERE id=$1', [id, { workflow_control: control, delivery: control.delivery }]);
+    if (variant === 'missing') return id;
+    const deps = { pool: fx.pool, strict: true, emit: async () => {} };
+    expect((await startRun({ taskId: id, runId: run_id, source: variant === 'foreign' ? 'dispatcher' : 'workflow-commander-v2',
+      context: { commander_envelope: envelope } }, deps)).created).toBe(true);
+    if (variant !== 'unknown') {
+      if (variant === 'identity') delivery.owner_epoch++;
+      expect((await finishRun({ runId: run_id, status: status === 'completed' ? 'completed' : 'failed',
+        result: { delivery } }, deps)).updated).toBe(true);
+    }
+    return id;
+  }
+
+  it('五条已停不占位，存活未知与四条编码仍占位', async () => {
+    for (const status of ['completed', 'completed', 'completed', 'failed', 'blocked']) await commander(status);
+    await commander('failed', 'unknown');
+    for (let i = 0; i < 4; i++) await seedTask(fx.pool, { task_type: 'codex_dev', status: 'in_progress' });
+    expect((await calculateSlotBudget()).taskPool.used).toBe(5);
+    expect((await fx.pool.query("SELECT count(*)::int AS n FROM tasks WHERE status='in_progress'")).rows[0].n).toBe(10);
+  });
+
+  it.each(['retry', 'missing', 'foreign', 'identity', 'lease', 'running', 'launch', 'process', 'registry'])(
+    '证据不足或仍有执行归属时保留容量 %s', async variant => {
+      const id = await commander('failed', variant);
+      if (variant === 'lease') await setBrainLease(fx.pool, id, 60);
+      if (variant === 'running') expect((await startRun({ taskId: id, runId: randomUUID(), source: 'dispatcher' }, { pool: fx.pool })).created).toBe(true);
+      if (variant === 'process') context.processes = [{ taskId: id, alive: true }];
+      if (variant === 'registry') context.registryError = true;
+      const token = variant === 'launch' && beginBrainLaunch(id);
+      try { expect((await calculateSlotBudget()).taskPool.used).toBe(1); }
+      finally { if (token) finishBrainLaunch(token); }
+    });
+
+  it.each(['claim', 'lease', 'launch'])('两次观测之间出现变化不得减计 %s', async variant => {
+    const id = await commander();
+    const query = fx.pool.query.bind(fx.pool);
+    let changed = false, token;
+    vi.spyOn(fx.pool, 'query').mockImplementation(async (...args) => {
+      const result = await query(...args);
+      if (!changed && result.rows[0]?.independent_tasks?.length) {
+        changed = true;
+        if (variant === 'claim') await query("UPDATE tasks SET claimed_at=claimed_at+interval '1 microsecond' WHERE id=$1", [id]);
+        if (variant === 'lease') await setBrainLease({ query }, id, 60);
+        if (variant === 'launch') token = beginBrainLaunch(id);
+      }
+      return result;
+    });
+    try {
+      expect((await calculateSlotBudget()).taskPool.used).toBe(1);
+      expect(changed).toBe(true);
+    } finally { if (token) finishBrainLaunch(token); }
   });
 });
