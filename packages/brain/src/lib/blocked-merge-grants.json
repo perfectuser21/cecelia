@@ -70,5 +70,34 @@
     "thread_id": "01a2a4fb-5050-7592-aa72-7c02f2fb8a48",
     "supervisor_pid": 66888,
     "authority_owner_sha256": "70a475af426ebc5e78834fd83ce64a38bd564cfb2d252277d9e6d02b128f2a5a"
+  },
+  "507868e0-5757-4330-9b48-50fdede319a5": {
+    "id": "507868e0-5757-4330-9b48-50fdede319a5",
+    "epoch": "2026-12-24 12:37:00.362175+00",
+    "owner_sha256": "8c71cb95d626bf2cc29b65a9caa7dc3e04553f51aed864780bdc51b3e5f58e30",
+    "snapshot": "ae071f995d5a4eac5ae032c806eafe1b4a3f79b54ce5a6f702d6001f68a6e8ad",
+    "criterion": null,
+    "authority_id": "639cf09b-030e-4767-b916-8fac8721208e",
+    "authority_epoch": "2026-12-25 00:17:20.519952+00",
+    "thread_id": "01a2a80e-11ce-77a0-a603-0c47a2fac1a3",
+    "supervisor_pid": 98458,
+    "authority_owner_sha256": "17c93494c45eec5e028b7a7f495ea46b03b2eea00f9d578fdf2a75154baa72e2",
+    "base_sha": "13838027bed30cbae138ee990e98a33342dc464b",
+    "direct": {
+      "project_id": "b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1",
+      "decision_id": "1e2175fc-4053-41f3-8b94-eb942a8a163d",
+      "decision_sha256": "615c8962674ae3dceb151d586b18849ce67352e685fded7e87b47ce764c7acd6",
+      "receipt_id": "679212fb-3c91-4385-a97b-1488a1eda2ee",
+      "source_id": "c906e81b-080e-433f-8598-5a4c75e616c0",
+      "branch": "cp-1224203659-director-grants",
+      "base_sha": "214b25d0b55074ccea87fb41c75c2677db213695",
+      "authority_receipt_id": "0fc1843f-a3a9-4c69-90b0-cb14c03864b5",
+      "authority_source_id": "84fc319d-8ed0-4f47-b551-4be661b43e0f",
+      "authority_branch": "cp-1225081720-director-source-proof",
+      "authority_base_sha": "6a93cf95973389d4f0c53e5881b02a4b553ecadb",
+      "pr_number": 7428,
+      "head_sha": "73b42d3adc286f7296c184eeb8279630efe3957f",
+      "merge_sha": "d3de677261837ac4ae548b28133b8c1db50d712c"
+    }
   }
 }
