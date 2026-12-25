@@ -93,6 +93,38 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
     await pool.query('UPDATE recurring_tasks SET is_active = false WHERE id = $1', [id]);
   });
 
+  it.each([
+    ['cecd1e6d-c214-46ed-895e-8a551d9ed4f8', '电商部', '电商主管', false],
+    ['aa9fa2a8-69f8-4ee6-9caa-1d6659221246', '部门经营', '经营主管', true],
+  ])('脚本实例 %s 保留原角色和脚本，另存计划责任及关联', async (id, dept, agent, withPlanColumn) => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (withPlanColumn) {
+        await client.query(`
+          CREATE TEMP TABLE tasks (LIKE public.tasks INCLUDING DEFAULTS, recurring_task_id uuid) ON COMMIT DROP;
+          CREATE TEMP TABLE work_routing_receipts (LIKE public.work_routing_receipts INCLUDING DEFAULTS) ON COMMIT DROP;
+        `);
+      }
+      const payload = { host: 'xian-m4', cmd: 'echo fixture', timeout_sec: 30 };
+      await client.query(
+        `INSERT INTO recurring_tasks (id, title, task_type, cron_expression, recurrence_type, is_active, next_run_at, template)
+         VALUES ($1, '运营推广', 'script_run', '0 22 * * *', 'cron', true, '2026-09-29T14:00:00Z', $2)`,
+        [id, { task_type: 'script_run', payload }],
+      );
+      await runRecurringTasksJob(client, { now: new Date('2026-09-29T14:00:10Z') });
+      const { rows } = await client.query("SELECT * FROM tasks WHERE payload->>'recurring_task_id' = $1", [id]);
+      expect(rows).toMatchObject([{
+        dept, owner_role: 'cmo', task_type: 'script_run', status: 'queued',
+        payload: { ...payload, recurring_task_id: id, recurring_owner: { dept, agent } },
+      }]);
+      if (withPlanColumn) expect(rows[0].recurring_task_id).toBe(id);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('首次启用只写基线；到点后并发两次调用只建 1 张，字段透传落库', async () => {
     const raiseFn = vi.fn().mockResolvedValue(undefined);
     const id = await mkTemplate({ template: { assigned_to: 'alex', due_offset_minutes: 90, expires_after_minutes: 120, dept: 'ops' } });

@@ -294,6 +294,27 @@ describe('防叠单：同模板已有未完结实例就跳过，连续 3 次告�
 });
 
 describe('字段透传', () => {
+  it.each([
+    ['cecd1e6d-c214-46ed-895e-8a551d9ed4f8', '电商部', '电商主管'],
+    ['73fa9228-48f8-4a6b-8997-42b0e7eeabd0', '电商部', '电商主管'],
+    ['d7fbe362-1b47-4975-8e7c-cdd0a29f4396', '电商部', '电商主管'],
+    ['7ca1170f-3a08-4207-bd97-636de9e4b36b', '电商部', '电商主管'],
+    ['41f5542b-df35-4741-8646-1d0091d5e3ae', '电商部', '电商主管'],
+    ['cfab0102-3a1b-4d12-ae82-4198dcb93baa', '部门经营', '经营主管'],
+    ['aa9fa2a8-69f8-4ee6-9caa-1d6659221246', '部门经营', '经营主管'],
+  ])('按计划 %s 固定责任，模板不能替换快照或计划关联', async (id, dept, agent) => {
+    const db = makeFakeDb({ templates: [{
+      id, title: '同名计划', cron_expression: '0 22 * * *', next_run_at: SLOT_0929,
+      template: { task_type: 'script_run', dept: '其他', payload: { recurring_owner: { agent: '其他' } } },
+    }] });
+    await runRecurringTasksJob(db, { now: at(SLOT_0929), raiseFn });
+    const args = mockCreateTask.mock.calls[0][0];
+    expect(args).toMatchObject({ dept, task_type: 'script_run', payload: {
+      recurring_task_id: id, recurring_owner: { dept, agent },
+    } });
+    expect(args).not.toHaveProperty('owner_role');
+  });
+
   it('task_type/priority/dept/payload/assigned_to/due_at/expires_at 全部带进实例', async () => {
     const db = makeFakeDb({
       templates: [{
@@ -319,11 +340,12 @@ describe('字段透传', () => {
 
   it('未设 due_offset_minutes 时 due_at=时间点；未设过期则 payload 无 expires_at；template.payload 盖不掉 recurring_task_id', async () => {
     const db = makeFakeDb({
-      templates: [{ id: 'rt-1', title: 'x', cron_expression: '0 22 * * *', next_run_at: SLOT_0929, template: { payload: { recurring_task_id: 'evil' } } }],
+      templates: [{ id: 'rt-1', title: 'x', cron_expression: '0 22 * * *', next_run_at: SLOT_0929, template: { payload: { recurring_task_id: 'evil', recurring_owner: { agent: '电商主管' } } } }],
     });
     await runRecurringTasksJob(db, { now: at('2026-09-29T14:00:30Z'), raiseFn });
     const args = mockCreateTask.mock.calls[0][0];
     expect(args.payload.recurring_task_id).toBe('rt-1');
+    expect(args.payload.recurring_owner).toBeNull();
     expect(args.payload).not.toHaveProperty('expires_at');
     expect(db.state.taskFieldUpdates[0]).toEqual({ id: 'task-1', assigned_to: null, due_at: SLOT_0929 });
   });
