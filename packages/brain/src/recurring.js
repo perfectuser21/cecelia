@@ -20,6 +20,7 @@
  */
 
 import pool from './db.js';
+import { recurringOwner } from './lib/recurring-owner.js';
 import { createTask } from './actions.js';
 import { raise } from './alerting.js';
 import { buildMutationRoute } from './system-coding-route.js';
@@ -74,10 +75,12 @@ async function createInstance(db, rt, slot) {
       })
     : {};
   const expiresAfter = minutesOr(template.expires_after_minutes, null);
+  const owner = recurringOwner(rt.id);
   const payload = {
     ...(template.payload || {}),
     // 系统键放后面：recurring_task_id 是叠单检测的依据，不允许被模板 payload 覆盖
     recurring_task_id: rt.id,
+    recurring_owner: owner,
     recurring_title: rt.title,
     recurring_slot: slotIso,
     executor,
@@ -93,7 +96,7 @@ async function createInstance(db, rt, slot) {
     description: template.description || rt.description || '',
     priority: template.priority || rt.priority || 'P1',
     task_type: taskType,
-    dept: template.dept || null,
+    dept: owner?.dept || template.dept || null,
     goal_id: rt.goal_id || template.goal_id || null,
     project_id: rt.project_id || template.project_id || null,
     prd_content: template.prd_content || null,
@@ -107,10 +110,14 @@ async function createInstance(db, rt, slot) {
 
   // createRoutedTask 的核心 INSERT 不写 assigned_to/due_at，建单后紧接着补写
   const dueAt = new Date(slot.getTime() + minutesOr(template.due_offset_minutes, 0) * MINUTE_MS);
+  const hasPlanColumn = Object.hasOwn(task, 'recurring_task_id');
+  const params = [task.id, template.assigned_to || null, dueAt.toISOString()];
+  if (hasPlanColumn) params.push(rt.id);
   await db.query(
-    `UPDATE tasks SET assigned_to = COALESCE($2, assigned_to), due_at = ($3::timestamptz AT TIME ZONE 'UTC'), updated_at = NOW()
+    `UPDATE tasks SET assigned_to = COALESCE($2, assigned_to), due_at = ($3::timestamptz AT TIME ZONE 'UTC'),
+      ${hasPlanColumn ? 'recurring_task_id = $4,' : ''} updated_at = NOW()
       WHERE id = $1`,
-    [task.id, template.assigned_to || null, dueAt.toISOString()],
+    params,
   );
   return task;
 }
