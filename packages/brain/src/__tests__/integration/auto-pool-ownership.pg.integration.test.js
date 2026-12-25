@@ -331,6 +331,9 @@ describe('通用池按 Commander 实际执行归属计数', () => {
     const { protocol, run_id, attempt, owner_epoch, input, input_sha256 } = envelope;
     const delivery = { protocol, task_id: id, run_id, attempt, owner_epoch, input, input_sha256, definition: envelope.definition,
       status, outputs: {}, effects: [], evidence: [], cleanup: { completed: true, evidence: [] } };
+    if (variant === 'cleanup-failed') delivery.cleanup = { completed: false, lock_status: 'unknown' };
+    if (variant === 'cleanup-missing') delete delivery.cleanup.completed;
+    if (variant === 'cleanup-string') delivery.cleanup.completed = 'true';
     const control = { envelope, delivery, phase: 'blocked', launch_state: 'sent', execution_stopped: true,
       failure: { reason: status === 'completed' ? 'verification_failed' : 'execution_failed' },
       verification: { verdict: status === 'completed' ? 'INCONCLUSIVE' : 'FAIL' },
@@ -356,15 +359,36 @@ describe('通用池按 Commander 实际执行归属计数', () => {
     return id;
   }
 
-  it('五条已停不占位，存活未知与四条编码仍占位', async () => {
-    for (const status of ['completed', 'completed', 'completed', 'failed', 'blocked']) await commander(status);
+  it('十条在办仅扣除四条已清场，清场失败、存活未知与四条编码仍占位', async () => {
+    for (const status of ['completed', 'completed', 'completed', 'blocked']) await commander(status);
+    await commander('failed', 'cleanup-failed');
     await commander('failed', 'unknown');
     for (let i = 0; i < 4; i++) await seedTask(fx.pool, { task_type: 'codex_dev', status: 'in_progress' });
-    expect((await calculateSlotBudget()).taskPool.used).toBe(5);
+    expect((await calculateSlotBudget()).taskPool.used).toBe(6);
     expect((await fx.pool.query("SELECT count(*)::int AS n FROM tasks WHERE status='in_progress'")).rows[0].n).toBe(10);
   });
 
-  it.each(['retry', 'missing', 'foreign', 'identity', 'lease', 'running', 'launch', 'process', 'alias', 'unrecognized', 'registry'])(
+  async function childOf(parent, status) {
+    const id = await seedTask(fx.pool, { task_type: 'research', status });
+    await fx.pool.query('UPDATE tasks SET parent_task_id=$2 WHERE id=$1', [id, parent]);
+    return id;
+  }
+
+  it('子单未终态或仍有未结束运行时保留父单，核验子单已结束才扣除', async () => {
+    const parent = await commander('completed');
+    const child = await childOf(parent, 'in_progress');
+    const runId = randomUUID();
+    const deps = { pool: fx.pool, strict: true, emit: async () => {} };
+    expect((await calculateSlotBudget()).taskPool.used).toBe(2);
+    expect((await startRun({ taskId: child, runId, source: 'dispatcher' }, deps)).created).toBe(true);
+    await fx.pool.query("UPDATE tasks SET status='failed' WHERE id=$1", [child]);
+    expect((await calculateSlotBudget()).taskPool.used).toBe(1);
+    expect((await finishRun({ runId, status: 'failed' }, deps)).updated).toBe(true);
+    expect((await calculateSlotBudget()).taskPool.used).toBe(0);
+  });
+
+  it.each(['cleanup-failed', 'cleanup-missing', 'cleanup-string',
+    'retry', 'missing', 'foreign', 'identity', 'lease', 'running', 'launch', 'process', 'alias', 'unrecognized', 'registry'])(
     '证据不足或仍有执行归属时保留容量 %s', async variant => {
       const id = await commander('failed', variant);
       if (variant === 'lease') await setBrainLease(fx.pool, id, 60);
@@ -383,7 +407,7 @@ describe('通用池按 Commander 实际执行归属计数', () => {
       finally { if (token) finishBrainLaunch(token); }
     });
 
-  it.each(['claim', 'lease', 'launch', 'run'])('两次观测之间出现变化不得减计 %s', async variant => {
+  it.each(['claim', 'lease', 'launch', 'run', 'child'])('两次观测之间出现变化不得减计 %s', async variant => {
     const id = await commander();
     const query = fx.pool.query.bind(fx.pool);
     let changed = false, token;
@@ -391,6 +415,7 @@ describe('通用池按 Commander 实际执行归属计数', () => {
       const result = await query(...args);
       if (!changed && result.rows[0]?.independent_tasks?.length) {
         changed = true;
+        if (variant === 'child') await childOf(id, 'queued');
         if (variant === 'run') await query('UPDATE task_runs SET updated_at=clock_timestamp() WHERE task_id=$1', [id]);
         if (variant === 'claim') await query("UPDATE tasks SET claimed_at=claimed_at+interval '1 microsecond' WHERE id=$1", [id]);
         if (variant === 'lease') await setBrainLease({ query }, id, 60);
