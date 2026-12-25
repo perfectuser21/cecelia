@@ -208,10 +208,10 @@ describe('callback-processor 纯 mock 回调门禁测试', () => {
   // ─── Path 2: Dev 任务无 PR → completed_no_pr ──────────────────────────────
 
   describe('Path 2: dev 任务无 PR 状态转换', () => {
-    it('无 PR 不重新派发且不创建交接', async () => {
+    it.each([1, 0])('无 PR 更新命中 %i 行时不重新派发且不创建交接', async rowCount => {
       const { processExecutionCallback } = await import('../callback-processor.js');
       let relayRead = false;
-      mockClient.query.mockResolvedValue({ rows: [], rowCount: 1 });
+      mockClient.query.mockResolvedValue({ rows: [], rowCount });
       mockPool.query.mockImplementation(async (sql) => {
         if (/ AS native_owned$/.test(sql)) return { rows: [{ native_owned: false }] };
         if (sql.includes("payload->'headed_takeover' AS headed_takeover")) return { rows: [{ headed_takeover: null }] };
@@ -225,7 +225,8 @@ describe('callback-processor 纯 mock 回调门禁测试', () => {
       const result = await processExecutionCallback({ task_id: 'task-005', run_id: 'run-005', status: 'AI Done', result: {} }, mockPool);
       expect(result.newStatus).toBe('completed_no_pr');
       expect(mockPool.query.mock.calls.some(([sql]) => sql.includes("SET status = 'queued'"))).toBe(false);
-      expect(relayRead).toBe(true);
+      expect(result.applied).toBe(rowCount === 1);
+      expect(relayRead).toBe(rowCount === 1);
       expect(mockPool.query.mock.calls.some(([sql]) => sql.includes('handoff_log'))).toBe(false);
     });
 
