@@ -115,9 +115,6 @@ vi.mock('../desire-feedback.js', () => ({
   updateDesireFromTask: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../code-review-trigger.js', () => ({
-  checkAndCreateCodeReviewTrigger: vi.fn().mockResolvedValue(null),
-}));
 
 vi.mock('../routes/shared.js', () => ({
   resolveRelatedFailureMemories: vi.fn().mockResolvedValue([]),
@@ -306,7 +303,7 @@ async function setupCallbackTest({
 // ════════════════════════════════════════════════════════════════
 
 describe('HTTP dev 无 PR 接棒门禁', () => {
-  it.each(['retries exhausted', 'reschedule query fails'])('%s 时不创建交接', async (scenario) => {
+  it('无 PR 不重新派发且不创建交接', async () => {
     vi.clearAllMocks();
     const { pool, harnessTask } = await setupCallbackTest({ taskType: 'dev', existingPrUrl: null });
     harnessTask.payload = {};
@@ -314,10 +311,6 @@ describe('HTTP dev 无 PR 接棒门禁', () => {
     let relayRead = false;
     pool.query.mockImplementation(async (sql, args) => {
       if (/^SELECT task_type, pr_url, payload/i.test(sql)) return { rows: [{ task_type: 'dev', pr_url: null, payload: {} }] };
-      if (/SELECT retry_count FROM tasks/i.test(sql)) {
-        if (scenario === 'reschedule query fails') throw new Error('数据库故障');
-        return { rows: [{ retry_count: 3 }] };
-      }
       if (sql.includes('SELECT id, title, status, priority, task_type')) {
         relayRead = true;
         return { rows: [{ ...harnessTask, status: 'completed_no_pr', result: {} }] };

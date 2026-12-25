@@ -188,13 +188,13 @@ describe('execution-callback billing cap handling (v1.197.0)', () => {
     cbFailureMock.mockClear();
     cbSuccessMock.mockClear();
     setBillingPauseMock.mockClear();
-    // Setup mock client to return task payload
+    const task = { task_type: 'dev', payload: { dispatched_account: 'account2' } };
     mockClient.query.mockImplementation((sql) => {
       if (typeof sql === 'string' && sql.includes('BEGIN')) return Promise.resolve({});
       if (typeof sql === 'string' && sql.includes('COMMIT')) return Promise.resolve({});
       if (typeof sql === 'string' && sql.includes('ROLLBACK')) return Promise.resolve({});
       if (typeof sql === 'string' && sql.includes('UPDATE tasks') && sql.includes('status = $2')) {
-        return Promise.resolve({ rows: [], rowCount: 1 });
+        return Promise.resolve({ rows: sql.includes('RETURNING task_type, payload') ? [task] : [], rowCount: 1 });
       }
       return Promise.resolve({ rows: [], rowCount: 0 });
     });
@@ -203,7 +203,7 @@ describe('execution-callback billing cap handling (v1.197.0)', () => {
         return Promise.resolve({ rows: [], rowCount: 0 });
       }
       if (typeof sql === 'string' && sql.includes('payload FROM tasks')) {
-        return Promise.resolve({ rows: [{ task_type: 'dev', payload: { dispatched_account: 'account2' } }], rowCount: 1 });
+        return Promise.resolve({ rows: [task], rowCount: 1 });
       }
       if (typeof sql === 'string' && sql.includes('UPDATE tasks SET payload')) {
         return Promise.resolve({ rows: [], rowCount: 1 });
@@ -243,6 +243,7 @@ describe('execution-callback billing cap handling (v1.197.0)', () => {
     expect(result.statusCode).toBe(200);
     // v1.197.0: spending cap 标记账号级 cap
     expect(markSpendingCapMock).toHaveBeenCalledWith('account2', expect.any(String));
+    expect(mockPool.query.mock.calls.filter(([sql]) => /SET\s+status\s*=\s*'(queued|blocked)'/i.test(sql))).toEqual([]);
   });
 
   /**

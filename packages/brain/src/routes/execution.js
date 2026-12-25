@@ -34,9 +34,8 @@ import { REVIEW_TASK_TYPES } from '../lib/review-task-types.js';
 import { isExternalWorkerTask, EXEC_STATUS_US_TASK_TYPES, EXEC_STATUS_HK_TASK_TYPES, DEV_DASHBOARD_TASK_TYPES } from '../lib/task-type-registry.js';
 import { serialUnlockNext, writeReviewResult } from '../lib/callback-postprocess.js';
 import { updateDesireFromTask } from '../desire-feedback.js';
-import { checkAndCreateCodeReviewTrigger } from '../code-review-trigger.js';
 import { resolveRelatedFailureMemories } from './shared.js';
-import { normalizeCallbackStatus, extractPrNumber, maybeMarkCompletedNoPr, resolveCanonicalPrUrl, buildExecMetaJson, buildFailureFields, extractFindingsValue, buildLastRunResult } from '../lib/callback-utils.js';
+import { isCodingMutation, normalizeCallbackStatus, extractPrNumber, maybeMarkCompletedNoPr, resolveCanonicalPrUrl, buildExecMetaJson, buildFailureFields, extractFindingsValue, buildLastRunResult } from '../lib/callback-utils.js';
 import { suggestionPlanFailure, recordSuggestionPlanFailure, hasCommittedSuggestionPlanFailure, reconcileSuggestionPlanRun } from '../lib/suggestion-plan-callback.js';
 import { recordRunFromCallback } from '../lib/task-run.js';
 import { isTransientClass } from '../lib/retry-policy.js';
@@ -351,6 +350,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
     // 2. Build the update payload
     const lastRunResult = buildLastRunResult({ run_id, checkpoint_id, status, duration_ms, iterations, pr_url: resolvedPrUrl, result });
 
+    let updatedTask;
     // 3. ATOMIC: DB update + activeProcess cleanup in a single transaction
     const client = await pool.connect();
     try {
@@ -439,7 +439,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       ]);
 
       // 审核、项目状态和任务完成共用事务；审核失败时回滚任务完成及幂等日志。
-      const updatedTask = updateResult.rows?.[0] || completionTask;
+      updatedTask = updateResult.rows?.[0] || completionTask;
       if (newStatus === 'completed' && updatedTask?.task_type === 'decomp_review') {
         const inputError = decompReviewInputError(updatedTask, run_id, result);
         if (inputError) throw new Error(inputError);
@@ -621,41 +621,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       });
     } catch { /* ignore */ }
 
-    // P1-2: completed_no_pr 自动重排（retry_count < MAX_NO_PR_RETRY 时重新入队）
-    const MAX_NO_PR_RETRY = 3;
-    let _rescheduled = false;
-    if (newStatus === 'completed_no_pr') {
-      try {
-        const retryRow = await pool.query(
-          'SELECT retry_count FROM tasks WHERE id = $1',
-          [task_id]
-        );
-        const currentRetry = retryRow.rows[0]?.retry_count ?? 0;
-        if (currentRetry < MAX_NO_PR_RETRY) {
-          const nextRunAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-          await pool.query(
-            `UPDATE tasks
-             SET status = 'queued',
-                 claimed_by = NULL,
-                 claimed_at = NULL,
-                 retry_count = retry_count + 1,
-                 completed_at = NULL,
-                 payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('next_run_at', $2::text)
-             WHERE id = $1`,
-            [task_id, nextRunAt]
-          );
-          _rescheduled = true;
-          console.log(`[execution-callback] completed_no_pr rescheduled: task=${task_id} retry=${currentRetry + 1}/${MAX_NO_PR_RETRY} next_run_at=${nextRunAt}`);
-        } else {
-          console.log(`[execution-callback] completed_no_pr max retries reached: task=${task_id} retry_count=${currentRetry}`);
-        }
-      } catch (rescheduleErr) {
-        console.error(`[execution-callback] reschedule error (non-fatal): ${rescheduleErr.message}`);
-      }
-    }
-
-    // 终态收口（lib/task-terminal.js）：completed / completed_no_pr 落库后接棒；放在重排块之后，
-    // 被重排回 queued 的 completed_no_pr 重读状态非终态自然不接棒。非终态钩子直接返回。
     await afterTerminalTransition(pool, task_id, newStatus);
 
     // Record to EventBus, Circuit Breaker, and Notifier
@@ -762,17 +727,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
 
       // T9（addendum-01）：原 task_completion learnings 写入块已删除——
       // 事件层记录与 tasks 表信息完全重复，属纯噪音源头，禁止复活。
-
-      // 小任务积累触发：dev 任务完成后检查是否需要触发 code_review（fire-and-forget）
-      Promise.resolve().then(async () => {
-        const taskMeta = await pool.query('SELECT task_type, project_id FROM tasks WHERE id = $1', [task_id]);
-        const task = taskMeta.rows[0];
-        if (!task) return; // task 已不存在（已被清理或 DB 异常），静默跳过
-        const { task_type: taskType, project_id: projectId } = task;
-        if (taskType === 'dev' && projectId) {
-          await checkAndCreateCodeReviewTrigger(pool, projectId);
-        }
-      }).catch(err => console.warn(`[execution-callback] code-review-trigger 失败（非致命）: ${err.message}`));
     } else if (newStatus === 'failed') {
       await emitEvent('task_failed', 'executor', { task_id, run_id, status });
 
@@ -780,7 +734,8 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       publishTaskFailed(task_id, run_id, status);
 
       // === Failure Classification & Smart Retry ===
-      let failureHandled = false;
+      const development = isCodingMutation(updatedTask);
+      let failureHandled = development;
       let quarantined = false;
       let persistedFailureCount = Number(iterations) || 0;
       let failureClass = null;
@@ -798,9 +753,8 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
 
         // Classify the failure
         const { classifyFailure } = await import('../quarantine.js');
-        const taskRow = await pool.query('SELECT task_type, payload FROM tasks WHERE id = $1', [task_id]);
-        const taskPayload = taskRow.rows[0]?.payload || {};
-        const taskType = taskRow.rows[0]?.task_type;
+        const taskPayload = updatedTask?.payload || {};
+        const taskType = updatedTask?.task_type;
         failureTaskType = taskType;
         const classification = classifyFailure(errorMsg, { payload: taskPayload });
         failureClass = classification.class;
@@ -834,7 +788,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
 
         const strategy = classification.retry_strategy;
 
-        if (strategy && strategy.should_retry) {
+        if (strategy?.should_retry && !failureHandled) {
           // Smart retry: 标记为 blocked（等待 TTL 自动释放），而非立即重入队列
           const retryCount = (taskPayload.failure_count || 0) + 1;
           await pool.query(
@@ -852,18 +806,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
           );
           console.log(`[execution-callback] Task blocked: task=${task_id} class=${classification.class} blocked_until=${strategy.next_run_at}`);
           failureHandled = true;
-
-          // Spending cap: 标记账号级 spending cap（不全局阻塞，降级链自动换号）
-          if (strategy.billing_pause) {
-            const { markSpendingCap } = await import('../account-usage.js');
-            const cappedAccount = taskPayload.dispatched_account;
-            if (cappedAccount) {
-              markSpendingCap(cappedAccount, strategy.next_run_at);
-              console.log(`[execution-callback] Billing cap: 标记 ${cappedAccount} capped until ${strategy.next_run_at}，下次派发自动换号`);
-            } else {
-              console.warn(`[execution-callback] Billing cap 检测到但 task payload 缺少 dispatched_account，无法精准标记`);
-            }
-          }
         } else if (strategy && strategy.needs_human_review) {
           // No retry, mark for human review
           await pool.query(
@@ -888,60 +830,26 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
           }
         }
 
-        // === Dev 任务失败智能重试（补充 quarantine 未处理的 code_error / transient）===
-        // 仅当 quarantine 未处理（failureHandled=false）且 task_type=dev 时触发
-        // 注：taskType 和 taskPayload 在此 try 块内有效
-        if (!failureHandled && taskType === 'dev') {
-          try {
-            const { classifyDevFailure } = await import('../dev-failure-classifier.js');
-            const retryCount = taskPayload.retry_count || 0;
-            const devClassification = classifyDevFailure(result, status, { retryCount });
-
-            console.log(`[execution-callback] Dev failure classified: task=${task_id} class=${devClassification.class} retryable=${devClassification.retryable} retry=${retryCount}`);
-
-            if (devClassification.retryable) {
-              await pool.query(
-                `UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_at = NULL, started_at = NULL,
-                 payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb
-                 WHERE id = $1 AND status = 'failed'`,
-                [task_id, JSON.stringify({
-                  next_run_at: devClassification.next_run_at,
-                  retry_count: retryCount + 1,
-                  retry_reason: devClassification.retry_reason,
-                  previous_failure: devClassification.previous_failure,
-                  dev_retry: {
-                    class: devClassification.class,
-                    attempt: retryCount + 1,
-                    scheduled_at: devClassification.next_run_at,
-                  },
-                })]
-              );
-              console.log(`[execution-callback] Dev smart retry: task=${task_id} class=${devClassification.class} attempt=${retryCount + 1} next_run_at=${devClassification.next_run_at}`);
-              failureHandled = true;
-            } else {
-              console.log(`[execution-callback] Dev failure not retryable: task=${task_id} class=${devClassification.class} reason=${devClassification.reason}`);
-
-              // CI 诊断：非重试性失败时，用 gh 获取真实 CI 日志并分类
-              try {
-                const { diagnoseCiFailure } = await import('../ci-diagnostics.js');
-                const ciDiagnosis = await diagnoseCiFailure(
-                  { prUrl: resolvedPrUrl, taskId: task_id },  // Fix D: use effectivePrUrl
-                  {} // 使用默认 execFn（真实 gh 命令）
-                );
-                if (ciDiagnosis) {
-                  await pool.query(
-                    `UPDATE tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE id = $1`,
-                    [task_id, JSON.stringify({ ci_diagnosis: ciDiagnosis })]
-                  );
-                  console.log(`[execution-callback] CI diagnosis stored: task=${task_id} class=${ciDiagnosis.failure_class} retryable=${ciDiagnosis.retryable}`);
-                }
-              } catch (ciDiagErr) {
-                console.warn(`[execution-callback] CI diagnosis failed (non-fatal): ${ciDiagErr.message}`);
-              }
-            }
-          } catch (devClassifyErr) {
-            console.error(`[execution-callback] Dev classification error: ${devClassifyErr.message}`);
+        if (strategy?.billing_pause) {
+          const { markSpendingCap } = await import('../account-usage.js');
+          const cappedAccount = taskPayload.dispatched_account;
+          if (cappedAccount) {
+            markSpendingCap(cappedAccount, strategy.next_run_at);
+            console.log(`[execution-callback] Billing cap: 标记 ${cappedAccount} capped until ${strategy.next_run_at}，下次派发自动换号`);
+          } else {
+            console.warn(`[execution-callback] Billing cap 检测到但 task payload 缺少 dispatched_account，无法精准标记`);
           }
+        }
+
+        if (development) {
+          const { classifyDevFailure } = await import('../dev-failure-classifier.js');
+          const devFailure = classifyDevFailure(result, status);
+          const { diagnoseCiFailure } = await import('../ci-diagnostics.js');
+          const diagnosis = resolvedPrUrl ? await diagnoseCiFailure({ prUrl: resolvedPrUrl, taskId: task_id }, {}) : null;
+          await pool.query(
+            `UPDATE tasks SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE id = $1`,
+            [task_id, JSON.stringify({ dev_failure_class: devFailure.class, ci_diagnosis: diagnosis || undefined })]
+          );
         }
       } catch (classifyErr) {
         console.error(`[execution-callback] Classification error: ${classifyErr.message}`);
@@ -1183,47 +1091,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
         console.error(`[execution-callback] serialUnlockNext 失败 (non-fatal): ${err.message}`)
       );
 
-      // 5c9. 断链 #5: dev 完成 → 检查同 project 所有 dev 是否全完成 → 创建 code_review (Initiative 级别)
-      try {
-        const devRow = await pool.query('SELECT task_type, project_id, goal_id, title, payload FROM tasks WHERE id = $1', [task_id]);
-        const devTask = devRow.rows[0];
-        if (devTask?.task_type === 'dev' && devTask.project_id) {
-          const projectId = devTask.project_id;
-          // 检查是否还有未完成的 dev task
-          const pendingDev = await pool.query(
-            `SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = $1 AND task_type = 'dev' AND status NOT IN ('completed', 'failed', 'cancelled', 'quarantined')`,
-            [projectId]
-          );
-          const pendingCnt = parseInt(pendingDev.rows[0]?.cnt || 0);
-          if (pendingCnt === 0) {
-            // 所有 dev 已完成，幂等检查 code_review
-            const existingCr = await pool.query(
-              `SELECT id FROM tasks WHERE project_id = $1 AND task_type = 'code_review' AND status IN ('queued', 'in_progress') LIMIT 1`,
-              [projectId]
-            );
-            if (existingCr.rows.length > 0) {
-              console.log(`[execution-callback] code_review already queued for project ${projectId}, skip`);
-            } else {
-              const { createTask: createCrTask } = await import('../actions.js');
-              await createCrTask({
-                title: `[Initiative 审查] code_review — ${devTask.title}`,
-                description: `Initiative 级别代码审查。所有 dev task 已完成，运行集成测试 + 代码质量审查。\nproject_id: ${projectId}`,
-                priority: 'P1',
-                project_id: projectId,
-                goal_id: devTask.goal_id,
-                task_type: 'code_review',
-                payload: { scope: 'initiative', initiative_id: projectId, parent_task_id: task_id }
-              });
-              console.log(`[execution-callback] 断链#5 修复: code_review created for project ${projectId} (all dev completed)`);
-            }
-          } else {
-            console.log(`[execution-callback] dev task completed for project ${projectId}, but ${pendingCnt} dev task(s) still pending, skip code_review`);
-          }
-        }
-      } catch (devCrErr) {
-        console.error(`[execution-callback] dev → code_review creation failed (non-fatal): ${devCrErr.message}`);
-      }
-
       // 5c10. 断链 #6: initiative_verify 完成 → 根据 verdict 处理结论
       // - APPROVED → project status = 'completed'
       // - NEEDS_REVISION (≤3轮) → 记录修订需求事件
@@ -1318,37 +1185,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
         }
       } catch (crErr) {
         console.error(`[execution-callback] crystallize advance error (non-fatal): ${crErr.message}`);
-      }
-    }
-
-    // 5c12. 串行降级: dev task 失败（有 sequence_order）→ 取消后续所有 blocked 串行 task
-    // 避免后续 task 永久僵尸（blocked 状态无人解锁）
-    // ⚠️ 必须在 if (newStatus === 'completed') 块外面，因为 failed/quarantined 不进 completed 分支
-    if (newStatus === 'failed' || newStatus === 'quarantined') {
-      try {
-        const failedSeqRow = await pool.query(
-          'SELECT task_type, project_id, payload FROM tasks WHERE id = $1',
-          [task_id]
-        );
-        const failedSeqTask = failedSeqRow.rows[0];
-        if (failedSeqTask?.task_type === 'dev' && failedSeqTask.project_id && failedSeqTask.payload?.sequence_order != null) {
-          const projectId = failedSeqTask.project_id;
-          const failedSeq = Number(failedSeqTask.payload.sequence_order);
-          // 将所有 sequence_order > failedSeq 的 blocked dev task 标记为 cancelled
-          const cancelResult = await pool.query(
-            `UPDATE tasks SET status = 'cancelled', blocked_reason = 'dependency_failed',
-             updated_at = NOW()
-             WHERE project_id = $1 AND task_type = 'dev' AND status = 'blocked'
-               AND (payload->>'sequence_order')::int > $2
-             RETURNING id`,
-            [projectId, failedSeq]
-          );
-          if (cancelResult.rows.length > 0) {
-            console.warn(`[execution-callback] 断链#5c12: 串行 task ${task_id} (seq=${failedSeq}) 失败，取消后续 ${cancelResult.rows.length} 个 blocked task: [${cancelResult.rows.map(r => r.id).join(', ')}]`);
-          }
-        }
-      } catch (serialFailErr) {
-        console.error(`[execution-callback] 串行失败降级错误 (non-fatal): ${serialFailErr.message}`);
       }
     }
 

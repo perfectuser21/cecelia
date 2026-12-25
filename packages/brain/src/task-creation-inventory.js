@@ -18,7 +18,6 @@ export const TASK_CREATION_INVENTORY = Object.freeze([
   { module: 'auto-fix.js', source: 'discovery', creates_executable_task: false, migration_status: 'retired' },
   { module: 'capture-triage.js', source: 'discovery', creates_executable_task: true, migration_status: 'routed' },
   { module: 'chat-action-dispatcher.js', source: 'conversation', creates_executable_task: true, migration_status: 'routed' },
-  { module: 'code-review-trigger.js', source: 'scheduler', creates_executable_task: true, migration_status: 'routed' },
   { module: 'credentials-health-scheduler.js', source: 'scheduler', creates_executable_task: true, migration_status: 'routed' },
   { module: 'crystallize-orchestrator.js', source: 'scheduler', creates_executable_task: true, migration_status: 'routed' },
   { module: 'credential-expiry-checker.js', source: 'scheduler', creates_executable_task: true, migration_status: 'routed' },

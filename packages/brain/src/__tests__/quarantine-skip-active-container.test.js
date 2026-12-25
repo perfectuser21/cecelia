@@ -1,14 +1,3 @@
-/**
- * Tests for ACTIVE-CONTAINER guard in handleTaskFailure / hasActiveContainer.
- *
- * 背景：hasActiveCheckpoint 只覆盖走 LangGraph 的 GAN 类任务（写 checkpoints 表）。
- * Generator 类（harness_task / content-pipeline）不走 LangGraph，直接在 docker
- * 容器里跑 Claude Code，会被 shepherd 误判隔离。
- *
- * 修复：handleTaskFailure 在 checkpoint 守卫之后再加 docker container 守卫。
- * 容器名约定：cecelia-task-<taskId 前 12 位 hex，无 dash>。
- */
-
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 
 // Mock db.js：测试不依赖 PostgreSQL

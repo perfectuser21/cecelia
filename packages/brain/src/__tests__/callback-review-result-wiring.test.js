@@ -35,7 +35,10 @@ describe('审核结论的两个真实回调入口', () => {
     ['queue', {}, null],
     ['http', { verdict: 'rejected' }, 'rejected'],
     ['queue', { verdict: 'rejected' }, 'rejected'],
-  ])('%s 回执 %j 按实际结论处理展示字段', async (kind, result, expected) => {
+    ['http', { verdict: 'rejected' }, 'rejected', 'code_review'],
+    ['queue', { verdict: 'rejected' }, 'rejected', 'code_review'],
+  ])('%s 回执 %j 按实际结论处理展示字段', async (kind, result, expected, taskType = 'spec_review') => {
+    task.task_type = taskType;
     const body = { task_id: 'child', run_id: 'owned-run', status: 'AI Done', result };
     if (kind === 'http') {
       const response = await mockReqRes('POST', '/execution-callback', body);

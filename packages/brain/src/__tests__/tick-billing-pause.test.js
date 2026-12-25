@@ -120,9 +120,6 @@ vi.mock('../task-generator-scheduler.js', () => ({
 }));
 vi.mock('../focus.js', () => ({ getDailyFocus: vi.fn().mockResolvedValue(null) }));
 vi.mock('../actions.js', () => ({ updateTask: vi.fn(), createTask: vi.fn() }));
-vi.mock('../shepherd.js', () => ({
-  shepherdOpenPRs: vi.fn().mockResolvedValue({ processed: 0, merged: 0, failed: 0, pending: 0 }),
-}));
 vi.mock('../task-updater.js', () => ({
   blockTask: vi.fn(),
   unblockTask: vi.fn(),

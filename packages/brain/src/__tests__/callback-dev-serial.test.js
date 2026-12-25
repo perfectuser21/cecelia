@@ -192,7 +192,7 @@ describe('断链#5c11: dev task 串行调度', () => {
     expect(injectedPayload.existing_field).toBe('kept');
   }, 10000);
 
-  it('D3: 最后一个串行 task（seq=2，无 N+1）→ 不触发 UPDATE，断链#5 正常继续', async () => {
+  it('D3: 最后一个串行 task（seq=2，无 N+1）→ 不触发 UPDATE', async () => {
     const lastTaskId = 'dev-task-seq2-last';
 
     mockPool.query.mockImplementation((sql, params) => {
@@ -210,10 +210,6 @@ describe('断链#5c11: dev task 串行调度', () => {
       // 下一个 blocked task 查询返回空（没有 seq=3）
       if (typeof sql === 'string' && sql.includes("payload->>'sequence_order'") && sql.includes('blocked')) {
         return Promise.resolve({ rows: [] });
-      }
-      // 断链#5: 检查同 project 所有 dev 是否完成
-      if (typeof sql === 'string' && sql.includes('SELECT') && sql.includes('project_id') && sql.includes("status != 'completed'")) {
-        return Promise.resolve({ rows: [] }); // 全完成
       }
       return Promise.resolve({ rows: [] });
     });
@@ -236,7 +232,7 @@ describe('断链#5c11: dev task 串行调度', () => {
     expect(serialUpdateCall).toBeUndefined();
   }, 10000);
 
-  it('D4: 独立 task（sequence_order=null）→ 跳过串行逻辑，断链#5 正常运行', async () => {
+  it('D4: 独立 task（sequence_order=null）→ 跳过串行逻辑', async () => {
     const independentTaskId = 'dev-task-independent';
 
     mockPool.query.mockImplementation((sql, params) => {

@@ -1,13 +1,3 @@
-/**
- * Tests for ACTIVE-PR guard in handleTaskFailure / hasActivePr.
- *
- * 背景：task 已产出 PR（pr_url 填充 + pr_status='ci_pending'/'open'/'merged'）
- * 但 Brain tick 仍把它当 queued 重派 → quarantine 看到 failure_count>=3 → 拉黑
- * → shepherd 过滤 status NOT IN ('quarantined') 永远跳过 → PR 永远不 merge → 死循环。
- *
- * 修复：handleTaskFailure 在 checkpoint/container 守卫之后再加 PR 守卫。
- */
-
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 
 // Mock db.js：测试不依赖 PostgreSQL
@@ -77,7 +67,7 @@ describe('hasActivePr', () => {
     expect(await hasActivePr('aaaa')).toBe(false);
   });
 
-  it('返回 false：pr_status=closed（应允许 shepherd 重派）', async () => {
+  it('返回 false：pr_status=closed（已关闭的 PR 不算活跃信号）', async () => {
     pool.query.mockResolvedValueOnce({
       rows: [{ pr_url: 'https://github.com/x/y/pull/1', pr_status: 'closed' }],
     });

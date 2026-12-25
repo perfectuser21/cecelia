@@ -102,9 +102,6 @@ vi.mock('../progress-ledger.js', () => ({
   recordProgressStep: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../code-review-trigger.js', () => ({
-  checkAndCreateCodeReviewTrigger: vi.fn().mockResolvedValue(null),
-}));
 
 import { processEvent as thalamusProcessEvent } from '../thalamus.js';
 import { executeDecision as executeThalamusDecision } from '../decision-executor.js';

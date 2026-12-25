@@ -146,9 +146,6 @@ vi.mock('../dep-cascade.js', () => ({
 vi.mock('../desire-feedback.js', () => ({
   updateDesireFromTask: vi.fn(async () => {}),
 }));
-vi.mock('../code-review-trigger.js', () => ({
-  checkAndCreateCodeReviewTrigger: vi.fn(async () => {}),
-}));
 vi.mock('../thalamus.js', () => ({
   processEvent: vi.fn(async () => ({ level: 0, actions: [{ type: 'fallback_to_tick' }] })),
   EVENT_TYPES: { TASK_COMPLETED: 'task_completed', TASK_FAILED: 'task_failed' },

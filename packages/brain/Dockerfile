@@ -52,7 +52,6 @@ RUN case "$(apk --print-arch)" in \
 # arch_review 全量秒挂。codex 版本必须与宿主 brew codex / ~/.codex-team* config 保持兼容。
 RUN npm install -g @openai/codex@0.146.0
 
-# Install gh CLI for shepherd.js (gh pr view/merge) and harness-watcher.js (gh run list).
 # Use release tarball (not apk's github-cli, which lives in community repo and is less stable).
 RUN GH_VERSION=2.87.3 \
  && case "$(apk --print-arch)" in \
