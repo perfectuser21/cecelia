@@ -69,6 +69,7 @@ describe('固定只读执行器',()=>{
 });
 
 describe('复盘只供人审',()=>{
+  const team = '8d760098-abb7-43d5-ae95-dad7936e657f';
   const target = {workflow_id,through_run_id:id(12)};
   const issue = {activity_id:'inspect',category:'skill',recovered:false};
   function row(n,issues) {
@@ -89,9 +90,26 @@ describe('复盘只供人审',()=>{
       const {output} = await execute(a,target);
       expect(output).toEqual({...target,sample_size:3,human_review_required:true,applied:false,...expected});
       expect((await verify(a,'end',output)).status).toBe('PASS');
-      expect(query.mock.calls.at(-2)[1][0]).toBe('default');
-      expect(query.mock.calls.at(-1)[1]).toEqual([workflow_id,id(12),100]);
+      expect(query.mock.calls.at(-2)[1]).toEqual([team,workflow_id,id(12),null,null,11,null]);
+      expect(query.mock.calls.at(-1)[1]).toEqual([workflow_id,id(12),10,team]);
     }
+  });
+
+  it.each([{tenant_id:'default'},{tenantId:id(9)},{limit:100}])('复盘拒绝覆盖服务端范围 %j',async override=>{
+    const {execute,verify,query} = responses();
+    const args = {...target,...override};
+    await expect(execute(reader('reflect'),args)).rejects.toThrow();
+    await expect(verify(reader('reflect'),'before',args)).rejects.toThrow();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('分页多取的第十一条缺证不影响最近十条的复盘和独立复核',async()=>{
+    const rows = Array.from({length:10},(_,i)=>row(12-i,[issue]));
+    const {execute,verify} = responses([...rows,{run_id:id(2),report:null}],rows);
+    const a = reader('eval');
+    const {output} = await execute(a,target);
+    expect(output).toMatchObject({sample_size:10,baseline_alerts:10,candidate_alerts:9});
+    expect((await verify(a,'end',output)).status).toBe('PASS');
   });
 
   it('关键复盘先核实锚点，拒绝同名错单证据',async()=>{
