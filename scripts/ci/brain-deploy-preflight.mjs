@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -60,7 +61,9 @@ function receiptEvidence(id, receipt) {
 
 function identity(status, health) {
   const receipt = status.settlement, business = receipt?.business_readback;
-  if (!['idle', 'success', 'succeeded'].includes(status.status) || status.settled !== true
+  if (![receipt?.git_sha, receipt?.image_id, receipt?.container_id, receipt?.deployment_id, receipt?.version]
+      .every(value => typeof value === 'string')
+      || !['idle', 'success', 'succeeded'].includes(status.status) || status.settled !== true
       || !receipt || receipt.outcome !== 'success' || !SHA.test(status.git_sha ?? '')
       || receipt.git_sha !== status.git_sha || !/^sha256:[a-f0-9]{64}$/.test(receipt.image_id ?? '')
       || !HEX64.test(receipt.container_id ?? '') || !UUID.test(receipt.deployment_id ?? '')
@@ -69,6 +72,7 @@ function identity(status, health) {
   if (business?.protocol !== 'brain-release-readback/v1' || business.status !== 'passed'
       || business.scope !== 'read_only' || business.container_id !== receipt.container_id
       || business.external_services !== 'not_evaluated' || !Number.isSafeInteger(business.task_count)
+      || typeof business.task_sample_sha256 !== 'string'
       || business.task_count < 0 || business.task_count > 1 || !HEX64.test(business.task_sample_sha256 ?? '')) fail('business_unverified');
   if (health.status !== 'healthy' || health.git_sha !== receipt.git_sha || health.version !== receipt.version
       || health.runtime?.isolated !== false || health.runtime?.background_automation !== true) fail('health_unverified');
@@ -152,19 +156,30 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     const baseUrl = new URL(brainUrl);
     if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) fail('invalid_brain_url');
     const observe = async () => {
-      const status = await jsonGet(new URL('/api/brain/deploy/status', baseUrl), requestTimeoutMs);
+      const url = new URL('/api/brain/deploy/status', baseUrl);
+      let status = await jsonGet(url, requestTimeoutMs);
+      for (let retry = 1; unsettledDetail(status) === 'busy'; retry++) {
+        if (retry > 2) {
+          report.detail = 'busy';
+          fail('native_unsettled');
+        }
+        await delay(250 * retry);
+        status = await jsonGet(url, requestTimeoutMs);
+      }
       const health = await jsonGet(new URL('/api/brain/health', baseUrl), requestTimeoutMs);
       let id;
       try { id = identity(status, health); }
       catch (error) {
         if (error.message === 'native_unsettled') report.detail = unsettledDetail(status);
+        if (error.message === 'business_unverified' && status.settlement.business_readback?.container_id
+            && status.settlement.business_readback.container_id !== status.settlement.container_id) report.detail = 'identity_mismatch';
         if (error.message === 'health_unverified' && (health.git_sha !== status.git_sha
             || health.version !== status.settlement.version)) report.detail = 'identity_mismatch';
         throw error;
       }
       report.observed_at.push(new Date().toISOString());
       report.baseline_image_id ??= id.image_id;
-      return { id, receipt: status.settlement };
+      return { id, evidence: receiptEvidence(id, status.settlement) };
     };
     const first = await observe(); report.actual_runtime_sha = first.id.git_sha;
     if (git(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}'], gitTimeoutMs).toString().trim() !== target) fail('head_target_mismatch');
@@ -176,34 +191,38 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     try { git(repoRoot, ['merge-base', '--is-ancestor', first.id.git_sha, target], gitTimeoutMs); }
     catch (error) { fail(error.status === 1 ? 'target_stale' : 'order_unknown'); }
     const baseline = projection(repoRoot, first.id.git_sha, gitTimeoutMs);
-    const current = projection(repoRoot, target, gitTimeoutMs);
-    // A successful deployment never renews this source audit certificate. Any new
-    // consumer/control-plane change expires it until an explicitly reviewed update.
-    report.observed_consumer_tree_sha256 = current.consumerHash;
-    report.baseline_consumer_tree_sha256 = baseline.consumerHash;
-    const baselineCert = certification(repoRoot, baseline, gitTimeoutMs);
-    const targetCert = certification(repoRoot, current, gitTimeoutMs);
-    Object.assign(report, { certification_schema: targetCert.value.schema,
-      certification_policy_id: targetCert.value.policy_id,
-      certification_consumer_tree_sha256: targetCert.value.consumer_tree_sha256 });
-    if (baselineCert.oid !== targetCert.oid) fail('certification_changed');
-    if (baseline.consumerHash !== baselineCert.value.consumer_tree_sha256
-        || current.consumerHash !== targetCert.value.consumer_tree_sha256) {
-      report.certification_status = 'expired'; fail('certification_expired');
+    const sameCommit = first.id.git_sha === target;
+    const current = sameCommit ? baseline : projection(repoRoot, target, gitTimeoutMs);
+    if (sameCommit) {
+      report.certification_status = 'not_required';
+    } else {
+      report.observed_consumer_tree_sha256 = current.consumerHash;
+      report.baseline_consumer_tree_sha256 = baseline.consumerHash;
+      const baselineCert = certification(repoRoot, baseline, gitTimeoutMs);
+      const targetCert = certification(repoRoot, current, gitTimeoutMs);
+      Object.assign(report, { certification_schema: targetCert.value.schema,
+        certification_policy_id: targetCert.value.policy_id,
+        certification_consumer_tree_sha256: targetCert.value.consumer_tree_sha256 });
+      if (baselineCert.oid !== targetCert.oid) fail('certification_changed');
+      if (baseline.consumerHash !== baselineCert.value.consumer_tree_sha256
+          || current.consumerHash !== targetCert.value.consumer_tree_sha256) {
+        report.certification_status = 'expired'; fail('certification_expired');
+      }
+      report.certification_status = 'valid';
     }
-    report.certification_status = 'valid';
     const second = await observe();
-    if (JSON.stringify(first.id) !== JSON.stringify(second.id)) fail('runtime_drift');
+    if (JSON.stringify(first.evidence) !== JSON.stringify(second.evidence)) fail('runtime_drift');
     if (baseline.hash !== current.hash) fail('brain_projection_changed');
     const safeIdentity = {...first.id, confirmed_at: new Date(first.id.confirmed_at).toISOString()};
-    Object.assign(report, { action: first.id.git_sha === target ? 'already_current' : 'no_brain_change',
+    Object.assign(report, { action: sameCommit ? 'already_current' : 'no_brain_change',
       actual_image_id: first.id.image_id,
       stages: {queue:'skipped', build:'skipped', us_import:'skipped', snapshot:'skipped', switch:'skipped', director:'not_started'},
-      deploy_required: false, native_identity: safeIdentity, native_receipt: receiptEvidence(safeIdentity, first.receipt),
+      deploy_required: false, native_identity: safeIdentity, native_receipt: {...first.evidence, ...safeIdentity},
       baseline_tree_hash: baseline.hash, target_tree_hash: current.hash,
       certified_excluded_changed_paths: changedExclusions(baseline, current), reason: 'stable_native_proof' });
   } catch (error) {
-    if (['target_stale','order_unknown','unknown_commit','invalid_target','head_target_mismatch'].includes(error.message)) {
+    if (['busy', 'identity_mismatch'].includes(report.detail)
+        || ['runtime_drift','target_stale','order_unknown','unknown_commit','invalid_target','head_target_mismatch'].includes(error.message)) {
       report.action = 'rejected'; report.deploy_required = false; report.result = 'rejected';
     }
     // Do not copy subprocess output, network bodies, credentials or arbitrary paths into logs.

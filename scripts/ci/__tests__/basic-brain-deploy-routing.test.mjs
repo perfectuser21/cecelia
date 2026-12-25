@@ -31,7 +31,7 @@ function runShell(script, cwd, env) {
   });
 }
 
-async function scenario(t, {brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, switchFailure, oldReceipt = false, timeout = false} = {}) {
+async function scenario(t, {same = false, brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, switchFailure, oldReceipt = false, timeout = false} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'brain-deploy-routing-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   mkdirSync(join(dir, 'home'));
@@ -67,7 +67,7 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
   put(brainChanged ? 'packages/brain/server.js' : 'scripts/ops/us-vps/opc-watchdog.sh', brainChanged ? 'export const current = 2;\n' : '#!/bin/bash\n: new-monitor\n');
   git('add', '.'); git('commit', '-qm', 'fixture target');
   let target = git('rev-parse', 'HEAD');
-  let actual = stale ? target : baseline;
+  let actual = stale || same ? target : baseline;
   if (stale) { git('reset', '--hard', baseline); target = baseline; }
   const requests = [];
   const log = 'cecelia-deploy-2026-12-25T07-57-27-987Z.log';
@@ -82,6 +82,7 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
       container_id: 'b'.repeat(64), task_count: 1, task_sample_sha256: 'c'.repeat(64), external_services: 'not_evaluated'}});
   // A stable receipt belongs to the live runtime; GET must never create a new receipt.
   const confirmedAt = new Date().toISOString();
+  let directorFails = true;
   const server = createServer(async (req, res) => {
     requests.push({method: req.method, path: req.url});
     res.setHeader('Content-Type', 'application/json');
@@ -89,6 +90,13 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
       let raw = ''; for await (const chunk of req) raw += chunk;
       assert.equal(req.headers.authorization, 'Bearer synthetic-fixture-only');
       assert.equal(JSON.parse(raw).sha, target);
+      if (JSON.parse(raw).mode === 'director') {
+        requests.at(-1).director = true;
+        res.writeHead(directorFails ? 403 : 200);
+        directorFails = false;
+        res.end(JSON.stringify({status: 'verified', target_sha: target, director_sha: target}));
+        return;
+      }
       if (rejectPost) { res.writeHead(403); res.end('{}'); return; }
       actual = target; res.writeHead(202); res.end(JSON.stringify({log, token:'DO_NOT_RECORD'})); return;
     }
@@ -117,7 +125,7 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
     result = await runShell(step.run, dir, env);
     if (result.code !== 0) break;
   }
-  return {result, requests, baseline, target, actual, dir};
+  return {result, requests, baseline, target, actual, dir, env};
 }
 
 test('actual main CI shell avoids POST for a certified independent watchdog change', async t => {
@@ -136,6 +144,7 @@ for (const [name, options] of [
   ['runtime code changes', {brainChanged: true}],
   ['an unconfirmed native receipt', {invalidReceipt: true}],
   ['explicit force', {force: true}],
+  ['same SHA forced', {force:true, same:true, brainChanged:true}],
 ]) {
   test('actual main CI shell retains exact target deployment for ' + name, async t => {
     const s = await scenario(t, options);
@@ -204,3 +213,35 @@ for (const owner of ['same', 'other', 'missing']) {
     assert.equal(report.result, owner === 'same' ? 'switch_failed' : 'unknown_failure');
   });
 }
+
+test('同一已结算提交连续三次不重建，Director 失败后仅补 Director', async t => {
+  const {result, requests, dir, env} = await scenario(t, {same:true, brainChanged:true});
+  const report = () => JSON.parse(readFileSync(join(dir, 'runner/brain-deploy-preflight/report.json'), 'utf8'));
+  const actions = [];
+  for (let i = 0; i < 3; i++) {
+    const step = i ? await runShell(runs[0].run, dir, env) : result;
+    assert.equal(step.code, 0, step.output);
+    actions.push(report().action);
+  }
+  assert.deepEqual(actions, Array(3).fill('already_current'));
+  const director = deployJob.steps.find(step => step.run?.includes('director-ci.mjs')).run;
+  for (const expected of ['failed', 'passed']) {
+    if (expected === 'passed') assert.equal((await runShell(runs[0].run, dir, env)).code, 0);
+    const check = await runShell(director, source, env);
+    assert.equal(check.code, expected === 'passed' ? 0 : 1, check.output);
+    const {stages, action, native_receipt} = report();
+    assert.equal(action, 'already_current');
+    assert.equal(native_receipt.git_sha, env.GITHUB_SHA);
+    assert.equal(stages.director, expected);
+    assert.equal(stages.build, 'skipped');
+    assert.equal(stages.snapshot, 'skipped');
+  }
+  assert.deepEqual(requests.filter(r => r.method === 'POST').map(r => r.director), [true, true]);
+});
+
+test('同版发布中持续忙，CI 拒绝发布且不触发请求', async t => {
+  const s = await scenario(t, {same:true, timeout:true});
+  assert.notEqual(s.result.code, 0);
+  assert.equal(s.requests.filter(r => r.method === 'POST').length, 0);
+  assert.equal(s.requests.filter(r => r.path.endsWith('/status')).length, 3);
+});

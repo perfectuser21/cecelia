@@ -27,7 +27,7 @@ else
 fi
 
 if [[ "$(jq -r '.action' "$REPORT")" == rejected ]]; then
-  echo '::error::DEPLOY_TARGET_REJECTED：目标次序未知或已落后现役，禁止重触发。' >&2
+  echo '::error::DEPLOY_TARGET_REJECTED：预检未通过，禁止重触发。' >&2
   exit 1
 fi
 if [[ "$(jq -r '.deploy_required' "$REPORT")" == false ]]; then
