@@ -14,6 +14,10 @@ if [[ "$*" = *scheduler_jobs_expected* ]]; then echo "$EXPECTED"; else echo "$FR
 SH
 cat > "$T/bin/curl" <<'SH'
 #!/bin/bash
+if [[ "$*" == *"/api/brain/health"* ]]; then
+  printf '%s\n200' '{"status":"healthy"}'
+  exit 0
+fi
 echo alert >> "$CALLS"
 SH
 for cmd in docker orbctl; do printf '#!/bin/bash\necho %s >> "$CALLS"\n' "$cmd" > "$T/bin/$cmd"; done

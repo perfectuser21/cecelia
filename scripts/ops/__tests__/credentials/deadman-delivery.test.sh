@@ -11,6 +11,10 @@ if [[ "$*" = *scheduler_jobs_expected* ]]; then echo 6; else echo '6|6'; fi
 SH
 cat > "$T/curl" <<'SH'
 #!/bin/bash
+if [[ "$*" == *"/api/brain/health"* ]]; then
+  printf '%s\n200' '{"status":"healthy"}'
+  exit 0
+fi
 echo alert >> "$HOME/calls"
 exit "$CURL_RC"
 SH
