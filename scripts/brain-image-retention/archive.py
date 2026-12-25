@@ -99,6 +99,12 @@ def save(path, tag, limit):
         os.fsync(out.fileno())
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "归档元数据含重复键")
+    return fields
+
+
 def read_blobs(path):
     sizes, documents = {}, {}
     remaining = 16 * MIB
@@ -114,7 +120,7 @@ def read_blobs(path):
             if name in ("manifest.json", "index.json", "oci-layout"):
                 require(member.size <= remaining, "镜像元数据过大")
                 remaining -= member.size
-                documents[name] = json.load(stream)
+                documents[name] = json.load(stream, object_pairs_hook=unique_fields)
                 continue
             require(re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", name), "归档路径无效")
             digest = hashlib.sha256()
@@ -138,7 +144,9 @@ def read_blobs(path):
 def verify_image(path, request):
     sizes, documents = read_blobs(path)
     manifest, = documents["manifest.json"]
-    root, = documents["index.json"]["manifests"]
+    entries = documents["index.json"]["manifests"]
+    root, = [item for item in entries if item["digest"] == request["id"]]
+    used = {"index.json", "manifest.json", "oci-layout"}
     annotations = root["annotations"]
     require(documents["oci-layout"]["imageLayoutVersion"] == "1.0.0"
             and documents["index.json"]["schemaVersion"] == 2
@@ -147,26 +155,93 @@ def verify_image(path, request):
             and manifest["RepoTags"] == [request["tag"]] and root["digest"] == request["id"],
             "归档标签或镜像 ID 不符")
 
+    if len(entries) > 1:
+        require(root.get("mediaType") == "application/vnd.oci.image.index.v1+json"
+                and set(root) == {"digest", "size", "mediaType", "annotations"}
+                and set(annotations) == {"io.containerd.image.name", "org.opencontainers.image.ref.name"},
+                "附属证明缺少唯一镜像索引")
+
     def blob(item):
         digest = item["digest"]
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "镜像描述符无效")
         name = "blobs/sha256/" + digest[7:]
         require(type(item["size"]) is int and item["size"] == sizes.get(name, -1)
                 and item["size"] > 0, "缺少镜像层或大小不符")
+        used.add(name)
         return name
 
+    images, proofs = [], []
+    seen = set()
+
     def visit(item):
-        doc = json.loads(documents[blob(item)])
+        name = blob(item)
+        require(name not in seen, "重复的镜像清单")
+        seen.add(name)
+        doc = json.loads(documents[name], object_pairs_hook=unique_fields)
         require(doc["schemaVersion"] == 2, "镜像清单版本无效")
+        if len(entries) > 1:
+            media = ("application/vnd.oci.image.index.v1+json" if "manifests" in doc
+                     else "application/vnd.oci.image.manifest.v1+json")
+            require(item.get("mediaType") == doc.get("mediaType") == media, "镜像描述符类型不符")
         if "manifests" in doc:
-            require(doc["manifests"], "镜像索引为空")
-            return sum(visit(child) for child in doc["manifests"])
+            require(doc["manifests"] and "layers" not in doc and "config" not in doc, "镜像索引无效")
+            for child in doc["manifests"]:
+                visit(child)
+            return
         config = blob(doc["config"])
         layers = [blob(layer) for layer in doc["layers"]]
         require(layers, "缺少镜像层")
-        return int(config == manifest["Config"] and layers == manifest["Layers"])
+        if config == manifest["Config"] and layers == manifest["Layers"]:
+            images.append(item["digest"])
+        else:
+            proofs.append((item, doc))
 
-    require(visit(root) == 1, "Docker 与 OCI 清单不一致")
+    visit(root)
+    require(len(images) == 1, "Docker 与 OCI 清单不一致")
+    target = images[0]
+    for item, doc in proofs:
+        require(item.get("annotations") == {"vnd.docker.reference.type": "attestation-manifest",
+                                            "vnd.docker.reference.digest": target}, "索引证明关联错误")
+        verify_proof(item, doc, target, documents, blob)
+    for item in entries:
+        if item is root:
+            continue
+        require(set(item) == {"mediaType", "digest", "size", "annotations"}
+                and item["annotations"] == {"io.containerd.manifest.subject": target},
+                "附属证明关联错误")
+        name = blob(item)
+        require(name not in seen, "重复的附属证明")
+        seen.add(name)
+        verify_proof(item, json.loads(documents[name], object_pairs_hook=unique_fields),
+                     target, documents, blob)
+    require(used == sizes.keys(), "归档含无关文件")
+
+
+def verify_proof(item, doc, target, documents, blob):
+    media = "application/vnd.oci.image.manifest.v1+json"
+    require(item.get("mediaType") == doc.get("mediaType") == media
+            and set(doc) == {"schemaVersion", "mediaType", "config", "layers"}
+            and doc["schemaVersion"] == 2 and doc["layers"], "证明清单无效")
+    config = doc["config"]
+    require(set(config) == {"mediaType", "size", "digest"}
+            and config.get("mediaType") == "application/vnd.oci.image.config.v1+json"
+            and json.loads(documents[blob(config)], object_pairs_hook=unique_fields) == {
+                "architecture": "unknown", "os": "unknown", "config": {},
+                "rootfs": {"type": "layers", "diff_ids": [layer["digest"] for layer in doc["layers"]]}
+            }, "证明配置无效")
+    for layer in doc["layers"]:
+        require(set(layer) == {"mediaType", "size", "digest", "annotations"}
+                and layer.get("mediaType") == "application/vnd.in-toto+json", "证明层类型错误")
+        statement = json.loads(documents[blob(layer)], object_pairs_hook=unique_fields)
+        predicate = statement.get("predicateType")
+        require(statement.get("_type") in ("https://in-toto.io/Statement/v0.1",
+                                           "https://in-toto.io/Statement/v1")
+                and predicate in ("https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1")
+                and layer.get("annotations") == {"in-toto.io/predicate-type": predicate}
+                and isinstance(statement.get("predicate"), dict) and statement["predicate"]
+                and isinstance(statement.get("subject"), list) and statement["subject"]
+                and all(subject.get("digest") == {"sha256": target[7:]}
+                        for subject in statement["subject"]), "证明内容与镜像不符")
 
 
 def sync_directory(path):

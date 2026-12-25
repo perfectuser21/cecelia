@@ -75,9 +75,19 @@ def name(item):
 tag = 'cecelia-brain:1.2.3'
 config = blob(b'{}')
 layers = [blob(b'one'), blob(os.urandom(2 * host['MIB']))]
-other = blob(b'provenance')
 image = blob(encode(dict(schemaVersion=2, config=config, layers=layers)))
-attestation = blob(encode(dict(schemaVersion=2, config=config, layers=[other])))
+predicate = 'https://slsa.dev/provenance/v1'
+other = blob(encode(dict(_type='https://in-toto.io/Statement/v1', predicateType=predicate,
+                         subject=[dict(digest=dict(sha256=image['digest'][7:]))],
+                         predicate=dict(buildDefinition={}))))
+other.update(mediaType='application/vnd.in-toto+json', annotations={'in-toto.io/predicate-type': predicate})
+proof_config = blob(encode(dict(os='unknown', architecture='unknown', config={},
+                                rootfs=dict(type='layers', diff_ids=[other['digest']]))))
+proof_config['mediaType'] = 'application/vnd.oci.image.config.v1+json'
+media = 'application/vnd.oci.image.manifest.v1+json'
+attestation = blob(encode(dict(schemaVersion=2, mediaType=media, config=proof_config, layers=[other])))
+attestation.update(mediaType=media, annotations={'vnd.docker.reference.type': 'attestation-manifest',
+                                                'vnd.docker.reference.digest': image['digest']})
 index = blob(encode(dict(schemaVersion=2, manifests=[image, attestation])))
 index['annotations'] = {'io.containerd.image.name': 'docker.io/library/' + tag, 'org.opencontainers.image.ref.name': '1.2.3'}
 manifest = dict(RepoTags=[tag], Config=name(config), Layers=list(map(name,layers)))
@@ -126,5 +136,68 @@ with tempfile.TemporaryDirectory() as tmp:
     rejects(pipe, 'print("data");raise SystemExit(1)', root / 'bad', 4096)
     rejects(pipe, 'print("data")', root / 'short', 1)
     assert (root / 'short').stat().st_size == 0
+`);
+});
+
+test('Docker 双描述符归档按唯一镜像核对内外证明，拒绝错绑和重算摘要的伪装镜像', () => {
+  check(`
+with tarfile.open(Path(sys.argv[1]).parents[1] / 'ci/__tests__/fixtures/docker-attestation.tar.gz') as tar:
+    source = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+def key(item):
+    return 'blobs/sha256/' + item['digest'][7:]
+def read(item):
+    return json.loads(source[key(item)])
+request = dict(tag='cecelia-brain:0.0.688955', id='sha256:ab37472ae584a576bd1841cc6c65bf1657b4f215da51a475614590d41ac668ff')
+def trial(change=None):
+    files = source.copy()
+    index = json.loads(files['index.json'])
+    root, extra = index['manifests']
+    image, inner = read(root)['manifests']
+    doc = read(extra)
+    layer, = doc['layers']
+    def replace(item, data):
+        del files[key(item)]
+        value = json.dumps(data).encode()
+        item.update(size=len(value), digest='sha256:' + hashlib.sha256(value).hexdigest())
+        files[key(item)] = value
+    if change == '标签':
+        extra['annotations'].update(root['annotations'])
+    elif change == '错绑':
+        extra['annotations']['io.containerd.manifest.subject'] = root['digest']
+    elif change == '根类型':
+        root['mediaType'] = extra['mediaType']
+    elif change == '重复':
+        index['manifests'].append(extra)
+    elif change == '缺层':
+        del files[key(layer)]
+    elif change == '篡改':
+        files[key(doc['config'])] = bytes(doc['config']['size'])
+    elif change == '混入':
+        files['blobs/sha256/' + hashlib.sha256(b'other').hexdigest()] = b'other'
+    elif change == '无关镜像':
+        replace(extra, read(image))
+    elif change == '内容错绑':
+        statement = read(layer)
+        statement['subject'][0]['digest']['sha256'] = inner['digest'][7:]
+        replace(layer, statement)
+        config = read(doc['config'])
+        config['rootfs']['diff_ids'] = [layer['digest']]
+        replace(doc['config'], config)
+        replace(extra, doc)
+    elif change == '倒序':
+        index['manifests'].reverse()
+    files['index.json'] = json.dumps(index).encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'image.tar.gz'
+        with tarfile.open(path, 'w:gz') as tar:
+            for name, data in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        host['verify_image'](path, request)
+trial()
+trial('倒序')
+for change in ('标签', '错绑', '根类型', '重复', '缺层', '篡改', '混入', '无关镜像', '内容错绑'):
+    rejects(trial, change)
 `);
 });
