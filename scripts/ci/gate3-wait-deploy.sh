@@ -86,26 +86,44 @@ retrigger_or_fail() {
   echo "::warning::${reason} → 重触发部署 webhook（第 ${RETRIGGERS}/${MAX_RETRIGGER} 次）HTTP ${code}"
 }
 
-echo "轮询 ${BRAIN_URL}/api/brain/deploy/status，目标提交 $(short "$TARGET_SHA")（最多 ${MAX_POLLS} 次 × ${POLL_INTERVAL_S}s，重触发上限 ${MAX_RETRIGGER}）"
+echo "轮询 /api/brain/deploy/status，目标提交 $(short "$TARGET_SHA")（最多 ${MAX_POLLS} 次 × ${POLL_INTERVAL_S}s，重触发上限 ${MAX_RETRIGGER}）"
 
 DEADLINE=$(( $(date +%s) + 5700 ))
 POLL=0
+OBSERVATIONS=0
+outcome=rejected
+log=""
+last_trigger=-1
+if [[ -n "${BRAIN_RELEASE_REPORT:-}" ]]; then
+  trap 'printf "%s" "${STATUS_JSON:-}" | node "$SCRIPT_DIR/deploy-evidence.mjs" "$BRAIN_RELEASE_REPORT" "$TARGET_SHA" wait "$outcome" "$log" "$OBSERVATIONS" || true' EXIT
+fi
 while [ "$POLL" -lt "$MAX_POLLS" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
   REMAINING=$((DEADLINE - $(date +%s)))
   REQUEST_BUDGET=90; [ "$REMAINING" -ge 90 ] || REQUEST_BUDGET="$REMAINING"
   if [ -n "$STATUS_CMD" ]; then
     STATUS_JSON=$($STATUS_CMD 2>/dev/null || true)
   else
-    STATUS_JSON=$(curl -s --connect-timeout 10 --max-time "$REQUEST_BUDGET" "${BRAIN_URL}/api/brain/deploy/status" 2>/dev/null || true)
+    if [[ -n "${BRAIN_RELEASE_REPORT:-}" && "$last_trigger" != "$RETRIGGERS" ]]; then
+      last_trigger="$RETRIGGERS"
+      log=$(jq -r --argjson i "$RETRIGGERS" '.queue[$i].log // empty' "$BRAIN_RELEASE_REPORT" 2>/dev/null || true)
+    fi
+    STATUS_JSON=$(curl -H "X-Cecelia-Deploy-Log: $log" -s --connect-timeout 10 --max-time "$REQUEST_BUDGET" "${BRAIN_URL}/api/brain/deploy/status" 2>/dev/null || true)
   fi
   [ "$(date +%s)" -lt "$DEADLINE" ] || break
+  OBSERVATIONS=$((OBSERVATIONS + 1))
   STATUS=$(json_field "$STATUS_JSON" status); STATUS="${STATUS:-unknown}"
   DEPLOYED=$(json_field "$STATUS_JSON" git_sha); DEPLOYED="${DEPLOYED:-unknown}"
   ELAPSED=$((POLL * POLL_INTERVAL_S))
 
   if deployed_contains "$DEPLOYED"; then CONTAINS="是"; else CONTAINS="否"; fi
   [ "$(date +%s)" -lt "$DEADLINE" ] || break
-  echo "  [${ELAPSED}s] status=${STATUS} 部署sha=$(short "$DEPLOYED") 本次=$(short "$TARGET_SHA") 包含本次=${CONTAINS}"
+  case "$STATUS" in
+    running|rolling_back|idle|success|succeeded|failed|rollback_failed|rolled_back) display="$STATUS" ;;
+    *) display=unknown ;;
+  esac
+  display_sha=unknown
+  [[ "$DEPLOYED" =~ ^[a-f0-9]{40}$ ]] && display_sha=$(short "$DEPLOYED")
+  echo "  [${ELAPSED}s] status=${display} 部署sha=${display_sha} 本次=$(short "$TARGET_SHA") 包含本次=${CONTAINS}"
 
   case "$STATUS" in
     idle|success|succeeded)
@@ -115,6 +133,7 @@ while [ "$POLL" -lt "$MAX_POLLS" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
           and (.settlement.deployment_id | test("^[a-f0-9-]{36}$"))
           and (.settlement.confirmed_at | type == "string")' >/dev/null 2>&1 && [ "$(date +%s)" -lt "$DEADLINE" ]; then
         echo "✅ SHA 比对通过：部署 sha $(short "$DEPLOYED") 包含本次提交 $(short "$TARGET_SHA")（status=${STATUS}）"
+        outcome=passed
         exit 0
       fi
       if [ "$CONTAINS" != "是" ]; then
@@ -133,8 +152,8 @@ while [ "$POLL" -lt "$MAX_POLLS" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
       fi
       ;;
     failed|rollback_failed|rolled_back)
-      ERR=$(json_field "$STATUS_JSON" error)
-      echo "::error::Deploy 失败: ${ERR:-未知错误}"
+      outcome=failed
+      echo "::error::Deploy 失败: $STATUS"
       exit 1
       ;;
     running|rolling_back)
@@ -153,5 +172,6 @@ while [ "$POLL" -lt "$MAX_POLLS" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
   sleep "$WAIT"
 done
 
+outcome=timeout
 echo "::error::Deploy status 轮询超时（${MAX_POLLS} 次 × ${POLL_INTERVAL_S}s），部署 sha 仍未包含本次提交 $(short "$TARGET_SHA")"
 exit 1

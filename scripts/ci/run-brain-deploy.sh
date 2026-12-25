@@ -40,6 +40,7 @@ if [[ "$(jq -r '.deploy_required' "$REPORT")" == false ]]; then
 fi
 
 # 未得到无需发布证明时，继续原有 exact-SHA 与原生收据链。
+export BRAIN_RELEASE_REPORT="$REPORT"
 code=$(bash "$SCRIPT_DIR/gate3-trigger-deploy.sh" "$BRAIN_URL" "$TARGET_SHA")
 case "$code" in
   202|409) ;;

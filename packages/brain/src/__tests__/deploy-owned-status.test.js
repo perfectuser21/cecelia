@@ -9,7 +9,7 @@ import { deployFixture } from './helpers/deploy-owned-fs.js';
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { existsSync, readFileSync, rmSync } from 'fs';
+import { appendFileSync, existsSync, readFileSync, rmSync } from 'fs';
 import express from 'express';
 import request from 'supertest';
 
@@ -84,6 +84,9 @@ it('实际POST持久化本人状态，fresh模块GET恢复running并拒绝重复
   const app = express(); app.use(express.json()); app.use('/api/brain', router);
   const accepted = await request(app).post('/api/brain/deploy').set('Authorization', 'Bearer tok').send({});
   expect(accepted.status).toBe(202); expect(capturedSpawnArgs).not.toBeNull();
+  expect(accepted.body.log).toMatch(/^cecelia-deploy-[0-9TZ-]+\.log$/);
+  appendFileSync(ownedRoot + '/logs/' + accepted.body.log,
+    'DO_NOT_RECORD\nRELEASE_STAGE ' + 'a'.repeat(40) + ' build passed - -\n');
   expect(existsSync(statusFile)).toBe(true);
   expect(JSON.parse(readFileSync(statusFile, 'utf8'))).toMatchObject({ status: 'running' });
   expect(deployFixture.statusOperations.length).toBeGreaterThan(0);
@@ -91,6 +94,10 @@ it('实际POST持久化本人状态，fresh模块GET恢复running并拒绝重复
   vi.resetModules();
   const { default: restored } = await import('../routes/ops.js');
   const restarted = express(); restarted.use(express.json()); restarted.use('/api/brain', restored);
-  expect((await request(restarted).get('/api/brain/deploy/status')).body.status).toBe('running');
+  const status = await request(restarted).get('/api/brain/deploy/status').set('X-Cecelia-Deploy-Log', accepted.body.log);
+  expect(status.body.status).toBe('running');
+  expect(status.body.release.stages).toEqual({build:'passed'});
+  expect(status.text).not.toContain('DO_NOT_RECORD');
+  expect((await request(restarted).get('/api/brain/deploy/status')).body.release).toBeUndefined();
   expect((await request(restarted).post('/api/brain/deploy').set('Authorization', 'Bearer tok').send({})).status).toBe(409);
 });

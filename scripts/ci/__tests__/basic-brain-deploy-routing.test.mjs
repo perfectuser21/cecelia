@@ -8,6 +8,7 @@ import {spawn, execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
+import {deployStages} from '../../../packages/brain/src/lib/deploy-stages.js';
 import {parse} from 'yaml';
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -30,7 +31,7 @@ function runShell(script, cwd, env) {
   });
 }
 
-async function scenario(t, {brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false} = {}) {
+async function scenario(t, {brainChanged = false, force = false, invalidReceipt = false, rejectPost = false, failWait = false, stale = false, expired = false, switchFailure, oldReceipt = false, timeout = false} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'brain-deploy-routing-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   mkdirSync(join(dir, 'home'));
@@ -46,7 +47,7 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'isolated fixture');
   function put(path, content) { mkdirSync(dirname(join(dir, path)), {recursive: true}); writeFileSync(join(dir, path), content); }
-  for (const name of ['gate3-trigger-deploy.sh', 'gate3-wait-deploy.sh', 'run-brain-deploy.sh', 'brain-deploy-preflight.mjs']) {
+  for (const name of ['deploy-evidence.mjs', 'gate3-trigger-deploy.sh', 'gate3-wait-deploy.sh', 'run-brain-deploy.sh', 'brain-deploy-preflight.mjs']) {
     const path = 'scripts/ci/' + name;
     if (existsSync(join(source, path))) { mkdirSync(dirname(join(dir, path)), {recursive: true}); copyFileSync(join(source, path), join(dir, path)); }
   }
@@ -69,6 +70,11 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
   let actual = stale ? target : baseline;
   if (stale) { git('reset', '--hard', baseline); target = baseline; }
   const requests = [];
+  const log = 'cecelia-deploy-2026-12-25T07-57-27-987Z.log';
+  const image = 'sha256:' + 'a'.repeat(64);
+  put('logs/' + log, ['DO_NOT_RECORD', 'build passed', 'us_import passed',
+    failWait ? 'snapshot mac_capacity' : 'snapshot passed', ...failWait ? [] : ['switch running']]
+    .map(stage => 'RELEASE_STAGE ' + (expired ? baseline : target) + ' ' + stage + ' ' + image + ' 11111111-1111-4111-8111-111111111111\n').join(''));
   const receipt = () => ({deployment_id: '11111111-1111-4111-8111-111111111111', outcome: 'success',
     image_id: 'sha256:' + 'a'.repeat(64), container_id: 'b'.repeat(64), version: '1.445.296', git_sha: actual,
     confirmed_at: new Date().toISOString(), actor: 'brain-deploy:fixture',
@@ -84,7 +90,7 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
       assert.equal(req.headers.authorization, 'Bearer synthetic-fixture-only');
       assert.equal(JSON.parse(raw).sha, target);
       if (rejectPost) { res.writeHead(403); res.end('{}'); return; }
-      actual = target; res.writeHead(202); res.end('{}'); return;
+      actual = target; res.writeHead(202); res.end(JSON.stringify({log, token:'DO_NOT_RECORD'})); return;
     }
     if (req.method === 'GET' && req.url === '/api/brain/health') {
       res.end(JSON.stringify({status: 'healthy', version: '1.445.296', git_sha: actual,
@@ -92,7 +98,11 @@ async function scenario(t, {brainChanged = false, force = false, invalidReceipt 
     }
     if (req.method === 'GET' && req.url === '/api/brain/deploy/status') {
       const settlement = {...receipt(), confirmed_at: confirmedAt};
-      res.end(JSON.stringify({status: failWait && actual === target ? 'failed' : 'success', git_sha: actual,
+      if (oldReceipt) settlement.deployment_id = '22222222-2222-4222-8222-222222222222';
+      const release = await deployStages(dir, req.headers['x-cecelia-deploy-log']);
+      const log_path = switchFailure === 'same' ? '/logs/' + log
+        : switchFailure === 'other' ? '/logs/' + log.replace('07-57', '08-57') : undefined;
+      res.end(JSON.stringify({release, log_path, error:'DO_NOT_RECORD', status: timeout && actual === target ? 'running' : (failWait || switchFailure) && actual === target ? 'failed' : 'success', git_sha: actual,
         settled: !(invalidReceipt && actual === baseline), settlement})); return;
     }
     res.writeHead(404); res.end('{}');
@@ -159,3 +169,38 @@ test('actual main CI shell rejects older target without POST or waiter retry', a
   const report = JSON.parse(readFileSync(join(s.dir, 'runner/brain-deploy-preflight/report.json'), 'utf8'));
   assert.equal(report.action, 'rejected'); assert.equal(report.reason, 'target_stale');
 });
+
+
+for (const option of ['success', 'failWait', 'expired', 'oldReceipt', 'timeout']) {
+  test('真实发布入口按请求和 SHA 绑定阶段且不输出响应正文 ' + option, async t => {
+    const s = await scenario(t, {brainChanged:true, [option]:true});
+    const raw = readFileSync(join(s.dir, 'runner/brain-deploy-preflight/report.json'), 'utf8');
+    assert.doesNotMatch(raw + s.result.output, /DO_NOT_RECORD/);
+    const report = JSON.parse(raw);
+    assert.equal(report.stages.queue, 'accepted');
+    assert.equal(report.stages.build, option === 'expired' ? 'unknown' : 'passed');
+    assert.equal(report.stages.us_import, option === 'expired' ? 'unknown' : 'passed');
+    assert.equal(s.requests.filter(r => r.method === 'POST').length, 1);
+    if (option === 'failWait' || option === 'timeout') {
+      assert.notEqual(s.result.code, 0);
+      assert.equal(report.settlement, option === 'timeout' ? 'timeout' : 'failed');
+      assert.equal(report.actual_image_id, undefined);
+      if (option === 'failWait') assert.equal(report.stages.snapshot, 'mac_capacity');
+    } else {
+      assert.equal(s.result.code, 0, s.result.output);
+      assert.equal(report.actual_image_id, 'sha256:' + 'a'.repeat(64));
+      assert.equal(report.stages.switch, ['expired','oldReceipt'].includes(option) ? 'unknown' : 'passed');
+    }
+  });
+}
+
+for (const owner of ['same', 'other', 'missing']) {
+  test('全局失败只归因到对应发布的切换阶段 ' + owner, async t => {
+    const s = await scenario(t, {brainChanged:true, switchFailure:owner});
+    const report = JSON.parse(readFileSync(join(s.dir, 'runner/brain-deploy-preflight/report.json'), 'utf8'));
+    assert.equal(s.result.code, 1);
+    assert.equal(report.settlement, 'failed');
+    assert.equal(report.stages.switch, owner === 'same' ? 'failed' : 'unknown');
+    assert.equal(report.result, owner === 'same' ? 'switch_failed' : 'unknown_failure');
+  });
+}

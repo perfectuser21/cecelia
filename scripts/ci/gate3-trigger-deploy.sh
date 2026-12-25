@@ -2,7 +2,7 @@
 # gate3-trigger-deploy.sh — 触发一次 Brain HTTP 部署 webhook（Gate3 首次触发与重触发共用）
 #
 # 用法：DEPLOY_TOKEN=... bash scripts/ci/gate3-trigger-deploy.sh <brain_url>
-# stdout：只输出 HTTP 状态码（curl 失败为 000）；响应体打印到 stderr 便于排查。
+# stdout：只输出 HTTP 状态码（curl 失败为 000）；不透传响应正文。
 set -uo pipefail
 
 BRAIN_URL="${1:?用法: gate3-trigger-deploy.sh <brain_url>}"
@@ -25,6 +25,12 @@ HTTP_CODE=$(curl -s -o "$RESP_FILE" -w "%{http_code}" \
   -d "$PAYLOAD" \
   --connect-timeout "$CONNECT_BUDGET" --max-time "$REQUEST_BUDGET" 2>/dev/null) || HTTP_CODE="000"
 
-cat "$RESP_FILE" >&2 2>/dev/null || true
-echo "" >&2
+if [[ -n "${BRAIN_RELEASE_REPORT:-}" ]]; then
+  log=""
+  if [[ "$HTTP_CODE" == 202 ]]; then
+    log=$(jq -r '.log // empty' "$RESP_FILE" 2>/dev/null || true)
+    [[ "$log" =~ ^cecelia-deploy-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z\.log$ ]] || log=""
+  fi
+  node "$(dirname "$0")/deploy-evidence.mjs" "$BRAIN_RELEASE_REPORT" "$TARGET_SHA" trigger "$HTTP_CODE" "$log" || true
+fi
 echo "$HTTP_CODE"

@@ -5,6 +5,15 @@
 if [[ "${ENV_REGION:-}" == us && -f /.dockerenv && -z "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" && -z "${BRAIN_CANDIDATE_DOCKER_HOST+x}" ]]; then
     export BRAIN_CANDIDATE_DOCKER_HOST=ssh://administrator@100.71.151.105
 fi
+release_stage() {
+    [[ "$1" =~ ^[a-f0-9]{40}$ ]] || return 0
+    local image="${4:--}"
+    [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || image=-
+    local deployment="${CECELIA_IMAGE_DEPLOYMENT_ID:--}"
+    [[ "$deployment" =~ ^[a-f0-9-]{36}$ ]] || deployment=-
+    printf 'RELEASE_STAGE %s %s %s %s %s\n' "$1" "$2" "$3" "$image" "$deployment" >&2 || true
+}
+
 # 回收边界每条CLI有界；失联不能让EXIT清理长期阻塞或伪装查询成功。
 candidate_docker_cli() {
     if [[ "${CANDIDATE_GC_BOUNDED:-false}" != true ]]; then docker "$@"; return; fi
@@ -107,7 +116,10 @@ candidate_import_bytes() (
         # buildx --load 跨架构时可能只存压缩层。只读校验导出流，生产端尚未 load。
         layers=$(candidate_docker image inspect --format '{{json .RootFS.Layers}}' "$1") || return 1
         helper="$(dirname "${BASH_SOURCE[0]}")/brain-image-archive.py"
-        unpacked=$(candidate_docker image save "$1" | python3 "$helper" "$layers") || return 1
+        unpacked=$(candidate_docker image save "$1" | python3 "$helper" "$layers") || {
+            release_stage "${BUILD_SHA:-}" us_import archive "$1"
+            return 1
+        }
     fi
     [[ "$content" =~ ^[1-9][0-9]*$ && "$unpacked" =~ ^[1-9][0-9]*$ ]] || return 1
     python3 -c '

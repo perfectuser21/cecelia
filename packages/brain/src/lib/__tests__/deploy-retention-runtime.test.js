@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'acorn';
 import { loadDeploymentRetentionRuntime } from '../deploy-retention-runtime.js';
@@ -21,17 +21,17 @@ describe('deploy/status real image layout', () => {
       mkdirSync(join(root, 'scripts/brain-image-retention'), { recursive: true });
       writeFileSync(join(root, 'scripts/brain-image-retention/runtime.mjs'), 'import "./missing-adapter.mjs";');
     }
-    const source = readFileSync(new URL('../../routes/ops.js', import.meta.url), 'utf8');
+    const routeUrl = new URL('../../routes/ops.js', import.meta.url);
+    const source = readFileSync(routeUrl, 'utf8');
     const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
     const route = ast.body.find(n => n.type === 'ExpressionStatement' && n.expression.type === 'CallExpression' && n.expression.callee.type === 'MemberExpression' && n.expression.callee.object.name === 'router' && n.expression.callee.property.name === 'get' && n.expression.arguments[0]?.value === '/deploy/status');
-    const loader = ast.body.find(n => n.type === 'ImportDeclaration' && n.source.value === '../lib/deploy-retention-runtime.js');
-    let prefix = '';
-    if (loader) {
-      const target = join(dirname(routeDir), 'lib/deploy-retention-runtime.js');
-      mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(fileURLToPath(new URL('../deploy-retention-runtime.js', import.meta.url)), target);
-      prefix = source.slice(loader.start, loader.end);
+    const dependencies = ast.body.filter(node => node.type === 'ImportDeclaration'
+      && ['../lib/deploy-retention-runtime.js', '../lib/deploy-stages.js'].includes(node.source.value));
+    mkdirSync(join(dirname(routeDir), 'lib'), { recursive: true });
+    for (const {source: {value}} of dependencies) {
+      copyFileSync(new URL(value, routeUrl), join(routeDir, value));
     }
+    const prefix = dependencies.map(node => source.slice(node.start, node.end)).join('\n');
     const filename = join(routeDir, 'probe.mjs');
     writeFileSync(join(repo, 'package.json'), '{"type":"module"}');
     writeFileSync(filename, `${prefix}\nlet handler;const router={get:(_path,fn)=>{handler=fn}};const readDeployStatusFile=()=>null;const deployState={status:'idle'};${source.slice(route.start, route.end)};export {handler};`);
@@ -42,7 +42,7 @@ describe('deploy/status real image layout', () => {
 const {handler}=await import(${JSON.stringify(pathToFileURL(filename).href)});
 const response=new EventEmitter();response.writableEnded=false;
 response.json=value=>{response.writableEnded=true;console.log(JSON.stringify(value));};
-await handler({},response);
+await handler({headers:{}},response);
 if(response.listenerCount('close')!==0)throw Error('response close listener was not removed');`;
       const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: process.env, timeout: 10000 });
       if (child.status !== 0) throw new Error(child.stderr || 'image layout probe failed');

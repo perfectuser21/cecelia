@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,11 +17,10 @@ const call = tree.body.find(n => n.type === 'ExpressionStatement'
   && n.expression.callee?.property?.name === 'get'
   && n.expression.arguments[0]?.value === '/deploy/status').expression;
 const handler = source.slice(call.arguments[1].start, call.arguments[1].end);
-const retentionImport = tree.body.find(node => node.type === 'ImportDeclaration'
-  && node.source.value === '../lib/deploy-retention-runtime.js');
-const routeImport = source.slice(retentionImport.start, retentionImport.end);
+const dependencies = tree.body.filter(node => node.type === 'ImportDeclaration'
+  && ['../lib/deploy-retention-runtime.js', '../lib/deploy-stages.js'].includes(node.source.value));
+const routeImport = dependencies.map(node => source.slice(node.start, node.end)).join('\n');
 const sha = 'a'.repeat(40);
-const runtimeLoader = await readFile(new URL('../lib/deploy-retention-runtime.js', import.meta.url), 'utf8');
 
 // Execute the unchanged production callback from its real module location.
 // Only the ledger boundary is a fixture; Node resolves the actual import itself.
@@ -30,9 +29,10 @@ async function invoke(layout, { present = true, outcome = 'success', status = 'i
   const app = join(root, 'app');
   const route = join(app, layout === 'container' ? 'src/routes/ops.mjs' : 'packages/brain/src/routes/ops.mjs');
   await mkdir(dirname(route), { recursive: true });
-  const loader = join(dirname(route), '../lib/deploy-retention-runtime.js');
-  await mkdir(dirname(loader), { recursive: true });
-  await writeFile(loader, runtimeLoader);
+  await mkdir(join(dirname(route), '../lib'), { recursive: true });
+  for (const {source: {value}} of dependencies) {
+    await copyFile(new URL(value, import.meta.url), join(dirname(route), value));
+  }
   await writeFile(join(app, 'package.json'), '{"type":"module"}');
   const marker = join(root, 'ledger-read');
   if (present) {
@@ -56,7 +56,7 @@ async function invoke(layout, { present = true, outcome = 'success', status = 'i
 const {handler}=await import(${JSON.stringify(pathToFileURL(route).href)});
 const response=new EventEmitter();response.writableEnded=false;
 response.json=value=>{response.writableEnded=true;process.stdout.write(JSON.stringify(value));};
-await handler({},response);
+await handler({headers:{}},response);
 if(response.listenerCount('close')!==0)throw Error('response close listener was not removed');`;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     encoding: 'utf8', env: { ...process.env, GIT_SHA: sha }, timeout: 10000,
@@ -72,6 +72,12 @@ it('Docker实际打包保留/app/src与/app/scripts的相对布局', async () =>
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8');
   expect(dockerfile).toMatch(/WORKDIR \/app/);
   expect(dockerfile).toMatch(/COPY scripts\/brain-image-retention\/ \.\/scripts\/brain-image-retention\//);
+});
+
+it('无阶段请求头的旧调用仍能读取容器成功收据', async () => {
+  const result = await invoke('container');
+  expect(result).toMatchObject({ settled: true, settlement: { git_sha: sha, outcome: 'success' } });
+  expect(result.release).toBeUndefined();
 });
 
 it('容器ledger失败仍不放行', async () => {

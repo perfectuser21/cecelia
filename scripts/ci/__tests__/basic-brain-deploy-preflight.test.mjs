@@ -133,3 +133,29 @@ test('Git命令超时回原发布，不把未知产物变为绿色证明', async
   const result = await f.run(f.a, ['--git-timeout-ms','10'], { PATH: bin + ':' + process.env.PATH });
   assert.equal(result.code,0); assert.equal(result.report.deploy_required,true);
 });
+
+test('预检区分忙、前次失败、空收据、身份冲突和超时，均保留发布', async t => {
+  const f = await fixture(t);
+  for (const [status, settlement, detail] of [
+    ['running', null, 'busy'], ['rolling_back', null, 'busy'],
+    ['failed', f.receipt, 'previous_failed'], ['rolled_back', null, 'previous_failed'],
+    ['idle', null, 'receipt_missing'], ['success', {}, 'receipt_missing'],
+    ['idle', {...f.receipt, git_sha: 'a'.repeat(40)}, 'identity_mismatch'],
+  ]) {
+    Object.assign(f.state, {status, settlement, settled: !!settlement});
+    const {report} = await f.run(f.a);
+    assert.equal(report.deploy_required, true);
+    assert.equal(report.reason, 'native_unsettled');
+    assert.equal(report.detail, detail);
+  }
+  f.respond = () => {};
+  assert.equal((await f.run(f.a, ['--request-timeout-ms','100'])).report.detail, 'timeout');
+});
+
+test('预检只保存已验证的收据字段', async t => {
+  const f = await fixture(t);
+  f.receipt.token = f.receipt.business_readback.debug = 'DO_NOT_RECORD';
+  const result = await f.run(f.a);
+  assert.equal(result.report.deploy_required, false);
+  assert.doesNotMatch(JSON.stringify(result), /DO_NOT_RECORD/);
+});
