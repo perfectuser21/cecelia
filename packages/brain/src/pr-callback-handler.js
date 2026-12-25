@@ -1,4 +1,6 @@
+import { usesShippingEvidence } from './lib/shipping-evidence.js';
 import { CODING_MUTATION_TASK_TYPES } from './lib/task-type-registry.js';
+import { requiresDirectorRead } from './lib/director-events.js';
 import { verifyDirectorDelivery } from './lib/director-delivery.js';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
 /**
@@ -196,9 +198,19 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
   const taskTitle = task.title;
   console.log(`[pr-callback] 匹配到任务: id=${taskId} title="${taskTitle}" status=${task.status}`);
 
-  if (task.status !== 'completed' && (task.payload?.director_request || (repo === 'perfectuser21/cecelia'
+  const shipping = usesShippingEvidence(task.result);
+  const required = requiresDirectorRead(task);
+  if (task.status !== 'completed' && (shipping || required || (repo === 'perfectuser21/cecelia'
     && (task.payload?.work_kind === 'coding_mutation' || CODING_MUTATION_TASK_TYPES.includes(task.task_type))))) {
-    let reason = task.payload?.director_request ? 'DIRECTOR_DELIVERY_PENDING' : null;
+    let reason = required ? 'DIRECTOR_DELIVERY_PENDING' : null;
+    if (shipping) {
+      const candidate = task.result.ship_candidate;
+      if (candidate.task_id !== taskId || candidate.repo !== repo || candidate.pr_url !== prUrl || candidate.pr_number !== prNumber
+        || candidate.head_sha !== headSha || !headSha || task.payload?.branch !== branchName) {
+        return { matched: false, taskId: null, taskTitle: null, krProgressUpdated: false };
+      }
+      reason = 'SHIP_TERMINAL_PENDING';
+    }
     if (!reason) {
       try {
         const delivery = await verifyDirector(task, { url: prUrl, headRefOid: headSha, mergedAt, mergeCommit: { oid: prInfo.mergeSha } });
@@ -210,8 +222,9 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
     if (reason) {
       await pool.query(`UPDATE tasks SET pr_url = COALESCE(pr_url, $2), pr_merged_at = COALESCE(pr_merged_at, $3),
         pr_status = 'merged', updated_at = NOW()
-        WHERE id = $1 AND status IN ('in_progress','completed_no_pr') AND (pr_url IS NULL OR pr_url = $2)`,
-      [taskId, prUrl, mergedAt]);
+        WHERE id = $1 AND status IN ('in_progress','completed_no_pr') AND (pr_url IS NULL OR pr_url = $2)
+          AND result->'ship_candidate' IS NOT DISTINCT FROM $4::jsonb`,
+      [taskId, prUrl, mergedAt, task.result?.ship_candidate ?? null]);
       return { matched: true, taskId, taskTitle, krProgressUpdated: false, completionDeferred: true, reason };
     }
   }

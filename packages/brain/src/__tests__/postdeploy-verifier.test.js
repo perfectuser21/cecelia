@@ -6,7 +6,6 @@
  * 按照「禁纯 mock 真环境 bug」原则（2026-07-12 决策）：
  * - validateCommand / runVerifyCommand：纯函数，无需 mock，直接测真行为
  * - runPostdeployVerifier：mock pool 验证 SQL 路径正确（不依赖真 DB）
- * - execution-callback → pending_postdeploy 拦截：纯逻辑测试
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -233,57 +232,5 @@ describe('runPostdeployVerifier — DB 状态流转', () => {
 
     expect(r1.triggered).toBe(true);
     expect(r2.triggered).toBe(false);
-  });
-});
-
-// ─── execution-callback pending_postdeploy 门禁路径测试 ────────────────────
-describe('execution-callback → pending_postdeploy 拦截（纯逻辑）', () => {
-  function applyPostdeployGate(newStatus, taskPayload) {
-    if (newStatus !== 'completed') return newStatus;
-    const check = taskPayload?.postdeploy_check;
-    if (check && check.exempt !== true && check.command) {
-      return 'pending_postdeploy';
-    }
-    return newStatus;
-  }
-
-  function check219a9efc(taskType, result, postdeployExempt) {
-    return taskType === 'dev' && !result && postdeployExempt !== true;
-  }
-
-  it('有 postdeploy_check.command 且非 exempt → 改 pending_postdeploy', () => {
-    const payload = { postdeploy_check: { command: 'curl -s localhost:5221/health', timeout_s: 30 } };
-    expect(applyPostdeployGate('completed', payload)).toBe('pending_postdeploy');
-  });
-
-  it('exempt=true → 不拦截，保留 completed', () => {
-    const payload = { postdeploy_check: { exempt: true, reason: 'docs only' } };
-    expect(applyPostdeployGate('completed', payload)).toBe('completed');
-  });
-
-  it('无 postdeploy_check → 不拦截', () => {
-    expect(applyPostdeployGate('completed', {})).toBe('completed');
-    expect(applyPostdeployGate('completed', null)).toBe('completed');
-  });
-
-  it('failed 状态不受影响', () => {
-    const payload = { postdeploy_check: { command: 'curl localhost:5221' } };
-    expect(applyPostdeployGate('failed', payload)).toBe('failed');
-  });
-
-  it('219a9efc: dev 任务 result=null → 触发软守卫', () => {
-    expect(check219a9efc('dev', null, false)).toBe(true);
-  });
-
-  it('219a9efc: dev 任务有 result → 不触发', () => {
-    expect(check219a9efc('dev', { merged: true }, false)).toBe(false);
-  });
-
-  it('219a9efc: dev 任务 exempt → 不触发', () => {
-    expect(check219a9efc('dev', null, true)).toBe(false);
-  });
-
-  it('219a9efc: 非 dev 任务 → 不触发', () => {
-    expect(check219a9efc('content_publish', null, false)).toBe(false);
   });
 });

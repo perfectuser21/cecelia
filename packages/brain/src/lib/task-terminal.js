@@ -263,7 +263,7 @@ export function buildTerminalUpdate(taskId, status, opts = {}) {
   }else where.push("payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1' AND NOT COALESCE(result ? 'foundation_runner',false)");
   if (isRelayTerminalStatus(status)) {
     const merge = status === 'completed' ? opts.codingMergeProof : null;
-    if (merge && !opts.mergeResult?.director_delivery) where.push("payload->>'director_request' IS DISTINCT FROM 'true'");
+    if (merge && !opts.mergeResult?.director_delivery) where.push("payload->>'director_request' IS DISTINCT FROM 'true' AND payload->>'director_read_policy' IS NULL");
     const releasedEpoch = merge?.recovery ? '$' + push(releasedClaimEpoch(merge.recovery, taskId)) : null;
     const currentStatus = `'${status}'`;
     const durablePostMerge = opts.durablePostMerge === true;

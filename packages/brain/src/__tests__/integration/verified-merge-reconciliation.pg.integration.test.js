@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import express from 'express';
 import { createCodingMergeGateRouter } from '../../routes/coding-merge-gate.js';
-import { verifyCodingDelivery } from '../../lib/coding-delivery-readback.js';
+import { checkCodingDelivery } from '../../lib/coding-delivery-readback.js';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { reconcileVerifiedMerge } from '../../lib/verified-merge-reconciliation.js';
@@ -239,7 +239,7 @@ it('受保护复核只恢复已退出的误阻塞原单，原始证据不变，�
   let authorized = true;
   const readPr = vi.fn(async () => pr);
   const router = createCodingMergeGateRouter({pool, reconcileMerge:opts => reconcileVerifiedMerge({...opts,
-    historyGrant:authorized ? grant : undefined, readPr, verifyDelivery:(t,p)=>verifyCodingDelivery(t,p,read), terminalHook})});
+    historyGrant:authorized ? grant : undefined, readPr, verifyDelivery:(t,p)=>checkCodingDelivery(t,p,read), terminalHook})});
   const server = express().use(express.json()).use(router).listen(0,'127.0.0.1');
   await once(server,'listening');
   const token = randomUUID();

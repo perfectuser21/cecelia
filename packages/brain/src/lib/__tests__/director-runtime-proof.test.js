@@ -23,7 +23,9 @@ const check = (overrides = {}) => verifyDirectorRuntime(task, pr, {
 });
 
 it('正式发布的现役后继版通过实际工具核验后可验收，不生成投递回执', async () => {
-  const proof = await check();
+  const observe = vi.fn(async () => ({ version, invocation }));
+  const proof = await check({ observe });
+  expect(observe).toHaveBeenCalledWith();
   expect(proof).toMatchObject({ director_sha: version, brain_sha: git_sha, deployment_id: settlement.deployment_id });
   expect(proof).not.toHaveProperty('director_delivery');
 });

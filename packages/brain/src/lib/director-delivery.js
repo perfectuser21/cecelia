@@ -1,3 +1,5 @@
+import { shippingTerminalMatches } from './shipping-evidence.js';
+import { requiresDirectorRead } from './director-events.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
@@ -13,7 +15,7 @@ const automationGrants = z.array(z.strictObject({
 
 function automationAllowed(task, candidate) {
   const config = process.env.DIRECTOR_AUTOMATION_GRANTS;
-  if (!config || task.payload?.director_request || task.payload?.director_read_policy != null) return false;
+  if (!config || requiresDirectorRead(task)) return false;
   try {
     const grants = automationGrants.parse(JSON.parse(config));
     return grants.some(grant => grant.project_id === task.project_id && grant.task_id === task.id
@@ -60,6 +62,8 @@ async function changed(merge) {
 }
 
 export async function readCurrent(taskId) {
+  if (taskId !== undefined && !uuid.test(taskId)) refuse('DIRECTOR_REQUEST_MISMATCH');
+  const journal = taskId === undefined ? '' : `journalctl --no-pager --quiet -o cat -n 20 -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" "_PID=$pid" --grep='^director[.]delivery .*"task_id":"${taskId}"' || test "$?" = 1`;
   const command = `set -eu
 unit=cecelia-director.service
 systemctl is-active --quiet "$unit"
@@ -70,7 +74,7 @@ root=$(readlink -f /opt/cecelia-director/current)
 test "$(readlink -f /proc/$pid/cwd)" = "$root/packages/mcp-readonly"
 ss -H -lntp 'sport = :8788' | grep -Eq "127[.]0[.]0[.]1:8788 .*pid=$pid,"
 printf '%s\\n' "$root" "$invocation"
-journalctl --no-pager --quiet -o cat -n 20 -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" "_PID=$pid" --grep='^director[.]delivery .*"task_id":"${taskId}"' || test "$?" = 1
+${journal}
 test "$invocation" = "$(systemctl show -p InvocationID --value "$unit")"
 test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
   const { stdout } = await run('ssh', [
@@ -89,7 +93,7 @@ test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
 export async function verifyDirectorDelivery(task, pr, { changes = changed, observe = readCurrent } = {}) {
   const merge = pr.mergeCommit?.oid;
   const touched = await changes(merge).catch(() => refuse('DIRECTOR_SCOPE_UNKNOWN'));
-  if (!touched && !task.payload?.director_request) return null;
+  if (!touched && !requiresDirectorRead(task)) return null;
   const candidate = task.result?.ship_candidate;
   if (!uuid.test(task.id) || !uuid.test(task.project_id) || candidate?.task_id !== task.id
     || candidate.repo !== 'perfectuser21/cecelia' || candidate.head_sha !== pr.headRefOid
@@ -108,4 +112,27 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
     ...(event.mode && { mode: event.mode }),
     director_sha: version, receipt_id: event.receipt_id, delivered_at: event.delivered_at, channel: 'project_task',
   } };
+}
+
+export async function directorCompletion(task, pr, patch, verifyDirector = verifyDirectorDelivery) {
+  const required = requiresDirectorRead(task);
+  if (!required && !pr.url.startsWith('https://github.com/perfectuser21/cecelia/pull/')) return null;
+  const receipt = await verifyDirector(task, pr);
+  if (!receipt && !required) return null;
+  if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
+  return { director_delivery: receipt.director_delivery, ...checkDirectorHandoff(task, pr, patch) };
+}
+
+export function checkDirectorHandoff(task, pr, patch) {
+  const ship_terminal = patch?.ship_terminal ?? task.result?.ship_terminal;
+  const handoff = patch?.handoff ?? task.result?.handoff;
+  if (!shippingTerminalMatches(task.result, ship_terminal) || ship_terminal.merge_sha !== pr.mergeCommit?.oid
+    || ship_terminal.head_sha !== pr.headRefOid || ship_terminal.task_id !== task.id || ship_terminal.pr_url !== pr.url) {
+    refuse('DIRECTOR_TERMINAL_MISSING');
+  }
+  if (handoff?.schema_version !== 1 || handoff.task_id !== task.id || handoff.verdict !== 'PASS'
+    || !Array.isArray(handoff.artifacts?.pr_urls) || !handoff.artifacts.pr_urls.includes(pr.url)) {
+    refuse('DIRECTOR_HANDOFF_MISSING');
+  }
+  return { ship_terminal, handoff };
 }

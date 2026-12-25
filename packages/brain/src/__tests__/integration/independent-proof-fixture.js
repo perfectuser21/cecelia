@@ -183,16 +183,16 @@ function recoveryCases(database) {
     const task = {id,task_type:'dev',executor_kind:'headed-session',status:'in_progress',claimed_by:actor,payload,result};
     const {readShippingEvidence,CODING_PATHWAY_COMPLETION_SQL,codingPathwayReadbackTerminalStatus} =
       await import('../../lib/coding-pathway-completion.js');
-    const {verifyCodingDelivery} = await import('../../lib/coding-delivery-readback.js');
+    const {checkCodingDelivery} = await import('../../lib/coding-delivery-readback.js');
     const pr = {url:pr_url,state:'MERGED',baseRefName:'main',headRefName:payload.branch,
       isCrossRepository:false,headRefOid:head_sha,mergeCommit:{oid:terminal.merge_sha}};
-    const deliver = (bucket, parent) => verifyCodingDelivery(task, pr, async ([command, path]) => {
+    const deliver = (bucket, parent) => checkCodingDelivery(task, pr, async ([command, path]) => {
       if (command === 'pr') return [{name:'源码保底通过',bucket}];
       if (path.includes('/compare/')) return {status:'ahead',ancestor:terminal.merge_sha};
       return {base:parent};
     });
-    expect(await deliver('fail',item.base_sha)).toBe(false);
-    expect(await deliver('pass',base_sha)).toBe(false);
+    expect(await deliver('fail',item.base_sha)).toBe('pr_evidence_pending');
+    expect(await deliver('pass',base_sha)).toBe('pr_identity_mismatch');
     expect(await deliver('pass',item.base_sha)).toBe(true);
     await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
     for (const [name,change] of [

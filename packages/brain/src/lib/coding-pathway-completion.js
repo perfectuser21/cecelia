@@ -1,3 +1,4 @@
+import { requiresDirectorRead } from './director-events.js';
 import { hasReportLinks, shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
@@ -157,7 +158,7 @@ const verificationSql = `verification->>'task_id' = tasks.id::text
 export const CODING_PATHWAY_PR_HEAD_SQL = "(CASE WHEN result->'ship_candidate' ? 'dod_evidence' THEN result#>>'{ship_candidate,head_sha}' ELSE result#>>'{coding_pathway_verification,head_sha}' END)";
 export const CODING_PATHWAY_PR_URL_SQL = "(CASE WHEN result->'ship_candidate' ? 'dod_evidence' THEN result#>>'{ship_candidate,pr_url}' ELSE result#>>'{coding_pathway_verification,pr_url}' END)";
 export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = null) {
-  const noPr = `(tasks.payload->>'director_request' IS DISTINCT FROM 'true' AND ${CODING_PATHWAY_PR_HEAD_SQL} IS NULL AND ${CODING_PATHWAY_PR_URL_SQL} IS NULL)`;
+  const noPr = `(tasks.payload->>'director_request' IS DISTINCT FROM 'true' AND tasks.payload->>'director_read_policy' IS NULL AND ${CODING_PATHWAY_PR_HEAD_SQL} IS NULL AND ${CODING_PATHWAY_PR_URL_SQL} IS NULL)`;
   if (urlParameter === null || headParameter === null) return noPr;
   return `(${noPr} OR COALESCE(${CODING_PATHWAY_PR_URL_SQL} = ${urlParameter}
     AND ${CODING_PATHWAY_PR_HEAD_SQL} = ${headParameter}, FALSE))`;
@@ -331,11 +332,9 @@ export function codingPathwayCandidateVerification(task) {
 }
 
 export function codingPathwayCompletionError(task, status, { durablePostMerge = false, terminal } = {}) {
-  if (!CODING_MUTATION_TASK_TYPES.includes(task.task_type)
-    && task.payload?.work_kind !== 'coding_mutation') return null;
+  if (!usesShippingEvidence(task.result) && !CODING_MUTATION_TASK_TYPES.includes(task.task_type) && task.payload?.work_kind !== 'coding_mutation') return null;
   return completionError(task, status, false, durablePostMerge, terminal);
 }
-
 export function codingPathwayReadbackTerminalStatus(task, taskId) {
   if (!taskId || task?.id !== taskId) return null;
   const { status } = task;
@@ -345,9 +344,8 @@ export function codingPathwayReadbackTerminalStatus(task, taskId) {
 }
 
 function completionError(task, status, readback = false, durablePostMerge = false, terminal) {
-  if (task.payload?.director_request && (status !== 'completed' || !usesShippingEvidence(task.result))) return {code:'DIRECTOR_PR_REQUIRED',error:'Director 任务需要合并证据'};
+  if (requiresDirectorRead(task) && (status !== 'completed' || !usesShippingEvidence(task.result))) return {code:'DIRECTOR_PR_REQUIRED',error:'读取合同需要合并证据'};
   const selection = readTaskCodingSelection(task, { allowReleasedClaim: readback });
-  const proof = task.result?.[verificationKey];
   if (!selection) {
     return { code: 'CODING_PATHWAY_SELECTION_REQUIRED', error: '开发任务完成前须在原单登记 Poteto PLAY、版本和验收标准' };
   }
@@ -357,11 +355,13 @@ function completionError(task, status, readback = false, durablePostMerge = fals
     return { code: 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED', error: 'Toonflow 合并后由受保护结单写入原任务的待接棒凭证' };
   }
   if (usesShippingEvidence(task.result)) {
-    if (status !== 'completed' || !shippingTerminalMatches(task.result, terminal) || !hasCompleteCodingPathwayEvidence(task)) {
+    const evidence = shippingAssessment(task, selection);
+    if (status !== 'completed' || !shippingTerminalMatches(task.result, terminal) || !evidence?.verifier || evidence.pending_criteria.length) {
       return { code:'CODING_INDEPENDENT_EVIDENCE_REQUIRED', error:'须核对同一候选的独立验证和全部验收证据' };
     }
     return null;
   }
+  const proof = task.result?.[verificationKey];
   if (!validFullVerification(task, selection, readback)) {
     return { code: 'CODING_PATHWAY_VERIFICATION_REQUIRED', error: '开发任务完成前须保存与原单及同一 PLAY 版本绑定的验收凭证' };
   }

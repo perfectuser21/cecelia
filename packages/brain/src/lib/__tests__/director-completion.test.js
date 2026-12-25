@@ -58,13 +58,21 @@ it('预填的终态和交接不能经合并回调完成任务', async () => {
   const pool = { query: vi.fn().mockResolvedValueOnce({ rows: [{ ...task, result: { ...task.result, ...request.result } }] }) };
   const verifyDirector = vi.fn().mockRejectedValue(Object.assign(Error(), { code: 'DIRECTOR_VERSION_MISSING' }));
   await expect(handlePrMerged(pool, info, { verifyDirector })).resolves.toMatchObject({
-    completionDeferred: true, reason: 'DIRECTOR_VERSION_MISSING',
+    completionDeferred: true,
   });
-  expect(verifyDirector).toHaveBeenCalledWith(expect.objectContaining({ id }), expect.objectContaining({ mergeCommit: { oid: merge } }));
+  expect(verifyDirector).not.toHaveBeenCalled();
+  const [sql, params] = pool.query.mock.calls[1];
+  expect(sql).toContain("pr_status = 'merged'");
+  expect(sql).not.toMatch(/SET status/);
+  expect(params).toContain(url);
+  pool.query.mockResolvedValueOnce({ rows: [task] });
+  await expect(handlePrMerged(pool, { ...info, headSha: merge }, { verifyDirector }))
+    .resolves.toMatchObject({ matched: false });
+  expect(pool.query).toHaveBeenCalledTimes(3);
 });
 
-it('Director 派发任务不能走无 PR 回退', async () => {
-  const dispatched = { ...task, payload: { ...task.payload, director_request: true }, result: codingReceipt(id) };
+it.each([{ director_request: true }, { director_read_policy: 'original_workspace' }])('读取合同 %j 不能走无 PR 回退', async policy => {
+  const dispatched = { ...task, payload: { ...task.payload, ...policy }, result: codingReceipt(id) };
   await expect(verifyTaskCompletionPr(dispatched, {})).rejects.toMatchObject({ code: 'DIRECTOR_PR_REQUIRED' });
 });
 

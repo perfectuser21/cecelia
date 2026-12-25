@@ -2,18 +2,16 @@ import { createRequire } from 'node:module';
 import { lockBlockedMerge } from './blocked-merge-authority.js';
 import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost, verifyBlockedReplay } from './blocked-merge-evidence.js';
 import { verifyDirectorRuntime } from './director-runtime-proof.js';
-import { checkDirectorHandoff, directorCompletion } from './director-completion.js';
+import { checkDirectorHandoff, directorCompletion } from './director-delivery.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { readCompletionPr } from './task-completion-pr.js';
 import { afterTerminalTransition, finalizeTask } from './task-terminal.js';
 import { shippingTerminalMatches, usesShippingEvidence } from './shipping-evidence.js';
 import { hasCompleteCodingPathwayEvidence, readShippingEvidence } from './coding-pathway-completion.js';
-import { verifyCodingDelivery } from './coding-delivery-readback.js';
+import { checkCodingDelivery } from './coding-delivery-readback.js';
 import { readIndependentE2E } from './poteto-independent-e2e.js';
 
 const grants = createRequire(import.meta.url)('./blocked-merge-grants.json');
-const run = promisify(execFile);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA = /^[a-f0-9]{40}$/;
 const PR = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/;
@@ -24,26 +22,14 @@ function reject(code) {
   throw error;
 }
 
-async function githubPr(url) {
-  const { stdout } = await run('gh', [
-    'pr', 'view', url, '--json', 'url,state,mergedAt,headRefOid,baseRefName,headRefName,isCrossRepository,mergeCommit',
-  ], { timeout: 10_000, maxBuffer: 65_536 });
-  return JSON.parse(stdout);
-}
-
-function identity(task) {
-  const verification = usesShippingEvidence(task.result) ? task.result.ship_candidate : task.result?.coding_pathway_verification;
+function identity(task, evidence) {
+  const verification = evidence ? task.result.ship_candidate : task.result?.coding_pathway_verification;
   const match = PR.exec(verification?.pr_url ?? '');
-  const base = usesShippingEvidence(task.result) ? readShippingEvidence(task)?.base : task.payload?.base_sha;
+  const base = evidence?.base ?? task.payload?.base_sha;
   const head = verification?.head_sha;
   if (!match || !SHA.test(base ?? '') || !SHA.test(head ?? '') || base === head
     || (task.payload?.base_repo ?? task.result?.ship_candidate?.repo) !== match[1]) reject('VERIFIED_MERGE_IDENTITY_INVALID');
   return { repo: match[1], pr: Number(match[2]), url: verification.pr_url, base, head };
-}
-
-function eligible(task, verifyCodingEvidence) {
-  if (task?.status !== 'failed' || task.payload?.error_details?.type !== 'orphan_detected'
-    || !verifyCodingEvidence(task)) reject('VERIFIED_MERGE_TASK_INELIGIBLE');
 }
 
 function replay(task) {
@@ -63,9 +49,9 @@ function replay(task) {
 export async function reconcileVerifiedMerge({
   pool,
   taskId, history, historyGrant = grants[taskId],
-  verifyDelivery = verifyCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
+  verifyDelivery = checkCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
   readIndependent = readIndependentE2E,
-  readPr = githubPr,
+  readPr = readCompletionPr,
   verifyCodingEvidence = hasCompleteCodingPathwayEvidence,
   terminalHook = afterTerminalTransition,
 } = {}) {
@@ -94,14 +80,17 @@ export async function reconcileVerifiedMerge({
     return prior;
   }
   const initial = historical ? prepareBlockedMerge(original, historyGrant, history) : original;
-  if (!historical) eligible(initial, verifyCodingEvidence);
-  else if (!hasCompleteCodingPathwayEvidence(initial)) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
-
-  const expected = identity(initial);
   const shipping = usesShippingEvidence(initial.result);
+  const evidence = shipping ? readShippingEvidence(initial) : null;
+  const complete = shipping ? evidence?.pending_criteria.length === 0
+    : historical ? hasCompleteCodingPathwayEvidence(initial) : verifyCodingEvidence(initial);
+  if (historical && !complete) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
+  if (!historical && (initial.status !== 'failed' || initial.payload?.error_details?.type !== 'orphan_detected'
+    || !complete)) reject('VERIFIED_MERGE_TASK_INELIGIBLE');
+  const expected = identity(initial, evidence);
   if (direct && (!shipping || expected.base !== historyGrant.base_sha)) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
-  const proof = shipping ? readShippingEvidence(initial) : readIndependent(initial, expected, []);
-  if (!proof || (shipping ? proof.pending_criteria.length !== 0 : proof.verdict !== 'PASS')) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
+  const proof = evidence ?? readIndependent(initial, expected, []);
+  if (!shipping && proof?.verdict !== 'PASS') reject('VERIFIED_MERGE_EVIDENCE_INVALID');
 
   let observed;
   try { observed = await readPr(expected.url); } catch { reject('VERIFIED_MERGE_GITHUB_UNAVAILABLE'); }
@@ -115,7 +104,7 @@ export async function reconcileVerifiedMerge({
   if (observed?.url !== expected.url || observed.state !== 'MERGED'
     || observed.headRefOid !== expected.head || !SHA.test(mergeSha ?? '')
     || !Number.isFinite(Date.parse(observed.mergedAt ?? ''))) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
-  if (!await verifyDelivery(initial, observed).catch(() => false)) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
+  if (await verifyDelivery(initial, observed).catch(() => false) !== true) reject('VERIFIED_MERGE_GITHUB_MISMATCH');
   const terminal = initial.result?.ship_terminal;
   if (terminal && ((shipping && !shippingTerminalMatches(initial.result))
     || terminal.repo !== expected.repo || terminal.pr_number !== expected.pr

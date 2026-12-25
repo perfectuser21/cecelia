@@ -47,7 +47,3 @@ export async function checkCodingDelivery(task, pr, read = readGitHub) {
     || !checks.every(check => check.bucket === 'pass' || check.bucket === 'skipping')) return 'pr_evidence_pending';
   return true;
 }
-
-export async function verifyCodingDelivery(task, pr, read) {
-  return await checkCodingDelivery(task, pr, read) === true;
-}

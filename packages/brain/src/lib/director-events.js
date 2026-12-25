@@ -1,3 +1,7 @@
+export function requiresDirectorRead(task) {
+  return Boolean(task.payload?.director_request) || task.payload?.director_read_policy != null;
+}
+
 export async function recordDirectorPending(db, id, code) {
   await db.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
     VALUES ($1,'director_delivery_pending',jsonb_build_object('code',$2::text),NOW())`, [id, code]);

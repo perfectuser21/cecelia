@@ -4,7 +4,7 @@ import { it, expect, vi } from 'vitest';
 import { stepSha256 } from '../../../scripts/sync-steps-from-workspace.mjs';
 import { directFixture } from '../../lib/__tests__/direct-proof-fixture.js';
 import { reconcileVerifiedMerge } from '../../lib/verified-merge-reconciliation.js';
-import { verifyCodingDelivery } from '../../lib/coding-delivery-readback.js';
+import { checkCodingDelivery } from '../../lib/coding-delivery-readback.js';
 import { finalizeTask } from '../../lib/task-terminal.js';
 import grants from '../../lib/blocked-merge-grants.json';
 import { route, seedSource } from './direct-coding-fixture.js';
@@ -39,7 +39,7 @@ it('原单仅在真实路由、租约、决策、候选和运行证明一致时�
   const runtime = { ...history.deployment, director_sha: 'c'.repeat(40) };
   const terminalHook = vi.fn();
   const recover = (opts = {}) => reconcileVerifiedMerge({ pool, taskId: task.id, historyGrant: grant, history,
-    readPr: async () => pr, verifyDelivery: (t,p) => verifyCodingDelivery(t,p,read),
+    readPr: async () => pr, verifyDelivery: (t,p) => checkCodingDelivery(t,p,read),
     verifyRuntime: async () => runtime, terminalHook, ...opts });
   await pool.query('CREATE SCHEMA ' + schema);
   try {

@@ -38,7 +38,13 @@ describe('部署验证与真实数据库快照', () => {
       ['no-pr','无 PR','dev','pending_postdeploy', withCommand ? { postdeploy_check: { command: 'node -v' } } : {}]);
     await pool.query('UPDATE tasks SET result=$2 WHERE id=$1', ['no-pr', codingReceipt('no-pr')]);
     await (await import('../../postdeploy-verifier.js')).runPostdeployVerifier(pool);
-    expect((await pool.query("SELECT status FROM tasks WHERE id='no-pr'")).rows[0].status).toBe('completed_no_pr');
+    const { status, payload } = (await pool.query("SELECT status,payload FROM tasks WHERE id='no-pr'")).rows[0];
+    expect(status).toBe('completed_no_pr');
+    expect(payload.postdeploy_verified).toBe(withCommand ? true : undefined);
+    if (!withCommand) {
+      expect(payload).not.toHaveProperty('postdeploy_verify_at');
+      expect(payload).not.toHaveProperty('postdeploy_verify_stdout');
+    }
     expect((await import('../../lib/relay-baton.js')).relayOnComplete).not.toHaveBeenCalled();
   });
 
