@@ -247,6 +247,10 @@ test('持续锁忙有界失败，等待中失权、结算时身份变化或非�
 });
 
 test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'director-failure-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const report = join(dir, 'report.json');
+  await writeFile(report, JSON.stringify({schema:'brain-deploy-preflight/v1',target_sha:sha,action:'deploy',deploy_required:true}));
   const stages = ['settlement_busy', 'host\n::error::secret', ['version']];
   const server = createServer((req, res) => {
     res.writeHead(503);
@@ -255,7 +259,7 @@ test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', asy
   await once(server, 'listening');
   t.after(() => server.close());
   const env = { GITHUB_SHA: sha, DEPLOY_TOKEN: 'secret', BRAIN_URL: 'http://127.0.0.1:' + server.address().port };
-  await assert.rejects(run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs')], { env }), error => {
+  await assert.rejects(run(process.execPath, [join(import.meta.dirname, 'director-ci.mjs'), report], { env }), error => {
     assert.match(error.stderr, /Director 发布被拒绝 503/);
     assert.equal(error.code, 1);
     assert.deepEqual(error.stderr.split('\n').filter(line => line.startsWith('Director 503')), [
@@ -266,4 +270,11 @@ test('CI 只输出 503 的安全阶段，拒绝透传正文及伪造阶段', asy
     assert.doesNotMatch(error.stderr + error.stdout, /secret|private|file:|director-ci\.mjs|stage=version|stage=host/);
     return true;
   });
+  const saved = await readFile(report, 'utf8');
+  assert.doesNotMatch(saved, /secret|private/);
+  const evidence = JSON.parse(saved);
+  assert.equal(evidence.stages.director, 'failed');
+  assert.equal(evidence.result, 'director_503');
+  assert.deepEqual(evidence.director.attempts.map(a => a.http), [503,503,503]);
+  assert.deepEqual(evidence.director.attempts.map(a => a.stage), ['settlement_busy','unknown','unknown']);
 });

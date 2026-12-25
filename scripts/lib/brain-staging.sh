@@ -46,6 +46,9 @@ stage_remove_network() {
 
 stage_receipt() {
     local status="$1"
+    if [[ "$status" == failed && ( "$phase" == disk-budget || "$phase" == snapshot-restore ) ]]; then
+        release_stage "$sha" snapshot "${snapshot_failure:-failed}" "$image"
+    fi
     STAGE_STATUS="$status" SHA="$sha" IMAGE="$image" VERSION="$version" STAGE_REQUEST="$request_id" STAGE_PHASE="${phase:-preflight}" STAGE_EXIT="${exit_status:-0}" VERIFY_FILE="$verification_file" CANDIDATE_OWNERSHIP="${BRAIN_CANDIDATE_OWNERSHIP_FILE:-}" STAGE_TIMINGS="${timing_entries:-}" node -e '
       const fs=require("fs"),p=process.argv[1],e=process.env;const stages={};for(const item of e.STAGE_TIMINGS.split(",").filter(Boolean)){const [name,ms]=item.split(":");stages[name]={duration_ms:(stages[name]?.duration_ms||0)+Number(ms)};}
       fs.writeFileSync(p+".new",JSON.stringify({timings:{request_id:e.STAGE_REQUEST,sha:e.SHA,stages},candidate_ownership_file:e.CANDIDATE_OWNERSHIP,status:e.STAGE_STATUS,request_id:e.STAGE_REQUEST,sha:e.SHA,image_id:e.IMAGE,version:e.VERSION,phase:e.STAGE_PHASE,exit_code:Number(e.STAGE_EXIT),isolated:e.STAGE_STATUS==="success",database:fs.existsSync(e.VERIFY_FILE)?JSON.parse(fs.readFileSync(e.VERIFY_FILE,"utf8")):null,verified_at:new Date().toISOString()}));fs.renameSync(p+".new",p);
@@ -90,7 +93,10 @@ stage_candidate() (
         sleep 2
     done
     [[ "$ready" == true ]] || { echo '隔离数据库未就绪' >&2; return 1; }
+    snapshot_failure=failed
+    release_stage "$sha" snapshot running "$image"
     stage_snapshot_restore
+    release_stage "$sha" snapshot passed "$image"
     local env_args=(-e DB_HOST=stage-db -e DB_PORT=5432 -e DB_USER=cecelia -e DB_PASSWORD= \
         -e DB_NAME=cecelia_staging -e NODE_ENV=production -e BRAIN_PREVIEW=1 \
         -e CECELIA_TICK_ENABLED=false -e CECELIA_TICK_HARD_OFF=1 -e SKIP_MIGRATIONS=true \

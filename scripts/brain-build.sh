@@ -31,9 +31,13 @@ TEMP_BUILD=$(mktemp -d "$BUILD_TMP_ROOT/cecelia-brain-build-XXXXXX")
 # shellcheck disable=SC2064
 CANDIDATE_OWNERSHIP_CREATED=false
 CANDIDATE_HANDOFF=false
+active_stage=
 [[ -z "${BRAIN_CANDIDATE_OWNERSHIP_FILE:-}" ]] || CANDIDATE_HANDOFF=true
 build_exit() {
   local status=$?
+  if [[ "$status" != 0 && -n "${active_stage:-}" ]]; then
+    release_stage "${BUILD_SHA:-}" "$active_stage" failed "${CANDIDATE_ID:-}"
+  fi
   if [[ "$CANDIDATE_OWNERSHIP_CREATED" == true && ( "$status" != 0 || "$CANDIDATE_HANDOFF" == false ) ]]; then
     candidate_image_cleanup "${BUILD_SHA:-}" || echo '候选镜像所有权未确认或回收失败，保留副本' >&2
   fi
@@ -78,10 +82,15 @@ if [[ -n "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" || -n "${BRAIN_CANDIDATE_DOCKER_H
 fi
 IMAGE_REPO="cecelia-brain"
 build_phase_begin() {
+  active_stage=build
+  [[ "$1" != image_transfer ]] || active_stage=us_import
+  release_stage "$BUILD_SHA" "$active_stage" running "${CANDIDATE_ID:-}"
   BUILD_PHASE_STARTED=$SECONDS
   printf 'BUILD_TIMING {"phase":"%s","event":"begin","sha":"%s"}\n' "$1" "$BUILD_SHA"
 }
 build_phase_completed() {
+  release_stage "$BUILD_SHA" "$active_stage" passed "${CANDIDATE_ID:-}"
+  active_stage=''
   printf 'BUILD_TIMING {"phase":"%s","event":"completed","sha":"%s","duration_seconds":%s}\n' "$1" "$BUILD_SHA" "$((SECONDS - BUILD_PHASE_STARTED))"
 }
 image_id_of() {
@@ -134,7 +143,7 @@ NODE
   build_phase_completed image_build
   # 用 ID 导出不携带可变发布 tag；任一端失败均拒绝晋升。
   if [[ "${ENV_REGION:-}" == us ]]; then
-    brain_us_disk_budget "$CANDIDATE_ID" || { echo '美国数据盘余量不足或未知，禁止镜像导入' >&2; exit 1; }
+    brain_us_disk_budget "$CANDIDATE_ID" || { release_stage "$BUILD_SHA" us_import us_capacity "$CANDIDATE_ID"; echo '美国数据盘余量不足或未知，禁止镜像导入' >&2; exit 1; }
   fi
   build_phase_begin image_transfer
   candidate_docker image save "$CANDIDATE_ID" | docker image load

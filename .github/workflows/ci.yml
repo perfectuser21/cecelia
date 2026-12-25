@@ -329,10 +329,10 @@ jobs:
         run: bash scripts/ci/run-brain-deploy.sh "$BRAIN_URL" "$GITHUB_SHA" "$RUNNER_TEMP/brain-deploy-preflight/report.json"
       - name: 核对美国 Director 现役输入并按需补发
         run: node scripts/deploy/director-ci.mjs "$RUNNER_TEMP/brain-deploy-preflight/report.json"
-      - name: 保留发布判断与原生身份依据
+      - name: 保留本次发布阶段、判断与原生身份依据
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: brain-deploy-preflight-${{ github.sha }}
+          name: brain-deploy-preflight-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/brain-deploy-preflight/report.json
           if-no-files-found: error

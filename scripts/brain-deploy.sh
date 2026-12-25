@@ -323,12 +323,14 @@ if [[ "$DEPLOY_MODE" == "docker" ]]; then
     CURRENT_IMG=$(docker inspect cecelia-node-brain --format '{{.Image}}' 2>/dev/null || echo "")
     TARGET_IMG=$(docker inspect "${CECELIA_RELEASE_IMAGE:-cecelia-brain:${VERSION}}" --format '{{.Id}}' 2>/dev/null || echo "")
     if [[ "$DRY_RUN" == false && "$OLD_CONTAINER_STATE" == running && -n "$CURRENT_IMG" && -n "$TARGET_IMG" && "$CURRENT_IMG" == "$TARGET_IMG" ]]; then
+        release_stage "$EXPECTED_SHA" switch skipped "$TARGET_IMG"
         echo "  [skip] 容器已在 v${VERSION}（image SHA 一致），跳过 recreate"
         activate_cecelia_map_manifest
         DEPLOY_SUCCESS=true
         exit 0
     fi
 
+    if [[ "$DRY_RUN" == false ]]; then release_stage "$EXPECTED_SHA" switch running "$TARGET_IMG"; fi
     # ── Blue-green canary：green 验证健康后才删 blue（根治 outage，issue f38f989f）──
     # 原"先删后建"（无条件 docker rm -f blue → compose up）会在坏镜像/中断时留 5221 空窗。
     # 改为：green 临时端口(5233)起 + BRAIN_DEPLOY_CANARY 关 tick + health 全过 → 才删 blue。

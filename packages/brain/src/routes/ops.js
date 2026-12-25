@@ -1,6 +1,7 @@
 import {registerInstructionBookRoute} from './instruction-book.js';
 import { directorFailureStage, releaseDirector } from '../lib/director-release.js';
 import { canReadDeploymentSettlement, loadDeploymentRetentionRuntime } from '../lib/deploy-retention-runtime.js';
+import { deployStages } from '../lib/deploy-stages.js';
 import {randomUUID} from 'node:crypto';
 import {rateLimit} from 'express-rate-limit';
 import express, { Router } from 'express';
@@ -2574,10 +2575,12 @@ router.get('/deploy/status', async (req, res) => {
       if (runtime) settlement = await runtime.ledger.settlement(gitSha, { signal: controller.signal });
     } catch { /* 只读失败不放行，也不新建或修复部署账。 */ }
   }
+  const release = await deployStages(process.env.REPO_ROOT || new URL('../../../..', import.meta.url).pathname,
+    req.headers['x-cecelia-deploy-log']);
   res.removeListener('close', cancel);
   if (controller.signal.aborted) return;
   if (!canReadDeploymentSettlement(deployState.status)) settlement = null;
-  res.json({ ...deployState, git_sha: gitSha, settled: settlement !== null, settlement });
+  res.json({ ...deployState, git_sha: gitSha, settled: settlement !== null, settlement, release });
 });
 
 // POST /api/brain/deploy — GitHub Actions 合并后触发本地部署
@@ -2676,7 +2679,9 @@ router.post('/deploy', rateLimit({windowMs:60_000,limit:30,standardHeaders:'draf
   deployState.error = null;
   deployState.log_path = null;
 
-  res.status(202).json({ status: 'accepted', message: 'Deploy triggered' });
+  const logTimestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const logName = `cecelia-deploy-${logTimestamp}.log`;
+  res.status(202).json({ status: 'accepted', message: 'Deploy triggered', log: logName });
 
   // 写入文件状态，Brain 重启后可通过文件恢复 running 状态
   writeDeployStatusFile({ ...deployState });
@@ -2691,10 +2696,9 @@ router.post('/deploy', rateLimit({windowMs:60_000,limit:30,standardHeaders:'draf
 
   // 部署日志写到宿主机挂载目录（repoRoot/logs/），容器死亡后日志不丢失。
   // 历史：原先写 /tmp/（容器 tmpfs），brain 容器自杀后日志随容器消失，失败根因不可考。
-  const logTimestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const logsDir = pathJoin(repoRoot, 'logs');
   try { mkdirSync(logsDir, { recursive: true }); } catch { /* 目录已存在 */ }
-  const logFile = pathJoin(logsDir, `cecelia-deploy-${logTimestamp}.log`);
+  const logFile = pathJoin(logsDir, logName);
   let logFd;
   try {
     logFd = openSync(logFile, 'a');

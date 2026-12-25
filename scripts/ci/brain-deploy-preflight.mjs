@@ -38,8 +38,26 @@ async function jsonGet(url, timeout) {
     const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail('invalid_json_shape');
     return parsed;
+  } catch (error) {
+    if (controller.signal.aborted && error.name === 'AbortError') fail('request_timeout');
+    throw error;
   } finally { clearTimeout(timer); }
 }
+function unsettledDetail({status, settlement, settled}) {
+  if (['running', 'rolling_back'].includes(status)) return 'busy';
+  if (['failed', 'rollback_failed', 'rolled_back'].includes(status)) return 'previous_failed';
+  if (!['idle', 'success', 'succeeded'].includes(status)) return 'unknown';
+  if (!settlement || !Object.keys(settlement).length) return 'receipt_missing';
+  if (settled !== true) return 'receipt_unconfirmed';
+  return 'identity_mismatch';
+}
+
+function receiptEvidence(id, receipt) {
+  const {protocol, status, scope, container_id, external_services, task_count, task_sample_sha256} = receipt.business_readback;
+  return {...id, outcome: receipt.outcome,
+    business_readback: {protocol, status, scope, container_id, external_services, task_count, task_sample_sha256}};
+}
+
 function identity(status, health) {
   const receipt = status.settlement, business = receipt?.business_readback;
   if (!['idle', 'success', 'succeeded'].includes(status.status) || status.settled !== true
@@ -121,9 +139,13 @@ function changedExclusions(baseline, target) {
 }
 export async function runPreflight({ repoRoot, target, brainUrl, force = false, requestTimeoutMs = 10000, gitTimeoutMs = 10000 }) {
   const report = { schema: 'brain-deploy-preflight/v1', action: 'deploy', deploy_required: true,
-    target_sha: target, actual_runtime_sha: null, observed_at: [],
+    target_sha: SHA.test(target ?? '') ? target : null, actual_runtime_sha: null, observed_at: [],
     host_ops_installation: 'not_evaluated', external_services: 'not_evaluated',
     certification_status: 'unavailable' };
+  const {GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT} = process.env;
+  if (/^\d+$/.test(GITHUB_RUN_ID) && /^\d+$/.test(GITHUB_RUN_ATTEMPT)) {
+    report.run = {id:GITHUB_RUN_ID, attempt:GITHUB_RUN_ATTEMPT};
+  }
   try {
     if (force) fail('forced');
     if (!SHA.test(target ?? '')) fail('invalid_target');
@@ -132,7 +154,16 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     const observe = async () => {
       const status = await jsonGet(new URL('/api/brain/deploy/status', baseUrl), requestTimeoutMs);
       const health = await jsonGet(new URL('/api/brain/health', baseUrl), requestTimeoutMs);
-      const id = identity(status, health); report.observed_at.push(new Date().toISOString());
+      let id;
+      try { id = identity(status, health); }
+      catch (error) {
+        if (error.message === 'native_unsettled') report.detail = unsettledDetail(status);
+        if (error.message === 'health_unverified' && (health.git_sha !== status.git_sha
+            || health.version !== status.settlement.version)) report.detail = 'identity_mismatch';
+        throw error;
+      }
+      report.observed_at.push(new Date().toISOString());
+      report.baseline_image_id ??= id.image_id;
       return { id, receipt: status.settlement };
     };
     const first = await observe(); report.actual_runtime_sha = first.id.git_sha;
@@ -164,19 +195,23 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     const second = await observe();
     if (JSON.stringify(first.id) !== JSON.stringify(second.id)) fail('runtime_drift');
     if (baseline.hash !== current.hash) fail('brain_projection_changed');
+    const safeIdentity = {...first.id, confirmed_at: new Date(first.id.confirmed_at).toISOString()};
     Object.assign(report, { action: first.id.git_sha === target ? 'already_current' : 'no_brain_change',
-      deploy_required: false, native_identity: first.id, native_receipt: first.receipt,
+      actual_image_id: first.id.image_id,
+      stages: {queue:'skipped', build:'skipped', us_import:'skipped', snapshot:'skipped', switch:'skipped', director:'not_started'},
+      deploy_required: false, native_identity: safeIdentity, native_receipt: receiptEvidence(safeIdentity, first.receipt),
       baseline_tree_hash: baseline.hash, target_tree_hash: current.hash,
       certified_excluded_changed_paths: changedExclusions(baseline, current), reason: 'stable_native_proof' });
   } catch (error) {
     if (['target_stale','order_unknown','unknown_commit','invalid_target','head_target_mismatch'].includes(error.message)) {
-      report.action = 'rejected'; report.deploy_required = false;
+      report.action = 'rejected'; report.deploy_required = false; report.result = 'rejected';
     }
     // Do not copy subprocess output, network bodies, credentials or arbitrary paths into logs.
     const known = new Set(['forced','invalid_target','invalid_brain_url','head_target_mismatch','unknown_commit',
       'runtime_drift','brain_projection_changed','native_unsettled','business_unverified','health_unverified',
       'http_unavailable','response_too_large','invalid_json_shape','invalid_git_tree',
       'certification_unavailable','certification_changed','certification_expired','target_stale','order_unknown']);
+    if (error.message === 'request_timeout' || error.code === 'ETIMEDOUT') report.detail = 'timeout';
     report.reason = known.has(error.message) ? error.message : 'preflight_unavailable';
   }
   return report;
@@ -207,7 +242,7 @@ async function main() {
     // Persist the evidence before allowing a no-deploy branch; write failures are fatal.
     await writeFile(config.output, JSON.stringify(report, null, 2) + '\n');
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `deploy_required=${report.deploy_required}\n`);
-    process.stdout.write(`Brain发布预检 action=${report.action} deploy_required=${report.deploy_required} reason=${report.reason}\n`);
+    process.stdout.write(`Brain发布预检 action=${report.action} deploy_required=${report.deploy_required} reason=${report.reason} detail=${report.detail ?? 'unknown'}\n`);
   } catch {
     process.stderr.write('Brain发布预检未能保存有效报告或输出。\n'); process.exitCode = 1;
   }

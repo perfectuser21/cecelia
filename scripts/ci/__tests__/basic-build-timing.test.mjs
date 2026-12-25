@@ -40,6 +40,8 @@ function validate(events,sha){
 test('真实候选build和save/load组合按序记录SHA与非负耗时',t=>{
  const f=fixture(t);assert.equal(f.result.status,0,f.result.stderr+f.result.stdout);validate(f.events,f.sha);
  assert.deepEqual(f.events.map(x=>[x.phase,x.event]),[['image_build','begin'],['image_build','completed'],['image_transfer','begin'],['image_transfer','completed']]);
+ assert.ok(f.result.stderr.includes('RELEASE_STAGE '+f.sha+' build passed sha256:'));
+ assert.ok(f.result.stderr.includes('RELEASE_STAGE '+f.sha+' us_import passed sha256:'));
  assert.ok(f.commands.some(x=>x.includes('save')));assert.ok(f.commands.some(x=>x.includes('load')));
 });
 test('本地真实build只记录构建阶段，不虚构镜像搬运',t=>{
@@ -52,4 +54,5 @@ for(const fault of ['build','partial-build','save','load','remote-sha','local-sh
  assert.ok(f.events.some(x=>x.phase===phase&&x.event==='begin'),'失败阶段必须可定位');
  assert.equal(f.events.some(x=>x.phase===phase&&x.event==='completed'),false);
  assert.equal(f.result.stdout.includes('=== Build complete ==='),false);
+ assert.ok(f.result.stderr.includes('RELEASE_STAGE '+f.sha+' '+(phase==='image_build'?'build':'us_import')+' failed '));
 });
