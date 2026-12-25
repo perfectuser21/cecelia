@@ -64,6 +64,8 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/managed-coding-pause.pg.integration.test.js',
           'src/__tests__/integration/base-sha-reanchor.pg.integration.test.js',
           'src/__tests__/integration/registered-product-grants.pg.integration.test.js',
+          'src/__tests__/integration/agent-lifecycle.integration.test.js',
+          'src/__tests__/integration/brain-endpoint-contracts.test.js',
           'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
           'src/__tests__/integration/verified-merge-reconciliation.pg.integration.test.js',
           'src/__tests__/integration/direct-recovery.pg.integration.test.js',
