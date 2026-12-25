@@ -64,11 +64,13 @@ afterEach(() => {
 });
 
 describe('launchd-patrol manifest 核对', () => {
-  it('全部健康 → anomalies 空且不告警（含废弃名单 frontend/n8n disabled 属预期）', async () => {
-    const r = await runLaunchdPatrol({ exec: makeExec(), inContainer: false });
+  it('现役服务健康、旧 smoke-nightly 未安装时不探测旧服务、不告警', async () => {
+    const exec = makeExec({ notLoaded: ['com.cecelia.smoke-nightly'] });
+    const r = await runLaunchdPatrol({ exec, inContainer: false });
     expect(r.ok).toBe(true);
     expect(r.anomalies).toEqual([]);
-    expect(r.checked).toBe(6);
+    expect(exec).not.toHaveBeenCalledWith('launchctl print system/com.cecelia.smoke-nightly');
+    expect(r.checked).toBe(5);
     expect(sendBark).not.toHaveBeenCalled();
     expect(raise).not.toHaveBeenCalled();
     expect(reportIncident).not.toHaveBeenCalled();

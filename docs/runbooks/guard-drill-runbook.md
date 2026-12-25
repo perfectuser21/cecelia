@@ -17,7 +17,7 @@
 |------|------|
 | **文件** | `.github/workflows/heartbeat-sentinel.yml` |
 | **探测频率** | 每 30 分钟（GitHub Actions cron） |
-| **正常职责** | 从 GitHub runner 探测生产 Brain `/api/brain/health` 健康状态 + KV `smoke-nightly-last-run` 时效（<26h） |
+| **正常职责** | 从 GitHub runner 探测生产 Brain `/api/brain/health`，核对 main 上最近一次 Deep Regression 定时运行是否在 26 小时内启动，未完成时是否超过 2 小时 |
 
 **怎么安全弄死（kill_method）**
 
@@ -264,7 +264,7 @@ curl -X POST localhost:5221/api/brain/guard-drill/trigger
 |------|------------|
 | T+0 min | 触发 `gh workflow run heartbeat-sentinel.yml --field probe_url=http://127.0.0.1:19999` |
 | T+1~2 min | GitHub runner 启动，Tailscale 连接成功，探测死端口 → HTTP 000（超时） |
-| T+3 min | 探测 KV smoke-nightly-last-run 时效 → 若过期则额外失败 |
+| T+3 min | 查询 GitHub Actions 的 main 分支 Deep Regression 定时运行，缺失、超期或卡住时告警 |
 | T+3~4 min | 守卫判定 all_ok=false，开 GitHub Issue `[heartbeat-sentinel] 生产心跳异常` |
 | T+4 min | 恢复：用真实生产 URL 重触发（或等下次 cron），Issue 手动关闭 `[DRILL]` |
 
