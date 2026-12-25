@@ -175,6 +175,20 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     expect(traceStepMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['dev', { headed_manual: 'true' }],
+    ['codex_qa', {}],
+    ['codex_test_gen', {}],
+    ['research', { work_kind: 'coding_mutation' }],
+    ['research', { work_kind: 'coding_review' }],
+  ])('%s 不能借显式路由把编码送往旧桥 %j', async (task_type, extra) => {
+    resolveExecutorMock.mockResolvedValue({ machineId: 'xian-m4', executor: 'codex', url: 'http://100.86.57.69:13458' });
+    const payload = { machine: 'xian-m4', executor: 'codex', ...extra };
+    const result = await triggerCeceliaRun({ id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef', task_type, title: '编码', payload });
+    expect(codexFetchCalls()).toHaveLength(0);
+    expect(result.success).toBe(false);
+  });
+
   it('编码任务的显式 override 不能送到手机宿主', async () => {
     resolveExecutorMock.mockResolvedValue({ machineId: 'xian-m4', executor: 'codex', url: 'http://100.86.57.69:13458' });
     const task = { id: 'coding-1', task_type: 'codex_dev', title: '修复回归', payload: { machine: 'xian-m4', executor: 'codex' } };

@@ -63,6 +63,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/managed-script-profile.pg.integration.test.js',
           'src/__tests__/integration/managed-coding-exit-reconcile.pg.integration.test.js',
           'src/__tests__/integration/managed-coding-pause.pg.integration.test.js',
+          'src/__tests__/integration/studio-coding.pg.integration.test.js',
           'src/__tests__/integration/base-sha-reanchor.pg.integration.test.js',
           'src/__tests__/integration/registered-product-grants.pg.integration.test.js',
           'src/__tests__/integration/agent-lifecycle.integration.test.js',

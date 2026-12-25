@@ -130,6 +130,7 @@ function makeSlotBudget({ codexAvailable = true } = {}) {
     dispatchAllowed: true,
     taskPool: { budget: 5, available: 3 },
     user: { mode: 'absent', used: 0 },
+    managedCoding: { available: codexAvailable, running: codexAvailable ? 0 : 3, max: 3 },
     codex: { available: codexAvailable, running: codexAvailable ? 0 : 3, max: 3 },
     budgetState: { state: 'abundant' },
   };
@@ -177,6 +178,26 @@ describe('dispatcher HOL blocking fix', () => {
     checkServerResources.mockReturnValue({ effectiveSlots: 12, metrics: { max_pressure: 0.1 } });
     getRemoteCapacity.mockReturnValue({ online: true, effectiveSlots: 2 });
     getAccountUsage.mockResolvedValue({ account1: { account_id: 'account1', seven_day_pct: 0 } });
+  });
+
+  it.each([undefined, { available: true, running: null, max: 5 }])('受管占用未知时不能借用旧池 %j', async managedCoding => {
+    const { calculateSlotBudget } = await import('../slot-allocator.js');
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    calculateSlotBudget.mockResolvedValue({ ...makeSlotBudget(), managedCoding });
+    const task = makeCodexTask('unknown-budget', 'P0');
+    setupQueryMocks(task.id, task.task_type);
+    mockSelectNextDispatchableTask.mockResolvedValueOnce(task);
+    expect(await dispatchNextTask([])).toMatchObject({ dispatched: false, reason: 'codex_pool_full' });
+  });
+
+  it.each(['code_review', 'research'])('%s 显式 Codex 不借用受管编程预算', async task_type => {
+    const { calculateSlotBudget } = await import('../slot-allocator.js');
+    const { dispatchNextTask } = await import('../dispatcher.js');
+    calculateSlotBudget.mockResolvedValue(makeSlotBudget({ codexAvailable: false }));
+    const task = { ...makeClaudeTask('other-channel', 'P0'), task_type, payload: { executor: 'codex' } };
+    setupQueryMocks(task.id, task_type);
+    mockSelectNextDispatchableTask.mockResolvedValueOnce(task);
+    expect(await dispatchNextTask([])).toMatchObject({ dispatched: true, task_id: task.id });
   });
 
   it('旧 Claude 额度满时仍可派发有空位的 Codex 任务', async () => {
