@@ -12,33 +12,86 @@ stage_timing_end() {
     timing_phase=''
 }
 stage_snapshot_identity() {
-    [[ "$(candidate_docker inspect "$db" --format '{{.Id}}')" == "$snapshot_container" ]] || return 1
-    [[ "$(candidate_docker inspect "$db" --format '{{index .Config.Labels "cecelia.staging"}}')" == admission-v1 ]] || return 1
-    [[ "$(candidate_docker inspect "$db" --format '{{index .Config.Labels "cecelia.staging.request"}}')" == "$request_id" ]]
+    local value
+    value=$(candidate_docker inspect "$db" --format '{{.Id}}') || return 1
+    [[ "$value" == "$snapshot_container" ]] || return 1
+    value=$(candidate_docker inspect "$db" --format '{{index .Config.Labels "cecelia.staging"}}') || return 1
+    [[ "$value" == admission-v1 ]] || return 1
+    value=$(candidate_docker inspect "$db" --format '{{index .Config.Labels "cecelia.staging.request"}}') || return 1
+    [[ "$value" == "$request_id" ]]
+}
+stage_snapshot_disk_identity() {
+    local daemon filesystem uuid='^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+    [[ "$db" == cecelia-admission-db && "$request_id" =~ $uuid ]] || return 1
+    [[ "${sha:-}" =~ ^[a-f0-9]{40}$ && "${image:-}" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+    daemon=$(candidate_docker info --format '{{.ID}}') || return 1
+    [[ "$daemon" =~ $uuid ]] || return 1
+    filesystem=$(candidate_docker exec "$snapshot_container" stat -f -c %i /var/lib/postgresql/data) || return 1
+    [[ "$filesystem" =~ ^[0-9a-f]+$ && "$filesystem" =~ [1-9a-f] ]] || return 1
+    printf '%s:%s' "$daemon" "$filesystem"
 }
 stage_snapshot_budget() {
-    # BigInt防止shell算术溢出；只接受JS安全范围内的十进制非负整数。
-    node - "$1" "$2" <<'NODE'
-const [e,k]=process.argv.slice(2),max=BigInt(Number.MAX_SAFE_INTEGER);
-if(![e,k].every(x=>/^(0|[1-9][0-9]*)$/.test(x)&&BigInt(x)<=max))process.exit(1);
-const reserve=2n*BigInt(e)+5368709120n,available=1024n*BigInt(k);
-if(reserve>max||available>max||available<=reserve)process.exit(1);
-process.stdout.write(String(reserve));
+    stage_snapshot_measure "$1" "$2"
+}
+stage_snapshot_measure() {
+    node - "$@" <<'NODE'
+const [database_bytes, input, request_id, sha, container_id, image_id, identity] = process.argv.slice(2);
+const max = BigInt(Number.MAX_SAFE_INTEGER);
+const valid = x => /^(0|[1-9][0-9]*)$/.test(x) && BigInt(x) <= max;
+const fromDf = request_id !== undefined;
+let kib = input, dataMount = false;
+if (fromDf) {
+    const [header, ...rows] = input.split('\n');
+    if (rows.length !== 1) process.exit(1);
+    const fields = rows[0].trim().split(/\s+/);
+    const [, total, used, free, percent, mount] = fields;
+    if (fields.length !== 6 || ![total, used, free].every(valid) || total === '0' ||
+        BigInt(used) + BigInt(free) > BigInt(total) || !/^(100|[1-9]?\d)%$/.test(percent)) process.exit(1);
+    kib = free;
+    dataMount = mount === '/var/lib/postgresql/data' &&
+        header.trim().replace(/\s+/g, ' ') === 'Filesystem 1024-blocks Used Available Capacity Mounted on';
+}
+if (![database_bytes, kib].every(valid)) process.exit(1);
+const reserve = 2n * BigInt(database_bytes) + 5368709120n, available = 1024n * BigInt(kib);
+if (reserve > max || available > max) process.exit(1);
+if (available > reserve) {
+    process.stdout.write(fromDf ? `${kib} ${reserve}` : String(reserve));
+} else {
+    if (!identity || !dataMount) process.exit(1);
+    const [daemon_id, filesystem_id] = identity.split(':');
+    process.stdout.write(JSON.stringify({
+        request_id, sha, container_id, image_id, daemon_id, filesystem_id, database_bytes,
+        available_bytes: String(available), required_bytes: String(reserve + 1n),
+        shortfall_bytes: String(reserve + 1n - available),
+    }));
+    process.exitCode = 2;
+}
 NODE
 }
 stage_snapshot_restore() {
-    local estimated available reserve
+    local estimated available reserve before after sample budget
     phase=disk-budget
-    snapshot_container=$(candidate_docker inspect "$db" --format '{{.Id}}')
+    snapshot_container=$(candidate_docker inspect "$db" --format '{{.Id}}' 2>/dev/null) || return 1
     [[ "$snapshot_container" =~ ^[a-f0-9]{64}$ ]] || return 1
-    stage_snapshot_identity
+    stage_snapshot_identity 2>/dev/null || return 1
     estimated=$(docker exec cecelia-node-brain node --input-type=module -e '
       const {default:pg}=await import("pg");const {DB_DEFAULTS}=await import("./src/db-config.js");
       const c=new pg.Client(DB_DEFAULTS);await c.connect();
       try { const r=await c.query("SELECT pg_database_size(current_database())::text AS bytes");process.stdout.write(r.rows[0].bytes); }finally{await c.end();}
-    ')
-    available=$(candidate_docker exec "$snapshot_container" df -Pk /var/lib/postgresql/data | awk 'NR==2 {print $4}')
-    reserve=$(stage_snapshot_budget "$estimated" "$available") || { echo 'Docker盘不足以安全恢复候选快照或容量非法' >&2; return 1; }
+    ' 2>/dev/null) || return 1
+    before=$(stage_snapshot_disk_identity 2>/dev/null) || before=''
+    sample=$(candidate_docker exec "$snapshot_container" df -Pk /var/lib/postgresql/data 2>/dev/null) || return 1
+    if budget=$(stage_snapshot_measure "$estimated" "$sample" "$request_id" "${sha:-}" "$snapshot_container" "${image:-}" "$before" 2>/dev/null); then
+        [[ "$budget" =~ ^[0-9]+[[:blank:]][0-9]+$ ]] || return 1
+        read -r available reserve <<< "$budget"
+    else
+        if [[ $? == 2 && "$budget" == '{"request_id":'*'}' ]] && after=$(stage_snapshot_disk_identity 2>/dev/null) &&
+            [[ "$after" == "$before" ]] && stage_snapshot_identity 2>/dev/null; then
+            printf '[staging-disk] %s\n' "$budget" >&2
+        fi
+        echo 'Docker盘不足以安全恢复候选快照或容量非法' >&2
+        return 1
+    fi
     echo "[staging] request=$request_id sha=$sha database_bytes=$estimated available_kib=$available reserve_bytes=$reserve"
     if [[ "${ENV_REGION:-}" == us ]]; then
         brain_us_disk_budget || { echo '美国数据盘余量不足或未知，禁止快照导出' >&2; return 1; }
