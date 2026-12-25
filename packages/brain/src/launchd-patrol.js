@@ -9,10 +9,8 @@
  * 每 15min（模块自 gate）核对预期服务清单：
  *   - MUST_RUN_DAEMONS：系统域须 enabled + loaded + state=running
  *   - MUST_LOAD_DAEMONS：周期型，须 enabled + loaded（无常驻 pid）
- *   - MUST_LISTEN_PORTS：端口存活（双信号判定点 d172e54a：抓 launchd 管不到的
- *     nohup 孤儿宕机；zenithjoy-api 5200 与进程管理方式解耦）
- *   - EXPECTED_DISABLED：显式废弃名单，出现在 disabled 集合属预期不告警
- *     （判定点 6e9db0a8：frontend 判废弃，5211 已由 docker Dashboard 服务）
+ *   - MUST_LISTEN_PORTS：独立于进程管理方式检查端口存活
+ *   - EXPECTED_DISABLED：仅记录预期停用项，巡检只遍历必查清单
  *
  * 异常 → sendBark（dedupeKey DB 级 6h 去重，跨重启）+ raise P1（小时汇总通道）。
  * 宿主 ssh 不可达 → fail-open 不告警（照 harness-skill-relay 哲学；连续不可达由
@@ -22,21 +20,19 @@ import { existsSync } from 'fs';
 import { raise } from './alerting.js';
 import { sendBark } from './notifier.js';
 import { reportIncident } from './incident-reporter.js';
-import { defaultExec, buildHostCmd } from './host-exec.js';
+import { defaultExecAsync, buildHostCmd } from './host-exec.js';
 
-export const MUST_RUN_DAEMONS = ['com.cecelia.bridge'];
-export const MUST_LOAD_DAEMONS = [
+export const MUST_RUN_DAEMONS = [];
+export const MUST_LOAD_DAEMONS = ['com.cecelia.pf-firewall'];
+export const MUST_LISTEN_PORTS = [];
+export const EXPECTED_DISABLED = [
+  'com.cecelia.frontend',
+  'com.n8n',
+  'com.cecelia.coding-workflow-runner',
+  'com.cecelia.bridge',
   'com.cecelia.bridge-keepalive',
   'com.cecelia.token-refresh',
-  'com.cecelia.pf-firewall',
 ];
-export const MUST_LISTEN_PORTS = [
-  { port: 3457, name: 'cecelia-bridge' },
-  // 5200/5201 已随拆库刀3-T3/T5 整体迁 hk-vps docker（2026-07-15），本机不再监听。
-  // HK 侧存活由容器 healthcheck(unless-stopped) 保障；机外探测另行接入（刀3-T6 范围）。
-];
-// 仅声明用途（manifest 文档），运行逻辑不消费：不告警来自"不在必查名单"
-export const EXPECTED_DISABLED = ['com.cecelia.frontend', 'com.n8n', 'com.cecelia.coding-workflow-runner'];
 
 const INTERVAL_MS = parseInt(
   process.env.LAUNCHD_PATROL_INTERVAL_MS || String(15 * 60 * 1000),
@@ -64,14 +60,14 @@ export async function runLaunchdPatrol(opts = {}) {
   if (now - lastRunAt < INTERVAL_MS) return { skipped: true };
   lastRunAt = now;
 
-  const exec = opts.exec || defaultExec;
+  const exec = opts.exec || defaultExecAsync;
   const inContainer = opts.inContainer ?? existsSync('/.dockerenv');
   const run = (cmd) => exec(buildHostCmd(cmd, inContainer, opts.keyExistsFn));
 
   // 首条命令兼做连通性探针：宿主不可达 → fail-open（不告警服务异常）
   let disabledOut;
   try {
-    disabledOut = run('launchctl print-disabled system');
+    disabledOut = await run('launchctl print-disabled system');
   } catch (e) {
     console.warn('[launchd-patrol] 宿主不可达，本轮跳过：', e.message?.slice(0, 200));
     return { ok: false, reason: 'host_unreachable' };
@@ -87,7 +83,7 @@ export async function runLaunchdPatrol(opts = {}) {
     }
     let printOut;
     try {
-      printOut = run(`launchctl print system/${label}`);
+      printOut = await run(`launchctl print system/${label}`);
     } catch {
       anomalies.push(`not_loaded:${label}`);
       continue;
@@ -99,7 +95,7 @@ export async function runLaunchdPatrol(opts = {}) {
 
   for (const { port, name } of MUST_LISTEN_PORTS) {
     try {
-      run(`nc -z -G 3 localhost ${port}`);
+      await run(`nc -z -G 3 localhost ${port}`);
     } catch {
       anomalies.push(`port_down:${port}(${name})`);
     }
