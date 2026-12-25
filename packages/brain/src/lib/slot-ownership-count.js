@@ -1,6 +1,7 @@
 import pool from '../db.js';
 import { deterministicScriptSql } from './code-script-policy.js';
-import { CODEX_SLOT_TASK_TYPES, TASK_TYPE_REGISTRY, isExternalWorkerTask } from './task-type-registry.js';
+import { CODEX_SLOT_TASK_TYPES, TASK_TYPE_REGISTRY, TICK_DISPATCH_EXCLUDED, isExternalWorkerTask } from './task-type-registry.js';
+import { tickTaskOwnershipSql } from './tick-task-ownership.js';
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
 
 export async function countCeceliaInProgress() {
@@ -17,13 +18,29 @@ export async function countCeceliaInProgress() {
   }
 }
 
-export async function getQueueDepth() {
+export async function getQueueCounts() {
   try {
-    const r = await pool.query("SELECT COUNT(*) FROM tasks WHERE status='queued'");
-    return parseInt(r.rows[0].count, 10);
+    const { rows: [row] } = await pool.query(`
+      SELECT COUNT(*) AS count, COUNT(*) FILTER (
+        WHERE ${tickTaskOwnershipSql('t', 1)}
+          AND t.payload->'registered_qa_author' IS NULL
+          AND COALESCE(t.payload->>'coding_workflow', '') NOT IN ('true', 't')
+          AND COALESCE(t.payload->>'harness_mode', '') NOT IN ('true', 't')
+          AND t.payload->'kernel_continuation' IS DISTINCT FROM 'true'::jsonb
+          AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-v2'
+          AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-foundation-v1'
+          AND NOT ${nativeAgentOwnerSql('t.id')}
+      ) AS eligible
+      FROM tasks t WHERE t.status='queued'
+    `, [[...TICK_DISPATCH_EXCLUDED]]);
+    return { total: Number(row.count), eligible: Number(row.eligible ?? row.count) };
   } catch {
-    return 0;
+    return { total: 0, eligible: 0 };
   }
+}
+
+export async function getQueueDepth() {
+  return (await getQueueCounts()).total;
 }
 
 export async function countCodexInProgress() {
@@ -54,6 +71,39 @@ export async function countManagedCodingInProgress() {
 
 const externalWorkerTypes = Object.keys(TASK_TYPE_REGISTRY).filter(task_type => isExternalWorkerTask({ task_type }));
 
+const stoppedCommander = `tasks.executor_kind='openclaw-agent' AND tasks.claimed_by='workflow-commander-v2'
+  AND NOT (tasks.result ? 'workflow_common_runner')
+  AND (NOT (tasks.payload ? 'current_run_id') OR tasks.payload->>'current_run_id'=r.run_id)
+  AND (l.task_id IS NULL OR l.released_at IS NOT NULL)
+  AND control @> '{"phase":"blocked","launch_state":"sent","execution_stopped":true}'::jsonb
+  AND control->>'resume_condition' IN ('recovery_budget_exhausted','no_compatible_verified_fallback')
+  AND control#>>'{verification,verdict}' IN ('FAIL','INCONCLUSIVE')
+  AND control->'envelope'=envelope AND control->'delivery'=delivery AND tasks.result->'delivery'=delivery
+  AND r.context->>'source'='workflow-commander-v2' AND r.ended_at BETWEEN r.started_at AND statement_timestamp()
+  AND r.run_id ~ '^wfd-[a-f0-9-]+$' AND envelope->>'run_id'=r.run_id
+  AND envelope->>'protocol'='commander-v2' AND envelope->>'task_id'=tasks.id::text
+  AND envelope->'workflow_key'=tasks.payload->'workflow_key' AND envelope->'input'=tasks.payload->'workflow_input'
+  AND envelope#>>'{definition,snapshot_sha256}' ~ '^[a-f0-9]{64}$'
+  AND envelope#>'{definition,snapshot_sha256}'=tasks.payload#>'{workflow_definition,snapshot_sha256}'
+  AND envelope->>'input_sha256' ~ '^[a-f0-9]{64}$'
+  AND (envelope->'attempt')::text ~ '^[1-9][0-9]*$' AND envelope->'owner_epoch'=envelope->'attempt'
+  AND delivery->'protocol'=envelope->'protocol' AND delivery->'task_id'=envelope->'task_id'
+  AND delivery->'run_id'=envelope->'run_id' AND delivery->'attempt'=envelope->'attempt'
+  AND delivery->'owner_epoch'=envelope->'owner_epoch' AND delivery->'input_sha256'=envelope->'input_sha256'
+  AND delivery->'definition'=envelope->'definition' AND delivery->'input'=envelope->'input'
+  AND ((delivery->>'status'='completed' AND r.status='success' AND control#>>'{failure,reason}'='verification_failed')
+    OR (delivery->>'status' IN ('failed','blocked') AND r.status='failed' AND control#>>'{failure,reason}'='execution_failed'))
+  AND NOT EXISTS (SELECT FROM task_runs other WHERE other.task_id=tasks.id AND other.id<>r.id
+    AND (other.ended_at IS NULL OR other.ended_at>r.started_at OR other.status IS NULL
+      OR other.status NOT IN ('success','failed','timeout','cancelled')))
+  AND NOT EXISTS (SELECT FROM device_locks WHERE locked_by=tasks.id::text)`;
+
+function recoveryExpired({ deadline, cleanup }, observedAt) {
+  const end = Date.parse(deadline), final = Date.parse(cleanup);
+  return end <= final && final <= observedAt
+    && new Date(end).toISOString() === deadline && new Date(final).toISOString() === cleanup;
+}
+
 // Baseline and exclusion candidates share one PostgreSQL snapshot. Revalidation may
 // only retain that original exclusion set, never subtract newly appearing tasks.
 function ownershipQuery() {
@@ -64,15 +114,24 @@ function ownershipQuery() {
       jsonb_build_object('id',tasks.id,'executor_kind',tasks.executor_kind,'task_type',tasks.task_type,
         'claimer',tasks.claimed_by,'claim_epoch',tasks.claimed_at::text,
         'lease_source',l.source,'lease_claimer',l.claimer,'lease_epoch',l.claimed_at::text,
-        'lease_until',l.lease_until::text,'released_at',l.released_at::text) AS identity,
+        'lease_until',l.lease_until::text,'released_at',l.released_at::text,
+        'stopped',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object(
+          'run',r.run_id,'task_version',tasks.xmin::text,'run_version',r.xmin::text,'lease_version',l.xmin::text,
+          'deadline',envelope->>'deadline_at','cleanup',envelope->>'cleanup_deadline_at') END) AS identity,
       COALESCE(length(trim(tasks.claimed_by))>0 AND tasks.claimed_at IS NOT NULL
         AND NOT COALESCE(tasks.payload ? 'invocation',false)
         AND NOT ${nativeAgentOwnerSql('tasks.id')}
-        AND ((tasks.executor_kind='headed-session'
+        AND CASE WHEN tasks.task_type='workflow_dispatch' AND tasks.payload->>'commander_protocol'='commander-v2'
+          THEN ${stoppedCommander}
+          ELSE (tasks.executor_kind='headed-session'
           AND (l.task_id IS NULL OR l.released_at IS NOT NULL OR (${sameClaim})))
           OR (tasks.executor_kind='external-worker' AND tasks.task_type=ANY($1::text[])
-            AND (${sameClaim}) AND l.lease_until>clock_timestamp())),false) AS independent
+            AND (${sameClaim}) AND l.lease_until>clock_timestamp()) END,false) AS independent
     FROM tasks LEFT JOIN task_leases l ON l.task_id=tasks.id
+    LEFT JOIN task_runs r ON tasks.task_type='workflow_dispatch' AND tasks.payload->>'commander_protocol'='commander-v2'
+      AND r.task_id=tasks.id AND r.run_id=tasks.payload->>'run_id'
+    CROSS JOIN LATERAL (SELECT tasks.result->'workflow_control' AS control,
+      r.context->'commander_envelope' AS envelope,r.result->'delivery' AS delivery) proof
     WHERE tasks.status='in_progress'
       AND tasks.payload->>'decomposition' IS NULL
       AND (tasks.payload->>'requires_cortex' IS NULL OR tasks.payload->>'requires_cortex'!='true')
@@ -88,7 +147,11 @@ async function runtimeOwners() {
     const { getTaskLaunchIds } = await import('../drain.js');
     const processes = getActiveProcesses();
     if (!Array.isArray(processes)) throw Error('registry observation unavailable');
-    return { ok: true, ids: new Set([...processes.map(entry => entry.taskId), ...getTaskLaunchIds()]) };
+    return {
+      ok: true,
+      ids: new Set([...processes.map(entry => entry.taskId), ...getTaskLaunchIds()]),
+      runs: new Set(processes.map(entry => entry.runId)),
+    };
   } catch {
     return { ok: false };
   }
@@ -96,6 +159,7 @@ async function runtimeOwners() {
 
 /** Only proven independent ownership subtracts from the original per-Task baseline. */
 export async function countAutoDispatchInProgress() {
+  const observedAt = Date.now();
   const before = await runtimeOwners();
   let baseline;
   try {
@@ -117,6 +181,8 @@ export async function countAutoDispatchInProgress() {
     if (!after.ok) return used;
     const stable = new Set(checked.independent_tasks.map(item => JSON.stringify(item)));
     const excluded = candidates.filter(item => stable.has(JSON.stringify(item))
+      && (!item.stopped || (recoveryExpired(item.stopped, observedAt)
+        && !before.runs.has(item.stopped.run) && !after.runs.has(item.stopped.run)))
       && !before.ids.has(item.id) && !after.ids.has(item.id)).length;
     return used - excluded;
   } catch {
