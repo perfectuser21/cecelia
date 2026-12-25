@@ -54,21 +54,43 @@ test('缺失SHA、未知commit、HEAD不符和非祖先明确拒绝，不回原�
   git(f.root, 'reset', '--hard', f.a); await rejected(f.a);
   f.state.git_sha = 'f'.repeat(40); f.receipt.git_sha = f.state.git_sha; f.health.git_sha = f.state.git_sha; await rejected();
 });
-test('任何不完整、失败、隔离或身份不一致的native证明都回原发布', async t => {
+test('缺失、失败和隔离回原发布，忙或身份矛盾拒绝触发', async t => {
   const f = await fixture(t); const baseline = structuredClone([f.state,f.health]);
-  const cases = [() => f.state.settled = false, () => f.state.status = 'running', () => f.state.status = 'failed', () => f.state.status = 'rolled_back',
-    () => delete f.state.settlement, () => f.receipt.outcome = 'failed', () => f.receipt.git_sha = 'a'.repeat(40), () => f.receipt.image_id = 'invalid',
-    () => f.receipt.container_id = 'short', () => f.receipt.deployment_id = 'unknown', () => f.receipt.version = 'bad', () => f.receipt.confirmed_at = 'bad',
-    () => delete f.receipt.business_readback, () => f.receipt.business_readback.status = 'failed', () => f.receipt.business_readback.scope = 'write',
-    () => f.receipt.business_readback.container_id = 'c'.repeat(64), () => f.health.status = 'degraded', () => f.health.git_sha = 'c'.repeat(40),
-    () => f.health.version = '1.2.4', () => f.health.runtime.isolated = true, () => f.health.runtime.background_automation = false];
-  for (const change of cases) {
+  const deploy = [
+    () => f.state.settled = false,
+    () => f.state.status = 'failed',
+    () => f.state.status = 'rolled_back',
+    () => delete f.state.settlement,
+    () => delete f.receipt.business_readback,
+    () => f.receipt.business_readback.status = 'failed',
+    () => f.receipt.business_readback.scope = 'write',
+    () => f.health.status = 'degraded',
+    () => f.health.runtime.isolated = true,
+    () => f.health.runtime.background_automation = false,
+  ];
+  const reject = [
+    () => f.state.status = 'running',
+    () => f.receipt.outcome = 'failed',
+    () => f.receipt.git_sha = 'a'.repeat(40),
+    () => f.receipt.image_id = 'invalid',
+    () => f.receipt.image_id = [f.receipt.image_id],
+    () => f.receipt.container_id = 'short',
+    () => f.receipt.deployment_id = 'unknown',
+    () => f.receipt.version = 'bad',
+    () => f.receipt.confirmed_at = 'bad',
+    () => f.receipt.business_readback.container_id = 'c'.repeat(64),
+    () => f.health.git_sha = 'c'.repeat(40),
+    () => f.health.version = '1.2.4',
+  ];
+  for (const change of [...deploy, ...reject]) {
     Object.keys(f.state).forEach(k => delete f.state[k]); Object.assign(f.state, structuredClone(baseline[0])); f.receipt = f.state.settlement;
     Object.keys(f.health).forEach(k => delete f.health[k]); Object.assign(f.health, structuredClone(baseline[1]));
-    change(); await assertDecision(f, true);
+    change();
+    const proof = await assertDecision(f, deploy.includes(change));
+    assert.equal(proof.action, deploy.includes(change) ? 'deploy' : 'rejected');
   }
 });
-test('两次观测任何native身份漂移均回原发布', async t => {
+test('两次观测任何native身份漂移均拒绝触发', async t => {
   const f = await fixture(t); const original = structuredClone(f.receipt);
   for (const key of ['git_sha','image_id','container_id','deployment_id','version','confirmed_at']) {
     Object.assign(f.receipt, original); let reads = 0;
@@ -79,7 +101,7 @@ test('两次观测任何native身份漂移均回原发布', async t => {
         res.end(JSON.stringify(copy));
       } else res.end(JSON.stringify(value));
     };
-    await assertDecision(f, true);
+    assert.equal((await assertDecision(f, false)).action, 'rejected', key);
   }
 });
 test('force参数和环境开关都强制原发布', async t => {
@@ -134,17 +156,19 @@ test('Git命令超时回原发布，不把未知产物变为绿色证明', async
   assert.equal(result.code,0); assert.equal(result.report.deploy_required,true);
 });
 
-test('预检区分忙、前次失败、空收据、身份冲突和超时，均保留发布', async t => {
+test('预检区分忙、前次失败、空收据、身份冲突和超时', async t => {
   const f = await fixture(t);
   for (const [status, settlement, detail] of [
     ['running', null, 'busy'], ['rolling_back', null, 'busy'],
-    ['failed', f.receipt, 'previous_failed'], ['rolled_back', null, 'previous_failed'],
+    ['rollback_failed', null, 'previous_failed'], ['failed', f.receipt, 'previous_failed'], ['rolled_back', null, 'previous_failed'],
     ['idle', null, 'receipt_missing'], ['success', {}, 'receipt_missing'],
     ['idle', {...f.receipt, git_sha: 'a'.repeat(40)}, 'identity_mismatch'],
   ]) {
     Object.assign(f.state, {status, settlement, settled: !!settlement});
     const {report} = await f.run(f.a);
-    assert.equal(report.deploy_required, true);
+    const reject = ['busy', 'identity_mismatch'].includes(detail);
+    assert.equal(report.action, reject ? 'rejected' : 'deploy');
+    assert.equal(report.deploy_required, !reject);
     assert.equal(report.reason, 'native_unsettled');
     assert.equal(report.detail, detail);
   }
@@ -159,3 +183,51 @@ test('预检只保存已验证的收据字段', async t => {
   assert.equal(result.report.deploy_required, false);
   assert.doesNotMatch(JSON.stringify(result), /DO_NOT_RECORD/);
 });
+
+test('忙后恢复需要重新获得两次稳定观测，持续忙有界拒绝', async t => {
+  const f = await fixture(t);
+  f.respond = (req,res,value,reads) => res.end(JSON.stringify(reads === 1 ? {status:'running'} : value));
+  const proof = await assertDecision(f, false);
+  assert.equal(proof.action, 'already_current');
+  assert.equal(proof.observed_at.length, 2);
+  assert.equal(f.calls.length, 5);
+  f.calls.length = 0;
+  f.respond = null;
+  f.state.status = 'rolling_back';
+  assert.equal((await assertDecision(f, false)).action, 'rejected');
+  assert.equal(f.calls.length, 3);
+});
+
+test('同一成功收据的业务样本发生变化，拒绝触发', async t => {
+  const f = await fixture(t);
+  f.respond = (req,res,value,reads) => {
+    if (reads === 2) f.receipt.business_readback.task_sample_sha256 = 'd'.repeat(64);
+    res.end(JSON.stringify(value));
+  };
+  assert.equal((await assertDecision(f, false)).action, 'rejected');
+});
+
+for (const fault of ['receipt_http', 'business_health', 'drift_health', 'busy_http']) {
+  test('组合异常不能掩盖身份冲突或未解除的忙状态 ' + fault, async t => {
+    const f = await fixture(t);
+    f.respond = (req,res,value,reads) => {
+      const status = req.url.endsWith('/status');
+      if (fault === 'busy_http' && reads === 1) return res.end('{"status":"running"}');
+      if (fault === 'busy_http' || (fault === 'receipt_http' && !status)) {
+        res.writeHead(503);
+        return res.end('{}');
+      }
+      if (fault === 'receipt_http') f.receipt.git_sha = 'f'.repeat(40);
+      if (fault === 'business_health') {
+        delete f.receipt.business_readback;
+        f.health.git_sha = 'f'.repeat(40);
+      }
+      if (fault === 'drift_health' && reads === 2) {
+        f.receipt.image_id = 'sha256:' + 'f'.repeat(64);
+        f.health.status = 'degraded';
+      }
+      res.end(JSON.stringify(value));
+    };
+    assert.equal((await assertDecision(f, false)).action, 'rejected');
+  });
+}
