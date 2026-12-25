@@ -21,9 +21,10 @@ it('槽位接口和派发共用主机预算，只统计受管编程', async () =
   await client.connect();
   try {
     await client.query(`
-      CREATE TEMP TABLE tasks (id uuid DEFAULT gen_random_uuid(), task_type text, executor_kind text,
-        status text DEFAULT 'in_progress', payload jsonb DEFAULT '{"executor":"codex"}',
-        claimed_by text, claimed_at timestamptz);
+      CREATE TEMP TABLE tasks AS TABLE public.tasks WITH NO DATA;
+      ALTER TABLE tasks ALTER COLUMN id SET DEFAULT gen_random_uuid(),
+        ALTER COLUMN status SET DEFAULT 'in_progress',
+        ALTER COLUMN payload SET DEFAULT '{"executor":"codex"}';
       INSERT INTO tasks(task_type,executor_kind) SELECT 'dev','headed-session' FROM generate_series(1,20);
       INSERT INTO tasks(task_type,executor_kind) SELECT 'codex_dev','external-worker' FROM generate_series(1,4);
       INSERT INTO tasks(task_type,executor_kind,status) VALUES
