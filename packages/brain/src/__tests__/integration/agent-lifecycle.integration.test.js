@@ -11,10 +11,10 @@
  * 场景 1: 任务创建 → 状态为 queued → DB 持久化
  * 场景 2: Agent 拾取任务 → PATCH in_progress → started_at 设置
  * 场景 3: Agent 完成任务 → PATCH completed + pr_url → completed_at 设置
- * 场景 4: 历史合并回写 → result 字段包含 merged:true
+ * 场景 4: 历史合并回写 → success_metrics 字段包含 merged:true
  * 场景 5: 已 completed 的任务不能被重置为 queued（状态机保护）
  *
- * 运行环境：CI e2e-smoke job（含真实 PostgreSQL 服务）
+ * 运行环境：PR 和夜间 Brain 集成检查（真实 PostgreSQL）
  */
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
@@ -25,6 +25,17 @@ import { DB_DEFAULTS } from '../../db-config.js';
 import { cleanupRoutedTasks } from '../helpers/routed-task-cleanup.js';
 
 // ─── Mock 外部依赖（不测 AI 调用，只测任务状态机链路）──────────────────────
+
+const readPr = vi.fn();
+
+vi.mock('../../lib/task-completion-pr.js', async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    verifyTaskCompletionPr: (task, body, options) =>
+      actual.verifyTaskCompletionPr(task, body, { ...options, readPr }),
+  };
+});
 
 vi.mock('../../tick.js', () => ({
   getTickStatus: vi.fn().mockResolvedValue({ loop_running: true, enabled: true }),
@@ -130,7 +141,7 @@ describe('Agent Lifecycle — queued → in_progress → completed（真实 Post
       .post('/api/brain/tasks')
       .send({
         title: '[agent-lifecycle-test] e2e smoke task',
-        description: 'CI e2e-smoke job 自动创建，测试后清理',
+        description: 'CI 集成检查自动创建，测试后清理',
         task_type: 'research',
         priority: 'P2',
         trigger_source: 'api',
@@ -167,27 +178,30 @@ describe('Agent Lifecycle — queued → in_progress → completed（真实 Post
       [taskId]
     );
     expect(dbRes.rows[0].status).toBe('in_progress');
-    // started_at 可能由应用层设置，也可能为 null（取决于实现），核心是状态已更新
+    expect(dbRes.rows[0].started_at).toBeInstanceOf(Date);
   });
 
   // ── 场景 3: 任务完成 → completed + pr_url ─────────────────────────────────
 
-  it('场景3: PATCH completed — 模拟历史合并回写，DB completed_at + pr_url 设置', async () => {
+  it('场景3: 本地已有合并记录时，GitHub 返回 OPEN 拒绝完成，MERGED 允许完成', async () => {
     expect(taskId).toBeDefined();
 
     const prUrl = 'https://github.com/perfectuser21/cecelia/pull/9999';
 
-    // 本地 PG 夹具代表 PR 同步器已记录的合并，测试不访问外部 GitHub。
-    await testPool.query('UPDATE tasks SET pr_url=$1, pr_merged_at=NOW() WHERE id=$2', [prUrl, taskId]);
-    const res = await request(app)
+    const complete = () => request(app)
       .patch(`/api/brain/tasks/${taskId}`)
-      .send({
-        status: 'completed',
-        pr_url: prUrl,
-        result: { merged: true, pr_url: prUrl },
-      })
-      .expect(200);
+      .send({ status: 'completed', pr_url: prUrl, result: { merged: true, pr_url: prUrl } });
 
+    await testPool.query('UPDATE tasks SET pr_url=$1, pr_merged_at=NOW() WHERE id=$2', [prUrl, taskId]);
+    readPr.mockResolvedValueOnce({ url: prUrl, state: 'OPEN' });
+    const rejected = await complete().expect(422);
+    expect(rejected.body.code).toBe('PR_NOT_MERGED');
+    const pending = await testPool.query('SELECT status, completed_at FROM tasks WHERE id=$1', [taskId]);
+    expect(pending.rows[0]).toEqual({ status: 'in_progress', completed_at: null });
+
+    readPr.mockResolvedValueOnce({ url: prUrl, state: 'MERGED', mergedAt: new Date().toISOString() });
+    const res = await complete().expect(200);
+    expect(readPr).toHaveBeenLastCalledWith(prUrl);
     expect(res.body.status).toBe('completed');
 
     // DB 直查验证状态持久化
@@ -211,19 +225,17 @@ describe('Agent Lifecycle — queued → in_progress → completed（真实 Post
 
     expect(res.body.status).toBe('completed');
     expect(res.body.id).toBe(taskId);
+    expect(res.body.success_metrics).toMatchObject({ merged: true, pr_url: res.body.pr_url });
   });
 
   // ── 场景 5: 状态机保护 — completed 不能回退 ───────────────────────────────
 
-  it('场景5: PATCH queued（on completed task）— 应被拒绝或忽略，不能回退状态', async () => {
-    expect(taskId).toBeDefined();
-
-    // 尝试将已完成任务回退到 queued — Brain 应拒绝（4xx）或静默忽略（仍为 completed）
-    const res = await request(app)
+  it('场景5: 已完成任务退回 queued 返回 409，DB 保持 completed', async () => {
+    await request(app)
       .patch(`/api/brain/tasks/${taskId}`)
-      .send({ status: 'queued' });
+      .send({ status: 'queued' })
+      .expect(409);
 
-    // 无论是 400 拒绝还是 200 but 状态不变，DB 中不能变为 queued
     const dbRes = await testPool.query('SELECT status FROM tasks WHERE id = $1', [taskId]);
     expect(dbRes.rows[0].status).toBe('completed');
   });
