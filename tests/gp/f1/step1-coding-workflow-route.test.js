@@ -12,14 +12,14 @@ const request = {
 };
 
 describe('GP F1 step1：用户开发的现役Agent与有头会话准入', () => {
-  it('普通无头编码分类为codex_dev，并解析到实际Codex桥执行者', () => {
+  it('普通无头编码分类为codex_dev，并解析到受管主机执行者', () => {
     const decision = routeWork(request, FACTS);
     expect(decision).toMatchObject({
       canonical_task_type: 'codex_dev', pipeline: 'agent_development',
       orchestrator: 'codex-bridge', default_execution_profile: 'hotfix-v1', repo: 'cecelia', map_scope: ['F1'],
     });
     const task = { task_type: decision.canonical_task_type, status: 'queued', payload: {} };
-    expect(resolveDispatchRoute(task)).toMatchObject({ available: true, route: 'codex-bridge', executor: 'bridge' });
+    expect(resolveDispatchRoute(task)).toMatchObject({ available: true, route: 'managed-coding', executor: 'external-worker' });
     expect(() => assertTaskTypeHasExecutor(task)).not.toThrow();
   });
 

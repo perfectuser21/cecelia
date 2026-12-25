@@ -2452,6 +2452,11 @@ async function triggerAdmittedCeceliaRun(task, toonflowClaim, selectedInvestigat
   if (isRetiredDevelopmentTask(task)) {
     return { success: false, taskId: task?.id, reason: RETIRED_DEVELOPMENT_CODE, error: RETIRED_DEVELOPMENT_CODE, retiredBeforeStart: true };
   }
+  if (isUnassignedCodingTask(task)) {
+    const reason = task.payload?.executor === 'claude' || (task.task_type === 'dev' && !task.payload?.executor && !task.payload?.machine)
+      ? CLAUDE_CHANNEL_RETIRED_CODE : 'coding_executor_unavailable';
+    return { success: false, taskId: task.id, reason, error: reason };
+  }
   if (task.task_type === 'research' && selectedInvestigation !== false) {
     const { codingInvestigationReceipt } = await import('./lib/coding-investigation-relay.js');
     if (selectedInvestigation === true || await codingInvestigationReceipt(pool, task)) {
@@ -2472,11 +2477,6 @@ async function triggerAdmittedCeceliaRun(task, toonflowClaim, selectedInvestigat
 }
 
 async function _triggerCeceliaRunInner(task, toonflowClaim) {
-  if (isUnassignedCodingTask(task)) {
-    const reason = task.payload?.executor === 'claude' || (task.task_type === 'dev' && !task.payload?.executor && !task.payload?.machine)
-      ? CLAUDE_CHANNEL_RETIRED_CODE : 'coding_executor_unavailable';
-    return { success: false, taskId: task.id, reason, error: reason };
-  }
   if (task.task_type === 'codex_dev') return triggerManagedCodingWorker(task, toonflowClaim);
   // 固定调用仍经原run漏斗，动态research配置与普通handler不得改派。
   if (invocationBridgeRequired(task)) {

@@ -249,9 +249,7 @@ export function isUnassignedCodingTask(task) {
       || (payload?.work_kind != null && payload.work_kind !== 'coding_mutation');
   }
   if (UNASSIGNED_CODING_TYPES.includes(type) || CODING_MUTATION_TASK_TYPES.includes(type)) return true;
-  if (payload?.work_kind === 'coding_mutation') return true;
-  return payload?.work_kind === 'coding_review'
-    && !isStandaloneCodingReview(task) && !REVIEW_ISOLATION_TASK_TYPES.includes(type);
+  return payload?.work_kind === 'coding_mutation';
 }
 
 export const RECURRING_CODING_MUTATION_TASK_TYPES = tagged(RECMUT);

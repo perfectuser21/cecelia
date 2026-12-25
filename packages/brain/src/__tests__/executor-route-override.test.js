@@ -181,7 +181,7 @@ describe('triggerCeceliaRun: 显式 executor override 分支（phase 2 单元 1�
     ['codex_qa', {}],
     ['codex_test_gen', {}],
     ['research', { work_kind: 'coding_mutation' }],
-    ['research', { work_kind: 'coding_review' }],
+    ['codex_dev', { headed_manual: 'true' }],
   ])('%s 不能借显式路由把编码送往旧桥 %j', async (task_type, extra) => {
     resolveExecutorMock.mockResolvedValue({ machineId: 'xian-m4', executor: 'codex', url: 'http://100.86.57.69:13458' });
     const payload = { machine: 'xian-m4', executor: 'codex', ...extra };
