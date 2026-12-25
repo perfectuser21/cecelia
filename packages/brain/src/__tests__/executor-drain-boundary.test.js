@@ -1,3 +1,4 @@
+import { execSync } from 'child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const io = vi.hoisted(() => ({ prepare: vi.fn(), activity: null, persisted: null, query: vi.fn() }));
@@ -79,7 +80,12 @@ describe('真实执行入口的发布排空边界', () => {
     const result = await executor.triggerCeceliaRun(task);
     expect(result.success).toBe(true);
     expect(executor.getActiveProcesses().map(entry => entry.taskId)).toContain(task.id);
-    executor.getActiveProcessCount();
+    execSync.mockImplementation(command => command.includes('claude') ? '9' : '');
+    try {
+      expect(executor.getActiveProcessCount()).toBe(1);
+    } finally {
+      execSync.mockReturnValue('');
+    }
     expect(executor.getActiveProcesses().map(entry => entry.taskId)).toContain(task.id);
     await drain.drainTick();
     const status = await drain.getDrainStatus();

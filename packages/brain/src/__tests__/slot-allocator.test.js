@@ -757,34 +757,26 @@ describe('边界条件', () => {
     expect(budget.taskPool.budget).toBe(7 + 4); // available + autoDispatchUsed
   });
 
-  it('DB 授权计数: orphan headless 不再膨胀 totalRunning', async () => {
-    // ps 检测: 6 个进程（3 headed + 3 孤儿 headless，任务已完成但进程未退出）
-    execSync.mockReturnValue(
-      '100 300 claude claude\n' +
-      '200 300 claude claude\n' +
-      '300 300 claude claude\n' +
-      '400 300 claude claude -p "orphan1"\n' +
-      '500 300 claude claude -p "orphan2"\n' +
-      '600 300 claude claude -p "orphan3"\n'
-    );
-    checkServerResources.mockReturnValue({
-      effectiveSlots: 12,
-      metrics: { max_pressure: 0.1 },
-    });
-    // DB: ceceliaUsed=0, autoDispatchUsed=2（只有 2 个真实 in_progress）
+  it('无关 Claude、Codex 进程不触发团队模式，仍扣除真实在途任务', async () => {
+    execSync.mockReturnValue([
+      '100 300 claude claude',
+      '200 300 claude claude --resume s1',
+      '300 300 claude claude',
+      '400 300 claude claude -p orphan',
+      '500 300 codex codex app-server',
+      '600 300 codex codex exec',
+      '700 300 codex codex',
+    ].join('\n'));
     pool.query
-      .mockResolvedValueOnce({ rows: [{ count: '0' }] })  // countCeceliaInProgress
-      .mockResolvedValueOnce({ rows: [{ count: '2' }] })  // countAutoDispatchInProgress
-      .mockResolvedValueOnce({ rows: [{ count: '0' }] })  // getQueueDepth
-      .mockResolvedValueOnce({ rows: [{ count: '0' }] }); // countCodexInProgress
-    const budget = await calculateSlotBudget();
-    // totalRunning = userSlotsUsed(3) + ceceliaUsed(0) + autoDispatchUsed(2) = 5
-    //   (3 orphan headless 不再被计入 — 消除 ps 膨胀)
-    // userReserve = 1 (team mode, 3 headed)
-    // available = 12 - 5 - 1 = 6
-    expect(budget.taskPool.available).toBe(6);
-    expect(budget.taskPool.budget).toBe(6 + 2); // available + autoDispatchUsed
-    expect(budget.dispatchAllowed).toBe(true);
+      .mockResolvedValueOnce({ rows: [{ count: '1' }] })
+      .mockResolvedValueOnce({ rows: [{ count: '2' }] });
+    const status = await getSlotStatus();
+    expect(status.pools.user).toEqual({ mode: 'absent', sessions: [], budget: 0, used: 0, headroom: 0 });
+    expect(status.headless_count).toBe(0);
+    expect(status.pools.cecelia.used).toBe(1);
+    expect(status.pools.task_pool).toEqual({ available: 9, budget: 11, used: 2 });
+    expect(status.dispatch_allowed).toBe(true);
+    expect(execSync).not.toHaveBeenCalled();
   });
 });
 
