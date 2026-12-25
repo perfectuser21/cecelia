@@ -233,8 +233,17 @@ test('停止轮询读锁之前监督进程已清锁，仍确认原进程退出',
   writeFileSync(hook, `
     const fs = require('node:fs');
     const read = fs.readFileSync;
+    const rename = fs.renameSync;
+    // 把停止请求的可见时刻固定在第一次轮询读锁内。
+    let publish;
+    fs.renameSync = (from, to) => {
+      if (to === ${JSON.stringify(file + '.stop')}) publish = () => rename(from, to);
+      else rename(from, to);
+    };
     fs.readFileSync = function(path, ...args) {
-      if (path === ${JSON.stringify(file + '.lock')} && fs.existsSync(${JSON.stringify(file + '.stop')})) {
+      if (path === ${JSON.stringify(file + '.lock')} && publish) {
+        publish();
+        publish = undefined;
         for (let i = 0; i < 500 && fs.existsSync(path); i++)
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
         if (fs.existsSync(path)) throw Error('worker_did_not_unlink');
