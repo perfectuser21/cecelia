@@ -38,6 +38,7 @@ REALERT_MINUTES="${REALERT_MINUTES:-60}"   # 同一故障告警间隔
 DOCKER_ENGINE_RETRY_SECONDS="${DOCKER_ENGINE_RETRY_SECONDS:-60}"  # orbctl start 后等待重试秒数
 DMS_STATE_DIR="${DMS_STATE_DIR:-/tmp}"
 STATE_FILE="${DMS_STATE_DIR}/dead-man-switch.last-alert"
+HTTP_STATE_FILE="${DMS_STATE_DIR}/dead-man-switch.http-last-alert"
 DOCKER_STATE_FILE="${DMS_STATE_DIR}/dead-man-switch.docker-last-alert"
 
 log() {
@@ -63,15 +64,32 @@ bark() {
 }
 
 alert_dedup() {
-  local msg="$1"
+  local msg="$1" state_file="${2:-$STATE_FILE}"
   local now last
   now=$(date +%s)
-  last=$(cat "$STATE_FILE" 2>/dev/null || echo 0)
+  last=$(cat "$state_file" 2>/dev/null || echo 0)
   if (( now - last >= REALERT_MINUTES * 60 )); then
-    bark "$msg" && echo "$now" > "$STATE_FILE"
+    bark "$msg" && echo "$now" > "$state_file"
   else
     log "[dead-man] 故障持续但告警冷却中: $msg"
   fi
+}
+
+brain_http_check() {
+  local attempt
+  for attempt in 1 2; do
+    if "$CURL" -q -s --connect-timeout 3 --max-time 8 -w '\n%{http_code}' \
+      "http://100.79.41.61:5221/api/brain/health" |
+      "$JQ" -Rse '
+        test("\n2[0-9]{2}$") and
+        (.[0:-4] | fromjson | .status == "healthy" or .status == "ok")
+      ' >/dev/null 2>&1; then
+      rm -f "$HTTP_STATE_FILE"
+      log "[dead-man] Brain HTTP 正常（第 ${attempt} 次探测）"
+      return 0
+    fi
+  done
+  alert_dedup "生产 Brain HTTP 健康检查连续两次失败（/api/brain/health）" "$HTTP_STATE_FILE"
 }
 
 # ── docker 引擎看门狗：docker ps 不通 → orbctl start 自愈一次 → 60s 后仍不通 → Bark ──
@@ -103,6 +121,7 @@ docker_engine_check() {
   return 1
 }
 
+brain_http_check || true
 docker_engine_check || true
 
 # ── 预期 job 数：brain 启动时写 scheduler_jobs_expected，加 job 自动同步 ──
