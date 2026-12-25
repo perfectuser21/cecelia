@@ -217,6 +217,15 @@ it('真实账本复盘仅回放截止点内同租户记录，复核重复问题�
   expect(reflect.recommendations).toContain('review_data');
   expect(correct.repeated_issues).toEqual(['["lookup","data"]']);
   expect(evaluation).toMatchObject({baseline_alerts:2,candidate_alerts:1});
+  const {rows:[{result}]}=await fixture.db.query('SELECT result FROM task_runs WHERE run_id=$1',[ids[0]]);
+  for (const field of ['review.task_id','task_id','workflow_definition_version_id','release_id']) {
+    const path=['run_report',...field.split('.')];
+    await fixture.db.query('UPDATE task_runs SET result=jsonb_set($1::jsonb,$2,to_jsonb($3::text)) WHERE run_id=$4',
+      [result,path,randomUUID(),ids[0]]);
+    const response=await post({...body,request_key:randomUUID()}).expect(200);
+    expect(response.body.run.detail.report.verdict,field).toBe('STOP');
+    expect(response.body.spans.map(s=>s.outcome),field).toEqual(['fail','fail','fail']);
+  }
 });
 
 it('同一正式定义的写入、付费与独立读回不符均不放行，其他分支可交付',async()=>{

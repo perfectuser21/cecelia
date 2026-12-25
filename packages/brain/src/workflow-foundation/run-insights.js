@@ -4,7 +4,7 @@ import {UUID} from './contracts.js';
 // 保留数据库的微秒精度，翻页时同刻的多条运行按 run_id 分开。
 const WINDOW_SQL = `
   WITH scoped AS NOT MATERIALIZED (
-    SELECT r.run_id, r.started_at, r.ended_at, r.status, r.result, b.workflow_definition_version_id,
+    SELECT r.run_id, r.task_id, b.release_id, r.started_at, r.ended_at, r.status, r.result, b.workflow_definition_version_id,
       CASE WHEN t.result #>> '{foundation_reconciliation,run_id}' = r.run_id
            THEN t.result #>> '{foundation_reconciliation,status}' END AS reconciled
     FROM task_runs r
@@ -24,7 +24,7 @@ const WINDOW_SQL = `
       AND ($4::timestamptz IS NULL OR (ended_at, run_id) < ($4, $5::text))
     ORDER BY ended_at DESC, run_id DESC LIMIT $6
   )
-  SELECT run_id, workflow_definition_version_id, status, reconciled,
+  SELECT run_id, task_id, release_id, workflow_definition_version_id, status, reconciled,
     to_char(ended_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ended_at,
     round(extract(epoch FROM ended_at - started_at)*1000)::float8 AS duration_ms,
     result->'run_report' AS report, result->'agent_sessions' AS sessions,

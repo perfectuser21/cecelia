@@ -72,8 +72,9 @@ describe('复盘只供人审',()=>{
   const target = {workflow_id,through_run_id:id(12)};
   const issue = {activity_id:'inspect',category:'skill',recovered:false};
   function row(n,issues) {
-    return {run_id:id(n),status:'success',workflow_definition_version_id:id(2),
-      report:{schema_version:1,workflow_id,run_id:id(n),review:{run_id:id(n),issues,suggestion:'保密'}}};
+    const identity = {run_id:id(n),task_id:id(n+20),workflow_definition_version_id:id(2),release_id:id(3)};
+    return {...identity,status:'success',sessions:null,duration_ms:100,
+      report:{...identity,schema_version:1,workflow_id,review:{run_id:id(n),task_id:identity.task_id,issues,suggestion:'保密'}}};
   }
   const history = [row(12,[issue]),row(11,[]),row(10,[issue,issue])];
 
@@ -98,6 +99,29 @@ describe('复盘只供人审',()=>{
     const {verify} = responses([record],[],[record],[{...history[0],report:history[2].report}]);
     expect((await verify(reader('reflect'),'before',target)).status).toBe('UNKNOWN');
     expect((await verify(reader('reflect'),'before',target)).status).toBe('FAIL');
+  });
+
+  it.each(['task_id','review.task_id','workflow_definition_version_id','release_id','schema_version'])(
+    '执行和终点复核均拒绝报告错绑 %s',async field=>{
+      const altered = structuredClone(history);
+      const {report} = altered[1];
+      if (field === 'review.task_id') report.review.task_id = id(90);
+      else report[field] = field === 'schema_version' ? 2 : id(90);
+      const {execute,verify} = responses(altered,history,altered);
+      expect((await execute(reader('reflect'),target)).anomaly).toBe(true);
+      const activity = reader('eval');
+      const {output} = await execute(activity,target);
+      expect((await verify(activity,'end',output)).status).toBe('FAIL');
+    });
+
+  it('同号同结论的原始样本变更也必须拒绝，缺报告不生成建议',async()=>{
+    const altered = structuredClone(history);
+    altered[1].report.review.suggestion = '变更后的建议';
+    const {execute,verify} = responses(history,altered,[{...history[0],report:null}]);
+    const activity = reader('correct');
+    const {output} = await execute(activity,target);
+    expect((await verify(activity,'end',output)).status).toBe('FAIL');
+    expect(await execute(reader('reflect'),target)).toBeNull();
   });
 
   it('样本换单即使结论一样也不通过，缺复盘不得推断为零',async()=>{

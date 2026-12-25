@@ -48,8 +48,9 @@ function inspect(mode){
 test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,47);
+ assert.equal(pr.length,48);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/direct-recovery.pg.integration.test.js').length,1,'直接编程原单复核必须执行一次');
+ assert.equal(pr.filter(file=>file==='src/__tests__/integration/workflow-live.pg.integration.test.js').length,1,'依赖运行与独立核验的真实 PG 回归必须执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/notion-project-delta.pg.integration.test.js').length,1,'项目增量同步回归必须由必需 CI 执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/workflow-authoring-source-isolation.pg.integration.test.js').length,1);
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/verified-merge-reconciliation.pg.integration.test.js').length,1);

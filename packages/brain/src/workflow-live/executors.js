@@ -8,7 +8,7 @@ const limit = 100;
 async function readLedger(pool, target) {
   const {rows} = await pool.query(`
     WITH eligible AS NOT MATERIALIZED (
-      SELECT r.run_id,r.ended_at,r.status,b.workflow_definition_version_id,
+      SELECT r.run_id,r.task_id,b.release_id,r.ended_at,r.status,b.workflow_definition_version_id,
         round(extract(epoch FROM r.ended_at-r.started_at)*1000)::float8 AS duration_ms,
         r.result->'run_report' AS report,r.result->'agent_sessions' AS sessions
       FROM run_definition_bindings b
@@ -52,15 +52,19 @@ async function reviewWindow(pool,reader,target,independent) {
     : (await loadInsightWindow(pool,{tenantId:'default',workflowId:target.workflow_id,
       throughRunId:target.through_run_id,limit}))?.slice(0,limit);
   if (!rows?.length || rows[0].run_id !== target.through_run_id) return null;
-  if (rows.some(({run_id,report})=>report && (report.run_id !== run_id
-    || report.workflow_id !== target.workflow_id || (report.review && report.review.run_id !== run_id)))) {
-    return {anomaly:true};
+  for (const {run_id,task_id,release_id,workflow_definition_version_id,report} of rows) {
+    if (!report || !report.review || !task_id || !release_id || !workflow_definition_version_id) return null;
+    if (report.schema_version !== 1 || report.workflow_id !== target.workflow_id
+      || report.run_id !== run_id || report.review.run_id !== run_id
+      || report.task_id !== task_id || report.review.task_id !== task_id
+      || report.workflow_definition_version_id !== workflow_definition_version_id
+      || report.release_id !== release_id) return {anomaly:true};
   }
   const result = replay(reader,rows);
   if (!result) return null;
   return {
     output:{...target,sample_size:rows.length,human_review_required:true,applied:false,...result},
-    sample:rows.map(row=>row.run_id),
+    sample:definitionDigest(rows.map(({report,status,duration_ms,sessions})=>({report,status,duration_ms,sessions}))),
   };
 }
 
