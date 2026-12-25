@@ -92,18 +92,6 @@ describe('断链#4: code_review decision 路由（initiative scope）', () => {
           }]
         });
       }
-      // 检查是否已有 initiative_verify（返回空 = 没有）
-      if (typeof sql === 'string' && sql.includes('initiative_verify')) {
-        return Promise.resolve({ rows: [] });
-      }
-      // 检查是否已有修复 dev task
-      if (typeof sql === 'string' && sql.includes("LIKE '[修复]%'")) {
-        return Promise.resolve({ rows: [] });
-      }
-      // INSERT INTO cecelia_events
-      if (typeof sql === 'string' && sql.includes('INSERT INTO cecelia_events')) {
-        return Promise.resolve({ rows: [] });
-      }
       // 其余查询（事务、dev task 查询等）
       return Promise.resolve({ rows: [] });
     });
@@ -120,24 +108,13 @@ describe('断链#4: code_review decision 路由（initiative scope）', () => {
     app.use('/api/brain', router);
   });
 
-  it('D1: code_review PASS → 创建 initiative_verify', async () => {
-    setupCodeReviewMock('PASS');
-
-    const res = await request(app)
-      .post('/api/brain/execution-callback')
-      .send({ task_id: taskId, run_id: 'run-1', status: 'AI Done', result: { decision: 'PASS' } });
-
+  it.each([{}, {decision:'PASS'}, {decision:'UNKNOWN'}, {verdict:'FAIL'}])('评审只留原回执，不派生任务 %j', async result => {
+    setupCodeReviewMock();
+    const res = await request(app).post('/api/brain/execution-callback')
+      .send({ task_id: taskId, run_id: 'run-1', status: 'AI Done', result });
     expect(res.status).toBe(200);
-    expect(mockCreateTask).toHaveBeenCalledWith(
-      expect.objectContaining({
-        task_type: 'initiative_verify',
-        project_id: projectId,
-        goal_id: goalId,
-      })
-    );
-    const devCall = mockCreateTask.mock.calls.find(c => c[0]?.task_type === 'dev');
-    expect(devCall).toBeUndefined();
-  }, 10000);
+    expect(mockCreateTask).not.toHaveBeenCalled();
+  });
 
   it('D2: code_review NEEDS_FIX → 原审查留账，不进 initiative_verify', async () => {
     setupCodeReviewMock('NEEDS_FIX');
@@ -236,6 +213,14 @@ describe('断链#6: initiative_verify verdict 处理', () => {
     app = express();
     app.use(express.json());
     app.use('/api/brain', router);
+  });
+
+  it.each([{}, {verdict:'APPROVED', decision:'FAIL'}, {verdict:'APPROVED', l1_count:1}])('无明确一致的验收结论不能完成项目 %j', async result => {
+    setupInitiativeVerifyMock();
+    const res = await request(app).post('/api/brain/execution-callback')
+      .send({ task_id: taskId, run_id: 'run-5', status: 'AI Done', result });
+    expect(res.status).toBe(200);
+    expect(mockPool.query.mock.calls.filter(([sql]) => /UPDATE okr_initiatives SET status = 'done'/.test(sql))).toEqual([]);
   });
 
   it('D5: initiative_verify APPROVED → project status 更新为 completed', async () => {

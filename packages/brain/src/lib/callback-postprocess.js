@@ -137,4 +137,5 @@ export async function writeReviewResult(task_id, result, pool) {
   } else {
     console.warn(`[callback-postprocess] writeReviewResult: ${reviewTask.task_type} ${task_id} 无 parent_task_id，仅写入自身`);
   }
+  return { written: true, decision };
 }

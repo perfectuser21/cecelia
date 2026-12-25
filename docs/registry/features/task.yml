@@ -463,7 +463,7 @@ features:
         - packages/brain/src/__tests__/executor-initiative-skill-map.test.js
         - packages/brain/src/__tests__/executor-input-validation.test.js
         - packages/brain/src/__tests__/executor-local-account-select.test.js
-        - packages/brain/src/__tests__/executor-local-codex-exec.test.js
+        - packages/brain/src/__tests__/executor-prepare-prompt-refactor.test.js
         - packages/brain/src/__tests__/executor-payload-routing.test.js
         - packages/brain/src/__tests__/executor-requeue-learning.test.js
         - packages/brain/src/__tests__/executor-retry-strategy.test.js
@@ -523,7 +523,7 @@ features:
             - packages/brain/src/__tests__/executor-initiative-skill-map.test.js
             - packages/brain/src/__tests__/executor-input-validation.test.js
             - packages/brain/src/__tests__/executor-local-account-select.test.js
-            - packages/brain/src/__tests__/executor-local-codex-exec.test.js
+            - packages/brain/src/__tests__/executor-prepare-prompt-refactor.test.js
             - packages/brain/src/__tests__/executor-payload-routing.test.js
             - packages/brain/src/__tests__/executor-requeue-learning.test.js
             - packages/brain/src/__tests__/executor-retry-strategy.test.js

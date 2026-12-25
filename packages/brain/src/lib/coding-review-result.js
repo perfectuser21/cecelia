@@ -17,3 +17,16 @@ export function codingReviewResult(stdout, code) {
   if (code !== 0) return failed('编码评审进程异常退出，无法确认通过。');
   return { status: 'AI Done', result };
 }
+
+export function initiativeVerificationResult(stdout, code) {
+  if (code !== 0) return failed('项目验收进程异常退出。');
+  try {
+    const result = JSON.parse(stdout);
+    if (['APPROVED', 'NEEDS_REVISION', 'REJECTED'].includes(result?.verdict)) {
+      return { status: 'AI Done', result };
+    }
+  } catch {
+    return failed('项目验收没有返回完整的 JSON 结论。');
+  }
+  return failed('项目验收缺少有效结论。');
+}

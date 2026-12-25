@@ -63,9 +63,10 @@ const REVIEW_SKILL = 'review_skill_binding';
 const RECMUT = 'recurring_coding_mutation';
 
 export const RETIRED_DEVELOPMENT_CODE = 'task_type_retired';
+export const RETIRED_REVIEW_TYPES = Object.freeze(['spec_review', 'code_review_gate']);
 export const RETIRED_DEVELOPMENT_TASK_TYPES = Object.freeze(['coding_workflow', 'sprint_planner', 'sprint_contract_propose', 'sprint_contract_review', 'sprint_generate', 'sprint_evaluate', 'sprint_fix', 'sprint_report', 'harness_planner', 'harness_contract_propose', 'harness_contract_review', 'harness_generate', 'harness_generator', 'harness_ci_watch', 'harness_evaluate', 'harness_fix', 'harness_deploy_watch', 'harness_report', 'harness_initiative', 'harness_task', 'harness_final_e2e', 'harness_intervention', 'golden_path_proposal', 'harness_controller']);
 export const RETIRED_CONTENT_TASK_TYPES = Object.freeze(['content-research', 'content-generate', 'content-review', 'content-export', 'content_publish', 'content-copywriting', 'content-copy-review', 'content-image-review', 'platform_scraper']);
-const retiredDevelopmentTypes = new Set([...RETIRED_DEVELOPMENT_TASK_TYPES, ...RETIRED_CONTENT_TASK_TYPES]);
+const retiredDevelopmentTypes = new Set([...RETIRED_DEVELOPMENT_TASK_TYPES, ...RETIRED_REVIEW_TYPES, ...RETIRED_CONTENT_TASK_TYPES]);
 export function isRetiredDevelopmentTask(task) {
   return retiredDevelopmentTypes.has(task?.task_type)
     || Object.hasOwn(task?.payload ?? {}, 'registered_qa_author')
@@ -111,8 +112,6 @@ export const TASK_TYPE_REGISTRY = Object.freeze({
   strategy_session:    T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, FR]),
   intent_expand:       T('none', false, false, null, 'none', true, true, 'none', true, [V, FR, NOGOAL]),
   cto_review:          T('none', false, false, null, 'kernel', true, true, 'none', true, []),
-  spec_review:         T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO]),
-  code_review_gate:    T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO]),
   prd_review:          T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO]),
   initiative_review:   T('codex-review', false, false, null, 'kernel', true, true, 'none', true, [V, SYS, ANC, FV, REVIEWISO]),
   scope_plan:          T('codex-bridge', false, false, null, 'none', true, true, 'none', true, [V, FR]),
@@ -164,7 +163,7 @@ export function tagged(tag) {
 }
 
 export const TICK_DISPATCH_EXCLUDED = Object.freeze(
-  [...RETIRED_DEVELOPMENT_TASK_TYPES, ...RETIRED_CONTENT_TASK_TYPES, ...Object.entries(TASK_TYPE_REGISTRY).filter(([, e]) => e.db && !e.tick_dispatchable).map(([k]) => k)],
+  [...RETIRED_DEVELOPMENT_TASK_TYPES, ...RETIRED_REVIEW_TYPES, ...RETIRED_CONTENT_TASK_TYPES, ...Object.entries(TASK_TYPE_REGISTRY).filter(([, e]) => e.db && !e.tick_dispatchable).map(([k]) => k)],
 );
 export const GUIDED_TASK_TYPES = tagged(GUIDE);
 export const BACKPRESSURE_BYPASS_TASK_TYPES = tagged(BP);
@@ -245,7 +244,7 @@ export function isStandaloneCodingReview(task) {
 
 export const RECURRING_CODING_MUTATION_TASK_TYPES = tagged(RECMUT);
 export const DB_WHITELISTED_TASK_TYPES = Object.freeze(
-  [...RETIRED_DEVELOPMENT_TASK_TYPES.filter(type=>type!=='harness_controller'), ...RETIRED_CONTENT_TASK_TYPES, ...Object.entries(TASK_TYPE_REGISTRY).filter(([, e]) => e.db).map(([k]) => k)],
+  [...RETIRED_DEVELOPMENT_TASK_TYPES.filter(type=>type!=='harness_controller'), ...RETIRED_REVIEW_TYPES, ...RETIRED_CONTENT_TASK_TYPES, ...Object.entries(TASK_TYPE_REGISTRY).filter(([, e]) => e.db).map(([k]) => k)],
 );
 
 export const EXECUTOR_KIND_FOR_TASK_TYPE = Object.freeze(
@@ -284,8 +283,6 @@ export const SKILL_WHITELIST = Object.freeze({
   'intent_expand': '/intent-expand',  // 意图扩展 → US 本机，查 OKR/Vision 链路补全 PRD
   'initiative_execute': '/dev',       // Initiative 执行 → US 本机，/dev 全流程
   'prd_review': '/prd-review',              // PRD 审查
-  'spec_review': '/spec-review',            // Spec 审查
-  'code_review_gate': '/code-review-gate',  // 代码质量门禁
   'initiative_review': '/initiative-review', // Initiative 整体审查
   'ci_patrol': '/ci-patrol',
   'strategist_decision': '/line-strategist',
@@ -331,8 +328,6 @@ export const LOCATION_MAP = Object.freeze({
   'ci_patrol': 'us',  // CI 巡检 → US 本机（需读本地 repo + gh + Brain DB）
   'strategist_decision': 'us',  // line-strategist 需读 git 历史 + decisions API → US
   'prd_review': 'us',            // PRD 审查 → US 本机 Codex
-  'spec_review': 'us',           // Spec 审查 → US 本机 Codex
-  'code_review_gate': 'us',      // 代码质量门禁 → US 本机 Codex
   'initiative_review': 'us',     // Initiative 整体审查 → US 本机 Codex
   'scope_plan': 'xian',            // Scope 规划 → 西安 Codex (B類，/decomp skill)
   'project_plan': 'xian',          // Project 规划 → 西安 Codex (B類，/decomp skill)
@@ -358,8 +353,6 @@ export const TASK_REQUIREMENTS = Object.freeze({
   'architecture_design':['has_git'],
   'architecture_scan':  ['has_git'],
   'prd_review':         ['has_git'],
-  'spec_review':        ['has_git'],
-  'code_review_gate':   ['has_git'],
   'initiative_review':  ['has_git'],
   'intent_expand':      ['has_git'],
   'initiative_execute': ['has_git'],
@@ -389,6 +382,9 @@ export const TASK_REQUIREMENTS = Object.freeze({
 });
 
 export const EXECUTOR_SKILL_MAP = Object.freeze({
+  knowledge: SKILL_WHITELIST.knowledge,
+  architecture_scan: SKILL_WHITELIST.architecture_scan,
+  arch_review: SKILL_WHITELIST.arch_review,
   'dev': '/dev',           // 写代码：Opus
   'review': '/code-review', // 审查：已迁移到 /code-review
   'qa_init': '/review init', // QA 初始化：设置 CI 和分支保护
@@ -408,8 +404,6 @@ export const EXECUTOR_SKILL_MAP = Object.freeze({
   'intent_expand': '/intent-expand',  // 意图扩展：查 OKR/Vision 链路补全 PRD
   'initiative_execute': '/dev',       // Initiative 执行：/dev 全流程
   'prd_review': '/prd-review',              // PRD 审查
-  'spec_review': '/spec-review',            // Spec 审查
-  'code_review_gate': '/code-review-gate',  // 代码质量门禁
   'initiative_review': '/initiative-review', // Initiative 整体审查
   'scope_plan': '/decomp',        // Phase 3: Scope 内规划下一个 Initiative
   'project_plan': '/decomp',      // Phase 4: Project 内规划下一个 Scope

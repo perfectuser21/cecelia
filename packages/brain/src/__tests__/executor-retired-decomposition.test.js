@@ -42,14 +42,14 @@ describe('退役规划和旧拆解技能覆盖禁止启动', () => {
       .toMatchObject({success:false,reason:'retired_decomposition',retiredBeforeStart:true});
     expect(io.spawn).not.toHaveBeenCalled();
   });
-  it('没有手动签名计划时账本不可用仍按原有硬编码回退',async()=>{
+  it('账本不可用时架构扫描使用已登记的扫描技能',async()=>{
     io.query.mockImplementation(async sql=>{
       if(String(sql).includes('FROM skill_registry')) throw Error('registry unavailable');
       return {rows:[]};
     });
     await executor.triggerCodexReview({id:'unsigned-offline',task_type:'architecture_scan',payload:{}});
     expect(io.spawn).toHaveBeenCalledOnce();
-    expect(io.spawn.mock.calls[0][1].at(-1)).toMatch(/^\/dev\b/);
+    expect(io.spawn.mock.calls[0][1].at(-1)).toMatch(/^\/architect scan\b/);
   });
   it('账本中的旧拆解审核拒绝，相似的新技能正常执行',async()=>{
     io.query.mockImplementation(async sql=>String(sql).includes('FROM skill_registry')

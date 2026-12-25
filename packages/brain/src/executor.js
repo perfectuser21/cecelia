@@ -45,10 +45,11 @@ import { loadCache as _loadCache, getCachedLocation, getCachedConfig, refreshCac
 import { updateTaskStatus } from './task-updater.js';
 import { finalizeTask } from './lib/task-terminal.js';
 import { loadSkillContent } from './execution-shared.js';
-import { codingReviewResult } from './lib/coding-review-result.js';
+import { codingReviewResult, initiativeVerificationResult } from './lib/coding-review-result.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import {
   isStandaloneCodingReview,
+  REVIEW_ISOLATION_TASK_TYPES,
   isRetiredDevelopmentTask,
   isExternalWorkerTask,
   RETIRED_DEVELOPMENT_CODE,
@@ -1683,46 +1684,6 @@ async function _prepareProjectPlanPrompt(task) {
   return `${await _prepareDecompositionPrompt({ ...task, project_id: task.project_id || task.payload?.entity_id || task.payload?.project_id })}\n${formatHint}`;
 }
 
-function _prepareSpecReviewPrompt(task) {
-  // payload.branch 优先，兼容 metadata.branch（两种派发方式）
-  const branch = task.payload?.branch || task.metadata?.branch || '';
-  let taskCardContent = task.description || task.title || '';
-  if (branch) {
-    const worktreeSlug = branch.replace(/^cp-\d{8}-/, '');
-    const taskCardPath = path.join(WORK_DIR, '.claude/worktrees', worktreeSlug, `.task-${branch}.md`);
-    try {
-      taskCardContent = readFileSync(taskCardPath, 'utf-8');
-    } catch {
-      // 降级使用 task.description（description 中已含 Task Card 内容时也有效）
-    }
-  }
-  return `/spec-review\n\n${taskCardContent}`;
-}
-
-function _prepareCodeReviewGatePrompt(task) {
-  // payload.branch 优先，兼容 metadata.branch
-  const branch = task.payload?.branch || task.metadata?.branch || '';
-  let diffContent = '';
-  if (branch) {
-    const worktreeSlug = branch.replace(/^cp-\d{8}-/, '');
-    const worktreePath = path.join(WORK_DIR, '.claude/worktrees', worktreeSlug);
-    try {
-      // 用 origin/main..HEAD 确保拿到完整的分支改动（不含 origin/main 本身）
-      diffContent = execSync('git diff origin/main..HEAD', {
-        cwd: worktreePath,
-        encoding: 'utf-8',
-        timeout: 15000,
-      });
-    } catch {
-      // ignore diff errors
-    }
-  }
-  const basePrompt = task.description || task.title || '';
-  return diffContent
-    ? `/code-review-gate\n\n${basePrompt}\n\n## Git Diff\n\`\`\`diff\n${diffContent}\n\`\`\``
-    : `/code-review-gate\n\n${basePrompt}`;
-}
-
 function _prepareTalkPrompt(task) {
   return `请完成以下任务，你可以创建/编辑 markdown 文档，但不能修改任何代码文件：
 
@@ -1880,8 +1841,6 @@ const _TASK_ROUTES = {
   architecture_design:      _prepareArchitectureDesignPrompt,
   decomp_review:            _prepareDecompReviewPrompt,
   prd_review:               _preparePrdReviewPrompt,
-  spec_review:              _prepareSpecReviewPrompt,
-  code_review_gate:         _prepareCodeReviewGatePrompt,
   initiative_review:        _prepareInitiativeReviewPrompt,
   talk:                     _prepareTalkPrompt,
   review:                   _prepareCodeReviewArgs,
@@ -1952,7 +1911,6 @@ async function persistManagedCodingRun(taskId, runId) {
 }
 
 /**
- * 触发本机 Codex CLI 执行审查任务（spec_review / code_review_gate / prd_review / initiative_review）。
  * 使用独立锁池 /tmp/codex-review-locks/（MAX=2），不占动态派发槽位。
  *
  * @param {Object} task - The task object from database
@@ -1960,6 +1918,9 @@ async function persistManagedCodingRun(taskId, runId) {
  */
 async function triggerCodexReview(task) {
   assertExternalExecutionAllowed();
+  if (isRetiredDevelopmentTask(task)) {
+    return { success: false, taskId: task.id, reason: RETIRED_DEVELOPMENT_CODE, retiredBeforeStart: true };
+  }
   if (isRetiredDecomposition(task)) return { success: false, taskId: task?.id, reason: RETIRED_DECOMPOSITION, retiredBeforeStart: true };
   // 仅手动入口可提供已绑定任务行的计划；无计划的既有自动调用保留原解析。
   const manualSkillPlan=consumeReviewSkill(task);
@@ -1982,6 +1943,9 @@ async function triggerCodexReview(task) {
     // 获取 prompt 内容
     const promptContent = manualSkillPlan.found ? await preparePrompt(task,manualSkillPlan.skill) : await preparePrompt(task);
 
+    if (/^\s*\/(?:dev|spec-review|code-review-gate)(?=\s|$)/.test(promptContent)) {
+      return { success: false, taskId: task.id, reason: RETIRED_DEVELOPMENT_CODE, retiredBeforeStart: true };
+    }
     // 动态账本可能仍绑定退役命令；以最终实际提示词判定，避免二次解析出现漂移。
     // 明确标记尚未启动，让调用方按本次认领和设备锁版本处理。
     if ((task.task_type === 'architecture_scan' || task.task_type === 'arch_review') &&
@@ -2034,11 +1998,13 @@ async function triggerCodexReview(task) {
       env: { ...process.env, TASK_ID: task.id, RUN_ID: runId, BRAIN_URL: process.env.BRAIN_URL || 'http://localhost:5221' },
     }));
 
-    // 编码评审的 JSON 可能跨数据块和 exit 事件，等 close 后统一解码。
+    // 结构化结论可能跨数据块和 exit 事件，等 close 后统一解码。
+    const parseResult = codingReview ? codingReviewResult
+      : task.task_type === 'initiative_verify' ? initiativeVerificationResult : null;
     const chunks = [];
     let stdout = '';
     child.stdout?.on('data', (d) => {
-      if (codingReview) chunks.push(Buffer.from(d));
+      if (parseResult) chunks.push(Buffer.from(d));
       else stdout += d.toString();
     });
     let stderr = '';
@@ -2046,7 +2012,7 @@ async function triggerCodexReview(task) {
 
     let settled = false;
     function beginCompletion() {
-      if (!codingReview) return true;
+      if (!parseResult) return true;
       if (settled) return false;
       settled = true;
       return true;
@@ -2074,10 +2040,10 @@ async function triggerCodexReview(task) {
       }
     });
 
-    child.on(codingReview ? 'close' : 'exit', async (code) => {
+    child.on(parseResult ? 'close' : 'exit', async (code) => {
       if (!beginCompletion()) return;
       try { unlinkSync(lockFile); } catch {}
-      if (codingReview) {
+      if (parseResult) {
         try { stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
         catch { stdout = ''; }
       }
@@ -2129,13 +2095,13 @@ async function triggerCodexReview(task) {
 
       // 尝试从输出中提取 JSON verdict 并回调 Brain
       try {
-        const jsonMatch = !codingReview && stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
+        const jsonMatch = !parseResult && stdout.match(/\{[\s\S]*"verdict"\s*:\s*"(PASS|FAIL)"[\s\S]*\}/);
         const verdict = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
         const brainUrl = process.env.BRAIN_URL || 'http://localhost:5221';
         const payload = {
           task_id: task.id,
           run_id: runId,
-          ...(codingReview ? codingReviewResult(stdout, code) : {
+          ...(parseResult ? parseResult(stdout, code) : {
             status: code === 0 ? 'AI Done' : 'AI Failed',
             result: verdict || { verdict: code === 0 ? 'PASS' : 'FAIL', summary: stdout.slice(-500) },
           }),
@@ -2460,131 +2426,6 @@ async function triggerMiniMaxExecutor(task) {
   }
 }
 
-// ============================================================
-// Local Codex CLI executor（spec_review / code_review_gate 专用）
-// ============================================================
-// 独立 /tmp/codex-review-locks 池（固定 2-slot），使用 codex-bin exec 执行。
-// 不走 cecelia-bridge，不占用 cecelia-run 的 10-slot 池。
-// prompt 携带完整 Task Card + git diff，帮助审查 agent 了解变更上下文。
-// ============================================================
-
-const REVIEW_LOCK_DIR = '/tmp/codex-review-locks';
-const MAX_REVIEW_SLOTS = 2;
-
-/**
- * Trigger local Codex CLI for spec_review / code_review_gate.
- * Uses separate /tmp/codex-review-locks pool (max 2 slots).
- * Spawns codex-bin exec with full Task Card + git diff prompt.
- * @param {Object} task
- * @returns {Object} { success, taskId, runId, executor }
- */
-async function triggerLocalCodexExec(task) {
-  const CODEX_BIN = process.env.CODEX_BIN || '/opt/homebrew/bin/codex-bin';
-  const CODEX_HOME = process.env.CODEX_REVIEW_HOME || process.env.CODEX_HOME || '';
-  const CODEX_MODEL = process.env.CODEX_REVIEW_MODEL || process.env.CODEX_MODEL || 'gpt-5.4';
-  const REPO_ROOT = process.env.CECELIA_WORK_DIR || '/Users/administrator/perfect21/cecelia';
-  const WEBHOOK_URL = process.env.CECELIA_WEBHOOK_URL || 'http://localhost:5221/api/brain/execution-callback';
-  const runId = generateRunId(task.id);
-
-  try {
-    console.log(`[executor] Local Codex CLI for task=${task.id} type=${task.task_type}`);
-
-    // --- Acquire review slot (atomic mkdir) ---
-    await mkdir(REVIEW_LOCK_DIR, { recursive: true });
-    let slotPath = null;
-    for (let i = 1; i <= MAX_REVIEW_SLOTS; i++) {
-      const candidate = path.join(REVIEW_LOCK_DIR, `slot-${i}`);
-      try {
-        execSync(`mkdir "${candidate}"`, { stdio: 'pipe' });
-        slotPath = candidate;
-        break;
-      } catch {
-        // slot occupied, try next
-      }
-    }
-    if (!slotPath) {
-      console.log(`[executor] Review slots full (max=${MAX_REVIEW_SLOTS}), requeueing task=${task.id}`);
-      return { success: false, taskId: task.id, error: 'review_slots_full', executor: 'local-codex' };
-    }
-
-    // Write slot info
-    writeFile(path.join(slotPath, 'info.json'), JSON.stringify({
-      task_id: task.id, pid: process.pid,
-      started: new Date().toISOString(), type: task.task_type,
-    })).catch(() => {});
-
-    // --- Build rich prompt (Task Card + git diff) ---
-    const branch = task.metadata?.branch || (task.title || '').replace(/^(Spec|Code) Review:\s*/, '').trim();
-    let taskCardContent = '';
-    let gitDiff = '';
-
-    if (branch) {
-      try {
-        const worktreeList = execSync(
-          `git -C "${REPO_ROOT}" worktree list --porcelain 2>/dev/null`,
-          { encoding: 'utf8' }
-        );
-        const wtLines = worktreeList.split('\n');
-        let currentWtPath = '';
-        let foundWtPath = '';
-        for (const line of wtLines) {
-          if (line.startsWith('worktree ')) { currentWtPath = line.slice('worktree '.length).trim(); }
-          else if (line.startsWith('branch refs/heads/') && line.includes(branch)) {
-            foundWtPath = currentWtPath; break;
-          }
-        }
-        if (foundWtPath) {
-          const taskCardPath = path.join(foundWtPath, `.task-${branch}.md`);
-          try { taskCardContent = readFileSync(taskCardPath, 'utf8'); } catch { /* no task card yet */ }
-          try {
-            gitDiff = execSync(
-              `git -C "${foundWtPath}" diff origin/main..HEAD 2>/dev/null || git -C "${foundWtPath}" diff HEAD~1..HEAD 2>/dev/null || true`,
-              { encoding: 'utf8', maxBuffer: 512 * 1024 }
-            );
-          } catch { /* no diff */ }
-        }
-      } catch (err) {
-        console.warn(`[executor] Worktree lookup failed for branch ${branch}: ${err.message}`);
-      }
-    }
-
-    const skill = task.task_type === 'spec_review' ? '/spec-review' : '/code-review-gate';
-    let promptContent = `${skill}\n\n## 任务信息\n${task.description || task.title || ''}\n\n`;
-    if (taskCardContent) {
-      promptContent += `## Task Card 内容\n\`\`\`markdown\n${taskCardContent}\n\`\`\`\n\n`;
-    }
-    if (gitDiff) {
-      promptContent += `## Git Diff (main..HEAD)\n\`\`\`diff\n${gitDiff.slice(0, 30000)}\n\`\`\`\n\n`;
-    }
-
-    // --- Write prompt to temp file, spawn codex-bin via shell script ---
-    const tmpPromptFile = `/tmp/codex-review-prompt-${task.id}.txt`;
-    const tmpScriptFile = `/tmp/codex-review-runner-${task.id}.sh`;
-    await writeFile(tmpPromptFile, promptContent);
-    const scriptContent = [
-      '#!/bin/bash',
-      `CODEX_HOME="${CODEX_HOME}" "${CODEX_BIN}" exec --model "${CODEX_MODEL}" --sandbox danger-full-access "$(cat '${tmpPromptFile}')" 2>&1`,
-      'EXIT=$?',
-      `rm -f "${tmpPromptFile}" 2>/dev/null; rm -rf "${slotPath}" 2>/dev/null; rm -f "${tmpScriptFile}" 2>/dev/null`,
-      `curl -s -X POST "${WEBHOOK_URL}" -H "Content-Type: application/json" \${CECELIA_INTERNAL_TOKEN:+-H "Authorization: Bearer $CECELIA_INTERNAL_TOKEN"} \\`,
-      `  -d "{\\"task_id\\":\\"${task.id}\\",\\"run_id\\":\\"${runId}\\",\\"status\\":\\"AI Done\\",\\"exit_code\\":$EXIT}" \\`,
-      '  --max-time 10 2>/dev/null || true',
-    ].join('\n');
-    await writeFile(tmpScriptFile, scriptContent, { mode: 0o755 });
-
-    const proc = await withLegacyRelayExecution({pool,location:os.hostname(),provider:'codex',credentialIdentity:CODEX_HOME,repo:task.payload?.repo??task.repo_hint},()=>spawn('bash', [tmpScriptFile], { detached: true, stdio: 'ignore' }));
-    proc.unref();
-    // 打标：本地 codex-bin spawn → brain-local
-    await setExecutorKind(task.id, EXECUTOR_KIND_FOR.__local_spawn);
-
-    console.log(`[executor] Local Codex spawned task=${task.id} pid=${proc.pid} slot=${path.basename(slotPath)}`);
-    return { success: true, taskId: task.id, runId, executor: 'local-codex', pid: proc.pid };
-  } catch (err) {
-    console.error(`[executor] Local Codex error for task=${task.id}: ${err.message}`);
-    return { success: false, taskId: task.id, error: err.message, executor: 'local-codex' };
-  }
-}
-
 /**
  * Trigger cecelia-run for a task.
  *
@@ -2597,7 +2438,6 @@ async function triggerLocalCodexExec(task) {
 // 路由规则（v2.3 — 以 task-router.js LOCATION_MAP 为唯一 SSOT）：
 //   location='hk'   → HK MiniMax
 //   location='xian' → 西安 Codex Bridge
-//   us + spec_review/code_review_gate → 本机 Codex CLI（独立 2-slot 池）
 //   location='us'   → 原 US cecelia-bridge（Claude Code）——已退役，返回 claude_channel_retired（任务 76a160b3）
 // 注意：Coding 通道（dev/codex_dev/initiative_plan 等）在 task-router.js 中标注为 'us'，
 //       不需要在此维护第二份白名单，改 task-router.js 即可影响路由。
@@ -2660,7 +2500,7 @@ async function _triggerCeceliaRunInner(task, toonflowClaim) {
   const dynamicExecutor = getCachedConfig(task.task_type)?.executor;
 
   // 0. Review 审查任务 → 独立 Codex Review 池（不占动态槽位）
-  if (REVIEW_TASK_TYPES.includes(task.task_type) || isStandaloneCodingReview(task)) {
+  if (REVIEW_ISOLATION_TASK_TYPES.includes(task.task_type) || isStandaloneCodingReview(task)) {
     console.log(`[executor] 路由决策: task_type=${task.task_type} → triggerCodexReview`);
     return triggerCodexReview(task);
   }
@@ -2741,16 +2581,10 @@ async function _triggerCeceliaRunInner(task, toonflowClaim) {
     return triggerCodexBridge(task, XIAN_M1_BRIDGE_URL);
   }
 
-  // 2.5 US 本机 Codex CLI（spec_review / code_review_gate 独立 2-slot 池）
-  if (!forceUsClaude && (task.task_type === 'spec_review' || task.task_type === 'code_review_gate')) {
-    console.log(`[executor] 路由决策: task_type=${task.task_type} → Local Codex CLI (review pool)`);
-    return triggerLocalCodexExec(task);
-  }
-
   // 2.8 US 本机 Codex CLI（B类动态任务 executor=codex，前台可配）
   if (!forceUsClaude && location === 'us' && dynamicExecutor === 'codex') {
     console.log(`[executor] 路由决策: task_type=${task.task_type} → Local Codex CLI (dynamic executor=codex)`);
-    return triggerLocalCodexExec(task);
+    return triggerCodexReview(task);
   }
 
   // 3. US → Claude Code（cecelia-bridge /trigger-cecelia → cecelia-run → claude -p）
