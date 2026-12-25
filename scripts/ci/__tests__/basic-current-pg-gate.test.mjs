@@ -28,6 +28,7 @@ const required = [
   'src/__tests__/integration/verified-merge-reconciliation.pg.integration.test.js',
   'src/__tests__/integration/direct-recovery.pg.integration.test.js',
   'src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js',
+  'src/__tests__/integration/workflow-live.pg.integration.test.js',
   'src/__tests__/integration/canvas-batch-source.pg.integration.test.js',
   'src/__tests__/integration/audio-source-plans.pg.integration.test.js',
 ];
