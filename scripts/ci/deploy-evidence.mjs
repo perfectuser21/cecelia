@@ -6,7 +6,7 @@ export function releaseResult({stages = {}, settlement, director, action}) {
   if (stages.director === 'failed') return director?.attempts?.at(-1)?.http === 503 ? 'director_503' : 'director_failed';
   for (const phase of ['queue','build','us_import','snapshot','switch']) {
     const value = stages[phase];
-    if (['us_capacity','mac_capacity','archive'].includes(value)) return value;
+    if (['us_capacity','mac_capacity','candidate_capacity','archive'].includes(value)) return value;
     if (value === 'failed') return phase + '_failed';
   }
   if (settlement === 'timeout' || settlement === 'rejected') return settlement;
@@ -27,7 +27,7 @@ export function record(path, target, update) {
 }
 
 const image = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
-const outcomes = new Set(['running','passed','failed','skipped','mac_capacity','us_capacity','archive']);
+const outcomes = new Set(['running','passed','failed','skipped','mac_capacity','candidate_capacity','us_capacity','archive']);
 function collect(report, event, code, log, polls) {
   const stages = report.stages ??= {build:'unknown', us_import:'unknown', snapshot:'unknown', switch:'unknown', director:'not_started'};
   if (event === 'trigger') {

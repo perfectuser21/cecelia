@@ -87,7 +87,11 @@ stage_snapshot_restore() {
     else
         if [[ $? == 2 && "$budget" == '{"request_id":'*'}' ]] && after=$(stage_snapshot_disk_identity 2>/dev/null) &&
             [[ "$after" == "$before" ]] && stage_snapshot_identity 2>/dev/null; then
-            snapshot_failure=mac_capacity
+            snapshot_failure=candidate_capacity
+            if [[ "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" == mac-studio ||
+                ( -z "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" && "${BRAIN_CANDIDATE_DOCKER_HOST:-}" == ssh://administrator@100.71.151.105 ) ]]; then
+                snapshot_failure=mac_capacity
+            fi
             printf '[staging-disk] %s\n' "$budget" >&2
         fi
         echo 'Docker盘不足以安全恢复候选快照或容量非法' >&2

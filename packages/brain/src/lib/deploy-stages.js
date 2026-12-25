@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const logName = /^cecelia-deploy-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.log$/;
-const marker = /^RELEASE_STAGE ([a-f0-9]{40}) (build|us_import|snapshot|switch) (running|passed|failed|skipped|us_capacity|mac_capacity|archive) (-|sha256:[a-f0-9]{64}) (-|[a-f0-9-]{36})$/;
+const marker = /^RELEASE_STAGE ([a-f0-9]{40}) (build|us_import|snapshot|switch) (running|passed|failed|skipped|us_capacity|mac_capacity|candidate_capacity|archive) (-|sha256:[a-f0-9]{64}) (-|[a-f0-9-]{36})$/;
 
 export async function deployStages(root, name) {
   if (typeof name !== 'string' || !logName.test(name)) return;

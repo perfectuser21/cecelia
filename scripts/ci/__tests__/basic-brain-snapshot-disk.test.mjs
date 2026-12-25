@@ -23,8 +23,8 @@ docker() {
   case "$*" in
     "exec cecelia-node-brain node "*) printf %s "$bytes"; return ;;
     "exec cecelia-node-brain sh "*) echo dump; return ;;
-    "--host ssh://user@mac "*) shift 2 ;;
-    *) return 1 ;;
+    "--host $BRAIN_CANDIDATE_DOCKER_HOST "*) shift 2 ;;
+    *) [[ -z "$BRAIN_CANDIDATE_DOCKER_HOST" ]] || return 1 ;;
   esac
   case "$*" in
     "inspect $db --format {{.Id}}") value=$container_id; key=container ;;
@@ -46,6 +46,7 @@ docker() {
   echo "$value"
   if [[ $fault == "failed-$key" ]]; then echo PRIVATE >&2; return 1; fi
 }
+trap 'echo "result=\${snapshot_failure:-unknown}"' EXIT
 stage_snapshot_restore
 `;
 
@@ -100,4 +101,11 @@ test('缺证、错挂载、身份漂移、测量失败和非法容量均不发�
     ...['container', 'label', 'request', 'daemon', 'filesystem', 'before-daemon', 'before-filesystem',
       'failed-df', 'failed-filesystem', 'failed-daemon', 'failed-label'].map(fault => ({ fault })),
   ]) assert.doesNotMatch(run(t, input), /staging-disk/, JSON.stringify(input));
+});
+
+test('快照容量不足只在已知 Mac 上归因 Mac，其他候选保留资源类型', t => {
+  for (const host of ['', 'ssh://user@mac', 'ssh://administrator@100.71.151.105']) {
+    const log = run(t, {BRAIN_CANDIDATE_DOCKER_HOST:host});
+    assert.match(log, host.endsWith('100.71.151.105') ? /result=mac_capacity/ : /result=candidate_capacity/);
+  }
 });
