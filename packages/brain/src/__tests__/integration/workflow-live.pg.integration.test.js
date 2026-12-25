@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import express from 'express';
 import request from 'supertest';
@@ -35,19 +35,26 @@ function read(key, reader, options={}) {
 }
 
 async function register(db,plan) {
-  const stream=randomUUID(), capability_id=randomUUID(), skill_id=randomUUID();
-  await db.query("INSERT INTO value_streams(id,name) VALUES($1,'隔离价值流')",[stream]);
-  await db.query("INSERT INTO capabilities(id,name,parent_journey_id) VALUES($1,'核对目录',$2)",[capability_id,stream]);
-  await db.query("INSERT INTO skill_registry(id,name,location,status) VALUES($1,$2,$3,'active')",[skill_id,plan.key,path]);
   const document={
-    key:plan.key,name:plan.name,version:'1.0.0',channel:'internal',form:'code',capability_id,
-    runtime:{kind:'workflow-live-v1',entrypoint:'POST '+url,skill_id,ends:plan.ends},
+    key:plan.key,name:plan.name,version:'1.0.0',channel:'internal',form:'code',capability_id:randomUUID(),
+    runtime:{kind:'workflow-live-v1',entrypoint:'POST '+url,skill_id:randomUUID(),ends:plan.ends},
     input_schema:plan.input_schema,activities:plan.activities,
   };
-  const source={repo,ref:'contracts/'+plan.key+'.json',revision:'a'.repeat(40)};
+  return registerDocument(db,'contracts/'+plan.key+'.json',JSON.stringify(document),plan.key);
+}
+
+async function registerDocument(db,ref,text,skillName) {
+  const document=JSON.parse(text);
+  const stream=randomUUID();
+  const {capability_id,runtime:{skill_id}}=document;
+  await db.query("INSERT INTO value_streams(id,name) VALUES($1,'隔离价值流')",[stream]);
+  await db.query("INSERT INTO capabilities(id,name,parent_journey_id) VALUES($1,'核对目录',$2)",[capability_id,stream]);
+  await db.query("INSERT INTO skill_registry(id,name,location,status) VALUES($1,$2,$3,'active')",[skill_id,skillName,path]);
+  const source={repo,ref,revision:'a'.repeat(40)};
   const definition={...document,source};
   const freezeProof=await prepareDefinitionFreeze(definition,{readFile:async location=>{
-    if (location.path===source.ref) return JSON.stringify(document);
+    expect(location).toMatchObject({repo,revision:source.revision});
+    if (location.path===source.ref) return text;
     expect(location.path).toBe(path);
     return readFileSync(new URL('../../workflow-live/executors.js',import.meta.url),'utf8');
   }});
@@ -192,6 +199,38 @@ async function history(db) {
   return ids;
 }
 
+async function checkManagementReadback(target,expectedReviews) {
+  const ref='packages/brain/contracts/workflow-management-readback.json';
+  const bytes=readFileSync(new URL('../../../../../'+ref,import.meta.url));
+  expect(createHash('sha256').update(bytes).digest('hex'))
+    .toBe('e6bb4e1ad0983d25ae2428c94ad3da54e3521e6c379ce94117cb9dceaa9fe02b');
+  const receipt=await registerDocument(fixture.db,ref,bytes.toString('utf8'),'workflow-verification');
+  const activity_id=receipt.activity_ids[0];
+  for (const [include_activity,include_review] of [[false,false],[true,false],[false,true],[true,true]]) {
+    const input={...target,activity_id,include_activity,include_review};
+    const body={workflow_id:receipt.workflow_id,workflow_definition_version_id:receipt.current_definition_version_id,
+      input,request_key:randomUUID()};
+    const {run}=(await post(body).expect(200)).body;
+    const {results,verdict}=(await get(run.run_id).expect(200)).body.run.detail.report;
+    expect(verdict,JSON.stringify(results)).toBe('PASS');
+    const activity=include_activity?'PASS':'SKIP', review=include_review?'PASS':'SKIP';
+    expect(results.map(r=>r.status)).toEqual(['PASS',activity,activity,review,review,review]);
+    const [catalog,lookup,confirm,...reviews]=results;
+    expect(catalog.output).toMatchObject({workflow_id:target.workflow_id,key:'catalog_review',active:true});
+    if (include_activity) {
+      expect(lookup.output.activity_id).toBe(activity_id);
+      expect(confirm.output).toEqual({activity_id,verified:true});
+      expect(confirm.refs).toHaveLength(2);
+    }
+    if (include_review) {
+      expect(reviews.map(r=>r.output)).toEqual(expectedReviews);
+      for (const r of reviews) expect(r.refs).toHaveLength(2);
+      expect(Math.max(...reviews.map(r=>Date.parse(r.started_at))))
+        .toBeLessThan(Math.min(...reviews.map(r=>Date.parse(r.ended_at))));
+    }
+  }
+}
+
 it('真实账本复盘仅回放截止点内同租户记录，复核重复问题、比较策略并保留人审',async()=>{
   const ids=await history(fixture.db);
   const fields={workflow_id:'string',through_run_id:'string'};
@@ -217,6 +256,7 @@ it('真实账本复盘仅回放截止点内同租户记录，复核重复问题�
   expect(reflect.recommendations).toContain('review_data');
   expect(correct.repeated_issues).toEqual(['["lookup","data"]']);
   expect(evaluation).toMatchObject({baseline_alerts:2,candidate_alerts:1});
+  await checkManagementReadback(body.input,[reflect,correct,evaluation]);
   const {rows:[{result}]}=await fixture.db.query('SELECT result FROM task_runs WHERE run_id=$1',[ids[0]]);
   for (const field of ['review.task_id','task_id','workflow_definition_version_id','release_id']) {
     const path=['run_report',...field.split('.')];
