@@ -8,12 +8,7 @@ const upstream = 'cursor/plugins';
 function methodFiles(revision) {
   const release = pinnedRelease(revision);
   if (!release) throw Error('coding_investigation_method_unverified');
-  return ['poteto-mode/SKILL.md', 'poteto-mode/playbooks/investigation.md', 'sharpen/SKILL.md', 'unslop/SKILL.md']
-    .map(file => {
-      const path = 'pstack/skills/' + file;
-      const { sha, size } = release.resources[path];
-      return [path, sha, size];
-    });
+  return Object.entries(release.resources).map(([path, {sha, size}]) => [path, sha, size]);
 }
 
 const textSource = /(?:\.(?:md|ya?ml|[cm]?[jt]sx?|vue|css|html|py|sh|rb|rs|go|java|sql|toml|json)|(?:^|\/)(?:Makefile|Dockerfile))$/i;
@@ -27,7 +22,7 @@ async function verifiedText(read, repo, blobSha) {
 }
 
 export async function readMethod(revision) {
-  return readVerifiedMethod(revision, methodFiles(revision).slice(0, 2));
+  return readVerifiedMethod(revision, methodFiles(revision).filter(([path]) => path.startsWith('pstack/skills/poteto-mode/')));
 }
 
 async function readVerifiedMethod(revision, manifest) {

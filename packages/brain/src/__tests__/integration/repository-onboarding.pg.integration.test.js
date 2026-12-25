@@ -25,7 +25,8 @@ it('已有地图不派新单；并发发现、失败重试仅在正式路由留�
   const [task] = rows;
   expect(task).toMatchObject({task_type: 'research', status: 'queued', trigger_source: 'discovery',
     payload: {work_kind: 'research', repository_onboarding: {github_id: 11, source_repo: repos[0].source, scope_key: 'new'}}});
-  for (const step of ['--mode','--skill figure-it-out','默认分支','CI','地图草案','单仓','handoff.next_steps']) {
+  expect(task.description).not.toContain('figure-it-out');
+  for (const step of ['/dev','Poteto Mode','默认分支','CI','地图草案','单仓','handoff.next_steps']) {
     expect(task.description).toContain(step);
   }
   const receipts = await db.query('SELECT task_id,source_id,canonical_task_type,impact_contract_required FROM work_routing_receipts');

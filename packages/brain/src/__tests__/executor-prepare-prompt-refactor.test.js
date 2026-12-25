@@ -97,7 +97,13 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
   const review = {id:'owned-code-review', title, description, task_type:route.canonical_task_type,
     payload:{work_kind:route.work_kind, repo_path:'/owned/repo', since_hours:6, skill_override:'/dev'}};
 
-  it('保留完整原话及范围，按固定调查剧本只读启动', async () => {
+  it.each(['true', 'continue'])('退役拆解标记 %s 不能借只读评审启动', async decomposition => {
+    const result = await executor.triggerCeceliaRun({...review, payload:{...review.payload, decomposition}});
+    expect(result).toMatchObject({success:false, reason:'retired_decomposition'});
+    expect(io.spawn).not.toHaveBeenCalled();
+  });
+
+  it('只读评审保留原话与固定原稿，由 Poteto Mode 选择方法', async () => {
     expect(route).toMatchObject({work_kind:'coding_review', canonical_task_type:'code_review'});
     readMethod.mockResolvedValueOnce(['固定模式原文', '固定调查原文']);
     io.access.mockResolvedValueOnce(undefined);
@@ -105,8 +111,9 @@ describe('独立编码评审从路由到 Codex 启动边界', () => {
     expect(io.spawn).toHaveBeenCalledOnce();
     const args = io.spawn.mock.calls[0][1];
     const prompt = args.at(-1);
-    for (const part of [title, description, '/owned/repo', '6h', '固定模式原文', '固定调查原文', 'investigation', 'verdict'])
+    for (const part of [title, description, '/owned/repo', '6h', '固定模式原文', '固定调查原文', 'Poteto Mode', 'verdict'])
       expect(prompt).toContain(part);
+    expect(prompt).not.toMatch(/和 investigation 原稿执行|^\/decomp/i);
     expect(readMethod).toHaveBeenCalledWith('2f87c854fe3e2fcda44ca86b46ede35aad3c46b7');
     expect(args.slice(args.indexOf('--sandbox'), args.indexOf('--sandbox') + 2)).toEqual(['--sandbox','read-only']);
     expect(prompt).not.toMatch(/^\s*\/(?:dev|code-review)/);
