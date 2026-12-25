@@ -59,7 +59,7 @@ async function changed(merge) {
   return directorChanged(parent, merge, cwd);
 }
 
-async function readCurrent(taskId) {
+export async function readCurrent(taskId) {
   const command = `set -eu
 unit=cecelia-director.service
 systemctl is-active --quiet "$unit"
@@ -69,7 +69,7 @@ test -n "$invocation"
 root=$(readlink -f /opt/cecelia-director/current)
 test "$(readlink -f /proc/$pid/cwd)" = "$root/packages/mcp-readonly"
 ss -H -lntp 'sport = :8788' | grep -Eq "127[.]0[.]0[.]1:8788 .*pid=$pid,"
-printf '%s\\n' "$root"
+printf '%s\\n' "$root" "$invocation"
 journalctl --no-pager --quiet -o cat -n 20 -u "$unit" "_SYSTEMD_INVOCATION_ID=$invocation" "_PID=$pid" --grep='^director[.]delivery .*"task_id":"${taskId}"' || test "$?" = 1
 test "$invocation" = "$(systemctl show -p InvocationID --value "$unit")"
 test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
@@ -77,8 +77,9 @@ test "$root" = "$(readlink -f /opt/cecelia-director/current)"`;
     '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5',
     'root@172.17.0.1', command,
   ], { timeout: 10000, maxBuffer: 65536 });
-  const [root, ...lines] = stdout.trim().split('\n');
+  const [root, invocation, ...lines] = stdout.trim().split('\n');
   return {
+    invocation,
     version: /^\/mnt\/openclaw_data\/cecelia-director\/([a-f0-9]{40})$/.exec(root)?.[1],
     events: lines.filter(line => line.startsWith('director.delivery '))
       .map(line => JSON.parse(line.slice('director.delivery '.length))),

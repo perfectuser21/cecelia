@@ -66,6 +66,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/registered-product-grants.pg.integration.test.js',
           'src/__tests__/integration/workflow-common-terminal.pg.integration.test.js',
           'src/__tests__/integration/verified-merge-reconciliation.pg.integration.test.js',
+          'src/__tests__/integration/direct-recovery.pg.integration.test.js',
           'src/__tests__/integration/device-job-foundation.pg.integration.test.js',
           'src/__tests__/integration/toonflow-project-gate.pg.integration.test.js',
           'src/__tests__/integration/registered-project-gate.pg.integration.test.js',

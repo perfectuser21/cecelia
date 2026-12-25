@@ -1,3 +1,4 @@
+import { originalDirectResult, proposeDirectRecovery } from './direct-recovery.js';
 import { stepSha256 } from '../../scripts/sync-steps-from-workspace.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { preservesShippingEvidence } from './shipping-evidence.js';
@@ -21,12 +22,18 @@ export function verifyHost(candidate, grant, history) {
     || !['blocked','lease_lost'].includes(history.status)
     || !isDeepStrictEqual(history, {
       ...Object.fromEntries(identity.map(key => [key, grant[key]])),
+      ...(grant.direct && { runtime: 'codex', deployment: history.deployment }),
       client_exited: true, supervisor_exited: true, stop_requested: false,
       artifacts: candidate.evidence.map(item => item.sha256), status: history.status, checked_at: history.checked_at,
     })) reject('VERIFIED_MERGE_HOST_UNVERIFIED');
 }
 
 export function prepareBlockedMerge(task, grant, history) {
+  if (grant?.direct) {
+    verifyBlockedSnapshot(task, grant);
+    verifyHost(task.result.ship_candidate, grant, history);
+    return proposeDirectRecovery(task, grant, history);
+  }
   if (!grant || task.status !== 'blocked' || task.blocked_reason !== 'pr_not_merged'
     || task.blocked_detail?.message !== 'PR_MERGE_UNVERIFIED') reject('VERIFIED_MERGE_TASK_INELIGIBLE');
   verifyBlockedSnapshot(task, grant);
@@ -59,6 +66,14 @@ export function blockedHandoff(task, receipt) {
 }
 
 export function verifyBlockedReplay(task, grant, history) {
+  if (grant.direct) {
+    const result = originalDirectResult(task, history);
+    delete result.verified_merge_reconciliation;
+    delete result.handoff;
+    verifyBlockedSnapshot({ ...task, result }, grant);
+    verifyHost(result.ship_candidate, grant, history);
+    return;
+  }
   const result = { ...task.result, ship_candidate: { ...task.result.ship_candidate } };
   for (const key of ['handoff','verified_merge_reconciliation','ship_terminal']) delete result[key];
   if (grant.criterion) delete result.ship_candidate.dod_report_links;

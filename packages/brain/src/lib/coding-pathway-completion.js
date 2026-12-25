@@ -71,6 +71,7 @@ export const TOONFLOW_POST_MERGE_FAILURE = 'toonflow_post_merge_qa_failure';
 export const TOONFLOW_POST_MERGE_RETRY = 'toonflow_post_merge_qa_retry';
 export const TOONFLOW_POST_MERGE_RELAY = 'toonflow_post_merge_relay';
 export function managedCiRecoveryMutationError(result) {
+  if (result != null && Object.hasOwn(result, 'verified_merge_reconciliation')) return { code:'VERIFIED_MERGE_RESERVED', error:'仅可由受保护入口复核' };
   if (result != null && Object.hasOwn(result, 'director_delivery')) return { code:'DIRECTOR_DELIVERY_RESERVED', error:'仅可由 Brain 核验交付' };
   if (result != null && Object.hasOwn(result, 'independent_e2e')) {
     return { code: 'CODING_INDEPENDENT_EVIDENCE_RESERVED', error: '独立评审与双版证据仅可由受保护入口写入' };
@@ -165,7 +166,7 @@ export function codingPathwayPrMatchesSql(urlParameter = null, headParameter = n
 const toonflowScope = `'["${managedRepositories.TOONFLOW.scope}"]'::jsonb`;
 const independentSql = historicalIndependentSql({toonflowScope, nonblank, revision, digest, acceptance, arrayElements, arrayEvery});
 
-const completionSql = (terminal = "tasks.result->'ship_terminal'") => `(
+const completionSql = (terminal = "tasks.result->'ship_terminal'", releasedEpoch) => `(
   (task_type <> ALL (ARRAY[${CODING_MUTATION_TASK_TYPES.map(type => `'${type}'`).join(', ')}]::text[])
     AND payload->>'work_kind' IS DISTINCT FROM 'coding_mutation')
   OR EXISTS (
@@ -174,17 +175,17 @@ const completionSql = (terminal = "tasks.result->'ship_terminal'") => `(
                           tasks.result->'${stageKey}' AS stage_verification,
                           tasks.result->'ship_candidate' AS candidate, tasks.result->'independent_e2e' AS qa, ${terminal} AS terminal) AS selection
     WHERE ${selectionSql} AND CASE WHEN candidate ? 'dod_evidence'
-      THEN ${shippingSql({acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql})}
+      THEN ${shippingSql({releasedEpoch, acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql})}
       ELSE ${verificationSql} AND ${independentSql} END
   )
 )`;
 
 export const CODING_PATHWAY_COMPLETION_SQL = completionSql();
 export function codingPathwayTerminalGateSql(statusExpression, urlParameter = null, headParameter = null,
-  { durablePostMerge = false, terminal } = {}) {
+  { durablePostMerge = false, terminal, releasedEpoch } = {}) {
   const postMerge = durablePostMerge ? 'TRUE'
     : `(tasks.payload->'map_scope' IS DISTINCT FROM ${toonflowScope} OR NOT COALESCE(tasks.result ? '${TOONFLOW_POST_MERGE_RECEIPT}' OR ${nativeFollowUpSql}, false))`;
-  return `(tasks.status = ${statusExpression} OR (${completionSql(terminal)}
+  return `(tasks.status = ${statusExpression} OR (${completionSql(terminal, releasedEpoch)}
     AND ${codingPathwayPrMatchesSql(urlParameter, headParameter)} AND ${postMerge}
     AND (tasks.result->'ship_candidate' ? 'dod_evidence' OR NOT COALESCE(tasks.result ? '${QA_STAGE_SEAL}', false))))`;
 }
@@ -386,7 +387,7 @@ export function codingPathwayMutationError(task, patch, status) {
   const reserved = managedCiRecoveryMutationError(patch);
   if (reserved) return reserved;
   const old = task.result ?? {};
-  if (old.director_delivery && ['handoff','ship_terminal'].some(key => Object.hasOwn(patch,key) && !isDeepStrictEqual(patch[key],old[key]))) return {code:'DIRECTOR_DELIVERY_IMMUTABLE',error:'已验收的交付回执不可修改'};
+  if ((old.director_delivery || old.verified_merge_reconciliation?.direct) && ['handoff','ship_terminal'].some(key => Object.hasOwn(patch,key) && !isDeepStrictEqual(patch[key],old[key]))) return {code:'DIRECTOR_DELIVERY_IMMUTABLE',error:'已验收的交付回执不可修改'};
   if (old[TOONFLOW_POST_MERGE_RELAY]?.state === 'pending'
     && ['handoff', 'ship_terminal'].some(key => Object.hasOwn(patch, key) && !isDeepStrictEqual(patch[key], old[key]))) {
     return { code: 'TOONFLOW_POST_MERGE_RELAY_PENDING', error: 'Toonflow 合并后正在交接已登记的原任务' };
@@ -493,7 +494,6 @@ export function readShippingCandidate(task) {
   const {actor,playbook,source_revision} = selection;
   return {...evidence, actor,playbook,source_revision};
 }
-
 export function readShippingEvidence(task) {
   const evidence = shippingAssessment(task,readTaskCodingSelection(task,{allowReleasedClaim:true}));
   return evidence?.verifier ? evidence : null;
