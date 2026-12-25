@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { REVIEW_TASK_TYPES } from '../review-task-types.js';
 
 describe('REVIEW_TASK_TYPES', () => {
-  it('包含所有走 Codex CLI 的审查类型', () => {
+  it('接收现役与在途历史审查回执', () => {
     expect(REVIEW_TASK_TYPES).toContain('arch_review');
     expect(REVIEW_TASK_TYPES).toContain('code_review');
     expect(REVIEW_TASK_TYPES).toContain('initiative_review');

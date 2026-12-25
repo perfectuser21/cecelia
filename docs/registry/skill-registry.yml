@@ -64,26 +64,6 @@ skills:
   # 审查 Gate Skills
   # ============================================================
 
-  - skill_id: spec_review
-    command: /spec-review
-    purpose: Spec 阶段审查 Gate（Stage 1 后触发）
-    entry_file: packages/workflows/skills/spec-review/SKILL.md
-    version: 1.3.0
-    status: active
-    triggered_by: dev/stage-01
-    triggers_features:
-      - engine_dev_workflow
-
-  - skill_id: code_review_gate
-    command: /code-review-gate
-    purpose: 代码审查 Gate（Stage 2 后触发）
-    entry_file: packages/workflows/skills/code-review-gate/SKILL.md
-    version: 1.6.0
-    status: active
-    triggered_by: dev/stage-02
-    triggers_features:
-      - engine_dev_workflow
-
   - skill_id: initiative_review
     command: /initiative-review
     purpose: Initiative 验收 Gate（Codex Gate 4/4）
