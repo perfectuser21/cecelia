@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Regression test for ACCOUNTS / CLAUDE_ACCOUNTS hardcoded 数组。
+// 退役 Claude Code 后，保留历史池中禁用 account3 的回归。
 //
 // 历史：
 //   H14（cp-0510075509）：account3 订阅退订 → claude CLI 403 → 移除 account3，列表 = [account1, account2]。
@@ -14,16 +14,16 @@
 //     credential-expiry-checker.js 均 = [account1, account2]。该 PR 未同步本测试（vitest --changed
 //     漏跑 fs 读取型测试，known issue），main 上断言 stale，随 #3511 对齐。
 //
-// 本回归测试守护的不变量是【account3 永不出现在任何池里】（org 禁用）：
-//   - account-usage.js（调度池）= [account1, account2]（account1 凭据已恢复，与 account2 轮换）
-//   - credentials-health-scheduler.js = [account1, account2]（#3506 起监控 account1）
-//   - 旧 OAuth 巡检已退役，不再维护账号池。
-
-import { describe, test, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { describe, test, expect, vi } from 'vitest';
+import { runCredentialsHealthCheck } from '../../packages/brain/src/credentials-health-scheduler.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+vi.mock('../../packages/brain/src/actions.js', () => ({ createTask: vi.fn() }));
+vi.mock('../../packages/brain/src/alerting.js', () => ({ raise: vi.fn() }));
+vi.mock('fs', () => ({ readFileSync: vi.fn(), existsSync: vi.fn() }));
+
+const { readFileSync } = await vi.importActual('node:fs');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -41,13 +41,23 @@ describe('账号池守护 — account3 永不出现在任何池里（org 禁用�
     expect(m[1]).not.toContain('account3');
   });
 
-  test('credentials-health-scheduler.js CLAUDE_ACCOUNTS = [account1, account2]（#3506 起监控 account1；禁 account3）', () => {
-    const src = loadSrc('packages/brain/src/credentials-health-scheduler.js');
-    const m = src.match(/const CLAUDE_ACCOUNTS\s*=\s*\[([^\]]+)\]/);
-    expect(m).toBeTruthy();
-    expect(m[1]).toContain('account1');
-    expect(m[1]).toContain('account2');
-    expect(m[1]).not.toContain('account3');
+  test('现役巡检不探测任何 Claude 账号，历史行不能使其重新入池', async () => {
+    const fs = await import('fs');
+    const pool = { query: async sql => ({ rows: sql.includes('FROM ops_model_accounts') ? [
+      { account_id: 'claude-account3', provider: 'claude', status: 'ok' },
+    ] : [] }) };
+    const fetch = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const { results } = await runCredentialsHealthCheck(pool, new Date('2026-12-25T19:01:00Z'));
+      expect(results).not.toHaveProperty('claude');
+      expect(results.codex.map(row => row.account)).toEqual(['team1', 'team6']);
+      expect(fs.existsSync).not.toHaveBeenCalled();
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.map(args => args[0])).toEqual([expect.stringContaining('/notebook/auth-check')]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test('credential-expiry-checker.js 不再维护 Claude 账号池', () => {
