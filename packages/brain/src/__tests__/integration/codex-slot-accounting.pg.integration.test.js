@@ -17,21 +17,21 @@ vi.mock('../../executor.js', () => ({
   getEffectiveMaxSeats: () => 12, getBudgetCap: () => ({}),
 }));
 
-it('动态 Codex 与原生任务各计一次，其他执行器及已完成任务不占槽', async () => {
+it('仅在途的受管编程任务占槽，执行器标签不增加占用', async () => {
   const client = new pg.Client(privatePgConfig());
   try {
     await client.connect();
     await verifyPrivatePg(client);
-    await client.query('CREATE TEMP TABLE tasks (status text, task_type text, payload jsonb)');
-    await client.query(`INSERT INTO tasks(status,task_type,payload) VALUES
-      ('in_progress','codex_dev','{}'),
-      ('in_progress','dev','{"executor":"codex"}'),
-      ('in_progress','codex_dev','{"executor":"codex"}'),
-      ('in_progress','dev','{"executor":"grok"}'),
-      ('completed','dev','{"executor":"codex"}')`);
+    await client.query('CREATE TEMP TABLE tasks (status text, task_type text, executor_kind text, payload jsonb)');
+    await client.query(`INSERT INTO tasks(status,task_type,executor_kind,payload) VALUES
+      ('in_progress','codex_dev','external-worker','{}'),
+      ('in_progress','dev','headed-session','{"executor":"codex"}'),
+      ('in_progress','codex_dev','external-worker','{"executor":"codex"}'),
+      ('in_progress','dev','headed-session','{"executor":"grok"}'),
+      ('completed','codex_dev','external-worker','{"executor":"codex"}')`);
     boundary.client = client;
     const { countCodexInProgress } = await import('../../slot-allocator.js');
-    expect(await countCodexInProgress()).toBe(3);
+    expect(await countCodexInProgress()).toBe(2);
   } finally {
     boundary.client = null;
     await client.end();

@@ -348,14 +348,14 @@ describe('countCodexInProgress', () => {
     vi.clearAllMocks();
   });
 
-  it('should return count of codex-native in_progress tasks', async () => {
+  it('返回正在执行的受管编程任务数', async () => {
     pool.query.mockResolvedValue({ rows: [{ count: '2' }] });
     expect(await countCodexInProgress()).toBe(2);
   });
 
-  it('should return 0 on DB error', async () => {
+  it('查询失败时返回未知占用', async () => {
     pool.query.mockRejectedValue(new Error('DB error'));
-    expect(await countCodexInProgress()).toBe(0);
+    expect(await countCodexInProgress()).toBeNull();
   });
 });
 

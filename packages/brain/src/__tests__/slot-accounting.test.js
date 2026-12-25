@@ -75,10 +75,10 @@ describe('Slot Accounting — DB-authoritative in_progress 对齐', () => {
     getRemoteCapacity.mockReturnValue(null);
   });
 
-  it('受管编码从实际 Worker 取容量，旧池仍可独立不可用', async () => {
+  it('槽位展示和受管编码共用主 Worker 的容量', async () => {
     getRemoteCapacity.mockImplementation(id => id === resolvePrimaryWorkerId() ? { online: true, effectiveSlots: 3 } : null);
     const budget = await calculateSlotBudget();
-    expect(budget.codex).toMatchObject({ max: 0, available: false });
+    expect(budget.codex).toEqual({ running: 0, max: 3, available: true });
     expect(budget.managedCoding).toEqual({ running: 0, max: 3, available: true });
   });
 
@@ -86,6 +86,8 @@ describe('Slot Accounting — DB-authoritative in_progress 对齐', () => {
     [{ online: false, effectiveSlots: 9 }, '0', false],
     [{ online: true, effectiveSlots: 2 }, '2', false],
     [{ online: true, effectiveSlots: 2 }, null, false],
+    [{ online: true, effectiveSlots: 2 }, ' ', false],
+    [{ online: true, effectiveSlots: 2 }, false, false],
   ])('主 Worker 不满足准入时，受管编码保持关闭（%j）', async (primary, running, available) => {
     getRemoteCapacity.mockImplementation(id => id === resolvePrimaryWorkerId() ? primary : null);
     pool.query.mockImplementation(async sql => {
@@ -95,7 +97,9 @@ describe('Slot Accounting — DB-authoritative in_progress 对齐', () => {
       }
       return { rows: [{ count: '0', independent_tasks: [] }] };
     });
-    expect((await calculateSlotBudget()).managedCoding?.available).toBe(available);
+    const budget = await calculateSlotBudget();
+    expect(budget.managedCoding.available).toBe(available);
+    expect(budget.codex).toEqual(budget.managedCoding);
   });
 
   // (a) DB in_progress=N → task_pool.used 准确反映 DB 值
