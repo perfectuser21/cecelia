@@ -11,7 +11,7 @@
  */
 import os from 'os';
 import pool from './db.js';
-import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueDepth, countCodexInProgress, countManagedCodingInProgress } from './lib/slot-ownership-count.js';
+import { countCeceliaInProgress, countAutoDispatchInProgress, getQueueCounts, getQueueDepth, countCodexInProgress, countManagedCodingInProgress } from './lib/slot-ownership-count.js';
 import { resolvePrimaryWorkerId } from './machine-registry.js';
 import { MAX_SEATS, checkServerResources, getActiveProcessCount as _getActiveProcessCount, getEffectiveMaxSeats, PHYSICAL_CAPACITY as _PHYSICAL_CAPACITY, getBudgetCap } from './executor.js';
 import { BACKPRESSURE_BYPASS_TASK_TYPES } from './lib/task-type-registry.js';
@@ -356,7 +356,7 @@ async function calculateSlotBudget() {
   // was "Brain 被环境勒索". We now evaluate Brain's own RSS vs system-wide
   // available separately. Only a real Brain-level leak halts dispatch;
   // system-low-but-Brain-fine downgrades to a warn log.
-  const queueDepth = await getQueueDepth();
+  const { eligible: queueDepth, total: queueTotal } = await getQueueCounts();
   const memAvailableMB = Math.round(os.freemem() / 1024 / 1024);
   const brainRssMB = getBrainRssMB();
   const systemTotalMB = Math.round(os.totalmem() / 1024 / 1024);
@@ -428,7 +428,7 @@ async function calculateSlotBudget() {
     budgetState: null,
     dispatchAllowed: availableBuffered > 0,
     resourceAdmissionBlocked: effectiveSlots === 0 && codexMax === 0,
-    backpressure,
+    backpressure: { ...backpressure, queue_total: queueTotal },
   };
 }
 
