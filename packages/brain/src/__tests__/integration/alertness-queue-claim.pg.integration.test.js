@@ -24,6 +24,7 @@ describe('告警队列口径', { concurrent: false }, () => {
 
   it('与真实领取入口一致拒绝旧类型、旧标志、已领取和其他协议', async () => {
     const inputs = [
+      ['codex_qa', { registered_qa_author: {} }, null, 410],
       ['harness_initiative', {}, null, 410],
       ['research', { coding_workflow: 'true' }, null, 410],
       ['research', { harness_mode: 't' }, null, 410],
@@ -39,7 +40,7 @@ describe('告警队列口径', { concurrent: false }, () => {
       ids.push(row.rows[0].id);
     }
     const metrics = await collectMetrics();
-    expect(metrics.queueDepth).toMatchObject({ value: 1, total: 7 });
+    expect(metrics.queueDepth).toMatchObject({ value: 1, total: inputs.length, tickDemand: 1 });
     for (let i = 0; i < ids.length; i++) {
       const response = await claimTaskWithLease(fixture.pool, {
         taskId: ids[i], claimer: 'claim-test', start: true, leaseSeconds: 60,

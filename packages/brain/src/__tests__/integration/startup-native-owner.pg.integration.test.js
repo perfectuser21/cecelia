@@ -78,7 +78,7 @@ describe('派发原子认领和异常收口', () => {
     return task;
   }
 
-  it.each([{ registered_qa_author: null }, { harness_mode: 't' }, { coding_workflow: true }, { kernel_continuation: true }])(
+  it.each([{ registered_qa_author: false }, { registered_qa_author: null }, { harness_mode: 't' }, { coding_workflow: true }, { kernel_continuation: true }])(
     '选单后出现退役标记 %j 时原子认领保留原行', async marker => {
       const task = await candidate();
       await pool.query('UPDATE tasks SET payload=payload || $2::jsonb WHERE id=$1', [task.id, marker]);
@@ -169,15 +169,17 @@ describe('预检拒绝只处理选中时仍由普通队列持有的同一行', (
 
   it('队首 22 条退役补件不占普通派发名额，脚本和合法 QA 仍可选', async () => {
     await pool.query(`INSERT INTO tasks(id, task_type, priority, payload)
-      SELECT gen_random_uuid(), 'codex_qa', 'P0', '{"registered_qa_author":false}' FROM generate_series(1,22)`);
-    const snapshot = async () => (await pool.query("SELECT * FROM tasks WHERE priority='P0' ORDER BY id")).rows;
+      SELECT gen_random_uuid(), 'codex_test_gen', 'P1', '{"registered_qa_author":{}}' FROM generate_series(1,22)`);
+    const snapshot = async () => (await pool.query("SELECT * FROM tasks WHERE priority='P1' ORDER BY id")).rows;
     const before = await snapshot();
     expect(before).toHaveLength(22);
     const script = await seedTask(pool, { task_type: 'script_run', payload: { runtime_requires_llm: false, workflow_id: 'active' } });
     await pool.query("UPDATE tasks SET priority='P2' WHERE id=$1", [script]);
-    expect(await selectNextDispatchableTask(null)).toMatchObject({ id: script });
+    await pool.query("CREATE TABLE workflows(id text, status text); INSERT INTO workflows VALUES ('active', 'active')");
+    expect(await selectNextDispatchableTask(null)).toMatchObject({ id: script, task_type: 'script_run' });
+    expect(await selectNextDispatchableTask(null, [], { codeOnly: true })).toMatchObject({ id: script });
     expect(await selectNextDispatchableTask(null, [script])).toBeNull();
-    for (const task_type of ['qa', 'codex_qa']) {
+    for (const task_type of ['qa', 'codex_qa', 'codex_test_gen']) {
       const id = await seedTask(pool, { task_type, payload: { kernel_continuation: 'true', coding_workflow: false, harness_mode: 'false' } });
       expect(await selectNextDispatchableTask(null, [], { onlyTaskTypes: [task_type] })).toMatchObject({ id });
     }
