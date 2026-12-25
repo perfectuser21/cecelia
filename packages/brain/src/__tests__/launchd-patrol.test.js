@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 
 const safety = vi.hoisted(() => ({
@@ -209,6 +212,21 @@ describe('launchd-patrol manifest 核对', () => {
 });
 
 describe('launchd-patrol gate 与 ssh 逃逸', () => {
+  it('默认宿主命令等待期间事件循环仍能推进', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'patrol-'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
+    });
+    writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\n/bin/sleep 0.05\n', { mode: 0o700 });
+    vi.stubEnv('PATH', bin);
+    let advanced = false;
+    setImmediate(() => { advanced = true; });
+    const result = await runLaunchdPatrol({ inContainer: false });
+    expect(advanced).toBe(true);
+    expect(result.anomalies).toEqual([]);
+  });
+
   it('15min gate：间隔内二次调用 skipped', async () => {
     const exec = makeExec();
     const t0 = 1_800_000_000_000;
