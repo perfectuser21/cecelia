@@ -35,10 +35,13 @@ stage_snapshot_budget() {
 }
 stage_snapshot_measure() {
     node - "$@" <<'NODE'
-const [database_bytes, input, request_id, sha, container_id, image_id, identity] = process.argv.slice(2);
+const [database_bytes, input, ...context] = process.argv.slice(2);
+const probe = context.length === 1;
+const [request_id, sha, container_id, image_id] = probe ? [] : context;
+const identity = context.at(-1);
 const max = BigInt(Number.MAX_SAFE_INTEGER);
 const valid = x => /^(0|[1-9][0-9]*)$/.test(x) && BigInt(x) <= max;
-const fromDf = request_id !== undefined;
+const fromDf = context.length > 0;
 let kib = input, dataMount = false;
 if (fromDf) {
     const [header, ...rows] = input.split('\n');
@@ -51,6 +54,7 @@ if (fromDf) {
     dataMount = mount === '/var/lib/postgresql/data' &&
         header.trim().replace(/\s+/g, ' ') === 'Filesystem 1024-blocks Used Available Capacity Mounted on';
 }
+if (probe && !dataMount) process.exit(1);
 if (![database_bytes, kib].every(valid)) process.exit(1);
 const reserve = 2n * BigInt(database_bytes) + 5368709120n, available = 1024n * BigInt(kib);
 if (reserve > max || available > max) process.exit(1);
@@ -68,17 +72,62 @@ if (available > reserve) {
 }
 NODE
 }
+stage_database_bytes() {
+    docker exec cecelia-node-brain node --input-type=module -e '
+      const {default:pg}=await import("pg");const {DB_DEFAULTS}=await import("./src/db-config.js");
+      const c=new pg.Client(DB_DEFAULTS);await c.connect();
+      try { const r=await c.query("SELECT pg_database_size(current_database())::text AS bytes");process.stdout.write(r.rows[0].bytes); }finally{await c.end();}
+    ' 2>/dev/null
+}
+
+stage_capacity_reason() {
+    if [[ "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" == mac-studio ||
+        ( -z "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" && "${BRAIN_CANDIDATE_DOCKER_HOST:-}" == ssh://administrator@100.71.151.105 ) ]]; then
+        echo mac_capacity
+    else
+        echo candidate_capacity
+    fi
+}
+
+stage_capacity_probe() {
+    local daemon production estimated sample filesystem budget after
+    daemon=$(candidate_docker info --format '{{.ID}}') || return 1
+    production=$(docker info --format '{{.ID}}') || return 1
+    [[ -n "$daemon" && -n "$production" && "$daemon" != "$production" ]] || return 1
+    estimated=$(stage_database_bytes) || return 1
+    sample=$(candidate_docker run --rm --read-only --network none --entrypoint sh pgvector/pgvector:pg17 -ec '
+        export LC_ALL=C
+        dir=/var/lib/postgresql/data
+        stat -f -c %i "$dir"
+        df -Pk "$dir"
+        stat -f -c %i "$dir"
+    ') || return 1
+    filesystem=${sample%%$'\n'*}
+    [[ "$filesystem" =~ ^[0-9a-f]+$ && "$filesystem" =~ [1-9a-f] && "$filesystem" == "${sample##*$'\n'}" ]] || return 1
+    [[ -z "${2:-}" || "$daemon:$filesystem" == "$2" ]] || return 1
+    after=$(candidate_docker info --format '{{.ID}}') || return 1
+    [[ "$daemon" == "$after" ]] || return 1
+    sample=${sample#*$'\n'}
+    sample=${sample%$'\n'*}
+    if budget=$(stage_snapshot_measure "$estimated" "$sample" "$daemon:$filesystem"); then
+        printf '[staging-probe] phase=%s filesystem=%s available_kib=%s reserve_bytes=%s\n' "$1" "$filesystem" "${budget% *}" "${budget#* }" >&2
+        printf '%s:%s' "$daemon" "$filesystem"
+    else
+        if [[ $? == 2 && "$budget" == '{'*'}' ]]; then
+            printf '[staging-probe] phase=%s %s\n' "$1" "$budget" >&2
+            release_stage "$BUILD_SHA" "$1" "$(stage_capacity_reason)" "${CANDIDATE_ID:-}"
+        fi
+        return 1
+    fi
+}
+
 stage_snapshot_restore() {
     local estimated available reserve before after sample budget
     phase=disk-budget
     snapshot_container=$(candidate_docker inspect "$db" --format '{{.Id}}' 2>/dev/null) || return 1
     [[ "$snapshot_container" =~ ^[a-f0-9]{64}$ ]] || return 1
     stage_snapshot_identity 2>/dev/null || return 1
-    estimated=$(docker exec cecelia-node-brain node --input-type=module -e '
-      const {default:pg}=await import("pg");const {DB_DEFAULTS}=await import("./src/db-config.js");
-      const c=new pg.Client(DB_DEFAULTS);await c.connect();
-      try { const r=await c.query("SELECT pg_database_size(current_database())::text AS bytes");process.stdout.write(r.rows[0].bytes); }finally{await c.end();}
-    ' 2>/dev/null) || return 1
+    estimated=$(stage_database_bytes) || return 1
     before=$(stage_snapshot_disk_identity 2>/dev/null) || before=''
     sample=$(candidate_docker exec "$snapshot_container" df -Pk /var/lib/postgresql/data 2>/dev/null) || return 1
     if budget=$(stage_snapshot_measure "$estimated" "$sample" "$request_id" "${sha:-}" "$snapshot_container" "${image:-}" "$before" 2>/dev/null); then
@@ -87,11 +136,7 @@ stage_snapshot_restore() {
     else
         if [[ $? == 2 && "$budget" == '{"request_id":'*'}' ]] && after=$(stage_snapshot_disk_identity 2>/dev/null) &&
             [[ "$after" == "$before" ]] && stage_snapshot_identity 2>/dev/null; then
-            snapshot_failure=candidate_capacity
-            if [[ "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" == mac-studio ||
-                ( -z "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" && "${BRAIN_CANDIDATE_DOCKER_HOST:-}" == ssh://administrator@100.71.151.105 ) ]]; then
-                snapshot_failure=mac_capacity
-            fi
+            snapshot_failure=$(stage_capacity_reason)
             printf '[staging-disk] %s\n' "$budget" >&2
         fi
         echo 'Docker盘不足以安全恢复候选快照或容量非法' >&2

@@ -145,6 +145,15 @@ if (a[0] === 'network') {
 }
 if (a[0] === 'run') {
   enforceCandidate();
+  if (a.includes('--entrypoint')) {
+    if (!a.includes('--rm') || !a.includes('--read-only') || option('--network') !== 'none' ||
+        !a.includes('pgvector/pgvector:pg17')) fail('unsafe disk probe');
+    const built = !!state.source;
+    const free = (built ? e.MAC_AFTER : e.MAC_BEFORE) ?? '25000000';
+    const device = built && fault === 'device-change' ? 'beef' : 'abcd';
+    result(device + '\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vdb 30000000 5000000 ' +
+      free + ' 17% /var/lib/postgresql/data\n' + device);
+  }
   if (contains('src/migrate.js')) {
     if (fault === 'migrate') fail('migration failed');
     state.migrated = true; save(); process.exit(0);
@@ -188,13 +197,14 @@ if (a[0] === 'exec') {
       fs.writeSync(1, rows.join('\n') + '\n');
       process.exit(fault === 'df-failed' ? 1 : 0);
     }
+    if (contains('pg_database_size') && e.DB_BYTES) result(e.DB_BYTES);
     if (contains('pg_database_size')) result(fault==='capacity-invalid'?'9007199254740992':fault==='capacity-reserve'?'999999999999':'100000000');
     if (contains('pg_dump')) { if (fault === 'dump') fail('dump failed'); if(fault==='dump-empty')process.exit(0);if(fault==='dump-partial'){fs.writeSync(1,'partial');fail('producer failed after bytes');} result('snapshot'); }
     fail('unexpected production exec');
   }
   enforceCandidate();
   if (contains('pg_isready')) process.exit(0);
-  if (a.includes('df')) result('Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 30000000 5000000 25000000 10% /');
+  if (a.includes('df')) result('Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 30000000 5000000 ' + (e.MAC_SNAPSHOT ?? '25000000') + ' 10% /');
   if (contains('pg_restore')) {
     if(!a.includes('-i')||a.some(x=>x.startsWith('--jobs'))||!a.includes('e'.repeat(64)))fail('restore requires streaming to fixed candidate ID');
     const input=fs.readFileSync(0);if(fault==='restore'||fault==='restore-disconnect'||!input.length)fail('restore failed');

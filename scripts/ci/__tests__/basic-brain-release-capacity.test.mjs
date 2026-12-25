@@ -1,3 +1,5 @@
+import { candidateFixture } from './helpers/brain-candidate-runtime.fixture.mjs';
+import { writeFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -183,4 +185,86 @@ test('CLI 不接受外部额度、路径、命令或无真实锁的部署 ID', (
     assert.equal(result.status, 1);
     assert.match(result.stderr, /RELEASE_OWNER_UNKNOWN/);
   }
+});
+
+test('源码导出读完尾部填充，保留 Git 和解包失败', t => {
+  const f = candidateFixture(t);
+  const git = spawnSync('which', ['git'], {encoding:'utf8'}).stdout.trim();
+  writeFileSync(join(f.dir, 'bin/git'), `#!/bin/bash
+set -e
+if [[ "$3" != archive ]]; then exec "${git}" "$@"; fi
+"${git}" "$@"
+if [[ "$EXPORT_ERROR" == git ]]; then exit 37; fi
+exec python3 -c 'import os,signal,time
+signal.signal(signal.SIGPIPE,signal.SIG_DFL)
+time.sleep(.1)
+os.write(1,bytes(1024*1024))'
+`, {mode:0o755});
+  const build = () => f.run('bash scripts/brain-build.sh');
+  const ok = build();
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+  assert.equal(f.state('mac-studio').source, 'frozen-source');
+  f.env.EXPORT_ERROR = 'git';
+  assert.equal(build().status, 37);
+  writeFileSync(join(f.dir, 'bin/tar'), '#!/bin/sh\ncat >/dev/null\nexit 38\n', {mode:0o755});
+  delete f.env.EXPORT_ERROR;
+  assert.equal(build().status, 38);
+  assert.equal(f.commands().filter(a => a.includes('load')).length, 1);
+});
+
+for (const [fault, samples] of [
+  ['构建前仅差一字节', {MAC_BEFORE:'5242881'}],
+  ['构建占盘后不足', {MAC_AFTER:'5242880'}],
+  ['设备变化', {FAULT:'device-change'}],
+  ['构建后容量未知', {MAC_AFTER:'invalid'}],
+]) test('美国导入前拒绝候选盘' + fault, t => {
+  const f = candidateFixture(t);
+  Object.assign(f.env, {ENV_REGION:'us', DB_BYTES:'512', ...samples});
+  const before = f.state('local');
+  const result = f.run('bash scripts/brain-build.sh');
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.deepEqual(f.state('local'), before);
+  assert.ok(!f.commands().some(a => a.includes('save') || a.includes('load') || a[0] === 'tag' ||
+    a.includes('dial-stdio') || a.includes('/run/cecelia-docker-data')));
+  assert.equal(f.commands().some(a => a.includes('build')), !samples.MAC_BEFORE);
+  if (samples.FAULT || samples.MAC_AFTER === 'invalid') assert.doesNotMatch(result.stderr, /mac_capacity/);
+  else assert.match(result.stderr, /mac_capacity/);
+  if (samples.MAC_BEFORE) assert.match(result.stderr, /"shortfall_bytes":"1"/);
+});
+
+test('候选盘空间恢复后新请求重测，导入一次且快照前复核两盘', t => {
+  const f = candidateFixture(t);
+  Object.assign(f.env, {ENV_REGION:'us', MAC_AFTER:'0'});
+  assert.equal(f.run('bash scripts/brain-build.sh').status, 1);
+  delete f.env.MAC_AFTER;
+  f.env.STAGING_REQUEST_ID = f.env.REQUEST = randomUUID();
+  const result = f.run('bash scripts/staging-deploy.sh');
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(f.commands().filter(a => a.includes('load')).length, 1);
+  assert.equal(f.commands().filter(a => a.join(' ') === 'exec cecelia-node-brain df -Pk').length, 2);
+  assert.ok(f.commands().some(a => a.includes('e'.repeat(64)) && a.includes('df')));
+  assert.equal(f.state('mac-studio').snapshotRestored, true);
+  assert.equal(f.receipt().request_id, f.env.REQUEST);
+  assert.equal(f.receipt().status, 'success');
+});
+
+test('共享层空间尚未释放时按实测缺口逐份核验，禁止预支回收量', async t => {
+  const f = await scenario(t);
+  let samples = 0;
+  f.input.measure = () => ({shortfall_bytes: ++samples < 4 ? 1 : 0});
+  await f.execute();
+  assert.deepEqual(f.events, ['save ' + tag(1), 'rm ' + tag(1), 'save ' + tag(2)]);
+  assert.equal(samples, 4);
+});
+
+test('并行用盘耗尽正式快照余量时不导出', t => {
+  const f = candidateFixture(t);
+  f.env.ENV_REGION = 'us';
+  const build = f.run('bash scripts/brain-build.sh');
+  assert.equal(build.status, 0, build.stderr);
+  f.env.MAC_SNAPSHOT = '0';
+  const stage = f.run('set -euo pipefail; SCRIPT_DIR="$PWD/scripts"; ROOT_DIR="$PWD"; source scripts/lib/brain-staging.sh; brain_release_lock; stage_candidate "$EXPECTED_SHA" "$IMAGE" 1.0.0');
+  assert.equal(stage.status, 1, stage.stderr);
+  assert.equal(f.receipt().phase, 'disk-budget');
+  assert.ok(!f.commands().some(a => a.some(arg => arg.includes('pg_dump'))));
 });

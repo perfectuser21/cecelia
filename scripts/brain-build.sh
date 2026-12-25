@@ -55,7 +55,10 @@ BUILD_REF="${EXPECTED_SHA:-FETCH_HEAD}"
 BUILD_SHA=$(git -C "$ROOT_DIR" rev-parse "$BUILD_REF^{commit}")
 [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
 if [[ -n "${EXPECTED_SHA:-}" && "$BUILD_SHA" != "$EXPECTED_SHA" ]]; then exit 1; fi
-git -C "$ROOT_DIR" archive --format=tar "$BUILD_SHA" | tar -x -C "$TEMP_BUILD"
+# bsdtar 读到结束块即可退出；保持读端直到 Git 写完尾部填充。
+git -C "$ROOT_DIR" archive --format=tar "$BUILD_SHA" | {
+  tar -x -C "$TEMP_BUILD" && cat >/dev/null
+}
 VERSION=$(node -p "require('$TEMP_BUILD/packages/brain/package.json').version")
 if [[ -f "$TEMP_BUILD/.skills-source.json" ]]; then
     bash "$TEMP_BUILD/scripts/ensure-skills-source.sh" "$TEMP_BUILD"
@@ -79,6 +82,10 @@ echo "  GIT_SHA=${BUILD_SHA}"
 CANDIDATE_BUILDER="${BRAIN_CANDIDATE_DOCKER_CONTEXT:-default}"
 if [[ -n "${BRAIN_CANDIDATE_DOCKER_CONTEXT:-}" || -n "${BRAIN_CANDIDATE_DOCKER_HOST:-}" ]]; then
   candidate_docker buildx version || { echo '候选跨架构构建缺少buildx插件，拒绝发布' >&2; exit 1; }
+  if [[ "${ENV_REGION:-}" == us ]]; then
+    source "$SCRIPT_DIR/lib/brain-snapshot.sh"
+    PROBE_DISK=$(stage_capacity_probe build) || { echo '候选盘不足或未知，禁止构建' >&2; exit 1; }
+  fi
 fi
 IMAGE_REPO="cecelia-brain"
 build_phase_begin() {
@@ -143,6 +150,7 @@ NODE
   build_phase_completed image_build
   # 用 ID 导出不携带可变发布 tag；任一端失败均拒绝晋升。
   if [[ "${ENV_REGION:-}" == us ]]; then
+    stage_capacity_probe us_import "$PROBE_DISK" >/dev/null || { echo '候选盘不足或未知，禁止镜像导入' >&2; exit 1; }
     brain_us_disk_budget "$CANDIDATE_ID" || { release_stage "$BUILD_SHA" us_import us_capacity "$CANDIDATE_ID"; echo '美国数据盘余量不足或未知，禁止镜像导入' >&2; exit 1; }
   fi
   build_phase_begin image_transfer
