@@ -19,6 +19,7 @@ import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-id
 import { validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
 import { nativeAgentOwnerSql } from './lib/native-agent-authority.js';
+import { tickTaskOwnershipSql } from './lib/tick-task-ownership.js';
 import { transaction } from './execution-directory/store.js';
 import { assertDispatchRoutingReceipt, readDispatchRoutingReceipt } from './lib/dispatch-receipt-authority.js';
 import { isGlobalQuotaCooling, getQuotaCoolingState } from './quota-cooling.js';
@@ -36,7 +37,7 @@ import { isQueuedToonflowCandidate, isQueuedWorkspaceCandidate, prepareQueuedToo
   prepareQueuedWorkspaceCandidate } from './lib/toonflow-queued-base.js';
 import { restoreUnstartedToonflowTask, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toonflow-dispatch-claim.js';
 import { getCurrentResponseLevel } from './alertness/escalation.js';
-import { OPENCLAW_PASSTHROUGH_TASK_TYPES, LAYER_RETIRED_TASK_TYPES, getTaskType } from './lib/task-type-registry.js';
+import { OPENCLAW_PASSTHROUGH_TASK_TYPES, LAYER_RETIRED_TASK_TYPES, TICK_DISPATCH_EXCLUDED, getTaskType } from './lib/task-type-registry.js';
 import { emit } from './event-bus.js';
 import { isAllowed, recordFailure, recordSuccess } from './circuit-breaker.js';
 import { publishTaskStarted } from './events/taskEvents.js';
@@ -674,13 +675,17 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     // 3c'. C1 Atomic claim: 确保没被其他 runner（如外部 autonomous agent）抢先 claim
     //      放在 pre-flight / initiative lock 之后、mark in_progress 之前，
     //      原生预约在同一事务中写 TaskRun 和任务行；等行锁时变更的 xmin 也让本次认领失效。
+    const claimParams = [claimerId, candidate.id];
+    if (toonflow || workspace) claimParams.push(candidate.payload);
+    const excludedTypesIdx = claimParams.push([...TICK_DISPATCH_EXCLUDED]);
     const claimResult = await pool.query(
       `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
-       WHERE id = $2 AND claimed_by IS NULL AND status = 'queued'${toonflow || workspace ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
+       WHERE id = $2 AND status = 'queued'${toonflow || workspace ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
+         AND ${tickTaskOwnershipSql('tasks', excludedTypesIdx)}
          AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)
          AND NOT ${nativeAgentOwnerSql('tasks.id')}
        RETURNING id, claimed_at::text AS claim_stamp`,
-      [claimerId, candidate.id, ...(toonflow || workspace ? [candidate.payload] : [])]
+      claimParams
     );
     if (claimResult.rows.length === 0) {
       tickLog(`[dispatch] task ${candidate.id} already claimed by another runner, skipping`);

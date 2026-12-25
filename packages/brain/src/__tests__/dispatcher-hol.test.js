@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { TICK_DISPATCH_EXCLUDED } from '../lib/task-type-registry.js';
 
 vi.mock('os', async (importOriginal) => {
   const original = await importOriginal();
@@ -415,7 +416,7 @@ describe('正式 Toonflow 派发接住更新后的队列回执', () => {
     expect(updateTask).not.toHaveBeenCalledWith({ task_id: id, status: 'queued' });
     const [claim, values] = mockQuery.mock.calls.find(([sql]) => sql.includes('UPDATE tasks SET claimed_by = $1'));
     expect(claim).toContain("status = 'queued' AND payload IS NOT DISTINCT FROM $3::jsonb");
-    expect(values.slice(1)).toEqual([id, payload]);
+    expect(values.slice(1)).toEqual([id, payload, TICK_DISPATCH_EXCLUDED]);
     expect(updateTask).toHaveBeenCalledWith({ task_id: id, status: 'in_progress' }, { toonflowDispatchClaim: {
       claimer: values[0], claimStamp, receiptId: payload.routing_receipt_id, baseSha: payload.base_sha,
     } });

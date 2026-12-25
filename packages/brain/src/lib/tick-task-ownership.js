@@ -8,5 +8,9 @@ export function tickTaskOwnershipSql(alias, excludedTypesParameter) {
       AND NOT COALESCE(${alias}.payload ? 'common_runner', false)
       AND COALESCE(${alias}.payload->>'headed_manual', 'false') <> 'true'
       AND COALESCE(${alias}.payload->>'parallel_worker', 'false') <> 'true'
+      AND ${alias}.payload->'registered_qa_author' IS NULL
+      AND (${alias}.payload->>'coding_workflow' IN ('true', 't')) IS NOT TRUE
+      AND (${alias}.payload->>'harness_mode' IN ('true', 't')) IS NOT TRUE
+      AND ${alias}.payload->'kernel_continuation' IS DISTINCT FROM 'true'::jsonb
       AND NOT (${alias}.task_type = ANY($${excludedTypesParameter}::text[]))`;
 }
