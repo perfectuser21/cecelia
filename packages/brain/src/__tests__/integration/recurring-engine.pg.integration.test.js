@@ -228,4 +228,66 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
     await runRecurringTasksJob(pool, { now: new Date('2026-10-05T14:00:30Z'), raiseFn });
     expect(await instancesOf(id)).toHaveLength(1);
   });
+
+  it('按实际派发记次数，隔离重排、缺失、历史和快照，不把重试间隔计入执行', async () => {
+    const db = await pool.connect();
+    holder.pool = db;
+    const app = express();
+    app.use('/r', recurringRouter);
+    try {
+      await db.query(`
+        BEGIN;
+        SET LOCAL TIME ZONE 'Asia/Shanghai';
+        CREATE TEMP TABLE tasks (LIKE public.tasks INCLUDING DEFAULTS);
+        CREATE TEMP TABLE recurring_tasks (LIKE public.recurring_tasks INCLUDING DEFAULTS);
+        CREATE TEMP TABLE dispatch_events (LIKE public.dispatch_events INCLUDING DEFAULTS);
+        CREATE TEMP TABLE task_runs (LIKE public.task_runs INCLUDING DEFAULTS);
+        INSERT INTO recurring_tasks(id,title,cron_expression,is_active,task_type) VALUES
+          ('cecd1e6d-c214-46ed-895e-8a551d9ed4f8','A','1 * * * *',true,'script_run'),
+          (gen_random_uuid(),'B<script>','1 * * * *',true,'script_run'),
+          (gen_random_uuid(),'C','1 * * * *',false,'script_run');
+
+        INSERT INTO tasks(title,trigger_source,status,owner_role,created_at,queued_at,payload)
+        SELECT n::text, 'recurring', CASE WHEN n IN (9,11) THEN 'queued' ELSE 'completed' END,
+          'cmo','2026-01-01'::timestamp + n*interval '1 day','2026-01-01 00:00:00',
+          '{"recurring_task_id":"cecd1e6d-c214-46ed-895e-8a551d9ed4f8","recurring_slot":"2026-01-01T00:00:00.000Z","cmd":"secret"}'
+        FROM generate_series(1,12) n;
+        UPDATE tasks SET payload=payload || '{"recurring_owner":{"dept":"部门经营","agent":"经营主管","cmd":"secret"}}'
+          WHERE title='12';
+        INSERT INTO dispatch_events(task_id,event_type,created_at)
+          SELECT id, 'dispatched', at FROM tasks CROSS JOIN
+            (VALUES ('2026-01-01 00:00:05Z'::timestamptz),('2026-01-01 00:01:00Z')) AS e(at)
+          WHERE title IN ('11','12');
+        INSERT INTO dispatch_events(task_id,event_type,reason)
+          SELECT id,'failed_dispatch','secret' FROM tasks;
+        INSERT INTO task_runs(task_id,run_id,status,context,started_at,ended_at)
+          SELECT id,title||s,CASE WHEN title='11' THEN 'failed' ELSE s END,'{"host":"us-mac-m4","cmd":"secret"}',at,at+interval '2 seconds'
+          FROM tasks CROSS JOIN (VALUES ('failed','2026-01-01 00:00:05Z'::timestamptz),
+            ('success','2026-01-01 00:01:00Z')) AS r(s,at) WHERE title IN ('11','12');
+      `);
+      const { body: { plans } } = await request(app).get('/r/recent').expect(200);
+      const { text } = await request(app).get('/r/board').expect('Content-Type', /html/).expect(200);
+      expect(text).toContain('B&lt;script&gt;');
+      expect(text).not.toMatch(/<script>|secret/);
+      for (const label of ['电商主管', '建单快照', '按当前归属', '已重排', '记录缺失', '派发 2 次', 'us-mac-m4', plans[0].runs[0].id]) {
+        expect(text).toContain(label);
+      }
+      expect(plans).toHaveLength(2);
+      expect(plans[1]).toMatchObject({ owner: null, runs: [] });
+      expect(plans[0].runs).toHaveLength(10);
+      const [success, queued, missing, pending] = plans[0].runs;
+      expect(success).toMatchObject({ owner_source: 'snapshot', owner: { dept: '部门经营', agent: '经营主管' },
+        role: 'cmo', slot: '2026-01-01T00:00:00.000Z', status: 'completed', queue_ms: 5000, execution_ms: 4000, dispatch_count: 2 });
+      expect(success.attempts.map(e => e.machine)).toEqual(['us-mac-m4','us-mac-m4']);
+      expect(queued).toMatchObject({ status: 'queued', requeued: true, owner_source: 'current',
+        owner: { dept: '电商部', agent: '电商主管' }, dispatch_count: 2, execution_ms: null });
+      expect(missing).toMatchObject({ status: 'unconfirmed', dispatch_count: 0, queue_ms: null, execution_ms: null });
+      expect(pending).toMatchObject({ status: 'queued', requeued: false, dispatch_count: 0, execution_ms: null });
+      expect(JSON.stringify(plans)).not.toContain('secret');
+    } finally {
+      await db.query('ROLLBACK');
+      holder.pool = pool;
+      db.release();
+    }
+  });
 });

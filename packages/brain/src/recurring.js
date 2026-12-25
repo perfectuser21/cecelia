@@ -110,7 +110,6 @@ async function createInstance(db, rt, slot) {
 
   // createRoutedTask 的核心 INSERT 不写 assigned_to/due_at，建单后紧接着补写
   const dueAt = new Date(slot.getTime() + minutesOr(template.due_offset_minutes, 0) * MINUTE_MS);
-  // 新建库只有 payload 关联。INSERT RETURNING * 带计划列的库同时写入该列。
   const hasPlanColumn = Object.hasOwn(task, 'recurring_task_id');
   const params = [task.id, template.assigned_to || null, dueAt.toISOString()];
   if (hasPlanColumn) params.push(rt.id);

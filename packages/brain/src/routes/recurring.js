@@ -11,9 +11,26 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import pool from '../db.js';
 import { nextSlotAfter, validateSchedule, isValidScheduleExpression } from '../lib/recurring-schedule.js';
+import { recurringBoard } from '../lib/recurring-board.js';
+import { renderRecurringBoard } from '../lib/recurring-board-html.js';
 
 const router = express.Router();
 router.use(rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: 'draft-7', legacyHeaders: false }));
+
+async function showRecent(res, html) {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const data = await recurringBoard(pool);
+    if (!html) return res.json(data);
+    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+    res.type('html').send(renderRecurringBoard(data));
+  } catch {
+    res.status(500).json({ error: '定时任务近况读取失败' });
+  }
+}
+
+router.get('/recent', (_req, res) => showRecent(res, false));
+router.get('/board', (_req, res) => showRecent(res, true));
 
 // GET / — 列出所有定时任务
 router.get('/', async (_req, res) => {

@@ -1,0 +1,73 @@
+const labels = new Map(Object.entries({
+  queued: '排队中', requeued: '已重排', in_progress: '执行中', running: '执行中',
+  failed: '失败', completed: '已完成', cancelled: '已取消', blocked: '受阻',
+  paused: '已暂停', timeout: '超时', unknown: '未知', unconfirmed: '记录缺失', success: '成功',
+}));
+const clock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit',
+  minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+function escape(value) {
+  return String(value ?? '未知').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+function time(value) {
+  return value && Number.isFinite(Date.parse(value)) ? clock.format(new Date(value)) : '未知';
+}
+
+function duration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '未知';
+  if (ms < 1000) return ms + ' 毫秒';
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+}
+
+function ownerName(owner) {
+  return owner ? escape(owner.dept) + ' · ' + escape(owner.agent) : '归属未知';
+}
+
+function instance(run, index) {
+  const count = run.dispatch_count ? `派发 ${run.dispatch_count} 次` : '无派发记录';
+  const state = run.requeued ? '已重排' : labels.get(run.status) ?? '未知';
+  const attempts = run.attempts.map(a =>
+    `<li>启动 ${time(a.started_at)} · ${escape(a.machine)} · ${labels.get(a.status) ?? '未知'} · ${duration(a.execution_ms)}</li>`);
+  const events = run.dispatches.map(d => `<li>${escape(d.source)} 派发于 ${time(d.at)}</li>`);
+  return `<details ${index === 0 ? 'open' : ''}>
+    <summary><b>${state}</b> &ensp; 计划 ${time(run.slot)} &ensp; ${count} &ensp; 排队 ${duration(run.queue_ms)} &ensp; 执行 ${duration(run.execution_ms)}</summary>
+    <div>任务 <code>${escape(run.id)}</code><br>
+    ${ownerName(run.owner)}（${run.owner_source === 'snapshot' ? '建单快照' : run.owner ? '按当前归属' : '无归属记录'}）
+    · 执行角色 ${escape(run.role)} · 执行器 ${escape(run.executor_kind)}
+    <ul>${events.join('') || '<li>无派发记录</li>'}${attempts.join('') || '<li>无执行记录</li>'}</ul></div></details>`;
+}
+
+function planCard(plan) {
+  return `<article>
+    <h3>${escape(plan.title)}</h3>
+    <p>下次 ${time(plan.next_run_at)} &ensp; 计划 <code>${escape(plan.cron_expression)}</code></p>
+    ${plan.runs.map(instance).join('') || '<p>没有近期任务</p>'}
+  </article>`;
+}
+
+export function renderRecurringBoard({ plans }) {
+  const groups = Map.groupBy(plans, plan => ownerName(plan.owner));
+  const sections = [...groups].map(([name, items], i) => ({
+    link: `<a href="#group-${i}">${name}（${items.length}）</a>`,
+    body: `<section id="group-${i}"><h2>${name}</h2>${items.map(planCard).join('')}</section>`,
+  }));
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>定时脚本看板</title><style>
+    body{margin:0 auto;padding:24px 4%;max-width:1060px;background:#f3f6fa;color:#183044;font:16px/1.65 system-ui;overflow-wrap:anywhere}
+    h1,h2,h3,p{margin:0 0 8px}h2{margin-top:30px;font-size:20px}h3{font-size:18px}
+    p,div{color:#465c70;font-size:14px}a{display:inline-block;padding:6px 14px;margin:4px 8px 4px 0;border-radius:6px;background:#104d53;color:white}
+    article{margin-bottom:16px;padding:18px;background:white;border:1px solid #d7e2ec;border-radius:12px}
+    summary{cursor:pointer;padding:10px 0;border-top:1px solid #e4eaf0;font-variant-numeric:tabular-nums}
+    summary:hover{background:#f0f7fa}div{padding:0 16px}ul{padding-left:18px;margin:6px 0 14px}
+  </style></head><body><main><h1>定时脚本看板</h1>
+  <p>${plans.length} 条现役计划 · 北京时间 · 每条显示最近 10 个任务，展开查看派发与运行记录</p>
+  <p>排队计至首次派发，执行累计各次运行耗时。无记录时无法确认是否派发。</p>
+  <nav>${sections.map(s => s.link).join('')}<a href="/api/brain/recurring-tasks/recent">查看数据</a></nav>
+  ${sections.map(s => s.body).join('')}</main></body></html>`;
+}
