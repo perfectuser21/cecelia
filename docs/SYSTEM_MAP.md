@@ -1,6 +1,6 @@
 ---
 > ⚠️ **DEPRECATED** — 此文档为初稿，已被 `docs/current/SYSTEM_MAP.md` 取代。
-> 请阅读 [docs/current/SYSTEM_MAP.md](./current/SYSTEM_MAP.md)（authority: CURRENT_STATE）。
+> 请阅读 [docs/current/SYSTEM_MAP.md](./current/SYSTEM_MAP.md)（历史快照）。
 ---
 
 ---
@@ -220,17 +220,7 @@ Brain Tick Loop（每 5s/2min）
 
 ## 4. CI/CD 流程
 
-每个子系统有独立的 GitHub Actions workflow：
-
-| Workflow | 文件 | 触发路径 | Runner |
-|---------|------|---------|--------|
-| Brain CI | `brain-ci.yml` | `packages/brain/**`, `DEFINITION.md` | macOS |
-| Engine CI | `engine-ci.yml` | `packages/engine/**` | ubuntu |
-| Quality CI | `quality-ci.yml` | - | ubuntu |
-| Workflows CI | `workflows-ci.yml` | - | ubuntu |
-| Workspace CI | `workspace-ci.yml` | - | ubuntu |
-| DevGate | `devgate.yml` | - | ubuntu |
-| Auto Version | `auto-version.yml` | - | ubuntu |
+现役工作流见 [CI 指引](./current/CI_PIPELINE.md)。面向 main 的 PR 由 [ci.yml](../.github/workflows/ci.yml) 统一检查。
 
 ---
 

@@ -27,6 +27,29 @@ test('所有启用工作流都能解析，新增文件也自动检查', () => {
   }
 });
 
+test('现役 CI 指引列出的作业和汇总依赖与工作流一致', () => {
+  const guide = readFileSync(root + 'docs/current/CI_PIPELINE.md', 'utf8');
+  const table = guide.split('| job |')[1].split('\n\n')[0];
+  const jobs = [...table.matchAll(/^\| ([\w-]+) \|/gm)].map(match => match[1]);
+  assert.deepEqual(jobs.sort(), Object.keys(workflow.jobs).sort());
+  const summary = table.split('\n').find(line => line.startsWith('| ci-passed |'));
+  const dependencies = [...summary.matchAll(/`([\w-]+)`/g)].map(match => match[1]);
+  assert.deepEqual(dependencies.sort(), [...workflow.jobs['ci-passed'].needs].sort());
+});
+
+test('开发入口引用的工作流仍在仓库中', () => {
+  const files = readdirSync(root + '.github/workflows').filter(name => /\.ya?ml$/.test(name));
+  const guide = readFileSync(root + 'docs/current/CI_PIPELINE.md', 'utf8');
+  const listed = new Set(guide.match(/[\w-]+\.ya?ml\b/g));
+  assert.deepEqual(listed, new Set(files));
+  for (const path of ['.claude/CLAUDE.md', 'AGENTS.md', 'docs/SYSTEM_MAP.md', 'docs/current/SYSTEM_MAP.md']) {
+    const references = readFileSync(root + path, 'utf8').match(/\b[\w-]*ci[\w-]*\.ya?ml\b/g) || [];
+    for (const file of references) {
+      assert.ok(files.includes(file), path + ' 引用了 ' + file);
+    }
+  }
+});
+
 const metadataPrefix = "${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'metadata-' || '' }}";
 
 test('每个声明的源码检查都必须抵达同一个最终结果，没有孤儿任务', () => {

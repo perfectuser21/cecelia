@@ -1,10 +1,11 @@
 # Sprint 07180825 测试结构
 
-## 主测试文件（进 CI）
+> 这是历史 Sprint 记录。现役检查见 [CI 指引](../../../docs/current/CI_PIPELINE.md)。
+
+## 当时的主测试文件
 
 - `packages/brain/src/__tests__/codex-test-gen-description.test.js`
   - TDD Red/Green 测试（B-1 到 B-4 + vitest 关键词）
-  - 由 brain-ci.yml 自动捡起
 
 ## 回归测试文件（既有）
 
