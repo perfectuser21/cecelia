@@ -24,7 +24,7 @@ function fieldValidator(schema, depth = 0) {
   }) && (!schema.enum || schema.enum.some(v => equal(v, value)));
 }
 
-function contract(schema) {
+export function contract(schema) {
   check(schema?.type === 'object' && object(schema.properties) && schema.additionalProperties === false
     && unique(schema.required) && schema.required.length > 0
     && equal([...schema.required].sort(), Object.keys(schema.properties).sort()), '须列出全部必填字段');

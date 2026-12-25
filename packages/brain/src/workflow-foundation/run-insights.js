@@ -40,7 +40,7 @@ function validCursor(cursor) {
 }
 
 // 调用方从已认证的任务上下文提供 tenantId。未绑定租户的旧单不共享经验。
-export async function loadRunInsights(db,{tenantId,workflowId,limit=100,before=null,throughRunId=null,machineId=null}={}) {
+export async function loadInsightWindow(db,{tenantId,workflowId,limit=100,before=null,throughRunId=null,machineId=null}={}) {
   if (typeof tenantId !== 'string' || !tenantId.trim() || !validId(workflowId)
     || (machineId !== null && (typeof machineId !== 'string' || !/^[a-zA-Z0-9_.-]{1,100}$/.test(machineId)))
     || !Number.isInteger(limit) || limit < 1 || limit > 100
@@ -48,6 +48,13 @@ export async function loadRunInsights(db,{tenantId,workflowId,limit=100,before=n
     || (before !== null && !validCursor(before))) return null;
   const {rows} = await db.query(WINDOW_SQL,[tenantId,workflowId,throughRunId,
     before?.ended_at ?? null,before?.run_id ?? null,limit+1,machineId]);
+  return rows;
+}
+
+export async function loadRunInsights(db,options={}) {
+  const rows = await loadInsightWindow(db,options);
+  if (!rows) return null;
+  const {workflowId,limit=100,throughRunId=null} = options;
   const last = rows[limit-1];
   return {
     workflow_id:workflowId,through_run_id:throughRunId ?? rows[0]?.run_id ?? null,
