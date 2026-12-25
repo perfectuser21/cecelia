@@ -1,8 +1,8 @@
-import { directorCompletion } from './director-completion.js';
+import { directorCompletion } from './director-delivery.js';
 import {verifyWorkspaceInstallation} from './workspace-candidate-completion.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
-import { shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
-import { readShippingEvidence, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
+import { requiresDirectorRead, shippingTerminalIdentityMatches, usesShippingEvidence } from './shipping-evidence.js';
+import { assessCodingCompletion, independentReview, requiresIndependentReview } from './coding-pathway-completion.js';
 import { checkCodingDelivery } from './coding-delivery-readback.js';
 import { QA_STAGE_SEAL } from './poteto-independent-e2e.js';
 import { verifyStageSuccessor as readVerifiedSuccessor } from './stage-production-closure.js';
@@ -75,13 +75,13 @@ export async function readCompletionPr(url, timeout = 10000) {
 // 显式PR字段表示交付；开发任务也消费嵌套交付线索。评审/研究的嵌套PR只作引用。
 // 合并事实仅采信既有数据库记录或GitHub精确URL的MERGED读回。
 export async function verifyTaskCompletionPr(task, request={}, { readStageDeployment = readProductionStageDeployment,
-  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = checkCodingDelivery, verifyDirector, workspace, readPr = readCompletionPr }={}) {
-  const delivery=developmentTypes.has(task.task_type)||task.payload?.work_kind==='coding_mutation';
-  const shipping = delivery && usesShippingEvidence(task.result);
+  verifyStageSuccessor = readVerifiedSuccessor, verifyDelivery = checkCodingDelivery, verifyDirector, workspace, durablePostMerge = false, readPr = readCompletionPr }={}) {
+  const shipping = usesShippingEvidence(task.result);
+  const delivery = shipping || developmentTypes.has(task.task_type) || task.payload?.work_kind === 'coding_mutation';
   const verification = shipping ? task.result.ship_candidate : delivery ? task.result?.coding_pathway_verification : null;
   const expectedHead=verification?.head_sha;
   const expectedUrl=verification?.pr_url;
-  if (expectedHead!=null && (typeof expectedHead!=='string' || !/^[a-f0-9]{40}$/.test(expectedHead)
+  if ((shipping || expectedHead != null) && (typeof expectedHead!=='string' || !/^[a-f0-9]{40}$/.test(expectedHead)
     || typeof expectedUrl!=='string' || !PR.test(expectedUrl))) refuse('PR_MERGE_UNVERIFIED');
   const reported=[task.pr_url,request.pr_url,...(delivery?[task.payload?.pr_url,task.result?.pr_url,request.result?.pr_url,expectedUrl]:[])]
     .filter(value=>value!=null && value!=='');
@@ -89,8 +89,8 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   if (delivery && !shipping && !stageSeal && task.result?.ship_candidate?.repo === managedRepositories.WORKSPACE_REPO
       && task.task_type === 'dev' && task.executor_kind === 'headed-session'
       && task.result.coding_pathway_stage_verification?.pending_criteria?.length) pending(expectedUrl);
-  if (task.payload?.director_request && !expectedHead) refuse('DIRECTOR_PR_REQUIRED');
-  if (!reported.length && stageSeal) refuse('PR_MERGE_UNVERIFIED');
+  if (requiresDirectorRead(task) && !expectedHead) refuse('DIRECTOR_PR_REQUIRED');
+  if (!reported.length && (shipping || stageSeal)) refuse('PR_MERGE_UNVERIFIED');
   if(!reported.length)return null;
   if(reported.some(value=>typeof value!=='string'||!PR.test(value)))refuse('PR_MERGE_UNVERIFIED');
   const urls=[...new Set(reported)];
@@ -119,13 +119,16 @@ export async function verifyTaskCompletionPr(task, request={}, { readStageDeploy
   if (requireIndependent || shipping) {
     const terminal = Object.hasOwn(request.result ?? {}, 'ship_terminal')
       ? request.result.ship_terminal : task.result?.ship_terminal;
-    if (shipping && !terminal) pending(url);
-    if (shipping && !SHA.test(pr.mergeCommit?.oid ?? '')) unavailable(url);
-    if (shipping && (!shippingTerminalIdentityMatches(task.result, terminal)
-      || terminal.merge_sha !== pr.mergeCommit?.oid)) refuse('PR_MERGE_UNVERIFIED',url);
-    if (shipping && (!Array.isArray(terminal.pending_criteria) || terminal.pending_criteria.length)) pending(url);
-    if (!expectedHead || (shipping ? readShippingEvidence(task)?.pending_criteria.length !== 0 : !independentReview(task))) pending(url);
-    const delivered = await verifyDelivery(task, pr).catch(() => 'pr_upstream_unavailable');
+    let assessment;
+    if (shipping) {
+      if (!terminal) pending(url);
+      if (!SHA.test(pr.mergeCommit?.oid ?? '')) unavailable(url);
+      if (terminal.merge_sha !== pr.mergeCommit.oid || !shippingTerminalIdentityMatches(task.result, terminal)) refuse('PR_MERGE_UNVERIFIED',url);
+      assessment = assessCodingCompletion(task, 'completed', { terminal, durablePostMerge });
+      if (assessment?.code === 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED') throw Object.assign(Error(assessment.error), assessment);
+      if (!assessment?.base) pending(url);
+    } else if (!expectedHead || !independentReview(task)) pending(url);
+    const delivered = await verifyDelivery(task, pr, undefined, assessment?.base).catch(() => 'pr_upstream_unavailable');
     if (delivered === 'pr_upstream_unavailable') unavailable(url);
     if (delivered === 'pr_identity_mismatch') refuse('PR_MERGE_UNVERIFIED', url);
     if (delivered !== true) pending(url);

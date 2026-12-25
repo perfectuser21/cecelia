@@ -105,3 +105,11 @@ it('普通投递和自动投递并存时原请求仍匹配自己的真实投递'
   const result = await verifyDirectorDelivery(original, pr, { changes, observe: async () => ({ version: merge, events }) });
   expect(result.director_delivery.receipt_id).toBe(event.receipt_id);
 });
+
+it.each(['original_workspace', 'unknown'])('未更新服务也必须履行读取合同 %s', async director_read_policy => {
+  const row = { ...task, payload: { director_read_policy } };
+  const deps = { changes: async () => false, observe: async () => ({ version: head_sha, events: [] }) };
+  await expect(verifyDirectorDelivery(row, pr, deps)).rejects.toMatchObject({ code: 'DIRECTOR_RESULT_READ_REQUIRED' });
+  deps.observe = async () => ({ version: head_sha, events: [{ ...event, director_sha: head_sha }] });
+  expect((await verifyDirectorDelivery(row, pr, deps)).director_delivery.receipt_id).toBe(event.receipt_id);
+});

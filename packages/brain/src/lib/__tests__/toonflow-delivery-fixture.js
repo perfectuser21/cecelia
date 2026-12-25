@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { vi } from 'vitest';
-import { verifyCodingDelivery } from '../coding-delivery-readback.js';
+import { checkCodingDelivery } from '../coding-delivery-readback.js';
 import { codingStageReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import { createCentralToonflowDeliveryJob } from '../central-toonflow-qa.js';
 
@@ -164,7 +164,7 @@ function setup() {
     if (args[1] === `repos/${repo}/commits/${mergeSha}`) return { base };
     throw new Error('unexpected delivery lookup');
   });
-  const verifyDelivery = (task, pull) => verifyCodingDelivery(task, pull, readDelivery);
+  const verifyDelivery = (task, pull) => checkCodingDelivery(task, pull, readDelivery);
   const options = { verifyDelivery, verifyRoute, dispatchQa, afterCompletion, readGitHub: source.readGitHub, env: { NODE_ENV: 'production' } };
   return { ...source, readDelivery, task, control, pool, verifyRoute, dispatchQa, afterCompletion, options,
     run: createCentralToonflowDeliveryJob(options) };

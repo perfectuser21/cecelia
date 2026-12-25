@@ -1,3 +1,4 @@
+import { usesShippingEvidence } from './lib/shipping-evidence.js';
 // packages/brain/src/postdeploy-verifier.js
 /**
  * postdeploy-verifier.js — 第 5 环部署验证 tick job
@@ -141,7 +142,7 @@ async function markCompleted(dbPool, task, verifyResult, mergedPr) {
     set: { completed_at: 'now', ...prFields },
     ...(mergedPr ? { codingMergeProof: { prUrl: mergedPr.url, headSha: mergedPr.headSha } } : {}),
     ...(mergedPr?.stageResult?.director_delivery && { mergeResult: mergedPr.stageResult }),
-    mergePayload: {
+    mergePayload: verifyResult && {
       postdeploy_verified: true,
       postdeploy_verify_at: new Date().toISOString(),
       postdeploy_verify_stdout: verifyResult.stdout,
@@ -150,7 +151,7 @@ async function markCompleted(dbPool, task, verifyResult, mergedPr) {
     where: verificationSnapshot(task),
     ...(noPr ? { relay: false } : {}),
   });
-  if (result.rowCount) console.log(`[postdeploy-verifier] ✅ task=${task.id} 验证通过`);
+  if (result.rowCount && verifyResult) console.log(`[postdeploy-verifier] ✅ task=${task.id} 验证通过`);
   return result.rowCount > 0;
 }
 
@@ -248,7 +249,7 @@ export async function runPostdeployVerifier(dbPool = pool, { readPr } = {}) {
     const verification = task.result?.ship_candidate ?? task.result?.coding_pathway_verification;
     let mergedPr;
     if (coding && (verification?.pr_url != null || verification?.head_sha != null)) {
-      const acceptanceError = codingPathwayCompletionError(task, 'completed');
+      const acceptanceError = !usesShippingEvidence(task.result) && codingPathwayCompletionError(task, 'completed');
       try {
         if (acceptanceError) throw Object.assign(new Error(acceptanceError.error), { code: acceptanceError.code });
         mergedPr = await verifyTaskCompletionPr(task, {}, { readPr });
@@ -261,8 +262,7 @@ export async function runPostdeployVerifier(dbPool = pool, { readPr } = {}) {
     }
     const check = task.payload?.postdeploy_check;
     if (!check?.command) {
-      // 没有 command 但状态是 pending_postdeploy → 直接放行（兜底）
-      await markCompleted(dbPool, task, { stdout: '（无验证命令，自动放行）' }, mergedPr);
+      await markCompleted(dbPool, task, null, mergedPr);
       skipped++;
       continue;
     }

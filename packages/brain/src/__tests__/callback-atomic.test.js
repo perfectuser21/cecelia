@@ -12,6 +12,21 @@ describe('execution-callback atomicity', () => {
     mockPool.query.mockImplementation(callbackPoolResponse);
   });
 
+  it.each([
+    [{ command: 'node -v' }, 'pending_postdeploy'],
+    [{ command: 'node -v', exempt: true, reason: 'docs' }, 'completed'],
+    [undefined, 'completed'],
+  ])('按原任务部署检查 %j 写入 %s', async (postdeploy_check, expected) => {
+    mockPool.query.mockImplementation(sql => sql.includes('SELECT task_type, payload FROM tasks')
+      ? { rows: [{ task_type: 'data', payload: { postdeploy_check } }] } : callbackPoolResponse(sql));
+    const response = await mockReqRes('POST', '/execution-callback', {
+      task_id: 'deploy', run_id: 'run-deploy', status: 'AI Done', result: { result: 'success' },
+    });
+    expect(response.statusCode).toBe(200);
+    const [, params] = mockClient.query.mock.calls.find(([sql]) => sql.includes('UPDATE tasks'));
+    expect(params.slice(0, 2)).toEqual(['deploy', expected]);
+  });
+
   it('should use BEGIN/COMMIT transaction for callback processing', async () => {
     // Mock the pool.query for progress rollup (after transaction)
     // 幂等性检查 (decision_log) 必须返回空 rows，否则会提前 return duplicate

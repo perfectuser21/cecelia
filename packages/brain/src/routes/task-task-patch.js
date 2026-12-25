@@ -1,3 +1,4 @@
+import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import { assertAudioPlanStatusChange, isAudioPlanFailure } from '../lib/audio-source-plan-authority.js';
 import { assertCanvasClaim } from '../lib/canvas-batch-source.js';
 import {verifyTaskCompletionPr} from '../lib/task-completion-pr.js';
@@ -89,7 +90,8 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
           }
           stageResult = (await verifyTaskCompletionPr(currentTask, req.body, {workspace:{db:pool}}))?.stageResult;
         }
-        if (isRelayTerminalStatus(status) && currentTask.status !== status) {
+        if (isRelayTerminalStatus(status) && currentTask.status !== status
+          && (status !== 'completed' || !usesShippingEvidence(currentTask.result))) {
           const codingError = codingPathwayCompletionError(currentTask, status, {terminal:req.body.result?.ship_terminal});
           if (codingError) return res.status(422).json(codingError);
         }
@@ -171,7 +173,7 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       if (isAudioPlanFailure(error) || (error.status && (error.code?.startsWith('canvas_') || error.code === 'agent_repo_unsupported'))) {
         return res.status(error.status).json({ error: error.code });
       }
-      if (error.code?.startsWith('DIRECTOR_')) return res.status(422).json({code:error.code,error:error.code});
+      if (error.code === 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED' || error.code?.startsWith('DIRECTOR_')) return res.status(422).json({code:error.code,error:error.code});
       if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(error.code)) return res.status(422).json({code:error.code,error:error.message});
       return res.status(500).json({ error: 'Failed to update task', details: error.message });
     }

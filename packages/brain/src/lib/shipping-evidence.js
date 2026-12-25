@@ -133,6 +133,10 @@ function reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arr
 const bindingsSql = `CASE WHEN jsonb_typeof(candidate->'dod_evidence') = 'object'
   THEN candidate->'dod_evidence' ELSE '{}'::jsonb END`;
 
+export function requiresDirectorRead(task) {
+  return Boolean(task.payload?.director_request) || task.payload?.director_read_policy != null;
+}
+
 export function usesShippingEvidence(result) {
   return Object.hasOwn(result?.ship_candidate ?? {}, 'dod_evidence');
 }

@@ -138,3 +138,13 @@ it.each([undefined, null, '', {length:0}])('终态待验项字段缺失或不是
   expect(writes).toEqual([]);
   expect(fx.relay).not.toHaveBeenCalled();
 });
+
+it('缓存的外仓合并日期不能替代原生候选 HEAD', async () => {
+  task.payload = {};
+  task.pr_url = 'https://github.com/example/archive/pull/1';
+  task.pr_merged_at = '2026-11-15T02:15:00Z';
+  task.result.ship_candidate = { dod_evidence: {} };
+  const response = await request(app).patch('/tasks/'+id).send({status:'completed'});
+  expect(response.status).toBe(422);
+  expect(writes).not.toContain('completed');
+});

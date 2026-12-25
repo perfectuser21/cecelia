@@ -118,8 +118,8 @@ export async function finishToonflowPostMerge({ pool, task, readGitHub, verifyDe
     pr_number: context.identity.pr, pr_url: pull.html_url, head_sha: context.identity.head, pr_state: 'MERGED',
     merge_sha: observed.merge_sha, pending_criteria: [] } : { ...task.result.ship_terminal, pending_criteria: [] };
   if (native && task.result.ship_terminal && !isDeepStrictEqual(task.result.ship_terminal, terminal)) return false;
-  if (codingPathwayCompletionError(task, 'completed', { durablePostMerge: true, terminal })) return false;
-  const mergedPr = await verifyTaskCompletionPr(task, { result: { ship_terminal: terminal } }, { verifyDelivery, readPr: async () => ({
+  if (!native && codingPathwayCompletionError(task, 'completed', { durablePostMerge: true, terminal })) return false;
+  const mergedPr = await verifyTaskCompletionPr(task, { result: { ship_terminal: terminal } }, { durablePostMerge: true, verifyDelivery, readPr: async () => ({
     url: pull.html_url, state: 'MERGED', mergeCommit: { oid: observed.merge_sha }, mergedAt: pull.merged_at, headRefOid: pull.head.sha,
     baseRefName: pull.base.ref, headRefName: pull.head.ref, isCrossRepository: pull.base.repo.id !== pull.head.repo.id,
   }) });

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { DB_DEFAULTS } from '../../db-config.js';
-import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { codingReceipt, frozenShippingTask } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 
 vi.mock('../../lib/relay-baton.js', () => ({ relayOnComplete: vi.fn().mockResolvedValue(null) }));
 vi.mock('../../alerting.js', () => ({ raise: vi.fn() }));
@@ -18,7 +18,7 @@ describe('部署验证与真实数据库快照', () => {
     schema = `postdeploy_${randomUUID().replaceAll('-', '')}`;
     await admin.query(`CREATE SCHEMA ${schema}`);
     pool = new pg.Pool({ ...DB_DEFAULTS, options: `-c search_path=${schema},public` });
-    await pool.query(`CREATE TABLE tasks (id text PRIMARY KEY, project_id uuid, title text, description text, task_type text, status text,
+    await pool.query(`CREATE TABLE tasks (id text PRIMARY KEY, project_id uuid, goal_id uuid, metadata jsonb, title text, description text, task_type text, status text,
       payload jsonb DEFAULT '{}', result jsonb, claimed_by text, claimed_at timestamptz, pr_url text, pr_merged_at timestamptz, pr_status text, completed_at timestamptz,
       error_message text, updated_at timestamptz DEFAULT now());
       CREATE TABLE task_runs(task_id text,run_id text,status text,ended_at timestamptz,context jsonb)`);
@@ -33,12 +33,32 @@ describe('部署验证与真实数据库快照', () => {
     if (admin) { await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await admin.end(); }
   });
 
+  it('合并回调按原生候选定位任务，只记录同一 HEAD 的合并事实', async () => {
+    const { handlePrMerged } = await import('../../pr-callback-handler.js');
+    const { task, candidate } = frozenShippingTask(randomUUID(), 'cecelia');
+    await pool.query('INSERT INTO tasks(id,task_type,status,payload,result) VALUES ($1,$2,$3,$4,$5)',
+      [task.id, task.task_type, task.status, task.payload, task.result]);
+    const event = { repo: candidate.repo, branchName: task.payload.branch, prNumber: candidate.pr_number,
+      prUrl: candidate.pr_url, headSha: candidate.head_sha, mergedAt: '2026-12-24T08:13:00Z' };
+    const read = async () => (await pool.query('SELECT status,pr_url,pr_status,result FROM tasks WHERE id=$1', [task.id])).rows[0];
+    await handlePrMerged(pool, { ...event, headSha: 'f'.repeat(40) });
+    expect((await read()).pr_url).toBeNull();
+    expect(await handlePrMerged(pool, event)).toMatchObject({ taskId: task.id, completionDeferred: true });
+    expect(await read()).toEqual({ status: 'in_progress', pr_url: candidate.pr_url, pr_status: 'merged', result: task.result });
+  });
+
   it.each([false, true])('无 PR 的普通 dev 验证结束仍未交付（命令=%s）', async (withCommand) => {
     await pool.query('INSERT INTO tasks(id,title,task_type,status,payload) VALUES ($1,$2,$3,$4,$5)',
       ['no-pr','无 PR','dev','pending_postdeploy', withCommand ? { postdeploy_check: { command: 'node -v' } } : {}]);
     await pool.query('UPDATE tasks SET result=$2 WHERE id=$1', ['no-pr', codingReceipt('no-pr')]);
     await (await import('../../postdeploy-verifier.js')).runPostdeployVerifier(pool);
-    expect((await pool.query("SELECT status FROM tasks WHERE id='no-pr'")).rows[0].status).toBe('completed_no_pr');
+    const { status, payload } = (await pool.query("SELECT status,payload FROM tasks WHERE id='no-pr'")).rows[0];
+    expect(status).toBe('completed_no_pr');
+    expect(payload.postdeploy_verified).toBe(withCommand ? true : undefined);
+    if (!withCommand) {
+      expect(payload).not.toHaveProperty('postdeploy_verify_at');
+      expect(payload).not.toHaveProperty('postdeploy_verify_stdout');
+    }
     expect((await import('../../lib/relay-baton.js')).relayOnComplete).not.toHaveBeenCalled();
   });
 

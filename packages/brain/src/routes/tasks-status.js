@@ -1,3 +1,4 @@
+import { usesShippingEvidence } from '../lib/shipping-evidence.js';
 import { hasToonflowPlan } from '../lib/toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
@@ -242,7 +243,8 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     const stageResult = status === 'completed' && !isStatusNoop
       ? (await verifyTaskCompletionPr(task, req.body, {workspace:{db:pool}}))?.stageResult : null;
 
-    if (isRelayTerminalStatus(status) && !isStatusNoop) {
+    if (isRelayTerminalStatus(status) && !isStatusNoop
+      && (status !== 'completed' || !usesShippingEvidence(task.result))) {
       const codingError = codingPathwayCompletionError(task, status, {terminal:req.body.result?.ship_terminal});
       if (codingError) return res.status(422).json({ success: false, ...codingError });
     }
@@ -404,7 +406,7 @@ router.patch('/tasks/:task_id', rateLimit(TASK_MUTATION_RATE_LIMIT_OPTIONS), hea
     if (isAudioPlanFailure(err) || (err.status && (err.code?.startsWith('canvas_') || err.code === 'agent_repo_unsupported'))) {
       return res.status(err.status).json({ success: false, code: err.code, error: err.code });
     }
-    if (err.code?.startsWith('DIRECTOR_')) return res.status(422).json({success:false,code:err.code,error:err.code});
+    if (err.code === 'TOONFLOW_POST_MERGE_COMPLETION_RESERVED' || err.code?.startsWith('DIRECTOR_')) return res.status(422).json({success:false,code:err.code,error:err.code});
     if (['PR_NOT_MERGED','PR_MERGE_UNVERIFIED'].includes(err.code)) {
       const reason = err.code === 'PR_NOT_MERGED' ? 'pr_not_merged' : err.reason;
       const retryable = reason === 'pr_upstream_unavailable';

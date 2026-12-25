@@ -1,5 +1,5 @@
 import {frozenShippingTask} from "../../routes/__tests__/helpers/coding-pathway-receipt.js";
-import {verifyCodingDelivery} from "../coding-delivery-readback.js";
+import {checkCodingDelivery} from "../coding-delivery-readback.js";
 import {expect,it} from 'vitest';
 import {independentBase,codingPathwayReadbackTerminalStatus,codingPathwayCompletionError,codingPathwayMutationError,readShippingEvidence} from '../coding-pathway-completion.js';
 import {verifyTaskCompletionPr} from '../task-completion-pr.js';
@@ -168,13 +168,13 @@ it('跨仓冻结报告同时允许直接与追加关联，仍核对真实合并�
   candidate.dod_report_links = links;
   expect(readShippingEvidence(task)).toMatchObject({base, head_sha:head, pending_criteria:[]});
   const pr = {...await readPr(), url:candidate.pr_url, baseRefName:'main', headRefName:'cp-test', isCrossRepository:false};
-  const verify = parent => verifyCodingDelivery(task, pr, async args => {
+  const verify = parent => checkCodingDelivery(task, pr, async args => {
     if (args[0] === 'pr') return [{bucket:'pass'}];
     if (args[1].includes('/compare/')) return {status:'ahead',ancestor:pr.mergeCommit.oid};
     return {base:parent};
   });
   await expect(verify(base)).resolves.toBe(true);
-  await expect(verify('f'.repeat(40))).resolves.toBe(false);
+  await expect(verify('f'.repeat(40))).resolves.toBe('pr_identity_mismatch');
 });
 
 it.each([

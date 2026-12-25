@@ -122,7 +122,7 @@ export async function verifyDirectorRuntime(task, pr, {
     refuse('DIRECTOR_RELEASE_UNVERIFIED');
   }
   try {
-    const { version, invocation } = await observe(task.id);
+    const { version, invocation } = await observe();
     sha.parse(version);
     z.string().regex(/^[a-f0-9]{32}$/).parse(invocation);
     if (changed(version, brain, env.REPO_ROOT)) refuse('DIRECTOR_RUNTIME_UNVERIFIED');

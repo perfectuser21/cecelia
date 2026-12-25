@@ -18,7 +18,7 @@ async function readGitHub(args) {
   }
 }
 
-export async function checkCodingDelivery(task, pr, read = readGitHub) {
+export async function checkCodingDelivery(task, pr, read = readGitHub, verifiedBase = independentBase(task)) {
   const repo = task.payload?.base_repo ?? task.result?.ship_candidate?.repo;
   if (!managed.FULL_REPO.test(repo ?? '')) return 'pr_identity_mismatch';
   const branch = managed.codingBaseBranch(repo)
@@ -41,13 +41,9 @@ export async function checkCodingDelivery(task, pr, read = readGitHub) {
   if (!sha.test(commit?.base ?? '') || !sha.test(comparison?.ancestor ?? '')
     || !['identical','ahead','behind','diverged'].includes(comparison?.status)
     || !Array.isArray(checks) || checks.some(check => !check?.bucket)) return 'pr_upstream_unavailable';
-  if (commit.base !== independentBase(task) || !['identical','ahead'].includes(comparison.status)
+  if (commit.base !== verifiedBase || !['identical','ahead'].includes(comparison.status)
     || comparison.ancestor !== merge) return 'pr_identity_mismatch';
   if (!checks.some(check => check.bucket === 'pass')
     || !checks.every(check => check.bucket === 'pass' || check.bucket === 'skipping')) return 'pr_evidence_pending';
   return true;
-}
-
-export async function verifyCodingDelivery(task, pr, read) {
-  return await checkCodingDelivery(task, pr, read) === true;
 }
