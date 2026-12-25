@@ -1,9 +1,9 @@
 /**
  * Tests for Zombie Sweep Module
  *
- * 三维清理逻辑单元测试：
+ * 清理逻辑单元测试：
  * 1. Stale Worktree
- * 2. Orphan Process
+ * 2. 退役的进程清理接口
  * 3. Stale Lock Slot
  */
 
@@ -432,136 +432,35 @@ branch refs/heads/cp-02020000-active-task`;
   // ─── sweepOrphanProcesses ─────────────────────────────────────────────────
 
   describe('sweepOrphanProcesses', () => {
-    it('杀死 ppid=1 的孤儿 claude 进程', async () => {
-      vi.useFakeTimers();
-
-      listProcessesWithPpid.mockReturnValueOnce([
-        { pid: 1001, ppid: 100, cmd: 'claude -p "do stuff"' },
-        { pid: 1002, ppid: 1,   cmd: 'claude' },   // 孤儿 subagent
-        { pid: 100,  ppid: 1,   cmd: 'bash' },     // 非 claude
+    it('不按进程名清理无关会话，也不向在途任务、子进程或锁持有者发信号', async () => {
+      listProcessesWithPpid.mockReturnValue([
+        { pid: 1001, ppid: 100, cmd: 'claude -p "task"' },
+        { pid: 1002, ppid: 1001, cmd: 'claude' },
+        { pid: 1003, ppid: 1, cmd: 'claude -p "locked"' },
+        { pid: 1004, ppid: 500, cmd: 'claude' },
+        { pid: 1005, ppid: 1, cmd: 'claude' },
+        { pid: 1006, ppid: 500, cmd: '/bin/claude -p "unrelated"' },
+        { pid: 1007, ppid: 1, cmd: 'codex exec task' },
       ]);
-
       getActiveProcesses.mockReturnValue([{ pid: 1001, taskId: 'task-1' }]);
-      pool.query.mockResolvedValueOnce({ rows: [] });
-      existsSync.mockReturnValue(false);
-
-      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => {
-        if (sig === 0) throw new Error('ESRCH');
-        return undefined;
-      });
-
-      const sweepPromise = sweepOrphanProcesses();
-      await vi.runAllTimersAsync();
-      const result = await sweepPromise;
-
-      expect(result.checked).toBe(2);
-      expect(result.killed).toBe(1);
-
-      killSpy.mockRestore();
-      vi.useRealTimers();
-    });
-
-    it('tracked 进程的子进程（subagent）不被杀', async () => {
-      vi.useFakeTimers();
-
-      listProcessesWithPpid.mockReturnValueOnce([
-        { pid: 1001, ppid: 100,  cmd: 'claude -p "task"' },
-        { pid: 1002, ppid: 1001, cmd: 'claude' },  // subagent of tracked
-        { pid: 100,  ppid: 1,   cmd: 'bash' },
-      ]);
-
-      getActiveProcesses.mockReturnValue([{ pid: 1001, taskId: 'task-1' }]);
-      pool.query.mockResolvedValueOnce({ rows: [] });
-      existsSync.mockReturnValue(false);
-
-      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(undefined);
-
-      const sweepPromise = sweepOrphanProcesses();
-      await vi.runAllTimersAsync();
-      const result = await sweepPromise;
-
-      expect(result.killed).toBe(0);
-
-      killSpy.mockRestore();
-      vi.useRealTimers();
-    });
-
-    it('交互式 claude 会话（非 -p，ppid!=1）不被杀', async () => {
-      vi.useFakeTimers();
-
-      listProcessesWithPpid.mockReturnValueOnce([
-        { pid: 2001, ppid: 500, cmd: 'claude' },  // 交互式会话
-        { pid: 500,  ppid: 1,   cmd: 'zsh' },
-      ]);
-
-      getActiveProcesses.mockReturnValue([]);
-      pool.query.mockResolvedValueOnce({ rows: [] });
-      existsSync.mockReturnValue(false);
-
-      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(undefined);
-
-      const sweepPromise = sweepOrphanProcesses();
-      await vi.runAllTimersAsync();
-      const result = await sweepPromise;
-
-      expect(result.killed).toBe(0);
-
-      killSpy.mockRestore();
-      vi.useRealTimers();
-    });
-
-    it('ps 无 claude 进程时返回空结果', async () => {
-      listProcessesWithPpid.mockReturnValueOnce([
-        { pid: 1,   ppid: 0, cmd: 'launchd' },
-        { pid: 100, ppid: 1, cmd: 'bash' },
-      ]);
-
-      getActiveProcesses.mockReturnValue([]);
-
-      const result = await sweepOrphanProcesses();
-      expect(result.checked).toBe(0);
-      expect(result.killed).toBe(0);
-    });
-
-    it('DB 失败时不杀任何进程（保守策略）', async () => {
-      listProcessesWithPpid.mockReturnValueOnce([
-        { pid: 5001, ppid: 1, cmd: 'claude -p "orphan"' },
-      ]);
-      getActiveProcesses.mockReturnValue([]);
-      pool.query.mockRejectedValueOnce(new Error('DB error'));
-
-      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(undefined);
-      const result = await sweepOrphanProcesses();
-
-      expect(result.killed).toBe(0);
-      expect(result.errors).toHaveLength(1);
-      killSpy.mockRestore();
-    });
-
-    it('lock slot 中的 PID 受保护', async () => {
-      vi.useFakeTimers();
-
-      listProcessesWithPpid.mockReturnValueOnce([
-        { pid: 3001, ppid: 1, cmd: 'claude -p "task"' },  // ppid=1 但在 lock slot 中
-      ]);
-
-      getActiveProcesses.mockReturnValue([]);
-      pool.query.mockResolvedValueOnce({ rows: [] });
-
-      existsSync.mockImplementation(() => true);
+      pool.query.mockResolvedValue({ rows: [] });
+      existsSync.mockReturnValue(true);
       readdirSync.mockReturnValue(['slot-0']);
-      readFileSync.mockReturnValue(JSON.stringify({ pid: 3001, child_pid: 3002 }));
-
-      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(undefined);
-
-      const sweepPromise = sweepOrphanProcesses();
-      await vi.runAllTimersAsync();
-      const result = await sweepPromise;
-
-      expect(result.killed).toBe(0);
-
-      killSpy.mockRestore();
-      vi.useRealTimers();
+      readFileSync.mockReturnValue(JSON.stringify({ pid: 1003 }));
+      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(true);
+      vi.useFakeTimers();
+      try {
+        const pending = sweepOrphanProcesses();
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        expect(killSpy).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ checked: 0, killed: 0, errors: [] });
+        expect(listProcessesWithPpid).not.toHaveBeenCalled();
+      } finally {
+        killSpy.mockRestore();
+        vi.useRealTimers();
+        listProcessesWithPpid.mockReturnValue([]);
+      }
     });
   });
 
@@ -633,16 +532,14 @@ branch refs/heads/cp-02020000-active-task`;
   // ─── zombieSweep (integration) ────────────────────────────────────────────
 
   describe('zombieSweep', () => {
-    it('运行三维清理并写入 working_memory', async () => {
+    it('清理工作树和锁并写入 working_memory', async () => {
       // No git worktree to sweep
       execSync.mockImplementation((cmd) => {
         if (cmd.includes('rev-parse --show-toplevel')) return '/repo\n';
         if (cmd.includes('worktree list --porcelain')) return 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n';
-        if (cmd.includes('ps -eo')) return '    1     0 launchd\n';
         return '';
       });
       existsSync.mockReturnValue(false); // no lock slot dir
-      getActiveProcesses.mockReturnValue([]);
       pool.query.mockResolvedValue({ rows: [] });
 
       const result = await zombieSweep();
@@ -650,7 +547,7 @@ branch refs/heads/cp-02020000-active-task`;
       expect(result).toHaveProperty('started_at');
       expect(result).toHaveProperty('completed_at');
       expect(result.worktrees).toHaveProperty('checked');
-      expect(result.processes).toHaveProperty('killed');
+      expect(result.processes).toEqual({ status: 'retired', checked: 0, killed: 0, errors: [] });
       expect(result.lock_slots).toHaveProperty('removed');
 
       // working_memory write: SQL contains 'working_memory', params contain key
@@ -664,11 +561,9 @@ branch refs/heads/cp-02020000-active-task`;
       // git rev-parse 失败 -> worktree sweep 返回 error
       execSync.mockImplementation((cmd) => {
         if (cmd.includes('rev-parse')) throw new Error('git not found');
-        if (cmd.includes('ps -eo')) return '    1     0 launchd\n';
         return '';
       });
       existsSync.mockReturnValue(false);
-      getActiveProcesses.mockReturnValue([]);
       pool.query.mockResolvedValue({ rows: [] });
 
       const result = await zombieSweep();

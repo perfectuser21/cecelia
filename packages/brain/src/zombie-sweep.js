@@ -1,10 +1,9 @@
 /**
  * Zombie Sweep Module
  *
- * 主动周期性巡检，三维清理：
+ * 主动周期性巡检：
  * 1. Stale Worktree  — 对应任务已完成/失败的 git worktree
- * 2. Orphan Process  — 无对应 DB 任务的 claude agent 进程
- * 3. Stale Lock Slot — 对应进程已消亡的 /tmp/cecelia-locks/slot-*
+ * 2. Stale Lock Slot — 对应进程已消亡的 /tmp/cecelia-locks/slot-*
  *
  * 安全规则：
  * - 当前 worktree（self）不删
@@ -15,9 +14,7 @@ import { execSync } from 'child_process';
 import { existsSync, readdirSync, rmSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 import pool from './db.js';
-import { emit } from './event-bus.js';
-import { getActiveProcesses } from './executor.js';
-import { listProcessesWithPpid, anyProcessHasCwdUnder } from './platform-utils.js';
+import { anyProcessHasCwdUnder } from './platform-utils.js';
 import { findTaskIdForWorktree, isWorktreeActive } from './zombie-cleaner.js';
 import { withLock } from './utils/cleanup-lock.js';
 
@@ -274,151 +271,12 @@ async function sweepStaleWorktrees() {
   return result;
 }
 
-/**
- * Dimension 2: Orphan Process Cleanup
- *
- * 搜索所有 claude 进程（不只是 claude -p），交叉比对 Brain 任务注册表 + lock slot。
- * 孤儿进程（ppid=1 且不属于任何活跃任务的进程树）→ SIGTERM → 等 5s → SIGKILL
- *
- * 修复：旧版只搜 `pgrep -f 'claude.*-p'`，漏掉了 subagent（命令行是光秃秃的 `claude`，
- * 没有 -p 参数）。这些 subagent 变成孤儿后持续消耗 token 和内存。
- *
- * @returns {Promise<{checked: number, killed: number, errors: string[]}>}
- */
 async function sweepOrphanProcesses() {
-  const result = { checked: 0, killed: 0, errors: [] };
-
-  // 1. 用 platform-utils 获取所有进程信息（pid, ppid, command）
-  // Platform-aware: Darwin uses ps -ax -o, Linux uses ps -eo
-  const allProcesses = listProcessesWithPpid();
-  if (allProcesses.length === 0) {
-    result.errors.push('ps returned no processes');
-    return result;
-  }
-
-  // 2. 筛选所有 claude 进程（包含 subagent）
-  const claudeProcesses = allProcesses.filter(p =>
-    /(?:^|\/)claude(?:\s|$)/.test(p.cmd)
-  );
-
-  if (claudeProcesses.length === 0) {
-    return result;
-  }
-
-  // 3. 收集所有受保护的 PID（tracked）
-  const trackedPids = new Set();
-
-  // 3a. executor 内存注册表
-  const activeProcesses = getActiveProcesses();
-  for (const p of activeProcesses) {
-    if (p.pid) trackedPids.add(p.pid);
-  }
-
-  // 3b. DB 中 in_progress 任务的 pid
-  try {
-    const dbResult = await pool.query(
-      `SELECT (payload->>'pid')::int AS pid
-       FROM tasks
-       WHERE status = 'in_progress'
-         AND payload->>'pid' IS NOT NULL`
-    );
-    for (const row of dbResult.rows) {
-      if (row.pid) trackedPids.add(row.pid);
-    }
-  } catch (err) {
-    // DB 失败：保守策略，不杀任何进程
-    result.errors.push(`DB query failed (skipping process kill): ${err.message}`);
-    return result;
-  }
-
-  // 3c. lock slot 里的 pid 和 child_pid
-  try {
-    if (existsSync(LOCK_SLOT_DIR)) {
-      const slots = readdirSync(LOCK_SLOT_DIR).filter(name => name.startsWith('slot-'));
-      for (const slot of slots) {
-        const infoPath = path.join(LOCK_SLOT_DIR, slot, 'info.json');
-        if (existsSync(infoPath)) {
-          try {
-            const info = JSON.parse(readFileSync(infoPath, 'utf8'));
-            if (info.pid) trackedPids.add(parseInt(info.pid, 10));
-            if (info.child_pid) trackedPids.add(parseInt(info.child_pid, 10));
-            if (info.pgid) trackedPids.add(parseInt(info.pgid, 10));
-          } catch { /* corrupt info.json, skip */ }
-        }
-      }
-    }
-  } catch { /* lock dir read failure, continue with what we have */ }
-
-  // 3d. 自身进程
-  trackedPids.add(process.pid);
-
-  // 4. 构建 ppid 索引，用于判断进程树归属
-  const pidToPpid = new Map();
-  for (const p of allProcesses) {
-    pidToPpid.set(p.pid, p.ppid);
-  }
-
-  /**
-   * 判断 pid 是否是某个 tracked PID 的后代
-   * 递归向上查 ppid 链，最多 50 层防死循环
-   */
-  function isDescendantOfTracked(pid) {
-    const visited = new Set();
-    let current = pid;
-    for (let i = 0; i < 50; i++) {
-      if (trackedPids.has(current)) return true;
-      if (visited.has(current)) return false;
-      visited.add(current);
-      const parent = pidToPpid.get(current);
-      if (!parent || parent <= 1) return false;
-      current = parent;
-    }
-    return false;
-  }
-
-  // 5. 判断每个 claude 进程是否是孤儿
-  for (const proc of claudeProcesses) {
-    result.checked++;
-
-    // 直接 tracked → 安全
-    if (trackedPids.has(proc.pid)) continue;
-
-    // 是 tracked 进程的后代 → 安全（活跃任务的 subagent）
-    if (isDescendantOfTracked(proc.pid)) continue;
-
-    // 交互式 claude 会话（没有 -p 且 ppid != 1）→ 用户手动启动的，跳过
-    if (!/ -p /.test(proc.cmd) && proc.ppid !== 1) continue;
-
-    // 到这里 = 孤儿进程：ppid=1 或无主的 -p 进程
-    // SIGTERM → 等 5s → SIGKILL
-    try {
-      process.kill(proc.pid, 'SIGTERM');
-      console.log(`[zombie-sweep] SIGTERM sent to orphan claude PID ${proc.pid} (ppid=${proc.ppid}, cmd=${proc.cmd.slice(0, 80)})`);
-
-      await new Promise(resolve => setTimeout(resolve, 5000));
-
-      if (isPidAlive(proc.pid)) {
-        process.kill(proc.pid, 'SIGKILL');
-        console.log(`[zombie-sweep] SIGKILL sent to orphan claude PID ${proc.pid} (still alive after SIGTERM)`);
-      }
-
-      result.killed++;
-
-      try {
-        await emit('zombie_orphan_killed', { pid: proc.pid, ppid: proc.ppid, method: 'two_stage' });
-      } catch { /* non-fatal */ }
-    } catch (err) {
-      const msg = `Failed to kill orphan PID ${proc.pid}: ${err.message}`;
-      result.errors.push(msg);
-      console.error(`[zombie-sweep] ${msg}`);
-    }
-  }
-
-  return result;
+  return { status: 'retired', checked: 0, killed: 0, errors: [] };
 }
 
 /**
- * Dimension 3: Stale Lock Slot Cleanup
+ * Dimension 2: Stale Lock Slot Cleanup
  *
  * 扫描 /tmp/cecelia-locks/slot-* 下的 info.json。
  * PID 不存在 → 删除整个 slot 目录。
@@ -489,7 +347,7 @@ async function sweepStaleLockSlots() {
 }
 
 /**
- * Run the full zombie sweep across all three dimensions.
+ * Sweep stale worktrees and lock slots.
  * Non-blocking: exceptions in one dimension don't affect others.
  * Results are written to working_memory for dashboard display.
  *
@@ -501,7 +359,7 @@ async function zombieSweep() {
     started_at: startedAt,
     completed_at: null,
     worktrees: { checked: 0, removed: 0, skipped: 0, errors: [] },
-    processes: { checked: 0, killed: 0, errors: [] },
+    processes: await sweepOrphanProcesses(),
     lock_slots: { checked: 0, removed: 0, errors: [] }
   };
 
@@ -515,15 +373,7 @@ async function zombieSweep() {
     console.error('[zombie-sweep] Worktree sweep failed:', err.message);
   }
 
-  // Dimension 2: Orphan Processes
-  try {
-    sweepResult.processes = await sweepOrphanProcesses();
-  } catch (err) {
-    sweepResult.processes.errors.push(`Unexpected error: ${err.message}`);
-    console.error('[zombie-sweep] Process sweep failed:', err.message);
-  }
-
-  // Dimension 3: Stale Lock Slots
+  // Dimension 2: Stale Lock Slots
   try {
     sweepResult.lock_slots = await sweepStaleLockSlots();
   } catch (err) {
@@ -534,7 +384,6 @@ async function zombieSweep() {
   sweepResult.completed_at = new Date().toISOString();
 
   const summary = `worktrees: ${sweepResult.worktrees.removed} removed, ` +
-    `processes: ${sweepResult.processes.killed} killed, ` +
     `lock_slots: ${sweepResult.lock_slots.removed} removed`;
   console.log(`[zombie-sweep] Sweep complete. ${summary}`);
 

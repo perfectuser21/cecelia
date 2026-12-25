@@ -16,7 +16,6 @@ import { reserveToonflowCodingRun, TOONFLOW_CLAIM_UNCONFIRMED } from './lib/toon
  * v2: Process-level tracking to prevent runaway dispatch.
  * - Tracks child PIDs in memory (activeProcesses Map)
  * - Deduplicates by taskId before spawning
- * - Cleans up orphan `claude -p` processes on startup
  * - Dynamic resource check before spawning (CPU load + memory)
  *
  * v3: State drift elimination.
@@ -85,7 +84,6 @@ import {
   _resetCpuSampler as platformResetCpuSampler,
   getSwapUsedPct,
   getDmesgInfo as platformGetDmesgInfo,
-  countClaudeProcesses,
   calculatePhysicalCapacity,
   evaluateMemoryHealth,
   getBrainRssMB,
@@ -741,7 +739,6 @@ function hasInvocationController(entry) {
 
 /**
  * Get the number of actively tracked processes (with liveness check)
- * Now also counts ALL claude processes on the system (headed + headless)
  */
 function getActiveProcessCount() {
   // Prune dead processes first
@@ -754,19 +751,7 @@ function getActiveProcessCount() {
     }
   }
 
-  // Count ALL claude processes on the system (headed + headless)
-  // Platform-aware: Darwin uses ps | grep, Linux uses pgrep
-  const systemClaudeCount = countClaudeProcesses();
-
-  // Return the higher of: tracked processes vs system claude count
-  const trackedCount = activeProcesses.size;
-  const effectiveCount = Math.max(trackedCount, systemClaudeCount);
-
-  if (systemClaudeCount > trackedCount) {
-    console.log(`[executor] System has ${systemClaudeCount} claude processes (tracked: ${trackedCount})`);
-  }
-
-  return effectiveCount;
+  return activeProcesses.size;
 }
 
 /**
@@ -1122,71 +1107,6 @@ function getActiveProcesses() {
     });
   }
   return result;
-}
-
-/**
- * Clean up orphan `claude -p /dev` processes not in our registry.
- * Called on startup to handle leftover processes from previous server runs.
- */
-function cleanupOrphanProcesses() {
-  try {
-    // Find all 'claude -p' processes (headless executions)
-    const output = execSync(
-      "ps -eo pid,ppid,args | grep 'claude -p' | grep -v grep",
-      { encoding: 'utf-8', timeout: 5000 }
-    ).trim();
-
-    if (!output) {
-      console.log('[executor] No orphan claude processes found');
-      return 0;
-    }
-
-    const lines = output.split('\n');
-    const trackedPids = new Set([...activeProcesses.values()].map(e => e.pid).filter(Boolean));
-    // Also build set of tracked task IDs for bridge entries
-    const trackedTaskIds = new Set(activeProcesses.keys());
-
-    let killed = 0;
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      const pid = parseInt(parts[0], 10);
-      const ppid = parseInt(parts[1], 10);
-      if (isNaN(pid)) continue;
-
-      // Skip if PID is tracked
-      if (trackedPids.has(pid)) continue;
-
-      // Check if parent is a cecelia-run process (has a task_id we're tracking)
-      let parentIsTracked = false;
-      try {
-        assertSafePid(ppid, 'ppid');
-        const ppidArgs = execSync(`ps -o args= -p ${ppid} 2>/dev/null`, { encoding: 'utf-8' }).trim();
-        if (ppidArgs.includes('cecelia-run')) {
-          // Extract task_id from parent cecelia-run args
-          const taskMatch = ppidArgs.match(/cecelia-run\s+([0-9a-f-]+)/);
-          if (taskMatch && trackedTaskIds.has(taskMatch[1])) {
-            parentIsTracked = true;
-          }
-        }
-      } catch { /* parent already dead */ }
-
-      if (!parentIsTracked) {
-        try {
-          process.kill(pid, 'SIGTERM');
-          killed++;
-          console.log(`[executor] Killed orphan claude: pid=${pid} ppid=${ppid}`);
-        } catch {
-          // already dead
-        }
-      }
-    }
-
-    console.log(`[executor] Orphan cleanup: found=${lines.length} killed=${killed} tracked=${trackedPids.size}`);
-    return killed;
-  } catch (err) {
-    console.error('[executor] Orphan cleanup failed:', err.message);
-    return 0;
-  }
 }
 
 /**
@@ -3366,7 +3286,6 @@ export {
   getActiveProcessCount,
   getActiveProcesses,
   killProcess,
-  cleanupOrphanProcesses,
   isProcessAlive,
   checkServerResources,
   removeActiveProcess,

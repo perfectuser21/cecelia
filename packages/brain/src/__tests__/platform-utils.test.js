@@ -11,7 +11,7 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 
 // 动态导入所有 platform-utils 导出（在 beforeAll 中解包）
 let IS_DARWIN, IS_LINUX, parseEtime, listProcessesWithElapsed,
-  listProcessesWithPpid, countClaudeProcesses, sampleCpuUsage, _resetCpuSampler,
+  listProcessesWithPpid, sampleCpuUsage, _resetCpuSampler,
   getSwapUsedPct, getDmesgInfo, readCmdline, readProcessCwd, readProcessEnv,
   processExists, getTopCpuUsage, getNetworkStats, calculatePhysicalCapacity,
   SYSTEM_RESERVED_MB, MAX_PHYSICAL_CAP,
@@ -29,7 +29,6 @@ beforeAll(async () => {
   parseEtime = mod.parseEtime;
   listProcessesWithElapsed = mod.listProcessesWithElapsed;
   listProcessesWithPpid = mod.listProcessesWithPpid;
-  countClaudeProcesses = mod.countClaudeProcesses;
   sampleCpuUsage = mod.sampleCpuUsage;
   _resetCpuSampler = mod._resetCpuSampler;
   getSwapUsedPct = mod.getSwapUsedPct;
@@ -111,14 +110,6 @@ describe('platform-utils', () => {
       expect(proc).toHaveProperty('pid');
       expect(proc).toHaveProperty('ppid');
       expect(proc).toHaveProperty('cmd');
-    });
-  });
-
-  describe('countClaudeProcesses', () => {
-    it('should return a non-negative integer', () => {
-      const count = countClaudeProcesses();
-      expect(typeof count).toBe('number');
-      expect(count).toBeGreaterThanOrEqual(0);
     });
   });
 

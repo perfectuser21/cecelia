@@ -28,7 +28,6 @@ export const IS_LINUX = process.platform === 'linux';
 
 /**
  * List all processes with pid, elapsed time (seconds), comm, and args.
- * Used by slot-allocator detectUserSessions().
  *
  * Linux:  ps -eo pid,etimes,comm,args --no-headers
  * Darwin: ps -ax -o pid=,etime=,comm=,args=
@@ -116,7 +115,6 @@ export function parseEtime(etime) {
 
 /**
  * List processes with pid, ppid, and args.
- * Used by zombie-sweep sweepOrphanProcesses().
  *
  * Linux:  ps -eo pid=,ppid=,args=
  * Darwin: ps -ax -o pid=,ppid=,args=
@@ -142,37 +140,6 @@ export function listProcessesWithPpid() {
     }).filter(Boolean);
   } catch {
     return [];
-  }
-}
-
-// ============================================================
-// Claude Process Counting
-// ============================================================
-
-/**
- * Count all claude processes on the system.
- * Used by executor getActiveProcessCount().
- *
- * Linux:  pgrep -xc claude
- * Darwin: ps ax -o comm= | grep -cx claude
- *
- * Returns integer count.
- */
-export function countClaudeProcesses() {
-  try {
-    let result;
-    if (IS_DARWIN) {
-      result = execSync('ps ax -o comm= | grep -cx claude 2>/dev/null || echo 0', {
-        encoding: 'utf-8',
-      });
-    } else {
-      result = execSync('pgrep -xc claude 2>/dev/null || echo 0', {
-        encoding: 'utf-8',
-      });
-    }
-    return parseInt(result.trim(), 10) || 0;
-  } catch {
-    return 0;
   }
 }
 

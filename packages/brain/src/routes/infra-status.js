@@ -13,7 +13,7 @@ import path from 'path';
 import { exec, execSync } from 'child_process';
 import { promisify } from 'util';
 import pool from '../db.js';
-import { checkAndAlertExpiringCredentials, checkCredentialExpiry } from '../credential-expiry-checker.js';
+import { checkAndAlertExpiringCredentials, CLAUDE_OAUTH_STATUS } from '../credential-expiry-checker.js';
 import { MACHINES, listComputeWorkerIds } from '../machine-registry.js';
 
 const execAsync = promisify(exec);
@@ -319,11 +319,6 @@ router.get('/servers', async (_req, res) => {
   }
 });
 
-/**
- * GET /health
- * 凭据健康度检查 — 返回所有 Claude 账号的 auth 熔断状态 + 近期 auth 失败统计 + token 到期时间
- * 完整路径: /api/brain/credentials/health（server.js: app.use('/api/brain/credentials', infraStatusRoutes)）
- */
 router.get('/health', async (req, res) => {
   try {
     const [accountsResult, authFailStats] = await Promise.all([
@@ -352,41 +347,22 @@ router.get('/health', async (req, res) => {
       };
     }
 
-    const accounts = accountsResult.rows.map(row => {
-      // 读取 token 到期信息
-      let tokenExpiry = { token_expires_at: null, token_remaining_hours: null, token_status: 'unknown' };
-      try {
-        const credPath = `${os.homedir()}/.claude-${row.account_id}/.credentials.json`;
-        if (fs.existsSync(credPath)) {
-          const raw = JSON.parse(fs.readFileSync(credPath, 'utf8'));
-          const expiresAtMs = raw?.claudeAiOauth?.expiresAt;
-          if (expiresAtMs) {
-            const remainingMs = expiresAtMs - Date.now();
-            const remainingHours = Math.round(remainingMs / 3600000 * 10) / 10;
-            const expiresAt = new Date(expiresAtMs).toISOString();
-            let token_status;
-            if (remainingMs < 0) token_status = 'expired';
-            else if (remainingMs < 4 * 3600000) token_status = 'expiring_soon';
-            else token_status = 'ok';
-            tokenExpiry = { token_expires_at: expiresAt, token_remaining_hours: remainingHours, token_status };
-          }
-        }
-      } catch { /* non-fatal */ }
-
-      return {
-        account_id: row.account_id,
-        is_auth_failed: row.is_auth_failed,
-        auth_fail_resets_at: row.auth_fail_resets_at,
-        last_checked: row.fetched_at,
-        ...tokenExpiry,
-        ...failStatsByAccount[row.account_id],
-      };
-    });
+    const accounts = accountsResult.rows.map(row => ({
+      account_id: row.account_id,
+      is_auth_failed: row.is_auth_failed,
+      auth_fail_resets_at: row.auth_fail_resets_at,
+      last_checked: row.fetched_at,
+      token_expires_at: null,
+      token_remaining_hours: null,
+      token_status: CLAUDE_OAUTH_STATUS.status,
+      ...failStatsByAccount[row.account_id],
+    }));
 
     const healthy = accounts.every(a => !a.is_auth_failed);
 
     res.json({
       healthy,
+      claude_oauth: CLAUDE_OAUTH_STATUS,
       accounts,
       auth_fail_total_24h: Object.values(failStatsByAccount).reduce((s, v) => s + v.auth_fail_count_24h, 0),
       checked_at: new Date().toISOString(),
@@ -469,38 +445,9 @@ router.post('/recover', async (req, res) => {
   }
 });
 
-/**
- * POST /check
- * 手动触发凭据有效期检查 — 立即扫描所有账号 token 状态并创建告警任务
- * 完整路径: /api/brain/credentials/check
- *
- * 用途：
- *   - 无需等待 30 分钟 tick 周期
- *   - 排查凭据告警是否正确创建
- *   - 可由 Brain self-drive / 管理脚本主动触发
- */
 router.post('/check', async (_req, res) => {
-  try {
-    const { accounts, criticalAccounts } = checkCredentialExpiry();
-    const result = await checkAndAlertExpiringCredentials(pool);
-
-    res.json({
-      checked: result.checked,
-      alerted: result.alerted,
-      skipped: result.skipped,
-      accounts: accounts.map(a => ({
-        account: a.account,
-        status: a.status,
-        remaining_ms: a.remainingMs,
-        expires_at: a.expiresAt,
-        error: a.error,
-      })),
-      critical_count: criticalAccounts.length,
-      checked_at: new Date().toISOString(),
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+  const result = await checkAndAlertExpiringCredentials();
+  res.json({ ...result, accounts: [], critical_count: 0 });
 });
 
 export default router;

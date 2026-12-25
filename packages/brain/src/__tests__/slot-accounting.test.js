@@ -6,7 +6,7 @@
  * dispatcher 死锁（task_pool.used=0 但 available=0 + dispatch_allowed=false）。
  *
  * Fix：让 totalRunning 纯用 DB 值（ceceliaUsed + autoDispatchUsed），不再取 max(ps, db)。
- * ps 检测只用于 headless_count 展示，不影响 Pool C 计算。
+ * 进程名不能确定会话归属。
  *
  * C1 (red → green) 场景：
  *   (a) DB in_progress=N → task_pool.used=N + task_pool.available 正确
@@ -172,11 +172,8 @@ describe('Slot Accounting — DB-authoritative in_progress 对齐', () => {
     const budget = await calculateSlotBudget();
     // task_pool.used = DB 值 = 1（不是 ps 的 6 或 3）
     expect(budget.taskPool.used).toBe(1);
-    // 3 headed sessions → team mode → userReserve=1
-    // totalRunning = userSlotsUsed(3) + ceceliaUsed(0) + autoDispatchUsed(1) = 4
-    //   (3 orphan headless 不再被计入 totalRunning)
-    // available = 8 - 4 - 1(reserve) = 3
-    expect(budget.taskPool.available).toBe(3);
+    expect(budget.user).toEqual({ mode: 'absent', used: 0, headroom: 0, budget: 0 });
+    expect(budget.taskPool.available).toBe(7);
     expect(budget.dispatchAllowed).toBe(true);
   });
 });
