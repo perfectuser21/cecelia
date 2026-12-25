@@ -62,24 +62,6 @@ export async function createCeceliaRun(request: CreateRunRequest): Promise<{ run
   return response.data;
 }
 
-// ============ N8N Trigger (Execute Task) ============
-
-export interface TriggerTaskRequest {
-  project: string;
-  prd_content: string;
-  branch?: string;
-}
-
-export async function triggerCeceliaTask(request: TriggerTaskRequest): Promise<{ success: boolean; message: string }> {
-  try {
-    // Trigger via N8N webhook
-    const response = await axios.post('/n8n/webhook/cecelia-start', request);
-    return { success: true, message: response.data.message || 'Task triggered' };
-  } catch (error: any) {
-    return { success: false, message: error.message || 'Failed to trigger task' };
-  }
-}
-
 // ============ Task Intelligence API (Planning) ============
 
 export interface TaskInput {

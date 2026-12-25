@@ -36,7 +36,9 @@ function fixture(changes: string[], options: { directorFailure?: boolean; missin
       put(`${path}/check.cjs`, `require('node:fs').appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, ${JSON.stringify(`${path}:${script}\n`)}); process.exit(${options.failure || 0});`);
       put(`${path}/forbidden.cjs`, 'throw new Error("local full unit suite must not run");');
     }
-    put('apps/api/package.json', JSON.stringify({private:true,scripts:{test:'node forbidden.cjs'}}));
+    put('apps/api/package.json', JSON.stringify({ private: true, scripts: { test: 'node check.cjs' } }));
+    put('apps/api/check.cjs', `require('node:assert/strict').deepEqual(process.argv.slice(2), ['features/navigation.test.ts']);
+      require('node:fs').appendFileSync(${JSON.stringify(join(root, 'marker.log'))}, 'scripts:navigation\\n');`);
     // 真正执行 production runner 的 scripts 分支；边界命令只写隔离目录里的标记。
     put('packages/mcp-readonly/package.json', JSON.stringify({ scripts: { test: 'node check.cjs' } }));
     put('packages/mcp-readonly/check.cjs', `require('node:assert/strict').equal(process.argv[2], '__tests__/director.test.js');
@@ -100,7 +102,7 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
   it.each(['scripts/ci/change.mjs', '.github/workflows/change.yml', 'package-lock.json', 'package.json'])('共享入口 %s 实际执行 scripts CI runner', path => {
     const result = fixture([path]);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.markers).toEqual(['packages/brain:lint', 'scripts:director', 'scripts:node-test', 'scripts:dev-tools', 'scripts:ownership-unit', 'scripts:ownership-scan']);
+    expect(result.markers).toEqual(['packages/brain:lint', 'scripts:director', 'scripts:node-test', 'scripts:navigation', 'scripts:dev-tools', 'scripts:ownership-unit', 'scripts:ownership-scan']);
   });
   it('共享入口的真实lint失败会阻止后续scripts检查和push', () => {
     const result = fixture(['scripts/ci/change.mjs'], { failure: 23 });
@@ -121,7 +123,7 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
     const result = fixture(['scripts/ci/change.mjs'], stage === 'unit'
       ? { ownershipUnitFailure: true } : { ownershipScannerFailure: true });
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
-    expect(result.markers).toEqual(['packages/brain:lint', 'scripts:director', 'scripts:node-test', 'scripts:dev-tools',
+    expect(result.markers).toEqual(['packages/brain:lint', 'scripts:director', 'scripts:node-test', 'scripts:navigation', 'scripts:dev-tools',
       'scripts:ownership-unit', ...(stage === 'scanner' ? ['scripts:ownership-scan'] : [])]);
     expect(result.stdout).not.toContain('本地准备检查通过');
   });
@@ -129,7 +131,7 @@ describe('quickcheck 快速准备检查，完整单测由GitHub必需检查负�
     const result = fixture(['scripts/ci/change.mjs'], { emptyOwnershipSuite: true });
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
     expect(result.stderr).toContain('NO TESTS RAN: owned quickcheck fixture');
-    expect(result.markers).toEqual(['packages/brain:lint', 'scripts:director', 'scripts:node-test', 'scripts:dev-tools']);
+    expect(result.markers).toEqual(['packages/brain:lint', 'scripts:director', 'scripts:node-test', 'scripts:navigation', 'scripts:dev-tools']);
     expect(result.stdout).not.toContain('本地准备检查通过');
   });
   it.each([{ missingScript: true }, { missingTool: true }, { failure: 17 }])('缺入口/工具或真实命令非零时阻止push：%j', options => {

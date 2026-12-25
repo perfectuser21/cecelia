@@ -31,8 +31,11 @@ it('list只读取私有真实Git仓库并输出该仓库worktree', () => {
 it('skill实际init-or-check入口在主仓创建工作树并输出可读回的锁身份', () => {
   const fixture = nativeWorktreeFixture();
   try {
+    writeFileSync(join(fixture.bin, 'gh'), `#!/bin/sh
+printf '%s\\n' '[{"number":42,"title":"unrelated skill-entry docs","headRefName":"other"}]'
+`);
     const taskId = 'd00dbb8a-2b1c-41d5-8ec9-01aa26016b31';
-    const result = fixture.run('bash', [WORKTREE_MANAGE, 'init-or-check', 'skill-entry'], { CECELIA_TASK_ID: taskId });
+    const result = fixture.run('bash', [WORKTREE_MANAGE, 'init-or-check', 'skill-entry'], { CECELIA_TASK_ID: taskId, WORKTREE_BASE: '../worktrees' });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const worktree = worktreePathFromOutput(result.stdout);
     assert.equal(worktree, join(fixture.worktrees, 'repo/skill-entry'));

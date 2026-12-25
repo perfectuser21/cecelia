@@ -143,7 +143,7 @@ const manifest: FeatureManifest = {
     { path: '/ops/system/session-monitor', redirect: '/system/automation' },
     { path: '/ops/planner', redirect: '/dashboard/command' },
     { path: '/ops/planning', redirect: '/dashboard/command' },
-    { path: '/ops/scheduler', redirect: '/today/queue' },
+    { path: '/ops/scheduler', redirect: '/workbench/tasks' },
     { path: '/ops/roadmap', redirect: '/work/roadmap' },
     { path: '/ops/panorama', redirect: '/system/panorama' },
     { path: '/ops/panorama/canvas', redirect: '/work/project-panorama' },

@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 # Cecelia 分支保护 Hook
-# v30: 移除 Engine skills 保护 — skills 已迁至 zenithjoy-skills repo
-# v29: 删除状态机门禁 — Hook 只做安全兜底，验证放 CI
-# v28: 精简版 — 只留 worktree/分支保护核心逻辑
-# v24: 统一分支命名规范 — cp-* 为唯一合法格式
-# v21: worktree 检测双重保险 — 保留
-
 set -euo pipefail
 
 # ===== 共享工具函数 =====
@@ -39,7 +33,6 @@ if [[ -z "$FILE_PATH" ]]; then
     exit 0
 fi
 
-# ===== .dev-mode 文件放行（不再做状态机验证，验证由 CI 负责）=====
 if echo "$FILE_PATH" | grep -qE '(^|/)\.dev-mode(\.[^/]+)?$'; then
     exit 0
 fi
@@ -139,14 +132,34 @@ if [[ "${CURRENT_BRANCH}" =~ ^cp-[0-9]{8,10}-[a-z0-9][a-z0-9_-]*$ ]]; then
         fi
     fi
 
-    # .dev-mode 存在检查（仅支持 per-branch 格式，v14.0.0 已废弃无后缀格式）
-    DEV_MODE_FILE="$PROJECT_ROOT/.dev-mode.${CURRENT_BRANCH}"
-    if [[ ! -f "$DEV_MODE_FILE" ]]; then
-        echo "  没有活跃的 /dev 会话（.dev-mode 缺失），请运行 /dev" >&2
-        echo "[SKILL_REQUIRED: dev]" >&2
+    LOCK="$PROJECT_ROOT/.dev-lock.$CURRENT_BRANCH"
+    MARKER="$PROJECT_ROOT/.dev-mode.$CURRENT_BRANCH"
+    # 在途 codex-bridge 会把标记复制为文本锁，交付阶段随后只更新标记。
+    if [[ -f "$LOCK" && ! -L "$LOCK" && -f "$MARKER" && ! -L "$MARKER" ]] &&
+        awk -v branch="$CURRENT_BRANCH" '
+            FNR == 1 && $0 != "dev" { exit 1 }
+            FNR == 2 && $0 != "branch: " branch { exit 1 }
+            FNR == 3 && /^session_id: CODEX_.+/ {
+                if (session && session != $0) exit 1
+                session = $0
+                matches++
+            }
+            END { if (matches != 2) exit 1 }
+        ' "$LOCK" "$MARKER"; then
+        exit 0
+    fi
+    if [[ -e "$LOCK" || -L "$LOCK" ]]; then
+        if [[ ! -f "$LOCK" || -L "$LOCK" ]] || ! jq -e -s --arg branch "$CURRENT_BRANCH" --arg root "$PROJECT_ROOT" '
+            length == 1 and (.[0] | .branch == $branch and .worktree_path == $root
+                and (.owner_session | type == "string" and length > 0))
+        ' "$LOCK" >/dev/null; then
+            echo "  /dev 会话锁与当前工作树不符" >&2
+            exit 2
+        fi
+    elif [[ ! -f "$MARKER" || -L "$MARKER" ]]; then
+        echo "  缺少 /dev 会话锁，请运行 /dev" >&2
         exit 2
     fi
-
     # 所有检查通过，放行
     exit 0
 fi

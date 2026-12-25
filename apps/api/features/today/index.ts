@@ -20,18 +20,17 @@ const manifest: FeatureManifest = {
         children: [
           { path: '/today', label: 'Daily', icon: 'CalendarDays', order: 1 },
           { path: '/today/schedule', label: 'Schedule', icon: 'ListTodo', order: 2 },
-          { path: '/today/queue', label: 'Queue', icon: 'CalendarClock', order: 3 },
         ],
       },
     },
     { path: '/today/schedule', component: 'TodayTabbed' },
-    { path: '/today/queue', component: 'TodayTabbed' },
+    { path: '/today/queue', redirect: '/workbench/tasks' },
     // Redirects from old paths
     { path: '/today/view', redirect: '/today' },
     { path: '/today/tasks', redirect: '/today/schedule' },
-    { path: '/today/scheduler', redirect: '/today/queue' },
+    { path: '/today/scheduler', redirect: '/workbench/tasks' },
     // Legacy redirects
-    { path: '/scheduler', redirect: '/today/queue' },
+    { path: '/scheduler', redirect: '/workbench/tasks' },
   ],
 
   components: {

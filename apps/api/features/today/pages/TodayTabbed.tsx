@@ -1,4 +1,4 @@
-import { CalendarDays, CalendarClock, ListTodo } from 'lucide-react';
+import { CalendarDays, ListTodo } from 'lucide-react';
 import TabbedPage from '../../shared/components/TabbedPage';
 import type { TabConfig } from '../../shared/components/TabbedPage';
 
@@ -16,13 +16,6 @@ const tabs: TabConfig[] = [
     icon: ListTodo,
     path: '/today/schedule',
     component: () => import('../../planning/pages/Tasks'),
-  },
-  {
-    id: 'queue',
-    label: 'Queue',
-    icon: CalendarClock,
-    path: '/today/queue',
-    component: () => import('../../planning/pages/Scheduler'),
   },
 ];
 
