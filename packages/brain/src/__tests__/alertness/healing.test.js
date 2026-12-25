@@ -412,6 +412,16 @@ describe('alertness/healing', () => {
       expect(mockExec).not.toHaveBeenCalled();
     });
 
+    it('旧孤儿进程动作不扫描 Claude 或向无关进程发信号', async () => {
+      mockExec.mockImplementation((_cmd, callback) => callback(null, '1001\n1002\n', ''));
+      const killSpy = vi.spyOn(process, 'kill').mockReturnValue(true);
+      const { executeAction } = await import('../../alertness/healing.js');
+      const result = await executeAction('kill_orphan_processes');
+      expect(killSpy).not.toHaveBeenCalled();
+      expect(mockExec).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ orphansKilled: 0 });
+    });
+
     it('策略选择按优先级发出真实恢复计划，不受输入 issue 顺序影响', async () => {
       isolatedQueries();
       await startRecovery(['high_error_rate', 'queue_overflow', 'high_memory']);
