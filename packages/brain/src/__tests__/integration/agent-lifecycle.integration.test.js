@@ -11,7 +11,7 @@
  * 场景 1: 任务创建 → 状态为 queued → DB 持久化
  * 场景 2: Agent 拾取任务 → PATCH in_progress → started_at 设置
  * 场景 3: Agent 完成任务 → PATCH completed + pr_url → completed_at 设置
- * 场景 4: Shepherd 回写 → result 字段包含 merged:true
+ * 场景 4: 历史合并回写 → result 字段包含 merged:true
  * 场景 5: 已 completed 的任务不能被重置为 queued（状态机保护）
  *
  * 运行环境：CI e2e-smoke job（含真实 PostgreSQL 服务）
@@ -172,7 +172,7 @@ describe('Agent Lifecycle — queued → in_progress → completed（真实 Post
 
   // ── 场景 3: 任务完成 → completed + pr_url ─────────────────────────────────
 
-  it('场景3: PATCH completed — 模拟 shepherd 回写，DB completed_at + pr_url 设置', async () => {
+  it('场景3: PATCH completed — 模拟历史合并回写，DB completed_at + pr_url 设置', async () => {
     expect(taskId).toBeDefined();
 
     const prUrl = 'https://github.com/perfectuser21/cecelia/pull/9999';

@@ -1,3 +1,5 @@
+import { CODING_MUTATION_TASK_TYPES } from './task-type-registry.js';
+
 /**
  * callback-utils.js — 执行回调公共工具函数
  *
@@ -100,6 +102,10 @@ export async function resolveCanonicalPrUrl(callbackPrUrl, task_id, pool) {
   } catch {
     return null;
   }
+}
+
+export function isCodingMutation(task) {
+  return task?.payload?.work_kind === 'coding_mutation' || CODING_MUTATION_TASK_TYPES.includes(task?.task_type);
 }
 
 /** 使用现行回调合同判断普通 dev 是否缺少 PR。 */

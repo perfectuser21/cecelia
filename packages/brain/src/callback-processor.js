@@ -22,7 +22,7 @@ import { raise } from './alerting.js';
 import { handleTaskFailure } from './quarantine.js';
 import { updateDesireFromTask } from './desire-feedback.js';
 import { resolveRelatedFailureMemories } from './routes/shared.js';
-import { normalizeCallbackStatus, extractPrNumber, maybeMarkCompletedNoPr, resolveCanonicalPrUrl, buildExecMetaJson, buildFailureFields, extractFindingsValue, buildLastRunResult } from './lib/callback-utils.js';
+import { isCodingMutation, normalizeCallbackStatus, extractPrNumber, maybeMarkCompletedNoPr, resolveCanonicalPrUrl, buildExecMetaJson, buildFailureFields, extractFindingsValue, buildLastRunResult } from './lib/callback-utils.js';
 import { suggestionPlanFailure, recordSuggestionPlanFailure, hasCommittedSuggestionPlanFailure, reconcileSuggestionPlanRun } from './lib/suggestion-plan-callback.js';
 import { REVIEW_TASK_TYPES } from './lib/review-task-types.js';
 import { serialUnlockNext, writeReviewResult } from './lib/callback-postprocess.js';
@@ -105,6 +105,7 @@ export async function processExecutionCallback(data, pool) {
   const client = await pool.connect();
   let findingsValue = null;
   let applied = false;
+  let appliedTask;
   let reviewTask = false;
   let clientReleased = false;
   let transactionCommitted = false;
@@ -162,6 +163,7 @@ export async function processExecutionCallback(data, pool) {
       isCompleted, findingsValue, prNumber, errorMessage, blockedDetail,
       isQuotaExhausted, execMetaJson, isTerminal, run_id || null,
     ]);
+    appliedTask = updRes.rows?.[0];
     applied = (updRes.rowCount ?? 0) > 0;
     if (!applied) {
       const pending = director && RELAY_TERMINAL_STATUSES.includes(newStatus);
@@ -299,31 +301,6 @@ export async function processExecutionCallback(data, pool) {
     }
   }
 
-  // completed_no_pr 自动重排
-  const MAX_NO_PR_RETRY = 3;
-  if (newStatus === 'completed_no_pr') {
-    try {
-      const retryRow = await pool.query('SELECT retry_count FROM tasks WHERE id = $1', [task_id]);
-      const currentRetry = retryRow.rows[0]?.retry_count ?? 0;
-      if (currentRetry < MAX_NO_PR_RETRY) {
-        const nextRunAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-        await pool.query(
-          `UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_at = NULL,
-           retry_count = retry_count + 1,
-           completed_at = NULL,
-           payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('next_run_at', $2::text)
-           WHERE id = $1`,
-          [task_id, nextRunAt]
-        );
-        console.log(`[callback-processor] completed_no_pr rescheduled: task=${task_id} retry=${currentRetry + 1}/${MAX_NO_PR_RETRY}`);
-      }
-    } catch (rescheduleErr) {
-      console.error(`[callback-processor] reschedule error (non-fatal): ${rescheduleErr.message}`);
-    }
-  }
-
-  // 终态收口（lib/task-terminal.js）：completed / completed_no_pr 落库后接棒。放在重排块之后——
-  // completed_no_pr 被重排回 queued 时 relayOnComplete 重读状态非终态，自然不接棒。
   if (TERMINAL_CALLBACK_STATUSES.has(newStatus)) {
     await afterTerminalTransition(pool, task_id, newStatus);
   }
@@ -371,19 +348,6 @@ export async function processExecutionCallback(data, pool) {
       console.warn(`[callback-processor] desire feedback failed (non-fatal): ${err.message}`)
     );
 
-    // code-review trigger（fire-and-forget）
-    Promise.resolve().then(async () => {
-      const taskMeta = await pool.query('SELECT task_type, project_id FROM tasks WHERE id = $1', [task_id]);
-      const task = taskMeta.rows[0];
-      if (!task) return;
-      if (task.task_type === 'dev' && task.project_id) {
-        const { checkAndCreateCodeReviewTrigger } = await import('./code-review-trigger.js');
-        await checkAndCreateCodeReviewTrigger(pool, task.project_id);
-      }
-    }).catch(err =>
-      console.warn(`[callback-processor] code-review-trigger 失败（非致命）: ${err.message}`)
-    );
-
     // 5c8b. 审查任务完成 → 写入 review_result（共享后处理管道）
     await writeReviewResult(task_id, result, pool).catch(err =>
       console.error(`[callback-processor] writeReviewResult 失败 (non-fatal): ${err.message}`)
@@ -400,11 +364,11 @@ export async function processExecutionCallback(data, pool) {
 
     let quarantineResult = { quarantined: false, failure_count: Number(iterations) || 0 };
     let failureClass = null;
+    const development = isCodingMutation(appliedTask);
     try {
       const { classifyFailure } = await import('./quarantine.js');
-      const taskRow = await pool.query('SELECT task_type, payload FROM tasks WHERE id = $1', [task_id]);
-      const taskPayload = taskRow.rows[0]?.payload || {};
-      const taskType = taskRow.rows[0]?.task_type;
+      const taskPayload = appliedTask?.payload || {};
+      const taskType = appliedTask?.task_type;
       const errorMsg = (result !== null && typeof result === 'object')
         ? (result.result || result.error || result.stderr || JSON.stringify(result))
         : String(result || status);
@@ -434,7 +398,14 @@ export async function processExecutionCallback(data, pool) {
       // OOM kill 与网络瞬断一样，skipCount=true：requeue 不累加失败次数
       // OOM 是资源配置问题（首次重试通常成功），不应归入"任务反复失败→隔离"路径
       const skipCount = isTransientApiError || isOomKilled;
-      quarantineResult = await handleTaskFailure(task_id, { skipCount });
+      if (development) {
+        await pool.query(
+          `UPDATE tasks SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb WHERE id = $1`,
+          [task_id, JSON.stringify({ failure_class: failureClass, failure_classification: classification })]
+        );
+      } else {
+        quarantineResult = await handleTaskFailure(task_id, { skipCount });
+      }
       if (quarantineResult.quarantined) {
         console.log(`[callback-processor] Task ${task_id} quarantined: ${quarantineResult.result?.reason}`);
         raise('P1', 'task_quarantined', `任务隔离：${task_id}`).catch(() => {});
@@ -444,7 +415,7 @@ export async function processExecutionCallback(data, pool) {
     }
 
     const failureAlreadyHandled = quarantineResult.quarantined || quarantineResult.skipped_count || quarantineResult.blocked;
-    if (!failureAlreadyHandled) {
+    if (!development && !failureAlreadyHandled) {
       try {
         const thalamusEvent = {
           type: EVENT_TYPES.TASK_FAILED,

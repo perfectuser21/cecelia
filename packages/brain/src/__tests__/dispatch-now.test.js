@@ -100,9 +100,6 @@ vi.mock('../quarantine.js', () => ({
 vi.mock('../desire-feedback.js', () => ({
   updateDesireFromTask: vi.fn(),
 }));
-vi.mock('../code-review-trigger.js', () => ({
-  checkAndCreateCodeReviewTrigger: vi.fn(),
-}));
 vi.mock('./shared.js', () => ({
   getActiveExecutionPaths: vi.fn().mockReturnValue([]),
   INVENTORY_CONFIG: {},

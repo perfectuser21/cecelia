@@ -1,11 +1,3 @@
-/**
- * quarantine.hasActivePr — pr_status='ci_passed' 也算活跃信号
- *
- * 背景：shepherd 写入 pr_status='ci_passed' 后等 reload PR state；
- * handleTaskFailure 第 3 道守卫如果不识别 'ci_passed'，failure_count 累积
- * 可能误判 quarantine → quarantined→queued 死循环（PR 已开但被拉黑）。
- */
-
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 
 vi.mock('../db.js', () => ({

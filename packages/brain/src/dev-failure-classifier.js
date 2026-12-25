@@ -1,28 +1,3 @@
-/**
- * dev-failure-classifier.js
- *
- * Dev 任务失败分类器（专用）
- *
- * 与 quarantine.js 的 classifyFailure 互补：
- * - quarantine.js 处理系统级失败（billing_cap, rate_limit, network, auth, resource）
- * - 本模块处理 dev 任务特有的失败语义：
- *   - transient: CI flaky、暂时性错误 → 可重试
- *   - code_error: 编译失败、测试失败、PR 被拒 → 可重试（带反馈）
- *   - auth: 权限不足、token 过期 → 不重试
- *   - resource: 磁盘满、内存不足 → 不重试
- *
- * 使用场景：
- *   执行 /dev 任务的 execution-callback，收到 AI Failed 时，
- *   在 quarantine classifyFailure 无法处理（TASK_ERROR）时，
- *   进一步用本模块做 dev-specific 分类。
- *
- * 纯函数模块，无副作用，100% 单元测试覆盖。
- */
-
-// ============================================================
-// 失败类别常量
-// ============================================================
-
 export const DEV_FAILURE_CLASS = {
   TRANSIENT: 'transient',    // 暂时性错误：CI flaky、网络波动、限流
   CODE_ERROR: 'code_error',  // 代码错误：编译失败、测试失败
@@ -37,7 +12,6 @@ export const DEV_FAILURE_CLASS = {
 // 失败模式
 // ============================================================
 
-// transient：暂时性，可重试
 const TRANSIENT_PATTERNS = [
   // Watchdog / liveness_dead — OOM 或进程被系统抢占，属环境问题非代码 bug
   /liveness_dead/i,
@@ -141,47 +115,7 @@ const NEVER_STARTED_PATTERNS = [
   /never_started/i,
 ];
 
-// ============================================================
-// 重试配置
-// ============================================================
-
-export const MAX_DEV_RETRY = 3;
-
-/**
- * 计算指数退避的下次运行时间
- * retry 1 → 5min, retry 2 → 10min, retry 3 → 15min
- * @param {number} retryCount - 当前是第几次重试（从 1 开始）
- * @returns {string} ISO 8601 时间字符串
- */
-export function calcNextRunAt(retryCount) {
-  const delayMs = retryCount * 5 * 60 * 1000;
-  return new Date(Date.now() + delayMs).toISOString();
-}
-
-// ============================================================
-// 主分类函数
-// ============================================================
-
-/**
- * 分类 dev 任务失败原因
- *
- * @param {string|Object|null} result - cecelia-run 返回的 result 字段
- * @param {string} [status='AI Failed'] - 执行状态（'AI Done' | 'AI Failed'）
- * @param {Object} [context={}] - 额外上下文
- * @param {number} [context.retryCount=0] - 已重试次数（payload.retry_count）
- * @returns {{
- *   class: string,
- *   retryable: boolean,
- *   reason: string,
- *   next_run_at?: string,
- *   retry_reason?: string,
- *   previous_failure?: { class: string, error_excerpt: string }
- * }}
- */
-export function classifyDevFailure(result, status = 'AI Failed', context = {}) {
-  const { retryCount = 0 } = context;
-
-  // 提取错误文本
+export function classifyDevFailure(result, status = 'AI Failed') {
   const errorMsg = extractErrorMsg(result, status);
 
   // 按优先级匹配
@@ -197,122 +131,20 @@ export function classifyDevFailure(result, status = 'AI Failed', context = {}) {
     { patterns: CODE_ERROR_PATTERNS, class: DEV_FAILURE_CLASS.CODE_ERROR },
   ];
 
-  for (const group of patternGroups) {
-    for (const pattern of group.patterns) {
-      if (pattern.test(errorMsg)) {
-        return buildResult(group.class, errorMsg, retryCount);
-      }
-    }
-  }
+  const failureClass = patternGroups.find(group =>
+    group.patterns.some(pattern => pattern.test(errorMsg))
+  )?.class ?? DEV_FAILURE_CLASS.UNKNOWN;
 
-  // 无法识别 → unknown，不重试
   return {
-    class: DEV_FAILURE_CLASS.UNKNOWN,
+    class: failureClass,
     retryable: false,
-    reason: 'Dev failure: unrecognized pattern, will not retry',
-    previous_failure: {
-      class: DEV_FAILURE_CLASS.UNKNOWN,
-      error_excerpt: errorMsg.slice(0, 300),
-    },
+    previous_failure: { class: failureClass, error_excerpt: errorMsg.slice(0, 300) },
   };
 }
-
-// ============================================================
-// 内部辅助
-// ============================================================
 
 function extractErrorMsg(result, status) {
   if (result !== null && typeof result === 'object') {
     return String(result.result || result.error || result.stderr || JSON.stringify(result));
   }
   return String(result || status || '');
-}
-
-function buildResult(failureClass, errorMsg, retryCount) {
-  const previousFailure = {
-    class: failureClass,
-    error_excerpt: errorMsg.slice(0, 300),
-  };
-
-  switch (failureClass) {
-    case DEV_FAILURE_CLASS.AUTH:
-      return {
-        class: failureClass,
-        retryable: false,
-        reason: 'Auth/permission error - requires human intervention',
-        previous_failure: previousFailure,
-      };
-
-    case DEV_FAILURE_CLASS.RESOURCE:
-      return {
-        class: failureClass,
-        retryable: false,
-        reason: 'Resource exhaustion - requires human intervention',
-        previous_failure: previousFailure,
-      };
-
-    case DEV_FAILURE_CLASS.ENV_BROKEN:
-      return {
-        class: failureClass,
-        retryable: false,
-        reason: 'Container environment broken (skill/tool missing) - requires deployment fix',
-        previous_failure: previousFailure,
-      };
-
-    case DEV_FAILURE_CLASS.NEVER_STARTED:
-      return {
-        class: failureClass,
-        retryable: false,
-        reason: 'Process never started (dispatch rejected before launch, e.g. missing anchor) - fix root cause first',
-        previous_failure: previousFailure,
-      };
-
-    case DEV_FAILURE_CLASS.TRANSIENT: {
-      if (retryCount >= MAX_DEV_RETRY) {
-        return {
-          class: failureClass,
-          retryable: false,
-          reason: `Transient error retries exhausted (${MAX_DEV_RETRY}/${MAX_DEV_RETRY})`,
-          previous_failure: previousFailure,
-        };
-      }
-      const next_run_at = calcNextRunAt(retryCount + 1);
-      return {
-        class: failureClass,
-        retryable: true,
-        reason: `Transient error, retry #${retryCount + 1} scheduled`,
-        next_run_at,
-        retry_reason: `上次因 transient 错误失败（${failureClass}），自动重试`,
-        previous_failure: previousFailure,
-      };
-    }
-
-    case DEV_FAILURE_CLASS.CODE_ERROR: {
-      if (retryCount >= MAX_DEV_RETRY) {
-        return {
-          class: failureClass,
-          retryable: false,
-          reason: `Code error retries exhausted (${MAX_DEV_RETRY}/${MAX_DEV_RETRY})`,
-          previous_failure: previousFailure,
-        };
-      }
-      const next_run_at = calcNextRunAt(retryCount + 1);
-      return {
-        class: failureClass,
-        retryable: true,
-        reason: `Code error, retry #${retryCount + 1} with previous failure context`,
-        next_run_at,
-        retry_reason: `上次因代码错误失败（编译/测试），请优先检查 CI 日志再改代码`,
-        previous_failure: previousFailure,
-      };
-    }
-
-    default:
-      return {
-        class: failureClass,
-        retryable: false,
-        reason: `Unknown failure class: ${failureClass}`,
-        previous_failure: previousFailure,
-      };
-  }
 }

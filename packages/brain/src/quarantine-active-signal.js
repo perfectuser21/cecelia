@@ -1,6 +1,4 @@
 /**
- * quarantine-active-signal — 给 shepherd quarantine 决策加"活跃信号"预检。
- *
  * 扫 .dev-mode.* 文件 mtime，文件名含 taskId 前 8 位且 mtime < 90s → active。
  * 只读，不改任何 .dev-mode/.dev-lock 字段（遵守 stop-hook-cwd-as-key 规则）。
  *

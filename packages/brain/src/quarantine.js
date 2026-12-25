@@ -42,7 +42,6 @@ const MAX_PRD_LENGTH = 50000;
 const MAX_PAYLOAD_SIZE = 100000;
 
 // 活跃信号检测窗口：过去多少分钟内有 LangGraph checkpoint 视为活跃
-// 用于 shepherd/handleTaskFailure 避免误伤正在运行的任务
 const ACTIVE_CHECKPOINT_WINDOW_MINUTES = parseInt(process.env.ACTIVE_CHECKPOINT_WINDOW_MINUTES) || 30;
 
 // 隔离原因定义
@@ -1019,14 +1018,6 @@ async function checkExpiredQuarantineTasks({ limit = Infinity } = {}) {
 /**
  * 检查任务是否有活跃 LangGraph checkpoint
  *
- * 背景：shepherd/handleTaskFailure 在每个 tick 扫历史失败次数 >= N 的任务，
- * 但"正在 docker 容器里跑"的任务也可能 failure_count 累积（心跳丢失 / 不回调），
- * 被误判隔离。checkpoints 表记录 LangGraph 节点执行状态，存在该 task 的 checkpoint
- * 行即说明任务仍在活跃运行（executor 还没结束）。
- *
- * MVP：只检查是否存在 checkpoint 行（thread_id = task.id）。
- * 如果 checkpoints 数据量大，后续可加 ACTIVE_CHECKPOINT_WINDOW_MINUTES 过滤。
- *
  * @param {string} taskId - 任务 ID（UUID 字符串）
  * @returns {Promise<boolean>} - true 表示任务仍在活跃运行
  */
@@ -1046,15 +1037,6 @@ async function hasActiveCheckpoint(taskId) {
 
 /**
  * 检查是否有对应的 docker container 正在跑
- *
- * 背景：hasActiveCheckpoint 只覆盖走 LangGraph 的 GAN 类任务
- * (harness_contract_propose / harness_contract_review 等，会写 checkpoints 表)。
- * 外部执行器任务不走 LangGraph，
- * 直接在 docker 容器里跑 Claude Code，心跳偶尔丢失 → failure_count 累积
- * → 被 shepherd 打 quarantined: repeated_failure。
- *
- * 本函数作为 hasActiveCheckpoint 的补充：只要 docker ps 里有对应容器，
- * 就视为活跃，跳过 quarantine。
  *
  * 容器名约定：`cecelia-task-<taskId 前 12 位 hex，无 dash>`
  * 例：task `33b37ea3-4b3c-4a9a-bb40-...` → container `cecelia-task-33b37ea34b3c`
@@ -1082,11 +1064,6 @@ async function hasActiveContainer(taskId) {
 
 /**
  * 检查任务是否已产出活跃 PR
- *
- * 背景：tasks.pr_url 一旦填充且 pr_status ∈ ('open','ci_pending','merged')
- * 即说明本任务实质 deliverable 已存在（PR 等 CI/合并），不应再因 failure_count
- * 累积被 quarantine。否则 shepherd 过滤 status NOT IN ('quarantined') 会永远
- * 跳过该 task → PR 永远不 merge → 死循环。
  *
  * 与 hasActiveCheckpoint / hasActiveContainer 并列，作为 handleTaskFailure
  * 的第三道活跃信号守卫。Generator 类任务产出 PR 后容器可能已退出
@@ -1150,11 +1127,6 @@ async function handleTaskFailure(taskId, options = {}) {
     };
   }
 
-  // 活跃信号守卫 (3/3)：task 表已有 PR 且处于 in-flight 状态
-  // (open/ci_pending/merged) → 说明 deliverable 已产出，不应再拉黑导致
-  // shepherd (status NOT IN ('quarantined')) 永远跳过本 task。
-  // 覆盖 Generator 类已 push PR 但容器已退出的情况——hasActiveCheckpoint
-  // 和 hasActiveContainer 都会返回 false，但 PR 还在等 CI/merge。
   const hasPr = await hasActivePr(taskId);
   if (hasPr) {
     console.log(`[quarantine] Task ${taskId} has active PR, skipping failure/quarantine`);
