@@ -67,15 +67,36 @@ it('alpha租户真实HTTP自动链固定实际租户，Activity停用后拒派�
  expect((await f.pool.query("SELECT count(*)::int n FROM tasks WHERE payload?'invocation'")).rows[0].n).toBe(1);
 });
 
+function prepareFixedGitSkill(dir,f){
+ const git=args=>execFileSync('git',args,{cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ mkdirSync(join(dir,'skills/pure'),{recursive:true});mkdirSync(join(dir,'contracts'));
+ writeFileSync(join(dir,'skills/pure/SKILL.md'),f.content);
+ writeFileSync(join(dir,'contracts/pure.json'),JSON.stringify(Object.fromEntries(Object.entries(f.definition).filter(([key])=>key!=='source'))));
+ git(['init','-b','cp-authoring-fixture']);git(['config','user.name','Authoring fixture']);git(['config','user.email','fixture@example.invalid']);git(['add','.']);git(['commit','-m','test: fixed pure authoring skill']);
+ f.definition.source.revision=git(['rev-parse','HEAD']);
+ f.reader=({revision,path},{allowMissing=false}={})=>{
+  if(allowMissing&&!git(['ls-tree',revision,'--',path]))return null;
+  return git(['show',`${revision}:${path}`]);
+ };
+}
+
+it('固定Git读取器只允许可选路径缺失，必需文件缺失和版本错误仍抛出',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'authoring-reader-'));
+ try{
+  const fixture={content:'纯技能',definition:{source:{}}};
+  prepareFixedGitSkill(dir,fixture);
+  const {revision}=fixture.definition.source,missing={revision,path:'.skills-source.json'};
+  expect(fixture.reader(missing,{allowMissing:true})).toBeNull();
+  expect(fixture.reader({revision,path:'skills/pure/SKILL.md'},{allowMissing:true})).toBe(fixture.content);
+  expect(()=>fixture.reader(missing)).toThrow();
+  expect(()=>fixture.reader({...missing,revision:'0'.repeat(40)},{allowMissing:true})).toThrow();
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
 if(process.env.AUTHORING_REAL_CODEX==='1')it('固定Git纯Skill经实际Codex与默认HTTPdriver完成资格，真实目录调用回读ABC',async()=>{
  f=await authoringExecutionDatabase();const dir=mkdtempSync(join(tmpdir(),'authoring-fixed-skill-'));
- const git=args=>execFileSync('git',args,{cwd:dir,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
  try{
-  mkdirSync(join(dir,'skills/pure'),{recursive:true});mkdirSync(join(dir,'contracts'));
-  writeFileSync(join(dir,'skills/pure/SKILL.md'),f.content);
-  writeFileSync(join(dir,'contracts/pure.json'),JSON.stringify(Object.fromEntries(Object.entries(f.definition).filter(([key])=>key!=='source'))));
-  git(['init','-b','cp-authoring-fixture']);git(['config','user.name','Authoring fixture']);git(['config','user.email','fixture@example.invalid']);git(['add','.']);git(['commit','-m','test: fixed pure authoring skill']);
-  f.definition.source.revision=git(['rev-parse','HEAD']);f.reader=source=>git(['show',`${source.revision}:${source.path}`]);
+  prepareFixedGitSkill(dir,f);
   const run=await startPureAuthoring(f),{executeCodex}=createRequire(import.meta.url)('../../../scripts/codex-bridge/codex-bridge.cjs');
   const actual=async(task,runId,activityRequest)=>{
    const prompt=activityInvocationPrompt(activityRequest);expect(prompt).toContain(f.content);

@@ -70,7 +70,8 @@ export function validateSkillReceipt(envelope,value,taskId,runId){
 /** 只给执行者一个固定Activity；没有后续活动或改路由的能力。 */
 export function activityInvocationPrompt(request){
  return ['只执行下方单个固定Skill合同。禁止派生任务、/dev、写文件、发布、发送消息或其他外部写入；不得决定工作流顺序或通过与否。',
-  '只返回完整JSON：protocol="skill-activity-result-v1"、identity中的全部字段、outputs（符合output_schema）。失败如实返回error。',
+  '只返回一个完整 JSON 对象。照抄下面的回执模板，仅将 outputs 替换为符合 output_schema 的实际产物。所有身份字段保持在顶层，键名、值和类型原样保留，禁止嵌套在 identity 中。失败如实返回 error。',
+  JSON.stringify({protocol:'skill-activity-result-v1',...request.identity,outputs:{}}),
   `固定Skill sha256=${request.skill.sha256}：\n${request.skill.content}`,JSON.stringify(request)].join('\n\n');
 }
 export async function runSkillInvocation(envelope,taskId,runId,{executeSkill,validator,onEvent=async()=>{},commander,signal}={}){
