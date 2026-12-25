@@ -50,7 +50,7 @@ function unsettledDetail({status, settlement, settled}) {
   if (!['idle', 'success', 'succeeded'].includes(status)) return 'unknown';
   if (!settlement || !Object.keys(settlement).length) return 'receipt_missing';
   if (settled !== true) return 'receipt_unconfirmed';
-  return 'identity_mismatch';
+  return null;
 }
 
 function receiptEvidence(id, receipt) {
@@ -59,27 +59,26 @@ function receiptEvidence(id, receipt) {
     business_readback: {protocol, status, scope, container_id, external_services, task_count, task_sample_sha256}};
 }
 
-function identity(status, health) {
-  const receipt = status.settlement, business = receipt?.business_readback;
+function identity(status) {
+  const receipt = status.settlement;
   if (![receipt?.git_sha, receipt?.image_id, receipt?.container_id, receipt?.deployment_id, receipt?.version]
       .every(value => typeof value === 'string')
-      || !['idle', 'success', 'succeeded'].includes(status.status) || status.settled !== true
-      || !receipt || receipt.outcome !== 'success' || !SHA.test(status.git_sha ?? '')
+      || receipt.outcome !== 'success' || !SHA.test(status.git_sha ?? '')
       || receipt.git_sha !== status.git_sha || !/^sha256:[a-f0-9]{64}$/.test(receipt.image_id ?? '')
       || !HEX64.test(receipt.container_id ?? '') || !UUID.test(receipt.deployment_id ?? '')
       || !VERSION.test(receipt.version ?? '') || typeof receipt.confirmed_at !== 'string'
       || !Number.isFinite(Date.parse(receipt.confirmed_at))) fail('native_unsettled');
+  return {
+    git_sha: receipt.git_sha, image_id: receipt.image_id, container_id: receipt.container_id,
+    deployment_id: receipt.deployment_id, version: receipt.version, confirmed_at: receipt.confirmed_at,
+  };
+}
+function verifyBusiness(business, receipt) {
   if (business?.protocol !== 'brain-release-readback/v1' || business.status !== 'passed'
       || business.scope !== 'read_only' || business.container_id !== receipt.container_id
       || business.external_services !== 'not_evaluated' || !Number.isSafeInteger(business.task_count)
       || typeof business.task_sample_sha256 !== 'string'
       || business.task_count < 0 || business.task_count > 1 || !HEX64.test(business.task_sample_sha256 ?? '')) fail('business_unverified');
-  if (health.status !== 'healthy' || health.git_sha !== receipt.git_sha || health.version !== receipt.version
-      || health.runtime?.isolated !== false || health.runtime?.background_automation !== true) fail('health_unverified');
-  return {
-    git_sha: receipt.git_sha, image_id: receipt.image_id, container_id: receipt.container_id,
-    deployment_id: receipt.deployment_id, version: receipt.version, confirmed_at: receipt.confirmed_at,
-  };
 }
 function parseTree(bytes) {
   const entries = []; let offset = 0;
@@ -155,28 +154,42 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
     if (!SHA.test(target ?? '')) fail('invalid_target');
     const baseUrl = new URL(brainUrl);
     if (!['http:', 'https:'].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) fail('invalid_brain_url');
-    const observe = async () => {
+    const observe = async previous => {
       const url = new URL('/api/brain/deploy/status', baseUrl);
       let status = await jsonGet(url, requestTimeoutMs);
-      for (let retry = 1; unsettledDetail(status) === 'busy'; retry++) {
-        if (retry > 2) {
-          report.detail = 'busy';
-          fail('native_unsettled');
-        }
+      for (let retry = 1; retry <= 2; retry++) {
+        const detail = unsettledDetail(status);
+        if (detail !== 'busy' && detail !== 'receipt_missing') break;
+        if (detail === 'busy') report.detail = detail;
         await delay(250 * retry);
         status = await jsonGet(url, requestTimeoutMs);
       }
-      const health = await jsonGet(new URL('/api/brain/health', baseUrl), requestTimeoutMs);
-      let id;
-      try { id = identity(status, health); }
-      catch (error) {
-        if (error.message === 'native_unsettled') report.detail = unsettledDetail(status);
-        if (error.message === 'business_unverified' && status.settlement.business_readback?.container_id
-            && status.settlement.business_readback.container_id !== status.settlement.container_id) report.detail = 'identity_mismatch';
-        if (error.message === 'health_unverified' && (health.git_sha !== status.git_sha
-            || health.version !== status.settlement.version)) report.detail = 'identity_mismatch';
-        throw error;
+      const receipt = status.settlement;
+      const business = receipt?.business_readback;
+      const detail = unsettledDetail(status);
+      if (detail === 'busy' || detail === 'previous_failed' || detail === 'unknown') {
+        report.detail = detail;
+        fail('native_unsettled');
       }
+      if (previous && status.git_sha !== previous.id.git_sha) fail('runtime_drift');
+      if ((receipt?.git_sha && receipt.git_sha !== status.git_sha)
+          || (business?.container_id && business.container_id !== receipt.container_id)) {
+        report.detail = 'identity_mismatch';
+        fail('native_unsettled');
+      }
+      report.detail = detail ?? 'identity_mismatch';
+      if (detail) fail('native_unsettled');
+      const id = identity(status);
+      delete report.detail;
+      if (previous && JSON.stringify(previous.id) !== JSON.stringify(id)) fail('runtime_drift');
+      const health = await jsonGet(new URL('/api/brain/health', baseUrl), requestTimeoutMs);
+      if (health.git_sha !== id.git_sha || health.version !== id.version) {
+        report.detail = 'identity_mismatch';
+        fail('health_unverified');
+      }
+      if (health.status !== 'healthy' || health.runtime?.isolated !== false
+          || health.runtime?.background_automation !== true) fail('health_unverified');
+      verifyBusiness(business, receipt);
       report.observed_at.push(new Date().toISOString());
       report.baseline_image_id ??= id.image_id;
       return { id, evidence: receiptEvidence(id, status.settlement) };
@@ -210,7 +223,7 @@ export async function runPreflight({ repoRoot, target, brainUrl, force = false, 
       }
       report.certification_status = 'valid';
     }
-    const second = await observe();
+    const second = await observe(first);
     if (JSON.stringify(first.evidence) !== JSON.stringify(second.evidence)) fail('runtime_drift');
     if (baseline.hash !== current.hash) fail('brain_projection_changed');
     const safeIdentity = {...first.id, confirmed_at: new Date(first.id.confirmed_at).toISOString()};

@@ -206,3 +206,28 @@ test('同一成功收据的业务样本发生变化，拒绝触发', async t => 
   };
   assert.equal((await assertDecision(f, false)).action, 'rejected');
 });
+
+for (const fault of ['receipt_http', 'business_health', 'drift_health', 'busy_http']) {
+  test('组合异常不能掩盖身份冲突或未解除的忙状态 ' + fault, async t => {
+    const f = await fixture(t);
+    f.respond = (req,res,value,reads) => {
+      const status = req.url.endsWith('/status');
+      if (fault === 'busy_http' && reads === 1) return res.end('{"status":"running"}');
+      if (fault === 'busy_http' || (fault === 'receipt_http' && !status)) {
+        res.writeHead(503);
+        return res.end('{}');
+      }
+      if (fault === 'receipt_http') f.receipt.git_sha = 'f'.repeat(40);
+      if (fault === 'business_health') {
+        delete f.receipt.business_readback;
+        f.health.git_sha = 'f'.repeat(40);
+      }
+      if (fault === 'drift_health' && reads === 2) {
+        f.receipt.image_id = 'sha256:' + 'f'.repeat(64);
+        f.health.status = 'degraded';
+      }
+      res.end(JSON.stringify(value));
+    };
+    assert.equal((await assertDecision(f, false)).action, 'rejected');
+  });
+}
