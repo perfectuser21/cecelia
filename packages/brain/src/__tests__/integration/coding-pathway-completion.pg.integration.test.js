@@ -1,3 +1,4 @@
+import { frozenManifestCases } from './frozen-manifest-cases.js';
 import './director-actor-recovery-cases.js';
 import { independentCompletionCases, shippingCompletionCases } from './independent-proof-fixture.js';
 import { randomUUID } from 'node:crypto';
@@ -467,6 +468,7 @@ it.each(['valid','top-conflict','top-empty','claim','candidate','receipt','missi
 
 independentCompletionCases(() => db);
 shippingCompletionCases(() => db);
+frozenManifestCases(() => db);
 
 it('通用终态 SQL 不能用合并凭证代替受保护阶段的生产核验', async () => {
   const id = randomUUID();

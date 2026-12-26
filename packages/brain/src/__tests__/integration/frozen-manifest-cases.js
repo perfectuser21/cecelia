@@ -1,0 +1,81 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { expect, it } from 'vitest';
+import {
+  CODING_PATHWAY_COMPLETION_SQL, codingPathwayMutationError, readShippingEvidence,
+} from '../../lib/coding-pathway-completion.js';
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function frozenTask() {
+  const id = randomUUID(), current_run_id = randomUUID();
+  const actor = 'developer', repo = 'perfectuser21/cecelia', head_sha = 'a'.repeat(40);
+  const identity = { task_id:id, actor, head_sha, pr_url:`https://github.com/${repo}/pull/23` };
+  const report = name => ({
+    path:`/fixtures/run-${name}`, command:`check ${name}`, sha256:hash(name), result:'PASS',
+    verifier:'reviewer', base_sha:'b'.repeat(40), head_sha,
+  });
+  const meta = report('meta.log'), list = report('sha256.txt');
+  const before = report('base-api.log'), after = report('candidate-api.log');
+  const old = report('base-cli.log'), next = report('candidate-cli.log');
+  list.sha256 = hash([before, after, old, next, meta].map(r => `${r.sha256}  ${r.path}\n`).join(''));
+  const evidence = [meta, next, after, old, before, list];
+  const bindings = { 来源:meta, 输出:next, 行为:after, 对照:old, 独验:list };
+  const proof = Object.entries(bindings).map(([criterion, r]) => ({ criterion, ref:r.path, sha256:r.sha256 }));
+  const play = { actor, playbook:'bug-fix', source_revision:'c'.repeat(40) };
+  const candidate = { ...identity, repo, pr_number:23, schema_version:1, current_run_id };
+  return {
+    id, task_type:'codex_dev', executor_kind:'external-worker', status:'in_progress', claimed_by:actor,
+    payload:{ current_run_id, repo:'cecelia', base_repo:repo, work_kind:'coding_mutation', executor:'codex',
+      orchestrator:'codex-bridge', director_request:true, base_sha:'d'.repeat(40) },
+    result:{
+      coding_pathway_selection:{ ...play, intent:'校验报告', acceptance:Object.keys(bindings) },
+      coding_pathway_verification:{ ...identity, ...play, verdict:'pass', evidence:proof },
+      ship_candidate:{ ...candidate, stage:'candidate', merged:false, pr_state:'OPEN', evidence,
+        dod_evidence:Object.fromEntries(proof.map(e => [e.criterion, e.sha256])) },
+      ship_terminal:{ ...candidate, pr_state:'MERGED', merge_sha:'e'.repeat(40), pending_criteria:[] },
+    },
+  };
+}
+
+export function frozenManifestCases(getDb) {
+  it('冻结清单只供复核，新增和追加候选仍须逐份绑定', () => {
+    const task = frozenTask();
+    const { ship_candidate, coding_pathway_selection } = task.result;
+    const prior = structuredClone(ship_candidate);
+    prior.evidence.splice(4, 1);
+    for (const original of [undefined, prior]) {
+      const result = { coding_pathway_selection, ship_candidate:original };
+      expect(codingPathwayMutationError({ ...task, result }, { ship_candidate }, task.status)?.code)
+        .toBe('SHIP_REPORT_UNLINKED');
+    }
+  });
+
+  it('冻结清单覆盖双版本报告且 JS 和 PostgreSQL 一致拒绝异常证据', async () => {
+    const db = getDb();
+    await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
+    for (const [name, mutate] of [
+      ['完整清单', null],
+      ['替换未映射内容', rows => { rows[4].sha256 = hash('替换'); }],
+      ['伪清单', (rows, c, v) => { rows[5].sha256 = c.dod_evidence.独验 = v.evidence[4].sha256 = hash('伪'); }],
+      ['缺元数据', rows => rows.shift()],
+      ['缺配对', rows => rows.splice(2, 1)],
+      ['重复报告', rows => rows.push(rows[4])],
+      ['异源', rows => { rows[4].path = '/other/run-base-api.log'; }],
+      ['错签', rows => { rows[4].verifier = 'other'; }],
+      ['错基线', rows => { rows[4].base_sha = 'f'.repeat(40); }],
+      ['错候选', rows => { rows[4].head_sha = 'f'.repeat(40); }],
+      ['错运行', (_, c) => { c.current_run_id = randomUUID(); }],
+      ['错凭证', (_, c, v) => { v.head_sha = 'f'.repeat(40); }],
+      ['未绑定清单', (_, c) => { delete c.dod_evidence.独验; }],
+      ['未绑定验收项', (_, c) => { delete c.dod_evidence.行为; }],
+      ['非受管', (_, c, v, t) => { t.executor_kind = 'headed-session'; }],
+    ]) {
+      const task = frozenTask();
+      const { ship_candidate:c, coding_pathway_verification:v } = task.result;
+      mutate?.(c.evidence, c, v, task);
+      const gate = await db.query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
+        FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
+      expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed], name).toEqual([!mutate, !mutate]);
+    }
+  });
+}
