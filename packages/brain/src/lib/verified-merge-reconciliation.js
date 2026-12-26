@@ -81,9 +81,11 @@ async function verifyManagedDelivery(pool, task, lock = false) {
     && Number.isFinite(Date.parse(receipt.observed_at)) && Date.parse(receipt.observed_at) <= Date.now()
     && (receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal)))
     && Object.entries(expected).every(([key, value]) => receipt[key] === value);
-  if (!launchValid || !receiptValid) {
+  if (!launchValid) {
     return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
   }
+  if (receipt == null) reject('VERIFIED_MERGE_MANAGED_EXIT_PENDING');
+  if (!receiptValid) return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
   if (callbackPending && !otherRun && !stopped && !leaseConflict) {
     reject('VERIFIED_MERGE_MANAGED_CALLBACK_PENDING');
   }
@@ -132,7 +134,7 @@ async function reconcileVerifiedMergeInner({
   const historical = history !== undefined;
   const direct = historical && historyGrant?.direct;
   const original = (await pool.query(
-    'SELECT * FROM tasks WHERE id=$1', [taskId],
+    'SELECT tasks.*, claimed_at::text AS claimed_at FROM tasks WHERE id=$1', [taskId],
   )).rows[0];
   if (!original) reject('VERIFIED_MERGE_TASK_MISSING');
   const prior = replay(original);
