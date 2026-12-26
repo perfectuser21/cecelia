@@ -184,3 +184,50 @@ it('只读队列展示该脚本最近一次等待依据，保留历史缺项，�
     cpu_pressure_percent: null, memory_pressure_percent: null });
   expect(waits[other]).toBeNull();
 });
+
+it('本期保锁续租与已停回执共同解释未关闭的运行账，旧事件不替代当前执行证据', async () => {
+  const id = await seedTask(pool, { status: 'blocked', task_type: 'qiumi_task', claimed_by: 'brain-tick-7' });
+  await setBrainLease(pool, id, 300);
+  const receipt = { execution_stopped: true, evidence: { external_effects: 'unconfirmed' } };
+  await pool.query("UPDATE tasks SET blocked_reason='owner_decision', result=$1", [{ native_agent: { needs_review: true, receipt } }]);
+  await pool.query("INSERT INTO task_runs(task_id,run_id) VALUES ($1,'native')", [id]);
+  await pool.query('UPDATE task_leases SET extend_count=2');
+  await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+    VALUES ($1,'native_agent_lease_retained_unsettled','{"source":"brain"}',now()-interval '1 day')`, [id]);
+  expect(await inspectLifecycle(pool)).toMatchObject([{ group: 'executing', reason: 'active_lease' }]);
+  await pool.query('UPDATE task_events SET created_at=now()');
+  expect(await inspectLifecycle(pool, { id })).toMatchObject([{
+    group: 'pending_verification', reason: 'native_lease_retained', wait_reason: 'native_lease_retained',
+    evidence: { open_run: true, lease: 'active', heartbeat_count: 0, extend_count: 2,
+      native_execution_stopped: true, native_external_effects: 'unconfirmed' },
+  }]);
+  await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{native_agent,receipt,execution_stopped}','false')");
+  expect(await inspectLifecycle(pool)).toMatchObject([{ group: 'executing', reason: 'active_lease' }]);
+});
+
+it('Commander 区分停止未知与已停待清理，活跃租约仍报执行中', async () => {
+  const task = { status: 'in_progress', task_type: 'workflow_dispatch', claimed_by: 'workflow-commander-v2',
+    payload: { commander_protocol: 'commander-v2' } };
+  const id = await seedTask(pool, task);
+  await setBrainLease(pool, id, 300);
+  await pool.query("INSERT INTO task_runs(task_id,run_id) VALUES ($1,'commander')", [id]);
+  const control = { phase: 'blocked', execution_stopped: false, failure: { reason: 'liveness_unknown' } };
+  await pool.query('UPDATE tasks SET result=$1', [{ workflow_control: control }]);
+  expect(await inspectLifecycle(pool)).toMatchObject([{ group: 'executing', wait_reason: 'active_lease' }]);
+  await pool.query("UPDATE task_leases SET lease_until=now()-interval '1 minute'");
+  expect(await inspectLifecycle(pool)).toMatchObject([{
+    group: 'pending_verification', wait_reason: 'commander_stop_unknown',
+    evidence: { commander_execution_stopped: false, open_run: true },
+  }]);
+  await pool.query("UPDATE task_runs SET status='failed', ended_at=now()");
+  await pool.query("UPDATE task_leases SET released_at=now(), release_reason='commander_execution_stopped'");
+  await pool.query('UPDATE tasks SET result=$1', [{ workflow_control: {
+    phase: 'blocked', execution_stopped: true, delivery: { cleanup: { completed: false } }, verification: { verdict: 'FAIL' },
+  } }]);
+  expect(await inspectLifecycle(pool)).toMatchObject([{
+    group: 'pending_verification', wait_reason: 'commander_cleanup_pending',
+    evidence: { commander_execution_stopped: true, commander_cleanup_completed: false, commander_verdict: 'FAIL' },
+  }]);
+  await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
+});
