@@ -8,6 +8,7 @@ const run = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const group = /^[A-Za-z0-9_-]+[.]log$/;
 const unsafe = /[\\\r\n]|\/[.]{1,2}\/|\/\//;
 const identity = ['task_id','head_sha','actor','pr_url'];
+const stageIdentity = [...identity, 'playbook', 'source_revision'];
 
 export function requiresFrozenManifestCheck(task) {
   const {ship_candidate:c, coding_pathway_verification:proof} = task.result;
@@ -21,12 +22,20 @@ export function requiresFrozenManifestCheck(task) {
     && c.dod_evidence[row.criterion] === row.sha256);
   const manifest = prefix + 'sha256.txt';
   if (!direct.some(row => row.ref === manifest)) return false;
-  const end = c.evidence.findIndex(file => file?.path === manifest);
+  if (c.evidence.some(file => !direct.some(row => row.ref === file?.path && row.sha256 === file?.sha256))) return true;
+
+  const stage = task.result.coding_pathway_stage_verification;
+  if (stage?.stage !== 'candidate' || stage.verdict !== 'recorded' || !Array.isArray(stage.evidence)
+    || !identity.every(key => stage[key] === c[key])
+    || !stageIdentity.every(key => typeof stage[key] === 'string' && stage[key] === proof[key])) return false;
+  const frozen = new Set(stage.evidence.filter(row => typeof row?.ref === 'string' && typeof row.criterion === 'string'
+    && direct.some(item => item.ref === row.ref && item.sha256 === row.sha256 && item.criterion === row.criterion))
+    .map(row => row.ref));
   const paths = new Set(c.evidence.map(file => file?.path));
   const head = prefix + 'candidate-';
-  return c.evidence.some((file, i) => !direct.some(row => row.ref === file?.path && row.sha256 === file?.sha256)
-    || (i < end && typeof file?.path === 'string' && file.path.startsWith(head)
-      && !paths.has(prefix + 'base-' + file.path.slice(head.length))));
+  return frozen.has(manifest) && c.evidence.some(file => typeof file?.path === 'string'
+    && frozen.has(file.path) && file.path.startsWith(head)
+    && !paths.has(prefix + 'base-' + file.path.slice(head.length)));
 }
 
 export function validFrozenManifest(task, selection) {
@@ -72,6 +81,12 @@ export function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, 
   const proof = "verification->'evidence'";
   const files = "candidate->'evidence'";
   const prefix = "left(candidate#>>'{evidence,0,path}',-length('meta.log'))";
+  const frozenRef = ref => `EXISTS (SELECT 1 FROM ${arrayElements("stage_verification->'evidence'")} AS s(entry)
+    JOIN ${arrayElements(proof)} AS v(row) ON v.row->'criterion' = entry->'criterion'
+      AND v.row->'ref' = entry->'ref' AND v.row->'sha256' = entry->'sha256'
+    WHERE entry->>'ref' = ${ref} AND jsonb_typeof(entry->'sha256') = 'string'
+      AND jsonb_typeof(entry->'criterion') = 'string' AND jsonb_typeof(entry->'ref') = 'string'
+      AND entry->'sha256' = candidate->'dod_evidence'->(entry->>'criterion'))`;
   const line = file => `(${file}->>'sha256') || '  ' || (${file}->>'path') || chr(10)`;
   return `CASE WHEN tasks.task_type = 'codex_dev' AND to_jsonb(tasks)->>'executor_kind' = 'external-worker'
     AND tasks.payload @> '${JSON.stringify(managed)}'::jsonb AND verification->>'verdict' = 'pass'
@@ -79,13 +94,15 @@ export function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, 
     AND EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
       WHERE v.row->>'ref' = ${prefix} || 'sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
         AND v.row->'sha256' = candidate->'dod_evidence'->(v.row->>'criterion'))
-    AND EXISTS (SELECT 1 FROM ${rows} WITH ORDINALITY AS f(doc,ord)
+    AND EXISTS (SELECT 1 FROM ${rows} AS f(doc)
       WHERE NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
         WHERE v.row->'ref' = doc->'path' AND v.row->'sha256' = doc->'sha256'
           AND candidate->'dod_evidence'->(v.row->>'criterion') = doc->'sha256')
       OR (starts_with(doc->>'path', ${prefix} || 'candidate-')
-        AND f.ord < (SELECT min(m.ord) FROM ${rows} WITH ORDINALITY AS m(file,ord)
-          WHERE m.file->>'path' = ${prefix} || 'sha256.txt')
+        AND stage_verification @> '{"stage":"candidate","verdict":"recorded"}'::jsonb
+        AND ${identity.map(key => `stage_verification->'${key}' = candidate->'${key}'`).join(' AND ')}
+        AND ${stageIdentity.map(key => `jsonb_typeof(stage_verification->'${key}') = 'string' AND stage_verification->'${key}' = verification->'${key}'`).join(' AND ')}
+        AND ${frozenRef(`${prefix} || 'sha256.txt'`)} AND ${frozenRef("doc->>'path'")}
         AND NOT EXISTS (SELECT 1 FROM ${rows} AS b(file)
           WHERE file->>'path' = ${prefix} || 'base-' || substr(doc->>'path',length(${prefix} || 'candidate-')+1))))
   THEN EXISTS (
