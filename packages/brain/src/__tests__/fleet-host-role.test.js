@@ -63,6 +63,30 @@ it('健康的西安和待验香港节点不增加编程容量，授权失效立�
   expect(getScriptHostStatus('us-mac-m4').online).toBe(true);
 });
 
+it.each([
+  ['managed-coding-workspace', 'perfectuser21/zenithjoy-workspace'],
+  ['managed-coding-toonflow', 'perfectuser21/zenithjoy-toonflow'],
+  ['managed-coding-registered', 'example-owner/product'],
+])('独立授权 %s 也能使用主机额度，重复授权不叠加', async (profile_id, repo) => {
+  const host = nodes[0];
+  const grant = { ...host.grants.find(g => g.profile_id === 'managed-coding'), profile_id, repo_scope: [repo] };
+  startFleetRefresh();
+  await vi.waitFor(() => expect(getTotalEffectiveSlots()).toBeGreaterThan(0));
+  const slots = getTotalEffectiveSlots();
+  await publish([{ ...host, grants: [...host.grants, grant] }]);
+  expect(getTotalEffectiveSlots()).toBe(slots);
+  await publish([{ ...host, grants: [grant] }]);
+  expect(getTotalEffectiveSlots()).toBe(slots);
+  expect((await request(app).get('/capacity-budget').expect(200)).body.total_slots).toBe(slots);
+  for (const invalid of [
+    { account_id: 'team1' }, { evidence_task_id: 'other-task' }, { repo_scope: [repo, 'example-owner/extra'] },
+    { repo_scope: ['perfectuser21/cecelia'] }, { state: 'disabled' }, { expires_at: new Date(0).toISOString() },
+  ]) {
+    await publish([{ ...host, grants: [{ ...grant, ...invalid }] }]);
+    expect(getTotalEffectiveSlots()).toBe(0);
+  }
+});
+
 it('没有主机额度时预算不能借用调度 VPS', async () => {
   await publish([]);
   startFleetRefresh();
