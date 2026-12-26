@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {isIP} from 'node:net';
 import {DB_DEFAULTS} from '../../db-config.js';
 
-const tables = ['tasks', 'task_runs', 'task_events', 'phone_registry', 'working_memory',
+const tables = ['tasks', 'task_runs', 'dispatch_events', 'task_events', 'phone_registry', 'working_memory',
   'ops_workflows', 'ops_schedule_entries', 'ops_source_heartbeats', 'recurring_tasks', 'value_streams', 'capabilities', 'areas'];
 const quote = value => `"${value.replaceAll('"', '""')}"`;
 
