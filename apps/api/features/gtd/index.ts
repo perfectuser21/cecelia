@@ -19,7 +19,6 @@ const manifest: FeatureManifest = {
       navItem: {
         label: 'GTD System', icon: 'LayoutGrid', group: 'gtd',
         children: [
-          { path: '/gtd/inbox', label: 'Inbox', icon: 'Inbox', order: 0 },
           { path: '/gtd/area', label: 'Area', icon: 'Layers', order: 1 },
           { path: '/gtd/projects', label: 'Projects', icon: 'FolderKanban', order: 3 },
           { path: '/gtd/tasks', label: 'Tasks', icon: 'ListTodo', order: 4 },

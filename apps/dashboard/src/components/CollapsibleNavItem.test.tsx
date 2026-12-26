@@ -24,12 +24,6 @@ const workbenchItem: NavItem = {
       featureKey: 'workbench',
     },
     {
-      path: '/workbench/inbox',
-      icon: Circle,
-      label: 'Inbox',
-      featureKey: 'workbench',
-    },
-    {
       path: '/workbench/tasks',
       icon: Circle,
       label: 'Tasks',
@@ -77,7 +71,6 @@ describe('CollapsibleNavItem', () => {
     fireEvent.click(collapsedParent);
 
     expect(screen.getByRole('link', { name: 'Overview' })).toBeVisible();
-    expect(screen.getByRole('link', { name: 'Inbox' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Tasks' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Activity' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Projections' })).toBeVisible();

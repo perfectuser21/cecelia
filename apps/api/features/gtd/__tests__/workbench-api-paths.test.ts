@@ -35,15 +35,17 @@ describe('真实GTD页面使用canonical API并消费回执', () => {
     expect(screen.getByRole('textbox')).toHaveValue('不能丢失的文字');
   });
 
-  it('收件历史从captures读取并展示真实响应，项目来源使用canonical入口', async () => {
+  it.each(['/workbench/inbox', '/workbench/inbox?view=history'])('%s 从 captures 读取收件历史，不发起建单请求', async path => {
     const fetch = vi.fn(async (url: string) => {
       if (url === '/api/brain/captures') return response({ items: [{ id, content: '真实收件回执', source: 'dashboard', status: 'captured', area_id: null, owner: '', destination_type: null, destination_id: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }] });
       if (url === '/api/brain/initiatives?limit=50') return response({ initiatives: [] });
       throw new Error(`未批准的请求：${url}`);
     });
     vi.stubGlobal('fetch', fetch);
-    render(React.createElement(MemoryRouter, { initialEntries: ['/?view=history'] }, React.createElement(GTDInbox)));
+    render(React.createElement(MemoryRouter, { initialEntries: [path] }, React.createElement(GTDInbox)));
     expect(await screen.findByText('真实收件回执')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保存记录' })).toBeInTheDocument();
+    expect(screen.queryByText(/交办台/)).not.toBeInTheDocument();
     expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual(['/api/brain/captures', '/api/brain/initiatives?limit=50']);
   });
 

@@ -1,8 +1,8 @@
 import React from 'react';
 import { render, screen, cleanup } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseResult, safeHttpUrl, statusLabel, taskTitle } from '@features/core/workbench/task-desk/results';
-import TaskResult from '@features/core/workbench/task-desk/TaskResult';
+import { parseResult, safeHttpUrl, statusLabel, taskTitle } from '@features/core/workbench/task-results/results';
+import TaskResult from '@features/core/workbench/task-results/TaskResult';
 const id = 'a73a7e69-5b08-460f-a290-8f8371403ac8';
 afterEach(cleanup);
 describe('真实结果解析', () => {

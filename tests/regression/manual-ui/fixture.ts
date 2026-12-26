@@ -54,7 +54,6 @@ export const test = base.extend<{ api: { patches: unknown[] } }, { origin: strin
       if (path === '/api/brain/initiatives') return reply({ initiatives: [initiative] });
       if (path === `/api/brain/initiatives/${initiativeId}`) return reply({ initiative });
       if (path === '/api/brain/pr-plans') return reply({ pr_plans: [] });
-      if (path === '/api/brain/task-intake') return reply({ tasks: [] });
       return reply({ error: '未启用的隔离边界' }, 503);
     });
     await use(api);

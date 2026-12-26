@@ -3,7 +3,7 @@ export type Status = 'verified' | 'readChecked' | 'broken' | 'pending';
 
 export const categories: { key: Category; label: string; description: string; responsibility: string }[] = [
   { key: 'query', label: '查询', description: '查看已有的数据、状态和记录。', responsibility: 'Cecelia 看实时运行；Notion 看日常汇总。' },
-  { key: 'input', label: '输入', description: '提交新任务、素材、事实或内容。', responsibility: '日常交办和填表主要在 Notion。' },
+  { key: 'input', label: '输入', description: '提交新任务、素材、事实或内容。', responsibility: '交办任务请直接联系对应部门的主管。' },
   { key: 'change', label: '变更', description: '调整现有配置、状态或运行控制。', responsibility: 'Cecelia 管配置；修改后需要验证生效。' },
   { key: 'output', label: '输出', description: '形成处理结果、报告、回执或导出产物。', responsibility: 'Cecelia 提供操作证据；日常结果回 Notion。' },
 ];
@@ -34,9 +34,9 @@ const inputIds = new Set([
   'ConsciousnessChat:04', 'ConsciousnessChat:05', 'ContentClipsPage:02',
   'DailyDiary:02', 'DecisionRegistry:02', 'DecisionRegistry:04', 'DesignVault:02', 'DesignVault:04',
   'DevLog:03', 'DocChatPage:04', 'ProfileFacts:02', 'ProfileFacts:03', 'ProjectDetail:01',
-  'TaskDesk:01', 'Tasks:01', 'TodayTabbed:01', 'Whiteboard:01', 'WorkbenchInbox:01',
+  'Tasks:01', 'TodayTabbed:01', 'Whiteboard:01', 'WorkbenchInbox:01',
 ]);
-const combinedIds = new Set(['ProfileFacts:02', 'TaskDesk:01', 'ProjectPanorama:02', 'ConsciousnessChat:05']);
+const combinedIds = new Set(['ProfileFacts:02', 'ProjectPanorama:02', 'ConsciousnessChat:05']);
 
 function primaryCategory(row: SourceRow): Category {
   if (row.功能分类 === '查询 EQ') return 'query';

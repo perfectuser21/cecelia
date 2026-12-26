@@ -10,7 +10,6 @@ const manifest: FeatureManifest = {
         label: 'Workbench', icon: 'PanelsTopLeft', group: 'workbench', order: 0,
         children: [
           { path: '/workbench/overview', label: 'Overview', icon: 'Gauge', order: 0 },
-          { path: '/workbench/inbox', label: 'Inbox', icon: 'Inbox', order: 1 },
           { path: '/workbench/tasks', label: 'Tasks', icon: 'ListTodo', order: 2 },
           { path: '/workbench/activity', label: 'Activity', icon: 'Activity', order: 3 },
           { path: '/workbench/projections', label: 'Projections', icon: 'RefreshCcw', order: 4 },

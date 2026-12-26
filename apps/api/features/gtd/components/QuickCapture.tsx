@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { PlusCircle, Loader2 } from 'lucide-react';
-import { newSourceId, validId } from '../../workbench/task-desk/service';
+import { newSourceId, validId } from './capture-id';
 
 export interface CaptureReceipt { id: string; status: string; dedupe_key?: string; created_at?: string }
 interface QuickCaptureProps {
