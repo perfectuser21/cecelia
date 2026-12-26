@@ -1,7 +1,9 @@
+const ATTEMPTS_SQL = `jsonb_array_elements(CASE WHEN jsonb_typeof(t.payload->'script_attempts') = 'array'
+         THEN t.payload->'script_attempts' ELSE '[]'::jsonb END)`;
+
 const LAST_ATTEMPT_SQL = `(
   SELECT a.item
-    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.payload->'script_attempts') = 'array'
-         THEN t.payload->'script_attempts' ELSE '[]'::jsonb END) WITH ORDINALITY AS a(item, n)
+    FROM ${ATTEMPTS_SQL} WITH ORDINALITY AS a(item, n)
    WHERE jsonb_typeof(a.item->'run_id') = 'string' AND btrim(a.item->>'run_id') <> ''
    ORDER BY a.n DESC LIMIT 1
 )`;
@@ -18,7 +20,18 @@ export const EXPIRE_RECURRING_SQL = `
        AND t.payload->>'script_run_id' IS NULL
        AND (CASE WHEN t.payload->>'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                  THEN (t.payload->>'expires_at')::timestamptz END) <= $1::timestamptz
-       AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = t.id AND r.status = 'running' AND r.ended_at IS NULL)
+       AND NOT EXISTS (
+         SELECT 1 FROM task_runs r
+          WHERE r.task_id = t.id AND r.status = 'running' AND r.ended_at IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM ${ATTEMPTS_SQL} AS a(item)
+               WHERE t.task_type = 'script_run' AND a.item->'run_id' = to_jsonb(r.run_id)
+                 AND jsonb_typeof(a.item->'error') = 'string' AND btrim(a.item->>'error') <> ''
+                 AND a.item->>'ended_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+                 AND (a.item->'timed_out' = 'true'::jsonb OR
+                      (jsonb_typeof(a.item->'exit_code') = 'number' AND a.item->'exit_code' <> '0'::jsonb))
+            )
+       )
        AND NOT EXISTS (SELECT 1 FROM capacity_reservations c WHERE c.task_id = t.id AND c.owner_kind = 'script'
                        AND c.status IN ('reserved', 'launching', 'running'))
        AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.title = t.title AND c.status IN ('cancelled', 'canceled'))
