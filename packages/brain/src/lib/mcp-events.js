@@ -80,7 +80,7 @@ async function resolvePublic(hostname, resolver = lookup) {
 export async function secureWebhookPost(urlValue, request, { resolver = lookup, timeout = 10_000, requester = https.request } = {}) {
   const url = validateCallbackUrl(urlValue);
   const addresses = await resolvePublic(url.hostname, resolver);
-  let cursor = 0;
+  const target = addresses[0];
   return new Promise((resolve, reject) => {
     let settled = false;
     const settle = (callback, value) => {
@@ -88,11 +88,9 @@ export async function secureWebhookPost(urlValue, request, { resolver = lookup, 
       settled = true;
       callback(value);
     };
-    const req = requester(url, { method: 'POST', headers: request.headers, timeout, agent: false,
-      lookup: (_host, options, callback) => {
-        const row = addresses[cursor++ % addresses.length];
-        callback(null, options?.all ? addresses : row.address, options?.all ? undefined : row.family);
-      },
+    const req = requester({ protocol: 'https:', hostname: target.address, family: target.family,
+      port: url.port || '443', path: `${url.pathname}${url.search}`, servername: url.hostname,
+      method: 'POST', headers: { ...request.headers, Host: url.host }, timeout, agent: false,
     }, response => {
       const chunks = []; let size = 0;
       const rejectResponse = error => {

@@ -40,7 +40,7 @@ describe('MCP Events protocol primitives', () => {
       response.emit('aborted');
       response.emit('close');
     };
-    const requester = (_url, _options, onResponse) => {
+    const requester = (_options, onResponse) => {
       const request = new EventEmitter();
       request.end = () => {
         onResponse(response);
@@ -52,6 +52,29 @@ describe('MCP Events protocol primitives', () => {
     await expect(secureWebhookPost('https://events.example/cb', { headers: {}, body: '{}' }, {
       resolver: async () => [{ address: '8.8.8.8', family: 4 }], requester,
     })).rejects.toThrow('callback_response_too_large');
+  });
+
+  it('connects to a verified public IP while preserving the callback Host and TLS SNI', async () => {
+    const response = new EventEmitter();
+    response.statusCode = 204;
+    response.complete = true;
+    const calls = [];
+    const requester = (options, onResponse) => {
+      calls.push(options);
+      const request = new EventEmitter();
+      request.end = () => { onResponse(response); response.emit('end'); };
+      request.destroy = error => request.emit('error', error);
+      return request;
+    };
+    await secureWebhookPost('https://events.example:8443/cb?project=one', { headers: { 'X-Test': 'yes' }, body: '{}' }, {
+      resolver: async () => [{ address: '8.8.8.8', family: 4 }, { address: '1.1.1.1', family: 4 }], requester,
+    });
+    expect(calls).toEqual([expect.objectContaining({
+      protocol: 'https:', hostname: '8.8.8.8', family: 4, port: '8443', path: '/cb?project=one',
+      servername: 'events.example', headers: { 'X-Test': 'yes', Host: 'events.example:8443' }, agent: false,
+    })]);
+    expect(calls[0]).not.toBeInstanceOf(URL);
+    expect(calls[0]).not.toHaveProperty('lookup');
   });
 
   it('recognizes business-readable results but rejects runner bookkeeping', () => {
