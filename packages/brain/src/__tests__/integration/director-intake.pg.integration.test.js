@@ -280,3 +280,67 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
 });
+
+it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，缺口回退旧范围', async () => {
+  const { pool } = fixture;
+  repository = createIntakeRepositoryFixture();
+  await fixture.map(repository.head, fixture.capabilities, 'cecelia', 'cecelia', 'perfectuser21/cecelia');
+  await pool.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
+    VALUES('cecelia','cecelia','repository-v1',$1)
+    ON CONFLICT(scope_key,repo) DO UPDATE SET adapter_config=EXCLUDED.adapter_config`,
+  [{ path: repository.path, aliases: ['perfectuser21/cecelia'] }]);
+  const run = (await pool.query("SELECT id FROM map_projection_runs WHERE scope_key='cecelia' AND status='active'")).rows[0].id;
+  const addScope = (key, exact_paths, path_prefixes = []) => pool.query(`INSERT INTO map_projection_nodes
+    (run_id,node_id,node_type,node_key,name,attributes) VALUES($1,$2,'capability',$3,$3,$4)`,
+  [run, randomUUID().replaceAll('-', '').repeat(2), key, { exact_paths, path_prefixes }]);
+  await addScope('director_alpha', ['packages/brain/src/alpha.js']);
+  await addScope('director_beta', ['packages/brain/src/beta.js']);
+  await addScope('director_prefix', ['packages/brain/src/prefix.js'], ['packages/brain/src/']);
+  await addScope('director_overlap', ['packages/brain/src/alpha.js']);
+
+  const alpha = randomUUID(), beta = randomUUID(), prefix = randomUUID(), overlap = randomUUID();
+  const coding = { map_node: 'F1', request_map_nodes: {
+    [alpha]: 'director_alpha', [beta]: 'director_beta', [prefix]: 'director_prefix', [overlap]: 'director_overlap',
+  } };
+  configure({ coding });
+  const send = (request_id, title, extra = {}) => call(submit, {
+    project_id, kind: 'coding', request_id, title, goal: '验证服务器授权范围', confirm: request.confirm, ...extra,
+  });
+  const first = await send(alpha, '隔离写集甲');
+  const second = await send(beta, '隔离写集乙');
+  expect([first, second]).toEqual([
+    expect.objectContaining({ outcome: 'queued' }), expect.objectContaining({ outcome: 'queued' }),
+  ]);
+  const rows = (await pool.query(`SELECT t.id,t.payload,r.map_scope,r.evidence FROM tasks t
+    JOIN work_routing_receipts r ON r.task_id=t.id WHERE t.id=ANY($1::uuid[]) ORDER BY t.title`,
+  [[first.task_id, second.task_id]])).rows;
+  expect(rows.map(row => row.map_scope)).toEqual([['director_alpha'], ['director_beta']]);
+  expect(rows.map(row => row.payload.director_coding_scope)).toEqual([
+    expect.objectContaining({ status: 'frozen', request_id: alpha, map_node: 'director_alpha',
+      exact_paths: ['packages/brain/src/alpha.js'], digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
+    expect.objectContaining({ status: 'frozen', request_id: beta, map_node: 'director_beta',
+      exact_paths: ['packages/brain/src/beta.js'], digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
+  ]);
+  expect(rows.map(row => row.evidence.director_coding_scope)).toEqual(rows.map(row => row.payload.director_coding_scope));
+
+  for (const [request_id, title, gap] of [
+    [randomUUID(), '没有需求绑定', 'request_binding_missing'],
+    [prefix, '目录级范围', 'path_prefixes_not_allowed'],
+    [overlap, '重叠精确范围', 'exact_paths_overlap'],
+  ]) {
+    const queued = await send(request_id, title);
+    expect(queued).toMatchObject({ outcome: 'queued' });
+    const row = (await pool.query('SELECT payload FROM tasks WHERE id=$1', [queued.task_id])).rows[0];
+    expect(row.payload).toMatchObject({ map_scope: ['F1'], director_coding_scope: { status: 'serial', gap } });
+  }
+  await pool.query("DELETE FROM map_projection_nodes WHERE run_id=$1 AND node_key='director_beta'", [run]);
+  const revoked = await send(beta, '授权节点已撤销');
+  expect((await pool.query('SELECT payload FROM tasks WHERE id=$1', [revoked.task_id])).rows[0].payload)
+    .toMatchObject({ map_scope: ['F1'], director_coding_scope: { status: 'serial', gap: 'map_node_missing' } });
+
+  const forged = await client.callTool({ name: submit, arguments: {
+    project_id, kind: 'coding', request_id: randomUUID(), title: '客户端伪造范围', goal: '伪造',
+    confirm: request.confirm, map_scope_hint: ['director_alpha'],
+  } });
+  expect(forged.isError).toBe(true);
+});
