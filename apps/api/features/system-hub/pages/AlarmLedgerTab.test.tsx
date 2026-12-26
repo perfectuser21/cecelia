@@ -64,6 +64,10 @@ describe('闹钟总账页', () => {
     fireEvent.change(screen.getByLabelText('状态'), { target: { value: '已接力' } });
     expect(screen.getByText('每日建议')).toBeInTheDocument();
     expect(screen.getByText('显示 1 / 4')).toBeInTheDocument();
+    mockFetch(200, { success: true, data: { alarms: ROWS, sources: [], summary: { total: ROWS.length } } });
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('显示 0 / 3');
+    expect(screen.getByLabelText('状态')).toHaveValue('已接力');
   });
 
   it('503（迁移未上）给出说明，不假装 0 条', async () => {

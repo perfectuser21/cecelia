@@ -22,4 +22,8 @@ export async function checkAlarmReceipts(client, id, read, buildAlarmsPayload) {
   await check({ status: 'unknown' }, '未验收');
   await client.query('UPDATE tasks SET result=$1 WHERE id=$2', [{ script: { run_id: 'second', stdout: 'success' } }, id]);
   await check(null, '未验收');
+  await client.query('UPDATE tasks SET result=$1 WHERE id=$2', [{ script: { run_id: 'first' } }, id]);
+  await check({ status: 'completed' }, '未验收');
+  await client.query("UPDATE tasks SET result='{}' WHERE id=$1", [id]);
+  await client.query("UPDATE task_runs SET result='{}' WHERE run_id='second'");
 }
