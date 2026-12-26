@@ -17,6 +17,8 @@ const source = `
       AND e.payload->>'code' IS DISTINCT FROM 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID')`;
 
 const eligible = `
+  AND NOT EXISTS (SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id IS DISTINCT FROM r.run_id
+    AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled')))
   AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=t.id
     AND e.event_type='legacy_managed_delivery_attempt' AND e.payload IS DISTINCT FROM
       jsonb_build_object('launch',r.context->'coding_launch','receipt',r.result->'managed_coding_exit',
