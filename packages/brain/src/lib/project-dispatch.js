@@ -16,8 +16,17 @@ function toonflowManagedCandidateSql(alias) {
     AND ${alias}.payload->'map_scope' = '${JSON.stringify([TOONFLOW.scope])}'::jsonb), false)`;
 }
 
+const directorScoped = `t.payload->>'base_repo' = 'perfectuser21/cecelia'
+  AND t.payload->>'base_ref' = 'refs/heads/main'
+  AND t.payload#>>'{director_coding_scope,status}' = 'frozen'
+  AND EXISTS (SELECT 1 FROM work_routing_receipts dr WHERE dr.task_id=t.id
+    AND dr.id::text=t.payload->>'routing_receipt_id'
+    AND dr.evidence->'director_coding_scope'=t.payload->'director_coding_scope'
+    AND dr.evidence->>'base_repo'=t.payload->>'base_repo'
+    AND dr.evidence->>'base_ref'=t.payload->>'base_ref')`;
 const scoped = `t.project_id IS NOT NULL AND t.task_type = 'codex_dev'
-  AND (t.payload->'registered_coding' = 'true'::jsonb OR t.payload->>'base_repo' = '${WORKSPACE_REPO}')`;
+  AND (t.payload->'registered_coding' = 'true'::jsonb OR t.payload->>'base_repo' = '${WORKSPACE_REPO}'
+    OR (${directorScoped}))`;
 const toonflow = toonflowManagedCandidateSql('t');
 export const projectDispatchFields = `${toonflow} AS needs_toonflow_route, (${scoped}) AS needs_scoped_route,
   CASE WHEN t.project_id IS NULL OR (${scoped}) THEN '{}'::uuid[] ELSE ARRAY(

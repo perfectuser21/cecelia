@@ -22,7 +22,8 @@ beforeEach(async () => {
       kind text, notion_id text, notion_props jsonb DEFAULT '{}', result jsonb DEFAULT '{}', parent_task_id uuid);
       CREATE TABLE projects(id uuid PRIMARY KEY, notion_props jsonb DEFAULT '{}');
       CREATE TABLE work_routing_receipts(
-        task_id uuid, source text, source_id text, work_kind text, canonical_task_type text, evidence jsonb);
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), task_id uuid, source text, source_id text,
+        work_kind text, canonical_task_type text, evidence jsonb);
       ${dispatchOwnerFixtureSql}
       CREATE TABLE task_dependencies(from_task_id uuid, to_task_id uuid, edge_type text, gap_id uuid);
       CREATE TABLE harness_gap_dependencies(source_task_id uuid, status text);`);
