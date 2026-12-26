@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
+import { settleScriptRun } from '../../script-settlement.js';
 import { prepareScriptDispatch, scriptRunIdFor } from '../../script-executor.js';
 import { createTask } from '../../actions.js';
 import { createOnboardingService } from '../service.js';
@@ -39,8 +40,8 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
     CREATE TABLE task_dependencies(from_task_id uuid, to_task_id uuid, edge_type text);
     CREATE TABLE harness_gap_dependencies(source_task_id uuid, status text);
     CREATE TABLE task_runs(id uuid, task_id uuid, run_id text, context jsonb, result jsonb,
-      status text, started_at timestamptz, ended_at timestamptz);
-    CREATE TABLE task_events(id uuid, task_id uuid, event_type text, payload jsonb);
+      status text, started_at timestamptz, ended_at timestamptz, error_message text, updated_at timestamptz);
+    CREATE TABLE task_events(id uuid, task_id uuid, event_type text, payload jsonb, created_at timestamptz);
     CREATE TABLE task_leases(task_id uuid, source text, claimer text, claimed_at timestamptz,
       lease_until timestamptz, released_at timestamptz);
     CREATE TABLE device_locks(locked_by text, device_name text);
@@ -217,6 +218,26 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
       await db.query("UPDATE tasks SET status='in_progress',payload=payload || $2 WHERE id=$1",
         [sample.id, { script_run_id: scriptRunIdFor(sample.id, 1) }]);
       expect(await countAutoDispatchInProgress()).toBe(1);
+    });
+
+    it('真实脚本失败结算后可在授权期内独立重试，伪造重试时间无效', async () => {
+      const { sample } = await schedule();
+      const runId = scriptRunIdFor(sample.id, 1);
+      const hostId = sample.payload.host;
+      const { rows: [running] } = await db.query(`UPDATE tasks SET status='in_progress',payload=payload || $2
+        WHERE id=$1 RETURNING *`, [sample.id, { host_id: hostId, script_run_id: runId }]);
+      await db.query("INSERT INTO task_runs(task_id,run_id,status) VALUES($1,$2,'running')", [sample.id, runId]);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(Date.now() - 61_000);
+        expect(await settleScriptRun(db, running, { exit: 1, timedOut: false, stdout: '', stderr: '' },
+          { hostId, runId })).toBe('retried');
+      } finally { vi.useRealTimers(); }
+      const retry = await select();
+      expect(retry?.id).toBe(sample.id);
+      await db.query(`UPDATE tasks SET payload=jsonb_set(payload,'{next_run_at}','"2020-01-01T00:00:00Z"')
+        WHERE id=$1`, [sample.id]);
+      expect(await select()).toBeNull();
     });
 
     it('脚本主机并发已满时释放采集认领', async () => {
