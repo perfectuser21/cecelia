@@ -116,7 +116,7 @@ it('定时收割仅对已领取且超过宽限期的受管运行逐项核验，�
   const reconcile = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({ status: 'failed' });
   await createManagedCodingExitReaper({ reconcile })(pool);
   expect(pool.query).toHaveBeenCalledTimes(2);
-  const sql = pool.query.mock.calls[0][0];
+  const sql = pool.query.mock.calls[1][0];
 
   expect(sql).toMatch(/in_progress/);
   expect(sql).toMatch(/interval/);
@@ -131,11 +131,11 @@ it('可信退出首次 deferred 后仍由同一收割器重试原单交付', asy
   expect(reconcile).not.toHaveBeenCalled();
   expect(recover).toHaveBeenCalledOnce();
   expect(recover).toHaveBeenCalledWith({ pool, taskId, managedDelivery: true });
-  expect(pool.query.mock.calls[0][0]).toMatch(/managed_coding_exit/);
-  expect(pool.query.mock.calls[0][0]).toMatch(/ship_terminal/);
-  expect(pool.query.mock.calls[0][0]).toMatch(/COUNT\(\*\).*< 10/s);
-  expect(pool.query.mock.calls[0][0]).toMatch(/event_type='managed_delivery_rejected'/);
-  expect(pool.query.mock.calls[0][0]).toMatch(/interval '2 minutes'/);
+  expect(pool.query.mock.calls[1][0]).toMatch(/managed_coding_exit/);
+  expect(pool.query.mock.calls[1][0]).toMatch(/ship_terminal/);
+  expect(pool.query.mock.calls[1][0]).toMatch(/COUNT\(\*\).*< 10/s);
+  expect(pool.query.mock.calls[1][0]).toMatch(/event_type='managed_delivery_rejected'/);
+  expect(pool.query.mock.calls[1][0]).toMatch(/interval '2 minutes'/);
 });
 
 it('前十项无法确认时下一轮继续扫描后续任务', async () => {
@@ -143,13 +143,13 @@ it('前十项无法确认时下一轮继续扫描后续任务', async () => {
     id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
     claimed_at: '2026-12-10T23:47:53.405Z',
   }));
-  const pool = { query: vi.fn().mockResolvedValue({ rows: [] }).mockResolvedValueOnce({ rows: first })
+  const pool = { query: vi.fn().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: first })
     .mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: taskId }] }) };
   const reconcile = vi.fn().mockResolvedValue({ status: 'unconfirmed' });
   const reaper = createManagedCodingExitReaper({ reconcile });
   await reaper(pool);
   await reaper(pool);
-  expect(pool.query.mock.calls[2][1]).toEqual([first[9].claimed_at, first[9].id]);
+  expect(pool.query.mock.calls[3][1]).toEqual([first[9].claimed_at, first[9].id]);
   expect(reconcile).toHaveBeenCalledWith({ pool, taskId });
 });
 

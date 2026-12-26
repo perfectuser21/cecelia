@@ -139,7 +139,7 @@ async function seedRun(status, replaced = false) {
   return { id, run, current };
 }
 
-function signedReaper(reply, emit = vi.fn()) {
+function signedReaper(reply, emit = vi.fn(), recover = vi.fn()) {
   const token = randomUUID();
   const inspect = async ({ pool: db, ...fields }) => {
     const { inspectCodingLaunch } = await import('../../execution-directory/coding-worker.js');
@@ -151,7 +151,7 @@ function signedReaper(reply, emit = vi.fn()) {
     return inspectCodingLaunch({ endpoint: 'https://worker.fixture', identity: request, token,
       fetchFn: async () => new Response(JSON.stringify({ receipt, signature })) });
   };
-  return createManagedCodingExitReaper({ inspect, emit, reconcile: vi.fn(), recover: vi.fn() });
+  return createManagedCodingExitReaper({ inspect, emit, reconcile: vi.fn(), recover });
 }
 
 it('巡检并发结算终态和已被替换的旧运行，保留任务、证据和当前候选', async () => {
@@ -174,6 +174,36 @@ it('巡检并发结算终态和已被替换的旧运行，保留任务、证据�
   }
   expect(emit).toHaveBeenCalledTimes(2);
   expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [[done.id, old.id]])).rows).toHaveLength(2);
+});
+
+it('旧运行未确认时保留 Director 候选，结算后走真实交付核验且不留下永久拒绝', async () => {
+  const { id, run, current } = await seedRun('in_progress', true);
+  await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
+    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
+    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz)`);
+  await pool.query('INSERT INTO callback_queue(task_id) VALUES($1)', [id]);
+  const { rows: [task] } = await pool.query(`UPDATE tasks SET claimed_by='owner',claimed_at=NOW()-interval '5 minutes',
+    payload=payload||'{"director_request":true}'::jsonb,result=$2 WHERE id=$1 RETURNING claimed_at::text`,
+  [id, { ship_candidate: { task_id: id, actor: 'owner', current_run_id: current } }]);
+  const receipt = { ...identity, task_id: id, run_id: current, schema_version: 'fleet-coding-inspect/v1',
+    status: 'exited', exit_code: 1, signal: null, claimed_by: 'owner', claimed_at: task.claimed_at,
+    observed_at: new Date().toISOString(), retry_safe: false };
+  await pool.query('UPDATE task_runs SET result=$2 WHERE run_id=$1', [current, { managed_coding_exit: receipt }]);
+  const { reconcileVerifiedMerge } = await import('../../lib/verified-merge-reconciliation.js');
+  const recover = vi.fn(reconcileVerifiedMerge);
+  let exited = false;
+  const reap = signedReaper(({ run_id }) => run_id === run && exited ? {} : { status: 'running' }, vi.fn(), recover);
+  const events = async () => (await pool.query('SELECT event_type,payload FROM task_events WHERE task_id=$1', [id])).rows;
+  await reap(pool);
+  expect(await events()).toEqual([]);
+  exited = true;
+  await reap(pool);
+  expect(recover).toHaveBeenCalledOnce();
+  expect(await events()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event_type: 'managed_coding_exit_settled' }),
+    { event_type: 'managed_delivery_deferred', payload: { code: 'VERIFIED_MERGE_MANAGED_CALLBACK_PENDING' } },
+  ]));
+  expect(await events()).toHaveLength(2);
 });
 
 it('签名错误、运行身份冲突、仍在途、无退出码和核验期间切换任务均不结算', async () => {
