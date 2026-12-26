@@ -14,15 +14,23 @@ const identity = { task_id: taskId, run_id: runId, repo, branch, machine_id: 'us
 const launch = { ...identity, schema_version: 'fleet-coding-start/v1', status: 'accepted' };
 const exited = { ...identity, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1, signal: null };
 
-function fixture({ receipt = exited, launchReceipt = launch } = {}) {
+function fixture({ receipt = exited, launchReceipt = launch, candidate = false, changed = false } = {}) {
   const task = { id: taskId, task_type: 'codex_dev', status: 'in_progress', executor_kind: 'external-worker',
     claimed_by: 'brain-tick-7', claimed_at: '2026-12-10T23:47:53.405Z',
-    payload: { base_repo: repo, repo: 'zenithjoy-toonflow', branch, current_run_id: runId },
-    result: {}, coding_launch: launchReceipt };
+    payload: { base_repo: repo, repo: 'zenithjoy-toonflow', branch, current_run_id: runId, director_request: true },
+    result: candidate ? { ship_candidate: { task_id: taskId, stage: 'candidate' } } : {}, coding_launch: launchReceipt };
   const writes = [];
+  let reads = 0;
   const query = vi.fn(async (sql, params = []) => {
     if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(sql.trim())) return { rows: [], rowCount: 0 };
-    if (/^\s*SELECT/i.test(sql)) return { rows: writes.includes('run') ? [] : [structuredClone(task)] };
+    if (/^\s*SELECT/i.test(sql)) {
+      reads++;
+      if (writes.includes('run') || writes.includes('pending')) return { rows: [] };
+      const row = structuredClone(task);
+      if (changed && reads > 1) row.claimed_by = 'brain-tick-changed';
+      return { rows: [row] };
+    }
+    if (/UPDATE\s+task_runs\s+SET\s+result/i.test(sql)) { writes.push('pending'); return { rows: [], rowCount: 1 }; }
     if (/INSERT\s+INTO\s+task_events/i.test(sql)) { writes.push('event'); return { rows: [], rowCount: 1 }; }
     throw new Error(`Unexpected database operation: ${sql}`);
   });
@@ -38,8 +46,10 @@ function fixture({ receipt = exited, launchReceipt = launch } = {}) {
     return { updated: true };
   });
   const emit = vi.fn();
+  const reconcileMerge = vi.fn(async () => ({ status: 'completed' }));
   return { task, writes, query, inspect, finishRun, emit,
-    run: () => reconcileManagedCodingExit({ pool, taskId }, { inspect, finishRun, emit }) };
+    reconcileMerge,
+    run: () => reconcileManagedCodingExit({ pool, taskId }, { inspect, finishRun, emit, reconcileMerge }) };
 }
 
 describe('受管编码进程退出对账', () => {
@@ -80,6 +90,25 @@ describe('受管编码进程退出对账', () => {
     expect(f.inspect).not.toHaveBeenCalled();
     expect(f.writes).toEqual([]);
   });
+
+  it('已有 candidate 的可信非零退出落账后从原单恢复交付且重复回调只恢复一次', async () => {
+    const f = fixture({ candidate: true });
+    await f.run();
+    await f.run();
+    expect(f.writes).toEqual(['pending', 'event']);
+    expect(f.reconcileMerge).toHaveBeenCalledOnce();
+    expect(f.reconcileMerge).toHaveBeenCalledWith({ pool: expect.anything(), taskId, managedDelivery: true });
+  });
+
+  it.each([
+    ['进程尚未退出', { receipt: { ...exited, status: 'running', exit_code: null } }],
+    ['退出回执缺证', { receipt: null }],
+    ['事务内身份变化', { changed: true }],
+  ])('%s时不恢复 candidate 交付', async (_case, options) => {
+    const f = fixture({ candidate: true, ...options });
+    await f.run();
+    expect(f.reconcileMerge).not.toHaveBeenCalled();
+  });
 });
 
 it('定时收割仅对已领取且超过宽限期的受管运行逐项核验，单项失败不影响其他任务', async () => {
@@ -92,6 +121,21 @@ it('定时收割仅对已领取且超过宽限期的受管运行逐项核验，�
   expect(sql).toMatch(/in_progress/);
   expect(sql).toMatch(/interval/);
   expect(reconcile).toHaveBeenCalledTimes(2);
+});
+
+it('可信退出首次 deferred 后仍由同一收割器重试原单交付', async () => {
+  const pool = { query: vi.fn(async () => ({ rows: [{ id: taskId, delivery_pending: true }] })) };
+  const reconcile = vi.fn();
+  const recover = vi.fn().mockResolvedValue({ status: 'completed' });
+  await createManagedCodingExitReaper({ reconcile, recover })(pool);
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(recover).toHaveBeenCalledOnce();
+  expect(recover).toHaveBeenCalledWith({ pool, taskId, managedDelivery: true });
+  expect(pool.query.mock.calls[0][0]).toMatch(/managed_coding_exit/);
+  expect(pool.query.mock.calls[0][0]).toMatch(/ship_terminal/);
+  expect(pool.query.mock.calls[0][0]).toMatch(/COUNT\(\*\).*< 10/s);
+  expect(pool.query.mock.calls[0][0]).toMatch(/event_type='managed_delivery_rejected'/);
+  expect(pool.query.mock.calls[0][0]).toMatch(/interval '2 minutes'/);
 });
 
 it('前十项无法确认时下一轮继续扫描后续任务', async () => {

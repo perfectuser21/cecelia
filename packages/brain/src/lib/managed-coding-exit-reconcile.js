@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { binding, identityFields, load } from './managed-coding-exit-identity.js';
 
 export async function reconcileManagedCodingExit({ pool, taskId }, {
-  inspect, finishRun, emit, transaction,
+  inspect, finishRun, emit, transaction, reconcileMerge,
 } = {}) {
   const task = await load(pool, taskId);
   const identity = binding(task, { allowCandidate: true });
@@ -25,7 +25,8 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
       || current.claimed_by !== task.claimed_by || current.claimed_at !== task.claimed_at
       || !isDeepStrictEqual(current.payload, task.payload)
       || !isDeepStrictEqual(current.result, task.result)) return { status: 'changed' };
-    const record = { ...identity, claimed_by: task.claimed_by, claimed_at: task.claimed_at,
+    const record = { ...identity, schema_version: receipt.schema_version, status: receipt.status,
+      claimed_by: task.claimed_by, claimed_at: task.claimed_at,
       exit_code: receipt.exit_code, signal: receipt.signal ?? null,
       observed_at: new Date().toISOString(), retry_safe: false };
     const pendingDelivery = Boolean(current.result?.ship_candidate);
@@ -42,5 +43,14 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
     return { status: pendingDelivery ? 'released' : 'failed' };
   });
   for (const event of events) await emitRunEvent(...event);
+  if (result.status === 'released' && task.payload?.director_request === true) {
+    const reconcile = reconcileMerge ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
+    try {
+      const delivery = await reconcile({ pool, taskId, managedDelivery: true });
+      return { ...result, delivery };
+    } catch (error) {
+      return { ...result, delivery: { status: 'deferred', reason: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE' } };
+    }
+  }
   return result;
 }

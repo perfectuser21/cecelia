@@ -20,6 +20,7 @@ import crypto from 'crypto';
 import { updateKrProgress } from './kr-progress.js';
 import { finalizeTask, afterTerminalTransition } from './lib/task-terminal.js';
 import { CODING_PATHWAY_COMPLETION_SQL, codingPathwayPrMatchesSql } from './lib/coding-pathway-completion.js';
+import { reconcileVerifiedMerge } from './lib/verified-merge-reconciliation.js';
 
 const mergeRevision = /^[a-f0-9]{40}$/;
 /**
@@ -159,7 +160,9 @@ export async function matchTaskByBranchOrUrl(pool, branchName, prUrl) {
  *   krProgressUpdated: boolean
  * }>}
  */
-export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDirectorDelivery } = {}) {
+export async function handlePrMerged(pool, prInfo, {
+  verifyDirector = verifyDirectorDelivery, reconcileMerge = reconcileVerifiedMerge,
+} = {}) {
   const { repo, prNumber, branchName, prUrl, mergedAt, title: prTitle } = prInfo;
   const headSha = mergeRevision.test(prInfo.headSha ?? '') ? prInfo.headSha : null;
 
@@ -222,6 +225,12 @@ export async function handlePrMerged(pool, prInfo, { verifyDirector = verifyDire
         WHERE id = $1 AND status IN ('in_progress','completed_no_pr') AND (pr_url IS NULL OR pr_url = $2)
           AND result->'ship_candidate' IS NOT DISTINCT FROM $4::jsonb`,
       [taskId, prUrl, mergedAt, task.result?.ship_candidate ?? null]);
+      if (shipping && task.payload?.director_request === true) {
+        try { await reconcileMerge({ pool, taskId, managedDelivery: true }); }
+        catch (error) {
+          reason = error?.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE';
+        }
+      }
       return { matched: true, taskId, taskTitle, krProgressUpdated: false, completionDeferred: true, reason };
     }
   }

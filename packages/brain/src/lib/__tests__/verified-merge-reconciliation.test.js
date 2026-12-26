@@ -1,11 +1,110 @@
 import { describe, expect, it, vi } from 'vitest';
-import { reconcileVerifiedMerge } from '../verified-merge-reconciliation.js';
+import { managedDeliveryEventType, reconcileVerifiedMerge } from '../verified-merge-reconciliation.js';
 
 const TASK_ID = '3009e535-bedc-4c50-b3a6-f58ea6a7dbae';
 const HEAD = 'adf3a085d949ef50b4802aaefec3355bda7bcc28';
 const MERGE = 'a6cf608d4af99354004835acb27c569c2cff8c15';
 
 describe('verified merge reconciliation', () => {
+  it.each([
+    ['VERIFIED_MERGE_MANAGED_CONFLICT', 'managed_delivery_rejected'],
+    ['VERIFIED_MERGE_EVIDENCE_INVALID', 'managed_delivery_rejected'],
+    ['DIRECTOR_HANDOFF_EVIDENCE_MISSING', 'managed_delivery_rejected'],
+    ['VERIFIED_MERGE_MANAGED_CALLBACK_PENDING', 'managed_delivery_deferred'],
+    ['DIRECTOR_READBACK_UNAVAILABLE', 'managed_delivery_deferred'],
+  ])('事务回滚后的 %s 保留永久/暂态分类', (code, eventType) => {
+    expect(managedDeliveryEventType({ code })).toBe(eventType);
+  });
+  const managedTask = () => ({
+    id: TASK_ID, status: 'in_progress', task_type: 'codex_dev', executor_kind: 'external-worker',
+    claimed_by: 'brain-tick-7', claimed_at: '2026-12-26T01:00:00.000Z',
+    payload: { current_run_id: '11111111-1111-4111-8111-111111111111', branch: 'cp-managed', director_request: true,
+      base_repo: 'perfectuser21/cecelia', base_sha: 'c'.repeat(40) },
+    result: { ship_candidate: { schema_version: 1, stage: 'candidate', task_id: TASK_ID,
+      actor: 'brain-tick-7', current_run_id: '11111111-1111-4111-8111-111111111111',
+      repo: 'perfectuser21/cecelia', pr_url: 'https://github.com/perfectuser21/cecelia/pull/7106',
+      pr_number: 7106, head_sha: HEAD, pr_state: 'OPEN', merged: false } },
+  });
+
+  it('受管交付只接受原执行链身份，拒绝时追加稳定原因且不打开终态事务', async () => {
+    const task = managedTask();
+    task.claimed_by = '';
+    const pool = { query: vi.fn()
+      .mockResolvedValueOnce({ rows: [task] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 }), connect: vi.fn() };
+    await expect(reconcileVerifiedMerge({ pool, taskId: TASK_ID, managedDelivery: true }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_TASK_INELIGIBLE' });
+    expect(pool.query.mock.calls[1][0]).toContain('managed_delivery_rejected');
+    expect(pool.connect).not.toHaveBeenCalled();
+  });
+
+  it('未处理 callback 作为有界暂态保留原单，待 callback 落账后重试', async () => {
+    const task = managedTask();
+    const launch = { schema_version: 'fleet-coding-start/v1', status: 'accepted', task_id: TASK_ID,
+      run_id: task.payload.current_run_id, repo: 'perfectuser21/cecelia', branch: task.payload.branch,
+      machine_id: 'us-mac-m4', account_id: 'team6' };
+    const receipt = { ...launch, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1,
+      claimed_by: task.claimed_by, claimed_at: task.claimed_at, retry_safe: false,
+      observed_at: '2026-12-26T01:01:00.000Z', signal: null };
+    const pool = { query: vi.fn()
+      .mockResolvedValueOnce({ rows: [task] })
+      .mockResolvedValueOnce({ rows: [{ claim_epoch: task.claimed_at, launch, receipt, other_run: false, callback_pending: true,
+        stopped: false, lease_conflict: false }] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 }), connect: vi.fn() };
+    await expect(reconcileVerifiedMerge({ pool, taskId: TASK_ID, managedDelivery: true }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_CALLBACK_PENDING' });
+    expect(pool.query.mock.calls[2][1][1]).toBe('managed_delivery_deferred');
+    expect(JSON.parse(pool.query.mock.calls[2][1][2])).toEqual({ code: 'VERIFIED_MERGE_MANAGED_CALLBACK_PENDING' });
+    expect(pool.connect).not.toHaveBeenCalled();
+  });
+
+  it('停止或执行权冲突落一次永久拒绝，供同一收割器退出候选', async () => {
+    const task = managedTask();
+    const launch = { schema_version: 'fleet-coding-start/v1', status: 'accepted', task_id: TASK_ID,
+      run_id: task.payload.current_run_id, repo: 'perfectuser21/cecelia', branch: task.payload.branch,
+      machine_id: 'us-mac-m4', account_id: 'team6' };
+    const receipt = { ...launch, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1,
+      claimed_by: task.claimed_by, claimed_at: task.claimed_at, retry_safe: false,
+      observed_at: '2026-12-26T01:01:00.000Z', signal: null };
+    const pool = { query: vi.fn()
+      .mockResolvedValueOnce({ rows: [task] })
+      .mockResolvedValueOnce({ rows: [{ claim_epoch: task.claimed_at, launch, receipt, other_run: false,
+        callback_pending: false, stopped: true, lease_conflict: false }] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 }), connect: vi.fn() };
+    await expect(reconcileVerifiedMerge({ pool, taskId: TASK_ID, managedDelivery: true }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_CONFLICT' });
+    expect(pool.query.mock.calls[2][0]).toContain('managed_delivery_rejected');
+    expect(JSON.parse(pool.query.mock.calls[2][1][1])).toMatchObject({ stopped: true });
+  });
+
+  it('非 Director 原单不能取得受保护续接授权', async () => {
+    const task = managedTask();
+    delete task.payload.director_request;
+    const pool = { query: vi.fn()
+      .mockResolvedValueOnce({ rows: [task] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 }), connect: vi.fn() };
+    await expect(reconcileVerifiedMerge({ pool, taskId: TASK_ID, managedDelivery: true }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_TASK_INELIGIBLE' });
+    expect(pool.connect).not.toHaveBeenCalled();
+  });
+
+  it('缺少签名 inspect 协议字段的退出记录不构成真实退出凭据', async () => {
+    const task = managedTask();
+    const launch = { schema_version: 'fleet-coding-start/v1', status: 'accepted', task_id: TASK_ID,
+      run_id: task.payload.current_run_id, repo: 'perfectuser21/cecelia', branch: task.payload.branch,
+      machine_id: 'us-mac-m4', account_id: 'team6' };
+    const receipt = { ...launch, exit_code: 1, claimed_by: task.claimed_by, claimed_at: task.claimed_at,
+      retry_safe: false, observed_at: '2026-12-26T01:01:00.000Z', signal: null };
+    const pool = { query: vi.fn()
+      .mockResolvedValueOnce({ rows: [task] })
+      .mockResolvedValueOnce({ rows: [{ claim_epoch: task.claimed_at, launch, receipt, other_run: false,
+        callback_pending: false, stopped: false, lease_conflict: false }] })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 }), connect: vi.fn() };
+    await expect(reconcileVerifiedMerge({ pool, taskId: TASK_ID, managedDelivery: true }))
+      .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID' });
+    expect(pool.connect).not.toHaveBeenCalled();
+  });
+
   it('completes an orphan-failed task from independent evidence and exact GitHub merge facts', async () => {
     const task = {
       id: TASK_ID,

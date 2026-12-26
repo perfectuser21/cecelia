@@ -22,6 +22,78 @@ function reject(code) {
   throw error;
 }
 
+async function rejectManaged(pool, taskId, code, detail = {}) {
+  await pool.query(
+    "INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,'managed_delivery_rejected',$2::jsonb,NOW())",
+    [taskId, JSON.stringify({ code, ...detail })],
+  ).catch(() => {});
+  const error = new Error(code);
+  error.code = code;
+  error.managedAudited = true;
+  throw error;
+}
+
+async function verifyManagedDelivery(pool, task, lock = false) {
+  const refuse = (code, detail) => {
+    if (!lock) return rejectManaged(pool, task.id, code, detail);
+    reject(code);
+  };
+  const runId = task.payload?.current_run_id;
+  const candidate = task.result?.ship_candidate;
+  const staticValid = task.status === 'in_progress' && task.task_type === 'codex_dev'
+    && task.executor_kind === 'external-worker' && typeof task.claimed_by === 'string' && task.claimed_by.trim()
+    && task.payload?.director_request === true
+    && Number.isFinite(Date.parse(task.claimed_at)) && UUID.test(runId ?? '')
+    && candidate?.task_id === task.id && candidate.actor === task.claimed_by
+    && candidate.current_run_id === runId;
+  if (!staticValid) return refuse('VERIFIED_MERGE_MANAGED_TASK_INELIGIBLE');
+  const { rows } = await pool.query(`
+    SELECT t.claimed_at::text AS claim_epoch, r.context->'coding_launch' AS launch,
+      r.result->'managed_coding_exit' AS receipt,
+      EXISTS(SELECT 1 FROM task_runs other WHERE other.task_id=t.id AND other.run_id IS DISTINCT FROM r.run_id
+        AND (other.ended_at IS NULL OR other.status NOT IN ('success','failed','timeout','cancelled'))) AS other_run,
+      EXISTS(SELECT 1 FROM callback_queue WHERE task_id=t.id AND processed_at IS NULL) AS callback_pending,
+      EXISTS(SELECT 1 FROM projection_commands WHERE entity_id=t.id AND entity_type='tasks'
+        AND command_type='cancel_requested')
+      OR EXISTS(SELECT 1 FROM task_events WHERE task_id=t.id AND event_type IN
+        ('stop_requested','cancel_requested','owner_hold','owner_stop','user_stopped')) AS stopped,
+      EXISTS(SELECT 1 FROM task_leases l WHERE l.task_id=t.id AND l.released_at IS NULL
+        AND (l.claimer IS DISTINCT FROM t.claimed_by OR l.claimed_at IS DISTINCT FROM t.claimed_at)) AS lease_conflict
+    FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
+    WHERE t.id=$1 AND t.status='in_progress' AND t.task_type='codex_dev'
+      AND t.executor_kind='external-worker' AND t.claimed_by=$2 AND t.claimed_at=$3::timestamptz
+      AND t.payload IS NOT DISTINCT FROM $4::jsonb AND t.result IS NOT DISTINCT FROM $5::jsonb
+      AND r.status='running' AND r.ended_at IS NULL${lock ? ' FOR UPDATE OF t,r' : ''}`,
+  [task.id, task.claimed_by, task.claimed_at, JSON.stringify(task.payload), JSON.stringify(task.result)]);
+  if (rows.length !== 1) return refuse('VERIFIED_MERGE_MANAGED_RUN_MISSING');
+  const { claim_epoch: claimEpoch, launch, receipt, other_run: otherRun,
+    callback_pending: callbackPending, stopped, lease_conflict: leaseConflict } = rows[0];
+  const expected = { task_id: task.id, run_id: runId, repo: launch?.repo, branch: task.payload?.branch,
+    machine_id: launch?.machine_id, account_id: launch?.account_id };
+  const launchValid = launch?.schema_version === 'fleet-coding-start/v1'
+    && ['accepted', 'already_accepted'].includes(launch.status)
+    && Object.entries(expected).every(([key, value]) => typeof value === 'string' && value && launch[key] === value)
+    && [launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo);
+  const receiptValid = receipt?.schema_version === 'fleet-coding-inspect/v1'
+    && receipt.status === 'exited' && Number.isInteger(receipt.exit_code) && receipt.exit_code !== 0
+    && receipt.claimed_by === task.claimed_by
+    && receipt.claimed_at === claimEpoch && receipt.retry_safe === false
+    && Number.isFinite(Date.parse(receipt.observed_at)) && Date.parse(receipt.observed_at) <= Date.now()
+    && (receipt.signal === null || (typeof receipt.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(receipt.signal)))
+    && Object.entries(expected).every(([key, value]) => receipt[key] === value);
+  if (!launchValid || !receiptValid) {
+    return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
+  }
+  if (callbackPending && !otherRun && !stopped && !leaseConflict) {
+    reject('VERIFIED_MERGE_MANAGED_CALLBACK_PENDING');
+  }
+  if (otherRun || callbackPending || stopped || leaseConflict) {
+    return refuse('VERIFIED_MERGE_MANAGED_CONFLICT', {
+      other_run: otherRun, callback_pending: callbackPending, stopped, lease_conflict: leaseConflict,
+    });
+  }
+}
+
 function identity(task, evidence) {
   const verification = evidence ? task.result.ship_candidate : task.result?.coding_pathway_verification;
   const match = PR.exec(verification?.pr_url ?? '');
@@ -46,9 +118,10 @@ function replay(task) {
   return { status: 'completed', merge_sha: receipt.merge_sha, replay: true, receipt };
 }
 
-export async function reconcileVerifiedMerge({
+async function reconcileVerifiedMergeInner({
   pool,
   taskId, history, historyGrant = grants[taskId],
+  managedDelivery = false,
   verifyDelivery = checkCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
   readIndependent = readIndependentE2E,
   readPr = readCompletionPr,
@@ -80,13 +153,15 @@ export async function reconcileVerifiedMerge({
     return prior;
   }
   const initial = historical ? prepareBlockedMerge(original, historyGrant, history) : original;
+  if (managedDelivery) await verifyManagedDelivery(pool, initial);
   const shipping = usesShippingEvidence(initial.result);
   const evidence = shipping ? readShippingEvidence(initial) : null;
   const complete = shipping ? evidence?.pending_criteria.length === 0
     : historical ? hasCompleteCodingPathwayEvidence(initial) : verifyCodingEvidence(initial);
   if (historical && !complete) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
-  if (!historical && (initial.status !== 'failed' || initial.payload?.error_details?.type !== 'orphan_detected'
+  if (!historical && !managedDelivery && (initial.status !== 'failed' || initial.payload?.error_details?.type !== 'orphan_detected'
     || !complete)) reject('VERIFIED_MERGE_TASK_INELIGIBLE');
+  if (managedDelivery && !complete) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
   const expected = identity(initial, evidence);
   if (direct && (!shipping || expected.base !== historyGrant.base_sha)) reject('VERIFIED_MERGE_EVIDENCE_INVALID');
   const proof = evidence ?? readIndependent(initial, expected, []);
@@ -115,7 +190,8 @@ export async function reconcileVerifiedMerge({
     contract_version: 'verified-merge-reconciliation/v1',
     task_id: taskId,
     source_status: original.status,
-    source_error: direct ? 'expired_requeued' : historical ? 'PR_MERGE_UNVERIFIED' : 'orphan_detected',
+    source_error: direct ? 'expired_requeued' : historical ? 'PR_MERGE_UNVERIFIED'
+      : managedDelivery ? 'managed_coding_exit' : 'orphan_detected',
     repo: expected.repo,
     pr_number: expected.pr,
     pr_url: expected.url,
@@ -146,12 +222,14 @@ export async function reconcileVerifiedMerge({
     Object.assign(mergeResult, checkDirectorHandoff(initial, observed, mergeResult));
     receipt.previous_terminal = original.result.ship_terminal;
   } else {
-    Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector));
+    Object.assign(mergeResult, await directorCompletion(initial, observed, mergeResult, verifyDirector,
+      { recoverManagedHandoff: managedDelivery }));
   }
   const client = await pool.connect();
   let completed;
   try {
     await client.query('BEGIN');
+    if (managedDelivery) await verifyManagedDelivery(client, initial, true);
     let recovery;
     if (historical) {
       const locked = await lockBlockedMerge(client, historyGrant);
@@ -208,4 +286,33 @@ export async function reconcileVerifiedMerge({
   }
   await terminalHook(pool, taskId, 'completed', { sessionId: 'verified-merge-reconciliation' });
   return { status: completed.status, merge_sha: mergeSha, replay: false, receipt };
+}
+
+export async function reconcileVerifiedMerge(options = {}) {
+  try {
+    return await reconcileVerifiedMergeInner(options);
+  } catch (error) {
+    if (options.managedDelivery && !error.managedAudited && options.pool?.query && UUID.test(options.taskId ?? '')) {
+      await options.pool.query(
+        `INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES($1,$2,$3::jsonb,NOW())`,
+        [options.taskId, managedDeliveryEventType(error),
+          JSON.stringify({ code: error.code ?? 'VERIFIED_MERGE_MANAGED_UNAVAILABLE' })],
+      ).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+const permanentManagedCodes = new Set([
+  'VERIFIED_MERGE_MANAGED_TASK_INELIGIBLE',
+  'VERIFIED_MERGE_MANAGED_RUN_MISSING',
+  'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID',
+  'VERIFIED_MERGE_MANAGED_CONFLICT',
+  'VERIFIED_MERGE_EVIDENCE_INVALID',
+  'VERIFIED_MERGE_GITHUB_MISMATCH',
+  'DIRECTOR_HANDOFF_EVIDENCE_MISSING',
+]);
+
+export function managedDeliveryEventType(error) {
+  return permanentManagedCodes.has(error?.code) ? 'managed_delivery_rejected' : 'managed_delivery_deferred';
 }

@@ -271,6 +271,45 @@ describe('handlePrMerged', () => {
     vi.clearAllMocks();
   });
 
+  it('可信 merge 已落账且受管退出待交付时尝试同一原单恢复入口', async () => {
+    const headSha = 'a'.repeat(40);
+    const task = {
+      id: '11111111-1111-4111-8111-111111111111', title: '受管 coding', status: 'in_progress',
+      task_type: 'codex_dev', claimed_by: 'brain-tick-7',
+      payload: { branch: prInfo.branchName, director_request: true },
+      result: { ship_candidate: {
+        task_id: '11111111-1111-4111-8111-111111111111', repo: prInfo.repo,
+        pr_url: prInfo.prUrl, pr_number: prInfo.prNumber, head_sha: headSha,
+        dod_evidence: { criterion: 'b'.repeat(64) },
+      }, managed_coding_exit: { exit_code: 1 } },
+    };
+    const pool = { query: vi.fn(async sql => sql.includes('SELECT id, title, status')
+      ? { rows: [task], rowCount: 1 } : { rows: [], rowCount: 1 }) };
+    const reconcileMerge = vi.fn(async () => ({ status: 'completed' }));
+
+    const result = await handlePrMerged(pool, { ...prInfo, headSha }, { reconcileMerge });
+
+    expect(result).toMatchObject({ completionDeferred: true, reason: 'SHIP_TERMINAL_PENDING' });
+    expect(reconcileMerge).toHaveBeenCalledOnce();
+    expect(reconcileMerge).toHaveBeenCalledWith({ pool, taskId: task.id, managedDelivery: true });
+  });
+
+  it('受管恢复缺少 Director 或 GitHub 证据时保持 deferred 并返回可核验原因', async () => {
+    const headSha = 'a'.repeat(40);
+    const task = { id: '11111111-1111-4111-8111-111111111111', title: '受管 coding', status: 'in_progress',
+      task_type: 'codex_dev', payload: { branch: prInfo.branchName, director_request: true }, result: { ship_candidate: {
+        task_id: '11111111-1111-4111-8111-111111111111', repo: prInfo.repo, pr_url: prInfo.prUrl,
+        pr_number: prInfo.prNumber, head_sha: headSha, dod_evidence: { criterion: 'b'.repeat(64) },
+      } } };
+    const pool = { query: vi.fn(async sql => sql.includes('SELECT id, title, status')
+      ? { rows: [task], rowCount: 1 } : { rows: [], rowCount: 1 }) };
+    const error = Object.assign(new Error('DIRECTOR_DELIVERY_UNAVAILABLE'), { code: 'DIRECTOR_DELIVERY_UNAVAILABLE' });
+    const result = await handlePrMerged(pool, { ...prInfo, headSha }, {
+      reconcileMerge: vi.fn().mockRejectedValue(error),
+    });
+    expect(result).toMatchObject({ completionDeferred: true, reason: 'DIRECTOR_DELIVERY_UNAVAILABLE' });
+  });
+
   it.each(['goal', 'project'])('dev 无 PR 任务收到可信合并后按 %s 刷新 KR', async (source) => {
     const task = { id: 'task-no-pr', title: 'dev', status: 'completed_no_pr', task_type: 'dev',
       goal_id: source === 'goal' ? 'kr-1' : null, project_id: source === 'project' ? 'project-1' : null };
