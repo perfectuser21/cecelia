@@ -392,8 +392,11 @@ it.each([
   expect(await select(permissions,revokeProfile)).toBeNull();
 });
 
-async function pendingExit() {
-  const id = await registered({ status:'in_progress', branch:'cp-previous' });
+async function pendingExit(repo = 'perfectuser21/cecelia') {
+  const id = repo === 'perfectuser21/cecelia'
+    ? await task({status:'in_progress',payload:{repo:'cecelia',base_repo:repo,base_sha:'a'.repeat(40),
+      branch:'cp-previous',work_kind:'coding_mutation',run_status:'triggered'}})
+    : await registered({status:'in_progress',branch:'cp-previous',physical:repo});
   const run = randomUUID();
   const actor = 'brain-tick-101';
   const launch = { task_id:id, run_id:run, repo, branch:'cp-previous', machine_id:'us-mac-m4',
@@ -415,7 +418,7 @@ async function pendingExit() {
 }
 
 it.each(['普通','登记仓'])('%s 派发释放已退出的项目位置并保留交接证据', async kind => {
-  const {id,db} = await pendingExit();
+  const {id,db} = await pendingExit(kind === '普通' ? undefined : repo);
   const read = async () => (await db.query(`SELECT to_jsonb(t) AS task,to_jsonb(r) AS run,to_jsonb(e) AS event
     FROM tasks t JOIN task_runs r ON r.task_id=t.id JOIN task_events e ON e.task_id=t.id WHERE t.id=$1`,[id])).rows;
   const before = await read();
@@ -423,4 +426,73 @@ it.each(['普通','登记仓'])('%s 派发释放已退出的项目位置并保�
   const next = kind === '普通' ? await task({payload:{repo:'cecelia'}}) : await registered();
   expect((await select())?.id).toBe(next);
   expect(await read()).toEqual(before);
+});
+
+it.each([
+  ['缺少退出证明', "UPDATE task_runs SET result='{}' WHERE task_id=$1"],
+  ['退出码为零', "UPDATE task_runs SET result=jsonb_set(result,'{managed_coding_exit,exit_code}','0') WHERE task_id=$1"],
+  ['启动账号漂移', "UPDATE task_runs SET context=jsonb_set(context,'{coding_launch,account_id}','\"team1\"') WHERE task_id=$1"],
+  ['执行者改变', "UPDATE tasks SET claimed_by='other' WHERE id=$1"],
+  ['重新领取', "UPDATE tasks SET claimed_at=claimed_at+interval '1s' WHERE id=$1"],
+  ['运行改变', "UPDATE tasks SET payload=payload-'current_run_id' WHERE id=$1"],
+  ['非受管执行', "UPDATE tasks SET executor_kind=NULL WHERE id=$1"],
+  ['候选缺失', "UPDATE tasks SET result='{}' WHERE id=$1"],
+  ['候选来自其他原单', "UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,task_id}',to_jsonb(gen_random_uuid())) WHERE id=$1"],
+  ['候选运行漂移', "UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,current_run_id}',to_jsonb(gen_random_uuid())) WHERE id=$1"],
+  ['候选执行者缺失', "UPDATE tasks SET result=result#-'{ship_candidate,actor}' WHERE id=$1"],
+  ['异仓候选', "UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,repo}','\"other/repo\"') WHERE id=$1"],
+  ['存在其他运行', "INSERT INTO task_runs(task_id,run_id,status) VALUES($1,gen_random_uuid()::text,'running')"],
+  ['未处理回调', "INSERT INTO callback_queue(task_id) VALUES($1)"],
+  ['活跃租约', "INSERT INTO task_leases(task_id,lease_until) VALUES($1,now()+interval '1 hour')"],
+  ['容量占用', "INSERT INTO capacity_reservations VALUES($1,'active')"],
+  ['另有接管', "INSERT INTO headed_task_takeovers VALUES($1)"],
+])('%s 时继续占用项目位置', async (_reason,sql) => {
+  const {id,db} = await pendingExit(repo);
+  await db.query(sql,[id]);
+  await registered();
+  await task();
+  expect(await select()).toBeNull();
+});
+
+it('选单后出现回调时拒绝领取，已处理后可重新选择和领取', async () => {
+  const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
+  const {id,db} = await pendingExit();
+  const next = await task();
+  const selected = await select();
+  expect(selected?.id).toBe(next);
+  await db.query('INSERT INTO callback_queue(task_id) VALUES($1)',[id]);
+  expect((await claimDispatchCandidate(db,selected,'runner')).rows).toHaveLength(0);
+  await db.query('UPDATE callback_queue SET processed_at=now() WHERE task_id=$1',[id]);
+  expect((await claimDispatchCandidate(db,await select([]),'runner')).rows[0].id).toBe(next);
+});
+
+it('同项目两个重叠候选并发领取只有一个成功，已领取未启动期间继续互斥', async () => {
+  const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
+  const {db} = await pendingExit();
+  const ids = [await task(), await task()];
+  const candidates = await Promise.all(ids.map(id => selectNextDispatchableTask(null,ids.filter(other => other !== id))));
+  expect(candidates.map(t => t?.id)).toEqual(ids);
+  const results = await Promise.all(candidates.map((t,i) => claimDispatchCandidate(db,t,`runner-${i}`)));
+  expect(results.flatMap(result => result.rows)).toHaveLength(1);
+  expect((await db.query("SELECT id FROM tasks WHERE status='queued' AND claimed_by IS NOT NULL")).rows).toHaveLength(1);
+  expect(await select()).toBeNull();
+});
+
+it('登记仓在旧运行存在并发写者时拒绝选择与领取，放锁后恢复', async () => {
+  const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
+  const {run,db} = await pendingExit(repo);
+  const next = await registered();
+  const candidate = await select();
+  expect(candidate?.id).toBe(next);
+  const writer = await db.connect();
+  try {
+    await writer.query('BEGIN');
+    await writer.query('SELECT * FROM task_runs WHERE run_id=$1 FOR UPDATE',[run]);
+    expect(await select([])).toBeNull();
+    expect((await claimDispatchCandidate(db,candidate,'runner')).rows).toHaveLength(0);
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+  }
+  expect((await claimDispatchCandidate(db,await select([]),'runner')).rows[0].id).toBe(next);
 });
