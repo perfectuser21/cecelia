@@ -54,6 +54,52 @@ it('只保留简报白名单和有效的 Notion ID，不推断价值流', async 
   await expect(call('get_project', { project_id: id })).rejects.toThrow();
 });
 
+it('通过 get_project 读取服务端 coding 开发目标资格，不暴露路由细节', async () => {
+  project.mockResolvedValueOnce({
+    ...row,
+    coding_goal_submission: {
+      allowed: true,
+      blockers: [],
+      pathway: 'brain_codex_dev_pstack',
+      workflow_directory: 'separate',
+      repo: 'perfectuser21/private',
+      execution_profile: 'private-profile',
+      credential_file: '/private/token',
+    },
+  });
+
+  expect(await call('get_project', { project_id: id })).toEqual({
+    id, name: row.name, area_id: areaId, notion_id: null, brief: null,
+    coding_goal_submission: {
+      allowed: true,
+      blockers: [],
+      pathway: 'brain_codex_dev_pstack',
+      workflow_directory: 'separate',
+    },
+  });
+
+  project.mockResolvedValueOnce({
+    ...row,
+    coding_goal_submission: {
+      allowed: false,
+      blockers: ['repository_not_admitted'],
+      pathway: 'brain_codex_dev_pstack',
+      workflow_directory: 'separate',
+      other_project: { id: areaId, name: '机密项目' },
+      token: '机密',
+    },
+  });
+
+  const denied = await call('get_project', { project_id: id });
+  expect(denied.coding_goal_submission).toEqual({
+    allowed: false,
+    blockers: ['repository_not_admitted'],
+    pathway: 'brain_codex_dev_pstack',
+    workflow_directory: 'separate',
+  });
+  expect(JSON.stringify(denied)).not.toMatch(/other_project|机密|token|execution_profile|credential_file/);
+});
+
 it('同项目混合状态任务的简报计数与两页任务一致且只返回白名单字段', async () => {
   const taskIds = [
     '25d95b8e-e329-4600-87c6-48e6c53e40a6',

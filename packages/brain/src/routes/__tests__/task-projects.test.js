@@ -118,19 +118,41 @@ describe('task-projects routes', () => {
     it('returns project by id from projects，附 children_count/completed_count', async () => {
       mockPool.query
         .mockResolvedValueOnce({
-          rows: [{ id: P1_UUID, name: 'Project 1', title: 'Project 1', description: 'd', kr_id: 'kr-1' }],
+          rows: [{ id: P1_UUID, name: 'Project 1', title: 'Project 1', description: 'd', kr_id: 'kr-1',
+            repo_path: 'perfectuser21/cecelia' }],
         })
-        .mockResolvedValueOnce({ rows: [{ total: 3, completed: 1 }] });
+        .mockResolvedValueOnce({ rows: [{ total: 3, completed: 1 }] })
+        .mockResolvedValueOnce({ rows: [{ scope_key: 'director', repo: 'cecelia',
+          adapter_config: { source_repo: 'perfectuser21/cecelia' } }] });
       const res = await request(app).get(`/projects/${P1_UUID}`);
       expect(res.status).toBe(200);
       expect(res.body.id).toBe(P1_UUID);
       expect(res.body.children_count).toBe(3);
       expect(res.body.completed_count).toBe(1);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: true, blockers: [],
+        pathway: 'brain_codex_dev_pstack', workflow_directory: 'separate' });
       const [sql] = mockPool.query.mock.calls[0];
       expect(sql).toContain('FROM projects');
       const [countSql, countParams] = mockPool.query.mock.calls[1];
       expect(countSql).toContain('project_id');
       expect(countParams).toEqual([P1_UUID]);
+    });
+
+    it('未准入项目通过生产路由只返回稳定阻因', async () => {
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '未准入', repo_path: 'perfectuser21/private',
+          metadata: { token: '机密', internal_route: 'private' } }] })
+        .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rows: [{ scope_key: 'private', repo: 'private',
+          adapter_config: { source_repo: 'perfectuser21/private', credential_file: '/private/token' } }] });
+
+      const res = await request(app).get(`/projects/${P1_UUID}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: false,
+        blockers: ['repository_not_admitted'], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate' });
+      expect(JSON.stringify(res.body.coding_goal_submission)).not.toMatch(/perfectuser21|机密|credential|internal_route/);
     });
 
     // 回归：非法 id 曾让 async 处理函数 reject 后请求挂死（Express 4 不接 async 错误）

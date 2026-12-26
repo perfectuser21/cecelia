@@ -15,6 +15,7 @@
 import { Router } from 'express';
 import pool from '../db.js';
 import projectLocateRoutes from './project-locate-routes.js';
+import { readProjectCodingGoalAdmission } from '../lib/project-coding-goal-admission.js';
 
 const router = Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -250,8 +251,10 @@ router.get('/:id', async (req, res) => {
          FROM tasks WHERE project_id = $1::uuid AND task_type <> 'project'`,
       [id]
     );
+    const codingGoalSubmission = await readProjectCodingGoalAdmission(pool, project);
     res.json({
       ...project,
+      coding_goal_submission: codingGoalSubmission,
       children_count: counts.rows[0]?.total ?? 0,
       completed_count: counts.rows[0]?.completed ?? 0,
     });
