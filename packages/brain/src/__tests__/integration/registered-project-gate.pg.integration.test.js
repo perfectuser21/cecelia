@@ -1,3 +1,4 @@
+import { settledRunCases } from '../fixtures/settled-runs.js';
 import { recordExit, interleaveWrite, exitFixtureSql } from '../fixtures/project-exit.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -21,8 +22,7 @@ const repo = 'perfectuser21/zenithjoy-skills';
 const otherRepo = 'perfectuser21/other-product';
 const machine = 'ed3555dc-4777-446c-bdf0-d928d6a08ef1';
 const nodeVersion = randomUUID();
-const profiles = ['managed-coding-registered'];
-const grants = profiles.map(profile_id => ({profile_id,repo_scope:[repo],surface:'harness',
+const grants = ['managed-coding-registered'].map(profile_id => ({profile_id,repo_scope:[repo],surface:'harness',
   provider:'codex',account_id:'team6',state:'active'}));
 let fixture;
 beforeEach(async () => {
@@ -381,7 +381,7 @@ it('Workspace 收据冻结的分支与候选不一致时拒绝', async () => {
 });
 
 it.each([
-  ['登记仓开发',registered,grants,profiles[0]],
+  ['登记仓开发',registered,grants,grants[0].profile_id],
   ['Workspace 开发',workspaceTask,workspaceGrants,workspaceGrants[0].profile_id],
 ])('%s 权限已撤销时不沿用尚未过期的旧快照', async (_name,candidate,permissions,revokeProfile) => {
   await otherProjectWork();
@@ -396,7 +396,6 @@ async function pendingExit(repo = 'perfectuser21/cecelia') {
     : await registered({status:'in_progress',branch:'cp-previous',physical:repo});
   return recordExit(fixture.createPool(3), id, repo);
 }
-
 it.each(['普通','登记仓'])('%s 派发释放已退出的项目位置并保留交接证据', async kind => {
   const {id,db} = await pendingExit(kind === '普通' ? undefined : repo);
   const read = async () => (await db.query(`SELECT to_jsonb(t) AS task,to_jsonb(r) AS run,to_jsonb(e) AS event
@@ -498,3 +497,4 @@ it.each([
   expect((await db.query('SELECT status,claimed_by,claimed_at FROM tasks WHERE id=$1',[next])).rows)
     .toEqual([{status:'queued',claimed_by:null,claimed_at:null}]);
 });
+settledRunCases({ pendingExit, task, select, pool });

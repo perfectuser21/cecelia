@@ -36,10 +36,16 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
       ADD COLUMN created_at timestamptz DEFAULT now(), ADD COLUMN updated_at timestamptz DEFAULT now(),
       ADD COLUMN completed_at timestamptz, ADD COLUMN claimed_by text, ADD COLUMN claimed_at timestamptz,
       ADD COLUMN started_at timestamptz, ADD COLUMN queued_at timestamptz DEFAULT now(), ADD COLUMN metadata jsonb;
+    ALTER TABLE initiative_runs ADD COLUMN phase text;
+    CREATE TABLE callback_queue(task_id uuid, run_id text, processed_at timestamptz);
+    CREATE TABLE capacity_reservations(task_id uuid, status text);
+    CREATE TABLE kernel_controller_sessions(task_id uuid, status text);
+    CREATE TABLE headed_task_takeovers(task_id uuid);
     CREATE TABLE workflows(id uuid, status text);
     CREATE TABLE task_dependencies(from_task_id uuid, to_task_id uuid, edge_type text);
     CREATE TABLE harness_gap_dependencies(source_task_id uuid, status text);
     CREATE TABLE task_runs(id uuid, task_id uuid, run_id text, context jsonb, result jsonb,
+      notion_id text, notion_synced_at timestamptz, notion_digest text,
       status text, started_at timestamptz, ended_at timestamptz, error_message text, updated_at timestamptz);
     CREATE TABLE task_events(id uuid, task_id uuid, event_type text, payload jsonb, created_at timestamptz);
     CREATE TABLE task_leases(task_id uuid, source text, claimer text, claimed_at timestamptz,

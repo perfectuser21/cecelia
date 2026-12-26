@@ -41,7 +41,13 @@ beforeAll(async () => {
   expect(identity.schema).toBe(fx.schema);
   expect(identity.schema).toMatch(/^task_lease_[a-f0-9]{32}$/);
   await fx.pool.query(`CREATE TABLE workflows(id uuid PRIMARY KEY, status text);
-    ALTER TABLE task_runs ADD COLUMN workflow_id uuid;
+    CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
+    CREATE TABLE capacity_reservations(task_id uuid,status text);
+    CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
+    CREATE TABLE headed_task_takeovers(task_id uuid);
+    CREATE TABLE initiative_runs(current_task_id uuid,phase text);
+    ALTER TABLE task_runs ADD COLUMN workflow_id uuid, ADD COLUMN notion_id text,
+      ADD COLUMN notion_digest text, ADD COLUMN notion_synced_at timestamptz;
     ALTER TABLE tasks ADD COLUMN trigger_source text;
     CREATE TABLE system_registry(id uuid, type text, name text, status text, metadata jsonb);
     CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text,
