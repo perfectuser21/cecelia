@@ -17,6 +17,7 @@ import { registerTaskDependencyRoutes } from '../../routes/task-dependencies.js'
 import { createDirectorCatalogRouter, createWorkflowFoundationRouter } from '../../routes/workflow-foundation.js';
 import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
 import { directory } from '../../execution-directory/directory.js';
+import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
 import { foundationHttpFixture } from '../fixtures/workflow-foundation-http.js';
 import { createIntakeRepositoryFixture } from '../fixtures/task-intake-db.js';
 
@@ -369,16 +370,14 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
   expect(rows.map(row => row.evidence.director_coding_scope)).toEqual(rows.map(row => row.payload.director_coding_scope));
 
   const dispatched = [];
-  const executions = [];
   for (let index = 0; index < 2; index++) {
     const task = await selectNextDispatchableTask(null, dispatched);
     expect([first.task_id, second.task_id]).toContain(task?.id);
     dispatched.push(task.id);
-    const claimed = await pool.query("UPDATE tasks SET status='in_progress',started_at=now() WHERE id=$1 AND status='queued'", [task.id]);
-    expect(claimed.rowCount).toBe(1);
-    executions.push(executeDispatchedTask(task.id));
+    const claimed = await claimDispatchCandidate(pool, task, `director-intake-test-${index}`);
+    expect(claimed.rows).toEqual([expect.objectContaining({ id: task.id })]);
   }
-  const executed = await Promise.all(executions);
+  const executed = await Promise.all(dispatched.map(executeDispatchedTask));
   const overlap_ms = Math.min(...executed.map(row => row.ended)) - Math.max(...executed.map(row => row.started));
   expect(new Set(executed.map(row => row.task_id))).toEqual(new Set([first.task_id, second.task_id]));
   expect(overlap_ms).toBeGreaterThan(40);
