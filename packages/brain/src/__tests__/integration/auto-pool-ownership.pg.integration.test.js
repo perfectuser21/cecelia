@@ -1,3 +1,4 @@
+import { runnerStatusCases, readRunnerStatus } from './runner-status.pg.js';
 import { makeEnvelope } from '../../lib/commander-v2-contract.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
@@ -25,7 +26,7 @@ vi.mock('../../executor.js', () => ({
   getActiveProcesses: () => { if (context.registryError) throw Error('fixture registry unavailable'); return context.processes; },
 }));
 vi.mock('../../fleet-resource-cache.js', () => ({
-  getFleetStatus: () => [], getRemoteCapacity: () => null, getTotalEffectiveSlots: () => 11,
+  getFleetStatus: () => [], getRemoteCapacity: () => null, getTotalEffectiveSlots: () => context.fleetSlots ?? 11,
 }));
 vi.mock('../../platform-utils.js', async importActual => ({
   ...await importActual(), listProcessesWithElapsed: () => [], listProcessesWithPpid: () => [],
@@ -164,7 +165,7 @@ beforeEach(async () => {
   context.processes = []; context.registryError = false; resetBudget();
   await fx.pool.query('TRUNCATE tasks, task_runs, task_events, task_leases CASCADE');
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); delete context.fleetSlots; });
 afterAll(async () => { await fx?.close(); });
 
 async function claim({ kind = 'headed-session', payload = {}, taskType = 'research', leaseSeconds } = {}) {
@@ -175,6 +176,8 @@ async function claim({ kind = 'headed-session', payload = {}, taskType = 'resear
   expect(response.body.executor_kind).toBe(kind);
   return id;
 }
+
+runnerStatusCases({ context, claim, calculateBudget: () => calculateSlotBudget() });
 
 describe('真实目录记账与自动执行池归属', { concurrent: false }, () => {
   it('151条真实认领记录中144个有头记账不堵住正常自动池，未知与OpenClaw继续占位', async () => {
@@ -458,6 +461,7 @@ it.each(['failed', 'candidate'])('受管编程 %s 只释放当前、稳定且无
   expect((await reconcileManagedCodingExit({ pool: fx.pool, taskId: id }, { inspect, emit: vi.fn() })).status)
     .toBe(mode === 'candidate' ? 'released' : 'failed');
   expect(await countAutoDispatchInProgress()).toBe(0);
+  expect((await readRunnerStatus()).zones.taskPool.slots.some(slot => slot.task_id === id)).toBe(false);
   const writer = await fx.pool.connect();
   try {
     await writer.query('BEGIN');

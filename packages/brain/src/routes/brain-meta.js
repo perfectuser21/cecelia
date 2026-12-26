@@ -1086,59 +1086,8 @@ router.post('/memory-search', moduleRouteRateLimit, async (req, res) => {
  */
 router.get('/runner-status', moduleRouteRateLimit, async (_req, res) => {
   try {
-    const { calculateSlotBudget } = await import('../slot-allocator.js');
-    const budget = await calculateSlotBudget();
-
-    const result = await pool.query(`
-      SELECT id, title, task_type, status, started_at,
-             payload->>'dispatched_account' AS account_id,
-             payload->>'dispatched_model'   AS model,
-             payload->>'decomposition'      AS decomposition,
-             payload->>'requires_cortex'    AS requires_cortex
-      FROM tasks
-      WHERE status = 'in_progress'
-      ORDER BY started_at ASC NULLS LAST
-      LIMIT 20
-    `);
-
-    const now = Date.now();
-    const tasks = result.rows.map(r => ({
-      task_id:     r.id,
-      task_title:  r.title,
-      task_type:   r.task_type,
-      account_id:  r.account_id || null,
-      model:       r.model || null,
-      started_at:  r.started_at,
-      duration_ms: r.started_at ? now - new Date(r.started_at).getTime() : null,
-      zone: (r.decomposition || r.requires_cortex === 'true') ? 'cecelia' : 'taskPool',
-    }));
-
-    const ceceliaTasks  = tasks.filter(t => t.zone === 'cecelia');
-    const taskPoolTasks = tasks.filter(t => t.zone === 'taskPool');
-
-    const buildSlots = (zoneTasks, capacity, zone) =>
-      Array.from({ length: capacity }, (_, i) => {
-        const t = zoneTasks[i];
-        return t ? { slot: i + 1, zone, active: true, ...t } : { slot: i + 1, zone, active: false };
-      });
-
-    const ceceliaSlots  = buildSlots(ceceliaTasks,  budget.cecelia.budget,  'cecelia');
-    const taskPoolSlots = buildSlots(taskPoolTasks,  budget.taskPool.budget, 'taskPool');
-    const userSlots     = Array.from({ length: budget.user.budget }, (_, i) => ({
-      slot: i + 1, zone: 'user', active: i < budget.user.used,
-      task_title: i < budget.user.used ? '用户会话' : null,
-    }));
-
-    res.json({
-      ok: true,
-      total: budget.total,
-      zones: {
-        user:     { budget: budget.user.budget,     used: budget.user.used,     slots: userSlots },
-        cecelia:  { budget: budget.cecelia.budget,  used: budget.cecelia.used,  slots: ceceliaSlots },
-        taskPool: { budget: budget.taskPool.budget, used: budget.taskPool.used, slots: taskPoolSlots },
-      },
-      updated_at: new Date().toISOString(),
-    });
+    const { runnerStatus } = await import('../lib/runner-status.js');
+    res.json(await runnerStatus());
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
