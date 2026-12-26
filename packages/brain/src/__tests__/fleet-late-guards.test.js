@@ -123,3 +123,52 @@ it('更新一轮高压后，旧回调不能减轻压力', async () => {
   await reply();
   expect(capacity()).toMatchObject({ online: true, pressure: 0.98, effectiveSlots: 0 });
 });
+
+it.each([
+  { worker_id: 'another-worker' },
+  { machine_registry_id: '00000000-0000-4000-8000-000000000000' },
+  { identity_mode: 'unknown' },
+  { machine_status: 'inactive' },
+  { state: 'disabled' },
+])('开始时身份或状态不可信 %j', async patch => {
+  await publish([{ ...node, ...patch }]);
+  await late();
+  await reply();
+  offline();
+});
+
+it.each([
+  ['非 JSON', () => new Response(JSON.stringify(report))],
+  ['部分内容', () => new Response(JSON.stringify(report), { status: 206, headers: { 'content-type': 'application/json' } })],
+  ['截断', () => new Response('{', { headers: { 'content-type': 'application/json' } })],
+  ['端点替换', () => Object.defineProperty(response(report), 'url', { value: 'http://127.0.0.1:12346/health' })],
+])('拒绝异常 HTTP 响应 %s', async (_reason, build) => {
+  await late();
+  expect(fetch.mock.calls[0][1].redirect).toBe('error');
+  resolve(build());
+  await vi.advanceTimersByTimeAsync(0);
+  offline();
+});
+
+it('已有高压的采样时间不早于迟到低压时，容量和脚本均不能放行', async () => {
+  fetch.mockResolvedValueOnce(response({ ...report, resources: { ...report.resources, cpu_pressure_percent: 99 } }));
+  cache.startFleetRefresh();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(capacity().pressure).toBe(0.99);
+  const firstPing = capacity().last_ping_at;
+  const done = refresh();
+  await vi.advanceTimersByTimeAsync(5500);
+  offline();
+  await reply();
+  await done;
+  offline();
+  expect(capacity().last_ping_at).toBe(firstPing);
+  expect(cache.getScriptHostStatus(node.canonical_id).online).toBe(false);
+});
+
+it('保留已更新系统基线的原登记机器', async () => {
+  await publish([{ ...node, revision: 2, worker_boot_id: crypto.randomUUID() }]);
+  await late();
+  await reply();
+  expect(capacity().effectiveSlots).toBeGreaterThan(0);
+});
