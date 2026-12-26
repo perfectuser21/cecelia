@@ -1,4 +1,4 @@
-import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
+import { recordExit, beforeClaim } from '../fixtures/project-exit.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -397,24 +397,7 @@ async function pendingExit(repo = 'perfectuser21/cecelia') {
     ? await task({status:'in_progress',payload:{repo:'cecelia',base_repo:repo,base_sha:'a'.repeat(40),
       branch:'cp-previous',work_kind:'coding_mutation',run_status:'triggered'}})
     : await registered({status:'in_progress',branch:'cp-previous',physical:repo});
-  const run = randomUUID();
-  const actor = 'brain-tick-101';
-  const launch = { task_id:id, run_id:run, repo, branch:'cp-previous', machine_id:'us-mac-m4',
-    account_id:'team6', schema_version:'fleet-coding-start/v1', status:'accepted' };
-  const candidate = { schema_version:1, stage:'candidate', task_id:id, current_run_id:run, repo, actor,
-    pr_number:42, pr_url:`https://github.com/${repo}/pull/42`, head_sha:'b'.repeat(40), pr_state:'OPEN', merged:false };
-  const db = fixture.createPool(3);
-  await db.query(`UPDATE tasks SET executor_kind='external-worker', claimed_by=$2, claimed_at=now(),
-    payload=payload || $3::jsonb, result=$4 WHERE id=$1`, [id,actor,{current_run_id:run,orchestrator:'codex-bridge'},
-    {ship_candidate:candidate,coding_pathway_selection:{actor},pending:['验收']}]);
-  await db.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,'{}')`,
-    [id,run,{coding_launch:launch}]);
-  const receipt = await reconcileManagedCodingExit({pool:db,taskId:id}, {
-    inspect: async () => ({...launch,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1}),
-    emit:vi.fn(),
-  });
-  expect(receipt.status).toBe('released');
-  return {id,run,db};
+  return recordExit(fixture.createPool(3), id, repo);
 }
 
 it.each(['普通','登记仓'])('%s 派发释放已退出的项目位置并保留交接证据', async kind => {
@@ -495,4 +478,18 @@ it('登记仓在旧运行存在并发写者时拒绝选择与领取，放锁后�
     writer.release();
   }
   expect((await claimDispatchCandidate(db,await select([]),'runner')).rows[0].id).toBe(next);
+});
+
+it('领取写入前另一连接提交未处理回调时，拒绝领取并保留原队列', async () => {
+  const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
+  const {id,db} = await pendingExit();
+  const next = await task();
+  const selected = await select();
+  expect(selected?.id).toBe(next);
+  const pool = beforeClaim(db, () => fixture.client.query('INSERT INTO callback_queue(task_id) VALUES($1)',[id]));
+  const result = await claimDispatchCandidate(pool,selected,'runner');
+  expect((await db.query('SELECT * FROM callback_queue WHERE task_id=$1 AND processed_at IS NULL',[id])).rowCount).toBe(1);
+  expect(result.rows).toHaveLength(0);
+  expect((await db.query('SELECT status,claimed_by,claimed_at FROM tasks WHERE id=$1',[next])).rows)
+    .toEqual([{status:'queued',claimed_by:null,claimed_at:null}]);
 });
