@@ -158,13 +158,31 @@ stage_snapshot_restore() {
     fi
     phase=snapshot-restore
     stage_timing_begin export_transfer_restore
-    stage_snapshot_identity
+    local compression=gzip:1
+    if candidate_docker exec "$snapshot_container" sh -ec '
+        version=$(pg_restore --version)
+        case "$version" in "pg_restore (PostgreSQL) 17.12 "*) ;; *) exit 1 ;; esac
+        config=$(pg_config --version)
+        test "$config" = "PostgreSQL ${version#*PostgreSQL) }"
+        flags=$(pg_config --configure)
+        printf "%s\n" "$flags" | tr -d "\047" | grep -Eq "(^| )--with-zstd( |$)"
+    ' </dev/null >/dev/null 2>&1; then
+        compression=zstd:1
+    fi
+    stage_snapshot_identity || return 1
     # 保留一次完整快照与外键；pipefail同时传播producer、传输及restore错误。
     docker exec cecelia-node-brain sh -ec '
       test "$DB_NAME" = cecelia
+      compression=gzip:1
+      if test "$1" = zstd:1 &&
+         version=$(pg_dump --version) &&
+         test "$version" = "pg_dump (PostgreSQL) 19.0" &&
+         LC_ALL=C grep -aq ZSTD_compressStream2 "$(command -v pg_dump)" 2>/dev/null; then
+          compression=zstd:1
+      fi
       export PGPASSWORD="$DB_PASSWORD"
-      exec pg_dump -h "$DB_HOST" -p "${DB_PORT:-5432}" -U "$DB_USER" -d "$DB_NAME" -Fc --no-owner --no-acl --compress=gzip:1
-    ' | candidate_docker exec -i "$snapshot_container" pg_restore -h 127.0.0.1 --exit-on-error --no-owner --no-acl -U cecelia -d cecelia_staging
-    stage_snapshot_identity
+      exec pg_dump -h "$DB_HOST" -p "${DB_PORT:-5432}" -U "$DB_USER" -d "$DB_NAME" -Fc --no-owner --no-acl --compress="$compression"
+    ' sh "$compression" | candidate_docker exec -i "$snapshot_container" pg_restore -h 127.0.0.1 --exit-on-error --no-owner --no-acl -U cecelia -d cecelia_staging || return $?
+    stage_snapshot_identity || return 1
     stage_timing_end
 }

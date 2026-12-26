@@ -205,7 +205,8 @@ for (const exit of [0, 42]) test(`发布快照退出码 ${exit} 后排队备份�
         *staging.request*) echo "$request_id" ;;
         *cecelia.staging*) echo admission-v1 ;;
         *'df -Pk'*) printf 'header\nfixture 30000000 5000000 25000000 10%% /\n' ;;
-        *pg_restore*) test "$(cat)" = snapshot ;;
+        "exec -i $snapshot_container pg_restore "*) test "$(cat)" = snapshot ;;
+        "exec $snapshot_container sh -ec "*) if read -r unexpected; then exit 99; fi; return 1 ;;
         *) return 99 ;;
       esac
     }
@@ -214,7 +215,7 @@ for (const exit of [0, 42]) test(`发布快照退出码 ${exit} 后排队备份�
   `], { env: { PATH: process.env.PATH, ROOT_DIR: f.root, DUMP_EXIT: String(exit) } });
   const closed = once(holder, 'close');
   t.after(() => holder.stdin.end());
-  const [ready] = await Promise.race([once(holder.stderr, 'data'), closed]);
+  const [ready] = await Promise.race([once(holder.stderr, 'data', { signal: AbortSignal.timeout(10000) }), closed]);
   assert.equal(String(ready).trim(), 'exporting');
   const pending = f.run();
   await new Promise(resolve => setTimeout(resolve, 150));
