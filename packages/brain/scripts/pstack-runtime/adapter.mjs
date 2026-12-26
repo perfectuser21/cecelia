@@ -72,7 +72,7 @@ function pendingDelivery(item) {
   return item?.type === 'agentMessage' && item.phase === 'final_answer' && item.text === 'PSTACK_RETRY:delivery_pending';
 }
 
-async function codex({ send, receive, cwd, prompt, threadId, onThread, retryTurn, deliveryRetry }) {
+async function codex({ send, receive, cwd, prompt, threadId, onThread, retryTurn, deliveryRetry, onReady }) {
   let finalId, completedId;
   let seq = 0,
     text = '',
@@ -155,6 +155,7 @@ async function codex({ send, receive, cwd, prompt, threadId, onThread, retryTurn
     await onThread(threadId);
     status = verifyGoal(await request('thread/goal/set', { threadId, objective: prompt, status: 'active' }));
   }
+  if (status === 'active') onReady();
   while (status === 'active') {
     while (!turnDone) await next();
     turnDone = false;
@@ -244,10 +245,16 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
   });
   closed.catch(() => lines.close());
   const reader = lines[Symbol.asyncIterator]();
+  let ready = false;
+  let interrupted = false;
   const stop = () => {
     if (child.connected) child.disconnect();
   };
-  signal?.addEventListener('abort', stop, { once: true });
+  const abort = () => {
+    interrupted = ready && child.connected && signal.reason === 'interrupted';
+    stop();
+  };
+  signal?.addEventListener('abort', abort, { once: true });
   child.stdin.on('error', stop);
   const send = (message) => {
     signal?.throwIfAborted();
@@ -273,9 +280,25 @@ export async function runClient({ runtime, cwd, prompt, threadId, onThread, sign
       if (code !== 0) throw Error('pstack_client_exit');
       return result;
     }
-    return await codex({ send, receive, cwd, prompt, threadId, onThread, retryTurn, deliveryRetry });
+    return await codex({
+      send,
+      receive,
+      cwd,
+      prompt,
+      threadId,
+      onThread,
+      retryTurn,
+      deliveryRetry,
+      onReady: () => {
+        ready = true;
+      },
+    });
+  } catch (error) {
+    if (interrupted && error === signal.reason && (await closed) === 2)
+      return { status: 'interrupted', stoppedBySupervisor: true };
+    throw error;
   } finally {
-    signal?.removeEventListener('abort', stop);
+    signal?.removeEventListener('abort', abort);
     lines.close();
     stop();
     await closed;

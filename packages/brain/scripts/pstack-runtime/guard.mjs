@@ -12,21 +12,24 @@ if (locked) {
 }
 const client = spawn(bin, args, { stdio, detached: true });
 if (locked && client.pid) writeSync(4, String(client.pid), 0);
-function stop() {
+let disconnected = false;
+function stop(bySupervisor) {
   if (!client.pid || client.exitCode !== null || client.signalCode !== null) return;
   try {
     process.kill(-client.pid, 'SIGKILL');
+    disconnected = bySupervisor;
   } catch (error) {
     if (error.code !== 'ESRCH') throw error;
   }
 }
-process.once('disconnect', stop);
-process.once('SIGTERM', stop);
+process.once('disconnect', () => stop(true));
+process.once('SIGTERM', () => stop(false));
 client.once('error', () => {
   process.exitCode = 1;
 });
-client.once('close', (code) => {
+client.once('close', (code, signal) => {
   if (locked) ftruncateSync(4, 0);
-  process.exitCode = code ?? 1;
+  // 保留退出码 2 给监督者要求并核实的停机，客户端自身退出不能冒充。
+  process.exitCode = disconnected && signal === 'SIGKILL' ? 2 : code === 0 ? 0 : 1;
   if (process.connected) process.disconnect();
 });

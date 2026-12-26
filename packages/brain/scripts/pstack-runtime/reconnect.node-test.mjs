@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 async function scenario(t, setup, mode) {
-  let switches = 0,
-    pending = false;
+  let switches = 0;
   let stoppedPid;
+  let seenPid;
   const mixed = mode === 'mixed';
   const count = mode === 'limit' ? 9 : 5;
   const { cli, cwd, home, env, id, owners } = await setup(t, false, (req, res, data, task) => {
@@ -22,9 +22,9 @@ async function scenario(t, setup, mode) {
       );
       return true;
     }
-    if (pending) {
+    if (stoppedPid) {
       assert.throws(() => process.kill(stoppedPid, 0), { code: 'ESRCH' });
-      pending = false;
+      stoppedPid = undefined;
       if (mode === 'revoked') task.claimed_by = 'other';
     }
     if (switches && ['outage', 'stop'].includes(mode)) {
@@ -35,16 +35,19 @@ async function scenario(t, setup, mode) {
       res.end(JSON.stringify({ ok: true, pstack_owner: 'other' }));
       return true;
     }
-    if (!existsSync(join(cwd, 'events'))) return;
+    if (mode === 'client' || !existsSync(join(cwd, 'events'))) return;
     const starts = events();
-    if (starts.length > switches + Number(mixed) && !req.url.endsWith('/heartbeat')) {
+    if (seenPid !== starts.at(-1).pid) {
+      seenPid = starts.at(-1).pid;
+      return;
+    }
+    if (starts.length > switches + Number(mixed) && req.url.endsWith('/heartbeat') === mixed) {
       if (switches === count) {
         task.status = 'completed';
         return;
       }
       switches++;
       stoppedPid = starts.at(-1).pid;
-      pending = true;
       res.destroy();
       return true;
     }
@@ -68,7 +71,7 @@ else require('readline').createInterface({input:process.stdin}).on('line',line=>
   if(method==='thread/goal/set') fs.writeFileSync('goal',JSON.stringify(params));
   if(method==='thread/goal/set'||method==='thread/resume')
     fs.appendFileSync('events',JSON.stringify({method,pid:process.pid,id:params.threadId})+'\\n');
-  if(${mixed} && method==='thread/goal/set') process.exit(1);
+  if((${mixed} && method==='thread/goal/set') || (${mode === 'client'} && ['thread/goal/set','thread/resume'].includes(method))) process.exit(2);
   const goal=fs.existsSync('goal')?JSON.parse(fs.readFileSync('goal')):null;
   console.log(JSON.stringify({id,result:{thread:{id:'original',cwd:process.cwd(),ephemeral:false},goal}}));
 });
@@ -92,7 +95,7 @@ require('node:module').syncBuiltinESMExports();
     await cli('stop');
   }
   const file = join(home, '.local/state/pstack', id + '.json');
-  for (let i = 0; i < 400 && existsSync(file + '.lock'); i++) await sleep(50);
+  for (let i = 0; i < 1800 && existsSync(file + '.lock'); i++) await sleep(50);
   const state = JSON.parse(readFileSync(file));
   const terminal = { revoked: 'authority_changed', forged: 'lease_lost', outage: 'brain_unavailable', stop: 'stopped' };
   assert.equal(owners.size, 1);
@@ -101,15 +104,21 @@ require('node:module').syncBuiltinESMExports();
     assert.equal(state.status, terminal[mode]);
     return assert.equal(events().length, 1);
   }
+  if (mode === 'client') {
+    assert.equal(state.status, 'needs_review');
+    assert.equal(state.restarts, 5);
+    return assert.equal(events().length, 5);
+  }
   assert.equal(switches, count);
   if (['unchanged', 'stale', 'limit'].includes(mode)) {
     assert.equal(state.status, 'needs_review');
     assert.equal(events().length, count);
-    if (mode !== 'limit') assert.equal(state.restarts, 5);
+    assert.equal(state.restarts ?? 0, mode === 'limit' ? 0 : 5);
     return;
   }
   assert.equal(state.status, 'completed');
   assert.equal(state.restarts ?? 0, Number(mixed));
+  assert.equal(state.deploymentRecoveries, count);
   assert.deepEqual(
     events().map(({ method, id }) => [method, id]),
     [['thread/goal/set', 'original'], ...Array(count + Number(mixed)).fill(['thread/resume', 'original'])],
@@ -117,8 +126,19 @@ require('node:module').syncBuiltinESMExports();
 }
 
 export function reconnectTests(setup) {
-  test('隔离 CLI 只为已核实的部署短断单独计数', { concurrency: 3 }, async (t) => {
-    const cases = ['deployment', 'unchanged', 'stale', 'mixed', 'limit', 'revoked', 'forged', 'outage', 'stop'];
+  test('隔离 CLI 只为已核实的部署短断单独计数', { concurrency: 2 }, async (t) => {
+    const cases = [
+      'deployment',
+      'unchanged',
+      'stale',
+      'mixed',
+      'limit',
+      'revoked',
+      'forged',
+      'outage',
+      'stop',
+      'client',
+    ];
     await Promise.all(cases.map((mode) => t.test(mode, (child) => scenario(child, setup, mode))));
   });
 }
