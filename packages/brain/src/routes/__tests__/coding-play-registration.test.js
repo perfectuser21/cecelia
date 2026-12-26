@@ -114,3 +114,40 @@ it.each(['zenithjoy-skills', 'zenithjoy-workspace'])('%s 只能按原顺序追�
     expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
   }
 });
+
+it.each(['首次登记', '追加证据', '更换提交', '虚构验收项'])('%s拒绝未关联的独立基线报告，允许分阶段补齐验收项', async mode => {
+  const { task, candidate } = frozenShippingTask(id, 'cecelia');
+  const { acceptance } = task.result.coding_pathway_selection;
+  acceptance.push('基线复现', '候选验证', '兼容验证', '交付读回');
+  const reports = Array.from({ length: 6 }, (_, index) => ({
+    ...candidate.evidence[2], path: '/tmp/report-' + index, sha256: String(index + 1).repeat(64),
+  }));
+  const orphan = reports[5];
+  candidate.evidence = reports;
+  candidate.dod_evidence = Object.fromEntries(acceptance.map((key, index) => [key, reports[index % 5].sha256]));
+  const staged = { ...candidate, evidence: reports.slice(0, 5), dod_evidence: { ...candidate.dod_evidence } };
+  delete staged.dod_evidence[acceptance[6]];
+  delete task.result.ship_candidate;
+  async function register(ship_candidate) {
+    query.mockReset().mockResolvedValueOnce({ rows: [task] }).mockResolvedValueOnce({ rows: [task] });
+    return request(app).patch('/api/brain/tasks/' + id).send({ result: { ship_candidate } });
+  }
+  if (mode === '追加证据') {
+    expect((await register(staged)).status).toBe(200);
+    task.result.ship_candidate = staged;
+  }
+  if (mode === '更换提交') {
+    const head_sha = 'c'.repeat(40);
+    task.result.ship_candidate = { ...staged, head_sha, evidence: staged.evidence.map(item => ({ ...item, head_sha })) };
+  }
+  if (mode === '虚构验收项') candidate.dod_evidence['未登记'] = orphan.sha256;
+  const response = await register(candidate);
+  expect(response.status).toBe(422);
+  expect(response.body.code).toBe('SHIP_REPORT_UNLINKED');
+  expect(response.body.error).toContain(orphan.path);
+  expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
+  delete candidate.dod_evidence['未登记'];
+  candidate.dod_evidence[acceptance[6]] = orphan.sha256;
+  expect((await register(candidate)).status).toBe(200);
+  expect(query.mock.calls.find(([sql]) => sql.includes('UPDATE tasks'))[1]).toContain(JSON.stringify({ ship_candidate: candidate }));
+});
