@@ -1,3 +1,4 @@
+import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -30,7 +31,11 @@ beforeEach(async () => {
       id uuid PRIMARY KEY, title text, description text, prd_content text, status text, priority text DEFAULT 'P1',
       started_at timestamptz, updated_at timestamptz DEFAULT now(), queued_at timestamptz DEFAULT now(),
       created_at timestamptz DEFAULT now(), payload jsonb, task_type text, metadata jsonb DEFAULT '{}',
-      project_id uuid, goal_id uuid, claimed_by text, claimed_at timestamptz, executor_kind text);
+      project_id uuid, goal_id uuid, claimed_by text, claimed_at timestamptz, executor_kind text, result jsonb);
+      CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
+      CREATE TABLE task_leases(task_id uuid,released_at timestamptz,lease_until timestamptz);
+      CREATE TABLE capacity_reservations(task_id uuid,status text);
+      CREATE TABLE headed_task_takeovers(task_id uuid);
       CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, anchor_generation integer DEFAULT 1,
         created_at timestamptz DEFAULT now(), repo text, pipeline text DEFAULT 'agent_development', map_scope jsonb,
         router_version text DEFAULT 'work-router-v1', work_kind text DEFAULT 'coding_mutation',
@@ -42,7 +47,7 @@ beforeEach(async () => {
       CREATE TABLE execution_node_versions(id uuid PRIMARY KEY,state text,endpoints jsonb);
       CREATE TABLE execution_grants(id uuid PRIMARY KEY,node_version_id uuid,surface text,provider text,account_id text,
         repo_scope text[],profile_id text,state text,expires_at timestamptz,evidence_task_id uuid);
-      CREATE TABLE initiative_runs(current_task_id uuid, orchestrator_version text);
+      CREATE TABLE initiative_runs(current_task_id uuid, phase text, orchestrator_version text);
       CREATE TABLE map_scope_repositories(scope_key text,repo text,adapter_config jsonb);
       CREATE TABLE map_projection_runs(id uuid PRIMARY KEY,scope_key text,status text);
       CREATE TABLE map_projection_nodes(run_id uuid,node_id text,node_type text,node_key text,attributes jsonb);
@@ -385,4 +390,37 @@ it.each([
   await otherProjectWork();
   await candidate();
   expect(await select(permissions,revokeProfile)).toBeNull();
+});
+
+async function pendingExit() {
+  const id = await registered({ status:'in_progress', branch:'cp-previous' });
+  const run = randomUUID();
+  const actor = 'brain-tick-101';
+  const launch = { task_id:id, run_id:run, repo, branch:'cp-previous', machine_id:'us-mac-m4',
+    account_id:'team6', schema_version:'fleet-coding-start/v1', status:'accepted' };
+  const candidate = { schema_version:1, stage:'candidate', task_id:id, current_run_id:run, repo, actor,
+    pr_number:42, pr_url:`https://github.com/${repo}/pull/42`, head_sha:'b'.repeat(40), pr_state:'OPEN', merged:false };
+  const db = fixture.createPool(3);
+  await db.query(`UPDATE tasks SET executor_kind='external-worker', claimed_by=$2, claimed_at=now(),
+    payload=payload || $3::jsonb, result=$4 WHERE id=$1`, [id,actor,{current_run_id:run,orchestrator:'codex-bridge'},
+    {ship_candidate:candidate,coding_pathway_selection:{actor},pending:['验收']}]);
+  await db.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,'{}')`,
+    [id,run,{coding_launch:launch}]);
+  const receipt = await reconcileManagedCodingExit({pool:db,taskId:id}, {
+    inspect: async () => ({...launch,schema_version:'fleet-coding-inspect/v1',status:'exited',exit_code:1}),
+    emit:vi.fn(),
+  });
+  expect(receipt.status).toBe('released');
+  return {id,run,db};
+}
+
+it.each(['普通','登记仓'])('%s 派发释放已退出的项目位置并保留交接证据', async kind => {
+  const {id,db} = await pendingExit();
+  const read = async () => (await db.query(`SELECT to_jsonb(t) AS task,to_jsonb(r) AS run,to_jsonb(e) AS event
+    FROM tasks t JOIN task_runs r ON r.task_id=t.id JOIN task_events e ON e.task_id=t.id WHERE t.id=$1`,[id])).rows;
+  const before = await read();
+  expect(before).toHaveLength(1);
+  const next = kind === '普通' ? await task({payload:{repo:'cecelia'}}) : await registered();
+  expect((await select())?.id).toBe(next);
+  expect(await read()).toEqual(before);
 });
