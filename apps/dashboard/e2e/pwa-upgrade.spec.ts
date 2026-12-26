@@ -91,7 +91,7 @@ async function waitForLegacyReload(page: import('@playwright/test').Page) {
 async function expectWorkbenchReady(page: import('@playwright/test').Page, targetPath: string) {
   await expect(page).toHaveURL(url => url.pathname === targetPath);
   const ready = targetPath.endsWith('/overview') ? page.getByTestId('owner-cockpit')
-    : targetPath.endsWith('/inbox') ? page.getByRole('textbox', { name: '交办内容' })
+    : targetPath.endsWith('/inbox') ? page.getByText('Capture 收件箱', { exact: true })
     : targetPath.endsWith('/tasks') ? page.getByRole('textbox', { name: '搜索 Task...' })
     : page.getByRole('heading', { name: targetPath.endsWith('/activity') ? 'Activity' : 'Projections', exact: true });
   await expect(ready).toBeVisible({ timeout: 20_000 });
@@ -202,12 +202,16 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 320, height: 740 },
 ]) {
-  test(`历史交办深层页面在 ${viewport.width}px 视口中可输入且提交按钮完整可见`, async ({ page }) => {
+  test(`收件箱记录在 ${viewport.width}px 视口中可输入且提交按钮完整可见`, async ({ page }) => {
     serveCurrentBuild = true;
     await page.setViewportSize(viewport);
+    const requests: string[] = [];
     await page.route('**/api/**', route => {
       const pathname = new URL(route.request().url()).pathname;
-      if (pathname === '/api/brain/task-intake') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"tasks":[]}' });
+      if (pathname === '/api/brain/task-intake' || route.request().method() === 'POST') requests.push(pathname);
+      if (pathname === '/api/brain/captures' && route.request().method() === 'POST') {
+        return route.fulfill({ status: 201, json: { id: 'b73a7e69-5b08-460f-a290-8f8371403ac8' } });
+      }
       if (pathname === '/api/brain/captures' || pathname === '/api/brain/initiatives') {
         return route.fulfill({ status: 200, contentType: 'application/json', body: '{"items":[]}' });
       }
@@ -216,10 +220,11 @@ for (const viewport of [
 
     await page.goto(`${origin}/workbench/inbox`);
     await expect(page).toHaveURL(/\/workbench\/inbox$/);
-    const input = page.getByRole('textbox', { name: '交办内容' });
-    const submit = page.getByRole('button', { name: '提交交办' });
+    const input = page.getByRole('textbox', { name: '记录内容' });
+    const submit = page.getByRole('button', { name: '保存记录' });
     await expect(input).toBeVisible();
-    await input.fill('检查首页输入区在不同设备上的布局');
+    await expect(page.getByText(/交办台|交给 AI 办|提交交办/)).toHaveCount(0);
+    await input.fill('检查收件箱输入区在不同设备上的布局');
     await expect(submit).toBeEnabled();
     await page.locator('main').evaluate(async main => {
       const animations = main.getAnimations({ subtree: true })
@@ -231,7 +236,7 @@ for (const viewport of [
     const submitBox = (await submit.boundingBox())!;
     const mainBox = (await page.locator('main').boundingBox())!;
     const inputAreaBox = (await input.locator('..').boundingBox())!;
-    expect(inputBox.width, '输入框应使用交办输入面的主要可用宽度').toBeGreaterThanOrEqual(Math.max(160, inputAreaBox.width * 0.6));
+    expect(inputBox.width, '输入框应使用记录输入面的主要可用宽度').toBeGreaterThanOrEqual(Math.max(160, inputAreaBox.width * 0.6));
     expect(inputBox.height, '输入框应便于手机触控').toBeGreaterThanOrEqual(44);
     expect(submitBox.width).toBeGreaterThanOrEqual(64);
     expect(submitBox.height).toBeGreaterThanOrEqual(44);
@@ -247,5 +252,8 @@ for (const viewport of [
       '输入框与提交按钮不能重叠',
     ).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    await submit.click();
+    await expect(page.getByText('记录编号：b73a7e69-5b08-460f-a290-8f8371403ac8')).toBeVisible();
+    expect(requests).toEqual(['/api/brain/captures']);
   });
 }

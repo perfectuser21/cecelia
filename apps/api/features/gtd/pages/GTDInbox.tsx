@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Inbox, RefreshCw, CheckCircle2, Archive, Clock, Atom, MessageSquare, ExternalLink, Link2 } from 'lucide-react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import TaskDesk from '../../workbench/task-desk/TaskDesk';
+import { useNavigate } from 'react-router-dom';
+import QuickCapture from '../components/QuickCapture';
 import AtomReview from '../components/AtomReview';
 
 interface Capture {
@@ -360,7 +360,6 @@ export function CaptureHistory(): React.ReactElement {
         <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
           <Inbox className="w-4 h-4 text-slate-400" />
           <span>Capture 收件箱</span>
-          <Link to="?" className="ml-2 text-xs text-blue-300">返回交办台</Link>
         </div>
         <button
           onClick={fetchCaptures}
@@ -371,6 +370,9 @@ export function CaptureHistory(): React.ReactElement {
         </button>
       </div>
 
+      <div hidden={activeTab !== 'captures'} className="shrink-0 px-4 pt-3">
+        <QuickCapture placeholder="记下想法、素材或备忘…" submitLabel="保存记录" onSuccess={fetchCaptures} />
+      </div>
 
       {/* Tab 切换 */}
       <div className="shrink-0 flex gap-1 px-4 pt-3 pb-0">
@@ -439,7 +441,4 @@ export function CaptureHistory(): React.ReactElement {
   );
 }
 
-export default function GTDInbox(): React.ReactElement {
-  const [params] = useSearchParams();
-  return params.get("view") === "history" ? <CaptureHistory /> : <TaskDesk />;
-}
+export default CaptureHistory;

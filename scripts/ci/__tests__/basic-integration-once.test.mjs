@@ -45,10 +45,10 @@ function inspect(mode){
  const result=JSON.parse(receipt.slice('ONCE_RESULT='.length));inspectionCache.set(mode,result);return result;
 }
 
-test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只登记一次',()=>{
+test('PR现役PG入口仍可选；汇总叶合同在 deep 只登记一次',()=>{
  const {files}=inspect('glob');
  const pr=commandsFor('brain-integration').find(step=>step.ciScratchDatabase).args.filter(arg=>arg.endsWith('.test.js'));
- assert.equal(pr.length,53);
+ assert.equal(pr.length,52);
  for(const name of ['recurring-engine.pg.integration','agent-lifecycle.integration','brain-endpoint-contracts','retired-qa-cancel.pg.integration','studio-coding.pg.integration']){
   assert.equal(pr.filter(file=>file===`src/__tests__/integration/${name}.test.js`).length,1);
  }
@@ -73,7 +73,6 @@ test('PR原PG入口与新增用户交办仍可选；汇总叶合同在 deep 只�
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/auto-pool-ownership.pg.integration.test.js').length,1,'真实独立记账/自动池PG回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/staging-snapshot.pg.integration.test.js').length,1,'完整快照真实PG回归必须由必需CI实际选择且只执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/directory-projection.pg.integration.test.js').length,1,'目录临时空间回归必须由必需CI执行一次');
- assert.equal(pr.filter(file=>file==='src/__tests__/integration/task-intake.pg.integration.test.js').length,1,'真实用户交办PG回归必须由必需CI执行一次');
  assert.equal(pr.filter(file=>file==='src/__tests__/integration/workflow-authoring-freeze.pg.integration.test.js').length,1,'历史固定地图回归必须由必需CI执行一次');
  for(const file of pr)assert.ok(files.includes(root+'packages/brain/'+file),`PR不能丢合同 ${file}`);
  assert.deepEqual(new Set(imports), new Set([

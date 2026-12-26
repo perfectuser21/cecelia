@@ -109,6 +109,12 @@ async function main() {
     assert.ok(['healthy', 'degraded'].includes(health.status), '健康状态必须为 healthy 或 degraded');
     assert.equal(health.runtime?.isolated, true);
     assert.equal(health.runtime?.background_automation, false);
+    for (const method of ['GET', 'POST']) {
+      const response = await fetch(`http://127.0.0.1:${port}/api/brain/task-intake`, {
+        method, redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+      });
+      assert.equal(response.status, 404, `${method} 不应再进入中央交办接口`);
+    }
     const title = `CI 基础运行验收 ${randomUUID()}`;
     const task = await request('/tasks', 'POST', {
       title, task_type: 'research', mutation_intent: 'none', trigger_source: 'manual',

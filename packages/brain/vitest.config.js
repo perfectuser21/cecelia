@@ -75,7 +75,6 @@ export const POSTGRES_INTEGRATION_TESTS = [
   'src/__tests__/integration/execution-directory.pg.integration.test.js',
   'src/__tests__/integration/execution-baseline.pg.integration.test.js',
   'src/__tests__/integration/managed-script-profile.pg.integration.test.js',
-  'src/__tests__/integration/task-intake.pg.integration.test.js',
   'src/__tests__/integration/account-quota-ledger.pg.integration.test.js',
   'src/__tests__/integration/escalation-cancel-pending-sql.integration.test.js',
   'src/__tests__/integration/qiumi-device-reroute.pg.integration.test.js',

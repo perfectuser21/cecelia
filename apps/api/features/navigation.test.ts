@@ -96,7 +96,7 @@ describe('Cecelia 主导航', () => {
     const visiblePaths = config.navGroups.flatMap(group => group.items.flatMap(item => [item.path, ...(item.children?.map(child => child.path) ?? [])]));
     for (const path of [
       '/workbench/inbox', '/cecelia/chat', '/workbench/overview', '/workbench/tasks', '/workbench/projections',
-      '/gtd', '/gtd/area', '/gtd/projects', '/gtd/tasks', '/gtd/knowledge',
+      '/gtd', '/gtd/inbox', '/gtd/area', '/gtd/projects', '/gtd/tasks', '/gtd/knowledge',
       '/today', '/pipeline', '/strategist',
       '/knowledge/decisions',
       '/knowledge/designs', '/knowledge/diary', '/cecelia/diary', '/clips',
