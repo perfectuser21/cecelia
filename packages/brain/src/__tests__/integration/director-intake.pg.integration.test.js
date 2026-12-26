@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import express from 'express';
@@ -12,6 +15,8 @@ import projects from '../../routes/task-projects.js';
 import { registerTaskReadRoutes } from '../../routes/task-read-routes.js';
 import { registerTaskDependencyRoutes } from '../../routes/task-dependencies.js';
 import { createDirectorCatalogRouter, createWorkflowFoundationRouter } from '../../routes/workflow-foundation.js';
+import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
+import { directory } from '../../execution-directory/directory.js';
 import { foundationHttpFixture } from '../fixtures/workflow-foundation-http.js';
 import { createIntakeRepositoryFixture } from '../fixtures/task-intake-db.js';
 
@@ -81,10 +86,48 @@ async function connectDirector() {
   await client.connect(a);
 }
 
+async function executeDispatchedTask(task_id) {
+  const worktree = await mkdtemp(join(tmpdir(), `director-dispatch-${task_id}-`));
+  const marker = join(worktree, 'execution.json');
+  const script = `const fs=require('node:fs');const marker=process.argv[1];const task_id=process.argv[2];
+    const started=Date.now();setTimeout(()=>fs.writeFileSync(marker,JSON.stringify({task_id,started,ended:Date.now()})),150);`;
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', script, marker, task_id], { cwd: worktree, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('exit', (code, signal) => code === 0 ? resolve() : reject(new Error(`fixture exited ${code ?? signal}`)));
+    });
+    return JSON.parse(await readFile(marker, 'utf8'));
+  } finally {
+    await rm(worktree, { recursive: true, force: true });
+  }
+}
+
+async function enableManagedCodingDispatch(pool) {
+  const machine = randomUUID(), version = randomUUID();
+  await pool.query(`CREATE TABLE IF NOT EXISTS system_registry
+    (id uuid PRIMARY KEY,name text,metadata jsonb,status text);
+    CREATE TABLE IF NOT EXISTS execution_nodes
+    (machine_registry_id uuid PRIMARY KEY,canonical_id text,current_version_id uuid);
+    CREATE TABLE IF NOT EXISTS execution_node_versions
+    (id uuid PRIMARY KEY,state text,endpoints jsonb);
+    CREATE TABLE IF NOT EXISTS execution_grants
+    (id uuid PRIMARY KEY,node_version_id uuid,surface text,provider text,account_id text,repo_scope text[],
+      profile_id text,state text,expires_at timestamptz,evidence_task_id uuid)`);
+  await pool.query("INSERT INTO system_registry(id,name,metadata,status) VALUES($1,'M4','{}','active')", [machine]);
+  await pool.query("INSERT INTO execution_nodes VALUES($1,'us-mac-m4',$2)", [machine, version]);
+  await pool.query("INSERT INTO execution_node_versions VALUES($1,'active',$2)", [version, { worker: 'http://localhost:5231/' }]);
+  await pool.query(`INSERT INTO execution_grants(id,node_version_id,surface,provider,account_id,repo_scope,profile_id,state)
+    VALUES($1,$2,'harness','codex','team6',$3,'managed-coding','active')`,
+  [randomUUID(), version, ['perfectuser21/cecelia']]);
+  await directory.refresh({ pool });
+}
+
 beforeEach(async () => {
   fixture = await foundationHttpFixture();
   const { registration, release } = await fixture.publish({ environment: 'production' });
   const { pool, cap } = fixture;
+  await pool.query('CREATE TABLE IF NOT EXISTS harness_gap_dependencies (source_task_id uuid, status text)');
   await pool.query('ALTER TABLE task_dependencies ADD COLUMN IF NOT EXISTS gap_id uuid');
   await pool.query('ALTER TABLE areas ADD COLUMN IF NOT EXISTS parent_area_id uuid, ADD COLUMN IF NOT EXISTS archived boolean DEFAULT false');
   await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
@@ -265,7 +308,7 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
   await pool.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
     VALUES('cecelia','cecelia','repository-v1',$1)
     ON CONFLICT(scope_key,repo) DO UPDATE SET adapter_config=EXCLUDED.adapter_config`,
-  [{ path: repository.path, aliases: ['perfectuser21/cecelia'] }]);
+  [{ path: repository.path, aliases: ['perfectuser21/cecelia'], source_repo: 'perfectuser21/cecelia' }]);
   configure({ coding: { map_node: 'F1' } });
   const local = randomUUID(), foreign = randomUUID();
   await pool.query(`INSERT INTO tasks(id, title, status, task_type, area_id, project_id) VALUES
@@ -288,7 +331,7 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
   await pool.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
     VALUES('cecelia','cecelia','repository-v1',$1)
     ON CONFLICT(scope_key,repo) DO UPDATE SET adapter_config=EXCLUDED.adapter_config`,
-  [{ path: repository.path, aliases: ['perfectuser21/cecelia'] }]);
+  [{ path: repository.path, aliases: ['perfectuser21/cecelia'], source_repo: 'perfectuser21/cecelia' }]);
   const run = (await pool.query("SELECT id FROM map_projection_runs WHERE scope_key='cecelia' AND status='active'")).rows[0].id;
   const addScope = (key, exact_paths, path_prefixes = []) => pool.query(`INSERT INTO map_projection_nodes
     (run_id,node_id,node_type,node_key,name,attributes) VALUES($1,$2,'capability',$3,$3,$4)`,
@@ -303,6 +346,7 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
     [alpha]: 'director_alpha', [beta]: 'director_beta', [prefix]: 'director_prefix',
   } };
   configure({ coding });
+  await enableManagedCodingDispatch(pool);
   const send = (request_id, title, extra = {}) => call(submit, {
     project_id, kind: 'coding', request_id, title, goal: '验证服务器授权范围', confirm: request.confirm, ...extra,
   });
@@ -323,6 +367,33 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
       exact_paths: ['packages/brain/src/beta.js'], digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
   ]);
   expect(rows.map(row => row.evidence.director_coding_scope)).toEqual(rows.map(row => row.payload.director_coding_scope));
+
+  const dispatched = [];
+  const executions = [];
+  for (let index = 0; index < 2; index++) {
+    const task = await selectNextDispatchableTask(null, dispatched);
+    expect([first.task_id, second.task_id]).toContain(task?.id);
+    dispatched.push(task.id);
+    const claimed = await pool.query("UPDATE tasks SET status='in_progress',started_at=now() WHERE id=$1 AND status='queued'", [task.id]);
+    expect(claimed.rowCount).toBe(1);
+    executions.push(executeDispatchedTask(task.id));
+  }
+  const executed = await Promise.all(executions);
+  const overlap_ms = Math.min(...executed.map(row => row.ended)) - Math.max(...executed.map(row => row.started));
+  expect(new Set(executed.map(row => row.task_id))).toEqual(new Set([first.task_id, second.task_id]));
+  expect(overlap_ms).toBeGreaterThan(40);
+  await pool.query("UPDATE tasks SET status='completed' WHERE id=ANY($1::uuid[])", [[first.task_id, second.task_id]]);
+  console.log('director dispatch overlap evidence', JSON.stringify({ tasks: executed, overlap_ms }));
+
+  const revokedDispatch = randomUUID();
+  await addScope('director_revoked_dispatch', ['packages/brain/src/revoked.js']);
+  configure({ coding: { ...coding, request_map_nodes: {
+    ...coding.request_map_nodes, [revokedDispatch]: 'director_revoked_dispatch',
+  } } });
+  const revokedCandidate = await send(revokedDispatch, '执行授权撤销');
+  await pool.query("UPDATE execution_grants SET state='revoked' WHERE profile_id='managed-coding'");
+  expect(await selectNextDispatchableTask(null)).toBeNull();
+  await pool.query("UPDATE tasks SET status='completed' WHERE id=$1", [revokedCandidate.task_id]);
 
   const sharedA = randomUUID(), sharedB = randomUUID();
   configure({ coding: { ...coding, request_map_nodes: {

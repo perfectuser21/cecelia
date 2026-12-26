@@ -245,7 +245,9 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     }
     const directorScope = options[trustedDirectorCodingScope];
     if (directorScope !== undefined) {
-      decision.evidence = { ...decision.evidence, director_coding_scope: directorScope };
+      const directorIdentity = directorScope.status === 'frozen' && decision.repo === 'cecelia'
+        ? { base_repo: 'perfectuser21/cecelia', base_ref: 'refs/heads/main' } : {};
+      decision.evidence = { ...decision.evidence, ...directorIdentity, director_coding_scope: directorScope };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），
@@ -277,6 +279,7 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
       impact_contract_required: decision.impact_contract_required,
       ...(decision.evidence.branch ? { branch: decision.evidence.branch } : {}),
       ...(decision.evidence.base_sha ? { base_sha: decision.evidence.base_sha } : {}),
+      ...(directorScope?.status === 'frozen' ? { base_ref: decision.evidence.base_ref } : {}),
       ...(toonflowCoding ? { base_ref: TOONFLOW.baseRef } : {}),
       ...(decision.pipeline === 'headed_development' ? {headed_manual:'true',orchestrator:'headed-session'} : {}),
       ...(decision.pipeline === 'agent_development' ? { orchestrator: 'codex-bridge',
