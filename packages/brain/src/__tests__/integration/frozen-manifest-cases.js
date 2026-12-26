@@ -78,6 +78,43 @@ export function frozenManifestCases(getDb) {
     expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed]).toEqual([true, true]);
   });
 
+  it.each(['额外性能报告', '独立命名基线'])('全量直绑及阶段验收允许%s', async kind => {
+    const task = frozenTask();
+    const { ship_candidate:c, coding_pathway_verification:v, coding_pathway_stage_verification:g,
+      coding_pathway_selection:s } = task.result;
+    const items = c.evidence;
+    if (kind === '额外性能报告') {
+      items.splice(-1, 0, { ...items[0], path:'/fixtures/run-candidate-perf.log', sha256:hash('性能') });
+    } else {
+      for (const row of items) row.path = row.path.replace('run-base-', 'run-reference-');
+    }
+    const order = [items[4], items[2], items[3], items[1], ...items.slice(5, -1), items[0]];
+    items.at(-1).sha256 = hash(order.map(r => `${r.sha256}  ${r.path}\n`).join(''));
+    s.acceptance = items.map(item => item.path);
+    c.dod_evidence = Object.fromEntries(items.map(item => [item.path, item.sha256]));
+    v.evidence = items.map(item => ({ criterion:item.path, ref:item.path, sha256:item.sha256 }));
+    g.evidence = v.evidence.slice(1);
+    g.pending_criteria = s.acceptance.slice(0, 1);
+    const stage = { ship_candidate:c, coding_pathway_stage_verification:g };
+    const start = { coding_pathway_selection:s };
+    expect(codingPathwayMutationError({ ...task, result:start }, stage, task.status)).toBeNull();
+    expect(codingPathwayMutationError({ ...task, result:{ ...start, ...stage } },
+      { coding_pathway_verification:v }, task.status)).toBeNull();
+    const gate = await getDb().query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
+      FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
+    expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed]).toEqual([true, true]);
+  });
+
+  it('同一已冻结候选不得删除未单独绑定的报告', () => {
+    const task = frozenTask();
+    const candidate = structuredClone(task.result.ship_candidate);
+    candidate.evidence.splice(4, 1);
+    const patch = { ship_candidate:candidate };
+    expect(codingPathwayMutationError(task, patch, task.status)?.code).toBe('SHIP_EVIDENCE_IMMUTABLE');
+    expect(codingPathwayMutationError(task, { ...patch,
+      coding_pathway_verification:task.result.coding_pathway_verification }, task.status)?.code).toBe('SHIP_EVIDENCE_IMMUTABLE');
+  });
+
   it('冻结清单覆盖双版本报告且 JS 和 PostgreSQL 一致拒绝异常证据', async () => {
     const db = getDb();
     await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
