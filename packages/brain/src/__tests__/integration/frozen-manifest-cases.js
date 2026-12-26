@@ -50,6 +50,30 @@ export function frozenManifestCases(getDb) {
     }
   });
 
+  it.each(['换序', '追加'])('全量直绑的报告允许%s', async action => {
+    const task = frozenTask();
+    const { ship_candidate:c, coding_pathway_verification:v, coding_pathway_selection:s } = task.result;
+    const bind = (criterion, row) => {
+      s.acceptance.push(criterion);
+      c.dod_evidence[criterion] = row.sha256;
+      v.evidence.push({ criterion, ref:row.path, sha256:row.sha256 });
+    };
+    const rows = c.evidence;
+    bind('基线', rows[4]);
+    if (action === '换序') [rows[1], rows[2]] = [rows[2], rows[1]];
+    else {
+      const extra = { ...rows[0], path:'/fixtures/extra.log', sha256:hash('追加') };
+      rows.push(extra);
+      bind('追加', extra);
+    }
+    const patch = { ship_candidate:c, coding_pathway_verification:v };
+    expect(codingPathwayMutationError({ ...task, result:{ coding_pathway_selection:s } }, patch, task.status)).toBeNull();
+    await getDb().query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
+    const gate = await getDb().query(`SELECT ${CODING_PATHWAY_COMPLETION_SQL} AS allowed
+      FROM jsonb_populate_record(NULL::tasks,$1) AS tasks`, [task]);
+    expect([Boolean(readShippingEvidence(task)), gate.rows[0].allowed]).toEqual([true, true]);
+  });
+
   it('冻结清单覆盖双版本报告且 JS 和 PostgreSQL 一致拒绝异常证据', async () => {
     const db = getDb();
     await db.query('ALTER TABLE tasks ADD COLUMN IF NOT EXISTS executor_kind text');
