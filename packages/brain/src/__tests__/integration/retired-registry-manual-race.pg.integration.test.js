@@ -32,7 +32,7 @@ describe('动态技能手动派发与并发数据库变更',()=>{
     // 设备锁隔离依赖真实 TaskRun 表；不让缺表错误抢先截断现役 CAS 安全断言。
     await owner.query(`CREATE TABLE task_runs (id uuid PRIMARY KEY,task_id uuid,run_id text,status text,ended_at timestamptz,context jsonb,result jsonb)`);
     await owner.query(`CREATE TABLE task_events (LIKE public.task_events INCLUDING ALL)`);
-    await owner.query(`CREATE TABLE skill_registry (name text,status text,task_types text[],dispatch_command text)`);
+    await owner.query(`CREATE TABLE skill_registry (name text,status text,task_types text[],dispatch_command text,task_dispatch_commands jsonb DEFAULT '{}')`);
     io.query.mockImplementation((sql,args)=>owner.query(sql,args));
     app=express();app.use(express.json());
     app.use('/api/brain',(await import('../../routes/tasks.js')).default);

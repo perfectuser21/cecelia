@@ -1,14 +1,3 @@
-/**
- * skill_registry 任务→技能绑定 —— 真 PostgreSQL 验证（链 bf5088a3 棒7，任务 9917a588）。
- *
- * mock 测不到的事只能上真库：
- *   1. 迁移 470 真的加列，回填把 EXECUTOR_SKILL_MAP 全量灌进账本（账本 vs 硬编码零漂移）
- *   2. 回填幂等，且不覆盖已有行的其它列（description/status/location/metadata）
- *   3. 验收：只改账本一行（不改代码）→ 快照过期后新任务解析到新 skill
- *   4. 账本缺映射 → detectSkillBindingDrift 报 missing（晨报 AMBER 的数据源），解析走硬编码兜底
- *
- * 建库→跑全量 migrate.js→用完即删，照 task-governance-guards.pg.integration.test.js 的手法。
- */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -20,6 +9,7 @@ import { DB_DEFAULTS } from '../../db-config.js';
 import { EXECUTOR_SKILL_MAP } from '../../lib/task-type-registry.js';
 import {
   ensureSkillBindingsFresh,
+  readSkillBindingsStrict,
   resolveTaskTypeSkill,
   resolveSkillWithLedger,
   detectSkillBindingDrift,
@@ -75,7 +65,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
-describe('迁移 470：加列 + 回填', { concurrent: false }, () => {
+describe('迁移 470 与 574：加列 + 回填', { concurrent: false }, () => {
   it('skill_registry 有 task_types(text[]) 与 dispatch_command 两列', async () => {
     const { rows } = await pool.query(
       `SELECT column_name, data_type FROM information_schema.columns
@@ -95,6 +85,33 @@ describe('迁移 470：加列 + 回填', { concurrent: false }, () => {
     for (const [taskType, cmd] of Object.entries(EXECUTOR_SKILL_MAP)) {
       if (!cmd) continue;
       expect(resolveLikeExecutor(taskType)).toBe(cmd);
+    }
+  });
+
+  it('按任务区分同一技能的命令，重放 574 保留自定义绑定和人工字段', async () => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const bindings = await readSkillBindingsStrict(client);
+      expect(bindings.get('architecture_scan')).toBe('/architect scan');
+      expect(bindings.get('architecture_design')).toBe('/architect');
+      expect(bindings.get('initiative_verify')).toBe('/architect');
+      await client.query(`UPDATE skill_registry SET metadata = '{"eval_score":0.9}',
+        task_dispatch_commands = '{"architecture_scan":"/architect custom"}' WHERE name = 'architect'`);
+      await client.query("UPDATE skill_registry SET task_types = '{}' WHERE name = 'knowledge'");
+      await client.query("INSERT INTO skill_registry(name, task_types) VALUES ('custom-owner', ARRAY['knowledge'])");
+      const migration = readFileSync(new URL('../../../migrations/574_skill_task_commands.sql', import.meta.url), 'utf8');
+      await client.query(migration);
+      await client.query(migration);
+      const replayed = await readSkillBindingsStrict(client);
+      expect(replayed.get('architecture_scan')).toBe('/architect custom');
+      expect(replayed.get('knowledge')).toBe('/custom-owner');
+      expect((await detectSkillBindingDrift(client, EXECUTOR_SKILL_MAP)).conflicts).toEqual([]);
+      const { rows } = await client.query("SELECT metadata FROM skill_registry WHERE name = 'architect'");
+      expect(rows[0].metadata).toEqual({ eval_score: 0.9 });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
     }
   });
 

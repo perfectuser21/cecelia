@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {parse} from 'acorn';
 import {commandsFor} from '../run-basic-check.mjs';
 import {validateTestDatabaseUrl} from '../../../packages/brain/src/__tests__/integration/suggestion-plan-db-url-guard.mjs';
+import {assertRetiredQaDatabase} from '../../../packages/brain/src/__tests__/integration/retired-qa-db-guard.mjs';
 
 const required = [
   'src/__tests__/integration/task-run-projection-race.pg.integration.test.js',
@@ -47,6 +48,16 @@ function selected() {
 }
 
 test('现役关键PG合同在真实数据库迁移之后进入现有Brain集成跑道', selected);
+
+test('退役 QA 只在独立 scratch 或 CI 显式指定的测试库执行', () => {
+  assertRetiredQaDatabase('cecelia_scratch', { DB_NAME: 'cecelia_scratch' });
+  assertRetiredQaDatabase('cecelia_test', { CI: 'true', DB_NAME: 'cecelia_test' });
+  for (const DB_NAME of ['cecelia', 'other_test', '', undefined]) {
+    assert.throws(() => assertRetiredQaDatabase(DB_NAME || 'cecelia_test', { CI: 'true', DB_NAME }));
+  }
+  assert.throws(() => assertRetiredQaDatabase('cecelia_test', { CI: 'false', DB_NAME: 'cecelia_test' }));
+  assert.throws(() => assertRetiredQaDatabase('cecelia', { CI: 'true', DB_NAME: 'cecelia_test' }));
+});
 
 test('完成回调和 Toonflow 显式交付通过私有数据库入口进入每个 PR，不能只留夜间', () => {
   const steps = commandsFor('brain-integration');
