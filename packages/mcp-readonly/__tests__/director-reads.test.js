@@ -124,6 +124,48 @@ it('无执行摘要或候选时明确缺项', async () => {
   expect((await call('get_task_result', ref)).result).toMatchObject({ missing: ['result'] });
 });
 
+it.each([
+  ['execution_protocol_conflict', 'delivery_blocker', 'DIRECTOR_PR_REQUIRED_CONFLICT'],
+  ['protocol_incompatible_no_pr', 'protocol_blocker', 'CODING_PATHWAY_VERIFICATION_INVALID'],
+])('无 PR 沙箱与必需 PR 的协议冲突返回稳定脱敏诊断 %s', async (blocked_reason, key, code) => {
+  const { call, task } = fixture();
+  task.mockResolvedValueOnce({ ...row, status: 'blocked', blocked_reason, blocked_detail: {
+    message: 'token=secret /private/operator/run.log',
+  }, result: {
+    [key]: { code, detail: 'password=secret /Users/operator/private', http_status: 422 },
+    sandbox_acceptance: { verdict: 'PASS', artifact_ref: '/tmp/private-evidence.json' },
+  } });
+  const data = await call('get_task_result', ref);
+  expect(data.task).toMatchObject({
+    phase: 'blocked',
+    reason: 'sandbox_without_pr_conflicts_with_required_pr_delivery',
+    diagnostic: {
+      stage: 'delivery_verification',
+      next_step: 'align_delivery_contract',
+      evidence_missing: [],
+      requested_delivery: 'sandbox_without_pr',
+      required_delivery: 'pr_delivery',
+    },
+  });
+  expect(data.result).toEqual({ missing: ['result'] });
+  expect(JSON.stringify(data)).not.toMatch(/secret|private|artifact|message|detail|http_status/);
+});
+
+it('未知阻塞不猜测并标记缺失的诊断来源', async () => {
+  const { call, task } = fixture();
+  task.mockResolvedValueOnce({ ...row, status: 'blocked', blocked_reason: 'private_runtime_reason',
+    error_message: 'token=secret', result: { private_receipt: { reason: '机密' } } });
+  const data = await call('get_task_result', ref);
+  expect(data.task).toMatchObject({
+    phase: 'blocked', reason: 'reason_unavailable', diagnostic: {
+      stage: 'unknown',
+      next_step: 'inspect_execution_evidence',
+      evidence_missing: ['recognized_reason_code', 'recognized_result_receipt'],
+    },
+  });
+  expect(JSON.stringify(data)).not.toMatch(/private_runtime_reason|secret|机密/);
+});
+
 it('同任务同候选才展示合并版本', async () => {
   const { task, call } = fixture();
   task.mockResolvedValueOnce({ ...row, result: { ship_candidate: candidate, ship_terminal: terminal } });
