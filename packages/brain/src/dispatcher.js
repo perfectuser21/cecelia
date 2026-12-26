@@ -333,6 +333,8 @@ export async function dispatchNextTask(goalIds, options = {}) {
 async function dispatchAdmittedTask(goalIds, options = {}) {
   const codeOnly = options.codeOnly === true;
   const nativeOnly = options.nativeOnly === true;
+  const { excludeTaskIds = [] } = options;
+  const fillingVacancies = excludeTaskIds.length > 0;
   let poolLimitedTaskTypes = null;
   const actions = [];
   let llmCapacitySnapshot = null;
@@ -385,7 +387,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     await recordDispatchResult(pool, false, 'resource_unavailable');
     return { dispatched: false, reason: 'resource_unavailable', budget: slotBudget, actions };
   }
-  if (!nativeOnly) {
+  if (!nativeOnly && !fillingVacancies) {
     try {
       const taskId = await recoverPausedManagedCodingTask(pool, slotBudget, getCurrentResponseLevel(), goalIds);
       if (taskId) actions.push({ action: 'managed_coding_capacity_recovered', task_id: taskId });
@@ -394,7 +396,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
     }
   }
   // 通用池满时，只查有独立容量准入的任务。普通任务仍使用通用池。
-  if (!slotBudget.dispatchAllowed && !nativeOnly) {
+  if (!slotBudget.dispatchAllowed && !nativeOnly && !fillingVacancies) {
     // Eviction: if a high-priority task is waiting, try to evict a low-priority one
     try {
       // Peek at the next queued task to check its priority
@@ -430,32 +432,32 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
 
     // Re-check budget after potential eviction
     slotBudget = await calculateSlotBudget();
-    if (!slotBudget.dispatchAllowed) {
-      const eligibleTypes = [...OPENCLAW_PASSTHROUGH_TASK_TYPES];
-      if (hasManagedCodingCapacity(slotBudget)) eligibleTypes.push('codex_dev');
-      try {
-        const poolProbe = await selectNextDispatchableTask(goalIds, [], {
-          priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true, includeCodingInvestigations: true,
-        });
-        if (poolProbe) {
-          tickLog(`[tick] 通用池已满，任务 ${poolProbe.id} 由独立执行容量准入`);
-          poolLimitedTaskTypes = eligibleTypes;
-        }
-      } catch (probeErr) {
-        console.warn(`[tick] 独立任务池候选读取失败: ${probeErr.message}`);
+  }
+  if (!slotBudget.dispatchAllowed && !nativeOnly) {
+    const eligibleTypes = [...OPENCLAW_PASSTHROUGH_TASK_TYPES];
+    if (hasManagedCodingCapacity(slotBudget)) eligibleTypes.push('codex_dev');
+    try {
+      const poolProbe = await selectNextDispatchableTask(goalIds, excludeTaskIds, {
+        priorityFilter: null, onlyTaskTypes: eligibleTypes, includeCommanderVerification: true, includeCodingInvestigations: true,
+      });
+      if (poolProbe) {
+        tickLog(`[tick] 通用池已满，任务 ${poolProbe.id} 由独立执行容量准入`);
+        poolLimitedTaskTypes = eligibleTypes;
       }
-      if (!poolLimitedTaskTypes) {
-        const slotReason = slotBudget.user.mode === 'team' ? 'user_team_mode' :
-                           slotBudget.taskPool.budget === 0 ? 'pool_exhausted' : 'pool_c_full';
-        tickLog(`[tick] dispatch 停止: ${slotReason}（slot budget 不足，本 tick 不派发）`);
-        await recordDispatchResult(pool, false, slotReason);
-        return {
-          dispatched: false,
-          reason: slotReason,
-          budget: slotBudget,
-          actions,
-        };
-      }
+    } catch (probeErr) {
+      console.warn(`[tick] 独立任务池候选读取失败: ${probeErr.message}`);
+    }
+    if (!poolLimitedTaskTypes) {
+      const slotReason = slotBudget.user.mode === 'team' ? 'user_team_mode' :
+                         slotBudget.taskPool.budget === 0 ? 'pool_exhausted' : 'pool_c_full';
+      tickLog(`[tick] dispatch 停止: ${slotReason}（slot budget 不足，本 tick 不派发）`);
+      await recordDispatchResult(pool, false, slotReason);
+      return {
+        dispatched: false,
+        reason: slotReason,
+        budget: slotBudget,
+        actions,
+      };
     }
   }
 
@@ -539,10 +541,11 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   dispatchLoop: for (;;) {
   nextTask = null;
   for (let attempt = 0; attempt <= MAX_PRE_FLIGHT_RETRIES; attempt++) {
-    const skipIds = [...preFlightFailedIds, ...holSkipIds, ...noExecutorSkipIds, ...breakerSkipIds, ...duplicateSkipIds, ...resourceSkipIds];
+    const skipIds = [...excludeTaskIds, ...preFlightFailedIds, ...holSkipIds, ...noExecutorSkipIds, ...breakerSkipIds, ...duplicateSkipIds, ...resourceSkipIds];
     let candidate = await selectNextDispatchableTask(goalIds, skipIds, {
       priorityFilter: null,
       ...(codeOnly ? {codeOnly:true} : {}),
+      ...(options.excludeCode ? { excludeCode: true } : {}),
       ...(nativeOnly ? { onlyTaskTypes: ['qiumi_task'], includeCodingInvestigations: true } : {}),
       ...(poolLimitedTaskTypes ? { onlyTaskTypes: poolLimitedTaskTypes, includeCommanderVerification: true, includeCodingInvestigations: true } : {}),
     });

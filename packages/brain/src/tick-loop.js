@@ -38,6 +38,7 @@ function tickLog(...args) {
 export const TICK_INTERVAL_MINUTES = 2;
 export const TICK_LOOP_INTERVAL_MS = parseInt(process.env.CECELIA_TICK_INTERVAL_MS || '5000', 10); // 5 seconds between loop ticks
 export const TICK_TIMEOUT_MS = 60 * 1000; // 60 seconds max execution time
+let activeTick = null;
 
 /**
  * Run tick with reentry guard and timeout protection
@@ -45,8 +46,6 @@ export const TICK_TIMEOUT_MS = 60 * 1000; // 60 seconds max execution time
  * @param {Function} [tickFn] - optional tick function override (for testing)
  */
 export async function runTickSafe(source = 'loop', tickFn) {
-  const doTick = tickFn || runScheduler;
-
   // Throttle: loop ticks only execute once per TICK_INTERVAL_MINUTES
   if (source === 'loop') {
     const elapsed = Date.now() - tickState.lastExecuteTime;
@@ -72,25 +71,34 @@ export async function runTickSafe(source = 'loop', tickFn) {
     }
   }
 
-  tickState.tickRunning = true;
-  tickState.tickLockTime = Date.now();
-  // 局部时间戳：耗时基准不依赖 tickState.tickLockTime——该共享状态在 doTick 超过
-  // TICK_TIMEOUT_MS 时会被上面的 FORCE-RELEASE 分支或下面的 _forceReleaseTimer 异步置 null，
-  // 届时 `Date.now() - null` 会污染成当前时间戳（~1.7e12ms），把 last_duration_ms 冲成天文数字。
   const _tickStartMs = Date.now();
+  const lock = Symbol('tick');
+  const loop = tickState.loopTimer;
+  activeTick = lock;
+  tickState.tickRunning = true;
+  tickState.tickLockTime = _tickStartMs;
+  const canContinue = () => activeTick === lock && tickState.loopTimer === loop
+    && Date.now() < _tickStartMs + TICK_TIMEOUT_MS;
+
+  function release() {
+    if (activeTick !== lock) return;
+    activeTick = null;
+    tickState.tickRunning = false;
+    tickState.tickLockTime = null;
+  }
 
   // 保底 setTimeout：无论 doTick() 是否 resolve，TICK_TIMEOUT_MS 后强制释放锁
   // 解决 tickState.tickLockTime 被清但 tickState.tickRunning 未清的边界情况
   const _forceReleaseTimer = setTimeout(() => {
-    if (tickState.tickRunning) {
+    if (activeTick === lock) {
       console.warn(`[tick-loop] FORCE-RELEASE via setTimeout (${TICK_TIMEOUT_MS / 1000}s safety net, source: ${source})`);
-      tickState.tickRunning = false;
-      tickState.tickLockTime = null;
+      release();
     }
   }, TICK_TIMEOUT_MS);
 
   try {
-    const result = await doTick();
+    const result = tickFn ? await tickFn() : await runScheduler(source === 'loop' ? canContinue : undefined);
+    if (activeTick !== lock) return result;
     tickState.lastExecuteTime = Date.now();
     // Wave-2 断链修复：统计写入接回活路径（fire-and-forget，吞错）
     recordTickExecution(Date.now() - _tickStartMs).catch(() => {});
@@ -101,8 +109,7 @@ export async function runTickSafe(source = 'loop', tickFn) {
     return { success: false, error: err.message, source };
   } finally {
     clearTimeout(_forceReleaseTimer);
-    tickState.tickRunning = false;
-    tickState.tickLockTime = null;
+    release();
   }
 }
 

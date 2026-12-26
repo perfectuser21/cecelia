@@ -71,7 +71,11 @@ vi.mock('../circuit-breaker.js', () => ({
   recordSuccess: vi.fn(async () => {}),
 }));
 vi.mock('../events/taskEvents.js', () => ({ publishTaskStarted: vi.fn() }));
-vi.mock('../tick-stats.js', () => ({ incrementActionsToday: vi.fn(async () => {}) }));
+vi.mock('../guidance.js', () => ({ getGuidance: async () => null }));
+vi.mock('../alertness/index.js', () => ({ canDispatch: () => true }));
+vi.mock('../recovery-loop.js', () => ({ startRecoveryLoop: vi.fn(), stopRecoveryLoop: vi.fn() }));
+vi.mock('../capability-probe.js', () => ({ startProbeLoop: vi.fn() }));
+vi.mock('../tick-stats.js', () => ({ recordTickExecution: vi.fn(async () => {}), incrementActionsToday: vi.fn(async () => {}) }));
 vi.mock('../account-usage.js', () => ({ proactiveTokenCheck: vi.fn(async () => {}) }));
 
 vi.mock('../pre-flight-check.js', () => ({
@@ -84,6 +88,8 @@ vi.mock('../dispatch-dedup.js', () => ({ findDuplicateSibling: vi.fn(async () =>
 
 import { routeQiumiTask } from '../routing/qiumi-router.js';
 import { buildQiumiSource } from '../lib/qiumi-source.js';
+import { runTickSafe } from '../tick-loop.js';
+import { resetTickStateForTests } from '../tick-state.js';
 import { dispatchNextTask } from '../dispatcher.js';
 
 const now = new Date().toISOString();
@@ -94,9 +100,9 @@ const fullRow = { ...qiumi, payload: { qiumi_source: buildQiumiSource({ title: q
 
 /** 按 SQL 形状回答，不靠调用次序 */
 function wireQueries() {
-  mockQuery.mockImplementation(async (sql) => {
-    if (/UPDATE tasks SET claimed_by = \$1/.test(sql)) return { rows: [{ id: _candidatePool[0]?.id??'q1' }] };
-    if (/SELECT \* FROM tasks WHERE id = \$1/.test(sql)) return { rows: [_candidatePool[0]??fullRow] };
+  mockQuery.mockImplementation(async (sql, params) => {
+    if (/UPDATE tasks SET claimed_by = \$1/.test(sql)) return { rows: [{ id: params[1] }] };
+    if (/SELECT \* FROM tasks WHERE id = \$1/.test(sql)) return { rows: [_candidatePool.find(task => task.id === params[0]) ?? fullRow] };
     if (/count\(\*\)::int AS n FROM tasks/.test(sql) && /openclaw-agent/.test(sql)) return { rows: [{ n: 0 }] };
     return { rows: [] };
   });
@@ -129,4 +135,43 @@ describe('受控代码选择不使用 AI 预算',()=>{
  it('目标实际 CPU 满保持不执行',async()=>{_fleet=[{id:'us-mac-m4',online:true,pressure:0.96}];_candidatePool=[codeTask];expect((await dispatchNextTask(null,{codeOnly:true})).dispatched).toBe(false);expect(mockScriptDispatch).not.toHaveBeenCalled();});
  it('过期健康报告给出明确队列原因且不点火',async()=>{_fleet=[{id:'us-mac-m4',online:false,pressure:1,admission_reason:'worker_health_stale'}];_candidatePool=[codeTask];await dispatchNextTask(null,{codeOnly:true});expect(mockTaskEvent.mock.calls[0][3].reason).toBe('worker_health_stale');expect(mockScriptDispatch).not.toHaveBeenCalled();});
  it('普通任务在池满时仍不得派发',async()=>{_candidatePool=[normal];expect((await dispatchNextTask(null)).reason).toBe('pool_c_full');expect(mockScriptDispatch).not.toHaveBeenCalled();});
+});
+
+it('本轮已成功的任务即使再次可见也不重复执行', async () => {
+  _candidatePool = [codeTask, { ...codeTask, id: 'code2' }];
+  await dispatchNextTask(null, { codeOnly: true, excludeTaskIds: [codeTask.id] });
+  expect(mockScriptDispatch).toHaveBeenCalledTimes(1);
+  expect(mockScriptDispatch.mock.calls[0][0].id).toBe('code2');
+});
+
+it('自动 KR 查询要求排除确定性脚本', async () => {
+  _budget.dispatchAllowed = true;
+  await dispatchNextTask(['g1'], { excludeCode: true });
+  expect(selectOptions()).toContainEqual(expect.objectContaining({ excludeCode: true }));
+});
+
+it('补位时池满只探测独立容量，不触发驱逐', async () => {
+  const result = await dispatchNextTask(['g1'], { excludeCode: true, excludeTaskIds: ['done'] });
+  expect(result.reason).toBe('pool_c_full');
+  expect(mockSelectNextDispatchableTask.mock.calls[0][1]).toEqual(['done']);
+  expect(mockQuery.mock.calls.some(([sql]) => sql.includes('SELECT priority FROM tasks'))).toBe(false);
+});
+
+it('自动补位经真实派发器逐单检查主机压力，第三单不点火', async () => {
+  resetTickStateForTests();
+  vi.stubEnv('CECELIA_TICK_HARD_OFF', '0');
+  try {
+    _candidatePool = ['one', 'two', 'three'].map(id => ({ ...codeTask, id }));
+    mockScriptDispatch.mockImplementation(async task => {
+      if (task.id === 'two') _fleet[0].pressure = 0.99;
+      return { outcome: 'proceed' };
+    });
+    await runTickSafe('loop');
+    expect(mockScriptDispatch.mock.calls.map(([task]) => task.id)).toEqual(['one', 'two']);
+    expect(mockTaskEvent).toHaveBeenCalledWith(expect.anything(), 'three', 'script_host_resource_wait',
+      expect.objectContaining({ reason: 'host_pressure' }));
+  } finally {
+    vi.unstubAllEnvs();
+    resetTickStateForTests();
+  }
 });
