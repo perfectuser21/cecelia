@@ -234,3 +234,83 @@ it.each(['unchanged', 'new_owner', 'new_claim', 'lease_expired', 'cancelled'])(
   expect(launch).toHaveBeenCalledTimes(1);
   expect(hits).toEqual([]);
 });
+
+async function directed(path, id) {
+  const {default:express}=await import('express');
+  const {default:request}=await import('supertest');
+  const app=express();
+  app.use(express.json());
+  app.use((await import('../../routes/execution.js')).default);
+  app.use((await import('../../routes/tasks.js')).default);
+  return request(app).post(path==='now'?'/dispatch-now':'/tasks/'+id+'/dispatch').send({task_id:id});
+}
+
+for (const route of ['now','task']) {
+  it.each(['容量耗尽','项目冲突','已有认领','原运行','有头会话','失去授权'])('定向 '+route+' 拒绝%s并保持原记录', async reason=>{
+    const id=await enqueue(repo,{revoke:reason==='失去授权'});
+    const db=harness.pool;
+    if(reason==='容量耗尽') await db.query("INSERT INTO tasks(id,status,task_type,executor_kind,payload) VALUES($1,'in_progress','codex_dev','external-worker','{}')",[randomUUID()]);
+    if(reason==='项目冲突') await db.query("INSERT INTO tasks(id,status,task_type,project_id) SELECT $2,'in_progress','dev',project_id FROM tasks WHERE id=$1",[id,randomUUID()]);
+    if(reason==='已有认领') await db.query("UPDATE tasks SET claimed_by='other',claimed_at=now() WHERE id=$1",[id]);
+    if(reason==='原运行') await db.query("UPDATE tasks SET status='in_progress',claimed_by='other',claimed_at=now(),payload=payload||'{\"current_run_id\":\"original\"}' WHERE id=$1",[id]);
+    if(reason==='有头会话') await db.query("UPDATE tasks SET task_type='dev',created_at='2026-07-01',executor_kind='headed-session',claimed_by='other',claimed_at=now() WHERE id=$1",[id]);
+    const read=async()=> (await db.query('SELECT *,xmin::text AS version FROM tasks WHERE id=$1',[id])).rows;
+    const before=await read();
+    const response=await directed(route,id);
+    expect(response.status,JSON.stringify(response.body)).toBe(409);
+    expect(await read()).toEqual(before);
+    expect(hits).toEqual([]);
+    expect((await db.query('SELECT * FROM task_runs')).rows).toEqual([]);
+  });
+}
+
+it.each(['now','task'])('定向 %s 通过正式路由认领并启动本地 Worker',async route=>{
+  const id=await enqueue(repo);
+  const response=await directed(route,id);
+  expect(response.status,JSON.stringify(response.body)).toBe(route==='now'?200:202);
+  const run=route==='now'?response.body.runId:response.body.run_id;
+  expect(run).toBeTruthy();
+  const {rows}=await harness.pool.query(`SELECT t.status,t.claimed_by,t.claimed_at,r.context->'coding_launch' AS launch
+    FROM tasks t JOIN task_runs r ON r.task_id=t.id AND r.run_id=t.payload->>'current_run_id'
+    WHERE t.id=$1 AND r.run_id=$2`,[id,run]);
+  expect(rows).toEqual([{status:'in_progress',claimed_by:expect.stringMatching(/.+/),claimed_at:expect.any(Date),
+    launch:expect.objectContaining({status:'accepted',repo,run_id:run})}]);
+  await vi.waitFor(()=>expect(fs.existsSync(path.join(root,'runs',id,run,'model-input.json'))).toBe(true));
+});
+
+it.each(['同一任务','最后一席','自动与定向'])('%s争用时仅一次启动',async kind=>{
+  const id=await enqueue(repo);
+  const other=kind==='同一任务'?id:await enqueue(ws);
+  const [a,b]=await Promise.all([directed('now',id),kind==='自动与定向'?dispatchNextTask(null):directed('task',other)]);
+  const accepted=Number(a.status===200)+Number(kind==='自动与定向'?b.dispatched:b.status===202);
+  expect(accepted).toBe(1);
+  expect(hits.filter(url=>url==='/coding/runs/start')).toHaveLength(1);
+  const {rows}=await harness.pool.query("SELECT id,status,claimed_by,payload FROM tasks WHERE status='in_progress' OR claimed_by IS NOT NULL");
+  expect(rows).toHaveLength(1);
+  expect(rows[0].claimed_by).toBeTruthy();
+  const run=rows[0].payload.current_run_id;
+  expect((await harness.pool.query('SELECT run_id FROM task_runs')).rows).toEqual([{run_id:run}]);
+  await vi.waitFor(()=>expect(fs.existsSync(path.join(root,'runs',rows[0].id,run,'model-input.json'))).toBe(true));
+});
+
+it.each([false,true])('定向启动被明确拒绝，仅归还本次认领，期间换主 %s',async changed=>{
+  const id=await enqueue(repo);
+  const db=harness.pool;
+  const original=globalThis.fetch;
+  let attempted=false;
+  vi.stubGlobal('fetch',async(url,options)=>{
+    if(String(url)!==endpoint+'/coding/runs/start') return original(url,options);
+    attempted=true;
+    if(changed) await db.query("UPDATE tasks SET claimed_by='successor',claimed_at=clock_timestamp(),payload=payload||'{\"current_run_id\":\"successor-run\"}' WHERE id=$1",[id]);
+    return Response.json({error:'coding_runner_unavailable'},{status:503});
+  });
+  const response=await directed('task',id);
+  expect(attempted).toBe(true);
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  const {rows:[task]}=await db.query('SELECT status,claimed_by,claimed_at,payload FROM tasks WHERE id=$1',[id]);
+  if(changed) expect(task).toMatchObject({status:'in_progress',claimed_by:'successor',payload:{current_run_id:'successor-run'}});
+  else {
+    expect(task).toMatchObject({status:'queued',claimed_by:null,claimed_at:null});
+    expect(task.payload.current_run_id).toBeUndefined();
+  }
+});
