@@ -16,6 +16,8 @@ changelog:
 
 > 本文主体记录 2026 年 3–8 月的实现，旧流程、路径及数量不代表当前启用状态。现役 CI 查 [CI_PIPELINE.md](CI_PIPELINE.md) 和本分支 YAML；运行版本与状态查 Brain API。不得按此历史图恢复旧执行器。
 
+> **现行开发检查**：DevGate 已退役。必需 CI 的 scripts 任务通过 `scripts/dev/check.mjs` 运行 `scripts/dev/__tests__/` 等测试。部分测试复制并调用 `scripts/quickcheck.sh`，开发者本地运行 QuickCheck 仍为可选。
+
 > **历史边界**：下文组件、版本与目录仅属于当时快照；当前入口以文首指针为准。
 
 ---
@@ -139,7 +141,7 @@ packages/engine/
 ├── skills/dev/               /dev 工作流定义（v3.4.1）
 │   ├── SKILL.md
 │   └── steps/                00~11 共 12 个步骤
-├── scripts/devgate/          DevGate 检查脚本（6 个）
+├── scripts/devgate/          旧检查脚本（已退役）
 └── features/feature-registry.yml  Feature 注册表 SSOT
 ```
 
@@ -172,7 +174,7 @@ packages/engine/
 |------|------|
 | `facts-check.mjs` | Brain 代码事实一致性检查 |
 | `check-version-sync.sh` | Brain 版本 4 文件同步验证 |
-| `devgate/` | 6 个 DevGate 检查脚本 |
+| `devgate/` | 历史检查目录（已退役） |
 | `brain-deploy.sh` | Brain 部署 |
 | `brain-reload.sh` | Brain 热重载 |
 | `brain-rollback.sh` | Brain 版本回滚 |
