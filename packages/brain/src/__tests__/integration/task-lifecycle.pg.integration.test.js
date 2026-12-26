@@ -1,0 +1,102 @@
+import { execFileSync } from 'node:child_process';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { seedTask, taskLeaseFixture } from '../helpers/task-lease-pg-fixture.js';
+import { claimTaskWithLease, setBrainLease } from '../../lib/task-lease.js';
+import { finishTaskLease } from '../../lib/task-lease-finish.js';
+import { inspectLifecycle, reconcileLifecycle } from '../../lib/task-lifecycle.js';
+
+let fx, pool;
+const worker = { task_type: 'content-pipeline', executor_kind: 'external-worker' };
+const request = id => ({ id, rowVersion: 0, actor: 'reviewer', reason: '核对租约和原成功回执' });
+
+beforeEach(async () => {
+  fx = await taskLeaseFixture();
+  pool = fx.pool;
+  await pool.query(`ALTER TABLE tasks ADD row_version integer NOT NULL DEFAULT 0,
+    ADD blocked_reason text, ADD blocked_at timestamptz, ADD blocked_until timestamptz,
+    ADD driver_heartbeat_at timestamptz, ADD quality_gate text DEFAULT 'pending',
+    ADD review_status text DEFAULT 'pending'`);
+});
+afterEach(async () => { await fx?.close(); });
+
+async function claimed() {
+  const taskId = await seedTask(pool, worker);
+  const claimer = 'pipeline-worker';
+  const claim = await claimTaskWithLease(pool, {
+    taskId, claimer, executorKind: worker.executor_kind, start: true, leaseSeconds: 120, onExpire: 'fail',
+  });
+  expect(claim.status).toBe(200);
+  return { taskId, claimer, claimEpoch: claim.body.claim_epoch };
+}
+
+async function drifted() {
+  const owner = await claimed();
+  const receipt = await finishTaskLease(pool, {
+    ...owner, status: 'completed', result: { artifact: 'manifest', count: 2 },
+  }, { afterTransition: async () => {} });
+  expect(receipt.status).toBe(200);
+  await pool.query("UPDATE tasks SET status='in_progress' WHERE id=$1", [owner.taskId]);
+  return owner.taskId;
+}
+
+it('按类型区分活跃租约、运行、历史未知和待核验交付，排除专属回收器', async () => {
+  const { taskId } = await claimed();
+  const unknown = await seedTask(pool, { status: 'blocked', task_type: 'historical' });
+  const running = await seedTask(pool, { status: 'in_progress' });
+  const merged = await seedTask(pool, { status: 'blocked', task_type: 'dev' });
+  await seedTask(pool, { status: 'in_progress', task_type: 'codex_dev' });
+  await pool.query("UPDATE tasks SET updated_at=now()-interval '90 days'");
+  await pool.query("INSERT INTO task_runs(task_id,run_id) VALUES ($1,'live')", [running]);
+  await pool.query("UPDATE tasks SET pr_merged_at=now() WHERE id=$1", [merged]);
+  const rows = await inspectLifecycle(pool);
+  expect(Object.fromEntries(rows.map(r => [r.id, r.reason]))).toEqual({
+    [taskId]: 'active_lease', [unknown]: 'unknown_type', [running]: 'open_run', [merged]: 'unverified_delivery',
+  });
+  expect(await inspectLifecycle(pool, { type: worker.task_type })).toHaveLength(1);
+  for (const id of [taskId, unknown, running, merged]) {
+    await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
+  }
+});
+
+it('只恢复有原回执的错挂状态，并发重放仅写一次审计且不派生任务', async () => {
+  const id = await drifted();
+  const query = execFileSync(process.execPath, ['scripts/task-lifecycle.mjs', '--id', id], {
+    env: { ...process.env, PGOPTIONS: '-c search_path=' + fx.schema }, encoding: 'utf8',
+  });
+  expect(JSON.parse(query).counts).toEqual({ [worker.task_type]: { ready_to_close: 1 } });
+  expect(query).not.toContain('manifest');
+  expect(await inspectLifecycle(pool)).toMatchObject([{ id, group: 'ready_to_close' }]);
+  await expect(reconcileLifecycle(pool, { ...request(id), rowVersion: 1 })).rejects.toMatchObject({ statusCode: 409 });
+  const results = await Promise.all([reconcileLifecycle(pool, request(id)), reconcileLifecycle(pool, request(id))]);
+  expect(results.map(r => r.replayed).sort()).toEqual([false, true]);
+  expect(await inspectLifecycle(pool, { id })).toMatchObject([{ group: 'terminal', status: 'completed' }]);
+  expect((await pool.query('SELECT id, claimed_by, row_version FROM tasks')).rows).toEqual([{ id, claimed_by: null, row_version: 1 }]);
+  expect((await pool.query("SELECT payload FROM task_events WHERE event_type='lifecycle_reconciled'")).rows)
+    .toMatchObject([{ payload: { actor: 'reviewer', from: 'in_progress', to: 'completed', evidence: { result_sha256: expect.any(String) } } }]);
+});
+
+it.each([
+  "UPDATE tasks SET status='blocked', blocked_reason='owner_decision', blocked_at=now(), blocked_until=now()+interval '1 day' WHERE id=$1",
+  "UPDATE tasks SET blocked_reason='owner_decision' WHERE id=$1",
+  "UPDATE tasks SET claimed_by='next' WHERE id=$1",
+  "UPDATE tasks SET review_status='rejected' WHERE id=$1",
+  "UPDATE tasks SET result=result-'external_execution' WHERE id=$1",
+  "UPDATE task_leases SET claimed_at=claimed_at+interval '1 microsecond' WHERE task_id=$1",
+  "INSERT INTO task_runs(task_id,run_id) VALUES ($1,'next')",
+  "INSERT INTO tasks(id,parent_task_id,status) VALUES (gen_random_uuid(),$1,'in_progress')",
+])('锁内复核后拒绝发生变化的证据 %s', async sql => {
+  const id = await drifted();
+  await pool.query(sql, [id]);
+  const before = await inspectLifecycle(pool, { id });
+  await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
+  expect(await inspectLifecycle(pool, { id })).toEqual(before);
+});
+
+it('Brain 自派租约无需外部领取者，外部领取者变更仍视为冲突', async () => {
+  const id = await seedTask(pool, { status: 'in_progress', executor_kind: 'native-agent' });
+  await setBrainLease(pool, id, 120);
+  expect(await inspectLifecycle(pool, { id })).toMatchObject([{ group: 'executing', reason: 'active_lease' }]);
+  const { taskId } = await claimed();
+  await pool.query("UPDATE tasks SET claimed_by='other' WHERE id=$1", [taskId]);
+  expect(await inspectLifecycle(pool, { id: taskId })).toMatchObject([{ group: 'pending_verification', reason: 'conflicting_execution' }]);
+});
