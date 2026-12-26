@@ -132,14 +132,21 @@ export async function deactivateRetiredBrainJobs(pool, jobNames, collectedAt) {
 }
 
 const RECURRING_STATUS = new Map([
-  ['accepted', '正常'], ['failed', '失败'], ['expired', '失败'], ['error', '失败'],
+  ['accepted', '正常'], ['failed', '失败'], ['expired', '失败'], ['error', '失败'], ['business_blocked', '失败'],
   ['missed', '静默'], ['skipped_overlap', '静默'],
+  ['created', '无记录'], ['unknown', '无记录'],
 ]);
 
-function completedState(r) {
-  if (!r.complete || r.run_status !== 'success' || r.dispatches !== r.attempts
-    || (r.current_run && r.current_run !== r.run_id)) return 'unconfirmed';
-  const receipt = receiptForRun(r, { script: { run_id: r.run_id, stdout: r.stdout } });
+function terminalState(r) {
+  const failed = r.task_status === 'failed';
+  if (!r.complete || r.dispatches !== r.attempts || (r.current_run && r.current_run !== r.run_id)
+    || (r.script_run && r.script_run !== r.run_id)) return failed ? 'failed' : 'unconfirmed';
+  const receipt = receiptForRun(r, { script: { run_id: r.script_run, stdout: r.stdout } });
+  if (['业务阻断', 'blocked'].includes(receipt.status)) return 'business_blocked';
+  if (failed) return 'failed';
+  if (r.run_status !== 'success') return 'unconfirmed';
+  if (receipt.status === '待核') return 'pending_review';
+  if (receipt.status === '已接力') return 'handed_off';
   if (['failed', 'error', 'timeout', 'cancelled'].includes(receipt.status)) return 'failed';
   if (r.result.business_receipt || r.is_script || ['script', 'openclaw-agent'].includes(r.context.source)) {
     if (!['completed', 'success', 'succeeded', 'pass'].includes(receipt.status)) return 'unconfirmed';
@@ -149,9 +156,9 @@ function completedState(r) {
 
 function instanceState(r) {
   if (r.blocked_reason === 'unclaimed_expired') return 'expired';
-  if (['failed', 'cancelled', 'canceled', 'timeout'].includes(r.task_status)) return 'failed';
+  if (['failed', 'completed'].includes(r.task_status)) return terminalState(r);
+  if (['cancelled', 'canceled', 'timeout'].includes(r.task_status)) return 'failed';
   if (r.task_status === 'queued') return r.retried || r.dispatches || r.attempts ? 'requeued' : 'queued';
-  if (r.task_status === 'completed') return completedState(r);
   if (r.task_status !== 'in_progress') return 'unknown';
   if (r.dispatches > (r.attempts ?? 0)) return 'dispatched';
   if (r.run_status === 'running' && !r.ended_at) return 'running';
@@ -166,16 +173,17 @@ const RECURRING_LEDGER_QUERY = `
       t.payload->>'recurring_slot' AS slot, t.id AS task_id, t.status AS task_status, t.blocked_reason,
       t.payload->'script_attempts'->0 IS NOT NULL AS retried,
       t.payload->>'script_run_id' AS current_run,
+      t.result #>> '{script,run_id}' AS script_run,
       t.task_type = 'script_run' OR t.result->'script' IS NOT NULL OR t.payload->>'script_run_id' IS NOT NULL AS is_script
     FROM tasks t WHERE t.trigger_source = 'recurring'
     ORDER BY plan_id, slot, t.created_at DESC, t.id DESC
   )
   SELECT p.id, p.title, p.cron_expression, p.last_run_at, p.next_run_at, p.last_run_status,
     i.*, a.*,
-    CASE WHEN i.task_status = 'completed' AND a.run_status = 'success'
+    CASE WHEN i.task_status IN ('completed', 'failed') AND i.script_run = a.run_id
               AND a.result->>'business_receipt' IS NULL THEN (
       SELECT t.result #>> '{script,stdout}' FROM tasks t
-      WHERE t.id = i.task_id AND t.result #>> '{script,run_id}' = a.run_id
+      WHERE t.id = i.task_id
     ) END AS stdout,
     (SELECT count(*)::int FROM dispatch_events d
                 WHERE d.task_id = i.task_id AND d.event_type = 'dispatched') AS dispatches
@@ -252,7 +260,7 @@ export async function syncRecurringLedger(pool, now = new Date()) {
           OR ops_schedule_entries.registered_via IS DISTINCT FROM EXCLUDED.registered_via`,
       [label, r.cron_expression || '', r.next_run_at ?? null, state,
         cronApproxIntervalSec(r.cron_expression), r.last_started_at ?? null,
-        r.last_success_at ?? null, RECURRING_STATUS.get(state) ?? '无记录', collectedAt],
+        r.last_success_at ?? null, RECURRING_STATUS.get(state) ?? null, collectedAt],
     );
   }
   await pool.query(
