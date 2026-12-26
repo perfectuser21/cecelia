@@ -83,14 +83,14 @@ export function frozenManifestCases(getDb) {
     await expectEvidence(task, true);
   });
 
-  it.each(['额外性能报告', '独立命名基线'])('全量直绑及阶段验收允许%s', async kind => {
+  it.each(['额外性能报告', '独立命名基线', '大写基线摘要', '大写清单摘要'])('全量直绑及阶段验收允许%s', async kind => {
     const task = frozenTask();
     const { ship_candidate:c, coding_pathway_verification:v, coding_pathway_stage_verification:g,
       coding_pathway_selection:s } = task.result;
     const items = c.evidence;
     if (kind === '额外性能报告') {
       items.splice(-1, 0, { ...items[0], path:'/fixtures/run-candidate-perf.log', sha256:hash('性能') });
-    } else {
+    } else if (kind === '独立命名基线') {
       for (const row of items) row.path = row.path.replace('run-base-', 'run-reference-');
     }
     const order = [items[4], items[2], items[3], items[1], ...items.slice(5, -1), items[0]];
@@ -100,6 +100,11 @@ export function frozenManifestCases(getDb) {
     v.evidence = items.map(item => ({ criterion:item.path, ref:item.path, sha256:item.sha256 }));
     g.evidence = v.evidence.slice(1);
     g.pending_criteria = s.acceptance.slice(0, 1);
+    if (kind.startsWith('大写')) {
+      const row = kind === '大写基线摘要' ? items[4] : items.at(-1);
+      row.sha256 = row.sha256.toUpperCase();
+      c.dod_evidence[row.path] = row.sha256;
+    }
     const stage = { ship_candidate:c, coding_pathway_stage_verification:g };
     const start = { coding_pathway_selection:s };
     expect(codingPathwayMutationError({ ...task, result:start }, stage, task.status)).toBeNull();
@@ -121,6 +126,7 @@ export function frozenManifestCases(getDb) {
   it('冻结清单覆盖双版本报告且 JS 和 PostgreSQL 一致拒绝异常证据', async () => {
     for (const [name, mutate] of [
       ['完整清单', null],
+      ['未映射报告改变摘要大小写', rows => { rows[4].sha256 = rows[4].sha256.toUpperCase(); }],
       ['替换未映射内容', rows => { rows[4].sha256 = hash('替换'); }],
       ['伪清单', (rows, c, v) => { rows[5].sha256 = c.dod_evidence.独验 = v.evidence[4].sha256 = hash('伪'); }],
       ['缺元数据', rows => rows.shift()],
