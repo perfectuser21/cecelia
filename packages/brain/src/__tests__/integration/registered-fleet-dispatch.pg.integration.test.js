@@ -83,6 +83,7 @@ beforeEach(async () => {
     // 复制已经迁移的正式列；所有数据和写入均留在本例的独立 schema。
     for (const table of ['tasks','work_routing_receipts','task_dependencies','task_leases','harness_gap_dependencies','initiative_runs',
       'map_scope_repositories','execution_nodes','execution_node_versions','system_registry','execution_grants','task_runs',
+      'callback_queue','capacity_reservations','kernel_controller_sessions','headed_task_takeovers',
       'working_memory','circuit_breaker_states','decision_log','task_events','device_locks','cecelia_events','workflows','harness_attempts']) {
       await db.query('CREATE TABLE '+table+' AS TABLE public.'+table+' WITH NO DATA');
     }
