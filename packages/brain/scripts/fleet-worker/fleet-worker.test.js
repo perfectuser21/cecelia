@@ -1839,3 +1839,47 @@ describe('worker 5xx 必须留下真实原因（run 2a813900 生产实证）', (
     }
   });
 });
+
+describe('脚本复核缓存高压', () => {
+  const headers = { 'x-cecelia-script-pressure': '1' };
+  const check = server => request(server, 'GET', '/health', { headers });
+
+  it('仅旧高压并发复核一次，保留原健康时间和普通报告', async () => {
+    const { createFleetWorkerServer } = await loadServerContract();
+    const health = safeHealth(1);
+    health.resources.cpu_pressure_percent = 90;
+    let now = Date.parse(health.observed_at);
+    const probeHealth = vi.fn(async () => health);
+    const execFileFn = vi.fn(async file => file === 'sysctl'
+      ? '{ 1.50 6.00 5.00 }' : 'System-wide memory free percentage: 60%');
+    const server = createFleetWorkerServer({ platform: 'darwin', probeHealth, execFileFn, now: () => now });
+    const original = JSON.parse((await request(server, 'GET', '/health')).body);
+    expect(JSON.parse((await check(server)).body)).toEqual(original);
+    expect(execFileFn).not.toHaveBeenCalled();
+    now += 25_000;
+    const replies = await Promise.all([check(server), check(server)]);
+    for (const response of [...replies, await check(server)]) {
+      expect(JSON.parse(response.body)).toEqual({ ...original, script_pressure: {
+        observed_at: new Date(now).toISOString(), cpu_pressure_percent: 25, memory_pressure_percent: 40,
+      } });
+    }
+    expect(JSON.parse((await request(server, 'GET', '/health')).body)).toEqual(original);
+    expect(probeHealth).toHaveBeenCalledTimes(1);
+    expect(execFileFn).toHaveBeenCalledTimes(2);
+    server.close();
+  });
+
+  it.each(['System-wide memory free percentage: 101%', 'unknown', null])('内存值无法确认时拒绝复核 %s', async value => {
+    const { createFleetWorkerServer } = await loadServerContract();
+    const health = safeHealth(1);
+    health.resources.memory_pressure_percent = 100;
+    const execFileFn = vi.fn(async file => file === 'sysctl' ? '{ 1 2 3 }' : value ?? new Promise(() => {}));
+    const server = createFleetWorkerServer({ platform: 'darwin', probeHealth: async () => health,
+      execFileFn, now: () => Date.parse(health.observed_at) + 25_000 });
+    await request(server, 'GET', '/health');
+    expect((await check(server)).statusCode).toBe(503);
+    expect((await check(server)).statusCode).toBe(503);
+    expect(execFileFn).toHaveBeenCalledTimes(2);
+    server.close();
+  }, 1000);
+});
