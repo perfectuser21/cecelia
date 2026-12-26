@@ -188,6 +188,7 @@ coding_pathway_context() {
     if [[ "$1" == dev && -n "$2" ]]; then
         printf '先读取本发布版的统一开发 Skill：%s\n' "$DEV_SKILL_PATH"
         echo '通过 /dev 读取固定版 P-Stack 的 Poteto Mode 和适用 PLAY。以 BRAIN_API_URL 读回原单 coding_pathway_selection，首次登记，恢复时沿用已登记的 PLAY 和版本。完整交付授权下读取同版 autonomous-run 与适用的 autopilot-full。'
+        echo '首次登记 coding_pathway_selection.actor 必须原样使用原单 claimed_by，不得填 codex:<current_run_id>。领取者为空、与本次派工或已冻结的身份不一致时停止写入并报告。'
         echo '执行权和恢复由 dispatcher 持有，勿重新认领或启动本机监督者。受保护分阶段运行仅限本轮授权。'
         echo '遇到 needs_rebase，保留原分支产出与原 PR，在原授权内按 P-Stack 同步基线并重新验证。技术中断先读回再接续，不另建单。用户叫停、失权、授权不足或需产品决策时停机。'
         echo '交付须有未参与实现者的独立评审和最新基线与候选完整 HEAD 的双版实测证据（ship_candidate.evidence、dod_evidence），不得代验。缺证、CI 或审批未通过不得合并。'
