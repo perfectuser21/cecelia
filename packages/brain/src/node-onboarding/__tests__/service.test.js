@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
+import { prepareScriptDispatch, scriptRunIdFor } from '../../script-executor.js';
 import { createTask } from '../../actions.js';
 import { createOnboardingService } from '../service.js';
 import { createActionsWriterTables } from '../../__tests__/fixtures/actions-writer-pg.js';
@@ -212,8 +213,21 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
       expect(candidate?.id).toBe(sample.id);
       expect(await selectNextDispatchableTask(null, [], { excludeCode: true })).toBeNull();
       expect((await claimDispatchCandidate(db, candidate, 'test', { codeOnly: true })).rowCount).toBe(1);
-      await db.query("UPDATE tasks SET status='in_progress' WHERE id=$1", [sample.id]);
+      expect(await prepareScriptDispatch(candidate, { pool: db })).toMatchObject({ outcome: 'proceed' });
+      await db.query("UPDATE tasks SET status='in_progress',payload=payload || $2 WHERE id=$1",
+        [sample.id, { script_run_id: scriptRunIdFor(sample.id, 1) }]);
       expect(await countAutoDispatchInProgress()).toBe(1);
+    });
+
+    it('脚本主机并发已满时释放采集认领', async () => {
+      const { sample } = await schedule();
+      await db.query(`INSERT INTO tasks(task_type,executor_kind,status,payload)
+        VALUES('script_run','script','in_progress',$1)`, [{ host_id: sample.payload.host }]);
+      const candidate = await select();
+      expect((await claimDispatchCandidate(db, candidate, 'test', { codeOnly: true })).rowCount).toBe(1);
+      const result = await prepareScriptDispatch(candidate, { pool: db, env: { SCRIPT_HOST_CONCURRENCY: '1' } });
+      expect(result.outcome).toBe('skip');
+      expect((await select())?.id).toBe(sample.id);
     });
 
     it('未找到接入原单的正式来源时不创建采集', async () => {
@@ -248,6 +262,8 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
       ['命令', { cmd: 'node other.mjs' }],
       ['主机', { host: 'other-worker' }],
       ['环境变量', { env: { TASK_ONBOARDING_REQUEST: 'changed' } }],
+      ['冒用执行标识', { script_run_id: 'other' }],
+      ['预填主机标识', { host_id: 'other' }],
       ['工作目录', { cwd: '/tmp' }],
       ['产物路径', { artifact_paths: ['/tmp/other'] }],
       ['超时限制', { timeout_sec: 3600 }],
@@ -261,6 +277,7 @@ suite('机器接入真实数据库闭环（隔离 schema）', () => {
 
     it.each([
       ['设备已停用', "UPDATE system_registry SET status='inactive' WHERE id=$1", 'machine'],
+      ['接入回执被替换', "UPDATE tasks SET result='{}' WHERE id=$1", 'enroll'],
       ['接入失效', "UPDATE tasks SET status='failed' WHERE id=$1", 'enroll'],
       ['缺少接入回执', 'DELETE FROM work_routing_receipts WHERE task_id=$1', 'enroll'],
       ['缺少采集回执', 'DELETE FROM work_routing_receipts WHERE task_id=$1', 'sample'],

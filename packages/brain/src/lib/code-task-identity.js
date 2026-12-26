@@ -1,4 +1,4 @@
-import { deterministicScriptSql } from './code-script-policy.js';
+import { workflowScriptSql } from './code-script-policy.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SERIAL = /^[A-Za-z0-9_-]{1,100}$/;
@@ -7,7 +7,7 @@ const SERIAL = /^[A-Za-z0-9_-]{1,100}$/;
 export function codeTaskIdentitySql(task, receipt) {
   if (![task, receipt].every(alias => /^[a-z_]+$/.test(alias))) throw new Error('unsafe identity alias');
   return `jsonb_build_object(
-    'canonical_code', ${deterministicScriptSql(task)},
+    'canonical_code', ${workflowScriptSql(task)},
     'multi_task', ${task}.payload->'multi_task',
     'workflow_id', ${task}.payload->>'workflow_id',
     'parent_task_id', ${task}.parent_task_id::text,

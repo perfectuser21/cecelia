@@ -159,8 +159,9 @@ describe('预检拒绝只处理选中时仍由普通队列持有的同一行', (
     recordDispatchResult.mockImplementation(stats.recordDispatchResult);
     await pool.query(`
       ALTER TABLE tasks ADD COLUMN description text, ADD COLUMN prd_content text, ADD COLUMN queued_at timestamptz,
-        ADD COLUMN goal_id uuid, ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz;
-      ALTER TABLE work_routing_receipts ADD COLUMN work_kind text, ADD COLUMN canonical_task_type text, ADD COLUMN evidence jsonb;
+        ADD COLUMN goal_id uuid, ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz, ADD COLUMN trigger_source text;
+      CREATE TABLE system_registry(id uuid, type text, name text, status text, metadata jsonb);
+      ALTER TABLE work_routing_receipts ADD COLUMN work_kind text, ADD COLUMN canonical_task_type text, ADD COLUMN evidence jsonb, ADD COLUMN created_at timestamptz;
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
       CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);
       CREATE TABLE dispatch_events (LIKE public.dispatch_events INCLUDING ALL);
