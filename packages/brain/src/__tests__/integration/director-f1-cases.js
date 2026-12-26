@@ -1,0 +1,200 @@
+import { selectNextDispatchableTask } from '../../dispatch-helpers.js';
+import { claimDispatchCandidate } from '../../lib/project-dispatch.js';
+import { expect, it, vi } from 'vitest';
+import centralManifest from '../../../config/map-manifests/cecelia.v1.json';
+import { submitManifestDraft, activateManifest } from '../../map/manifest-store.js';
+import { runProjection } from '../../map/projector.js';
+import { resolveF1Scope } from '../../workflow-foundation/director-f1.js';
+import { implementationImpactDatabase } from '../fixtures/implementation-impact-db.js';
+
+const cases = [
+  {
+    "request": {
+      "kind": "coding",
+      "request_id": "9c3e7554-d1c3-4d29-ba9b-fa618ab91720",
+      "area_id": "bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358",
+      "project_id": "b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1",
+      "title": "test(director): 验证无精确授权的 F1 请求保留串行",
+      "goal": "调用正式 Director 入口的路由构造函数，验证缺少精确授权时，宽泛 F1 请求保持串行，不能获得冻结的并发资格。仅新增服务端在本请求冻结清单中指定的一个测试文件，接入已有必需检查。使用独立工作区、原任务执行权和正式 PR，遵守既有单次发布保护。不改业务实现、版本、配置或其他文件，不另派任务。",
+      "depends_on": []
+    },
+    "server_exact_path": "scripts/ci/__tests__/basic-director-f1-serial.test.mjs"
+  },
+  {
+    "request": {
+      "kind": "coding",
+      "request_id": "48a5c338-3e17-495a-b815-48cc3064a71b",
+      "area_id": "bdf1f5c1-77bd-4c4c-9f6e-e7c1fc46f358",
+      "project_id": "b55270d7-c3c3-4b94-9fa3-8ec55b44c8f1",
+      "title": "test(map): 验证 F1 验收清单逐文件唯一归属",
+      "goal": "调用正式地图路径归属函数，验证两份验收清单中的文件分别唯一属于 F1，同时确认更具体的非 F1 路径不会被宽泛 F1 误收。仅新增服务端在本请求冻结清单中指定的一个测试文件，接入已有必需检查。使用独立工作区、原任务执行权和正式 PR，遵守既有单次发布保护。不改业务实现、版本、配置或其他文件，不另派任务。",
+      "depends_on": []
+    },
+    "server_exact_path": "scripts/ci/__tests__/basic-director-f1-ownership.test.mjs"
+  }
+];
+const { area_id, project_id } = cases[0].request;
+const grant = { area_id, project_id, coding: { map_node: 'F1' }, expires_at: '2099-01-01T00:00:00Z' };
+const repo = 'perfectuser21/cecelia';
+
+async function projectF1(fixture, revision, path, manifest = centralManifest) {
+  const { db } = fixture;
+  const scopeKey = 'cecelia';
+  const sourceDecisionId = manifest.source_decision_id;
+  await db.query(`UPDATE map_scope_repositories SET adapter_config=$1
+    WHERE scope_key='cecelia' AND repo='cecelia'`, [{ aliases: [repo], path }]);
+  await db.query(`INSERT INTO decisions(id,category,topic,decision,status)
+    VALUES($1,'feature','map','隔离投影','active')`, [sourceDecisionId]);
+  const { id } = await submitManifestDraft({ scopeKey, manifest, sourceDecisionId }, { db });
+  const { projection } = await activateManifest({ scopeKey, manifestId: id }, {
+    db, projector: ({ client, manifestVersion: m }) => runProjection({ client, manifestId: id,
+      manifestDigest: m.digest, scopeKey, manifest: m.manifest, factRevisions: { cecelia: revision } }),
+  });
+  const capabilities = await db.query("SELECT node_key FROM map_projection_nodes WHERE run_id=$1 AND node_type='capability'", [projection.runId]);
+  expect(capabilities.rows).toHaveLength(11);
+  return projection.runId;
+}
+
+it('两条 F1 请求分别绑定唯一文件，拒绝变更意图、缺证、重叠和中央别名冲突', async () => {
+  const fixture = await implementationImpactDatabase();
+  const { db } = fixture;
+  try {
+    const run = await projectF1(fixture, 'a'.repeat(40));
+    for (const { request, server_exact_path } of cases) {
+      expect(await resolveF1Scope(db, request, grant)).toMatchObject({
+        status: 'frozen', map_node: 'F1', projection_run_id: run, exact_paths: [server_exact_path],
+      });
+      for (const key of Object.keys(request)) {
+        expect(await resolveF1Scope(db, { ...request, [key]: 'changed' }, grant)).toBeNull();
+      }
+      expect(await resolveF1Scope(db, { ...request, exact_paths: [server_exact_path] }, grant)).toBeNull();
+    }
+    const { request } = cases[0];
+    const resolve = (patch = {}) => resolveF1Scope(db, request, { ...grant, ...patch });
+    for (const patch of [{ area_id: project_id }, { project_id: area_id }, { expires_at: '2000-01-01T00:00:00Z' },
+      { coding: { map_node: 'F2' } }, { coding: { map_node: 'F1', request_map_nodes: { [request.request_id]: 'F2' } } }]) {
+      expect(await resolve(patch)).toBeNull();
+    }
+    await db.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
+      VALUES('other','other','legacy-ledger-v1',$1)`, [{ aliases: [repo] }]);
+    expect(await resolve()).toBeNull();
+    await db.query("DELETE FROM map_scope_repositories WHERE scope_key='other'");
+    for (const config of [{}, { aliases: ['other/cecelia'] }, { aliases: [repo], source_repo: repo }]) {
+      await db.query("UPDATE map_scope_repositories SET adapter_config=$1 WHERE repo='cecelia'", [config]);
+      expect(await resolve()).toBeNull();
+    }
+    await db.query("UPDATE map_scope_repositories SET adapter_config=$1 WHERE repo='cecelia'", [{ aliases: [repo] }]);
+    expect(await resolve()).toBeTruthy();
+    await db.query("UPDATE map_projection_nodes SET attributes='{}' WHERE run_id=$1 AND node_key='F2'", [run]);
+    expect(await resolve()).toBeNull();
+    await db.query("DELETE FROM map_projection_nodes WHERE run_id=$1 AND node_key='F2'", [run]);
+    expect(await resolve()).toBeNull();
+  } finally {
+    await fixture.close();
+  }
+});
+
+it.each([
+  { path_prefixes: ['scripts/'] },
+  { path_prefixes: ['scripts/ci/'] },
+  { exact_paths: [cases[0].server_exact_path] },
+])('活动清单和投影一致时仍拒绝其他能力的同级或更具体归属 %j', async conflict => {
+  const fixture = await implementationImpactDatabase();
+  try {
+    const manifest = structuredClone(centralManifest);
+    Object.assign(manifest.capabilities.find(cap => cap.key === 'F2'), conflict);
+    await projectF1(fixture, 'a'.repeat(40), undefined, manifest);
+    expect(await resolveF1Scope(fixture.db, cases[0].request, grant)).toBeNull();
+    if (conflict.exact_paths) {
+      expect((await resolveF1Scope(fixture.db, cases[1].request, grant))?.exact_paths).toEqual([cases[1].server_exact_path]);
+    }
+  } finally {
+    await fixture.close();
+  }
+});
+
+export async function verifyF1Dispatch(fixture, repository, enableManagedCodingDispatch) {
+  const { pool, env } = fixture;
+  await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
+  await pool.query("INSERT INTO projects(id,name,area_id) VALUES($1,'隔离项目',$2)", [project_id, area_id]);
+  const run = await projectF1(fixture, repository.head, repository.path);
+  await enableManagedCodingDispatch(pool);
+  env.DIRECTOR_INTAKE_WRITE = '1';
+  env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, workflows: [] }]);
+  vi.stubEnv('DIRECTOR_INTAKE_WRITE', env.DIRECTOR_INTAKE_WRITE);
+  vi.stubEnv('DIRECTOR_PROJECT_ROUTES', env.DIRECTOR_PROJECT_ROUTES);
+  const send = async body => (await fixture.request('/workflow-foundation/director/requests', body)).body;
+  const ids = [];
+  for (const { request, server_exact_path } of cases) {
+    expect(await send({ ...request, exact_paths: [server_exact_path] })).toMatchObject({ error: 'director_input_invalid' });
+    expect(await send({ ...request, goal: '改变意图' })).toMatchObject({ outcome: 'unavailable' });
+    const result = await send(request);
+    expect(result).toMatchObject({ outcome: 'queued' });
+    ids.push(result.task_id);
+    expect(await send(request)).toMatchObject({ outcome: 'duplicate', task_id: result.task_id });
+    expect(await send({ ...request, goal: '改变意图' })).toMatchObject({ reason: 'request_conflict' });
+    const { rows: [row] } = await pool.query(`SELECT t.payload,r.evidence FROM tasks t JOIN work_routing_receipts r
+      ON r.task_id=t.id AND r.id::text=t.payload->>'routing_receipt_id' WHERE t.id=$1`, [result.task_id]);
+    expect(row.payload).toMatchObject({ map_scope: ['F1'], base_repo: repo, base_sha: repository.head,
+      director_coding_scope: { status: 'frozen', exact_paths: [server_exact_path], projection_run_id: run } });
+    expect(row.evidence.director_coding_scope).toEqual(row.payload.director_coding_scope);
+  }
+  const select = () => selectNextDispatchableTask(null, []);
+  const claim = async task => (await claimDispatchCandidate(pool, task, 'fixture-worker')).rowCount;
+  const first = await select();
+  expect(ids).toContain(first?.id);
+  const other = ids.find(id => id !== first.id);
+  await pool.query('UPDATE tasks SET project_id=NULL WHERE id=$1', [first.id]);
+  expect(await selectNextDispatchableTask(null, [other])).toBeFalsy();
+  expect(await claim({ ...first, project_id: null })).toBe(0);
+  await pool.query('UPDATE tasks SET project_id=$2 WHERE id=$1', [first.id, project_id]);
+  for (const patch of [{ director_coding_scope: null }, { routing_receipt_id: null },
+    { director_request_hash: 'a'.repeat(64) }, { base_repo: 'other/cecelia' }]) {
+    const payload = { ...first.payload, ...patch };
+    await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1', [first.id, payload]);
+    expect(await selectNextDispatchableTask(null, [other])).toBeFalsy();
+    expect(await claim({ ...first, payload })).toBe(0);
+  }
+  await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1', [first.id, first.payload]);
+  expect(await Promise.all([claim(first), claim(first)]).then(rows => rows.sort())).toEqual([0, 1]);
+  expect(await claim(first)).toBe(0);
+  const second = await select();
+  expect(second?.id).toBe(other);
+  expect(second.payload.branch).not.toBe(first.payload.branch);
+  const denied = async () => {
+    expect(await select()).toBeFalsy();
+    expect(await claim(second)).toBe(0);
+    expect((await pool.query('SELECT claimed_by FROM tasks WHERE id=$1', [second.id])).rows[0].claimed_by).toBeNull();
+  };
+  vi.stubEnv('DIRECTOR_PROJECT_ROUTES', '[]');
+  await denied();
+  vi.stubEnv('DIRECTOR_PROJECT_ROUTES', env.DIRECTOR_PROJECT_ROUTES);
+  await pool.query('INSERT INTO task_dependencies(from_task_id,to_task_id) VALUES($1,$2)', [second.id, first.id]);
+  await denied();
+  await pool.query('DELETE FROM task_dependencies WHERE from_task_id=$1', [second.id]);
+  for (const task of [first, second]) {
+    await pool.query("UPDATE tasks SET description='目标已漂移' WHERE id=$1", [task.id]);
+    await denied();
+    await pool.query('UPDATE tasks SET description=$2 WHERE id=$1', [task.id, task.description]);
+  }
+  const frozen = first.payload.director_coding_scope;
+  for (const patch of [{ branch: second.payload.branch }, { director_coding_scope: { ...frozen, status: 'serial' } },
+    { director_coding_scope: { ...frozen, exact_paths: second.payload.director_coding_scope.exact_paths } }]) {
+    await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1', [first.id, { ...first.payload, ...patch }]);
+    await denied();
+  }
+  await pool.query('UPDATE tasks SET payload=$2 WHERE id=$1', [first.id, first.payload]);
+  const { rows: [projection] } = await pool.query('SELECT projection_digest FROM map_projection_runs WHERE id=$1', [run]);
+  await pool.query('UPDATE map_projection_runs SET projection_digest=$2 WHERE id=$1', [run, 'c'.repeat(64)]);
+  await denied();
+  await pool.query('UPDATE map_projection_runs SET projection_digest=$2 WHERE id=$1', [run, projection.projection_digest]);
+  await pool.query("UPDATE execution_grants SET state='revoked'");
+  await denied();
+  await pool.query("UPDATE execution_grants SET state='active'");
+  await pool.query("UPDATE map_scope_repositories SET adapter_config='{}' WHERE repo='cecelia'");
+  await denied();
+  await pool.query("UPDATE map_scope_repositories SET adapter_config=$1 WHERE repo='cecelia'", [{ aliases: [repo], path: repository.path }]);
+  expect(await claim(second)).toBe(1);
+  const claimed = await pool.query("SELECT id FROM tasks WHERE project_id=$1 AND claimed_by='fixture-worker'", [project_id]);
+  expect(claimed.rows.map(row => row.id).sort()).toEqual(ids.sort());
+}
