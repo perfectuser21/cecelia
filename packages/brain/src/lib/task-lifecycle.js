@@ -6,6 +6,7 @@ const snapshot = `
  SELECT t.id, t.task_type, t.status, t.row_version, t.executor_kind, t.claimed_by,
         t.updated_at, t.started_at, t.claimed_at, t.driver_heartbeat_at, t.completed_at, t.review_status, t.quality_gate,
         t.pr_status, t.pr_merged_at, t.pr_url IS NOT NULL AS has_pr,
+        t.blocked_reason, t.blocked_at, t.blocked_until,
         t.error_message IS NOT NULL OR t.blocked_detail IS NOT NULL AS has_conflict,
         t.result->'handoff'->>'verdict' AS handoff_verdict,
         t.result->'independent_e2e'->>'verdict' AS acceptance,
@@ -82,7 +83,10 @@ function classify(row) {
     }
     return result('executing', 'open_run');
   }
-  if (['blocked', 'in_progress'].includes(status) && verifiedReceipt(row)) {
+  if (row.blocked_reason !== null || row.blocked_at !== null || row.blocked_until !== null) {
+    return result('pending_verification', 'blocked_context');
+  }
+  if (status === 'in_progress' && verifiedReceipt(row)) {
     evidence.result_sha256 = receipt.result_sha256;
     return result('ready_to_close', 'released_worker_receipt');
   }

@@ -13,6 +13,7 @@ beforeEach(async () => {
   fx = await taskLeaseFixture();
   pool = fx.pool;
   await pool.query(`ALTER TABLE tasks ADD row_version integer NOT NULL DEFAULT 0,
+    ADD blocked_reason text, ADD blocked_at timestamptz, ADD blocked_until timestamptz,
     ADD driver_heartbeat_at timestamptz, ADD quality_gate text DEFAULT 'pending',
     ADD review_status text DEFAULT 'pending'`);
 });
@@ -75,6 +76,8 @@ it('只恢复有原回执的错挂状态，并发重放仅写一次审计且不�
 });
 
 it.each([
+  "UPDATE tasks SET status='blocked', blocked_reason='owner_decision', blocked_at=now(), blocked_until=now()+interval '1 day' WHERE id=$1",
+  "UPDATE tasks SET blocked_reason='owner_decision' WHERE id=$1",
   "UPDATE tasks SET claimed_by='next' WHERE id=$1",
   "UPDATE tasks SET review_status='rejected' WHERE id=$1",
   "UPDATE tasks SET result=result-'external_execution' WHERE id=$1",
@@ -84,6 +87,7 @@ it.each([
 ])('锁内复核后拒绝发生变化的证据 %s', async sql => {
   const id = await drifted();
   await pool.query(sql, [id]);
+  const before = await inspectLifecycle(pool, { id });
   await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
-  expect((await pool.query('SELECT status FROM tasks WHERE id=$1', [id])).rows[0].status).toBe('in_progress');
+  expect(await inspectLifecycle(pool, { id })).toEqual(before);
 });
