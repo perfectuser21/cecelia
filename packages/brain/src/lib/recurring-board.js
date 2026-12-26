@@ -1,4 +1,5 @@
-import { recurringOwner } from './recurring-owner.js';
+import { JOURNEY_ORGANIZATION_SQL } from './journey-organization.js';
+import { recurringOwner, ownership, readDepartments } from './recurring-owner.js';
 
 const boardQuery = `
   WITH recent AS (
@@ -18,7 +19,7 @@ const boardQuery = `
       COALESCE(t.payload->>'recurring_task_id', to_jsonb(t)->>'recurring_task_id')
     WHERE t.trigger_source = 'recurring'
   )
-  SELECT p.id AS plan_id, p.title, p.cron_expression, p.next_run_at,
+  SELECT p.id AS plan_id, p.template#>>'{payload,workflow_id}' AS workflow_id, p.title, p.cron_expression, p.next_run_at,
          t.id, t.status, t.owner_role, t.executor_kind, t.queued_at, t.slot,
          t.dept, t.agent, t.has_snapshot, t.retried,
          ARRAY(SELECT d.created_at FROM dispatch_events d
@@ -74,19 +75,51 @@ function instance(row, currentOwner) {
   };
 }
 
+async function readWorkflows(db, plans, dispatches) {
+  const ids = new Set();
+  for (const { workflow_id } of [...plans, ...dispatches]) {
+    if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(workflow_id)) ids.add(workflow_id.toLowerCase());
+  }
+  const { rows } = await db.query(`
+    SELECT w.id AS workflow_id, w.key AS workflow_key,
+           (${JOURNEY_ORGANIZATION_SQL}) AS organization
+    FROM workflows w JOIN capabilities c ON c.id = w.capability_id
+    WHERE w.id = ANY($1::uuid[])`, [[...ids]]);
+  return new Map(rows.map(row => [row.workflow_id, row]));
+}
+
 export async function recurringBoard(db) {
   const { rows } = await db.query(boardQuery);
+  const { rows: dispatches } = await db.query(`
+    SELECT id, payload#>>'{workflow_definition,workflow_id}' AS workflow_id
+    FROM tasks WHERE task_type = 'workflow_dispatch'
+    ORDER BY created_at DESC, id`);
+  const workflows = await readWorkflows(db, rows, dispatches);
+  const departments = await readDepartments(db);
+  function trace(row, planId) {
+    const workflow = workflows.get(row.workflow_id?.toLowerCase());
+    const organization = workflow?.organization ?? null;
+    return {
+      workflow_id: workflow?.workflow_id ?? null,
+      workflow_key: workflow?.workflow_key ?? null,
+      organization, ownership: ownership(planId, departments, organization),
+    };
+  }
+
   const plans = new Map();
   for (const row of rows) {
     const id = row.plan_id;
     if (!plans.has(id)) {
       plans.set(id, {
         id, title: row.title, cron_expression: row.cron_expression, next_run_at: row.next_run_at,
-        owner: recurringOwner(id), runs: [],
+        owner: recurringOwner(id), ...trace(row, id), runs: [],
       });
     }
     const plan = plans.get(id);
     if (row.id) plan.runs.push(instance(row, plan.owner));
   }
-  return { plans: [...plans.values()] };
+  return {
+    plans: [...plans.values()],
+    workflow_dispatches: dispatches.map(row => ({ id: row.id, owner: null, ...trace(row, null) })),
+  };
 }
