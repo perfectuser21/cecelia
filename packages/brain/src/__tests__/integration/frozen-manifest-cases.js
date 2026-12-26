@@ -29,6 +29,8 @@ function frozenTask() {
       orchestrator:'codex-bridge', director_request:true, base_sha:'d'.repeat(40) },
     result:{
       coding_pathway_selection:{ ...play, intent:'校验报告', acceptance:Object.keys(bindings) },
+      coding_pathway_stage_verification:{ ...identity, ...play, stage:'candidate', verdict:'recorded',
+        evidence:proof.slice(1), pending_criteria:['来源'] },
       coding_pathway_verification:{ ...identity, ...play, verdict:'pass', evidence:proof },
       ship_candidate:{ ...candidate, stage:'candidate', merged:false, pr_state:'OPEN', evidence,
         dod_evidence:Object.fromEntries(proof.map(e => [e.criterion, e.sha256])) },
@@ -50,7 +52,7 @@ export function frozenManifestCases(getDb) {
     }
   });
 
-  it.each(['换序', '追加'])('全量直绑的报告允许%s', async action => {
+  it.each(['换序', '追加', '插入', '无阶段凭证插入'])('全量直绑的报告允许%s', async action => {
     const task = frozenTask();
     const { ship_candidate:c, coding_pathway_verification:v, coding_pathway_selection:s } = task.result;
     const bind = (criterion, row) => {
@@ -63,7 +65,9 @@ export function frozenManifestCases(getDb) {
     if (action === '换序') [rows[1], rows[2]] = [rows[2], rows[1]];
     else {
       const extra = { ...rows[0], path:'/fixtures/run-candidate-perf.log', sha256:hash('追加') };
-      rows.push(extra);
+      if (action === '追加') rows.push(extra);
+      else rows.splice(-1, 0, extra);
+      if (action === '无阶段凭证插入') delete task.result.coding_pathway_stage_verification;
       bind('追加', extra);
     }
     const patch = { ship_candidate:c, coding_pathway_verification:v };
