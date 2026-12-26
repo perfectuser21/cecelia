@@ -20,9 +20,11 @@ const KR_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const KR_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const mockPool = vi.hoisted(() => ({ query: vi.fn() }));
 const mockCreateRoutedTask = vi.hoisted(() => vi.fn());
+const requestDispatchWake = vi.hoisted(() => vi.fn());
 vi.mock('../../db.js',async()=>({default:(await import('./helpers/task-mutation-pool.js')).taskMutationFixturePool((...args)=>mockPool.query(...args))}));
 vi.mock('../../domain-detector.js', () => ({ detectDomain: () => ({ domain: 'agent_ops' }) }));
 vi.mock('../../work-routing-store.js', () => ({ createRoutedTask: mockCreateRoutedTask }));
+vi.mock('../../lib/dispatch-wake.js', () => ({ requestDispatchWake }));
 
 let router;
 beforeAll(async () => {
@@ -50,6 +52,7 @@ function coding(body = {}) {
 function resetRouteMocks() {
   mockPool.query.mockReset();
   mockCreateRoutedTask.mockReset();
+  requestDispatchWake.mockReset();
   mockCreateRoutedTask.mockImplementation(async (_pool, request) => ({
     task_id: 'routed-task',
     routing_receipt_id: 'routed-receipt',
@@ -64,6 +67,34 @@ function resetRouteMocks() {
     },
   }));
 }
+
+describe('task-tasks routes — queued dispatch wake', () => {
+  let app;
+  beforeEach(() => {
+    resetRouteMocks();
+    app = createApp();
+  });
+
+  it('新建 queued 任务提交后请求一次异步派发', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    const res = await request(app).post('/tasks').send(coding({ title: 'Wake queued task' }));
+
+    expect(res.status).toBe(201);
+    expect(requestDispatchWake).toHaveBeenCalledOnce();
+    expect(requestDispatchWake).toHaveBeenCalledWith('task-created');
+  });
+
+  it('新建非 queued 任务不触发派发', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    const res = await request(app).post('/tasks').send(coding({
+      title: 'Keep pending task asleep',
+      status: 'pending_postdeploy',
+    }));
+
+    expect(res.status).toBe(201);
+    expect(requestDispatchWake).not.toHaveBeenCalled();
+  });
+});
 
 describe('task-tasks routes — tenant scope at ingress', () => {
   let app;

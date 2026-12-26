@@ -35,6 +35,8 @@ vi.mock('../events/taskEvents.js', () => ({
 
 const mockEmit = vi.fn().mockResolvedValue(undefined);
 vi.mock('../event-bus.js', () => ({ emit: mockEmit }));
+const requestDispatchWake = vi.hoisted(() => vi.fn());
+vi.mock('../lib/dispatch-wake.js', () => ({ requestDispatchWake }));
 
 // ── 导入被测模块（必须在 vi.mock 之后）──────────────────
 // isolate:false 修复：不在顶层 await import，改为 beforeAll + vi.resetModules()
@@ -575,6 +577,7 @@ describe('task-updater', () => {
       expect(sql).toContain("status = 'blocked'");
       const params = taskQuery.mock.calls[0][1];
       expect(params[0]).toBe('task-001');
+      expect(requestDispatchWake).toHaveBeenCalledWith('task-queued');
     });
 
     it('应当在任务不在 blocked 状态时返回失败', async () => {

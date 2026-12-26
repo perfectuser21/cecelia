@@ -80,11 +80,12 @@ async function task({project=aggregate,status='queued',type='codex_dev',payload=
   return id;
 }
 
-async function registered({project=aggregate,status='queued',receipt='current',physical=repo,headed=false}={}) {
+async function registered({project=aggregate,status='queued',receipt='current',physical=repo,headed=false,
+  branch='cp-product',mapScope=['skill_distribution']}={}) {
   const receiptId=randomUUID();
-  const evidence={registered_coding:true,base_ref:'refs/heads/main',base_repo:physical,base_sha:'a'.repeat(40),branch:'cp-product'};
+  const evidence={registered_coding:true,base_ref:'refs/heads/main',base_repo:physical,base_sha:'a'.repeat(40),branch};
   const slug=physical.split('/')[1];
-  const payload={...evidence,change_kind:'bugfix',work_kind:'coding_mutation',repo:slug,map_scope:['skill_distribution'],routing_receipt_id:receiptId};
+  const payload={...evidence,change_kind:'bugfix',work_kind:'coding_mutation',repo:slug,map_scope:mapScope,routing_receipt_id:receiptId};
   if (headed) {
     delete payload.registered_coding;
     delete evidence.registered_coding;
@@ -120,6 +121,81 @@ it('同仓在途编码继续互斥', async () => {
   await registered({status:'in_progress'});
   await registered();
   expect(await select()).toBeNull();
+});
+
+it('同仓正式受管编码在不同分支且冻结范围不相交时可并行', async () => {
+  await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  const id=await registered({branch:'cp-scope-b',mapScope:['skill_runtime']});
+  expect((await select())?.id).toBe(id);
+});
+
+it.each([
+  ['同一分支','cp-scope-a',['skill_runtime']],
+  ['范围重叠','cp-scope-b',['skill_distribution']],
+  ['候选范围为空','cp-scope-b',[]],
+])('同仓正式受管编码在%s时保持互斥', async (_name,branch,mapScope) => {
+  await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  await registered({branch,mapScope});
+  expect(await select()).toBeNull();
+});
+
+it('同仓在途任务的收据已被替换时保持互斥', async () => {
+  const peer=await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  const {rows:[current]}=await fixture.client.query('SELECT * FROM work_routing_receipts WHERE task_id=$1',[peer]);
+  await fixture.client.query(`INSERT INTO work_routing_receipts
+    (id,task_id,anchor_generation,repo,map_scope,evidence,supersedes_receipt_id)
+    VALUES($1,$2,2,$3,$4,$5,$6)`,[randomUUID(),peer,current.repo,
+    JSON.stringify(current.map_scope),JSON.stringify(current.evidence),current.id]);
+  await registered({branch:'cp-scope-b',mapScope:['skill_runtime']});
+  expect(await select()).toBeNull();
+});
+
+it('同仓独立单按状态顺序领取且不会重复返回已领取任务', async () => {
+  const first=await registered({branch:'cp-scope-a',mapScope:['skill_distribution']});
+  const second=await registered({branch:'cp-scope-b',mapScope:['skill_runtime']});
+  expect((await select())?.id).toBe(first);
+  await fixture.client.query("UPDATE tasks SET status='in_progress' WHERE id=$1",[first]);
+  expect((await select())?.id).toBe(second);
+});
+
+it('隔离环境中的两张独立模拟单在五轮实测中快速启动且执行区间重叠', async () => {
+  const samples=[];
+  for(let round=0;round<5;round++){
+    const project=randomUUID();
+    const queuedAt=performance.now();
+    const first=await registered({project,branch:`cp-overlap-a-${round}`,mapScope:[`scope-a-${round}`]});
+    const second=await registered({project,branch:`cp-overlap-b-${round}`,mapScope:[`scope-b-${round}`]});
+    expect((await select())?.id).toBe(first);
+    const firstStart=performance.now();
+    await fixture.client.query("UPDATE tasks SET status='in_progress' WHERE id=$1",[first]);
+    expect((await select())?.id).toBe(second);
+    const secondStart=performance.now();
+    const execute=async start=>{await new Promise(resolve=>setTimeout(resolve,50));return {start,end:performance.now()};};
+    const [a,b]=await Promise.all([execute(firstStart),execute(secondStart)]);
+    samples.push({
+      first_start_ms:firstStart-queuedAt,
+      second_start_ms:secondStart-queuedAt,
+      overlap_ms:Math.min(a.end,b.end)-Math.max(a.start,b.start),
+    });
+    await fixture.client.query("UPDATE tasks SET status='completed' WHERE id=ANY($1)",[[first,second]]);
+  }
+  expect(samples.every(sample=>sample.second_start_ms<1000&&sample.overlap_ms>20)).toBe(true);
+  console.log('managed project overlap evidence',JSON.stringify(samples));
+});
+
+it.each(['failed','completed'])('同仓任务进入 %s 终态后释放项目互斥', async status => {
+  const active=await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  const next=await registered({branch:'cp-scope-a',mapScope:['skill_distribution']});
+  expect(await select()).toBeNull();
+  await fixture.client.query('UPDATE tasks SET status=$2 WHERE id=$1',[active,status]);
+  expect((await select())?.id).toBe(next);
+});
+
+it('刷新执行目录后仍从数据库收据判定同仓隔离', async () => {
+  await registered({status:'in_progress',branch:'cp-scope-a',mapScope:['skill_distribution']});
+  const id=await registered({branch:'cp-scope-b',mapScope:['skill_runtime']});
+  await directory.refresh({pool:fixture.db});
+  expect((await select())?.id).toBe(id);
 });
 
 it('无法确认在途任务路由时保持项目互斥', async () => {
@@ -185,11 +261,12 @@ const workspaceGrants = ['managed-coding-workspace'].map(profile_id => ({
   profile_id, repo_scope: [workspace], surface: 'harness', provider: 'codex', account_id: 'team6', state: 'active',
 }));
 
-async function workspaceTask({ status = 'queued', receiptBranch = 'cp-workspace-product' } = {}) {
+async function workspaceTask({ status = 'queued', branch = 'cp-workspace-product',
+  mapScope = ['customer_first_success'], receiptBranch = branch } = {}) {
   const receiptId = randomUUID();
   const payload = {
-    repo: 'zenithjoy-workspace', base_repo: workspace, base_sha: 'd'.repeat(40), branch: 'cp-workspace-product',
-    work_kind: 'coding_mutation', change_kind: 'bugfix', map_scope: ['customer_first_success'], routing_receipt_id: receiptId,
+    repo: 'zenithjoy-workspace', base_repo: workspace, base_ref: 'refs/heads/main', base_sha: 'd'.repeat(40), branch,
+    work_kind: 'coding_mutation', change_kind: 'bugfix', map_scope: mapScope, routing_receipt_id: receiptId,
   };
   const id = await task({ status, payload });
   await fixture.client.query(`INSERT INTO work_routing_receipts
@@ -211,6 +288,12 @@ it('同一 Workspace 的另一张在途原单保持互斥', async () => {
   await workspaceTask({status: 'in_progress'});
   await workspaceTask();
   expect(await select(workspaceGrants)).toBeNull();
+});
+
+it('同一 Workspace 的隔离分支和不相交范围可并行', async () => {
+  await workspaceTask({status:'in_progress',branch:'cp-workspace-a',mapScope:['customer_first_success']});
+  const id=await workspaceTask({branch:'cp-workspace-b',mapScope:['customer_onboarding']});
+  expect((await select(workspaceGrants))?.id).toBe(id);
 });
 
 it.each([
