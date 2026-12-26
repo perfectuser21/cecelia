@@ -33,6 +33,7 @@ suite('脚本收尾真实PG与runner闭环', () => {
     await admin.query(`CREATE SCHEMA ${schema}`);
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema},public` });
     await pool.query(`CREATE TABLE tasks(id uuid PRIMARY KEY,title text,task_type text,status text,executor_kind text,
+      trigger_source text,recurring_task_id uuid,
       payload jsonb,result jsonb,error_message text,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),
       completed_at timestamptz,parent_task_id uuid,claimed_by text,claimed_at timestamptz,started_at timestamptz);
       CREATE TABLE system_registry(id uuid PRIMARY KEY,type text,name text,description text,status text,metadata jsonb,

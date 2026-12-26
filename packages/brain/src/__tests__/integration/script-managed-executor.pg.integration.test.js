@@ -31,6 +31,7 @@ beforeAll(async()=>{
     INSERT INTO system_registry(id,type,name,status) VALUES('ed3555dc-4777-446c-bdf0-d928d6a08ef1','machine','mac-mini-m4-us','active');
     CREATE TABLE schema_version(version TEXT PRIMARY KEY,description TEXT,applied_at TIMESTAMPTZ);
     CREATE TABLE tasks(id UUID PRIMARY KEY,title TEXT DEFAULT 'fixture',task_type TEXT DEFAULT 'script_run',status TEXT,
+      trigger_source TEXT,recurring_task_id UUID,
       priority TEXT DEFAULT 'P2',executor_kind TEXT DEFAULT 'script',payload JSONB DEFAULT '{}',result JSONB DEFAULT '{"handoff":{"schema_version":"v1","next_steps":[]}}',
       claimed_by TEXT,claimed_at TIMESTAMPTZ,started_at TIMESTAMPTZ,completed_at TIMESTAMPTZ,
       updated_at TIMESTAMPTZ DEFAULT NOW(),error_message TEXT,parent_task_id UUID,project_id UUID,summary TEXT);
