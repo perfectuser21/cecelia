@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { supportsProtectedShipping, WORKSPACE_REPO } = require('./managed-coding-repositories.cjs');
@@ -110,12 +110,13 @@ function createCodingRunner({
     };
   }
 
-  function inspect(identity) {
+  function inspect(identity, readOnly = false) {
     const run = files(identity);
     const saved = readJson(run.request);
     if (!saved) return { status: 'not_found' };
     if (!sameRun(saved, identity)) throw failure('coding_run_identity_conflict');
     const state = readJson(run.state);
+    if (readOnly) return state ?? { status:'unknown' };
     const submitted = readJson(run.submitted);
     if (LIVE.has(state?.status) && submitted?.run_id === identity.run_id) {
       if (processGroupGone(submitted.supervisor_pid)) {
@@ -238,6 +239,49 @@ function createCodingRunner({
   return Object.freeze({ start, inspect, inspectShipping, maintenance });
 }
 
+function nativeUsage(root) {
+  try {
+    const file = path.join(root, 'usage.json');
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 65536 || stat.uid !== process.getuid() || stat.nlink !== 1) return {};
+    const batches = readJson(file);
+    if (!batches?.length || !batches.every(batch => Array.isArray(batch) && batch.length)) return {};
+    const turns = batches.flat();
+    const usage = {};
+    for (const key of ['input_tokens','output_tokens','cached_input_tokens']) {
+      if (turns.every(turn => Number.isSafeInteger(turn?.[key]) && turn[key] >= 0)) {
+        usage[key] = turns.reduce((sum, turn) => sum + turn[key], 0);
+      }
+    }
+    return usage;
+  } catch { return {}; }
+}
+
+function sampleGroup() {
+  let peak = 0;
+  let busy = false;
+  const sample = () => {
+    if (busy) return;
+    busy = true;
+    const probe = execFile('/bin/ps', ['-axo','pid=,pgid=,rss='], { timeout:1500 }, (error, output) => {
+      busy = false;
+      if (error) return;
+      let current = 0;
+      for (const line of output.trim().split('\n')) {
+        const [pid, group, rss] = line.trim().split(/\s+/).map(Number);
+        if (group === process.pid && pid !== process.pid && pid !== probe.pid && rss > 0) current += rss;
+      }
+      peak = Math.max(peak, current);
+    });
+  };
+  const timer = setInterval(sample, 5000);
+  sample();
+  return () => {
+    clearInterval(timer);
+    return peak ? { peak_rss_mb: Math.ceil(peak / 1024) } : {};
+  };
+}
+
 async function supervise(root, launcher, digest, uid) {
   const state = path.join(root, 'state.json');
   fs.writeFileSync(path.join(root, 'supervisor.lock'), '', { mode: 0o600, flag: 'wx' });
@@ -245,9 +289,17 @@ async function supervise(root, launcher, digest, uid) {
     verifiedLauncher(launcher, digest, uid);
     writeJson(state, { status: 'running' });
     const requestFile = path.join(root, 'request.json');
+    const started = performance.now();
     const child = spawn(launcher,[requestFile],{cwd:root,stdio:'ignore'});
-    const [exitCode,signal] = await once(child,'exit');
-    writeJson(state,{status:'exited',exit_code:exitCode,signal});
+    const stopSampling = sampleGroup();
+    let exitCode, signal, memory;
+    try {
+      [exitCode,signal] = await once(child,'exit');
+    } finally {
+      memory = stopSampling();
+    }
+    const metrics = { execution_duration_ms: Math.round(performance.now() - started), ...memory, ...nativeUsage(root) };
+    writeJson(state,{status:'exited',exit_code:exitCode,signal,metrics});
   } catch {
     writeJson(state, { status: 'exited', exit_code: null, error: 'coding_launcher_failed' });
   }

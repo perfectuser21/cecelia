@@ -1,4 +1,5 @@
 'use strict';
+const { dockerTiming } = require('./script-runner.cjs');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
@@ -27,7 +28,7 @@ function createScriptDockerAdapter({ run = execute, assertCanLaunch=()=>{} } = {
       catch(error) { if (/^Error(?: response from daemon)?: No such (?:object|container):/m.test(error.stderr ?? '')) return null; throw error; }
       const value=JSON.parse(result.stdout)?.[0];
       if(!value || !/^[a-f0-9]{64}$/.test(value.Id)) throw new Error('script_container_inspect_invalid');
-      return {id:value.Id,name:value.Name?.replace(/^\//,''),status:value.State.Status,
+      return {...dockerTiming(value.State),id:value.Id,name:value.Name?.replace(/^\//,''),status:value.State.Status,
         exit_code:value.State.ExitCode,labels:value.Config?.Labels ?? {}};
     },
     async logs(id) {

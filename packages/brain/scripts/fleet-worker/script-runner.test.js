@@ -23,7 +23,9 @@ async function setup() {
       containers.set(name,{ id,name,status:'created',command,exit_code:null,stdout:'' }); return id; },
     async inspect(id) { return [...containers.values()].find((c) => c.id===id || c.name===id) ?? null; },
     async start(id) { starts++; const c=await this.inspect(id); c.status='running';
-      const result=await exec('/bin/sh',['-c',c.command]); c.stdout=result.stdout;c.exit_code=0;c.status='exited'; },
+      const started=performance.now();
+      const result=await exec('/bin/sh',['-c',c.command]); c.execution_duration_ms=Math.round(performance.now()-started);
+      c.stdout=result.stdout;c.exit_code=0;c.status='exited'; },
     async remove(id) { const c=await this.inspect(id); if(c) containers.delete(c.name); },
   };
   const options = { assertLocalResources:async()=>{},stateRoot:root,machineId:'us-mac-m4',workerId:'worker-1',bootId:'boot-1',docker,
@@ -69,6 +71,7 @@ describe('受管脚本 worker 协议', () => {
     const response=await fetch(url,{ method:'POST',headers:{authorization:`Bearer ${token}`},body:JSON.stringify(x.input) });
     expect(response.status).toBe(200);
     const result=await response.json();
+    expect(result.receipt.terminal.execution_duration_ms).toBeGreaterThanOrEqual(0);
     expect(result.receipt.terminal.stdout).toBe('managed-script-ok');
     expect(result.signature).toBe(createHmac('sha256',token).update(JSON.stringify(result.receipt)).digest('hex'));
     await x.runner.start(x.input);

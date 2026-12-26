@@ -7,6 +7,13 @@ const DIGEST=/^[a-f0-9]{64}$/;
 const BINDINGS=['reservation_id','machine_id','owner_key','intent_id','launch_generation','config_digest'];
 const digest=(value)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+function dockerTiming(state) {
+  const start = Date.parse(state.StartedAt);
+  const end = Date.parse(state.FinishedAt);
+  return state.Status === 'exited' && start > 0 && end >= start
+    ? { execution_duration_ms: end - start } : {};
+}
+
 function validateProfile(profile) {
   if (!profile || !/^[a-z0-9][a-z0-9./_-]*@sha256:[a-f0-9]{64}$/.test(profile.image)
     || !Number.isFinite(profile.cpus) || profile.cpus<=0
@@ -99,7 +106,8 @@ function createScriptRunner({stateRoot,machineId,workerId,bootId=randomUUID(),pr
       try {if(docker.logs)logs=await docker.logs(container.id);}
       catch {logs={stdout:'',stderr:'script_logs_unavailable',logs_unavailable:true};}
       const stdout=boundedText(logs.stdout,48000),stderr=boundedText(logs.stderr,4000);
-      state.terminal={exit_code:container.exit_code,stdout,stderr,timed_out:state.timed_out===true,
+      state.terminal={...(Number.isSafeInteger(container.execution_duration_ms)
+          ? { execution_duration_ms:container.execution_duration_ms } : {}),exit_code:container.exit_code,stdout,stderr,timed_out:state.timed_out===true,
         logs_truncated:logs.logs_truncated===true||stdout!==String(logs.stdout??'')||stderr!==String(logs.stderr??''),
         logs_unavailable:logs.logs_unavailable===true};save(state);
     }
@@ -202,4 +210,4 @@ function createScriptRunner({stateRoot,machineId,workerId,bootId=randomUUID(),pr
     },
   };
 }
-module.exports={createScriptRunner,loadProtectedScriptProfiles,validateScriptProfile:validateProfile};
+module.exports={dockerTiming,createScriptRunner,loadProtectedScriptProfiles,validateScriptProfile:validateProfile};

@@ -1,4 +1,5 @@
 'use strict';
+const { dockerTiming } = require('./script-runner.cjs');
 // 仅受信root桥内部构造；load/save读取root journal，绝不接受HTTP传入这些依赖。
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
@@ -45,7 +46,7 @@ function verify(value,r,id) {
   ||['PidMode','UTSMode','UsernsMode','IpcMode'].some(k=>h[k]!=null&&!['','private'].includes(h[k]))
   ||h.NanoCpus!==p.cpus*1e9||h.Memory!==p.memoryBytes||h.MemorySwap!==p.memoryBytes||h.PidsLimit!==p.pidsLimit
   ||h.LogConfig?.Type!=='local'||h.LogConfig.Config?.compress!=='false'||h.LogConfig.Config?.['max-size']!==String(p.logMaxSizeBytes)||h.LogConfig.Config?.['max-file']!==String(p.logMaxFiles))fail();
- return {id:value.Id,name:containerName(r),status:value.State.Status,exit_code:value.State.ExitCode,labels:value.Config.Labels};
+ return {...dockerTiming(value.State),id:value.Id,name:containerName(r),status:value.State.Status,exit_code:value.State.ExitCode,labels:value.Config.Labels};
 }
 function createLinuxScriptDockerAdapter({platform=process.platform,getuid=process.getuid,loadRuntime,saveRuntime,assertCanLaunch,run=promisify(execFile)}={}) {
  if(platform!=='linux'||getuid?.()!==0||[loadRuntime,saveRuntime,assertCanLaunch,run].some(fn=>typeof fn!=='function'))fail('adapter_unavailable');

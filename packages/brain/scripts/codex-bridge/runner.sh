@@ -425,7 +425,6 @@ while true; do
     fi
 
     echo "  执行 Codex（模型: ${CODEX_MODEL}，权限: $([[ -n "${CODEX_MANAGED_ARGS_FILE:-}" ]] && echo '受管' || echo '原配置')）..."
-    CODEX_OUTPUT=""
     CODEX_EXIT_CODE=0
     SHIPPING_TURN=""
     CODEX_TURN_ARGS=("${CODEX_PERMISSION_ARGS[@]}")
@@ -433,10 +432,12 @@ while true; do
         SHIPPING_TURN=$(mktemp -d "$SHIPPING_RUN_ROOT/.shipping-turn.XXXXXXXX")
         CODEX_TURN_ARGS+=(--output-last-message "$SHIPPING_TURN/final.json")
     fi
-    CODEX_OUTPUT=$(cd "$PROJECT_ROOT" && CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec \
-        --model "$CODEX_MODEL" \
-        "${CODEX_TURN_ARGS[@]}" \
-        "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
+    if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${POTETO_EXPECTED_RUN:-}" ]]; then
+        source "$SCRIPT_DIR/managed-usage.sh"
+    else
+        CODEX_OUTPUT=$(cd "$PROJECT_ROOT" && CODEX_HOME="$CODEX_HOME" "$CODEX_BIN" exec \
+            --model "$CODEX_MODEL" "${CODEX_TURN_ARGS[@]}" "$CODEX_PROMPT" 2>&1) || CODEX_EXIT_CODE=$?
+    fi
 
     # 受管 GitHub 授权不出现在日志中，即使子进程意外打印了值。
     if [[ -n "${CODEX_MANAGED_ARGS_FILE:-}" && -n "${GH_TOKEN:-}" ]]; then

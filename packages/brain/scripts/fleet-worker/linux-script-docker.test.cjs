@@ -12,6 +12,13 @@ describe('Linux root bridge Docker限制核心',()=>{
   expect(f.events.indexOf('save:creating')).toBeLessThan(f.events.indexOf('create'));expect(f.record.container_id).toBe(ID);expect(f.record.phase).toBe('bound');
   await a.start(ID);expect(f.calls.find(a=>a[0]==='start')).toEqual(['start',ID]);
  });
+ it('仅对已退出且存在起止时间的容器记录耗时',async()=>{
+  const f=fixture(),a=createLinuxScriptDockerAdapter(f.options);
+  await a.create(f.input);
+  expect(await a.inspect(ID)).not.toHaveProperty('execution_duration_ms');
+  Object.assign(f.container.State,{Status:'exited',StartedAt:'2026-01-01T00:00:01Z',FinishedAt:'2026-01-01T00:00:01.052Z'});
+  expect((await a.inspect(ID)).execution_duration_ms).toBe(52);
+ });
  it('固定local禁用压缩，单文件日志预算可启动且不增加大小或份数',async()=>{
   const f=fixture({logMaxFiles:1}),r=f.record;
   const a=createLinuxScriptDockerAdapter(f.options);await a.create({...f.input,profile:r.profile});

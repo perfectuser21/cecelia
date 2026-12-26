@@ -803,6 +803,8 @@ async function onBrainListening() {
   // Initialize Capability Probe (self-awareness — 每小时探测关键链路健康)
   const { startProbeLoop } = await import('./src/capability-probe.js');
   startProbeLoop();
+  const { startManagedMetrics } = await import('./src/lib/managed-run-metrics.js');
+  startManagedMetrics(pool);
   console.log('[Server] Capability Probe started (1h interval) - self-awareness for critical pathways');
 
 
