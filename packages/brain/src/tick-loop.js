@@ -17,7 +17,6 @@
 import { tickState } from './tick-state.js';
 import { recordTickExecution } from './tick-stats.js';
 import { runScheduler } from './tick-scheduler.js';
-import { startConsciousnessLoop } from './consciousness-loop.js';
 import { startRecoveryLoop, stopRecoveryLoop } from './recovery-loop.js';
 
 import { publishCognitiveState } from './events/taskEvents.js';
@@ -148,9 +147,6 @@ export function startTickLoop() {
   if (tickState.loopTimer.unref) {
     tickState.loopTimer.unref();
   }
-
-  // Wave 2: 启动 LLM 意识循环（每 20 分钟，独立于调度层）
-  startConsciousnessLoop();
 
   // P0 修复（2026-06-27）：启动独立任务恢复循环（默认每 5 分钟，独立于调度层）。
   // cleanupStaleClaims / autoFailTimedOutTasks 等恢复网原只接在

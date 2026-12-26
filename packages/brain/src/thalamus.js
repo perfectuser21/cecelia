@@ -313,7 +313,7 @@ const ACTION_WHITELIST = {
 
   // 认知闭环操作（v1.142.0）
   // write_self_model 已从白名单移除（PRD f63cf8e8）：self_model 写入仅允许
-  // 内部模块（consolidation / rumination / rumination-scheduler / thalamus）通过
+  // 内部模块（rumination / rumination-scheduler / thalamus）通过
   // updateSelfModel() 进行；LLM 不得作为可派发 action 提议。
   'escalate_to_cortex': { dangerous: false, description: '升级到 L2 Opus 皮层做深度战略分析' },
 

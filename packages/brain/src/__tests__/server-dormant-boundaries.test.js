@@ -40,6 +40,7 @@ function assembly(source) {
   return { modules, calls, mounts };
 }
 const dormantModules = [
+  './src/consolidation.js', './src/workflows/index.js',
   './src/emotion.js', './src/emotion-system.js', './src/dopamine.js',
   './src/task-generator-scheduler.js', './src/acceptance-public-server.js',
   './src/routes/acceptance.js', './src/routes/strategy-tree.js', './src/capability-scanner.js',
@@ -71,7 +72,7 @@ describe('真实Brain启动装配的退役边界', () => {
     ];
     for (const [path, module] of expected) expect(model.mounts.some(m => m.path === path && m.handlers.includes(module)), `${path} 必须绑定 ${module}`).toBe(true);
   });
-  it('保留任务恢复、意识loop、Notion同步与必要健康诊断与既有队列调度', () => {
+  it('保留任务恢复、意识开关、Notion同步与必要健康诊断与既有队列调度', () => {
     for (const name of ['initTickLoop', 'initConsciousnessGuard', 'runStartupRecovery', 'reAttachActiveExecutors', 'syncOrphanTasksOnStartup', 'cleanupStaleClaims', 'scheduleLegacyNotionPush', 'startProjectionJobsLoop', 'createAttemptCleanupLoop', 'startProbeLoop', 'scanEvolutionIfNeeded']) {
       expect(model.calls.some(call => call.name === name && call.module), `${name} 必须调用实际导入绑定`).toBe(true);
     }
@@ -139,6 +140,9 @@ it('执行真实非隔离启动函数时只接线现役调度，不启动旧夜�
   expect(calls).toContain('tick');
   expect(calls).toContain('scheduleLegacyNotionPush');
   expect(calls).toContain('startProjectionJobsLoop');
+  for (const retired of ['consolidation', 'conversation-consolidator', 'embedding-service', 'workflows/index']) {
+    expect(loads).not.toContain(`./src/${retired}.js`);
+  }
   expect(loads).toContain('./src/executor.js');
   expect(timers.length).toBeGreaterThan(0);
 });

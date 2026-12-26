@@ -378,7 +378,7 @@ features:
     code:
       root: packages/brain/src
       entry_files:
-        - packages/brain/src/consolidation.js
+        - packages/brain/src/conversation-consolidator.js
       language: javascript
       runtime: node
     docs:
@@ -391,7 +391,6 @@ features:
     apis: []
     tests:
       unit:
-        - packages/brain/src/__tests__/consolidation.test.js
         - packages/brain/src/__tests__/conversation-consolidator.test.js
         - packages/brain/src/__tests__/pending-conversations.test.js
         - packages/brain/src/__tests__/unified-conversations.test.js
@@ -401,11 +400,10 @@ features:
     capabilities:
       - id: memory_consolidation_core
         name: 记忆整合
-        entry_file: packages/brain/src/consolidation.js
+        entry_file: packages/brain/src/conversation-consolidator.js
         maturity: 2
         tests:
           unit:
-            - packages/brain/src/__tests__/consolidation.test.js
             - packages/brain/src/__tests__/conversation-consolidator.test.js
             - packages/brain/src/__tests__/pending-conversations.test.js
             - packages/brain/src/__tests__/unified-conversations.test.js

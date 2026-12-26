@@ -159,10 +159,6 @@ vi.mock('../cognitive-core.js', () => ({
 }));
 
 
-vi.mock('../consolidation.js', () => ({
-  runDailyConsolidationIfNeeded: vi.fn().mockResolvedValue(null),
-}));
-
 vi.mock('../task-weight.js', () => ({
   sortTasksByWeight: vi.fn().mockImplementation((tasks) => tasks),
 }));

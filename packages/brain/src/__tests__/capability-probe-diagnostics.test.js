@@ -39,36 +39,3 @@ describe('探针周期只记录诊断', () => {
     } finally { PROBES.splice(0, PROBES.length, ...original); }
   });
 });
-
-vi.mock('../consciousness-guard.js', () => ({
-  isConsciousnessEnabled: vi.fn().mockReturnValue(false),
-  getConsciousnessStatus: vi.fn().mockReturnValue({ env_override: false }),
-  setConsciousnessEnabled: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('../consciousness-loop.js', () => ({ startConsciousnessLoop: vi.fn() }));
-vi.mock('../rumination.js', () => ({ runRumination: vi.fn().mockResolvedValue({ digested: 0 }) }));
-
-it('反刍loop_dead保留禁用开关与诊断，不启动意识或模型', async () => {
-  vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
-  vi.stubEnv('BRAIN_MINIMAL_MODE', 'false');
-  const pool = (await import('../db.js')).default;
-  pool.query.mockImplementation(async sql => ({ rows: sql.includes("key = 'consciousness_enabled'")
-    ? [{ value_json: { enabled: false } }] : [{ cnt: sql.includes('digested = false') ? 1 : 0, last_run: null }] }));
-  const { PROBES, runProbeCycle } = await import('../capability-probe.js');
-  const original = PROBES.slice();
-  const rumination = original.find(probe => probe.name === 'rumination');
-  PROBES.splice(0, PROBES.length, rumination);
-  try {
-    const [result] = await runProbeCycle();
-    await new Promise(resolve => queueMicrotask(resolve));
-    const { setConsciousnessEnabled } = await import('../consciousness-guard.js');
-    const { startConsciousnessLoop } = await import('../consciousness-loop.js');
-    const { runRumination } = await import('../rumination.js');
-    expect(result.ok).toBe(false);
-    expect(result.detail).toContain('loop_dead');
-    expect(result.detail).toContain('consciousness=DISABLED(db)');
-    expect.soft(setConsciousnessEnabled.mock.calls.length).toBe(0);
-    expect.soft(startConsciousnessLoop.mock.calls.length).toBe(0);
-    expect.soft(runRumination.mock.calls.length).toBe(0);
-  } finally { PROBES.splice(0, PROBES.length, ...original); vi.unstubAllEnvs(); }
-});

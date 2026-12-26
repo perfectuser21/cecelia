@@ -9,7 +9,7 @@
  */
 
 import pool from './db.js';
-import { probeRumination, probeEvolution, probeConsolidation } from './capability-probe-highlevel.js';
+import { probeEvolution } from './capability-probe-highlevel.js';
 
 // ============================================================
 // Configuration
@@ -52,21 +52,10 @@ const PROBES = [
     description: 'Monitor Loop 运行状态',
     fn: probeMonitorLoop,
   },
-  // === 高层意识循环探针 ===
-  {
-    name: 'rumination',
-    description: '反刍系统（24h 内是否有产出）',
-    fn: probeRumination,
-  },
   {
     name: 'evolution',
     description: '进化追踪（是否有 evolution 记录）',
     fn: probeEvolution,
-  },
-  {
-    name: 'consolidation',
-    description: '记忆合并（48h 内是否有合并记录）',
-    fn: probeConsolidation,
   },
   // === 外部产品健康探针 ===
   {

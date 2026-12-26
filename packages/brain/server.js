@@ -781,16 +781,6 @@ async function onBrainListening() {
     console.error('[Server] Business probe judge init failed (non-fatal):', judgeErr.message);
   }
 
-  // 预热 consciousness graph 单例（pg pool ready 后、tick loop 前）
-  try {
-    const { initializeWorkflows } = await import('./src/workflows/index.js');
-    await initializeWorkflows();
-    console.log('[Server] Workflows initialized (consciousness graph warmed)');
-  } catch (wfErr) {
-    // 初始化失败不阻塞 Brain 启动（首次 consciousness tick 会自行 retry setup）
-    console.warn('[Server] Workflows init failed (non-fatal):', wfErr.message);
-  }
-
   // Initialize tick loop if enabled in DB
   await initTickLoop();
 
@@ -870,32 +860,6 @@ async function onBrainListening() {
     console.warn('[Server] Layer 2 distilled docs init failed (non-fatal):', e.message);
   }
 
-  // Backfill learnings embeddings（启动时补全 embedding=null 的历史记录，每批10条）
-  try {
-    const { backfillLearningEmbeddings } = await import('./src/embedding-service.js');
-    // 启动后延迟 30s 再跑，避免影响启动速度；之后每小时跑一批
-    setTimeout(async () => {
-      try { await backfillLearningEmbeddings(); } catch (e) { console.warn('[Server] Embedding backfill failed:', e.message); }
-    }, 30 * 1000);
-    setInterval(async () => {
-      try { await backfillLearningEmbeddings(); } catch (e) { console.warn('[Server] Embedding backfill failed:', e.message); }
-    }, 60 * 60 * 1000);
-    console.log('[Server] Embedding backfill scheduled (startup+1h interval)');
-  } catch (e) {
-    console.warn('[Server] Embedding backfill init failed (non-fatal):', e.message);
-  }
-
-  // Initialize Conversation Consolidator (对话空闲超时总结，每 5 分钟检查)
-  try {
-    const { runConversationConsolidator } = await import('./src/conversation-consolidator.js');
-    setInterval(async () => {
-      try { await runConversationConsolidator(); } catch (e) { console.warn('[Server] Conversation consolidator failed:', e.message); }
-    }, 5 * 60 * 1000);
-    console.log('[Server] Conversation Consolidator scheduled (5min interval)');
-  } catch (e) {
-    console.warn('[Server] Conversation Consolidator init failed (non-fatal):', e.message);
-  }
-
   // 旧 Workspace 多库写入器仅显式开启；canonical Tasks/Projects projection 由独立 loop 负责。
   try {
     const { scheduleLegacyNotionPush } = await import('./src/legacy-notion-push-scheduler.js');
@@ -911,23 +875,6 @@ async function onBrainListening() {
     startProjectionJobsLoop(pool);
   } catch (e) {
     console.warn('[Server] scheduler-jobs init failed (non-fatal):', e.message);
-  }
-
-  // Initialize Daily Memory Consolidation (每 30 分钟轮询，内部 elapsed-time 闸门按 CONSOLIDATION_INTERVAL_HOURS 节流)
-  // Wave 2 重构后 tick-runner.js 已废弃，原 step 10.x 调用断点；此处恢复独立调度，修 PROBE_FAIL_CONSOLIDATION 真因
-  // 初次 setTimeout 用 5s（小于 capability-probe 的 30s 首发延迟），避免 cold-start 上 probe 先于 consolidation 跑
-  // 而读到空 memory_stream / 空 daily_logs 时假阳报失败、再触发 auto-fix 反复派发 PROBE_FAIL_CONSOLIDATION 任务
-  try {
-    const { runDailyConsolidationIfNeeded } = await import('./src/consolidation.js');
-    setTimeout(async () => {
-      try { await runDailyConsolidationIfNeeded(pool); } catch (e) { console.warn('[Server] Daily consolidation initial run failed:', e.message); }
-    }, 5 * 1000);
-    setInterval(async () => {
-      try { await runDailyConsolidationIfNeeded(pool); } catch (e) { console.warn('[Server] Daily consolidation failed:', e.message); }
-    }, 30 * 60 * 1000);
-    console.log('[Server] Daily Consolidation scheduled (5s initial + 30min poll, internal elapsed-time gate)');
-  } catch (e) {
-    console.warn('[Server] Daily Consolidation init failed (non-fatal):', e.message);
   }
 
   // Initialize Promotion Job Loop (P1)

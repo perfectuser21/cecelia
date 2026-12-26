@@ -32,7 +32,7 @@ describe('startTickLoop', () => {
     expect(startTickLoop()).toBe(true);
     expect(startProbeLoop).toHaveBeenCalledOnce();
     expect(startRecoveryLoop).toHaveBeenCalledOnce();
-    expect(startConsciousnessLoop).toHaveBeenCalledOnce();
+    expect(startConsciousnessLoop).not.toHaveBeenCalled();
     // 兄弟组件在此为边界 mock；任何额外真实后台循环都会增加注册项。
     expect(intervals.mock.calls.map(([, delay]) => delay)).toEqual([TICK_LOOP_INTERVAL_MS]);
     await vi.advanceTimersByTimeAsync(TICK_LOOP_INTERVAL_MS);
