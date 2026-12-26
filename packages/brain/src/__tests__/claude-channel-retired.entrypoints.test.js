@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync, mkdtempSync, rmSync, symlinkSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, rmSync, realpathSync, symlinkSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -145,7 +145,7 @@ describe('cecelia-run.sh：claude 执行器下线', () => {
     const sandbox = mkdtempSync(path.join(os.tmpdir(), 'cecelia-run-retired-'));
     try {
       const link = path.join(sandbox, 'cecelia-run');
-      symlinkSync(path.relative(sandbox, script), link);
+      symlinkSync(path.relative(realpathSync(sandbox), script), link);
       const run = (args, searchPath) => spawnSync('/bin/bash', [link, ...args], {
         cwd: sandbox, encoding: 'utf8', timeout: 5000,
         env: { PATH: searchPath, HOME: sandbox, LOCK_DIR: path.join(sandbox, 'locks') },
