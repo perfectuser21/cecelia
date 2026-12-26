@@ -1,3 +1,5 @@
+import { freezeDirectorScope } from './director-scope.js';
+import { isF1Request, resolveF1Scope } from './director-f1.js';
 import { z } from 'zod';
 import { JOURNEY_ORGANIZATION_SQL } from '../lib/journey-organization.js';
 import { getRelease, lockReleaseTarget } from '../lib/release-index.js';
@@ -166,7 +168,10 @@ async function codingRequest(db, request, grant, context) {
     [depends_on, request.project_id, request.area_id]);
     if (dependencies.rowCount !== depends_on.length) return unavailable('dependency_denied');
   }
-  const directorScope = await resolveDirectorCodingScope(db, request, grant);
+  const directorScope = isF1Request(request)
+    ? await resolveF1Scope(db, request, grant)
+    : await resolveDirectorCodingScope(db, request, grant);
+  if (!directorScope) return unavailable('not_authorized');
   const routed = await createRoutedTask(db, directorCodingRoutingRequest(request, grant, context, directorScope), null,
     { transaction: 'existing', [trustedDirectorCodingScope]: directorScope });
   requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
@@ -236,13 +241,7 @@ async function resolveDirectorCodingScope(db, request, grant) {
       || otherExact.some(path => !repositoryPath(path))) continue;
     if (otherExact.some(path => exactPaths.includes(path))) return serialScope(grant, 'exact_paths_overlap');
   }
-  const frozen = {
-    status: 'frozen', request_id: request.request_id, map_node: selected, exact_paths: exactPaths,
-    scope_key: row.scope_key, projection_run_id: row.projection_run_id,
-    projection_digest: row.projection_digest, manifest_version_id: row.manifest_version_id,
-    manifest_digest: row.manifest_digest, resolver: 'director-exact-scope-v1',
-  };
-  return { ...frozen, digest: digest(frozen) };
+  return freezeDirectorScope(request, selected, exactPaths, row);
 }
 
 async function workflowRequest(db, request, grant, context) {
@@ -268,6 +267,7 @@ async function workflowRequest(db, request, grant, context) {
 export async function directorRequest(pool, raw, env = process.env) {
   const request = parse(requestSchema, raw);
   const { project_id, area_id, request_id, goal, title } = request;
+  if (isF1Request(request) && request.kind !== 'coding') return unavailable('not_authorized');
   let grant = projectGrant(env, request);
   const denial = writeDenial(env, grant);
   if (denial) return unavailable(denial);

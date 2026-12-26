@@ -1,3 +1,4 @@
+import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
 import { deterministicScriptSql } from './code-script-policy.js';
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { transaction } from '../execution-directory/store.js';
@@ -24,9 +25,12 @@ const directorScoped = `t.payload->>'base_repo' = 'perfectuser21/cecelia'
     AND dr.evidence->'director_coding_scope'=t.payload->'director_coding_scope'
     AND dr.evidence->>'base_repo'=t.payload->>'base_repo'
     AND dr.evidence->>'base_ref'=t.payload->>'base_ref')`;
-const scoped = `t.project_id IS NOT NULL AND t.task_type = 'codex_dev'
+const f1Bound = alias => `(${alias}.payload#>>'{director_coding_scope,resolver}' = '${F1_RESOLVER}'
+  OR EXISTS (SELECT 1 FROM work_routing_receipts f1 WHERE f1.task_id=${alias}.id
+    AND f1.evidence#>>'{director_coding_scope,resolver}' = '${F1_RESOLVER}'))`;
+const scoped = `t.task_type = 'codex_dev' AND (${f1Bound('t')} OR (t.project_id IS NOT NULL
   AND (t.payload->'registered_coding' = 'true'::jsonb OR t.payload->>'base_repo' = '${WORKSPACE_REPO}'
-    OR (${directorScoped}))`;
+    OR (${directorScoped}))))`;
 const toonflow = toonflowManagedCandidateSql('t');
 export const projectDispatchFields = `${toonflow} AS needs_toonflow_route, (${scoped}) AS needs_scoped_route,
   CASE WHEN t.project_id IS NULL OR (${scoped}) THEN '{}'::uuid[] ELSE ARRAY(
@@ -65,6 +69,7 @@ export async function claimDispatchCandidate(pool, candidate, claimerId, { toonf
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
      WHERE id = $2 AND status = 'queued'${checkPayload ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
        ${project ? 'AND project_id = $5 AND task_type = $6' : codeOnly ? '' : 'AND project_id IS NULL'}
+       ${!project && candidate.task_type === 'codex_dev' ? `AND ${f1Bound('tasks')} IS NOT TRUE` : ''}
        ${sample ? `AND ${deterministicScriptSql('tasks')}` : ''}
        AND ${tickTaskOwnershipSql('tasks', excludedTypesIdx)}
        AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)

@@ -1,5 +1,6 @@
 import { projectOccupantSql, exitCheckIdOrNullSql, allPeersExited } from './project-slot.js';
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
+import { F1_RESOLVER } from '../workflow-foundation/director-scope.js';
 import { isDeepStrictEqual } from 'node:util';
 import { PROJECT_READ_ONLY_REVIEW_TYPES } from './task-type-registry.js';
 import { directory, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE } from '../execution-directory/directory.js';
@@ -55,10 +56,12 @@ function trustedWriteSet(scopes, trustedScopes) {
   return result;
 }
 
-function independentSameRepoPeer(peer, task, repo, trustedScopes) {
+function isDirectorF1(task) {
+  return isDirectorCecelia(task) && task.payload.director_coding_scope.resolver === F1_RESOLVER;
+}
+
+async function independentSameRepoPeer(db, peer, task, repo, trustedScopes) {
   const payload = task.payload;
-  const candidateWrites = trustedWriteSet(payload.map_scope, trustedScopes);
-  const peerWrites = trustedWriteSet(peer.map_scope, trustedScopes);
   // Fleet Worker derives both physical clone roots from the server-owned task id.
   const candidateWorkspace = uuid.test(task.id) ? `${repo}:${task.id}` : null;
   const peerWorkspace = uuid.test(peer.task_id) ? `${repo}:${peer.task_id}` : null;
@@ -69,8 +72,21 @@ function independentSameRepoPeer(peer, task, repo, trustedScopes) {
     || peer.payload_base_repo !== repo || peer.payload_base_sha !== peer.evidence?.base_sha
     || peer.payload_branch !== peer.evidence?.branch || !isCanonicalTaskBranch(peer.payload_branch)
     || peer.payload_branch === payload.branch || !isDeepStrictEqual(peer.map_scope, peer.payload_map_scope)
-    || !hasDisjointScope(peer.map_scope, payload.map_scope) || !candidateWorkspace || !peerWorkspace
-    || candidateWorkspace === peerWorkspace || !candidateWrites || !peerWrites
+    || !candidateWorkspace || !peerWorkspace || candidateWorkspace === peerWorkspace) return false;
+
+  if (isDirectorF1(task) || peer.evidence?.director_coding_scope?.resolver === F1_RESOLVER) {
+    const occupant = { id: peer.task_id, task_type: peer.task_type, status: peer.status,
+      project_id: task.project_id, payload: peer.payload };
+    const candidate = payload.director_coding_scope;
+    const other = peer.evidence?.director_coding_scope;
+    return isDirectorF1(task) && isDirectorF1(occupant) && other?.resolver === F1_RESOLVER
+      && candidate.request_id !== other.request_id && hasDisjointScope(candidate.exact_paths, other.exact_paths)
+      && await hasScopedManagedCodingAuthority(db, occupant);
+  }
+
+  const candidateWrites = trustedWriteSet(payload.map_scope, trustedScopes);
+  const peerWrites = trustedWriteSet(peer.map_scope, trustedScopes);
+  if (!hasDisjointScope(peer.map_scope, payload.map_scope) || !candidateWrites || !peerWrites
     || [...candidateWrites].some(path => peerWrites.has(path))) return false;
 
   if (repo === managed.WORKSPACE_REPO) {
@@ -94,7 +110,7 @@ function independentSameRepoPeer(peer, task, repo, trustedScopes) {
     && peer.source_repo === repo;
 }
 
-function independentPeer(peer, task, repo, trustedScopes) {
+async function independentPeer(db, peer, task, repo, trustedScopes) {
   if (peer.router_version !== 'work-router-v1' || peer.superseded
     || peer.receipt_id !== peer.pinned || peer.canonical_task_type !== peer.task_type) return false;
   if (peer.work_kind === 'coding_review') {
@@ -111,7 +127,7 @@ function independentPeer(peer, task, repo, trustedScopes) {
   const physical = peer.source_repo ?? (managed.codingBaseBranch(canonical) ? canonical : null);
   return managed.FULL_REPO.test(physical) && [physical, physical.split('/')[1]].includes(peer.repo)
     && (!peer.evidence_repo || peer.evidence_repo === physical)
-    && (physical !== repo || independentSameRepoPeer(peer, task, repo, trustedScopes));
+    && (physical !== repo || await independentSameRepoPeer(db, peer, task, repo, trustedScopes));
 }
 
 function hasWorkspaceGrants(repo) {
@@ -137,18 +153,23 @@ async function hasDirectorCeceliaRoute(db, task) {
   const p = task.payload;
   const route = await readDispatchRoutingReceipt(db, task, {latest:true});
   assertDispatchRoutingReceipt(task, route);
-  const trustedScopes = await readTrustedWriteScopes(db, p.base_repo, p.map_scope);
-  const currentWrites = trustedWriteSet(p.map_scope, trustedScopes);
-  const frozenWrites = p.director_coding_scope?.exact_paths;
-  return route?.repo === p.repo && route.pipeline === 'agent_development'
+  const bound = route?.repo === p.repo && route.pipeline === 'agent_development'
     && route.orchestrator === 'codex-bridge' && route.work_kind === p.work_kind
     && route.change_kind === p.change_kind && route.impact_contract_required === false
     && route.evidence?.base_repo === p.base_repo && route.evidence?.base_ref === p.base_ref
     && route.evidence?.branch === p.branch && route.evidence?.base_sha === p.base_sha
     && isDeepStrictEqual(route.evidence?.director_coding_scope, p.director_coding_scope)
-    && currentWrites && Array.isArray(frozenWrites)
-    && isDeepStrictEqual([...currentWrites].sort(), [...frozenWrites].sort())
     && matchesRouteScope(route, p);
+  if (!bound) return false;
+  if (isDirectorF1(task)) {
+    const { currentF1Scope } = await import('./director-f1-authority.js');
+    return Boolean(await currentF1Scope(db, task, route));
+  }
+  const trustedScopes = await readTrustedWriteScopes(db, p.base_repo, p.map_scope);
+  const currentWrites = trustedWriteSet(p.map_scope, trustedScopes);
+  const frozenWrites = p.director_coding_scope?.exact_paths;
+  return currentWrites && Array.isArray(frozenWrites)
+    && isDeepStrictEqual([...currentWrites].sort(), [...frozenWrites].sort());
 }
 
 function matchesRouteScope(route, payload) {
@@ -207,7 +228,7 @@ export async function canDispatchManagedProjectTask(db, task, lock = false) {
   const repo = task.payload.base_repo;
   // 仅正式路由可以证明在途任务与当前仓独立。缺少收据或失去当前归属时沿用项目互斥。
   const {rows} = await db.query(`SELECT ${exitCheckIdOrNullSql('t')} AS exit_id, t.id::text AS task_id, t.task_type, t.payload->>'routing_receipt_id' AS pinned,
-      r.id::text AS receipt_id, r.canonical_task_type, r.router_version, r.work_kind, r.pipeline, r.orchestrator, r.repo,
+      t.status,t.payload,r.id::text AS receipt_id, r.canonical_task_type, r.router_version, r.work_kind, r.pipeline, r.orchestrator, r.repo,
       r.change_kind, r.impact_contract_required, r.map_scope, r.evidence,
       t.payload->>'work_kind' AS payload_work_kind, t.payload->>'change_kind' AS payload_change_kind,
       t.payload->>'repo' AS payload_repo, t.payload->>'base_repo' AS payload_base_repo,
@@ -226,8 +247,11 @@ export async function canDispatchManagedProjectTask(db, task, lock = false) {
     const physical = peer.source_repo ?? (managed.codingBaseBranch(canonical) ? canonical : null);
     return physical === repo && Array.isArray(peer.map_scope) ? peer.map_scope : [];
   });
-  const trustedScopes = sameRepoScopes.length
+  const trustedScopes = !isDirectorF1(task) && sameRepoScopes.length
     ? await readTrustedWriteScopes(db, repo, [...task.payload.map_scope, ...sameRepoScopes]) : null;
-  const conflicts = rows.filter(peer => !independentPeer(peer, task, repo, trustedScopes));
-  return allPeersExited(db, conflicts.map(peer => peer.exit_id), lock);
+  const conflicts = [];
+  for (const peer of rows) {
+    if (!await independentPeer(db, peer, task, repo, trustedScopes)) conflicts.push(peer.exit_id);
+  }
+  return allPeersExited(db, conflicts, lock);
 }
