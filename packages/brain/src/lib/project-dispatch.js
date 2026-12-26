@@ -79,7 +79,8 @@ export async function claimDispatchCandidate(pool, candidate, claimerId, { toonf
   const directedGuard = directed ? `AND xmin::text = $${params.push(candidate.dispatch_row_version)}
        AND claimed_at IS NULL AND executor_kind IS NULL
        AND NOT EXISTS (SELECT 1 FROM task_leases WHERE task_id=$2 AND released_at IS NULL)
-       AND NOT EXISTS (SELECT 1 FROM task_runs WHERE task_id=$2 AND ended_at IS NULL)` : '';
+       AND NOT EXISTS (SELECT 1 FROM task_runs WHERE task_id=$2)
+       AND NOT EXISTS (SELECT 1 FROM initiative_runs WHERE current_task_id=$2 OR initiative_id=$2)` : '';
   const claim = db => db.query(
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
      WHERE id = $2 AND status = 'queued'${checkPayload ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}

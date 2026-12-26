@@ -1,3 +1,4 @@
+import { readCodingSelection } from './coding-pathway-completion.js';
 import { withManagedCodingAuthority } from '../execution-directory/coding-worker.js';
 import { transaction } from '../execution-directory/store.js';
 import { triggerCeceliaRun } from '../executor.js';
@@ -19,7 +20,7 @@ const unknown = {status:503, body:{error:'dispatch_state_unknown'}};
 async function eligible(pool, task, claimer) {
   const payload = task.payload;
   const selection = task.result?.coding_pathway_selection;
-  if (selection && (selection.executor ?? selection.actor) !== claimer) return false;
+  if (selection !== undefined && readCodingSelection(selection)?.actor !== claimer) return false;
   if (resolveDispatchRoute(task).route !== 'managed-coding' || task.status !== 'queued' || task.claimed_by || task.claimed_at
     || task.executor_kind || task.started_at || task.pr_url || task.result?.ship_candidate || task.result?.ship_terminal
     || payload?.work_kind !== 'coding_mutation' || payload.orchestrator !== 'codex-bridge'
