@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { recheckLegacyExit, legacyExitStillMatches } from './legacy-managed-delivery.js';
 import { createRequire } from 'node:module';
 import { lockBlockedMerge } from './blocked-merge-authority.js';
 import { blockedHandoff, prepareBlockedMerge, verifyBlockedSnapshot, verifyHost, verifyBlockedReplay } from './blocked-merge-evidence.js';
@@ -33,7 +35,7 @@ async function rejectManaged(pool, taskId, code, detail = {}) {
   throw error;
 }
 
-async function verifyManagedDelivery(pool, task, lock = false) {
+async function verifyManagedDelivery(pool, task, { lock = false, inspect, legacyCandidate, snapshot } = {}) {
   const refuse = (code, detail) => {
     if (!lock) return rejectManaged(pool, task.id, code, detail);
     reject(code);
@@ -74,8 +76,9 @@ async function verifyManagedDelivery(pool, task, lock = false) {
     && ['accepted', 'already_accepted'].includes(launch.status)
     && Object.entries(expected).every(([key, value]) => typeof value === 'string' && value && launch[key] === value)
     && [launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo);
-  const receiptValid = receipt?.schema_version === 'fleet-coding-inspect/v1'
-    && receipt.status === 'exited' && Number.isInteger(receipt.exit_code) && receipt.exit_code !== 0
+  const legacy = receipt != null && !Object.hasOwn(receipt, 'schema_version') && !Object.hasOwn(receipt, 'status');
+  const receiptValid = (legacy || (receipt?.schema_version === 'fleet-coding-inspect/v1' && receipt.status === 'exited'))
+    && Number.isInteger(receipt.exit_code) && receipt.exit_code !== 0
     && receipt.claimed_by === task.claimed_by
     && receipt.claimed_at === claimEpoch && receipt.retry_safe === false
     && Number.isFinite(Date.parse(receipt.observed_at)) && Date.parse(receipt.observed_at) <= Date.now()
@@ -85,6 +88,9 @@ async function verifyManagedDelivery(pool, task, lock = false) {
     return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
   }
   if (receipt == null) reject('VERIFIED_MERGE_MANAGED_EXIT_PENDING');
+  if (legacyCandidate !== undefined && (!legacy || !isDeepStrictEqual(candidate, legacyCandidate))) {
+    reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
+  }
   if (!receiptValid) return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
   if (callbackPending && !otherRun && !stopped && !leaseConflict) {
     reject('VERIFIED_MERGE_MANAGED_CALLBACK_PENDING');
@@ -93,6 +99,15 @@ async function verifyManagedDelivery(pool, task, lock = false) {
     return refuse('VERIFIED_MERGE_MANAGED_CONFLICT', {
       other_run: otherRun, callback_pending: callbackPending, stopped, lease_conflict: leaseConflict,
     });
+  }
+  if (lock) {
+    if (legacy !== Boolean(snapshot) || (legacy && !await legacyExitStillMatches(pool, task, launch, receipt, snapshot))) {
+      reject('VERIFIED_MERGE_SNAPSHOT_CHANGED');
+    }
+  } else if (legacy) {
+    const proof = await recheckLegacyExit(pool, task, launch, receipt, inspect);
+    if (!proof) return refuse('VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID');
+    return proof;
   }
 }
 
@@ -123,7 +138,7 @@ function replay(task) {
 async function reconcileVerifiedMergeInner({
   pool,
   taskId, history, historyGrant = grants[taskId],
-  managedDelivery = false,
+  managedDelivery = false, inspect, legacyCandidate,
   verifyDelivery = checkCodingDelivery, verifyDirector, verifyRuntime = verifyDirectorRuntime,
   readIndependent = readIndependentE2E,
   readPr = readCompletionPr,
@@ -155,7 +170,7 @@ async function reconcileVerifiedMergeInner({
     return prior;
   }
   const initial = historical ? prepareBlockedMerge(original, historyGrant, history) : original;
-  if (managedDelivery) await verifyManagedDelivery(pool, initial);
+  const snapshot = managedDelivery && await verifyManagedDelivery(pool, initial, { inspect, legacyCandidate });
   const shipping = usesShippingEvidence(initial.result);
   const evidence = shipping ? readShippingEvidence(initial) : null;
   const complete = shipping ? evidence?.pending_criteria.length === 0
@@ -192,6 +207,7 @@ async function reconcileVerifiedMergeInner({
     contract_version: 'verified-merge-reconciliation/v1',
     task_id: taskId,
     source_status: original.status,
+    ...(snapshot && { legacy_exit_reverified: true }),
     source_error: direct ? 'expired_requeued' : historical ? 'PR_MERGE_UNVERIFIED'
       : managedDelivery ? 'managed_coding_exit' : 'orphan_detected',
     repo: expected.repo,
@@ -231,7 +247,7 @@ async function reconcileVerifiedMergeInner({
   let completed;
   try {
     await client.query('BEGIN');
-    if (managedDelivery) await verifyManagedDelivery(client, initial, true);
+    if (managedDelivery) await verifyManagedDelivery(client, initial, { lock: true, snapshot });
     let recovery;
     if (historical) {
       const locked = await lockBlockedMerge(client, historyGrant);
