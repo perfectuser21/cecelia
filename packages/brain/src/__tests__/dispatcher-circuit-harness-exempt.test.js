@@ -16,7 +16,16 @@ vi.mock('../lib/managed-project-dispatch.js', async original => ({
   ...await original(), hasScopedManagedCodingAuthority: scopedAuthority,
 }));
 vi.mock('../db.js', () => ({
-  default: { query: (...args) => mockQuery(...args) }
+  default: {
+    query: (...args) => mockQuery(...args),
+    async connect() {
+      return {release() {}, query: (sql, ...args) => {
+        if (sql.includes('pg_try_advisory_xact_lock')) return Promise.resolve({rows:[{acquired:true}]});
+        if (sql.includes('AS project_peers')) return Promise.resolve({rows:[{project_peers:[]}]});
+        return mockQuery(sql, ...args);
+      }};
+    },
+  }
 }));
 
 vi.mock('../quota-cooling.js', () => ({

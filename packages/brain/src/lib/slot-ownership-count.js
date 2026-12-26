@@ -40,15 +40,7 @@ export async function getQueueDepth() {
   return (await getQueueCounts()).total;
 }
 
-export const MANAGED_CODING_LIVE_SQL = `status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'
-  AND NOT EXISTS (
-    SELECT 1 FROM task_runs r
-    CROSS JOIN LATERAL (SELECT r.context->'coding_launch' AS launch, r.result->'managed_coding_exit' AS receipt) evidence
-    WHERE r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
-      AND ((r.status='failed' AND r.ended_at IS NOT NULL AND r.error_message='managed_coding_worker_exited'
-            AND receipt->'exit_code'=r.result->'exit_code')
-        OR (r.status='running' AND r.ended_at IS NULL AND jsonb_typeof(tasks.result->'ship_candidate')='object'))
-      AND receipt->>'claimed_by'=tasks.claimed_by AND receipt->>'claimed_at'=tasks.claimed_at::text
+export const MANAGED_EXIT_IDENTITY_SQL = `receipt->>'claimed_by'=tasks.claimed_by AND receipt->>'claimed_at'=tasks.claimed_at::text
       AND jsonb_typeof(receipt->'exit_code')='number'
       AND receipt->>'exit_code' ~ '^-?[1-9][0-9]*$'
       AND launch->>'schema_version'='fleet-coding-start/v1' AND launch->>'status' IN ('accepted','already_accepted')
@@ -57,7 +49,17 @@ export const MANAGED_CODING_LIVE_SQL = `status = 'in_progress' AND task_type = '
       AND launch->>'machine_id'='us-mac-m4' AND launch->>'account_id' ~ '^team[1-6]$'
       AND launch->>'task_id'=tasks.id::text AND launch->>'run_id'=r.run_id
       AND receipt @> jsonb_build_object('task_id', tasks.id, 'run_id', r.run_id, 'branch', launch->>'branch',
-        'repo', launch->>'repo', 'machine_id', launch->>'machine_id', 'account_id', launch->>'account_id')
+        'repo', launch->>'repo', 'machine_id', launch->>'machine_id', 'account_id', launch->>'account_id')`;
+
+export const MANAGED_CODING_LIVE_SQL = `status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'
+  AND NOT EXISTS (
+    SELECT 1 FROM task_runs r
+    CROSS JOIN LATERAL (SELECT r.context->'coding_launch' AS launch, r.result->'managed_coding_exit' AS receipt) evidence
+    WHERE r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
+      AND ((r.status='failed' AND r.ended_at IS NOT NULL AND r.error_message='managed_coding_worker_exited'
+            AND receipt->'exit_code'=r.result->'exit_code')
+        OR (r.status='running' AND r.ended_at IS NULL AND jsonb_typeof(tasks.result->'ship_candidate')='object'))
+      AND ${MANAGED_EXIT_IDENTITY_SQL}
   )`;
 
 export async function countManagedCodingInProgress() {
@@ -150,7 +152,7 @@ function ownershipQuery() {
     COALESCE(jsonb_agg(identity) FILTER (WHERE independent),'[]'::jsonb) AS independent_tasks FROM scoped`;
 }
 
-async function runtimeOwners() {
+export async function runtimeOwners() {
   try {
     const { getActiveProcesses } = await import('../executor.js');
     const { getTaskLaunchIds } = await import('../drain.js');

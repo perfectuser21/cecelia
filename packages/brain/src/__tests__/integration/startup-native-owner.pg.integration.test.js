@@ -25,7 +25,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture = await taskLeaseFixture();
   pool = fixture.pool;
-  await pool.query(`ALTER TABLE tasks ADD COLUMN created_at timestamptz DEFAULT now();
+  await pool.query(`ALTER TABLE tasks ADD COLUMN created_at timestamptz DEFAULT now(), ADD COLUMN project_id uuid;
     CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text)`);
   database.query.mockImplementation(pool.query.bind(pool));
   database.connect.mockImplementation(pool.connect.bind(pool));
@@ -159,7 +159,7 @@ describe('预检拒绝只处理选中时仍由普通队列持有的同一行', (
     recordDispatchResult.mockImplementation(stats.recordDispatchResult);
     await pool.query(`
       ALTER TABLE tasks ADD COLUMN description text, ADD COLUMN prd_content text, ADD COLUMN queued_at timestamptz,
-        ADD COLUMN project_id uuid, ADD COLUMN goal_id uuid, ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz;
+        ADD COLUMN goal_id uuid, ADD COLUMN blocked_reason text, ADD COLUMN blocked_at timestamptz;
       ALTER TABLE work_routing_receipts ADD COLUMN work_kind text, ADD COLUMN canonical_task_type text, ADD COLUMN evidence jsonb;
       CREATE TABLE task_dependencies (from_task_id uuid, to_task_id uuid, edge_type text);
       CREATE TABLE harness_gap_dependencies (source_task_id uuid, status text);
