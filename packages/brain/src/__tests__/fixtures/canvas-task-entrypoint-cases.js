@@ -7,7 +7,11 @@ export async function verifyCanvasDispatchNow({ http, db, token, launch, anchor,
     [canvasDevice, ordinaryDevice],
   ]);
   const canvas = await makeCanvasTask({ anchor, device_serial: canvasDevice, resource_health_override: true });
-  const ordinary = await makeOrdinaryTask({ anchor, device_serial: ordinaryDevice, resource_health_override: true });
+  const legacy = await makeOrdinaryTask({ anchor, device_serial: ordinaryDevice, resource_health_override: true });
+  const { rows: [ordinary] } = await db.query(
+    "INSERT INTO tasks(title, task_type, status, payload) VALUES ('普通派发对照', 'research', 'queued', $1) RETURNING id",
+    [{ anchor, device_serial: ordinaryDevice, resource_health_override: true }],
+  );
   launch.mockClear().mockResolvedValue({ success: true, runId: 'isolated-launch-stub' });
   const readTask = async id => (await db.query(
     'SELECT status, claimed_by, started_at FROM tasks WHERE id=$1', [id],
@@ -26,6 +30,12 @@ export async function verifyCanvasDispatchNow({ http, db, token, launch, anchor,
     return response;
   }
 
+  const denied = await http.post('/api/brain/dispatch-now')
+    .set('X-Internal-Token', token).send({ task_id: legacy.id });
+  expect(denied.status).toBe(409);
+  expect(denied.body.error).toBe('coding_dispatch_denied');
+  expect(await readTask(legacy.id)).toEqual({ status: 'queued', claimed_by: null, started_at: null });
+  expect(await readLock(ordinaryDevice)).toBeNull();
   const control = await dispatch(ordinary.id, ordinaryDevice);
   expect(control.status).toBe(200);
   expect(control.body).toMatchObject({ success: true, runId: 'isolated-launch-stub' });
