@@ -254,6 +254,9 @@ export function mechanismOf(kind) {
 }
 
 function toAlarmRow(r) {
+  if (r.kind === 'brain_recurring' && r.last_state === 'created' && r.last_status === '正常') {
+    r = { ...r, last_status: '无记录', last_run_at: null, last_success_at: null };
+  }
   const capability = r.journey_parent_id ? String(r.journey_name).split(' · ').pop() : null;
   const treePath = r.journey_id
     ? [r.department_name, r.value_stream_name, capability].filter(Boolean).join(' / ')
@@ -275,6 +278,7 @@ function toAlarmRow(r) {
       bucket: r.tree_bucket_manual ?? null,
     },
     last_run_at: r.last_run_at ?? null,
+    ...(r.kind === 'brain_recurring' ? { last_state: r.last_state ?? null } : {}),
     last_success_at: r.last_success_at ?? null,
     last_status: r.last_status ?? statusFromCollectorState(r.last_state, r.last_exit_code),
     liveness: r.liveness ?? null,

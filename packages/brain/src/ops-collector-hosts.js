@@ -160,16 +160,7 @@ export function inferAgentRoleType(name = '') {
   return 'agent';
 }
 
-export function parseGhaCron(out) {
-  const rows = [];
-  for (const line of String(out).split('\n')) {
-    const m = line.match(/\.github\/workflows\/([^:]+):\d+:.*cron:\s*'([^']+)'/);
-    if (!m) continue;
-    const repo = line.includes('/cecelia/') ? 'cecelia' : 'zenithjoy';
-    rows.push({ label: `${repo}/${m[1]}`, schedule_desc: `cron(UTC): ${m[2]}`, kind: 'gha_cron' });
-  }
-  return rows;
-}
+export { parseGhaCron, GHA_CRON_CMD } from './ops-gha-schedules.js';
 
 /**
  * 历史 OpenClaw cron JSON → ops_schedule_entries 行。
@@ -365,9 +356,3 @@ export function parseCrontabWithHost(out, expect) {
   }
   return parseCrontab(lines.slice(1).join('\n'));
 }
-
-
-
-export const GHA_CRON_CMD =
-  "grep -RnoE \"cron: *'[^']+'\" /Users/administrator/perfect21/cecelia/.github/workflows /Users/administrator/perfect21/zenithjoy-workspace/.github/workflows 2>/dev/null || true";
-

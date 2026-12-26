@@ -8,7 +8,10 @@ export const values = new Map([
   ['launchctl list', 'PID\tStatus\tLabel\n-\t0\tcom.cecelia.fixture'],
   ['readlink /etc/localtime', '/var/db/timezone/zoneinfo/UTC'],
   [PLIST_DUMP_CMD, '== /fixture/a.plist\n{"Label":"com.cecelia.fixture","StartInterval":300}'],
-  [GHA_CRON_CMD, ''],
+  [GHA_CRON_CMD, JSON.stringify({
+    cecelia: { 'daily.yml': 'on: {schedule: [{cron: "0 3 * * 1"}]}' },
+    zenithjoy: { 'manual.yml': 'on: push' },
+  })],
   [CRONTAB_CMD_MMV, 'aad001\n*/5 * * * * /fixture/run.sh # fixture'],
   [CRONTAB_CMD_USVPS, 'ubuntu-s-fixture\n*/5 * * * * /fixture/run.sh # fixture'],
 ]);
