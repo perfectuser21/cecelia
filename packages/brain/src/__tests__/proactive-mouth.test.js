@@ -289,6 +289,13 @@ describe('proactive-mouth', () => {
   // ==================== notifyTaskCompletion ====================
 
   describe('notifyTaskCompletion', () => {
+    it.each([true, false])('不注入模型时直接通知，保留发送回执 %s', async sent => {
+      mockSendFeishu.mockResolvedValueOnce(sent);
+      const result = await notifyTaskCompletion(makePool(), null, { title: '任务甲', result: '已归档' });
+      expect(mockSendFeishu).toHaveBeenCalledWith('任务"任务甲"已完成。结果：已归档');
+      expect(result.sent).toBe(sent);
+    });
+
     it('有 result 时 reason 包含任务标题和结果', async () => {
       const pool = makePool();
       const callLLM = makeLLM('任务完成通知');

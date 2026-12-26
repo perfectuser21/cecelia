@@ -14,7 +14,6 @@
  * - handleStuckRun:        处置卡住任务（restart/retry/quarantine）
  * - handleFailureSpike:    处置失败率激增（immune system + RCA）
  * - handleResourcePressure: 处置资源压力（throttle）
- * - callCortexForRca:      调用 Cortex 进行 RCA（通过 handleFailureSpike 间接触发）
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -746,7 +745,7 @@ describe('monitor-loop', () => {
       vi.clearAllTimers();
     });
 
-    it('shouldAnalyzeFailure 返回 true 时调用 callCortexForRca', async () => {
+    it('无缓存的失败也仅记录签名，不执行或缓存中央分析', async () => {
       setupFailureSpike();
       mockFindActivePolicy.mockResolvedValue(null);
       mockFindProbationPolicy.mockResolvedValue(null);
@@ -755,20 +754,9 @@ describe('monitor-loop', () => {
       startMonitorLoop();
       await flushCycle();
 
-      expect(mockPerformRCA).toHaveBeenCalled();
-      vi.clearAllTimers();
-    });
-
-    it('RCA 完成后调用 cacheRcaResult', async () => {
-      setupFailureSpike();
-      mockFindActivePolicy.mockResolvedValue(null);
-      mockFindProbationPolicy.mockResolvedValue(null);
-      mockShouldAnalyzeFailure.mockResolvedValue({ should_analyze: true });
-
-      startMonitorLoop();
-      await flushCycle();
-
-      expect(mockCacheRcaResult).toHaveBeenCalled();
+      expect(mockUpdateFailureSignature).toHaveBeenCalled();
+      expect(mockPerformRCA).not.toHaveBeenCalled();
+      expect(mockCacheRcaResult).not.toHaveBeenCalled();
       vi.clearAllTimers();
     });
 
@@ -812,7 +800,7 @@ describe('monitor-loop', () => {
       vi.clearAllTimers();
     });
 
-    it('promoteDraftToProbation 抛出异常时不影响后续 RCA 流程', async () => {
+    it('promoteDraftToProbation 抛出异常时不影响后续监控', async () => {
       setupFailureSpike();
       mockFindActivePolicy.mockResolvedValue(null);
       mockFindProbationPolicy.mockResolvedValue(null);
@@ -910,16 +898,12 @@ describe('monitor-loop', () => {
           details: expect.objectContaining({ action_type: 'skip' }),
         })
       );
-      // applied=true → continue 跳过 RCA
       expect(mockUpdateFailureSignature).not.toHaveBeenCalled();
       expect(mockPerformRCA).not.toHaveBeenCalled();
       vi.clearAllTimers();
     });
 
-    it('requeue action 执行器未实现时记录 decision=skipped 并 fall-through 到 RCA', async () => {
-      // 这是 Cortex Insight 指出的核心 bug 防回归测试：
-      // "触发条件满足但未执行" 不能等同于 "条件不存在"——
-      // 必须如实记 skipped + 让 RCA 接管，而不是写假 applied + 吞掉失败。
+    it('requeue action 执行器未实现时记录 decision=skipped 并继续记录失败签名', async () => {
       setupWithActivePolicy({
         action: 'requeue',
         params: { delay_minutes: 30 },
@@ -943,12 +927,11 @@ describe('monitor-loop', () => {
           }),
         })
       );
-      // fall-through: failure_signature 仍被更新，RCA 仍跑
       expect(mockUpdateFailureSignature).toHaveBeenCalled();
       vi.clearAllTimers();
     });
 
-    it('policy_json 验证失败时记录 decision=failed 并 fall-through 到 RCA', async () => {
+    it('policy_json 验证失败时记录 decision=failed 并继续记录失败签名', async () => {
       setupWithActivePolicy({ action: 'invalid_action' });
       mockValidatePolicyJson.mockReturnValue({
         valid: false,
@@ -974,7 +957,7 @@ describe('monitor-loop', () => {
       vi.clearAllTimers();
     });
 
-    it('recordPolicyEvaluation 抛出异常时仍 fall-through 到 RCA（审计失败不阻塞主流程）', async () => {
+    it('recordPolicyEvaluation 抛出异常时仍继续记录失败签名（审计失败不阻塞主流程）', async () => {
       setupWithActivePolicy({
         action: 'requeue',
         params: { delay_minutes: 30 },
@@ -989,7 +972,6 @@ describe('monitor-loop', () => {
       startMonitorLoop();
       await flushCycle();
 
-      // fall-through: 进入 RCA 流程
       expect(mockUpdateFailureSignature).toHaveBeenCalled();
       vi.clearAllTimers();
     });
@@ -1070,7 +1052,7 @@ describe('monitor-loop', () => {
       vi.clearAllTimers();
     });
 
-    it('probation 验证失败后仍继续 RCA 流程', async () => {
+    it('probation 验证失败后仍记录失败签名', async () => {
       setupWithProbationPolicy();
       mockValidatePolicyJson.mockReturnValue({ valid: false, errors: [{ field: 'action', message: 'bad' }], warnings: [] });
       mockShouldAnalyzeFailure.mockResolvedValue({ should_analyze: true });
@@ -1078,7 +1060,6 @@ describe('monitor-loop', () => {
       startMonitorLoop();
       await flushCycle();
 
-      // RCA 流程继续（updateFailureSignature 被调用）
       expect(mockUpdateFailureSignature).toHaveBeenCalled();
       vi.clearAllTimers();
     });
@@ -1096,103 +1077,6 @@ describe('monitor-loop', () => {
         })()
       ).resolves.not.toThrow();
 
-      vi.clearAllTimers();
-    });
-  });
-
-  // =====================================================
-  // callCortexForRca 路径（通过 handleFailureSpike 间接触发）
-  // =====================================================
-
-  describe('callCortexForRca', () => {
-    function setupForRca() {
-      let queryIndex = 0;
-      mockPool.query.mockImplementation(() => {
-        queryIndex++;
-        if (queryIndex === 1) return Promise.resolve({ rows: [] });
-        if (queryIndex === 2) {
-          return Promise.resolve({
-            rows: [{ failed_count: '8', total_count: '20', failure_rate: '0.40' }],
-          });
-        }
-        if (queryIndex === 3) return Promise.resolve({ rows: [makeFailure()] });
-        return Promise.resolve({ rows: [] });
-      });
-      mockFindActivePolicy.mockResolvedValue(null);
-      mockFindProbationPolicy.mockResolvedValue(null);
-      mockShouldAnalyzeFailure.mockResolvedValue({ should_analyze: true });
-    }
-
-    it('performRCA 返回 JSON 代码块时正确解析 root_cause/proposed_fix', async () => {
-      setupForRca();
-      mockPerformRCA.mockResolvedValue({
-        analysis: '```json\n{"root_cause":"Network timeout","proposed_fix":"Increase retry limit in executor config above 20 chars","action_plan":"Update config","confidence":0.9,"evidence":"Logs show gap"}\n```',
-      });
-
-      startMonitorLoop();
-      await flushCycle();
-
-      // cacheRcaResult 应以解析后的结构调用
-      expect(mockCacheRcaResult).toHaveBeenCalledWith(
-        expect.any(Object),
-        expect.objectContaining({
-          root_cause: 'Network timeout',
-          confidence: 0.9,
-        })
-      );
-      vi.clearAllTimers();
-    });
-
-    it('performRCA 返回纯文本（无 JSON 代码块）时使用 fallback 结构', async () => {
-      setupForRca();
-      mockPerformRCA.mockResolvedValue({
-        analysis: 'This is a plain text analysis without json block. It needs manual review.',
-      });
-
-      startMonitorLoop();
-      await flushCycle();
-
-      expect(mockCacheRcaResult).toHaveBeenCalledWith(
-        expect.any(Object),
-        expect.objectContaining({
-          confidence: 0.3,
-          proposed_fix: 'Manual review needed',
-        })
-      );
-      vi.clearAllTimers();
-    });
-
-    it('performRCA 返回空/无 analysis 时使用默认结构（confidence=0）', async () => {
-      setupForRca();
-      mockPerformRCA.mockResolvedValue({});
-
-      startMonitorLoop();
-      await flushCycle();
-
-      expect(mockCacheRcaResult).toHaveBeenCalledWith(
-        expect.any(Object),
-        expect.objectContaining({
-          confidence: 0,
-          root_cause: 'RCA returned no analysis',
-        })
-      );
-      vi.clearAllTimers();
-    });
-
-    it('performRCA 抛出异常时返回 confidence=0 的错误结构', async () => {
-      setupForRca();
-      mockPerformRCA.mockRejectedValue(new Error('Cortex unavailable'));
-
-      startMonitorLoop();
-      await flushCycle();
-
-      expect(mockCacheRcaResult).toHaveBeenCalledWith(
-        expect.any(Object),
-        expect.objectContaining({
-          confidence: 0,
-          root_cause: expect.stringContaining('Cortex invocation failed'),
-        })
-      );
       vi.clearAllTimers();
     });
   });

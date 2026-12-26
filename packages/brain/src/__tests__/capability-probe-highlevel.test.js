@@ -1,37 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
 
-const mockQuery = vi.fn();
-const mockIsConsciousnessEnabled = vi.fn(() => true);
-const mockGetConsciousnessStatus = vi.fn(() => ({ enabled: true, env_override: false, last_toggled_at: null }));
-
-vi.mock('../db.js', () => ({
-  default: { query: mockQuery },
-}));
-
-vi.mock('../executor.js', () => ({ getActiveProcessCount: vi.fn(() => 0), MAX_SEATS: 10 }));
-vi.mock('../alerting.js', () => ({ sendAlert: vi.fn() }));
-vi.mock('../cortex.js', () => ({ performRCA: vi.fn() }));
-vi.mock('../monitor-loop.js', () => ({ getMonitorStatus: vi.fn(() => ({ running: true, interval_ms: 30000 })) }));
-vi.mock('../consciousness-guard.js', () => ({
-  isConsciousnessEnabled: () => mockIsConsciousnessEnabled(),
-  getConsciousnessStatus: () => mockGetConsciousnessStatus(),
-  setConsciousnessEnabled: vi.fn(),
-  initConsciousnessGuard: vi.fn(),
-  logStartupDeclaration: vi.fn(),
-  _resetCacheForTest: vi.fn(),
-  _resetDeprecationWarn: vi.fn(),
-  GUARDED_MODULES: [],
-}));
+vi.mock('../db.js', () => ({ default: { query: vi.fn() } }));
 
 describe('capability-probe high-level probes', () => {
-  it('should include rumination, evolution, consolidation probes', async () => {
+  it('保留进化扫描，停止检测已退役的定时记忆产出', async () => {
     const { PROBES } = await import('../capability-probe.js');
     const names = PROBES.map(p => p.name);
-    expect(names).toContain('rumination');
+    expect(names).not.toContain('rumination');
     expect(names).toContain('evolution');
-    expect(names).toContain('consolidation');
+    expect(names).not.toContain('consolidation');
     expect(names).not.toContain('self_drive_health');
   });
-
-
 });

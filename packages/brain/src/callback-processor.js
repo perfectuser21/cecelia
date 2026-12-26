@@ -13,7 +13,6 @@ import { COMPANY_KR_SQL_GUARD } from './lib/company-kr-metrics.js';
 
 import { processEvent as thalamusProcessEvent, EVENT_TYPES } from './thalamus.js';
 import { executeDecision as executeThalamusDecision } from './decision-executor.js';
-import { generateTaskEmbeddingAsync } from './embedding-service.js';
 import { publishTaskCompleted, publishTaskFailed } from './events/taskEvents.js';
 import { emit as emitEvent } from './event-bus.js';
 import { recordSuccess as cbSuccess, recordFailure as cbFailure } from './circuit-breaker.js';
@@ -328,15 +327,6 @@ export async function processExecutionCallback(data, pool) {
     } catch (thalamusErr) {
       console.error(`[callback-processor] Thalamus error: ${thalamusErr.message}`);
     }
-
-    // Embedding（async fire-and-forget）
-    Promise.resolve().then(async () => {
-      const taskRow = await pool.query('SELECT title, description FROM tasks WHERE id = $1', [task_id]);
-      if (taskRow.rows[0]) {
-        generateTaskEmbeddingAsync(task_id, taskRow.rows[0].title, taskRow.rows[0].description)
-          .catch(err => console.error('[callback-processor] embedding error:', err.message));
-      }
-    }).catch(() => {});
 
     // Closure resolve
     resolveRelatedFailureMemories(task_id, pool).catch(err =>

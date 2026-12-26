@@ -208,7 +208,7 @@ const probeCode = fs.readFileSync(
   path.resolve('src/capability-probe-highlevel.js'),
   'utf8'
 );
-const evFnMatch = probeCode.match(/async function probeEvolution\(\)[^]*?(?=\nasync function |\nexport )/);
+const evFnMatch = probeCode.match(/async function probeEvolution\(\)[^]*?(?=\nasync function |\nexport |$)/);
 const evFn = evFnMatch ? evFnMatch[0] : '';
 
 describe('probeEvolution — 静态代码约束', () => {

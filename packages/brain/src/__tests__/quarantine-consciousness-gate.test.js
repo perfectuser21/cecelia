@@ -1,8 +1,3 @@
-/**
- * quarantine-consciousness-gate 单元测试
- * 验证 quarantineTask 的失败归因 LLM 调用（rumination）受 isConsciousnessEnabled() 门禁
- */
-
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 
 // ── mock 区（顺序与 quarantine-block.test.js 保持一致的写法）──────
@@ -47,7 +42,7 @@ function mockTaskRow(taskId, failureCount) {
   };
 }
 
-describe('quarantineTask 的 rumination 归因调用受 consciousness.enabled 门禁', () => {
+describe('隔离仅记录失败事实', () => {
   beforeEach(() => {
     mockPool.query.mockReset();
     mockEmit.mockClear();
@@ -56,8 +51,8 @@ describe('quarantineTask 的 rumination 归因调用受 consciousness.enabled �
     mockIsConsciousnessEnabled.mockReset();
   });
 
-  it('consciousness disabled 时不应调用 callLLM 或 upsertLearning，但隔离主流程仍成功', async () => {
-    mockIsConsciousnessEnabled.mockReturnValue(false);
+  it.each([true, false])('意识开关 %s 不影响隔离，也不触发模型分析', async enabled => {
+    mockIsConsciousnessEnabled.mockReturnValue(enabled);
 
     const taskId = 'task-disabled-001';
     mockPool.query
@@ -72,38 +67,4 @@ describe('quarantineTask 的 rumination 归因调用受 consciousness.enabled �
     expect(mockUpsertLearning).not.toHaveBeenCalled();
   });
 
-  it('consciousness enabled 时应正常调用 callLLM 做失败归因分析', async () => {
-    mockIsConsciousnessEnabled.mockReturnValue(true);
-
-    const taskId = 'task-enabled-001';
-    mockPool.query
-      .mockResolvedValueOnce({ rows: [mockTaskRow(taskId, 3)] }) // SELECT task
-      .mockResolvedValueOnce({ rows: [] }); // UPDATE tasks SET status='quarantined'
-
-    const result = await quarantineTask(taskId, QUARANTINE_REASONS.REPEATED_FAILURE, {});
-
-    expect(result.success).toBe(true);
-    expect(mockCallLLM).toHaveBeenCalledTimes(1);
-    expect(mockCallLLM).toHaveBeenCalledWith('rumination', expect.stringContaining('测试任务'), expect.objectContaining({ maxTokens: 150 }));
-    expect(mockUpsertLearning).toHaveBeenCalledTimes(1);
-  });
-
-  it('LLM 失败日志使用静态首参数，任务 ID 不能成为格式串', async () => {
-    mockIsConsciousnessEnabled.mockReturnValue(true);
-    mockCallLLM.mockRejectedValueOnce(new Error('provider failed'));
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const taskId = 'task-%s-%d';
-    mockPool.query
-      .mockResolvedValueOnce({ rows: [mockTaskRow(taskId, 3)] })
-      .mockResolvedValueOnce({ rows: [] });
-
-    const result = await quarantineTask(taskId, QUARANTINE_REASONS.REPEATED_FAILURE, {});
-
-    expect(result.success).toBe(true);
-    expect(warnSpy).toHaveBeenCalledWith(
-      '[quarantine] LLM analysis failed',
-      expect.objectContaining({ task_id: taskId, error: 'provider failed' }),
-    );
-    warnSpy.mockRestore();
-  });
 });

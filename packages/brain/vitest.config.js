@@ -201,7 +201,6 @@ export default defineConfig({
       'src/__tests__/actions-dedup.test.js',
       'src/__tests__/actions-goal-validation.test.js',
       'src/__tests__/blocks.test.js',
-      // consolidation.test.js: 纯 mock 单元测试（vi.mock llm-caller/self-model + 局部 mock pool），已移回 include
       'src/__tests__/cortex-dedup-persist.test.js',
       'src/__tests__/cortex-memory.test.js',
       'src/__tests__/cortex-quality-feedback.test.js',

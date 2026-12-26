@@ -17,12 +17,11 @@ import pool from './db.js';
 // 证伪 —— 必须在代码层用 caller allowlist 锁死。
 //
 // 允许直接调用 updateSelfModel 的源文件（basename 精确匹配）：
-//   - consolidation.js / rumination.js / rumination-scheduler.js
+//   - rumination.js / rumination-scheduler.js
 //     （Brain 内部反思/合并模块）
 //   - thalamus.js（L2 战略洞察沉淀）
 // test 文件（.test.js / .spec.js）单独放行，仅用于本模块自身测试。
 const _ALLOWED_CALLER_BASENAMES = Object.freeze([
-  'consolidation.js',
   'rumination.js',
   'rumination-scheduler.js',
   'thalamus.js',
@@ -209,7 +208,7 @@ export function trimSelfModelContent(content) {
  * 用新洞察演化 self-model（在现有内容基础上追加）
  * 每次存储完整快照，最新版本由 created_at DESC 决定
  *
- * 写入权限锁：仅 consolidation / rumination / rumination-scheduler / thalamus
+ * 写入权限锁：仅 rumination / rumination-scheduler / thalamus
  * 模块（直接调用者）可写。其他模块被 SelfModelWriteDeniedError 拒绝。
  *
  * @param {string} newInsight - 新的自我认知（~150字，第一人称）

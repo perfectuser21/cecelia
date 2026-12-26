@@ -335,12 +335,12 @@ it.each(['decomposition_quality','initiative_plan'])('旧拆解审核 %s 即使�
   expect(processCortexTask).not.toHaveBeenCalled(); expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
 });
 
-it('计划调整审核的 Cortex 分支保持现役语义', async () => {
+it('要求中央分析的计划调整审核保留原单，未成功停放不报成功', async () => {
   const row={...candidate,task_type:'decomp_review',payload:{review_scope:'plan_adjustment',requires_cortex:true}};
   _candidatePool=[row]; wireQueries({row});
-  await dispatchNextTask(null);
-  expect(processCortexTask).toHaveBeenCalledOnce();
-  expect(mockQuery.mock.calls.some(([sql])=>sql.includes('blocked_reason = $3'))).toBe(false);
+  expect(await dispatchNextTask(null)).toMatchObject({dispatched:false,reason:'retired_cortex',parked:false});
+  expect(processCortexTask).not.toHaveBeenCalled();
+  expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
 });
 
 it('退役规划即使携带 Cortex 标记也在认领前停放，普通 Cortex 仍有专用回归', async () => {
@@ -393,13 +393,15 @@ it('秋米专用任务携带同名字段仍走其真实派发分支', async () =
   expect(mockQuery.mock.calls.some(([sql])=>sql.includes('blocked_reason = $3'))).toBe(false);
 });
 
-it('独立 Cortex RCA 即使含同名标记仍走自身处理，不走拆解', async () => {
+it('独立 Cortex RCA 即使含同名标记仍按中央分析停放，不走拆解', async () => {
   const row={...candidate,task_type:'research',payload:{requires_cortex:true,decomposition:'true'}};
   _candidatePool=[row]; wireQueries({row});
-  await dispatchNextTask(null);
-  expect(processCortexTask).toHaveBeenCalledOnce();
+  const prior=mockQuery.getMockImplementation();
+  mockQuery.mockImplementation(async(sql,args)=>sql.includes('blocked_reason = $3') ? {rows:[{id:'q1'}],rowCount:1} : prior(sql,args));
+  expect(await dispatchNextTask(null)).toMatchObject({dispatched:false,reason:'retired_cortex',parked:true});
+  expect(processCortexTask).not.toHaveBeenCalled();
   expect(mockTriggerCeceliaRun).not.toHaveBeenCalled();
-  expect(mockQuery.mock.calls.some(([sql])=>sql.includes('blocked_reason = $3'))).toBe(false);
+  expect(emit).toHaveBeenCalledWith('task:blocked','dispatcher',expect.objectContaining({reason:'retired_cortex'}));
 });
 
 it('选中后 payload 变为旧拆解，不启动、不回队三振且仅停放自己的 claim', async () => {

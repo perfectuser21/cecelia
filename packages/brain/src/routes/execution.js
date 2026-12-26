@@ -21,7 +21,6 @@ import { compareGoalProgress, generateDecision, executeDecision, rollbackDecisio
 import { getGlobalState, selectTopAreas, selectActiveInitiativeForArea, ACTIVE_AREA_COUNT } from '../work-streams.js';
 import { processEvent as thalamusProcessEvent, EVENT_TYPES } from '../thalamus.js';
 import { executeDecision as executeThalamusDecision } from '../decision-executor.js';
-import { generateTaskEmbeddingAsync } from '../embedding-service.js';
 import { publishTaskCompleted, publishTaskFailed } from '../events/taskEvents.js';
 import { emit as emitEvent } from '../event-bus.js';
 import { recordSuccess as cbSuccess, recordFailure as cbFailure } from '../circuit-breaker.js';
@@ -665,11 +664,10 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
         }
 
         const { notifyTaskCompletion } = await import('../proactive-mouth.js');
-        const { callLLM } = await import('../llm-caller.js');
         const taskRow = await pool.query('SELECT title, task_type, payload FROM tasks WHERE id = $1', [task_id]);
         if (taskRow.rows[0]) {
           const taskFindings = taskRow.rows[0].payload?.findings || null;
-          await notifyTaskCompletion(pool, callLLM, {
+          const { sent } = await notifyTaskCompletion(pool, null, {
             id: task_id,
             title: taskRow.rows[0].title,
             task_type: taskRow.rows[0].task_type,
@@ -677,7 +675,7 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
             pr_url: resolvedPrUrl,  // Fix D: use effectivePrUrl, not raw pr_url
             result: taskFindings
           });
-          // 通知后删除订阅记录
+          if (!sent) return;
           await pool.query(`DELETE FROM working_memory WHERE key = $1`, [`task_interest:${task_id}`]);
           console.log(`[execution-callback] 已通知 Alex 任务 ${task_id} 完成（对话订阅）`);
         }
@@ -705,14 +703,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       } catch (thalamusErr) {
         console.error(`[execution-callback] Thalamus error: ${thalamusErr.message}`);
         // Continue with normal flow if thalamus fails
-      }
-
-      // Generate embedding for completed task (async, fire-and-forget)
-      {
-        const taskRow = await pool.query('SELECT title, description FROM tasks WHERE id = $1', [task_id]);
-        if (taskRow.rows[0]) {
-          generateTaskEmbeddingAsync(task_id, taskRow.rows[0].title, taskRow.rows[0].description).catch(err => console.error('[routes] silent error:', err));
-        }
       }
 
       // 闭环回写：dev 任务完成后，将相关 failure_pattern 的 memory_stream 标记为 resolved

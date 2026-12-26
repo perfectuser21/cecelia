@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ tasks: [], writes: [], query: vi.fn(), cache: vi.fn(), rcaFailure: false }));
+const state = vi.hoisted(() => ({ tasks: [], writes: [], query: vi.fn(), cache: vi.fn(), performRCA: vi.fn() }));
 vi.mock('../db.js', () => ({ default: { query: state.query } }));
 vi.mock('../actions.js', () => ({
   createTask: vi.fn(async data => { state.tasks.push({ id: 'unapproved-dev', ...data }); return 'unapproved-dev'; }),
@@ -17,11 +17,7 @@ vi.mock('../immune-system.js', () => ({
   updateFailureSignature: async (...args) => state.writes.push(args),
   shouldPromoteToProbation: async () => false, promoteDraftToProbation: vi.fn(), recordPolicyEvaluation: vi.fn(),
 }));
-vi.mock('../cortex.js', () => ({ performRCA: async () => {
-  if (state.rcaFailure) throw new Error('diagnostic unavailable');
-  return { analysis: '```json\n{"root_cause":"observed timeout","proposed_fix":"Increase executor timeout and verify with regression test","confidence":0.95}\n```',
-  };
-} }));
+vi.mock('../cortex.js', () => ({ performRCA: state.performRCA }));
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
   state.tasks = [{ id: 'stuck-task', status: 'in_progress' }]; state.writes = [];
@@ -35,13 +31,13 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
-it.each([false, true])('真实监控周期保留故障记账和卡住恢复，不因RCA结果或失败造单（RCA失败=%s）', async rcaFailure => {
-  state.rcaFailure = rcaFailure;
+it('真实监控周期保留故障记账和卡住恢复，不触发 RCA 或造单', async () => {
   const { startMonitorLoop, getMonitorStatus } = await import('../monitor-loop.js');
   startMonitorLoop(); await vi.advanceTimersByTimeAsync(100);
   expect(getMonitorStatus().cycle_count).toBe(1);
   expect(state.writes).toEqual([['real-failure-signature', expect.objectContaining({ reason_code: 'TIMEOUT' })]]);
-  expect(state.cache).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'failed-run' }), expect.objectContaining({ confidence: rcaFailure ? 0 : 0.95 }));
+  expect(state.performRCA).not.toHaveBeenCalled();
+  expect(state.cache).not.toHaveBeenCalled();
   expect(state.tasks.find(t => t.id === 'stuck-task').status).toBe('queued');
   expect(state.query.mock.calls.some(([sql]) => sql.includes("reason_code = 'MONITOR_RESTART'"))).toBe(true);
   expect(state.tasks.filter(t => t.task_type === 'dev')).toEqual([]);
