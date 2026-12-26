@@ -74,6 +74,7 @@ import { reapLegacyScriptRuns, reapManagedScriptRuns } from './script-executor.j
 import { reconcileDelegatedDeviceJobs } from './routing/device-delegation.js';
 import { syncCodingEvidence } from './crystal/coding-evidence.js';
 import { createCentralToonflowDeliveryJob } from './lib/central-toonflow-qa.js';
+import { createLegacyManagedDeliveryReaper } from './lib/legacy-managed-delivery.js';
 import { createManagedCodingExitReaper } from './lib/managed-coding-exit-reaper.js';
 import { createWorkspaceProtectedDelivery } from './lib/workspace-protected-delivery.js';
 import { runOwnerDecisionDeadline } from './owner-decision-deadline.js';
@@ -178,6 +179,8 @@ export const JOBS = [
   { name: 'crystal-judge', cadence: { cron: '0 5 * * *', tz: BJ_TZ }, needsPool: true, timeoutMs: DEFAULT_TIMEOUT_MS, handler: (pool) => maybeRunCrystalJudge(pool), description: '每日结晶判官（北京05:00窗口+当日去重，OpenClaw 八格六指标聚合→三态判决→每日结晶报告落库，Crystal 第4件）' },
   { name: 'toonflow-coding-exit-reaper', cadence: { everySec: 60 }, needsPool: true, timeoutMs: 90_000,
     completionCadenceMs: 60_000, handler: createManagedCodingExitReaper(), description: '核验 Toonflow 原运行的签名退出回执并记录失败' },
+  { name: 'legacy-managed-delivery', cadence: { everySec: 120 }, needsPool: true, timeoutMs: 90_000,
+    completionCadenceMs: 120_000, handler: createLegacyManagedDeliveryReaper(), description: '复核旧版 Director 受管退出回执并续接交付' },
   { name: 'toonflow-managed-delivery', cadence: { everySec: 30 }, needsPool: true, timeoutMs: 90_000,
     completionCadenceMs: 30_000, handler: createCentralToonflowDeliveryJob(),
     description: '核对 Toonflow 原候选官方 CI，核对独立证据并接续受保护合并' },

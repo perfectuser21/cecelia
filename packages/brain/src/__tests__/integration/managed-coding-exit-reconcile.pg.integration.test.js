@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
 import { createManagedCodingExitReaper } from '../../lib/managed-coding-exit-reaper.js';
@@ -27,6 +28,11 @@ beforeAll(async () => {
     CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text UNIQUE,status text,
       started_at timestamptz DEFAULT NOW(),ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
     CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT NOW())`);
+  await pool.query(`ALTER TABLE tasks ADD COLUMN pr_url text, ADD COLUMN pr_status text, ADD COLUMN pr_merged_at timestamptz,
+    ADD COLUMN project_id uuid, ADD COLUMN description text, ADD COLUMN review_status text, ADD COLUMN reviewed_by text`);
+  await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
+    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
+    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz)`);
   await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
     VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
   [taskId, { base_repo: identity.repo, branch: identity.branch, current_run_id: runId }]);
@@ -178,9 +184,6 @@ it('巡检并发结算终态和已被替换的旧运行，保留任务、证据�
 
 it('旧运行未确认时保留 Director 候选，结算后走真实交付核验且不留下永久拒绝', async () => {
   const { id, run, current } = await seedRun('in_progress', true);
-  await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
-    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
-    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz)`);
   await pool.query('INSERT INTO callback_queue(task_id) VALUES($1)', [id]);
   const { rows: [task] } = await pool.query(`UPDATE tasks SET claimed_by='owner',claimed_at=NOW()-interval '5 minutes',
     payload=payload||'{"director_request":true}'::jsonb,result=$2 WHERE id=$1 RETURNING claimed_at::text`,
@@ -256,4 +259,195 @@ it('一页无法确认的旧运行不会阻塞后页', async () => {
   expect(seen.size).toBeLessThanOrEqual(10);
   await reap(pool);
   expect(fixtures.every(x => seen.has(x.run))).toBe(true);
+});
+
+async function legacyDelivery({ complete = true, exit = {} } = {}) {
+  const id = randomUUID(), run = randomUUID();
+  const fields = { ...identity, task_id: id, run_id: run, repo: 'perfectuser21/cecelia' };
+  const candidate = { task_id: id, current_run_id: run, actor: 'brain-tick-7',
+    repo: fields.repo, head_sha: 'a'.repeat(40), pr_url: 'https://github.com/perfectuser21/cecelia/pull/41',
+    schema_version: 1, stage: 'candidate', pr_number: 41, pr_state: 'OPEN', merged: false };
+  const { coding_pathway_selection: selection } = codingReceipt(id);
+  selection.actor = candidate.actor;
+  const digest = 'c'.repeat(64);
+  candidate.dod_evidence = complete ? { [selection.acceptance[0]]: digest } : {};
+  candidate.evidence = [{ verifier: 'independent', head_sha: candidate.head_sha, base_sha: 'b'.repeat(40),
+    path: '/tmp/verifier', result: 'PASS', command: 'node --test', sha256: digest }];
+  const { rows: [claim] } = await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
+    VALUES($1,'codex_dev','in_progress','external-worker','brain-tick-7',NOW()-interval '1 hour',$2,$3)
+    RETURNING claimed_by,claimed_at::text AS claimed_at`,
+  [id, { repo: 'cecelia', work_kind: 'coding_mutation', base_sha: 'b'.repeat(40), base_repo: fields.repo,
+    branch: fields.branch, current_run_id: run, director_request: true }, { ship_candidate: candidate, coding_pathway_selection: selection }]);
+  const legacy = { ...fields, ...claim, exit_code: 1, signal: null, retry_safe: false, observed_at: new Date(Date.now() - 600_000).toISOString(), ...exit };
+  await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,$4)`,
+    [id, run, { coding_launch: { ...launch, ...fields } }, { managed_coding_exit: legacy }]);
+  await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+    VALUES($1,'managed_coding_exit_reconciled',$2,NOW()-interval '10 minutes')`, [id, legacy]);
+  await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+    VALUES($1,'managed_delivery_rejected',$2,NOW()-interval '5 minutes')`,
+  [id, { code: 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID' }]);
+  const inspect = vi.fn(async () => ({ ...fields, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1, signal: null }));
+  const { reconcileVerifiedMerge } = await import('../../lib/verified-merge-reconciliation.js');
+  const readPr = vi.fn(async () => ({ url: candidate.pr_url, state: 'MERGED', headRefOid: candidate.head_sha,
+    mergeCommit: { oid: 'd'.repeat(40) }, mergedAt: '2026-12-01T10:40:49Z' }));
+  const verifyDirector = vi.fn(async () => ({ director_delivery: { task_id: id } }));
+  const resume = (options = {}) => reconcileVerifiedMerge({ pool, taskId: id, managedDelivery: true, inspect,
+    readPr, verifyDirector, verifyDelivery: async () => true, terminalHook: vi.fn(), ...options });
+  const task = async () => (await pool.query('SELECT status,result FROM tasks WHERE id=$1', [id])).rows[0];
+  const events = async type => (await pool.query('SELECT payload FROM task_events WHERE task_id=$1 AND event_type=$2', [id, type])).rows;
+  return { id, run, fields, inspect, legacy, resume, task, events, readPr, verifyDirector };
+}
+
+it('旧退出记录经同一 Worker 复核后仍须通过交付证据门', async () => {
+  const { resume, inspect, fields, readPr, task } = await legacyDelivery({ complete: false });
+  await expect(resume()).rejects.toMatchObject({ code: 'VERIFIED_MERGE_EVIDENCE_INVALID' });
+  expect(inspect).toHaveBeenCalledWith({ pool, ...fields });
+  expect(readPr).not.toHaveBeenCalled();
+  expect((await task()).status).toBe('in_progress');
+});
+
+it('独立验收、合并与 Director 均通过才结单，重放保留旧退出与拒绝', async () => {
+  const { resume, inspect, run, legacy, task, events, verifyDirector } = await legacyDelivery();
+  await expect(resume()).resolves.toMatchObject({ status: 'completed', replay: false });
+  await expect(resume()).resolves.toMatchObject({ status: 'completed', replay: true });
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(verifyDirector).toHaveBeenCalledTimes(1);
+  expect(await task()).toMatchObject({ status: 'completed', result: { verified_merge_reconciliation: { legacy_exit_reverified: true },
+    handoff: { verdict: 'PASS' }, ship_terminal: { pending_criteria: [] } } });
+  expect((await pool.query('SELECT result FROM task_runs WHERE run_id=$1', [run])).rows[0].result.managed_coding_exit).toEqual(legacy);
+  expect(await events('managed_delivery_rejected')).toEqual([{ payload: { code: 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID' } }]);
+  expect(await events('verified_merge_reconciled')).toHaveLength(1);
+});
+
+it.each([
+  { schema_version: 'fleet-coding-inspect/v1' }, { status: 'exited' }, { status: null },
+  { exit_code: 0 }, { claimed_by: 'another' }, { retry_safe: true }, { signal: 'invalid' },
+])('拒绝非法或仅缺一项的退出记录 %j', async exit => {
+  const { resume, inspect, task } = await legacyDelivery({ exit });
+  await expect(resume()).rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID' });
+  expect(inspect).not.toHaveBeenCalled();
+  expect((await task()).status).toBe('in_progress');
+});
+
+it.each([
+  { task_id: randomUUID() }, { run_id: randomUUID() }, { machine_id: 'other' }, { account_id: 'team5' },
+  { branch: 'cp-other' }, { repo: 'perfectuser21/other' }, { status: 'running' },
+  { schema_version: 'unknown' }, { signal: 'SIGTERM' }, { exit_code: 2 },
+])('签名响应与原退出不一致时拒绝交付 %j', async patch => {
+  const { resume, inspect, readPr, task } = await legacyDelivery();
+  await expect(resume({ inspect: async input => ({ ...await inspect(input), ...patch }) }))
+    .rejects.toMatchObject({ code: 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID' });
+  expect(inspect).toHaveBeenCalledOnce();
+  expect(readPr).not.toHaveBeenCalled();
+  expect((await task()).status).toBe('in_progress');
+});
+
+it.each([
+  "UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',to_jsonb(repeat('7',40))) WHERE id=$1",
+  "UPDATE tasks SET claimed_at=now() WHERE id=$1",
+  "UPDATE task_runs SET context=jsonb_set(context,'{coding_launch,status}','\"already_accepted\"') WHERE task_id=$1",
+  "UPDATE task_runs SET result=jsonb_set(result,'{managed_coding_exit,exit_code}','2') WHERE task_id=$1",
+  "INSERT INTO task_events(task_id,event_type) VALUES($1,'owner_stop')",
+  "INSERT INTO callback_queue(task_id) VALUES($1)",
+  "INSERT INTO task_leases(task_id,claimer) VALUES($1,'other')",
+  "INSERT INTO task_runs(task_id,run_id,status) VALUES($1,'other','running')",
+])('验签期间现场变动必须阻断终态写入 %s', async sql => {
+  const { id, resume, inspect, task, events } = await legacyDelivery();
+  await expect(resume({ inspect: async input => {
+    await pool.query(sql, [id]);
+    return inspect(input);
+  } })).rejects.toMatchObject({ code: expect.stringMatching(/^VERIFIED_MERGE_(MANAGED_|SNAPSHOT_CHANGED)/) });
+  expect(inspect).toHaveBeenCalledOnce();
+  expect((await task()).status).toBe('in_progress');
+  expect(await events('verified_merge_reconciled')).toHaveLength(0);
+});
+
+it('并发扫描只预约一次，签名不可用时退避且跨重启受限', async () => {
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { id, task, events } = await legacyDelivery();
+  const inspect = vi.fn(async () => { throw new Error('signature_invalid'); });
+  const scan = () => createLegacyManagedDeliveryReaper({ inspect })(pool);
+  await Promise.all([scan(), scan()]);
+  await scan();
+  expect(inspect).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 3; i++) {
+    await pool.query(`UPDATE task_events SET created_at=NOW()-interval '3 minutes'
+      WHERE task_id=$1 AND event_type IN ('legacy_managed_delivery_attempt','managed_delivery_deferred')`, [id]);
+    await scan();
+  }
+  expect(inspect).toHaveBeenCalledTimes(3);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(3);
+  expect((await task()).status).toBe('in_progress');
+});
+
+it.each([
+  [{ readPr: async () => ({ state: 'OPEN' }) }, 'VERIFIED_MERGE_GITHUB_MISMATCH'],
+  [{ verifyDelivery: async () => false }, 'VERIFIED_MERGE_GITHUB_MISMATCH'],
+  [{ verifyDirector: async () => null }, 'DIRECTOR_DELIVERY_MISSING'],
+])('旧回执复核不替代外部交付门 %#', async (options, code) => {
+  const { resume, inspect, task } = await legacyDelivery();
+  await expect(resume(options)).rejects.toMatchObject({ code });
+  expect(inspect).toHaveBeenCalledOnce();
+  expect((await task()).status).toBe('in_progress');
+});
+
+it('冷却后仍不能把上次复核预约用于变化的候选', async () => {
+  const { id, resume, task, inspect } = await legacyDelivery();
+  await expect(resume({ readPr: async () => { throw Error('offline'); } }))
+    .rejects.toMatchObject({ code: 'VERIFIED_MERGE_GITHUB_UNAVAILABLE' });
+  await pool.query(`UPDATE task_events SET created_at=NOW()-interval '3 minutes'
+    WHERE task_id=$1 AND event_type IN ('legacy_managed_delivery_attempt','managed_delivery_deferred')`, [id]);
+  await pool.query("UPDATE tasks SET result=jsonb_set(result,'{ship_candidate,head_sha}',to_jsonb(repeat('9',40))) WHERE id=$1", [id]);
+  await expect(resume()).rejects.toMatchObject({ code: 'VERIFIED_MERGE_LEGACY_RECHECK_UNAVAILABLE' });
+  expect(inspect).toHaveBeenCalledOnce();
+  expect((await task()).status).toBe('in_progress');
+});
+
+it('旧运行未结算时巡检不追加永久拒绝，也不占用复核次数', async () => {
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { id, events, inspect } = await legacyDelivery();
+  await pool.query("INSERT INTO task_runs(task_id,run_id,status) VALUES($1,$2,'running')", [id, randomUUID()]);
+  await createLegacyManagedDeliveryReaper({ inspect })(pool);
+  expect(await events('managed_delivery_rejected')).toHaveLength(1);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
+  expect(inspect).not.toHaveBeenCalled();
+});
+
+it('交付证据尚未关联时不消耗历史复核次数，也不追加永久拒绝', async () => {
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { id, events, inspect, task } = await legacyDelivery({ complete: false });
+  const before = await task();
+  await createLegacyManagedDeliveryReaper({ inspect })(pool);
+  expect(await task()).toEqual(before);
+  expect(await events('managed_delivery_rejected')).toHaveLength(1);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
+  expect(inspect.mock.calls.some(([input]) => input.task_id === id)).toBe(false);
+});
+
+it.each(['阶段验收未完成', '缺少独立复验'])('旧候选%s时不预约，也不追加拒绝', async reason => {
+  const { codingStageReceipt } = await import('../../routes/__tests__/helpers/coding-pathway-receipt.js');
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence } = await import('../../lib/coding-pathway-completion.js');
+  const { id, run, task, events, inspect } = await legacyDelivery();
+  const result = codingStageReceipt(id);
+  for (const record of Object.values(result)) record.actor = 'brain-tick-7';
+  result.ship_candidate.current_run_id = run;
+  const full = reason === '缺少独立复验';
+  if (full) {
+    const proof = result.coding_pathway_stage_verification;
+    result.coding_pathway_selection.acceptance = proof.evidence.map(item => item.criterion);
+    delete proof.stage;
+    delete proof.pending_criteria;
+    proof.verdict = 'pass';
+    result.coding_pathway_verification = proof;
+    delete result.coding_pathway_stage_verification;
+  }
+  const { rows: [before] } = await pool.query('UPDATE tasks SET result=$2 WHERE id=$1 RETURNING *', [id, result]);
+  expect(codingPathwayCandidateVerification(before)).toBeTruthy();
+  expect(hasCompleteCodingPathwayEvidence(before)).toBe(full);
+  await createLegacyManagedDeliveryReaper({ inspect })(pool);
+  expect(await task()).toEqual({ status: before.status, result: before.result });
+  expect(await events('managed_delivery_rejected')).toHaveLength(1);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
+  expect(inspect.mock.calls.some(([input]) => input.task_id === id)).toBe(false);
 });
