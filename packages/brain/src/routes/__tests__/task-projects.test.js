@@ -45,12 +45,16 @@ function createApp() {
 }
 
 const P1_UUID = '00000000-0000-4000-8000-000000000001';
+const AREA_UUID = '00000000-0000-4000-8000-000000000002';
 
 describe('task-projects routes', () => {
   let app;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('DIRECTOR_INTAKE_WRITE', '1');
+    vi.stubEnv('DIRECTOR_PROJECT_ROUTES', JSON.stringify([{ area_id: AREA_UUID, project_id: P1_UUID,
+      expires_at: '2999-01-01T00:00:00.000Z', workflows: [], coding: { map_node: 'director' } }]));
     app = createApp();
   });
 
@@ -119,9 +123,10 @@ describe('task-projects routes', () => {
       mockPool.query
         .mockResolvedValueOnce({
           rows: [{ id: P1_UUID, name: 'Project 1', title: 'Project 1', description: 'd', kr_id: 'kr-1',
-            repo_path: 'perfectuser21/cecelia' }],
+          area_id: AREA_UUID, status: 'active', repo_path: 'perfectuser21/cecelia' }],
         })
         .mockResolvedValueOnce({ rows: [{ total: 3, completed: 1 }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
         .mockResolvedValueOnce({ rows: [{ scope_key: 'director', repo: 'cecelia',
           adapter_config: { source_repo: 'perfectuser21/cecelia' } }] });
       const res = await request(app).get(`/projects/${P1_UUID}`);
@@ -140,9 +145,11 @@ describe('task-projects routes', () => {
 
     it('未准入项目通过生产路由只返回稳定阻因', async () => {
       mockPool.query
-        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '未准入', repo_path: 'perfectuser21/private',
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '未准入', area_id: AREA_UUID,
+          status: 'active', repo_path: 'perfectuser21/private',
           metadata: { token: '机密', internal_route: 'private' } }] })
         .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
         .mockResolvedValueOnce({ rows: [{ scope_key: 'private', repo: 'private',
           adapter_config: { source_repo: 'perfectuser21/private', credential_file: '/private/token' } }] });
 
@@ -153,6 +160,21 @@ describe('task-projects routes', () => {
         blockers: ['repository_not_admitted'], pathway: 'brain_codex_dev_pstack',
         workflow_directory: 'separate' });
       expect(JSON.stringify(res.body.coding_goal_submission)).not.toMatch(/perfectuser21|机密|credential|internal_route/);
+    });
+
+    it.each(['archived', 'completed'])('非 active 项目不能提交 coding 开发目标（%s）', async status => {
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '非活跃项目', area_id: AREA_UUID,
+          status, repo_path: 'perfectuser21/cecelia' }] })
+        .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] });
+
+      const res = await request(app).get(`/projects/${P1_UUID}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: false,
+        blockers: ['project_inactive'], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate' });
     });
 
     // 回归：非法 id 曾让 async 处理函数 reject 后请求挂死（Express 4 不接 async 错误）

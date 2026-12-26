@@ -98,6 +98,19 @@ it('通过 get_project 读取服务端 coding 开发目标资格，不暴露路�
     workflow_directory: 'separate',
   });
   expect(JSON.stringify(denied)).not.toMatch(/other_project|机密|token|execution_profile|credential_file/);
+
+  for (const blocker of ['write_disabled', 'not_authorized', 'grant_expired', 'project_inactive']) {
+    project.mockResolvedValueOnce({
+      ...row,
+      coding_goal_submission: {
+        allowed: false, blockers: [blocker], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate', internal_route: 'private',
+      },
+    });
+    const result = await call('get_project', { project_id: id });
+    expect(result.coding_goal_submission.blockers).toEqual([blocker]);
+    expect(JSON.stringify(result)).not.toContain('internal_route');
+  }
 });
 
 it('同项目混合状态任务的简报计数与两页任务一致且只返回白名单字段', async () => {

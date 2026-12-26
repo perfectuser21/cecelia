@@ -23,6 +23,7 @@ const codingGoalSubmission = z.object({
   allowed: z.boolean(),
   blockers: z.array(z.enum([
     'repository_missing', 'repository_not_registered', 'repository_not_admitted', 'routing_unavailable',
+    'write_disabled', 'not_authorized', 'grant_expired', 'project_inactive',
   ])).max(1),
   pathway: z.literal('brain_codex_dev_pstack'),
   workflow_directory: z.literal('separate'),

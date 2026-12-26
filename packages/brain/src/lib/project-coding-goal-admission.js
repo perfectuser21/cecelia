@@ -1,5 +1,6 @@
 import { normalizeRepoHint, routeWork } from '../work-router.js';
 import { loadRepositoryFacts } from '../work-routing-repository.js';
+import { directorCodingAdmission } from '../workflow-foundation/director.js';
 
 const base = {
   pathway: 'brain_codex_dev_pstack',
@@ -44,6 +45,8 @@ export function projectCodingGoalAdmission(project, repositoryFacts) {
   }
 }
 
-export async function readProjectCodingGoalAdmission(db, project) {
+export async function readProjectCodingGoalAdmission(db, project, env = process.env) {
+  const admission = await directorCodingAdmission(db, project, env);
+  if (admission.reason !== 'admitted') return result([admission.reason]);
   return projectCodingGoalAdmission(project, await loadRepositoryFacts(db));
 }

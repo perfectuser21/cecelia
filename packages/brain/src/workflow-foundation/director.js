@@ -67,6 +67,16 @@ function writeDenial(env, grant) {
   return null;
 }
 
+export async function directorCodingAdmission(db, request, env = process.env, lock = false) {
+  const scoped = { area_id: request.area_id, project_id: request.project_id ?? request.id };
+  const grant = projectGrant(env, scoped);
+  const denial = writeDenial(env, grant);
+  if (denial) return { reason: denial, grant: null };
+  if (!await activeProject(db, scoped, lock)) return { reason: 'project_inactive', grant: null };
+  if (!grant.coding) return { reason: 'not_authorized', grant: null };
+  return { reason: 'admitted', grant };
+}
+
 async function assess(db, row, grant, goal) {
   if (!row) return { reason: 'not_authorized' };
   if (row.status !== 'active') return { reason: row.status === 'paused' ? 'workflow_paused' : 'workflow_retired' };
@@ -145,7 +155,6 @@ export async function directorTask(pool, query, requestId) {
 }
 
 async function codingRequest(db, request, grant, context) {
-  if (!grant.coding) return unavailable('not_authorized');
   const depends_on = [...new Set(request.depends_on)];
   if (depends_on.length) {
     const dependencies = await db.query(`SELECT id FROM tasks WHERE id=ANY($1::uuid[])
@@ -188,11 +197,15 @@ async function workflowRequest(db, request, grant, context) {
 export async function directorRequest(pool, raw, env = process.env) {
   const request = parse(requestSchema, raw);
   const { project_id, area_id, request_id, goal, title } = request;
-  const grant = projectGrant(env, request);
+  let grant = projectGrant(env, request);
   const denial = writeDenial(env, grant);
   if (denial) return unavailable(denial);
   return foundationTransaction(pool, 'director-project:' + project_id, async db => {
-    if (!await activeProject(db, request, true)) return unavailable('project_inactive');
+    if (request.kind === 'coding') {
+      const admission = await directorCodingAdmission(db, request, env, true);
+      if (admission.reason !== 'admitted') return unavailable(admission.reason);
+      grant = admission.grant;
+    } else if (!await activeProject(db, request, true)) return unavailable('project_inactive');
     if (request.kind === 'clarify') return { outcome: 'clarify', reason: 'target_required' };
     const hash = digest(request);
     const existing = await existingRequest(db, request);
