@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { seedTask, taskLeaseFixture } from '../helpers/task-lease-pg-fixture.js';
-import { claimTaskWithLease } from '../../lib/task-lease.js';
+import { claimTaskWithLease, setBrainLease } from '../../lib/task-lease.js';
 import { finishTaskLease } from '../../lib/task-lease-finish.js';
 import { inspectLifecycle, reconcileLifecycle } from '../../lib/task-lifecycle.js';
 
@@ -90,4 +90,13 @@ it.each([
   const before = await inspectLifecycle(pool, { id });
   await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
   expect(await inspectLifecycle(pool, { id })).toEqual(before);
+});
+
+it('Brain 自派租约无需外部领取者，外部领取者变更仍视为冲突', async () => {
+  const id = await seedTask(pool, { status: 'in_progress', executor_kind: 'native-agent' });
+  await setBrainLease(pool, id, 120);
+  expect(await inspectLifecycle(pool, { id })).toMatchObject([{ group: 'executing', reason: 'active_lease' }]);
+  const { taskId } = await claimed();
+  await pool.query("UPDATE tasks SET claimed_by='other' WHERE id=$1", [taskId]);
+  expect(await inspectLifecycle(pool, { id: taskId })).toMatchObject([{ group: 'pending_verification', reason: 'conflicting_execution' }]);
 });

@@ -20,7 +20,10 @@ const snapshot = `
                            'native_agent','handoff','independent_e2e','coding_pathway_selection']
           OR t.payload ? 'commander_protocol'
           OR t.payload->>'work_kind'='coding_mutation' AS controlled,
-        l.claimer, l.lease_until, l.claimed_at=t.claimed_at AND l.claimer=t.claimed_by AS owner_matches,
+        l.claimer, l.lease_until, l.source AS lease_source,
+        CASE l.source WHEN 'brain' THEN l.claimer IS NULL
+          WHEN 'claim' THEN l.claimed_at=t.claimed_at AND l.claimer=t.claimed_by
+          ELSE false END AS owner_matches,
         l.claimed_at::text AS claim_epoch, l.release_reason, l.released_at,
         l.source='claim' AND l.released_at >= l.claimed_at AND l.released_at <= now()
           AND l.released_at <= l.lease_until AND t.completed_at BETWEEN l.claimed_at AND l.released_at
