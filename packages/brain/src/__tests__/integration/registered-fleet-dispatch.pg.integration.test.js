@@ -350,3 +350,29 @@ it('定向 Worker 启动回执与查询均丢失时保留认领，重复请求�
   expect((await directed('now',id)).status).toBe(409);
   expect(calls).toEqual(['/coding/runs/start','/coding/runs/inspect']);
 });
+
+it.each(['task_runs','initiative_runs'])('定向拒绝已有 %s 历史的任务，保留原归属',async table=>{
+  const id=await enqueue(repo);
+  const db=harness.pool;
+  if(table==='task_runs') await db.query("INSERT INTO task_runs(task_id,run_id,status,ended_at) VALUES($1,'previous','failed',now())",[id]);
+  else await db.query("INSERT INTO initiative_runs(current_task_id) VALUES($1)",[id]);
+  const version=async()=> (await db.query('SELECT xmin::text FROM tasks WHERE id=$1',[id])).rows[0];
+  const before=await version();
+  expect((await directed('task',id)).status).toBe(409);
+  expect(await version()).toEqual(before);
+  expect(hits).toEqual([]);
+});
+
+it.each([true,false])('定向按冻结选择核对嵌套执行者，原负责人匹配 %s',async matches=>{
+  const id=await enqueue(repo);
+  const actor=process.env.BRAIN_RUNNER_ID||`brain-tick-${process.pid}`;
+  const selection={playbook:'bug-fix',source_revision:'a'.repeat(40),intent:'测试',acceptance:['检查'],executor:{actor:matches?actor:'other'}};
+  await harness.pool.query('UPDATE tasks SET result=$2 WHERE id=$1',[id,{coding_pathway_selection:selection}]);
+  const response=await directed('task',id);
+  expect(response.status).toBe(matches?202:409);
+  if(!matches) return expectNoWorkerRun(id);
+  const {rows:[task]}=await harness.pool.query('SELECT claimed_by,result FROM tasks WHERE id=$1',[id]);
+  expect(task.claimed_by).toBe(actor);
+  expect(task.result.coding_pathway_selection).toEqual(selection);
+  await vi.waitFor(()=>expect(fs.existsSync(path.join(root,'runs',id,response.body.run_id,'model-input.json'))).toBe(true));
+});
