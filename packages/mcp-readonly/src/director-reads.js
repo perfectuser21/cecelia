@@ -64,6 +64,34 @@ const publicReasons = new Set([
   'foundation_native_agent_required', 'escalation_graceful_degrade', 'escalation_emergency_brake',
 ]);
 
+const deliveryProtocolConflicts = [
+  ['execution_protocol_conflict', 'delivery_blocker', 'DIRECTOR_PR_REQUIRED_CONFLICT'],
+  ['protocol_incompatible_no_pr', 'protocol_blocker', 'CODING_PATHWAY_VERIFICATION_INVALID'],
+];
+
+function blockedDiagnostic(row) {
+  const matched = deliveryProtocolConflicts.some(([reason, receipt, code]) =>
+    row.blocked_reason === reason && row.result?.[receipt]?.code === code);
+  if (matched) return {
+    reason: 'sandbox_without_pr_conflicts_with_required_pr_delivery',
+    diagnostic: {
+      stage: 'delivery_verification',
+      next_step: 'align_delivery_contract',
+      evidence_missing: [],
+      requested_delivery: 'sandbox_without_pr',
+      required_delivery: 'pr_delivery',
+    },
+  };
+  return {
+    reason: 'reason_unavailable',
+    diagnostic: {
+      stage: 'unknown',
+      next_step: 'inspect_execution_evidence',
+      evidence_missing: ['recognized_reason_code', 'recognized_result_receipt'],
+    },
+  };
+}
+
 function isFoundationWorkflow(row) {
   return row.task_type === 'workflow_dispatch' && (
     row.payload?.director_request_id || row.payload?.commander_protocol === 'commander-foundation-v1' ||
@@ -77,7 +105,7 @@ function progress(row) {
   if (['blocked', 'paused', 'failed', 'canceled', 'cancelled', 'quarantined'].includes(row.status)) {
     const reason = [row.blocked_detail?.reason, row.blocked_detail?.reason_code, row.blocked_reason,
       row.error_message].find(code => publicReasons.has(code));
-    return { phase: row.status, reason: reason ?? 'reason_unavailable' };
+    return reason ? { phase: row.status, reason } : { phase: row.status, ...blockedDiagnostic(row) };
   }
   if (row.status !== 'in_progress') return { phase: row.status };
   if (isFoundationWorkflow(row)) {
