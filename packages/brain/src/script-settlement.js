@@ -2,6 +2,7 @@ import {finalizeTask} from './lib/task-terminal.js';
 import {finishRun,extractWorkflowRunReceipt} from './lib/task-run.js';
 import {recordTaskEventSafe} from './lib/task-event-log.js';
 import {getBackoffMs} from './lib/retry-policy.js';
+import {SCRIPT_LIMITS} from './lib/script-task-spec.js';
 import {redactFailureText} from './lib/workflow-failure.js';
 
 export function redactEnvValues(text, env) {
@@ -21,14 +22,15 @@ function isBlockedCommerceCheck(row, parsed) {
     || typeof payload.commerce_evidence_revision !== 'string' || !/^[a-f0-9]{40}$/.test(payload.commerce_evidence_revision)
     || payload.script_reservation_id != null || payload.script_managed
     || parsed.exit !== 1 || parsed.timedOut !== false || parsed.failureCode != null
-    || parsed.logs_truncated || parsed.logs_unavailable || parsed.stderr !== '' || typeof parsed.stdout !== 'string') return false;
+    || parsed.logs_truncated || parsed.logs_unavailable || parsed.stderr !== '' || typeof parsed.stdout !== 'string'
+    || Buffer.byteLength(parsed.stdout) >= SCRIPT_LIMITS.MAX_STDOUT_BYTES) return false;
 
   const text = parsed.stdout.replace(/\r?\n$/, '');
   let receipt;
   try { receipt = JSON.parse(text); } catch { return false; }
   return !!row.id && receipt?.task_id === row.id && receipt.activity === 'check'
     && receipt.status === '业务阻断' && receipt.exit === 1
-    && Object.keys(receipt).length === 4 && JSON.stringify(receipt) === text;
+    && Object.keys(receipt).length === 4 && JSON.stringify(receipt) === text.replace(/[ \t]/g, '');
 }
 
 export async function settleScriptRun(pool, row, parsed, { hostId, runId, reservationId = null }) {
