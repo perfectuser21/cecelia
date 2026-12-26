@@ -202,6 +202,9 @@ it('本期保锁续租与已停回执共同解释未关闭的运行账，旧事�
       native_execution_stopped: true, native_external_effects: 'unconfirmed' },
   }]);
   await expect(reconcileLifecycle(pool, request(id))).rejects.toMatchObject({ statusCode: 409 });
+  await pool.query('UPDATE task_leases SET heartbeat_count=1');
+  expect(await inspectLifecycle(pool)).toMatchObject([{ group: 'executing', reason: 'active_lease' }]);
+  await pool.query('UPDATE task_leases SET heartbeat_count=0');
   await pool.query("UPDATE tasks SET result=jsonb_set(result,'{native_agent,receipt,execution_stopped}','false')");
   expect(await inspectLifecycle(pool)).toMatchObject([{ group: 'executing', reason: 'active_lease' }]);
 });
