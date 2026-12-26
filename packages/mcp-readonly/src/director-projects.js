@@ -1,3 +1,4 @@
+import { isCommerce } from './director-commerce.js';
 import { z } from 'zod';
 
 const pagination = {
@@ -37,7 +38,7 @@ const workflow = identity.extend({
   allowed: z.boolean(), reason: intakeReason,
 }).refine(w => !w.allowed || (w.admitted && w.current_definition_id && w.status === 'active'));
 
-export function projectTools({ areaId, get, project }, env = {}) {
+export function projectTools({ areaId, get, project, commerce }, env = {}) {
   z.guid().parse(areaId);
   return {
     list_project_workflows: {
@@ -78,11 +79,16 @@ export function projectTools({ areaId, get, project }, env = {}) {
       },
     },
     list_projects: {
-      description: '列出授权部门下的项目。可按完整项目名称精确匹配，先查重再分页。',
+      description: '列出授权部门和单独授权的只读项目。可按完整项目名称精确匹配，先查重再分页。',
       inputSchema: z.strictObject({ ...pagination, name: z.string().min(1).max(512).optional() }),
       async run({ limit = 20, offset = 0, name }) {
         const rows = await get('projects?area_id=' + areaId);
-        const matches = rows.filter(r => r.area_id === areaId && (name === undefined || r.name === name));
+        const visible = rows.filter(r => r.area_id === areaId && !isCommerce(r.id));
+        if (commerce) {
+          const extra = await commerce.get_project().catch(() => null);
+          if (extra) visible.push(extra);
+        }
+        const matches = visible.filter(r => name === undefined || r.name === name);
         return {
           projects: scoped.array().parse(matches.slice(offset, offset + limit)),
           total: matches.length,

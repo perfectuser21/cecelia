@@ -1,3 +1,4 @@
+import { commerceReads, isCommerce } from './director-commerce.js';
 import { z } from 'zod';
 import { projectTools } from './director-projects.js';
 import { readTools } from './director-reads.js';
@@ -25,6 +26,7 @@ export function managementTools(env) {
   const send = request.bind(null, env);
   const get = path => send(path);
   async function project(id) {
+    if (isCommerce(id)) throw new Error('仅限主管部门项目');
     const row = await get('projects/' + uuid.parse(id));
     if (row.id !== id || row.area_id !== areaId) throw new Error('项目归属不符');
     return row;
@@ -38,8 +40,18 @@ export function managementTools(env) {
     return row;
   }
   const context = { areaId, get, project, task };
-  return { ...projectTools(context, env), ...readTools(context),
+  const commerce = commerceReads(context, env);
+  const tools = { ...projectTools({ ...context, commerce }, env), ...readTools(context),
     ...writeTools({ ...context, post: send, patch: (path, body) => send(path, body, 'PATCH') }, env) };
+  for (const [name, tool] of Object.entries(tools)) {
+    const run = tool.run;
+    tool.run = async args => {
+      if (!isCommerce(args.project_id)) return run(args);
+      if (!commerce || !Object.hasOwn(commerce, name)) throw new Error('未授权操作');
+      return commerce[name](args);
+    };
+  }
+  return tools;
 }
 
 export function registerManagement(server, registry) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { managementTools } from '../src/director-management.js';
 import { readTools } from '../src/director-reads.js';
 
 const areaId = randomUUID();
@@ -237,5 +238,129 @@ it('Foundation 执行前失败可回读未启动凭证，隐藏原始诊断', as
     } });
   expect((await call('get_task_result', ref)).result).toEqual({
     foundation_reconciliation: proof, handoff: { task_id, verdict: 'FAIL' }, missing: [],
+  });
+});
+
+describe('电商单项目只读授权', () => {
+  const project_id = '00f5e5fa-dd4f-4cf9-8fc3-4cb5c648ca4a';
+  const area_id = '0f6a005f-6e00-4a99-aadb-15b1f31e832f';
+  const task_id = randomUUID();
+  const ref = { project_id, task_id };
+  const name = '电商经营 · 内部核验与沙箱试制';
+  const local = { id: randomUUID(), area_id: randomUUID(), name, status: 'active' };
+  const project = { id: project_id, area_id, name, status: 'active', brief: { goal: '私密' },
+    notion_props: { notion_id: randomUUID() }, coding_goal_submission: { allowed: true } };
+  const handoff = { task_id, verdict: 'PASS' };
+  const task = { id: task_id, project_id, area_id: null, title: '任务', status: 'completed',
+    payload: '私密', result: { summary: '私密', script: '私密', handoff: { ...handoff, done: '私密' } } };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function fixture({ parent = project, row = task, archived = false, env = {} } = {}) {
+    const tools = managementTools({
+      DIRECTOR_MANAGEMENT_READS: '1', DIRECTOR_AREA_ID: local.area_id, DIRECTOR_COMMERCE_READ: '1', ...env,
+      DIRECTOR_INTAKE_WRITE: '1', CECELIA_INTERNAL_TOKEN: 'fixture', DIRECTOR_QUEUE_CODEX: '1',
+      DIRECTOR_CODEX_PROJECT_ID: local.id, DIRECTOR_CODEX_MAP_NODE: 'F1',
+    });
+    vi.stubGlobal('fetch', vi.fn(async url => {
+      const { pathname, searchParams } = new URL(url);
+      switch (pathname.slice('/api/brain/'.length)) {
+        case 'tasks/areas/' + area_id: return Response.json({ id: area_id, archived });
+        case 'projects': return Response.json(searchParams.get('area_id') === local.area_id ? [local] : []);
+        case 'projects/' + project_id: return Response.json(parent);
+        case 'projects/' + local.id: return Response.json(local);
+        case 'tasks': return Response.json(searchParams.get('project_id') === project_id ? [row] : []);
+        case 'tasks/' + task_id: return Response.json(row);
+        case 'workflow-foundation/director/requests': return Response.json({ outcome: 'queued', reason: 'submitted', task_id });
+        default: return new Response(null, { status: 404 });
+      }
+    }));
+    return async (key, args = {}) => {
+      const tool = tools[key];
+      return tool.run(tool.inputSchema.parse(args));
+    };
+  }
+
+  it('合并同名授权项目后计数分页，完整名称精确匹配', async () => {
+    const call = fixture();
+    const first = await call('list_projects', { name, limit: 1 });
+    const second = await call('list_projects', { name, limit: 1, offset: 1 });
+    expect(first).toMatchObject({ total: 2, next_offset: 1, projects: [local] });
+    expect(second).toEqual({ total: 2, next_offset: null, projects: [{ id: project_id, area_id, name, status: 'active' }] });
+    expect(await call('list_projects', { name: '电商经营' })).toEqual({ total: 0, next_offset: null, projects: [] });
+  });
+
+  it('仅返回项目和任务头、归属一致的交接结论，部门为空时沿用项目归属', async () => {
+    const call = fixture();
+    const detail = await call('get_project', { project_id });
+    expect(detail).toMatchObject({ id: project_id, area_id, name, status: 'active' });
+    expect(detail.notion_id).toBeFalsy();
+    expect(detail.coding_goal_submission?.allowed).not.toBe(true);
+    const list = await call('list_tasks', { project_id });
+    expect(list).toMatchObject({ items: [{ id: task_id, project_id, title: task.title }], next_offset: null });
+    const result = await call('get_task_result', ref);
+    expect(result.task).toMatchObject({ id: task_id, project_id, status: 'completed' });
+    expect(result.result).toEqual({ handoff });
+    expect(JSON.stringify([detail, list, result])).not.toContain('私密');
+  });
+
+  it('归档部门不得追加读取，仍可列出原部门项目', async () => {
+    const call = fixture({ archived: true });
+    expect((await call('list_projects')).projects).toEqual([local]);
+    await expect(call('get_project', { project_id })).rejects.toThrow();
+  });
+
+  it('未交接时仅返回缺项，拒绝其他任务的交接', async () => {
+    const call = fixture({ row: { ...task, area_id, result: { summary: '私密' } } });
+    const answer = await call('get_task_result', ref);
+    expect(answer.result).toEqual({ missing: expect.any(Array) });
+    expect(answer.result.missing.length).toBeGreaterThan(0);
+    const wrong = fixture({ row: { ...task, result: { handoff: { ...handoff, task_id: randomUUID() } } } });
+    await expect(wrong('get_task_result', ref)).rejects.toThrow();
+  });
+
+  it.each([undefined, '', '0', 'true', '1 '])('无效开关 %j 不扩大原授权', async enabled => {
+    const call = fixture({ env: { DIRECTOR_COMMERCE_READ: enabled } });
+    expect(await call('list_projects')).toEqual({ projects: [local], total: 1, next_offset: null });
+    await expect(call('get_project', { project_id })).rejects.toThrow();
+  });
+
+  it.each([{ id: randomUUID() }, { area_id: randomUUID() }, { status: 'paused' }])(
+    '项目不匹配或非活跃时拒绝所有单项读取 %j', async patch => {
+      const call = fixture({ parent: { ...project, ...patch } });
+      await expect(call('get_project', { project_id })).rejects.toThrow();
+      await expect(call('list_tasks', { project_id })).rejects.toThrow();
+      await expect(call('get_task_result', ref)).rejects.toThrow();
+    });
+
+  it.each([{ area_id: local.area_id }, { project_id: local.id }])('拒绝不属于授权范围的任务 %j', async patch => {
+    const call = fixture({ row: { ...task, ...patch } });
+    await expect(call('list_tasks', { project_id })).rejects.toThrow();
+    await expect(call('get_task_result', ref)).rejects.toThrow();
+  });
+
+  it('拒绝其他项目、额外工具和自动投递', async () => {
+    const call = fixture();
+    await expect(call('get_project', { project_id: randomUUID() })).rejects.toThrow();
+    await expect(call('list_project_workflows', { project_id })).rejects.toThrow();
+    for (const tool of ['get_task_logs', 'get_task_dependencies', 'list_pending_decisions']) {
+      await expect(call(tool, ref)).rejects.toThrow();
+    }
+    const sha = 'a'.repeat(40);
+    const automation = { pr_number: 1, head_sha: sha, merge_sha: sha, director_sha: sha };
+    await expect(call('get_task_result', { ...ref, automation })).rejects.toThrow();
+    expect(fetch.mock.calls.every(([url]) => !/logs|dependencies|pending-actions|catalog/.test(url))).toBe(true);
+  });
+
+  it('已有派工开关时电商不得派工或写入，原部门仍能提交', async () => {
+    const call = fixture();
+    const goal = { request_id: randomUUID(), kind: 'coding', title: '测试', goal: '测试', confirm: 'QUEUE_AND_EXECUTE' };
+    await expect(call('enqueue_codex_task', { project_id, title: goal.title, description: goal.goal,
+      confirm: goal.confirm })).rejects.toThrow();
+    for (const id of [project_id, project_id.toUpperCase()]) {
+      await expect(call('submit_project_goal', { ...goal, project_id: id })).rejects.toThrow();
+    }
+    expect(fetch.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true);
+    expect(await call('submit_project_goal', { ...goal, project_id: local.id })).toMatchObject({ outcome: 'queued', task_id });
   });
 });
