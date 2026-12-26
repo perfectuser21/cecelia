@@ -1,4 +1,4 @@
-import { requiresDirectorRead, hasReportLinks, shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
+import { baselineReportError, requiresDirectorRead, hasReportLinks, shippingTerminalMatches, historicalIndependentSql, preservesShippingEvidence, shippingAssessment, shippingSql, usesShippingEvidence } from './shipping-evidence.js';
 import { nativeFollowUpSql, invalidToonflowFollowUp, readToonflowPreparation, toonflowPreparationMutationError } from './toonflow-preparation.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { posix } from 'node:path';
@@ -430,14 +430,15 @@ export function codingPathwayMutationError(task, patch, status) {
       || !selection || !readShippingEvidence(updatedTask))))) {
     return {code:'SHIP_EVIDENCE_IMMUTABLE',error:'同一候选不得删除或替换既有证据'};
   }
-  if (touchesCandidate && usesShippingEvidence(next) && !touchesFull && !touchesStage) {
-    if (task.status !== 'in_progress' || !selection || !candidate || candidate.actor !== task.claimed_by) {
+  if (touchesCandidate && usesShippingEvidence(next)) {
+    const candidateOnly = !touchesFull && !touchesStage;
+    if (candidateOnly && (task.status !== 'in_progress' || !selection || candidate.actor !== task.claimed_by)) {
       return {code:'SHIP_CANDIDATE_INVALID',error:'候选必须绑定原执行者和运行中的原单'};
     }
-    return null;
+    const error = isDeepStrictEqual(old.ship_candidate, candidate) ? null : baselineReportError(candidate, readTaskCodingSelection(updatedTask));
+    if (error || candidateOnly) return error;
   }
-  const stage = next[stageKey];
-  const previousStage = old[stageKey];
+  const stage = next[stageKey], previousStage = old[stageKey];
   if (touchesStage || (touchesCandidate && previousStage != null)) {
     const changedStage = !isDeepStrictEqual(previousStage, stage);
     if (!selection || !validStageVerification(updatedTask)
@@ -446,7 +447,6 @@ export function codingPathwayMutationError(task, patch, status) {
       return { code: 'CODING_PATHWAY_STAGE_VERIFICATION_INVALID', error: '候选阶段验收须绑定已冻结的 DoD、当前交付候选与其证据' };
     }
   }
-
   const previousFull = old[verificationKey];
   if (!touchesFull && !(touchesCandidate && previousFull != null)) return null;
   // 换头后保留原完整凭证供追溯。结单和合并校验仍按当前候选核对。
