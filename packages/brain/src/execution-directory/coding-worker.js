@@ -2,8 +2,9 @@ import { hasScopedManagedCodingAuthority, requestsScopedFleetCoding } from '../l
 import { assertManagedToonflowRoute } from '../lib/canvas-batch-source.js';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveMachineId, resolvePrimaryWorkerId } from '../machine-registry.js';
-import { directory, endpointValid, MANAGED_CODING_PROFILE, WORKSPACE_CODING_PROFILE } from './directory.js';
-import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile, isExactRegisteredGrant } from './registered-coding-repository.js';
+import { directory, endpointValid, MANAGED_CODING_PROFILE } from './directory.js';
+import { profileFor, scopedGrantDenial } from './coding-grant.js';
+import { assertRegisteredCodingRoute, hasRegisteredGrants, registeredProfile } from './registered-coding-repository.js';
 import { authorize } from './store.js';
 import managedRepositories from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 
@@ -81,22 +82,9 @@ async function callCodingWorker(action, { endpoint, identity, token, metrics = f
 export const submitCodingLaunch = options => callCodingWorker('start', options);
 export const inspectCodingLaunch = options => callCodingWorker('inspect', options);
 
-const repoGrants = new Map([
-  [WORKSPACE_REPO, WORKSPACE_CODING_PROFILE],
-  [TOONFLOW.repo, TOONFLOW.codingProfile],
-]);
-const profileFor = repo => repoGrants.get(repo) ?? registeredProfile(repo) ?? MANAGED_CODING_PROFILE;
-
 function requireScopedGrant(repo, grant) {
-  if (registeredProfile(repo)) {
-    if (!isExactRegisteredGrant(grant,repo)) throw fail('registered_coding_grant_denied');
-    return;
-  }
-  if (!repoGrants.has(repo)) return;
-  if (grant?.account_id !== 'team6' || grant.profile_id !== profileFor(repo)
-    || grant.evidence_task_id != null || grant.repo_scope?.length !== 1 || grant.repo_scope[0] !== repo) {
-    throw fail(repo === TOONFLOW.repo ? 'toonflow_coding_grant_denied' : 'workspace_coding_grant_denied');
-  }
+  const denial = scopedGrantDenial(repo, grant);
+  if (denial) throw fail(denial);
 }
 
 export async function inspectManagedCodingRun({ pool, metrics = false, task_id, run_id, machine_id, repo, account_id, branch,
@@ -138,7 +126,7 @@ export async function withManagedCodingAuthority({ pool, task, branch, accountId
   const profileId = profileFor(repo);
   const snapshotVersion = directory.current()?.version;
   const target = directory.targets(profileId).find(entry => entry.machine === machineId && entry.provider === 'codex'
-    && ((!repoGrants.has(repo) && !registeredProfile(repo)) || entry.account === 'team6')
+    && (profileId === MANAGED_CODING_PROFILE || entry.account === 'team6')
     && (accountId === undefined || entry.account === accountId)
     && directory.matches({ machineId, surface: 'harness', provider: 'codex', account: entry.account, profileId, repo }));
   if (!target) throw fail('execution_coding_worker_unavailable');
