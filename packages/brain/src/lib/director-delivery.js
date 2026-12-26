@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { directorChanged } from './director-inputs.js';
+import { buildHandoff } from '../handoff.js';
 
 const run = promisify(execFile);
 const sha = /^[a-f0-9]{40}$/;
@@ -113,12 +114,29 @@ export async function verifyDirectorDelivery(task, pr, { changes = changed, obse
   } };
 }
 
-export async function directorCompletion(task, pr, patch, verifyDirector = verifyDirectorDelivery) {
+export async function directorCompletion(task, pr, patch, verifyDirector = verifyDirectorDelivery, options = {}) {
   const required = requiresDirectorRead(task);
   if (!required && !pr.url.startsWith('https://github.com/perfectuser21/cecelia/pull/')) return null;
   const receipt = await verifyDirector(task, pr);
   if (!receipt && !required) return null;
   if (!receipt?.director_delivery) refuse('DIRECTOR_DELIVERY_MISSING');
+  if (options.recoverManagedHandoff && !patch?.handoff && !task.result?.handoff) {
+    const acceptance = task.result?.coding_pathway_selection?.acceptance;
+    const evidence = task.result?.ship_candidate?.dod_evidence;
+    if (!Array.isArray(acceptance) || acceptance.length === 0
+      || acceptance.some(item => typeof item !== 'string' || !item.trim() || typeof evidence?.[item] !== 'string')) {
+      refuse('DIRECTOR_HANDOFF_EVIDENCE_MISSING');
+    }
+    patch = { ...patch, handoff: buildHandoff({
+      task_id: task.id,
+      title: task.result.coding_pathway_selection.intent || task.title || '',
+      verdict: 'PASS',
+      done: acceptance,
+      next_steps: [{ kind: 'note', title: '完成，无下一步' }],
+      artifacts: { pr_urls: [pr.url], branch: task.payload?.branch ?? null,
+        docs: task.result.ship_candidate.evidence?.map(item => item?.path).filter(Boolean) },
+    }) };
+  }
   return { director_delivery: receipt.director_delivery, ...checkDirectorHandoff(task, pr, patch) };
 }
 

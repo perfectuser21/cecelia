@@ -1,24 +1,45 @@
 import { reconcileManagedCodingExit } from './managed-coding-exit-reconcile.js';
 
-export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit } = {}) {
+export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover } = {}) {
   let cursor = null;
   return async pool => {
     const { rows } = await pool.query(`
-      SELECT id, claimed_at::text AS claimed_at FROM tasks
+      SELECT id, claimed_at::text AS claimed_at,
+        EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id
+          AND r.run_id=tasks.payload->>'current_run_id'
+          AND r.result->'managed_coding_exit' IS NOT NULL) AS delivery_pending
+      FROM tasks
       WHERE task_type='codex_dev' AND status='in_progress' AND executor_kind='external-worker'
         AND claimed_by IS NOT NULL AND claimed_at IS NOT NULL
         AND EXISTS (
           SELECT 1 FROM task_runs r
           WHERE r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
             AND r.status='running' AND r.ended_at IS NULL
-            AND r.result->'managed_coding_exit' IS NULL AND r.context ? 'coding_launch'
+            AND r.context ? 'coding_launch'
+            AND (r.result->'managed_coding_exit' IS NULL OR (
+              tasks.payload->>'director_request'='true'
+              AND tasks.result->'ship_candidate' IS NOT NULL
+              AND (tasks.result->'ship_terminal' IS NULL OR tasks.result->'handoff' IS NULL)
+            ))
         )
         AND claimed_at < NOW() - interval '2 minutes'
+        AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
+          AND e.event_type='managed_delivery_rejected')
+        AND (SELECT COUNT(*) FROM task_events e WHERE e.task_id=tasks.id
+          AND e.event_type='managed_delivery_deferred') < 10
+        AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tasks.id
+          AND e.event_type IN ('managed_delivery_rejected','managed_delivery_deferred')
+          AND e.created_at > NOW() - interval '2 minutes')
         AND ($1::timestamptz IS NULL OR (claimed_at,id) > ($1::timestamptz,$2::uuid))
       ORDER BY claimed_at ASC,id ASC LIMIT 10`, [cursor?.claimed_at ?? null, cursor?.id ?? null]);
     cursor = rows.length === 10 ? rows.at(-1) : null;
     for (const row of rows) {
-      try { await reconcile({ pool, taskId: row.id }); }
+      try {
+        if (row.delivery_pending) {
+          const resume = recover ?? (await import('./verified-merge-reconciliation.js')).reconcileVerifiedMerge;
+          await resume({ pool, taskId: row.id, managedDelivery: true });
+        } else await reconcile({ pool, taskId: row.id });
+      }
       catch (error) { console.warn('[managed-coding-exit] reconcile failed:', error.message); }
     }
   };

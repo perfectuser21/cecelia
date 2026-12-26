@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { verifyTaskCompletionPr } from '../task-completion-pr.js';
 import { managedCiRecoveryMutationError } from '../coding-pathway-completion.js';
 import { codingReceipt } from '../../routes/__tests__/helpers/coding-pathway-receipt.js';
+import { directorCompletion } from '../director-delivery.js';
 
 const id = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
 const repo = 'perfectuser21/cecelia';
@@ -40,6 +41,21 @@ it('交付、终态和交接凭据必须返回给同一个原子更新', async (
   const outcome = await verifyTaskCompletionPr(task, request, { ...deps, verifyDirector });
   expect(outcome.stageResult).toEqual({ director_delivery, ship_terminal: terminal, handoff });
   expect(verifyDirector).toHaveBeenCalledWith(task, pr);
+});
+
+it('受管原链恢复只在 Director 回执后从已核验证据构造标准交接', async () => {
+  const director_delivery = { task_id: id, merge_sha: merge };
+  const verifyDirector = vi.fn().mockResolvedValue({ director_delivery });
+  const recovered = await directorCompletion(task, pr, { ship_terminal: terminal }, verifyDirector, {
+    recoverManagedHandoff: true,
+  });
+  expect(verifyDirector).toHaveBeenCalledWith(task, pr);
+  expect(recovered).toMatchObject({
+    director_delivery,
+    ship_terminal: terminal,
+    handoff: { schema_version: 1, task_id: id, verdict: 'PASS', artifacts: { pr_urls: [url], branch: 'cp-director' } },
+  });
+  expect(recovered.handoff.done).toEqual(selection.acceptance);
 });
 
 it('不允许自填或清空受保护的交付回执', () => {

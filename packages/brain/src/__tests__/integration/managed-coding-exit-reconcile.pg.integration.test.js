@@ -26,7 +26,7 @@ beforeAll(async () => {
     claimed_at timestamptz,completed_at timestamptz,updated_at timestamptz,error_message text,payload jsonb,result jsonb);
     CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text UNIQUE,status text,
       ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
-    CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb)`);
+    CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT NOW())`);
   await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
     VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
   [taskId, { base_repo: identity.repo, branch: identity.branch, current_run_id: runId }]);
