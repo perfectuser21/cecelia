@@ -36,6 +36,7 @@ const STATUS_STYLE: Record<string, string> = {
   静默: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-300',
   业务阻断: FAILURE_STYLE,
   未认领过期: FAILURE_STYLE,
+  尝试后过期: FAILURE_STYLE,
   无记录: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
 };
 

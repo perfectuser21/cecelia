@@ -13,13 +13,14 @@
  *   - 防重：CAS 占位（next_run_at 旧值比较）抢到才建单；source_id=recurring:<id>:<slotISO>。
  *   - 防叠单：同模板已有 queued/in_progress/paused/blocked 实例 → skipped_overlap，skip_streak+1，连续 3 次告警。
  *   - 透传：template.task_type/priority/dept/payload/assigned_to；due_at=时间点+due_offset_minutes；
- *           expires_after_minutes → payload.expires_at，过期未认领的实例取消（unclaimed_expired）。
+ *           expires_after_minutes → payload.expires_at，过期取消时区分未派发与尝试后过期。
  *   - 落后：处理后仍有 next_run_at < now-10min 的活模板 → 告警一次（去重）。
  *
  * 纯计算（cron/时区/到点判定/实例标题）在 lib/recurring-schedule.js。
  */
 
 import pool from './db.js';
+import { EXPIRE_RECURRING_SQL } from './lib/recurring-expiry.js';
 import { recurringOwner } from './lib/recurring-owner.js';
 import { createTask } from './actions.js';
 import { raise } from './alerting.js';
@@ -202,39 +203,15 @@ async function processTemplate(db, rt, now, raiseFn, summary) {
   }
 }
 
-/** 过期未认领的定时实例取消（queued/paused 且 payload.expires_at 已过）。返回取消条数。 */
 async function expireRecurringInstances(db, now, raiseFn) {
-  // DISTINCT ON(title) + NOT EXISTS：避开迁移 074 的 (title) WHERE cancelled 唯一索引，一条撞索引不能拖垮整批
-  const r = await db.query(
-    `WITH cand AS (
-       SELECT DISTINCT ON (t.title) t.id
-         FROM tasks t
-        WHERE t.trigger_source = 'recurring'
-          AND t.status IN ('queued', 'paused')
-          AND (CASE WHEN t.payload->>'expires_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-                    THEN (t.payload->>'expires_at')::timestamptz END) <= $1::timestamptz
-          AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.title = t.title AND c.status IN ('cancelled', 'canceled'))
-        ORDER BY t.title, t.created_at
-     )
-     UPDATE tasks
-        SET status = 'cancelled',
-            blocked_reason = 'unclaimed_expired',
-            error_message = 'unclaimed_expired',
-            status_history = COALESCE(tasks.status_history, '[]'::jsonb) || jsonb_build_array(
-              jsonb_build_object('from', tasks.status, 'to', 'cancelled', 'changed_at', NOW(), 'source', 'recurring_unclaimed_expired')
-            ),
-            updated_at = NOW()
-       FROM cand
-      WHERE tasks.id = cand.id
-    RETURNING tasks.id, tasks.title`,
-    [now.toISOString()],
-  );
-  if (r.rows.length) {
-    const names = r.rows.slice(0, 5).map((x) => `「${x.title}」`).join('、');
+  const { rows } = await db.query(EXPIRE_RECURRING_SQL, [now.toISOString()]);
+  if (rows.length) {
+    const attempted = rows.filter(x => x.blocked_reason === 'attempted_expired').length;
+    const names = rows.slice(0, 5).map(x => `「${x.title}」`).join('、');
     await safeRaise(raiseFn, 'P2', 'recurring_instance_expired',
-      `⌛ ${r.rows.length} 张定时任务实例过期未认领已取消（unclaimed_expired）：${names}${r.rows.length > 5 ? ' 等' : ''}`);
+      `⌛ 定时任务过期已取消，未派发 ${rows.length - attempted} 张，尝试后过期 ${attempted} 张：${names}${rows.length > 5 ? ' 等' : ''}`);
   }
-  return r.rows.length;
+  return rows.length;
 }
 
 // 落后告警去重：key=模板id，value=告警时的 next_run_at。进程内状态，重启后最多再告一次。

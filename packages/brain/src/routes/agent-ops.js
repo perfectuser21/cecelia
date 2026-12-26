@@ -255,6 +255,7 @@ export function mechanismOf(kind) {
 
 const RECURRING_PROGRESS = new Map([
   ['pending_review', '待核'], ['handed_off', '已接力'], ['business_blocked', '业务阻断'],
+  ['attempted_expired', '尝试后过期'],
   ['expired', '未认领过期'], ['unconfirmed', '未验收'], ['queued', '排队中'],
   ['requeued', '等待重试'], ['dispatched', '已派发'], ['running', '运行中'],
 ]);

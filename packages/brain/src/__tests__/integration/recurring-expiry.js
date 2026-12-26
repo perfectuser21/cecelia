@@ -22,13 +22,23 @@ export async function checkExpiry(pool, job) {
     const fresh = await add('未派');
     const owned = await add('已领', {}, 'tick');
     const running = await add('在途', { script_run_id: 'active' });
+    const activeRun = await add('运行中');
+    await db.query("INSERT INTO task_runs(task_id,run_id,started_at) VALUES ($1,'live',$2)", [activeRun, now]);
+    const dispatched = await add('派发过');
+    await db.query("INSERT INTO dispatch_events(task_id,event_type) VALUES ($1,'dispatched')", [dispatched]);
+    await db.query("UPDATE tasks SET claimed_at=now(), error_message='launch_failed' WHERE id=$1", [dispatched]);
     const result = await job(db, { now, raiseFn });
-    expect.soft(result).toMatchObject({ expired: 2, errors: 0 });
+    expect.soft(result).toMatchObject({ expired: 3, errors: 0 });
     expect.soft(await read(owned)).toMatchObject({ status: 'queued' });
     expect.soft(await read(running)).toMatchObject({ status: 'queued' });
+    expect(await read(activeRun)).toMatchObject({ status: 'queued' });
+    expect(await read(dispatched)).toMatchObject({
+      status: 'cancelled', blocked_reason: 'attempted_expired', error_message: 'launch_failed',
+      status_history: expect.arrayContaining([expect.objectContaining({ source: 'recurring_attempted_expired' })]),
+    });
     expect(await read(fresh)).toMatchObject({ status: 'cancelled', blocked_reason: 'unclaimed_expired' });
     expect(await read(retry)).toMatchObject({ status: 'cancelled', blocked_reason: 'attempted_expired', error_message: 'script_exit_3' });
-    expect(raiseFn).toHaveBeenCalledWith('P2', 'recurring_instance_expired', expect.stringContaining('尝试'));
+    expect(raiseFn).toHaveBeenCalledWith('P2', 'recurring_instance_expired', expect.stringContaining('未派发 1 张，尝试后过期 2 张'));
     const { syncRecurringLedger } = await import('../../ops-alarm-ledger.js');
     const { buildAlarmsPayload } = await import('../../routes/agent-ops.js');
     const alarm = async () => {
