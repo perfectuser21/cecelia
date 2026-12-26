@@ -89,6 +89,7 @@ export async function supervise(options) {
       return 'authority_changed';
     }
     if (!(leaseRemaining() > 0)) return 'lease_lost';
+    if (options.workspaceValid && !options.workspaceValid()) return 'workspace_invalid';
     const until = await options.renew();
     if (!(Date.parse(until) > Date.now())) return 'renew_denied';
     state.until = until;

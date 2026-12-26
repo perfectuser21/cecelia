@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { cpSync, readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { chmodSync, cpSync, readFileSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -382,6 +382,14 @@ test('变基中拒绝工作树漂移、伪造现场和失权，并响应停止',
       const target = work('rev-parse', 'HEAD');
       work('checkout', '-f', '--detach', 'cp-runtime');
       work('checkout', '--detach', target);
+    }],
+    ['他人可写的变基记录', ({ work }) => {
+      chmodSync(work('rev-parse', '--git-path', 'rebase-merge/head-name'), 0o666);
+    }],
+    ['伪造停止提交', ({ work }) => {
+      const base = work('merge-base', 'HEAD', 'cp-runtime');
+      for (const name of ['REBASE_HEAD', 'rebase-merge/stopped-sha'])
+        writeFileSync(work('rev-parse', '--git-path', name), base + '\n');
     }],
     ['原分支漂移', ({ work }) => work('update-ref', 'refs/heads/cp-runtime', 'HEAD')],
     ['元数据冒名', ({ work }) => writeFileSync(work('rev-parse', '--git-path', 'rebase-merge/head-name'), 'refs/heads/cp-other\n')],
