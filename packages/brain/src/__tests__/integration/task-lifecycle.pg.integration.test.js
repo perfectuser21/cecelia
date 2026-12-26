@@ -100,3 +100,63 @@ it('Brain 自派租约无需外部领取者，外部领取者变更仍视为冲�
   await pool.query("UPDATE tasks SET claimed_by='other' WHERE id=$1", [taskId]);
   expect(await inspectLifecycle(pool, { id: taskId })).toMatchObject([{ group: 'pending_verification', reason: 'conflicting_execution' }]);
 });
+
+function report(...args) {
+  return JSON.parse(execFileSync(process.execPath, ['scripts/task-lifecycle.mjs', ...args], {
+    env: { ...process.env, PGOPTIONS: '-c search_path=' + fx.schema + ' -c default_transaction_read_only=on' },
+    encoding: 'utf8',
+  }));
+}
+
+it('母单交付但未结时，三个独立 QA 补件全部保留并排除自动派发', async () => {
+  const parent = await seedTask(pool, { status: 'in_progress', task_type: 'dev',
+    executor_kind: 'headed-session', claimed_by: 'original' });
+  await pool.query(`UPDATE tasks SET result='{"ship_terminal":{"pending_criteria":["review"]}}' WHERE id=$1`, [parent]);
+  for (let i = 0; i < 3; i++) {
+    const id = await seedTask(pool, { task_type: 'codex_test_gen', executor_kind: 'external-worker',
+      payload: { registered_qa_author: { task_id: parent, pr: 7302 } } });
+    await pool.query('UPDATE tasks SET parent_task_id=$1 WHERE id=$2', [parent, id]);
+  }
+  const { rows, summary } = report('--queued', '--type', 'codex_test_gen');
+  expect(rows).toHaveLength(3);
+  expect(summary).toMatchObject({ wait_reason: { qa_parent_open: 3 }, disposition: { hold: 3 }, dispatch: { excluded: 3 } });
+  for (const row of rows) {
+    expect(row).toMatchObject({ status: 'queued', group: 'pending_verification', disposition: 'hold',
+      evidence: { parent_task_id: parent, parent_status: 'in_progress', parent_claimed_by: 'original',
+        parent_has_delivery: true, qa_pr: '7302' } });
+  }
+  expect(report()).toMatchObject({
+    owners: { original: 1 },
+    rows: [{ id: parent, evidence: { queued_children: 3, pending_criteria: 1 } }],
+  });
+  await pool.query("UPDATE tasks SET status='completed' WHERE id=$1", [parent]);
+  expect(report('--queued').summary).toMatchObject({
+    wait_reason: { qa_requires_review: 3 }, disposition: { verify: 3 }, dispatch: { excluded: 3 },
+  });
+  expect((await pool.query('SELECT count(*)::int n FROM task_events')).rows[0].n).toBe(0);
+});
+
+it('区分人工、外部认领、节点采样、静态排除和未知队列，不承诺运行时可派', async () => {
+  const manual = await seedTask(pool, { executor_kind: 'headed-session', payload: { headed_manual: true } });
+  const external = await seedTask(pool, worker);
+  const unknown = await seedTask(pool, { task_type: 'historical' });
+  const controlled = await seedTask(pool, { payload: { parallel_worker: true } });
+  const sample = await seedTask(pool, { task_type: 'script_run', executor_kind: 'script',
+    payload: { node_onboarding: { mode: 'sample', request: { name: 'private-sample' } } } });
+  const { taskId } = await claimed();
+  const missing = await seedTask(pool, { status: 'in_progress' });
+  const { rows } = report('--queued');
+  expect(JSON.stringify(rows)).not.toContain('private-sample');
+  expect(Object.fromEntries(rows.map(r => [r.id, [r.wait_reason, r.disposition, r.dispatch]]))).toEqual({
+    [manual]: ['headed_session', 'await_claim', 'excluded'],
+    [external]: ['external_worker', 'await_claim', 'excluded'],
+    [unknown]: ['unknown_type', 'verify', 'unknown'],
+    [controlled]: ['outside_tick', 'hold', 'excluded'],
+    [sample]: ['node_sample', 'verify', 'unknown'],
+  });
+  expect(report('--queued', '--id', taskId).rows).toEqual([]);
+  expect(report().rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: taskId, wait_reason: 'active_lease', disposition: 'hold' }),
+    expect.objectContaining({ id: missing, wait_reason: 'insufficient_evidence', disposition: 'verify' }),
+  ]));
+});
