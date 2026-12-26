@@ -38,7 +38,9 @@ export function settledRunCases({ pendingExit, task, select, pool }) {
     const peer = await setup();
     expect((await select())?.id).toBe(peer.next);
     expect(await countAutoDispatchInProgress()).toBe(0);
-    await settle(peer);
+    const first = await settle(peer);
+    await peer.db.query(`UPDATE task_runs SET notion_id=gen_random_uuid()::text,
+      notion_digest='synced',notion_synced_at=now() WHERE run_id=$1`, [first]);
     await settle(peer, 1);
     expect.soft((await select([]))?.id).toBe(peer.next);
     expect(await countAutoDispatchInProgress()).toBe(0);
@@ -63,6 +65,22 @@ export function settledRunCases({ pendingExit, task, select, pool }) {
     if (sql) expect((await peer.db.query(sql, sql.includes('$1') ? [old] : [])).rowCount).toBe(1);
     expect(await select()).toBeNull();
     expect(await countAutoDispatchInProgress()).toBe(1);
+  });
+
+  it('迟结算事件有未提交写入时保留两处位置', async () => {
+    const peer = await setup();
+    const old = await settle(peer);
+    const writer = await peer.db.connect();
+    try {
+      await writer.query('BEGIN');
+      await writer.query("UPDATE task_events SET payload='{}' WHERE payload->>'run_id'=$1", [old]);
+      expect(await select()).toBeNull();
+      expect(await countAutoDispatchInProgress()).toBe(1);
+    } finally {
+      await writer.query('ROLLBACK');
+      writer.release();
+    }
+    expect((await select([]))?.id).toBe(peer.next);
   });
 
   it('迟结算查证中另一连接追加已结算运行时保留通用池位置', async () => {

@@ -46,7 +46,8 @@ beforeAll(async () => {
     CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
     CREATE TABLE headed_task_takeovers(task_id uuid);
     CREATE TABLE initiative_runs(current_task_id uuid,phase text);
-    ALTER TABLE task_runs ADD COLUMN workflow_id uuid;
+    ALTER TABLE task_runs ADD COLUMN workflow_id uuid, ADD COLUMN notion_id text,
+      ADD COLUMN notion_digest text, ADD COLUMN notion_synced_at timestamptz;
     ALTER TABLE tasks ADD COLUMN trigger_source text;
     CREATE TABLE system_registry(id uuid, type text, name text, status text, metadata jsonb);
     CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text,
