@@ -125,6 +125,17 @@ describe('闹钟总账 — pg 集成（真实 SQL，不 mock pg）', () => {
     expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
     await dispatch();
     expect(await read()).toMatchObject({ last_state: 'accepted', last_status: '正常', last_success_at: new Date(iso(80)) });
+    await client.query(`UPDATE task_runs SET context='{"source":"script"}' WHERE run_id='second'`);
+    expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
+    await client.query(`UPDATE task_runs SET result='{"business_receipt":{"status":"failed"}}' WHERE run_id='second'`);
+    expect(await read()).toMatchObject({ last_state: 'failed', last_success_at: null });
+    await client.query(`UPDATE task_runs SET result='{}' WHERE run_id='second'`);
+    const legacy = run_id => client.query('UPDATE tasks SET result=$1 WHERE id=$2',
+      [{ script: { run_id, stdout: '{"status":"completed"}' } }, id]);
+    await legacy('first');
+    expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
+    await legacy('second');
+    expect(await read()).toMatchObject({ last_state: 'accepted', last_success_at: new Date(iso(80)) });
     await client.query('UPDATE recurring_tasks SET last_run_at=$1 WHERE id=$2', [iso(60), plan.id]);
     expect(await read()).toMatchObject({ last_state: 'created', last_status: '无记录', last_success_at: new Date(iso(80)) });
     const expired = await create(iso(60));
