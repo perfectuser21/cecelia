@@ -137,7 +137,11 @@ export function machineRoleOf(machineId) {
 
 export function canProvideCodingSlots(machineId) {
   return isPrimaryWorker(machineId) && directory.targets(MANAGED_CODING_PROFILE)
-    .some(target => target.machine === machineId && target.provider === 'codex');
+    .some(target => target.machine === machineId && target.provider === 'codex'
+      && directory.matches({
+        machineId, surface: 'harness', provider: 'codex', account: target.account,
+        profileId: MANAGED_CODING_PROFILE, repo: 'perfectuser21/cecelia',
+      }));
 }
 
 export function listComputeWorkerIds() {
