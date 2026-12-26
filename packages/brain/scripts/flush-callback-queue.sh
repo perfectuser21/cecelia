@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # flush-callback-queue.sh — 回调死信队列自愈消费者
-# cecelia-run.sh HTTP 回调 3 次重试全败后写 $QUEUE_DIR/<task_id>.json;
-# 本脚本在每次 cecelia-run 启动时被调用,逐文件补投:成功删文件,失败保留下次再试。
+# 兼容历史回调文件，补投成功后删除，失败保留。
 # 恒 exit 0——补投失败绝不阻断本次任务执行。
 set -uo pipefail
 
