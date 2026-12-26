@@ -37,6 +37,7 @@ import { addTaskDependencies } from './lib/task-dependencies.js';
 
 const { TOONFLOW, hasToonflowCodingScope, matchesToonflowCodingPayload } = managedRepositories;
 export { assertMutationMapScopeResolvable, loadRepositoryFacts, resolveCanonicalRoutingEvidence };
+export const trustedDirectorCodingScope = Symbol('trustedDirectorCodingScope');
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return value.map(canonicalJson);
@@ -241,6 +242,10 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
         ?? (!persistedReceipt && await assertInvestigationMapOwnership(client, decision, continuation));
       decision.evidence = { ...decision.evidence, coding_investigation_task_id: request.parent_task_id,
         ...(targetScope && { toonflow_target_scope: targetScope }) };
+    }
+    const directorScope = options[trustedDirectorCodingScope];
+    if (directorScope !== undefined) {
+      decision.evidence = { ...decision.evidence, director_coding_scope: directorScope };
     }
     const task = request.task ?? {};
     // kind 真列（迁移 466，决策 df67a9d6）：调用方给了就校验后照写（Jev/人工判定优先），

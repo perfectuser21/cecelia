@@ -3,7 +3,7 @@ import { JOURNEY_ORGANIZATION_SQL } from '../lib/journey-organization.js';
 import { getRelease, lockReleaseTarget } from '../lib/release-index.js';
 import { requireFoundation, validateFoundationInput } from './contracts.js';
 import { digest } from '../orchestrator/commander-decision.js';
-import { createRoutedTask } from '../work-routing-store.js';
+import { createRoutedTask, trustedDirectorCodingScope } from '../work-routing-store.js';
 import { createFoundationTask, foundationTransaction, resolveFoundationRelease } from './registry.js';
 
 const id = z.guid().toLowerCase();
@@ -17,10 +17,14 @@ const binding = z.strictObject({
   release_id: z.uuid().toLowerCase(),
   goal_field: z.enum(['label', 'goal', 'query', 'topic', 'brief', 'text', 'instruction', 'prompt']).optional(),
 });
+const mapNode = z.string().trim().min(1).max(256);
 const grants = scope.extend({
   expires_at: z.iso.datetime({ offset: true }),
   workflows: binding.array().refine(rows => new Set(rows.map(row => row.workflow_id)).size === rows.length),
-  coding: z.strictObject({ map_node: z.string().trim().min(1).max(256) }).optional(),
+  coding: z.strictObject({
+    map_node: mapNode,
+    request_map_nodes: z.record(id, mapNode).refine(rows => Object.keys(rows).length <= 100).optional(),
+  }).optional(),
   planning_workflow_id: id.optional(),
 }).array();
 
@@ -162,22 +166,83 @@ async function codingRequest(db, request, grant, context) {
     [depends_on, request.project_id, request.area_id]);
     if (dependencies.rowCount !== depends_on.length) return unavailable('dependency_denied');
   }
-  const routed = await createRoutedTask(db, directorCodingRoutingRequest(request, grant, context), null,
-    { transaction: 'existing' });
+  const directorScope = await resolveDirectorCodingScope(db, request, grant);
+  const routed = await createRoutedTask(db, directorCodingRoutingRequest(request, grant, context, directorScope), null,
+    { transaction: 'existing', [trustedDirectorCodingScope]: directorScope });
   requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
     && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
   return routed.task;
 }
 
-export function directorCodingRoutingRequest(request, grant, context) {
+export function directorCodingRoutingRequest(request, grant, context, directorScope = null) {
   const depends_on = [...new Set(request.depends_on ?? [])];
+  const resolved = directorScope ?? {
+    status: 'serial', gap: 'request_binding_missing', map_node: grant.coding.map_node,
+    resolver: 'director-exact-scope-v1',
+  };
   return {
     source: 'api', source_id: context.sourceId, title: request.title, description: request.goal,
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
-    repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [grant.coding.map_node],
-    metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on },
+    repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [resolved.map_node],
+    metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on,
+      director_coding_scope: resolved },
     task: { ...context.task, status: 'queued' },
   };
+}
+
+function repositoryPath(value) {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value
+    && !/[\\\p{Cc}]/u.test(value)
+    && value.split('/').every(segment => segment && segment !== '.' && segment !== '..' && !segment.startsWith('-'));
+}
+
+function serialScope(grant, gap) {
+  return { status: 'serial', gap, map_node: grant.coding.map_node, resolver: 'director-exact-scope-v1' };
+}
+
+async function resolveDirectorCodingScope(db, request, grant) {
+  const bindings = grant.coding.request_map_nodes ?? {};
+  const selected = bindings[request.request_id];
+  if (!selected) return serialScope(grant, 'request_binding_missing');
+  if (Object.values(bindings).filter(node => node === selected).length !== 1) {
+    return serialScope(grant, 'request_map_node_shared');
+  }
+  const nodes = [...new Set(Object.values(bindings))].sort();
+  const { rows } = await db.query(`SELECT mapping.scope_key,projection.id AS projection_run_id,
+      projection.projection_digest,projection.manifest_version_id,projection.manifest_digest,
+      node.node_key,node.node_type,node.attributes
+    FROM map_scope_repositories mapping
+    JOIN map_projection_runs projection ON projection.scope_key=mapping.scope_key AND projection.status='active'
+    JOIN map_projection_nodes node ON node.run_id=projection.id AND node.node_key=ANY($1::text[])
+    WHERE mapping.repo='cecelia' FOR SHARE OF mapping,projection,node`, [nodes]);
+  const selectedRows = rows.filter(row => row.node_key === selected);
+  if (!selectedRows.length) return serialScope(grant, 'map_node_missing');
+  if (selectedRows.length !== 1) return serialScope(grant, 'map_node_ambiguous');
+  const row = selectedRows[0];
+  if (row.node_type !== 'capability') return serialScope(grant, 'map_node_not_capability');
+  const exact = row.attributes?.exact_paths;
+  const prefixes = row.attributes?.path_prefixes;
+  if (!Array.isArray(prefixes) || prefixes.length) return serialScope(grant, 'path_prefixes_not_allowed');
+  if (!Array.isArray(exact) || !exact.length) return serialScope(grant, 'exact_paths_missing');
+  const exactPaths = [...new Set(exact)].sort();
+  if (exactPaths.length !== exact.length || exactPaths.some(path => !repositoryPath(path))) {
+    return serialScope(grant, 'exact_paths_unsafe');
+  }
+  for (const other of rows) {
+    if (other.node_key === selected || other.node_type !== 'capability') continue;
+    const otherExact = other.attributes?.exact_paths;
+    const otherPrefixes = other.attributes?.path_prefixes;
+    if (!Array.isArray(otherExact) || !otherExact.length || !Array.isArray(otherPrefixes) || otherPrefixes.length
+      || otherExact.some(path => !repositoryPath(path))) continue;
+    if (otherExact.some(path => exactPaths.includes(path))) return serialScope(grant, 'exact_paths_overlap');
+  }
+  const frozen = {
+    status: 'frozen', request_id: request.request_id, map_node: selected, exact_paths: exactPaths,
+    scope_key: row.scope_key, projection_run_id: row.projection_run_id,
+    projection_digest: row.projection_digest, manifest_version_id: row.manifest_version_id,
+    manifest_digest: row.manifest_digest, resolver: 'director-exact-scope-v1',
+  };
+  return { ...frozen, digest: digest(frozen) };
 }
 
 async function workflowRequest(db, request, grant, context) {

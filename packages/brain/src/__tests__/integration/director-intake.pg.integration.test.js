@@ -300,7 +300,7 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
 
   const alpha = randomUUID(), beta = randomUUID(), prefix = randomUUID(), overlap = randomUUID();
   const coding = { map_node: 'F1', request_map_nodes: {
-    [alpha]: 'director_alpha', [beta]: 'director_beta', [prefix]: 'director_prefix', [overlap]: 'director_overlap',
+    [alpha]: 'director_alpha', [beta]: 'director_beta', [prefix]: 'director_prefix',
   } };
   configure({ coding });
   const send = (request_id, title, extra = {}) => call(submit, {
@@ -312,7 +312,8 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
     expect.objectContaining({ outcome: 'queued' }), expect.objectContaining({ outcome: 'queued' }),
   ]);
   const rows = (await pool.query(`SELECT t.id,t.payload,r.map_scope,r.evidence FROM tasks t
-    JOIN work_routing_receipts r ON r.task_id=t.id WHERE t.id=ANY($1::uuid[]) ORDER BY t.title`,
+    JOIN work_routing_receipts r ON r.task_id=t.id WHERE t.id=ANY($1::uuid[])
+    ORDER BY array_position($1::uuid[],t.id)`,
   [[first.task_id, second.task_id]])).rows;
   expect(rows.map(row => row.map_scope)).toEqual([['director_alpha'], ['director_beta']]);
   expect(rows.map(row => row.payload.director_coding_scope)).toEqual([
@@ -322,6 +323,19 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
       exact_paths: ['packages/brain/src/beta.js'], digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
   ]);
   expect(rows.map(row => row.evidence.director_coding_scope)).toEqual(rows.map(row => row.payload.director_coding_scope));
+
+  const sharedA = randomUUID(), sharedB = randomUUID();
+  configure({ coding: { ...coding, request_map_nodes: {
+    ...coding.request_map_nodes, [sharedA]: 'director_alpha', [sharedB]: 'director_alpha',
+  } } });
+  for (const [request_id, title] of [[sharedA, '同范围甲'], [sharedB, '同范围乙']]) {
+    const queued = await send(request_id, title);
+    const payload = (await pool.query('SELECT payload FROM tasks WHERE id=$1', [queued.task_id])).rows[0].payload;
+    expect(payload).toMatchObject({ map_scope: ['F1'],
+      director_coding_scope: { status: 'serial', gap: 'request_map_node_shared' } });
+  }
+
+  configure({ coding: { ...coding, request_map_nodes: { ...coding.request_map_nodes, [overlap]: 'director_overlap' } } });
 
   for (const [request_id, title, gap] of [
     [randomUUID(), '没有需求绑定', 'request_binding_missing'],
@@ -333,8 +347,10 @@ it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，
     const row = (await pool.query('SELECT payload FROM tasks WHERE id=$1', [queued.task_id])).rows[0];
     expect(row.payload).toMatchObject({ map_scope: ['F1'], director_coding_scope: { status: 'serial', gap } });
   }
+  const revokedId = randomUUID();
+  configure({ coding: { ...coding, request_map_nodes: { [revokedId]: 'director_beta' } } });
   await pool.query("DELETE FROM map_projection_nodes WHERE run_id=$1 AND node_key='director_beta'", [run]);
-  const revoked = await send(beta, '授权节点已撤销');
+  const revoked = await send(revokedId, '授权节点已撤销');
   expect((await pool.query('SELECT payload FROM tasks WHERE id=$1', [revoked.task_id])).rows[0].payload)
     .toMatchObject({ map_scope: ['F1'], director_coding_scope: { status: 'serial', gap: 'map_node_missing' } });
 
