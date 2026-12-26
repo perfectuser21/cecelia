@@ -1,3 +1,4 @@
+import { codingHistorySql, poolHistorySql, noRuntimeWriter } from './coding-slot-history.js';
 import pool from '../db.js';
 import { deterministicScriptSql } from './code-script-policy.js';
 import { TASK_TYPE_REGISTRY, TICK_DISPATCH_EXCLUDED, isExternalWorkerTask } from './task-type-registry.js';
@@ -81,7 +82,7 @@ export async function countManagedCodingInProgress() {
 
 const externalWorkerTypes = Object.keys(TASK_TYPE_REGISTRY).filter(task_type => isExternalWorkerTask({ task_type }));
 
-const stoppedCoding = `${managedExit}
+const stoppedCoding = stale => `${managedExit}
   AND tasks.payload @> '{"work_kind":"coding_mutation","orchestrator":"codex-bridge"}'
   AND NOT (tasks.payload ?| ARRAY['headed_takeover','common_runner','commander_protocol'])
   AND tasks.payload->>'headed_manual' IS DISTINCT FROM 'true'
@@ -101,8 +102,8 @@ const stoppedCoding = `${managedExit}
       AND (NOT (candidate ? 'run_id') OR candidate->'run_id'=to_jsonb(r.run_id))
       AND (NOT (candidate ? 'branch') OR candidate->'branch'=launch->'branch')))
   AND (l.task_id IS NULL OR l.released_at <= statement_timestamp())
-  AND NOT EXISTS (SELECT FROM task_runs other WHERE other.task_id=tasks.id AND other.id<>r.id
-    AND (other.ended_at <= r.started_at AND other.status IN ('success','failed','timeout','cancelled')) IS NOT TRUE)
+  AND ${stale ? `NOT EXISTS (SELECT FROM task_runs other WHERE other.task_id=tasks.id AND other.id<>r.id
+    AND (other.ended_at <= r.started_at AND other.status IN ('success','failed','timeout','cancelled')) IS NOT TRUE)` : poolHistorySql}
   AND NOT EXISTS (SELECT FROM device_locks WHERE locked_by=tasks.id::text)
   AND NOT EXISTS (SELECT FROM pg_locks lock
     WHERE lock.locktype='advisory' AND lock.objsubid=1 AND lock.granted
@@ -161,14 +162,14 @@ function ownershipQuery(stale = false) {
         'lease_source',l.source,'lease_claimer',l.claimer,'lease_epoch',l.claimed_at::text,
         'lease_until',l.lease_until::text,'released_at',l.released_at::text,
         'stopped',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object(
-          'run',r.run_id,'task_version',tasks.xmin::text,'run_version',r.xmin::text,'lease_version',l.xmin::text,
+          'run',r.run_id,${stale ? '' : "'history',history.versions,"}'task_version',tasks.xmin::text,'run_version',r.xmin::text,'lease_version',l.xmin::text,
           'deadline',envelope->>'deadline_at','cleanup',envelope->>'cleanup_deadline_at') END) AS identity,
       COALESCE(length(trim(tasks.claimed_by))>0 AND tasks.claimed_at IS NOT NULL
         AND NOT COALESCE(tasks.payload ? 'invocation',false)
         AND NOT ${nativeAgentOwnerSql('tasks.id')}
         AND CASE WHEN tasks.task_type='workflow_dispatch' AND tasks.payload->>'commander_protocol'='commander-v2'
           THEN ${stoppedCommander}
-          WHEN tasks.task_type='codex_dev' AND tasks.executor_kind='external-worker' THEN ${stoppedCoding}
+          WHEN tasks.task_type='codex_dev' AND tasks.executor_kind='external-worker' THEN ${stoppedCoding(stale)}
           ELSE (tasks.executor_kind='headed-session'
           AND (l.task_id IS NULL OR l.released_at IS NOT NULL OR (${sameClaim})))
           OR (tasks.executor_kind='external-worker' AND tasks.task_type=ANY($1::text[])
@@ -182,6 +183,7 @@ function ownershipQuery(stale = false) {
       r.context->'coding_launch' AS launch,r.result->'managed_coding_exit' AS receipt,
       tasks.result->'ship_candidate' AS candidate,hashtextextended('headed_task_owner:' || tasks.id::text,0) AS owner_key,
       r.context->'commander_envelope' AS envelope,r.result->'delivery' AS delivery) proof
+    ${stale ? '' : codingHistorySql}
     WHERE tasks.status='in_progress'
       AND ${stale ? "tasks.updated_at < NOW() - INTERVAL '2 hours'" : `tasks.payload->>'decomposition' IS NULL
       AND (tasks.payload->>'requires_cortex' IS NULL OR tasks.payload->>'requires_cortex'!='true')
@@ -240,9 +242,8 @@ export async function countAutoDispatchInProgress() {
 function stableOwners(candidates, confirmed, before, after, observedAt) {
   const stable = new Set(confirmed.map(item => JSON.stringify(item)));
   return candidates.filter(item => stable.has(JSON.stringify(item))
-    && (!item.stopped || ((item.task_type === 'codex_dev' || recoveryExpired(item.stopped, observedAt))
-      && !before.runs.has(item.stopped.run) && !after.runs.has(item.stopped.run)))
-    && !before.ids.has(item.id) && !after.ids.has(item.id));
+    && (!item.stopped || item.task_type === 'codex_dev' || recoveryExpired(item.stopped, observedAt))
+    && noRuntimeWriter(before, after, item.id, item.stopped?.run, item.stopped?.history));
 }
 
 export async function staleOwnership(db) {

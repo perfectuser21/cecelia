@@ -42,8 +42,11 @@ export function settledRunCases({ pendingExit, task, select, pool }) {
     await peer.db.query(`UPDATE task_runs SET notion_id=gen_random_uuid()::text,
       notion_digest='synced',notion_synced_at=now() WHERE run_id=$1`, [first]);
     await settle(peer, 1);
-    expect.soft((await select([]))?.id).toBe(peer.next);
+    const selected = await select([]);
+    expect.soft(selected?.id).toBe(peer.next);
     expect(await countAutoDispatchInProgress()).toBe(0);
+    const { claimDispatchCandidate } = await import('../../lib/project-dispatch.js');
+    expect((await claimDispatchCandidate(peer.db, selected, 'runner')).rows[0]?.id).toBe(peer.next);
   });
 
   it.each([
