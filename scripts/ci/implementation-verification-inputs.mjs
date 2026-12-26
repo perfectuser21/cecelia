@@ -12,12 +12,14 @@ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof v
  ?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 const fail=code=>{throw Object.assign(Error('VERIFICATION_INPUT_'+code),{code:'VERIFICATION_INPUT_'+code});};
 const location=path=>typeof path==='string'&&/^[-A-Za-z0-9_./@+]+$/.test(path)&&!path.startsWith('/')&&!path.split('/').some(p=>!p||p==='.'||p==='..');
+const QUICKCHECK='scripts/quickcheck.sh';
+const LEGACY_INTEGRITY='packages/engine/scripts/e2e-integrity-check.sh';
 export function verificationInputKind(path){
  if(!location(path))return null;
  if(/\.(?:test|spec)\.[cm]?[jt]sx?$|\.test\.sh$/.test(path))return'test_source';
  if(/(?:^|\/)(?:tests|__tests__)\/(?:helpers\/.*|[^/]+\.fixture\.[cm]?[jt]sx?)$/.test(path)&&/\.[cm]?[jt]sx?$/.test(path))return'test_helper';
  if(/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path)||/^(?:(?:packages\/(?:brain|engine|quality)|apps\/(?:api|dashboard))\/)?vitest(?:\.skill-source)?\.config\.[cm]?[jt]s$/.test(path))return'ci_configuration';
- if(['scripts/ci/run-skill-source-check.mjs','scripts/ci/dep-audit-critical.sh','scripts/ci/dep-audit-runtime-high.sh','scripts/ci/validate-npm-audit.mjs','scripts/quickcheck.sh','packages/engine/scripts/e2e-integrity-check.sh'].includes(path))return'ci_tool';
+ if(['scripts/ci/run-skill-source-check.mjs','scripts/ci/dep-audit-critical.sh','scripts/ci/dep-audit-runtime-high.sh','scripts/ci/validate-npm-audit.mjs',QUICKCHECK,LEGACY_INTEGRITY].includes(path))return'ci_tool';
  return null;
 }
 function checkedSource(root,source){
@@ -330,12 +332,56 @@ function importedHelper(read,side,path,entry,paths,readers){
  }
  return null;
 }
+const DEV_FIXTURE={
+ component:'scripts',config:'scripts/dev/vitest.config.mjs',
+ seals:{
+  [CI]:'93ed1763bb7088873c0bc96cc689389e99dd42b4bdbf4c7575439b3e0f843f72',
+  [BASIC_RUNNER]:'a82fd22c4254b48b45f8c4fbdd426995f50b9b797ff4acb21ec245c615da8cfe',
+  'scripts/dev/check.mjs':'5055926dd649550a3bafcb52707cb4e67f173c3aa3d74110f161119352f7e90f',
+  'scripts/dev/vitest.config.mjs':'885f1a31ffaedcf55dd3b6ddf6ee4756ef9090e52c73fd5fd444bab3165502fc',
+ },
+ readers:{
+  'scripts/dev/__tests__/quickcheck-dod-guard.test.ts':'89be0620744945356bfc36b8700ba5f5caed4707c351fa24a12e97f8296a40e1',
+  'scripts/dev/__tests__/quickcheck-preflight.test.ts':'b3bdaefb7ec581f91b5fa430c5c15dd90667abaad71a22659ded95eae8a0a1b1',
+ },
+};
+const LEGACY_READER='packages/engine/tests/devgate/quickcheck-dod-guard.test.ts';
+const LEGACY_FIXTURE={
+ component:'engine',config:'packages/engine/vitest.config.ts',
+ seals:{
+  [CI]:'e703d1ab33d7f1ea8aad8084c3a9f4b79cc525f6c5b211c415407155350a03d4',
+  [BASIC_RUNNER]:'c9c1318dcd6b35981453aa06f656f5a99cb6283d2b7e4ea4a1cf8f6772103f6d',
+  'scripts/ci/basic-scope.mjs':'9844bb702db2c1a9507f88f1c6c330f676b786cb784592dc4aaefc096b93d6ef',
+  'scripts/ci/skill-source-tests.mjs':'1daf4f27f6fa97b3c8f3d9a9e1a9e86e44fbe92b84c962d1c2ce3b90db32b147',
+  'packages/engine/vitest.config.ts':'87652971ef852d98a08dceb5f2ecbef2cd6eb2336f1fbce6879d3fa6dc77c2f8',
+ },
+ readers:{[LEGACY_READER]:'56fd6ea37aea71ef8fb46bd2e5a2e9d2a38d0b65ae7e375a517cffe61e74c620'},
+};
+function fixtureReader(read,side,{component,config,seals,readers}){
+ const support=[];
+ for(const [path,digest] of Object.entries(seals)){
+  const file=read(side,path);
+  if(file?.reference.sha256!==digest)return null;
+  support.push(file.reference);
+ }
+ for(const [path,digest] of Object.entries(readers)){
+  const reader=read(side,path);
+  if(reader?.reference.sha256===digest)return {reader,eligible_owner_paths:[config,BASIC_RUNNER,CI],
+   witness:{kind:'sealed_vitest_fixture',component,support,declaration_only:true,execution_status:'not_evaluated'}};
+ }
+ return null;
+}
 function auditedToolReader(read,side,path,entry,paths){
- if(['scripts/quickcheck.sh','packages/engine/scripts/e2e-integrity-check.sh'].includes(path)){
-  const candidate='packages/engine/tests/devgate/quickcheck-dod-guard.test.ts',reader=selectedReader(read,side,candidate,entry,paths);
-  if(reader?.reader.reference.sha256==='56fd6ea37aea71ef8fb46bd2e5a2e9d2a38d0b65ae7e375a517cffe61e74c620')return {
-   witness:{kind:path==='scripts/quickcheck.sh'?'selected_fixture_copy_input':'selected_fixture_read_input',reader:reader.reader.reference,reader_entry:reader.witness,
-    selector:path==='scripts/quickcheck.sh'?'active quickcheck fixture copyFileSync + sourceRoot/script literal loop':'active it readFileSync/join(sourceRoot, literal path)'},eligible_owner_paths:reader.eligible_owner_paths};
+ if(path===QUICKCHECK||path===LEGACY_INTEGRITY){
+  const reader=entry ? selectedReader(read,side,LEGACY_READER,entry,paths)
+   : (path===QUICKCHECK&&fixtureReader(read,side,DEV_FIXTURE))||fixtureReader(read,side,LEGACY_FIXTURE);
+  if(!reader||entry&&reader.reader.reference.sha256!==LEGACY_FIXTURE.readers[LEGACY_READER])return null;
+  const copySelector=reader.witness.component==='scripts'
+   ?'active quickcheck fixture copyFileSync from repository root'
+   :'active quickcheck fixture copyFileSync + sourceRoot/script literal loop';
+  return {
+   witness:{kind:path===QUICKCHECK?'selected_fixture_copy_input':'selected_fixture_read_input',reader:reader.reader.reference,reader_entry:reader.witness,
+    selector:path===QUICKCHECK?copySelector:'active it readFileSync/join(sourceRoot, literal path)'},eligible_owner_paths:reader.eligible_owner_paths};
  }
  if(path==='scripts/ci/validate-npm-audit.mjs'&&entry?.profile==='basic'){
   const seals={'scripts/ci/dep-audit-critical.sh':'84a7aca5e9f64ecc2142157295578d700f53280881315103fc4dc68a25ba0f08',
