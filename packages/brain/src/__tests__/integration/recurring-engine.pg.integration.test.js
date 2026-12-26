@@ -236,6 +236,106 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
     expect(await instancesOf(id)).toHaveLength(1);
   });
 
+  it('同名计划只按七个登记 ID 认主管，共享工作流的组织不能代替逐单认领', async () => {
+    const db = await pool.connect();
+    holder.pool = db;
+    const app = express();
+    app.use('/r', recurringRouter);
+    const commerce = [
+      'cecd1e6d-c214-46ed-895e-8a551d9ed4f8', '73fa9228-48f8-4a6b-8997-42b0e7eeabd0',
+      'd7fbe362-1b47-4975-8e7c-cdd0a29f4396', '7ca1170f-3a08-4207-bd97-636de9e4b36b',
+      '41f5542b-df35-4741-8646-1d0091d5e3ae',
+    ];
+    const operations = ['cfab0102-3a1b-4d12-ae82-4198dcb93baa', 'aa9fa2a8-69f8-4ee6-9caa-1d6659221246'];
+    const unknown = randomUUID();
+    const area = randomUUID(), department = randomUUID(), workflow = randomUUID();
+    const agent = 'recurring.commerce.head';
+    try {
+      await db.query(`
+        BEGIN;
+        CREATE TEMP TABLE tasks (LIKE public.tasks INCLUDING DEFAULTS);
+        CREATE TEMP TABLE recurring_tasks (LIKE public.recurring_tasks INCLUDING DEFAULTS);
+      `);
+      await db.query(`INSERT INTO recurring_tasks(id,title,cron_expression,is_active,task_type,template)
+        SELECT id,'电商主管','1 * * * *',true,'script_run',$2::jsonb FROM unnest($1::uuid[]) AS id`,
+      [[...commerce, ...operations, unknown], { payload: { workflow_id: workflow } }]);
+      await db.query("INSERT INTO areas(id,name) VALUES ($1,'电商业务')", [area]);
+      await db.query(`INSERT INTO org_units(id,unit_type,name,area_id,leader)
+        VALUES ($1,'department','部门新名称',$2,$3)`, [department, area, agent]);
+      await db.query(`INSERT INTO org_unit_members(org_unit_id,member_type,member_ref)
+        VALUES ($1,'agent',$2)`, [department, agent]);
+      await db.query(`WITH stream AS (
+          INSERT INTO value_streams(name,area_id) VALUES ('归属验证',$1) RETURNING id
+        ), cap AS (
+          INSERT INTO capabilities(name,parent_journey_id,capability_code)
+          SELECT '共享能力',id,'test_recurring_shared' FROM stream RETURNING id
+        )
+        INSERT INTO workflows(id,capability_id,key,name,channel)
+        SELECT $2,id,'test_recurring_shared','共享流程','douyin' FROM cap`, [area, workflow]);
+      const { rows } = await db.query(`INSERT INTO tasks(title,task_type,owner_role,payload)
+        SELECT '电商主管','workflow_dispatch','cmo',$1::jsonb FROM generate_series(1,77) RETURNING id`, [{
+        workflow_key: 'test_recurring_shared', workflow_definition: { workflow_id: workflow },
+        recurring_task_id: commerce[0], recurring_owner: { dept: '电商部', agent: '电商主管' },
+        workflow_input: { cmd: 'secret' },
+      }]);
+      const { body } = await request(app).get('/r/recent').expect(200);
+      expect(JSON.stringify(body)).not.toContain('secret');
+      const plans = new Map(body.plans.map(plan => [plan.id, plan]));
+      expect(plans.size).toBe(8);
+      for (const id of commerce) {
+        expect(plans.get(id)).toMatchObject({
+          owner: { dept: '电商部', agent: '电商主管' },
+          workflow_id: workflow, organization: { source: 'inherited', effective_area: { id: area } },
+          ownership: { decision: 'bb35d610', department_id: department, department_name: '部门新名称',
+            area_id: area, agent_id: agent, gaps: [] },
+        });
+      }
+      for (const id of operations) {
+        expect(plans.get(id)).toMatchObject({
+          owner: { dept: '部门经营', agent: '经营主管' },
+          ownership: { decision: 'bb35d610', department_id: null, agent_id: 'recurring.operations.head',
+            gaps: expect.arrayContaining([expect.any(String)]) },
+        });
+      }
+      const unclaimed = { owner: null, ownership: { decision: null, agent_id: null, department_id: null,
+        gaps: expect.arrayContaining([expect.any(String)]) } };
+      expect(plans.get(unknown)).toMatchObject({ ...unclaimed, workflow_id: workflow });
+      expect(body.workflow_dispatches.map(row => row.id).sort()).toEqual(rows.map(row => row.id).sort());
+      for (const dispatch of body.workflow_dispatches) {
+        expect(dispatch).toMatchObject({
+          ...unclaimed, workflow_id: workflow, workflow_key: 'test_recurring_shared',
+          organization: { source: 'inherited', effective_area: { id: area } },
+        });
+      }
+      const { text } = await request(app).get('/r/board').expect(200);
+      expect(text).not.toContain('secret');
+      for (const label of [agent, department, '待认领', unknown, rows[0].id, '电商业务']) {
+        expect(text).toContain(label);
+      }
+      await db.query(`WITH duplicate AS (
+          INSERT INTO org_units(unit_type,name,leader) VALUES ('department','另一部门',$1) RETURNING id
+        )
+        INSERT INTO org_unit_members(org_unit_id,member_type,member_ref) SELECT id,'agent',$1 FROM duplicate`, [agent]);
+      await db.query("UPDATE tasks SET payload=payload-'workflow_definition' WHERE id=$1", [rows[0].id]);
+      const ambiguous = await request(app).get('/r/recent').expect(200);
+      expect(ambiguous.body.plans.find(p => p.id === commerce[0]).ownership).toMatchObject({
+        department_id: null, gaps: expect.arrayContaining([expect.any(String)]),
+      });
+      expect(ambiguous.body.workflow_dispatches.find(t => t.id === rows[0].id)).toMatchObject({
+        ...unclaimed, workflow_id: null, workflow_key: null, organization: null,
+      });
+      await db.query("UPDATE org_unit_members SET member_type='human' WHERE member_ref=$1", [agent]);
+      const changed = await request(app).get('/r/recent').expect(200);
+      expect(changed.body.plans.find(p => p.id === commerce[0]).ownership).toMatchObject({
+        agent_id: agent, department_id: null, gaps: expect.arrayContaining([expect.any(String)]),
+      });
+    } finally {
+      await db.query('ROLLBACK');
+      holder.pool = pool;
+      db.release();
+    }
+  });
+
   it('按实际派发记次数，隔离重排、缺失、历史和快照，不把重试间隔计入执行', async () => {
     const db = await pool.connect();
     holder.pool = db;
