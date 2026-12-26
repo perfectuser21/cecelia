@@ -28,8 +28,20 @@ async function projectWritersIdle(db, ids) {
 export async function allPeersExited(db, ids, lock) {
   if (!ids.length) return true;
   if (ids.some(id => !id)) return false;
+  if (!await projectWritersIdle(db, ids) || !await verifyExits(db, ids, lock)) return false;
+  if (!lock) return projectWritersIdle(db, ids);
+
+  const { rows } = await db.query(`
+    SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:' || id::text, 0)) AS acquired
+    FROM unnest($1::uuid[]) AS peers(id)
+    WHERE current_setting('transaction_isolation')='read committed'`, [ids]);
+  if (rows.length !== ids.length || rows.some(row => row.acquired !== true)) return false;
+  return verifyExits(db, ids, lock);
+}
+
+async function verifyExits(db, ids, lock) {
   const before = await runtimeOwners();
-  if (!before.ok || !await projectWritersIdle(db, ids)) return false;
+  if (!before.ok) return false;
   const { rows } = await db.query(`
     SELECT tasks.id, r.run_id
     FROM tasks JOIN task_runs r ON r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'

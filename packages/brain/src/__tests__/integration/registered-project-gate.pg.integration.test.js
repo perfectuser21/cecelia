@@ -483,6 +483,7 @@ it.each([
   ['领取前已提交', 'UPDATE tasks SET claimed_by', false],
   ['退出查证时未提交', 'SELECT tasks.id, r.run_id', true],
   ['退出查证时已提交', 'SELECT tasks.id, r.run_id', false],
+  ['取锁前已提交', "SELECT pg_try_advisory_xact_lock(hashtextextended('headed_task_owner:'", false],
 ])('另一连接回调%s时拒绝领取并保留原队列', async (_kind,statement,pending) => {
   const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
   const {id,db} = await pendingExit();
