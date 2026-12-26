@@ -83,7 +83,7 @@ export function frozenManifestCases(getDb) {
     await expectEvidence(task, true);
   });
 
-  it.each(['额外性能报告', '独立命名基线', '大写基线摘要', '大写清单摘要', '额外普通日志'])('全量直绑及阶段验收允许%s', async kind => {
+  it.each(['额外性能报告', '独立命名基线', '大写基线摘要', '大写清单摘要', '额外普通日志', '残缺直绑报告', '残缺追加报告'])('全量直绑及阶段验收核对%s', async kind => {
     const task = frozenTask();
     const { ship_candidate:c, coding_pathway_verification:v, coding_pathway_stage_verification:g,
       coding_pathway_selection:s } = task.result;
@@ -108,12 +108,20 @@ export function frozenManifestCases(getDb) {
     if (kind === '额外普通日志') {
       items.push({ path:'/fixtures/extra.log', sha256:hash('额外日志'), command:'cat extra.log', result:'PASS' });
     }
+    if (kind === '残缺追加报告') {
+      items.push({ path:'/fixtures/base-only.log', sha256:hash('残缺追加'), command:'cat base-only.log',
+        result:'PASS', base_sha:items[0].base_sha });
+    }
+    if (kind === '残缺直绑报告') {
+      delete items[4].head_sha;
+      delete items[4].verifier;
+    }
     const stage = { ship_candidate:c, coding_pathway_stage_verification:g };
     const start = { coding_pathway_selection:s };
     expect(codingPathwayMutationError({ ...task, result:start }, stage, task.status)).toBeNull();
     expect(codingPathwayMutationError({ ...task, result:{ ...start, ...stage } },
       { coding_pathway_verification:v }, task.status)).toBeNull();
-    await expectEvidence(task, true);
+    await expectEvidence(task, !kind.startsWith('残缺'));
   });
 
   it('同一已冻结候选不得删除未单独绑定的报告', () => {
@@ -139,6 +147,7 @@ export function frozenManifestCases(getDb) {
         rows[5].sha256 = c.dod_evidence.独验 = v.evidence[4].sha256 = hash(without);
       }],
       ['未映射报告缺基线', rows => { delete rows[4].base_sha; }],
+      ['未映射报告仅留基线', rows => { delete rows[4].head_sha; delete rows[4].verifier; }],
       ['重复报告', rows => rows.push(rows[4])],
       ['借用直绑摘要', rows => { rows[4].sha256 = rows[3].sha256; }],
       ['异源', rows => { rows[4].path = '/other/run-base-api.log'; }],
