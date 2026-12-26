@@ -38,8 +38,13 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fixture?.close(); });
 
-it.each(['Python', 'JSON.stringify'])('%s 定时只读巡检首轮确定阻断即失败，重复回调不改回执、不重排', async format => {
-  const stdout = format === 'Python'
+it.each(['Python', 'JSON.stringify', 'Python 含角色原因', 'Python 单角色'])('%s 定时只读巡检首轮确定阻断即失败，重复回调不改回执、不重排', async format => {
+  if (format === 'Python 含角色原因') {
+    receipt.blockers = { market: ['角色仍在等待'], production: ['角色状态阻断或未知'],
+      operations: ['来源时间超出最近3小时'], review: ['缺角色回执'] };
+  }
+  if (format === 'Python 单角色') receipt.blockers = { review: ['商品归属或审核待核'] };
+  const stdout = format !== 'JSON.stringify'
     ? execFileSync('python3', ['-I', '-B', '-c', 'import json,sys; print(json.dumps(json.load(sys.stdin), ensure_ascii=False))'],
       { input: JSON.stringify(receipt), encoding: 'utf8' })
     : JSON.stringify(receipt) + '\n';
@@ -60,6 +65,7 @@ it.each(['Python', 'JSON.stringify'])('%s 定时只读巡检首轮确定阻断�
   const history = await runs();
   expect(history).toMatchObject([{ status: 'failed', result: { business_receipt: { status: '业务阻断' },
     exit_code: 1, artifacts: saved.result.script.artifacts } }]);
+  if (receipt.blockers) expect(history[0].result.business_receipt.blockers).toEqual(receipt.blockers);
   expect(await settle()).toBe('skipped');
   expect(await task()).toEqual(saved);
   expect(await runs()).toEqual(history);
@@ -91,6 +97,14 @@ it.each([
   }],
   ['日志截断', () => ({ logs_truncated: true })],
   ['运行故障', () => ({ failureCode: 'worker_error' })],
+  ['空原因对象', () => { receipt.blockers = {}; }],
+  ['空原因列表', () => { receipt.blockers = { review: [] }; }],
+  ['错误原因类型', () => { receipt.blockers = { market: '缺角色回执' }; }],
+  ['未知角色', () => { receipt.blockers = { other: ['缺角色回执'] }; }],
+  ['夹带未知原因', () => { receipt.blockers = { market: ['缺角色回执', '网络故障'] }; }],
+  ['角色键重复', () => ({ stdout: JSON.stringify(receipt).slice(0, -1)
+    + ',"blockers":{"review":[],"review":["缺角色回执"]}}' })],
+  ['第六字段', () => { receipt.blockers = { review: ['缺角色回执'] }; receipt.extra = 1; }],
   ['其他退出码', () => ({ exit: 2 })],
   ['超时', () => ({ timedOut: true })],
 ])('%s 仍按原策略重试', async (_name, change) => {
