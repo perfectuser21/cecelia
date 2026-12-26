@@ -1,4 +1,5 @@
-import { getTaskType, isExternalWorkerTask } from './task-type-registry.js';
+import { tickTaskOwnershipSql } from './tick-task-ownership.js';
+import { getTaskType, isExternalWorkerTask, TICK_DISPATCH_EXCLUDED } from './task-type-registry.js';
 import { finalizeTask, isTerminalStatus } from './task-terminal.js';
 import { leaseResultDigest } from './task-lease-finish.js';
 
@@ -30,7 +31,25 @@ const snapshot = `
           AND (t.started_at IS NULL OR t.started_at <= t.completed_at) AS finished,
         CASE WHEN l.task_id IS NULL THEN 'none' WHEN l.released_at IS NOT NULL THEN 'released'
           WHEN l.lease_until > now() THEN 'active' ELSE 'expired' END AS lease,
-        runs.*, children.*
+        runs.*, COALESCE(children.child_count, 0) AS child_count,
+        COALESCE(children.running_children, 0) AS running_children,
+        jsonb_build_object(
+          'queued_children', COALESCE(children.queued_children, 0),
+          'tick_ownership', (${tickTaskOwnershipSql('t', 4)}),
+          'headed', t.executor_kind='headed-session' OR t.payload->>'headed_manual'='true'
+             OR t.payload ? 'headed_takeover',
+          'assigned_to', t.assigned_to,
+          'node_sample', t.task_type='script_run' AND t.payload #>> '{node_onboarding,mode}'='sample',
+          'registered_qa_author', t.payload ? 'registered_qa_author',
+          'qa_pr', t.payload #>> '{registered_qa_author,pr}',
+          'qa_parent_id', t.payload #>> '{registered_qa_author,task_id}',
+          'parent_claimed_by', p.claimed_by,
+          'parent_executor_kind', p.executor_kind,
+          'parent_pr_status', p.pr_status,
+          'parent_pr_merged_at', p.pr_merged_at,
+          'parent_handoff', p.result->'handoff'->>'verdict',
+          'parent_has_delivery', p.result->'ship_terminal' IS NOT NULL
+        ) AS diagnostics
  FROM tasks t
  LEFT JOIN task_leases l ON l.task_id=t.id
  LEFT JOIN tasks p ON p.id=t.parent_task_id
@@ -41,12 +60,16 @@ const snapshot = `
           (array_agg(status ORDER BY started_at DESC, id))[1] AS latest_run
    FROM task_runs WHERE task_id=t.id
  ) runs
- CROSS JOIN LATERAL (
-   SELECT count(*)::int AS child_count, count(*) FILTER (WHERE status='in_progress')::int AS running_children
-   FROM tasks WHERE parent_task_id=t.id
- ) children
+ LEFT JOIN (
+   SELECT parent_task_id, count(*)::int AS child_count,
+          count(*) FILTER (WHERE status='in_progress')::int AS running_children,
+          count(*) FILTER (WHERE status='queued')::int AS queued_children
+   FROM tasks WHERE parent_task_id IS NOT NULL AND ($1::uuid IS NULL OR parent_task_id=$1)
+   GROUP BY parent_task_id
+ ) children ON children.parent_task_id=t.id
  WHERE t.task_type IS DISTINCT FROM 'codex_dev'
-   AND (CASE WHEN $1::uuid IS NULL THEN t.status IN ('in_progress','blocked') ELSE t.id=$1 END)
+   AND (CASE WHEN $3::boolean THEN t.status='queued' AND ($1::uuid IS NULL OR t.id=$1)
+             WHEN $1::uuid IS NULL THEN t.status IN ('in_progress','blocked') ELSE t.id=$1 END)
    AND ($2::text IS NULL OR t.task_type=$2)
  ORDER BY t.task_type, t.id`;
 
@@ -72,6 +95,7 @@ function verifiedReceipt(row) {
 function classify(row) {
   const { id, task_type, status, row_version, controlled, receipt, ...facts } = row;
   delete facts.execution;
+  delete facts.diagnostics;
   const contract = getTaskType(task_type);
   const evidence = { ...facts, surface: contract?.surface ?? null, receipt_status: receipt?.status ?? null };
   const result = (group, reason) => ({ id, task_type, status, row_version, group, reason, evidence });
@@ -104,8 +128,52 @@ function classify(row) {
   return result('pending_verification', contract?.db ? 'insufficient_evidence' : 'unknown_type');
 }
 
-export async function inspectLifecycle(db, { id, type } = {}) {
-  return (await db.query(snapshot, [id, type])).rows.map(classify);
+function diagnose({ diagnostics, ...row }) {
+  const item = classify(row);
+  const contract = getTaskType(row.task_type);
+  Object.assign(item.evidence, diagnostics);
+  const queued = row.status === 'queued';
+  const report = (wait_reason, disposition = 'hold', dispatch = queued ? 'excluded' : 'not_queued') =>
+    ({ ...item, wait_reason, disposition, dispatch });
+  if (item.group === 'terminal') return report(item.reason, 'none');
+  if (item.group === 'executing' || item.reason === 'conflicting_execution') return report(item.reason);
+  if (diagnostics.registered_qa_author) {
+    if (!row.parent_status || diagnostics.qa_parent_id !== row.parent_task_id) return report('qa_parent_unverified');
+    return ['completed', 'failed'].includes(row.parent_status)
+      ? report('qa_requires_review', 'verify') : report('qa_parent_open');
+  }
+  if (item.group === 'ready_to_close') return report(item.reason, 'ready_to_close');
+  if (item.reason === 'blocked_context') return report(item.reason);
+  const unclaimed = queued && row.claimed_by == null && !row.claimed_at && !row.driver_heartbeat_at
+    && row.lease === 'none' && !row.run_count && !row.completed_at && !diagnostics.assigned_to
+    && !row.has_conflict && !row.receipt && !row.has_pr && !row.pr_status && !row.pr_merged_at
+    && !row.has_candidate && !row.has_delivery && !row.child_count;
+  if (diagnostics.headed) {
+    return report('headed_session', unclaimed ? 'await_claim' : 'owner_review');
+  }
+  if (row.claimed_by || row.claimed_at || row.driver_heartbeat_at) {
+    return report(queued ? 'owner_unconfirmed' : item.reason, 'owner_review');
+  }
+  if (diagnostics.node_sample) {
+    return report('node_sample', 'verify', queued && diagnostics.tick_ownership ? 'unknown' : undefined);
+  }
+  if (!queued) return report(item.reason, 'verify');
+  if (diagnostics.tick_ownership === false) {
+    if (unclaimed && !row.controlled && !row.parent_task_id && isExternalWorkerTask(row) && row.executor_kind === contract.executor) {
+      return report('external_worker', 'await_claim');
+    }
+    return report('outside_tick');
+  }
+  if (!contract?.db) return report('unknown_type', 'verify', 'unknown');
+  return report('readiness_unverified', 'verify', 'unknown');
+}
+
+async function readSnapshot(db, { id, type, queued = false }) {
+  return (await db.query(snapshot, [id, type, queued, TICK_DISPATCH_EXCLUDED])).rows;
+}
+
+export async function inspectLifecycle(db, options = {}) {
+  return (await readSnapshot(db, options)).map(diagnose);
 }
 
 const conflict = () => Object.assign(new Error('lifecycle_conflict'), { statusCode: 409 });
@@ -122,7 +190,8 @@ export async function reconcileLifecycle(pool, { id, rowVersion, actor, reason }
     await db.query('BEGIN');
     await db.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [id]);
     await db.query('SELECT task_id FROM task_leases WHERE task_id=$1 FOR UPDATE', [id]);
-    const [item] = await inspectLifecycle(db, { id });
+    const [row] = await readSnapshot(db, { id });
+    const item = row && classify(row);
     const request = { actor, reason, row_version: rowVersion };
     if (item?.status === 'completed') {
       const replay = await db.query(`SELECT 1 FROM task_events

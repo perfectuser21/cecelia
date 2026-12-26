@@ -1,12 +1,14 @@
 # Brain 模块定义
 
-**Brain 版本**: 1.445.656
+**Brain 版本**: 1.445.657
 
 受管编码与脚本按任务和运行编号记录可核验的资源用量。没有回执的指标保留为空，不按订阅额度估算成本。
 
 受管编程进程经核验非零退出后，释放对应占位。有交付候选时保留验收所需的运行上下文，无候选时只结束运行。任务和租约保持不变。
 
-在 packages/brain 下运行 `node scripts/task-lifecycle.mjs`，只读汇总执行中和阻塞任务。可用 `--type` 或 `--id` 查看证据。单笔修复仅接受原外部执行者的完整成功回执，事务内复核并记录审计事件，不触发接棒。
+在 packages/brain 下显式设置 DB_NAME，运行 `node scripts/task-lifecycle.mjs` 只读汇总执行中和阻塞任务。加 `--queued` 只看队列，支持 `--type` 和 `--id`。沿用专属回收器的 codex_dev 不列入报告。
+`summary` 按原判据、等待原因、处置和派发状态计数，`owners` 统计认领人或租约领取者。用 `node scripts/task-lifecycle.mjs --queued | jq '.rows[] | select(.dispatch=="excluded")'` 定位应保留给原执行者或专属流程的任务。await_claim 仅表示等待认领。tick_ownership 只反映静态归属，未核验依赖和容量时派发资格为 unknown。母单未结的 QA 补件保留，母单结单后仍须另行核验。
+单笔修复仅接受原外部执行者的完整成功回执，事务内复核并记录审计事件，不触发接棒。
 
 定时闹钟按实例派发、执行和验收回执记录结果。总账区分待核、已接力、业务阻断和未认领过期，只有验收通过才更新上次成功时间。GitHub 排程从 Cecelia 主线提交采集，读取失败保留已有排程。
 
