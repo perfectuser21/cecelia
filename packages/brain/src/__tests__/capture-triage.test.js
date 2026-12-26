@@ -117,6 +117,22 @@ describe('runCaptureTriage 四路落地', () => {
     createTask.mockResolvedValue({ success: true, task: { id: 'new-task-1' } });
   });
 
+  it('无模型分诊时，模糊内容与需四查的候选留箱复核，不写决策或建单', async () => {
+    const pool = makePool([
+      { id: 'ambiguous', target_type: 'issue', target_subtype: 'P2', content: '待核实' },
+      { id: 'candidate', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X' },
+    ]);
+    await runCaptureTriage(pool);
+    expect(checkInvariantCandidate).not.toHaveBeenCalled();
+    expect(createTask).not.toHaveBeenCalled();
+    expect(pool.inserts).toHaveLength(0);
+    expect(pool.updates).toHaveLength(2);
+    for (const update of pool.updates) {
+      expect(update.sql).not.toContain('status =');
+      expect(update.params.join(' ')).toContain('[triage:review_required]');
+    }
+  });
+
   it('urgent：issue P1 → status=confirmed，ai_reason 带 [triage:urgent]，routed 保持源指针', async () => {
     const pool = makePool([{ id: 'a1', target_type: 'issue', target_subtype: 'P1', content: 'x', routed_to_table: 'issues', routed_to_id: 'i1' }]);
     const r = await runCaptureTriage(pool);
@@ -222,7 +238,7 @@ describe('runCaptureTriage 四路落地', () => {
   it('invariant：gate PASS → INSERT decisions + routed 改写 decisions/新id', async () => {
     checkInvariantCandidate.mockResolvedValue({ pass: true, checks: {}, reason: 'ok' });
     const pool = makePool([{ id: 'a4', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X', routed_to_table: 'learnings', routed_to_id: 'l1' }]);
-    await runCaptureTriage(pool);
+    await runCaptureTriage(pool, { llm: vi.fn() });
     expect(pool.inserts.length).toBe(1);
     expect(pool.inserts[0].params).toContain('invariant');
     expect(pool.updates[0].params).toContain('decisions');
@@ -232,7 +248,7 @@ describe('runCaptureTriage 四路落地', () => {
   it('invariant：gate FAIL → 不写 decisions，转 parked 记四查明细', async () => {
     checkInvariantCandidate.mockResolvedValue({ pass: false, checks: { conflict: true }, reason: '与铁律冲突' });
     const pool = makePool([{ id: 'a5', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X', routed_to_table: 'learnings', routed_to_id: 'l1' }]);
-    await runCaptureTriage(pool);
+    await runCaptureTriage(pool, { llm: vi.fn() });
     expect(pool.inserts.length).toBe(0);
     expect(pool.updates[0].params.join(' ')).toContain('[triage:gate_fail]');
   });
@@ -263,7 +279,7 @@ describe('runCaptureTriage 四路落地', () => {
   it('invariant 原子性：gate PASS → 事务内 BEGIN → INSERT → UPDATE → COMMIT，reason 带 atom id，release 被调用', async () => {
     checkInvariantCandidate.mockResolvedValue({ pass: true, checks: {}, reason: 'ok' });
     const pool = makePool([{ id: 'a4', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X', routed_to_table: 'learnings', routed_to_id: 'l1' }]);
-    await runCaptureTriage(pool);
+    await runCaptureTriage(pool, { llm: vi.fn() });
     expect(pool.txStatements).toEqual(['BEGIN', 'COMMIT']);
     expect(pool.inserts.length).toBe(1);
     expect(pool.inserts[0].params.join(' ')).toContain('(atom:a4)');
@@ -280,7 +296,7 @@ describe('runCaptureTriage 四路落地', () => {
       [{ id: 'a4b', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X', routed_to_table: 'learnings', routed_to_id: 'l1' }],
       { updateThrows: true }
     );
-    const r = await runCaptureTriage(pool);
+    const r = await runCaptureTriage(pool, { llm: vi.fn() });
     expect(pool.txStatements).toEqual(['BEGIN', 'ROLLBACK']);
     expect(r.failed).toBe(1);
     expect(pool.client.release).toHaveBeenCalled();
@@ -292,7 +308,7 @@ describe('runCaptureTriage 四路落地', () => {
       [{ id: 'a4c', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X', routed_to_table: 'learnings', routed_to_id: 'l1' }],
       { existingDecisionId: 'dec-old' }
     );
-    await runCaptureTriage(pool);
+    await runCaptureTriage(pool, { llm: vi.fn() });
     expect(pool.inserts.length).toBe(0);
     expect(pool.updates[0].params).toContain('dec-old');
     expect(pool.updates[0].sql).toMatch(/status = 'confirmed'/);
@@ -473,7 +489,7 @@ describe('runCaptureTriage 四路落地', () => {
   it('[F6修复-回归] gate_fail → status 必须转 parked，不得卡在 pending_review', async () => {
     checkInvariantCandidate.mockResolvedValue({ pass: false, checks: { conflict: true }, reason: '与铁律冲突' });
     const pool = makePool([{ id: 'f6-gf', target_type: 'learning', target_subtype: 'failure_pattern', content: '根本原因是X', routed_to_table: 'learnings', routed_to_id: 'l1' }]);
-    await runCaptureTriage(pool);
+    await runCaptureTriage(pool, { llm: vi.fn() });
     expect(pool.inserts.length).toBe(0);
     const upd = pool.updates[0];
     expect(upd.sql).toMatch(/status = 'parked'/);

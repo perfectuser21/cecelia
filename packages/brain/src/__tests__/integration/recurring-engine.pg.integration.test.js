@@ -15,7 +15,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { DB_DEFAULTS } from '../../db-config.js';
 
-const holder = vi.hoisted(() => ({ pool: null }));
+const holder = vi.hoisted(() => ({ pool: null, model: vi.fn() }));
+vi.mock('../../llm-caller.js', () => ({ callLLM: holder.model, callLLMStream: holder.model }));
+vi.mock('../../openai-client.js', () => ({ generateEmbedding: holder.model }));
+vi.mock('../../quarantine-active-signal.js', () => ({ hasActiveSignal: async () => ({ active: false }) }));
+vi.mock('child_process', async original => ({
+  ...await original(),
+  execFile: (cmd, args, opts, done) => done(null, { stdout: '' }),
+}));
 vi.mock('../../db.js', () => ({
   default: {
     query: (...a) => holder.pool.query(...a),
@@ -291,4 +298,30 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       db.release();
     }
   });
+});
+
+it('定时建单后瞬时失败可重排，连续失败第三次才隔离，全程不调用模型', async () => {
+  const { handleTaskFailure } = await import('../../quarantine.js');
+  const { processEvent, EVENT_TYPES } = await import('../../thalamus.js');
+  const id = await mkTemplate({ nextRunAt: '2026-09-29T14:00:00Z', template: { dept: 'ops' } });
+  await runRecurringTasksJob(pool, { now: new Date('2026-09-29T14:00:10Z') });
+  const [task] = await instancesOf(id);
+  expect(task.status).toBe('queued');
+  const fail = () => pool.query("UPDATE tasks SET status='failed' WHERE id=$1", [task.id]);
+  await fail();
+  await handleTaskFailure(task.id, { skipCount: true });
+  expect(await instancesOf(id)).toMatchObject([{ status: 'queued', payload: { transient_requeue_count: 1 } }]);
+  for (let count = 1; count <= 3; count++) {
+    await fail();
+    const result = await handleTaskFailure(task.id);
+    expect(result).toMatchObject({ failure_count: count, quarantined: count === 3 });
+    if (!result.quarantined) {
+      const decision = await processEvent({ type: EVENT_TYPES.TASK_FAILED, task_id: task.id, retry_count: count });
+      expect(decision.actions).toEqual([{ type: 'retry_task', params: { task_id: task.id } }]);
+    }
+  }
+  expect(await instancesOf(id)).toMatchObject([{ status: 'quarantined', payload: { failure_count: 3 } }]);
+  const complex = await processEvent({ type: EVENT_TYPES.TASK_FAILED, task_id: task.id, complex_reason: true });
+  expect(complex.actions).toEqual([]);
+  expect(holder.model).not.toHaveBeenCalled();
 });

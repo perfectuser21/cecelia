@@ -1,8 +1,7 @@
 import pool from './db.js';
-import { shouldAnalyzeFailure, cacheRcaResult, getRcaCacheStats } from './rca-deduplication.js';
+import { getRcaCacheStats } from './rca-deduplication.js';
 import { getAutoFixStats } from './auto-fix.js';
 import { validatePolicyJson } from './policy-validator.js';
-import { callCortexForRca } from './monitor-rca-context.js';
 
 export const FAILURE_SPIKE_THRESHOLD = 0.3;
 
@@ -10,8 +9,7 @@ export const FAILURE_SPIKE_THRESHOLD = 0.3;
  * Dispatch an active absorption policy to its executor.
  *
  * 设计原则：诚实——只在真正完成执行时返回 applied=true。
- * 没有可用执行器的 action 必须返回 applied=false 并附 reason，
- * 调用方据此 fall-through 到 RCA，避免"触发但未执行"被静默当成"已处理"。
+ * 没有可用执行器的 action 必须返回 applied=false 并附 reason。
  *
  * @param {string} action - Action type from policy_json.action
  * @param {Object} policy - Validated/normalized policy object
@@ -34,8 +32,6 @@ async function executeActivePolicy(action, policy, _failure) {
     case 'adjust_params':
     case 'kill':
       // 这些 action 的执行器尚未接通（见 immune-system P1/P2 路线）。
-      // 必须如实返回 not-applied，让上层 fall-through 到 RCA，
-      // 否则会重蹈"触发但未执行=条件不存在"的 bug。
       return {
         applied: false,
         reason: 'executor_not_implemented'
@@ -111,10 +107,6 @@ export async function handleFailureSpike(stats) {
       console.log(`[Immune] Found active policy: ${activePolicy.policy_id} (${activePolicy.policy_type})`);
       const startTime = Date.now();
 
-      // 诚实执行：先验证 policy_json，再分发到对应 action 执行器；
-      // 没有可用执行器时，必须如实记录 decision='skipped' 并 fall-through 到 RCA。
-      // 旧实现只 log 一句 "Executing policy" 就写 decision='applied' 并 continue 跳过 RCA，
-      // 导致"触发条件满足但未执行"等同于"条件不存在"，且 RCA 被压制 → 失败被静默吞掉。
       let decision = 'skipped';
       let actionType = 'unknown';
       const detailsExtra = {
@@ -130,7 +122,7 @@ export async function handleFailureSpike(stats) {
         decision = 'failed';
         detailsExtra.reason = 'policy_validation_failed';
         detailsExtra.validation_errors = validation.errors;
-        console.warn(`[Immune] Active policy ${activePolicy.policy_id} validation failed, falling through to RCA`, validation.errors);
+        console.warn(`[Immune] Active policy ${activePolicy.policy_id} validation failed, recording failure signature`, validation.errors);
       } else {
         actionType = validation.normalized?.action || activePolicy.policy_json?.action || 'unknown';
         try {
@@ -144,7 +136,7 @@ export async function handleFailureSpike(stats) {
             detailsExtra.executor_details = result.executor_details;
           }
           if (!result.applied) {
-            console.warn(`[Immune] Active policy ${activePolicy.policy_id} action=${actionType} not applied (reason=${result.reason || 'unknown'}), falling through to RCA`);
+            console.warn(`[Immune] Active policy ${activePolicy.policy_id} action=${actionType} not applied (reason=${result.reason || 'unknown'}), recording failure signature`);
           } else {
             console.log(`[Immune] Active policy ${activePolicy.policy_id} action=${actionType} applied`);
           }
@@ -153,7 +145,7 @@ export async function handleFailureSpike(stats) {
           detailsExtra.reason = 'execution_error';
           detailsExtra.error = execError.message;
           detailsExtra.action_type = actionType;
-          console.error(`[Immune] Active policy ${activePolicy.policy_id} execution error, falling through to RCA:`, execError.message);
+          console.error(`[Immune] Active policy ${activePolicy.policy_id} execution error, recording failure signature:`, execError.message);
         }
       }
 
@@ -171,10 +163,8 @@ export async function handleFailureSpike(stats) {
         console.log(`[Immune] Policy evaluation recorded: mode=enforce decision=${decision}`);
       } catch (auditError) {
         console.error(`[Immune] Failed to record policy evaluation:`, auditError.message);
-        // 即使审计失败也不能 swallow 失败：继续走 RCA 而不是 continue
       }
 
-      // 只有真正应用了 policy 才短路 RCA；其它情况都 fall-through，避免失败被静默吞掉
       if (decision === 'applied') {
         continue;
       }
@@ -189,7 +179,7 @@ export async function handleFailureSpike(stats) {
       const validation = validatePolicyJson(probationPolicy.policy_json, { strict: false });
       if (!validation.valid) {
         console.warn(`[Immune] Probation policy validation failed: ${probationPolicy.policy_id}`, validation.errors);
-        console.warn(`[Immune] Skipping invalid probation policy, continuing with RCA`);
+        console.warn(`[Immune] Skipping invalid probation policy, recording failure signature`);
 
         await pool.query(`
           INSERT INTO cecelia_events (event_type, source, payload)
@@ -239,12 +229,9 @@ export async function handleFailureSpike(stats) {
           console.error(`[Immune] Probation simulation failed:`, error.message);
         }
       }
-
-      // Continue with RCA even if probation policy exists (for validation)
     }
 
-    // === No active policy: Update failure signature and proceed with RCA ===
-    console.log(`[Immune] No active policy, updating failure_signatures`);
+    console.log(`[Immune] Updating failure signature`);
     await updateFailureSignature(signature, failure);
 
     // Check if should promote to probation —— 真正把 cortex 写入的 draft 策略激活
@@ -261,29 +248,6 @@ export async function handleFailureSpike(stats) {
         console.error(`[Immune] Failed to promote draft for signature=${signature}:`, promoteError.message);
       }
     }
-
-    // === Continue with existing RCA logic ===
-    const { should_analyze, _cached_result } = await shouldAnalyzeFailure(failure);
-
-    if (!should_analyze) {
-      console.log(`[Monitor] Skip RCA for ${signature} (cached)`);
-      continue;
-    }
-
-    console.log(`[Monitor] Running RCA for signature=${signature}`);
-
-    // Call Cortex for RCA
-    const rcaResult = await callCortexForRca(failure);
-
-    // Cache result
-    await cacheRcaResult(failure, rcaResult);
-
-    // Log RCA result
-    console.log(`[Monitor] RCA Result for ${signature}:`);
-    console.log(`  Root Cause: ${rcaResult.root_cause}`);
-    console.log(`  Proposed Fix: ${rcaResult.proposed_fix}`);
-    console.log(`  Confidence: ${(rcaResult.confidence * 100).toFixed(0)}%`);
-
 
   }
 

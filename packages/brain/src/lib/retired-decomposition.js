@@ -31,7 +31,11 @@ export function isRetiredDecomposition(task) {
 }
 
 // 仅停放选择时仍未被领取、且 payload 未变的 queued 任务。
-export async function parkRetiredDecomposition(db, task) {
+export function parkRetiredDecomposition(db, task) {
+  return parkRetiredTask(db, task, RETIRED_DECOMPOSITION, '旧任务拆解已退役，不会启动执行体');
+}
+
+export async function parkRetiredTask(db, task, reason, message) {
   const result = await db.query(`
     UPDATE tasks SET status = 'blocked', blocked_at = NOW(),
       blocked_reason = $3, blocked_detail = $4::jsonb, blocked_until = NULL,
@@ -40,8 +44,7 @@ export async function parkRetiredDecomposition(db, task) {
       AND COALESCE(payload, '{}'::jsonb) = $2::jsonb
       AND task_type IS NOT DISTINCT FROM $5
     RETURNING id`,
-  [task.id, JSON.stringify(task.payload || {}), RETIRED_DECOMPOSITION,
-    JSON.stringify({ message: '旧任务拆解已退役，不会启动执行体' }), task.task_type ?? null]);
+  [task.id, JSON.stringify(task.payload || {}), reason, JSON.stringify({ message }), task.task_type ?? null]);
   return result.rowCount === 1 || result.rows?.length === 1;
 }
 

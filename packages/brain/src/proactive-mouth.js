@@ -105,6 +105,7 @@ export async function sendProactiveMessage(pool, callLLM, params) {
  */
 export async function notifyTaskCompletion(pool, callLLM, task) {
   const reason = `任务"${task.title}"已完成。${task.result ? '结果：' + task.result : ''}`;
+  if (!callLLM) return { sent: await sendFeishu(reason), message: reason };
   return sendProactiveMessage(pool, callLLM, {
     reason,
     contextType: 'task_completion',

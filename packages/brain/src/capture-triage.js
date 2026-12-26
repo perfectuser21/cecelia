@@ -2,7 +2,7 @@
  * capture-triage.js — 收件箱四路分诊 tick job（九要素T10）
  *
  * 读 capture_atoms（status='pending_review'，仅三类新来源 handoff/learning/issue），
- * 便宜规则优先、LLM 兜底，四路：urgent / line_backlog / invariant / okr。
+ * 定时器仅执行确定性规则，显式调用方可注入模型，四路：urgent / line_backlog / invariant / okr。
  * invariant 路必须过 invariant-gate 四查才允许写 decisions（decisions INSERT 与
  * atom UPDATE 在同一事务内，失败 ROLLBACK 不留孤儿 decision；reason 带 atom id 做幂等锚点）。
  * scheduler-jobs 注册，handler 内置间隔 gate（复用"模块自 gate"模型）。
@@ -13,7 +13,6 @@
  * target_type 后重新路由）或清空 ai_reason 让其重回分诊队列。
  * Spec: docs/superpowers/specs/2026-07-10-capture-inbox-t10-design.md
  */
-import { callLLM } from './llm-caller.js';
 import { checkInvariantCandidate } from './invariant-gate.js';
 import { createTask } from './actions.js';
 import { extractJsonObject } from './json-utils.js';
@@ -315,10 +314,10 @@ async function routeAtom(pool, atom, verdict, opts) {
 }
 
 /**
- * 主入口（scheduler-jobs handler）。内置间隔 gate；LLM 可注入（测试）/可关（env）。
+ * 主入口（scheduler-jobs handler）。未注入模型时，模糊输入和需要四查的候选留箱复核。
  * @returns {{skipped?: true, processed: number, failed: number}}
  */
-export async function runCaptureTriage(pool, { llm = callLLM } = {}) {
+export async function runCaptureTriage(pool, { llm } = {}) {
   const now = Date.now();
   if (now - lastRunAt < INTERVAL_MS) return { skipped: true, processed: 0, failed: 0 };
   lastRunAt = now;
@@ -341,6 +340,10 @@ export async function runCaptureTriage(pool, { llm = callLLM } = {}) {
     const markFailed = () => { if (!failCounted) { failCounted = true; failed++; } };
     try {
       let verdict = applyCheapRules(atom);
+      if (!llm && (!verdict || verdict.route === 'invariant')) {
+        await updateAtom(pool, atom.id, { aiReason: '[triage:review_required] 需人工复核' });
+        continue;
+      }
       if (!verdict) {
         if (!LLM_ENABLED) continue; // 规则不中且 LLM 关闭 → 留箱
         let parsed = null;

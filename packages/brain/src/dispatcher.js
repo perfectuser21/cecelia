@@ -12,7 +12,7 @@
  */
 
 import { isCommanderVerification } from './lib/commander-verification-transport.js';
-import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredDecomposition, parkClaimedRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
+import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredTask, parkClaimedRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import pool from './db.js';
 import { getFleetStatus } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
@@ -48,7 +48,7 @@ import { parkRebase } from './lib/dispatch-rebase.js';
 import { classifyDispatchReasonCode } from './lib/dispatch-reason-code.js';
 import { incrementActionsToday } from './tick-stats.js';
 import { updateTask } from './actions.js';
-import { selectNextDispatchableTask, processCortexTask } from './dispatch-helpers.js';
+import { selectNextDispatchableTask } from './dispatch-helpers.js';
 import { findDuplicateSibling } from './dispatch-dedup.js';
 import { blockTask } from './task-updater.js';
 import { raise } from './alerting.js';
@@ -559,27 +559,24 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
       return { dispatched: false, reason: 'no_dispatchable_task', actions };
     }
 
-    // 普通 Cortex 根因分析保持优先；已退役规划类型仍须停放。
-    if (candidate.payload && candidate.payload.requires_cortex === true && !LAYER_RETIRED_TASK_TYPES.includes(candidate.task_type) && !isRetiredDecompositionReview(candidate)) {
-      return await processCortexTask(candidate, actions);
-    }
-
-    // 对仍未认领且 payload 未变化的旧任务做 CAS 停放；不碰在途任务与设备锁。
-    if (isRetiredDecomposition(candidate)) {
-      const didPark = await parkRetiredDecomposition(pool, candidate);
+    const retiredCortex = candidate.payload?.requires_cortex === true
+      && !LAYER_RETIRED_TASK_TYPES.includes(candidate.task_type) && !isRetiredDecompositionReview(candidate);
+    if (retiredCortex || isRetiredDecomposition(candidate)) {
+      const reason = retiredCortex ? 'retired_cortex' : RETIRED_DECOMPOSITION;
+      const message = retiredCortex ? '中央根因分析已退役，保留原单待复核' : '旧任务拆解已退役，不会启动执行体';
+      const didPark = await parkRetiredTask(pool, candidate, reason, message);
       if (didPark) {
         try {
           await emit('task:blocked', 'dispatcher', {
             task_id: candidate.id, task_title: candidate.title,
-            reason: RETIRED_DECOMPOSITION,
-            detail: { message: '旧任务拆解已退役，不会启动执行体' }, blocked_until: null,
+            reason, detail: { message }, blocked_until: null,
           });
         } catch (error) {
-          console.error(`[dispatch] retired decomposition event failed: ${error.message}`);
+          console.error(`[dispatch] retired task event failed: ${error.message}`);
         }
       }
-      await recordDispatchResult(pool, false, RETIRED_DECOMPOSITION, undefined, candidate.id);
-      return { dispatched: false, reason: RETIRED_DECOMPOSITION, task_id: candidate.id, parked: didPark, actions };
+      await recordDispatchResult(pool, false, reason, undefined, candidate.id);
+      return { dispatched: false, reason, task_id: candidate.id, parked: didPark, actions };
     }
 
     // Target machine admission remains fail closed, independent of unrelated AI fleet slots.
@@ -1120,7 +1117,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
           detail: { message: '旧任务拆解已退役，不会启动执行体' }, blocked_until: null,
         });
       } catch (error) {
-        console.error(`[dispatch] retired decomposition event failed: ${error.message}`);
+        console.error(`[dispatch] retired task event failed: ${error.message}`);
       }
     } else {
       // 仅释放仍属于本次的精确认领；不按 task id 放设备锁，避免误放新认领的锁。

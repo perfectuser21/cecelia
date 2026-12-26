@@ -20,11 +20,9 @@ import { execFile as execFileCb } from 'child_process';
 import { promisify } from 'util';
 import pool from './db.js';
 import { emit } from './event-bus.js';
-import { upsertLearning } from './learning.js';
 import { hasActiveSignal } from './quarantine-active-signal.js';
 import { resolveResourceTier } from './spawn/middleware/resource-tier.js';
 import { getBackoffMs, getMaxRetries } from './lib/retry-policy.js';
-import { isConsciousnessEnabled } from './consciousness-guard.js';
 
 const execFile = promisify(execFileCb);
 
@@ -254,44 +252,6 @@ async function quarantineTask(taskId, reason, details = {}) {
     });
 
     console.log(`[quarantine] Task ${taskId} quarantined: ${reason}`);
-
-    // 失败学习：当任务因重复失败进隔离区时，自动分析根因
-    // consciousness.enabled=false 时跳过（rumination 属 GUARDED_MODULES，2026-07-21 补齐门禁）
-    if (reason === QUARANTINE_REASONS.REPEATED_FAILURE && quarantineInfo.failure_count >= FAILURE_THRESHOLD) {
-      if (!isConsciousnessEnabled()) {
-        console.log(`[quarantine] consciousness disabled, skip LLM analysis for task ${taskId}`);
-      } else {
-        try {
-          // 动态导入 callLLM 避免循环依赖
-          const { callLLM } = await import('./llm-caller.js');
-
-          // 构建分析提示词
-          const quarantinePrompt = `任务「${task.title}」连续${quarantineInfo.failure_count}次失败。类型：${task.task_type || '未知'}。描述：${(task.description || '').slice(0, 300)}。请用1-2句分析失败根因，第一人称（我）。`;
-
-          // 调用 LLM 分析（限制 150 tokens）
-          const analysisResult = await callLLM('rumination', quarantinePrompt, { maxTokens: 150 });
-
-          if (analysisResult && analysisResult.text) {
-            // 写入 learnings 表（upsertLearning 去重，同 title 只保留一行并递增 frequency_count）
-            await upsertLearning({
-              title: `隔离分析：${task.title}`,
-              content: analysisResult.text.trim(),
-              category: 'quarantine_pattern',
-              triggerEvent: 'quarantine',
-              task_id: taskId || null,
-            });
-
-            console.log(`[quarantine] LLM analysis completed for task ${taskId}`);
-          }
-        } catch (analysisErr) {
-          // 分析失败不影响隔离主流程
-          console.warn('[quarantine] LLM analysis failed', {
-            task_id: taskId,
-            error: analysisErr.message,
-          });
-        }
-      }
-    }
 
     return {
       success: true,
@@ -1181,19 +1141,19 @@ async function handleTaskFailure(taskId, options = {}) {
       return { quarantined: false, error: 'Task not found' };
     }
 
-    const task = taskResult.rows[0];
+    const taskBeforeFailure = taskResult.rows[0];
 
     // quota_exhausted 不计入 failure_count，不触发隔离
-    if (task.status === 'quota_exhausted') {
+    if (taskBeforeFailure.status === 'quota_exhausted') {
       return { quarantined: false, skipped: 'quota_exhausted' };
     }
 
     // 增加失败计数
-    const newFailureCount = (task.payload?.failure_count || 0) + 1;
+    const newFailureCount = (taskBeforeFailure.payload?.failure_count || 0) + 1;
 
     // P1 FIX #2: 分类失败并存储 retry_strategy
-    const errorDetails = task.payload?.error_details;
-    const classification = classifyFailure(errorDetails, task);
+    const errorDetails = taskBeforeFailure.payload?.error_details;
+    const classification = classifyFailure(errorDetails, taskBeforeFailure);
 
     await pool.query(`
       UPDATE tasks
@@ -1204,14 +1164,11 @@ async function handleTaskFailure(taskId, options = {}) {
       failure_classification: classification  // P1 FIX: 存储分类和策略
     })]);
 
-    // 更新本地对象
-    task.payload = { ...task.payload, failure_count: newFailureCount, failure_classification: classification };
-
     // 临时阻塞：BILLING_CAP → blockTask；RATE_LIMIT → blockTask 5min
     if (classification.class === FAILURE_CLASS.BILLING_CAP) {
-      const { blockTask } = await import('./task-updater.js');
+      const { blockTask } = await import('./taskBeforeFailure-updater.js');
       const { setBillingPause } = await import('./executor.js');
-      const errorStr = String(task.payload?.error_details || '');
+      const errorStr = String(taskBeforeFailure.payload?.error_details || '');
       const resetTime = parseResetTime(errorStr) || new Date(Date.now() + 2 * 60 * 60 * 1000);
       const r = await blockTask(taskId, {
         reason: 'billing_cap',
@@ -1224,8 +1181,8 @@ async function handleTaskFailure(taskId, options = {}) {
     }
 
     if (classification.class === FAILURE_CLASS.RATE_LIMIT) {
-      const { blockTask } = await import('./task-updater.js');
-      const errorStr = String(task.payload?.error_details || '');
+      const { blockTask } = await import('./taskBeforeFailure-updater.js');
+      const errorStr = String(taskBeforeFailure.payload?.error_details || '');
       const until = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
       const r = await blockTask(taskId, {
         reason: 'rate_limit',
@@ -1237,7 +1194,7 @@ async function handleTaskFailure(taskId, options = {}) {
     }
 
     // 检查是否需要隔离
-    const check = await checkShouldQuarantine(task, 'on_failure');
+    const check = await checkShouldQuarantine(taskBeforeFailure, 'on_failure');
 
     if (check.shouldQuarantine) {
       const result = await quarantineTask(taskId, check.reason, check.details);

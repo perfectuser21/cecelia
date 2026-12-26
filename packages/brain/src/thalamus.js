@@ -1479,6 +1479,12 @@ async function processEvent(event) {
     return quickDecision;
   }
 
+  if (event.type === EVENT_TYPES.TASK_COMPLETED || event.type === EVENT_TYPES.TASK_FAILED) {
+    const decision = { level: 0, actions: [], rationale: '无匹配的任务回调规则', confidence: 0, safety: true };
+    recordRoutingDecision('quick_route', event, decision, Date.now() - startMs);
+    return decision;
+  }
+
   // 2. 调用 MiniMax M2.1 分析 (Level 1)
   console.log('[thalamus] Calling MiniMax M2.1 for analysis (L1)...');
   const decision = await analyzeEvent(event);
