@@ -1166,7 +1166,7 @@ async function handleTaskFailure(taskId, options = {}) {
 
     // 临时阻塞：BILLING_CAP → blockTask；RATE_LIMIT → blockTask 5min
     if (classification.class === FAILURE_CLASS.BILLING_CAP) {
-      const { blockTask } = await import('./taskBeforeFailure-updater.js');
+      const { blockTask } = await import('./task-updater.js');
       const { setBillingPause } = await import('./executor.js');
       const errorStr = String(taskBeforeFailure.payload?.error_details || '');
       const resetTime = parseResetTime(errorStr) || new Date(Date.now() + 2 * 60 * 60 * 1000);
@@ -1181,7 +1181,7 @@ async function handleTaskFailure(taskId, options = {}) {
     }
 
     if (classification.class === FAILURE_CLASS.RATE_LIMIT) {
-      const { blockTask } = await import('./taskBeforeFailure-updater.js');
+      const { blockTask } = await import('./task-updater.js');
       const errorStr = String(taskBeforeFailure.payload?.error_details || '');
       const until = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
       const r = await blockTask(taskId, {
