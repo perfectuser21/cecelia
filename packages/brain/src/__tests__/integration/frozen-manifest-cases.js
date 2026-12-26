@@ -86,6 +86,7 @@ export function frozenManifestCases(getDb) {
       ['缺未映射报告', rows => rows.splice(4, 1)],
       ['未映射报告缺基线', rows => { delete rows[4].base_sha; }],
       ['重复报告', rows => rows.push(rows[4])],
+      ['借用直绑摘要', rows => { rows[4].sha256 = rows[3].sha256; }],
       ['异源', rows => { rows[4].path = '/other/run-base-api.log'; }],
       ['换序', rows => { [rows[1], rows[2], rows[3], rows[4]] = [rows[2], rows[1], rows[4], rows[3]]; }],
       ['自审', rows => rows.forEach(row => { row.verifier = 'developer'; })],

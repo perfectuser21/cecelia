@@ -11,13 +11,20 @@ const identity = ['task_id','head_sha','actor','pr_url'];
 
 export function requiresFrozenManifestCheck(task) {
   const {ship_candidate:c, coding_pathway_verification:proof} = task.result;
-  return task.task_type === 'codex_dev' && task.executor_kind === 'external-worker'
-    && Object.entries(managed).every(([key, value]) => task.payload[key] === value)
-    && proof?.verdict === 'pass' && Array.isArray(proof.evidence)
-    && typeof c.evidence[0]?.path === 'string' && c.evidence[0].path.endsWith('meta.log')
-    && typeof c.evidence[1]?.path === 'string' && c.evidence[1].path.includes('candidate-')
-    && proof.evidence.some(row => typeof row?.ref === 'string' && row.ref.endsWith('sha256.txt') && typeof row.sha256 === 'string'
-      && c.dod_evidence[row.criterion] === row.sha256);
+  const meta = c.evidence[0]?.path;
+  if (task.task_type !== 'codex_dev' || task.executor_kind !== 'external-worker'
+    || !Object.entries(managed).every(([key, value]) => task.payload[key] === value)
+    || proof?.verdict !== 'pass' || !Array.isArray(proof.evidence)
+    || typeof meta !== 'string' || !meta.endsWith('meta.log')) return false;
+  const prefix = meta.slice(0, -'meta.log'.length);
+  const direct = proof.evidence.filter(row => typeof row?.sha256 === 'string'
+    && c.dod_evidence[row.criterion] === row.sha256);
+  if (!direct.some(row => row.ref === prefix + 'sha256.txt')) return false;
+  const paths = new Set(c.evidence.map(file => file?.path));
+  const head = prefix + 'candidate-';
+  return c.evidence.some(file => !direct.some(row => row.ref === file?.path && row.sha256 === file?.sha256)
+    || (typeof file?.path === 'string' && file.path.startsWith(head)
+      && !paths.has(prefix + 'base-' + file.path.slice(head.length))));
 }
 
 export function validFrozenManifest(task, selection) {
@@ -62,17 +69,25 @@ export function validFrozenManifest(task, selection) {
 export function frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard}) {
   const proof = "verification->'evidence'";
   const files = "candidate->'evidence'";
+  const prefix = "left(candidate#>>'{evidence,0,path}',-length('meta.log'))";
   const line = file => `(${file}->>'sha256') || '  ' || (${file}->>'path') || chr(10)`;
   return `CASE WHEN tasks.task_type = 'codex_dev' AND to_jsonb(tasks)->>'executor_kind' = 'external-worker'
     AND tasks.payload @> '${JSON.stringify(managed)}'::jsonb AND verification->>'verdict' = 'pass'
-    AND candidate#>>'{evidence,0,path}' LIKE '%meta.log' AND candidate#>>'{evidence,1,path}' LIKE '%candidate-%'
+    AND candidate#>>'{evidence,0,path}' LIKE '%meta.log'
     AND EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
-      WHERE v.row->>'ref' LIKE '%sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
+      WHERE v.row->>'ref' = ${prefix} || 'sha256.txt' AND jsonb_typeof(v.row->'sha256') = 'string'
         AND v.row->'sha256' = candidate->'dod_evidence'->(v.row->>'criterion'))
+    AND EXISTS (SELECT 1 FROM ${rows} AS f(doc)
+      WHERE NOT EXISTS (SELECT 1 FROM ${arrayElements(proof)} AS v(row)
+        WHERE v.row->'ref' = doc->'path' AND v.row->'sha256' = doc->'sha256'
+          AND candidate->'dod_evidence'->(v.row->>'criterion') = doc->'sha256')
+      OR (starts_with(doc->>'path', ${prefix} || 'candidate-')
+        AND NOT EXISTS (SELECT 1 FROM ${rows} AS b(file)
+          WHERE file->>'path' = ${prefix} || 'base-' || substr(doc->>'path',length(${prefix} || 'candidate-')+1))))
   THEN EXISTS (
     WITH bundle AS (
       SELECT ${files} AS files, ${files}->0 AS meta, ${files}->-1 AS manifest,
-        left(candidate#>>'{evidence,0,path}',-length('meta.log')) AS prefix,
+        ${prefix} AS prefix,
         (count(*)::int - 2) / 2 AS pairs
       FROM ${rows} AS f(doc)
       HAVING count(*) >= 4 AND count(*) % 2 = 0
