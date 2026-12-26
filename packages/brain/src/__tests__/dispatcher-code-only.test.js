@@ -353,6 +353,28 @@ describe('代码调度复核目标机压力', () => {
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
+  it('周期低压早于脚本最近一次内存高压，仍拒派直到更新的低压到达', async () => {
+    const initial = Date.parse(fleet.getFleetStatus()[0].observed_at);
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockResolvedValue(report(20, 98));
+    expect((await dispatch()).dispatched).toBe(false);
+    const high = mockTaskEvent.mock.calls[0][3];
+    async function refreshAt(time) {
+      fleet.stopFleetRefresh();
+      probe.mockResolvedValue(report(20, 40, new Date(time).toISOString()));
+      fleet.startFleetRefresh();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await refreshAt(initial + 15_000);
+    expect((await dispatch()).dispatched).toBe(false);
+    expect(mockTaskEvent.mock.calls[1][3]).toMatchObject({
+      observed_at: high.observed_at, pressure_sources: ['memory'], pressure: 0.98,
+    });
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+    await refreshAt(Date.now());
+    expect((await dispatch()).dispatched).toBe(true);
+  });
+
   it('复核途中周期刷新判离线，先前在途低压不能覆盖', async () => {
     await vi.advanceTimersByTimeAsync(25_000);
     let finish;
