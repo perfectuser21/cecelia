@@ -45,12 +45,17 @@ function createApp() {
 }
 
 const P1_UUID = '00000000-0000-4000-8000-000000000001';
+const AREA_UUID = '00000000-0000-4000-8000-000000000002';
 
 describe('task-projects routes', () => {
   let app;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPool.query.mockReset();
+    vi.stubEnv('DIRECTOR_INTAKE_WRITE', '1');
+    vi.stubEnv('DIRECTOR_PROJECT_ROUTES', JSON.stringify([{ area_id: AREA_UUID, project_id: P1_UUID,
+      expires_at: '2999-01-01T00:00:00.000Z', workflows: [], coding: { map_node: 'director' } }]));
     app = createApp();
   });
 
@@ -118,19 +123,82 @@ describe('task-projects routes', () => {
     it('returns project by id from projects，附 children_count/completed_count', async () => {
       mockPool.query
         .mockResolvedValueOnce({
-          rows: [{ id: P1_UUID, name: 'Project 1', title: 'Project 1', description: 'd', kr_id: 'kr-1' }],
+          rows: [{ id: P1_UUID, name: 'Project 1', title: 'Project 1', description: 'd', kr_id: 'kr-1',
+          area_id: AREA_UUID, status: 'active' }],
         })
-        .mockResolvedValueOnce({ rows: [{ total: 3, completed: 1 }] });
+        .mockResolvedValueOnce({ rows: [{ total: 3, completed: 1 }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
+        .mockResolvedValueOnce({ rows: [{ scope_key: 'director', repo: 'cecelia',
+          adapter_config: { source_repo: 'perfectuser21/cecelia' } }] })
+        .mockResolvedValueOnce({ rows: [{ node_key: 'director' }] });
       const res = await request(app).get(`/projects/${P1_UUID}`);
       expect(res.status).toBe(200);
       expect(res.body.id).toBe(P1_UUID);
       expect(res.body.children_count).toBe(3);
       expect(res.body.completed_count).toBe(1);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: true, blockers: [],
+        pathway: 'brain_codex_dev_pstack', workflow_directory: 'separate' });
       const [sql] = mockPool.query.mock.calls[0];
       expect(sql).toContain('FROM projects');
       const [countSql, countParams] = mockPool.query.mock.calls[1];
       expect(countSql).toContain('project_id');
       expect(countParams).toEqual([P1_UUID]);
+    });
+
+    it('现役 Map 中没有授权节点时不会把 coding 开发目标误报为可提交', async () => {
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: 'Project 1', area_id: AREA_UUID,
+          status: 'active' }] })
+        .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
+        .mockResolvedValueOnce({ rows: [{ scope_key: 'director', repo: 'cecelia',
+          adapter_config: { source_repo: 'perfectuser21/cecelia' } }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).get(`/projects/${P1_UUID}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: false,
+        blockers: ['routing_unavailable'], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate' });
+      expect(mockPool.query.mock.calls[4][0]).toContain('map_projection_nodes');
+      expect(mockPool.query.mock.calls[4][1]).toEqual(['cecelia', ['director']]);
+    });
+
+    it('未准入项目通过生产路由只返回稳定阻因', async () => {
+      vi.stubEnv('DIRECTOR_PROJECT_ROUTES', JSON.stringify([{ area_id: AREA_UUID, project_id: P1_UUID,
+        expires_at: '2999-01-01T00:00:00.000Z', workflows: [] }]));
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '未准入', area_id: AREA_UUID,
+          status: 'active', repo_path: 'perfectuser21/private',
+          metadata: { token: '机密', internal_route: 'private' } }] })
+        .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
+        .mockResolvedValueOnce({ rows: [{ scope_key: 'private', repo: 'private',
+          adapter_config: { source_repo: 'perfectuser21/private', credential_file: '/private/token' } }] });
+
+      const res = await request(app).get(`/projects/${P1_UUID}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: false,
+        blockers: ['not_authorized'], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate' });
+      expect(JSON.stringify(res.body.coding_goal_submission)).not.toMatch(/perfectuser21|机密|credential|internal_route/);
+    });
+
+    it.each(['archived', 'completed'])('非 active 项目不能提交 coding 开发目标（%s）', async status => {
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '非活跃项目', area_id: AREA_UUID,
+          status, repo_path: 'perfectuser21/cecelia' }] })
+        .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] });
+
+      const res = await request(app).get(`/projects/${P1_UUID}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: false,
+        blockers: ['project_inactive'], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate' });
     });
 
     // 回归：非法 id 曾让 async 处理函数 reject 后请求挂死（Express 4 不接 async 错误）

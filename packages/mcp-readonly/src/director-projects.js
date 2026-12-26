@@ -19,6 +19,15 @@ const brief = z.object({
   open_questions: open_questions?.filter(q => !q.closed_by_task).slice(0, 10).map(q => q.text),
 }));
 const notionId = z.union([z.guid(), z.string().regex(/^[a-f0-9]{32}$/i)]).catch(null);
+const codingGoalSubmission = z.object({
+  allowed: z.boolean(),
+  blockers: z.array(z.enum([
+    'repository_missing', 'repository_not_registered', 'repository_not_admitted', 'routing_unavailable',
+    'write_disabled', 'not_authorized', 'grant_expired', 'project_inactive',
+  ])).max(1),
+  pathway: z.literal('brain_codex_dev_pstack'),
+  workflow_directory: z.literal('separate'),
+}).refine(value => value.allowed === (value.blockers.length === 0));
 
 export function intakeEnabled(env) {
   return env.DIRECTOR_INTAKE_WRITE === '1' && Boolean(env.CECELIA_INTERNAL_TOKEN?.trim());
@@ -97,11 +106,15 @@ export function projectTools({ areaId, get, project, commerce }, env = {}) {
       },
     },
     get_project: {
-      description: '读取授权部门的项目、简报摘要、任务计数和 Brain 记录的 Notion 页 ID。部门相同不代表关联价值流。',
+      description: '读取授权部门的项目、简报摘要、任务计数、Notion 页 ID 与 coding 开发目标准入结果。coding 走 Brain→codex_dev→P-Stack，不经项目工作流目录。部门相同不代表关联价值流。',
       inputSchema: z.strictObject({ project_id: z.guid() }),
       async run({ project_id }) {
         const row = await project(project_id);
         if (row.id !== project_id || row.area_id !== areaId) throw new Error('项目不匹配');
+        let coding = codingGoalSubmission.optional().parse(row.coding_goal_submission);
+        if (coding?.allowed && !intakeEnabled(env)) {
+          coding = { ...coding, allowed: false, blockers: ['write_disabled'] };
+        }
         return {
           ...scoped.extend({
             children_count: z.int().nonnegative().optional(),
@@ -109,6 +122,7 @@ export function projectTools({ areaId, get, project, commerce }, env = {}) {
           }).parse(row),
           brief: brief.nullish().parse(row.brief) ?? null,
           notion_id: notionId.parse(row.notion_props?.notion_id),
+          ...(coding && { coding_goal_submission: coding }),
         };
       },
     },

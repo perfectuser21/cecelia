@@ -67,6 +67,16 @@ function writeDenial(env, grant) {
   return null;
 }
 
+export async function directorCodingAdmission(db, request, env = process.env, lock = false) {
+  const scoped = { area_id: request.area_id, project_id: request.project_id ?? request.id };
+  const grant = projectGrant(env, scoped);
+  const denial = writeDenial(env, grant);
+  if (denial) return { reason: denial, grant: null };
+  if (!await activeProject(db, scoped, lock)) return { reason: 'project_inactive', grant: null };
+  if (!grant.coding) return { reason: 'not_authorized', grant: null };
+  return { reason: 'admitted', grant };
+}
+
 async function assess(db, row, grant, goal) {
   if (!row) return { reason: 'not_authorized' };
   if (row.status !== 'active') return { reason: row.status === 'paused' ? 'workflow_paused' : 'workflow_retired' };
@@ -145,7 +155,6 @@ export async function directorTask(pool, query, requestId) {
 }
 
 async function codingRequest(db, request, grant, context) {
-  if (!grant.coding) return unavailable('not_authorized');
   const depends_on = [...new Set(request.depends_on)];
   if (depends_on.length) {
     const dependencies = await db.query(`SELECT id FROM tasks WHERE id=ANY($1::uuid[])
@@ -153,16 +162,22 @@ async function codingRequest(db, request, grant, context) {
     [depends_on, request.project_id, request.area_id]);
     if (dependencies.rowCount !== depends_on.length) return unavailable('dependency_denied');
   }
-  const routed = await createRoutedTask(db, {
+  const routed = await createRoutedTask(db, directorCodingRoutingRequest(request, grant, context), null,
+    { transaction: 'existing' });
+  requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
+    && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
+  return routed.task;
+}
+
+export function directorCodingRoutingRequest(request, grant, context) {
+  const depends_on = [...new Set(request.depends_on ?? [])];
+  return {
     source: 'api', source_id: context.sourceId, title: request.title, description: request.goal,
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [grant.coding.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on },
     task: { ...context.task, status: 'queued' },
-  }, null, { transaction: 'existing' });
-  requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
-    && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
-  return routed.task;
+  };
 }
 
 async function workflowRequest(db, request, grant, context) {
@@ -188,11 +203,15 @@ async function workflowRequest(db, request, grant, context) {
 export async function directorRequest(pool, raw, env = process.env) {
   const request = parse(requestSchema, raw);
   const { project_id, area_id, request_id, goal, title } = request;
-  const grant = projectGrant(env, request);
+  let grant = projectGrant(env, request);
   const denial = writeDenial(env, grant);
   if (denial) return unavailable(denial);
   return foundationTransaction(pool, 'director-project:' + project_id, async db => {
-    if (!await activeProject(db, request, true)) return unavailable('project_inactive');
+    if (request.kind === 'coding') {
+      const admission = await directorCodingAdmission(db, request, env, true);
+      if (admission.reason !== 'admitted') return unavailable(admission.reason);
+      grant = admission.grant;
+    } else if (!await activeProject(db, request, true)) return unavailable('project_inactive');
     if (request.kind === 'clarify') return { outcome: 'clarify', reason: 'target_required' };
     const hash = digest(request);
     const existing = await existingRequest(db, request);
