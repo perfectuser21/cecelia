@@ -35,7 +35,10 @@ beforeEach(async () => {
       CREATE TABLE callback_queue(task_id uuid,run_id text,processed_at timestamptz);
       CREATE TABLE task_leases(task_id uuid,released_at timestamptz,lease_until timestamptz);
       CREATE TABLE capacity_reservations(task_id uuid,status text);
-      CREATE TABLE headed_task_takeovers(task_id uuid);
+      CREATE TABLE headed_task_takeovers(task_id uuid,previous_run_id text);
+      CREATE TABLE kernel_controller_sessions(task_id uuid,status text);
+      CREATE FUNCTION headed_lock_task(uuid) RETURNS void LANGUAGE sql AS 'SELECT public.headed_lock_task($1)';
+      CREATE TRIGGER aa_headed_execution_guard BEFORE INSERT OR UPDATE ON callback_queue FOR EACH ROW EXECUTE FUNCTION public.headed_execution_insert_guard();
       CREATE TABLE work_routing_receipts (id uuid PRIMARY KEY, task_id uuid, anchor_generation integer DEFAULT 1,
         created_at timestamptz DEFAULT now(), repo text, pipeline text DEFAULT 'agent_development', map_scope jsonb,
         router_version text DEFAULT 'work-router-v1', work_kind text DEFAULT 'coding_mutation',
@@ -428,6 +431,7 @@ it.each([
   ['未处理回调', "INSERT INTO callback_queue(task_id) VALUES($1)"],
   ['活跃租约', "INSERT INTO task_leases(task_id,lease_until) VALUES($1,now()+interval '1 hour')"],
   ['容量占用', "INSERT INTO capacity_reservations VALUES($1,'active')"],
+  ['活跃控制会话', "INSERT INTO kernel_controller_sessions VALUES($1,'active')"],
   ['另有接管', "INSERT INTO headed_task_takeovers VALUES($1)"],
 ])('%s 时继续占用项目位置', async (_reason,sql) => {
   const {id,db} = await pendingExit(repo);
@@ -461,16 +465,17 @@ it('同项目两个重叠候选并发领取只有一个成功，已领取未启�
   expect(await select()).toBeNull();
 });
 
-it('登记仓在旧运行存在并发写者时拒绝选择与领取，放锁后恢复', async () => {
+it.each(['运行锁','未提交回调'])('登记仓遇到%s时拒绝选择与领取，放锁后恢复', async kind => {
   const {claimDispatchCandidate} = await import('../../lib/project-dispatch.js');
-  const {run,db} = await pendingExit(repo);
+  const {id,run,db} = await pendingExit(repo);
   const next = await registered();
   const candidate = await select();
   expect(candidate?.id).toBe(next);
   const writer = await db.connect();
   try {
     await writer.query('BEGIN');
-    await writer.query('SELECT * FROM task_runs WHERE run_id=$1 FOR UPDATE',[run]);
+    if (kind === '运行锁') await writer.query('SELECT * FROM task_runs WHERE run_id=$1 FOR UPDATE',[run]);
+    else await writer.query('INSERT INTO callback_queue(task_id,run_id) VALUES($1,$2)',[id,run]);
     expect(await select([])).toBeNull();
     expect((await claimDispatchCandidate(db,candidate,'runner')).rows).toHaveLength(0);
   } finally {
