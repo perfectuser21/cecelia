@@ -94,6 +94,71 @@ afterAll(async () => {
 }, 30_000);
 
 describe('recurring 引擎（真库）', { concurrent: false }, () => {
+  it('定时实例按时间槽和派发、执行回执验收，过期、重试与缺证不能报绿', async () => {
+    const { syncRecurringLedger } = await import('../../ops-alarm-ledger.js');
+    const { buildAlarmsPayload } = await import('../../routes/agent-ops.js');
+    const NOW = Date.parse('2026-10-04T01:00:00Z');
+    const iso = secAgo => new Date(NOW - secAgo * 1000).toISOString();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [plan] } = await client.query(
+        `INSERT INTO recurring_tasks (title, task_type, cron_expression, is_active, last_run_at, last_run_status)
+         VALUES ('每日建议', 'dev', '0 9 * * *', TRUE, $1, 'created') RETURNING id`, [iso(120)]);
+      const create = async (slot) => (await client.query(
+        `INSERT INTO tasks (title, status, trigger_source, payload)
+         VALUES ('建议', 'queued', 'recurring', $1) RETURNING id`,
+        [{ recurring_task_id: plan.id, recurring_slot: slot }])).rows[0].id;
+      const read = async () => {
+        await syncRecurringLedger(client, new Date(NOW));
+        return (await client.query(`SELECT * FROM ops_schedule_entries WHERE label='每日建议'`)).rows[0];
+      };
+      const id = await create(iso(120));
+      const dispatch = () => client.query(
+        `INSERT INTO dispatch_events(task_id, event_type) VALUES ($1, 'dispatched')`, [id]);
+      const status = value => client.query('UPDATE tasks SET status=$2 WHERE id=$1', [id, value]);
+      await read();
+      await client.query(`UPDATE ops_schedule_entries SET last_success_at=$1 WHERE label='每日建议'`, [iso(120)]);
+      expect(await read()).toMatchObject({ last_state: 'queued', last_success_at: null, last_run_at: null });
+      expect((await buildAlarmsPayload(client)).alarms.find(a => a.name === '每日建议')).toMatchObject({
+        last_state: 'queued', last_success_at: null,
+      });
+      await status('in_progress');
+      await dispatch();
+      expect(await read()).toMatchObject({ last_state: 'dispatched', last_success_at: null });
+      await client.query(`INSERT INTO task_runs(task_id, run_id, started_at) VALUES ($1,'first',$2)`, [id, iso(110)]);
+      expect(await read()).toMatchObject({ last_state: 'running', last_run_at: new Date(iso(110)), last_success_at: null });
+      await client.query(`UPDATE task_runs SET status='failed', ended_at=$1 WHERE run_id='first'`, [iso(100)]);
+      await status('queued');
+      expect(await read()).toMatchObject({ last_state: 'requeued', last_success_at: null });
+      await client.query(`INSERT INTO task_runs(task_id, run_id, started_at, ended_at, status)
+        VALUES ($1, 'second', $2, $3, 'success')`, [id, iso(90), iso(80)]);
+      await status('completed');
+      expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
+      await dispatch();
+      expect(await read()).toMatchObject({ last_state: 'accepted', last_status: '正常', last_success_at: new Date(iso(80)) });
+      await client.query(`UPDATE task_runs SET context='{"source":"script"}' WHERE run_id='second'`);
+      expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
+      await client.query(`UPDATE task_runs SET result='{"business_receipt":{"status":"failed"}}' WHERE run_id='second'`);
+      expect(await read()).toMatchObject({ last_state: 'failed', last_success_at: null });
+      await client.query(`UPDATE task_runs SET result='{}' WHERE run_id='second'`);
+      const legacy = run_id => client.query('UPDATE tasks SET result=$1 WHERE id=$2',
+        [{ script: { run_id, stdout: '{"status":"completed"}' } }, id]);
+      await legacy('first');
+      expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
+      await legacy('second');
+      expect(await read()).toMatchObject({ last_state: 'accepted', last_success_at: new Date(iso(80)) });
+      await client.query('UPDATE recurring_tasks SET last_run_at=$1 WHERE id=$2', [iso(60), plan.id]);
+      expect(await read()).toMatchObject({ last_state: 'created', last_status: '无记录', last_success_at: new Date(iso(80)) });
+      const expired = await create(iso(60));
+      await client.query(`UPDATE tasks SET status='cancelled', blocked_reason='unclaimed_expired' WHERE id=$1`, [expired]);
+      expect(await read()).toMatchObject({ last_state: 'expired', last_status: '失败', last_success_at: new Date(iso(80)) });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('迁移 489：skip_streak 列存在且默认 0', async () => {
     const id = await mkTemplate();
     expect((await getTpl(id)).skip_streak).toBe(0);

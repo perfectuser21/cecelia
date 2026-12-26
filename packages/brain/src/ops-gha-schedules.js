@@ -1,3 +1,4 @@
+import { isValidCron } from './lib/recurring-schedule.js';
 import { load } from './lib/yaml-compat.js';
 
 export const GHA_CRON_CMD = `python3 - <<'PY'
@@ -23,11 +24,21 @@ function schedules(files) {
   for (const [name, text] of Object.entries(files)) {
     const workflow = load(text);
     if (!workflow?.on) throw Error(`parse_error: ${name} 缺少触发器`);
-    const rules = workflow.on.schedule ?? [];
-    if (!Array.isArray(rules)) throw Error(`parse_error: ${name} 排程格式错误`);
+    if (!Object.hasOwn(workflow.on, 'schedule')) continue;
+    const rules = workflow.on.schedule;
+    if (!Array.isArray(rules) || !rules.length) throw Error(`parse_error: ${name} 排程格式错误`);
     for (const rule of rules) rows.push([name, rule.cron]);
   }
   return rows;
+}
+
+function validSchedule(value) {
+  if (typeof value !== 'string') return false;
+  const fields = value.trim().split(/\s+/);
+  if (fields.length !== 5) return false;
+  fields[3] = fields[3].replace(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/gi, '1');
+  fields[4] = fields[4].replace(/\b(sun|mon|tue|wed|thu|fri|sat)\b/gi, '1');
+  return isValidCron(fields.join(' '));
 }
 
 function entries(repo, rules) {
@@ -35,7 +46,7 @@ function entries(repo, rules) {
   const seen = new Set();
   const rows = [];
   for (const [name, value] of rules) {
-    if (typeof value !== 'string' || value.trim().split(/\s+/).length !== 5) {
+    if (!validSchedule(value)) {
       throw Error(`parse_error: ${name} cron 格式错误`);
     }
     const cron = value.trim().replace(/\s+/g, ' ');
