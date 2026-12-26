@@ -38,6 +38,7 @@ function getOfflineGraceMs() {
 //   offline_reason — null | 'fetch_failed' | 'no_ping_grace_exceeded'
 // }
 const _cache = new Map();
+const scriptChecks = new WeakMap();
 
 let _refreshTimer = null;
 let _refreshGeneration = 0;
@@ -50,25 +51,38 @@ let _refreshGeneration = 0;
 const WORKER_HEALTH_TIMEOUT_MS = 5_000;
 
 /** 经 fleet-worker /health 采集一台 worker 的资源（映射为旧 stats 形状，公式零变化） */
-async function collectWorkerHttpStats(server) {
+async function collectWorkerHttpStats(server, signal) {
   const baseUrl = workerBridgeUrlFor(server.id, process.env);
   if (!baseUrl) throw new Error(`worker_url_unresolvable:${server.id}`);
   const response = await fetch(`${baseUrl}/health`, {
-    signal: AbortSignal.timeout(WORKER_HEALTH_TIMEOUT_MS),
+    signal: signal ?? AbortSignal.timeout(WORKER_HEALTH_TIMEOUT_MS),
+    ...(signal ? { headers: { 'x-cecelia-script-pressure': '1' } } : {}),
   });
   if (!response?.ok) throw new Error(`worker_health_http_${response?.status}`);
   const health = await response.json();
-  return parseWorkerResources(health, server.id);
+  const stats = parseWorkerResources(health, server.id);
+  if (!signal || !Object.hasOwn(health, 'script_pressure')) return stats;
+  const pressure = health.script_pressure;
+  const checked = parseWorkerResources({
+    ...health, observed_at: pressure?.observed_at,
+    resources: {
+      ...health.resources,
+      cpu_pressure_percent: pressure?.cpu_pressure_percent,
+      memory_pressure_percent: pressure?.memory_pressure_percent,
+    },
+  }, server.id);
+  if (checked.observedAt <= stats.observedAt) throw new Error('worker_health_stale');
+  return checked;
 }
 
-async function collectServerStats(server, prevLastPingAt) {
+async function collectServerStats(server, prevLastPingAt, signal) {
   try {
     // 2026-09-13 采集改 fleet-worker HTTP /health（handoff 202609131958 next_steps#1）：
     // 旧路径两条全是病——isLocal 采到【Brain 所在机】（Brain 迁 us-vps 后把 VPS 被
     // openclaw 邻居顶高的压力记在 us-mac-m4 头上 → effectiveSlots=0 → tick 永不派发）；
     // ssh 采集在 Brain 容器内无通路恒 offline。worker :5231 /health 自带 resources 段
     //（三台实测可达），且「health 可达」恰好就是「能接活」的正确语义。
-    const stats = await collectWorkerHttpStats(server);
+    const stats = await collectWorkerHttpStats(server, signal);
 
     const totalMemMB = Math.round(stats.memory.totalGB * 1024);
     const cpuCores = stats.cpu.cores;
@@ -138,8 +152,10 @@ async function refreshFleetCache() {
   // 成功读取的成员关系立即生效，不能等其它worker采样结束才撤掉旧容量。
   for (const id of _cache.keys()) if (!currentIds.has(id)) _cache.delete(id);
   await Promise.allSettled(computeServers.map(async server => {
-    const prevLastPingAt = _cache.get(server.id)?.last_ping_at ?? null;
-    const entry = await collectServerStats(server, prevLastPingAt);
+    const previous = _cache.get(server.id);
+    const pending = collectServerStats(server, previous?.last_ping_at ?? null);
+    if (previous) scriptChecks.set(previous, pending);
+    const entry = await pending;
     // 保持原逐节点发布节奏，但只允许最新有效目录一轮写回。
     if (generation === _refreshGeneration) {
       _cache.set(server.id, { ...entry, id: server.id, role: server.role });
@@ -151,6 +167,48 @@ async function refreshFleetCache() {
   const online = [..._cache.values()].filter(e => e.online).length;
   const total = computeServers.length;
   console.log(`[fleet-cache] 刷新完成: ${online}/${total} 在线, 总 effectiveSlots=${[..._cache.values()].reduce((s, e) => s + e.effectiveSlots, 0)}`);
+}
+
+// 同一份高压缓存只复核一次。周期采样优先，脚本复核不改变全局容量。
+export async function recheckScriptPressure(target, deadline) {
+  const previous = _cache.get(target.id);
+  if (!previous?.online || Date.now() - previous.stats.observedAt < REFRESH_INTERVAL_MS / 2) return target;
+  const remaining = deadline - Date.now();
+  const pending = scriptChecks.get(previous);
+  if (remaining <= 0 && !pending) return target;
+
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise(resolve => {
+    const expire = () => {
+      resolve({ admission_reason: 'worker_health_timeout', lastUpdated: Date.now() });
+      controller.abort();
+    };
+    if (remaining <= 0) expire();
+    else timer = setTimeout(expire, remaining);
+  });
+  const check = Promise.race([
+    pending ?? collectServerStats(previous, previous.last_ping_at, controller.signal),
+    timeout,
+  ]);
+  if (!pending) scriptChecks.set(previous, check);
+  const sample = await check;
+  clearTimeout(timer);
+  const currentEntry = _cache.get(target.id);
+  if (currentEntry !== previous || scriptChecks.get(previous) !== (pending ?? check)) {
+    return getFleetStatus().find(machine => machine.id === target.id);
+  }
+  const admission_reason = cachedResourceReason(sample);
+  if (admission_reason) {
+    return { online: false, admission_reason, lastUpdated: sample.lastUpdated };
+  }
+  if (sample.stats.observedAt <= previous.stats.observedAt) {
+    return { ...target, lastUpdated: sample.lastUpdated };
+  }
+  return {
+    online: true, pressure: sample.pressure, cpu: sample.stats.cpu, memory: sample.stats.memory,
+    observed_at: new Date(sample.stats.observedAt).toISOString(), lastUpdated: sample.lastUpdated,
+  };
 }
 
 /**
