@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockQuery = vi.fn();
 const mockTaskEvent=vi.fn(async()=>{});
@@ -15,7 +15,9 @@ let _cooling = false;
 let _fleet = [{id:'us-mac-m4',online:true,pressure:0.2}];
 const mockScriptDispatch = vi.fn(async()=>({outcome:'proceed'}));
 vi.mock('../script-executor.js',()=>({dispatchScriptTask:(...args)=>mockScriptDispatch(...args),SCRIPT_BREAKER_KEY:'script'}));
-vi.mock('../fleet-resource-cache.js',()=>({getFleetStatus:()=>_fleet}));
+import * as fleet from '../fleet-resource-cache.js';
+import { workerBridgeUrlFor } from '../machine-registry.js';
+import { seedExecutionDirectoryFixture } from './helpers/execution-directory-fixture.js';
 const mockTriggerCeceliaRun = vi.fn(async () => ({ success: true, runId: 'r' }));
 vi.mock('../executor.js', () => ({
   triggerCeceliaRun: (...args) => mockTriggerCeceliaRun(...args),
@@ -112,6 +114,8 @@ const selectOptions = () => mockSelectNextDispatchableTask.mock.calls.map(([, , 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.spyOn(fleet, 'getScriptHostStatus').mockImplementation(host => _fleet.find(machine => machine.id === host));
   mockQuery.mockReset();
   _candidatePool = [];
   _budget = closedBudget();
@@ -174,4 +178,229 @@ it('自动补位经真实派发器逐单检查主机压力，第三单不点火'
     vi.unstubAllEnvs();
     resetTickStateForTests();
   }
+});
+
+describe('代码调度复核目标机压力', () => {
+  const host = 'us-mac-m4';
+  const probe = vi.fn();
+  const dispatch = () => dispatchNextTask(null, { codeOnly: true });
+
+  function report(cpu, memory = 40, observed_at = new Date().toISOString()) {
+    return { ok: true, json: async () => ({
+      schema_version: 'fleet-node-health/v1', machine_id: host, observed_at,
+      resources: {
+        cpu_cores: 10, memory_bytes: 16 * 1024 ** 3,
+        cpu_pressure_percent: cpu, memory_pressure_percent: memory,
+        disk_free_bytes: 40 * 1024 ** 3, disk_used_percent: 60,
+      },
+    }) };
+  }
+
+  beforeEach(async () => {
+    fleet.getScriptHostStatus.mockRestore();
+    vi.useFakeTimers();
+    await seedExecutionDirectoryFixture({ machineIds: [] });
+    fleet.startFleetRefresh();
+    fleet.stopFleetRefresh();
+    await seedExecutionDirectoryFixture({ machineIds: [host] });
+    vi.stubGlobal('fetch', probe.mockReset().mockResolvedValue(report(100)));
+    fleet.startFleetRefresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fleet.getFleetStatus()[0]).toMatchObject({ id: host, online: true, pressure: 1 });
+    _candidatePool = [codeTask];
+  });
+
+  afterEach(() => {
+    fleet.stopFleetRefresh();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('worker 仍缓存完整健康报告时只复采压力，恢复后同轮派发', async () => {
+    const { createFleetWorkerServer } = await import('../../scripts/fleet-worker/fleet-worker.cjs');
+    const health = await report(100).json();
+    const probeHealth = vi.fn(async () => ({
+      ...health, orbstack: { version: '1' }, docker: { available: true },
+      tailscale: { connected: true }, callback: { reachable: true }, worktree: { root_ready: true },
+      container: { probe_succeeded: true }, runtime_resources: { postgres: { available: true } },
+    }));
+    const execFileFn = vi.fn(async (file, args) => {
+      if (file === 'memory_pressure') return 'System-wide memory free percentage: 60%';
+      if (args.includes('vm.loadavg')) return '{ 2.00 5.00 7.00 }';
+      if (args.includes('hw.ncpu')) return '10';
+      throw Error(file);
+    });
+    const worker = createFleetWorkerServer({ machineId: host, platform: 'darwin', probeHealth, execFileFn });
+    probe.mockImplementation((url, { headers }) => new Promise(resolve => {
+      worker.emit('request', { method: 'GET', url: new URL(url).pathname, headers }, {
+        writeHead(status) { this.status = status; },
+        end(body) { resolve(new Response(body, { status: this.status })); },
+      });
+    }));
+    fleet.stopFleetRefresh();
+    fleet.startFleetRefresh();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(fleet.getFleetStatus()[0].pressure).toBe(1);
+    expect((await dispatch()).dispatched).toBe(true);
+    expect(probeHealth).toHaveBeenCalledTimes(1);
+    expect(fleet.getFleetStatus()[0].pressure).toBe(1);
+  });
+
+  it('新鲜高压直接等待，附上负载分项', async () => {
+    expect((await dispatch()).dispatched).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(mockTaskEvent.mock.calls[0][3]).toMatchObject({
+      host, pressure: 1, cpu_pressure_percent: 100, memory_pressure_percent: 40,
+      pressure_sources: ['load'], reason: 'host_pressure',
+      observed_at: fleet.getFleetStatus()[0].observed_at, checked_at: expect.any(String),
+    });
+  });
+
+  it('并发候选只复核一次，内存到达阈值仍拒派', async () => {
+    await vi.advanceTimersByTimeAsync(25_000);
+    _candidatePool.push({ ...codeTask, id: 'other' });
+    probe.mockResolvedValue(report(10, 90));
+    await Promise.all([dispatch(), dispatch()]);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+    expect(mockTaskEvent.mock.calls.map(([, id]) => id).sort()).toEqual(['code1', 'code1', 'other', 'other']);
+    expect(mockTaskEvent.mock.calls[0][3]).toMatchObject({
+      pressure: 0.9, pressure_sources: ['memory'], cpu_pressure_percent: 10, memory_pressure_percent: 90,
+    });
+  });
+
+  it.each([0, -1])('旧低压不能解锁，采样时间偏移 %i 毫秒', async offset => {
+    const observed = Date.parse(fleet.getFleetStatus()[0].observed_at);
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockResolvedValue(report(10, 40, new Date(observed + offset).toISOString()));
+    expect((await dispatch()).dispatched).toBe(false);
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['离线', () => ({ ok: false, status: 503 }), 'worker_health_unavailable'],
+    ['异机', health => ({ ...health, machine_id: 'xian-mac-m1' }), 'worker_health_machine_mismatch'],
+    ['同时间低压分项', health => ({ ...health, script_pressure: {
+      observed_at: health.observed_at, cpu_pressure_percent: 0, memory_pressure_percent: 0,
+    } }), 'worker_health_stale'],
+    ['分项不全', health => ({ ...health, script_pressure: { observed_at: health.observed_at } }), 'worker_health_resources_invalid'],
+  ])('%s时拒派且不把故障标为满载', async (_, mutate, reason) => {
+    await vi.advanceTimersByTimeAsync(25_000);
+    const result = mutate(await report(100).json());
+    probe.mockResolvedValue(result.ok === false ? result : { ok: true, json: async () => result });
+    expect((await dispatch()).dispatched).toBe(false);
+    expect(mockTaskEvent.mock.calls[0][3]).toMatchObject({
+      reason, pressure: null, pressure_sources: [], cpu_pressure_percent: null, memory_pressure_percent: null,
+    });
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+  });
+
+  it('超时后继续筛选，迟到的低压响应不能放行', async () => {
+    await vi.advanceTimersByTimeAsync(25_000);
+    let finish;
+    probe.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    _candidatePool.push({ ...codeTask, id: 'other' });
+    const run = dispatch();
+    await vi.advanceTimersByTimeAsync(499);
+    expect(mockTaskEvent.mock.calls.map(([, id, , event]) => [id, event.reason])).toEqual([
+      ['code1', 'worker_health_timeout'], ['other', 'worker_health_timeout'],
+    ]);
+    expect((await run).dispatched).toBe(false);
+    finish(report(20));
+    expect((await dispatch()).dispatched).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+  });
+
+  it('慢主机共用时间预算，健康主机按自己的任务派发', async () => {
+    const other = 'xian-mac-m1';
+    const ready = 'xian-mac-m4';
+    fleet.stopFleetRefresh();
+    const hosts = [host, other, ready];
+    await seedExecutionDirectoryFixture({ machineIds: hosts });
+    probe.mockImplementation(async url => {
+      const machine_id = hosts.find(id => url === workerBridgeUrlFor(id) + '/health');
+      const health = await report(machine_id === ready ? 15 : 100).json();
+      return { ok: true, json: async () => ({ ...health, machine_id }) };
+    });
+    fleet.startFleetRefresh();
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockClear().mockImplementation(() => new Promise(() => {}));
+    for (const id of [other, ready]) {
+      _candidatePool.push({ ...codeTask, id, payload: { ...codeTask.payload, host: id } });
+    }
+    const run = dispatch();
+    await vi.advanceTimersByTimeAsync(499);
+    expect(mockScriptDispatch.mock.calls.map(([task]) => task.id)).toEqual([ready]);
+    expect((await run).dispatched).toBe(true);
+    expect(probe.mock.calls.map(([url]) => url)).toEqual([workerBridgeUrlFor(host) + '/health']);
+  });
+
+  it.each([
+    [25_000, true], [0, false], [-1_000, false],
+  ])('复用在途周期采样，低压报告相差 %i 毫秒，本轮和下次派发均为 %s', async (offset, allowed) => {
+    const previous = Date.parse(fleet.getFleetStatus()[0].observed_at);
+    await vi.advanceTimersByTimeAsync(25_000);
+    let finish;
+    probe.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    fleet.stopFleetRefresh();
+    fleet.startFleetRefresh();
+    const run = dispatch();
+    await vi.advanceTimersByTimeAsync(1);
+    finish(report(20, 40, new Date(previous + offset).toISOString()));
+    const first = await run;
+    _candidatePool = [{ ...codeTask, id: 'next' }];
+    const next = await dispatch();
+    expect([first.dispatched, next.dispatched]).toEqual([allowed, allowed]);
+    expect(mockScriptDispatch).toHaveBeenCalledTimes(allowed ? 2 : 0);
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('周期低压早于脚本最近一次内存高压，仍拒派直到更新的低压到达', async () => {
+    const initial = Date.parse(fleet.getFleetStatus()[0].observed_at);
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockResolvedValue(report(20, 98));
+    expect((await dispatch()).dispatched).toBe(false);
+    const high = mockTaskEvent.mock.calls[0][3];
+    async function refreshAt(time) {
+      fleet.stopFleetRefresh();
+      probe.mockResolvedValue(report(20, 40, new Date(time).toISOString()));
+      fleet.startFleetRefresh();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await refreshAt(initial + 15_000);
+    expect((await dispatch()).dispatched).toBe(false);
+    expect(mockTaskEvent.mock.calls[1][3]).toMatchObject({
+      observed_at: high.observed_at, pressure_sources: ['memory'], pressure: 0.98,
+    });
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+    await refreshAt(Date.now());
+    expect((await dispatch()).dispatched).toBe(true);
+  });
+
+  it('复核途中周期刷新判离线，先前在途低压不能覆盖', async () => {
+    await vi.advanceTimersByTimeAsync(25_000);
+    let finish;
+    probe.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const run = dispatch();
+    await vi.advanceTimersByTimeAsync(1);
+    fleet.stopFleetRefresh();
+    probe.mockRejectedValue(new Error('offline'));
+    fleet.startFleetRefresh();
+    await vi.advanceTimersByTimeAsync(1);
+    finish(report(20));
+    expect((await run).dispatched).toBe(false);
+    expect(fleet.getFleetStatus()[0].online).toBe(false);
+    expect(mockScriptDispatch).not.toHaveBeenCalled();
+  });
+
+  it('25 秒前负载满，目标已恢复时本轮即派发，后续复用', async () => {
+    await vi.advanceTimersByTimeAsync(25_000);
+    probe.mockResolvedValue(report(20));
+    expect((await dispatch()).dispatched).toBe(true);
+    _candidatePool = [{ ...codeTask, id: 'next' }];
+    expect((await dispatch()).dispatched).toBe(true);
+    expect(mockScriptDispatch.mock.calls.map(([task]) => task.id)).toEqual(['code1', 'next']);
+    expect(probe.mock.calls.map(([url]) => url)).toEqual(Array(2).fill(probe.mock.calls[0][0]));
+  });
 });

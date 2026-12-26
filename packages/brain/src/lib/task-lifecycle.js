@@ -49,7 +49,20 @@ const snapshot = `
           'parent_pr_merged_at', p.pr_merged_at,
           'parent_handoff', p.result->'handoff'->>'verdict',
           'parent_has_delivery', p.result->'ship_terminal' IS NOT NULL
-        ) AS diagnostics
+        ) || CASE WHEN $3::boolean AND t.task_type='script_run' THEN
+          jsonb_build_object('last_script_host_resource_wait', (
+            SELECT jsonb_build_object(
+              'event_at', e.created_at, 'host', e.payload->'host', 'reason', e.payload->'reason',
+              'observed_at', e.payload->'observed_at', 'checked_at', e.payload->'checked_at',
+              'pressure', e.payload->'pressure', 'pressure_sources', e.payload->'pressure_sources',
+              'cpu_pressure_percent', e.payload->'cpu_pressure_percent',
+              'memory_pressure_percent', e.payload->'memory_pressure_percent'
+            )
+            FROM task_events e
+            WHERE e.task_id=t.id AND e.event_type='script_host_resource_wait'
+            ORDER BY e.created_at DESC, e.id DESC LIMIT 1
+          ))
+        ELSE '{}'::jsonb END AS diagnostics
  FROM tasks t
  LEFT JOIN task_leases l ON l.task_id=t.id
  LEFT JOIN tasks p ON p.id=t.parent_task_id

@@ -144,6 +144,36 @@ function parseMemoryPressure(output) {
   return percentage(100 - Number.parseFloat(match[1]));
 }
 
+async function probeScriptPressure(options, cores) {
+  if (!Number.isSafeInteger(cores) || cores <= 0) throw Error('invalid_cpu_cores');
+  const timeout = 250;
+  const run = createCommandRunner({
+    execFileFn: options.execFileFn ?? execFileAsync,
+    commandTimeoutMs: timeout,
+    maxBuffer: DEFAULT_MAX_BUFFER,
+  });
+  const observed_at = safeNow(options.now);
+  let timer;
+  try {
+    const [load, memory] = await Promise.race([
+      Promise.all([run('sysctl', ['-n', 'vm.loadavg']), run('memory_pressure', ['-Q'])]),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('pressure_timeout')), timeout); }),
+    ]);
+    const validLoad = /^\{\s*\d+(?:\.\d+)?(?:\s+\d+(?:\.\d+)?){2}\s*\}$/.test(load.stdout.trim());
+    const free = memory.stdout.trim().match(/(?:^|\n)System-wide memory free percentage:\s*(\d+(?:\.\d+)?)%$/i);
+    if (!load.ok || !memory.ok || !validLoad || !free || Number(free[1]) > 100) {
+      throw Error('invalid_script_pressure');
+    }
+    return {
+      observed_at,
+      cpu_pressure_percent: percentage(parseLoadAverage(load.stdout) / cores * 100),
+      memory_pressure_percent: 100 - Number(free[1]),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function parsePower(output) {
   const text = String(output ?? '');
   return {
@@ -673,5 +703,6 @@ async function probeFleetWorkerHealth(options = {}) {
 
 module.exports = {
   probeFleetWorkerHealth,
+  probeScriptPressure,
   projectLinuxObservation,
 };

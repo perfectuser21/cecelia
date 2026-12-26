@@ -27,7 +27,7 @@ const {
 const {
   createGitHubCredentialEnvelopeConsumer,
 } = require('./github-credential-envelope.cjs');
-const { probeFleetWorkerHealth, projectLinuxObservation } = require('./node-probe.cjs');
+const { probeFleetWorkerHealth, probeScriptPressure, projectLinuxObservation } = require('./node-probe.cjs');
 const { createWorkspaceManager,createFleetRepoAllowlist } = require('./workspace-manager.cjs');
 const { createOrchestratorRunner, probeCredentialHome } = require('./orchestrator-runner.cjs');
 
@@ -874,7 +874,24 @@ function createFleetWorkerServer(options = {}) {
         return;
       }
       if (healthCache && nowFn() < healthCache.expiresAt) {
-        writeJson(response, 200, projectHealth(healthCache.report));
+        const entry = healthCache;
+        const report = projectHealth(entry.report);
+        const resources = report.resources;
+        if (request.headers?.['x-cecelia-script-pressure'] === '1'
+            && (options.platform ?? process.platform) === 'darwin'
+            && nowFn() - Date.parse(report.observed_at) >= 15_000
+            && Math.max(resources.cpu_pressure_percent, resources.memory_pressure_percent) >= 90) {
+          const sample = () => probeScriptPressure(options, resources.cpu_cores);
+          try {
+            entry.scriptPressure ??= options.launchAdmission ? options.launchAdmission.track(sample) : sample();
+            report.script_pressure = await entry.scriptPressure;
+            if (healthCache !== entry || nowFn() >= entry.expiresAt) throw Error('expired_health');
+          } catch {
+            writeJson(response, 503, { error: 'health_probe_failed' });
+            return;
+          }
+        }
+        writeJson(response, 200, report);
         return;
       }
       if (!probeInFlight) {

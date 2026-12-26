@@ -160,3 +160,27 @@ it('区分人工、外部认领、节点采样、静态排除和未知队列，�
     expect.objectContaining({ id: missing, wait_reason: 'insufficient_evidence', disposition: 'verify' }),
   ]));
 });
+
+it('只读队列展示该脚本最近一次等待依据，保留历史缺项，不据此判定当前状态', async () => {
+  const script = { task_type: 'script_run', executor_kind: 'script' };
+  const id = await seedTask(pool, script);
+  const legacy = await seedTask(pool, script);
+  const other = await seedTask(pool, script);
+  const before = report('--queued', '--type', 'script_run');
+  const old = { host: 'studio', pressure: 1, reason: 'host_pressure', observed_at: '2026-12-26T08:09:41Z' };
+  const latest = { ...old, observed_at: '2026-12-26T08:10:06Z', checked_at: '2026-12-26T08:10:07Z',
+    cpu_pressure_percent: 100, memory_pressure_percent: 63, pressure_sources: ['load'] };
+  await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES
+    ($1,'script_host_resource_wait',$3,'2026-12-26T08:10:07Z'),
+    ($1,'script_host_resource_wait',$4,'2026-12-26T08:10:06Z'),
+    ($2,'script_host_resource_wait',$4,'2026-12-26T08:10:06Z'),
+    ($1,'other','{}','2026-12-26T08:10:08Z')`, [id, legacy, { ...latest, private: 'hidden' }, old]);
+  const { rows, summary } = report('--queued', '--type', 'script_run');
+  expect(summary).toEqual(before.summary);
+  const waits = Object.fromEntries(rows.map(row => [row.id, row.evidence.last_script_host_resource_wait]));
+  expect(waits[id]).toEqual({ ...latest, event_at: expect.any(String) });
+  expect(Date.parse(waits[id].event_at)).toBe(Date.parse('2026-12-26T08:10:07Z'));
+  expect(waits[legacy]).toMatchObject({ ...old, checked_at: null, pressure_sources: null,
+    cpu_pressure_percent: null, memory_pressure_percent: null });
+  expect(waits[other]).toBeNull();
+});

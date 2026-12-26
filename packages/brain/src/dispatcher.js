@@ -14,7 +14,7 @@
 import { isCommanderVerification } from './lib/commander-verification-transport.js';
 import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredTask, parkClaimedRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import pool from './db.js';
-import { getFleetStatus } from './fleet-resource-cache.js';
+import { getScriptHostStatus, recheckScriptPressure, SCRIPT_PRESSURE_LIMIT } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
 import { validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -313,6 +313,23 @@ async function routeAndPersistQiumi(task, deps = {}) {
   return {outcome:'proceed'};
 }
 
+const SCRIPT_RECHECK_BUDGET_MS = 350;
+
+function scriptWaitEvidence(host, target) {
+  const measured = target?.online && Number.isFinite(target.pressure);
+  const cpu = measured ? target.cpu?.usagePercent ?? null : null;
+  const memory = measured ? target.memory?.usagePercent ?? null : null;
+  const sources = [];
+  if (cpu >= SCRIPT_PRESSURE_LIMIT * 100) sources.push('load');
+  if (memory >= SCRIPT_PRESSURE_LIMIT * 100) sources.push('memory');
+  return {
+    host, reason: target?.admission_reason ?? (measured ? 'host_pressure' : 'host_health_unavailable'),
+    pressure: measured ? target.pressure : null, observed_at: target?.observed_at ?? null,
+    cpu_pressure_percent: cpu, memory_pressure_percent: memory, pressure_sources: sources,
+    checked_at: Number.isFinite(target?.lastUpdated) ? new Date(target.lastUpdated).toISOString() : null,
+  };
+}
+
 /**
  * Dispatch the next queued task for execution.
  * Checks concurrency limit, executor availability, and dependencies.
@@ -473,6 +490,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
   // 资源健康闸挡单单独计数（任务 5bf2512a 审查修复）：手机/账号掉线可能持续几天，
   // 占 HOL 名额会让队首 10 张同资源积压单每 tick 把整个派发器卡死；单独一个大上限只防一轮查太多次。
   const MAX_RESOURCE_SKIPS = 100;
+  let scriptProbeDeadline;
   const preFlightFailedIds = [];
   const holSkipIds = [];        // IDs skipped due to HOL blocking (codex pool full, non-P0)
   const noExecutorSkipIds = []; // IDs skipped due to executor/bridge unavailable (0014cd42)
@@ -589,10 +607,14 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
         resourceSkipIds.push(candidate.id);
         continue;
       }
-      const target = getFleetStatus().find(machine => machine.id === host);
-      if (!target?.online || !Number.isFinite(target.pressure) || target.pressure >= 0.9) {
+      let target = getScriptHostStatus(host);
+      if (target?.online && Number.isFinite(target.pressure) && target.pressure >= SCRIPT_PRESSURE_LIMIT) {
+        scriptProbeDeadline ??= Date.now() + SCRIPT_RECHECK_BUDGET_MS;
+        target = await recheckScriptPressure(target, scriptProbeDeadline);
+      }
+      if (!target?.online || !Number.isFinite(target.pressure) || target.pressure >= SCRIPT_PRESSURE_LIMIT) {
         await recordDispatchResult(pool, false, 'script_host_resource_unavailable', undefined, candidate.id);
-        await recordTaskEventSafe(pool, candidate.id, 'script_host_resource_wait', {host,reason:target?.admission_reason ?? (target?.online?'host_pressure':'host_health_unavailable'),pressure:target?.pressure??null,observed_at:target?.observed_at??null});
+        await recordTaskEventSafe(pool, candidate.id, 'script_host_resource_wait', scriptWaitEvidence(host, target));
         resourceSkipIds.push(candidate.id);
         const capped = await resourceSkipCapped();
         if (capped) return capped;
