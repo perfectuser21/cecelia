@@ -41,11 +41,12 @@ export function createLegacyManagedDeliveryReaper({ inspect } = {}) {
     cursor = rows.length === 10 ? rows.at(-1).id : null;
     if (!rows.length) return;
     const { reconcileVerifiedMerge } = await import('./verified-merge-reconciliation.js');
-    const { readShippingEvidence } = await import('./coding-pathway-completion.js');
+    const { hasCompleteCodingPathwayEvidence, independentReview } = await import('./coding-pathway-completion.js');
     const { usesShippingEvidence } = await import('./shipping-evidence.js');
     for (const row of rows) {
       try {
-        if (usesShippingEvidence(row.result) && readShippingEvidence(row)?.pending_criteria.length !== 0) continue;
+        if (!hasCompleteCodingPathwayEvidence(row)) continue;
+        if (!usesShippingEvidence(row.result) && independentReview(row)?.verdict !== 'PASS') continue;
         await reconcileVerifiedMerge({ pool, taskId: row.id, managedDelivery: true, inspect, legacyCandidate: row.result.ship_candidate });
       } catch (error) {
         console.warn('[legacy-managed-delivery] 复核未完成', row.id, error.code ?? 'unavailable');
