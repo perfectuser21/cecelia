@@ -14,7 +14,7 @@
 import { isCommanderVerification } from './lib/commander-verification-transport.js';
 import { isRetiredDecomposition, isRetiredDecompositionReview, parkRetiredTask, parkClaimedRetiredDecomposition, RETIRED_DECOMPOSITION } from './lib/retired-decomposition.js';
 import pool from './db.js';
-import { getFleetStatus, recheckScriptPressure } from './fleet-resource-cache.js';
+import { getFleetStatus, recheckScriptPressure, SCRIPT_PRESSURE_LIMIT } from './fleet-resource-cache.js';
 import { codeTaskIdentitySql, compareCodeTaskIdentity } from './lib/code-task-identity.js';
 import { validateScriptPayload } from './lib/script-task-spec.js';
 import { finalizeTask } from './lib/task-terminal.js';
@@ -313,7 +313,6 @@ async function routeAndPersistQiumi(task, deps = {}) {
   return {outcome:'proceed'};
 }
 
-const SCRIPT_PRESSURE_LIMIT = 0.9;
 const SCRIPT_RECHECK_BUDGET_MS = 350;
 
 function scriptWaitEvidence(host, target) {
@@ -608,7 +607,7 @@ async function dispatchAdmittedTask(goalIds, options = {}) {
         resourceSkipIds.push(candidate.id);
         continue;
       }
-      let target = getFleetStatus().find(machine => machine.id === host);
+      let target = getFleetStatus({ script: true }).find(machine => machine.id === host);
       if (target?.online && Number.isFinite(target.pressure) && target.pressure >= SCRIPT_PRESSURE_LIMIT) {
         scriptProbeDeadline ??= Date.now() + SCRIPT_RECHECK_BUDGET_MS;
         target = await recheckScriptPressure(target, scriptProbeDeadline);

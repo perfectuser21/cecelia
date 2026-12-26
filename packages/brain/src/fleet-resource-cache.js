@@ -39,6 +39,7 @@ function getOfflineGraceMs() {
 // }
 const _cache = new Map();
 const scriptChecks = new WeakMap();
+export const SCRIPT_PRESSURE_LIMIT = 0.9;
 
 let _refreshTimer = null;
 let _refreshGeneration = 0;
@@ -158,7 +159,14 @@ async function refreshFleetCache() {
     const entry = await pending;
     // 保持原逐节点发布节奏，但只允许最新有效目录一轮写回。
     if (generation === _refreshGeneration) {
-      _cache.set(server.id, { ...entry, id: server.id, role: server.role });
+      const next = { ...entry, id: server.id, role: server.role };
+      const high = previous?.scriptHigh ?? previous;
+      if (high?.pressure >= SCRIPT_PRESSURE_LIMIT && !cachedResourceReason(high)
+          && (!entry.online || entry.stats.observedAt <= high.stats.observedAt)) {
+        next.scriptHigh = high;
+        scriptChecks.set(next, pending);
+      }
+      _cache.set(server.id, next);
     }
   }));
   // 较旧的并发采样不能复活已删除节点，或覆盖较新离线/健康结果。
@@ -172,7 +180,8 @@ async function refreshFleetCache() {
 // 同一份高压缓存只复核一次。周期采样优先，脚本复核不改变全局容量。
 export async function recheckScriptPressure(target, deadline) {
   const previous = _cache.get(target.id);
-  if (!previous?.online || Date.now() - previous.stats.observedAt < REFRESH_INTERVAL_MS / 2) return target;
+  const high = previous?.scriptHigh ?? previous;
+  if (!previous?.online || Date.now() - high.stats.observedAt < REFRESH_INTERVAL_MS / 2) return target;
   const remaining = deadline - Date.now();
   const pending = scriptChecks.get(previous);
   if (remaining <= 0 && !pending) return target;
@@ -196,15 +205,16 @@ export async function recheckScriptPressure(target, deadline) {
   clearTimeout(timer);
   const currentEntry = _cache.get(target.id);
   if (currentEntry !== previous || scriptChecks.get(previous) !== (pending ?? check)) {
-    return getFleetStatus().find(machine => machine.id === target.id);
+    return getFleetStatus({ script: true }).find(machine => machine.id === target.id);
   }
   const admission_reason = cachedResourceReason(sample);
   if (admission_reason) {
     return { online: false, admission_reason, lastUpdated: sample.lastUpdated };
   }
-  if (sample.stats.observedAt <= previous.stats.observedAt) {
+  if (sample.stats.observedAt <= high.stats.observedAt) {
     return { ...target, lastUpdated: sample.lastUpdated };
   }
+  if (sample.pressure >= SCRIPT_PRESSURE_LIMIT) previous.scriptHigh = sample;
   return {
     online: true, pressure: sample.pressure, cpu: sample.stats.cpu, memory: sample.stats.memory,
     observed_at: new Date(sample.stats.observedAt).toISOString(), lastUpdated: sample.lastUpdated,
@@ -235,8 +245,9 @@ export function stopFleetRefresh() {
  * 获取所有编程机器的资源状态
  * @returns {Array<{id, role, online, physicalCapacity, effectiveSlots, pressure, stats, lastUpdated, last_ping_at, offline_reason}>}
  */
-export function getFleetStatus() {
-  return [..._cache.values()].map(entry => {
+export function getFleetStatus({ script = false } = {}) {
+  return [..._cache.values()].map(cached => {
+    const entry = script && cached.online && cached.scriptHigh ? cached.scriptHigh : cached;
     const admission_reason = cachedResourceReason(entry);
     const stale = admission_reason === 'worker_health_stale';
     // 数据过期时整体降级为 offline，但保留原始 offline_reason（或标 no_ping_grace_exceeded）
@@ -246,8 +257,8 @@ export function getFleetStatus() {
       : (entry.offline_reason || (stale ? 'no_ping_grace_exceeded' : null));
 
     return {
-      id: entry.id,
-      role: entry.role,
+      id: cached.id,
+      role: cached.role,
       online,
       physicalCapacity: entry.physicalCapacity,
       effectiveSlots: online ? entry.effectiveSlots : 0,
