@@ -24,16 +24,15 @@ import {
  */
 function makeMockPool(overrides = {}) {
   const defaults = {
-    // Check 1: dispatched_1h — 过去1小时完成任务数
-    dispatched_1h_cnt: { rows: [{ cnt: '5' }] },
+    dispatched_1h_cnt: { rows: [{ distinct_tasks: 0, identified: 0, failed: 0, cnt: '5' }] },
     // Check 1 附属: 系统运行时间
     uptime_h: { rows: [{ uptime_h: '10' }] },
     // Check 2: stuck_tasks
-    stuck_tasks_cnt: { rows: [{ cnt: '0' }] },
+    stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '0' }] },
     // Check 3: last_success_ago_min
-    last_success_ago: { rows: [{ ago_min: 30 }] },
+    last_success_ago: { rows: [{ completed: 0, ago_min: 30 }] },
     // Check 4: queue_depth
-    queue_depth_cnt: { rows: [{ cnt: '10' }] },
+    queue_depth_cnt: { rows: [{ count: '10', eligible: '10' }] },
     // recordHealthEvent INSERT
     insert: { rows: [] },
   };
@@ -42,8 +41,7 @@ function makeMockPool(overrides = {}) {
 
   return {
     query: vi.fn(async (sql, params) => {
-      // Check 1: dispatched_1h（包含 '1 hour' 的 completed 查询）
-      if (sql.includes("status = 'completed'") && sql.includes('1 hour')) {
+      if (sql.includes('FROM dispatch_events')) {
         if (merged.dispatched_1h_cnt instanceof Error) throw merged.dispatched_1h_cnt;
         return merged.dispatched_1h_cnt;
       }
@@ -53,17 +51,17 @@ function makeMockPool(overrides = {}) {
         return merged.uptime_h;
       }
       // Check 2: stuck_tasks
-      if (sql.includes("status = 'in_progress'") && sql.includes('2 hours')) {
+      if (sql.includes("status='in_progress'") && sql.includes('2 hours')) {
         if (merged.stuck_tasks_cnt instanceof Error) throw merged.stuck_tasks_cnt;
         return merged.stuck_tasks_cnt;
       }
       // Check 3: last_success_ago_min
-      if (sql.includes('MAX(updated_at)') && sql.includes("status = 'completed'")) {
+      if (sql.includes('MAX(finished)') && sql.includes("status = 'completed'")) {
         if (merged.last_success_ago instanceof Error) throw merged.last_success_ago;
         return merged.last_success_ago;
       }
       // Check 4: queue_depth
-      if (sql.includes("status = 'queued'")) {
+      if (sql.includes("status='queued'")) {
         if (merged.queue_depth_cnt instanceof Error) throw merged.queue_depth_cnt;
         return merged.queue_depth_cnt;
       }
@@ -72,6 +70,7 @@ function makeMockPool(overrides = {}) {
         if (merged.insert instanceof Error) throw merged.insert;
         return merged.insert;
       }
+      if (sql.includes('callback_queue')) return { rows: [{ cnt: '0' }] };
       return { rows: [] };
     }),
   };
@@ -228,9 +227,9 @@ describe('runLayer2HealthCheck', () => {
 
   // --- dispatched_1h 场景 ---
 
-  it('系统运行时间足够但无完成任务时应报 warning', async () => {
+  it('系统运行时间足够但可派队列无派发时应报 warning', async () => {
     const pool = makeMockPool({
-      dispatched_1h_cnt: { rows: [{ cnt: '0' }] },
+      dispatched_1h_cnt: { rows: [{ distinct_tasks: 0, identified: 0, failed: 0, cnt: '0' }] },
       uptime_h: { rows: [{ uptime_h: '10' }] }, // 运行 > 3 小时
     });
     const result = await runLayer2HealthCheck(pool);
@@ -240,9 +239,9 @@ describe('runLayer2HealthCheck', () => {
     expect(result.failing).toContain('dispatched_1h');
   });
 
-  it('系统运行时间不足时即使无完成任务也不报 warning', async () => {
+  it('系统运行时间不足时即使可派队列无派发也不报 warning', async () => {
     const pool = makeMockPool({
-      dispatched_1h_cnt: { rows: [{ cnt: '0' }] },
+      dispatched_1h_cnt: { rows: [{ distinct_tasks: 0, identified: 0, failed: 0, cnt: '0' }] },
       uptime_h: { rows: [{ uptime_h: '1' }] }, // 运行 < 3 小时
     });
     const result = await runLayer2HealthCheck(pool);
@@ -274,7 +273,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('stuck_tasks 超过 warning 阈值时应报 warning', async () => {
     const pool = makeMockPool({
-      stuck_tasks_cnt: { rows: [{ cnt: '5' }] },
+      stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '5' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -285,7 +284,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('stuck_tasks 等于 warning 阈值时不报 warning', async () => {
     const pool = makeMockPool({
-      stuck_tasks_cnt: { rows: [{ cnt: '3' }] },
+      stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '3' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -306,7 +305,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('距上次成功过久时应报 warning', async () => {
     const pool = makeMockPool({
-      last_success_ago: { rows: [{ ago_min: 500 }] },
+      last_success_ago: { rows: [{ completed: 0, ago_min: 500 }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -317,7 +316,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('距上次成功刚好等于阈值时不报 warning', async () => {
     const pool = makeMockPool({
-      last_success_ago: { rows: [{ ago_min: 360 }] },
+      last_success_ago: { rows: [{ completed: 0, ago_min: 360 }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -326,7 +325,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('没有任何已完成任务时（ago_min 为 null）不报 warning', async () => {
     const pool = makeMockPool({
-      last_success_ago: { rows: [{ ago_min: null }] },
+      last_success_ago: { rows: [{ completed: 0, ago_min: null }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -348,7 +347,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('队列深度超过阈值时应报 warning', async () => {
     const pool = makeMockPool({
-      queue_depth_cnt: { rows: [{ cnt: '60' }] },
+      queue_depth_cnt: { rows: [{ count: '60', eligible: '60' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -359,7 +358,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('队列深度等于阈值时不报 warning', async () => {
     const pool = makeMockPool({
-      queue_depth_cnt: { rows: [{ cnt: '50' }] },
+      queue_depth_cnt: { rows: [{ count: '50', eligible: '50' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -380,9 +379,9 @@ describe('runLayer2HealthCheck', () => {
 
   it('多项异常时应正确汇总 failing 列表', async () => {
     const pool = makeMockPool({
-      dispatched_1h_cnt: { rows: [{ cnt: '0' }] },
+      dispatched_1h_cnt: { rows: [{ distinct_tasks: 0, identified: 0, failed: 0, cnt: '0' }] },
       uptime_h: { rows: [{ uptime_h: '10' }] },
-      stuck_tasks_cnt: { rows: [{ cnt: '5' }] },
+      stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '5' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -394,7 +393,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('stuck_tasks 超 critical 阈值时整体应为 critical', async () => {
     const pool = makeMockPool({
-      stuck_tasks_cnt: { rows: [{ cnt: '15' }] },
+      stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '15' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -403,10 +402,10 @@ describe('runLayer2HealthCheck', () => {
 
   it('3 项及以上异常时整体应为 critical', async () => {
     const pool = makeMockPool({
-      dispatched_1h_cnt: { rows: [{ cnt: '0' }] },
+      dispatched_1h_cnt: { rows: [{ distinct_tasks: 0, identified: 0, failed: 0, cnt: '0' }] },
       uptime_h: { rows: [{ uptime_h: '10' }] },
-      stuck_tasks_cnt: { rows: [{ cnt: '5' }] },
-      last_success_ago: { rows: [{ ago_min: 500 }] },
+      stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '5' }] },
+      last_success_ago: { rows: [{ completed: 0, ago_min: 500 }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -446,7 +445,7 @@ describe('runLayer2HealthCheck', () => {
 
   it('summary 应包含 level 和 issues 数量', async () => {
     const pool = makeMockPool({
-      stuck_tasks_cnt: { rows: [{ cnt: '5' }] },
+      stuck_tasks_cnt: { rows: [{ independent_tasks: [], count: '5' }] },
     });
     const result = await runLayer2HealthCheck(pool);
 
@@ -462,7 +461,7 @@ describe('runLayer2HealthCheck', () => {
 
   // --- 边界值 ---
 
-  it('rows 为空时 cnt 默认为 0', async () => {
+  it('缺少计数时无法判定健康', async () => {
     const pool = makeMockPool({
       dispatched_1h_cnt: { rows: [{}] },
       stuck_tasks_cnt: { rows: [{}] },
@@ -470,9 +469,9 @@ describe('runLayer2HealthCheck', () => {
     });
     const result = await runLayer2HealthCheck(pool);
 
-    // cnt 为 undefined 时 ?? 0 → parseInt('0') = 0
-    expect(result.checks.stuck_tasks.value).toBe(0);
-    expect(result.checks.queue_depth.value).toBe(0);
+    expect(result.level).toBe('unknown');
+    expect(result.checks.stuck_tasks.available).toBe(false);
+    expect(result.checks.queue_depth.available).toBe(false);
   });
 
   it('checked_at 应为有效的 ISO 时间字符串', async () => {
@@ -493,3 +492,6 @@ describe('健康来源失联不能冒充healthy', () => {
     expect(result.callback_queue_stats).toMatchObject({ unprocessed: null, failed_retries: null, available: false });
   });
 });
+
+vi.mock('../executor.js', () => ({ getActiveProcesses: () => [] }));
+vi.mock('../drain.js', () => ({ getTaskLaunchIds: () => [] }));

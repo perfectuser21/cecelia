@@ -21,11 +21,11 @@ import { runLayer2HealthCheck } from '../health-monitor.js';
  */
 function makeMockPool({ unprocessed = '2', failedRetries = '1', cbError = null } = {}) {
   const q = vi.fn()
-    .mockResolvedValueOnce({ rows: [{ cnt: '5' }] })          // 1. dispatched_1h
+    .mockResolvedValueOnce({ rows: [{ cnt: '5', distinct_tasks: 5, identified: 5, failed: 0 }] })          // 1. dispatched_1h
     .mockResolvedValueOnce({ rows: [{ uptime_h: '100' }] })   // 2. uptime
-    .mockResolvedValueOnce({ rows: [{ cnt: '0' }] })           // 3. stuck_tasks
-    .mockResolvedValueOnce({ rows: [{ ago_min: '10' }] })      // 4. last_success_ago_min
-    .mockResolvedValueOnce({ rows: [{ cnt: '3' }] });          // 5. queue_depth
+    .mockResolvedValueOnce({ rows: [{ count: '0', independent_tasks: [] }] })           // 3. stuck_tasks
+    .mockResolvedValueOnce({ rows: [{ completed: 1, ago_min: '10' }] })      // 4. last_success_ago_min
+    .mockResolvedValueOnce({ rows: [{ count: '3', eligible: 3 }] });          // 5. queue_depth
 
   if (cbError) {
     q.mockRejectedValueOnce(cbError);                          // 6. callback_queue unprocessed → 失败
@@ -43,7 +43,7 @@ describe('runLayer2HealthCheck — callback_queue_stats', () => {
     const pool = makeMockPool({ unprocessed: '7', failedRetries: '3' });
     const result = await runLayer2HealthCheck(pool);
 
-    expect(result.callback_queue_stats).toBeDefined();
+    expect(result.level).toBe('healthy');
     expect(result.callback_queue_stats.unprocessed).toBe(7);
     expect(result.callback_queue_stats.failed_retries).toBe(3);
   });
@@ -60,7 +60,7 @@ describe('runLayer2HealthCheck — callback_queue_stats', () => {
     const pool = makeMockPool({ cbError: new Error('relation "callback_queue" does not exist') });
     const result = await runLayer2HealthCheck(pool);
 
-    // 不抛异常，使用默认值
+    expect(result.level).toBe('unknown');
     expect(result.callback_queue_stats).toEqual({ unprocessed: null, failed_retries: null, available: false, error: 'relation "callback_queue" does not exist' });
   });
 
@@ -84,3 +84,6 @@ describe('runLayer2HealthCheck — callback_queue_stats', () => {
     expect(result.callback_queue_stats.failed_retries).toBe(42);
   });
 });
+
+vi.mock('../executor.js', () => ({ getActiveProcesses: () => [] }));
+vi.mock('../drain.js', () => ({ getTaskLaunchIds: () => [] }));
