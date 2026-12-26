@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { posix } from 'node:path';
+import { frozenManifestSql, requiresFrozenManifestCheck, validFrozenManifest } from './frozen-report-manifest.js';
 
 const text = value => typeof value === 'string' && Boolean(value.trim());
 const sha = /^[0-9a-f]{40}$/;
@@ -177,7 +178,11 @@ export function shippingAssessment(task, selection) {
     || typeof c.dod_evidence !== 'object' || Array.isArray(c.dod_evidence)) return null;
 
   const linked = hasReportLinks(c);
-  if (linked ? !validReportLinks(task, selection.acceptance) : baselineReportError(c, selection)) return null;
+  if (linked) {
+    if (!validReportLinks(task, selection.acceptance)) return null;
+  } else if (requiresFrozenManifestCheck(task)) {
+    if (!validFrozenManifest(task, selection)) return null;
+  } else if (baselineReportError(c, selection)) return null;
   let verifier = null, base = payload.base_sha;
   const local = new Set(), failures = new Set();
   for (const item of c.evidence) {
@@ -241,6 +246,11 @@ export function preservesShippingEvidence(previous, candidate) {
 export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements, arrayEvery, nonblank, trimWhitespaceSql}) {
   const rows = arrayElements("candidate->'evidence'");
   const independent = "item.value ?| ARRAY['verifier','head_sha']";
+  const standard = `NOT EXISTS (SELECT 1 FROM ${rows} AS item(value)
+    WHERE (${independent}) AND item.value ? 'base_sha'
+      AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = item.value->'sha256')
+      AND NOT EXISTS (SELECT 1 FROM ${arrayElements(linksSql)} AS link(value)
+        WHERE link.value->'report_sha256' = item.value->'sha256' AND link.value->'verifier' = item.value->'verifier'))`;
   return `candidate->>'task_id' = tasks.id::text AND candidate->>'stage' = 'candidate'
     AND candidate->'schema_version' = '1'::jsonb AND candidate->>'pr_state' = 'OPEN'
     AND candidate->'merged' = 'false'::jsonb AND candidate->'actor' = ${actorSql}
@@ -274,6 +284,7 @@ export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements,
     AND terminal->'pending_criteria' = '[]'::jsonb
     AND ${terminalIdentity.map(key => `terminal->'${key}' = candidate->'${key}'`).join(' AND ')}
     AND (NOT (${linkFieldsSql}) OR ${reportLinksSql(rows, independent, trimWhitespaceSql, arrayElements, arrayEvery)})
+    AND ${frozenManifestSql({rows, acceptance, arrayElements, arrayEvery, standard})}
     AND EXISTS (SELECT 1 FROM ${rows} AS item(value) WHERE ${independent})
     AND ${arrayEvery("candidate->'evidence'", `
       ${nonblank("item.value->'path'")} AND ${nonblank("item.value->'command'")} AND ${nonblank("item.value->'result'")}
@@ -283,10 +294,7 @@ export function shippingSql({releasedEpoch, acceptance, actorSql, arrayElements,
         AND item.value->>'head_sha' = candidate->>'head_sha' AND item.value->>'path' LIKE '/%'
         AND (NOT (item.value ? 'base_sha') OR (
           jsonb_typeof(item.value->'base_sha') = 'string' AND item.value->>'base_sha' ~ '^[0-9a-f]{40}$'
-          AND item.value->>'base_sha' <> candidate->>'head_sha'
-          AND (EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) binding WHERE binding.value = item.value->'sha256')
-            OR EXISTS (SELECT 1 FROM ${arrayElements(linksSql)} AS link(value)
-              WHERE link.value->'report_sha256' = item.value->'sha256' AND link.value->'verifier' = item.value->'verifier'))))
+          AND item.value->>'base_sha' <> candidate->>'head_sha'))
         AND upper(btrim(item.value->>'result',${trimWhitespaceSql})) IN ('PASS','PASS+NOTES')))`)}
     AND jsonb_typeof(candidate->'dod_evidence') = 'object'
     AND NOT EXISTS (SELECT 1 FROM jsonb_each(${bindingsSql}) AS binding
