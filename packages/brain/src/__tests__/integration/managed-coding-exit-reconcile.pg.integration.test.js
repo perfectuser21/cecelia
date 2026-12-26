@@ -402,3 +402,13 @@ it('冷却后仍不能把上次复核预约用于变化的候选', async () => {
   expect(inspect).toHaveBeenCalledOnce();
   expect((await task()).status).toBe('in_progress');
 });
+
+it('旧运行未结算时巡检不追加永久拒绝，也不占用复核次数', async () => {
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { id, events, inspect } = await legacyDelivery();
+  await pool.query("INSERT INTO task_runs(task_id,run_id,status) VALUES($1,$2,'running')", [id, randomUUID()]);
+  await createLegacyManagedDeliveryReaper({ inspect })(pool);
+  expect(await events('managed_delivery_rejected')).toHaveLength(1);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
+  expect(inspect).not.toHaveBeenCalled();
+});
