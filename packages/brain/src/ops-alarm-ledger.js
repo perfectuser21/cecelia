@@ -11,6 +11,7 @@
  * 挂树列由导入脚本补、由人在 Notion 改，机器每轮覆盖会冲掉人的结论。
  */
 
+import { SCRIPT_ATTEMPT_SQL } from './lib/recurring-expiry.js';
 import { receiptForRun } from './projection/workflow-observation.js';
 
 export const INVENTORY_SOURCE = 'inventory-20261004';
@@ -132,7 +133,7 @@ export async function deactivateRetiredBrainJobs(pool, jobNames, collectedAt) {
 }
 
 const RECURRING_STATUS = new Map([
-  ['accepted', '正常'], ['failed', '失败'], ['expired', '失败'], ['error', '失败'], ['business_blocked', '失败'],
+  ['accepted', '正常'], ['failed', '失败'], ['expired', '失败'], ['attempted_expired', '失败'], ['error', '失败'], ['business_blocked', '失败'],
   ['missed', '静默'], ['skipped_overlap', '静默'],
   ['created', '无记录'], ['unknown', '无记录'],
 ]);
@@ -155,10 +156,12 @@ function terminalState(r) {
 }
 
 function instanceState(r) {
-  if (r.blocked_reason === 'unclaimed_expired') return 'expired';
+  const attempted = r.retried || r.dispatches || r.attempts;
+  if (r.blocked_reason === 'attempted_expired') return 'attempted_expired';
+  if (r.blocked_reason === 'unclaimed_expired') return attempted ? 'attempted_expired' : 'expired';
   if (['failed', 'completed'].includes(r.task_status)) return terminalState(r);
   if (['cancelled', 'canceled', 'timeout'].includes(r.task_status)) return 'failed';
-  if (r.task_status === 'queued') return r.retried || r.dispatches || r.attempts ? 'requeued' : 'queued';
+  if (r.task_status === 'queued') return attempted ? 'requeued' : 'queued';
   if (r.task_status !== 'in_progress') return 'unknown';
   if (r.dispatches > (r.attempts ?? 0)) return 'dispatched';
   if (r.run_status === 'running' && !r.ended_at) return 'running';
@@ -171,7 +174,7 @@ const RECURRING_LEDGER_QUERY = `
     SELECT DISTINCT ON (plan_id, slot)
       COALESCE(t.payload->>'recurring_task_id', to_jsonb(t)->>'recurring_task_id') AS plan_id,
       t.payload->>'recurring_slot' AS slot, t.id AS task_id, t.status AS task_status, t.blocked_reason,
-      t.payload->'script_attempts'->0 IS NOT NULL AS retried,
+      ${SCRIPT_ATTEMPT_SQL} AS retried,
       t.payload->>'script_run_id' AS current_run,
       t.result #>> '{script,run_id}' AS script_run,
       t.task_type = 'script_run' OR t.result->'script' IS NOT NULL OR t.payload->>'script_run_id' IS NOT NULL AS is_script
