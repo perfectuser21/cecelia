@@ -89,7 +89,11 @@ export async function secureWebhookPost(urlValue, request, { resolver = lookup, 
       },
     }, response => {
       const chunks = []; let size = 0;
-      response.on('data', chunk => { size += chunk.length; if (size <= 16 * 1024) chunks.push(chunk); });
+      response.on('data', chunk => {
+        size += chunk.length;
+        if (size > 16 * 1024) { response.destroy(Error('callback_response_too_large')); return; }
+        chunks.push(chunk);
+      });
       response.on('end', () => resolve({ accepted: response.statusCode >= 200 && response.statusCode < 300,
         status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
     });
@@ -128,13 +132,20 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
     if (!args.project_id || Object.keys(args).some(key => !['project_id', 'task_id'].includes(key))) throw Error('event_arguments_invalid');
     validateWebhookSecret(input.delivery.secret); const url = validateCallbackUrl(input.delivery.url);
     const id = 'sub_' + createHash('sha256').update(canonical([input.principal, url.href, input.name, args])).digest('hex').slice(0, 40);
-    const challenge = randomBytes(24).toString('base64url');
-    const verificationId = 'msg_verification_' + randomBytes(16).toString('hex');
-    const prepared = prepareWebhook({ id, secret: input.delivery.secret }, { type: 'verification', challenge, eventId: verificationId });
-    const verified = await deliver(url.href, prepared);
-    let echoed; try { echoed = JSON.parse(verified.body).challenge; } catch { echoed = ''; }
-    const expected = Buffer.from(challenge), actual = Buffer.from(String(echoed));
-    if (!verified.accepted || expected.length !== actual.length || !timingSafeEqual(expected, actual)) { const error = Error('callback_challenge_failed'); error.code = -32015; throw error; }
+    const cached = await pool.query(`SELECT 1 AS ok FROM mcp_event_callback_verifications
+      WHERE owner_principal=$1 AND url=$2 AND expires_at>NOW()`, [input.principal, url.href]);
+    if (!cached.rows.length) {
+      const challenge = randomBytes(24).toString('base64url');
+      const verificationId = 'msg_verification_' + randomBytes(16).toString('hex');
+      const prepared = prepareWebhook({ id, secret: input.delivery.secret }, { type: 'verification', challenge, eventId: verificationId });
+      const verified = await deliver(url.href, prepared);
+      let echoed; try { echoed = JSON.parse(verified.body).challenge; } catch { echoed = ''; }
+      const expected = Buffer.from(challenge), actual = Buffer.from(String(echoed));
+      if (!verified.accepted || expected.length !== actual.length || !timingSafeEqual(expected, actual)) { const error = Error('callback_challenge_failed'); error.code = -32015; throw error; }
+      await pool.query(`INSERT INTO mcp_event_callback_verifications(owner_principal,url,expires_at)
+        VALUES($1,$2,NOW()+INTERVAL '1 hour') ON CONFLICT(owner_principal,url)
+        DO UPDATE SET verified_at=NOW(),expires_at=EXCLUDED.expires_at`, [input.principal, url.href]);
+    }
     const expires = new Date(now().getTime() + 24 * 60 * 60 * 1000);
     await pool.query(`INSERT INTO mcp_event_subscriptions(id,owner_principal,area_id,project_id,task_id,event_name,arguments,url,encrypted_secret,expires_at,revoked_at,verified_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,NOW()) ON CONFLICT(id) DO UPDATE SET encrypted_secret=EXCLUDED.encrypted_secret,expires_at=EXCLUDED.expires_at,revoked_at=NULL,verified_at=NOW(),updated_at=NOW()`,
@@ -166,19 +177,22 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
       data: { project_id, task_id, result_state: task.status === 'completed' ? 'completed' : 'readable', acceptance }, source_revision });
   }
   async function deliverPending(subscriptionId, eventId) {
-    const { rows } = await pool.query(`SELECT a.subscription_id,a.event_id,a.attempt_count,s.url,s.encrypted_secret,e.event_name,e.data,e.created_at
-      FROM mcp_event_delivery_attempts a JOIN mcp_event_subscriptions s ON s.id=a.subscription_id JOIN mcp_events e ON e.id=a.event_id
-      WHERE a.subscription_id=$1 AND a.event_id=$2 AND a.status IN ('pending','retry') AND a.attempt_count<5 AND s.revoked_at IS NULL AND s.expires_at>NOW()`, [subscriptionId, eventId]);
+    const { rows } = await pool.query(`UPDATE mcp_event_delivery_attempts a SET status='delivering',lease_until=NOW()+INTERVAL '30 seconds',updated_at=NOW()
+      FROM mcp_event_subscriptions s,mcp_events e
+      WHERE a.subscription_id=$1 AND a.event_id=$2 AND s.id=a.subscription_id AND e.id=a.event_id
+        AND (a.status IN ('pending','retry') OR (a.status='delivering' AND a.lease_until<=NOW()))
+        AND a.next_attempt_at<=NOW() AND a.attempt_count<5 AND s.revoked_at IS NULL AND s.expires_at>NOW()
+      RETURNING a.subscription_id,a.event_id,a.attempt_count,s.url,s.encrypted_secret,e.event_name,e.data,e.created_at`, [subscriptionId, eventId]);
     if (!rows.length) return { delivered: false };
     const row = rows[0];
     const event = { eventId: row.event_id, name: row.event_name, timestamp: new Date(row.created_at ?? now()).toISOString(), data: row.data, cursor: null };
     try {
       const receipt = await deliver(row.url, prepareWebhook({ id: row.subscription_id, secret: decrypt(row.encrypted_secret) }, event));
-      if (receipt.accepted) await pool.query(`UPDATE mcp_event_delivery_attempts SET status='accepted',attempt_count=attempt_count+1,http_status=$3,accepted_at=NOW(),updated_at=NOW() WHERE subscription_id=$1 AND event_id=$2`, [subscriptionId, eventId, receipt.status]);
-      else await pool.query(`UPDATE mcp_event_delivery_attempts SET status=CASE WHEN attempt_count+1>=5 THEN 'failed' ELSE 'retry' END,attempt_count=attempt_count+1,http_status=$3,next_attempt_at=NOW()+make_interval(secs=>LEAST(300,POWER(2,attempt_count+1)::int)),updated_at=NOW() WHERE subscription_id=$1 AND event_id=$2`, [subscriptionId, eventId, receipt.status]);
+      if (receipt.accepted) await pool.query(`UPDATE mcp_event_delivery_attempts SET status='accepted',lease_until=NULL,attempt_count=attempt_count+1,http_status=$3,accepted_at=NOW(),updated_at=NOW() WHERE subscription_id=$1 AND event_id=$2 AND status='delivering'`, [subscriptionId, eventId, receipt.status]);
+      else await pool.query(`UPDATE mcp_event_delivery_attempts SET status=CASE WHEN attempt_count+1>=5 THEN 'failed' ELSE 'retry' END,lease_until=NULL,attempt_count=attempt_count+1,http_status=$3,next_attempt_at=NOW()+make_interval(secs=>LEAST(300,POWER(2,attempt_count+1)::int)),updated_at=NOW() WHERE subscription_id=$1 AND event_id=$2 AND status='delivering'`, [subscriptionId, eventId, receipt.status]);
       return { delivered: receipt.accepted, webhook_accepted: receipt.accepted, http_status: receipt.status };
     } catch (error) {
-      await pool.query(`UPDATE mcp_event_delivery_attempts SET status=CASE WHEN attempt_count+1>=5 THEN 'failed' ELSE 'retry' END,attempt_count=attempt_count+1,last_error_code=$3,next_attempt_at=NOW()+make_interval(secs=>LEAST(300,POWER(2,attempt_count+1)::int)),updated_at=NOW() WHERE subscription_id=$1 AND event_id=$2`, [subscriptionId, eventId, error.message.slice(0, 80)]);
+      await pool.query(`UPDATE mcp_event_delivery_attempts SET status=CASE WHEN attempt_count+1>=5 THEN 'failed' ELSE 'retry' END,lease_until=NULL,attempt_count=attempt_count+1,last_error_code=$3,next_attempt_at=NOW()+make_interval(secs=>LEAST(300,POWER(2,attempt_count+1)::int)),updated_at=NOW() WHERE subscription_id=$1 AND event_id=$2 AND status='delivering'`, [subscriptionId, eventId, error.message.slice(0, 80)]);
       return { delivered: false };
     }
   }
@@ -187,7 +201,8 @@ export function createMcpEventService({ pool, secretBox, decryptSecret, deliver 
     return Promise.all(rows.map(row => deliverPending(row.subscription_id, row.event_id)));
   }
   async function nextRetry(eventId) {
-    const { rows } = await pool.query(`SELECT MIN(next_attempt_at) AS next_attempt_at FROM mcp_event_delivery_attempts WHERE event_id=$1 AND status='retry' AND attempt_count<5`, [eventId]);
+    const { rows } = await pool.query(`SELECT MIN(CASE WHEN status='delivering' THEN lease_until ELSE next_attempt_at END) AS next_attempt_at
+      FROM mcp_event_delivery_attempts WHERE event_id=$1 AND status IN ('pending','retry','delivering') AND attempt_count<5`, [eventId]);
     return rows[0]?.next_attempt_at ? new Date(rows[0].next_attempt_at) : null;
   }
   return { list: () => ({ events: eventCatalog() }), subscribe, unsubscribe, recordEvent, recordReadableResult, deliverPending, deliverEvent, nextRetry };
@@ -208,7 +223,8 @@ export async function startMcpEventDispatcher(pool, options = {}) {
   };
   client.on('notification', message => { if (message.channel === 'mcp_event_ready') dispatch(message.payload).catch(() => null); });
   await client.query('LISTEN mcp_event_ready');
-  const { rows } = await pool.query(`SELECT DISTINCT event_id FROM mcp_event_delivery_attempts WHERE status IN ('pending','retry') AND next_attempt_at<=NOW() AND attempt_count<5`);
+  const { rows } = await pool.query(`SELECT DISTINCT event_id FROM mcp_event_delivery_attempts
+    WHERE (status IN ('pending','retry') OR (status='delivering' AND lease_until<=NOW())) AND attempt_count<5`);
   for (const row of rows) dispatch(row.event_id).catch(() => null);
   return async () => { for (const timer of timers) clearTimeout(timer); await client.query('UNLISTEN mcp_event_ready'); client.release(); };
 }

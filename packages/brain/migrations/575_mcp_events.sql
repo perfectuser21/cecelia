@@ -27,15 +27,24 @@ CREATE TABLE IF NOT EXISTS mcp_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS mcp_event_callback_verifications (
+  owner_principal TEXT NOT NULL,
+  url TEXT NOT NULL,
+  verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY(owner_principal,url)
+);
+
 CREATE TABLE IF NOT EXISTS mcp_event_delivery_attempts (
   subscription_id TEXT NOT NULL REFERENCES mcp_event_subscriptions(id),
   event_id TEXT NOT NULL REFERENCES mcp_events(id),
-  status TEXT NOT NULL CHECK (status IN ('pending','retry','accepted','failed')),
+  status TEXT NOT NULL CHECK (status IN ('pending','retry','delivering','accepted','failed')),
   attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 5),
   next_attempt_at TIMESTAMPTZ,
   http_status INTEGER,
   last_error_code TEXT,
   accepted_at TIMESTAMPTZ,
+  lease_until TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY(subscription_id,event_id)
@@ -68,3 +77,27 @@ END $$;
 
 DROP TRIGGER IF EXISTS trg_record_task_mcp_event ON tasks;
 CREATE TRIGGER trg_record_task_mcp_event AFTER UPDATE OF status,result,pr_merged_at ON tasks FOR EACH ROW EXECUTE FUNCTION record_task_mcp_event();
+
+CREATE OR REPLACE FUNCTION record_pending_action_mcp_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE task_uuid UUID; project_uuid UUID; event_id TEXT; revision TEXT; event_data JSONB;
+BEGIN
+  IF NEW.status <> 'pending_approval' OR (TG_OP='UPDATE' AND NEW.status IS NOT DISTINCT FROM OLD.status) THEN RETURN NEW; END IF;
+  BEGIN task_uuid := COALESCE(NEW.params->>'task_id',NEW.context->>'task_id')::uuid; EXCEPTION WHEN invalid_text_representation THEN RETURN NEW; END;
+  IF task_uuid IS NULL THEN RETURN NEW; END IF;
+  SELECT project_id INTO project_uuid FROM tasks WHERE id=task_uuid;
+  IF project_uuid IS NULL THEN RETURN NEW; END IF;
+  revision := NEW.id::text || ':' || NEW.created_at::text || ':' || NEW.status;
+  event_id := 'evt_' || substr(encode(digest('task.decision_required:' || task_uuid::text || ':' || revision,'sha256'),'hex'),1,40);
+  event_data := jsonb_build_object('project_id',project_uuid,'task_id',task_uuid,'reason_code',COALESCE(NULLIF(NEW.action_type,''),'owner_decision'));
+  INSERT INTO mcp_events(id,event_name,project_id,task_id,data,source_revision)
+    VALUES(event_id,'task.decision_required',project_uuid,task_uuid,event_data,revision) ON CONFLICT DO NOTHING;
+  INSERT INTO mcp_event_delivery_attempts(subscription_id,event_id,status,next_attempt_at)
+    SELECT id,event_id,'pending',NOW() FROM mcp_event_subscriptions WHERE event_name='task.decision_required' AND project_id=project_uuid
+      AND (task_id IS NULL OR task_id=task_uuid) AND revoked_at IS NULL AND expires_at>NOW() ON CONFLICT DO NOTHING;
+  PERFORM pg_notify('mcp_event_ready',event_id);
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_record_pending_action_mcp_event ON pending_actions;
+CREATE TRIGGER trg_record_pending_action_mcp_event AFTER INSERT OR UPDATE OF status ON pending_actions
+  FOR EACH ROW EXECUTE FUNCTION record_pending_action_mcp_event();

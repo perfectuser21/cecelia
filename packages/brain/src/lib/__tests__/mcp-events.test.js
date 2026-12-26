@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { createMcpEventService, eventCatalog, isPublicAddress, prepareWebhook, validateCallbackUrl, validateWebhookSecret } from '../mcp-events.js';
+import { describe, expect, it, vi } from 'vitest';
+import { createMcpEventService, eventCatalog, isPublicAddress, prepareWebhook, startMcpEventDispatcher, validateCallbackUrl, validateWebhookSecret } from '../mcp-events.js';
 
 const secret = 'whsec_' + Buffer.alloc(32, 7).toString('base64');
 
@@ -55,7 +55,7 @@ describe('MCP Events persistence semantics', () => {
     const calls = [];
     const db = { query: async (sql, values) => {
       calls.push([sql, values]);
-      if (sql.includes('FROM mcp_event_delivery_attempts')) return { rows: [{ subscription_id: 'sub_1', event_id: 'evt_1', attempt_count: 0, url: 'https://events.example/cb', encrypted_secret: 'sealed' }] };
+      if (sql.startsWith('UPDATE mcp_event_delivery_attempts a')) return { rows: [{ subscription_id: 'sub_1', event_id: 'evt_1', attempt_count: 0, url: 'https://events.example/cb', encrypted_secret: 'sealed' }] };
       return { rows: [], rowCount: 1 };
     } };
     const service = createMcpEventService({ pool: db, decryptSecret: () => secret,
@@ -70,5 +70,49 @@ describe('MCP Events persistence semantics', () => {
     const db = { query: async sql => sql.startsWith('UPDATE mcp_event_subscriptions') ? { rowCount: 0, rows: [] } : { rows: [] } };
     const service = createMcpEventService({ pool: db, decryptSecret: value => value, deliver: async () => ({}) });
     await expect(service.unsubscribe({ id: 'sub_x', principal: 'other', area_id: 'area' })).rejects.toMatchObject({ message: 'event_subscription_denied', status: 403 });
+  });
+
+  it('claims a delivery atomically before sending it', async () => {
+    const calls = [];
+    const db = { query: async (sql) => {
+      calls.push(sql);
+      if (sql.startsWith('UPDATE mcp_event_delivery_attempts a')) return { rows: [] };
+      return { rows: [], rowCount: 0 };
+    } };
+    const service = createMcpEventService({ pool: db, decryptSecret: () => secret,
+      deliver: async () => { throw Error('must not send without claim'); } });
+    expect(await service.deliverPending('sub_1', 'evt_1')).toEqual({ delivered: false });
+    expect(calls[0]).toMatch(/UPDATE mcp_event_delivery_attempts a[\s\S]+RETURNING/);
+  });
+
+  it('reuses a successful principal and URL callback verification', async () => {
+    let deliveries = 0;
+    const db = { query: async sql => {
+      if (sql.includes('SELECT p.id FROM projects')) return { rows: [{ id: 'project' }] };
+      if (sql.includes('FROM mcp_event_callback_verifications')) return { rows: [{ ok: 1 }] };
+      return { rows: [], rowCount: 1 };
+    } };
+    const service = createMcpEventService({ pool: db, secretBox: { encrypt: () => 'sealed', decrypt: () => secret },
+      deliver: async () => { deliveries++; return { accepted: false }; } });
+    await service.subscribe({ principal: 'owner', area_id: '00000000-0000-4000-8000-000000000001', name: 'task.blocked', cursor: null,
+      arguments: { project_id: '00000000-0000-4000-8000-000000000002' }, delivery: { mode: 'webhook', url: 'https://events.example/cb', secret } });
+    expect(deliveries).toBe(0);
+  });
+
+  it('restores a future retry with a one-shot startup timer', async () => {
+    vi.useFakeTimers();
+    let retryReads = 0;
+    const client = { on: vi.fn(), query: vi.fn(), release: vi.fn() };
+    const db = { connect: async () => client, query: async sql => {
+      if (sql.startsWith('SELECT DISTINCT event_id')) return { rows: [{ event_id: 'evt_future' }] };
+      if (sql.startsWith('SELECT subscription_id')) return { rows: [] };
+      if (sql.startsWith('SELECT MIN')) return { rows: [{ next_attempt_at: retryReads++ ? null : new Date(Date.now() + 1000) }] };
+      return { rows: [] };
+    } };
+    const stop = await startMcpEventDispatcher(db, { decryptSecret: value => value });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(retryReads).toBe(2);
+    await stop();
+    vi.useRealTimers();
   });
 });
