@@ -43,6 +43,9 @@ it('只采集主线提交的 schedule，保留跨仓同规则和同文件不同�
 });
 
 it.each(['', '{', '{"cecelia":{},"zenithjoy":{"a.yml":"on: {schedule: [{cron: x}]}"}}',
+  ...['null', '[]', '[{cron: "a b c d e"}]'].map(schedule => JSON.stringify({
+    ...JSON.parse(source), zenithjoy: { 'invalid.yml': `on: {schedule: ${schedule}}` },
+  })),
   JSON.stringify({ ...JSON.parse(source), zenithjoy: { 'broken.yml': 'on: [' } }),
 ])('采集不完整时报告失败，保留已知排程 %#', async out => {
   __resetOpsCollectorForTest();
