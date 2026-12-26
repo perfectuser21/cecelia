@@ -412,3 +412,14 @@ it('旧运行未结算时巡检不追加永久拒绝，也不占用复核次数'
   expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
   expect(inspect).not.toHaveBeenCalled();
 });
+
+it('交付证据尚未关联时不消耗历史复核次数，也不追加永久拒绝', async () => {
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { id, events, inspect, task } = await legacyDelivery({ complete: false });
+  const before = await task();
+  await createLegacyManagedDeliveryReaper({ inspect })(pool);
+  expect(await task()).toEqual(before);
+  expect(await events('managed_delivery_rejected')).toHaveLength(1);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
+  expect(inspect.mock.calls.some(([input]) => input.task_id === id)).toBe(false);
+});
