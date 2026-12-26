@@ -51,6 +51,11 @@ it('健康的西安和待验香港节点不增加编程容量，授权失效立�
     await publish([{ ...nodes[0], ...revoked }, ...nodes.slice(1)]);
     expect(getTotalEffectiveSlots()).toBe(0);
   }
+  for (const repo_scope of [[], ['perfectuser21/zenithjoy-workspace']]) {
+    const grants = nodes[0].grants.map(grant => ({ ...grant, repo_scope }));
+    await publish([{ ...nodes[0], grants }, ...nodes.slice(1)]);
+    expect(getTotalEffectiveSlots()).toBe(0);
+  }
   nodes[0].grants = [{ surface: 'managed_script', state: 'active' }, ...nodes[0].grants.map(g => ({ ...g, expires_at: new Date(0).toISOString() }))];
   await publish(nodes);
   expect(getTotalEffectiveSlots()).toBe(0);
