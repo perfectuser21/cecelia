@@ -59,6 +59,28 @@ function objective(state) {
   return lines.join('\n');
 }
 
+const maxDeploymentRecoveries = 8;
+const deploymentWindowMs = 30000;
+
+async function deployment(health) {
+  if (!health) return;
+  const result = await health().catch(() => null);
+  if (result?.status !== 'healthy') return;
+  const { git_sha, timestamp, uptime_seconds } = result;
+  if (
+    typeof git_sha !== 'string' ||
+    !/^[0-9a-f]{40}$/.test(git_sha) ||
+    /^0+$/.test(git_sha) ||
+    typeof timestamp !== 'string' ||
+    !(Math.abs(Date.parse(timestamp) - Date.now()) < 5000) ||
+    new Date(timestamp).toISOString() !== timestamp ||
+    !Number.isSafeInteger(uptime_seconds) ||
+    uptime_seconds < 0
+  )
+    return;
+  return { sha: git_sha, uptime: uptime_seconds, timestamp, observedAt: Date.now() };
+}
+
 export async function supervise(options) {
   const { state, receipt, signal, save, read, run, pulseMs = 10000, waitMs = 60000, stallMs = 1800000 } = options;
   const mark = (status) => {
@@ -91,6 +113,8 @@ export async function supervise(options) {
     if (!(leaseRemaining() > 0)) return 'lease_lost';
     if (options.workspaceValid && !options.workspaceValid()) return 'workspace_invalid';
     const until = await options.renew();
+    if (signal.aborted) return 'stopped';
+    if (!(leaseRemaining() > 0)) return 'lease_lost';
     if (!(Date.parse(until) > Date.now())) return 'renew_denied';
     state.until = until;
     state.candidate = task.result.ship_candidate?.head_sha;
@@ -118,17 +142,23 @@ export async function supervise(options) {
       }
     }
   }
+  let verifiedDeployment;
   for (;;) {
     if (signal.aborted) return mark('stopped');
+    if ((state.restarts ?? 0) > 4 || (state.deploymentRecoveries ?? 0) > maxDeploymentRecoveries)
+      return mark('needs_review');
     const end = await reconnect();
     if (end) return mark(end);
     const turn = new AbortController();
     const active = AbortSignal.any([turn.signal, signal]);
     let last = Date.now();
+    let disconnectedAt;
     if (signal.aborted) return mark('stopped');
-    if ((state.restarts ?? 0) > 4) return mark('needs_review');
     if (!state.threadId && state.runtime === 'codex') state.deliveryRetry = true;
     mark('running');
+    // 首次采样与客户端启动并行，不延长 launchd 握手。切换后的采样也是下一轮基线。
+    const baseline = verifiedDeployment ?? (state.runtime === 'codex' && deployment(options.health));
+    verifiedDeployment = undefined;
     const watch = (async () => {
       while (!active.aborted) {
         try {
@@ -141,6 +171,7 @@ export async function supervise(options) {
           reason = await check();
         } catch (error) {
           reason = error.message === 'brain_unavailable' ? 'interrupted' : 'brain_unavailable';
+          if (error.transport && state.threadId && !active.aborted) disconnectedAt = Date.now();
         }
         if (!reason && Date.now() - last > stallMs) reason = 'stalled';
         if (reason) {
@@ -154,7 +185,7 @@ export async function supervise(options) {
         }
       }
     })();
-    let status;
+    let status, stoppedBySupervisor;
     try {
       const response = await run({
         runtime: state.runtime,
@@ -172,7 +203,8 @@ export async function supervise(options) {
           save(state);
         },
       });
-      state.retryTurn = response.retryTurn;
+      stoppedBySupervisor = response.stoppedBySupervisor;
+      if (!stoppedBySupervisor) state.retryTurn = response.retryTurn;
       status = response.status;
     } catch (error) {
       const interrupted = ['pstack_client_exit', 'pstack_turn_failed'].includes(error.message);
@@ -190,6 +222,29 @@ export async function supervise(options) {
     if (!resumable.includes(status)) return mark(status);
     const after = await reconnect();
     if (after) return mark(after);
+    if (stoppedBySupervisor && disconnectedAt && status === 'interrupted') {
+      const before = await baseline;
+      const next = await deployment(options.health);
+      if (signal.aborted) return mark('stopped');
+      if (!(leaseRemaining() > 0)) return mark('lease_lost');
+      const elapsed = Date.now() - disconnectedAt;
+      if (
+        before &&
+        next &&
+        before.observedAt <= disconnectedAt &&
+        next.sha !== before.sha &&
+        next.timestamp > before.timestamp &&
+        elapsed >= 0 &&
+        elapsed <= deploymentWindowMs &&
+        next.uptime * 1000 <= elapsed + pulseMs + 5000
+      ) {
+        verifiedDeployment = next;
+        state.deploymentRecoveries = (state.deploymentRecoveries ?? 0) + 1;
+        if (state.deploymentRecoveries > maxDeploymentRecoveries) return mark('needs_review');
+        mark('waiting');
+        continue;
+      }
+    }
     if (status === 'complete') {
       state.lastThread = state.threadId;
       delete state.threadId;

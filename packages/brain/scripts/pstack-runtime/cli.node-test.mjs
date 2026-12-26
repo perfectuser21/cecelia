@@ -24,7 +24,11 @@ async function expectExit(pid, timeout) {
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 }
 
-async function setup(t, installed = false) {
+import { reconnectTests } from './reconnect.node-test.mjs';
+
+reconnectTests(setup);
+
+async function setup(t, installed = false, service) {
   const home = mkdtempSync(join(tmpdir(), 'pstack-cli-'));
   const cwd = join(home, 'work');
   const git = (...args) =>
@@ -85,6 +89,7 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
+    if (service?.(req, res, data, task)) return;
     if (unavailable) {
       unavailable = false;
       return res.writeHead(503).end();

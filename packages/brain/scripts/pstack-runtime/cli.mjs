@@ -83,7 +83,11 @@ function acquire(path, verifyOnly = false) {
 
 async function request(url, options = {}) {
   try {
-    const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(5000) });
+    const response = await fetch(url, {
+      ...options,
+      redirect: 'error',
+      signal: options.signal ?? AbortSignal.timeout(5000),
+    });
     if ([500, 502, 503, 504].includes(response.status)) throw Error('brain_unavailable');
     return response.ok ? await response.json() : null;
   } catch (error) {
@@ -91,7 +95,7 @@ async function request(url, options = {}) {
       error.name === 'TimeoutError' ||
       ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_SOCKET'].includes(error.cause?.code)
     )
-      throw Error('brain_unavailable');
+      throw Object.assign(Error('brain_unavailable'), { transport: true });
     throw error;
   }
 }
@@ -156,8 +160,20 @@ async function main() {
     }
     if (pid === null && (alive(target) || ['starting', 'running', 'waiting'].includes(state.status)))
       throw Error('stop_not_confirmed');
-    const { status, updatedAt, runtime, threadId, restarts, error } = state;
-    console.log(JSON.stringify({ id, running: pid !== null, status, updatedAt, runtime, threadId, restarts, error }));
+    const { status, updatedAt, runtime, threadId, restarts, deploymentRecoveries, error } = state;
+    console.log(
+      JSON.stringify({
+        id,
+        running: pid !== null,
+        status,
+        updatedAt,
+        runtime,
+        threadId,
+        restarts,
+        deploymentRecoveries,
+        error,
+      }),
+    );
     return;
   }
   const entry = fileURLToPath(import.meta.url);
@@ -276,6 +292,7 @@ async function main() {
           throw Error('resume_identity_changed');
         Object.assign(state, {
           restarts: previous.restarts,
+          deploymentRecoveries: previous.deploymentRecoveries,
           deliveryRetry: previous.deliveryRetry,
           retryTurn: previous.retryTurn,
           selection: previous.selection,
@@ -334,6 +351,10 @@ async function main() {
       signal: controller.signal,
       save,
       read: get,
+      health: () =>
+        request(base + '/api/brain/health', {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        }),
       workspaceValid: () => valid(runtime === 'codex' && Boolean(state.threadId)),
       renew,
       run: (args) => runClient({ ...args, lockFd }),

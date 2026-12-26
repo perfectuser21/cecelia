@@ -349,3 +349,15 @@ test('客户端正常返回不能覆盖在途心跳的拒绝', async () => {
   assert.equal(denied, 1);
   assert.deepEqual(calls, ['running']);
 });
+
+test('恢复心跳返回时原租约已过期，不能凭新期限继续', async () => {
+  const { options, state, calls } = setup();
+  let renewals = 0;
+  options.renew = async () => {
+    if (++renewals === 2) state.until = new Date(0).toISOString();
+    return new Date(Date.now() + 60000).toISOString();
+  };
+  await supervise(options);
+  assert.equal(state.status, 'lease_lost');
+  assert.deepEqual(calls, [undefined]);
+});
