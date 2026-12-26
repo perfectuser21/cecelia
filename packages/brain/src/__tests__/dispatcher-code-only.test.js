@@ -199,6 +199,9 @@ describe('代码调度复核目标机压力', () => {
   beforeEach(async () => {
     fleet.getFleetStatus.mockRestore();
     vi.useFakeTimers();
+    await seedExecutionDirectoryFixture({ machineIds: [] });
+    fleet.startFleetRefresh();
+    fleet.stopFleetRefresh();
     await seedExecutionDirectoryFixture({ machineIds: [host] });
     vi.stubGlobal('fetch', probe.mockReset().mockResolvedValue(report(100)));
     fleet.startFleetRefresh();
