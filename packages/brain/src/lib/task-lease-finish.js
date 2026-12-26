@@ -14,19 +14,27 @@ const canonical = (value, depth = 0) => {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw Error('invalid result');
   return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key], depth + 1)]));
 };
+function encodeLeaseResult(result) {
+  if (!result || Array.isArray(result) || typeof result !== 'object') throw Error('invalid result');
+  const serialized = JSON.stringify(canonical(result));
+  if (Buffer.byteLength(serialized) > 65536) throw Error('result too large');
+  return { serialized, digest: createHash('sha256').update(serialized).digest('hex') };
+}
+
+export function leaseResultDigest(result) {
+  return encodeLeaseResult(result).digest;
+}
+
 const response = (status, error) => ({ status, body: { error } });
 
 /** External business results cannot write top-level controller authority or coding PR state. */
 export async function finishTaskLease(pool, { taskId, claimer, claimEpoch, status, result } = {}, { afterTransition = afterTerminalTransition } = {}) {
-  let serialized;
+  let serialized, digest;
   try {
     if (!UUID.test(taskId ?? '') || typeof claimer !== 'string' || !claimer.trim() || claimer.length > 200
-      || !validClaimEpoch(claimEpoch) || !['completed', 'failed'].includes(status)
-      || !result || Array.isArray(result) || typeof result !== 'object') return response(400, 'invalid_lease_receipt');
-    serialized = JSON.stringify(canonical(result));
-    if (Buffer.byteLength(serialized) > 65536) return response(400, 'invalid_lease_receipt');
+      || !validClaimEpoch(claimEpoch) || !['completed', 'failed'].includes(status)) return response(400, 'invalid_lease_receipt');
+    ({ serialized, digest } = encodeLeaseResult(result));
   } catch { return response(400, 'invalid_lease_receipt'); }
-  const digest = createHash('sha256').update(serialized).digest('hex');
   let receipt;
   const db = await pool.connect();
   let committed = false;
