@@ -44,31 +44,43 @@ export async function projectAllowsDispatch(db, task, fields, lock = false) {
 }
 
 export async function claimDispatchCandidate(pool, candidate, claimerId, { toonflow, workspace, codeOnly } = {}) {
+  const project = !codeOnly && candidate.project_id != null;
+  const checkPayload = project || toonflow || workspace;
   const params = [claimerId, candidate.id];
-  if (toonflow || workspace) params.push(candidate.payload);
+  if (checkPayload) params.push(candidate.payload);
   const excludedTypesIdx = params.push([...TICK_DISPATCH_EXCLUDED]);
+  if (project) params.push(candidate.project_id, candidate.task_type);
   const claim = db => db.query(
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
-     WHERE id = $2 AND status = 'queued'${toonflow || workspace ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
-       ${!codeOnly && candidate.project_id == null ? 'AND project_id IS NULL' : ''}
+     WHERE id = $2 AND status = 'queued'${checkPayload ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
+       ${project ? 'AND project_id = $5 AND task_type = $6' : codeOnly ? '' : 'AND project_id IS NULL'}
        AND ${tickTaskOwnershipSql('tasks', excludedTypesIdx)}
        AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)
        AND NOT ${nativeAgentOwnerSql('tasks.id')}
      RETURNING id, claimed_at::text AS claim_stamp`, params);
-  if (codeOnly || candidate.project_id == null) return claim(pool);
+  if (!project) return claim(pool);
 
-  return transaction(pool, async db => {
-    const denied = { rows: [], rowCount: 0 };
-    const { rows: [gate] } = await db.query(
-      "SELECT pg_try_advisory_xact_lock(hashtextextended('project_dispatch:' || $1::text, 0)) AS acquired",
-      [candidate.project_id]);
-    if (!gate?.acquired) return denied;
-    const { rows: [fields] } = await db.query(`
-      SELECT ${projectDispatchFields} FROM tasks t
-      WHERE t.id=$1 AND t.project_id=$2 AND t.status='queued' AND t.claimed_by IS NULL
-        AND t.task_type=$3 AND t.payload IS NOT DISTINCT FROM $4::jsonb
-      FOR UPDATE OF t SKIP LOCKED`, [candidate.id, candidate.project_id, candidate.task_type, candidate.payload]);
-    if (!fields || !await projectAllowsDispatch(db, candidate, fields, true)) return denied;
-    return claim(db);
-  });
+  const denied = { rows: [], rowCount: 0 };
+  if (typeof pool.connect !== 'function' || typeof pool.release === 'function') return denied;
+  const conflict = new Error('project_dispatch_conflict');
+  try {
+    return await transaction(pool, async db => {
+      const { rows: [gate] } = await db.query(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('project_dispatch:' || $1::uuid::text, 0)) AS acquired",
+        [candidate.project_id]);
+      if (!gate?.acquired) return denied;
+      const result = await claim(db);
+      if (!result.rows.length) return denied;
+      const { rows: [fields] } = await db.query(`
+        SELECT ${projectDispatchFields} FROM tasks t
+        WHERE t.id=$1 AND t.project_id=$2 AND t.status='queued' AND t.claimed_by=$3
+          AND t.task_type=$4 AND t.payload IS NOT DISTINCT FROM $5::jsonb`,
+      [candidate.id, candidate.project_id, claimerId, candidate.task_type, candidate.payload]);
+      if (!fields || !await projectAllowsDispatch(db, candidate, fields, true)) throw conflict;
+      return result;
+    });
+  } catch (error) {
+    if (error === conflict) return denied;
+    throw error;
+  }
 }
