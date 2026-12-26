@@ -90,6 +90,8 @@ it('原单 PATCH 只能给已有复验报告追加关联，拒绝随请求补造
   expect((await append()).status).toBe(422);
   expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE tasks'))).toBe(false);
   candidate.evidence.push(report);
+  query.mockReset().mockResolvedValueOnce({ rows: [task] }).mockResolvedValueOnce({ rows: [task] });
+  await request(app).patch('/api/brain/tasks/' + id).send({ result: { ship_candidate: candidate } }).expect(200);
   expect((await append()).status).toBe(200);
   expect(query.mock.calls.find(([sql]) => sql.includes('UPDATE tasks'))[1]).toContain(JSON.stringify(result));
 });

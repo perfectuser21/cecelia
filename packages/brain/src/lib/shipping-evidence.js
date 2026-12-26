@@ -84,11 +84,15 @@ export function hasReportLinks(candidate) {
   return Object.hasOwn(candidate ?? {}, 'dod_report_link') || Object.hasOwn(candidate ?? {}, 'dod_report_links');
 }
 
+function independentReport(item) {
+  return item && (Object.hasOwn(item, 'verifier') || Object.hasOwn(item, 'head_sha'));
+}
+
 function validReportLinks(task, acceptance) {
   const {payload, result:{ship_candidate:c}} = task;
   const single = Object.hasOwn(c,'dod_report_link');
   const links = single ? [c.dod_report_link] : c.dod_report_links;
-  const reports = c.evidence.filter(item => item && (Object.hasOwn(item,'verifier') || Object.hasOwn(item,'head_sha')));
+  const reports = c.evidence.filter(independentReport);
   if (single) {
     if (!headedCecelia(task) || Object.hasOwn(c,'dod_report_links') || reports.length !== 1) return false;
   } else if (!headedTask(task) || !text(payload.repo)
@@ -141,6 +145,20 @@ export function usesShippingEvidence(result) {
   return Object.hasOwn(result?.ship_candidate ?? {}, 'dod_evidence');
 }
 
+export function baselineReportError(candidate, selection) {
+  const { evidence, dod_evidence } = candidate;
+  if (hasReportLinks(candidate) || !Array.isArray(evidence)) return null;
+  const direct = new Set();
+  for (const key of selection?.acceptance ?? []) {
+    if (Object.hasOwn(dod_evidence ?? {}, key)) direct.add(dod_evidence[key]);
+  }
+  const reports = evidence.filter(item => independentReport(item)
+    && Object.hasOwn(item, 'base_sha') && !direct.has(item.sha256));
+  if (!reports.length) return null;
+  const paths = reports.map(item => text(item.path) ? item.path : text(item.sha256) ? item.sha256 : '未知报告');
+  return { code: 'SHIP_REPORT_UNLINKED', error: `独立基线报告未关联已冻结的验收项：${paths.join('、')}` };
+}
+
 export function shippingAssessment(task, selection) {
   const {result, payload} = task;
   const c = result?.ship_candidate;
@@ -159,7 +177,7 @@ export function shippingAssessment(task, selection) {
     || typeof c.dod_evidence !== 'object' || Array.isArray(c.dod_evidence)) return null;
 
   const linked = hasReportLinks(c);
-  if (linked && !validReportLinks(task,selection.acceptance)) return null;
+  if (linked ? !validReportLinks(task, selection.acceptance) : baselineReportError(c, selection)) return null;
   let verifier = null, base = payload.base_sha;
   const local = new Set(), failures = new Set();
   for (const item of c.evidence) {
@@ -168,12 +186,11 @@ export function shippingAssessment(task, selection) {
     const hash = item.sha256.toLowerCase(), verdict = item.result.trim().toUpperCase();
     if (posix.isAbsolute(item.path)) local.add(hash);
     if (failed.has(verdict)) failures.add(hash);
-    if (!Object.hasOwn(item,'verifier') && !Object.hasOwn(item,'head_sha')) continue;
+    if (!independentReport(item)) continue;
     if (!text(item.verifier) || item.verifier.trim() === c.actor.trim() || item.head_sha !== c.head_sha
       || !posix.isAbsolute(item.path) || !['PASS','PASS+NOTES'].includes(verdict)) return null;
     if (Object.hasOwn(item,'base_sha')) {
-      if (typeof item.base_sha !== 'string' || !sha.test(item.base_sha) || item.base_sha === c.head_sha
-        || (!linked && !Object.values(c.dod_evidence).includes(item.sha256))) return null;
+      if (typeof item.base_sha !== 'string' || !sha.test(item.base_sha) || item.base_sha === c.head_sha) return null;
       base = item.base_sha;
     }
     verifier ??= item.verifier;
