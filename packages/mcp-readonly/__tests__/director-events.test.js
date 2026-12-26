@@ -11,7 +11,8 @@ describe('Director MCP Events', () => {
     process.env.DIRECTOR_AREA_ID = '00000000-0000-4000-8000-000000000001';
     process.env.CECELIA_INTERNAL_TOKEN = 'internal';
     const sent = [];
-    vi.stubGlobal('fetch', async (_url, options) => {
+    vi.stubGlobal('fetch', async (url, options) => {
+      if (String(url).endsWith('/readiness')) return { ok: true, json: async () => ({ ready: true }) };
       sent.push(JSON.parse(options.body));
       return { ok: true, json: async () => ({ events: [] }) };
     });
@@ -25,6 +26,26 @@ describe('Director MCP Events', () => {
       protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' },
     } });
     expect(initialized.body.result.capabilities).toMatchObject({ tools: {}, events: {} });
+  });
+
+  it('uses Brain readiness as the single source for advertising and accepting events', async () => {
+    process.env.DIRECTOR_MANAGEMENT_READS = '1';
+    process.env.DIRECTOR_AREA_ID = '00000000-0000-4000-8000-000000000001';
+    process.env.CECELIA_INTERNAL_TOKEN = 'internal';
+    let ready = false;
+    vi.stubGlobal('fetch', async url => {
+      if (String(url).endsWith('/readiness')) return { ok: true, json: async () => ({ ready }) };
+      return { ok: true, json: async () => ({ events: [] }) };
+    });
+    const app = createDirectorApp({ aud: 'aud', email: 'owner@example.com', authenticate: (_req, _res, next) => next() });
+    const initialize = () => request(app).post('/mcp').set('Accept', 'application/json, text/event-stream').send({
+      jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    expect((await initialize()).body.result.capabilities).not.toHaveProperty('events');
+    expect((await request(app).post('/mcp').send({ jsonrpc: '2.0', id: 2, method: 'events/list', params: {} })).status).toBe(503);
+    ready = true;
+    expect((await initialize()).body.result.capabilities).toHaveProperty('events');
+    expect((await request(app).post('/mcp').send({ jsonrpc: '2.0', id: 3, method: 'events/list', params: {} })).status).toBe(200);
   });
 
   it('does not advertise or accept events until every event dependency is ready', async () => {
@@ -45,6 +66,7 @@ describe('Director MCP Events', () => {
     process.env.CECELIA_INTERNAL_TOKEN = 'internal-secret';
     const records = [];
     vi.stubGlobal('fetch', async url => {
+      if (String(url).endsWith('/readiness')) return { ok: true, json: async () => ({ ready: true }) };
       if (String(url).includes('record-result')) throw Error('https://private.example/?token=leak');
       throw Error('unexpected');
     });

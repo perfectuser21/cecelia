@@ -90,12 +90,23 @@ function perMinute(limit) {
   });
 }
 
-function eventsReady(env = process.env) {
+function eventsConfigured(env = process.env) {
   return env.DIRECTOR_MANAGEMENT_READS === '1' && Boolean(env.CECELIA_INTERNAL_TOKEN?.trim())
     && Boolean(env.DIRECTOR_AREA_ID?.trim());
 }
 
-async function handleMcp(req, res, management, run = fn => fn(), enableEvents = eventsReady()) {
+async function eventsReady() {
+  if (!eventsConfigured()) return false;
+  try {
+    const response = await fetch('http://127.0.0.1:5221/api/brain/internal/mcp-events/readiness', {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'X-Internal-Token': process.env.CECELIA_INTERNAL_TOKEN },
+    });
+    return response.ok && (await response.json()).ready === true;
+  } catch { return false; }
+}
+
+async function handleMcp(req, res, management, run = fn => fn(), enableEvents = false) {
   const server = new McpServer({ name: 'cecelia-director', version: '1.0.0' });
   if (enableEvents) server.server.registerCapabilities({ events: {} });
   for (const [name, tool] of Object.entries(tools)) {
@@ -158,11 +169,12 @@ export function createDirectorApp({
     const limit = res.locals.read ? reads : writes;
     limit(req, res, next);
   }
-  function dispatch(req, res, next) {
+  async function dispatch(req, res, next) {
     if (Array.isArray(req.body)) return res.sendStatus(400);
     if (eventMethods.has(req.body?.method)) return handleEvent(req, res).catch(next);
     if (!res.locals.read || req.body.method !== 'tools/call') {
-      return handleMcp(req, res, management).catch(next);
+      const enableEvents = req.body?.method === 'initialize' && await eventsReady();
+      return handleMcp(req, res, management, fn => fn(), enableEvents).catch(next);
     }
     if (res.destroyed) return;
     if (activeReads < 4) return startRead(req, res, next);
@@ -192,7 +204,8 @@ export function createDirectorApp({
     res.once('close', cancel);
   }
   async function handleEvent(req, res) {
-    if (!eventsReady()) return res.sendStatus(403);
+    if (!eventsConfigured()) return res.sendStatus(403);
+    if (!await eventsReady()) return res.sendStatus(503);
     const parsed = eventRequest.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ jsonrpc: '2.0', id: req.body?.id ?? null,
       error: { code: -32602, message: 'Invalid event parameters.' } });
@@ -264,7 +277,7 @@ export function createDirectorApp({
     const registry = tool
       ? { ...management, [name]: { ...tool, run: args => run(() => execute(args)) } }
       : management;
-    handleMcp(req, res, registry, run, eventsReady()).catch(next);
+    handleMcp(req, res, registry, run, false).catch(next);
   }
   const parse = express.json();
   app.post('/mcp', authLimit, authenticate, (req, res, next) => {

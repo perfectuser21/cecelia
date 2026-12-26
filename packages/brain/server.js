@@ -94,7 +94,7 @@ import { createRunDefinitionsRouter } from './src/routes/run-definitions.js';
 import { createRunReconciliationRouter } from './src/routes/run-reconciliation.js';
 import { createCloud101AdmissionRouter } from './src/routes/cloud-101-admission.js';
 import { createMcpEventsRouter } from './src/routes/mcp-events.js';
-import { startMcpEventDispatcher } from './src/lib/mcp-events.js';
+import { startMcpEventsAfterMigrations } from './src/mcp-event-startup.js';
 import phoneRegistryRouter from './src/routes/phone-registry.js';
 import resourceHealthRouter from './src/routes/resource-health.js';
 import commanderHeartbeatRouter from './src/routes/commander-heartbeat.js';
@@ -216,7 +216,7 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown — release port + close pg pool + close WS so launchd restart doesn't
 // collide with a still-bound socket on 5221.
 let __shuttingDown = false;
-let mcpEventDispatcherStop = Promise.resolve(async () => {});
+let mcpEventDispatcherStop = async () => {};
 const __startedAtMs = Date.now();
 async function gracefulShutdown(signal) {
   if (__shuttingDown) return;
@@ -279,8 +279,7 @@ async function gracefulShutdown(signal) {
 
   // 3) Drain pg pool
   try {
-    const stopDispatcher = await mcpEventDispatcherStop;
-    await stopDispatcher();
+    await mcpEventDispatcherStop();
   } catch (e) {
     console.warn('[shutdown] mcp event dispatcher close error:', e && e.message);
   }
@@ -336,13 +335,6 @@ app.use('/api/brain/internal/app-server', createAppServerRouter({pool}));
 app.use('/api/brain/internal/crm', createCrmRouter({ pool }));
 app.use('/api/brain/internal/coding-merge', createCodingMergeGateRouter({pool}));
 app.use('/api/brain/internal/mcp-events', createMcpEventsRouter({pool}));
-if (process.env.MCP_EVENTS_ENCRYPTION_KEY) {
-  mcpEventDispatcherStop = startMcpEventDispatcher(pool).catch(() => {
-    console.warn(JSON.stringify({ component: 'mcp_event_dispatcher', code: 'startup_failed', recoverable: false,
-      recorded_at: new Date().toISOString() }));
-    return async () => {};
-  });
-}
 app.use('/api/brain/internal/execution-directory',createExecutionBaselineRouter({pool}));
 app.use('/api/brain/internal/attempt-cleanup', createAttemptCleanupReconciliationRouter({
   pool,
@@ -605,6 +597,12 @@ if (!shouldRunMigrations()) {
     }
   }
 }
+
+mcpEventDispatcherStop = await startMcpEventsAfterMigrations({ migrations: Promise.resolve(), pool }).catch(() => {
+  console.warn(JSON.stringify({ component: 'mcp_event_dispatcher', code: 'startup_failed', recoverable: false,
+    recorded_at: new Date().toISOString() }));
+  return async () => {};
+});
 
 if (!isIsolatedRuntime()) await startExecutionDirectory({pool});
 
