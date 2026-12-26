@@ -8,6 +8,7 @@ import { rateLimit } from 'express-rate-limit';
 import { TASK_MUTATION_RATE_LIMIT_OPTIONS } from './task-mutation-rate-limit.js';
 import { afterTerminalTransition, isRelayTerminalStatus, isTerminalStatus } from '../lib/task-terminal.js';
 import { authoringMutationError } from '../workflow-authoring/task-guard.js';
+import { requestDispatchWake } from '../lib/dispatch-wake.js';
 
 /** 注册 tasks/:id 的字段更新与状态保护路由。 */
 export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
@@ -167,6 +168,11 @@ export function registerTaskPatchRoute(router, { pool, terminalStatuses }) {
       // 终态收口（lib/task-terminal.js）：动态 SET 写完终态后必经钩子（completed / completed_no_pr 接棒）
       if (isTerminalStatus(result.rows[0].status) && isTerminalStatus(status)) {
         await pool.afterCommit(original => afterTerminalTransition(original, req.params.id, result.rows[0].status, { sessionId: req.headers?.['x-session-id'] || null }));
+      }
+      if (result.rows[0].status === 'queued') {
+        await pool.afterCommit(() => requestDispatchWake('task-queued'));
+      } else if (isTerminalStatus(result.rows[0].status) && isTerminalStatus(status)) {
+        await pool.afterCommit(() => requestDispatchWake('slot-released'));
       }
       return res.json(result.rows[0]);
     } catch (error) {

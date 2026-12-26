@@ -13,6 +13,7 @@ import {
   openOwnerDecisionPendingAction, closeOwnerDecisionPendingAction,
 } from './lib/owner-decision.js';
 import { finalizeTask, isTerminalStatus, afterTerminalTransition } from './lib/task-terminal.js';
+import { requestDispatchWake } from './lib/dispatch-wake.js';
 
 // Security: Whitelist of allowed columns for dynamic updates
 const ALLOWED_COLUMNS = ['assigned_to', 'priority', 'payload', 'error', 'artifacts', 'run_id', 'error_message'];
@@ -231,13 +232,16 @@ export async function blockTask(taskId, { reason, detail = null, until = null, c
       }
     }
 
-    const notify = () => emit('task:blocked', 'task-updater', {
-      task_id: taskId,
-      task_title: task.title,
-      reason,
-      detail,
-      blocked_until: blockedUntil,
-    });
+    const notify = async () => {
+      await emit('task:blocked', 'task-updater', {
+        task_id: taskId,
+        task_title: task.title,
+        reason,
+        detail,
+        blocked_until: blockedUntil,
+      });
+      requestDispatchWake('slot-released');
+    };
 
     if (completionDb) return { success: true, task, afterCommit: notify };
     await notify();
@@ -321,6 +325,7 @@ export async function unblockTask(taskId, { db = pool } = {}) {
       task_id: taskId,
       task_title: task.title,
     });
+    if (db === pool) requestDispatchWake('task-queued');
 
     console.log(`[task-updater] Task ${taskId} unblocked, status → queued`);
     return { success: true, task };

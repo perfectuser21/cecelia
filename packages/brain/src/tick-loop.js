@@ -39,6 +39,17 @@ export const TICK_INTERVAL_MINUTES = 2;
 export const TICK_LOOP_INTERVAL_MS = parseInt(process.env.CECELIA_TICK_INTERVAL_MS || '5000', 10); // 5 seconds between loop ticks
 export const TICK_TIMEOUT_MS = 60 * 1000; // 60 seconds max execution time
 let activeTick = null;
+const idleWaiters = new Set();
+
+export function waitForTickIdle() {
+  if (!tickState.tickRunning) return Promise.resolve();
+  return new Promise(resolve => idleWaiters.add(resolve));
+}
+
+function notifyTickIdle() {
+  for (const resolve of idleWaiters) resolve();
+  idleWaiters.clear();
+}
 
 /**
  * Run tick with reentry guard and timeout protection
@@ -85,6 +96,7 @@ export async function runTickSafe(source = 'loop', tickFn) {
     activeTick = null;
     tickState.tickRunning = false;
     tickState.tickLockTime = null;
+    notifyTickIdle();
   }
 
   // 保底 setTimeout：无论 doTick() 是否 resolve，TICK_TIMEOUT_MS 后强制释放锁

@@ -44,6 +44,7 @@ import {
 // Phase D2.2: runTickSafe / startTickLoop / stopTickLoop + 3 个常量抽到 tick-loop.js
 import {
   runTickSafe,
+  waitForTickIdle,
   startTickLoop,
   stopTickLoop,
   TICK_INTERVAL_MINUTES,
@@ -111,6 +112,7 @@ export {
   disableTick,
   isStale,
   runTickSafe,
+  waitForTickIdle,
   startTickLoop,
   stopTickLoop,
   initTickLoop,

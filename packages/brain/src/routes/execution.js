@@ -2,7 +2,7 @@ import { lockCallbackTask, recordDirectorPending } from '../lib/director-events.
 import { isCanvasRepository } from '../lib/canvas-batch-source-policy.js';
 import {assertNativeAgentResultWritable} from '../lib/native-agent-task-control.js';
 import { brainLaunchHandler } from '../lib/brain-launch-handler.js';
-import { CALLBACK_COOLDOWN_MS, waitForCallbackCooldown } from '../lib/callback-cooldown.js';
+import { requestDispatchWake } from '../lib/dispatch-wake.js';
 import { createHash } from 'node:crypto';
 import { decompReviewInputError, applyDecompReview, recordVerifiedDecompRun } from '../lib/decomp-review-callback.js';
 import { guardInvocationCallback } from '../invocations/runtime.js';
@@ -15,7 +15,7 @@ import { Router } from 'express';
 import pool from '../db.js';
 import { exec } from 'child_process';
 import { promisify } from 'util';
-import { runTickSafe, getTickStatus } from '../tick.js';
+import { getTickStatus } from '../tick.js';
 import { generatePrdFromTask, generatePrdFromGoalKR, generateTrdFromGoal, generateTrdFromGoalKR, validatePrd, validateTrd, prdToJson, trdToJson, PRD_TYPE_MAP } from '../templates.js';
 import { compareGoalProgress, generateDecision, executeDecision, rollbackDecision } from '../decision.js';
 import { getGlobalState, selectTopAreas, selectActiveInitiativeForArea, ACTIVE_AREA_COUNT } from '../work-streams.js';
@@ -495,6 +495,9 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
     } catch { /* ignore if executor not available */ }
 
     console.log(`[execution-callback] Task ${task_id} updated to ${newStatus} (atomic)`);
+    if (['completed', 'completed_no_pr', 'failed', 'quota_exhausted', 'pending_postdeploy'].includes(newStatus)) {
+      requestDispatchWake('slot-released');
+    }
 
     if (semanticFailure) {
       await reconcileSuggestionPlanRun(pool, runCallback);
@@ -1238,19 +1241,6 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       console.error(`[execution-callback] Dependency cascade error (non-fatal): ${depErr.message}`);
     }
 
-    // 6. Event-driven: Trigger next task after completion (with short cooldown to avoid burst refill)
-    let nextTickResult = null;
-    if (newStatus === 'completed') {
-      console.log(`[execution-callback] Task completed, triggering next tick in ${CALLBACK_COOLDOWN_MS}ms...`);
-      try {
-        await waitForCallbackCooldown();
-        nextTickResult = await runTickSafe('execution-callback');
-        console.log(`[execution-callback] Next tick triggered, actions: ${nextTickResult.actions_taken?.length || 0}`);
-      } catch (tickErr) {
-        console.error(`[execution-callback] Failed to trigger next tick: ${tickErr.message}`);
-      }
-    }
-
     if (deferReviewRun) await recordVerifiedDecompRun(pool, runCallback);
     await finalizeCallbackQueue(true);
     res.json({
@@ -1258,7 +1248,9 @@ router.post('/execution-callback', executionCallbackRateLimit, internalAuthOrLoo
       task_id,
       new_status: newStatus,
       message: `Task updated to ${newStatus}`,
-      next_tick: nextTickResult
+      next_tick: ['completed', 'completed_no_pr', 'failed', 'quota_exhausted', 'pending_postdeploy'].includes(newStatus)
+        ? { scheduled: true, coalesced: true }
+        : null
     });
 
   } catch (err) {

@@ -40,6 +40,9 @@ vi.mock('../tick.js', () => ({
   executeTick: vi.fn(), runTickSafe: vi.fn(async () => ({ actions_taken: [] })),
   routeTask: vi.fn(), TASK_TYPE_AGENT_MAP: {},
 }));
+vi.mock('../tick-loop.js', () => ({
+  runTickSafe: vi.fn(async () => ({ actions_taken: [] })), waitForTickIdle: vi.fn(async () => {}),
+}));
 vi.mock('../task-router.js', () => ({
   getInternalTaskHandler: vi.fn(() => null), identifyWorkType: vi.fn(),
   getTaskLocation: vi.fn(), routeTaskCreate: vi.fn(), getValidTaskTypes: vi.fn(), LOCATION_MAP: {},
@@ -318,44 +321,38 @@ describe('execution-callback 冷却与释放顺序', () => {
     });
   });
 
-  it('提交并释放数据库后进入冷却，冷却完成前不补槽也不提前响应', async () => {
-    let finishCooldown;
-    const gate = new Promise(resolve => { finishCooldown = resolve; });
-    cooldownControl.mockReturnValueOnce(gate);
-    const { runTickSafe } = await import('../tick.js');
+  it('提交并释放数据库后异步请求补槽，不等待 tick 才响应', async () => {
+    let finishTick;
+    const gate = new Promise(resolve => { finishTick = resolve; });
+    const { runTickSafe } = await import('../tick-loop.js');
+    runTickSafe.mockReturnValueOnce(gate);
     const { removeActiveProcess } = await import('../executor.js');
-    let replied = false;
-    const pending = mockReqRes('POST', '/execution-callback', {
+    const response = await mockReqRes('POST', '/execution-callback', {
       task_id: 'cooldown-completed', run_id: 'cooldown-run', status: 'AI Done', result: { result: '扫描完成' },
-    }).then(response => { replied = true; return response; });
-    try {
-      await vi.waitFor(() => expect(cooldownControl).toHaveBeenCalledOnce());
-      expect(mockClient.query.mock.calls.some(([sql]) => sql === 'COMMIT')).toBe(true);
-      expect(mockClient.release).toHaveBeenCalledOnce();
-      expect(removeActiveProcess).toHaveBeenCalledWith('cooldown-completed');
-      expect(mockClient.release.mock.invocationCallOrder[0]).toBeLessThan(cooldownControl.mock.invocationCallOrder[0]);
-      expect(runTickSafe).not.toHaveBeenCalled();
-      expect(replied).toBe(false);
-      expect(mockPool.query.mock.calls.some(([sql]) => sql.includes('processed_at = NOW()'))).toBe(false);
-    } finally { finishCooldown(); }
-    const response = await pending;
+    });
     expect(response.statusCode).toBe(200);
-    expect(runTickSafe).toHaveBeenCalledOnce();
-    expect(runTickSafe).toHaveBeenCalledWith('execution-callback');
-    expect(response.body.next_tick).toEqual({ actions_taken: [] });
+    expect(response.body.next_tick).toEqual({ scheduled: true, coalesced: true });
+    expect(mockClient.query.mock.calls.some(([sql]) => sql === 'COMMIT')).toBe(true);
+    expect(mockClient.release).toHaveBeenCalledOnce();
+    expect(removeActiveProcess).toHaveBeenCalledWith('cooldown-completed');
     expect(mockPool.query.mock.calls.some(([sql]) => sql.includes('processed_at = NOW()'))).toBe(true);
+    await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledOnce());
+    expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake');
+    finishTick({ actions_taken: [] });
   });
 
-  it('冷却失败沿原异常边界结算回执，不调用下一次tick', async () => {
-    cooldownControl.mockRejectedValueOnce(new Error('isolated clock failure'));
-    const { runTickSafe } = await import('../tick.js');
+  it('异步 tick 失败不回滚已提交状态或改变成功响应', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { runTickSafe } = await import('../tick-loop.js');
+    runTickSafe.mockRejectedValueOnce(new Error('isolated dispatch failure'));
     const response = await mockReqRes('POST', '/execution-callback', {
       task_id: 'cooldown-failed', run_id: 'cooldown-error-run', status: 'AI Done', result: { result: '扫描完成' },
     });
     expect(response.statusCode).toBe(200);
-    expect(response.body.next_tick).toBeNull();
-    expect(runTickSafe).not.toHaveBeenCalled();
+    expect(response.body.next_tick).toEqual({ scheduled: true, coalesced: true });
+    await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledOnce());
     expect(mockClient.release).toHaveBeenCalledOnce();
     expect(mockPool.query.mock.calls.some(([sql]) => sql.includes('processed_at = NOW()'))).toBe(true);
+    error.mockRestore();
   });
 });

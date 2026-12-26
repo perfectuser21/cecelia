@@ -9,6 +9,7 @@
 
 import pool from './db.js';
 import { processExecutionCallback } from './callback-processor.js';
+import { requestDispatchWake } from './lib/dispatch-wake.js';
 import os from 'node:os';
 
 const POLL_INTERVAL_MS = 2000;
@@ -76,6 +77,7 @@ export async function pollAndProcess() {
           'UPDATE callback_queue SET processed_at = NOW(), claimed_at = NULL, claimed_by = NULL WHERE id = $1',
           [row.id]
         );
+        requestDispatchWake('callback-queue-slot-released');
         console.log(`[callback-worker] Processed callback_queue id=${row.id} task=${row.task_id}`);
       } catch (rowErr) {
         console.error(`[callback-worker] Failed to process row id=${row.id} task=${row.task_id}: ${rowErr.message}`);
