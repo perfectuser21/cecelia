@@ -143,6 +143,8 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       await client.query(`UPDATE task_runs SET result='{"business_receipt":{"status":"failed"}}' WHERE run_id='second'`);
       expect(await read()).toMatchObject({ last_state: 'failed', last_success_at: null });
       await client.query(`UPDATE task_runs SET result='{}' WHERE run_id='second'`);
+      const { checkAlarmReceipts } = await import('../helpers/alarm-receipts.js');
+      await checkAlarmReceipts(client, id, read, buildAlarmsPayload);
       const legacy = run_id => client.query('UPDATE tasks SET result=$1 WHERE id=$2',
         [{ script: { run_id, stdout: '{"status":"completed"}' } }, id]);
       await legacy('first');
@@ -153,6 +155,8 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       expect(await read()).toMatchObject({ last_state: 'created', last_status: '无记录', last_success_at: new Date(iso(80)) });
       const expired = await create(iso(60));
       await client.query(`UPDATE tasks SET status='cancelled', blocked_reason='unclaimed_expired' WHERE id=$1`, [expired]);
+      await read();
+      expect((await buildAlarmsPayload(client)).alarms.find(a => a.name === '每日建议').last_status).toBe('未认领过期');
       expect(await read()).toMatchObject({ last_state: 'expired', last_status: '失败', last_success_at: new Date(iso(80)) });
     } finally {
       await client.query('ROLLBACK');

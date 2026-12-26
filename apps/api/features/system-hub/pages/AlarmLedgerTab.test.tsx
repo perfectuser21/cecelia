@@ -56,6 +56,16 @@ describe('闹钟总账页', () => {
     expect(screen.getByText('显示 1 / 3')).toBeInTheDocument();
   });
 
+  it('可以从最近状态筛出已接力的计划', async () => {
+    const alarms = [...ROWS, row({ id: '4', name: '每日建议', last_status: '已接力', last_success_at: null })];
+    mockFetch(200, { success: true, data: { alarms, sources: [], summary: { total: alarms.length } } });
+    render(<AlarmLedgerTab />);
+    await screen.findByText('每日建议');
+    fireEvent.change(screen.getByLabelText('状态'), { target: { value: '已接力' } });
+    expect(screen.getByText('每日建议')).toBeInTheDocument();
+    expect(screen.getByText('显示 1 / 4')).toBeInTheDocument();
+  });
+
   it('503（迁移未上）给出说明，不假装 0 条', async () => {
     mockFetch(503, { success: false, error: { code: 'migration_pending', message: 'x' } });
     render(<AlarmLedgerTab />);
