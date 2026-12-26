@@ -27,7 +27,7 @@ beforeAll(async () => {
       work_kind text, canonical_task_type text, pipeline text, orchestrator text, change_kind text, repo text,
       impact_contract_required boolean, evidence jsonb
     );
-    CREATE TABLE task_runs (task_id uuid, status text);
+    CREATE TABLE task_runs (task_id uuid, status text, run_id text, ended_at timestamptz, result jsonb, context jsonb, error_message text);
     CREATE TABLE initiative_runs (current_task_id uuid, orchestrator_version text);
     CREATE TABLE task_leases (task_id uuid, released_at timestamptz);
     CREATE TABLE capacity_reservations (task_id uuid, status text);

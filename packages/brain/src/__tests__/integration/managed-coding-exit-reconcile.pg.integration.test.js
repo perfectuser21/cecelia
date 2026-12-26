@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
+import { createManagedCodingExitReaper } from '../../lib/managed-coding-exit-reaper.js';
+import { countManagedCodingInProgress, MANAGED_CODING_LIVE_SQL } from '../../lib/slot-ownership-count.js';
 
 const schema = `coding_exit_${randomUUID().replaceAll('-', '')}`;
 const taskId = randomUUID(), runId = randomUUID();
@@ -9,6 +11,7 @@ const identity = { task_id: taskId, run_id: runId, repo: 'perfectuser21/zenithjo
   branch: 'cp-exit-fixture', machine_id: 'us-mac-m4', account_id: 'team6' };
 const launch = { ...identity, schema_version: 'fleet-coding-start/v1', status: 'accepted' };
 let admin, pool;
+vi.mock('../../db.js', () => ({ default: { query: (...args) => pool.query(...args) } }));
 
 beforeAll(async () => {
   const database = process.env.DB_NAME || 'cecelia_scratch';
@@ -51,10 +54,11 @@ it('并发对账同一已退出运行，仅提交一次终态和回执', async (
   ]);
   expect(outputs.filter(x => x.status === 'failed')).toHaveLength(1);
   const task = (await pool.query('SELECT status,result,claimed_by FROM tasks WHERE id=$1', [taskId])).rows[0];
-  expect(task).toMatchObject({ status: 'failed', claimed_by: null,
+  expect(task).toEqual({ status: 'in_progress', claimed_by: 'owner', result: {} });
+  const run = (await pool.query('SELECT status,ended_at,result FROM task_runs WHERE run_id=$1', [runId])).rows[0];
+  expect(run).toMatchObject({ status: 'failed',
     result: { managed_coding_exit: { task_id: taskId, run_id: runId, exit_code: 1, claimed_by: 'owner' } } });
-  const run = (await pool.query('SELECT status,ended_at FROM task_runs WHERE run_id=$1', [runId])).rows[0];
-  expect(run.status).toBe('failed');
+
   expect(run.ended_at).not.toBeNull();
   expect((await pool.query('SELECT count(*)::int AS n FROM task_events WHERE task_id=$1', [taskId])).rows[0].n).toBe(1);
   expect(emit).toHaveBeenCalledTimes(1);
@@ -76,4 +80,47 @@ it('远端核验期间任务已换运行时，不能终结旧运行或当前任�
   expect((await pool.query('SELECT status FROM tasks WHERE id=$1', [id])).rows[0].status).toBe('in_progress');
   expect((await pool.query('SELECT status FROM task_runs WHERE run_id=$1', [oldRun])).rows[0].status).toBe('running');
   expect((await pool.query('SELECT count(*)::int AS n FROM task_events WHERE task_id=$1', [id])).rows[0].n).toBe(0);
+});
+
+it('跨仓五个占位中四个确认退出，只保留在途占位和全部交付上下文', async () => {
+  const ids = [];
+  const active = randomUUID();
+  for (const [index, repo] of ['cecelia', 'zenithjoy-workspace', 'zenithjoy-toonflow', 'cecelia', 'cecelia'].entries()) {
+    const id = index === 4 ? active : randomUUID();
+    ids.push(id);
+    const run = randomUUID();
+    const start = { ...launch, repo: 'perfectuser21/' + repo, task_id: id, run_id: run };
+    const result = index < 3 ? { ship_candidate: { task_id: id, run_id: run, repo: start.repo }, pending: ['验收'] } : {};
+    await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
+      VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW()-interval '5 minutes',$2,$3)`,
+    [id, { repo, base_repo: start.repo, branch: start.branch, current_run_id: run }, result]);
+    await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,'{}')`,
+      [id, run, { coding_launch: start }]);
+  }
+  const tasks = async () => (await pool.query('SELECT * FROM tasks WHERE id=ANY($1) ORDER BY id', [ids])).rows;
+  const slots = async () => (await pool.query(`SELECT id FROM tasks WHERE id=ANY($1) AND ${MANAGED_CODING_LIVE_SQL}`, [ids])).rows;
+  const before = await tasks();
+  expect(await slots()).toHaveLength(5);
+  const occupied = await countManagedCodingInProgress();
+  expect(occupied).toBeGreaterThanOrEqual(5);
+  const inspect = async ({ pool: db, ...fields }) => ({ ...fields, schema_version: 'fleet-coding-inspect/v1',
+    status: fields.task_id === active ? 'running' : 'exited', exit_code: fields.task_id === active ? null : 1 });
+  const reap = createManagedCodingExitReaper({ reconcile: args => reconcileManagedCodingExit(args, { inspect, emit: vi.fn() }) });
+  await Promise.all([reap(pool), reap(pool)]);
+  await reap(pool);
+  expect(await slots()).toEqual([{ id: active }]);
+  expect(await countManagedCodingInProgress()).toBe(occupied - 4);
+  expect(await tasks()).toEqual(before);
+  const { rows } = await pool.query('SELECT task_id,status,ended_at,result FROM task_runs WHERE task_id=ANY($1)', [ids]);
+  for (const [index, id] of ids.entries()) {
+    const run = rows.find(row => row.task_id === id);
+    if (index === 3) expect(run.status).toBe('failed');
+    else expect(run).toMatchObject({ status: 'running', ended_at: null });
+    if (id === active) expect(run.result).toEqual({});
+    else expect(run.result.managed_coding_exit).toMatchObject({ task_id: id, exit_code: 1 });
+  }
+  await pool.query('UPDATE tasks SET claimed_at=NOW() WHERE id=$1', [ids[0]]);
+  await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{current_run_id}',to_jsonb($2::text)) WHERE id=$1", [ids[1], randomUUID()]);
+  expect((await slots()).map(row => row.id).sort()).toEqual([active, ids[0], ids[1]].sort());
+  expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [ids])).rows).toHaveLength(4);
 });

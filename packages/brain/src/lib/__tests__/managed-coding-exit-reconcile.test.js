@@ -22,19 +22,7 @@ function fixture({ receipt = exited, launchReceipt = launch } = {}) {
   const writes = [];
   const query = vi.fn(async (sql, params = []) => {
     if (/^(BEGIN|COMMIT|ROLLBACK)$/i.test(sql.trim())) return { rows: [], rowCount: 0 };
-    if (/^\s*SELECT/i.test(sql)) return { rows: [structuredClone(task)] };
-    if (/UPDATE\s+tasks/i.test(sql)) {
-      expect(sql).toMatch(/claimed_by/i);
-      expect(sql).toMatch(/claimed_at/i);
-      expect(sql).toMatch(/current_run_id/i);
-      expect(params).toContain(taskId);
-      expect(params).toContain(runId);
-      expect(params).toContain(task.claimed_by);
-      if (task.status !== 'in_progress') return { rows: [], rowCount: 0 };
-      task.status = 'failed';
-      writes.push('task');
-      return { rows: [{ ...task }], rowCount: 1 };
-    }
+    if (/^\s*SELECT/i.test(sql)) return { rows: writes.includes('run') ? [] : [structuredClone(task)] };
     if (/INSERT\s+INTO\s+task_events/i.test(sql)) { writes.push('event'); return { rows: [], rowCount: 1 }; }
     throw new Error(`Unexpected database operation: ${sql}`);
   });
@@ -55,17 +43,17 @@ function fixture({ receipt = exited, launchReceipt = launch } = {}) {
 }
 
 describe('受管编码进程退出对账', () => {
-  it('只回收已绑定的非零退出，记录原任务与运行，重复执行不重复写入', async () => {
+  it('只回收已绑定的非零退出，保留原任务，重复执行不重复写入', async () => {
     const f = fixture();
     await f.run();
     expect(f.inspect).toHaveBeenCalledOnce();
     expect(f.inspect).toHaveBeenCalledWith(expect.objectContaining(identity));
-    expect(f.task.status).toBe('failed');
-    expect(f.writes.filter(x => x === 'task')).toHaveLength(1);
+    expect(f.task.status).toBe('in_progress');
+    expect(f.writes).toEqual(['run', 'event']);
     expect(f.finishRun).toHaveBeenCalledOnce();
     expect(f.finishRun).toHaveBeenCalledWith(expect.objectContaining({ runId, status: 'failed', exitCode: 1 }), expect.anything());
     await f.run();
-    expect(f.writes.filter(x => x === 'task')).toHaveLength(1);
+    expect(f.writes).toEqual(['run', 'event']);
     expect(f.finishRun).toHaveBeenCalledOnce();
   });
 
@@ -75,6 +63,7 @@ describe('受管编码进程退出对账', () => {
     ['退出码未知', { ...exited, exit_code: null }],
     ['运行身份不符', { ...exited, run_id: '33333333-3333-4333-8333-333333333333' }],
     ['任务身份不符', { ...exited, task_id: '44444444-4444-4444-8444-444444444444' }],
+    ...['repo', 'branch', 'machine_id', 'account_id'].map(key => [key + ' 不符', { ...exited, [key]: 'other' }]),
     ['验签失败', new Error('invalid_signature')],
     ['无回执', null],
   ])('%s时保留现状', async (_case, receipt) => {
@@ -93,13 +82,13 @@ describe('受管编码进程退出对账', () => {
   });
 });
 
-it('定时收割仅对已领取且超过宽限期的 Toonflow 运行逐项核验，单项失败不影响其他任务', async () => {
+it('定时收割仅对已领取且超过宽限期的受管运行逐项核验，单项失败不影响其他任务', async () => {
   const pool = { query: vi.fn(async () => ({ rows: [{ id: taskId }, { id: runId }] })) };
   const reconcile = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({ status: 'failed' });
   await createManagedCodingExitReaper({ reconcile })(pool);
   expect(pool.query).toHaveBeenCalledOnce();
   const sql = pool.query.mock.calls[0][0];
-  expect(sql).toMatch(/toonflow_managed_coding/);
+
   expect(sql).toMatch(/in_progress/);
   expect(sql).toMatch(/interval/);
   expect(reconcile).toHaveBeenCalledTimes(2);

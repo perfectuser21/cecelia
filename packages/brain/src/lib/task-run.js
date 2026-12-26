@@ -22,6 +22,16 @@ import {FAILURE_STATUSES,sanitizeWorkflowFailure} from './workflow-failure.js';
 import {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt} from './task-run-fields.js';
 export {normalizeRunStatus, buildRunContext, buildRunResult, extractStageReceipt, detectBareRuns} from './task-run-fields.js';
 import {commonRunnerExecutionContext,commonRunnerLaunch} from './common-runner-identity.js';
+
+export async function recordPendingCodingExit(db, record) {
+  const saved = await db.query(`
+    UPDATE task_runs SET result=COALESCE(result,'{}'::jsonb) || $3::jsonb, updated_at=NOW()
+    WHERE task_id=$1 AND run_id=$2 AND status='running' AND ended_at IS NULL
+      AND result->'managed_coding_exit' IS NULL`,
+  [record.task_id, record.run_id, { managed_coding_exit: record }]);
+  if (saved.rowCount !== 1) throw new Error('managed_coding_exit_run_changed');
+}
+
 /** 原adapter首次创建的未启动标记只消费一次；调用方必须持原授权事务。 */
 export async function reserveCommonRunnerWorkerRoute({taskId,runId,route,identity,nonce},{transactionClient:db}={}) {
   if(!db?.query)throw Error('common_runner_route_transaction_required');
