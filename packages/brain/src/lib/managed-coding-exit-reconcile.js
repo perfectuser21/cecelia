@@ -30,12 +30,8 @@ export async function reconcileManagedCodingExit({ pool, taskId }, {
       observed_at: new Date().toISOString(), retry_safe: false };
     const pendingDelivery = Boolean(current.result?.ship_candidate);
     if (pendingDelivery) {
-      const saved = await db.query(`
-        UPDATE task_runs SET result=COALESCE(result,'{}'::jsonb) || $3::jsonb, updated_at=NOW()
-        WHERE task_id=$1 AND run_id=$2 AND status='running' AND ended_at IS NULL
-          AND result->'managed_coding_exit' IS NULL`,
-      [taskId, identity.run_id, { managed_coding_exit: record }]);
-      if (saved.rowCount !== 1) throw new Error('managed_coding_exit_run_changed');
+      const { recordPendingCodingExit } = await import('./task-run.js');
+      await recordPendingCodingExit(db, record);
     } else {
       const finished = await finish({ runId: identity.run_id, status: 'failed', exitCode: receipt.exit_code,
         artifacts: current.artifacts, error: 'managed_coding_worker_exited', result: { managed_coding_exit: record } },
