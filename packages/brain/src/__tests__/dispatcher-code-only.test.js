@@ -115,7 +115,7 @@ const selectOptions = () => mockSelectNextDispatchableTask.mock.calls.map(([, , 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
-  vi.spyOn(fleet, 'getFleetStatus').mockImplementation(() => _fleet);
+  vi.spyOn(fleet, 'getScriptHostStatus').mockImplementation(host => _fleet.find(machine => machine.id === host));
   mockQuery.mockReset();
   _candidatePool = [];
   _budget = closedBudget();
@@ -197,7 +197,7 @@ describe('代码调度复核目标机压力', () => {
   }
 
   beforeEach(async () => {
-    fleet.getFleetStatus.mockRestore();
+    fleet.getScriptHostStatus.mockRestore();
     vi.useFakeTimers();
     await seedExecutionDirectoryFixture({ machineIds: [] });
     fleet.startFleetRefresh();

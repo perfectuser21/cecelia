@@ -205,7 +205,7 @@ export async function recheckScriptPressure(target, deadline) {
   clearTimeout(timer);
   const currentEntry = _cache.get(target.id);
   if (currentEntry !== previous || scriptChecks.get(previous) !== (pending ?? check)) {
-    return getFleetStatus({ script: true }).find(machine => machine.id === target.id);
+    return getScriptHostStatus(target.id);
   }
   const admission_reason = cachedResourceReason(sample);
   if (admission_reason) {
@@ -245,36 +245,43 @@ export function stopFleetRefresh() {
  * 获取所有编程机器的资源状态
  * @returns {Array<{id, role, online, physicalCapacity, effectiveSlots, pressure, stats, lastUpdated, last_ping_at, offline_reason}>}
  */
-export function getFleetStatus({ script = false } = {}) {
-  return [..._cache.values()].map(cached => {
-    const entry = script && cached.online && cached.scriptHigh ? cached.scriptHigh : cached;
-    const admission_reason = cachedResourceReason(entry);
-    const stale = admission_reason === 'worker_health_stale';
-    // 数据过期时整体降级为 offline，但保留原始 offline_reason（或标 no_ping_grace_exceeded）
-    const online = entry.online && !admission_reason;
-    const offline_reason = online
-      ? null
-      : (entry.offline_reason || (stale ? 'no_ping_grace_exceeded' : null));
+export function getFleetStatus() {
+  return [..._cache.values()].map(entry => hostStatus(entry));
+}
 
-    return {
-      id: cached.id,
-      role: cached.role,
-      online,
-      physicalCapacity: entry.physicalCapacity,
-      effectiveSlots: online ? entry.effectiveSlots : 0,
-      pressure: online ? entry.pressure : 1,
-      gpu: projectGpuObservation({...entry.stats?.gpu,schema_version:'fleet-gpu-observation/v1',scope:'host'}),
-      cpu: entry.stats?.cpu || null,
-      memory: entry.stats?.memory || null,
-      disk: entry.stats?.disk || null,
-      observed_at: Number.isFinite(entry.stats?.observedAt)
-        ? new Date(entry.stats.observedAt).toISOString() : null,
-      lastUpdated: entry.lastUpdated,
-      last_ping_at: entry.last_ping_at ?? null,
-      offline_reason,
-      admission_reason,
-    };
-  });
+export function getScriptHostStatus(id) {
+  const cached = _cache.get(id);
+  if (!cached) return;
+  return hostStatus(cached, cached.online && cached.scriptHigh ? cached.scriptHigh : cached);
+}
+
+function hostStatus(cached, entry = cached) {
+  const admission_reason = cachedResourceReason(entry);
+  const stale = admission_reason === 'worker_health_stale';
+  // 数据过期时整体降级为 offline，但保留原始 offline_reason（或标 no_ping_grace_exceeded）
+  const online = entry.online && !admission_reason;
+  const offline_reason = online
+    ? null
+    : (entry.offline_reason || (stale ? 'no_ping_grace_exceeded' : null));
+
+  return {
+    id: cached.id,
+    role: cached.role,
+    online,
+    physicalCapacity: entry.physicalCapacity,
+    effectiveSlots: online ? entry.effectiveSlots : 0,
+    pressure: online ? entry.pressure : 1,
+    gpu: projectGpuObservation({...entry.stats?.gpu,schema_version:'fleet-gpu-observation/v1',scope:'host'}),
+    cpu: entry.stats?.cpu || null,
+    memory: entry.stats?.memory || null,
+    disk: entry.stats?.disk || null,
+    observed_at: Number.isFinite(entry.stats?.observedAt)
+      ? new Date(entry.stats.observedAt).toISOString() : null,
+    lastUpdated: entry.lastUpdated,
+    last_ping_at: entry.last_ping_at ?? null,
+    offline_reason,
+    admission_reason,
+  };
 }
 
 /**
