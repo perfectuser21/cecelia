@@ -43,6 +43,9 @@ beforeAll(async () => {
   await fx.pool.query(`CREATE TABLE workflows(id uuid PRIMARY KEY, status text);
     ALTER TABLE task_runs ADD COLUMN workflow_id uuid;
     ALTER TABLE tasks ADD COLUMN trigger_source text;
+    CREATE TABLE system_registry(id uuid, type text, name text, status text, metadata jsonb);
+    CREATE TABLE work_routing_receipts(id uuid, task_id uuid, source text, source_id text,
+      canonical_task_type text, evidence jsonb, created_at timestamptz);
     CREATE TABLE alertness_escalations(id serial PRIMARY KEY, timestamp timestamptz, actions_taken jsonb)`);
   const router = (await import('../../routes/task-tasks.js')).default;
   app = express().use(express.json()).use('/api/brain/tasks', router);

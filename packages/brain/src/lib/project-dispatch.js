@@ -1,3 +1,4 @@
+import { deterministicScriptSql } from './code-script-policy.js';
 import managed from '../../scripts/fleet-worker/managed-coding-repositories.cjs';
 import { transaction } from '../execution-directory/store.js';
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
@@ -45,7 +46,8 @@ export async function projectAllowsDispatch(db, task, fields, lock = false) {
 
 export async function claimDispatchCandidate(pool, candidate, claimerId, { toonflow, workspace, codeOnly } = {}) {
   const project = !codeOnly && candidate.project_id != null;
-  const checkPayload = project || toonflow || workspace;
+  const sample = codeOnly && candidate.payload?.node_onboarding?.mode === 'sample';
+  const checkPayload = project || toonflow || workspace || sample;
   const params = [claimerId, candidate.id];
   if (checkPayload) params.push(candidate.payload);
   const excludedTypesIdx = params.push([...TICK_DISPATCH_EXCLUDED]);
@@ -54,6 +56,7 @@ export async function claimDispatchCandidate(pool, candidate, claimerId, { toonf
     `UPDATE tasks SET claimed_by = $1, claimed_at = NOW()
      WHERE id = $2 AND status = 'queued'${checkPayload ? ' AND payload IS NOT DISTINCT FROM $3::jsonb' : ''}
        ${project ? 'AND project_id = $5 AND task_type = $6' : codeOnly ? '' : 'AND project_id IS NULL'}
+       ${sample ? `AND ${deterministicScriptSql('tasks')}` : ''}
        AND ${tickTaskOwnershipSql('tasks', excludedTypesIdx)}
        AND xmin = (SELECT observed.xmin FROM tasks observed WHERE observed.id = $2)
        AND NOT ${nativeAgentOwnerSql('tasks.id')}

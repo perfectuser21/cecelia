@@ -1,3 +1,4 @@
+import { sampleAuthority } from './node-onboarding/sample-authority.js';
 import { normalizeDirectContractSeed } from './direct-contract-seed.js';
 import { isDeepStrictEqual } from 'node:util';
 import managedRepositories from '../scripts/fleet-worker/managed-coding-repositories.cjs';
@@ -281,6 +282,10 @@ export async function createRoutedTask(db, request, repositoryFacts = null, opti
     // 调用方沿用旧 kernel 元数据（如 GP 签字 metadata）时不把 kernel-v1 标记带进现役开发单
     delete payload.harness_runtime;
     delete payload.harness_mode;
+    if (payload[sampleAuthority]) {
+      decision.evidence.node_sample = { ...payload[sampleAuthority], payload };
+      delete payload[sampleAuthority];
+    }
     if (existing.rows[0]) {
       const previous = existing.rows[0];
       const persisted = previous.persisted_receipt;

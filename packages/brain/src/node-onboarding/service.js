@@ -1,4 +1,6 @@
 import { adoptReceipt, registryIdentity, registryTarget, requireAdoption } from './registry-adoption.js';
+import { sampleAuthority, PROBE_INTERVAL_MS, verifiedEnrollmentSql } from './sample-authority.js';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { clearMachineCache } from '../routing/load-machines.js';
 import {createLinuxOnboardingFlow} from '../linux-pool/onboarding-flow.js';
@@ -9,7 +11,7 @@ import {
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const META = "payload->'node_onboarding'";
-const PROBE_INTERVAL_MS = 120_000;
+
 const taskCreator = async (args, internal) => (await import('../actions.js')).createTask(args, internal);
 
 export function createOnboardingService({ pool, createTask = taskCreator, config = {}, now = () => new Date(), execution=createLinuxOnboardingFlow({pool,createTask}) }) {
@@ -40,7 +42,7 @@ export function createOnboardingService({ pool, createTask = taskCreator, config
     return rows[0];
   }
 
-  async function enqueue(db, meta, attempt = 0) {
+  async function enqueue(db, meta, attempt = 0, enrollment) {
     const script = buildOnboardingScript(meta.id, meta.request, meta.mode, config);
     const result = await createTask({
       db, task_type: 'script_run', title: `${meta.mode === 'enroll' ? '接入机器' : '采集节点健康'}：${meta.request.name}（${meta.id}/${attempt}）`,
@@ -48,7 +50,11 @@ export function createOnboardingService({ pool, createTask = taskCreator, config
       priority: 'P2', allow_unscoped: true, source: 'api',
       source_id: `node-onboarding:${meta.id}:${meta.mode}:${attempt}`,
       executor_kind: 'script', trigger_source: 'node_onboarding',
-      payload: { ...script, node_onboarding: { ...meta, attempt, reconciled: false } },
+      payload: {
+        ...script, node_onboarding: { ...meta, attempt, reconciled: false },
+        ...(enrollment && { runtime_requires_llm: false,
+          [sampleAuthority]: { enroll_id: enrollment.id, enroll_version: enrollment.version } }),
+      },
     });
     if (!result?.success || !result.task?.id) throw enrollmentError('接入任务未能登记', 503);
     return result.task;
@@ -206,18 +212,26 @@ export function createOnboardingService({ pool, createTask = taskCreator, config
       await transaction(async db => {
         await lock(db, `probe:${row.id}`);
         const { rows: machines } = await db.query('SELECT * FROM system_registry WHERE id=$1 FOR UPDATE', [row.id]);
-        const machine=machines[0],meta = machine?.metadata?.onboarding;
-        if (!meta || new Date(meta.next_probe_at) > now()) return;
-        const source=(await db.query(`SELECT * FROM tasks WHERE ${META}->>'id'=$1 AND ${META}->>'mode'='enroll'
-          AND status IN ('completed','completed_no_pr') AND ${META}->>'reconciled'='true' ORDER BY created_at DESC,id DESC LIMIT 1`,[machine.id])).rows[0];
-        const trusted=source?.payload?.node_onboarding;
-        if(!trusted||trusted.request.name!==machine.name||requestHash(trusted.request)!==trusted.request_hash)return;
-        try{validateReceipt(source,source.completed_at);}catch{return;}
+        const machine = machines[0], meta = machine?.metadata?.onboarding;
+        if (machine?.type !== 'machine' || machine.status !== 'active' || meta?.state !== 'managed'
+          || meta.id !== machine.id || !UUID.test(meta.task_id) || new Date(meta.next_probe_at) > now()) return;
+        const { rows: [source] } = await db.query(
+          `SELECT enrollment.*, enrollment.xmin::text AS version ${verifiedEnrollmentSql}
+           AND enrollment.id=$1 AND enrollment.payload#>>'{node_onboarding,id}'=$2`, [meta.task_id, machine.id]);
+        const trusted = source?.payload?.node_onboarding;
+        if (!trusted || trusted.request?.name !== machine.name || !source.completed_at) return;
+        try {
+          if (requestHash(trusted.request) !== trusted.request_hash) return;
+          const expected = buildOnboardingScript(machine.id, trusted.request, 'enroll', config);
+          const { host, cmd, env, timeout_sec, cwd, artifact_paths } = source.payload;
+          if (cwd != null || artifact_paths != null || !isDeepStrictEqual({ host, cmd, env, timeout_sec }, expected)) return;
+          validateReceipt(source, source.completed_at);
+        } catch { return; }
         const { rows: active } = await db.query(
           `SELECT id FROM tasks WHERE ${META}->>'id'=$1 AND ${META}->>'mode'='sample'
            AND status IN ('queued','in_progress','blocked') LIMIT 1`, [machine.id]);
         if (active.length) return;
-        await enqueue(db, { id: machine.id, request: trusted.request, mode: 'sample' }, now().getTime());
+        await enqueue(db, { id: machine.id, request: trusted.request, mode: 'sample' }, now().getTime(), source);
         await db.query(
           `UPDATE system_registry SET metadata=jsonb_set(metadata,'{onboarding,next_probe_at}',$2::jsonb) WHERE id=$1`,
           [row.id, JSON.stringify(new Date(now().getTime() + PROBE_INTERVAL_MS).toISOString())]);
