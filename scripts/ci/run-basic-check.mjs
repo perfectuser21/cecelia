@@ -41,6 +41,7 @@ export function commandsFor(component, shard) {
           'src/__tests__/integration/task-lease-device-pool.pg.integration.test.js',
           'src/__tests__/integration/task-lifecycle.pg.integration.test.js',
           'src/__tests__/integration/recurring-engine.pg.integration.test.js',
+          'src/__tests__/integration/script-settlement.pg.integration.test.js',
           'src/__tests__/integration/retired-qa-cancel.pg.integration.test.js',
           'src/__tests__/integration/skill-registry-binding.pg.integration.test.js',
           'src/__tests__/integration/alertness-queue-diagnosis.pg.integration.test.js',

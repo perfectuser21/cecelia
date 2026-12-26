@@ -18,7 +18,7 @@ export {redactEnvValues} from './script-settlement.js';
  * 幂等（硬约束 3）：run_id = script-<task.id>-a<第几次尝试>，确定性；远端 .pid/.exit 已在就回 ALREADY，
  * 绝不起第二个进程。ssh 超时 ≠ 远端没起来，所以派发失败重试一次是安全的。
  *
- * 失败如实（硬约束 4）：exit≠0 / 超时原样收割。先按 retry-policy 的 script_exec 类重排（一次重试，
+ * 失败如实（硬约束 4）：exit≠0 / 超时原样收割。确定阻断的定时只读巡检直接失败，其余按 script_exec 重排（一次重试，
  * payload.script_attempts[] 记每次 run_id/exit/错误），耗尽后 finalizeTask(failed) 带 exit code 与截断 stderr。
  * 成功终态写 completed（不是 completed_no_pr）：hard 依赖门禁只放行 completed，脚本步后面挂 agent 步必须能放行。
  *
@@ -408,7 +408,7 @@ export async function triggerScriptRun(task, deps = {}) {
 
 /**
  * 收割在跑的 script_run：远端 .exit 落地即结算。
- * 三态：exit 0 → completed；exit≠0/超时 → 按 retry-policy 重排或 failed；NO_EXIT → 一律不动（还在跑），
+ * 三态：exit 0 → completed；exit≠0/超时 → 由 settleScriptRun 决定重排或 failed；NO_EXIT → 一律不动（还在跑），
  * 卡死交给活性合同 script（staleMinutes 75 + onStale fail）。每轮10项按UUID游标轮转、最多4个SSH并发，每条20s。
  */
 export async function reapScriptRuns(pool, deps = {}) {
@@ -432,7 +432,7 @@ export function reapLegacyScriptRuns(pool, deps = {}) {
 async function reapLegacyBatch(pool, deps, state) {
   const execFileFn = deps.execFileFn ?? transport.execFileFn ?? nodeExecFile;
   const { rows } = await pool.query(
-    `SELECT id, payload FROM tasks
+    `SELECT id, payload, task_type, executor_kind, trigger_source, recurring_task_id FROM tasks
       WHERE task_type = 'script_run' AND status = 'in_progress' AND executor_kind = 'script'
         AND payload->>'script_run_id' IS NOT NULL AND payload->>'script_reservation_id' IS NULL
       ORDER BY ($1::uuid IS NULL OR id > $1::uuid) DESC, id ASC

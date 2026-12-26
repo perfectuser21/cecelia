@@ -2,6 +2,7 @@ import {finalizeTask} from './lib/task-terminal.js';
 import {finishRun,extractWorkflowRunReceipt} from './lib/task-run.js';
 import {recordTaskEventSafe} from './lib/task-event-log.js';
 import {getBackoffMs} from './lib/retry-policy.js';
+import {SCRIPT_LIMITS} from './lib/script-task-spec.js';
 import {redactFailureText} from './lib/workflow-failure.js';
 
 export function redactEnvValues(text, env) {
@@ -10,6 +11,44 @@ export function redactEnvValues(text, env) {
   values.sort((a, b) => b.length - a.length);
   for (const v of values) out = out.split(v).join('***');
   return out;
+}
+
+const CHECK_REASONS = new Set([
+  '缺角色回执', '来源格式错误', '缺带时区的来源时间', '来源时间超出最近3小时', '来源时间超出最近24小时',
+  '角色状态阻断或未知', '旧库绑定停用或失效', '缺回执摘要', '缺回执明细', '角色仍在等待',
+  '范围格式错误', '本机范围不符', '独立窗口已过期', '独立窗口范围不符', '独立窗口待核',
+  '独立窗口采集时间不符', '独立窗口文件不可信', '独立窗口目录不可信', '独立窗口证据不全',
+  '商品归属或审核待核', '角色读取失败',
+]);
+
+function validCheckBlockers(blockers) {
+  if (!blockers || typeof blockers !== 'object' || Array.isArray(blockers)) return false;
+  const entries = Object.entries(blockers);
+  return entries.length > 0 && entries.every(([role, reasons]) =>
+    ['market', 'production', 'operations', 'review'].includes(role)
+    && Array.isArray(reasons) && reasons.length > 0 && reasons.every(reason => CHECK_REASONS.has(reason)));
+}
+
+function blockedCommerceCheck(row, parsed) {
+  const { payload } = row;
+  if (row.task_type !== 'script_run' || row.executor_kind !== 'script' || row.trigger_source !== 'recurring'
+    || !row.recurring_task_id || row.recurring_task_id !== payload?.recurring_task_id
+    || typeof payload.recurring_slot !== 'string' || !payload.recurring_slot || payload.work_kind !== 'operations' || payload.runtime_requires_llm !== false
+    || payload.commerce_skill !== 'commerce-operations' || payload.commerce_activity !== 'check'
+    || typeof payload.commerce_evidence_revision !== 'string' || !/^[a-f0-9]{40}$/.test(payload.commerce_evidence_revision)
+    || payload.script_reservation_id != null || payload.script_managed
+    || parsed.exit !== 1 || parsed.timedOut !== false || parsed.failureCode != null
+    || parsed.logs_truncated || parsed.logs_unavailable || parsed.stderr !== '' || typeof parsed.stdout !== 'string'
+    || Buffer.byteLength(parsed.stdout) >= SCRIPT_LIMITS.MAX_STDOUT_BYTES) return null;
+
+  const text = parsed.stdout.replace(/\r?\n$/, '');
+  let receipt;
+  try { receipt = JSON.parse(text); } catch { return null; }
+  if (!row.id || receipt?.task_id !== row.id || receipt.activity !== 'check'
+    || receipt.status !== '业务阻断' || receipt.exit !== 1) return null;
+  const fields = Object.keys(receipt).length;
+  if (fields !== 4 && !(fields === 5 && validCheckBlockers(receipt.blockers))) return null;
+  return JSON.stringify(receipt) === text.replace(/[ \t]/g, '') ? receipt : null;
 }
 
 export async function settleScriptRun(pool, row, parsed, { hostId, runId, reservationId = null }) {
@@ -47,6 +86,12 @@ export async function settleScriptRun(pool, row, parsed, { hostId, runId, reserv
     return 'completed';
   }
 
+  const blocked = reservationId === null && workflowReceipt?.status === '业务阻断' && blockedCommerceCheck(row, parsed);
+  if (blocked && payload.script_run_id !== runId) return 'skipped';
+  if (blocked?.blockers) {
+    workflowReceipt.blockers = Object.fromEntries(Object.entries(blocked.blockers).map(([role, reasons]) =>
+      [redactFailureText(role, env), reasons.map(reason => redactFailureText(reason, env))]));
+  }
   const code = parsed.failureCode ?? (parsed.timedOut ? 'script_timeout' : `script_exit_${parsed.exit}`);
   await finishRun({
     runId,
@@ -61,7 +106,7 @@ export async function settleScriptRun(pool, row, parsed, { hostId, runId, reserv
     stderr_tail: stderr.slice(-500), ended_at: new Date().toISOString(),
   }];
 
-  const backoffMs = getBackoffMs('script_exec', prior.length);
+  const backoffMs = blocked ? null : getBackoffMs('script_exec', prior.length);
   if (backoffMs !== null) {
     const nextRunAt = new Date(Date.now() + backoffMs).toISOString();
     const requeued = await pool.query(
@@ -80,7 +125,8 @@ export async function settleScriptRun(pool, row, parsed, { hostId, runId, reserv
     return 'retried';
   }
 
-  const firstErrLine = stderr.split('\n').map((l) => l.trim()).find(Boolean);
+  const firstErrLine = blocked ? workflowReceipt.status : stderr.split('\n').map((l) => l.trim()).find(Boolean);
+  if (blocked) authority.where = { sql: "payload->>'script_run_id'=$1 AND payload->>'script_reservation_id' IS NULL", params: [runId] };
   const settled=await finalizeTask(pool, row.id, 'failed', {
     ...authority,
     set: {
