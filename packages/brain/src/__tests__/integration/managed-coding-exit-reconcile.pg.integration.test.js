@@ -146,7 +146,7 @@ function signedReaper(reply, emit = vi.fn()) {
     const request = { ...fields, request_nonce: randomUUID() };
     const { invalid, ...changes } = await reply(fields);
     const receipt = { ...request, schema_version: 'fleet-coding-inspect/v1', status: 'exited',
-      exit_code: 0, signal: null, ...changes };
+      ...(changes.status === 'running' ? {} : { exit_code: 0, signal: null }), ...changes };
     const signature = createHmac('sha256', invalid ? randomUUID() : token).update(JSON.stringify(receipt)).digest('hex');
     return inspectCodingLaunch({ endpoint: 'https://worker.fixture', identity: request, token,
       fetchFn: async () => new Response(JSON.stringify({ receipt, signature })) });
@@ -179,13 +179,16 @@ it('巡检并发结算终态和已被替换的旧运行，保留任务、证据�
 it('签名错误、运行身份冲突、仍在途、无退出码和核验期间切换任务均不结算', async () => {
   const cases = [{ invalid: true }, { run_id: randomUUID() }, { status: 'running' }, { exit_code: null }, {}];
   const fixtures = await Promise.all(cases.map(() => seedRun('completed')));
+  const inspected = new Set();
   const reap = signedReaper(async ({ task_id }) => {
+    inspected.add(task_id);
     const index = fixtures.findIndex(x => x.id === task_id);
     if (index === 4) await pool.query("UPDATE tasks SET status='in_progress' WHERE id=$1", [task_id]);
     return cases[index];
   });
   await reap(pool);
   const ids = fixtures.map(x => x.id);
+  expect(ids.every(id => inspected.has(id))).toBe(true);
   expect((await pool.query("SELECT * FROM task_runs WHERE task_id=ANY($1) AND status='running' AND ended_at IS NULL", [ids])).rows).toHaveLength(5);
   expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [ids])).rows).toHaveLength(0);
 });
