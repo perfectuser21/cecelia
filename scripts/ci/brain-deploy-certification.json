@@ -1,5 +1,6 @@
 {
-  "schema": "brain-deploy-certification/v1",
-  "policy_id": "brain-deploy-git-tree-five-paths-v1",
-  "consumer_tree_sha256": "3158568183f3626667adeb39e4d367ed71eeccbeee87981464d694e35b9bcebf"
+  "schema": "brain-deploy-certification/v2",
+  "policy_id": "brain-deploy-separate-tests-v2",
+  "consumer_tree_sha256": "bab1d411bc58f8a1a9bc9cc33dc4e1d52bbc8cc7f22d39ad14713836a226d005",
+  "test_consumer_tree_sha256": "401ecc526830ed6f42dae4837df12f33ead1133b8039ef1c49e599366b35d28b"
 }

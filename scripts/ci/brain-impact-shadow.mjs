@@ -17,6 +17,7 @@ const consumers = {
   workflows: /^packages\/workflows\//,
   pipeline: /^(\.github\/workflows\/|scripts\/ci\/)/,
   director: /^(packages\/mcp-readonly\/(director\.js|package\.json|src\/(director.*|redact)\.js)|scripts\/deploy\/director-host\.sh)$/,
+  dashboard: /^apps\/dashboard\//,
   document: /^(\.prd|\.dod|DoD)\.md$/,
 };
 
@@ -57,6 +58,7 @@ try {
 const rebuild = ['image', 'dependencies', 'runtime', 'database', 'build'].some(key => inputs.has(key));
 process.stdout.write(JSON.stringify({
   inputs: [...inputs].sort(), director,
+  ...(inputs.has('dashboard') && { dashboard: 'delivery_unverified' }),
   brain: rebuild ? 'rebuild' : 'unproven',
   host: inputs.has('host') || inputs.has('skills') ? 'review' : 'unproven',
   revision_changed: before !== target,
