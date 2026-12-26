@@ -21,6 +21,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockQuery = vi.fn();
 vi.mock('../db.js', () => ({ default: { query: (...args) => mockQuery(...args) } }));
 
+import { deterministicScriptSql } from '../lib/code-script-policy.js';
 import { selectNextDispatchableTask } from '../dispatch-helpers.js';
 
 const ONLY_CLAUSE = /AND\s+t\.task_type\s*=\s*ANY/;
@@ -75,4 +76,16 @@ it('任务池满时仅增加限定Commander核验，普通research不能穿透',
  const [sql,params]=mockQuery.mock.calls[0];
  expect(sql).toContain("OR (t.task_type='research' AND t.payload->>'verification_transport'='openclaw-agent-v1')");
  expect(params).toContainEqual(['qiumi_task']);expect(params).not.toContainEqual(['qiumi_task','research']);
+});
+
+it('自动 KR 通道排除代码通道的同一批确定性脚本，原有调用不变', async () => {
+  await selectNextDispatchableTask(null, [], { codeOnly: true });
+  await selectNextDispatchableTask(['g1'], ['done'], { excludeCode: true });
+  await selectNextDispatchableTask(['g1'], []);
+  const [[code], [regular, params], [manual]] = mockQuery.mock.calls;
+  const predicate = deterministicScriptSql('t');
+  expect(code).toContain(`AND ${predicate}`);
+  expect(regular).toContain(`AND NOT ${predicate}`);
+  expect(params).toContainEqual(['done']);
+  expect(manual).not.toContain(`AND NOT ${predicate}`);
 });

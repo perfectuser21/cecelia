@@ -119,6 +119,7 @@ export async function selectNextDispatchableTask(goalIds, excludeIds = [], optio
       AND ${tickTaskOwnershipSql('t', excludedTypesIdx)}
       AND NOT ${nativeAgentOwnerSql('t.id')}
       ${excludeClause}
+      ${options.excludeCode ? `AND NOT ${deterministicScriptSql('t')}` : ''}
       ${onlyTypesClause}
       AND (
         t.payload->>'next_run_at' IS NULL
