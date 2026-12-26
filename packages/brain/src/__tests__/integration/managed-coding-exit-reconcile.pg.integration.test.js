@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { reconcileManagedCodingExit } from '../../lib/managed-coding-exit-reconcile.js';
@@ -25,7 +25,7 @@ beforeAll(async () => {
   await pool.query(`CREATE TABLE tasks(id uuid PRIMARY KEY,task_type text,status text,executor_kind text,claimed_by text,
     claimed_at timestamptz,completed_at timestamptz,updated_at timestamptz,error_message text,payload jsonb,result jsonb);
     CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text UNIQUE,status text,
-      ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
+      started_at timestamptz DEFAULT NOW(),ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
     CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT NOW())`);
   await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
     VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
@@ -123,4 +123,69 @@ it('跨仓五个占位中四个确认退出，只保留在途占位和全部交�
   await pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{current_run_id}',to_jsonb($2::text)) WHERE id=$1", [ids[1], randomUUID()]);
   expect((await slots()).map(row => row.id).sort()).toEqual([active, ids[0], ids[1]].sort());
   expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [ids])).rows).toHaveLength(4);
+});
+
+async function seedRun(status, replaced = false) {
+  const id = randomUUID(), run = randomUUID(), current = replaced ? randomUUID() : run;
+  await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,payload,result)
+    VALUES($1,'codex_dev',$2,'external-worker',$3,$4)`,
+  [id, status, { base_repo: identity.repo, branch: identity.branch, current_run_id: current },
+    { ship_candidate: { current_run_id: current } }]);
+  for (const key of new Set([run, current])) {
+    await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context,result)
+      VALUES($1,$2,'running',$3,$4)`, [id, key, { coding_launch: { ...launch, task_id: id, run_id: key } },
+      { artifacts: ['proof'], evidence: 'keep' }]);
+  }
+  return { id, run, current };
+}
+
+function signedReaper(reply, emit = vi.fn()) {
+  const token = randomUUID();
+  const inspect = async ({ pool: db, ...fields }) => {
+    const { inspectCodingLaunch } = await import('../../execution-directory/coding-worker.js');
+    const request = { ...fields, request_nonce: randomUUID() };
+    const { invalid, ...changes } = await reply(fields);
+    const receipt = { ...request, schema_version: 'fleet-coding-inspect/v1', status: 'exited',
+      exit_code: 0, signal: null, ...changes };
+    const signature = createHmac('sha256', invalid ? randomUUID() : token).update(JSON.stringify(receipt)).digest('hex');
+    return inspectCodingLaunch({ endpoint: 'https://worker.fixture', identity: request, token,
+      fetchFn: async () => new Response(JSON.stringify({ receipt, signature })) });
+  };
+  return createManagedCodingExitReaper({ inspect, emit, reconcile: vi.fn(), recover: vi.fn() });
+}
+
+it('巡检并发结算终态和已被替换的旧运行，保留任务、证据和当前候选', async () => {
+  const done = await seedRun('completed'), old = await seedRun('in_progress', true);
+  const pending = await seedRun('in_progress');
+  const snapshot = async () => (await pool.query('SELECT * FROM tasks ORDER BY id')).rows;
+  const before = await snapshot(), emit = vi.fn();
+  const reap = signedReaper(({ run_id }) => ({ exit_code: run_id === old.run ? 7 : 0 }), emit);
+  await Promise.all([reap(pool), reap(pool)]);
+  await reap(pool);
+  expect(await snapshot()).toEqual(before);
+  for (const [key, status, code] of [[done.run, 'success', 0], [old.run, 'failed', 7],
+    [old.current, 'running'], [pending.run, 'running']]) {
+    const { rows: [row] } = await pool.query('SELECT * FROM task_runs WHERE run_id=$1', [key]);
+    expect(row.status).toBe(status);
+    expect(row.ended_at === null).toBe(status === 'running');
+    expect(row.result).toMatchObject({ artifacts: ['proof'], evidence: 'keep' });
+    if (code !== undefined) expect(row.result.managed_coding_exit).toMatchObject({ run_id: key, exit_code: code });
+    else expect(row.result.managed_coding_exit).toBeUndefined();
+  }
+  expect(emit).toHaveBeenCalledTimes(2);
+  expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [[done.id, old.id]])).rows).toHaveLength(2);
+});
+
+it('签名错误、运行身份冲突、仍在途、无退出码和核验期间切换任务均不结算', async () => {
+  const cases = [{ invalid: true }, { run_id: randomUUID() }, { status: 'running' }, { exit_code: null }, {}];
+  const fixtures = await Promise.all(cases.map(() => seedRun('completed')));
+  const reap = signedReaper(async ({ task_id }) => {
+    const index = fixtures.findIndex(x => x.id === task_id);
+    if (index === 4) await pool.query("UPDATE tasks SET status='in_progress' WHERE id=$1", [task_id]);
+    return cases[index];
+  });
+  await reap(pool);
+  const ids = fixtures.map(x => x.id);
+  expect((await pool.query("SELECT * FROM task_runs WHERE task_id=ANY($1) AND status='running' AND ended_at IS NULL", [ids])).rows).toHaveLength(5);
+  expect((await pool.query('SELECT * FROM task_events WHERE task_id=ANY($1)', [ids])).rows).toHaveLength(0);
 });
