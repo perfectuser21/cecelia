@@ -51,15 +51,17 @@ export const MANAGED_EXIT_IDENTITY_SQL = `receipt->>'claimed_by'=tasks.claimed_b
       AND receipt @> jsonb_build_object('task_id', tasks.id, 'run_id', r.run_id, 'branch', launch->>'branch',
         'repo', launch->>'repo', 'machine_id', launch->>'machine_id', 'account_id', launch->>'account_id')`;
 
+const managedExit = `((r.status='failed' AND r.ended_at IS NOT NULL AND r.error_message='managed_coding_worker_exited'
+            AND receipt->'exit_code'=r.result->'exit_code')
+        OR (r.status='running' AND r.ended_at IS NULL AND jsonb_typeof(tasks.result->'ship_candidate')='object'))
+      AND ${MANAGED_EXIT_IDENTITY_SQL}`;
+
 export const MANAGED_CODING_LIVE_SQL = `status = 'in_progress' AND task_type = 'codex_dev' AND executor_kind = 'external-worker'
   AND NOT EXISTS (
     SELECT 1 FROM task_runs r
     CROSS JOIN LATERAL (SELECT r.context->'coding_launch' AS launch, r.result->'managed_coding_exit' AS receipt) evidence
     WHERE r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
-      AND ((r.status='failed' AND r.ended_at IS NOT NULL AND r.error_message='managed_coding_worker_exited'
-            AND receipt->'exit_code'=r.result->'exit_code')
-        OR (r.status='running' AND r.ended_at IS NULL AND jsonb_typeof(tasks.result->'ship_candidate')='object'))
-      AND ${MANAGED_EXIT_IDENTITY_SQL}
+      AND ${managedExit}
   )`;
 
 export async function countManagedCodingInProgress() {
@@ -74,6 +76,34 @@ export async function countManagedCodingInProgress() {
 }
 
 const externalWorkerTypes = Object.keys(TASK_TYPE_REGISTRY).filter(task_type => isExternalWorkerTask({ task_type }));
+
+const stoppedCoding = `${managedExit}
+  AND tasks.payload @> '{"work_kind":"coding_mutation","orchestrator":"codex-bridge"}'
+  AND NOT (tasks.payload ?| ARRAY['headed_takeover','common_runner','commander_protocol'])
+  AND tasks.payload->>'headed_manual' IS DISTINCT FROM 'true'
+  AND tasks.payload->>'parallel_worker' IS DISTINCT FROM 'true'
+  AND tasks.payload->>'branch' ~ '^cp-[a-zA-Z0-9._-]+$' AND btrim(r.run_id)<>''
+  AND launch->>'repo' ~ '^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$'
+  AND tasks.payload->'current_run_id'=to_jsonb(r.run_id) AND launch->'run_id'=to_jsonb(r.run_id)
+  AND (NOT (tasks.payload ? 'run_id') OR tasks.payload->'run_id'=to_jsonb(r.run_id))
+  AND receipt->'claimed_by'=to_jsonb(tasks.claimed_by)
+  AND receipt @> '{"retry_safe":false}' AND jsonb_typeof(receipt->'observed_at')='string'
+  AND (NOT (receipt ?| ARRAY['schema_version','status'])
+    OR receipt @> '{"schema_version":"fleet-coding-inspect/v1","status":"exited"}')
+  AND (r.status='failed' AND r.ended_at BETWEEN r.started_at AND statement_timestamp()
+    OR (r.status='running' AND candidate @> jsonb_build_object('task_id',tasks.id,'repo',launch->>'repo',
+          'stage','candidate','pr_state','OPEN','merged',false)
+      AND (NOT (candidate ? 'current_run_id') OR candidate->'current_run_id'=to_jsonb(r.run_id))
+      AND (NOT (candidate ? 'run_id') OR candidate->'run_id'=to_jsonb(r.run_id))
+      AND (NOT (candidate ? 'branch') OR candidate->'branch'=launch->'branch')))
+  AND (l.task_id IS NULL OR l.released_at <= statement_timestamp())
+  AND NOT EXISTS (SELECT FROM task_runs other WHERE other.task_id=tasks.id AND other.id<>r.id
+    AND (other.ended_at <= r.started_at AND other.status IN ('success','failed','timeout','cancelled')) IS NOT TRUE)
+  AND NOT EXISTS (SELECT FROM device_locks WHERE locked_by=tasks.id::text)
+  AND NOT EXISTS (SELECT FROM pg_locks lock
+    WHERE lock.locktype='advisory' AND lock.objsubid=1 AND lock.granted
+      AND lock.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+      AND lock.classid::bigint=((owner_key >> 32) & 4294967295) AND lock.objid::bigint=(owner_key & 4294967295))`;
 
 const stoppedCommander = `tasks.executor_kind='openclaw-agent' AND tasks.claimed_by='workflow-commander-v2'
   AND NOT (tasks.result ? 'workflow_common_runner')
@@ -134,14 +164,19 @@ function ownershipQuery() {
         AND NOT ${nativeAgentOwnerSql('tasks.id')}
         AND CASE WHEN tasks.task_type='workflow_dispatch' AND tasks.payload->>'commander_protocol'='commander-v2'
           THEN ${stoppedCommander}
+          WHEN tasks.task_type='codex_dev' AND tasks.executor_kind='external-worker' THEN ${stoppedCoding}
           ELSE (tasks.executor_kind='headed-session'
           AND (l.task_id IS NULL OR l.released_at IS NOT NULL OR (${sameClaim})))
           OR (tasks.executor_kind='external-worker' AND tasks.task_type=ANY($1::text[])
             AND (${sameClaim}) AND l.lease_until>clock_timestamp()) END,false) AS independent
     FROM tasks LEFT JOIN task_leases l ON l.task_id=tasks.id
-    LEFT JOIN task_runs r ON tasks.task_type='workflow_dispatch' AND tasks.payload->>'commander_protocol'='commander-v2'
-      AND r.task_id=tasks.id AND r.run_id=tasks.payload->>'run_id'
+    LEFT JOIN task_runs r ON r.task_id=tasks.id AND r.run_id=CASE
+      WHEN tasks.task_type='workflow_dispatch' AND tasks.payload->>'commander_protocol'='commander-v2'
+        THEN tasks.payload->>'run_id'
+      WHEN tasks.task_type='codex_dev' AND tasks.executor_kind='external-worker' THEN tasks.payload->>'current_run_id' END
     CROSS JOIN LATERAL (SELECT tasks.result->'workflow_control' AS control,
+      r.context->'coding_launch' AS launch,r.result->'managed_coding_exit' AS receipt,
+      tasks.result->'ship_candidate' AS candidate,hashtextextended('headed_task_owner:' || tasks.id::text,0) AS owner_key,
       r.context->'commander_envelope' AS envelope,r.result->'delivery' AS delivery) proof
     WHERE tasks.status='in_progress'
       AND tasks.payload->>'decomposition' IS NULL
@@ -192,7 +227,7 @@ export async function countAutoDispatchInProgress() {
     if (!after.ok) return used;
     const stable = new Set(checked.independent_tasks.map(item => JSON.stringify(item)));
     const excluded = candidates.filter(item => stable.has(JSON.stringify(item))
-      && (!item.stopped || (recoveryExpired(item.stopped, observedAt)
+      && (!item.stopped || ((item.task_type === 'codex_dev' || recoveryExpired(item.stopped, observedAt))
         && !before.runs.has(item.stopped.run) && !after.runs.has(item.stopped.run)))
       && !before.ids.has(item.id) && !after.ids.has(item.id)).length;
     return used - excluded;
