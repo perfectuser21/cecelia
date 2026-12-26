@@ -28,6 +28,10 @@ function ownerName(owner) {
   return owner ? escape(owner.dept) + ' · ' + escape(owner.agent) : '归属未知';
 }
 
+function executionRole(task) {
+  return `执行角色 ${escape(task.role)} · 执行器 ${escape(task.executor_kind)}`;
+}
+
 function instance(run, index) {
   const count = run.dispatch_count ? `派发 ${run.dispatch_count} 次` : '无派发记录';
   const state = run.requeued ? '已重排' : labels.get(run.status) ?? '未知';
@@ -38,25 +42,31 @@ function instance(run, index) {
     <summary><b>${state}</b> &ensp; 计划 ${time(run.slot)} &ensp; ${count} &ensp; 排队 ${duration(run.queue_ms)} &ensp; 执行 ${duration(run.execution_ms)}</summary>
     <div>任务 <code>${escape(run.id)}</code><br>
     ${ownerName(run.owner)}（${run.owner_source === 'snapshot' ? '建单快照' : run.owner ? '按当前归属' : '无归属记录'}）
-    · 执行角色 ${escape(run.role)} · 执行器 ${escape(run.executor_kind)}
+    · ${executionRole(run)}
     <ul>${events.join('') || '<li>无派发记录</li>'}${attempts.join('') || '<li>无执行记录</li>'}</ul></div></details>`;
 }
 
-function currentOwner({ owner, ownership }) {
-  const identity = owner
-    ? `${ownerName(owner)} · 登记部门 ${escape(ownership?.department_name)} · 部门 ID <code>${escape(ownership?.department_id)}</code>
-       · Area ID <code>${escape(ownership?.area_id)}</code>
-       · 主管 Agent 角色 ID <code>${escape(ownership?.agent_id)}</code> · 决策 <code>${escape(ownership?.decision)}</code>`
-    : '<b class="pending">待认领</b>';
-  const gaps = ownership?.gaps.map(escape).join('，');
-  return `<p>当前归属 · ${identity}</p>${gaps ? `<p class="pending">${gaps}</p>` : ''}`;
+function groupSummary(group, plans) {
+  const registration = plans.get(group.plan_ids[0]).ownership;
+  const identity = group.owner ? `<p>计划主管标识 <code>${escape(group.agent_id)}</code>
+    · 决策 <code>${escape(registration.decision)}</code>
+    · 登记部门 ${escape(registration.department_name)} · 部门 ID <code>${escape(registration.department_id)}</code>
+    · Area ID <code>${escape(registration.area_id)}</code></p>` : '';
+  const gaps = group.gaps.map(({ reason, plan_ids }) => {
+    const links = plan_ids.map(id => `<a href="#plan-${escape(id)}">${escape(plans.get(id).title)} · ${escape(id.slice(0, 8))}</a>`);
+    return `<li>${escape(reason)}（${plan_ids.length} 条计划）<br>${links.join('')}</li>`;
+  });
+  return `${identity}${gaps.length ? `<ul class="pending">${gaps.join('')}</ul>` : '<p>主管登记和工作流关联已核实</p>'}`;
 }
 
 function planCard(plan) {
-  return `<article>
+  const latest = plan.latest_dispatch;
+  return `<article id="plan-${escape(plan.id)}">
     <h3>${escape(plan.title)}</h3>
     <p>计划 ID <code>${escape(plan.id)}</code></p>
-    ${currentOwner(plan)}
+    <p>${latest ? `最近派发 ${time(latest.at)} · ${executionRole(latest)}
+      · 排队 ${duration(latest.queue_ms)} · 执行 ${duration(latest.execution_ms)}
+      · 任务 <code>${escape(latest.task_id)}</code>` : '近期无派发记录'}</p>
     ${workflowIdentity(plan)}
     <p>下次 ${time(plan.next_run_at)} &ensp; 计划 <code>${escape(plan.cron_expression)}</code></p>
     ${plan.runs.map(instance).join('') || '<p>没有近期任务</p>'}
@@ -67,22 +77,28 @@ function workflowIdentity({ workflow_key, workflow_id, organization }) {
   const area = organization?.effective_area;
   const source = organization?.source === 'inherited' ? '继承自价值流' : '能力直属';
   return `<p>工作流 ${escape(workflow_key)} · ID <code>${escape(workflow_id)}</code></p>
-    <p>工作流所属部门 · ${area ? `${escape(area.name)}（${source}）<code>${escape(area.id)}</code>` : '未知'}</p>`;
+    <p>工作流业务区域 · ${area ? `${escape(area.name)}（${source}）<code>${escape(area.id)}</code>` : '未知'}</p>`;
 }
 
-function workflowRow(task) {
+function workflowGroup(tasks) {
+  const workflow = tasks[0];
+  const rows = tasks.map(task => `<li>任务 <code>${escape(task.id)}</code> · ${executionRole(task)}</li>`);
   return `<details>
-    <summary>${escape(task.workflow_key)} · 任务 <code>${escape(task.id)}</code>
-      · ${task.owner ? ownerName(task.owner) : '<b class="pending">待认领</b>'}</summary>
-    <div>${workflowIdentity(task)}${currentOwner(task)}</div></details>`;
+    <summary>${workflow.workflow_id ? escape(workflow.workflow_key) : '工作流未核实'}（${tasks.length} 条派单）</summary>
+    <div>${workflowIdentity(workflow)}<ul>${rows.join('')}</ul></div></details>`;
 }
 
-export function renderRecurringBoard({ plans, workflow_dispatches: tasks = [] }) {
-  const groups = Map.groupBy(plans, plan => plan.owner ? ownerName(plan.owner) : '待认领');
-  const sections = [...groups].map(([name, items], i) => ({
-    link: `<a href="#group-${i}">${name}（${items.length}）</a>`,
-    body: `<section id="group-${i}"><h2>${name}</h2>${items.map(planCard).join('')}</section>`,
-  }));
+export function renderRecurringBoard({ plans, owner_groups, workflow_dispatches: tasks }) {
+  const byId = new Map(plans.map(plan => [plan.id, plan]));
+  const workflows = Map.groupBy(tasks, task => task.workflow_id);
+  const sections = owner_groups.map((group, i) => {
+    const name = group.owner ? ownerName(group.owner) : '待认领';
+    return {
+      link: `<a href="#group-${i}">${name}（${group.plan_ids.length}）</a>`,
+      body: `<section id="group-${i}"><h2>${name}</h2>${groupSummary(group, byId)}
+        ${group.plan_ids.map(id => planCard(byId.get(id))).join('')}</section>`,
+    };
+  });
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>定时脚本看板与工作流归属</title><style>
@@ -99,7 +115,7 @@ export function renderRecurringBoard({ plans, workflow_dispatches: tasks = [] })
   <nav>${sections.map(s => s.link).join('')}<a href="#workflows">工作流派单（${tasks.length}）</a><a href="/api/brain/recurring-tasks/recent">查看数据</a></nav>
   ${sections.map(s => s.body).join('')}
   <section id="workflows"><h2>工作流派单 · ${tasks.filter(t => !t.owner).length} 条待认领</h2>
-  <p>展开查看工作流所属部门。主管需按任务 ID 单独登记，共用工作流的任务不会自动继承主管。</p>
-  <article>${tasks.map(workflowRow).join('') || '暂无工作流派单'}</article></section>
+  <p>展开查看工作流业务区域和执行角色。主管需按任务 ID 单独登记，共用工作流的任务不会自动继承主管。</p>
+  <article>${Array.from(workflows.values(), workflowGroup).join('') || '暂无工作流派单'}</article></section>
   </main></body></html>`;
 }
