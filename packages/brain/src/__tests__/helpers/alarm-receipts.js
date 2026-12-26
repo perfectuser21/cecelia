@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 
-export async function checkAlarmReceipts(client, id, read, buildAlarmsPayload) {
+export async function checkAlarmReceipts(client, id, read, buildAlarmsPayload, acceptedAt) {
   const check = async (receipt, expected, failed = false) => {
     await client.query('UPDATE tasks SET status=$1 WHERE id=$2', [failed ? 'failed' : 'completed', id]);
     await client.query("UPDATE task_runs SET status=$1, result=$2 WHERE run_id='second'",
@@ -26,4 +26,10 @@ export async function checkAlarmReceipts(client, id, read, buildAlarmsPayload) {
   await check({ status: 'completed' }, '未验收');
   await client.query("UPDATE tasks SET result='{}' WHERE id=$1", [id]);
   await client.query("UPDATE task_runs SET result='{}' WHERE run_id='second'");
+  const legacy = run_id => client.query('UPDATE tasks SET result=$1 WHERE id=$2',
+    [{ script: { run_id, stdout: '{"status":"completed"}' } }, id]);
+  await legacy('first');
+  expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
+  await legacy('second');
+  expect(await read()).toMatchObject({ last_state: 'accepted', last_success_at: acceptedAt });
 }

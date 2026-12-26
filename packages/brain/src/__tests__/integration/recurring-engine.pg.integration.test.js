@@ -144,13 +144,7 @@ describe('recurring 引擎（真库）', { concurrent: false }, () => {
       expect(await read()).toMatchObject({ last_state: 'failed', last_success_at: null });
       await client.query(`UPDATE task_runs SET result='{}' WHERE run_id='second'`);
       const { checkAlarmReceipts } = await import('../helpers/alarm-receipts.js');
-      await checkAlarmReceipts(client, id, read, buildAlarmsPayload);
-      const legacy = run_id => client.query('UPDATE tasks SET result=$1 WHERE id=$2',
-        [{ script: { run_id, stdout: '{"status":"completed"}' } }, id]);
-      await legacy('first');
-      expect(await read()).toMatchObject({ last_state: 'unconfirmed', last_success_at: null });
-      await legacy('second');
-      expect(await read()).toMatchObject({ last_state: 'accepted', last_success_at: new Date(iso(80)) });
+      await checkAlarmReceipts(client, id, read, buildAlarmsPayload, new Date(iso(80)));
       await client.query('UPDATE recurring_tasks SET last_run_at=$1 WHERE id=$2', [iso(60), plan.id]);
       expect(await read()).toMatchObject({ last_state: 'created', last_status: '无记录', last_success_at: new Date(iso(80)) });
       const expired = await create(iso(60));

@@ -29,10 +29,13 @@ interface AlarmPayload {
   server_now: string;
 }
 
+const FAILURE_STYLE = 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300';
 const STATUS_STYLE: Record<string, string> = {
   正常: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300',
-  失败: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300',
+  失败: FAILURE_STYLE,
   静默: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-300',
+  业务阻断: FAILURE_STYLE,
+  未认领过期: FAILURE_STYLE,
   无记录: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
 };
 
@@ -142,7 +145,7 @@ export default function AlarmLedgerTab() {
           <div className="flex flex-wrap items-center gap-3">
             <FilterSelect label="机器" value={filters.machine} options={uniq(rows.map((r) => r.machine))} onChange={set('machine')} />
             <FilterSelect label="机制" value={filters.mechanism} options={uniq(rows.map((r) => r.mechanism))} onChange={set('mechanism')} />
-            <FilterSelect label="状态" value={filters.status} options={['正常', '失败', '静默', '无记录']} onChange={set('status')} />
+            <FilterSelect label="状态" value={filters.status} options={uniq([...rows.map((r) => r.last_status), filters.status === ALL ? null : filters.status])} onChange={set('status')} />
             <FilterSelect label="部门" value={filters.department} options={[...uniq(rows.map((r) => r.tree.department)), '未挂树']} onChange={set('department')} />
             <input
               aria-label="搜索"
@@ -176,7 +179,7 @@ export default function AlarmLedgerTab() {
                     <td className="px-3 py-2 whitespace-nowrap">{formatBeijing(r.last_run_at)}</td>
                     <td className="px-3 py-2 whitespace-nowrap">{formatBeijing(r.last_success_at)}</td>
                     <td className="px-3 py-2 whitespace-nowrap">
-                      <span className={`rounded px-2 py-0.5 text-xs ${STATUS_STYLE[r.last_status] ?? STATUS_STYLE['无记录']}`}>{r.last_status}</span>
+                      <span className={`rounded px-2 py-0.5 text-xs ${STATUS_STYLE[r.last_status] ?? STATUS_STYLE['静默']}`}>{r.last_status}</span>
                     </td>
                     <td className="px-3 py-2 max-w-sm break-words text-gray-600 dark:text-gray-300">{r.note ?? ''}</td>
                   </tr>

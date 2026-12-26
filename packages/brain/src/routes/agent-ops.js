@@ -253,6 +253,12 @@ export function mechanismOf(kind) {
   return k || 'unknown';
 }
 
+const RECURRING_PROGRESS = new Map([
+  ['pending_review', '待核'], ['handed_off', '已接力'], ['business_blocked', '业务阻断'],
+  ['expired', '未认领过期'], ['unconfirmed', '未验收'], ['queued', '排队中'],
+  ['requeued', '等待重试'], ['dispatched', '已派发'], ['running', '运行中'],
+]);
+
 function toAlarmRow(r) {
   if (r.kind === 'brain_recurring' && r.last_state === 'created' && r.last_status === '正常') {
     r = { ...r, last_status: '无记录', last_run_at: null, last_success_at: null };
@@ -280,7 +286,9 @@ function toAlarmRow(r) {
     last_run_at: r.last_run_at ?? null,
     ...(r.kind === 'brain_recurring' ? { last_state: r.last_state ?? null } : {}),
     last_success_at: r.last_success_at ?? null,
-    last_status: r.last_status ?? statusFromCollectorState(r.last_state, r.last_exit_code),
+    last_status: r.kind === 'brain_recurring'
+      ? RECURRING_PROGRESS.get(r.last_state) ?? r.last_status ?? '无记录'
+      : r.last_status ?? statusFromCollectorState(r.last_state, r.last_exit_code),
     liveness: r.liveness ?? null,
     silent_sec: r.silent_sec ?? null,
     next_run_utc: r.next_run_utc ?? null,
