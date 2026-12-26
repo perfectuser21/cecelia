@@ -4,8 +4,9 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, it, expect, vi } from 'vitest';
 import { DB_DEFAULTS } from '../../db-config.js';
+import { assertRetiredQaDatabase } from './retired-qa-db-guard.mjs';
 
-if (DB_DEFAULTS.database !== 'cecelia_scratch') throw Error('需要隔离的 cecelia_scratch');
+assertRetiredQaDatabase(DB_DEFAULTS.database, process.env);
 const schema = 'retired_qa_' + randomUUID().replaceAll('-', '');
 const pool = new pg.Pool({ ...DB_DEFAULTS, options: `-c search_path=${schema} -c statement_timeout=3000` });
 vi.mock('../../db.js', () => ({ default: pool }));

@@ -15,7 +15,7 @@ export const SKILL_BINDING_TTL_MS = 60_000;
 export const SKILL_BINDING_BACKOFF_MS = 30_000;
 export const SKILL_BINDING_QUERY_TIMEOUT_MS = 800;
 
-const BINDING_SQL = `SELECT name, status, task_types, dispatch_command
+const BINDING_SQL = `SELECT name, status, task_types, dispatch_command, task_dispatch_commands
                        FROM skill_registry
                       WHERE cardinality(task_types) > 0 AND status <> 'planned'
                       ORDER BY name`;
@@ -50,7 +50,7 @@ function warnOnce(key, msg) {
 
 /**
  * 把账本行折成 task_type→命令 映射；同一 task_type 多行认领时取 name 升序第一行并记冲突。
- * @param {Array<{name:string,status?:string,task_types?:string[],dispatch_command?:string|null}>} rows
+ * @param {Array<{name:string,status?:string,task_types?:string[],dispatch_command?:string|null,task_dispatch_commands?:Record<string,string>}>} rows
  */
 export function buildBindings(rows) {
   const map = new Map();
@@ -61,7 +61,8 @@ export function buildBindings(rows) {
     const cmd = r.dispatch_command || `/${r.name}`;
     for (const tt of r.task_types) {
       if (!tt) continue;
-      if (!map.has(tt)) map.set(tt, cmd);
+      const override = r.task_dispatch_commands?.[tt];
+      if (!map.has(tt)) map.set(tt, typeof override === 'string' && override ? override : cmd);
       if (!owners.has(tt)) owners.set(tt, []);
       owners.get(tt).push(r.name);
     }
