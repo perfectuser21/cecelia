@@ -83,7 +83,7 @@ export function frozenManifestCases(getDb) {
     await expectEvidence(task, true);
   });
 
-  it.each(['额外性能报告', '独立命名基线', '大写基线摘要', '大写清单摘要'])('全量直绑及阶段验收允许%s', async kind => {
+  it.each(['额外性能报告', '独立命名基线', '大写基线摘要', '大写清单摘要', '额外普通日志'])('全量直绑及阶段验收允许%s', async kind => {
     const task = frozenTask();
     const { ship_candidate:c, coding_pathway_verification:v, coding_pathway_stage_verification:g,
       coding_pathway_selection:s } = task.result;
@@ -104,6 +104,9 @@ export function frozenManifestCases(getDb) {
       const row = kind === '大写基线摘要' ? items[4] : items.at(-1);
       row.sha256 = row.sha256.toUpperCase();
       c.dod_evidence[row.path] = row.sha256;
+    }
+    if (kind === '额外普通日志') {
+      items.push({ path:'/fixtures/extra.log', sha256:hash('额外日志'), command:'cat extra.log', result:'PASS' });
     }
     const stage = { ship_candidate:c, coding_pathway_stage_verification:g };
     const start = { coding_pathway_selection:s };
