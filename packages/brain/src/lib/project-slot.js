@@ -1,4 +1,3 @@
-import { MANAGED_EXIT_IDENTITY_SQL, runtimeOwners } from './slot-ownership-count.js';
 import { nativeAgentOwnerSql } from './native-agent-authority.js';
 
 export function projectOccupantSql(alias) {
@@ -40,6 +39,7 @@ export async function allPeersExited(db, ids, lock) {
 }
 
 async function verifyExits(db, ids, lock) {
+  const { MANAGED_EXIT_IDENTITY_SQL, runtimeOwners } = await import('./slot-ownership-count.js');
   const before = await runtimeOwners();
   if (!before.ok) return false;
   const { rows } = await db.query(`
