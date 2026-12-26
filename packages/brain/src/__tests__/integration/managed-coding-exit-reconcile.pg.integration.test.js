@@ -423,3 +423,31 @@ it('交付证据尚未关联时不消耗历史复核次数，也不追加永久�
   expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
   expect(inspect.mock.calls.some(([input]) => input.task_id === id)).toBe(false);
 });
+
+it.each(['阶段验收未完成', '缺少独立复验'])('旧候选%s时不预约，也不追加拒绝', async reason => {
+  const { codingStageReceipt } = await import('../../routes/__tests__/helpers/coding-pathway-receipt.js');
+  const { createLegacyManagedDeliveryReaper } = await import('../../lib/legacy-managed-delivery.js');
+  const { codingPathwayCandidateVerification, hasCompleteCodingPathwayEvidence } = await import('../../lib/coding-pathway-completion.js');
+  const { id, run, task, events, inspect } = await legacyDelivery();
+  const result = codingStageReceipt(id);
+  for (const record of Object.values(result)) record.actor = 'brain-tick-7';
+  result.ship_candidate.current_run_id = run;
+  const full = reason === '缺少独立复验';
+  if (full) {
+    const proof = result.coding_pathway_stage_verification;
+    result.coding_pathway_selection.acceptance = proof.evidence.map(item => item.criterion);
+    delete proof.stage;
+    delete proof.pending_criteria;
+    proof.verdict = 'pass';
+    result.coding_pathway_verification = proof;
+    delete result.coding_pathway_stage_verification;
+  }
+  const { rows: [before] } = await pool.query('UPDATE tasks SET result=$2 WHERE id=$1 RETURNING *', [id, result]);
+  expect(codingPathwayCandidateVerification(before)).toBeTruthy();
+  expect(hasCompleteCodingPathwayEvidence(before)).toBe(full);
+  await createLegacyManagedDeliveryReaper({ inspect })(pool);
+  expect(await task()).toEqual({ status: before.status, result: before.result });
+  expect(await events('managed_delivery_rejected')).toHaveLength(1);
+  expect(await events('legacy_managed_delivery_attempt')).toHaveLength(0);
+  expect(inspect.mock.calls.some(([input]) => input.task_id === id)).toBe(false);
+});
