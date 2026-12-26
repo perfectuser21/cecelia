@@ -213,6 +213,15 @@ describe('GET /agent-ops/alarms（buildAlarmsPayload）', () => {
       journey_id: null, tree_bucket_manual: '无（淘汰方案）' },
   ];
 
+  it('旧建单记录尚未重新同步时也不展示虚假运行与成功', async () => {
+    const row = { id: 4, kind: 'brain_recurring', last_state: 'created', last_status: '正常',
+      last_run_at: '2026-10-04T01:00:00Z', last_success_at: '2026-10-04T01:00:00Z' };
+    const pool = recordingPool(sql => ({ rows: sql.includes('FROM ops_schedule_entries') ? [row] : [] }));
+    expect((await buildAlarmsPayload(pool)).alarms[0]).toMatchObject({
+      last_state: 'created', last_status: '无记录', last_run_at: null, last_success_at: null,
+    });
+  });
+
   it('统一列 + 挂树路径 + 机制归一 + 未登记数 + 来源心跳', async () => {
     const pool = recordingPool((s) => (s.includes('FROM ops_schedule_entries')
       ? { rows }
