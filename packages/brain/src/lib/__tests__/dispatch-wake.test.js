@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runTickSafe = vi.hoisted(() => vi.fn());
 const waitForTickIdle = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock('../../tick.js', () => ({ runTickSafe, waitForTickIdle }));
+vi.mock('../../tick-loop.js', () => ({ runTickSafe, waitForTickIdle }));
 
 describe('dispatch wake', () => {
   beforeEach(async () => {

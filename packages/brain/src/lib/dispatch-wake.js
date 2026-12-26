@@ -14,7 +14,7 @@ async function drain() {
     do {
       pending = false;
       try {
-        const tick = await import('../tick.js');
+        const tick = await import('../tick-loop.js');
         const result = await tick.runTickSafe('dispatch-wake');
         if (result?.skipped && result.reason === 'already_running') {
           await tick.waitForTickIdle();

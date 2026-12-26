@@ -40,6 +40,9 @@ vi.mock('../tick.js', () => ({
   executeTick: vi.fn(), runTickSafe: vi.fn(async () => ({ actions_taken: [] })),
   routeTask: vi.fn(), TASK_TYPE_AGENT_MAP: {},
 }));
+vi.mock('../tick-loop.js', () => ({
+  runTickSafe: vi.fn(async () => ({ actions_taken: [] })), waitForTickIdle: vi.fn(async () => {}),
+}));
 vi.mock('../task-router.js', () => ({
   getInternalTaskHandler: vi.fn(() => null), identifyWorkType: vi.fn(),
   getTaskLocation: vi.fn(), routeTaskCreate: vi.fn(), getValidTaskTypes: vi.fn(), LOCATION_MAP: {},
@@ -321,7 +324,7 @@ describe('execution-callback 冷却与释放顺序', () => {
   it('提交并释放数据库后异步请求补槽，不等待 tick 才响应', async () => {
     let finishTick;
     const gate = new Promise(resolve => { finishTick = resolve; });
-    const { runTickSafe } = await import('../tick.js');
+    const { runTickSafe } = await import('../tick-loop.js');
     runTickSafe.mockReturnValueOnce(gate);
     const { removeActiveProcess } = await import('../executor.js');
     const response = await mockReqRes('POST', '/execution-callback', {
@@ -340,7 +343,7 @@ describe('execution-callback 冷却与释放顺序', () => {
 
   it('异步 tick 失败不回滚已提交状态或改变成功响应', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { runTickSafe } = await import('../tick.js');
+    const { runTickSafe } = await import('../tick-loop.js');
     runTickSafe.mockRejectedValueOnce(new Error('isolated dispatch failure'));
     const response = await mockReqRes('POST', '/execution-callback', {
       task_id: 'cooldown-failed', run_id: 'cooldown-error-run', status: 'AI Done', result: { result: '扫描完成' },

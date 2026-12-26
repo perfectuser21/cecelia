@@ -45,6 +45,7 @@ vi.mock('../executor.js', () => ({
 }));
 vi.mock('../focus.js', () => ({ getDailyFocus: vi.fn(), setDailyFocus: vi.fn(), clearDailyFocus: vi.fn(), getFocusSummary: vi.fn() }));
 vi.mock('../tick.js', () => ({ getTickStatus: vi.fn(), enableTick: vi.fn(), disableTick: vi.fn(), executeTick: vi.fn(), runTickSafe: vi.fn(async () => ({ actions_taken: [] })), routeTask: vi.fn(), TASK_TYPE_AGENT_MAP: {} }));
+vi.mock('../tick-loop.js', () => ({ runTickSafe: vi.fn(async () => ({ actions_taken: [] })), waitForTickIdle: vi.fn(async () => {}) }));
 vi.mock('../task-router.js', () => ({
   getInternalTaskHandler: vi.fn(() => null), identifyWorkType: vi.fn(), getTaskLocation: vi.fn(), routeTaskCreate: vi.fn(), isValidTaskType: vi.fn(() => true), getDomainSkillOverride: vi.fn(() => null), VALID_TASK_TYPES: ['dev', 'code_review', 'initiative_verify', 'initiative_plan', 'decomp_review', 'architecture_design', 'cecelia_events'] }));
 vi.mock('../thalamus.js', () => ({ processEvent: vi.fn(async () => ({})), ACTION_WHITELIST: [], EVENT_TYPES: { TASK_COMPLETED: 'task_completed', TASK_FAILED: 'task_failed' } }));
@@ -68,7 +69,7 @@ vi.mock('../dep-cascade.js', () => ({ propagateDependencyFailure: vi.fn(async ()
 
 import express from 'express';
 import request from 'supertest';
-import { runTickSafe } from '../tick.js';
+import { runTickSafe } from '../tick-loop.js';
 
 const failed = JSON.stringify({suggestion_id:'suggestion-1',identified_layer:'unknown',status:'failed',error:'insufficient information'});
 const good = JSON.stringify({suggestion_id:'suggestion-1',identified_layer:'feature',status:'success'});
@@ -96,7 +97,8 @@ describe('isolated suggestion callback compatibility', () => {
  }
  it('failed plan must not complete or create architecture',async()=>{
   const x=await scenario({});
-  expect(x.res.status).toBe(200); expect(x.status).toBe('failed'); expect(x.architecture).toHaveLength(0); expect(x.suggestion).toBe('failed'); expect(runTickSafe).not.toHaveBeenCalled();
+  expect(x.res.status).toBe(200); expect(x.status).toBe('failed'); expect(x.architecture).toHaveLength(0); expect(x.suggestion).toBe('failed');
+  await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake'));
   const update=mockClient.query.mock.calls.find(c=>c[0].includes('UPDATE tasks'));
   expect(JSON.parse(update[1][9]).exit_code).toBeNull();
  });

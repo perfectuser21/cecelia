@@ -33,6 +33,7 @@ vi.mock('../../executor.js', () => ({
 }));
 vi.mock('../../focus.js', () => ({ getDailyFocus: vi.fn(), setDailyFocus: vi.fn(), clearDailyFocus: vi.fn(), getFocusSummary: vi.fn() }));
 vi.mock('../../tick.js', () => ({ getTickStatus: vi.fn(), enableTick: vi.fn(), disableTick: vi.fn(), executeTick: vi.fn(), runTickSafe: vi.fn(async () => ({ actions_taken: [] })), routeTask: vi.fn(), TASK_TYPE_AGENT_MAP: {} }));
+vi.mock('../../tick-loop.js', () => ({ runTickSafe: vi.fn(async () => ({ actions_taken: [] })), waitForTickIdle: vi.fn(async () => {}) }));
 vi.mock('../../task-router.js', () => ({
   getInternalTaskHandler: vi.fn(() => null), identifyWorkType: vi.fn(), getTaskLocation: vi.fn(), routeTaskCreate: vi.fn(), isValidTaskType: vi.fn(() => true), getDomainSkillOverride: vi.fn(() => null), VALID_TASK_TYPES: ['dev', 'code_review', 'initiative_verify', 'initiative_plan', 'decomp_review', 'architecture_design', 'cecelia_events'] }));
 vi.mock('../../thalamus.js', () => ({ processEvent: vi.fn(async () => ({})), ACTION_WHITELIST: [], EVENT_TYPES: { TASK_COMPLETED: 'task_completed', TASK_FAILED: 'task_failed' } }));
@@ -55,7 +56,7 @@ vi.mock('../../self-model.js', () => ({ updateSelfModel: vi.fn(async () => {}), 
 
 vi.mock('../../dep-cascade.js', () => ({ propagateDependencyFailure: vi.fn(async () => ({ affected: [] })), recoverDependencyChain: vi.fn(async () => ({ recovered: [] })) }));
 
-import { runTickSafe } from '../../tick.js';
+import { runTickSafe } from '../../tick-loop.js';
 import { handleTaskFailure } from '../../quarantine.js';
 
 let admin;
@@ -143,7 +144,7 @@ describe('suggestion plan callback with PostgreSQL', () => {
     expect(repeated.status).toBe(200); expect(repeated.body.duplicate).toBe(true);
     expect(Number((await pool.query('SELECT count(*) FROM task_runs WHERE run_id=$1', [runId])).rows[0].count)).toBe(1);
     expect((await state()).pending).toBe(0);
-    expect(mockCreateTask).not.toHaveBeenCalled(); expect(runTickSafe).not.toHaveBeenCalled(); expect(handleTaskFailure).not.toHaveBeenCalled();
+    expect(mockCreateTask).not.toHaveBeenCalled(); await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake')); expect(handleTaskFailure).not.toHaveBeenCalled();
   });
 
   it('rolls back the task and suggestion after a transaction failure, then worker replays the durable receipt', async () => {
@@ -160,7 +161,7 @@ describe('suggestion plan callback with PostgreSQL', () => {
     const row = await state();
     expect(row.status).toBe('failed'); expect(row.suggestion_status).toBe('failed');
     expect(row.run_status).toBe('failed'); expect(row.pending).toBe(0);
-    expect(mockCreateTask).not.toHaveBeenCalled(); expect(runTickSafe).not.toHaveBeenCalled(); expect(handleTaskFailure).not.toHaveBeenCalled();
+    expect(mockCreateTask).not.toHaveBeenCalled(); await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake')); expect(handleTaskFailure).not.toHaveBeenCalled();
   });
 
   it('recovers a run ledger failure after commit on queue replay', async () => {
@@ -175,7 +176,7 @@ describe('suggestion plan callback with PostgreSQL', () => {
     } finally { await pool.query('DROP TRIGGER IF EXISTS reject_run_finish ON task_runs'); }
     await pollAndProcess();
     const row = await state(); expect(row.run_status).toBe('failed'); expect(row.pending).toBe(0);
-    expect(mockCreateTask).not.toHaveBeenCalled(); expect(runTickSafe).not.toHaveBeenCalled(); expect(handleTaskFailure).not.toHaveBeenCalled();
+    expect(mockCreateTask).not.toHaveBeenCalled(); await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake')); expect(handleTaskFailure).not.toHaveBeenCalled();
   });
 
   it('preserves a concurrently resolved suggestion and records the mismatch', async () => {
@@ -204,7 +205,7 @@ describe('suggestion plan callback with PostgreSQL', () => {
     const row = await state(); expect(row.status).toBe('failed'); expect(row.suggestion_status).toBe('processed');
     expect(row.result.suggestion_plan_resolution.status).toBe('conflict_or_missing');
     expect(row.run_status).toBe('failed'); expect(mockCreateTask).not.toHaveBeenCalled();
-    expect(runTickSafe).not.toHaveBeenCalled(); expect(handleTaskFailure).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake')); expect(handleTaskFailure).not.toHaveBeenCalled();
   });
   it('does not overwrite a run owned by another task and records a visible conflict', async () => {
     const otherTask = randomUUID();
@@ -216,7 +217,7 @@ describe('suggestion plan callback with PostgreSQL', () => {
     expect(run).toEqual({ task_id:otherTask, status:'success' });
     expect(row.result.suggestion_plan_run_resolution.status).toBe('conflict_or_missing');
     expect(row.status).toBe('failed'); expect(row.suggestion_status).toBe('failed'); expect(row.pending).toBe(0);
-    expect(mockCreateTask).not.toHaveBeenCalled(); expect(runTickSafe).not.toHaveBeenCalled(); expect(handleTaskFailure).not.toHaveBeenCalled();
+    expect(mockCreateTask).not.toHaveBeenCalled(); await vi.waitFor(() => expect(runTickSafe).toHaveBeenCalledWith('dispatch-wake')); expect(handleTaskFailure).not.toHaveBeenCalled();
   });
 
 });

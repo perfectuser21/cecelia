@@ -50,6 +50,9 @@ vi.mock('../../tick.js', () => ({
   routeTask: vi.fn(),
   TASK_TYPE_AGENT_MAP: {},
 }));
+vi.mock('../../tick-loop.js', () => ({
+  runTickSafe: vi.fn(async () => ({ actions_taken: [] })), waitForTickIdle: vi.fn(async () => {}),
+}));
 vi.mock('../../task-router.js', () => ({
   getInternalTaskHandler: vi.fn(() => null),
   identifyWorkType: vi.fn(),
