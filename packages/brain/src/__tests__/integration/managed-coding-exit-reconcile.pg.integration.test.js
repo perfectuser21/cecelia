@@ -27,6 +27,9 @@ beforeAll(async () => {
     CREATE TABLE task_runs(id uuid DEFAULT gen_random_uuid(),task_id uuid,run_id text UNIQUE,status text,
       started_at timestamptz DEFAULT NOW(),ended_at timestamptz,updated_at timestamptz,error_message text,result jsonb,context jsonb);
     CREATE TABLE task_events(task_id uuid,event_type text,payload jsonb,created_at timestamptz DEFAULT NOW())`);
+  await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
+    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
+    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz)`);
   await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
     VALUES($1,'codex_dev','in_progress','external-worker','owner',NOW(),$2,'{}')`,
   [taskId, { base_repo: identity.repo, branch: identity.branch, current_run_id: runId }]);
@@ -178,9 +181,6 @@ it('巡检并发结算终态和已被替换的旧运行，保留任务、证据�
 
 it('旧运行未确认时保留 Director 候选，结算后走真实交付核验且不留下永久拒绝', async () => {
   const { id, run, current } = await seedRun('in_progress', true);
-  await pool.query(`CREATE TABLE callback_queue(task_id uuid,processed_at timestamptz);
-    CREATE TABLE projection_commands(entity_id uuid,entity_type text,command_type text);
-    CREATE TABLE task_leases(task_id uuid,released_at timestamptz,claimer text,claimed_at timestamptz)`);
   await pool.query('INSERT INTO callback_queue(task_id) VALUES($1)', [id]);
   const { rows: [task] } = await pool.query(`UPDATE tasks SET claimed_by='owner',claimed_at=NOW()-interval '5 minutes',
     payload=payload||'{"director_request":true}'::jsonb,result=$2 WHERE id=$1 RETURNING claimed_at::text`,
@@ -256,4 +256,28 @@ it('一页无法确认的旧运行不会阻塞后页', async () => {
   expect(seen.size).toBeLessThanOrEqual(10);
   await reap(pool);
   expect(fixtures.every(x => seen.has(x.run))).toBe(true);
+});
+
+it('旧退出记录经同一 Worker 复核后仍须通过交付证据门', async () => {
+  const id = randomUUID(), run = randomUUID();
+  const fields = { ...identity, task_id: id, run_id: run, repo: 'perfectuser21/cecelia' };
+  const candidate = { task_id: id, current_run_id: run, actor: 'brain-tick-7', branch: fields.branch,
+    repo: fields.repo, head_sha: 'a'.repeat(40), pr_url: 'https://github.com/perfectuser21/cecelia/pull/41',
+    schema_version: 1, stage: 'candidate', pr_number: 41, pr_state: 'OPEN', merged: false };
+  const { rows: [claim] } = await pool.query(`INSERT INTO tasks(id,task_type,status,executor_kind,claimed_by,claimed_at,payload,result)
+    VALUES($1,'codex_dev','in_progress','external-worker','brain-tick-7',NOW()-interval '1 hour',$2,$3)
+    RETURNING claimed_by,claimed_at::text AS claimed_at`,
+  [id, { base_repo: fields.repo, branch: fields.branch, current_run_id: run, director_request: true }, { ship_candidate: candidate }]);
+  const legacy = { ...fields, ...claim, exit_code: 1, signal: null, retry_safe: false, observed_at: new Date().toISOString() };
+  await pool.query(`INSERT INTO task_runs(task_id,run_id,status,context,result) VALUES($1,$2,'running',$3,$4)`,
+    [id, run, { coding_launch: { ...launch, ...fields } }, { managed_coding_exit: legacy }]);
+  await pool.query(`INSERT INTO task_events(task_id,event_type,payload,created_at)
+    VALUES($1,'managed_delivery_rejected',$2,NOW()-interval '5 minutes')`,
+  [id, { code: 'VERIFIED_MERGE_MANAGED_EVIDENCE_INVALID' }]);
+  const inspect = vi.fn(async () => ({ ...fields, schema_version: 'fleet-coding-inspect/v1', status: 'exited', exit_code: 1, signal: null }));
+  const { reconcileVerifiedMerge } = await import('../../lib/verified-merge-reconciliation.js');
+  await expect(reconcileVerifiedMerge({ pool, taskId: id, managedDelivery: true, inspect }))
+    .rejects.toMatchObject({ code: 'VERIFIED_MERGE_EVIDENCE_INVALID' });
+  expect(inspect).toHaveBeenCalledWith({ pool, ...fields });
+  expect((await pool.query('SELECT result FROM task_runs WHERE run_id=$1', [run])).rows[0].result.managed_coding_exit).toEqual(legacy);
 });
