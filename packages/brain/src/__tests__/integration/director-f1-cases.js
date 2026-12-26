@@ -33,6 +33,7 @@ const cases = [
     "server_exact_path": "scripts/ci/__tests__/basic-director-f1-ownership.test.mjs"
   }
 ];
+export const reservedRequestId = cases[0].request.request_id;
 const { area_id, project_id } = cases[0].request;
 const grant = { area_id, project_id, coding: { map_node: 'F1' }, expires_at: '2099-01-01T00:00:00Z' };
 const repo = 'perfectuser21/cecelia';
@@ -78,6 +79,9 @@ it('两条 F1 请求分别绑定唯一文件，拒绝变更意图、缺证、重
     await db.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
       VALUES('other','other','legacy-ledger-v1',$1)`, [{ aliases: [repo] }]);
     expect(await resolve()).toBeNull();
+    await db.query("UPDATE map_scope_repositories SET adapter_config=$1 WHERE scope_key='other'",
+      [{ aliases: [`https://github.com/${repo}`] }]);
+    expect(await resolve()).toBeNull();
     await db.query("DELETE FROM map_scope_repositories WHERE scope_key='other'");
     for (const config of [{}, { aliases: ['other/cecelia'] }, { aliases: [repo], source_repo: repo }]) {
       await db.query("UPDATE map_scope_repositories SET adapter_config=$1 WHERE repo='cecelia'", [config]);
@@ -118,6 +122,8 @@ export async function verifyF1Dispatch(fixture, repository, enableManagedCodingD
   await pool.query("INSERT INTO areas(id,name) VALUES($1,'隔离部门')", [area_id]);
   await pool.query("INSERT INTO projects(id,name,area_id) VALUES($1,'隔离项目',$2)", [project_id, area_id]);
   const run = await projectF1(fixture, repository.head, repository.path);
+  await pool.query(`INSERT INTO map_scope_repositories(scope_key,repo,adapter_key,adapter_config)
+    VALUES('cecelia-kr','cecelia-kr-source','legacy-ledger-v1',$1)`, [{ source_repo: repo }]);
   await enableManagedCodingDispatch(pool);
   env.DIRECTOR_INTAKE_WRITE = '1';
   env.DIRECTOR_PROJECT_ROUTES = JSON.stringify([{ ...grant, workflows: [] }]);

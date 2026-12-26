@@ -1,4 +1,4 @@
-import { verifyF1Dispatch } from './director-f1-cases.js';
+import { reservedRequestId, verifyF1Dispatch } from './director-f1-cases.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -324,6 +324,10 @@ it('无规划或无权时不派编码，授权编程沿原地图入队且依赖�
     payload: { map_scope: ['F1'], base_sha: repository.head, depends_on: [local] } });
   const deps = await call('get_task_dependencies', { project_id, task_id: created.task_id });
   expect(deps.items).toContainEqual(expect.objectContaining({ id: local, direction: 'blocked_by' }));
+  const separate = await send('coding', { request_id: reservedRequestId, title: '其他项目复用请求号' });
+  expect(separate).toMatchObject({ outcome: 'queued' });
+  const { rows: [other] } = await pool.query('SELECT payload FROM tasks WHERE id=$1', [separate.task_id]);
+  expect(other.payload.director_coding_scope.status).toBe('serial');
 });
 
 it('真实 Director 编码入口只冻结服务器绑定的现役精确写集，缺口回退旧范围', async () => {

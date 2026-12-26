@@ -18,16 +18,17 @@ const approved = Object.freeze({
   }),
 });
 
-export function isF1RequestId(id) {
-  return Object.hasOwn(approved, id);
+export function isF1Request(request) {
+  return request?.area_id === area && request.project_id === project && Object.hasOwn(approved, request.request_id);
 }
 
 async function centralRepository(db) {
+  const names = ['cecelia', repo, `https://github.com/${repo}`, `https://github.com/${repo}.git`, `git@github.com:${repo}.git`];
   const { rows } = await db.query(`SELECT scope_key,repo,adapter_key,adapter_config
     FROM map_scope_repositories
-    WHERE repo IN ('cecelia',$1) OR adapter_config->>'source_repo'=$1
-      OR adapter_config->>'path'=$1 OR adapter_config->'aliases' ? $1
-    FOR SHARE`, [repo]);
+    WHERE repo=ANY($1::text[]) OR adapter_config->>'path'=ANY($1::text[])
+      OR adapter_config->'aliases' ?| $1::text[]
+    FOR SHARE`, [names]);
   if (rows.length !== 1) return false;
   const { scope_key, repo: name, adapter_key, adapter_config: config } = rows[0];
   return scope_key === 'cecelia' && name === 'cecelia' && adapter_key === 'legacy-ledger-v1'
@@ -35,10 +36,10 @@ async function centralRepository(db) {
 }
 
 export async function resolveF1Scope(db, request, grant) {
-  if (!isF1RequestId(request?.request_id) || grant?.area_id !== area || grant.project_id !== project
+  if (!isF1Request(request) || grant?.area_id !== area || grant.project_id !== project
     || grant.coding?.map_node !== 'F1' || !(Date.parse(grant.expires_at) > Date.now())) return null;
   const entry = approved[request.request_id];
-  if (Object.entries(grant.coding.request_map_nodes ?? {}).some(([id, node]) => isF1RequestId(id) || node === 'F1')
+  if (Object.entries(grant.coding.request_map_nodes ?? {}).some(([id, node]) => Object.hasOwn(approved, id) || node === 'F1')
     || digest(request) !== entry.requestHash || !await centralRepository(db)) return null;
 
   const { rows: [projection] } = await db.query(`SELECT p.scope_key,p.id AS projection_run_id,p.projection_digest,p.manifest_version_id,

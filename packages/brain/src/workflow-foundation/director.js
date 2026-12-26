@@ -1,5 +1,5 @@
 import { freezeDirectorScope } from './director-scope.js';
-import { isF1RequestId, resolveF1Scope } from './director-f1.js';
+import { isF1Request, resolveF1Scope } from './director-f1.js';
 import { z } from 'zod';
 import { JOURNEY_ORGANIZATION_SQL } from '../lib/journey-organization.js';
 import { getRelease, lockReleaseTarget } from '../lib/release-index.js';
@@ -168,7 +168,7 @@ async function codingRequest(db, request, grant, context) {
     [depends_on, request.project_id, request.area_id]);
     if (dependencies.rowCount !== depends_on.length) return unavailable('dependency_denied');
   }
-  const directorScope = isF1RequestId(request.request_id)
+  const directorScope = isF1Request(request)
     ? await resolveF1Scope(db, request, grant)
     : await resolveDirectorCodingScope(db, request, grant);
   if (!directorScope) return unavailable('not_authorized');
@@ -267,7 +267,7 @@ async function workflowRequest(db, request, grant, context) {
 export async function directorRequest(pool, raw, env = process.env) {
   const request = parse(requestSchema, raw);
   const { project_id, area_id, request_id, goal, title } = request;
-  if (isF1RequestId(request_id) && request.kind !== 'coding') return unavailable('not_authorized');
+  if (isF1Request(request) && request.kind !== 'coding') return unavailable('not_authorized');
   let grant = projectGrant(env, request);
   const denial = writeDenial(env, grant);
   if (denial) return unavailable(denial);
