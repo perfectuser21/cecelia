@@ -133,3 +133,12 @@ it('过期租约仍由原回收器判失联，迟到回执不覆盖原因', asyn
   expect(await task()).toEqual(expired);
   expect(await events()).toEqual([]);
 });
+
+it('角色原因与环境值重叠时任务和运行证据均脱敏', async () => {
+  row.payload.env = { TASK_SECRET: '角色回执' };
+  receipt.blockers = { review: ['缺角色回执'] };
+  expect(await settle()).toBe('failed');
+  const [history] = await runs();
+  expect(history.result.business_receipt.blockers).toEqual({ review: ['缺***'] });
+  expect(JSON.stringify([history, (await task()).result])).not.toContain('角色回执');
+});
