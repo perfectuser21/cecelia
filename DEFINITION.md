@@ -16,7 +16,7 @@
 
 开发任务首次登记 PLAY 时，执行者必须与原单领取者完全一致。运行编号仅标识一次运行。
 
-Director 项目读取复用 Work Router 的受管编程准入判据，只返回开发目标能否提交、稳定阻因及 Brain→codex_dev→P-Stack 路径；项目 Workflow 目录与编程派工路径明确分离。
+Director 项目读取复用 coding 建单的仓选择、Work Router 与现役 Map 节点准入，只返回开发目标能否提交、稳定阻因及 Brain→codex_dev→P-Stack 路径；项目 Workflow 目录与编程派工路径明确分离。
 
 研发任务由 P-Stack 独立评审，核对原单、冻结判据、基线与候选的实跑证据。标准 CI 继续运行，合并后核对目标分支。历史签名与拒绝记录保留审计。
 

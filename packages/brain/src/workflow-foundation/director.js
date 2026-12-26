@@ -162,16 +162,22 @@ async function codingRequest(db, request, grant, context) {
     [depends_on, request.project_id, request.area_id]);
     if (dependencies.rowCount !== depends_on.length) return unavailable('dependency_denied');
   }
-  const routed = await createRoutedTask(db, {
+  const routed = await createRoutedTask(db, directorCodingRoutingRequest(request, grant, context), null,
+    { transaction: 'existing' });
+  requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
+    && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
+  return routed.task;
+}
+
+export function directorCodingRoutingRequest(request, grant, context) {
+  const depends_on = [...new Set(request.depends_on ?? [])];
+  return {
     source: 'api', source_id: context.sourceId, title: request.title, description: request.goal,
     requested_task_type: 'codex_dev', declared_change_kind: 'capability_change', mutation_intent: 'write',
     repo_hint: 'https://github.com/perfectuser21/cecelia', map_scope_hint: [grant.coding.map_node],
     metadata: { ...context.metadata, director_request: true, executor: 'codex', depends_on },
     task: { ...context.task, status: 'queued' },
-  }, null, { transaction: 'existing' });
-  requireFoundation(!routed.deduplicated && routed.task.task_type === 'codex_dev'
-    && routed.task.payload.orchestrator === 'codex-bridge', 'director_routing_invalid');
-  return routed.task;
+  };
 }
 
 async function workflowRequest(db, request, grant, context) {

@@ -52,6 +52,7 @@ describe('task-projects routes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPool.query.mockReset();
     vi.stubEnv('DIRECTOR_INTAKE_WRITE', '1');
     vi.stubEnv('DIRECTOR_PROJECT_ROUTES', JSON.stringify([{ area_id: AREA_UUID, project_id: P1_UUID,
       expires_at: '2999-01-01T00:00:00.000Z', workflows: [], coding: { map_node: 'director' } }]));
@@ -123,12 +124,13 @@ describe('task-projects routes', () => {
       mockPool.query
         .mockResolvedValueOnce({
           rows: [{ id: P1_UUID, name: 'Project 1', title: 'Project 1', description: 'd', kr_id: 'kr-1',
-          area_id: AREA_UUID, status: 'active', repo_path: 'perfectuser21/cecelia' }],
+          area_id: AREA_UUID, status: 'active' }],
         })
         .mockResolvedValueOnce({ rows: [{ total: 3, completed: 1 }] })
         .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
         .mockResolvedValueOnce({ rows: [{ scope_key: 'director', repo: 'cecelia',
-          adapter_config: { source_repo: 'perfectuser21/cecelia' } }] });
+          adapter_config: { source_repo: 'perfectuser21/cecelia' } }] })
+        .mockResolvedValueOnce({ rows: [{ node_key: 'director' }] });
       const res = await request(app).get(`/projects/${P1_UUID}`);
       expect(res.status).toBe(200);
       expect(res.body.id).toBe(P1_UUID);
@@ -143,7 +145,29 @@ describe('task-projects routes', () => {
       expect(countParams).toEqual([P1_UUID]);
     });
 
+    it('现役 Map 中没有授权节点时不会把 coding 开发目标误报为可提交', async () => {
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: 'Project 1', area_id: AREA_UUID,
+          status: 'active' }] })
+        .mockResolvedValueOnce({ rows: [{ total: 0, completed: 0 }] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: P1_UUID }] })
+        .mockResolvedValueOnce({ rows: [{ scope_key: 'director', repo: 'cecelia',
+          adapter_config: { source_repo: 'perfectuser21/cecelia' } }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      const res = await request(app).get(`/projects/${P1_UUID}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.coding_goal_submission).toEqual({ allowed: false,
+        blockers: ['routing_unavailable'], pathway: 'brain_codex_dev_pstack',
+        workflow_directory: 'separate' });
+      expect(mockPool.query.mock.calls[4][0]).toContain('map_projection_nodes');
+      expect(mockPool.query.mock.calls[4][1]).toEqual(['cecelia', ['director']]);
+    });
+
     it('未准入项目通过生产路由只返回稳定阻因', async () => {
+      vi.stubEnv('DIRECTOR_PROJECT_ROUTES', JSON.stringify([{ area_id: AREA_UUID, project_id: P1_UUID,
+        expires_at: '2999-01-01T00:00:00.000Z', workflows: [] }]));
       mockPool.query
         .mockResolvedValueOnce({ rows: [{ id: P1_UUID, name: '未准入', area_id: AREA_UUID,
           status: 'active', repo_path: 'perfectuser21/private',
@@ -157,7 +181,7 @@ describe('task-projects routes', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.coding_goal_submission).toEqual({ allowed: false,
-        blockers: ['repository_not_admitted'], pathway: 'brain_codex_dev_pstack',
+        blockers: ['not_authorized'], pathway: 'brain_codex_dev_pstack',
         workflow_directory: 'separate' });
       expect(JSON.stringify(res.body.coding_goal_submission)).not.toMatch(/perfectuser21|机密|credential|internal_route/);
     });

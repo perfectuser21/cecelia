@@ -1,36 +1,41 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { projectCodingGoalAdmission } from '../project-coding-goal-admission.js';
 
-const project = { id: '00000000-0000-4000-8000-000000000001', name: '项目' };
+const project = {
+  id: '00000000-0000-4000-8000-000000000001',
+  area_id: '00000000-0000-4000-8000-000000000002',
+  name: '项目',
+};
 const fact = {
-  scope_key: 'director',
+  scope_key: 'repository-scope-is-not-the-map-node',
   repo: 'cecelia',
   source_repo: 'perfectuser21/cecelia',
+  managed_coding_repo: 'perfectuser21/cecelia',
   aliases: ['perfectuser21/cecelia'],
 };
+const grant = { coding: { map_node: 'director' } };
 
 describe('项目 coding 开发目标准入摘要', () => {
-  it('复用 Work Router 对现役 Brain→codex_dev 路径的准入判定', () => {
-    expect(projectCodingGoalAdmission({ ...project, repo_path: 'https://github.com/perfectuser21/cecelia.git' }, [fact])).toEqual({
-      allowed: true,
-      blockers: [],
-      pathway: 'brain_codex_dev_pstack',
-      workflow_directory: 'separate',
+  it('共享 Director 的真实仓选择，并按 grant map_node 核验现役地图', async () => {
+    const db = { query: vi.fn().mockResolvedValue({ rows: [{ node_key: 'director' }] }) };
+
+    await expect(projectCodingGoalAdmission(db, project, [fact], grant)).resolves.toEqual({
+      allowed: true, blockers: [], pathway: 'brain_codex_dev_pstack', workflow_directory: 'separate',
     });
+    expect(db.query.mock.calls[0][1]).toEqual(['cecelia', ['director']]);
   });
 
-  it.each([
-    [{ ...project }, [fact], 'repository_missing'],
-    [{ ...project, repo_path: 'perfectuser21/unknown' }, [fact], 'repository_not_registered'],
-    [{ ...project, repo_path: 'perfectuser21/private' }, [{ ...fact, repo: 'private', source_repo: 'perfectuser21/private', aliases: ['perfectuser21/private'] }], 'repository_not_admitted'],
-  ])('拒绝时只返回稳定阻因，不返回仓库或路由配置', (input, facts, blocker) => {
-    const admission = projectCodingGoalAdmission(input, facts);
+  it('现役地图不能解析 grant map_node 时只返回稳定阻因', async () => {
+    const db = { query: vi.fn().mockResolvedValue({ rows: [] }) };
+
+    const admission = await projectCodingGoalAdmission(db, {
+      ...project, repo_path: 'perfectuser21/private', metadata: { credential: '机密' },
+    }, [fact], grant);
+
     expect(admission).toEqual({
-      allowed: false,
-      blockers: [blocker],
-      pathway: 'brain_codex_dev_pstack',
+      allowed: false, blockers: ['routing_unavailable'], pathway: 'brain_codex_dev_pstack',
       workflow_directory: 'separate',
     });
-    expect(JSON.stringify(admission)).not.toMatch(/perfectuser21|execution_profile|credential|scope_key/);
+    expect(JSON.stringify(admission)).not.toMatch(/perfectuser21|credential|scope_key/);
   });
 });

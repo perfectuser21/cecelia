@@ -111,7 +111,10 @@ export function projectTools({ areaId, get, project, commerce }, env = {}) {
       async run({ project_id }) {
         const row = await project(project_id);
         if (row.id !== project_id || row.area_id !== areaId) throw new Error('项目不匹配');
-        const coding = codingGoalSubmission.optional().parse(row.coding_goal_submission);
+        let coding = codingGoalSubmission.optional().parse(row.coding_goal_submission);
+        if (coding?.allowed && !intakeEnabled(env)) {
+          coding = { ...coding, allowed: false, blockers: ['write_disabled'] };
+        }
         return {
           ...scoped.extend({
             children_count: z.int().nonnegative().optional(),

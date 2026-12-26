@@ -71,11 +71,24 @@ it('通过 get_project 读取服务端 coding 开发目标资格，不暴露路�
   expect(await call('get_project', { project_id: id })).toEqual({
     id, name: row.name, area_id: areaId, notion_id: null, brief: null,
     coding_goal_submission: {
-      allowed: true,
-      blockers: [],
+      allowed: false,
+      blockers: ['write_disabled'],
       pathway: 'brain_codex_dev_pstack',
       workflow_directory: 'separate',
     },
+  });
+
+  const writable = projectTools({ areaId, get, project }, {
+    DIRECTOR_INTAKE_WRITE: '1', CECELIA_INTERNAL_TOKEN: 'test',
+  });
+  project.mockResolvedValueOnce({
+    ...row,
+    coding_goal_submission: {
+      allowed: true, blockers: [], pathway: 'brain_codex_dev_pstack', workflow_directory: 'separate',
+    },
+  });
+  expect((await writable.get_project.run({ project_id: id })).coding_goal_submission).toEqual({
+    allowed: true, blockers: [], pathway: 'brain_codex_dev_pstack', workflow_directory: 'separate',
   });
 
   project.mockResolvedValueOnce({

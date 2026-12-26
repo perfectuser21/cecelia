@@ -16,7 +16,7 @@
 
 开发任务首次登记 PLAY 时，执行者必须与原单领取者完全一致。运行编号仅标识一次运行。
 
-Director 项目读取复用 Work Router 的受管编程准入判据，只返回开发目标能否提交、稳定阻因及 Brain→codex_dev→P-Stack 路径；项目 Workflow 目录与编程派工路径明确分离。
+Director 项目读取复用 coding 建单的仓选择、Work Router 与现役 Map 节点准入，只返回开发目标能否提交、稳定阻因及 Brain→codex_dev→P-Stack 路径；项目 Workflow 目录与编程派工路径明确分离。
 
 槽位与在途计数不从进程名推断会话归属。Claude Code OAuth 巡检已退役，凭据健康接口保留数据库熔断与失败统计。
 
