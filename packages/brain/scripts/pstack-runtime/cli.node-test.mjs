@@ -110,7 +110,13 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
       env.PSTACK_CODEX_BIN,
       `#!/usr/bin/env node
 if(process.argv.includes('--version')) console.log('codex-cli 1.0');
-else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{},1000);}
+else require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line);
+  if(!id)return;
+  if(method==='thread/goal/set') require('fs').writeFileSync('alive',String(process.pid));
+  const result={thread:{id:'test-thread',cwd:process.cwd(),ephemeral:false},goal:params};
+  console.log(JSON.stringify({id,result}));
+});
 `,
       { mode: 0o700 },
     );
@@ -122,7 +128,7 @@ else {require('fs').writeFileSync('alive',String(process.pid));setInterval(()=>{
     server.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { cli, cwd, home, id, owners, receipt, env };
+  return { cli, cwd, home, id, owners, receipt, env, git, task };
 }
 
 test(
@@ -321,4 +327,79 @@ test('停止请求发布时换锁，不改投新进程也不删除新锁', async
   assert.throws(() => process.kill(worker, 0), { code: 'ESRCH' });
   assert.equal(JSON.parse(readFileSync(file + '.stop')), worker);
   assert.equal(JSON.parse(readFileSync(file + '.lock')), process.pid);
+});
+
+async function conflict(t) {
+  const fixture = await setup(t, true);
+  const { git, cwd, home, cli, receipt } = fixture;
+  git('config', 'user.name', 'test');
+  git('config', 'user.email', 'test@example.com');
+  const work = (...args) => git('-C', cwd, ...args).toString().trim();
+  for (const dir of [home, cwd]) {
+    writeFileSync(join(dir, 'file'), dir);
+    git('-C', dir, 'add', 'file');
+    git('-C', dir, 'commit', '-qm', 'edit');
+  }
+  const target = git('rev-parse', 'HEAD').toString().trim();
+  await cli('start');
+  const client = () => readFileSync(join(cwd, 'alive'), 'utf8');
+  for (let i = 0; i < 100 && !existsSync(join(cwd, 'alive')); i++) await sleep(50);
+  const pid = client();
+  const heartbeat = () => JSON.parse(readFileSync(receipt + '.heartbeat')).confirmed_at;
+  const pulse = async () => {
+    const previous = heartbeat();
+    for (let i = 0; i < 300 && heartbeat() === previous; i++) await sleep(50);
+    const status = await cli('status');
+    assert.equal(status.status, 'running');
+    assert.notEqual(heartbeat(), previous);
+    assert.equal(status.threadId, 'test-thread');
+    assert.equal(client(), pid);
+  };
+  assert.throws(() => work('rebase', target), /CONFLICT|could not apply/);
+  assert.equal(work('branch', '--show-current'), '');
+  assert.equal(work('rev-parse', 'REBASE_HEAD'), work('rev-parse', 'cp-runtime'));
+  return { ...fixture, work, pulse };
+}
+
+test('隔离安装的 Codex 在原树变基冲突及恢复后持续续租', async (t) => {
+  const { cli, work, pulse, owners } = await conflict(t);
+  await pulse();
+  writeFileSync(join(work('rev-parse', '--show-toplevel'), 'file'), 'resolved');
+  work('add', 'file');
+  work('-c', 'core.editor=true', 'rebase', '--continue');
+  assert.equal(work('branch', '--show-current'), 'cp-runtime');
+  await pulse();
+  assert.equal(owners.size, 1);
+  assert.equal((await cli('stop')).status, 'stopped');
+});
+
+test('变基中拒绝工作树漂移、伪造现场和失权，并响应停止', { concurrency: 4 }, async (t) => {
+  const cases = [
+    ['普通分离', ({ work }) => {
+      work('rebase', '--quit');
+    }],
+    ['伪造变基', ({ work }) => {
+      const target = work('rev-parse', 'HEAD');
+      work('checkout', '-f', '--detach', 'cp-runtime');
+      work('checkout', '--detach', target);
+    }],
+    ['原分支漂移', ({ work }) => work('update-ref', 'refs/heads/cp-runtime', 'HEAD')],
+    ['元数据冒名', ({ work }) => writeFileSync(work('rev-parse', '--git-path', 'rebase-merge/head-name'), 'refs/heads/cp-other\n')],
+    ['仓库漂移', ({ work }) => work('remote', 'set-url', 'origin', 'https://github.com/perfectuser21/other')],
+    ['改派', ({ task }) => (task.claimed_by = 'other'), 'authority_changed'],
+    ['停止', async ({ cli }) => assert.equal((await cli('stop')).status, 'stopped'), 'stopped'],
+  ];
+  await Promise.all(cases.map(([name, change, expected = 'workspace_invalid']) =>
+    t.test(name, async (child) => {
+      const fixture = await conflict(child);
+      const { cli, receipt, home, id } = fixture;
+      const before = readFileSync(receipt + '.heartbeat', 'utf8');
+      await change(fixture);
+      const lock = join(home, '.local/state/pstack', id + '.json.lock');
+      for (let i = 0; i < 200 && existsSync(lock); i++) await sleep(100);
+      assert.ok(!existsSync(lock));
+      assert.equal((await cli('status')).status, expected);
+      assert.equal(readFileSync(receipt + '.heartbeat', 'utf8'), before);
+    }),
+  ));
 });
