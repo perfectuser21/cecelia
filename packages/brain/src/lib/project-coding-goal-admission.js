@@ -1,10 +1,10 @@
 import { normalizeRepoHint, routeWork } from '../work-router.js';
 import { loadRepositoryFacts } from '../work-routing-repository.js';
 
-const base = Object.freeze({
+const base = {
   pathway: 'brain_codex_dev_pstack',
   workflow_directory: 'separate',
-});
+};
 
 function result(blockers = []) {
   return { allowed: blockers.length === 0, blockers, ...base };
