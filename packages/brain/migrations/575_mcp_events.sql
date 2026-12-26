@@ -1,0 +1,70 @@
+SET LOCAL lock_timeout = '3s';
+
+CREATE TABLE IF NOT EXISTS mcp_event_subscriptions (
+  id TEXT PRIMARY KEY CHECK (id ~ '^sub_[0-9a-f]{40}$'),
+  owner_principal TEXT NOT NULL,
+  area_id UUID NOT NULL REFERENCES areas(id),
+  project_id UUID NOT NULL REFERENCES projects(id),
+  task_id UUID REFERENCES tasks(id),
+  event_name TEXT NOT NULL CHECK (event_name IN ('task.blocked','task.result_ready','task.decision_required')),
+  arguments JSONB NOT NULL,
+  url TEXT NOT NULL,
+  encrypted_secret TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  verified_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS mcp_events (
+  id TEXT PRIMARY KEY CHECK (id ~ '^evt_[0-9a-f]{40}$'),
+  event_name TEXT NOT NULL CHECK (event_name IN ('task.blocked','task.result_ready','task.decision_required')),
+  project_id UUID NOT NULL REFERENCES projects(id),
+  task_id UUID NOT NULL REFERENCES tasks(id),
+  data JSONB NOT NULL,
+  source_revision TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS mcp_event_delivery_attempts (
+  subscription_id TEXT NOT NULL REFERENCES mcp_event_subscriptions(id),
+  event_id TEXT NOT NULL REFERENCES mcp_events(id),
+  status TEXT NOT NULL CHECK (status IN ('pending','retry','accepted','failed')),
+  attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 5),
+  next_attempt_at TIMESTAMPTZ,
+  http_status INTEGER,
+  last_error_code TEXT,
+  accepted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY(subscription_id,event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_delivery_due ON mcp_event_delivery_attempts(next_attempt_at) WHERE status IN ('pending','retry');
+
+CREATE OR REPLACE FUNCTION record_task_mcp_event() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE ev_name TEXT; event_data JSONB; event_id TEXT; revision TEXT;
+BEGIN
+  IF NEW.project_id IS NULL THEN RETURN NEW; END IF;
+  IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status = 'blocked' AND NEW.blocked_reason = 'owner_decision' THEN
+    ev_name := 'task.decision_required'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'reason_code','owner_decision');
+  ELSIF NEW.status IS DISTINCT FROM OLD.status AND NEW.status = 'blocked' THEN
+    ev_name := 'task.blocked'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'reason_code',COALESCE(NEW.blocked_reason,NEW.error_message,'blocked'));
+  ELSIF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('completed','completed_no_pr') THEN
+    ev_name := 'task.result_ready'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'result_state','completed','acceptance',CASE WHEN NEW.pr_merged_at IS NOT NULL THEN 'code_merged' ELSE 'runtime_accepted' END);
+  ELSIF NEW.result IS DISTINCT FROM OLD.result AND NEW.result IS NOT NULL AND NEW.result <> '{}'::jsonb THEN
+    ev_name := 'task.result_ready'; event_data := jsonb_build_object('project_id',NEW.project_id,'task_id',NEW.id,'result_state','readable','acceptance',CASE WHEN NEW.pr_merged_at IS NOT NULL OR NEW.result#>>'{merge,merged_at}' IS NOT NULL OR NEW.result#>>'{ship_candidate,merge_sha}' IS NOT NULL THEN 'code_merged' ELSE 'runtime_accepted' END);
+  ELSE RETURN NEW;
+  END IF;
+  revision := NEW.updated_at::text || ':' || NEW.status;
+  event_id := 'evt_' || substr(encode(digest(ev_name || ':' || NEW.id::text || ':' || revision,'sha256'),'hex'),1,40);
+  INSERT INTO mcp_events(id,event_name,project_id,task_id,data,source_revision) VALUES(event_id,ev_name,NEW.project_id,NEW.id,event_data,revision) ON CONFLICT DO NOTHING;
+  INSERT INTO mcp_event_delivery_attempts(subscription_id,event_id,status,next_attempt_at)
+    SELECT id,event_id,'pending',NOW() FROM mcp_event_subscriptions WHERE event_name=ev_name AND project_id=NEW.project_id AND (task_id IS NULL OR task_id=NEW.id) AND revoked_at IS NULL AND expires_at>NOW() ON CONFLICT DO NOTHING;
+  PERFORM pg_notify('mcp_event_ready',event_id);
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_record_task_mcp_event ON tasks;
+CREATE TRIGGER trg_record_task_mcp_event AFTER UPDATE OF status,result,pr_merged_at ON tasks FOR EACH ROW EXECUTE FUNCTION record_task_mcp_event();

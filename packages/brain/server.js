@@ -93,6 +93,8 @@ import { createRunsReadRouter } from './src/routes/runs-read.js';
 import { createRunDefinitionsRouter } from './src/routes/run-definitions.js';
 import { createRunReconciliationRouter } from './src/routes/run-reconciliation.js';
 import { createCloud101AdmissionRouter } from './src/routes/cloud-101-admission.js';
+import { createMcpEventsRouter } from './src/routes/mcp-events.js';
+import { startMcpEventDispatcher } from './src/lib/mcp-events.js';
 import phoneRegistryRouter from './src/routes/phone-registry.js';
 import resourceHealthRouter from './src/routes/resource-health.js';
 import commanderHeartbeatRouter from './src/routes/commander-heartbeat.js';
@@ -326,6 +328,8 @@ app.use('/api/brain/cloud-101-admission', createCloud101AdmissionRouter({ pool }
 app.use('/api/brain/internal/app-server', createAppServerRouter({pool}));
 app.use('/api/brain/internal/crm', createCrmRouter({ pool }));
 app.use('/api/brain/internal/coding-merge', createCodingMergeGateRouter({pool}));
+app.use('/api/brain/internal/mcp-events', createMcpEventsRouter({pool}));
+if (process.env.MCP_EVENTS_ENCRYPTION_KEY) startMcpEventDispatcher(pool).catch(error => console.warn('[mcp-events] dispatcher unavailable:', error.message));
 app.use('/api/brain/internal/execution-directory',createExecutionBaselineRouter({pool}));
 app.use('/api/brain/internal/attempt-cleanup', createAttemptCleanupReconciliationRouter({
   pool,
