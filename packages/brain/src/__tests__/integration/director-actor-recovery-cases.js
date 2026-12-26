@@ -154,7 +154,7 @@ describe('Director 原单执行者恢复', () => {
     expect(await events()).toEqual([]);
   });
 
-  it.each([{ status: 'exited' }, { status: 'unknown' }, { run_id: randomUUID() }])('拒绝不匹配的实时回执 %j', async change => {
+  it.each([{ status: 'exited' }, { status: 'unknown' }, { run_id: request_id }])('拒绝不匹配的实时回执 %j', async change => {
     inspect.mockResolvedValue({ ...running, ...change });
     const before = await snapshot();
     expect((await post()).status).toBe(409);
