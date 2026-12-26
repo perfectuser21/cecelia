@@ -35,6 +35,10 @@ test('验收盘按近期实际构建占用提前拒绝重复构建，余量恢�
   assert.equal(retry.builds, 0, '同盘已有构建占用证据，仍重复构建');
   assert.match(retry.stderr, /phase=build .*"required_bytes":"44159061351".*"shortfall_bytes":"232836455"/);
   assert.match(retry.stderr, / build mac_capacity /);
+  assert.match(retry.stderr, /"build_bytes":"1900158976","source":"cecelia-deploy-/);
+  const larger = attempt(t, first.stderr.replace('available_kib=42896704', 'available_kib=42896705'));
+  assert.equal(larger.builds, 0);
+  assert.match(larger.stderr, /"shortfall_bytes":"232837479"/);
   const drift = attempt(t, first.stderr, '43124084');
   assert.equal(drift.builds, 1);
   assert.equal(drift.status, 1);
