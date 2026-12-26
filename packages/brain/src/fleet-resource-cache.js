@@ -164,7 +164,7 @@ async function refreshFleetCache() {
       if (high?.pressure >= SCRIPT_PRESSURE_LIMIT && !cachedResourceReason(high)
           && (!entry.online || entry.stats.observedAt <= high.stats.observedAt)) {
         next.scriptHigh = high;
-        scriptChecks.set(next, pending);
+        if (entry.pressure < SCRIPT_PRESSURE_LIMIT) scriptChecks.set(next, pending);
       }
       _cache.set(server.id, next);
     }
