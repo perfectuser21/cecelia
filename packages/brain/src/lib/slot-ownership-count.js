@@ -19,9 +19,8 @@ export async function countCeceliaInProgress() {
   }
 }
 
-export async function getQueueCounts() {
-  try {
-    const { rows: [row] } = await pool.query(`
+export function queryQueueCounts(db) {
+  return db.query(`
       SELECT COUNT(*) AS count, COUNT(*) FILTER (
         WHERE ${tickTaskOwnershipSql('t', 1)}
           AND t.payload->>'commander_protocol' IS DISTINCT FROM 'commander-v2'
@@ -30,6 +29,11 @@ export async function getQueueCounts() {
       ) AS eligible
       FROM tasks t WHERE t.status='queued'
     `, [[...TICK_DISPATCH_EXCLUDED]]);
+}
+
+export async function getQueueCounts() {
+  try {
+    const { rows: [row] } = await queryQueueCounts(pool);
     return { total: Number(row.count), eligible: Number(row.eligible ?? row.count) };
   } catch {
     return { total: 0, eligible: 0 };
@@ -147,7 +151,7 @@ function recoveryExpired({ deadline, cleanup }, observedAt) {
 
 // Baseline and exclusion candidates share one PostgreSQL snapshot. Revalidation may
 // only retain that original exclusion set, never subtract newly appearing tasks.
-function ownershipQuery() {
+function ownershipQuery(stale = false) {
   const sameClaim = `l.source='claim' AND l.claimer=tasks.claimed_by
     AND l.claimed_at=tasks.claimed_at AND l.released_at IS NULL`;
   return `WITH scoped AS (
@@ -179,9 +183,9 @@ function ownershipQuery() {
       tasks.result->'ship_candidate' AS candidate,hashtextextended('headed_task_owner:' || tasks.id::text,0) AS owner_key,
       r.context->'commander_envelope' AS envelope,r.result->'delivery' AS delivery) proof
     WHERE tasks.status='in_progress'
-      AND tasks.payload->>'decomposition' IS NULL
+      AND ${stale ? "tasks.updated_at < NOW() - INTERVAL '2 hours'" : `tasks.payload->>'decomposition' IS NULL
       AND (tasks.payload->>'requires_cortex' IS NULL OR tasks.payload->>'requires_cortex'!='true')
-      AND NOT ${deterministicScriptSql('tasks')}
+      AND NOT ${deterministicScriptSql('tasks')}`}
       AND ($2::uuid[] IS NULL OR tasks.id=ANY($2::uuid[]))
   ) SELECT count(*) AS count,
     COALESCE(jsonb_agg(identity) FILTER (WHERE independent),'[]'::jsonb) AS independent_tasks FROM scoped`;
@@ -225,14 +229,38 @@ export async function countAutoDispatchInProgress() {
     if (!Array.isArray(checked?.independent_tasks)) return used;
     const after = await runtimeOwners();
     if (!after.ok) return used;
-    const stable = new Set(checked.independent_tasks.map(item => JSON.stringify(item)));
-    const excluded = candidates.filter(item => stable.has(JSON.stringify(item))
-      && (!item.stopped || ((item.task_type === 'codex_dev' || recoveryExpired(item.stopped, observedAt))
-        && !before.runs.has(item.stopped.run) && !after.runs.has(item.stopped.run)))
-      && !before.ids.has(item.id) && !after.ids.has(item.id)).length;
+    const excluded = stableOwners(candidates, checked.independent_tasks, before, after, observedAt).length;
     return used - excluded;
   } catch {
     // The baseline is known, but independent ownership is not: retain every slot.
     return used;
+  }
+}
+
+function stableOwners(candidates, confirmed, before, after, observedAt) {
+  const stable = new Set(confirmed.map(item => JSON.stringify(item)));
+  return candidates.filter(item => stable.has(JSON.stringify(item))
+    && (!item.stopped || ((item.task_type === 'codex_dev' || recoveryExpired(item.stopped, observedAt))
+      && !before.runs.has(item.stopped.run) && !after.runs.has(item.stopped.run)))
+    && !before.ids.has(item.id) && !after.ids.has(item.id));
+}
+
+export async function staleOwnership(db) {
+  const observedAt = Date.now();
+  const before = await runtimeOwners();
+  const read = async ids => (await db.query(ownershipQuery(true), [externalWorkerTypes, ids, TERMINAL_STATUSES])).rows[0];
+  const { count, independent_tasks: candidates } = await read(null);
+  const total = Number(count);
+  if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(candidates) || candidates.length > total) {
+    throw Error('invalid stale ownership evidence');
+  }
+  if (!candidates.length) return { total, owners: [] };
+  try {
+    const confirmed = await read(candidates.map(item => item.id));
+    const after = await runtimeOwners();
+    if (!before.ok || !after.ok) throw Error('runtime ownership unavailable');
+    return { total, owners: stableOwners(candidates, confirmed.independent_tasks, before, after, observedAt) };
+  } catch (error) {
+    return { total, unresolved: candidates.length, error };
   }
 }

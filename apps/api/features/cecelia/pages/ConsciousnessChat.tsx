@@ -342,7 +342,7 @@ function eventLabel(ev: BrainEvent): { icon: string; color: string; text: string
       return { icon: '⚠️', color: '#f59e0b', text: `警觉 ${src.from ?? '?'} → ${src.to ?? '?'} · ${src.reason ?? ''}`.slice(0, 80) };
     }
     case 'layer2_health':
-      return { icon: '🧠', color: p.level === 'ok' ? '#34d399' : '#f59e0b', text: `皮层健康 ${p.level ?? '?'}` };
+      return { icon: '🧠', color: (p.level === 'healthy' || p.level === 'ok') ? '#34d399' : '#f59e0b', text: `皮层健康 ${p.level ?? '?'}` };
     case 'escalation:level_changed': {
       let src2: any = {};
       try { src2 = JSON.parse(String(ev.source || '{}')); } catch { /* ignore */ }

@@ -47,7 +47,7 @@
     "vitest": "^5.1.2",
     "zod-v3-compat": "npm:zod@3.25.76"
   },
-  "version": "1.445.673",
+  "version": "1.445.674",
   "overrides": {
     "fast-uri": "^3.1.6"
   }
