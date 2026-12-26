@@ -1,13 +1,17 @@
 export const identityFields = ['task_id', 'run_id', 'repo', 'branch', 'machine_id', 'account_id'];
 
 export function binding(task, { allowCandidate = false } = {}) {
-  const launch = task?.coding_launch;
   if (task?.task_type !== 'codex_dev' || task.status !== 'in_progress'
     || task.executor_kind !== 'external-worker' || !task.claimed_by || !task.claimed_at
-    || (!allowCandidate && task.result?.ship_candidate) || launch?.schema_version !== 'fleet-coding-start/v1'
+    || (!allowCandidate && task.result?.ship_candidate)) return null;
+  return launchIdentity(task, task.payload?.current_run_id, task.coding_launch);
+}
+
+export function launchIdentity(task, runId, launch) {
+  if (launch?.schema_version !== 'fleet-coding-start/v1'
     || !['accepted', 'already_accepted'].includes(launch.status)
     || !identityFields.every(key => typeof launch[key] === 'string' && launch[key].trim())
-    || launch.task_id !== task.id || launch.run_id !== task.payload?.current_run_id
+    || launch.task_id !== task.id || launch.run_id !== runId
     || launch.branch !== task.payload?.branch
     || ![launch.repo, `https://github.com/${launch.repo}`].includes(task.payload?.base_repo)
     || launch.machine_id !== 'us-mac-m4' || !/^team[1-6]$/.test(launch.account_id ?? '')) return null;

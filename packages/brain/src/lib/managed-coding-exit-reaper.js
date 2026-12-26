@@ -1,8 +1,11 @@
 import { reconcileManagedCodingExit } from './managed-coding-exit-reconcile.js';
+import { createPastRunReaper } from './managed-coding-past-runs.js';
 
-export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover } = {}) {
+export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodingExit, recover, inspect, emit } = {}) {
+  const reapPast = createPastRunReaper({ inspect, emit });
   let cursor = null;
   return async pool => {
+    await reapPast(pool);
     const { rows } = await pool.query(`
       SELECT id, claimed_at::text AS claimed_at,
         EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id=tasks.id
@@ -16,6 +19,12 @@ export function createManagedCodingExitReaper({ reconcile = reconcileManagedCodi
           WHERE r.task_id=tasks.id AND r.run_id=tasks.payload->>'current_run_id'
             AND r.status='running' AND r.ended_at IS NULL
             AND r.context ? 'coding_launch'
+            AND NOT EXISTS (
+              SELECT 1 FROM task_runs older
+              WHERE tasks.payload->>'director_request'='true' AND tasks.result->'ship_candidate' IS NOT NULL
+                AND older.task_id=r.task_id AND older.run_id<>r.run_id AND older.started_at<r.started_at
+                AND older.status='running' AND older.ended_at IS NULL AND older.context ? 'coding_launch'
+            )
             AND (r.result->'managed_coding_exit' IS NULL OR (
               tasks.payload->>'director_request'='true'
               AND tasks.result->'ship_candidate' IS NOT NULL
